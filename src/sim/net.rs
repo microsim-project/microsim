@@ -1,0 +1,229 @@
+//! Nets: the wires of a board.
+//!
+//! Anything that can put a level on a wire holds a driver on that wire's
+//! net. The net resolves its drivers into one level and remembers every
+//! change with its timestamp, which is what waveform output is made from.
+//!
+//! Version 1 is digital: a level and a drive strength, no voltages.
+
+use super::Time;
+
+/// What one driver contributes to a net.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drive {
+    /// Not driving: an input, or a disabled output.
+    #[default]
+    HighZ,
+    /// Weakly pulled low.
+    PullDown,
+    /// Weakly pulled high.
+    PullUp,
+    /// Strongly driven low.
+    Low,
+    /// Strongly driven high.
+    High,
+}
+
+/// The resolved state of a net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Low,
+    High,
+    /// Nothing drives the net, or opposing pulls cancel out.
+    Floating,
+    /// Two drivers force opposite levels: a short circuit.
+    Conflict,
+}
+
+impl Level {
+    /// VCD value character.
+    pub fn vcd(self) -> char {
+        match self {
+            Level::Low => '0',
+            Level::High => '1',
+            Level::Floating => 'z',
+            Level::Conflict => 'x',
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NetId(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DriverId(u32);
+
+struct Net {
+    name: String,
+    drives: Vec<Drive>,
+    /// Every level the net has had, with the time it started. Never empty.
+    history: Vec<(Time, Level)>,
+}
+
+fn resolve(drives: &[Drive]) -> Level {
+    let has = |wanted| drives.contains(&wanted);
+    match (has(Drive::Low), has(Drive::High)) {
+        (true, true) => Level::Conflict,
+        (true, false) => Level::Low,
+        (false, true) => Level::High,
+        (false, false) => match (has(Drive::PullDown), has(Drive::PullUp)) {
+            (true, false) => Level::Low,
+            (false, true) => Level::High,
+            _ => Level::Floating,
+        },
+    }
+}
+
+/// All nets of one simulation.
+#[derive(Default)]
+pub struct Nets {
+    nets: Vec<Net>,
+    /// For each driver: its net, and its index among that net's drivers.
+    drivers: Vec<(NetId, usize)>,
+}
+
+impl Nets {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a net. It floats until something drives it.
+    pub fn add(&mut self, name: impl Into<String>) -> NetId {
+        let id = NetId(self.nets.len() as u32);
+        self.nets.push(Net { name: name.into(), drives: Vec::new(), history: vec![(Time::ZERO, Level::Floating)] });
+        id
+    }
+
+    /// Attach a new driver to a net. It starts out not driving.
+    pub fn add_driver(&mut self, net: NetId) -> DriverId {
+        let drives = &mut self.nets[net.0 as usize].drives;
+        drives.push(Drive::HighZ);
+        self.drivers.push((net, drives.len() - 1));
+        DriverId(self.drivers.len() as u32 - 1)
+    }
+
+    /// Change what a driver contributes, at the given time.
+    ///
+    /// Times must not go backwards on any one net.
+    pub fn drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
+        let (net, index) = self.drivers[driver.0 as usize];
+        let net = &mut self.nets[net.0 as usize];
+        net.drives[index] = drive;
+        let level = resolve(&net.drives);
+
+        let &(last_time, last_level) = net.history.last().unwrap();
+        assert!(time >= last_time, "net {} driven at {time}, before its last change at {last_time}", net.name);
+        if level == last_level {
+            return;
+        }
+        if time == last_time {
+            // Several drivers changing at the same instant leave one entry.
+            net.history.pop();
+            if net.history.last().is_some_and(|&(_, before)| before == level) {
+                return;
+            }
+        }
+        net.history.push((time, level));
+    }
+
+    pub fn name(&self, net: NetId) -> &str {
+        &self.nets[net.0 as usize].name
+    }
+
+    pub fn find(&self, name: &str) -> Option<NetId> {
+        self.nets.iter().position(|net| net.name == name).map(|index| NetId(index as u32))
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = NetId> + use<> {
+        (0..self.nets.len() as u32).map(NetId)
+    }
+
+    /// The current level.
+    pub fn level(&self, net: NetId) -> Level {
+        self.nets[net.0 as usize].history.last().unwrap().1
+    }
+
+    /// The level at a past time.
+    pub fn level_at(&self, net: NetId, time: Time) -> Level {
+        let history = &self.nets[net.0 as usize].history;
+        // Lookups are almost always near the end.
+        history.iter().rev().find(|&&(since, _)| since <= time).map_or(Level::Floating, |&(_, level)| level)
+    }
+
+    /// Every level the net has had, oldest first, starting at time zero.
+    pub fn history(&self, net: NetId) -> &[(Time, Level)] {
+        &self.nets[net.0 as usize].history
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strong_beats_weak_and_opposing_strong_drivers_conflict() {
+        use Drive::*;
+        assert_eq!(resolve(&[]), Level::Floating);
+        assert_eq!(resolve(&[HighZ, HighZ]), Level::Floating);
+        assert_eq!(resolve(&[PullUp, HighZ]), Level::High);
+        assert_eq!(resolve(&[PullDown]), Level::Low);
+        assert_eq!(resolve(&[PullUp, PullDown]), Level::Floating);
+        assert_eq!(resolve(&[PullUp, Low]), Level::Low);
+        assert_eq!(resolve(&[PullDown, High, HighZ]), Level::High);
+        assert_eq!(resolve(&[High, High]), Level::High);
+        assert_eq!(resolve(&[High, Low, PullUp]), Level::Conflict);
+    }
+
+    #[test]
+    fn history_records_only_real_changes() {
+        let mut nets = Nets::new();
+        let net = nets.add("SDA");
+        let pull_up = nets.add_driver(net);
+        let device = nets.add_driver(net);
+        assert_eq!(nets.find("SDA"), Some(net));
+        assert_eq!(nets.find("SCL"), None);
+
+        nets.drive(pull_up, Drive::PullUp, Time::ZERO);
+        nets.drive(device, Drive::Low, Time::from_ns(10));
+        nets.drive(device, Drive::Low, Time::from_ns(15)); // no change
+        nets.drive(device, Drive::HighZ, Time::from_ns(20));
+        assert_eq!(nets.level(net), Level::High);
+        assert_eq!(
+            nets.history(net),
+            [(Time::ZERO, Level::High), (Time::from_ns(10), Level::Low), (Time::from_ns(20), Level::High)]
+        );
+
+        assert_eq!(nets.level_at(net, Time::from_ns(9)), Level::High);
+        assert_eq!(nets.level_at(net, Time::from_ns(10)), Level::Low);
+        assert_eq!(nets.level_at(net, Time::from_ns(19)), Level::Low);
+        assert_eq!(nets.level_at(net, Time::from_secs(1)), Level::High);
+    }
+
+    #[test]
+    fn changes_at_the_same_instant_collapse() {
+        let mut nets = Nets::new();
+        let net = nets.add("N");
+        let a = nets.add_driver(net);
+        let b = nets.add_driver(net);
+        nets.drive(a, Drive::Low, Time::from_ns(5));
+        // A glitch with zero width leaves no trace.
+        nets.drive(a, Drive::High, Time::from_ns(8));
+        nets.drive(a, Drive::Low, Time::from_ns(8));
+        assert_eq!(nets.history(net), [(Time::ZERO, Level::Floating), (Time::from_ns(5), Level::Low)]);
+        // Two drivers switching together: only the final level is recorded.
+        nets.drive(a, Drive::HighZ, Time::from_ns(9));
+        nets.drive(b, Drive::High, Time::from_ns(9));
+        assert_eq!(nets.history(net).last(), Some(&(Time::from_ns(9), Level::High)));
+        assert_eq!(nets.history(net).len(), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "before its last change")]
+    fn driving_a_net_in_its_past_is_an_error() {
+        let mut nets = Nets::new();
+        let net = nets.add("N");
+        let driver = nets.add_driver(net);
+        nets.drive(driver, Drive::High, Time::from_ns(5));
+        nets.drive(driver, Drive::Low, Time::from_ns(4));
+    }
+}

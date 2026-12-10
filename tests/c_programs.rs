@@ -50,41 +50,51 @@ fn arith_optimised_for_speed() {
     run_arith("arith-O2.elf");
 }
 
-// ---- timer interrupts ----
+// ---- timer interrupts and pins ----
 
-use microsim::avr::atmega328p::AccessKind;
 use microsim::sim::Time;
+use microsim::sim::net::Level;
 
-const PORTB: u16 = 0x25;
+const CYCLE_PS: u64 = 62_500;
 const OVERFLOW_CYCLES: u64 = 256 * 1024;
 const TOGGLE_CYCLES: u64 = 61 * OVERFLOW_CYCLES;
 
-/// Run `blink.c` for five simulated seconds and return the cycle of every
-/// write to PORTB. PORTB has no model yet, so the writes show up in the log
-/// of unmodelled accesses.
-fn run_blink(name: &str) -> Vec<u64> {
+fn load(name: &str) -> Mcu {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
     let mut mcu = Mcu::new(16_000_000);
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
+    mcu
+}
+
+/// Run `blink.c` for five simulated seconds. Returns, for each toggle of the
+/// LED pin, how many cycles after its timer overflow the pin changed.
+fn run_blink(name: &str) -> Vec<u64> {
+    let mut mcu = load(name);
     assert_eq!(mcu.run_until(Time::from_secs(5)), Ok(Stop::CycleLimit));
     assert!(mcu.now() >= Time::from_secs(5));
 
-    let writes: Vec<_> =
-        mcu.mem.accesses.iter().filter(|a| a.addr == PORTB && a.kind == AccessKind::Write).collect();
-    assert_eq!(writes.len(), 5, "{name}: five toggles in five seconds");
-    for (i, write) in writes.iter().enumerate() {
-        assert_eq!(write.value, if i % 2 == 0 { 0x20 } else { 0x00 }, "{name}: toggle {i}");
-    }
+    let history = mcu.nets.history(mcu.pin("PB5").unwrap());
+    // Floating until main() makes the pin an output, then five toggles.
+    assert_eq!(history.len(), 7, "{name}: {history:?}");
+    assert_eq!(history[0], (Time::ZERO, Level::Floating));
+    assert_eq!(history[1].1, Level::Low);
+    assert!(history[1].0 < Time::from_us(100), "{name}: pin configured at {}", history[1].0);
 
-    // How long after its overflow each toggle happens: interrupt latency
-    // plus the handler's instructions up to the write.
-    let delays: Vec<u64> = writes.iter().map(|w| w.cycle % OVERFLOW_CYCLES).collect();
-    for (i, write) in writes.iter().enumerate() {
-        assert_eq!(write.cycle / OVERFLOW_CYCLES, 61 * (i as u64 + 1), "{name}: toggle {i} overflow count");
+    let mut delays = Vec::new();
+    for (i, &(time, level)) in history[2..].iter().enumerate() {
+        assert_eq!(level, if i % 2 == 0 { Level::High } else { Level::Low }, "{name}: toggle {i}");
+        assert_eq!(time.as_ps() % CYCLE_PS, 0, "{name}: pins change on clock edges");
+        let cycle = time.as_ps() / CYCLE_PS;
+        assert_eq!(cycle / OVERFLOW_CYCLES, 61 * (i as u64 + 1), "{name}: toggle {i} overflow count");
+        delays.push(cycle % OVERFLOW_CYCLES);
     }
     // 15990784 cycles of 62.5 ns.
     assert_eq!(mcu.time_of_cycle(TOGGLE_CYCLES), Time::from_ps(999_424_000_000));
+    // Every other pin stays untouched, and nothing the firmware used is
+    // missing a model.
+    assert_eq!(mcu.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
+    assert!(mcu.mem.accesses.is_empty(), "{name}: {:?}", mcu.mem.accesses);
     delays
 }
 
@@ -93,8 +103,9 @@ fn run_blink(name: &str) -> Vec<u64> {
 #[test]
 fn blink_in_sleep_mode_toggles_at_exact_intervals() {
     // Visible 1 cycle after the overflow, 4 to wake, 4 to enter, 3 for the
-    // vector's jump, then 22 cycles of handler before the cycle of the write.
-    assert_eq!(run_blink("blink-sleep.elf"), [1 + 4 + 4 + 3 + 22; 5]);
+    // vector's jump, 22 cycles of handler, and the write itself: the pin
+    // changes at the end of that cycle.
+    assert_eq!(run_blink("blink-sleep.elf"), [1 + 4 + 4 + 3 + 22 + 1; 5]);
 }
 
 /// With a busy idle loop the interrupt has to wait for the loop's two-cycle
@@ -104,5 +115,22 @@ fn blink_in_sleep_mode_toggles_at_exact_intervals() {
 #[test]
 fn blink_with_a_busy_loop_shows_one_cycle_of_interrupt_jitter() {
     // As above without the 4 wake-up cycles, plus the wait for the loop.
-    assert_eq!(run_blink("blink.elf"), [30, 31, 30, 31, 30]);
+    assert_eq!(run_blink("blink.elf"), [31, 32, 31, 32, 31]);
+}
+
+#[test]
+fn blink_waveform_is_valid_vcd() {
+    let mut mcu = load("blink-sleep.elf");
+    mcu.run_until(Time::from_secs(3)).unwrap();
+    let mut vcd = String::new();
+    microsim::vcd::write(&mut vcd, &mcu.nets, &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
+    let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
+    let expected_start = format!(
+        "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\
+         $enddefinitions $end\n#0\nz!\n#{}\n0!\n#{first_toggle}\n1!\n",
+        mcu.nets.history(mcu.pin("PB5").unwrap())[1].0.as_ps(),
+    );
+    assert!(vcd.starts_with(&expected_start), "{vcd}");
+    assert!(vcd.ends_with(&format!("#{}\n", mcu.now().as_ps())));
+    assert_eq!(vcd.lines().filter(|line| line.ends_with('!') && !line.starts_with('$')).count(), 5);
 }

@@ -1,0 +1,119 @@
+//! Waveform output in VCD format, readable by GTKWave and Surfer.
+
+use std::fmt::{self, Write};
+
+use crate::sim::net::{NetId, Nets};
+use crate::sim::Time;
+
+/// VCD identifier code for the n-th signal: printable ASCII, base 94.
+fn identifier(mut index: usize) -> String {
+    let mut code = String::new();
+    loop {
+        code.push(char::from(b'!' + (index % 94) as u8));
+        index /= 94;
+        if index == 0 {
+            return code;
+        }
+    }
+}
+
+/// Write the history of the given nets as a VCD file.
+///
+/// `end` is the time the simulation was run to. It becomes the last
+/// timestamp, so the waveform extends to the end of the run even when
+/// nothing changed late on.
+pub fn write(out: &mut impl Write, nets: &Nets, selected: &[NetId], end: Time) -> fmt::Result {
+    writeln!(out, "$timescale 1ps $end")?;
+    writeln!(out, "$scope module board $end")?;
+    for (index, &net) in selected.iter().enumerate() {
+        // Names with spaces would break the format.
+        let name = nets.name(net).replace(char::is_whitespace, "_");
+        writeln!(out, "$var wire 1 {} {name} $end", identifier(index))?;
+    }
+    writeln!(out, "$upscope $end")?;
+    writeln!(out, "$enddefinitions $end")?;
+
+    // Merge the per-net histories into one list ordered by time. The sort
+    // is stable, so nets keep their order within a timestamp.
+    let mut changes: Vec<(Time, usize, char)> = Vec::new();
+    for (index, &net) in selected.iter().enumerate() {
+        changes.extend(nets.history(net).iter().map(|&(time, level)| (time, index, level.vcd())));
+    }
+    changes.sort_by_key(|&(time, _, _)| time);
+
+    let mut current = None;
+    for (time, index, value) in changes {
+        if current != Some(time) {
+            writeln!(out, "#{}", time.as_ps())?;
+            current = Some(time);
+        }
+        writeln!(out, "{value}{}", identifier(index))?;
+    }
+    if current.is_none_or(|last| last < end) {
+        writeln!(out, "#{}", end.as_ps())?;
+    }
+    Ok(())
+}
+
+/// Write the history of every net.
+pub fn write_all(out: &mut impl Write, nets: &Nets, end: Time) -> fmt::Result {
+    let all: Vec<NetId> = nets.ids().collect();
+    write(out, nets, &all, end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::net::Drive;
+
+    #[test]
+    fn writes_definitions_then_changes_in_time_order() {
+        let mut nets = Nets::new();
+        let led = nets.add("LED");
+        let button = nets.add("user button");
+        let led_driver = nets.add_driver(led);
+        let button_driver = nets.add_driver(button);
+        nets.drive(button_driver, Drive::PullUp, Time::ZERO);
+        nets.drive(led_driver, Drive::Low, Time::from_ns(100));
+        nets.drive(led_driver, Drive::High, Time::from_ns(250));
+        nets.drive(button_driver, Drive::Low, Time::from_ns(250));
+
+        let mut text = String::new();
+        write_all(&mut text, &nets, Time::from_us(1)).unwrap();
+        assert_eq!(
+            text,
+            "$timescale 1ps $end\n\
+             $scope module board $end\n\
+             $var wire 1 ! LED $end\n\
+             $var wire 1 \" user_button $end\n\
+             $upscope $end\n\
+             $enddefinitions $end\n\
+             #0\n\
+             z!\n\
+             1\"\n\
+             #100000\n\
+             0!\n\
+             #250000\n\
+             1!\n\
+             0\"\n\
+             #1000000\n"
+        );
+
+        // A selection keeps only those nets, and renumbers them.
+        let mut text = String::new();
+        write(&mut text, &nets, &[button], Time::from_ns(250)).unwrap();
+        assert!(text.contains("$var wire 1 ! user_button $end\n"));
+        assert!(!text.contains("LED"));
+        assert!(text.ends_with("#250000\n0!\n"));
+    }
+
+    #[test]
+    fn identifiers_are_unique_printable_codes() {
+        assert_eq!(identifier(0), "!");
+        assert_eq!(identifier(93), "~");
+        assert_eq!(identifier(94), "!\"");
+        let codes: std::collections::BTreeSet<String> = (0..10_000).map(identifier).collect();
+        assert_eq!(codes.len(), 10_000);
+        assert!(codes.iter().all(|code| code.bytes().all(|b| (b'!'..=b'~').contains(&b))));
+    }
+}

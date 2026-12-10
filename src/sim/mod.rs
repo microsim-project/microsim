@@ -5,6 +5,7 @@
 use std::fmt;
 use std::ops::{Add, AddAssign, Sub};
 
+pub mod net;
 mod scheduler;
 
 pub use scheduler::{EventId, Scheduler};

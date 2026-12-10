@@ -522,12 +522,13 @@ fn movw_copies_register_pairs() {
 fn unmodelled_io_behaves_like_memory_and_is_logged() {
     let mut mcu = build(|p| {
         // Two-cycle instructions access the register in their second cycle.
-        p.sbi(0x04, 5); // DDRB bit 5: cycles 0..2, write in cycle 1
-        p.ldi(16, 0x03).out(0x05, 16); // PORTB: write in cycle 3
-        p.sbi(0x05, 5).cbi(0x05, 0); // start at 4 and 6, write in 5 and 7
-        p.sbic(0x05, 5).nop(); // cycle 8, not skipped
-        p.sbis(0x05, 5).nop(); // cycle 10, skipped
-        p.input(17, 0x05); // cycle 12
+        // GPIOR0 (I/O address 0x1E) stands in for any register without a model.
+        p.sbi(0x1E, 5); // cycles 0..2, write in cycle 1
+        p.ldi(16, 0x03).out(0x1E, 16); // write in cycle 3
+        p.sbi(0x1E, 5).cbi(0x1E, 0); // start at 4 and 6, write in 5 and 7
+        p.sbic(0x1E, 5).nop(); // cycle 8, not skipped
+        p.sbis(0x1E, 5).nop(); // cycle 10, skipped
+        p.input(17, 0x1E); // cycle 12
         p.sts(0x00C6, 17); // UDR0 in extended I/O: starts at 13, write in 14
         p.halt();
     });
@@ -538,13 +539,13 @@ fn unmodelled_io_behaves_like_memory_and_is_logged() {
     assert_eq!(
         mcu.mem.accesses,
         [
-            write(1, 0x24, 0x20),
-            write(3, 0x25, 0x03),
-            write(5, 0x25, 0x23),
-            write(7, 0x25, 0x22),
-            read(8, 0x25, 0x22),
-            read(10, 0x25, 0x22),
-            read(12, 0x25, 0x22),
+            write(1, 0x3E, 0x20),
+            write(3, 0x3E, 0x03),
+            write(5, 0x3E, 0x23),
+            write(7, 0x3E, 0x22),
+            read(8, 0x3E, 0x22),
+            read(10, 0x3E, 0x22),
+            read(12, 0x3E, 0x22),
             write(14, 0xC6, 0x22),
         ]
     );
@@ -802,4 +803,152 @@ fn simulation_time_follows_the_cpu_clock() {
     assert_eq!(mcu.cycles, 16_000);
     assert_eq!(mcu.now(), Time::from_ms(1));
     assert_eq!(mcu.time_of_cycle(1), Time::from_ps(62_500));
+}
+
+// ---- I/O ports and nets ----
+
+use crate::sim::Time;
+use crate::sim::net::{Drive, Level};
+
+const PINB_IO: u16 = 0x03;
+const DDRB_IO: u16 = 0x04;
+const PORTB_IO: u16 = 0x05;
+const PIND_IO: u16 = 0x09;
+const PORTD_IO: u16 = 0x0B;
+
+/// Time of a CPU cycle at 16 MHz.
+fn cycle(n: u64) -> Time {
+    Time::from_ps(n * 62_500)
+}
+
+#[test]
+fn output_pins_change_at_the_end_of_the_writing_cycle() {
+    let mut mcu = build(|p| {
+        p.sbi(DDRB_IO, 5); // 0..2: output, low
+        p.sbi(PORTB_IO, 5); // 2..4: high
+        p.cbi(PORTB_IO, 5); // 4..6: low
+        p.sbi(PINB_IO, 5); // 6..8: writing 1 to PINB toggles the pin
+        p.cbi(PINB_IO, 5); // 8..10: no effect
+        p.cbi(DDRB_IO, 5); // 10..12: input again, with PORTB5 still set: pull-up
+        p.cbi(PORTB_IO, 5); // 12..14: plain input
+        p.halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let pb5 = mcu.pin("PB5").unwrap();
+    assert_eq!(mcu.nets.name(pb5), "PB5");
+    assert_eq!(
+        mcu.nets.history(pb5),
+        [
+            (Time::ZERO, Level::Floating),
+            (cycle(2), Level::Low),
+            (cycle(4), Level::High),
+            (cycle(6), Level::Low),
+            (cycle(8), Level::High), // and it stays high through the pull-up
+            (cycle(14), Level::Floating),
+        ]
+    );
+    // No other pin moved, and nothing ended up in the unmodelled log.
+    assert_eq!(mcu.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
+    assert!(mcu.mem.accesses.is_empty());
+    assert_eq!(mcu.pin("PA0"), None);
+    assert_eq!(mcu.pin("PB8"), None);
+}
+
+/// The datasheet's "reading a software-assigned pin value": the instruction
+/// right after the write still reads the old level, the one after that reads
+/// the new one.
+#[test]
+fn pin_reads_lag_writes_by_one_instruction() {
+    let mut mcu = build(|p| {
+        p.ldi(16, 0xFF).out(DDRB_IO, 16); // all outputs, low from edge 2
+        p.ldi(16, 0xA5).out(PORTB_IO, 16); // pins change at edge 4
+        p.input(17, PINB_IO); // cycle 4: sampled half a cycle before edge 4
+        p.input(18, PINB_IO); // cycle 5: sampled after the change
+        p.input(19, PORTB_IO); // the register itself has no delay
+        p.halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[17], 0x00);
+    assert_eq!(mcu.cpu.r[18], 0xA5);
+    assert_eq!(mcu.cpu.r[19], 0xA5);
+}
+
+#[test]
+fn external_drivers_are_read_through_the_synchroniser() {
+    let mut mcu = build(|p| {
+        let poll = p.here();
+        p.sbis(PIND_IO, 2).rjmp(poll); // reads at cycles 0, 3, 6, ...
+        p.input(20, PIND_IO);
+        p.halt();
+    });
+    let pd2 = mcu.pin("PD2").unwrap();
+    let button = mcu.nets.add_driver(pd2);
+    mcu.nets.drive(button, Drive::Low, mcu.now());
+
+    assert_eq!(mcu.run(100), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.cycles, 100, "stopped in the middle of the poll loop");
+    mcu.nets.drive(button, Drive::High, mcu.now());
+
+    // The change at cycle 100 is first captured for a read in cycle 101.
+    // The next poll is at 102: skip (2 cycles), in (1), halt (2).
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cycles, 102 + 2 + 1 + 2);
+    assert_eq!(mcu.cpu.r[20], 0x04, "the other pins float and read as low");
+}
+
+#[test]
+fn input_pull_ups_and_short_circuits() {
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x0C).out(PORTD_IO, 16); // pull-ups on PD2 and PD3
+        p.nop().input(20, PIND_IO);
+        p.sbi(0x0A, 3); // DDRD: PD3 becomes an output driving high
+        p.halt();
+    });
+    let pd2 = mcu.pin("PD2").unwrap();
+    let pd3 = mcu.pin("PD3").unwrap();
+    // A switch to ground on PD2, closed, and another on PD3, open for now.
+    let switch2 = mcu.nets.add_driver(pd2);
+    let switch3 = mcu.nets.add_driver(pd3);
+    mcu.nets.drive(switch2, Drive::Low, mcu.now());
+
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.nets.level(pd2), Level::Low, "the switch wins over the pull-up");
+    assert_eq!(mcu.nets.level(pd3), Level::High);
+    assert_eq!(mcu.cpu.r[20], 0x08);
+
+    // Closing the switch on a pin that drives high is a short circuit.
+    mcu.nets.drive(switch3, Drive::Low, mcu.now());
+    assert_eq!(mcu.nets.level(pd3), Level::Conflict);
+}
+
+#[test]
+fn port_c_has_seven_pins() {
+    let mut mcu = build(|p| {
+        p.ldi(16, 0xFF).out(0x07, 16).out(0x08, 16); // DDRC, PORTC
+        p.nop().input(20, 0x06).input(21, 0x07).input(22, 0x08);
+        p.halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0x7F; 3]);
+}
+
+#[test]
+fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
+    for (addr, value, what) in [
+        (0x55, 0x10, "the global pull-up disable (PUD)"),
+        (0x55, 0x02, "moving the interrupt vectors (IVSEL)"),
+        (0x61, 0x03, "changing the clock prescaler (CLKPR)"),
+    ] {
+        let mut mcu = build(|p| {
+            p.ldi(16, value).sts(addr, 16);
+        });
+        assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what }));
+    }
+    // The values that leave things as they are go through.
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x01).sts(0x55, 16); // MCUCR: IVCE alone
+        p.ldi(16, 0x80).sts(0x61, 16).ldi(16, 0).sts(0x61, 16); // CLKPR: division by 1
+        p.halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
 }

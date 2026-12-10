@@ -1,13 +1,15 @@
 //! ATmega328P: memory map, interrupts and the top-level machine.
 //!
-//! Modelled peripherals: Timer/Counter0 and the sleep-mode register. Every
-//! access to any other I/O register behaves like plain memory and is
-//! recorded in [`Memory::accesses`].
+//! Modelled peripherals: the three I/O ports, Timer/Counter0 and the
+//! sleep-mode register. Every access to any other I/O register behaves like
+//! plain memory and is recorded in [`Memory::accesses`].
 
 use super::cpu::{Config, Cpu, flag};
+use super::gpio::Port;
 use super::timer0::Timer0;
 use super::{Bus, Cycles, Fault};
 use crate::loader::{LoadError, Segment};
+use crate::sim::net::{NetId, Nets};
 use crate::sim::{Clock, EventId, Scheduler, Time};
 
 /// Flash size in 16-bit words (32 KiB).
@@ -21,6 +23,16 @@ pub const RAM_END: u16 = 0x08FF;
 pub const SMCR: u16 = 0x53;
 const SMCR_SE: u8 = 1 << 0;
 const SMCR_MODE: u8 = 0b1110;
+
+/// MCU control register. Two of its bits change behaviour that is modelled
+/// as fixed, so setting them is a fault.
+const MCUCR: u16 = 0x55;
+const MCUCR_IVSEL: u8 = 1 << 1;
+const MCUCR_PUD: u8 = 1 << 4;
+
+/// Clock prescaler register.
+const CLKPR: u16 = 0x61;
+const CLKPR_CLKPCE: u8 = 1 << 7;
 
 /// Extra cycles between an interrupt and its handler when it wakes the CPU.
 const WAKE_UP_CYCLES: u64 = 4;
@@ -87,12 +99,41 @@ impl Memory {
 struct InstructionBus<'a> {
     mem: &'a mut Memory,
     timer0: &'a mut Timer0,
+    ports: &'a mut [Port; 3],
+    nets: &'a mut Nets,
+    clock: &'a Clock,
     smcr: &'a mut u8,
     /// Cycle at which the instruction started.
     start: u64,
     /// A peripheral register was written, so interrupt state and wake-up
     /// times must be worked out again.
     peripherals_changed: &'a mut bool,
+}
+
+impl InstructionBus<'_> {
+    /// When the input synchroniser captured the pins for a read in `cycle`:
+    /// half a clock period before the cycle starts. This is why a pin read
+    /// by the instruction right after the one that changed it still shows
+    /// the old level.
+    fn pin_sample_time(&self, cycle: u64) -> Time {
+        let end = self.clock.time_of_edge(cycle);
+        let start = self.clock.time_of_edge(cycle.saturating_sub(1));
+        Time::from_ps((start.as_ps() + end.as_ps()) / 2)
+    }
+
+    /// Writes that would change behaviour the model treats as fixed.
+    fn check_unmodelled_write(addr: u16, value: u8) -> Result<(), Fault> {
+        match addr {
+            MCUCR if value & MCUCR_PUD != 0 => Err(Fault::Unmodelled { what: "the global pull-up disable (PUD)" }),
+            MCUCR if value & MCUCR_IVSEL != 0 => {
+                Err(Fault::Unmodelled { what: "moving the interrupt vectors (IVSEL)" })
+            }
+            CLKPR if value & !CLKPR_CLKPCE != 0 => {
+                Err(Fault::Unmodelled { what: "changing the clock prescaler (CLKPR)" })
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Bus for InstructionBus<'_> {
@@ -107,6 +148,9 @@ impl Bus for InstructionBus<'_> {
         }
         if addr == SMCR {
             return Ok(*self.smcr);
+        }
+        if let Some(port) = self.ports.iter().find(|port| port.owns(addr)) {
+            return Ok(port.read(addr, self.nets, self.pin_sample_time(cycle)));
         }
         let index = Memory::check(addr)?;
         self.mem.log(AccessKind::Read, addr, cycle);
@@ -123,6 +167,11 @@ impl Bus for InstructionBus<'_> {
             *self.smcr = value & (SMCR_SE | SMCR_MODE);
             return Ok(());
         }
+        if let Some(port) = self.ports.iter_mut().find(|port| port.owns(addr)) {
+            port.write(addr, value, self.nets, self.clock.time_of_edge(cycle + 1));
+            return Ok(());
+        }
+        Self::check_unmodelled_write(addr, value)?;
         let index = Memory::check(addr)?;
         self.mem.data[index] = value;
         self.mem.log(AccessKind::Write, addr, cycle);
@@ -134,6 +183,10 @@ impl Bus for InstructionBus<'_> {
         if Timer0::owns(addr) {
             *self.peripherals_changed = true;
             return self.timer0.write_bit(addr, bit, value, cycle + 1);
+        }
+        if let Some(port) = self.ports.iter_mut().find(|port| port.owns(addr)) {
+            port.write_bit(addr, bit, value, self.nets, self.clock.time_of_edge(cycle + 1));
+            return Ok(());
         }
         let index = Memory::check(addr)?;
         if value {
@@ -176,6 +229,12 @@ pub struct Mcu {
     pub cpu: Cpu,
     pub mem: Memory,
     pub timer0: Timer0,
+    /// The nets of the board. Each port pin has its own net, named like
+    /// `PB5`; external hardware attaches drivers to those.
+    // TODO: nets belong to a board, not to one chip. Move them out when
+    // there is a board to hold them.
+    pub nets: Nets,
+    ports: [Port; 3],
     /// CPU clock cycles since reset.
     pub cycles: u64,
     clock: Clock,
@@ -195,10 +254,18 @@ impl Mcu {
     /// frequency after any division the fuses select.
     pub fn new(clock_hz: u64) -> Self {
         let config = Config { pc_mask: FLASH_WORDS as u32 - 1, sp_reset: RAM_END };
+        let mut nets = Nets::new();
+        let ports = [
+            Port::new(&mut nets, 'B', 0x23, 0xFF),
+            Port::new(&mut nets, 'C', 0x26, 0x7F), // PC6 is the reset pin; there is no PC7
+            Port::new(&mut nets, 'D', 0x29, 0xFF),
+        ];
         Mcu {
             cpu: Cpu::new(config),
             mem: Memory::new(),
             timer0: Timer0::new(),
+            nets,
+            ports,
             cycles: 0,
             clock: Clock::new(clock_hz),
             scheduler: Scheduler::new(),
@@ -230,6 +297,14 @@ impl Mcu {
             self.load_flash(segment.addr, &segment.data)?;
         }
         Ok(())
+    }
+
+    /// The net of a port pin, by name: `"PB5"`, `"PD2"`.
+    pub fn pin(&self, name: &str) -> Option<NetId> {
+        let &[b'P', letter @ b'B'..=b'D', bit @ b'0'..=b'7'] = name.as_bytes() else {
+            return None;
+        };
+        Some(self.ports[usize::from(letter - b'B')].net(bit - b'0'))
     }
 
     /// The current simulation time.
@@ -284,6 +359,9 @@ impl Mcu {
             let mut bus = InstructionBus {
                 mem: &mut self.mem,
                 timer0: &mut self.timer0,
+                ports: &mut self.ports,
+                nets: &mut self.nets,
+                clock: &self.clock,
                 smcr: &mut self.smcr,
                 start: self.cycles,
                 peripherals_changed: &mut changed,
@@ -304,6 +382,9 @@ impl Mcu {
         let mut bus = InstructionBus {
             mem: &mut self.mem,
             timer0: &mut self.timer0,
+            ports: &mut self.ports,
+            nets: &mut self.nets,
+            clock: &self.clock,
             smcr: &mut self.smcr,
             start: self.cycles,
             peripherals_changed: &mut changed,

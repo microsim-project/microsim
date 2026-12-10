@@ -4,6 +4,7 @@ use std::fmt;
 
 pub mod atmega328p;
 pub mod cpu;
+pub mod gpio;
 pub mod timer0;
 
 #[cfg(test)]
