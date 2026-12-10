@@ -10,7 +10,7 @@
 //! disable bit (writing it is a fault in the chip model).
 
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::task::Cx;
+use crate::sim::Cx;
 use crate::sim::Time;
 
 pub struct Port {

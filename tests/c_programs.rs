@@ -124,7 +124,7 @@ fn blink_waveform_is_valid_vcd() {
     let mut mcu = load("blink-sleep.elf");
     mcu.run_until(Time::from_secs(3)).unwrap();
     let mut vcd = String::new();
-    microsim::vcd::write(&mut vcd, &mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
+    microsim::vcd::write(&mut vcd, mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
     let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
     let expected_start = format!(
         "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\

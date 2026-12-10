@@ -62,6 +62,9 @@ struct Net {
     watched: bool,
     /// Every level the net has had, with the time it started. Never empty.
     history: Vec<(Time, Level)>,
+    /// How often the level has changed, counting changes that cancel out
+    /// within one instant and so leave no trace in the history.
+    changes: u64,
 }
 
 fn resolve(drives: &[Drive]) -> Level {
@@ -96,7 +99,7 @@ impl Nets {
     /// Add a net. It floats until something drives it.
     pub fn add(&mut self, name: impl Into<String>) -> NetId {
         let id = NetId(self.nets.len() as u32);
-        self.nets.push(Net { name: name.into(), drives: Vec::new(), watched: false, history: vec![(Time::ZERO, Level::Floating)] });
+        self.nets.push(Net { name: name.into(), drives: Vec::new(), watched: false, history: vec![(Time::ZERO, Level::Floating)], changes: 0 });
         id
     }
 
@@ -122,6 +125,7 @@ impl Nets {
         if level == last_level {
             return;
         }
+        net.changes += 1;
         if net.watched {
             self.changed.push_back(net_id);
         }
@@ -148,6 +152,12 @@ impl Nets {
     /// reported more than once; look at its history for what happened.
     pub fn take_change(&mut self) -> Option<NetId> {
         self.changed.pop_front()
+    }
+
+    /// How often the net's level has changed. Comparing two values tells
+    /// whether anything happened on the net in between.
+    pub fn changes(&self, net: NetId) -> u64 {
+        self.nets[net.0 as usize].changes
     }
 
     pub fn name(&self, net: NetId) -> &str {

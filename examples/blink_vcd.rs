@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let led = mcu.pin("PB5").expect("PB5 exists");
     let mut vcd = String::new();
-    microsim::vcd::write(&mut vcd, &mcu.nets(), &[led], mcu.now())?;
+    microsim::vcd::write(&mut vcd, mcu.nets(), &[led], mcu.now())?;
     std::fs::write(&output, vcd)?;
 
     println!("simulated {} ({} CPU cycles)", mcu.now(), mcu.cycles);

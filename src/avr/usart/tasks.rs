@@ -2,123 +2,109 @@
 //!
 //! Each engine is a loop that reads like the description of what it does.
 //! Where it is in the frame is the position in the code, not a field.
-
-use std::cell::RefCell;
-use std::rc::Rc;
+//!
+//! The tasks share the registers with the bus side below. A register write
+//! raises a signal; the tasks do the rest on their own, at the clock edges
+//! they wait for.
 
 use super::{Regs, Usart, write_register};
 use crate::avr::Fault;
-use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::task::{Cx, Handle, Signal, Tasks};
+use crate::sim::net::{Drive, DriverId, Level, NetId};
+use crate::sim::{ClockId, Cx, DeviceId, Signal, Sim, State, TaskCx};
 
-async fn transmit(p: Handle<Regs>, txd: DriverId) {
+async fn transmit(cx: TaskCx, mut regs: State<Regs>, written: Signal, clock: ClockId, txd: DriverId) {
     loop {
         // Wait for a byte, then for the next tick of the bit clock.
-        while p.with(|regs| regs.tx_buffer.is_none()) {
-            p.signal(Signal::Write).await;
+        while regs.get(|regs| regs.tx_buffer.is_none()) {
+            written.wait().await;
         }
-        p.until(p.with(|regs| regs.bit_tick_after(regs.tx_written_at))).await;
+        cx.until_edge(clock, regs.get(|regs| regs.bit_tick_after(regs.tx_written_at))).await;
 
         // Send frames back to back for as long as bytes keep coming.
-        while p.with(|regs| regs.tx_buffer.is_some()) {
-            let now = p.now();
-            let byte = p.with(|regs| regs.take_tx_byte(now));
-            p.drive(txd, Drive::Low);
-            next_bit(&p).await;
-            for bit in 0..8 {
-                p.drive(txd, if byte >> bit & 1 != 0 { Drive::High } else { Drive::Low });
-                next_bit(&p).await;
+        while regs.get(|regs| regs.tx_buffer.is_some()) {
+            let now = cx.edge(clock);
+            let byte = regs.with(|regs| regs.take_tx_byte(now));
+            let bit = regs.get(Regs::bit_cycles);
+            cx.drive(txd, Drive::Low);
+            cx.edges(clock, bit).await;
+            for index in 0..8 {
+                cx.drive(txd, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
+                cx.edges(clock, bit).await;
             }
-            p.drive(txd, Drive::High);
-            next_bit(&p).await;
+            cx.drive(txd, Drive::High);
+            cx.edges(clock, bit).await;
         }
-        let now = p.now();
-        p.with(|regs| regs.transmit_complete(now));
+        let now = cx.edge(clock);
+        regs.with(|regs| regs.transmit_complete(now));
     }
 }
 
-/// Wait one bit time.
-async fn next_bit(p: &Handle<Regs>) {
-    p.until(p.now() + p.with(|regs| regs.bit_cycles())).await;
-}
-
-async fn receive(p: Handle<Regs>, rxd: NetId) {
+async fn receive(cx: TaskCx, mut regs: State<Regs>, clock: ClockId, rxd: NetId) {
     loop {
         // Wait for a falling edge while enabled.
-        p.signal(Signal::Net).await;
-        let falling = p.board(|regs, nets, _| regs.rx_enabled() && nets.level(rxd) == Level::Low);
-        if !falling {
+        cx.changed(rxd).await;
+        if !regs.get(Regs::rx_enabled) || cx.level(rxd) != Level::Low {
             continue;
         }
-        let first_sample = p.board(|regs, nets, clock| regs.first_sample(nets, clock, rxd));
+        let first_sample = cx.view(|view| regs.get(|regs| regs.first_sample(view.nets, view.clock(clock), rxd)));
 
         // A start bit that votes high was noise.
-        p.until(p.with(|regs| regs.bit_decided_at(first_sample, 0))).await;
-        if p.board(|regs, nets, clock| regs.vote(first_sample, 0, nets, clock, rxd)) {
+        cx.until_edge(clock, regs.get(|regs| regs.bit_decided_at(first_sample, 0))).await;
+        if cx.view(|view| regs.get(|regs| regs.vote(first_sample, 0, view.nets, view.clock(clock), rxd))) {
             continue;
         }
 
-        p.until(p.with(|regs| regs.bit_decided_at(first_sample, 9))).await;
-        let now = p.now();
-        p.board(|regs, nets, clock| {
-            let (byte, frame_error) = regs.frame(first_sample, nets, clock, rxd);
-            regs.receive(byte, frame_error, now);
-        });
+        cx.until_edge(clock, regs.get(|regs| regs.bit_decided_at(first_sample, 9))).await;
+        let now = cx.edge(clock);
+        let (byte, frame_error) =
+            cx.view(|view| regs.get(|regs| regs.frame(first_sample, view.nets, view.clock(clock), rxd)));
+        regs.with(|regs| regs.receive(byte, frame_error, now));
     }
 }
 
+/// The bus side: registers, and a signal for the tasks.
 pub struct AsyncUsart {
-    tasks: Tasks<Regs>,
+    regs: State<Regs>,
+    written: Signal,
     txd: DriverId,
 }
 
 impl AsyncUsart {
-    /// `nets` is the simulation's handle to its nets, which the tasks read.
-    pub fn new(txd: DriverId, rxd: NetId, nets: Rc<RefCell<Nets>>) -> Self {
-        let mut tasks = Tasks::new(Regs::default(), nets);
-        tasks.spawn(|p| transmit(p, txd));
-        tasks.spawn(|p| receive(p, rxd));
-        AsyncUsart { tasks, txd }
+    /// Start the two tasks as part of the chip `owner`, counting cycles of
+    /// `clock`.
+    pub fn new(sim: &mut Sim, owner: DeviceId, clock: ClockId, txd: DriverId, rxd: NetId) -> Self {
+        let regs = State::new(Regs::default());
+        let written = sim.signal();
+        sim.spawn_for(owner, |cx| transmit(cx, regs.clone(), written.clone(), clock, txd));
+        sim.spawn_for(owner, |cx| receive(cx, regs.clone(), clock, rxd));
+        AsyncUsart { regs, written, txd }
     }
 }
 
 impl Usart for AsyncUsart {
     fn read(&mut self, addr: u16, _: &mut Cx) -> u8 {
-        self.tasks.regs(|regs| regs.read(addr))
+        self.regs.with(|regs| regs.read(addr))
     }
 
     fn write(&mut self, addr: u16, value: u8, cx: &mut Cx) -> Result<(), Fault> {
-        self.tasks.regs(|regs| write_register(regs, addr, value, self.txd, cx))?;
-        self.tasks.run(cx, Some(Signal::Write));
+        self.regs.with(|regs| write_register(regs, addr, value, self.txd, cx))?;
+        self.written.raise();
         Ok(())
     }
 
-    fn run(&mut self, cx: &mut Cx) {
-        // A task that wakes may wait for a cycle that is already due.
-        while self.tasks.next_wake().is_some_and(|at| at <= cx.cycle) {
-            let due = self.tasks.next_wake().expect("checked above");
-            self.tasks.run(&mut Cx { cycle: due, nets: cx.nets, clock: cx.clock, effects: cx.effects }, None);
-        }
-    }
-
-    fn rx_changed(&mut self, cx: &mut Cx) {
-        self.tasks.run(cx, Some(Signal::Net));
-    }
-
     fn next_wake(&self, cycle: u64) -> Option<u64> {
-        let interrupt = self.tasks.regs(|regs| regs.next_interrupt_change(cycle));
-        [self.tasks.next_wake(), interrupt].into_iter().flatten().min()
+        self.regs.get(|regs| regs.next_interrupt_change(cycle))
     }
 
     fn interrupts(&self, cycle: u64) -> u32 {
-        self.tasks.regs(|regs| regs.interrupts(cycle))
+        self.regs.get(|regs| regs.interrupts(cycle))
     }
 
     fn acknowledge(&mut self, vector: u32) {
-        self.tasks.regs(|regs| regs.acknowledge(vector));
+        self.regs.with(|regs| regs.acknowledge(vector));
     }
 
     fn pins_taken(&self) -> (bool, bool) {
-        self.tasks.regs(|regs| (regs.tx_enabled(), regs.rx_enabled()))
+        self.regs.get(|regs| (regs.tx_enabled(), regs.rx_enabled()))
     }
 }

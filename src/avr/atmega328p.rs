@@ -18,12 +18,10 @@ use super::usart::tasks::AsyncUsart;
 use super::usart::{self, Usart};
 use super::{Bus, Cycles, Fault};
 use crate::loader::{LoadError, Segment};
-use std::cell::{Ref, RefMut};
 use std::ops::{Deref, DerefMut};
 
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::task::Cx;
-use crate::sim::{Activity, Clock, ClockId, Device, DeviceCx, DeviceId, Effect, Id, Reason, Sim, Time, Wakeable};
+use crate::sim::{Activity, Clock, ClockId, Cx, Device, DeviceCx, DeviceId, Effect, Id, Reason, Sim, Time, Wakeable};
 
 pub use crate::sim::Stop;
 
@@ -299,8 +297,7 @@ impl Chip {
     ) -> Result<T, Fault> {
         let mut effects = std::mem::take(&mut self.effects);
         let result = {
-            let nets = sim.nets();
-            let mut cx = Cx { cycle, nets: &nets, clock: sim.clock(self.clock), effects: &mut effects };
+            let mut cx = Cx { cycle, nets: sim.nets(), clock: sim.clock(self.clock), effects: &mut effects };
             let result = action(self, &mut cx);
             self.refresh(cycle, &mut cx);
             result
@@ -320,7 +317,8 @@ impl Wakeable for Chip {
         match reason {
             Reason::Edge => self.usart.run(&mut cx),
             Reason::Net(net) if net == self.rxd => self.usart.rx_changed(&mut cx),
-            Reason::Net(_) => {}
+            // Whatever happened, the peripherals are looked at below.
+            Reason::Net(_) | Reason::Tasks => {}
         }
         self.refresh(cycle, &mut cx);
     }
@@ -416,20 +414,33 @@ impl Mcu {
     /// CKDIV8 fuse is not programmed.
     pub fn add_to(sim: &mut Sim, source_hz: u64, usart_kind: UsartKind) -> Id<Mcu> {
         let clock = sim.add_clock(source_hz);
-        let (ports, rxd, txd) = {
-            let mut nets = sim.nets_mut();
-            let ports = [
-                Port::new(&mut nets, 'B', 0x23, 0xFF),
-                Port::new(&mut nets, 'C', 0x26, 0x7F), // PC6 is the reset pin; there is no PC7
-                Port::new(&mut nets, 'D', 0x29, 0xFF),
-            ];
-            let txd = nets.add_driver(ports[PORT_D].net(TXD_BIT));
-            let rxd = ports[PORT_D].net(RXD_BIT);
-            (ports, rxd, txd)
-        };
+        let nets = sim.nets_mut();
+        let ports = [
+            Port::new(nets, 'B', 0x23, 0xFF),
+            Port::new(nets, 'C', 0x26, 0x7F), // PC6 is the reset pin; there is no PC7
+            Port::new(nets, 'D', 0x29, 0xFF),
+        ];
+        let txd = nets.add_driver(ports[PORT_D].net(TXD_BIT));
+        let rxd = ports[PORT_D].net(RXD_BIT);
+        let id = sim.add_with(|sim, me| Self::build(sim, me, clock, source_hz, usart_kind, ports, txd, rxd));
+        sim.watch(rxd, id.device());
+        id
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        sim: &mut Sim,
+        me: DeviceId,
+        clock: ClockId,
+        source_hz: u64,
+        usart_kind: UsartKind,
+        ports: [Port; 3],
+        txd: DriverId,
+        rxd: NetId,
+    ) -> Mcu {
         let usart: Box<dyn Usart> = match usart_kind {
             UsartKind::StateMachine => Box::new(StateMachineUsart::new(txd, rxd)),
-            UsartKind::Async => Box::new(AsyncUsart::new(txd, rxd, sim.nets_handle())),
+            UsartKind::Async => Box::new(AsyncUsart::new(sim, me, clock, txd, rxd)),
         };
         let chip = Chip {
             mem: Memory::new(),
@@ -449,9 +460,7 @@ impl Mcu {
             effects: Vec::new(),
         };
         let config = Config { pc_mask: FLASH_WORDS as u32 - 1, sp_reset: RAM_END };
-        let id = sim.add(Mcu { cpu: Cpu::new(config), chip, cycles: 0, idle_period: 1 });
-        sim.watch(rxd, id.device());
-        id
+        Mcu { cpu: Cpu::new(config), chip, cycles: 0, idle_period: 1 }
     }
 
     /// Write bytes into flash at a byte address.
@@ -605,11 +614,11 @@ impl Standalone {
         Standalone { sim, id }
     }
 
-    pub fn nets(&self) -> Ref<'_, Nets> {
+    pub fn nets(&self) -> &Nets {
         self.sim.nets()
     }
 
-    pub fn nets_mut(&self) -> RefMut<'_, Nets> {
+    pub fn nets_mut(&mut self) -> &mut Nets {
         self.sim.nets_mut()
     }
 

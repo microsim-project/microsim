@@ -44,7 +44,7 @@ use std::collections::VecDeque;
 use super::Fault;
 use crate::sim::Clock;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::task::Cx;
+use crate::sim::Cx;
 
 pub mod state_machine;
 pub mod tasks;
@@ -94,10 +94,11 @@ pub trait Usart {
     fn read(&mut self, addr: u16, cx: &mut Cx) -> u8;
     /// Write a register; the new value takes effect at `cx.cycle`.
     fn write(&mut self, addr: u16, value: u8, cx: &mut Cx) -> Result<(), Fault>;
-    /// Do everything that is due at or before `cx.cycle`.
-    fn run(&mut self, cx: &mut Cx);
-    /// The RXD net changed.
-    fn rx_changed(&mut self, cx: &mut Cx);
+    /// Do everything that is due at or before `cx.cycle`. Only a version
+    /// that the chip has to drive needs this; tasks run by themselves.
+    fn run(&mut self, _cx: &mut Cx) {}
+    /// The RXD net changed. Likewise.
+    fn rx_changed(&mut self, _cx: &mut Cx) {}
     /// The next cycle at which `run` has something to do or the interrupt
     /// requests change.
     fn next_wake(&self, cycle: u64) -> Option<u64>;

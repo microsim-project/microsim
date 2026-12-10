@@ -6,7 +6,7 @@
 use super::{Regs, Usart, write_register};
 use crate::avr::Fault;
 use crate::sim::net::{Drive, DriverId, Level, NetId};
-use crate::sim::task::Cx;
+use crate::sim::Cx;
 
 enum Tx {
     /// Nothing in the shifter. A byte in the buffer starts at the next tick

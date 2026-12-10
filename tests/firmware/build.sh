@@ -21,3 +21,6 @@ avr-gcc -mmcu=atmega328p -nostartfiles -nostdlib -o instr.elf instr.S
 # Timer interrupt firmware, idling in a busy loop and in sleep mode.
 avr-gcc -mmcu=atmega328p -Os -Wall -Wextra -o blink.elf blink.c
 avr-gcc -mmcu=atmega328p -Os -Wall -Wextra -DUSE_SLEEP -o blink-sleep.elf blink.c
+
+# Serial echo, interrupt driven.
+avr-gcc -mmcu=atmega328p -Os -Wall -Wextra -o echo.elf echo.c

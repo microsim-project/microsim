@@ -3,6 +3,7 @@
 //! The library does no I/O and never looks at the wall clock.
 
 pub mod avr;
+pub mod devices;
 pub mod fault;
 pub mod loader;
 pub mod sim;

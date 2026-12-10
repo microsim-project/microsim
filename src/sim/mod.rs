@@ -10,7 +10,8 @@ pub mod root;
 mod scheduler;
 pub mod task;
 
-pub use root::{Activity, ClockId, Device, DeviceCx, DeviceId, Effect, Id, Reason, Sim, Stop, Wakeable};
+pub use root::{Activity, ClockId, Cx, Device, DeviceCx, DeviceId, Effect, Id, Reason, Sim, Stop, Wakeable};
+pub use task::{Signal, State, Task, TaskCx, TaskId, View};
 pub use scheduler::{EventId, Scheduler};
 
 const PS_PER_SECOND: u128 = 1_000_000_000_000;
