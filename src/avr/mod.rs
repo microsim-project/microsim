@@ -4,6 +4,7 @@ use std::fmt;
 
 pub mod atmega328p;
 pub mod cpu;
+pub mod timer0;
 
 #[cfg(test)]
 mod asm;
@@ -23,17 +24,25 @@ pub trait Bus {
     fn fetch(&mut self, word_addr: u32) -> Result<u16, Fault>;
 
     /// Read one byte of data memory.
-    fn read(&mut self, addr: u16) -> Result<u8, Fault>;
+    ///
+    /// `cycle` says in which cycle of the instruction the access happens,
+    /// counting from zero. A read sees the state during that cycle. A write
+    /// takes effect at the clock edge that ends it.
+    fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Fault>;
 
     /// Write one byte of data memory.
-    fn write(&mut self, addr: u16, value: u8) -> Result<(), Fault>;
+    fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Fault>;
 
     /// Change a single bit of an I/O register, as SBI and CBI do.
     ///
     /// This is separate from `write` because on this chip family SBI and CBI
     /// affect only the addressed bit. A read-modify-write of the whole byte
     /// would wrongly clear other flags that clear when written with 1.
-    fn write_bit(&mut self, addr: u16, bit: u8, value: bool) -> Result<(), Fault>;
+    fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Fault>;
+
+    /// The CPU executed SLEEP. Returns whether it should actually stop,
+    /// which depends on the chip's sleep-enable bit.
+    fn sleep(&mut self) -> Result<bool, Fault>;
 }
 
 /// A condition the emulator refuses to guess its way past.
@@ -43,6 +52,9 @@ pub enum Fault {
     InvalidOpcode { pc: u32, opcode: u16 },
     /// A real instruction that the emulator does not model yet.
     Unsupported { pc: u32, what: &'static str },
+    /// Firmware asked a peripheral for something the emulator does not model
+    /// yet. Stopping is better than carrying on with wrong behaviour.
+    Unmodelled { what: &'static str },
     /// A data access outside implemented memory.
     BadDataAddress { addr: u16 },
     /// A program memory access outside flash.
@@ -58,6 +70,7 @@ impl fmt::Display for Fault {
             Fault::Unsupported { pc, what } => {
                 write!(f, "{what} at word address {pc:#06x} is not modelled yet")
             }
+            Fault::Unmodelled { what } => write!(f, "{what} is not modelled yet"),
             Fault::BadDataAddress { addr } => {
                 write!(f, "data access outside memory at {addr:#06x}")
             }

@@ -4,3 +4,4 @@
 
 pub mod avr;
 pub mod loader;
+pub mod sim;

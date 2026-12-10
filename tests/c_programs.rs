@@ -21,7 +21,7 @@ fn run_arith(name: &str) -> u64 {
     let expected = std::fs::read(format!("{dir}/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
-    let mut mcu = Mcu::new();
+    let mut mcu = Mcu::new(16_000_000);
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let stop = mcu.run(2_000_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
@@ -48,4 +48,61 @@ fn arith_optimised_for_size() {
 #[test]
 fn arith_optimised_for_speed() {
     run_arith("arith-O2.elf");
+}
+
+// ---- timer interrupts ----
+
+use microsim::avr::atmega328p::AccessKind;
+use microsim::sim::Time;
+
+const PORTB: u16 = 0x25;
+const OVERFLOW_CYCLES: u64 = 256 * 1024;
+const TOGGLE_CYCLES: u64 = 61 * OVERFLOW_CYCLES;
+
+/// Run `blink.c` for five simulated seconds and return the cycle of every
+/// write to PORTB. PORTB has no model yet, so the writes show up in the log
+/// of unmodelled accesses.
+fn run_blink(name: &str) -> Vec<u64> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
+    let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
+    let mut mcu = Mcu::new(16_000_000);
+    mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
+    assert_eq!(mcu.run_until(Time::from_secs(5)), Ok(Stop::CycleLimit));
+    assert!(mcu.now() >= Time::from_secs(5));
+
+    let writes: Vec<_> =
+        mcu.mem.accesses.iter().filter(|a| a.addr == PORTB && a.kind == AccessKind::Write).collect();
+    assert_eq!(writes.len(), 5, "{name}: five toggles in five seconds");
+    for (i, write) in writes.iter().enumerate() {
+        assert_eq!(write.value, if i % 2 == 0 { 0x20 } else { 0x00 }, "{name}: toggle {i}");
+    }
+
+    // How long after its overflow each toggle happens: interrupt latency
+    // plus the handler's instructions up to the write.
+    let delays: Vec<u64> = writes.iter().map(|w| w.cycle % OVERFLOW_CYCLES).collect();
+    for (i, write) in writes.iter().enumerate() {
+        assert_eq!(write.cycle / OVERFLOW_CYCLES, 61 * (i as u64 + 1), "{name}: toggle {i} overflow count");
+    }
+    // 15990784 cycles of 62.5 ns.
+    assert_eq!(mcu.time_of_cycle(TOGGLE_CYCLES), Time::from_ps(999_424_000_000));
+    delays
+}
+
+/// Asleep, the CPU takes the interrupt as soon as it is visible, so every
+/// toggle is exactly 61 overflows after the previous one.
+#[test]
+fn blink_in_sleep_mode_toggles_at_exact_intervals() {
+    // Visible 1 cycle after the overflow, 4 to wake, 4 to enter, 3 for the
+    // vector's jump, then 22 cycles of handler before the cycle of the write.
+    assert_eq!(run_blink("blink-sleep.elf"), [1 + 4 + 4 + 3 + 22; 5]);
+}
+
+/// With a busy idle loop the interrupt has to wait for the loop's two-cycle
+/// jump to finish, which costs zero or one cycle. The handler's toggling
+/// path is an odd number of cycles longer than its usual path, so each
+/// toggle shifts the loop's phase and the latency alternates.
+#[test]
+fn blink_with_a_busy_loop_shows_one_cycle_of_interrupt_jitter() {
+    // As above without the 4 wake-up cycles, plus the wait for the loop.
+    assert_eq!(run_blink("blink.elf"), [30, 31, 30, 31, 30]);
 }

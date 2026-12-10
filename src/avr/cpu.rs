@@ -26,6 +26,8 @@ pub const SPL: u16 = 0x5D;
 pub const SPH: u16 = 0x5E;
 pub const SREG: u16 = 0x5F;
 
+const RETI: u16 = 0x9518;
+
 /// Offset between an I/O address (as used by IN/OUT/SBI/CBI) and data space.
 const IO_BASE: u16 = 0x20;
 
@@ -56,12 +58,28 @@ pub struct Cpu {
     pub sp: u16,
     /// Program counter, as a word address.
     pub pc: u32,
+    /// Set by SLEEP. The chip decides what wakes the CPU.
+    pub sleeping: bool,
+    /// The instruction just executed enabled interrupts or was RETI. The
+    /// datasheet guarantees one more instruction runs before any interrupt.
+    irq_delay: bool,
+    /// Which cycle of the current instruction its data accesses fall in.
+    access_cycle: Cycles,
     config: Config,
 }
 
 impl Cpu {
     pub fn new(config: Config) -> Self {
-        Cpu { r: [0; 32], sreg: 0, sp: config.sp_reset, pc: 0, config }
+        Cpu {
+            r: [0; 32],
+            sreg: 0,
+            sp: config.sp_reset,
+            pc: 0,
+            sleeping: false,
+            irq_delay: false,
+            access_cycle: 1,
+            config,
+        }
     }
 
     pub fn reset(&mut self) {
@@ -80,11 +98,32 @@ impl Cpu {
         let at = self.pc;
         let op = bus.fetch(at)?;
         self.pc = (at + 1) & self.config.pc_mask;
+        // Loads and stores take two cycles and touch memory in the second.
+        // The one-cycle I/O instructions override this.
+        self.access_cycle = 1;
+        let interrupts_were_enabled = self.flag(flag::I);
         let result = self.exec(bus, op, at);
         if result.is_err() {
             self.pc = at;
         }
+        self.irq_delay = (self.flag(flag::I) && !interrupts_were_enabled) || op == RETI;
         result
+    }
+
+    /// Whether an interrupt may be taken before the next instruction.
+    pub fn can_interrupt(&self) -> bool {
+        self.flag(flag::I) && !self.irq_delay
+    }
+
+    /// Enter an interrupt handler: push the return address, disable
+    /// interrupts and jump to the vector. Returns the cycles taken.
+    pub fn interrupt<B: Bus>(&mut self, bus: &mut B, vector_addr: u32) -> Result<Cycles, Fault> {
+        self.access_cycle = 1;
+        self.push_pc(bus)?;
+        self.sreg &= !flag::I;
+        self.pc = vector_addr & self.config.pc_mask;
+        self.sleeping = false;
+        Ok(4)
     }
 
     fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, Fault> {
@@ -221,6 +260,7 @@ impl Cpu {
             0x9 => self.exec_9(bus, op, at),
             0xB => {
                 let addr = IO_BASE + (((op >> 5) & 0x30) | (op & 0x0F));
+                self.access_cycle = 0;
                 if op & 0x0800 != 0 {
                     self.write(bus, addr, self.r[d])?; // OUT
                 } else {
@@ -411,7 +451,7 @@ impl Cpu {
                         self.pc = self.pop_pc(bus)?;
                         Ok(4)
                     }
-                    0x9518 => {
+                    RETI => {
                         // RETI
                         self.pc = self.pop_pc(bus)?;
                         self.sreg |= flag::I;
@@ -425,7 +465,11 @@ impl Cpu {
                     // WDR. Correct only while the watchdog is disabled, which
                     // is the reset state. Revisit when the watchdog is modelled.
                     0x95A8 => Ok(1),
-                    0x9588 => Err(unsupported("SLEEP")),
+                    0x9588 => {
+                        // SLEEP. Without the sleep-enable bit it is a no-op.
+                        self.sleeping = bus.sleep()?;
+                        Ok(1)
+                    }
                     0x9598 => Err(unsupported("BREAK")),
                     0x95E8 => Err(unsupported("SPM")),
                     _ => Err(invalid),
@@ -482,21 +526,21 @@ impl Cpu {
                 match (op >> 8) & 3 {
                     0 => {
                         // CBI
-                        bus.write_bit(addr, bit, false)?;
+                        bus.write_bit(addr, bit, false, 1)?;
                         Ok(2)
                     }
                     2 => {
                         // SBI
-                        bus.write_bit(addr, bit, true)?;
+                        bus.write_bit(addr, bit, true, 1)?;
                         Ok(2)
                     }
                     1 => {
                         // SBIC
-                        if bus.read(addr)? & (1 << bit) == 0 { self.skip(bus) } else { Ok(1) }
+                        if bus.read(addr, 0)? & (1 << bit) == 0 { self.skip(bus) } else { Ok(1) }
                     }
                     _ => {
                         // SBIS
-                        if bus.read(addr)? & (1 << bit) != 0 { self.skip(bus) } else { Ok(1) }
+                        if bus.read(addr, 0)? & (1 << bit) != 0 { self.skip(bus) } else { Ok(1) }
                     }
                 }
             }
@@ -604,7 +648,7 @@ impl Cpu {
             SPL => Ok(self.sp as u8),
             SPH => Ok((self.sp >> 8) as u8),
             SREG => Ok(self.sreg),
-            _ => bus.read(addr),
+            _ => bus.read(addr, self.access_cycle),
         }
     }
 
@@ -615,7 +659,7 @@ impl Cpu {
             SPL => self.sp = (self.sp & 0xFF00) | u16::from(value),
             SPH => self.sp = (self.sp & 0x00FF) | (u16::from(value) << 8),
             SREG => self.sreg = value,
-            _ => return bus.write(addr, value),
+            _ => return bus.write(addr, value, self.access_cycle),
         }
         Ok(())
     }

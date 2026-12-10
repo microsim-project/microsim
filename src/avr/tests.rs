@@ -9,7 +9,7 @@ use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::Fault;
 
 fn mcu_with(words: &[u16]) -> Mcu {
-    let mut mcu = Mcu::new();
+    let mut mcu = Mcu::new(16_000_000);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     mcu.load_flash(0, &bytes).unwrap();
     mcu
@@ -521,13 +521,14 @@ fn movw_copies_register_pairs() {
 #[test]
 fn unmodelled_io_behaves_like_memory_and_is_logged() {
     let mut mcu = build(|p| {
-        p.sbi(0x04, 5); // DDRB bit 5: cycles 0..2
-        p.ldi(16, 0x03).out(0x05, 16); // PORTB: write at cycle 3
-        p.sbi(0x05, 5).cbi(0x05, 0); // cycles 4 and 6
+        // Two-cycle instructions access the register in their second cycle.
+        p.sbi(0x04, 5); // DDRB bit 5: cycles 0..2, write in cycle 1
+        p.ldi(16, 0x03).out(0x05, 16); // PORTB: write in cycle 3
+        p.sbi(0x05, 5).cbi(0x05, 0); // start at 4 and 6, write in 5 and 7
         p.sbic(0x05, 5).nop(); // cycle 8, not skipped
         p.sbis(0x05, 5).nop(); // cycle 10, skipped
         p.input(17, 0x05); // cycle 12
-        p.sts(0x00C6, 17); // UDR0 in extended I/O: cycle 13
+        p.sts(0x00C6, 17); // UDR0 in extended I/O: starts at 13, write in 14
         p.halt();
     });
     run_to_halt(&mut mcu);
@@ -537,14 +538,14 @@ fn unmodelled_io_behaves_like_memory_and_is_logged() {
     assert_eq!(
         mcu.mem.accesses,
         [
-            write(0, 0x24, 0x20),
+            write(1, 0x24, 0x20),
             write(3, 0x25, 0x03),
-            write(4, 0x25, 0x23),
-            write(6, 0x25, 0x22),
+            write(5, 0x25, 0x23),
+            write(7, 0x25, 0x22),
             read(8, 0x25, 0x22),
             read(10, 0x25, 0x22),
             read(12, 0x25, 0x22),
-            write(13, 0xC6, 0x22),
+            write(14, 0xC6, 0x22),
         ]
     );
 }
@@ -565,7 +566,7 @@ fn faults_stop_execution_at_the_faulting_instruction() {
     }
 
     // Real instructions that are not modelled yet.
-    for (opcode, what) in [(0x9588, "SLEEP"), (0x9598, "BREAK"), (0x95E8, "SPM")] {
+    for (opcode, what) in [(0x9598, "BREAK"), (0x95E8, "SPM")] {
         assert_eq!(mcu_with(&[opcode]).step(), Err(Fault::Unsupported { pc: 0, what }));
     }
 
@@ -591,4 +592,214 @@ fn run_stops_at_the_cycle_limit() {
     });
     assert_eq!(mcu.run(30), Ok(Stop::CycleLimit));
     assert_eq!(mcu.cycles, 30);
+}
+
+// ---- interrupts, Timer0 and sleep ----
+//
+// The expected cycle numbers below are worked out by hand from the timing
+// rules stated in timer0.rs. They check that the machine applies those rules
+// consistently, not that the rules match silicon.
+
+const TCCR0B_IO: u16 = 0x25;
+const TIFR0_IO: u16 = 0x15;
+const TCNT0_IO: u16 = 0x26;
+const SMCR_IO: u16 = 0x33;
+const TIMSK0_ADDR: u16 = 0x6E;
+const VECTOR_COMPA: u16 = 14 * 2;
+const VECTOR_OVF: u16 = 16 * 2;
+
+/// A program with interrupt vectors. `handlers` gives the code for the
+/// Timer0 compare-A and overflow handlers; `main` starts right after them.
+/// Unused vectors stay erased, so a stray interrupt faults.
+fn build_with_vectors(compa: fn(&mut Asm), ovf: fn(&mut Asm), main: fn(&mut Asm)) -> Mcu {
+    build(|p| {
+        p.jmp(0x40);
+        while p.here() < VECTOR_COMPA {
+            p.word(0xFFFF);
+        }
+        p.jmp(0x30); // compare-A handler
+        while p.here() < VECTOR_OVF {
+            p.word(0xFFFF);
+        }
+        p.jmp(0x38); // overflow handler
+        for (addr, code) in [(0x30, compa), (0x38, ovf), (0x40, main)] {
+            while p.here() < addr {
+                p.word(0xFFFF);
+            }
+            code(p);
+            assert!(p.here() <= addr + 8 || addr == 0x40, "handler too long");
+        }
+    })
+}
+
+fn no_handler(_: &mut Asm) {}
+
+fn step_until_pc(mcu: &mut Mcu, pc: u16) {
+    for _ in 0..100_000 {
+        mcu.step().unwrap();
+        if mcu.cpu.pc == u32::from(pc) {
+            return;
+        }
+    }
+    panic!("never reached {pc:#x}");
+}
+
+#[test]
+fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
+    let mut mcu = build_with_vectors(
+        no_handler,
+        |p| {
+            p.inc(20).reti();
+        },
+        |p| {
+            p.ldi(16, 1); // 3..4
+            p.out(TCCR0B_IO, 16); // 4..5: the timer runs from edge 5, so TCNT0 = cycle - 5
+            p.sts(TIMSK0_ADDR, 16); // 5..7: overflow interrupt enabled
+            p.sei(); // 7..8
+            p.halt(); // 8..10, 10..12, ...: instruction boundaries on even cycles
+        },
+    );
+    // The counter reaches 0xFF at cycle 260 and wraps at edge 261, raising
+    // the flag. The interrupt logic sees it from 262, which is a boundary of
+    // the idle loop. Entering the handler takes 4 cycles.
+    step_until_pc(&mut mcu, VECTOR_OVF);
+    assert_eq!(mcu.cycles, 266);
+    assert_eq!(mcu.cpu.sp, RAM_END - 2);
+    assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
+    assert_eq!(mcu.timer0.read(0x35, mcu.cycles) & 1, 0, "taking the vector clears the flag");
+
+    // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The
+    // next overflow is at 261 + 256 = 517, taken at boundary 518.
+    step_until_pc(&mut mcu, VECTOR_OVF);
+    assert_eq!(mcu.cycles, 522);
+    assert_eq!(mcu.cpu.r[20], 1);
+
+    // From here it repeats every 256 cycles. The run ends just as the
+    // handler is entered for the 1002nd time, before its increment.
+    assert_eq!(mcu.run(256 * 1000), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.cycles, 522 + 256 * 1000);
+    assert_eq!(mcu.cpu.pc, u32::from(VECTOR_OVF));
+    assert_eq!(mcu.cpu.r[20], (1 + 1000) as u8);
+}
+
+#[test]
+fn one_instruction_runs_after_sei_and_after_reti() {
+    let mut mcu = build_with_vectors(
+        |p| {
+            p.inc(20).reti();
+        },
+        |p| {
+            // Record r21 the first time only.
+            p.sbrs(25, 0).mov(23, 21).ldi(25, 1).reti();
+        },
+        |p| {
+            p.ldi(16, 1).out(TCCR0B_IO, 16);
+            p.ldi(16, 0x03).sts(TIMSK0_ADDR, 16); // compare-A and overflow
+            // Wait until both flags are raised: more than 256 cycles.
+            p.ldi(17, 100);
+            let wait = p.here();
+            p.dec(17).brne(wait);
+            p.sei();
+            p.inc(21).inc(21).inc(21).inc(21);
+            p.cli().halt();
+        },
+    );
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    // sei, one instruction (r21 = 1), compare-A handler (higher priority),
+    // reti, one instruction (r21 = 2), overflow handler.
+    assert_eq!(mcu.cpu.r[20], 1);
+    assert_eq!(mcu.cpu.r[23], 2);
+    assert_eq!(mcu.cpu.r[21], 4);
+}
+
+#[test]
+fn polling_the_overflow_flag_sees_it_in_the_cycle_it_is_raised() {
+    let mut mcu = build(|p| {
+        p.jmp(2); // 0..3
+        p.ldi(16, 1).out(TCCR0B_IO, 16); // TCNT0 = cycle - 5
+        let poll = p.here();
+        p.sbis(TIFR0_IO, 0).rjmp(poll); // reads at 5, 8, 11, ...
+        p.sbi(TIFR0_IO, 0); // clear the overflow flag only
+        p.input(18, TIFR0_IO).input(19, TCNT0_IO);
+        p.halt();
+    });
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    // The flag is raised at 261. The first poll at or after that is at 263:
+    // skip (2 cycles), sbi (2), in (1) at 267, in (1) at 268.
+    assert_eq!(mcu.cycles, 269 + 2);
+    assert_eq!(mcu.cpu.r[18], 0x06, "the compare flags (OCR = 0) are untouched by sbi");
+    assert_eq!(mcu.cpu.r[19], ((268 - 5) % 256) as u8);
+}
+
+#[test]
+fn sleep_skips_straight_to_the_wake_up_interrupt() {
+    let mut mcu = build_with_vectors(
+        no_handler,
+        |p| {
+            p.reti();
+        },
+        |p| {
+            p.ldi(16, 5).out(TCCR0B_IO, 16); // clk/1024
+            p.ldi(16, 1).sts(TIMSK0_ADDR, 16).out(SMCR_IO, 16); // idle mode, sleep enabled
+            p.sei().word(0x9588); // sleep
+            p.inc(21).cli().halt();
+        },
+    );
+    // The timer counts at multiples of 1024, so it overflows at 256 * 1024.
+    // The interrupt is visible one cycle later; waking adds 4 cycles and
+    // entering the handler another 4.
+    step_until_pc(&mut mcu, VECTOR_OVF);
+    assert_eq!(mcu.cycles, 256 * 1024 + 1 + 4 + 4);
+    assert!(!mcu.cpu.sleeping);
+    assert_eq!(mcu.cpu.r[21], 0);
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[21], 1, "execution resumes after the sleep instruction");
+}
+
+#[test]
+fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
+    // Without the sleep-enable bit, SLEEP is a one-cycle no-op.
+    let mut mcu = build(|p| {
+        p.word(0x9588).inc(21).halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[21], mcu.cycles), (1, 4));
+
+    // Asleep with interrupts disabled: nothing can wake it.
+    let mut mcu = build(|p| {
+        p.ldi(16, 1).out(SMCR_IO, 16).word(0x9588).inc(21).halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert!(mcu.cpu.sleeping);
+    assert_eq!((mcu.cpu.r[21], mcu.cycles), (0, 3));
+
+    // Power-down mode.
+    let mut mcu = build(|p| {
+        p.ldi(16, 0b0101).out(SMCR_IO, 16).word(0x9588);
+    });
+    assert!(matches!(mcu.run(100), Err(Fault::Unmodelled { .. })));
+    assert_eq!(mcu.cpu.pc, 2);
+}
+
+#[test]
+fn unmodelled_timer_modes_stop_the_run() {
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x03).out(0x24, 16); // TCCR0A: fast PWM
+    });
+    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "Timer0 PWM modes" }));
+    assert_eq!(mcu.cpu.pc, 1);
+}
+
+#[test]
+fn simulation_time_follows_the_cpu_clock() {
+    use crate::sim::Time;
+    let mut mcu = build(|p| {
+        let top = p.here();
+        p.nop().nop().rjmp(top); // 4 cycles per iteration
+    });
+    assert_eq!(mcu.now(), Time::ZERO);
+    assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.cycles, 16_000);
+    assert_eq!(mcu.now(), Time::from_ms(1));
+    assert_eq!(mcu.time_of_cycle(1), Time::from_ps(62_500));
 }

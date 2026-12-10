@@ -1,11 +1,14 @@
-//! ATmega328P: memory map and the top-level machine.
+//! ATmega328P: memory map, interrupts and the top-level machine.
 //!
-//! No peripherals are modelled yet. Every access to the I/O register area
-//! behaves like plain memory and is recorded in [`Memory::accesses`].
+//! Modelled peripherals: Timer/Counter0 and the sleep-mode register. Every
+//! access to any other I/O register behaves like plain memory and is
+//! recorded in [`Memory::accesses`].
 
-use super::cpu::{Config, Cpu};
-use super::{Bus, Fault};
+use super::cpu::{Config, Cpu, flag};
+use super::timer0::Timer0;
+use super::{Bus, Cycles, Fault};
 use crate::loader::{LoadError, Segment};
+use crate::sim::{Clock, EventId, Scheduler, Time};
 
 /// Flash size in 16-bit words (32 KiB).
 pub const FLASH_WORDS: usize = 0x4000;
@@ -13,6 +16,14 @@ pub const FLASH_WORDS: usize = 0x4000;
 pub const RAM_START: u16 = 0x0100;
 /// Last address of SRAM.
 pub const RAM_END: u16 = 0x08FF;
+
+/// Sleep mode control register.
+pub const SMCR: u16 = 0x53;
+const SMCR_SE: u8 = 1 << 0;
+const SMCR_MODE: u8 = 0b1110;
+
+/// Extra cycles between an interrupt and its handler when it wakes the CPU.
+const WAKE_UP_CYCLES: u64 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessKind {
@@ -23,7 +34,8 @@ pub enum AccessKind {
 /// One access to an I/O register that has no model behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Access {
-    /// Cycle count at the start of the instruction that made the access.
+    /// The CPU cycle during which the access happened. A write takes effect
+    /// at the end of that cycle.
     pub cycle: u64,
     pub kind: AccessKind,
     pub addr: u16,
@@ -31,12 +43,12 @@ pub struct Access {
     pub value: u8,
 }
 
+/// Flash, RAM and the I/O registers that have no model yet.
 pub struct Memory {
     flash: Vec<u16>,
     data: Vec<u8>,
     /// Log of accesses to unmodelled I/O registers.
     pub accesses: Vec<Access>,
-    now: u64,
 }
 
 impl Memory {
@@ -46,7 +58,6 @@ impl Memory {
             flash: vec![0xFFFF; FLASH_WORDS],
             data: vec![0; usize::from(RAM_END) + 1],
             accesses: Vec::new(),
-            now: 0,
         }
     }
 
@@ -55,10 +66,15 @@ impl Memory {
         self.data.get(usize::from(addr)).copied()
     }
 
-    fn log(&mut self, kind: AccessKind, addr: u16) {
+    /// Read one word of flash.
+    pub fn flash_word(&self, word_addr: u32) -> Option<u16> {
+        self.flash.get(word_addr as usize).copied()
+    }
+
+    fn log(&mut self, kind: AccessKind, addr: u16, cycle: u64) {
         if addr < RAM_START {
             let value = self.data[usize::from(addr)];
-            self.accesses.push(Access { cycle: self.now, kind, addr, value });
+            self.accesses.push(Access { cycle, kind, addr, value });
         }
     }
 
@@ -67,65 +83,130 @@ impl Memory {
     }
 }
 
-impl Bus for Memory {
+/// What the CPU sees while it executes one instruction.
+struct InstructionBus<'a> {
+    mem: &'a mut Memory,
+    timer0: &'a mut Timer0,
+    smcr: &'a mut u8,
+    /// Cycle at which the instruction started.
+    start: u64,
+    /// A peripheral register was written, so interrupt state and wake-up
+    /// times must be worked out again.
+    peripherals_changed: &'a mut bool,
+}
+
+impl Bus for InstructionBus<'_> {
     fn fetch(&mut self, word_addr: u32) -> Result<u16, Fault> {
-        self.flash
-            .get(word_addr as usize)
-            .copied()
-            .ok_or(Fault::BadProgramAddress { word_addr })
+        self.mem.flash_word(word_addr).ok_or(Fault::BadProgramAddress { word_addr })
     }
 
-    fn read(&mut self, addr: u16) -> Result<u8, Fault> {
-        let index = Self::check(addr)?;
-        self.log(AccessKind::Read, addr);
-        Ok(self.data[index])
-    }
-
-    fn write(&mut self, addr: u16, value: u8) -> Result<(), Fault> {
-        let index = Self::check(addr)?;
-        self.data[index] = value;
-        self.log(AccessKind::Write, addr);
-        Ok(())
-    }
-
-    fn write_bit(&mut self, addr: u16, bit: u8, value: bool) -> Result<(), Fault> {
-        let index = Self::check(addr)?;
-        if value {
-            self.data[index] |= 1 << bit;
-        } else {
-            self.data[index] &= !(1 << bit);
+    fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Fault> {
+        let cycle = self.start + u64::from(cycle);
+        if Timer0::owns(addr) {
+            return Ok(self.timer0.read(addr, cycle));
         }
-        self.log(AccessKind::Write, addr);
+        if addr == SMCR {
+            return Ok(*self.smcr);
+        }
+        let index = Memory::check(addr)?;
+        self.mem.log(AccessKind::Read, addr, cycle);
+        Ok(self.mem.data[index])
+    }
+
+    fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Fault> {
+        let cycle = self.start + u64::from(cycle);
+        if Timer0::owns(addr) {
+            *self.peripherals_changed = true;
+            return self.timer0.write(addr, value, cycle + 1);
+        }
+        if addr == SMCR {
+            *self.smcr = value & (SMCR_SE | SMCR_MODE);
+            return Ok(());
+        }
+        let index = Memory::check(addr)?;
+        self.mem.data[index] = value;
+        self.mem.log(AccessKind::Write, addr, cycle);
         Ok(())
+    }
+
+    fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Fault> {
+        let cycle = self.start + u64::from(cycle);
+        if Timer0::owns(addr) {
+            *self.peripherals_changed = true;
+            return self.timer0.write_bit(addr, bit, value, cycle + 1);
+        }
+        let index = Memory::check(addr)?;
+        if value {
+            self.mem.data[index] |= 1 << bit;
+        } else {
+            self.mem.data[index] &= !(1 << bit);
+        }
+        self.mem.log(AccessKind::Write, addr, cycle);
+        Ok(())
+    }
+
+    fn sleep(&mut self) -> Result<bool, Fault> {
+        if *self.smcr & SMCR_SE == 0 {
+            return Ok(false);
+        }
+        if *self.smcr & SMCR_MODE != 0 {
+            // The deeper modes stop clocks that the timers run from.
+            return Err(Fault::Unmodelled { what: "sleep modes other than idle" });
+        }
+        Ok(true)
     }
 }
 
-/// Why [`Mcu::run`] returned without a fault.
+/// Why a run returned without a fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// The program reached an instruction that jumps to itself.
+    /// Nothing can happen any more: the CPU is in a loop that jumps to
+    /// itself, or asleep, and no interrupt can arrive.
     Halted,
-    /// The cycle budget ran out first.
+    /// The cycle budget or deadline was reached first.
     CycleLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    Timer0,
 }
 
 pub struct Mcu {
     pub cpu: Cpu,
     pub mem: Memory,
+    pub timer0: Timer0,
     /// CPU clock cycles since reset.
     pub cycles: u64,
-}
-
-impl Default for Mcu {
-    fn default() -> Self {
-        Self::new()
-    }
+    clock: Clock,
+    scheduler: Scheduler<Event>,
+    timer0_wake: Option<EventId>,
+    /// The cycle of the earliest scheduled event.
+    next_event_cycle: u64,
+    /// Pending interrupt requests, one bit per vector number.
+    interrupts: u32,
+    smcr: u8,
 }
 
 impl Mcu {
-    pub fn new() -> Self {
+    /// A chip whose CPU clock runs at `clock_hz`.
+    ///
+    /// The clock prescaler register (CLKPR) is not modelled, so this is the
+    /// frequency after any division the fuses select.
+    pub fn new(clock_hz: u64) -> Self {
         let config = Config { pc_mask: FLASH_WORDS as u32 - 1, sp_reset: RAM_END };
-        Mcu { cpu: Cpu::new(config), mem: Memory::new(), cycles: 0 }
+        Mcu {
+            cpu: Cpu::new(config),
+            mem: Memory::new(),
+            timer0: Timer0::new(),
+            cycles: 0,
+            clock: Clock::new(clock_hz),
+            scheduler: Scheduler::new(),
+            timer0_wake: None,
+            next_event_cycle: u64::MAX,
+            interrupts: 0,
+            smcr: 0,
+        }
     }
 
     /// Write bytes into flash at a byte address.
@@ -151,28 +232,149 @@ impl Mcu {
         Ok(())
     }
 
-    /// Execute one instruction.
-    pub fn step(&mut self) -> Result<(), Fault> {
-        self.mem.now = self.cycles;
-        let cycles = self.cpu.step(&mut self.mem)?;
-        self.cycles += u64::from(cycles);
-        Ok(())
+    /// The current simulation time.
+    pub fn now(&self) -> Time {
+        self.clock.time_of_edge(self.cycles)
     }
 
-    /// Run until the program halts or `max_cycles` more cycles have passed.
-    ///
-    /// "Halted" means an instruction that jumps to itself, which is how
-    /// avr-libc ends a program. Until interrupts are modelled, nothing can
-    /// leave such a loop.
+    /// The time at which the given CPU cycle starts.
+    pub fn time_of_cycle(&self, cycle: u64) -> Time {
+        self.clock.time_of_edge(cycle)
+    }
+
+    /// Do the next thing: enter an interrupt handler, or execute one
+    /// instruction. A sleeping CPU with nothing to wake it does nothing.
+    pub fn step(&mut self) -> Result<(), Fault> {
+        self.advance(u64::MAX).map(|_| ())
+    }
+
+    /// Run until nothing more can happen or `max_cycles` more cycles have
+    /// passed. The last instruction may run a few cycles past the limit.
     pub fn run(&mut self, max_cycles: u64) -> Result<Stop, Fault> {
-        let limit = self.cycles.saturating_add(max_cycles);
+        self.run_to_cycle(self.cycles.saturating_add(max_cycles))
+    }
+
+    /// Run until nothing more can happen or the given time is reached.
+    pub fn run_until(&mut self, deadline: Time) -> Result<Stop, Fault> {
+        self.run_to_cycle(self.clock.edge_at_or_after(deadline))
+    }
+
+    fn run_to_cycle(&mut self, limit: u64) -> Result<Stop, Fault> {
         while self.cycles < limit {
-            let pc = self.cpu.pc;
-            self.step()?;
-            if self.cpu.pc == pc {
+            if self.advance(limit)? {
                 return Ok(Stop::Halted);
             }
         }
         Ok(Stop::CycleLimit)
+    }
+
+    /// One iteration of the main loop. Returns true when the machine has
+    /// halted for good. Never skips idle time past `limit`.
+    fn advance(&mut self, limit: u64) -> Result<bool, Fault> {
+        if self.cycles >= self.next_event_cycle {
+            self.dispatch_events();
+        }
+
+        if self.interrupts != 0 && self.cpu.can_interrupt() {
+            let vector = self.interrupts.trailing_zeros();
+            if self.cpu.sleeping {
+                self.cycles += WAKE_UP_CYCLES;
+            }
+            let mut changed = false;
+            let mut bus = InstructionBus {
+                mem: &mut self.mem,
+                timer0: &mut self.timer0,
+                smcr: &mut self.smcr,
+                start: self.cycles,
+                peripherals_changed: &mut changed,
+            };
+            let cycles = self.cpu.interrupt(&mut bus, vector * 2)?;
+            self.cycles += u64::from(cycles);
+            self.timer0.acknowledge(vector);
+            self.update_timer0();
+            return Ok(false);
+        }
+
+        if self.cpu.sleeping {
+            return Ok(self.idle_until(limit));
+        }
+
+        let (pc, sp, start) = (self.cpu.pc, self.cpu.sp, self.cycles);
+        let mut changed = false;
+        let mut bus = InstructionBus {
+            mem: &mut self.mem,
+            timer0: &mut self.timer0,
+            smcr: &mut self.smcr,
+            start: self.cycles,
+            peripherals_changed: &mut changed,
+        };
+        let cycles = self.cpu.step(&mut bus)?;
+        self.cycles += u64::from(cycles);
+        if changed {
+            self.update_timer0();
+        }
+
+        // An instruction that jumps to itself changes nothing, so its
+        // repetitions can be skipped, as long as the skipping stops at a
+        // point where the instruction would have ended anyway.
+        if self.cpu.pc == pc && self.cpu.sp == sp && !self.cpu.sleeping {
+            let interruptible = self.cpu.flag(flag::I);
+            if !interruptible || (self.interrupts == 0 && self.next_event_cycle == u64::MAX) {
+                return Ok(true);
+            }
+            let period = self.cycles - start;
+            let target = self.next_event_cycle.min(limit);
+            if self.interrupts == 0 && target > self.cycles {
+                self.cycles += (target - self.cycles).div_ceil(period) * period;
+            }
+        }
+        Ok(false)
+    }
+
+    /// The CPU is asleep: skip to the next event. Returns true if there is
+    /// nothing that could ever wake it.
+    fn idle_until(&mut self, limit: u64) -> bool {
+        if !self.cpu.flag(flag::I) || self.next_event_cycle == u64::MAX {
+            return true;
+        }
+        self.cycles = self.cycles.max(self.next_event_cycle.min(limit));
+        false
+    }
+
+    fn dispatch_events(&mut self) {
+        let now = self.now();
+        while let Some((_, event)) = self.scheduler.pop_due(now) {
+            match event {
+                Event::Timer0 => {
+                    self.timer0_wake = None;
+                    self.update_timer0();
+                }
+            }
+        }
+        self.refresh_next_event();
+    }
+
+    /// Bring Timer0 up to the current cycle, work out which interrupts it is
+    /// requesting, and schedule a wake-up for when that will next change.
+    fn update_timer0(&mut self) {
+        self.timer0.sync(self.cycles);
+        const MASK: u32 = 0b111 << super::timer0::VECTOR_COMPA;
+        self.interrupts = (self.interrupts & !MASK) | self.timer0.interrupts(self.cycles);
+
+        if let Some(id) = self.timer0_wake.take() {
+            self.scheduler.cancel(id);
+        }
+        if let Some(cycle) = self.timer0.next_wake(self.cycles) {
+            let time = self.clock.time_of_edge(cycle);
+            self.timer0_wake = Some(self.scheduler.schedule(time, Event::Timer0));
+        }
+        self.refresh_next_event();
+    }
+
+    fn refresh_next_event(&mut self) {
+        self.next_event_cycle = match self.scheduler.next_time() {
+            Some(time) => self.clock.edge_at_or_after(time),
+            None => u64::MAX,
+        };
     }
 }
