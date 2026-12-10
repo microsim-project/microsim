@@ -1,0 +1,89 @@
+# Microsim
+
+Microsim runs unmodified firmware (the same `.elf` you would flash) on an
+emulated microcontroller. The surrounding hardware is simulated too, so you can
+write ordinary automated tests against embedded systems:
+
+```python
+# The kind of test this project exists for
+psu = Board("my_power_supply.yaml", firmware="build/psu.elf")
+psu.uart.send("SET 7.0\n")
+await psu.net("VOUT").settles_to(7.0, tol=0.05, timeout=ms(50))
+```
+
+## Goals
+
+- **Faithful peripherals.** Model registers and peripheral behaviour from the
+  reference manuals. Unmodelled hardware is never silently wrong. Every access
+  to it is logged.
+- **Cycle accuracy, refined over time.** Every instruction, bus access and
+  peripheral event happens at a defined point on one global timeline. Timing
+  starts close to the real chip (from documented cycle tables) and gets closer
+  as it's measured against real hardware.
+- **Deterministic.** The same firmware, inputs and seed always produce the same
+  run, so tests are reproducible and failures can be replayed.
+- **Multi-architecture.** STM32 first. The design must not assume ARM.
+- **Library first.** The core is a Rust crate with no I/O. The CLI, Python
+  bindings, GDB server, waveform output and any UI are frontends on top of it.
+- **Mixed-signal later.** Firmware that controls analog hardware (PWM to a
+  converter, ADC reading the result) should eventually be testable in a closed
+  loop.
+
+## Non-goals (for now)
+
+- Running fast enough to replace hardware for interactive use. Correctness and
+  determinism come before speed.
+- Modelling every peripheral of every chip at once. Peripherals are added as
+  real firmware needs them.
+- Analog simulation in v1 (see roadmap).
+
+## Target hardware
+
+| Priority | Core | Chips |
+|---|---|---|
+| 1 | ARMv6-M (Cortex-M0+) | STM32C0 / G0, RP2040 |
+| 2 | ARMv7-M / ARMv7E-M (Cortex-M3 / M4F) | STM32F1 / F3 / F4 / G4 |
+| 3 | ARMv8-M (Cortex-M33) | RP2350, STM32 U5 / H5 |
+| Later | AVR | ATmega |
+| Later | RV32 | RP2350 (Hazard3) |
+
+The order may change to reach the first real test case (the power supply
+firmware) sooner.
+
+## Roadmap
+
+1. **Core.** ARMv6-M interpreter, NVIC, SysTick, ELF loading. Differentially
+   tested against Unicorn.
+2. **Time.** Global scheduler and event queue, clock tree (RCC), GPIO, one
+   general-purpose timer.
+3. **Talk to it.** USART, Python test API (PyO3), log of accesses to unmodelled
+   registers.
+4. **See into it.** VCD waveform output (GTKWave / Surfer), GDB server.
+5. **Behavioural plant models.** Simple Rust models of external hardware (e.g.
+   an averaged buck-boost converter) for closed-loop tests.
+6. **More cores.** ARMv7E-M with FPU, then ARMv8-M.
+7. **SPICE co-simulation.** ngspice in shared-library mode, synchronised with
+   the emulator's event queue.
+8. **Further out.** AVR, RISC-V, RP2040 PIO, a web UI (WASM) with live pin and
+   peripheral views.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
+
+## Prior art and references
+
+- **Renode** (Antmicro). Full-system emulation framework with STM32 support and
+  Robot Framework testing. It's the main reference for the user experience.
+- **Wokwi.** Browser-based simulator with interactive circuits. A reference for
+  what a UI could look like.
+- **nviennot/stm32-emulator.** Rust STM32 emulator driven by SVD files with a
+  subset of peripherals.
+- **zmu.** Rust Cortex-M emulator (M0/M0+/M3/M4).
+- **CMEmu.** Cycle-exact Cortex-M3 (TI CC2650) model built from in-code timing
+  measurements. It's the reference for how far timing accuracy can go, and what
+  that takes.
+- **Unicorn / QEMU.** Used as a test oracle for instruction semantics, not as
+  the execution engine.
+- **stm32-rs** (patched SVDs) and **stm32-data** (machine-readable chip data,
+  grouped by peripheral IP version).
+- **SystemC / cocotb.** Prior art for writing hardware models and tests as
+  processes that wait on events.
