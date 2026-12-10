@@ -1,0 +1,10 @@
+[package]
+name = "microsim"
+version = "0.1.0"
+edition = "2024"
+description = "Cycle-accurate microcontroller emulator for testing unmodified firmware"
+
+[dependencies]
+
+[profile.test]
+opt-level = 1

@@ -1,0 +1,708 @@
+//! The AVR CPU core: the classic megaAVR instruction set with MUL, JMP/CALL
+//! and MOVW, and a 16-bit program counter.
+//!
+//! Cycle counts follow the instruction set summary in the ATmega328P
+//! datasheet.
+
+use super::{Bus, Fault};
+
+/// CPU clock cycles taken by one instruction.
+pub type Cycles = u8;
+
+/// Bit masks of the status register.
+pub mod flag {
+    pub const C: u8 = 1 << 0;
+    pub const Z: u8 = 1 << 1;
+    pub const N: u8 = 1 << 2;
+    pub const V: u8 = 1 << 3;
+    pub const S: u8 = 1 << 4;
+    pub const H: u8 = 1 << 5;
+    pub const T: u8 = 1 << 6;
+    pub const I: u8 = 1 << 7;
+}
+
+/// Data-space addresses of the registers that live inside the core.
+pub const SPL: u16 = 0x5D;
+pub const SPH: u16 = 0x5E;
+pub const SREG: u16 = 0x5F;
+
+/// Offset between an I/O address (as used by IN/OUT/SBI/CBI) and data space.
+const IO_BASE: u16 = 0x20;
+
+// Which flags each class of instruction updates.
+const FLAGS_ARITH: u8 = flag::H | flag::S | flag::V | flag::N | flag::Z | flag::C;
+const FLAGS_SHIFT: u8 = flag::S | flag::V | flag::N | flag::Z | flag::C;
+const FLAGS_LOGIC: u8 = flag::S | flag::V | flag::N | flag::Z;
+const FLAGS_MUL: u8 = flag::Z | flag::C;
+
+const X: usize = 26;
+const Y: usize = 28;
+const Z: usize = 30;
+
+/// Per-chip parameters of the core.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// Mask applied to the program counter (flash size in words, minus one).
+    pub pc_mask: u32,
+    /// Value of the stack pointer after reset.
+    pub sp_reset: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cpu {
+    /// General-purpose registers r0..r31.
+    pub r: [u8; 32],
+    pub sreg: u8,
+    pub sp: u16,
+    /// Program counter, as a word address.
+    pub pc: u32,
+    config: Config,
+}
+
+impl Cpu {
+    pub fn new(config: Config) -> Self {
+        Cpu { r: [0; 32], sreg: 0, sp: config.sp_reset, pc: 0, config }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Cpu::new(self.config);
+    }
+
+    pub fn flag(&self, mask: u8) -> bool {
+        self.sreg & mask != 0
+    }
+
+    /// Execute one instruction and return how many cycles it took.
+    ///
+    /// On a fault the program counter is left pointing at the faulting
+    /// instruction. Other state may be partly updated.
+    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Cycles, Fault> {
+        let at = self.pc;
+        let op = bus.fetch(at)?;
+        self.pc = (at + 1) & self.config.pc_mask;
+        let result = self.exec(bus, op, at);
+        if result.is_err() {
+            self.pc = at;
+        }
+        result
+    }
+
+    fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, Fault> {
+        let invalid = Fault::InvalidOpcode { pc: at, opcode: op };
+        // Common operand fields.
+        let d = usize::from((op >> 4) & 0x1F);
+        let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
+        let dh = usize::from(16 + ((op >> 4) & 0x0F));
+        let k = (((op >> 4) & 0xF0) | (op & 0x0F)) as u8;
+
+        match op >> 12 {
+            0x0 => match (op >> 8) & 0xF {
+                0x0 => {
+                    if op == 0 {
+                        Ok(1) // NOP
+                    } else {
+                        Err(invalid)
+                    }
+                }
+                0x1 => {
+                    // MOVW
+                    let d = usize::from((op >> 4) & 0xF) * 2;
+                    let r = usize::from(op & 0xF) * 2;
+                    self.r[d] = self.r[r];
+                    self.r[d + 1] = self.r[r + 1];
+                    Ok(1)
+                }
+                0x2 => {
+                    // MULS
+                    let a = i32::from(self.r[dh] as i8);
+                    let b = i32::from(self.r[usize::from(16 + (op & 0xF))] as i8);
+                    self.mul_result((a * b) as u16, false);
+                    Ok(2)
+                }
+                0x3 => {
+                    // MULSU, FMUL, FMULS, FMULSU
+                    let a = self.r[usize::from(16 + ((op >> 4) & 7))];
+                    let b = self.r[usize::from(16 + (op & 7))];
+                    let fractional = op & 0x88 != 0;
+                    let (a_signed, b_signed) = match (op & 0x80 != 0, op & 0x08 != 0) {
+                        (false, false) => (true, false), // MULSU
+                        (false, true) => (false, false), // FMUL
+                        (true, false) => (true, true),   // FMULS
+                        (true, true) => (true, false),   // FMULSU
+                    };
+                    let a = if a_signed { i32::from(a as i8) } else { i32::from(a) };
+                    let b = if b_signed { i32::from(b as i8) } else { i32::from(b) };
+                    self.mul_result((a * b) as u16, fractional);
+                    Ok(2)
+                }
+                0x4..=0x7 => {
+                    // CPC
+                    self.sub8(self.r[d], self.r[r], true);
+                    Ok(1)
+                }
+                0x8..=0xB => {
+                    // SBC
+                    self.r[d] = self.sub8(self.r[d], self.r[r], true);
+                    Ok(1)
+                }
+                _ => {
+                    // ADD
+                    self.r[d] = self.add8(self.r[d], self.r[r], false);
+                    Ok(1)
+                }
+            },
+            0x1 => match (op >> 10) & 3 {
+                0 => {
+                    // CPSE
+                    if self.r[d] == self.r[r] { self.skip(bus) } else { Ok(1) }
+                }
+                1 => {
+                    // CP
+                    self.sub8(self.r[d], self.r[r], false);
+                    Ok(1)
+                }
+                2 => {
+                    // SUB
+                    self.r[d] = self.sub8(self.r[d], self.r[r], false);
+                    Ok(1)
+                }
+                _ => {
+                    // ADC
+                    self.r[d] = self.add8(self.r[d], self.r[r], true);
+                    Ok(1)
+                }
+            },
+            0x2 => {
+                match (op >> 10) & 3 {
+                    0 => self.r[d] = self.logic(self.r[d] & self.r[r]), // AND
+                    1 => self.r[d] = self.logic(self.r[d] ^ self.r[r]), // EOR
+                    2 => self.r[d] = self.logic(self.r[d] | self.r[r]), // OR
+                    _ => self.r[d] = self.r[r],                         // MOV
+                }
+                Ok(1)
+            }
+            0x3 => {
+                // CPI
+                self.sub8(self.r[dh], k, false);
+                Ok(1)
+            }
+            0x4 => {
+                // SBCI
+                self.r[dh] = self.sub8(self.r[dh], k, true);
+                Ok(1)
+            }
+            0x5 => {
+                // SUBI
+                self.r[dh] = self.sub8(self.r[dh], k, false);
+                Ok(1)
+            }
+            0x6 => {
+                // ORI
+                self.r[dh] = self.logic(self.r[dh] | k);
+                Ok(1)
+            }
+            0x7 => {
+                // ANDI
+                self.r[dh] = self.logic(self.r[dh] & k);
+                Ok(1)
+            }
+            0x8 | 0xA => {
+                // LDD / STD with displacement (q = 0 is plain LD / ST via Y or Z)
+                let q = (op & 0x07) | ((op >> 7) & 0x18) | ((op >> 8) & 0x20);
+                let base = if op & 0x08 != 0 { Y } else { Z };
+                let addr = self.reg16(base).wrapping_add(q);
+                if op & 0x0200 != 0 {
+                    self.write(bus, addr, self.r[d])?;
+                } else {
+                    self.r[d] = self.read(bus, addr)?;
+                }
+                Ok(2)
+            }
+            0x9 => self.exec_9(bus, op, at),
+            0xB => {
+                let addr = IO_BASE + (((op >> 5) & 0x30) | (op & 0x0F));
+                if op & 0x0800 != 0 {
+                    self.write(bus, addr, self.r[d])?; // OUT
+                } else {
+                    self.r[d] = self.read(bus, addr)?; // IN
+                }
+                Ok(1)
+            }
+            0xC => {
+                // RJMP
+                self.pc = self.relative(sign_extend(op & 0x0FFF, 12));
+                Ok(2)
+            }
+            0xD => {
+                // RCALL
+                self.push_pc(bus)?;
+                self.pc = self.relative(sign_extend(op & 0x0FFF, 12));
+                Ok(3)
+            }
+            0xE => {
+                // LDI
+                self.r[dh] = k;
+                Ok(1)
+            }
+            _ => {
+                let bit = 1u8 << (op & 7);
+                match (op >> 9) & 7 {
+                    0..=3 => {
+                        // BRBS (bit 10 clear) / BRBC (bit 10 set)
+                        let want_set = op & 0x0400 == 0;
+                        if self.flag(bit) == want_set {
+                            self.pc = self.relative(sign_extend((op >> 3) & 0x7F, 7));
+                            Ok(2)
+                        } else {
+                            Ok(1)
+                        }
+                    }
+                    _ if op & 0x08 != 0 => Err(invalid),
+                    4 => {
+                        // BLD
+                        if self.flag(flag::T) {
+                            self.r[d] |= bit;
+                        } else {
+                            self.r[d] &= !bit;
+                        }
+                        Ok(1)
+                    }
+                    5 => {
+                        // BST
+                        self.set_flag(flag::T, self.r[d] & bit != 0);
+                        Ok(1)
+                    }
+                    6 => {
+                        // SBRC
+                        if self.r[d] & bit == 0 { self.skip(bus) } else { Ok(1) }
+                    }
+                    _ => {
+                        // SBRS
+                        if self.r[d] & bit != 0 { self.skip(bus) } else { Ok(1) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Instructions whose top nibble is 9.
+    fn exec_9<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, Fault> {
+        let invalid = Fault::InvalidOpcode { pc: at, opcode: op };
+        let unsupported = |what| Fault::Unsupported { pc: at, what };
+        let d = usize::from((op >> 4) & 0x1F);
+
+        match (op >> 8) & 0xF {
+            0x0 | 0x1 => {
+                // Loads
+                match op & 0xF {
+                    0x0 => {
+                        // LDS
+                        let addr = self.fetch_operand(bus)?;
+                        self.r[d] = self.read(bus, addr)?;
+                    }
+                    0x1 => self.r[d] = self.load_post_inc(bus, Z)?,
+                    0x2 => self.r[d] = self.load_pre_dec(bus, Z)?,
+                    0x4 => {
+                        // LPM Rd, Z
+                        self.r[d] = self.read_program_byte(bus, self.reg16(Z))?;
+                        return Ok(3);
+                    }
+                    0x5 => {
+                        // LPM Rd, Z+
+                        let z = self.reg16(Z);
+                        self.r[d] = self.read_program_byte(bus, z)?;
+                        self.set_reg16(Z, z.wrapping_add(1));
+                        return Ok(3);
+                    }
+                    0x9 => self.r[d] = self.load_post_inc(bus, Y)?,
+                    0xA => self.r[d] = self.load_pre_dec(bus, Y)?,
+                    0xC => self.r[d] = self.read(bus, self.reg16(X))?,
+                    0xD => self.r[d] = self.load_post_inc(bus, X)?,
+                    0xE => self.r[d] = self.load_pre_dec(bus, X)?,
+                    0xF => self.r[d] = self.pop(bus)?,
+                    _ => return Err(invalid),
+                }
+                Ok(2)
+            }
+            0x2 | 0x3 => {
+                // Stores
+                let value = self.r[d];
+                match op & 0xF {
+                    0x0 => {
+                        // STS
+                        let addr = self.fetch_operand(bus)?;
+                        self.write(bus, addr, value)?;
+                    }
+                    0x1 => self.store_post_inc(bus, Z, value)?,
+                    0x2 => self.store_pre_dec(bus, Z, value)?,
+                    0x9 => self.store_post_inc(bus, Y, value)?,
+                    0xA => self.store_pre_dec(bus, Y, value)?,
+                    0xC => self.write(bus, self.reg16(X), value)?,
+                    0xD => self.store_post_inc(bus, X, value)?,
+                    0xE => self.store_pre_dec(bus, X, value)?,
+                    0xF => self.push(bus, value)?,
+                    _ => return Err(invalid),
+                }
+                Ok(2)
+            }
+            0x4 | 0x5 => match op & 0xF {
+                0x0 => {
+                    // COM
+                    let res = !self.r[d];
+                    self.r[d] = res;
+                    self.update(FLAGS_SHIFT, true, res, false, false);
+                    Ok(1)
+                }
+                0x1 => {
+                    // NEG
+                    let a = self.r[d];
+                    let res = 0u8.wrapping_sub(a);
+                    self.r[d] = res;
+                    self.update(FLAGS_ARITH, res != 0, res, res == 0x80, (res | a) & 0x08 != 0);
+                    Ok(1)
+                }
+                0x2 => {
+                    // SWAP
+                    self.r[d] = self.r[d].rotate_left(4);
+                    Ok(1)
+                }
+                0x3 => {
+                    // INC
+                    let res = self.r[d].wrapping_add(1);
+                    self.r[d] = res;
+                    self.update(FLAGS_LOGIC, false, res, res == 0x80, false);
+                    Ok(1)
+                }
+                0x5 => {
+                    // ASR
+                    let a = self.r[d];
+                    self.r[d] = self.shift_result(a, (a >> 1) | (a & 0x80));
+                    Ok(1)
+                }
+                0x6 => {
+                    // LSR
+                    let a = self.r[d];
+                    self.r[d] = self.shift_result(a, a >> 1);
+                    Ok(1)
+                }
+                0x7 => {
+                    // ROR
+                    let a = self.r[d];
+                    let carry_in = if self.flag(flag::C) { 0x80 } else { 0 };
+                    self.r[d] = self.shift_result(a, (a >> 1) | carry_in);
+                    Ok(1)
+                }
+                0xA => {
+                    // DEC
+                    let res = self.r[d].wrapping_sub(1);
+                    self.r[d] = res;
+                    self.update(FLAGS_LOGIC, false, res, res == 0x7F, false);
+                    Ok(1)
+                }
+                0x8 if op & 0x0100 == 0 => {
+                    // BSET / BCLR
+                    let bit = 1u8 << ((op >> 4) & 7);
+                    self.set_flag(bit, op & 0x80 == 0);
+                    Ok(1)
+                }
+                0x8 => match op {
+                    0x9508 => {
+                        // RET
+                        self.pc = self.pop_pc(bus)?;
+                        Ok(4)
+                    }
+                    0x9518 => {
+                        // RETI
+                        self.pc = self.pop_pc(bus)?;
+                        self.sreg |= flag::I;
+                        Ok(4)
+                    }
+                    0x95C8 => {
+                        // LPM (implied r0)
+                        self.r[0] = self.read_program_byte(bus, self.reg16(Z))?;
+                        Ok(3)
+                    }
+                    // WDR. Correct only while the watchdog is disabled, which
+                    // is the reset state. Revisit when the watchdog is modelled.
+                    0x95A8 => Ok(1),
+                    0x9588 => Err(unsupported("SLEEP")),
+                    0x9598 => Err(unsupported("BREAK")),
+                    0x95E8 => Err(unsupported("SPM")),
+                    _ => Err(invalid),
+                },
+                0x9 => match op {
+                    0x9409 => {
+                        // IJMP
+                        self.pc = u32::from(self.reg16(Z)) & self.config.pc_mask;
+                        Ok(2)
+                    }
+                    0x9509 => {
+                        // ICALL
+                        self.push_pc(bus)?;
+                        self.pc = u32::from(self.reg16(Z)) & self.config.pc_mask;
+                        Ok(3)
+                    }
+                    _ => Err(invalid),
+                },
+                0xC..=0xF => {
+                    // JMP / CALL
+                    let high = u32::from(((op >> 3) & 0x3E) | (op & 1));
+                    let target = (high << 16) | u32::from(self.fetch_operand(bus)?);
+                    let call = op & 0x02 != 0;
+                    if call {
+                        self.push_pc(bus)?;
+                    }
+                    self.pc = target & self.config.pc_mask;
+                    Ok(if call { 4 } else { 3 })
+                }
+                _ => Err(invalid),
+            },
+            0x6 | 0x7 => {
+                // ADIW / SBIW
+                let d = usize::from(24 + ((op >> 4) & 3) * 2);
+                let k = ((op >> 2) & 0x30) | (op & 0x0F);
+                let a = self.reg16(d);
+                let (res, carry, overflow);
+                if op & 0x0100 == 0 {
+                    res = a.wrapping_add(k);
+                    overflow = !a & res & 0x8000 != 0;
+                    carry = !res & a & 0x8000 != 0;
+                } else {
+                    res = a.wrapping_sub(k);
+                    overflow = a & !res & 0x8000 != 0;
+                    carry = res & !a & 0x8000 != 0;
+                }
+                self.set_reg16(d, res);
+                self.update_bits(FLAGS_SHIFT, carry, res == 0, res & 0x8000 != 0, overflow, false);
+                Ok(2)
+            }
+            0x8..=0xB => {
+                let addr = IO_BASE + ((op >> 3) & 0x1F);
+                let bit = (op & 7) as u8;
+                match (op >> 8) & 3 {
+                    0 => {
+                        // CBI
+                        bus.write_bit(addr, bit, false)?;
+                        Ok(2)
+                    }
+                    2 => {
+                        // SBI
+                        bus.write_bit(addr, bit, true)?;
+                        Ok(2)
+                    }
+                    1 => {
+                        // SBIC
+                        if bus.read(addr)? & (1 << bit) == 0 { self.skip(bus) } else { Ok(1) }
+                    }
+                    _ => {
+                        // SBIS
+                        if bus.read(addr)? & (1 << bit) != 0 { self.skip(bus) } else { Ok(1) }
+                    }
+                }
+            }
+            _ => {
+                // MUL
+                let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
+                let product = u16::from(self.r[d]) * u16::from(self.r[r]);
+                self.mul_result(product, false);
+                Ok(2)
+            }
+        }
+    }
+
+    // ---- flags ----
+
+    fn set_flag(&mut self, mask: u8, value: bool) {
+        if value {
+            self.sreg |= mask;
+        } else {
+            self.sreg &= !mask;
+        }
+    }
+
+    /// Update the flags in `mask`. N and Z come from the 8-bit result.
+    fn update(&mut self, mask: u8, c: bool, res: u8, v: bool, h: bool) {
+        self.update_bits(mask, c, res == 0, res & 0x80 != 0, v, h);
+    }
+
+    fn update_bits(&mut self, mask: u8, c: bool, z: bool, n: bool, v: bool, h: bool) {
+        let bits = u8::from(c)
+            | u8::from(z) << 1
+            | u8::from(n) << 2
+            | u8::from(v) << 3
+            | u8::from(n ^ v) << 4
+            | u8::from(h) << 5;
+        self.sreg = (self.sreg & !mask) | (bits & mask);
+    }
+
+    /// ADD and ADC.
+    fn add8(&mut self, a: u8, b: u8, with_carry: bool) -> u8 {
+        let carry_in = u8::from(with_carry && self.flag(flag::C));
+        let res = a.wrapping_add(b).wrapping_add(carry_in);
+        let carries = (a & b) | (b & !res) | (!res & a);
+        let overflow = (a & b & !res) | (!a & !b & res);
+        self.update(FLAGS_ARITH, carries & 0x80 != 0, res, overflow & 0x80 != 0, carries & 0x08 != 0);
+        res
+    }
+
+    /// SUB, SUBI, CP and CPI, and with `with_carry` SBC, SBCI and CPC.
+    ///
+    /// The carry variants also chain the zero flag: Z stays set only if it was
+    /// set before, so that a multi-byte compare tests the whole value.
+    fn sub8(&mut self, a: u8, b: u8, with_carry: bool) -> u8 {
+        let carry_in = u8::from(with_carry && self.flag(flag::C));
+        let res = a.wrapping_sub(b).wrapping_sub(carry_in);
+        let borrows = (!a & b) | (b & res) | (res & !a);
+        let overflow = (a & !b & !res) | (!a & b & res);
+        let zero = res == 0 && (!with_carry || self.flag(flag::Z));
+        self.update_bits(
+            FLAGS_ARITH,
+            borrows & 0x80 != 0,
+            zero,
+            res & 0x80 != 0,
+            overflow & 0x80 != 0,
+            borrows & 0x08 != 0,
+        );
+        res
+    }
+
+    /// AND, OR, EOR and their immediate forms.
+    fn logic(&mut self, res: u8) -> u8 {
+        self.update(FLAGS_LOGIC, false, res, false, false);
+        res
+    }
+
+    /// ASR, LSR and ROR: carry is the bit shifted out, and V = N xor C.
+    fn shift_result(&mut self, a: u8, res: u8) -> u8 {
+        let carry = a & 1 != 0;
+        let negative = res & 0x80 != 0;
+        self.update(FLAGS_SHIFT, carry, res, negative ^ carry, false);
+        res
+    }
+
+    fn mul_result(&mut self, product: u16, fractional: bool) {
+        let res = if fractional { product << 1 } else { product };
+        self.r[0] = res as u8;
+        self.r[1] = (res >> 8) as u8;
+        self.update_bits(FLAGS_MUL, product & 0x8000 != 0, res == 0, false, false, false);
+    }
+
+    // ---- registers and memory ----
+
+    pub fn reg16(&self, low: usize) -> u16 {
+        u16::from_le_bytes([self.r[low], self.r[low + 1]])
+    }
+
+    pub fn set_reg16(&mut self, low: usize, value: u16) {
+        [self.r[low], self.r[low + 1]] = value.to_le_bytes();
+    }
+
+    /// Read data memory, including the registers that live inside the core.
+    pub fn read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, Fault> {
+        match addr {
+            0..=31 => Ok(self.r[usize::from(addr)]),
+            SPL => Ok(self.sp as u8),
+            SPH => Ok((self.sp >> 8) as u8),
+            SREG => Ok(self.sreg),
+            _ => bus.read(addr),
+        }
+    }
+
+    /// Write data memory, including the registers that live inside the core.
+    pub fn write<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), Fault> {
+        match addr {
+            0..=31 => self.r[usize::from(addr)] = value,
+            SPL => self.sp = (self.sp & 0xFF00) | u16::from(value),
+            SPH => self.sp = (self.sp & 0x00FF) | (u16::from(value) << 8),
+            SREG => self.sreg = value,
+            _ => return bus.write(addr, value),
+        }
+        Ok(())
+    }
+
+    fn load_post_inc<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, Fault> {
+        let addr = self.reg16(ptr);
+        let value = self.read(bus, addr)?;
+        self.set_reg16(ptr, addr.wrapping_add(1));
+        Ok(value)
+    }
+
+    fn load_pre_dec<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, Fault> {
+        let addr = self.reg16(ptr).wrapping_sub(1);
+        self.set_reg16(ptr, addr);
+        self.read(bus, addr)
+    }
+
+    fn store_post_inc<B: Bus>(&mut self, bus: &mut B, ptr: usize, value: u8) -> Result<(), Fault> {
+        let addr = self.reg16(ptr);
+        self.write(bus, addr, value)?;
+        self.set_reg16(ptr, addr.wrapping_add(1));
+        Ok(())
+    }
+
+    fn store_pre_dec<B: Bus>(&mut self, bus: &mut B, ptr: usize, value: u8) -> Result<(), Fault> {
+        let addr = self.reg16(ptr).wrapping_sub(1);
+        self.set_reg16(ptr, addr);
+        self.write(bus, addr, value)
+    }
+
+    fn push<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), Fault> {
+        self.write(bus, self.sp, value)?;
+        self.sp = self.sp.wrapping_sub(1);
+        Ok(())
+    }
+
+    fn pop<B: Bus>(&mut self, bus: &mut B) -> Result<u8, Fault> {
+        self.sp = self.sp.wrapping_add(1);
+        self.read(bus, self.sp)
+    }
+
+    /// Push the current program counter (the return address), low byte first.
+    fn push_pc<B: Bus>(&mut self, bus: &mut B) -> Result<(), Fault> {
+        self.push(bus, self.pc as u8)?;
+        self.push(bus, (self.pc >> 8) as u8)
+    }
+
+    fn pop_pc<B: Bus>(&mut self, bus: &mut B) -> Result<u32, Fault> {
+        let high = self.pop(bus)?;
+        let low = self.pop(bus)?;
+        Ok(u32::from(u16::from_be_bytes([high, low])) & self.config.pc_mask)
+    }
+
+    // ---- program memory and control flow ----
+
+    /// Fetch the second word of a two-word instruction.
+    fn fetch_operand<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Fault> {
+        let word = bus.fetch(self.pc)?;
+        self.pc = (self.pc + 1) & self.config.pc_mask;
+        Ok(word)
+    }
+
+    fn read_program_byte<B: Bus>(&mut self, bus: &mut B, byte_addr: u16) -> Result<u8, Fault> {
+        let word = bus.fetch(u32::from(byte_addr >> 1))?;
+        Ok(word.to_le_bytes()[usize::from(byte_addr & 1)])
+    }
+
+    /// Target of a relative jump, measured from the following instruction.
+    fn relative(&self, offset: i32) -> u32 {
+        self.pc.wrapping_add_signed(offset) & self.config.pc_mask
+    }
+
+    /// Skip the next instruction, which may be one or two words long.
+    fn skip<B: Bus>(&mut self, bus: &mut B) -> Result<Cycles, Fault> {
+        let next = bus.fetch(self.pc)?;
+        let words = if is_two_word(next) { 2 } else { 1 };
+        self.pc = (self.pc + words) & self.config.pc_mask;
+        Ok(1 + words as Cycles)
+    }
+}
+
+/// LDS, STS, JMP and CALL take a second word.
+fn is_two_word(op: u16) -> bool {
+    op & 0xFC0F == 0x9000 || op & 0xFE0C == 0x940C
+}
+
+fn sign_extend(value: u16, bits: u32) -> i32 {
+    let sign = 1i32 << (bits - 1);
+    (i32::from(value) ^ sign) - sign
+}

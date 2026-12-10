@@ -1,0 +1,594 @@
+//! Tests of the AVR core on the ATmega328P memory map.
+//!
+//! Flag tests compare the core, which uses the bitwise formulas from the
+//! datasheet, against a reference written with plain wide arithmetic.
+
+use super::asm::{self, Asm};
+use super::atmega328p::{Access, AccessKind, Mcu, Stop, RAM_END};
+use super::cpu::flag::{C, H, I, N, S, T, V, Z};
+use super::Fault;
+
+fn mcu_with(words: &[u16]) -> Mcu {
+    let mut mcu = Mcu::new();
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    mcu.load_flash(0, &bytes).unwrap();
+    mcu
+}
+
+fn build(program: impl FnOnce(&mut Asm)) -> Mcu {
+    let mut asm = Asm::new();
+    program(&mut asm);
+    mcu_with(&asm.words)
+}
+
+/// Run to the halt instruction and return the cycles used, including the
+/// two cycles of the halting jump itself.
+fn run_to_halt(mcu: &mut Mcu) -> u64 {
+    assert_eq!(mcu.run(100_000_000), Ok(Stop::Halted));
+    mcu.cycles
+}
+
+// ---- the assembler itself ----
+
+/// Encodings taken from avr-gcc/avr-objdump listings, so that the assembler
+/// and the decoder are not only checked against each other.
+#[test]
+fn assembler_matches_toolchain_encodings() {
+    let mut a = Asm::new();
+    a.eor(1, 1) // 2411
+        .out(0x3F, 1) // be1f
+        .ldi(28, 0xFF) // efcf
+        .ldi(29, 0x08) // e0d8
+        .out(0x3E, 29) // bfde
+        .out(0x3D, 28) // bfcd
+        .call(0x0040) // 940e 0040
+        .jmp(0x0044) // 940c 0044
+        .sbi(0x04, 5) // 9a25
+        .sbi(0x05, 5) // 9a2d
+        .cbi(0x05, 5) // 982d
+        .ldi(18, 0xFF) // ef2f
+        .subi(18, 1) // 5021
+        .sbci(24, 0) // 4080
+        .sbci(25, 0) // 4090
+        .push(28) // 93cf
+        .pop(28) // 91cf
+        .input(28, 0x3D) // b7cd
+        .input(29, 0x3E) // b7de
+        .sbiw(24, 1) // 9701
+        .adiw(24, 1) // 9601
+        .movw(24, 28) // 01ce
+        .lds(24, 0x0100) // 9180 0100
+        .sts(0x0100, 24) // 9380 0100
+        .ret() // 9508
+        .reti() // 9518
+        .sei() // 9478
+        .cli(); // 94f8
+    let here = a.here();
+    a.brne(here - 3); // f7e1
+    a.halt(); // cfff
+    assert_eq!(
+        a.words,
+        [
+            0x2411, 0xBE1F, 0xEFCF, 0xE0D8, 0xBFDE, 0xBFCD, 0x940E, 0x0040, 0x940C, 0x0044,
+            0x9A25, 0x9A2D, 0x982D, 0xEF2F, 0x5021, 0x4080, 0x4090, 0x93CF, 0x91CF, 0xB7CD,
+            0xB7DE, 0x9701, 0x9601, 0x01CE, 0x9180, 0x0100, 0x9380, 0x0100, 0x9508, 0x9518,
+            0x9478, 0x94F8, 0xF7E1, 0xCFFF,
+        ]
+    );
+}
+
+// ---- flags, exhaustively ----
+
+fn reference_flags(result: u8, carry: bool, signed: i32, half: bool, zero: bool) -> u8 {
+    let n = result & 0x80 != 0;
+    let v = !(-128..=127).contains(&signed);
+    let mut flags = 0;
+    for (set, mask) in [(carry, C), (zero, Z), (n, N), (v, V), (n ^ v, S), (half, H)] {
+        if set {
+            flags |= mask;
+        }
+    }
+    flags
+}
+
+/// Execute a single two-register instruction on r16 and r17.
+fn exec_two_reg(mcu: &mut Mcu, a: u8, b: u8, sreg: u8) -> (u8, u8) {
+    mcu.cpu.pc = 0;
+    mcu.cpu.r[16] = a;
+    mcu.cpu.r[17] = b;
+    mcu.cpu.sreg = sreg;
+    mcu.step().unwrap();
+    (mcu.cpu.r[16], mcu.cpu.sreg)
+}
+
+#[test]
+fn add_and_adc_flags_match_arithmetic_for_all_inputs() {
+    for with_carry in [false, true] {
+        let mut mcu = build(|p| {
+            if with_carry { p.adc(16, 17) } else { p.add(16, 17) };
+        });
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                for carry_set in [false, true] {
+                    // T and I are set to check that they are left alone.
+                    let sreg = T | I | if carry_set { C } else { 0 };
+                    let c = u32::from(with_carry && carry_set);
+                    let sum = u32::from(a) + u32::from(b) + c;
+                    let signed = i32::from(a as i8) + i32::from(b as i8) + c as i32;
+                    let half = u32::from(a & 15) + u32::from(b & 15) + c > 15;
+                    let result = sum as u8;
+                    let want = T | I | reference_flags(result, sum > 255, signed, half, result == 0);
+                    assert_eq!(
+                        exec_two_reg(&mut mcu, a, b, sreg),
+                        (result, want),
+                        "a={a:#x} b={b:#x} carry={carry_set} adc={with_carry}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn subtract_and_compare_flags_match_arithmetic_for_all_inputs() {
+    // (instruction, uses carry and chains Z, stores the result)
+    type Emit = fn(&mut Asm, u16, u16) -> &mut Asm;
+    let cases: [(Emit, bool, bool); 4] =
+        [(Asm::sub, false, true), (Asm::sbc, true, true), (Asm::cp, false, false), (Asm::cpc, true, false)];
+
+    for (emit, with_carry, stores) in cases {
+        let mut mcu = build(|p| {
+            emit(p, 16, 17);
+        });
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                for old in [0, C, Z, C | Z] {
+                    let c = i32::from(with_carry && old & C != 0);
+                    let diff = i32::from(a) - i32::from(b) - c;
+                    let signed = i32::from(a as i8) - i32::from(b as i8) - c;
+                    let half = i32::from(a & 15) - i32::from(b & 15) - c < 0;
+                    let result = diff as u8;
+                    let zero = result == 0 && (!with_carry || old & Z != 0);
+                    let want = reference_flags(result, diff < 0, signed, half, zero);
+                    let want_reg = if stores { result } else { a };
+                    assert_eq!(
+                        exec_two_reg(&mut mcu, a, b, old),
+                        (want_reg, want),
+                        "a={a:#x} b={b:#x} old={old:#x} carry={with_carry}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn immediate_subtracts_agree_with_register_forms() {
+    for k in [0x00u8, 0x01, 0x0F, 0x10, 0x7F, 0x80, 0xFF] {
+        let mut imm = build(|p| {
+            p.subi(16, k).halt();
+        });
+        let mut imm_carry = build(|p| {
+            p.sbci(16, k).halt();
+        });
+        let mut cmp = build(|p| {
+            p.cpi(16, k).halt();
+        });
+        let mut reg = build(|p| {
+            p.sub(16, 17);
+        });
+        let mut reg_carry = build(|p| {
+            p.sbc(16, 17);
+        });
+        for a in 0..=255u8 {
+            for old in [0, C, Z, C | Z] {
+                let want = exec_two_reg(&mut reg, a, k, old);
+                assert_eq!(exec_two_reg(&mut imm, a, 0, old), want);
+                assert_eq!(exec_two_reg(&mut cmp, a, 0, old), (a, want.1));
+                let want = exec_two_reg(&mut reg_carry, a, k, old);
+                assert_eq!(exec_two_reg(&mut imm_carry, a, 0, old), want);
+            }
+        }
+    }
+}
+
+#[test]
+fn neg_is_subtraction_from_zero() {
+    let mut neg = build(|p| {
+        p.neg(17);
+    });
+    let mut sub = build(|p| {
+        p.sub(16, 17);
+    });
+    for a in 0..=255u8 {
+        neg.cpu.pc = 0;
+        neg.cpu.r[17] = a;
+        neg.cpu.sreg = 0;
+        neg.step().unwrap();
+        let (result, flags) = exec_two_reg(&mut sub, 0, a, 0);
+        assert_eq!((neg.cpu.r[17], neg.cpu.sreg), (result, flags), "a={a:#x}");
+    }
+}
+
+#[test]
+fn inc_and_dec_leave_carry_and_flag_signed_overflow() {
+    for (is_inc, carry) in [(true, 0), (true, C), (false, 0), (false, C)] {
+        let mut mcu = build(|p| {
+            if is_inc { p.inc(16) } else { p.dec(16) };
+        });
+        for a in 0..=255u8 {
+            let result = if is_inc { a.wrapping_add(1) } else { a.wrapping_sub(1) };
+            let signed = i32::from(a as i8) + if is_inc { 1 } else { -1 };
+            // Carry and half-carry must pass through unchanged.
+            let want = carry | H | (reference_flags(result, false, signed, false, result == 0) & !(C | H));
+            assert_eq!(exec_two_reg(&mut mcu, a, 0, carry | H), (result, want), "a={a:#x}");
+        }
+    }
+}
+
+#[test]
+fn logic_and_shift_flags() {
+    // (program, r16, r17, sreg before) -> (r16, sreg after)
+    let run = |emit: fn(&mut Asm), a: u8, b: u8, sreg: u8| {
+        let mut mcu = build(emit);
+        exec_two_reg(&mut mcu, a, b, sreg)
+    };
+    // Logic clears V and leaves C and H alone.
+    assert_eq!(run(|p| { p.and(16, 17); }, 0xF0, 0x0F, C | V | H), (0x00, C | H | Z));
+    assert_eq!(run(|p| { p.or(16, 17); }, 0x80, 0x01, V), (0x81, N | S));
+    assert_eq!(run(|p| { p.eor(16, 17); }, 0xFF, 0xFF, 0), (0x00, Z));
+    assert_eq!(run(|p| { p.andi(16, 0x0F); }, 0x3C, 0, 0), (0x0C, 0));
+    assert_eq!(run(|p| { p.ori(16, 0x80); }, 0x01, 0, 0), (0x81, N | S));
+    // COM always sets carry.
+    assert_eq!(run(|p| { p.com(16); }, 0xFF, 0, 0), (0x00, C | Z));
+    assert_eq!(run(|p| { p.com(16); }, 0x0F, 0, 0), (0xF0, C | N | S));
+    // Shifts: C is the bit shifted out, V = N xor C, S = N xor V.
+    assert_eq!(run(|p| { p.lsr(16); }, 0x01, 0, 0), (0x00, C | Z | V | S));
+    assert_eq!(run(|p| { p.lsr(16); }, 0x80, 0, C), (0x40, 0));
+    assert_eq!(run(|p| { p.asr(16); }, 0x81, 0, 0), (0xC0, C | N | S));
+    assert_eq!(run(|p| { p.asr(16); }, 0x80, 0, 0), (0xC0, N | V));
+    assert_eq!(run(|p| { p.ror(16); }, 0x01, 0, C), (0x80, C | N | S));
+    assert_eq!(run(|p| { p.ror(16); }, 0x02, 0, 0), (0x01, 0));
+    // SWAP, BST and BLD.
+    assert_eq!(run(|p| { p.swap(16); }, 0xA5, 0, 0), (0x5A, 0));
+    assert_eq!(run(|p| { p.bst(17, 3); }, 0, 0x08, 0), (0, T));
+    assert_eq!(run(|p| { p.bst(17, 3); }, 0, 0xF7, T), (0, 0));
+    assert_eq!(run(|p| { p.bld(16, 6); }, 0x00, 0, T), (0x40, T));
+    assert_eq!(run(|p| { p.bld(16, 6); }, 0xFF, 0, 0), (0xBF, 0));
+}
+
+#[test]
+fn adiw_and_sbiw_flags_match_arithmetic() {
+    for k in [0u16, 1, 31, 63] {
+        let mut add = build(|p| {
+            p.adiw(24, k);
+        });
+        let mut sub = build(|p| {
+            p.sbiw(24, k);
+        });
+        for a in (0..=0xFFFFu16).step_by(7).chain([0x7FFF, 0x8000, 0xFFFF, 0xFFC1]) {
+            for (mcu, sign) in [(&mut add, 1i32), (&mut sub, -1)] {
+                mcu.cpu.pc = 0;
+                mcu.cpu.set_reg16(24, a);
+                mcu.cpu.sreg = H | T;
+                mcu.step().unwrap();
+
+                let wide = i32::from(a) + sign * i32::from(k);
+                let signed = i32::from(a as i16) + sign * i32::from(k);
+                let result = wide as u16;
+                let n = result & 0x8000 != 0;
+                let v = !(-32768..=32767).contains(&signed);
+                let mut want = H | T;
+                for (set, mask) in
+                    [(!(0..=0xFFFF).contains(&wide), C), (result == 0, Z), (n, N), (v, V), (n ^ v, S)]
+                {
+                    if set {
+                        want |= mask;
+                    }
+                }
+                assert_eq!((mcu.cpu.reg16(24), mcu.cpu.sreg), (result, want), "a={a:#x} k={k} sign={sign}");
+                assert_eq!(mcu.cycles % 2, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn multiply_family() {
+    // (emit, r16, r17) -> (r1:r0, sreg)
+    let run = |emit: fn(&mut Asm), a: u8, b: u8| {
+        let mut mcu = build(emit);
+        exec_two_reg(&mut mcu, a, b, H | N);
+        assert_eq!(mcu.cycles, 2);
+        (mcu.cpu.reg16(0), mcu.cpu.sreg & !(H | N))
+    };
+    assert_eq!(run(|p| { p.mul(16, 17); }, 0xFF, 0xFF), (0xFE01, C));
+    assert_eq!(run(|p| { p.mul(16, 17); }, 0x00, 0xFF), (0x0000, Z));
+    assert_eq!(run(|p| { p.mul(16, 17); }, 12, 12), (144, 0));
+    assert_eq!(run(|p| { p.muls(16, 17); }, 0xFF, 0xFF), (0x0001, 0)); // -1 * -1
+    assert_eq!(run(|p| { p.muls(16, 17); }, 0x80, 0x7F), (0xC080, C)); // -128 * 127
+    assert_eq!(run(|p| { p.mulsu(16, 17); }, 0xFF, 0xFF), (0xFF01, C)); // -1 * 255
+    assert_eq!(run(|p| { p.mulsu(16, 17); }, 0x02, 0xFF), (0x01FE, 0));
+    // Fractional multiplies shift left once; C is the bit shifted out.
+    assert_eq!(run(|p| { p.fmul(16, 17); }, 0x80, 0x80), (0x8000, 0)); // 1.0 * 1.0
+    assert_eq!(run(|p| { p.fmul(16, 17); }, 0xFF, 0xFF), (0xFC02, C));
+    assert_eq!(run(|p| { p.fmuls(16, 17); }, 0x80, 0x80), (0x8000, 0)); // -1.0 * -1.0 overflows
+    assert_eq!(run(|p| { p.fmuls(16, 17); }, 0xC0, 0x40), (0xE000, C)); // -0.5 * 0.5
+    assert_eq!(run(|p| { p.fmulsu(16, 17); }, 0xC0, 0x80), (0xC000, C)); // -0.5 * 1.0
+}
+
+// ---- programs ----
+
+#[test]
+fn sums_one_to_hundred_into_ram() {
+    let mut mcu = build(|p| {
+        p.ldi(24, 0).ldi(25, 0).ldi(16, 100).ldi(17, 0);
+        let top = p.here();
+        p.add(24, 16).adc(25, 17).dec(16).brne(top);
+        p.sts(0x0100, 24).sts(0x0101, 25).halt();
+    });
+    let cycles = run_to_halt(&mut mcu);
+    assert_eq!(mcu.mem.peek(0x0100), Some(0xBA)); // 5050 = 0x13BA
+    assert_eq!(mcu.mem.peek(0x0101), Some(0x13));
+    // 4 LDI, 100 loops of 5 cycles with the last branch one cycle shorter,
+    // two STS of 2 cycles, and the 2-cycle halt.
+    assert_eq!(cycles, 4 + (100 * 5 - 1) + 4 + 2);
+    assert!(mcu.mem.accesses.is_empty());
+}
+
+/// The delay loop avr-libc generates for `_delay_ms(1000)` at 16 MHz. It must
+/// take exactly 16 000 000 cycles.
+#[test]
+fn avr_libc_one_second_delay_takes_sixteen_million_cycles() {
+    let mut mcu = build(|p| {
+        p.ldi(18, 0xFF).ldi(24, 0xD3).ldi(25, 0x30);
+        let top = p.here();
+        p.subi(18, 1).sbci(24, 0).sbci(25, 0).brne(top);
+        let next = p.here() + 1;
+        p.rjmp(next).nop().halt();
+    });
+    assert_eq!(run_to_halt(&mut mcu) - 2, 16_000_000);
+}
+
+#[test]
+fn calls_push_the_return_address_and_cost_the_documented_cycles() {
+    let mut mcu = build(|p| {
+        p.call(8); // 0: 4 cycles
+        p.rcall(8); // 2: 3 cycles
+        p.ldi(30, 8).ldi(31, 0); // 3, 4
+        p.icall(); // 5: 3 cycles
+        p.halt(); // 6
+        p.nop(); // 7
+        p.inc(20).ret(); // 8: subroutine, 1 + 4 cycles
+    });
+    mcu.step().unwrap();
+    assert_eq!((mcu.cpu.pc, mcu.cycles, mcu.cpu.sp), (8, 4, RAM_END - 2));
+    // Return address 0x0002: low byte pushed first, so it sits at the top.
+    assert_eq!(mcu.mem.peek(RAM_END), Some(0x02));
+    assert_eq!(mcu.mem.peek(RAM_END - 1), Some(0x00));
+
+    let cycles = run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[20], 3);
+    assert_eq!(mcu.cpu.sp, RAM_END);
+    assert_eq!(cycles, (4 + 5) + (3 + 5) + 2 + (3 + 5) + 2);
+}
+
+#[test]
+fn jumps_and_reti() {
+    let mut mcu = build(|p| {
+        p.jmp(4); // 0: 3 cycles
+        p.halt(); // 2
+        p.nop(); // 3
+        p.ldi(30, 9).ldi(31, 0).ijmp(); // 4..6: 1 + 1 + 2
+        p.nop().nop(); // 7, 8
+        p.ldi(16, 2).push(16).ldi(16, 0).push(16); // 9..12: return address 2, low byte first
+        p.reti(); // 13: 4 cycles
+    });
+    let cycles = run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.pc, 2);
+    assert!(mcu.cpu.flag(I), "RETI sets the interrupt flag");
+    assert_eq!(cycles, 3 + 4 + (1 + 2 + 1 + 2) + 4 + 2);
+}
+
+#[test]
+fn skips_cost_one_extra_cycle_per_skipped_word() {
+    let cycles_of = |emit: fn(&mut Asm)| {
+        let mut mcu = build(emit);
+        mcu.cpu.r[17] = 0x01;
+        mcu.step().unwrap();
+        (mcu.cpu.pc, mcu.cycles)
+    };
+    // Not skipped.
+    assert_eq!(cycles_of(|p| { p.sbrc(17, 0).nop(); }), (1, 1));
+    // Skipping a one-word instruction.
+    assert_eq!(cycles_of(|p| { p.sbrs(17, 0).nop(); }), (2, 2));
+    assert_eq!(cycles_of(|p| { p.cpse(16, 16).nop(); }), (2, 2));
+    // Skipping a two-word instruction.
+    assert_eq!(cycles_of(|p| { p.sbrs(17, 0).call(0); }), (3, 3));
+    assert_eq!(cycles_of(|p| { p.sbrc(17, 1).jmp(0); }), (3, 3));
+    assert_eq!(cycles_of(|p| { p.sbrs(17, 0).lds(0, 0x100); }), (3, 3));
+    assert_eq!(cycles_of(|p| { p.sbrs(17, 0).sts(0x100, 0); }), (3, 3));
+    assert_eq!(cycles_of(|p| { p.cpse(16, 17).nop(); }), (1, 1));
+}
+
+#[test]
+fn branches_take_two_cycles_when_taken() {
+    let run = |emit: fn(&mut Asm), sreg: u8| {
+        let mut mcu = build(emit);
+        mcu.cpu.sreg = sreg;
+        mcu.step().unwrap();
+        (mcu.cpu.pc, mcu.cycles)
+    };
+    assert_eq!(run(|p| { p.breq(10); }, Z), (10, 2));
+    assert_eq!(run(|p| { p.breq(10); }, 0), (1, 1));
+    assert_eq!(run(|p| { p.brne(10); }, 0), (10, 2));
+    assert_eq!(run(|p| { p.brbs(0, 64); }, C), (64, 2)); // furthest forward
+    assert_eq!(run(|p| { p.rjmp(2047 + 1); }, 0), (2048, 2));
+    // Backward jumps wrap around the end of flash.
+    let mut mcu = build(|p| {
+        p.word(0xCFFE); // rjmp .-4
+    });
+    mcu.step().unwrap();
+    assert_eq!(mcu.cpu.pc, 0x3FFF);
+}
+
+#[test]
+fn pointer_addressing_modes_copy_and_reverse_a_block() {
+    let mut mcu = build(|p| {
+        // Write 1..=4 to 0x0100 through X with post-increment.
+        p.ldi(26, 0x00).ldi(27, 0x01).ldi(16, 1);
+        let fill = p.here();
+        p.st(asm::X_INC, 16).inc(16).cpi(16, 5).brne(fill);
+        // Copy it reversed to 0x0200: read with -X, write with Y+.
+        p.ldi(28, 0x00).ldi(29, 0x02).ldi(17, 4);
+        let copy = p.here();
+        p.ld(0, asm::X_DEC).st(asm::Y_INC, 0).dec(17).brne(copy);
+        // Displacement and the remaining modes.
+        p.ldi(30, 0x00).ldi(31, 0x02);
+        p.ldd_z(1, 3).std_z(8, 1); // [0x0208] = [0x0203]
+        p.ldd_y(2, 0).std_y(63, 2); // Y is 0x0204: [0x0243] = [0x0204]
+        p.ld(3, asm::Z_INC).ld(4, asm::Z_INC).st(asm::Z_DEC, 3); // swaps via Z
+        p.ld(5, asm::X).st(asm::Y_DEC, 5);
+        p.halt();
+    });
+    run_to_halt(&mut mcu);
+    let ram = |addr| mcu.mem.peek(addr).unwrap();
+    assert_eq!([ram(0x100), ram(0x101), ram(0x102), ram(0x103)], [1, 2, 3, 4]);
+    assert_eq!([ram(0x200), ram(0x202), ram(0x203)], [4, 2, 1]);
+    assert_eq!(ram(0x208), 1);
+    assert_eq!(ram(0x243), 0);
+    // Z+ read 4 then 3 and ended at 0x0202; -Z stored r3 = 4 at 0x0201.
+    assert_eq!(ram(0x201), 4);
+    assert_eq!(mcu.cpu.reg16(30), 0x0201);
+    // X is back at 0x0100; -Y stored [0x0100] at 0x0203.
+    assert_eq!(mcu.cpu.reg16(26), 0x0100);
+    assert_eq!(ram(0x203), 1);
+    assert_eq!(mcu.cpu.reg16(28), 0x0203);
+}
+
+#[test]
+fn lpm_reads_bytes_from_flash() {
+    let mut mcu = build(|p| {
+        p.ldi(30, 16).ldi(31, 0); // byte address 16 = word 8
+        p.lpm_r0().lpm(1).lpm_inc(2).lpm_inc(3).lpm(4);
+        p.halt();
+        p.word(0xBEEF).word(0x1234); // words 8 and 9
+    });
+    assert_eq!(mcu.cpu.pc, 0);
+    let cycles = run_to_halt(&mut mcu);
+    assert_eq!(&mcu.cpu.r[0..5], &[0xEF, 0xEF, 0xEF, 0xBE, 0x34]);
+    assert_eq!(mcu.cpu.reg16(30), 18);
+    assert_eq!(cycles, 2 + 5 * 3 + 2);
+}
+
+#[test]
+fn stack_pointer_and_status_register_are_reachable_as_io() {
+    // The start-up sequence of every avr-gcc program.
+    let mut mcu = build(|p| {
+        p.eor(1, 1).out(0x3F, 1);
+        p.ldi(28, 0xFF).ldi(29, 0x04).out(0x3E, 29).out(0x3D, 28);
+        p.sei().input(16, 0x3F).input(17, 0x3D).input(18, 0x3E);
+        p.push(16).pop(19);
+        p.lds(20, 0x005F); // SREG through its data address
+        p.sts(0x001F, 20); // r31 through its data address
+        p.halt();
+    });
+    assert_eq!(mcu.cpu.sp, RAM_END, "SP resets to the end of RAM");
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.sp, 0x04FF);
+    // Writing zero to SREG cleared the Z flag that EOR had set.
+    assert_eq!(mcu.cpu.r[16], I);
+    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0xFF, 0x04));
+    assert_eq!(mcu.cpu.r[19], I);
+    assert_eq!(mcu.mem.peek(0x04FF), Some(I));
+    assert_eq!(mcu.cpu.r[31], I);
+    assert!(mcu.mem.accesses.is_empty(), "core registers are not I/O accesses");
+}
+
+#[test]
+fn movw_copies_register_pairs() {
+    let mut mcu = build(|p| {
+        p.ldi(28, 0x34).ldi(29, 0x12).movw(24, 28).movw(0, 24).mov(5, 29).halt();
+    });
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.reg16(24), 0x1234);
+    assert_eq!(mcu.cpu.reg16(0), 0x1234);
+    assert_eq!(mcu.cpu.r[5], 0x12);
+}
+
+// ---- I/O and faults ----
+
+#[test]
+fn unmodelled_io_behaves_like_memory_and_is_logged() {
+    let mut mcu = build(|p| {
+        p.sbi(0x04, 5); // DDRB bit 5: cycles 0..2
+        p.ldi(16, 0x03).out(0x05, 16); // PORTB: write at cycle 3
+        p.sbi(0x05, 5).cbi(0x05, 0); // cycles 4 and 6
+        p.sbic(0x05, 5).nop(); // cycle 8, not skipped
+        p.sbis(0x05, 5).nop(); // cycle 10, skipped
+        p.input(17, 0x05); // cycle 12
+        p.sts(0x00C6, 17); // UDR0 in extended I/O: cycle 13
+        p.halt();
+    });
+    run_to_halt(&mut mcu);
+    assert_eq!(mcu.cpu.r[17], 0x22);
+    let write = |cycle, addr, value| Access { cycle, kind: AccessKind::Write, addr, value };
+    let read = |cycle, addr, value| Access { cycle, kind: AccessKind::Read, addr, value };
+    assert_eq!(
+        mcu.mem.accesses,
+        [
+            write(0, 0x24, 0x20),
+            write(3, 0x25, 0x03),
+            write(4, 0x25, 0x23),
+            write(6, 0x25, 0x22),
+            read(8, 0x25, 0x22),
+            read(10, 0x25, 0x22),
+            read(12, 0x25, 0x22),
+            write(13, 0xC6, 0x22),
+        ]
+    );
+}
+
+#[test]
+fn faults_stop_execution_at_the_faulting_instruction() {
+    // Running into erased flash.
+    let mut mcu = build(|p| {
+        p.nop();
+    });
+    assert_eq!(mcu.run(100), Err(Fault::InvalidOpcode { pc: 1, opcode: 0xFFFF }));
+    assert_eq!((mcu.cpu.pc, mcu.cycles), (1, 1));
+    assert_eq!(mcu.step(), Err(Fault::InvalidOpcode { pc: 1, opcode: 0xFFFF }));
+
+    // Reserved encodings.
+    for opcode in [0x0001, 0x9003, 0x9204, 0x9404, 0x940B, 0x9419, 0x95F8, 0xF808, 0xFE08] {
+        assert_eq!(mcu_with(&[opcode]).step(), Err(Fault::InvalidOpcode { pc: 0, opcode }), "{opcode:#06x}");
+    }
+
+    // Real instructions that are not modelled yet.
+    for (opcode, what) in [(0x9588, "SLEEP"), (0x9598, "BREAK"), (0x95E8, "SPM")] {
+        assert_eq!(mcu_with(&[opcode]).step(), Err(Fault::Unsupported { pc: 0, what }));
+    }
+
+    // Data access past the end of RAM.
+    let mut mcu = build(|p| {
+        p.nop().sts(RAM_END + 1, 0);
+    });
+    assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x0900 }));
+    assert_eq!(mcu.cpu.pc, 1);
+
+    // LPM past the end of flash.
+    let mut mcu = build(|p| {
+        p.ldi(30, 0x00).ldi(31, 0x80).lpm_r0();
+    });
+    assert_eq!(mcu.run(100), Err(Fault::BadProgramAddress { word_addr: 0x4000 }));
+}
+
+#[test]
+fn run_stops_at_the_cycle_limit() {
+    let mut mcu = build(|p| {
+        let top = p.here();
+        p.nop().rjmp(top);
+    });
+    assert_eq!(mcu.run(30), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.cycles, 30);
+}
