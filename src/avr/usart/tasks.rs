@@ -3,9 +3,12 @@
 //! Each engine is a loop that reads like the description of what it does.
 //! Where it is in the frame is the position in the code, not a field.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::{Regs, Usart, write_register};
 use crate::avr::Fault;
-use crate::sim::net::{Drive, DriverId, Level, NetId};
+use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use crate::sim::task::{Cx, Handle, Signal, Tasks};
 
 async fn transmit(p: Handle<Regs>, txd: DriverId) {
@@ -70,8 +73,9 @@ pub struct AsyncUsart {
 }
 
 impl AsyncUsart {
-    pub fn new(txd: DriverId, rxd: NetId) -> Self {
-        let mut tasks = Tasks::new(Regs::default());
+    /// `nets` is the simulation's handle to its nets, which the tasks read.
+    pub fn new(txd: DriverId, rxd: NetId, nets: Rc<RefCell<Nets>>) -> Self {
+        let mut tasks = Tasks::new(Regs::default(), nets);
         tasks.spawn(|p| transmit(p, txd));
         tasks.spawn(|p| receive(p, rxd));
         AsyncUsart { tasks, txd }
@@ -93,7 +97,7 @@ impl Usart for AsyncUsart {
         // A task that wakes may wait for a cycle that is already due.
         while self.tasks.next_wake().is_some_and(|at| at <= cx.cycle) {
             let due = self.tasks.next_wake().expect("checked above");
-            self.tasks.run(&mut Cx { cycle: due, nets: cx.nets, clock: cx.clock }, None);
+            self.tasks.run(&mut Cx { cycle: due, nets: cx.nets, clock: cx.clock, effects: cx.effects }, None);
         }
     }
 

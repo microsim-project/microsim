@@ -9,7 +9,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use microsim::avr::atmega328p::Mcu;
+use microsim::avr::atmega328p::Standalone;
 use microsim::loader::{EM_AVR, parse_elf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -34,7 +34,7 @@ struct State {
 
 /// Run `firmware` in simavr and in `mcu` side by side. Returns the number of
 /// instructions compared.
-fn compare(mut mcu: Mcu, firmware: &Path, max_steps: u64) -> u64 {
+fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
     let mut child = Command::new(tracer())
         .arg(firmware)
         .arg(max_steps.to_string())
@@ -93,7 +93,7 @@ fn compare(mut mcu: Mcu, firmware: &Path, max_steps: u64) -> u64 {
 
 fn compare_elf(name: &str) -> u64 {
     let path = Path::new(ROOT).join("tests/firmware").join(name);
-    let mut mcu = Mcu::new(16_000_000);
+    let mut mcu = Standalone::new(16_000_000);
     mcu.load(&parse_elf(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
     compare(mcu, &path, u64::MAX)
 }
@@ -247,7 +247,7 @@ fn random_instruction_streams() {
         let path = dir.join(format!("random-{seed}.bin"));
         std::fs::write(&path, &bytes).unwrap();
 
-        let mut mcu = Mcu::new(16_000_000);
+        let mut mcu = Standalone::new(16_000_000);
         mcu.load_flash(0, &bytes).unwrap();
         let steps = compare(mcu, &path, u64::MAX);
         assert!(steps > 6_000, "seed {seed} ended after only {steps} instructions");

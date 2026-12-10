@@ -7,7 +7,7 @@
 use super::{DOR, FE, RXC, TXC, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0, UDRE};
 use crate::avr::Fault;
 use crate::avr::asm::Asm;
-use crate::avr::atmega328p::{Mcu, Stop, UsartKind};
+use crate::avr::atmega328p::{Standalone, Stop, UsartKind};
 use crate::sim::Time;
 use crate::sim::net::{Drive, DriverId, Level, NetId};
 
@@ -25,11 +25,11 @@ fn both(test: impl Fn(UsartKind)) {
     }
 }
 
-fn build(kind: UsartKind, program: impl FnOnce(&mut Asm)) -> Mcu {
+fn build(kind: UsartKind, program: impl FnOnce(&mut Asm)) -> Standalone {
     let mut asm = Asm::new();
     program(&mut asm);
     let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let mut mcu = Mcu::with_usart(16_000_000, kind);
+    let mut mcu = Standalone::with_usart(16_000_000, kind);
     mcu.load_flash(0, &bytes).unwrap();
     mcu
 }
@@ -49,13 +49,13 @@ fn wait_for_flag(p: &mut Asm, bit: u16) {
 /// Decode the frames on a net the way a logic analyser would: find each
 /// falling edge and sample the middle of the bits that follow. Returns the
 /// time of each start bit and its byte.
-fn decode(mcu: &Mcu, net: NetId, bit: Time) -> Vec<(Time, u8)> {
+fn decode(mcu: &Standalone, net: NetId, bit: Time) -> Vec<(Time, u8)> {
     let half = Time::from_ps(bit.as_ps() / 2);
-    let level_at = |time| mcu.chip.nets.level_at(net, time);
+    let level_at = |time| mcu.nets().level_at(net, time);
     let mut frames = Vec::new();
     let mut busy_until = Time::ZERO;
     let mut previous = Level::Floating;
-    for &(time, level) in mcu.chip.nets.history(net) {
+    for &(time, level) in mcu.nets().history(net) {
         if time >= busy_until && previous == Level::High && level == Level::Low {
             let mut byte = 0;
             let mut sample = time + bit + half;
@@ -76,16 +76,16 @@ fn decode(mcu: &Mcu, net: NetId, bit: Time) -> Vec<(Time, u8)> {
 }
 
 /// A sender outside the chip: hold RXD high from now on.
-fn attach_sender(mcu: &mut Mcu) -> DriverId {
+fn attach_sender(mcu: &mut Standalone) -> DriverId {
     let rxd = mcu.pin("PD0").unwrap();
-    let sender = mcu.chip.nets.add_driver(rxd);
-    mcu.chip.nets.drive(sender, Drive::High, mcu.now());
+    let sender = mcu.nets_mut().add_driver(rxd);
+    mcu.drive(sender, Drive::High);
     sender
 }
 
 /// Schedule one frame on the sender's line. With `stop_bit` false the line
 /// stays low through the stop bit and is released one bit later.
-fn send(mcu: &mut Mcu, sender: DriverId, start: Time, bit: Time, byte: u8, stop_bit: bool) {
+fn send(mcu: &mut Standalone, sender: DriverId, start: Time, bit: Time, byte: u8, stop_bit: bool) {
     let mut time = start;
     mcu.schedule_drive(sender, Drive::Low, time);
     for bit_number in 0..8 {
@@ -135,7 +135,7 @@ fn a_frame_goes_out_on_the_bit_clock() {
             (323, High), // stop
         ]
         .map(|(n, level)| (cycle(n), level));
-        assert_eq!(mcu.chip.nets.history(txd), expected, "{kind:?}");
+        assert_eq!(mcu.nets().history(txd), expected, "{kind:?}");
         assert_eq!(decode(&mcu, txd, BIT), [(cycle(35), 0x55)]);
 
         // The frame ends at 355, exactly when the poll loop reads the flag.
@@ -177,7 +177,7 @@ fn the_transmitter_takes_its_pin_from_the_port() {
         let txd = mcu.pin("PD1").unwrap();
         // No short circuit while both want the pin: the port lets go.
         assert_eq!(
-            mcu.chip.nets.history(txd),
+            mcu.nets().history(txd),
             [(Time::ZERO, Level::Floating), (cycle(2), Level::Low), (cycle(5), Level::High), (cycle(10), Level::Low)],
             "{kind:?}"
         );
@@ -359,7 +359,7 @@ fn echo(p: &mut Asm) {
     p.sei().halt();
 }
 
-fn run_echo(kind: UsartKind) -> Mcu {
+fn run_echo(kind: UsartKind) -> Standalone {
     let mut mcu = build(kind, echo);
     let sender = attach_sender(&mut mcu);
     for (i, &byte) in b"Hi!".iter().enumerate() {
@@ -394,8 +394,8 @@ fn both_implementations_produce_the_same_run() {
     assert_eq!(a.cpu.r, b.cpu.r);
     for pin in ["PD0", "PD1"] {
         let net = a.pin(pin).unwrap();
-        assert_eq!(a.chip.nets.history(net), b.chip.nets.history(net), "{pin}");
-        assert!(a.chip.nets.history(net).len() > 10);
+        assert_eq!(a.nets().history(net), b.nets().history(net), "{pin}");
+        assert!(a.nets().history(net).len() > 10);
     }
 }
 

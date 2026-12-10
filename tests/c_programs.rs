@@ -4,7 +4,7 @@
 //! The firmware and the expected results are checked in. Rebuild them with
 //! `tests/firmware/build.sh`.
 
-use microsim::avr::atmega328p::{Mcu, Stop};
+use microsim::avr::atmega328p::{Standalone, Stop};
 use microsim::loader::{EM_AVR, parse_elf};
 
 /// Address of the result buffer in `arith.c`.
@@ -21,7 +21,7 @@ fn run_arith(name: &str) -> u64 {
     let expected = std::fs::read(format!("{dir}/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
-    let mut mcu = Mcu::new(16_000_000);
+    let mut mcu = Standalone::new(16_000_000);
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let stop = mcu.run(2_000_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
@@ -59,10 +59,10 @@ const CYCLE_PS: u64 = 62_500;
 const OVERFLOW_CYCLES: u64 = 256 * 1024;
 const TOGGLE_CYCLES: u64 = 61 * OVERFLOW_CYCLES;
 
-fn load(name: &str) -> Mcu {
+fn load(name: &str) -> Standalone {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
-    let mut mcu = Mcu::new(16_000_000);
+    let mut mcu = Standalone::new(16_000_000);
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     mcu
 }
@@ -71,10 +71,11 @@ fn load(name: &str) -> Mcu {
 /// LED pin, how many cycles after its timer overflow the pin changed.
 fn run_blink(name: &str) -> Vec<u64> {
     let mut mcu = load(name);
-    assert_eq!(mcu.run_until(Time::from_secs(5)), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.run_until(Time::from_secs(5)), Ok(Stop::Deadline));
     assert!(mcu.now() >= Time::from_secs(5));
 
-    let history = mcu.chip.nets.history(mcu.pin("PB5").unwrap());
+    let nets = mcu.nets();
+    let history = nets.history(mcu.pin("PB5").unwrap());
     // Floating until main() makes the pin an output, then five toggles.
     assert_eq!(history.len(), 7, "{name}: {history:?}");
     assert_eq!(history[0], (Time::ZERO, Level::Floating));
@@ -93,7 +94,7 @@ fn run_blink(name: &str) -> Vec<u64> {
     assert_eq!(mcu.time_of_cycle(TOGGLE_CYCLES), Time::from_ps(999_424_000_000));
     // Every other pin stays untouched, and nothing the firmware used is
     // missing a model.
-    assert_eq!(mcu.chip.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
+    assert_eq!(mcu.nets().history(mcu.pin("PB4").unwrap()).len(), 1);
     assert!(mcu.chip.mem.accesses.is_empty(), "{name}: {:?}", mcu.chip.mem.accesses);
     delays
 }
@@ -123,12 +124,12 @@ fn blink_waveform_is_valid_vcd() {
     let mut mcu = load("blink-sleep.elf");
     mcu.run_until(Time::from_secs(3)).unwrap();
     let mut vcd = String::new();
-    microsim::vcd::write(&mut vcd, &mcu.chip.nets, &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
+    microsim::vcd::write(&mut vcd, &mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
     let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
     let expected_start = format!(
         "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\
          $enddefinitions $end\n#0\nz!\n#{}\n0!\n#{first_toggle}\n1!\n",
-        mcu.chip.nets.history(mcu.pin("PB5").unwrap())[1].0.as_ps(),
+        mcu.nets().history(mcu.pin("PB5").unwrap())[1].0.as_ps(),
     );
     assert!(vcd.starts_with(&expected_start), "{vcd}");
     assert!(vcd.ends_with(&format!("#{}\n", mcu.now().as_ps())));

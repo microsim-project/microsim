@@ -4,18 +4,19 @@
 //! datasheet, against a reference written with plain wide arithmetic.
 
 use super::asm::{self, Asm};
-use super::atmega328p::{Access, AccessKind, Mcu, Stop, RAM_END};
+use super::atmega328p::{Access, AccessKind, Standalone, Stop, RAM_END};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::Fault;
+use crate::sim::Clock;
 
-fn mcu_with(words: &[u16]) -> Mcu {
-    let mut mcu = Mcu::new(16_000_000);
+fn mcu_with(words: &[u16]) -> Standalone {
+    let mut mcu = Standalone::new(16_000_000);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     mcu.load_flash(0, &bytes).unwrap();
     mcu
 }
 
-fn build(program: impl FnOnce(&mut Asm)) -> Mcu {
+fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
     let mut asm = Asm::new();
     program(&mut asm);
     mcu_with(&asm.words)
@@ -23,7 +24,7 @@ fn build(program: impl FnOnce(&mut Asm)) -> Mcu {
 
 /// Run to the halt instruction and return the cycles used, including the
 /// two cycles of the halting jump itself.
-fn run_to_halt(mcu: &mut Mcu) -> u64 {
+fn run_to_halt(mcu: &mut Standalone) -> u64 {
     assert_eq!(mcu.run(100_000_000), Ok(Stop::Halted));
     mcu.cycles
 }
@@ -92,7 +93,7 @@ fn reference_flags(result: u8, carry: bool, signed: i32, half: bool, zero: bool)
 }
 
 /// Execute a single two-register instruction on r16 and r17.
-fn exec_two_reg(mcu: &mut Mcu, a: u8, b: u8, sreg: u8) -> (u8, u8) {
+fn exec_two_reg(mcu: &mut Standalone, a: u8, b: u8, sreg: u8) -> (u8, u8) {
     mcu.cpu.pc = 0;
     mcu.cpu.r[16] = a;
     mcu.cpu.r[17] = b;
@@ -591,7 +592,7 @@ fn run_stops_at_the_cycle_limit() {
         let top = p.here();
         p.nop().rjmp(top);
     });
-    assert_eq!(mcu.run(30), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.run(30), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles, 30);
 }
 
@@ -612,7 +613,7 @@ const VECTOR_OVF: u16 = 16 * 2;
 /// A program with interrupt vectors. `handlers` gives the code for the
 /// Timer0 compare-A and overflow handlers; `main` starts right after them.
 /// Unused vectors stay erased, so a stray interrupt faults.
-fn build_with_vectors(compa: fn(&mut Asm), ovf: fn(&mut Asm), main: fn(&mut Asm)) -> Mcu {
+fn build_with_vectors(compa: fn(&mut Asm), ovf: fn(&mut Asm), main: fn(&mut Asm)) -> Standalone {
     build(|p| {
         p.jmp(0x40);
         while p.here() < VECTOR_COMPA {
@@ -635,7 +636,7 @@ fn build_with_vectors(compa: fn(&mut Asm), ovf: fn(&mut Asm), main: fn(&mut Asm)
 
 fn no_handler(_: &mut Asm) {}
 
-fn step_until_pc(mcu: &mut Mcu, pc: u16) {
+fn step_until_pc(mcu: &mut Standalone, pc: u16) {
     for _ in 0..100_000 {
         mcu.step().unwrap();
         if mcu.cpu.pc == u32::from(pc) {
@@ -667,7 +668,8 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     assert_eq!(mcu.cycles, 266);
     assert_eq!(mcu.cpu.sp, RAM_END - 2);
     assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
-    assert_eq!(mcu.chip.timer0.read(0x35, mcu.cycles) & 1, 0, "taking the vector clears the flag");
+    let cycles = mcu.cycles;
+    assert_eq!(mcu.chip.timer0.read(0x35, cycles) & 1, 0, "taking the vector clears the flag");
 
     // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The
     // next overflow is at 261 + 256 = 517, taken at boundary 518.
@@ -677,7 +679,7 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
 
     // From here it repeats every 256 cycles. The run ends just as the
     // handler is entered for the 1002nd time, before its increment.
-    assert_eq!(mcu.run(256 * 1000), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.run(256 * 1000), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles, 522 + 256 * 1000);
     assert_eq!(mcu.cpu.pc, u32::from(VECTOR_OVF));
     assert_eq!(mcu.cpu.r[20], (1 + 1000) as u8);
@@ -753,7 +755,7 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     assert_eq!(mcu.cycles, 256 * 1024 + 1 + 4 + 4);
     assert!(!mcu.cpu.sleeping);
     assert_eq!(mcu.cpu.r[21], 0);
-    assert_eq!(mcu.run(1000), Ok(Stop::CycleLimit), "the timer still has an overflow to come");
+    assert_eq!(mcu.run(1000), Ok(Stop::Deadline), "the timer still has an overflow to come");
     assert_eq!(mcu.cpu.r[21], 1, "execution resumes after the sleep instruction");
     // With interrupts off, that overflow only sets its flag. After that
     // nothing can change any more.
@@ -803,7 +805,7 @@ fn simulation_time_follows_the_cpu_clock() {
         p.nop().nop().rjmp(top); // 4 cycles per iteration
     });
     assert_eq!(mcu.now(), Time::ZERO);
-    assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles, 16_000);
     assert_eq!(mcu.now(), Time::from_ms(1));
     assert_eq!(mcu.time_of_cycle(1), Time::from_ps(62_500));
@@ -839,9 +841,9 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let pb5 = mcu.pin("PB5").unwrap();
-    assert_eq!(mcu.chip.nets.name(pb5), "PB5");
+    assert_eq!(mcu.nets().name(pb5), "PB5");
     assert_eq!(
-        mcu.chip.nets.history(pb5),
+        mcu.nets().history(pb5),
         [
             (Time::ZERO, Level::Floating),
             (cycle(2), Level::Low),
@@ -852,7 +854,7 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
         ]
     );
     // No other pin moved, and nothing ended up in the unmodelled log.
-    assert_eq!(mcu.chip.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
+    assert_eq!(mcu.nets().history(mcu.pin("PB4").unwrap()).len(), 1);
     assert!(mcu.chip.mem.accesses.is_empty());
     assert_eq!(mcu.pin("PA0"), None);
     assert_eq!(mcu.pin("PB8"), None);
@@ -886,12 +888,12 @@ fn external_drivers_are_read_through_the_synchroniser() {
         p.halt();
     });
     let pd2 = mcu.pin("PD2").unwrap();
-    let button = mcu.chip.nets.add_driver(pd2);
-    mcu.chip.nets.drive(button, Drive::Low, mcu.now());
+    let button = mcu.nets_mut().add_driver(pd2);
+    mcu.drive(button, Drive::Low);
 
-    assert_eq!(mcu.run(100), Ok(Stop::CycleLimit));
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles, 100, "stopped in the middle of the poll loop");
-    mcu.chip.nets.drive(button, Drive::High, mcu.now());
+    mcu.drive(button, Drive::High);
 
     // The change at cycle 100 is first captured for a read in cycle 101.
     // The next poll is at 102: skip (2 cycles), in (1), halt (2).
@@ -911,18 +913,18 @@ fn input_pull_ups_and_short_circuits() {
     let pd2 = mcu.pin("PD2").unwrap();
     let pd3 = mcu.pin("PD3").unwrap();
     // A switch to ground on PD2, closed, and another on PD3, open for now.
-    let switch2 = mcu.chip.nets.add_driver(pd2);
-    let switch3 = mcu.chip.nets.add_driver(pd3);
-    mcu.chip.nets.drive(switch2, Drive::Low, mcu.now());
+    let switch2 = mcu.nets_mut().add_driver(pd2);
+    let switch3 = mcu.nets_mut().add_driver(pd3);
+    mcu.drive(switch2, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!(mcu.chip.nets.level(pd2), Level::Low, "the switch wins over the pull-up");
-    assert_eq!(mcu.chip.nets.level(pd3), Level::High);
+    assert_eq!(mcu.nets().level(pd2), Level::Low, "the switch wins over the pull-up");
+    assert_eq!(mcu.nets().level(pd3), Level::High);
     assert_eq!(mcu.cpu.r[20], 0x08);
 
     // Closing the switch on a pin that drives high is a short circuit.
-    mcu.chip.nets.drive(switch3, Drive::Low, mcu.now());
-    assert_eq!(mcu.chip.nets.level(pd3), Level::Conflict);
+    mcu.drive(switch3, Drive::Low);
+    assert_eq!(mcu.nets().level(pd3), Level::Conflict);
 }
 
 #[test]
@@ -941,7 +943,6 @@ fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
     for (addr, value, what) in [
         (0x55, 0x10, "the global pull-up disable (PUD)"),
         (0x55, 0x02, "moving the interrupt vectors (IVSEL)"),
-        (0x61, 0x03, "changing the clock prescaler (CLKPR)"),
     ] {
         let mut mcu = build(|p| {
             p.ldi(16, value).sts(addr, 16);
@@ -951,8 +952,145 @@ fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
     // The values that leave things as they are go through.
     let mut mcu = build(|p| {
         p.ldi(16, 0x01).sts(0x55, 16); // MCUCR: IVCE alone
-        p.ldi(16, 0x80).sts(0x61, 16).ldi(16, 0).sts(0x61, 16); // CLKPR: division by 1
         p.halt();
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
+}
+
+// ---- the clock prescaler ----
+
+const CLKPR: u16 = 0x61;
+const PS_PER_CYCLE: u64 = 62_500;
+
+#[test]
+fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x80); //     cycle 0
+        p.sts(CLKPR, 16); //    cycles 1 and 2: CLKPCE is set at edge 3
+        p.ldi(16, 0x03); //     cycle 3
+        p.sts(CLKPR, 16); //    cycles 4 and 5: division by 8 written at edge 6
+        p.ldi(17, 0x20); //     cycle 6, the last at 16 MHz
+        p.out(0x04, 17); //     cycle 7: PB5 becomes an output at edge 8
+        p.out(0x05, 17); //     cycle 8: and goes high at edge 9
+        p.lds(20, CLKPR);
+        p.halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.sim.clock(mcu.clock()).hz(), 2_000_000);
+    assert_eq!(mcu.cpu.r[20], 0x03, "CLKPS reads back, CLKPCE has cleared");
+    // Edges up to 7 are 62.5 ns apart, later ones 500 ns.
+    let edge = |n: u64| Time::from_ps(7 * PS_PER_CYCLE + (n - 7) * 8 * PS_PER_CYCLE);
+    assert_eq!(
+        mcu.nets().history(mcu.pin("PB5").unwrap()),
+        [(Time::ZERO, Level::Floating), (edge(8), Level::Low), (edge(9), Level::High)]
+    );
+    assert_eq!(mcu.now(), edge(mcu.cycles));
+}
+
+#[test]
+fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
+    let with_gap = |nops: usize| {
+        let mut mcu = build(|p| {
+            p.ldi(16, 0x80).ldi(17, 0x01); //   cycles 0 and 1
+            p.sts(CLKPR, 16); //                CLKPCE is set at edge 4, for cycles 4 to 7
+            for _ in 0..nops {
+                p.nop();
+            }
+            p.lds(20, CLKPR); //                read in cycle 5 + nops
+            p.sts(CLKPR, 17); //                written in cycle 7 + nops
+            p.lds(21, CLKPR);
+            p.halt();
+        });
+        assert_eq!(mcu.run(100), Ok(Stop::Halted));
+        (mcu.cpu.r[20], mcu.cpu.r[21], mcu.sim.clock(mcu.clock()).hz())
+    };
+    // CLKPCE is set during cycles 4 to 7. A write in the last of them
+    // still counts; one cycle later it is ignored.
+    assert_eq!(with_gap(0), (0x80, 0x01, 8_000_000));
+    assert_eq!(with_gap(1), (0x80, 0x00, 16_000_000), "read in cycle 6, written in cycle 8");
+    assert_eq!(with_gap(3), (0x00, 0x00, 16_000_000), "read in cycle 8");
+
+    // Without CLKPCE first, nothing happens at all.
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x03).sts(CLKPR, 16).ldi(16, 0x83).sts(CLKPR, 16).lds(20, CLKPR).halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.sim.clock(mcu.clock()).hz()), (0, 16_000_000));
+}
+
+#[test]
+fn clock_prescaler_settings_that_cannot_be_modelled_are_faults() {
+    let set = |source_hz: u64, clkps: u8| {
+        let mut asm = Asm::new();
+        asm.ldi(16, 0x80).ldi(17, clkps).sts(CLKPR, 16).sts(CLKPR, 17).halt();
+        let mut mcu = Standalone::new(source_hz);
+        let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        mcu.load_flash(0, &bytes).unwrap();
+        mcu.run(100)
+    };
+    assert_eq!(set(16_000_000, 8), Ok(Stop::Halted));
+    assert_eq!(set(16_000_000, 9), Err(Fault::Unmodelled { what: "a reserved clock prescaler setting (CLKPS)" }));
+    assert_eq!(
+        set(1_000_000, 8),
+        Err(Fault::Unmodelled { what: "a prescaled clock that is not a whole number of hertz" })
+    );
+}
+
+/// Timer0 overflows wake the CPU, and the handler toggles PB5. The timer is
+/// started before the clock is divided by `2^clkps`, so its first wake-up
+/// is already waiting when the frequency changes. Returns the times of the
+/// toggles and the clock.
+fn toggle_on_overflow(clkps: u8) -> (Vec<Time>, Clock) {
+    let mut mcu = build_with_vectors(
+        no_handler,
+        |p| {
+            p.sbi(0x03, 5).reti(); // PINB: toggle
+        },
+        |p| {
+            p.ldi(16, 0x20).out(0x04, 16); //   cycles 3 and 4, after the 3 of the reset jump
+            p.ldi(16, 1).out(TCCR0B_IO, 16); // cycles 5 and 6
+            p.sts(TIMSK0_ADDR, 16); //          cycles 7 and 8
+            p.out(SMCR_IO, 16); //              cycle 9
+            p.ldi(16, 0x80).ldi(17, 0); //      cycles 10 and 11; r17 is patched below
+            p.sts(CLKPR, 16); //                cycles 12 and 13
+            p.sts(CLKPR, 17); //                cycles 14 and 15: written at edge 16
+            p.sei();
+            let sleep = p.here();
+            p.word(0x9588).rjmp(sleep);
+        },
+    );
+    // ldi r17, clkps
+    let ldi = 0x40 + 8;
+    assert_eq!(mcu.chip.mem.flash_word(ldi), Some(0xE010));
+    mcu.load_flash(ldi * 2, &[0x10 | clkps]).unwrap();
+
+    assert_eq!(mcu.run_until(Time::from_ms(2)), Ok(Stop::Deadline));
+    let nets = mcu.nets();
+    let toggles = nets.history(mcu.pin("PB5").unwrap())[2..].iter().map(|&(time, _)| time).collect();
+    (toggles, mcu.sim.clock(mcu.clock()).clone())
+}
+
+#[test]
+fn a_timer_that_is_already_waiting_follows_a_change_of_the_clock() {
+    let (fast, fast_clock) = toggle_on_overflow(0);
+    let (slow, slow_clock) = toggle_on_overflow(3);
+    assert!(fast.len() > 100 && slow.len() > 10, "{} and {} toggles", fast.len(), slow.len());
+
+    // The same things happen at the same clock edges...
+    let edges = |times: &[Time], clock: &Clock| -> Vec<u64> {
+        times.iter().map(|&time| clock.edge_at_or_after(time)).collect()
+    };
+    assert_eq!(edges(&slow, &slow_clock), edges(&fast, &fast_clock)[..slow.len()]);
+    // ...but from edge 17 on, the edges of the divided clock are 500 ns
+    // apart instead of 62.5 ns.
+    let mut expected = Clock::new(16_000_000);
+    expected.set_frequency(17, 2_000_000);
+    for (index, &time) in slow.iter().enumerate() {
+        let edge = fast_clock.edge_at_or_after(fast[index]);
+        assert!(edge > 17);
+        assert_eq!(time, expected.time_of_edge(edge), "toggle {index}");
+        if index > 0 {
+            assert_eq!(time - slow[index - 1], Time::from_us(128), "256 cycles of 500 ns");
+        }
+    }
 }

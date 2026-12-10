@@ -378,7 +378,7 @@ fn write_register(regs: &mut Regs, addr: u16, value: u8, txd: DriverId, cx: &mut
     if regs.tx_enabled() != was_enabled {
         // An idle line is high.
         let drive = if regs.tx_enabled() { Drive::High } else { Drive::HighZ };
-        cx.nets.drive(txd, drive, cx.clock.time_of_edge(cx.cycle));
+        cx.drive(txd, drive);
     }
     Ok(())
 }

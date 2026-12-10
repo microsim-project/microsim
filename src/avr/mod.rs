@@ -1,7 +1,5 @@
 //! AVR (8-bit megaAVR) support.
 
-use std::fmt;
-
 pub mod atmega328p;
 pub mod cpu;
 pub mod gpio;
@@ -14,6 +12,8 @@ mod asm;
 mod tests;
 
 pub use cpu::{Cpu, Cycles};
+
+pub use crate::fault::Fault;
 
 /// What the CPU core needs from the rest of the chip.
 ///
@@ -46,41 +46,3 @@ pub trait Bus {
     /// which depends on the chip's sleep-enable bit.
     fn sleep(&mut self) -> Result<bool, Fault>;
 }
-
-/// A condition the emulator refuses to guess its way past.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault {
-    /// The word at `pc` is not an instruction of this CPU.
-    InvalidOpcode { pc: u32, opcode: u16 },
-    /// A real instruction that the emulator does not model yet.
-    Unsupported { pc: u32, what: &'static str },
-    /// Firmware asked a peripheral for something the emulator does not model
-    /// yet. Stopping is better than carrying on with wrong behaviour.
-    Unmodelled { what: &'static str },
-    /// A data access outside implemented memory.
-    BadDataAddress { addr: u16 },
-    /// A program memory access outside flash.
-    BadProgramAddress { word_addr: u32 },
-}
-
-impl fmt::Display for Fault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Fault::InvalidOpcode { pc, opcode } => {
-                write!(f, "invalid opcode {opcode:#06x} at word address {pc:#06x}")
-            }
-            Fault::Unsupported { pc, what } => {
-                write!(f, "{what} at word address {pc:#06x} is not modelled yet")
-            }
-            Fault::Unmodelled { what } => write!(f, "{what} is not modelled yet"),
-            Fault::BadDataAddress { addr } => {
-                write!(f, "data access outside memory at {addr:#06x}")
-            }
-            Fault::BadProgramAddress { word_addr } => {
-                write!(f, "program memory access outside flash at word address {word_addr:#06x}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for Fault {}

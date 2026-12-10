@@ -58,12 +58,11 @@ impl StateMachineUsart {
     /// Start sending the byte in the buffer, with its start bit at `cycle`.
     fn start_frame(&mut self, cycle: u64, cx: &mut Cx) {
         let byte = self.regs.take_tx_byte(cycle);
-        cx.nets.drive(self.txd, Drive::Low, cx.clock.time_of_edge(cycle));
+        cx.drive_at(self.txd, Drive::Low, cycle);
         self.tx = Tx::Shifting { byte, step: 0, at: cycle + self.regs.bit_cycles() };
     }
 
     fn step_tx(&mut self, cycle: u64, cx: &mut Cx) {
-        let time = cx.clock.time_of_edge(cycle);
         match self.tx {
             Tx::Idle => self.start_frame(cycle, cx),
             Tx::Shifting { byte, step, .. } => {
@@ -71,11 +70,11 @@ impl StateMachineUsart {
                 match step {
                     0..=7 => {
                         let drive = if byte >> step & 1 != 0 { Drive::High } else { Drive::Low };
-                        cx.nets.drive(self.txd, drive, time);
+                        cx.drive_at(self.txd, drive, cycle);
                         self.tx = Tx::Shifting { byte, step: step + 1, at: next };
                     }
                     8 => {
-                        cx.nets.drive(self.txd, Drive::High, time);
+                        cx.drive_at(self.txd, Drive::High, cycle);
                         self.tx = Tx::Shifting { byte, step: 9, at: next };
                     }
                     _ => {

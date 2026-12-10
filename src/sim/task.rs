@@ -7,6 +7,9 @@
 //! The pattern is the one of a condition variable: state lives in the
 //! shared registers, a signal only says "something changed", and the task
 //! looks at the state again after waking.
+//!
+//! A task can read the nets and change its own registers. What it wants
+//! changed outside the peripheral, it asks for as an [`Effect`].
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -15,14 +18,28 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use super::net::{Drive, DriverId, Nets};
-use super::Clock;
+use super::{Clock, Effect};
 
-/// What a peripheral gets to work with when it runs.
+/// What a peripheral gets to work with when it runs: a read-only view of
+/// the world, and a list for the changes it wants made to it.
 pub struct Cx<'a> {
-    /// The clock cycle being processed.
+    /// The cycle of the peripheral's clock being processed.
     pub cycle: u64,
-    pub nets: &'a mut Nets,
+    pub nets: &'a Nets,
     pub clock: &'a Clock,
+    pub effects: &'a mut Vec<Effect>,
+}
+
+impl Cx<'_> {
+    /// Change a driver at the cycle being processed.
+    pub fn drive(&mut self, driver: DriverId, drive: Drive) {
+        self.drive_at(driver, drive, self.cycle);
+    }
+
+    /// Change a driver at the given cycle.
+    pub fn drive_at(&mut self, driver: DriverId, drive: Drive, cycle: u64) {
+        self.effects.push(Effect::Drive { driver, drive, time: self.clock.time_of_edge(cycle) });
+    }
 }
 
 /// Something that can wake a waiting task besides time.
@@ -45,9 +62,14 @@ enum Waiting {
 struct Shared<R> {
     regs: R,
     cycle: u64,
-    /// The board, moved in for the duration of a run so that tasks can use
-    /// it without holding references across an `await`.
-    board: Option<(Nets, Clock)>,
+    /// Tasks cannot hold references across an `await`, so they reach the
+    /// nets through a shared handle. Nothing writes the nets while tasks
+    /// run.
+    nets: Rc<RefCell<Nets>>,
+    /// A copy of the peripheral's clock, renewed when the clock changes.
+    clock: Option<Clock>,
+    /// What the tasks asked for during the current run.
+    effects: Vec<Effect>,
 }
 
 /// A task's view of its peripheral.
@@ -69,16 +91,17 @@ impl<R> Handle<R> {
     }
 
     /// Use the registers together with the nets and the clock.
-    pub fn board<T>(&self, f: impl FnOnce(&mut R, &mut Nets, &Clock) -> T) -> T {
+    pub fn board<T>(&self, f: impl FnOnce(&mut R, &Nets, &Clock) -> T) -> T {
         let shared = &mut *self.shared.borrow_mut();
-        let (nets, clock) = shared.board.as_mut().expect("the board is only available while tasks run");
-        f(&mut shared.regs, nets, clock)
+        let clock = shared.clock.as_ref().expect("the clock is only available once tasks have run");
+        f(&mut shared.regs, &shared.nets.borrow(), clock)
     }
 
     /// Change a driver now.
     pub fn drive(&self, driver: DriverId, drive: Drive) {
-        let now = self.now();
-        self.board(|_, nets, clock| nets.drive(driver, drive, clock.time_of_edge(now)));
+        let shared = &mut *self.shared.borrow_mut();
+        let clock = shared.clock.as_ref().expect("the clock is only available once tasks have run");
+        shared.effects.push(Effect::Drive { driver, drive, time: clock.time_of_edge(shared.cycle) });
     }
 
     /// Wait until the given clock cycle. Returns at once if it has passed.
@@ -138,12 +161,14 @@ pub struct Tasks<R> {
 }
 
 impl<R> Tasks<R> {
-    pub fn new(regs: R) -> Self {
-        Tasks { shared: Rc::new(RefCell::new(Shared { regs, cycle: 0, board: None })), tasks: Vec::new() }
+    /// `nets` must be the nets that every later [`Cx`] refers to.
+    pub fn new(regs: R, nets: Rc<RefCell<Nets>>) -> Self {
+        let shared = Shared { regs, cycle: 0, nets, clock: None, effects: Vec::new() };
+        Tasks { shared: Rc::new(RefCell::new(shared)), tasks: Vec::new() }
     }
 
     /// Start a task. It runs up to its first `await` straight away, so it
-    /// must not touch the board before that.
+    /// must not use the nets or the clock before that.
     pub fn spawn<F: Future<Output = ()> + 'static>(&mut self, make: impl FnOnce(Handle<R>) -> F) {
         let waiting = Rc::new(Cell::new(Waiting::Never));
         let handle = Handle { shared: self.shared.clone(), waiting: waiting.clone() };
@@ -163,7 +188,9 @@ impl<R> Tasks<R> {
         {
             let mut shared = self.shared.borrow_mut();
             shared.cycle = cx.cycle;
-            shared.board = Some((std::mem::take(cx.nets), *cx.clock));
+            if shared.clock.as_ref().is_none_or(|clock| clock.changes() != cx.clock.changes()) {
+                shared.clock = Some(cx.clock.clone());
+            }
         }
         for task in &mut self.tasks {
             let ready = match task.waiting.get() {
@@ -175,8 +202,7 @@ impl<R> Tasks<R> {
                 task.poll();
             }
         }
-        let (nets, _) = self.shared.borrow_mut().board.take().expect("board was lent above");
-        *cx.nets = nets;
+        cx.effects.append(&mut self.shared.borrow_mut().effects);
     }
 
     /// The earliest cycle any task is waiting for.
@@ -199,12 +225,12 @@ mod tests {
 
     #[test]
     fn tasks_wait_for_cycles_and_signals_and_can_drive_nets() {
-        let mut nets = Nets::new();
-        let net = nets.add("OUT");
-        let driver = nets.add_driver(net);
+        let nets = Rc::new(RefCell::new(Nets::new()));
+        let net = nets.borrow_mut().add("OUT");
+        let driver = nets.borrow_mut().add_driver(net);
         let clock = Clock::new(1_000_000); // 1 us per cycle
 
-        let mut tasks: Tasks<Vec<u64>> = Tasks::new(Vec::new());
+        let mut tasks: Tasks<Vec<u64>> = Tasks::new(Vec::new(), nets.clone());
         tasks.spawn(|p| async move {
             loop {
                 p.signal(Signal::Write).await;
@@ -220,8 +246,15 @@ mod tests {
         });
         assert_eq!(tasks.next_wake(), None);
 
-        let mut run = |tasks: &mut Tasks<Vec<u64>>, cycle, signal| {
-            tasks.run(&mut Cx { cycle, nets: &mut nets, clock: &clock }, signal);
+        // Run the tasks, then apply what they asked for, as the simulation
+        // root does.
+        let run = |tasks: &mut Tasks<Vec<u64>>, cycle, signal| {
+            let mut effects = Vec::new();
+            tasks.run(&mut Cx { cycle, nets: &nets.borrow(), clock: &clock, effects: &mut effects }, signal);
+            for effect in effects {
+                let Effect::Drive { driver, drive, time } = effect else { panic!("unexpected {effect:?}") };
+                nets.borrow_mut().drive(driver, drive, time);
+            }
         };
         // Time passing and other signals do not wake it.
         run(&mut tasks, 5, None);
@@ -239,7 +272,7 @@ mod tests {
         assert_eq!(tasks.next_wake(), None);
 
         assert_eq!(
-            nets.history(net),
+            nets.borrow().history(net),
             [(Time::ZERO, Level::Floating), (Time::from_us(7), Level::High), (Time::from_us(17), Level::Low)]
         );
     }

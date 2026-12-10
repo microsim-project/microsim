@@ -3,7 +3,7 @@
 //!     cargo run --example blink_vcd -- blink.vcd
 //!     gtkwave blink.vcd        (or: surfer blink.vcd)
 
-use microsim::avr::atmega328p::Mcu;
+use microsim::avr::atmega328p::Standalone;
 use microsim::loader::{EM_AVR, parse_elf};
 use microsim::sim::Time;
 
@@ -11,16 +11,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::env::args().nth(1).unwrap_or_else(|| "blink.vcd".into());
     let firmware = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/blink-sleep.elf");
 
-    let mut mcu = Mcu::new(16_000_000);
+    let mut mcu = Standalone::new(16_000_000);
     mcu.load(&parse_elf(&std::fs::read(firmware)?, EM_AVR)?)?;
     mcu.run_until(Time::from_secs(10))?;
 
     let led = mcu.pin("PB5").expect("PB5 exists");
     let mut vcd = String::new();
-    microsim::vcd::write(&mut vcd, &mcu.chip.nets, &[led], mcu.now())?;
+    microsim::vcd::write(&mut vcd, &mcu.nets(), &[led], mcu.now())?;
     std::fs::write(&output, vcd)?;
 
     println!("simulated {} ({} CPU cycles)", mcu.now(), mcu.cycles);
-    println!("PB5 changed {} times; waveform written to {output}", mcu.chip.nets.history(led).len() - 1);
+    println!("PB5 changed {} times; waveform written to {output}", mcu.nets().history(led).len() - 1);
     Ok(())
 }

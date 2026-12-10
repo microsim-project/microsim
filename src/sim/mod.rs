@@ -6,9 +6,11 @@ use std::fmt;
 use std::ops::{Add, AddAssign, Sub};
 
 pub mod net;
+pub mod root;
 mod scheduler;
 pub mod task;
 
+pub use root::{Activity, ClockId, Device, DeviceCx, DeviceId, Effect, Id, Reason, Sim, Stop, Wakeable};
 pub use scheduler::{EventId, Scheduler};
 
 const PS_PER_SECOND: u128 = 1_000_000_000_000;
@@ -77,45 +79,80 @@ impl fmt::Display for Time {
 /// changes. Edge times are computed from the edge number, not accumulated,
 /// so a frequency whose period is not a whole number of picoseconds does not
 /// drift.
-#[derive(Clone, Copy, Debug)]
+///
+/// A clock remembers every frequency it has had: the time of a past edge
+/// does not change when the frequency does.
+#[derive(Clone, Debug)]
 pub struct Clock {
+    /// Never empty; later segments start at later edges.
+    segments: Vec<Segment>,
+}
+
+/// A stretch of edges at one frequency.
+#[derive(Clone, Copy, Debug)]
+struct Segment {
     hz: u64,
-    /// The edge and time at which the current frequency took effect.
+    /// The edge and time at which this frequency took effect.
     base_edge: u64,
     base_time: Time,
+}
+
+impl Segment {
+    fn time_of_edge(&self, edge: u64) -> Time {
+        let since = u128::from(edge - self.base_edge);
+        let ps = u64::try_from(since * PS_PER_SECOND / u128::from(self.hz)).ok();
+        Time(ps.and_then(|ps| self.base_time.0.checked_add(ps)).expect("simulation time overflowed"))
+    }
 }
 
 impl Clock {
     /// A clock whose edge 0 is at time zero.
     pub fn new(hz: u64) -> Clock {
-        assert!(hz > 0 && u128::from(hz) <= PS_PER_SECOND, "clock frequency out of range");
-        Clock { hz, base_edge: 0, base_time: Time::ZERO }
+        Self::check(hz);
+        Clock { segments: vec![Segment { hz, base_edge: 0, base_time: Time::ZERO }] }
     }
 
+    fn check(hz: u64) {
+        assert!(hz > 0 && u128::from(hz) <= PS_PER_SECOND, "clock frequency out of range");
+    }
+
+    /// The current frequency: that of the latest change.
     pub fn hz(&self) -> u64 {
-        self.hz
+        self.segments[self.segments.len() - 1].hz
+    }
+
+    /// How often the frequency has changed. Lets a copy of a clock tell
+    /// whether it is out of date.
+    pub fn changes(&self) -> usize {
+        self.segments.len() - 1
     }
 
     /// Time of the given edge.
     pub fn time_of_edge(&self, edge: u64) -> Time {
-        let since = u128::from(edge - self.base_edge);
-        let ps = u64::try_from(since * PS_PER_SECOND / u128::from(self.hz)).ok();
-        Time(ps.and_then(|ps| self.base_time.0.checked_add(ps)).expect("simulation time overflowed"))
+        let segment = self.segments.iter().rev().find(|segment| segment.base_edge <= edge);
+        segment.expect("the first segment starts at edge 0").time_of_edge(edge)
     }
 
     /// The first edge at or after the given time.
     pub fn edge_at_or_after(&self, time: Time) -> u64 {
-        if time <= self.base_time {
-            return self.base_edge;
-        }
-        let ps = u128::from(time.0 - self.base_time.0);
-        let edges = (ps * u128::from(self.hz)).div_ceil(PS_PER_SECOND);
-        self.base_edge.saturating_add(u64::try_from(edges).unwrap_or(u64::MAX))
+        let segment = self.segments.iter().rev().find(|segment| segment.base_time <= time);
+        let segment = segment.expect("the first segment starts at time zero");
+        let ps = u128::from(time.0 - segment.base_time.0);
+        let edges = (ps * u128::from(segment.hz)).div_ceil(PS_PER_SECOND);
+        segment.base_edge.saturating_add(u64::try_from(edges).unwrap_or(u64::MAX))
     }
 
-    /// Change the frequency from the given edge onwards.
+    /// Change the frequency from the given edge onwards. Edges before it
+    /// keep their times.
     pub fn set_frequency(&mut self, from_edge: u64, hz: u64) {
-        *self = Clock { base_time: self.time_of_edge(from_edge), base_edge: from_edge, ..Clock::new(hz) };
+        Self::check(hz);
+        let last = self.segments[self.segments.len() - 1];
+        assert!(from_edge >= last.base_edge, "a clock's past cannot be changed");
+        let segment = Segment { hz, base_edge: from_edge, base_time: last.time_of_edge(from_edge) };
+        if from_edge == last.base_edge {
+            self.segments.pop();
+        }
+        self.segments.push(segment);
     }
 }
 
@@ -159,6 +196,27 @@ mod tests {
         assert_eq!(clock.time_of_edge(1000), Time::from_ps(62_500_000));
         assert_eq!(clock.time_of_edge(1001), Time::from_ps(63_500_000));
         assert_eq!(clock.edge_at_or_after(Time::from_ps(63_000_000)), 1001);
+    }
+
+    #[test]
+    fn edges_before_a_frequency_change_keep_their_times() {
+        let mut clock = Clock::new(16_000_000);
+        clock.set_frequency(1000, 1_000_000);
+        clock.set_frequency(1010, 2_000_000);
+        assert_eq!(clock.hz(), 2_000_000);
+        assert_eq!(clock.changes(), 2);
+        assert_eq!(clock.time_of_edge(999), Time::from_ps(62_437_500));
+        assert_eq!(clock.time_of_edge(1009), Time::from_ps(71_500_000));
+        assert_eq!(clock.time_of_edge(1011), Time::from_ps(73_000_000));
+        for edge in [0, 1, 999, 1000, 1001, 1009, 1010, 1011, 5000] {
+            let time = clock.time_of_edge(edge);
+            assert_eq!(clock.edge_at_or_after(time), edge);
+            assert_eq!(clock.edge_at_or_after(time + Time::from_ps(1)), edge + 1);
+        }
+        // A second change at the same edge replaces the first.
+        clock.set_frequency(1010, 4_000_000);
+        assert_eq!(clock.changes(), 2);
+        assert_eq!(clock.time_of_edge(1011), Time::from_ps(72_750_000));
     }
 
     #[test]
