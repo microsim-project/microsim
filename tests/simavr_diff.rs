@@ -64,7 +64,7 @@ fn compare(mut mcu: Mcu, firmware: &Path, max_steps: u64) -> u64 {
         };
 
         let pc = mcu.cpu.pc;
-        let opcode = mcu.mem.flash_word(pc).unwrap();
+        let opcode = mcu.chip.mem.flash_word(pc).unwrap();
         let before = (mcu.cpu.sreg, mcu.cpu.sp, mcu.cpu.r);
         if let Err(fault) = mcu.step() {
             panic!("{name}: step {steps}: microsim faulted where simavr continued: {fault}");
@@ -85,7 +85,7 @@ fn compare(mut mcu: Mcu, firmware: &Path, max_steps: u64) -> u64 {
     trace.read_exact(&mut ram).unwrap();
     for (i, &want) in ram.iter().enumerate() {
         let addr = 0x100 + i as u16;
-        assert_eq!(mcu.mem.peek(addr), Some(want), "{name}: RAM differs at {addr:#06x} after {steps} steps");
+        assert_eq!(mcu.chip.mem.peek(addr), Some(want), "{name}: RAM differs at {addr:#06x} after {steps} steps");
     }
     assert!(child.wait().unwrap().success());
     steps

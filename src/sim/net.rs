@@ -6,6 +6,8 @@
 //!
 //! Version 1 is digital: a level and a drive strength, no voltages.
 
+use std::collections::VecDeque;
+
 use super::Time;
 
 /// What one driver contributes to a net.
@@ -56,6 +58,8 @@ pub struct DriverId(u32);
 struct Net {
     name: String,
     drives: Vec<Drive>,
+    /// Someone wants to be told when this net changes.
+    watched: bool,
     /// Every level the net has had, with the time it started. Never empty.
     history: Vec<(Time, Level)>,
 }
@@ -80,6 +84,8 @@ pub struct Nets {
     nets: Vec<Net>,
     /// For each driver: its net, and its index among that net's drivers.
     drivers: Vec<(NetId, usize)>,
+    /// Watched nets that changed and have not been collected yet.
+    changed: VecDeque<NetId>,
 }
 
 impl Nets {
@@ -90,7 +96,7 @@ impl Nets {
     /// Add a net. It floats until something drives it.
     pub fn add(&mut self, name: impl Into<String>) -> NetId {
         let id = NetId(self.nets.len() as u32);
-        self.nets.push(Net { name: name.into(), drives: Vec::new(), history: vec![(Time::ZERO, Level::Floating)] });
+        self.nets.push(Net { name: name.into(), drives: Vec::new(), watched: false, history: vec![(Time::ZERO, Level::Floating)] });
         id
     }
 
@@ -106,8 +112,8 @@ impl Nets {
     ///
     /// Times must not go backwards on any one net.
     pub fn drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
-        let (net, index) = self.drivers[driver.0 as usize];
-        let net = &mut self.nets[net.0 as usize];
+        let (net_id, index) = self.drivers[driver.0 as usize];
+        let net = &mut self.nets[net_id.0 as usize];
         net.drives[index] = drive;
         let level = resolve(&net.drives);
 
@@ -115,6 +121,9 @@ impl Nets {
         assert!(time >= last_time, "net {} driven at {time}, before its last change at {last_time}", net.name);
         if level == last_level {
             return;
+        }
+        if net.watched {
+            self.changed.push_back(net_id);
         }
         if time == last_time {
             // Several drivers changing at the same instant leave one entry.
@@ -124,6 +133,21 @@ impl Nets {
             }
         }
         net.history.push((time, level));
+    }
+
+    /// Ask for changes of this net to be reported by [`Nets::take_change`].
+    pub fn watch(&mut self, net: NetId) {
+        self.nets[net.0 as usize].watched = true;
+    }
+
+    pub fn has_changes(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
+    /// The next watched net that changed, oldest first. A net can be
+    /// reported more than once; look at its history for what happened.
+    pub fn take_change(&mut self) -> Option<NetId> {
+        self.changed.pop_front()
     }
 
     pub fn name(&self, net: NetId) -> &str {
@@ -215,6 +239,22 @@ mod tests {
         nets.drive(b, Drive::High, Time::from_ns(9));
         assert_eq!(nets.history(net).last(), Some(&(Time::from_ns(9), Level::High)));
         assert_eq!(nets.history(net).len(), 3);
+    }
+
+    #[test]
+    fn only_watched_nets_report_changes() {
+        let mut nets = Nets::new();
+        let (quiet, watched) = (nets.add("A"), nets.add("B"));
+        let (quiet_driver, watched_driver) = (nets.add_driver(quiet), nets.add_driver(watched));
+        nets.watch(watched);
+        nets.drive(quiet_driver, Drive::High, Time::ZERO);
+        nets.drive(watched_driver, Drive::High, Time::ZERO);
+        nets.drive(watched_driver, Drive::High, Time::from_ns(1)); // not a change
+        nets.drive(watched_driver, Drive::Low, Time::from_ns(2));
+        assert!(nets.has_changes());
+        assert_eq!(nets.take_change(), Some(watched));
+        assert_eq!(nets.take_change(), Some(watched));
+        assert_eq!(nets.take_change(), None);
     }
 
     #[test]

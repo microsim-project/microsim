@@ -158,6 +158,11 @@ impl Timer0 {
         }
     }
 
+    /// The cycle up to which the counter has been advanced.
+    pub fn synced(&self) -> u64 {
+        self.synced
+    }
+
     /// Catch up with every count at or before `cycle`.
     pub fn sync(&mut self, cycle: u64) {
         debug_assert!(cycle >= self.synced, "timer asked to go backwards");

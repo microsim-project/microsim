@@ -328,12 +328,12 @@ fn sums_one_to_hundred_into_ram() {
         p.sts(0x0100, 24).sts(0x0101, 25).halt();
     });
     let cycles = run_to_halt(&mut mcu);
-    assert_eq!(mcu.mem.peek(0x0100), Some(0xBA)); // 5050 = 0x13BA
-    assert_eq!(mcu.mem.peek(0x0101), Some(0x13));
+    assert_eq!(mcu.chip.mem.peek(0x0100), Some(0xBA)); // 5050 = 0x13BA
+    assert_eq!(mcu.chip.mem.peek(0x0101), Some(0x13));
     // 4 LDI, 100 loops of 5 cycles with the last branch one cycle shorter,
     // two STS of 2 cycles, and the 2-cycle halt.
     assert_eq!(cycles, 4 + (100 * 5 - 1) + 4 + 2);
-    assert!(mcu.mem.accesses.is_empty());
+    assert!(mcu.chip.mem.accesses.is_empty());
 }
 
 /// The delay loop avr-libc generates for `_delay_ms(1000)` at 16 MHz. It must
@@ -364,8 +364,8 @@ fn calls_push_the_return_address_and_cost_the_documented_cycles() {
     mcu.step().unwrap();
     assert_eq!((mcu.cpu.pc, mcu.cycles, mcu.cpu.sp), (8, 4, RAM_END - 2));
     // Return address 0x0002: low byte pushed first, so it sits at the top.
-    assert_eq!(mcu.mem.peek(RAM_END), Some(0x02));
-    assert_eq!(mcu.mem.peek(RAM_END - 1), Some(0x00));
+    assert_eq!(mcu.chip.mem.peek(RAM_END), Some(0x02));
+    assert_eq!(mcu.chip.mem.peek(RAM_END - 1), Some(0x00));
 
     let cycles = run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[20], 3);
@@ -452,7 +452,7 @@ fn pointer_addressing_modes_copy_and_reverse_a_block() {
         p.halt();
     });
     run_to_halt(&mut mcu);
-    let ram = |addr| mcu.mem.peek(addr).unwrap();
+    let ram = |addr| mcu.chip.mem.peek(addr).unwrap();
     assert_eq!([ram(0x100), ram(0x101), ram(0x102), ram(0x103)], [1, 2, 3, 4]);
     assert_eq!([ram(0x200), ram(0x202), ram(0x203)], [4, 2, 1]);
     assert_eq!(ram(0x208), 1);
@@ -500,9 +500,9 @@ fn stack_pointer_and_status_register_are_reachable_as_io() {
     assert_eq!(mcu.cpu.r[16], I);
     assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0xFF, 0x04));
     assert_eq!(mcu.cpu.r[19], I);
-    assert_eq!(mcu.mem.peek(0x04FF), Some(I));
+    assert_eq!(mcu.chip.mem.peek(0x04FF), Some(I));
     assert_eq!(mcu.cpu.r[31], I);
-    assert!(mcu.mem.accesses.is_empty(), "core registers are not I/O accesses");
+    assert!(mcu.chip.mem.accesses.is_empty(), "core registers are not I/O accesses");
 }
 
 #[test]
@@ -529,7 +529,7 @@ fn unmodelled_io_behaves_like_memory_and_is_logged() {
         p.sbic(0x1E, 5).nop(); // cycle 8, not skipped
         p.sbis(0x1E, 5).nop(); // cycle 10, skipped
         p.input(17, 0x1E); // cycle 12
-        p.sts(0x00C6, 17); // UDR0 in extended I/O: starts at 13, write in 14
+        p.sts(0x00B0, 17); // TCCR2A in extended I/O: starts at 13, write in 14
         p.halt();
     });
     run_to_halt(&mut mcu);
@@ -537,7 +537,7 @@ fn unmodelled_io_behaves_like_memory_and_is_logged() {
     let write = |cycle, addr, value| Access { cycle, kind: AccessKind::Write, addr, value };
     let read = |cycle, addr, value| Access { cycle, kind: AccessKind::Read, addr, value };
     assert_eq!(
-        mcu.mem.accesses,
+        mcu.chip.mem.accesses,
         [
             write(1, 0x3E, 0x20),
             write(3, 0x3E, 0x03),
@@ -546,7 +546,7 @@ fn unmodelled_io_behaves_like_memory_and_is_logged() {
             read(8, 0x3E, 0x22),
             read(10, 0x3E, 0x22),
             read(12, 0x3E, 0x22),
-            write(14, 0xC6, 0x22),
+            write(14, 0xB0, 0x22),
         ]
     );
 }
@@ -667,7 +667,7 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     assert_eq!(mcu.cycles, 266);
     assert_eq!(mcu.cpu.sp, RAM_END - 2);
     assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
-    assert_eq!(mcu.timer0.read(0x35, mcu.cycles) & 1, 0, "taking the vector clears the flag");
+    assert_eq!(mcu.chip.timer0.read(0x35, mcu.cycles) & 1, 0, "taking the vector clears the flag");
 
     // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The
     // next overflow is at 261 + 256 = 517, taken at boundary 518.
@@ -753,8 +753,12 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     assert_eq!(mcu.cycles, 256 * 1024 + 1 + 4 + 4);
     assert!(!mcu.cpu.sleeping);
     assert_eq!(mcu.cpu.r[21], 0);
-    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!(mcu.run(1000), Ok(Stop::CycleLimit), "the timer still has an overflow to come");
     assert_eq!(mcu.cpu.r[21], 1, "execution resumes after the sleep instruction");
+    // With interrupts off, that overflow only sets its flag. After that
+    // nothing can change any more.
+    assert_eq!(mcu.run(1_000_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cycles / (256 * 1024), 2);
 }
 
 #[test]
@@ -835,9 +839,9 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let pb5 = mcu.pin("PB5").unwrap();
-    assert_eq!(mcu.nets.name(pb5), "PB5");
+    assert_eq!(mcu.chip.nets.name(pb5), "PB5");
     assert_eq!(
-        mcu.nets.history(pb5),
+        mcu.chip.nets.history(pb5),
         [
             (Time::ZERO, Level::Floating),
             (cycle(2), Level::Low),
@@ -848,8 +852,8 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
         ]
     );
     // No other pin moved, and nothing ended up in the unmodelled log.
-    assert_eq!(mcu.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
-    assert!(mcu.mem.accesses.is_empty());
+    assert_eq!(mcu.chip.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
+    assert!(mcu.chip.mem.accesses.is_empty());
     assert_eq!(mcu.pin("PA0"), None);
     assert_eq!(mcu.pin("PB8"), None);
 }
@@ -882,12 +886,12 @@ fn external_drivers_are_read_through_the_synchroniser() {
         p.halt();
     });
     let pd2 = mcu.pin("PD2").unwrap();
-    let button = mcu.nets.add_driver(pd2);
-    mcu.nets.drive(button, Drive::Low, mcu.now());
+    let button = mcu.chip.nets.add_driver(pd2);
+    mcu.chip.nets.drive(button, Drive::Low, mcu.now());
 
     assert_eq!(mcu.run(100), Ok(Stop::CycleLimit));
     assert_eq!(mcu.cycles, 100, "stopped in the middle of the poll loop");
-    mcu.nets.drive(button, Drive::High, mcu.now());
+    mcu.chip.nets.drive(button, Drive::High, mcu.now());
 
     // The change at cycle 100 is first captured for a read in cycle 101.
     // The next poll is at 102: skip (2 cycles), in (1), halt (2).
@@ -907,18 +911,18 @@ fn input_pull_ups_and_short_circuits() {
     let pd2 = mcu.pin("PD2").unwrap();
     let pd3 = mcu.pin("PD3").unwrap();
     // A switch to ground on PD2, closed, and another on PD3, open for now.
-    let switch2 = mcu.nets.add_driver(pd2);
-    let switch3 = mcu.nets.add_driver(pd3);
-    mcu.nets.drive(switch2, Drive::Low, mcu.now());
+    let switch2 = mcu.chip.nets.add_driver(pd2);
+    let switch3 = mcu.chip.nets.add_driver(pd3);
+    mcu.chip.nets.drive(switch2, Drive::Low, mcu.now());
 
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!(mcu.nets.level(pd2), Level::Low, "the switch wins over the pull-up");
-    assert_eq!(mcu.nets.level(pd3), Level::High);
+    assert_eq!(mcu.chip.nets.level(pd2), Level::Low, "the switch wins over the pull-up");
+    assert_eq!(mcu.chip.nets.level(pd3), Level::High);
     assert_eq!(mcu.cpu.r[20], 0x08);
 
     // Closing the switch on a pin that drives high is a short circuit.
-    mcu.nets.drive(switch3, Drive::Low, mcu.now());
-    assert_eq!(mcu.nets.level(pd3), Level::Conflict);
+    mcu.chip.nets.drive(switch3, Drive::Low, mcu.now());
+    assert_eq!(mcu.chip.nets.level(pd3), Level::Conflict);
 }
 
 #[test]

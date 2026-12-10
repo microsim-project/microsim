@@ -7,6 +7,7 @@ use std::ops::{Add, AddAssign, Sub};
 
 pub mod net;
 mod scheduler;
+pub mod task;
 
 pub use scheduler::{EventId, Scheduler};
 

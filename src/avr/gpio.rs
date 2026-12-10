@@ -3,9 +3,11 @@
 //! Each pin holds a driver on a net. An output drives it strongly, an input
 //! with its PORT bit set pulls it up, and a plain input leaves it alone.
 //!
-//! Not modelled: alternate functions taking over a pin, pin-change and
-//! external interrupts, and the global pull-up disable bit (writing it is a
-//! fault in the chip model).
+//! A peripheral can take a pin over, as the USART does with its TXD and RXD
+//! pins. The port then stops driving it.
+//!
+//! Not modelled: pin-change and external interrupts, and the global pull-up
+//! disable bit (writing it is a fault in the chip model).
 
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use crate::sim::Time;
@@ -17,6 +19,10 @@ pub struct Port {
     mask: u8,
     ddr: u8,
     port: u8,
+    /// Pins a peripheral drives itself: the port lets go of them.
+    peripheral_outputs: u8,
+    /// Pins a peripheral forces to be inputs: only the pull-up remains.
+    peripheral_inputs: u8,
     nets: [NetId; 8],
     drivers: [DriverId; 8],
 }
@@ -29,7 +35,7 @@ impl Port {
     pub fn new(nets: &mut Nets, letter: char, base: u16, mask: u8) -> Port {
         let pin_nets: [NetId; 8] = std::array::from_fn(|bit| nets.add(format!("P{letter}{bit}")));
         let drivers = pin_nets.map(|net| nets.add_driver(net));
-        Port { base, mask, ddr: 0, port: 0, nets: pin_nets, drivers }
+        Port { base, mask, ddr: 0, port: 0, peripheral_outputs: 0, peripheral_inputs: 0, nets: pin_nets, drivers }
     }
 
     pub fn owns(&self, addr: u16) -> bool {
@@ -84,14 +90,25 @@ impl Port {
         }
     }
 
+    /// Tell the port which pins peripherals have taken over, from `time`.
+    pub fn set_overrides(&mut self, outputs: u8, inputs: u8, nets: &mut Nets, time: Time) {
+        if (outputs, inputs) != (self.peripheral_outputs, self.peripheral_inputs) {
+            self.peripheral_outputs = outputs;
+            self.peripheral_inputs = inputs;
+            self.drive_pins(nets, time);
+        }
+    }
+
     fn drive_pins(&self, nets: &mut Nets, time: Time) {
         for bit in 0..8 {
             if self.mask & (1 << bit) == 0 {
                 continue;
             }
-            let output = self.ddr & (1 << bit) != 0;
+            let taken = self.peripheral_outputs & (1 << bit) != 0;
+            let output = self.ddr & (1 << bit) != 0 && self.peripheral_inputs & (1 << bit) == 0;
             let high = self.port & (1 << bit) != 0;
             let drive = match (output, high) {
+                _ if taken => Drive::HighZ,
                 (true, true) => Drive::High,
                 (true, false) => Drive::Low,
                 (false, true) => Drive::PullUp,

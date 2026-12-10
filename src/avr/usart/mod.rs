@@ -1,0 +1,384 @@
+//! USART0 of the ATmega328P, asynchronous mode, 8 data bits, no parity, one
+//! stop bit.
+//!
+//! This is an experiment: the behaviour over time exists twice, once as
+//! explicit state machines ([`state_machine`]) and once as `async` tasks
+//! ([`tasks`]). Both share the registers in this file and must behave
+//! identically; the same tests run against both.
+//!
+//! # Timing model
+//!
+//! The baud-rate generator restarts when UBRR0L is written. From then on:
+//! - the receiver samples every `UBRR0 + 1` cycles, 16 times per bit (8 with
+//!   U2X0 set);
+//! - the transmitter's bit clock ticks every 16 (or 8) of those.
+//!
+//! Transmitter: a byte written to UDR0 starts at the next bit-clock tick
+//! after the write. The start bit, eight data bits (least significant
+//! first) and the stop bit each last one tick. UDRE0 is raised when the byte
+//! moves from the buffer to the shifter, at the start of its start bit. At
+//! the end of the stop bit the next byte starts if one is waiting,
+//! otherwise TXC0 is raised.
+//!
+//! Receiver: a falling edge on RXD while idle makes the next sample "sample
+//! 1" of a start bit. Each bit is decided by the majority of samples 8, 9
+//! and 10 (4, 5 and 6 with U2X0). A start bit that votes high is dropped as
+//! noise. The byte is delivered, and RXC0 raised, at the last voting sample
+//! of the stop bit. A stop bit that votes low sets FE0. A byte that arrives
+//! while two are already waiting is dropped and sets DOR0.
+//!
+//! As for Timer0, a flag raised at one clock edge requests its interrupt
+//! from the next edge on.
+//!
+// TODO: measure on hardware: the phase of the bit clock relative to a UDR0
+// write, and whether TXC0 is raised at the end of the stop bit.
+// TODO: on hardware a third received byte waits in the shift register until
+// the next start bit before it is lost.
+//!
+//! Not modelled, and a fault when selected: other frame formats, parity,
+//! synchronous and SPI modes, multi-processor mode, and disabling the
+//! transmitter while it is sending.
+
+use std::collections::VecDeque;
+
+use super::Fault;
+use crate::sim::Clock;
+use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use crate::sim::task::Cx;
+
+pub mod state_machine;
+pub mod tasks;
+
+#[cfg(test)]
+mod tests;
+
+// Data-space addresses.
+pub const UCSR0A: u16 = 0xC0;
+pub const UCSR0B: u16 = 0xC1;
+pub const UCSR0C: u16 = 0xC2;
+pub const UBRR0L: u16 = 0xC4;
+pub const UBRR0H: u16 = 0xC5;
+pub const UDR0: u16 = 0xC6;
+
+// UCSR0A
+pub const RXC: u8 = 1 << 7;
+pub const TXC: u8 = 1 << 6;
+pub const UDRE: u8 = 1 << 5;
+pub const FE: u8 = 1 << 4;
+pub const DOR: u8 = 1 << 3;
+pub const U2X: u8 = 1 << 1;
+const MPCM: u8 = 1 << 0;
+
+// UCSR0B
+pub const RXCIE: u8 = 1 << 7;
+pub const TXCIE: u8 = 1 << 6;
+pub const UDRIE: u8 = 1 << 5;
+pub const RXEN: u8 = 1 << 4;
+pub const TXEN: u8 = 1 << 3;
+const UCSZ02: u8 = 1 << 2;
+
+/// UCSR0C for asynchronous 8N1, which is also its reset value.
+const FRAME_8N1: u8 = 0x06;
+
+pub const VECTOR_RX: u32 = 18;
+pub const VECTOR_UDRE: u32 = 19;
+pub const VECTOR_TX: u32 = 20;
+
+/// Index into `Regs::raised_at`.
+const RX: usize = 0;
+const EMPTY: usize = 1;
+const DONE: usize = 2;
+
+/// What the chip needs from a USART, whichever way it is written.
+pub trait Usart {
+    fn read(&mut self, addr: u16, cx: &mut Cx) -> u8;
+    /// Write a register; the new value takes effect at `cx.cycle`.
+    fn write(&mut self, addr: u16, value: u8, cx: &mut Cx) -> Result<(), Fault>;
+    /// Do everything that is due at or before `cx.cycle`.
+    fn run(&mut self, cx: &mut Cx);
+    /// The RXD net changed.
+    fn rx_changed(&mut self, cx: &mut Cx);
+    /// The next cycle at which `run` has something to do or the interrupt
+    /// requests change.
+    fn next_wake(&self, cycle: u64) -> Option<u64>;
+    /// Interrupt requests visible at the instruction boundary at `cycle`.
+    fn interrupts(&self, cycle: u64) -> u32;
+    fn acknowledge(&mut self, vector: u32);
+    /// Whether the transmitter and the receiver have taken over their pins.
+    fn pins_taken(&self) -> (bool, bool);
+}
+
+/// The registers and flags, shared by both versions of the behaviour.
+pub struct Regs {
+    ucsr0b: u8,
+    double_speed: bool,
+    ubrr: u16,
+    /// The transmit buffer is empty.
+    udre: bool,
+    txc: bool,
+    /// The byte waiting to be sent, and the cycle it was written.
+    pub tx_buffer: Option<u8>,
+    pub tx_written_at: u64,
+    /// The transmitter is in the middle of a frame.
+    pub tx_busy: bool,
+    /// Received bytes with their frame-error flag.
+    rx_fifo: VecDeque<(u8, bool)>,
+    overrun: bool,
+    /// The cycle at which each interrupt condition last became true.
+    raised_at: [u64; 3],
+    /// The cycle at which the baud-rate generator was last restarted.
+    baud_origin: u64,
+}
+
+impl Default for Regs {
+    fn default() -> Self {
+        Regs {
+            ucsr0b: 0,
+            double_speed: false,
+            ubrr: 0,
+            udre: true,
+            txc: false,
+            tx_buffer: None,
+            tx_written_at: 0,
+            tx_busy: false,
+            rx_fifo: VecDeque::new(),
+            overrun: false,
+            raised_at: [0; 3],
+            baud_origin: 0,
+        }
+    }
+}
+
+impl Regs {
+    pub fn owns(addr: u16) -> bool {
+        matches!(addr, UCSR0A | UCSR0B | UCSR0C | UBRR0L | UBRR0H | UDR0)
+    }
+
+    pub fn tx_enabled(&self) -> bool {
+        self.ucsr0b & TXEN != 0
+    }
+
+    pub fn rx_enabled(&self) -> bool {
+        self.ucsr0b & RXEN != 0
+    }
+
+    // ---- register access ----
+
+    pub fn read(&mut self, addr: u16) -> u8 {
+        match addr {
+            UCSR0A => {
+                let front = self.rx_fifo.front();
+                (if front.is_some() { RXC } else { 0 })
+                    | (if self.txc { TXC } else { 0 })
+                    | (if self.udre { UDRE } else { 0 })
+                    | (if front.is_some_and(|&(_, frame_error)| frame_error) { FE } else { 0 })
+                    | (if self.overrun { DOR } else { 0 })
+                    | (if self.double_speed { U2X } else { 0 })
+            }
+            UCSR0B => self.ucsr0b,
+            UCSR0C => FRAME_8N1,
+            UBRR0L => self.ubrr as u8,
+            UBRR0H => (self.ubrr >> 8) as u8,
+            UDR0 => {
+                // Reading takes the oldest byte and clears the overrun flag.
+                self.overrun = false;
+                self.rx_fifo.pop_front().map_or(0, |(byte, _)| byte)
+            }
+            _ => unreachable!("not a USART register: {addr:#x}"),
+        }
+    }
+
+    pub fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+        match addr {
+            UCSR0A => {
+                if value & MPCM != 0 {
+                    return Err(Fault::Unmodelled { what: "USART multi-processor mode" });
+                }
+                if value & TXC != 0 {
+                    self.txc = false;
+                }
+                self.double_speed = value & U2X != 0;
+            }
+            UCSR0B => {
+                if value & UCSZ02 != 0 {
+                    return Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" });
+                }
+                let sending = self.tx_busy || self.tx_buffer.is_some();
+                if sending && self.tx_enabled() && value & TXEN == 0 {
+                    return Err(Fault::Unmodelled { what: "disabling the USART transmitter while it is sending" });
+                }
+                self.ucsr0b = value & 0xF8;
+                if !self.rx_enabled() {
+                    self.rx_fifo.clear();
+                    self.overrun = false;
+                }
+            }
+            UCSR0C => {
+                if value != FRAME_8N1 {
+                    return Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" });
+                }
+            }
+            UBRR0H => self.ubrr = (self.ubrr & 0x00FF) | (u16::from(value & 0x0F) << 8),
+            UBRR0L => {
+                self.ubrr = (self.ubrr & 0x0F00) | u16::from(value);
+                self.baud_origin = cycle;
+            }
+            UDR0 => {
+                if !self.tx_enabled() {
+                    return Err(Fault::Unmodelled { what: "writing UDR0 while the transmitter is disabled" });
+                }
+                // A write while the buffer is full is ignored.
+                if self.udre {
+                    self.udre = false;
+                    self.tx_buffer = Some(value);
+                    self.tx_written_at = cycle;
+                }
+            }
+            _ => unreachable!("not a USART register: {addr:#x}"),
+        }
+        Ok(())
+    }
+
+    // ---- flags and interrupts ----
+
+    /// Move the waiting byte into the shifter, which empties the buffer.
+    pub fn take_tx_byte(&mut self, cycle: u64) -> u8 {
+        self.udre = true;
+        self.raised_at[EMPTY] = cycle;
+        self.tx_busy = true;
+        self.tx_buffer.take().expect("no byte waiting")
+    }
+
+    /// The transmitter has run out of bytes.
+    pub fn transmit_complete(&mut self, cycle: u64) {
+        self.tx_busy = false;
+        self.txc = true;
+        self.raised_at[DONE] = cycle;
+    }
+
+    /// Deliver a received byte.
+    pub fn receive(&mut self, byte: u8, frame_error: bool, cycle: u64) {
+        if !self.rx_enabled() {
+            return;
+        }
+        if self.rx_fifo.len() == 2 {
+            self.overrun = true;
+            return;
+        }
+        if self.rx_fifo.is_empty() {
+            self.raised_at[RX] = cycle;
+        }
+        self.rx_fifo.push_back((byte, frame_error));
+    }
+
+    fn requests(&self) -> [(bool, u32); 3] {
+        [
+            (!self.rx_fifo.is_empty() && self.ucsr0b & RXCIE != 0, VECTOR_RX),
+            (self.udre && self.ucsr0b & UDRIE != 0, VECTOR_UDRE),
+            (self.txc && self.ucsr0b & TXCIE != 0, VECTOR_TX),
+        ]
+    }
+
+    pub fn interrupts(&self, cycle: u64) -> u32 {
+        let mut vectors = 0;
+        for (index, (active, vector)) in self.requests().into_iter().enumerate() {
+            if active && self.raised_at[index] < cycle {
+                vectors |= 1 << vector;
+            }
+        }
+        vectors
+    }
+
+    /// The next cycle at which an already raised flag becomes visible.
+    pub fn next_interrupt_change(&self, cycle: u64) -> Option<u64> {
+        let requests = self.requests().into_iter().enumerate();
+        requests.filter(|&(index, (active, _))| active && self.raised_at[index] >= cycle).map(|(index, _)| self.raised_at[index] + 1).min()
+    }
+
+    pub fn acknowledge(&mut self, vector: u32) {
+        // Only the transmit-complete flag is cleared by its handler. The
+        // other two stay until their cause is dealt with.
+        if vector == VECTOR_TX {
+            self.txc = false;
+        }
+    }
+
+    // ---- baud-rate generator ----
+
+    /// Cycles between two receiver samples.
+    fn sample_cycles(&self) -> u64 {
+        u64::from(self.ubrr) + 1
+    }
+
+    fn samples_per_bit(&self) -> u64 {
+        if self.double_speed { 8 } else { 16 }
+    }
+
+    /// Cycles per bit.
+    pub fn bit_cycles(&self) -> u64 {
+        self.sample_cycles() * self.samples_per_bit()
+    }
+
+    /// The first tick of the transmitter's bit clock after `cycle`.
+    pub fn bit_tick_after(&self, cycle: u64) -> u64 {
+        let bit = self.bit_cycles();
+        self.baud_origin + (cycle.saturating_sub(self.baud_origin) / bit + 1) * bit
+    }
+
+    // ---- receiver sampling ----
+
+    /// The first receiver sample at or after the last change of the RXD net:
+    /// "sample 1" of a possible start bit.
+    pub fn first_sample(&self, nets: &Nets, clock: &Clock, rxd: NetId) -> u64 {
+        let &(changed, _) = nets.history(rxd).last().expect("history is never empty");
+        let cycle = clock.edge_at_or_after(changed).max(self.baud_origin);
+        let period = self.sample_cycles();
+        self.baud_origin + (cycle - self.baud_origin).div_ceil(period) * period
+    }
+
+    /// The cycles of the three voting samples of a bit. Bit 0 is the start
+    /// bit, 1 to 8 the data bits, 9 the stop bit.
+    fn voting_samples(&self, first_sample: u64, bit: u64) -> [u64; 3] {
+        let middle = self.samples_per_bit() / 2; // sample 8 of 16, or 4 of 8, counting from 1
+        let start = first_sample + bit * self.bit_cycles();
+        [middle - 1, middle, middle + 1].map(|sample| start + sample * self.sample_cycles())
+    }
+
+    /// The cycle at which a bit has been fully sampled.
+    pub fn bit_decided_at(&self, first_sample: u64, bit: u64) -> u64 {
+        self.voting_samples(first_sample, bit)[2]
+    }
+
+    /// The majority of a bit's three voting samples. Only a clean high
+    /// counts as high.
+    pub fn vote(&self, first_sample: u64, bit: u64, nets: &Nets, clock: &Clock, rxd: NetId) -> bool {
+        let samples = self.voting_samples(first_sample, bit);
+        let highs = samples.iter().filter(|&&cycle| nets.level_at(rxd, clock.time_of_edge(cycle)) == Level::High);
+        highs.count() >= 2
+    }
+
+    /// Read a whole frame from the net's history: the byte, and whether the
+    /// stop bit was missing.
+    pub fn frame(&self, first_sample: u64, nets: &Nets, clock: &Clock, rxd: NetId) -> (u8, bool) {
+        let mut byte = 0;
+        for bit in 0..8 {
+            if self.vote(first_sample, bit + 1, nets, clock, rxd) {
+                byte |= 1 << bit;
+            }
+        }
+        (byte, !self.vote(first_sample, 9, nets, clock, rxd))
+    }
+}
+
+/// Register write shared by both versions: update the registers, and make
+/// the transmitter take or release its pin when TXEN0 changes.
+fn write_register(regs: &mut Regs, addr: u16, value: u8, txd: DriverId, cx: &mut Cx) -> Result<(), Fault> {
+    let was_enabled = regs.tx_enabled();
+    regs.write(addr, value, cx.cycle)?;
+    if regs.tx_enabled() != was_enabled {
+        // An idle line is high.
+        let drive = if regs.tx_enabled() { Drive::High } else { Drive::HighZ };
+        cx.nets.drive(txd, drive, cx.clock.time_of_edge(cx.cycle));
+    }
+    Ok(())
+}

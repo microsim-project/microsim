@@ -26,12 +26,12 @@ fn run_arith(name: &str) -> u64 {
     let stop = mcu.run(2_000_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
 
-    let actual: Vec<u8> = (0..expected.len() as u16).map(|i| mcu.mem.peek(RESULTS + i).unwrap()).collect();
+    let actual: Vec<u8> = (0..expected.len() as u16).map(|i| mcu.chip.mem.peek(RESULTS + i).unwrap()).collect();
     for (i, group) in GROUPS.iter().enumerate() {
         let range = i * 4..i * 4 + 4;
         assert_eq!(actual[range.clone()], expected[range], "{name}: group '{group}' differs from the host");
     }
-    assert!(mcu.mem.accesses.is_empty(), "{name} touched I/O registers: {:?}", mcu.mem.accesses);
+    assert!(mcu.chip.mem.accesses.is_empty(), "{name} touched I/O registers: {:?}", mcu.chip.mem.accesses);
     mcu.cycles
 }
 
@@ -74,7 +74,7 @@ fn run_blink(name: &str) -> Vec<u64> {
     assert_eq!(mcu.run_until(Time::from_secs(5)), Ok(Stop::CycleLimit));
     assert!(mcu.now() >= Time::from_secs(5));
 
-    let history = mcu.nets.history(mcu.pin("PB5").unwrap());
+    let history = mcu.chip.nets.history(mcu.pin("PB5").unwrap());
     // Floating until main() makes the pin an output, then five toggles.
     assert_eq!(history.len(), 7, "{name}: {history:?}");
     assert_eq!(history[0], (Time::ZERO, Level::Floating));
@@ -93,8 +93,8 @@ fn run_blink(name: &str) -> Vec<u64> {
     assert_eq!(mcu.time_of_cycle(TOGGLE_CYCLES), Time::from_ps(999_424_000_000));
     // Every other pin stays untouched, and nothing the firmware used is
     // missing a model.
-    assert_eq!(mcu.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
-    assert!(mcu.mem.accesses.is_empty(), "{name}: {:?}", mcu.mem.accesses);
+    assert_eq!(mcu.chip.nets.history(mcu.pin("PB4").unwrap()).len(), 1);
+    assert!(mcu.chip.mem.accesses.is_empty(), "{name}: {:?}", mcu.chip.mem.accesses);
     delays
 }
 
@@ -123,12 +123,12 @@ fn blink_waveform_is_valid_vcd() {
     let mut mcu = load("blink-sleep.elf");
     mcu.run_until(Time::from_secs(3)).unwrap();
     let mut vcd = String::new();
-    microsim::vcd::write(&mut vcd, &mcu.nets, &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
+    microsim::vcd::write(&mut vcd, &mcu.chip.nets, &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
     let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
     let expected_start = format!(
         "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\
          $enddefinitions $end\n#0\nz!\n#{}\n0!\n#{first_toggle}\n1!\n",
-        mcu.nets.history(mcu.pin("PB5").unwrap())[1].0.as_ps(),
+        mcu.chip.nets.history(mcu.pin("PB5").unwrap())[1].0.as_ps(),
     );
     assert!(vcd.starts_with(&expected_start), "{vcd}");
     assert!(vcd.ends_with(&format!("#{}\n", mcu.now().as_ps())));
