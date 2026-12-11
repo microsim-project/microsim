@@ -1,27 +1,28 @@
 //! ATmega328P: memory map, interrupts and the top-level machine.
 //!
-//! Modelled peripherals: the three I/O ports, Timer/Counter0, USART0, the
-//! sleep-mode register and the clock prescaler. Every access to any other
-//! I/O register behaves like plain memory and is recorded in
-//! [`Memory::accesses`].
+//! Modelled peripherals: the three I/O ports, Timer/Counter0, USART0, and
+//! the system registers for sleep, MCU control and the clock prescaler.
+//! Every access to any other I/O register behaves like plain memory and is
+//! recorded in [`Memory::accesses`].
 //!
-//! The chip is a device in a [`Sim`]. Its peripherals read the nets and
-//! change their own registers; what they want changed outside the chip
-//! (pin drivers, the clock frequency) they ask for as effects, which the
-//! simulation applies after they have run.
+//! The chip is a device in a [`Sim`]. It owns its clock and its
+//! peripherals, polls them, and turns the clock cycles they wait for into
+//! times for the simulation. Peripherals read the nets and change their own
+//! registers; what they want changed outside the chip (pin drivers) they
+//! ask for as effects, which the simulation applies after they have run.
+
+use std::ops::{Deref, DerefMut};
 
 use super::cpu::{Config, Cpu, flag};
 use super::gpio::Port;
+use super::system::System;
 use super::timer0::Timer0;
-use super::usart::state_machine::StateMachineUsart;
-use super::usart::tasks::AsyncUsart;
-use super::usart::{self, Usart};
+use super::usart::{self, Usart0};
 use super::{Bus, Cycles, Fault};
 use crate::loader::{LoadError, Segment};
-use std::ops::{Deref, DerefMut};
-
+use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals};
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{Activity, Clock, ClockId, Cx, Device, DeviceCx, DeviceId, Effect, Id, Reason, Sim, Time, Wakeable};
+use crate::sim::{Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Time};
 
 pub use crate::sim::Stop;
 
@@ -31,32 +32,6 @@ pub const FLASH_WORDS: usize = 0x4000;
 pub const RAM_START: u16 = 0x0100;
 /// Last address of SRAM.
 pub const RAM_END: u16 = 0x08FF;
-
-/// Sleep mode control register.
-pub const SMCR: u16 = 0x53;
-const SMCR_SE: u8 = 1 << 0;
-const SMCR_MODE: u8 = 0b1110;
-
-/// MCU control register. Two of its bits change behaviour that is modelled
-/// as fixed, so setting them is a fault.
-const MCUCR: u16 = 0x55;
-const MCUCR_IVSEL: u8 = 1 << 1;
-const MCUCR_PUD: u8 = 1 << 4;
-
-/// Clock prescaler register.
-///
-/// Changing the division takes two writes: one that sets only CLKPCE, then
-/// within four cycles one that clears it and gives the new CLKPS value.
-/// Any other write is ignored, as on the chip.
-// TODO: measure on hardware: exactly how long the window after CLKPCE is,
-// and at which edge the new frequency starts. The datasheet only says it
-// takes between one old plus one new period and one old plus two new ones.
-// The model uses the shorter.
-const CLKPR: u16 = 0x61;
-const CLKPR_CLKPCE: u8 = 1 << 7;
-const CLKPR_CLKPS: u8 = 0b1111;
-/// Cycles for which CLKPCE stays set after it is written.
-const CLKPCE_CYCLES: u64 = 4;
 
 /// Extra cycles between an interrupt and its handler when it wakes the CPU.
 const WAKE_UP_CYCLES: u64 = 4;
@@ -119,39 +94,126 @@ impl Memory {
     }
 }
 
-/// Which of the two experimental USART implementations to use. They must
-/// behave identically.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UsartKind {
-    StateMachine,
-    Async,
-}
-
-const PORT_D: usize = 2;
 const RXD_BIT: u8 = 0;
 const TXD_BIT: u8 = 1;
+
+/// One access by the CPU to an I/O register, or the CPU entering an
+/// interrupt handler.
+enum IoAccess {
+    Read(u16),
+    Write(u16, u8),
+    WriteBit(u16, u8, bool),
+    Acknowledge(u32),
+}
+
+/// The peripherals, and what the chip keeps track of about them.
+pub struct Io {
+    pub peripherals: Peripherals,
+    map: AddressMap,
+    /// For each peripheral, the cycle it asked to be polled at.
+    wakes: Vec<Option<u64>>,
+    /// The cycle of the last poll, and the interrupt requests at that cycle
+    /// and from the next one on. A flag raised at one edge requests its
+    /// interrupt from the next.
+    lines: (u64, u32, u32),
+    /// Nets the simulation already tells the chip about.
+    watched: Vec<NetId>,
+    timer0: PeripheralId,
+    usart: PeripheralId,
+    port_d: PeripheralId,
+    system: PeripheralId,
+}
+
+impl Io {
+    /// Poll every peripheral at `cx.cycle`. Polling one that has nothing to
+    /// do is harmless, and simpler than working out which ones do.
+    /// `watch` collects nets the simulation has to start telling the chip
+    /// about.
+    fn poll_all(&mut self, cx: &mut BusCx, watch: &mut Vec<NetId>) {
+        for id in self.peripherals.ids() {
+            self.peripherals.get_mut(id).poll(cx);
+            let (wake, nets) = cx.take_requests();
+            self.wakes[id.index()] = wake;
+            for net in nets {
+                if !self.watched.contains(&net) {
+                    self.watched.push(net);
+                    watch.push(net);
+                }
+            }
+        }
+
+        // The USART takes its pins over from the port while enabled.
+        let (tx, rx) = self.peripherals.typed::<Usart0>(self.usart).regs(|regs| (regs.tx_enabled(), regs.rx_enabled()));
+        let port_d = self.peripherals.typed_mut::<Port>(self.port_d);
+        port_d.set_overrides(u8::from(tx) << TXD_BIT, u8::from(rx) << RXD_BIT, cx);
+
+        let lines = |cycle| self.peripherals.ids().fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle));
+        self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
+    }
+
+    /// Interrupt requests visible at the instruction boundary at `cycle`.
+    pub fn interrupts(&self, cycle: u64) -> u32 {
+        let (polled, now, next) = self.lines;
+        if cycle <= polled { now } else { next }
+    }
+
+    /// The next cycle at which a peripheral has something to do, or an
+    /// interrupt request becomes visible.
+    fn wake(&self) -> Option<u64> {
+        let (polled, now, next) = self.lines;
+        let lines = (now != next).then_some(polled + 1);
+        self.wakes.iter().copied().chain([lines]).flatten().min()
+    }
+
+    fn system(&mut self) -> &mut System {
+        self.peripherals.typed_mut(self.system)
+    }
+
+    fn access(&mut self, mem: &mut Memory, access: IoAccess, cx: &mut BusCx) -> Result<u8, Fault> {
+        let addr = match access {
+            IoAccess::Read(addr) | IoAccess::Write(addr, _) | IoAccess::WriteBit(addr, _, _) => addr,
+            IoAccess::Acknowledge(vector) => {
+                for id in self.peripherals.ids() {
+                    self.peripherals.get_mut(id).acknowledge(vector);
+                }
+                return Ok(0);
+            }
+        };
+        if let Some(id) = self.map.find(u32::from(addr)) {
+            let peripheral = self.peripherals.get_mut(id);
+            let addr = u32::from(addr);
+            return match access {
+                IoAccess::Read(_) => peripheral.read(addr, cx),
+                IoAccess::Write(_, value) => peripheral.write(addr, value, cx).map(|()| 0),
+                IoAccess::WriteBit(_, bit, value) => peripheral.write_bit(addr, bit, value, cx).map(|()| 0),
+                IoAccess::Acknowledge(_) => unreachable!("handled above"),
+            };
+        }
+
+        // No model: plain memory, and a note in the log.
+        let index = usize::from(addr);
+        match access {
+            IoAccess::Read(_) => {
+                mem.log(AccessKind::Read, addr, cx.cycle);
+                return Ok(mem.data[index]);
+            }
+            IoAccess::Write(_, value) => mem.data[index] = value,
+            IoAccess::WriteBit(_, bit, true) => mem.data[index] |= 1 << bit,
+            IoAccess::WriteBit(_, bit, false) => mem.data[index] &= !(1 << bit),
+            IoAccess::Acknowledge(_) => unreachable!("handled above"),
+        }
+        // A write takes effect at the edge that ends the cycle of the access.
+        mem.log(AccessKind::Write, addr, cx.cycle - 1);
+        Ok(0)
+    }
+}
 
 /// Everything on the chip except the CPU core.
 pub struct Chip {
     pub mem: Memory,
-    pub timer0: Timer0,
-    ports: [Port; 3],
-    usart: Box<dyn Usart>,
-    rxd: NetId,
+    pub io: Io,
     /// The CPU clock, which is also what the peripherals count.
-    clock: ClockId,
-    /// Frequency of the clock source, before the prescaler.
-    source_hz: u64,
-    /// The CLKPS bits of the clock prescaler register.
-    clkps: u8,
-    /// While CLKPCE is set: the first cycle in which it is clear again.
-    clkpce_until: Option<u64>,
-    /// The next cycle at which a peripheral has something to do.
-    wake_at: Option<u64>,
-    /// Interrupt requests, one bit per vector number, as of the last time
-    /// the peripherals were looked at.
-    interrupts: u32,
-    smcr: u8,
+    clock: Clock,
     /// Cycle at which the instruction being executed started.
     instruction_start: u64,
     /// The instruction being executed accessed an I/O register, so what the
@@ -159,172 +221,61 @@ pub struct Chip {
     touched_io: bool,
     /// Kept between uses to avoid allocating.
     effects: Vec<Effect>,
+    watch: Vec<NetId>,
 }
 
 impl Chip {
-    /// Bring what the chip derives from its peripherals up to `cycle`:
-    /// interrupt requests, who drives the USART pins, and when a peripheral
-    /// next has something to do.
-    fn refresh(&mut self, cycle: u64, cx: &mut Cx) {
-        let timer_cycle = cycle.max(self.timer0.synced());
-        self.timer0.sync(timer_cycle);
-        self.interrupts = self.timer0.interrupts(timer_cycle) | self.usart.interrupts(cycle);
-
-        let (tx, rx) = self.usart.pins_taken();
-        self.ports[PORT_D].set_overrides(u8::from(tx) << TXD_BIT, u8::from(rx) << RXD_BIT, cx);
-
-        let wakes = [self.timer0.next_wake(timer_cycle), self.usart.next_wake(cycle)];
-        self.wake_at = wakes.into_iter().flatten().min();
+    pub fn clock(&self) -> &Clock {
+        &self.clock
     }
 
-    fn wake_edge(&self) -> Option<(ClockId, u64)> {
-        self.wake_at.map(|cycle| (self.clock, cycle))
+    pub fn timer0(&mut self) -> &mut Timer0 {
+        self.io.peripherals.typed_mut(self.io.timer0)
     }
 
-    /// When the input synchroniser captured the pins for a read in `cycle`:
-    /// half a clock period before the cycle starts. This is why a pin read
-    /// by the instruction right after the one that changed it still shows
-    /// the old level.
-    fn pin_sample_time(clock: &Clock, cycle: u64) -> Time {
-        let end = clock.time_of_edge(cycle);
-        let start = clock.time_of_edge(cycle.saturating_sub(1));
-        Time::from_ps((start.as_ps() + end.as_ps()) / 2)
+    fn wake_time(&self) -> Option<Time> {
+        self.io.wake().map(|cycle| self.clock.time_of_edge(cycle))
     }
 
-    /// Read an I/O register during `cx.cycle`.
-    fn read_io(&mut self, addr: u16, cx: &mut Cx) -> u8 {
-        if Timer0::owns(addr) {
-            return self.timer0.read(addr, cx.cycle);
-        }
-        if usart::Regs::owns(addr) {
-            return self.usart.read(addr, cx);
-        }
-        if addr == SMCR {
-            return self.smcr;
-        }
-        if addr == CLKPR {
-            let armed = self.clkpce_until.is_some_and(|until| cx.cycle < until);
-            return self.clkps | if armed { CLKPR_CLKPCE } else { 0 };
-        }
-        if let Some(port) = self.ports.iter().find(|port| port.owns(addr)) {
-            return port.read(addr, cx.nets, Self::pin_sample_time(cx.clock, cx.cycle));
-        }
-        self.mem.log(AccessKind::Read, addr, cx.cycle);
-        self.mem.data[usize::from(addr)]
-    }
-
-    /// Write an I/O register. The write takes effect at the edge `cx.cycle`,
-    /// which ends the cycle of the access.
-    fn write_io(&mut self, addr: u16, value: u8, cx: &mut Cx) -> Result<(), Fault> {
-        if Timer0::owns(addr) {
-            self.timer0.write(addr, value, cx.cycle)?;
-        } else if usart::Regs::owns(addr) {
-            self.usart.write(addr, value, cx)?;
-        } else if addr == SMCR {
-            self.smcr = value & (SMCR_SE | SMCR_MODE);
-        } else if addr == CLKPR {
-            self.write_clkpr(value, cx)?;
-        } else if let Some(port) = self.ports.iter_mut().find(|port| port.owns(addr)) {
-            port.write(addr, value, cx);
-        } else {
-            Self::check_unmodelled_write(addr, value)?;
-            self.mem.data[usize::from(addr)] = value;
-            self.mem.log(AccessKind::Write, addr, cx.cycle - 1);
-        }
-        Ok(())
-    }
-
-    /// SBI or CBI on an I/O register.
-    fn write_bit_io(&mut self, addr: u16, bit: u8, value: bool, cx: &mut Cx) -> Result<(), Fault> {
-        if Timer0::owns(addr) {
-            self.timer0.write_bit(addr, bit, value, cx.cycle)?;
-        } else if let Some(port) = self.ports.iter_mut().find(|port| port.owns(addr)) {
-            port.write_bit(addr, bit, value, cx);
-        } else {
-            let index = Memory::check(addr)?;
-            if value {
-                self.mem.data[index] |= 1 << bit;
-            } else {
-                self.mem.data[index] &= !(1 << bit);
-            }
-            self.mem.log(AccessKind::Write, addr, cx.cycle - 1);
-        }
-        Ok(())
-    }
-
-    fn write_clkpr(&mut self, value: u8, cx: &mut Cx) -> Result<(), Fault> {
-        let armed = self.clkpce_until.is_some_and(|until| cx.cycle <= until);
-        if value == CLKPR_CLKPCE {
-            self.clkpce_until = Some(cx.cycle + CLKPCE_CYCLES);
-        } else if armed && value & CLKPR_CLKPCE == 0 {
-            let clkps = value & CLKPR_CLKPS;
-            if clkps > 8 {
-                return Err(Fault::Unmodelled { what: "a reserved clock prescaler setting (CLKPS)" });
-            }
-            let division = 1 << clkps;
-            if !self.source_hz.is_multiple_of(division) {
-                return Err(Fault::Unmodelled { what: "a prescaled clock that is not a whole number of hertz" });
-            }
-            self.clkps = clkps;
-            self.clkpce_until = None;
-            // The cycle that starts at the edge of the write is the last
-            // one at the old frequency.
-            let from_edge = cx.cycle + 1;
-            cx.effects.push(Effect::SetFrequency { clock: self.clock, from_edge, hz: self.source_hz / division });
-        }
-        Ok(())
-    }
-
-    /// Writes that would change behaviour the model treats as fixed.
-    fn check_unmodelled_write(addr: u16, value: u8) -> Result<(), Fault> {
-        match addr {
-            MCUCR if value & MCUCR_PUD != 0 => Err(Fault::Unmodelled { what: "the global pull-up disable (PUD)" }),
-            MCUCR if value & MCUCR_IVSEL != 0 => {
-                Err(Fault::Unmodelled { what: "moving the interrupt vectors (IVSEL)" })
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Let the chip do something at `cycle`, then have the simulation make
-    /// the changes it asked for.
-    fn act<T>(
-        &mut self,
-        sim: &mut Sim,
-        me: DeviceId,
-        cycle: u64,
-        action: impl FnOnce(&mut Chip, &mut Cx) -> Result<T, Fault>,
-    ) -> Result<T, Fault> {
+    /// Make an I/O access at `cycle`, then poll the peripherals and have
+    /// the simulation make the changes they asked for.
+    fn access(&mut self, sim: &mut Sim, me: DeviceId, cycle: u64, access: IoAccess) -> Result<u8, Fault> {
         let mut effects = std::mem::take(&mut self.effects);
+        let mut watch = std::mem::take(&mut self.watch);
         let result = {
-            let mut cx = Cx { cycle, nets: sim.nets(), clock: sim.clock(self.clock), effects: &mut effects };
-            let result = action(self, &mut cx);
-            self.refresh(cycle, &mut cx);
+            let mut cx = BusCx::new(cycle, sim.nets(), &self.clock, &mut effects);
+            let result = self.io.access(&mut self.mem, access, &mut cx);
+            self.io.poll_all(&mut cx, &mut watch);
             result
         };
+        if let Some((from_edge, hz)) = self.io.system().take_new_frequency() {
+            // Everything the peripherals wait for is in cycles, so moving
+            // the chip's wake-up below is all it takes.
+            self.clock.set_frequency(from_edge, hz);
+        }
+        for net in watch.drain(..) {
+            sim.watch(net, me);
+        }
         sim.apply(&mut effects);
         self.effects = effects;
-        sim.set_wake(me, self.wake_edge());
+        self.watch = watch;
+        sim.set_wake(me, self.wake_time());
         result
     }
 }
 
-impl Wakeable for Chip {
-    fn wake(&mut self, reason: Reason, cx: &mut DeviceCx) {
-        let clock = self.clock.of(cx.clocks);
-        let cycle = clock.edge_at_or_after(cx.time);
-        let mut cx = Cx { cycle, nets: cx.nets, clock, effects: cx.effects };
-        match reason {
-            Reason::Edge => self.usart.run(&mut cx),
-            Reason::Net(net) if net == self.rxd => self.usart.rx_changed(&mut cx),
-            // Whatever happened, the peripherals are looked at below.
-            Reason::Net(_) | Reason::Tasks => {}
+impl Pollable for Chip {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        let cycle = self.clock.edge_at_or_after(cx.time);
+        let mut watch = std::mem::take(&mut self.watch);
+        self.io.poll_all(&mut BusCx::new(cycle, cx.nets, &self.clock, cx.effects), &mut watch);
+        for net in watch.drain(..) {
+            cx.watch(net);
         }
-        self.refresh(cycle, &mut cx);
-    }
-
-    fn next_wake(&mut self, _: &[Clock], _: Time) -> Option<(ClockId, u64)> {
-        self.wake_edge()
+        self.watch = watch;
+        if let Some(time) = self.wake_time() {
+            cx.wake_at(time);
+        }
     }
 }
 
@@ -340,14 +291,10 @@ impl BusAccess<'_> {
     /// Access the chip's I/O at `cycle`. Everything due by then happens
     /// first, and everything the access sets off at that instant happens
     /// before the instruction carries on.
-    fn io<T>(
-        &mut self,
-        cycle: u64,
-        action: impl FnOnce(&mut Chip, &mut Cx) -> Result<T, Fault>,
-    ) -> Result<T, Fault> {
-        let time = self.sim.clock(self.chip.clock).time_of_edge(cycle);
+    fn io(&mut self, cycle: u64, access: IoAccess) -> Result<u8, Fault> {
+        let time = self.chip.clock.time_of_edge(cycle);
         self.sim.settle(time, Some((self.me, &mut *self.chip)))?;
-        let result = self.chip.act(self.sim, self.me, cycle, action)?;
+        let result = self.chip.access(self.sim, self.me, cycle, access)?;
         // A pin the chip just changed may be one a peripheral watches.
         self.sim.settle(time, Some((self.me, &mut *self.chip)))?;
         self.chip.touched_io = true;
@@ -365,7 +312,7 @@ impl Bus for BusAccess<'_> {
             return Memory::check(addr).map(|index| self.chip.mem.data[index]);
         }
         let cycle = self.chip.instruction_start + u64::from(cycle);
-        self.io(cycle, |chip, cx| Ok(chip.read_io(addr, cx)))
+        self.io(cycle, IoAccess::Read(addr))
     }
 
     fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Fault> {
@@ -375,23 +322,16 @@ impl Bus for BusAccess<'_> {
         // The write takes effect at the edge that ends its cycle. Events at
         // that same edge still see the old value.
         let edge = self.chip.instruction_start + u64::from(cycle) + 1;
-        self.io(edge, |chip, cx| chip.write_io(addr, value, cx))
+        self.io(edge, IoAccess::Write(addr, value)).map(|_| ())
     }
 
     fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Fault> {
         let edge = self.chip.instruction_start + u64::from(cycle) + 1;
-        self.io(edge, |chip, cx| chip.write_bit_io(addr, bit, value, cx))
+        self.io(edge, IoAccess::WriteBit(addr, bit, value)).map(|_| ())
     }
 
     fn sleep(&mut self) -> Result<bool, Fault> {
-        if self.chip.smcr & SMCR_SE == 0 {
-            return Ok(false);
-        }
-        if self.chip.smcr & SMCR_MODE != 0 {
-            // The deeper modes stop clocks that the timers run from.
-            return Err(Fault::Unmodelled { what: "sleep modes other than idle" });
-        }
-        Ok(true)
+        self.chip.io.system().sleep()
     }
 }
 
@@ -404,6 +344,8 @@ pub struct Mcu {
     /// While blocked: the CPU is in a loop of this many cycles that changes
     /// nothing, so it may only skip time in multiples of it. 1 when asleep.
     idle_period: u64,
+    /// The port pins, B to D.
+    ports: [[NetId; 8]; 3],
 }
 
 impl Mcu {
@@ -412,55 +354,61 @@ impl Mcu {
     ///
     /// The clock prescaler starts at a division by 1, as it does when the
     /// CKDIV8 fuse is not programmed.
-    pub fn add_to(sim: &mut Sim, source_hz: u64, usart_kind: UsartKind) -> Id<Mcu> {
-        let clock = sim.add_clock(source_hz);
+    pub fn add_to(sim: &mut Sim, source_hz: u64) -> Id<Mcu> {
         let nets = sim.nets_mut();
         let ports = [
             Port::new(nets, 'B', 0x23, 0xFF),
             Port::new(nets, 'C', 0x26, 0x7F), // PC6 is the reset pin; there is no PC7
             Port::new(nets, 'D', 0x29, 0xFF),
         ];
-        let txd = nets.add_driver(ports[PORT_D].net(TXD_BIT));
-        let rxd = ports[PORT_D].net(RXD_BIT);
-        let id = sim.add_with(|sim, me| Self::build(sim, me, clock, source_hz, usart_kind, ports, txd, rxd));
-        sim.watch(rxd, id.device());
-        id
-    }
+        let pins = [0, 1, 2].map(|port| std::array::from_fn(|bit| ports[port].net(bit as u8)));
+        let txd = nets.add_driver(pins[2][usize::from(TXD_BIT)]);
+        let rxd = pins[2][usize::from(RXD_BIT)];
 
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        sim: &mut Sim,
-        me: DeviceId,
-        clock: ClockId,
-        source_hz: u64,
-        usart_kind: UsartKind,
-        ports: [Port; 3],
-        txd: DriverId,
-        rxd: NetId,
-    ) -> Mcu {
-        let usart: Box<dyn Usart> = match usart_kind {
-            UsartKind::StateMachine => Box::new(StateMachineUsart::new(txd, rxd)),
-            UsartKind::Async => Box::new(AsyncUsart::new(sim, me, clock, txd, rxd)),
+        let mut peripherals = Peripherals::new();
+        let mut map = AddressMap::new();
+        let mut claim = |ranges: &[(u16, u16)], id| {
+            for &(first, last) in ranges {
+                map.claim(u32::from(first), u32::from(last), id);
+            }
+        };
+        let [port_b, port_c, port_d] = ports;
+        let mut port_d_id = None;
+        for (name, port) in [("PORTB", port_b), ("PORTC", port_c), ("PORTD", port_d)] {
+            let range = port.range();
+            let id = peripherals.push(name, port);
+            claim(&[range], id);
+            port_d_id = Some(id);
+        }
+        let timer0 = peripherals.push("TC0", Timer0::new());
+        claim(&Timer0::RANGES, timer0);
+        let usart = peripherals.push("USART0", usart::usart0(txd, rxd));
+        claim(&usart::RANGES, usart);
+        let system = peripherals.push("SYSTEM", System::new(source_hz));
+        claim(&System::RANGES, system);
+
+        let io = Io {
+            wakes: vec![None; peripherals.len()],
+            peripherals,
+            map,
+            lines: (0, 0, 0),
+            watched: Vec::new(),
+            timer0,
+            usart,
+            port_d: port_d_id.expect("port D was added"),
+            system,
         };
         let chip = Chip {
             mem: Memory::new(),
-            timer0: Timer0::new(),
-            ports,
-            usart,
-            rxd,
-            clock,
-            source_hz,
-            clkps: 0,
-            clkpce_until: None,
-            wake_at: None,
-            interrupts: 0,
-            smcr: 0,
+            io,
+            clock: Clock::new(source_hz),
             instruction_start: 0,
             touched_io: false,
             effects: Vec::new(),
+            watch: Vec::new(),
         };
         let config = Config { pc_mask: FLASH_WORDS as u32 - 1, sp_reset: RAM_END };
-        Mcu { cpu: Cpu::new(config), chip, cycles: 0, idle_period: 1 }
+        sim.add(Mcu { cpu: Cpu::new(config), chip, cycles: 0, idle_period: 1, ports: pins })
     }
 
     /// Write bytes into flash at a byte address.
@@ -492,19 +440,15 @@ impl Mcu {
         let &[b'P', letter @ b'B'..=b'D', bit @ b'0'..=b'7'] = name.as_bytes() else {
             return None;
         };
-        Some(self.chip.ports[usize::from(letter - b'B')].net(bit - b'0'))
-    }
-
-    /// The CPU clock.
-    pub fn clock(&self) -> ClockId {
-        self.chip.clock
+        Some(self.ports[usize::from(letter - b'B')][usize::from(bit - b'0')])
     }
 
     /// Do the next thing: enter an interrupt handler, or execute one
     /// instruction. Everything due at the current cycle has happened.
     fn advance(&mut self, sim: &mut Sim, me: DeviceId) -> Result<Activity, Fault> {
-        if self.chip.interrupts != 0 && self.cpu.can_interrupt() {
-            let vector = self.chip.interrupts.trailing_zeros();
+        let interrupts = self.chip.io.interrupts(self.cycles);
+        if interrupts != 0 && self.cpu.can_interrupt() {
+            let vector = interrupts.trailing_zeros();
             if self.cpu.sleeping {
                 self.cycles += WAKE_UP_CYCLES;
             }
@@ -512,11 +456,7 @@ impl Mcu {
             let cycles = self.cpu.interrupt(&mut BusAccess { chip: &mut self.chip, sim, me }, vector * 2)?;
             self.cycles += u64::from(cycles);
             // The CPU has entered the handler.
-            self.chip.act(sim, me, self.cycles, |chip, _| {
-                chip.timer0.acknowledge(vector);
-                chip.usart.acknowledge(vector);
-                Ok(())
-            })?;
+            self.chip.access(sim, me, self.cycles, IoAccess::Acknowledge(vector))?;
             self.chip.touched_io = true;
             return Ok(Activity::Running);
         }
@@ -543,7 +483,7 @@ impl Mcu {
     /// changes nothing. It is blocked unless an interrupt is about to end
     /// that.
     fn blocked(&mut self, period: u64) -> Activity {
-        if self.chip.interrupts != 0 && self.cpu.flag(flag::I) {
+        if self.chip.io.interrupts(self.cycles) != 0 && self.cpu.flag(flag::I) {
             return Activity::Running;
         }
         self.idle_period = period;
@@ -551,19 +491,15 @@ impl Mcu {
     }
 }
 
-impl Wakeable for Mcu {
-    fn wake(&mut self, reason: Reason, cx: &mut DeviceCx) {
-        self.chip.wake(reason, cx);
-    }
-
-    fn next_wake(&mut self, _: &[Clock], _: Time) -> Option<(ClockId, u64)> {
-        self.chip.wake_edge()
+impl Pollable for Mcu {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        self.chip.poll(cx);
     }
 }
 
 impl Device for Mcu {
-    fn local_time(&self, clocks: &[Clock]) -> Option<Time> {
-        Some(self.chip.clock.of(clocks).time_of_edge(self.cycles))
+    fn local_time(&self) -> Option<Time> {
+        Some(self.chip.clock.time_of_edge(self.cycles))
     }
 
     fn step(&mut self, sim: &mut Sim, me: DeviceId) -> Result<Activity, Fault> {
@@ -573,7 +509,7 @@ impl Device for Mcu {
     fn execute(&mut self, sim: &mut Sim, me: DeviceId, limit: Time) -> Result<Activity, Fault> {
         // Until the CPU touches an I/O register, nothing outside it can
         // change, so neither can the limit, in cycles.
-        let limit = sim.clock(self.chip.clock).edge_at_or_after(limit);
+        let limit = self.chip.clock.edge_at_or_after(limit);
         self.chip.touched_io = false;
         loop {
             if self.advance(sim, me)? == Activity::Blocked {
@@ -585,8 +521,8 @@ impl Device for Mcu {
         }
     }
 
-    fn idle_until(&mut self, clocks: &[Clock], until: Time) {
-        let target = self.chip.clock.of(clocks).edge_at_or_after(until);
+    fn idle_until(&mut self, until: Time) {
+        let target = self.chip.clock.edge_at_or_after(until);
         if target > self.cycles {
             self.cycles += (target - self.cycles).div_ceil(self.idle_period) * self.idle_period;
         }
@@ -605,12 +541,8 @@ pub struct Standalone {
 impl Standalone {
     /// A chip whose clock source runs at `source_hz`.
     pub fn new(source_hz: u64) -> Self {
-        Self::with_usart(source_hz, UsartKind::StateMachine)
-    }
-
-    pub fn with_usart(source_hz: u64, usart_kind: UsartKind) -> Self {
         let mut sim = Sim::new();
-        let id = Mcu::add_to(&mut sim, source_hz, usart_kind);
+        let id = Mcu::add_to(&mut sim, source_hz);
         Standalone { sim, id }
     }
 
@@ -630,7 +562,7 @@ impl Standalone {
     /// The time at which the given CPU cycle starts. For a cycle in the
     /// future this assumes that the clock frequency stays as it is.
     pub fn time_of_cycle(&self, cycle: u64) -> Time {
-        self.sim.clock(self.clock()).time_of_edge(cycle)
+        self.chip.clock().time_of_edge(cycle)
     }
 
     /// Change a driver now.

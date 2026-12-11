@@ -1,0 +1,228 @@
+//! What a chip is made of besides its CPU core: peripherals with registers
+//! on the bus, counting the cycles of the chip's clock.
+//!
+//! A peripheral is written in one of two ways. Most are a set of registers
+//! plus an `async` function for what happens over time: see [`task`]. One
+//! whose behaviour is simple arithmetic on the cycle count, such as a
+//! counter, implements [`Peripheral`] directly.
+//!
+//! Nothing here knows about any particular chip.
+
+use std::any::Any;
+use std::collections::HashMap;
+
+use crate::fault::Fault;
+use crate::sim::net::{Drive, DriverId, NetId, Nets};
+use crate::sim::{Clock, Effect};
+
+pub mod task;
+
+/// What a peripheral gets to work with, on a register access or when it is
+/// polled: a read-only view of the world, and a place for what it wants.
+pub struct BusCx<'a> {
+    /// The cycle of the chip's clock being processed.
+    pub cycle: u64,
+    pub nets: &'a Nets,
+    pub clock: &'a Clock,
+    pub effects: &'a mut Vec<Effect>,
+    wake: Option<u64>,
+    watch: Vec<NetId>,
+}
+
+impl<'a> BusCx<'a> {
+    pub fn new(cycle: u64, nets: &'a Nets, clock: &'a Clock, effects: &'a mut Vec<Effect>) -> Self {
+        BusCx { cycle, nets, clock, effects, wake: None, watch: Vec::new() }
+    }
+
+    /// Change a driver at the cycle being processed.
+    pub fn drive(&mut self, driver: DriverId, drive: Drive) {
+        self.effects.push(Effect::Drive { driver, drive, time: self.clock.time_of_edge(self.cycle) });
+    }
+
+    /// Ask to be polled at `cycle`. Each poll starts afresh: what was asked
+    /// for before no longer counts.
+    pub fn wake_at(&mut self, cycle: u64) {
+        self.wake = Some(self.wake.map_or(cycle, |earlier| earlier.min(cycle)));
+    }
+
+    /// Ask to be polled when `net` changes. Likewise.
+    pub fn watch(&mut self, net: NetId) {
+        self.watch.push(net);
+    }
+
+    /// What the peripheral that was just polled asked for.
+    pub fn take_requests(&mut self) -> (Option<u64>, Vec<NetId>) {
+        (self.wake.take(), std::mem::take(&mut self.watch))
+    }
+}
+
+/// Registers on the bus.
+pub trait MemoryMapped {
+    /// Read a register during `cx.cycle`.
+    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault>;
+
+    /// Write a register. The new value takes effect at the clock edge
+    /// `cx.cycle`.
+    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault>;
+
+    /// Change a single bit, for chips that have instructions which do
+    /// that. Registers with bits that react to being written need their
+    /// own version of this.
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+        let old = self.read(addr, cx)?;
+        self.write(addr, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
+    }
+}
+
+pub trait Peripheral: MemoryMapped + Any {
+    /// Do whatever is due at `cx.cycle`, and say through `cx` what to be
+    /// polled for next. Called after every access to the registers, and
+    /// when something asked for has happened. Being polled for no reason
+    /// must be harmless.
+    fn poll(&mut self, cx: &mut BusCx);
+
+    /// The interrupts requested at the clock edge `cycle`, one bit per
+    /// vector number. The chip asks after every poll, for that cycle and
+    /// the one after.
+    fn interrupts(&self, _cycle: u64) -> u32 {
+        0
+    }
+
+    /// The CPU has entered the handler for `vector`.
+    fn acknowledge(&mut self, _vector: u32) {}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PeripheralId(usize);
+
+impl PeripheralId {
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+
+/// The peripherals of a chip.
+#[derive(Default)]
+pub struct Peripherals {
+    items: Vec<Box<dyn Peripheral>>,
+    by_name: HashMap<String, PeripheralId>,
+}
+
+impl Peripherals {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, name: impl Into<String>, peripheral: impl Peripheral) -> PeripheralId {
+        let id = PeripheralId(self.items.len());
+        let previous = self.by_name.insert(name.into(), id);
+        assert!(previous.is_none(), "two peripherals with the same name");
+        self.items.push(Box::new(peripheral));
+        id
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = PeripheralId> + use<> {
+        (0..self.items.len()).map(PeripheralId)
+    }
+
+    pub fn find(&self, name: &str) -> Option<PeripheralId> {
+        self.by_name.get(name).copied()
+    }
+
+    pub fn get(&self, id: PeripheralId) -> &dyn Peripheral {
+        &*self.items[id.0]
+    }
+
+    pub fn get_mut(&mut self, id: PeripheralId) -> &mut dyn Peripheral {
+        &mut *self.items[id.0]
+    }
+
+    /// A peripheral as the type it was added as. Panics if it is another.
+    pub fn typed<T: Peripheral>(&self, id: PeripheralId) -> &T {
+        let peripheral: &dyn Any = self.get(id);
+        peripheral.downcast_ref().expect("the peripheral has the type asked for")
+    }
+
+    pub fn typed_mut<T: Peripheral>(&mut self, id: PeripheralId) -> &mut T {
+        let peripheral: &mut dyn Any = self.get_mut(id);
+        peripheral.downcast_mut().expect("the peripheral has the type asked for")
+    }
+}
+
+/// Which peripheral owns which addresses.
+#[derive(Default)]
+pub struct AddressMap {
+    /// Sorted, not overlapping: first address, last address, owner.
+    ranges: Vec<(u32, u32, PeripheralId)>,
+}
+
+impl AddressMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Give the addresses `first..=last` to a peripheral. Panics if any of
+    /// them is taken.
+    pub fn claim(&mut self, first: u32, last: u32, owner: PeripheralId) {
+        assert!(first <= last);
+        let at = self.ranges.partition_point(|&(start, _, _)| start < first);
+        let clear_before = at == 0 || self.ranges[at - 1].1 < first;
+        let clear_after = at == self.ranges.len() || last < self.ranges[at].0;
+        assert!(clear_before && clear_after, "addresses {first:#x}..={last:#x} are already taken");
+        self.ranges.insert(at, (first, last, owner));
+    }
+
+    pub fn find(&self, addr: u32) -> Option<PeripheralId> {
+        let after = self.ranges.partition_point(|&(start, _, _)| start <= addr);
+        let &(_, last, owner) = self.ranges[..after].last()?;
+        (addr <= last).then_some(owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_belongs_to_whoever_claimed_its_range() {
+        let mut map = AddressMap::new();
+        let (a, b, c) = (PeripheralId(0), PeripheralId(1), PeripheralId(2));
+        map.claim(0x44, 0x48, a);
+        map.claim(0x23, 0x25, b);
+        map.claim(0x6E, 0x6E, a);
+        map.claim(0x26, 0x28, c);
+        for (addr, owner) in [
+            (0x22, None),
+            (0x23, Some(b)),
+            (0x25, Some(b)),
+            (0x26, Some(c)),
+            (0x28, Some(c)),
+            (0x29, None),
+            (0x43, None),
+            (0x44, Some(a)),
+            (0x48, Some(a)),
+            (0x49, None),
+            (0x6E, Some(a)),
+            (0x6F, None),
+            (0xFFFF_FFFF, None),
+        ] {
+            assert_eq!(map.find(addr), owner, "{addr:#x}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "already taken")]
+    fn overlapping_claims_are_refused() {
+        let mut map = AddressMap::new();
+        map.claim(0x10, 0x1F, PeripheralId(0));
+        map.claim(0x1F, 0x20, PeripheralId(1));
+    }
+}

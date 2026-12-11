@@ -1,10 +1,9 @@
 //! USART0 of the ATmega328P, asynchronous mode, 8 data bits, no parity, one
 //! stop bit.
 //!
-//! This is an experiment: the behaviour over time exists twice, once as
-//! explicit state machines ([`state_machine`]) and once as `async` tasks
-//! ([`tasks`]). Both share the registers in this file and must behave
-//! identically; the same tests run against both.
+//! An async peripheral (see [`crate::peripheral::task`]): the registers are
+//! [`Regs`], and what happens over time is [`behaviour`], a transmitter and
+//! a receiver side by side.
 //!
 //! # Timing model
 //!
@@ -42,12 +41,10 @@
 use std::collections::VecDeque;
 
 use super::Fault;
-use crate::sim::Clock;
+use crate::peripheral::BusCx;
+use crate::peripheral::task::{Async, Cx, Registers};
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::Cx;
-
-pub mod state_machine;
-pub mod tasks;
+use crate::sim::{Clock, join};
 
 #[cfg(test)]
 mod tests;
@@ -59,6 +56,9 @@ pub const UCSR0C: u16 = 0xC2;
 pub const UBRR0L: u16 = 0xC4;
 pub const UBRR0H: u16 = 0xC5;
 pub const UDR0: u16 = 0xC6;
+
+/// The address ranges of the registers. 0xC3 is reserved.
+pub const RANGES: [(u16, u16); 2] = [(UCSR0A, UCSR0C), (UBRR0L, UDR0)];
 
 // UCSR0A
 pub const RXC: u8 = 1 << 7;
@@ -89,28 +89,73 @@ const RX: usize = 0;
 const EMPTY: usize = 1;
 const DONE: usize = 2;
 
-/// What the chip needs from a USART, whichever way it is written.
-pub trait Usart {
-    fn read(&mut self, addr: u16, cx: &mut Cx) -> u8;
-    /// Write a register; the new value takes effect at `cx.cycle`.
-    fn write(&mut self, addr: u16, value: u8, cx: &mut Cx) -> Result<(), Fault>;
-    /// Do everything that is due at or before `cx.cycle`. Only a version
-    /// that the chip has to drive needs this; tasks run by themselves.
-    fn run(&mut self, _cx: &mut Cx) {}
-    /// The RXD net changed. Likewise.
-    fn rx_changed(&mut self, _cx: &mut Cx) {}
-    /// The next cycle at which `run` has something to do or the interrupt
-    /// requests change.
-    fn next_wake(&self, cycle: u64) -> Option<u64>;
-    /// Interrupt requests visible at the instruction boundary at `cycle`.
-    fn interrupts(&self, cycle: u64) -> u32;
-    fn acknowledge(&mut self, vector: u32);
-    /// Whether the transmitter and the receiver have taken over their pins.
-    fn pins_taken(&self) -> (bool, bool);
+/// USART0 as a peripheral of the chip.
+pub type Usart0 = Async<Regs>;
+
+/// Create USART0, sending on `txd` and receiving from `rxd`.
+pub fn usart0(txd: DriverId, rxd: NetId) -> Usart0 {
+    Async::new(Regs::new(txd, rxd), behaviour)
 }
 
-/// The registers and flags, shared by both versions of the behaviour.
+/// Everything USART0 does over time.
+async fn behaviour(cx: Cx<Regs>) {
+    join(transmit(&cx), receive(&cx)).await;
+}
+
+async fn transmit(cx: &Cx<Regs>) {
+    let txd = cx.regs(|regs| regs.txd);
+    loop {
+        // Wait for a byte, then for the next tick of the bit clock.
+        while cx.regs(|regs| regs.tx_buffer.is_none()) {
+            cx.written().await;
+        }
+        cx.until(cx.regs(|regs| regs.bit_tick_after(regs.tx_written_at))).await;
+
+        // Send frames back to back for as long as bytes keep coming.
+        while cx.regs(|regs| regs.tx_buffer.is_some()) {
+            let now = cx.now();
+            let (byte, bit) = cx.regs(|regs| (regs.take_tx_byte(now), regs.bit_cycles()));
+            cx.drive(txd, Drive::Low);
+            cx.clocks(bit).await;
+            for index in 0..8 {
+                cx.drive(txd, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
+                cx.clocks(bit).await;
+            }
+            cx.drive(txd, Drive::High);
+            cx.clocks(bit).await;
+        }
+        let now = cx.now();
+        cx.regs(|regs| regs.transmit_complete(now));
+    }
+}
+
+async fn receive(cx: &Cx<Regs>) {
+    let rxd = cx.regs(|regs| regs.rxd);
+    loop {
+        // Wait for a falling edge while enabled.
+        cx.changed(rxd).await;
+        if !cx.regs(|regs| regs.rx_enabled()) || cx.level(rxd) != Level::Low {
+            continue;
+        }
+        let first_sample = cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock)));
+
+        // A start bit that votes high was noise.
+        cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 0))).await;
+        if cx.nets(|nets, clock| cx.regs(|regs| regs.vote(first_sample, 0, nets, clock))) {
+            continue;
+        }
+
+        cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 9))).await;
+        let now = cx.now();
+        let (byte, frame_error) = cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
+        cx.regs(|regs| regs.receive(byte, frame_error, now));
+    }
+}
+
+/// The registers and flags.
 pub struct Regs {
+    txd: DriverId,
+    rxd: NetId,
     ucsr0b: u8,
     double_speed: bool,
     ubrr: u16,
@@ -131,9 +176,11 @@ pub struct Regs {
     baud_origin: u64,
 }
 
-impl Default for Regs {
-    fn default() -> Self {
+impl Regs {
+    fn new(txd: DriverId, rxd: NetId) -> Self {
         Regs {
+            txd,
+            rxd,
             ucsr0b: 0,
             double_speed: false,
             ubrr: 0,
@@ -151,10 +198,6 @@ impl Default for Regs {
 }
 
 impl Regs {
-    pub fn owns(addr: u16) -> bool {
-        matches!(addr, UCSR0A | UCSR0B | UCSR0C | UBRR0L | UBRR0H | UDR0)
-    }
-
     pub fn tx_enabled(&self) -> bool {
         self.ucsr0b & TXEN != 0
     }
@@ -165,7 +208,7 @@ impl Regs {
 
     // ---- register access ----
 
-    pub fn read(&mut self, addr: u16) -> u8 {
+    fn read(&mut self, addr: u16) -> u8 {
         match addr {
             UCSR0A => {
                 let front = self.rx_fifo.front();
@@ -189,7 +232,7 @@ impl Regs {
         }
     }
 
-    pub fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
         match addr {
             UCSR0A => {
                 if value & MPCM != 0 {
@@ -290,12 +333,6 @@ impl Regs {
         vectors
     }
 
-    /// The next cycle at which an already raised flag becomes visible.
-    pub fn next_interrupt_change(&self, cycle: u64) -> Option<u64> {
-        let requests = self.requests().into_iter().enumerate();
-        requests.filter(|&(index, (active, _))| active && self.raised_at[index] >= cycle).map(|(index, _)| self.raised_at[index] + 1).min()
-    }
-
     pub fn acknowledge(&mut self, vector: u32) {
         // Only the transmit-complete flag is cleared by its handler. The
         // other two stay until their cause is dealt with.
@@ -330,8 +367,8 @@ impl Regs {
 
     /// The first receiver sample at or after the last change of the RXD net:
     /// "sample 1" of a possible start bit.
-    pub fn first_sample(&self, nets: &Nets, clock: &Clock, rxd: NetId) -> u64 {
-        let &(changed, _) = nets.history(rxd).last().expect("history is never empty");
+    fn first_sample(&self, nets: &Nets, clock: &Clock) -> u64 {
+        let &(changed, _) = nets.history(self.rxd).last().expect("history is never empty");
         let cycle = clock.edge_at_or_after(changed).max(self.baud_origin);
         let period = self.sample_cycles();
         self.baud_origin + (cycle - self.baud_origin).div_ceil(period) * period
@@ -352,34 +389,47 @@ impl Regs {
 
     /// The majority of a bit's three voting samples. Only a clean high
     /// counts as high.
-    pub fn vote(&self, first_sample: u64, bit: u64, nets: &Nets, clock: &Clock, rxd: NetId) -> bool {
+    fn vote(&self, first_sample: u64, bit: u64, nets: &Nets, clock: &Clock) -> bool {
         let samples = self.voting_samples(first_sample, bit);
-        let highs = samples.iter().filter(|&&cycle| nets.level_at(rxd, clock.time_of_edge(cycle)) == Level::High);
+        let highs = samples.iter().filter(|&&cycle| nets.level_at(self.rxd, clock.time_of_edge(cycle)) == Level::High);
         highs.count() >= 2
     }
 
     /// Read a whole frame from the net's history: the byte, and whether the
     /// stop bit was missing.
-    pub fn frame(&self, first_sample: u64, nets: &Nets, clock: &Clock, rxd: NetId) -> (u8, bool) {
+    fn frame(&self, first_sample: u64, nets: &Nets, clock: &Clock) -> (u8, bool) {
         let mut byte = 0;
         for bit in 0..8 {
-            if self.vote(first_sample, bit + 1, nets, clock, rxd) {
+            if self.vote(first_sample, bit + 1, nets, clock) {
                 byte |= 1 << bit;
             }
         }
-        (byte, !self.vote(first_sample, 9, nets, clock, rxd))
+        (byte, !self.vote(first_sample, 9, nets, clock))
     }
 }
 
-/// Register write shared by both versions: update the registers, and make
-/// the transmitter take or release its pin when TXEN0 changes.
-fn write_register(regs: &mut Regs, addr: u16, value: u8, txd: DriverId, cx: &mut Cx) -> Result<(), Fault> {
-    let was_enabled = regs.tx_enabled();
-    regs.write(addr, value, cx.cycle)?;
-    if regs.tx_enabled() != was_enabled {
-        // An idle line is high.
-        let drive = if regs.tx_enabled() { Drive::High } else { Drive::HighZ };
-        cx.drive(txd, drive);
+impl Registers for Regs {
+    fn read(&mut self, addr: u32, _: &mut BusCx) -> Result<u8, Fault> {
+        Ok(Regs::read(self, addr as u16))
     }
-    Ok(())
+
+    /// Also makes the transmitter take or release its pin when TXEN0
+    /// changes.
+    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        let was_enabled = self.tx_enabled();
+        Regs::write(self, addr as u16, value, cx.cycle)?;
+        if self.tx_enabled() != was_enabled {
+            // An idle line is high.
+            cx.drive(self.txd, if self.tx_enabled() { Drive::High } else { Drive::HighZ });
+        }
+        Ok(())
+    }
+
+    fn interrupts(&self, cycle: u64) -> u32 {
+        Regs::interrupts(self, cycle)
+    }
+
+    fn acknowledge(&mut self, vector: u32) {
+        Regs::acknowledge(self, vector);
+    }
 }

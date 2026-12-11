@@ -1,15 +1,15 @@
-//! The simulation root: it owns the timeline, the nets, the clocks, all
-//! devices and all tasks.
+//! The simulation root: it owns the timeline, the nets, the devices on the
+//! board and the tasks.
 //!
 //! # How things run
 //!
 //! Behaviour is written as tasks (see [`super::task`]) or as devices that
-//! are woken ([`Wakeable`]). Neither changes shared state directly. When
-//! one runs it gets a read-only view of the nets and clocks, and what it
-//! wants changed becomes a list of [`Effect`]s. The root runs everything
-//! that has something to do at an instant, and only then applies what was
-//! asked for. Two things that run at the same instant therefore cannot see
-//! each other's changes, and the order in which they run does not matter.
+//! are polled ([`Device`]). Neither changes shared state directly. When one
+//! runs it gets a read-only view of the nets, and what it wants changed
+//! becomes a list of [`Effect`]s. The root runs everything that has
+//! something to do at an instant, and only then applies what was asked
+//! for. Two things that run at the same instant therefore cannot see each
+//! other's changes, and the order in which they run does not matter.
 //!
 //! Applying effects can change a net that something else waits on. That is
 //! then run at the same instant, and so on until nothing is left to do:
@@ -19,11 +19,12 @@
 //! A stimulus scheduled from outside for some instant is applied before
 //! anything runs at that instant, so everything sees it.
 //!
-//! # Waiting
+//! # Time and clocks
 //!
-//! Waiting "n clock cycles" means waiting for an edge of a clock, not for
-//! a time. The root turns the edge into one event on the queue, and moves
-//! that event if the clock's frequency changes.
+//! The root knows only time. A clock belongs to the chip it is part of,
+//! which turns "wake me at clock edge n" into a time, and into another
+//! time when its clock changes frequency. A clock that several chips share
+//! would be a device of its own that drives a net.
 //!
 //! # CPUs
 //!
@@ -47,22 +48,12 @@ use std::rc::Rc;
 use std::task::{Context, Waker};
 
 use super::net::{Drive, DriverId, NetId, Nets};
-use super::task::{Request, Scope, Signal, Task, TaskCx, TaskId, View};
-use super::{Clock, EventId, Scheduler, Time};
+use super::task::{Request, Scope, Signal, Task, TaskCx, TaskId};
+use super::{EventId, Scheduler, Time};
 use crate::fault::Fault;
 
 /// Rounds at one instant before the simulation is declared stuck.
 const MAX_DELTA_CYCLES: u32 = 10_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ClockId(u32);
-
-impl ClockId {
-    /// Find this clock among the simulation's clocks.
-    pub fn of(self, clocks: &[Clock]) -> &Clock {
-        &clocks[self.0 as usize]
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(u32);
@@ -90,65 +81,43 @@ impl<T> Id<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Drive { driver: DriverId, drive: Drive, time: Time },
-    /// Change a clock's frequency from the given edge onwards.
-    SetFrequency { clock: ClockId, from_edge: u64, hz: u64 },
 }
 
-/// Why a device is being woken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
-    /// The clock edge it asked for has arrived.
-    Edge,
-    /// A net it watches changed.
-    Net(NetId),
-    /// Tasks that belong to it have run, and may have changed state they
-    /// share with it.
-    Tasks,
-}
-
-/// What a device may look at, and where it puts what it wants changed.
+/// What a device may look at when it is polled, and where it puts what it
+/// wants.
 pub struct DeviceCx<'a> {
+    /// The instant being processed.
     pub time: Time,
     pub nets: &'a Nets,
-    pub clocks: &'a [Clock],
     pub effects: &'a mut Vec<Effect>,
+    wake: Option<Time>,
+    watch: &'a mut Vec<NetId>,
 }
 
 impl DeviceCx<'_> {
-    pub fn clock(&self, id: ClockId) -> &Clock {
-        id.of(self.clocks)
-    }
-}
-
-/// The same for a part of a device that counts cycles of one clock, such
-/// as a peripheral of a microcontroller.
-pub struct Cx<'a> {
-    /// The cycle of the clock being processed.
-    pub cycle: u64,
-    pub nets: &'a Nets,
-    pub clock: &'a Clock,
-    pub effects: &'a mut Vec<Effect>,
-}
-
-impl Cx<'_> {
-    /// Change a driver at the cycle being processed.
+    /// Change a driver at this instant.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
-        self.drive_at(driver, drive, self.cycle);
+        self.effects.push(Effect::Drive { driver, drive, time: self.time });
     }
 
-    /// Change a driver at the given cycle.
-    pub fn drive_at(&mut self, driver: DriverId, drive: Drive, cycle: u64) {
-        self.effects.push(Effect::Drive { driver, drive, time: self.clock.time_of_edge(cycle) });
+    /// Ask to be polled again at `time`. Each poll starts afresh: without
+    /// this, the device is next polled when a net it watches changes.
+    pub fn wake_at(&mut self, time: Time) {
+        self.wake = Some(self.wake.map_or(time, |earlier| earlier.min(time)));
+    }
+
+    /// Ask to be polled whenever `net` changes, from now on.
+    pub fn watch(&mut self, net: NetId) {
+        self.watch.push(net);
     }
 }
 
-/// The part of a device that reacts to events.
-pub trait Wakeable {
-    fn wake(&mut self, reason: Reason, cx: &mut DeviceCx);
-
-    /// The clock edge at which this device next wants to be woken. Asked
-    /// after every wake; the answer replaces the previous one.
-    fn next_wake(&mut self, clocks: &[Clock], time: Time) -> Option<(ClockId, u64)>;
+/// The part of a device that reacts to what happens around it.
+pub trait Pollable {
+    /// Something the device waits for may have happened: the time it asked
+    /// for has come, or a net it watches has changed. Being polled without
+    /// either is harmless.
+    fn poll(&mut self, cx: &mut DeviceCx);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,10 +128,10 @@ pub enum Activity {
     Blocked,
 }
 
-pub trait Device: Wakeable + Any {
+pub trait Device: Pollable + Any {
     /// Where an active device (a CPU) is on the timeline. Passive devices
     /// only react to events and return `None`.
-    fn local_time(&self, _clocks: &[Clock]) -> Option<Time> {
+    fn local_time(&self) -> Option<Time> {
         None
     }
 
@@ -179,7 +148,7 @@ pub trait Device: Wakeable + Any {
 
     /// Let time pass while blocked, to at least `until`. Called before the
     /// device executes again after it reported being blocked.
-    fn idle_until(&mut self, _clocks: &[Clock], _until: Time) {}
+    fn idle_until(&mut self, _until: Time) {}
 }
 
 /// Why a run returned without a fault.
@@ -196,17 +165,10 @@ pub enum Stop {
 
 #[derive(Clone, Copy)]
 enum Event {
-    Wake(DeviceId),
+    Poll(DeviceId),
     Task(TaskId),
     /// A stimulus scheduled from outside the simulation.
     Drive { driver: DriverId, drive: Drive },
-}
-
-/// The clock edge a device is waiting for, and its event on the queue.
-struct PendingWake {
-    clock: ClockId,
-    edge: u64,
-    event: EventId,
 }
 
 /// Who is told when a net changes.
@@ -219,42 +181,35 @@ enum Watcher {
 struct TaskSlot {
     /// `None` once the task has finished.
     future: Option<Pin<Box<dyn Future<Output = ()>>>>,
-    /// The device that is told when this task has run.
-    owner: Option<DeviceId>,
     /// The events on the queue that will run this task.
-    timers: Vec<Timer>,
-}
-
-struct Timer {
-    event: EventId,
-    /// For a wait on a clock: the edge, so that the event can be moved when
-    /// the clock changes.
-    edge: Option<(ClockId, u64)>,
+    timers: Vec<EventId>,
 }
 
 /// The device that is executing right now. It is not in its slot, so the
 /// root reaches it through this.
-pub type Running<'a> = Option<(DeviceId, &'a mut dyn Wakeable)>;
+pub type Running<'a> = Option<(DeviceId, &'a mut dyn Pollable)>;
 
 /// What runs in one round.
 #[derive(Default)]
 struct Batch {
-    devices: Vec<(DeviceId, Reason)>,
+    devices: Vec<DeviceId>,
     tasks: Vec<TaskId>,
 }
 
 pub struct Sim {
     nets: Nets,
-    clocks: Vec<Clock>,
     queue: Scheduler<Event>,
     /// A slot is empty while its device is being built or is executing.
     devices: Vec<Option<Box<dyn Device>>>,
-    wakes: Vec<Option<PendingWake>>,
+    /// For each device, the time it asked to be polled at and the event
+    /// that will do it.
+    wakes: Vec<Option<(Time, EventId)>>,
     tasks: Vec<TaskSlot>,
     scope: Rc<Scope>,
-    watchers: Vec<(NetId, Watcher)>,
-    /// Devices whose tasks have run and that have not been told yet.
-    notify: Vec<DeviceId>,
+    /// For each net, by index, who is told when it changes.
+    watchers: Vec<Vec<Watcher>>,
+    /// Devices to poll at the current instant without an event: new ones.
+    ready: Vec<DeviceId>,
     /// The time up to which everything has been processed.
     now: Time,
     /// Counts the rounds `settle` has run. A blocked device stays blocked
@@ -263,7 +218,8 @@ pub struct Sim {
     /// Kept between uses to avoid allocating.
     scratch: Vec<Effect>,
     batch: Batch,
-    next_wakes: Vec<(DeviceId, Option<(ClockId, u64)>)>,
+    next_wakes: Vec<(DeviceId, Option<Time>)>,
+    new_watches: Vec<NetId>,
 }
 
 impl Default for Sim {
@@ -282,44 +238,39 @@ impl Sim {
     pub fn new() -> Self {
         Sim {
             nets: Nets::new(),
-            clocks: Vec::new(),
             queue: Scheduler::new(),
             devices: Vec::new(),
             wakes: Vec::new(),
             tasks: Vec::new(),
-            scope: Rc::new(Scope::new()),
+            scope: Rc::default(),
             watchers: Vec::new(),
-            notify: Vec::new(),
+            ready: Vec::new(),
             now: Time::ZERO,
             epoch: 0,
             scratch: Vec::new(),
             batch: Batch::default(),
             next_wakes: Vec::new(),
+            new_watches: Vec::new(),
         }
     }
 
     // ---- building ----
 
-    pub fn add_clock(&mut self, hz: u64) -> ClockId {
-        self.clocks.push(Clock::new(hz));
-        ClockId(self.clocks.len() as u32 - 1)
-    }
-
+    /// Add a device. It is polled for the first time at the current
+    /// instant, the next time the simulation runs.
     pub fn add<T: Device>(&mut self, device: T) -> Id<T> {
         self.add_with(|_, _| device)
     }
 
-    /// Add a device that needs the simulation, or its own id, to be built:
-    /// to spawn its tasks, for instance.
+    /// Add a device that needs the simulation, or its own id, to be built.
     pub fn add_with<T: Device>(&mut self, build: impl FnOnce(&mut Sim, DeviceId) -> T) -> Id<T> {
         let index = self.devices.len();
         let id = DeviceId(index as u32);
         self.devices.push(None);
         self.wakes.push(None);
-        let mut device = build(self, id);
-        let first_wake = device.next_wake(&self.clocks, self.now);
+        let device = build(self, id);
         self.devices[index] = Some(Box::new(device));
-        self.set_wake(id, first_wake);
+        self.ready.push(id);
         Id { device: id, marker: PhantomData }
     }
 
@@ -331,34 +282,22 @@ impl Sim {
         self.nets.add_driver(net)
     }
 
-    /// Wake `device` whenever `net` changes.
-    pub fn watch(&mut self, net: NetId, device: DeviceId) {
+    fn add_watcher(&mut self, net: NetId, watcher: Watcher) {
         self.nets.watch(net);
-        self.watchers.push((net, Watcher::Device(device)));
+        if self.watchers.len() <= net.index() {
+            self.watchers.resize_with(net.index() + 1, Vec::new);
+        }
+        push_unique(&mut self.watchers[net.index()], watcher);
+    }
+
+    /// Poll `device` whenever `net` changes.
+    pub fn watch(&mut self, net: NetId, device: DeviceId) {
+        self.add_watcher(net, Watcher::Device(device));
     }
 
     /// Start a task. It first runs at the current instant, the next time
     /// the simulation runs.
     pub fn spawn<T, F>(&mut self, task: impl FnOnce(TaskCx) -> F) -> Task<T>
-    where
-        T: 'static,
-        F: Future<Output = T> + 'static,
-    {
-        self.spawn_inner(None, task)
-    }
-
-    /// Start a task that is part of a device. The device is woken with
-    /// [`Reason::Tasks`] every time the task has run, so that it can act on
-    /// what the task did to the state they share.
-    pub fn spawn_for<T, F>(&mut self, owner: DeviceId, task: impl FnOnce(TaskCx) -> F) -> Task<T>
-    where
-        T: 'static,
-        F: Future<Output = T> + 'static,
-    {
-        self.spawn_inner(Some(owner), task)
-    }
-
-    fn spawn_inner<T, F>(&mut self, owner: Option<DeviceId>, task: impl FnOnce(TaskCx) -> F) -> Task<T>
     where
         T: 'static,
         F: Future<Output = T> + 'static,
@@ -371,7 +310,7 @@ impl Sim {
             let value = future.await;
             *store.borrow_mut() = Some(value);
         });
-        self.tasks.push(TaskSlot { future: Some(future), owner, timers: Vec::new() });
+        self.tasks.push(TaskSlot { future: Some(future), timers: Vec::new() });
         self.scope.ready.borrow_mut().push(id);
         Task { id, result }
     }
@@ -390,14 +329,6 @@ impl Sim {
 
     pub fn now(&self) -> Time {
         self.now
-    }
-
-    pub fn clock(&self, id: ClockId) -> &Clock {
-        id.of(&self.clocks)
-    }
-
-    pub fn clocks(&self) -> &[Clock] {
-        &self.clocks
     }
 
     pub fn nets(&self) -> &Nets {
@@ -436,7 +367,7 @@ impl Sim {
 
     /// Whether something is waiting to run at the current instant.
     fn has_work_now(&self) -> bool {
-        self.nets.has_changes() || !self.notify.is_empty() || !self.scope.ready.borrow().is_empty()
+        self.nets.has_changes() || !self.ready.is_empty() || !self.scope.ready.borrow().is_empty()
     }
 
     /// Process everything due at or before `time`, in time order, until
@@ -457,16 +388,15 @@ impl Sim {
             if self.has_work_now() {
                 round_at = self.now;
                 while let Some(net) = self.nets.take_change() {
-                    for &(watched, watcher) in &self.watchers {
+                    for &watcher in self.watchers.get(net.index()).into_iter().flatten() {
                         match watcher {
-                            _ if watched != net => {}
-                            Watcher::Device(device) => push_unique(&mut batch.devices, (device, Reason::Net(net))),
+                            Watcher::Device(device) => push_unique(&mut batch.devices, device),
                             Watcher::Task(task) => push_unique(&mut batch.tasks, task),
                         }
                     }
                 }
-                for device in self.notify.drain(..) {
-                    push_unique(&mut batch.devices, (device, Reason::Tasks));
+                for device in self.ready.drain(..) {
+                    push_unique(&mut batch.devices, device);
                 }
                 for task in self.scope.ready.borrow_mut().drain(..) {
                     push_unique(&mut batch.tasks, task);
@@ -481,9 +411,9 @@ impl Sim {
                         // A stimulus is part of the state that everything
                         // running at this instant sees.
                         Event::Drive { driver, drive } => self.nets.drive(driver, drive, at),
-                        Event::Wake(device) => {
+                        Event::Poll(device) => {
                             self.wakes[device.0 as usize] = None;
-                            batch.devices.push((device, Reason::Edge));
+                            push_unique(&mut batch.devices, device);
                         }
                         Event::Task(task) => push_unique(&mut batch.tasks, task),
                     }
@@ -513,29 +443,35 @@ impl Sim {
     fn evaluate(&mut self, batch: &Batch, time: Time, running: &mut Running<'_>) {
         let mut effects = std::mem::take(&mut self.scratch);
         let mut next_wakes = std::mem::take(&mut self.next_wakes);
-        {
-            let view = View { time, nets: &self.nets, clocks: &self.clocks };
-            for &(device, reason) in &batch.devices {
-                let target: &mut dyn Wakeable = match running {
-                    Some((id, running)) if *id == device => &mut **running,
-                    _ => self.devices[device.0 as usize].as_deref_mut().expect("a device was woken while it executes"),
-                };
-                target.wake(reason, &mut DeviceCx { time, nets: view.nets, clocks: view.clocks, effects: &mut effects });
-                next_wakes.push((device, target.next_wake(view.clocks, time)));
-            }
+        let mut new_watches = std::mem::take(&mut self.new_watches);
+        let mut device_watches = Vec::new();
 
-            let (tasks, queue, watchers, notify, scope) =
-                (&mut self.tasks, &mut self.queue, &mut self.watchers, &mut self.notify, &self.scope);
-            scope.enter(&view, || {
+        for &device in &batch.devices {
+            let target: &mut dyn Pollable = match running {
+                Some((id, running)) if *id == device => &mut **running,
+                _ => self.devices[device.0 as usize].as_deref_mut().expect("a device was polled while it executes"),
+            };
+            let mut cx = DeviceCx { time, nets: &self.nets, effects: &mut effects, wake: None, watch: &mut new_watches };
+            target.poll(&mut cx);
+            next_wakes.push((device, cx.wake));
+            device_watches.extend(new_watches.drain(..).map(|net| (net, Watcher::Device(device))));
+        }
+
+        if !batch.tasks.is_empty() {
+            let (tasks, queue, watchers, scope) = (&mut self.tasks, &mut self.queue, &mut self.watchers, &self.scope);
+            scope.time.set(time);
+            scope.nets.lend(&self.nets, || {
                 for &id in &batch.tasks {
                     let task = &mut tasks[id.0 as usize];
                     let Some(future) = task.future.as_mut() else { continue };
                     // Whatever it was waiting for, it will say again what
                     // it waits for now.
                     for timer in task.timers.drain(..) {
-                        queue.cancel(timer.event);
+                        queue.cancel(timer);
                     }
-                    watchers.retain(|&(_, watcher)| watcher != Watcher::Task(id));
+                    for watching in watchers.iter_mut() {
+                        watching.retain(|&watcher| watcher != Watcher::Task(id));
+                    }
 
                     scope.current.set(Some(id));
                     let finished = future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready();
@@ -543,22 +479,29 @@ impl Sim {
                     if finished {
                         task.future = None;
                     }
-                    if let Some(owner) = task.owner {
-                        push_unique(notify, owner);
-                    }
                 }
             });
         }
-        // A task that now waits for a net must hear of changes made by
-        // this very round, so the nets are watched before anything is
-        // applied.
+
+        // Whoever now waits for a net must hear of changes made by this
+        // very round, so the nets are watched before anything is applied.
         let mut requests = std::mem::take(&mut *self.scope.requests.borrow_mut());
-        for &(id, ref request) in &requests {
-            if let Request::Net(net) = *request {
-                self.nets.watch(net);
-                push_unique(&mut self.watchers, (net, Watcher::Task(id)));
+        for (net, watcher) in device_watches {
+            self.add_watcher(net, watcher);
+        }
+        for (id, request) in requests.drain(..) {
+            if self.tasks[id.0 as usize].future.is_none() {
+                continue;
+            }
+            match request {
+                Request::Net(net) => self.add_watcher(net, Watcher::Task(id)),
+                Request::Time(time) => {
+                    let event = self.queue.schedule(time, Event::Task(id));
+                    self.tasks[id.0 as usize].timers.push(event);
+                }
             }
         }
+        *self.scope.requests.borrow_mut() = requests;
 
         effects.append(&mut self.scope.effects.borrow_mut());
         self.apply(&mut effects);
@@ -568,27 +511,7 @@ impl Sim {
             self.set_wake(device, next);
         }
         self.next_wakes = next_wakes;
-
-        // Waits for a time or a clock edge are arranged after the effects,
-        // so that they use the clocks as they are from now on.
-        for (id, request) in requests.drain(..) {
-            let task = &mut self.tasks[id.0 as usize];
-            if task.future.is_none() {
-                continue;
-            }
-            match request {
-                Request::Time(time) => {
-                    let event = self.queue.schedule(time, Event::Task(id));
-                    task.timers.push(Timer { event, edge: None });
-                }
-                Request::Edge(clock, edge) => {
-                    let event = self.queue.schedule(clock.of(&self.clocks).time_of_edge(edge), Event::Task(id));
-                    task.timers.push(Timer { event, edge: Some((clock, edge)) });
-                }
-                Request::Net(_) => {}
-            }
-        }
-        *self.scope.requests.borrow_mut() = requests;
+        self.new_watches = new_watches;
     }
 
     /// Apply effects and empty the list.
@@ -596,49 +519,26 @@ impl Sim {
         for effect in effects.drain(..) {
             match effect {
                 Effect::Drive { driver, drive, time } => self.nets.drive(driver, drive, time),
-                Effect::SetFrequency { clock, from_edge, hz } => {
-                    self.clocks[clock.0 as usize].set_frequency(from_edge, hz);
-                    let changed = &self.clocks[clock.0 as usize];
-                    // Everything waiting for an edge of this clock now
-                    // waits for a different time.
-                    for (index, wake) in self.wakes.iter_mut().enumerate() {
-                        if let Some(wake) = wake.as_mut().filter(|wake| wake.clock == clock) {
-                            self.queue.cancel(wake.event);
-                            let event = Event::Wake(DeviceId(index as u32));
-                            wake.event = self.queue.schedule(changed.time_of_edge(wake.edge), event);
-                        }
-                    }
-                    for (index, task) in self.tasks.iter_mut().enumerate() {
-                        for timer in &mut task.timers {
-                            if let Some((_, edge)) = timer.edge.filter(|&(waits_on, _)| waits_on == clock) {
-                                self.queue.cancel(timer.event);
-                                let event = Event::Task(TaskId(index as u32));
-                                timer.event = self.queue.schedule(changed.time_of_edge(edge), event);
-                            }
-                        }
-                    }
-                }
             }
         }
     }
 
-    /// Replace the clock edge a device is waiting for.
-    pub fn set_wake(&mut self, device: DeviceId, next: Option<(ClockId, u64)>) {
+    /// Replace the time at which a device is next polled.
+    pub fn set_wake(&mut self, device: DeviceId, next: Option<Time>) {
         let slot = &mut self.wakes[device.0 as usize];
-        if slot.as_ref().map(|wake| (wake.clock, wake.edge)) == next {
+        if slot.map(|(time, _)| time) == next {
             return;
         }
-        if let Some(wake) = slot.take() {
-            self.queue.cancel(wake.event);
+        if let Some((_, event)) = slot.take() {
+            self.queue.cancel(event);
         }
-        if let Some((clock, edge)) = next {
-            let time = self.clocks[clock.0 as usize].time_of_edge(edge);
-            *slot = Some(PendingWake { clock, edge, event: self.queue.schedule(time, Event::Wake(device)) });
+        if let Some(time) = next {
+            *slot = Some((time, self.queue.schedule(time, Event::Poll(device))));
         }
     }
 
     fn local_time(&self, index: usize) -> Option<Time> {
-        self.devices[index].as_ref()?.local_time(&self.clocks)
+        self.devices[index].as_ref()?.local_time()
     }
 
     /// Run until nothing more can happen, the given time is reached, or a
@@ -703,7 +603,7 @@ impl Sim {
                 // Something has happened since it blocked. It slept through
                 // the time until then.
                 let device = self.devices[index].as_mut().expect("device is in its slot");
-                device.idle_until(&self.clocks, self.now);
+                device.idle_until(self.now);
                 continue;
             }
 
@@ -735,7 +635,7 @@ impl Sim {
         for (index, state) in blocked.iter().enumerate() {
             if state.is_some() {
                 let device = self.devices[index].as_mut().expect("device is in its slot");
-                device.idle_until(&self.clocks, time);
+                device.idle_until(time);
             }
         }
         Ok(())
@@ -753,7 +653,7 @@ impl Sim {
             && !self.has_work_now()
             && let Some(event) = self.queue.next_time()
         {
-            taken.idle_until(&self.clocks, event);
+            taken.idle_until(event);
         }
         self.devices[index] = Some(taken);
         activity?;
@@ -763,50 +663,40 @@ impl Sim {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::sim::net::Level;
 
-    type Wake = Option<(ClockId, u64)>;
+    /// A device made from a closure that is called on every poll.
+    struct Probe<F>(F);
 
-    /// A device made from a closure that is called on every wake and
-    /// returns the edge to wake at next.
-    struct Probe<F> {
-        wake_at: Wake,
-        on_wake: F,
-    }
-
-    impl<F: FnMut(Reason, &mut DeviceCx) -> Wake + 'static> Wakeable for Probe<F> {
-        fn wake(&mut self, reason: Reason, cx: &mut DeviceCx) {
-            self.wake_at = (self.on_wake)(reason, cx);
-        }
-        fn next_wake(&mut self, _: &[Clock], _: Time) -> Wake {
-            self.wake_at
+    impl<F: FnMut(&mut DeviceCx) + 'static> Pollable for Probe<F> {
+        fn poll(&mut self, cx: &mut DeviceCx) {
+            (self.0)(cx);
         }
     }
 
-    impl<F: FnMut(Reason, &mut DeviceCx) -> Wake + 'static> Device for Probe<F> {}
+    impl<F: FnMut(&mut DeviceCx) + 'static> Device for Probe<F> {}
 
-    fn probe<F: FnMut(Reason, &mut DeviceCx) -> Wake + 'static>(first: Wake, on_wake: F) -> Probe<F> {
-        Probe { wake_at: first, on_wake }
-    }
-
-    fn drive(cx: &mut DeviceCx, driver: DriverId, drive: Drive) {
-        cx.effects.push(Effect::Drive { driver, drive, time: cx.time });
-    }
+    type Log<T> = Rc<RefCell<Vec<T>>>;
 
     #[test]
-    fn a_device_is_woken_at_the_edges_it_asks_for() {
+    fn a_device_is_polled_at_the_times_it_asks_for() {
         let mut sim = Sim::new();
-        let clock = sim.add_clock(1_000_000); // 1 us per edge
         let net = sim.add_net("OUT");
         let driver = sim.add_driver(net);
-        let mut high = false;
-        sim.add(probe(Some((clock, 5)), move |reason, cx| {
-            assert_eq!(reason, Reason::Edge);
-            high = !high;
-            drive(cx, driver, if high { Drive::High } else { Drive::Low });
-            let edge = cx.clock(clock).edge_at_or_after(cx.time);
-            (edge < 15).then_some((clock, edge + 5))
+        // Toggles every 5 us, three times, starting at 5 us.
+        let mut toggles = 0;
+        sim.add(Probe(move |cx: &mut DeviceCx| {
+            if cx.time > Time::ZERO {
+                toggles += 1;
+                cx.drive(driver, if toggles % 2 == 1 { Drive::High } else { Drive::Low });
+            }
+            if toggles < 3 {
+                cx.wake_at(cx.time + Time::from_us(5));
+                cx.wake_at(cx.time + Time::from_us(50)); // the earlier one counts
+            }
         }));
 
         assert_eq!(sim.run_until(Time::from_us(12)), Ok(Stop::Deadline));
@@ -824,74 +714,44 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_frequency_change_moves_the_wakes_that_wait_on_that_clock() {
+    /// Two devices that each drive their own net high at 10 us, and note
+    /// what they see on the other's net whenever they are polled after
+    /// the start. Returns (time, device, level seen), sorted.
+    fn two_observers(order: [usize; 2]) -> Vec<(Time, usize, Level)> {
         let mut sim = Sim::new();
-        let clock = sim.add_clock(1_000_000);
-        let other = sim.add_clock(1_000_000);
-        let woken = Rc::new(RefCell::new(Vec::new()));
-
-        // Two devices wait for edge 100, one on each clock.
-        for (name, waits_on) in [("changed", clock), ("other", other)] {
-            let woken = woken.clone();
-            sim.add(probe(Some((waits_on, 100)), move |_, cx| {
-                woken.borrow_mut().push((name, cx.time));
-                None
-            }));
-        }
-        // At edge 10, a third halves the frequency of the first clock.
-        sim.add(probe(Some((clock, 10)), move |_, cx| {
-            cx.effects.push(Effect::SetFrequency { clock, from_edge: 10, hz: 500_000 });
-            None
-        }));
-
-        sim.run_until(Time::from_ms(1)).unwrap();
-        // 10 edges of 1 us, then 90 of 2 us.
-        assert_eq!(*woken.borrow(), [("other", Time::from_us(100)), ("changed", Time::from_us(190))]);
-        assert_eq!(sim.clock(clock).hz(), 500_000);
-    }
-
-    /// Two devices that each drive their own net high at edge 10, and note
-    /// what they see on the other's net then and whenever it changes.
-    /// Returns (time, device, woken by an edge, level seen), sorted.
-    fn two_observers(order: [usize; 2]) -> Vec<(Time, usize, bool, Level)> {
-        let mut sim = Sim::new();
-        let clock = sim.add_clock(1_000_000);
         let nets = ["A", "B"].map(|name| sim.add_net(name));
         let drivers = nets.map(|net| sim.add_driver(net));
-        let log = Rc::new(RefCell::new(Vec::new()));
+        let log: Log<(Time, usize, Level)> = Rc::default();
         for me in order {
             let (theirs, log) = (nets[1 - me], log.clone());
-            let id = sim.add(probe(Some((clock, 10)), move |reason, cx| {
-                assert!(matches!(reason, Reason::Edge | Reason::Net(_)));
-                let by_edge = reason == Reason::Edge;
-                assert!(by_edge || reason == Reason::Net(theirs));
-                log.borrow_mut().push((cx.time, me, by_edge, cx.nets.level(theirs)));
-                if by_edge {
-                    drive(cx, drivers[me], Drive::High);
+            let mut driven = false;
+            let id = sim.add(Probe(move |cx: &mut DeviceCx| {
+                if cx.time == Time::ZERO {
+                    cx.wake_at(Time::from_us(10));
+                    return;
                 }
-                None
+                log.borrow_mut().push((cx.time, me, cx.nets.level(theirs)));
+                if !driven {
+                    driven = true;
+                    cx.drive(drivers[me], Drive::High);
+                }
             }));
             sim.watch(theirs, id.device());
         }
         sim.run_until(Time::from_us(20)).unwrap();
         let mut log = log.borrow().clone();
-        log.sort_by_key(|&(time, me, by_edge, _)| (time, !by_edge, me));
+        log.sort_by_key(|&(time, me, level)| (time, level == Level::High, me));
         log
     }
 
     #[test]
-    fn devices_woken_at_the_same_instant_do_not_see_each_others_changes() {
+    fn devices_polled_at_the_same_instant_do_not_see_each_others_changes() {
         let at = Time::from_us(10);
-        // Whichever runs first, both see the other's net floating at the
-        // edge. Each is then told of the other's change, at the same
-        // instant, and sees it high.
-        let expected = [
-            (at, 0, true, Level::Floating),
-            (at, 1, true, Level::Floating),
-            (at, 0, false, Level::High),
-            (at, 1, false, Level::High),
-        ];
+        // Whichever runs first, both see the other's net floating. Each is
+        // then polled again for the other's change, at the same instant,
+        // and sees it high.
+        let expected =
+            [(at, 0, Level::Floating), (at, 1, Level::Floating), (at, 0, Level::High), (at, 1, Level::High)];
         assert_eq!(two_observers([0, 1]), expected);
         assert_eq!(two_observers([1, 0]), expected);
     }
@@ -902,30 +762,36 @@ mod tests {
         let nets = ["A", "B", "C", "D"].map(|name| sim.add_net(name));
         let source = sim.add_driver(nets[0]);
         // Added back to front, so that no order of evaluation could do this
-        // in a single pass.
+        // in a single pass. Each asks to watch its input when first polled.
         for stage in (0..3).rev() {
             let (input, output) = (nets[stage], sim.add_driver(nets[stage + 1]));
-            let id = sim.add(probe(None, move |_, cx| {
-                drive(cx, output, if cx.nets.level(input) == Level::High { Drive::High } else { Drive::Low });
-                None
+            sim.add(Probe(move |cx: &mut DeviceCx| {
+                cx.watch(input);
+                cx.drive(output, if cx.nets.level(input) == Level::High { Drive::High } else { Drive::Low });
             }));
-            sim.watch(input, id.device());
         }
         sim.schedule_drive(source, Drive::High, Time::from_ns(700));
         assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
-        assert_eq!(sim.nets().history(nets[3]), [(Time::ZERO, Level::Floating), (Time::from_ns(700), Level::High)]);
+        assert_eq!(
+            sim.nets().history(nets[3]),
+            [(Time::ZERO, Level::Low), (Time::from_ns(700), Level::High)],
+            "low from the start, when every stage copied its floating input as low"
+        );
     }
 
     #[test]
     fn a_loop_with_no_delay_in_it_is_a_fault() {
         let mut sim = Sim::new();
-        let clock = sim.add_clock(1_000_000);
         let net = sim.add_net("RING");
         let driver = sim.add_driver(net);
-        // An inverter with its output wired to its input.
-        let id = sim.add(probe(Some((clock, 3)), move |_, cx| {
-            drive(cx, driver, if cx.nets.level(net) == Level::High { Drive::Low } else { Drive::High });
-            None
+        // An inverter with its output wired to its input, switched on at
+        // 3 us.
+        let id = sim.add(Probe(move |cx: &mut DeviceCx| {
+            if cx.time == Time::ZERO {
+                cx.wake_at(Time::from_us(3));
+            } else {
+                cx.drive(driver, if cx.nets.level(net) == Level::High { Drive::Low } else { Drive::High });
+            }
         }));
         sim.watch(net, id.device());
         assert_eq!(sim.run_until(Time::from_ms(1)), Err(Fault::Oscillation { time: Time::from_us(3) }));
@@ -946,12 +812,9 @@ mod tests {
 
     // ---- tasks ----
 
-    type Log<T> = Rc<RefCell<Vec<T>>>;
-
     #[test]
-    fn a_task_waits_for_times_edges_nets_and_signals() {
+    fn a_task_waits_for_times_nets_and_signals() {
         let mut sim = Sim::new();
-        let clock = sim.add_clock(1_000_000); // 1 us per edge
         let (input, output) = (sim.add_net("IN"), sim.add_net("OUT"));
         let (stimulus, driver) = (sim.add_driver(input), sim.add_driver(output));
         let signal = sim.signal();
@@ -964,9 +827,9 @@ mod tests {
                 note("start");
                 cx.delay(Time::from_ns(2500)).await;
                 note("delay");
-                cx.until_edge(clock, 10).await;
-                note("edge 10");
-                cx.edges(clock, 5).await;
+                cx.until(Time::from_us(10)).await;
+                note("until");
+                cx.delay(Time::from_us(5)).await;
                 note("5 more");
                 cx.drive(driver, Drive::High);
                 assert_eq!(cx.level(output), Level::Floating, "a task does not see what it has just driven");
@@ -993,7 +856,7 @@ mod tests {
             [
                 ("start", Time::ZERO),
                 ("delay", Time::from_ns(2500)),
-                ("edge 10", Time::from_us(10)),
+                ("until", Time::from_us(10)),
                 ("5 more", Time::from_us(15)),
                 ("net", Time::from_us(20)),
                 ("signal", Time::from_us(30)),
@@ -1005,14 +868,13 @@ mod tests {
     /// The same as `two_observers`, written as tasks.
     fn two_observing_tasks(order: [usize; 2]) -> Vec<(Time, usize, Level)> {
         let mut sim = Sim::new();
-        let clock = sim.add_clock(1_000_000);
         let nets = ["A", "B"].map(|name| sim.add_net(name));
         let drivers = nets.map(|net| sim.add_driver(net));
         let log: Log<(Time, usize, Level)> = Rc::default();
         for me in order {
             let (theirs, log) = (nets[1 - me], log.clone());
             sim.spawn(move |cx| async move {
-                cx.until_edge(clock, 10).await;
+                cx.until(Time::from_us(10)).await;
                 log.borrow_mut().push((cx.now(), me, cx.level(theirs)));
                 let changed = cx.changed(theirs);
                 cx.drive(drivers[me], Drive::High);
@@ -1033,28 +895,6 @@ mod tests {
             [(at, 0, Level::Floating), (at, 1, Level::Floating), (at, 0, Level::High), (at, 1, Level::High)];
         assert_eq!(two_observing_tasks([0, 1]), expected);
         assert_eq!(two_observing_tasks([1, 0]), expected);
-    }
-
-    #[test]
-    fn a_frequency_change_moves_a_task_that_waits_for_an_edge() {
-        let mut sim = Sim::new();
-        let clock = sim.add_clock(1_000_000);
-        let waiter = sim.spawn(move |cx| async move {
-            cx.until_edge(clock, 100).await;
-            (cx.now(), cx.edge(clock))
-        });
-        sim.spawn(move |cx| async move {
-            cx.until_edge(clock, 10).await;
-            cx.effect(Effect::SetFrequency { clock, from_edge: 10, hz: 500_000 });
-            // Counting edges from here uses the new frequency too.
-            cx.edges(clock, 1).await;
-            assert_eq!(cx.now(), Time::from_us(12));
-        });
-        sim.run_until(Time::from_us(189)).unwrap();
-        assert!(!waiter.is_finished(), "not at 100 us, when the edge would have come before the change");
-        sim.run_until(Time::from_ms(1)).unwrap();
-        // 10 edges of 1 us, then 90 of 2 us.
-        assert_eq!(waiter.take(), Some((Time::from_us(190), 100)));
     }
 
     #[test]
@@ -1091,38 +931,6 @@ mod tests {
     }
 
     #[test]
-    fn a_device_is_told_when_its_tasks_have_run() {
-        let mut sim = Sim::new();
-        let told: Log<(Reason, Time, u32)> = Rc::default();
-        let shared = Rc::new(std::cell::Cell::new(0));
-        sim.add_with(|sim, me| {
-            let shared_with_task = shared.clone();
-            sim.spawn_for(me, |cx| async move {
-                for value in 1..=2 {
-                    cx.delay(Time::from_us(5)).await;
-                    shared_with_task.set(value);
-                }
-            });
-            let (told, shared) = (told.clone(), shared.clone());
-            probe(None, move |reason, cx| {
-                told.borrow_mut().push((reason, cx.time, shared.get()));
-                None
-            })
-        });
-        sim.run_until(Time::from_ms(1)).unwrap();
-        // Once for the task's start, then after each change, at the same
-        // instant and with the change already made.
-        assert_eq!(
-            *told.borrow(),
-            [
-                (Reason::Tasks, Time::ZERO, 0),
-                (Reason::Tasks, Time::from_us(5), 1),
-                (Reason::Tasks, Time::from_us(10), 2),
-            ]
-        );
-    }
-
-    #[test]
     #[should_panic(expected = "only be looked at from inside a running task")]
     fn the_simulation_cannot_be_looked_at_from_outside_a_task() {
         Sim::new().cx().now();
@@ -1138,5 +946,40 @@ mod tests {
         // The view lent to the task is gone again, not left dangling.
         let look = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cx.now()));
         assert!(look.is_err());
+    }
+
+    #[test]
+    fn joined_futures_run_side_by_side() {
+        let mut sim = Sim::new();
+        let task = sim.spawn(|cx| async move {
+            let slow = async {
+                cx.delay(Time::from_us(9)).await;
+                ("slow", cx.now())
+            };
+            let fast = async {
+                cx.delay(Time::from_us(4)).await;
+                ("fast", cx.now())
+            };
+            (crate::sim::task::join(slow, fast).await, cx.now())
+        });
+        sim.run_until(Time::from_ms(1)).unwrap();
+        let at = Time::from_us;
+        assert_eq!(task.take(), Some(((("slow", at(9)), ("fast", at(4))), at(9))));
+    }
+
+    #[test]
+    fn stopping_is_not_carried_over_to_the_next_run() {
+        let mut sim = Sim::new();
+        let done = Rc::new(Cell::new(false));
+        let flag = done.clone();
+        sim.spawn(|cx| async move {
+            cx.stop();
+            cx.delay(Time::from_us(1)).await;
+            flag.set(true);
+        });
+        assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Requested));
+        assert!(!done.get());
+        assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+        assert!(done.get());
     }
 }

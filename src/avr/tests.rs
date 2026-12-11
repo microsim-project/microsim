@@ -669,7 +669,7 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     assert_eq!(mcu.cpu.sp, RAM_END - 2);
     assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
     let cycles = mcu.cycles;
-    assert_eq!(mcu.chip.timer0.read(0x35, cycles) & 1, 0, "taking the vector clears the flag");
+    assert_eq!(mcu.chip.timer0().read(0x35, cycles) & 1, 0, "taking the vector clears the flag");
 
     // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The
     // next overflow is at 261 + 256 = 517, taken at boundary 518.
@@ -976,7 +976,7 @@ fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
         p.halt();
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!(mcu.sim.clock(mcu.clock()).hz(), 2_000_000);
+    assert_eq!(mcu.chip.clock().hz(), 2_000_000);
     assert_eq!(mcu.cpu.r[20], 0x03, "CLKPS reads back, CLKPCE has cleared");
     // Edges up to 7 are 62.5 ns apart, later ones 500 ns.
     let edge = |n: u64| Time::from_ps(7 * PS_PER_CYCLE + (n - 7) * 8 * PS_PER_CYCLE);
@@ -1002,7 +1002,7 @@ fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
             p.halt();
         });
         assert_eq!(mcu.run(100), Ok(Stop::Halted));
-        (mcu.cpu.r[20], mcu.cpu.r[21], mcu.sim.clock(mcu.clock()).hz())
+        (mcu.cpu.r[20], mcu.cpu.r[21], mcu.chip.clock().hz())
     };
     // CLKPCE is set during cycles 4 to 7. A write in the last of them
     // still counts; one cycle later it is ignored.
@@ -1015,7 +1015,7 @@ fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
         p.ldi(16, 0x03).sts(CLKPR, 16).ldi(16, 0x83).sts(CLKPR, 16).lds(20, CLKPR).halt();
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!((mcu.cpu.r[20], mcu.sim.clock(mcu.clock()).hz()), (0, 16_000_000));
+    assert_eq!((mcu.cpu.r[20], mcu.chip.clock().hz()), (0, 16_000_000));
 }
 
 #[test]
@@ -1067,7 +1067,7 @@ fn toggle_on_overflow(clkps: u8) -> (Vec<Time>, Clock) {
     assert_eq!(mcu.run_until(Time::from_ms(2)), Ok(Stop::Deadline));
     let nets = mcu.nets();
     let toggles = nets.history(mcu.pin("PB5").unwrap())[2..].iter().map(|&(time, _)| time).collect();
-    (toggles, mcu.sim.clock(mcu.clock()).clone())
+    (toggles, mcu.chip.clock().clone())
 }
 
 #[test]

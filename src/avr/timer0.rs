@@ -18,6 +18,7 @@
 //! - Writing TCNT0 blocks any compare match on the following count.
 
 use super::Fault;
+use crate::peripheral::{BusCx, MemoryMapped, Peripheral};
 
 // Data-space addresses.
 pub const TIFR0: u16 = 0x35;
@@ -142,9 +143,8 @@ impl Timer0 {
         }
     }
 
-    pub fn owns(addr: u16) -> bool {
-        matches!(addr, TIFR0 | TCCR0A | TCCR0B | TCNT0 | OCR0A | OCR0B | TIMSK0)
-    }
+    /// The address ranges of the registers.
+    pub const RANGES: [(u16, u16); 3] = [(TIFR0, TIFR0), (TCCR0A, OCR0B), (TIMSK0, TIMSK0)];
 
     /// CPU cycles per count, or `None` while the timer is stopped.
     fn division(&self) -> Option<u64> {
@@ -222,7 +222,7 @@ impl Timer0 {
 
     /// The next cycle after `cycle` at which [`Timer0::interrupts`] can
     /// change without a register access. The timer must be synced to `cycle`.
-    pub fn next_wake(&self, cycle: u64) -> Option<u64> {
+    fn next_wake(&self, cycle: u64) -> Option<u64> {
         debug_assert_eq!(self.synced, cycle);
         let enabled = self.timsk & FLAGS;
         // Flags already raised but not yet visible.
@@ -317,6 +317,41 @@ impl Timer0 {
         self.tccr0a = tccr0a;
         self.tccr0b = tccr0b;
         Ok(())
+    }
+}
+
+/// Timer0 counts cycles of the chip's clock, so it needs no `async` code:
+/// it catches up whenever it is looked at, and asks to be polled when an
+/// interrupt request will next change.
+impl MemoryMapped for Timer0 {
+    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault> {
+        Ok(Timer0::read(self, addr as u16, cx.cycle))
+    }
+
+    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        Timer0::write(self, addr as u16, value, cx.cycle)
+    }
+
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+        Timer0::write_bit(self, addr as u16, bit, value, cx.cycle)
+    }
+}
+
+impl Peripheral for Timer0 {
+    fn poll(&mut self, cx: &mut BusCx) {
+        let cycle = cx.cycle.max(self.synced);
+        self.sync(cycle);
+        if let Some(wake) = self.next_wake(cycle) {
+            cx.wake_at(wake);
+        }
+    }
+
+    fn interrupts(&self, cycle: u64) -> u32 {
+        Timer0::interrupts(self, cycle)
+    }
+
+    fn acknowledge(&mut self, vector: u32) {
+        Timer0::acknowledge(self, vector);
     }
 }
 

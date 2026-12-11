@@ -1,0 +1,133 @@
+//! The ATmega328P's system registers: sleep mode (SMCR), MCU control
+//! (MCUCR) and the clock prescaler (CLKPR).
+//!
+//! Changing the clock is up to the chip, which owns it: this only works out
+//! what the new frequency is and from which edge.
+
+use super::Fault;
+use crate::peripheral::{BusCx, MemoryMapped, Peripheral};
+
+/// Sleep mode control register.
+pub const SMCR: u16 = 0x53;
+const SMCR_SE: u8 = 1 << 0;
+const SMCR_MODE: u8 = 0b1110;
+
+/// MCU control register. Two of its bits change behaviour that is modelled
+/// as fixed, so setting them is a fault.
+pub const MCUCR: u16 = 0x55;
+const MCUCR_IVSEL: u8 = 1 << 1;
+const MCUCR_PUD: u8 = 1 << 4;
+
+/// Clock prescaler register.
+///
+/// Changing the division takes two writes: one that sets only CLKPCE, then
+/// within four cycles one that clears it and gives the new CLKPS value.
+/// Any other write is ignored, as on the chip.
+// TODO: measure on hardware: exactly how long the window after CLKPCE is,
+// and at which edge the new frequency starts. The datasheet only says it
+// takes between one old plus one new period and one old plus two new ones.
+// The model uses the shorter.
+pub const CLKPR: u16 = 0x61;
+const CLKPR_CLKPCE: u8 = 1 << 7;
+const CLKPR_CLKPS: u8 = 0b1111;
+/// Cycles for which CLKPCE stays set after it is written.
+const CLKPCE_CYCLES: u64 = 4;
+
+pub struct System {
+    smcr: u8,
+    mcucr: u8,
+    /// Frequency of the clock source, before the prescaler.
+    source_hz: u64,
+    /// The CLKPS bits of the clock prescaler register.
+    clkps: u8,
+    /// While CLKPCE is set: the first cycle in which it is clear again.
+    clkpce_until: Option<u64>,
+    /// A frequency change the chip has not made yet: from which edge, and
+    /// the new frequency.
+    new_frequency: Option<(u64, u64)>,
+}
+
+impl System {
+    pub fn new(source_hz: u64) -> Self {
+        System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None, new_frequency: None }
+    }
+
+    /// The address ranges of the registers.
+    pub const RANGES: [(u16, u16); 3] = [(SMCR, SMCR), (MCUCR, MCUCR), (CLKPR, CLKPR)];
+
+    /// What SLEEP does: `Ok(true)` if the CPU stops.
+    pub fn sleep(&self) -> Result<bool, Fault> {
+        if self.smcr & SMCR_SE == 0 {
+            return Ok(false);
+        }
+        if self.smcr & SMCR_MODE != 0 {
+            // The deeper modes stop clocks that the timers run from.
+            return Err(Fault::Unmodelled { what: "sleep modes other than idle" });
+        }
+        Ok(true)
+    }
+
+    /// A change of the clock frequency asked for since the last call: the
+    /// first edge at the new frequency, and the frequency.
+    pub fn take_new_frequency(&mut self) -> Option<(u64, u64)> {
+        self.new_frequency.take()
+    }
+
+    fn write_clkpr(&mut self, value: u8, cycle: u64) -> Result<(), Fault> {
+        let armed = self.clkpce_until.is_some_and(|until| cycle <= until);
+        if value == CLKPR_CLKPCE {
+            self.clkpce_until = Some(cycle + CLKPCE_CYCLES);
+        } else if armed && value & CLKPR_CLKPCE == 0 {
+            let clkps = value & CLKPR_CLKPS;
+            if clkps > 8 {
+                return Err(Fault::Unmodelled { what: "a reserved clock prescaler setting (CLKPS)" });
+            }
+            let division = 1 << clkps;
+            if !self.source_hz.is_multiple_of(division) {
+                return Err(Fault::Unmodelled { what: "a prescaled clock that is not a whole number of hertz" });
+            }
+            self.clkps = clkps;
+            self.clkpce_until = None;
+            // The cycle that starts at the edge of the write is the last
+            // one at the old frequency.
+            self.new_frequency = Some((cycle + 1, self.source_hz / division));
+        }
+        Ok(())
+    }
+}
+
+impl MemoryMapped for System {
+    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault> {
+        Ok(match addr as u16 {
+            SMCR => self.smcr,
+            MCUCR => self.mcucr,
+            CLKPR => {
+                let armed = self.clkpce_until.is_some_and(|until| cx.cycle < until);
+                self.clkps | if armed { CLKPR_CLKPCE } else { 0 }
+            }
+            _ => unreachable!("not a system register: {addr:#x}"),
+        })
+    }
+
+    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        match addr as u16 {
+            SMCR => self.smcr = value & (SMCR_SE | SMCR_MODE),
+            MCUCR if value & MCUCR_PUD != 0 => {
+                return Err(Fault::Unmodelled { what: "the global pull-up disable (PUD)" });
+            }
+            MCUCR if value & MCUCR_IVSEL != 0 => {
+                return Err(Fault::Unmodelled { what: "moving the interrupt vectors (IVSEL)" });
+            }
+            MCUCR => self.mcucr = value,
+            CLKPR => self.write_clkpr(value, cx.cycle)?,
+            _ => unreachable!("not a system register: {addr:#x}"),
+        }
+        Ok(())
+    }
+}
+
+/// Nothing here changes over time except CLKPCE, which is worked out from
+/// the cycle when it is read.
+impl Peripheral for System {
+    fn poll(&mut self, _: &mut BusCx) {}
+}

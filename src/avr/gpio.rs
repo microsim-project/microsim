@@ -10,8 +10,9 @@
 //! disable bit (writing it is a fault in the chip model).
 
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::Cx;
-use crate::sim::Time;
+use crate::fault::Fault;
+use crate::peripheral::{BusCx as Cx, MemoryMapped, Peripheral};
+use crate::sim::{Clock, Time};
 
 pub struct Port {
     /// Data-space address of PINx. DDRx and PORTx follow.
@@ -41,13 +42,25 @@ impl Port {
         Port { base, mask, ddr: 0, port: 0, peripheral_outputs: 0, peripheral_inputs: 0, nets: pin_nets, drivers, driven: [Drive::HighZ; 8] }
     }
 
-    pub fn owns(&self, addr: u16) -> bool {
-        (self.base..self.base + 3).contains(&addr)
-    }
 
     /// The net a pin is connected to.
     pub fn net(&self, bit: u8) -> NetId {
         self.nets[usize::from(bit)]
+    }
+
+    /// The address range of the registers.
+    pub fn range(&self) -> (u16, u16) {
+        (self.base, self.base + 2)
+    }
+
+    /// When the input synchroniser captured the pins for a read in `cycle`:
+    /// half a clock period before the cycle starts. This is why a pin read
+    /// by the instruction right after the one that changed it still shows
+    /// the old level.
+    fn sample_time(clock: &Clock, cycle: u64) -> Time {
+        let end = clock.time_of_edge(cycle);
+        let start = clock.time_of_edge(cycle.saturating_sub(1));
+        Time::from_ps((start.as_ps() + end.as_ps()) / 2)
     }
 
     /// Read a register. `sample` is the time at which the input
@@ -125,4 +138,25 @@ impl Port {
             }
         }
     }
+}
+
+impl MemoryMapped for Port {
+    fn read(&mut self, addr: u32, cx: &mut Cx) -> Result<u8, Fault> {
+        Ok(Port::read(self, addr as u16, cx.nets, Self::sample_time(cx.clock, cx.cycle)))
+    }
+
+    fn write(&mut self, addr: u32, value: u8, cx: &mut Cx) -> Result<(), Fault> {
+        Port::write(self, addr as u16, value, cx);
+        Ok(())
+    }
+
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut Cx) -> Result<(), Fault> {
+        Port::write_bit(self, addr as u16, bit, value, cx);
+        Ok(())
+    }
+}
+
+/// A port only changes when it is written, so there is nothing to poll.
+impl Peripheral for Port {
+    fn poll(&mut self, _: &mut Cx) {}
 }

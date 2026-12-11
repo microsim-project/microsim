@@ -1,20 +1,23 @@
 //! Behaviour written as `async` code.
 //!
-//! A task is an `async` function that the simulation runs. It can wait for
-//! things the simulation keeps track of: a time, an edge of a clock, a
-//! change of a net, or a [`Signal`] that other code raises. Between waits
-//! it runs without time passing.
+//! A task is an `async` function that the simulation runs: a device on the
+//! board, or the script of a test. It can wait for a time, for a change of
+//! a net, or for a [`Signal`] that other code raises. Between waits it runs
+//! without time passing.
 //!
-//! While it runs, a task sees the nets and clocks as they were when the
+//! The peripherals inside a chip are written the same way, but are run by
+//! their chip and count its clock: see [`crate::peripheral`].
+//!
+//! While it runs, a task sees the nets as they were when the
 //! current instant's round of work began, exactly like any other device.
 //! What it drives is applied when every task and device with something to
 //! do in that round has run, so tasks that run at the same instant cannot
 //! see each other's changes, and the order they run in does not matter.
 //!
-//! State that a task shares with other code of the same peripheral, such as
-//! its registers, lives in a [`State`]. The pattern is that of a condition
-//! variable: the state holds the facts, a signal only says "something
-//! changed", and the task looks at the state again after waking.
+//! State that a task shares with other code lives in a [`State`]. The
+//! pattern is that of a condition variable: the state holds the facts, a
+//! signal only says "something changed", and the task looks at the state
+//! again after waking.
 //!
 //! Every wait can tell by itself whether what it waits for has happened, so
 //! waking a task for no reason is harmless, and waits can be combined, as
@@ -27,26 +30,12 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
-use std::ptr;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use super::net::{Drive, DriverId, Level, NetId, Nets};
-use super::{Clock, ClockId, Effect, Time};
-
-/// The simulation as a task or device may look at it: read-only.
-pub struct View<'a> {
-    /// The instant being processed.
-    pub time: Time,
-    pub nets: &'a Nets,
-    pub clocks: &'a [Clock],
-}
-
-impl View<'_> {
-    pub fn clock(&self, id: ClockId) -> &Clock {
-        id.of(self.clocks)
-    }
-}
+use super::loan::Loan;
+use super::{Effect, Time};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskId(pub(super) u32);
@@ -54,18 +43,16 @@ pub struct TaskId(pub(super) u32);
 /// Something a task waits for that the simulation has to arrange.
 pub(super) enum Request {
     Time(Time),
-    Edge(ClockId, u64),
     Net(NetId),
 }
 
 /// What the simulation and its tasks share.
-///
-/// The futures of tasks are owned by the simulation and outlive every
-/// borrow of it, so they cannot hold references to the nets. Instead, the
-/// simulation lends them a [`View`] through here each time it runs them.
+#[derive(Default)]
 pub(super) struct Scope {
-    /// The view lent for the duration of [`Scope::enter`]; null otherwise.
-    view: Cell<*const View<'static>>,
+    /// The instant being processed.
+    pub(super) time: Cell<Time>,
+    /// The nets, while tasks run.
+    pub(super) nets: Loan<Nets>,
     /// The task being run.
     pub(super) current: Cell<Option<TaskId>>,
     /// What tasks asked for in the current round.
@@ -78,49 +65,7 @@ pub(super) struct Scope {
     pub(super) stop: Cell<bool>,
 }
 
-impl Scope {
-    pub(super) fn new() -> Scope {
-        Scope {
-            view: Cell::new(ptr::null()),
-            current: Cell::new(None),
-            effects: RefCell::new(Vec::new()),
-            requests: RefCell::new(Vec::new()),
-            ready: RefCell::new(Vec::new()),
-            stop: Cell::new(false),
-        }
-    }
-
-    /// Lend `view` to tasks while `run` executes.
-    pub(super) fn enter<T>(&self, view: &View<'_>, run: impl FnOnce() -> T) -> T {
-        /// Takes the view back, also when `run` panics.
-        struct Reset<'a>(&'a Cell<*const View<'static>>);
-        impl Drop for Reset<'_> {
-            fn drop(&mut self) {
-                self.0.set(ptr::null());
-            }
-        }
-
-        assert!(self.view.get().is_null(), "tasks are already running");
-        // Only the lifetime changes. `with_view` is the only reader, and
-        // gives out nothing that outlives the call to `run`.
-        self.view.set(ptr::from_ref(view).cast());
-        let _reset = Reset(&self.view);
-        run()
-    }
-
-    /// Use the view the simulation has lent.
-    fn with_view<T>(&self, read: impl FnOnce(&View<'_>) -> T) -> T {
-        let view = self.view.get();
-        assert!(!view.is_null(), "the simulation can only be looked at from inside a running task");
-        // SAFETY: the pointer is non-null only during `enter`, which holds
-        // a shared borrow of the view (and so of the nets and clocks behind
-        // it) for all of that time and clears the pointer before it
-        // returns or unwinds. `read` must accept a view of any lifetime, so
-        // it cannot keep the reference or anything borrowed from it, and
-        // `T` is chosen by the caller before that lifetime exists.
-        read(unsafe { &*view })
-    }
-}
+const OUTSIDE: &str = "the simulation can only be looked at from inside a running task";
 
 /// A task's handle to the simulation. Cheap to clone.
 ///
@@ -134,22 +79,16 @@ pub struct TaskCx {
 impl TaskCx {
     /// The instant being processed.
     pub fn now(&self) -> Time {
-        self.view(|view| view.time)
+        self.nets(|_| self.scope.time.get())
     }
 
-    /// Look at the nets and clocks.
-    pub fn view<T>(&self, read: impl FnOnce(&View<'_>) -> T) -> T {
-        self.scope.with_view(read)
+    /// Look at the nets.
+    pub fn nets<T>(&self, read: impl FnOnce(&Nets) -> T) -> T {
+        self.scope.nets.with(OUTSIDE, read)
     }
 
     pub fn level(&self, net: NetId) -> Level {
-        self.view(|view| view.nets.level(net))
-    }
-
-    /// The number of the clock's edge at this instant, or of its next edge
-    /// if this instant is between two.
-    pub fn edge(&self, clock: ClockId) -> u64 {
-        self.view(|view| view.clock(clock).edge_at_or_after(view.time))
+        self.nets(|nets| nets.level(net))
     }
 
     /// Change a driver at this instant. Nothing sees the change before the
@@ -183,21 +122,9 @@ impl TaskCx {
         self.until(self.now() + span)
     }
 
-    /// Wait for a numbered edge of a clock. Returns at once if it has
-    /// passed. If the clock's frequency changes meanwhile, the wait ends
-    /// when the edge really comes.
-    pub fn until_edge(&self, clock: ClockId, edge: u64) -> Wait {
-        self.wait(On::Edge(clock, edge))
-    }
-
-    /// Wait for `count` more edges of a clock.
-    pub fn edges(&self, clock: ClockId, count: u64) -> Wait {
-        self.until_edge(clock, self.edge(clock) + count)
-    }
-
     /// Wait for the net's level to change, counting from this call.
     pub fn changed(&self, net: NetId) -> Wait {
-        let seen = self.view(|view| view.nets.changes(net));
+        let seen = self.nets(|nets| nets.changes(net));
         self.wait(On::Net(net, seen))
     }
 
@@ -210,7 +137,6 @@ impl TaskCx {
 
 enum On {
     Time(Time),
-    Edge(ClockId, u64),
     /// A net, and its change count when the wait began.
     Net(NetId, u64),
     /// A signal, and its count when the wait began.
@@ -230,9 +156,8 @@ impl Future for Wait {
     fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
         let scope = &self.scope;
         let done = match &self.on {
-            On::Time(time) => scope.with_view(|view| view.time >= *time),
-            On::Edge(clock, edge) => scope.with_view(|view| view.clock(*clock).time_of_edge(*edge) <= view.time),
-            On::Net(net, seen) => scope.with_view(|view| view.nets.changes(*net) != *seen),
+            On::Time(time) => scope.nets.with(OUTSIDE, |_| scope.time.get() >= *time),
+            On::Net(net, seen) => scope.nets.with(OUTSIDE, |nets| nets.changes(*net) != *seen),
             On::Signal(signal, seen) => signal.inner.count.get() != *seen,
         };
         if done {
@@ -241,7 +166,6 @@ impl Future for Wait {
         let task = scope.current.get().expect("waits can only be awaited inside a task");
         let request = match &self.on {
             On::Time(time) => Request::Time(*time),
-            On::Edge(clock, edge) => Request::Edge(*clock, *edge),
             On::Net(net, _) => Request::Net(*net),
             On::Signal(signal, _) => {
                 let mut waiters = signal.inner.waiters.borrow_mut();
@@ -273,10 +197,46 @@ impl<F: Future> Future for Within<F> {
     }
 }
 
+/// Run two futures side by side until both have finished.
+pub fn join<A: Future, B: Future>(a: A, b: B) -> Join<A, B> {
+    Join { a: Box::pin(a), b: Box::pin(b), a_out: None, b_out: None }
+}
+
+/// See [`join`].
+pub struct Join<A: Future, B: Future> {
+    a: Pin<Box<A>>,
+    b: Pin<Box<B>>,
+    a_out: Option<A::Output>,
+    b_out: Option<B::Output>,
+}
+
+impl<A: Future, B: Future> Unpin for Join<A, B> {}
+
+impl<A: Future, B: Future> Future for Join<A, B> {
+    type Output = (A::Output, B::Output);
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        if this.a_out.is_none()
+            && let Poll::Ready(out) = this.a.as_mut().poll(context)
+        {
+            this.a_out = Some(out);
+        }
+        if this.b_out.is_none()
+            && let Poll::Ready(out) = this.b.as_mut().poll(context)
+        {
+            this.b_out = Some(out);
+        }
+        if this.a_out.is_some() && this.b_out.is_some() {
+            return Poll::Ready((this.a_out.take().expect("checked"), this.b_out.take().expect("checked")));
+        }
+        Poll::Pending
+    }
+}
+
 /// A way to tell tasks that something happened, without saying what.
 ///
-/// Typically raised by the register side of a peripheral when the bus
-/// writes a register. A task that waits starts waiting when it calls
+/// A task that waits starts waiting when it calls
 /// [`Signal::wait`]: a signal raised before that is not remembered, so the
 /// task must check the state first and wait only if there is nothing to do.
 #[derive(Clone)]
@@ -309,7 +269,7 @@ impl Signal {
     }
 }
 
-/// State shared between the tasks of a peripheral and its other code.
+/// State shared between tasks, or between a task and other code.
 ///
 /// Access is through closures, so a borrow cannot be held across an
 /// `await`. Changing the state needs `&mut` on the handle, so that using
