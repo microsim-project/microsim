@@ -27,11 +27,24 @@ pub struct BusCx<'a> {
     pub effects: &'a mut Vec<Effect>,
     wake: Option<u64>,
     watch: Vec<NetId>,
+    frequency: Option<u64>,
 }
 
 impl<'a> BusCx<'a> {
     pub fn new(cycle: u64, nets: &'a Nets, clock: &'a Clock, effects: &'a mut Vec<Effect>) -> Self {
-        BusCx { cycle, nets, clock, effects, wake: None, watch: Vec::new() }
+        BusCx { cycle, nets, clock, effects, wake: None, watch: Vec::new(), frequency: None }
+    }
+
+    /// Change the frequency of the chip's clock, from the edge `cycle` on,
+    /// as a clock controller does when a register write switches it. Only
+    /// a register write may ask for this; the last request wins.
+    pub fn set_frequency(&mut self, hz: u64) {
+        self.frequency = Some(hz);
+    }
+
+    /// The frequency a register write asked the chip's clock to change to.
+    pub fn take_frequency(&mut self) -> Option<u64> {
+        self.frequency.take()
     }
 
     /// Change a driver at the cycle being processed.

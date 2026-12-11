@@ -13,3 +13,7 @@ $CC $LINK -DREFERENCE -o blink-reference.elf start.S blink.c
 
 # USART2 echoing in upper case, from interrupts.
 $CC $LINK -o echo.elf start.S echo.c
+# The same at HCLK = 48 MHz and PCLK = 24 MHz, and without the flash wait
+# state that needs.
+$CC $LINK -DFAST -o echo-48mhz.elf start.S echo.c
+$CC $LINK -DFAST -DNO_WAIT_STATE -o echo-no-wait-state.elf start.S echo.c

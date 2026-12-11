@@ -23,11 +23,14 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
 
 pub mod c0;
+pub mod clocks;
+pub mod flash;
 pub mod gate;
 pub mod gpio;
 pub mod rcc;
 pub mod usart;
 
+use clocks::Clocks;
 use gate::Gate;
 
 /// A chip: what a model of it is built from.
@@ -106,22 +109,26 @@ pub enum Family {
 }
 
 /// What a model's constructor gets: the simulation, for nets, the chip
-/// being built, the clock gates, and the nets of peripheral signals.
+/// being built, the clock tree and gates, and the nets of peripheral
+/// signals.
 pub struct Context<'a> {
     pub sim: &'a mut Sim,
     pub builder: &'a mut Builder,
+    pub clocks: Clocks,
     gates: HashMap<&'static str, Gate>,
     signals: HashMap<&'static str, NetId>,
 }
 
 impl<'a> Context<'a> {
-    /// A context with the gates of `gates`, each in its reset state.
+    /// A context with the gates of `gates`, each in its reset state, and
+    /// the clock tree as after reset, with HCLK at the builder's frequency.
     pub fn new(sim: &'a mut Sim, builder: &'a mut Builder, gates: &[GateDescription]) -> Self {
         let gates = gates
             .iter()
             .map(|gate| (gate.peripheral, if gate.reset { Gate::always_on() } else { Gate::off() }))
             .collect();
-        Context { sim, builder, gates, signals: HashMap::new() }
+        let clocks = Clocks::new(builder.hz());
+        Context { sim, builder, clocks, gates, signals: HashMap::new() }
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
@@ -144,6 +151,7 @@ pub type Constructor = fn(&PeripheralDescription, &Description, &mut Context);
 /// The model for a kind of peripheral, if there is one.
 pub fn model(kind: Kind) -> Option<Constructor> {
     match (kind.family, kind.block) {
+        (Family::C0, "FLASH") => Some(flash::add),
         (Family::C0, "GPIO") => Some(gpio::add),
         (Family::C0, "RCC") => Some(rcc::add),
         (Family::C0, "USART" | "USART basic") => Some(usart::add),

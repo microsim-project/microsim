@@ -483,3 +483,109 @@ fn unmodelled_settings_and_misuse_are_faults() {
     b.mcu.write(0x4002_103C, Size::Word, 0).unwrap();
     assert!(b.mcu.read(USART2, Size::Word).is_err(), "clock disabled");
 }
+
+// ---- clocks ----
+
+const RCC_CR: u32 = 0x4002_1000;
+const RCC_CFGR: u32 = 0x4002_1008;
+
+/// The kernel clock is PCLK. With the APB prescaler at 2, a PCLK cycle is
+/// two HCLK cycles, so BRR = 16 makes bits of 32 cycles, and samples are
+/// two cycles apart.
+#[test]
+fn with_pclk_at_half_hclk_a_bit_lasts_twice_as_many_cycles() {
+    let mut b = bench();
+    b.at(50).mcu.write(RCC_CFGR, Size::Word, 0b100 << 12).unwrap();
+    b.enable(100, TE | RE);
+    b.at(101).set(reg::TDR, 0x55);
+    // The idle frame is ten bits of 32 cycles: 100 to 420.
+    b.at(420);
+    assert_eq!(b.isr() & (TXE | TC), TXE);
+    b.at(739);
+    assert_eq!(b.isr() & TC, 0);
+    b.at(740);
+    assert_eq!(b.isr() & TC, TC);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(420, 0x55, 2 * BIT));
+    assert_eq!(b.tx_history(), expected);
+
+    // Sample 10 of the stop bit: 1001 + 2 * (9 * 16 + 9).
+    b.send(1000, 0xA3, true, 2 * BIT);
+    b.at(1306);
+    assert_eq!(b.isr() & RXNE, 0);
+    b.at(1307);
+    assert_eq!(b.isr() & (RXNE | FE | NE), RXNE);
+    assert_eq!(b.read(reg::RDR), 0xA3);
+}
+
+/// With two stop bits, RXNE comes at the end of the first: 1001 + 10 * 32.
+#[test]
+fn with_pclk_at_half_hclk_two_stop_bits_end_twice_as_late() {
+    let mut b = bench();
+    b.at(50).mcu.write(RCC_CFGR, Size::Word, 0b100 << 12).unwrap();
+    b.at(100).set(reg::CR2, 0b10 << 12);
+    b.enable(100, RE);
+    b.send(1000, 0x96, true, 2 * BIT);
+    b.at(1320);
+    assert_eq!(b.isr() & RXNE, 0);
+    b.at(1321);
+    assert_eq!(b.isr() & (RXNE | FE), RXNE);
+}
+
+/// Samples fall on PCLK edges: with BRR = 24, sample 10 of the start bit
+/// is 9 × 24 / 16 = 13.5, so 13 PCLK cycles after sample 1, which is 26
+/// HCLK cycles, not 27.
+#[test]
+fn samples_are_rounded_down_to_pclk_edges() {
+    let mut b = bench();
+    b.at(50).mcu.write(RCC_CFGR, Size::Word, 0b100 << 12).unwrap();
+    b.at(100).set(reg::BRR, 24).set(reg::CR1, UE | RE);
+    b.send(1000, 0x00, true, 48);
+    b.at(1026);
+    assert_eq!(b.isr() & BUSY, 0);
+    b.at(1027);
+    assert_eq!(b.isr() & BUSY, BUSY);
+}
+
+/// The model works out bit lengths from the APB prescaler, so it may not
+/// change under an enabled USART, of either kind.
+#[test]
+fn the_apb_prescaler_stays_while_a_usart_is_enabled() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.usart = USART1;
+    b.set(reg::BRR, 16).set(reg::CR1, UE | RE);
+    let ppre = |b: &mut Bench, value: u32| b.mcu.write(RCC_CFGR, Size::Word, value << 12);
+    assert!(ppre(&mut b, 0b100).is_err());
+    assert_eq!(ppre(&mut b, 0b000), Ok(()), "keeping it is fine");
+    b.set(reg::CR1, UE | RE | RXNEIE);
+    assert!(ppre(&mut b, 0b100).is_err(), "USART1 is still enabled");
+    b.set(reg::CR1, 0);
+    assert!(ppre(&mut b, 0b100).is_err(), "USART2 is still enabled");
+    b.usart = USART2;
+    b.at(400).set(reg::CR1, 0);
+    assert_eq!(ppre(&mut b, 0b100), Ok(()));
+}
+
+/// When HCLK slows down in the middle of a frame, PCLK slows with it: the
+/// frame keeps its length in cycles, and its bits after the switch take
+/// longer.
+#[test]
+fn a_clock_switch_mid_frame_stretches_the_bits() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.at(300).set(reg::TDR, u32::from(b'A'));
+    // HSIDIV = 8: 6 MHz from edge 380 on.
+    b.at(380).mcu.write(RCC_CR, Size::Word, 0x0000_1940).unwrap();
+    assert_eq!(b.mcu.chip.clock().hz(), 6_000_000);
+    b.at(460);
+    assert_eq!(b.isr() & TC, TC);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(300, b'A', BIT));
+    assert_eq!(b.tx_history(), expected);
+    // The stop bit starts at edge 444, 64 cycles of 6 MHz after the switch.
+    let stop = *b.mcu.nets().history(b.tx).last().unwrap();
+    let switch = b.mcu.time_of_cycle(380);
+    assert_eq!(stop, (switch + Time::from_ps(64_000_000 / 6), Level::High));
+    assert_eq!(switch, Time::from_ps(380_000_000 / 12));
+}

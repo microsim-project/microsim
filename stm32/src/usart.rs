@@ -14,9 +14,12 @@
 //!
 //! # Timing model
 //!
-//! The kernel clock is the chip's clock (on the C0 after reset, PCLK =
-//! HCLK). A bit lasts USARTDIV × prescaler kernel cycles (RM0490 section
-//! 26.5.7: with oversampling by 16, baud = clock / USARTDIV).
+//! The kernel clock is PCLK: HCLK, the chip's clock, divided by the APB
+//! prescaler (see [`crate::clocks`]). A bit lasts USARTDIV × prescaler
+//! kernel cycles (RM0490 section 26.5.7: with oversampling by 16, baud =
+//! clock / USARTDIV), which the model counts in HCLK cycles. When HCLK
+//! changes, the bits stretch or shrink with it; the APB prescaler cannot
+//! change while the USART is enabled.
 //!
 //! Transmitter (section 26.5.5): enabling it (UE and TE) drives TX high
 //! and sends an idle frame, ten (or eleven) bits of high. A byte written
@@ -31,7 +34,8 @@
 //! seeing the level RX had just before the edge, as an input register
 //! does. Sample 1 of a start bit is the first edge that sees RX low after
 //! high. Samples are 1/16 of a bit apart, counted from there, rounded down
-//! to kernel edges. The start bit
+//! to kernel edges, which are every APB-prescaler HCLK edges from sample
+//! 1 on. The start bit
 //! needs at least two of samples 3, 5 and 7 low and two of 8, 9 and 10
 //! low, or the receiver goes back to waiting; a bit is the majority of
 //! its samples 8, 9 and 10. Any sample out of step with its bit's value
@@ -47,7 +51,8 @@
 // against a TDR write or TE being set; when TEACK and REACK follow TE and
 // RE (the model: at once); whether RXNE rises at sample 10 or at the end
 // of a single stop bit; the receiver's sample phase against the falling
-// edge; whether FE raises the interrupt with EIE outside DMA mode (the
+// edge, and which HCLK edges the PCLK edges are when the APB prescaler
+// divides; whether FE raises the interrupt with EIE outside DMA mode (the
 // register description says it does, table 133 says "in multibuffer
 // communication").
 //!
@@ -67,6 +72,7 @@ use microsim_core::sim::join;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 
+use crate::clocks::Clocks;
 use crate::gate::Gate;
 use crate::{Context, Description, PeripheralDescription};
 
@@ -161,7 +167,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let tx = cx.sim.add_driver(tx_signal);
     let rx = cx.signal(leak(format!("{name}_RX")));
     let &[irq] = description.interrupts else { panic!("a USART has one interrupt") };
-    let regs = Regs::new(description.base, full, cx.gate(name), irq, tx, rx);
+    let regs = Regs::new(description.base, full, cx.gate(name), cx.clocks.clone(), irq, tx, rx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -215,8 +221,8 @@ async fn receive(cx: &Cx<Regs>) {
             }
             cx.changed(rx).await;
         };
-        let (epoch, div) = cx.regs(|regs| (regs.rx_epoch, regs.bit_cycles()));
-        let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16;
+        let (epoch, div, pclk) = cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.clocks.apb_divider()));
+        let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16 * pclk;
         let level_at = |cycle: u64| cx.nets(|nets, clock| level_before(nets, rx, clock.time_of_edge(cycle)) == Level::High);
         let still_on = || cx.regs(|regs| regs.rx_epoch == epoch);
 
@@ -258,7 +264,7 @@ async fn receive(cx: &Cx<Regs>) {
         let decided = sample(9, 10);
         if cx.regs(|regs| regs.stop_bits()) == 2 {
             // The end of the first stop bit.
-            cx.until(first + 10 * div).await;
+            cx.until(first + 10 * div * pclk).await;
             if !still_on() {
                 continue;
             }
@@ -286,6 +292,7 @@ pub struct Regs {
     /// The full feature set, rather than the basic one.
     full: bool,
     gate: Gate,
+    clocks: Clocks,
     irq: u32,
     tx: DriverId,
     rx: NetId,
@@ -320,11 +327,12 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(base: u32, full: bool, gate: Gate, irq: u32, tx: DriverId, rx: NetId) -> Self {
+    fn new(base: u32, full: bool, gate: Gate, clocks: Clocks, irq: u32, tx: DriverId, rx: NetId) -> Self {
         Regs {
             base,
             full,
             gate,
+            clocks,
             irq,
             tx,
             rx,
@@ -381,8 +389,13 @@ impl Regs {
     }
 
     /// Kernel cycles per bit.
-    fn bit_cycles(&self) -> u64 {
+    fn kernel_cycles(&self) -> u64 {
         u64::from(self.brr) * self.prescaler()
+    }
+
+    /// HCLK cycles per bit.
+    fn bit_cycles(&self) -> u64 {
+        self.kernel_cycles() * self.clocks.apb_divider()
     }
 
     // ---- what the transmitter and receiver do ----
@@ -497,6 +510,9 @@ impl Regs {
         }
         if old & UE != 0 && value & UE == 0 {
             self.reset_flags();
+        }
+        if (old ^ value) & UE != 0 {
+            self.clocks.hold_pclk(value & UE != 0);
         }
         Ok(())
     }

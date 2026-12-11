@@ -1,21 +1,52 @@
 //! STM32C031 firmware echoing USART2 in upper case, from interrupts, with
-//! a serial adapter on PA2/PA3. Rebuild the firmware with
-//! `tests/firmware/build.sh`.
+//! a serial adapter on PA2/PA3: at the reset clock, and after switching to
+//! 48 MHz. Rebuild the firmware with `tests/firmware/build.sh`.
 
+use microsim_arm::mcu::Standalone;
+use microsim_core::Fault;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::c0::STM32C031;
 
-/// BRR = 104 at 12 MHz: 104 cycles per bit, 115 385 Bd.
-const BIT_CYCLES: u64 = 104;
-
-#[test]
-fn the_firmware_echoes_in_upper_case() {
-    let path = format!("{}/tests/firmware/echo.elf", env!("CARGO_MANIFEST_DIR"));
+fn chip(firmware: &str) -> Standalone {
+    let path = format!("{}/tests/firmware/{firmware}", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = microsim_stm32::standalone(&STM32C031);
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// At 12 MHz, BRR = 104: 104 cycles per bit, 115 385 Bd.
+#[test]
+fn the_firmware_echoes_in_upper_case() {
+    let mut mcu = chip("echo.elf");
+    echo(&mut mcu, 104);
+    assert_eq!(mcu.chip.clock().hz(), 12_000_000);
+}
+
+/// At HCLK = 48 MHz and PCLK = 24 MHz, BRR = 208: 208 PCLK cycles per
+/// bit, 416 of HCLK, 115 385 Bd again.
+#[test]
+fn the_firmware_echoes_at_48_mhz() {
+    let mut mcu = chip("echo-48mhz.elf");
+    echo(&mut mcu, 416);
+    assert_eq!(mcu.chip.clock().hz(), 48_000_000);
+}
+
+/// RM0490 table 14: 48 MHz needs a flash wait state. On the chip, flash
+/// reads would fail; the simulation stops at the write that switches.
+#[test]
+fn switching_to_48_mhz_without_a_wait_state_is_a_fault() {
+    let mut mcu = chip("echo-no-wait-state.elf");
+    let Err(Fault::Unmodelled { what }) = mcu.run_until(Time::from_ms(1)) else { panic!("no fault") };
+    assert!(what.contains("LATENCY"), "{what}");
+    assert_eq!(mcu.chip.clock().hz(), 12_000_000);
+}
+
+/// Send a line to the firmware and check what comes back, and that every
+/// bit on PA2 is `bit_cycles` core cycles long.
+fn echo(mcu: &mut Standalone, bit_cycles: u64) {
     let (pa2, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
     let mut adapter = SerialPort::new(&mut mcu.sim, pa3, pa2, 115_200);
     let cx = mcu.sim.cx();
@@ -41,8 +72,8 @@ fn the_firmware_echoes_in_upper_case() {
     for pair in history[1..].windows(2) {
         let [(_, previous), (cycle, level)] = [pair[0], pair[1]];
         match start {
-            Some(begun) if cycle < begun + 10 * BIT_CYCLES => {
-                assert_eq!((cycle - begun) % BIT_CYCLES, 0, "edge at {cycle} in the frame from {begun}");
+            Some(begun) if cycle < begun + 10 * bit_cycles => {
+                assert_eq!((cycle - begun) % bit_cycles, 0, "edge at {cycle} in the frame from {begun}");
             }
             _ => {
                 assert_eq!((previous, level), (Level::High, Level::Low), "a frame starts at {cycle}");

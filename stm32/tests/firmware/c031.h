@@ -4,10 +4,18 @@
 
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
+#define RCC_CR REG(0x40021000)
+#define RCC_CR_HSIDIV (7u << 11)
+#define RCC_CFGR REG(0x40021008)
+#define RCC_CFGR_PPRE (7u << 12)
+#define RCC_CFGR_PPRE_DIV2 (4u << 12)
 #define RCC_IOPENR REG(0x40021034)
 #define RCC_IOPENR_GPIOAEN (1u << 0)
 #define RCC_APBENR1 REG(0x4002103C)
 #define RCC_APBENR1_USART2EN (1u << 17)
+
+#define FLASH_ACR REG(0x40022000)
+#define FLASH_ACR_LATENCY (7u << 0)
 
 #define GPIOA_MODER REG(0x50000000)
 #define GPIOA_ODR REG(0x50000014)

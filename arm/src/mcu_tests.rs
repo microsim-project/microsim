@@ -19,6 +19,7 @@ const MAIN: u32 = FLASH + 0x100;
 const HANDLERS: u32 = FLASH + 0x200;
 const LED: u32 = 0x4000_0000;
 const TIMER: u32 = 0x4000_1000;
+const CLOCK: u32 = 0x4000_2000;
 
 const B_SELF: u16 = 0xE7FE;
 const NOP: u16 = 0xBF00;
@@ -47,6 +48,25 @@ impl MemoryMapped for Led {
 }
 
 impl Peripheral for Led {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+/// Writing a frequency in hertz switches the chip's clock to it, as a
+/// clock controller does.
+struct ClockControl;
+
+impl MemoryMapped for ClockControl {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        Ok(cx.clock.hz() as u32)
+    }
+
+    fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        cx.set_frequency(u64::from(value));
+        Ok(())
+    }
+}
+
+impl Peripheral for ClockControl {
     fn poll(&mut self, _: &mut BusCx) {}
 }
 
@@ -118,6 +138,7 @@ fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32
         let driver = sim.add_driver(net);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
+        builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
         builder.pin("LED", net);
     });
     mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
@@ -231,4 +252,31 @@ fn a_debug_access_sees_what_is_due_at_the_cores_cycle() {
     assert_eq!(mcu.run_until(Time::from_us(101)), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles(), 102, "the branch from 100 ends past the deadline");
     assert_eq!(mcu.read(TIMER, Size::Word), Ok(1), "the flag went up at 102");
+}
+
+/// A write that switches the clock does so at the edge it takes effect:
+/// the cycles before keep their times, the ones after are at the new
+/// frequency. A peripheral counting cycles across the switch counts the
+/// same number of them.
+#[test]
+fn a_register_write_can_switch_the_chip_clock() {
+    // STR r3, [r2] (start the timer at edge 2); STR r1, [r0] (switch to
+    // 4 MHz at edge 4); STR r5, [r4] (LED on at edge 6); B .
+    let (mut mcu, led, _) = chip(&[STR_R3_R2, STR_R1_R0, 0x6025, B_SELF], &[]);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (CLOCK, 4_000_000, TIMER, 1);
+    (mcu.cpu.r[4], mcu.cpu.r[5]) = (LED, 1);
+    for _ in 0..3 {
+        mcu.step().unwrap();
+    }
+    assert_eq!(mcu.chip.clock().hz(), 4_000_000);
+    assert_eq!(mcu.time_of_cycle(4), us(4), "edges up to the switch keep their times");
+    assert_eq!(mcu.nets().history(led).last(), Some(&(Time::from_ns(4_500), Level::High)));
+    // The timer's flag goes up 100 cycles after edge 2: at edge 102, which
+    // is 4 µs + 98 quarter microseconds.
+    // B . goes round in two cycles from edge 6, so the core stops on even
+    // edges.
+    assert_eq!(mcu.run_to(Time::from_ns(27_750)), Ok(Stop::Deadline));
+    assert_eq!((mcu.cycles(), mcu.read(TIMER, Size::Word)), (100, Ok(0)));
+    assert_eq!(mcu.run_to(Time::from_ns(28_500)), Ok(Stop::Deadline));
+    assert_eq!((mcu.cycles(), mcu.read(TIMER, Size::Word)), (102, Ok(1)));
 }

@@ -185,12 +185,20 @@ impl Chip {
     fn access(&mut self, sim: &mut Sim, me: DeviceId, cycle: u64, access: IoAccess) -> Result<u32, Fault> {
         let mut effects = std::mem::take(&mut self.effects);
         let mut watch = std::mem::take(&mut self.watch);
-        let result = {
+        let (result, frequency) = {
             let mut cx = BusCx::new(cycle, sim.nets(), &self.clock, &mut effects);
             let result = self.io.access(access, &mut cx);
+            let frequency = cx.take_frequency();
             self.io.poll_all(&mut cx, &mut watch);
-            result
+            assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
+            (result, frequency)
         };
+        // Edge `cycle` keeps its time; the cycles after it are at the new
+        // frequency. What the peripherals asked for is in cycles, so it
+        // still holds, and becomes times below.
+        if let Some(hz) = frequency {
+            self.clock.set_frequency(cycle, hz);
+        }
         for net in watch.drain(..) {
             sim.watch(net, me);
         }
@@ -286,6 +294,11 @@ impl Builder {
             map: AddressMap::new(),
             pins: BTreeMap::new(),
         }
+    }
+
+    /// The frequency of the chip's clock after reset.
+    pub fn hz(&self) -> u64 {
+        self.hz
     }
 
     /// Add a memory region of `size` bytes, filled with `fill`. Only
@@ -416,7 +429,9 @@ impl Pollable for Chip {
     fn poll(&mut self, cx: &mut DeviceCx) {
         let cycle = self.clock.edge_at_or_after(cx.time);
         let mut watch = std::mem::take(&mut self.watch);
-        self.io.poll_all(&mut BusCx::new(cycle, cx.nets, &self.clock, cx.effects), &mut watch);
+        let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects);
+        self.io.poll_all(&mut bus, &mut watch);
+        assert!(bus.take_frequency().is_none(), "only a register write changes the clock");
         for net in watch.drain(..) {
             cx.watch(net);
         }

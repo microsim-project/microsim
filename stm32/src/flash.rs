@@ -1,0 +1,187 @@
+//! The flash memory interface, as on the STM32C0: RM0490 section 4.
+//!
+//! Only the access control register, FLASH_ACR, is modelled. Its LATENCY
+//! sets the wait states a flash read takes, which limit HCLK (RM0490
+//! table 14): running HCLK faster than they allow is a fault, as flash
+//! reads would fail on the chip. The check works both ways: RCC refuses to
+//! raise HCLK beyond what LATENCY allows, and FLASH refuses to lower
+//! LATENCY below what HCLK needs.
+//!
+//! What wait states cost in time is not modelled: instructions take the
+//! cycles they take with none. On the chip, flash is read 64 bits at a
+//! time, with a prefetch buffer (PRFTEN) and a two-line instruction cache
+//! (ICEN, on after reset) in front of it; a hit costs nothing and a miss
+//! "at least" the number of wait states (RM0490 section 4.3.3). So with
+//! one wait state, code from flash runs at most as fast as the model says,
+//! and code with many branches slower.
+// TODO: measure on hardware what a wait state costs with and without the
+// prefetch buffer and the cache, and model it.
+//!
+//! The other registers, for programming and erasing flash and the option
+//! bytes, are a fault.
+
+use microsim_core::Fault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+
+use crate::clocks::Clocks;
+use crate::gate::Gate;
+use crate::{Context, Description, PeripheralDescription};
+
+const ACR: u32 = 0x00;
+
+/// FLASH_ACR after reset (RM0490 section 4.7.1): DBG_SWEN, ICEN, and bit
+/// 10, which is reserved. EMPTY reads 0: the main flash holds firmware.
+const ACR_RESET: u32 = 0x0004_0600;
+const LATENCY: u32 = 0b111;
+const ICEN: u32 = 1 << 9;
+const ICRST: u32 = 1 << 11;
+/// LATENCY, PRFTEN, ICEN, ICRST, EMPTY and DBG_SWEN. The other bits are
+/// reserved, "must be kept at reset value".
+const ACR_FIELDS: u32 = LATENCY | 1 << 8 | ICEN | ICRST | 1 << 16 | 1 << 18;
+
+pub struct Flash {
+    base: u32,
+    gate: Gate,
+    clocks: Clocks,
+    acr: u32,
+}
+
+pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let flash = Flash::new(description.base, cx.gate(description.name), cx.clocks.clone());
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(description.name, description.base, last, flash);
+}
+
+impl Flash {
+    fn new(base: u32, gate: Gate, clocks: Clocks) -> Self {
+        Flash { base, gate, clocks, acr: ACR_RESET }
+    }
+
+    fn write_acr(&mut self, new: u32) -> Result<(), Fault> {
+        if (new ^ ACR_RESET) & !ACR_FIELDS != 0 {
+            return Err(Fault::Unmodelled { what: "changing a reserved bit of FLASH_ACR" });
+        }
+        let latency = new & LATENCY;
+        if latency > 1 {
+            return Err(Fault::Unmodelled { what: "a reserved FLASH_ACR LATENCY value (only 0 and 1 exist)" });
+        }
+        if new & ICRST != 0 && new & ICEN != 0 {
+            // "This bit can be written only when the instruction cache is
+            // disabled."
+            return Err(Fault::Unmodelled { what: "resetting the instruction cache while it is enabled (FLASH_ACR ICRST)" });
+        }
+        // TODO: on hardware, how long until the new LATENCY reads back
+        // ("a new write into the bitfield becomes effective when it returns
+        // the same value upon read"). The model makes it at once.
+        self.clocks.set_flash_latency(latency)?;
+        self.acr = new;
+        Ok(())
+    }
+}
+
+/// FLASH_ACR takes byte, halfword and word accesses.
+impl MemoryMapped for Flash {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        let offset = addr - self.base;
+        if !self.gate.is_on() {
+            return Err(Fault::Unmodelled { what: "the flash interface with its clock disabled in RCC" });
+        }
+        if offset & !3 != ACR {
+            return Err(Fault::Unmodelled { what: "this FLASH register (programming flash is not modelled)" });
+        }
+        let (mask, shift) = crate::rcc::lanes(offset, size);
+        Ok((self.acr & mask) >> shift)
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+        let offset = addr - self.base;
+        if !self.gate.is_on() {
+            return Err(Fault::Unmodelled { what: "the flash interface with its clock disabled in RCC" });
+        }
+        if offset & !3 != ACR {
+            return Err(Fault::Unmodelled { what: "this FLASH register (programming flash is not modelled)" });
+        }
+        let (mask, shift) = crate::rcc::lanes(offset, size);
+        self.write_acr((self.acr & !mask) | (value << shift & mask))
+    }
+}
+
+/// Nothing here changes over time.
+impl Peripheral for Flash {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_core::sim::{Clock, Sim};
+
+    use super::*;
+
+    struct Bench {
+        sim: Sim,
+        clock: Clock,
+        flash: Flash,
+        clocks: Clocks,
+    }
+
+    fn bench() -> Bench {
+        let clocks = Clocks::new(12_000_000);
+        let flash = Flash::new(0x4002_2000, Gate::always_on(), clocks.clone());
+        Bench { sim: Sim::new(), clock: Clock::new(12_000_000), flash, clocks }
+    }
+
+    impl Bench {
+        fn read(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
+            let mut effects = vec![];
+            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects);
+            self.flash.read(0x4002_2000 + offset, size, &mut cx)
+        }
+
+        fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
+            let mut effects = vec![];
+            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects);
+            self.flash.write(0x4002_2000 + offset, size, value, &mut cx)
+        }
+    }
+
+    /// RM0490 section 4.7.1.
+    #[test]
+    fn acr_starts_with_its_reset_value() {
+        let mut b = bench();
+        assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0600));
+        assert_eq!(b.read(ACR + 1, Size::Byte), Ok(0x06));
+    }
+
+    #[test]
+    fn latency_is_shared_with_the_clock_tree() {
+        let mut b = bench();
+        b.write(ACR, Size::Byte, 1).unwrap();
+        assert_eq!((b.read(ACR, Size::Word), b.clocks.flash_latency()), (Ok(0x0004_0601), 1));
+        b.clocks.set_hclk(48_000_000).unwrap();
+        // RM0490 table 14: 48 MHz needs one wait state.
+        assert!(b.write(ACR, Size::Word, 0x0004_0600).is_err());
+        assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0601), "a refused write changes nothing");
+        b.clocks.set_hclk(24_000_000).unwrap();
+        assert_eq!(b.write(ACR, Size::Word, 0x0004_0600), Ok(()));
+        assert_eq!(b.clocks.flash_latency(), 0);
+    }
+
+    #[test]
+    fn prefetch_and_cache_bits_are_kept() {
+        let mut b = bench();
+        b.write(ACR, Size::Word, 0x0004_0500).unwrap(); // PRFTEN, cache off
+        b.write(ACR, Size::Word, 0x0004_0D00).unwrap(); // and reset it
+        assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0D00));
+    }
+
+    #[test]
+    fn unmodelled_writes_are_refused() {
+        let mut b = bench();
+        assert!(b.write(ACR, Size::Word, 0x0004_0602).is_err(), "LATENCY = 2 is reserved");
+        assert!(b.write(ACR, Size::Word, 0x0004_0E00).is_err(), "ICRST with the cache on");
+        assert!(b.write(ACR, Size::Word, 0x0004_0200).is_err(), "clearing reserved bit 10");
+        assert!(b.write(0x08, Size::Word, 0x4567_0123).is_err(), "FLASH_KEYR");
+        assert!(b.read(0x10, Size::Word).is_err(), "FLASH_SR");
+        assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0600));
+    }
+}
