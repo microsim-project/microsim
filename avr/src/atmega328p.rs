@@ -90,7 +90,7 @@ impl Memory {
     }
 
     fn check(addr: u16) -> Result<usize, Fault> {
-        if addr <= RAM_END { Ok(usize::from(addr)) } else { Err(Fault::BadDataAddress { addr }) }
+        if addr <= RAM_END { Ok(usize::from(addr)) } else { Err(Fault::BadDataAddress { addr: u32::from(addr) }) }
     }
 }
 

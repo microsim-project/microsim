@@ -1,8 +1,9 @@
 //! Differential test: C compiled by avr-gcc runs on the emulator and must
 //! produce the same bytes as the same source compiled and run on the host.
 //!
-//! The firmware and the expected results are checked in. Rebuild them with
-//! `tests/firmware/build.sh`.
+//! The firmware and the expected results are checked in. Rebuild the
+//! firmware with `tests/firmware/build.sh`, the expected results with
+//! `firmware/build.sh` in the repository root.
 
 use microsim_avr::atmega328p::{Standalone, Stop};
 use microsim_loader::{EM_AVR, parse_elf};
@@ -18,7 +19,7 @@ const GROUPS: [&str; 12] = [
 fn run_arith(name: &str) -> u64 {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
-    let expected = std::fs::read(format!("{dir}/arith.expected")).unwrap();
+    let expected = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
     let mut mcu = Standalone::new(16_000_000);

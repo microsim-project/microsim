@@ -127,7 +127,7 @@ impl Cpu {
     }
 
     fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, Fault> {
-        let invalid = Fault::InvalidOpcode { pc: at, opcode: op };
+        let invalid = Fault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         // Common operand fields.
         let d = usize::from((op >> 4) & 0x1F);
         let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
@@ -327,7 +327,7 @@ impl Cpu {
 
     /// Instructions whose top nibble is 9.
     fn exec_9<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, Fault> {
-        let invalid = Fault::InvalidOpcode { pc: at, opcode: op };
+        let invalid = Fault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         let unsupported = |what| Fault::Unsupported { pc: at, what };
         let d = usize::from((op >> 4) & 0x1F);
 

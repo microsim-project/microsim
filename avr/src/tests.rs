@@ -564,7 +564,7 @@ fn faults_stop_execution_at_the_faulting_instruction() {
 
     // Reserved encodings.
     for opcode in [0x0001, 0x9003, 0x9204, 0x9404, 0x940B, 0x9419, 0x95F8, 0xF808, 0xFE08] {
-        assert_eq!(mcu_with(&[opcode]).step(), Err(Fault::InvalidOpcode { pc: 0, opcode }), "{opcode:#06x}");
+        assert_eq!(mcu_with(&[opcode]).step(), Err(Fault::InvalidOpcode { pc: 0, opcode: u32::from(opcode) }), "{opcode:#06x}");
     }
 
     // Real instructions that are not modelled yet.

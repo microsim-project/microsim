@@ -140,6 +140,9 @@ pub fn parse_elf(bytes: &[u8], machine: u16) -> Result<Vec<Segment>, LoadError> 
 /// `e_machine` value for AVR.
 pub const EM_AVR: u16 = 83;
 
+/// `e_machine` value for 32-bit ARM.
+pub const EM_ARM: u16 = 40;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,9 @@
+[package]
+name = "microsim-arm"
+description = "ARM Cortex-M0+ (ARMv6-M) CPU core for Microsim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+microsim-core.workspace = true
+microsim-loader.workspace = true

@@ -7,14 +7,16 @@ use crate::sim::Time;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The word at `pc` is not an instruction of this CPU.
-    InvalidOpcode { pc: u32, opcode: u16 },
+    /// For a 32-bit instruction, `opcode` has the first halfword in its
+    /// upper half.
+    InvalidOpcode { pc: u32, opcode: u32 },
     /// A real instruction that the emulator does not model yet.
     Unsupported { pc: u32, what: &'static str },
     /// Firmware asked a peripheral for something the emulator does not model
     /// yet. Stopping is better than carrying on with wrong behaviour.
     Unmodelled { what: &'static str },
     /// A data access outside implemented memory.
-    BadDataAddress { addr: u16 },
+    BadDataAddress { addr: u32 },
     /// A program memory access outside flash.
     BadProgramAddress { word_addr: u32 },
     /// Devices kept waking each other without time advancing: a loop with
@@ -26,10 +28,10 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Fault::InvalidOpcode { pc, opcode } => {
-                write!(f, "invalid opcode {opcode:#06x} at word address {pc:#06x}")
+                write!(f, "invalid opcode {opcode:#06x} at {pc:#06x}")
             }
             Fault::Unsupported { pc, what } => {
-                write!(f, "{what} at word address {pc:#06x} is not modelled yet")
+                write!(f, "{what} at {pc:#06x} is not modelled yet")
             }
             Fault::Unmodelled { what } => write!(f, "{what} is not modelled yet"),
             Fault::BadDataAddress { addr } => {

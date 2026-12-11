@@ -1,0 +1,383 @@
+//! Differential tests against Unicorn: both emulators single-step the same
+//! firmware, and the CPU state must agree after every instruction.
+//!
+//! Unicorn does not count cycles, so these check instruction semantics only.
+//!
+//! These need the tracer in `tools/unicorn-trace` (see its Makefile), so
+//! they are ignored by default. Run them with `cargo test -- --ignored`.
+
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use microsim_arm::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
+use microsim_arm::{Cpu, Size};
+use microsim_loader::{EM_ARM, Segment, parse_elf};
+
+const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+fn tracer() -> PathBuf {
+    let path = match std::env::var_os("UNICORN_TRACE") {
+        Some(path) => PathBuf::from(path),
+        None => Path::new(ROOT).join("../tools/unicorn-trace/unicorn-trace"),
+    };
+    assert!(path.exists(), "{} not found; run `make -C tools/unicorn-trace` in the repository root", path.display());
+    path
+}
+
+/// The state both emulators report: r0 to r15, the flags, both stack
+/// pointers, PRIMASK and CONTROL.
+#[derive(Debug, PartialEq, Eq)]
+struct State {
+    r: [u32; 16],
+    flags: u32,
+    msp: u32,
+    psp: u32,
+    primask: u32,
+    control: u32,
+}
+
+impl State {
+    fn of(cpu: &Cpu) -> State {
+        let mut r = [0; 16];
+        r[..13].copy_from_slice(&cpu.r);
+        r[13] = cpu.sp();
+        r[14] = cpu.lr;
+        r[15] = cpu.pc;
+        State {
+            r,
+            flags: cpu.apsr,
+            msp: cpu.msp(),
+            psp: cpu.psp(),
+            primask: u32::from(cpu.primask),
+            control: cpu.control(),
+        }
+    }
+}
+
+/// Run a flash image in Unicorn and on the bare machine side by side.
+/// Returns the number of instructions compared.
+fn compare(name: &str, image: &[u8]) -> u64 {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.bin"));
+    std::fs::write(&path, image).unwrap();
+    let mut machine = Machine::new();
+    machine.load(&[Segment { addr: FLASH_BASE, data: image.to_vec() }]).unwrap();
+    machine.reset().unwrap();
+
+    let mut child =
+        Command::new(tracer()).arg(&path).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    let mut trace = BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
+
+    let mut steps = 0u64;
+    loop {
+        let mut tag = [0u8; 1];
+        trace.read_exact(&mut tag).unwrap_or_else(|e| panic!("{name}: trace ended early: {e}"));
+        let mut word = || {
+            let mut bytes = [0u8; 4];
+            trace.read_exact(&mut bytes).unwrap();
+            u32::from_le_bytes(bytes)
+        };
+        match tag[0] {
+            1 => {}
+            2 => break,
+            3 => {
+                let (error, pc) = (word(), word());
+                panic!("{name}: step {steps}: Unicorn stopped with error {error} at {pc:#010x}");
+            }
+            _ => panic!("{name}: corrupt trace"),
+        }
+        let mut r = [0; 16];
+        r.iter_mut().for_each(|r| *r = word());
+        let xpsr = word();
+        let want = State { r, flags: xpsr & 0xF000_0000, msp: word(), psp: word(), primask: word(), control: word() };
+        assert_eq!(xpsr & 0x07FF_FFFF, 1 << 24, "{name}: step {steps}: Unicorn left Thread mode or Thumb state");
+
+        let pc = machine.cpu.pc;
+        let opcode = machine.mem.peek(pc, Size::Half).unwrap();
+        let before = State::of(&machine.cpu);
+        if let Err(fault) = machine.step() {
+            panic!("{name}: step {steps}: microsim faulted where Unicorn continued: {fault}\nbefore: {before:08x?}");
+        }
+        let got = State::of(&machine.cpu);
+        assert!(
+            got == want,
+            "{name}: step {steps}: opcode {opcode:#06x} at {pc:#010x} disagrees\n\
+             before:   {before:08x?}\n\
+             microsim: {got:08x?}\n\
+             unicorn:  {want:08x?}",
+        );
+        steps += 1;
+    }
+
+    let mut ram = vec![0u8; RAM_SIZE as usize];
+    trace.read_exact(&mut ram).unwrap();
+    for (i, &want) in ram.iter().enumerate() {
+        let addr = RAM_BASE + i as u32;
+        assert_eq!(
+            machine.mem.peek(addr, Size::Byte),
+            Some(u32::from(want)),
+            "{name}: RAM differs at {addr:#010x} after {steps} steps"
+        );
+    }
+    assert!(child.wait().unwrap().success());
+    steps
+}
+
+/// The flash image of an ELF file.
+fn flash_image(name: &str) -> Vec<u8> {
+    let elf = std::fs::read(Path::new(ROOT).join("tests/firmware").join(name)).unwrap();
+    let mut image = vec![0xFF; FLASH_SIZE as usize];
+    for segment in parse_elf(&elf, EM_ARM).unwrap() {
+        let start = (segment.addr - FLASH_BASE) as usize;
+        image[start..start + segment.data.len()].copy_from_slice(&segment.data);
+    }
+    image
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn directed_instruction_forms() {
+    assert!(compare("instr", &flash_image("instr.elf")) > 300);
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn arith_unoptimised() {
+    assert!(compare("arith-O0", &flash_image("arith-O0.elf")) > 1_000_000);
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn arith_optimised_for_size() {
+    assert!(compare("arith-Os", &flash_image("arith-Os.elf")) > 500_000);
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn arith_optimised_for_speed() {
+    assert!(compare("arith-O2", &flash_image("arith-O2.elf")) > 1_000_000);
+}
+
+// ---- random instruction streams ----
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as u32
+    }
+    fn below(&mut self, n: u32) -> u16 {
+        (self.next() % n) as u16
+    }
+    /// A register the program may overwrite: r0 to r5.
+    fn dest(&mut self) -> u16 {
+        self.below(6)
+    }
+    /// Any low register, to read.
+    fn low(&mut self) -> u16 {
+        self.below(8)
+    }
+    /// A nonempty register list from the bits in `allowed`.
+    fn list(&mut self, allowed: u16) -> u16 {
+        loop {
+            let list = self.next() as u16 & allowed;
+            if list != 0 {
+                return list;
+            }
+        }
+    }
+}
+
+/// The base of the scratch area in RAM that random loads and stores use.
+const BASE: u32 = 0x2000_0400;
+
+enum Item {
+    /// Instructions emitted as one unit, which branches never split.
+    Code(Vec<u16>),
+    /// A branch over the next `skip` items: conditional (`Some(cond)`),
+    /// unconditional (`None`), or BL.
+    Branch { cond: Option<u16>, skip: usize },
+    Call { skip: usize },
+}
+
+impl Item {
+    fn halfwords(&self) -> usize {
+        match self {
+            Item::Code(code) => code.len(),
+            Item::Branch { .. } => 1,
+            Item::Call { .. } => 2,
+        }
+    }
+}
+
+/// One random instruction, or a short unit of them.
+///
+/// Registers r0 to r5 take results. r6 holds the base of a scratch area in
+/// RAM and r7 a small aligned offset into it, so every load and store is
+/// aligned and in RAM; r8 keeps a copy of the base to restore r6 after LDM
+/// and STM. r9 to r12 take results of the high-register forms. The stack
+/// pointer starts in the middle of RAM and drifts with unbalanced pushes,
+/// pops and SP adjustments.
+fn random_item(rng: &mut Rng) -> Item {
+    let (d, m, n) = (rng.dest(), rng.low(), rng.low());
+    let high_dest = |rng: &mut Rng| if rng.below(2) == 0 { rng.dest() } else { 9 + rng.below(4) };
+    let any_reg = |rng: &mut Rng| rng.below(13);
+    let one = |op: u16| Item::Code(vec![op]);
+    match rng.below(64) {
+        // Shifts by an immediate, adds and subtracts.
+        0..=5 => one((rng.below(3) << 11) | (rng.below(32) << 6) | (m << 3) | d),
+        6..=9 => one(0x1800 | (rng.below(4) << 9) | (rng.low() << 6) | (m << 3) | d),
+        10..=15 => match rng.below(4) {
+            1 => one(0x2800 | (n << 8) | rng.below(256)), // CMP
+            op => one(0x2000 | (op << 11) | (d << 8) | rng.below(256)),
+        },
+        // The register-register group: TST, CMP and CMN do not write Rdn,
+        // the others write only r0 to r5.
+        16..=27 => {
+            let op = rng.below(16);
+            let rdn = if matches!(op, 8 | 10 | 11) { n } else { d };
+            one(0x4000 | (op << 6) | (m << 3) | rdn)
+        }
+        // High registers.
+        28 => {
+            let rd = high_dest(rng);
+            one(0x4400 | ((rd & 8) << 4) | (any_reg(rng) << 3) | (rd & 7))
+        }
+        29 => {
+            let rd = high_dest(rng);
+            let rm = if rng.below(8) == 0 { 13 } else { any_reg(rng) };
+            one(0x4600 | ((rd & 8) << 4) | (rm << 3) | (rd & 7))
+        }
+        30 => {
+            let (rn, rm) = loop {
+                let (rn, rm) = (any_reg(rng), if rng.below(8) == 0 { 13 } else { any_reg(rng) });
+                if rn >= 8 || rm >= 8 {
+                    break (rn, rm);
+                }
+            };
+            one(0x4500 | ((rn & 8) << 4) | (rm << 3) | (rn & 7))
+        }
+        // Extends and byte reversals.
+        31 => one(0xB200 | (rng.below(4) << 6) | (m << 3) | d),
+        32 => one(0xBA00 | ([0, 1, 3][rng.below(3) as usize] << 6) | (m << 3) | d),
+        // Loads and stores with an immediate offset from r6.
+        33..=38 => {
+            let imm = rng.below(32);
+            let (base, load) = (rng.below(6), rng.below(2));
+            let t = if load == 1 { d } else { m };
+            match base {
+                0 | 1 => one(0x6000 | (load << 11) | (imm << 6) | (6 << 3) | t),
+                2 | 3 => one(0x7000 | (load << 11) | (imm << 6) | (6 << 3) | t),
+                _ => one(0x8000 | (load << 11) | (imm << 6) | (6 << 3) | t),
+            }
+        }
+        // Register offset: r6 + r7.
+        39..=41 => {
+            let op = rng.below(8);
+            let t = if op < 3 { m } else { d };
+            one(0x5000 | (op << 9) | (7 << 6) | (6 << 3) | t)
+        }
+        // SP-relative.
+        42 => {
+            let imm = rng.below(64);
+            if rng.below(2) == 0 { one(0x9000 | (m << 8) | imm) } else { one(0x9800 | (d << 8) | imm) }
+        }
+        43 => one(0xA800 | (d << 8) | rng.below(256)),
+        44 => one(0xB000 | (rng.below(2) << 7) | rng.below(8)),
+        // Stack.
+        45 => one(0xB400 | (rng.below(2) << 8) | rng.list(0xFF)),
+        46 => one(0xBC00 | rng.list(0x3F)),
+        // STM and LDM through r6, then restore it.
+        47 => Item::Code(vec![0xC000 | (6 << 8) | rng.list(0xBF), 0x4646]),
+        48 => Item::Code(vec![0xC800 | (6 << 8) | rng.list(0x3F), 0x4646]),
+        // Branches forward.
+        49..=52 => Item::Branch { cond: Some(rng.below(14)), skip: 1 + rng.below(3) as usize },
+        53 => Item::Branch { cond: None, skip: 1 + rng.below(3) as usize },
+        54 => Item::Call { skip: rng.below(3) as usize },
+        // Special registers.
+        55 => Item::Code(vec![0xF380 | any_reg(rng), 0x8800]),
+        56 => {
+            let sysm = [0, 1, 2, 3, 5, 6, 7, 8, 9, 16, 20][rng.below(11) as usize];
+            Item::Code(vec![0xF3EF, 0x8000 | (d << 8) | sysm])
+        }
+        57 => Item::Code(vec![0xF380 | any_reg(rng), 0x8810]), // MSR PRIMASK
+        58 => one([0xB662, 0xB672][rng.below(2) as usize]),    // CPSIE, CPSID
+        59 => one([0xBF00, 0xBF10, 0xBF40][rng.below(3) as usize]), // NOP, YIELD, SEV
+        60 => Item::Code(vec![0xF3BF, [0x8F4F, 0x8F5F, 0x8F6F][rng.below(3) as usize]]), // barriers
+        // ADR.
+        61 => one(0xA000 | (d << 8) | rng.below(256)),
+        _ => one(0x4340 | (m << 3) | d), // MULS
+    }
+}
+
+/// Write the halfwords of `value` as a word.
+fn word(value: u32) -> [u16; 2] {
+    [value as u16, (value >> 16) as u16]
+}
+
+/// A random program as a flash image, with a vector table, a prologue that
+/// loads every register, and a branch to itself at the end.
+fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
+    let mut rng = Rng(seed);
+    let mut code: Vec<u16> = Vec::new();
+    code.extend(word(RAM_BASE + RAM_SIZE / 2)); // initial SP
+    code.extend(word((FLASH_BASE + 0x10) | 1)); // reset, after a pad
+    code.extend([0; 4]);
+
+    // Prologue at 0x10: load r0-r7 from a literal pool, copy into r8-r12,
+    // load r0-r5 again, then branch over the pool.
+    let mut values: Vec<u32> = (0..14).map(|_| rng.next() << 16 | rng.next() & 0xFFFF).collect();
+    values[6] = BASE;
+    values[7] = 4 * u32::from(rng.below(32));
+    let address = |code: &Vec<u16>| FLASH_BASE + 2 * code.len() as u32;
+    let pool = FLASH_BASE + 0x10 + 2 * (8 + 5 + 6 + 1);
+    for (i, reg) in (0..8u16).chain(0..6).enumerate() {
+        let offset = (pool + 4 * i as u32 - ((address(&code) + 4) & !3)) / 4;
+        code.push(0x4800 | (reg << 8) | offset as u16);
+        if i == 7 {
+            // r8 to r12 from r6, r0, r1, r2, r3: r8 must hold the base.
+            code.extend([0x46B0, 0x4681, 0x468A, 0x4693, 0x469C]);
+        }
+    }
+    let after_pool = pool + 4 * values.len() as u32;
+    code.push(0xE000 | ((after_pool - (address(&code) + 4)) / 2) as u16);
+    assert_eq!(address(&code), pool);
+    for value in &values {
+        code.extend(word(*value));
+    }
+
+    let items: Vec<Item> = (0..instructions).map(|_| random_item(&mut rng)).collect();
+    for (i, item) in items.iter().enumerate() {
+        let after = |skip: usize| -> usize { items[i + 1..].iter().take(skip).map(Item::halfwords).sum() };
+        match *item {
+            Item::Code(ref halfwords) => code.extend(halfwords),
+            // Offsets count from the instruction's address + 4.
+            Item::Branch { cond: Some(cond), skip } => code.push(0xD000 | (cond << 8) | (after(skip) as u16 - 1)),
+            Item::Branch { cond: None, skip } => code.push(0xE000 | (after(skip) as u16 - 1)),
+            Item::Call { skip } => {
+                let imm = 2 * after(skip) as u32;
+                code.extend([0xF000 | (imm >> 12 & 0x3FF) as u16, 0xF800 | (imm >> 1 & 0x7FF) as u16]);
+            }
+        }
+    }
+    // Landing pad for the last forward branches, then halt.
+    code.extend([0xBF00; 8]);
+    code.push(0xE7FE);
+    code.iter().flat_map(|h| h.to_le_bytes()).collect()
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+fn random_instruction_streams() {
+    let mut total = 0;
+    for seed in 1..=40u64 {
+        let image = random_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
+        let steps = compare(&format!("random-{seed}"), &image);
+        assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
+        total += steps;
+    }
+    println!("compared {total} random instructions");
+}

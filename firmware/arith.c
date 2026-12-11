@@ -1,5 +1,6 @@
-// Differential test program. The same source is compiled for the host and
-// for the ATmega328P; both must produce the same result bytes.
+// Differential test program. The same source is compiled for the host, for
+// the ATmega328P and for the Cortex-M0+; all must produce the same result
+// bytes. Rebuild the expected results with `build.sh` next to this file.
 //
 // Each test group folds its values into a 32-bit hash and stores it in the
 // result buffer, so a mismatch points at a group.
@@ -11,6 +12,11 @@
 // A fixed RAM address the emulator test reads back. It lies between the
 // program's small data area and the stack.
 #define RESULTS ((volatile uint8_t *)0x0600)
+#elif defined(__ARM_ARCH)
+// The start of RAM, which the linker script keeps free for this.
+#define RESULTS ((volatile uint8_t *)0x20000000)
+#define PROGMEM
+#define pgm_read_byte(p) (*(const uint8_t *)(p))
 #else
 #include <stdio.h>
 #define PROGMEM
@@ -298,7 +304,7 @@ int main(void) {
     test_bits();          finish_group();
     test_float_basic();   finish_group();
     test_float_mul_div(); finish_group();
-#ifndef __AVR__
+#if !defined(__AVR__) && !defined(__ARM_ARCH)
     fwrite(RESULTS, 1, GROUPS * 4, stdout);
 #endif
     return 0;
