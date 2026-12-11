@@ -349,6 +349,19 @@ impl Sim {
         device.downcast_mut().expect("device has the type of its id")
     }
 
+    /// Lend a device out together with the simulation, for something that
+    /// needs both, such as a debugger's access to a chip's bus. While it is
+    /// out, the simulation does not know it: pass it to [`Sim::settle`] as
+    /// the running device.
+    pub fn with_device<T: Device, R>(&mut self, id: Id<T>, act: impl FnOnce(&mut T, &mut Sim) -> R) -> R {
+        let index = id.device.0 as usize;
+        let mut taken = self.devices[index].take().expect("device is in its slot");
+        let device: &mut dyn Any = taken.as_mut();
+        let result = act(device.downcast_mut().expect("device has the type of its id"), self);
+        self.devices[index] = Some(taken);
+        result
+    }
+
     // ---- stimuli from outside ----
 
     /// Change a driver now.
@@ -627,6 +640,20 @@ impl Sim {
                 blocked[index] = Some(self.epoch);
             }
         }
+    }
+
+    /// Run until the given time, even if nothing happens on the way: CPUs
+    /// with nothing to do sleep until then. Stops early only if a task asks
+    /// to.
+    pub fn run_to(&mut self, deadline: Time) -> Result<Stop, Fault> {
+        let stop = self.run_until(deadline)?;
+        if stop != Stop::Halted {
+            return Ok(stop);
+        }
+        // Everything is blocked and nothing is pending.
+        let blocked: Vec<Option<u64>> = (0..self.devices.len()).map(|index| self.local_time(index).map(|_| self.epoch)).collect();
+        self.stop_at(deadline, &blocked)?;
+        Ok(Stop::Deadline)
     }
 
     /// The run ends at `time`: blocked CPUs slept until then.

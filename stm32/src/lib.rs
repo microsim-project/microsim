@@ -10,8 +10,8 @@
 //! is to read them from SVD files, so that every variant of a family works
 //! once its peripherals' kinds have models.
 //!
-//! Sources: the reference manual RM0490 (STM32C0 series). Citations were
-//! written from memory and need checking against the manual.
+//! Sources: the reference manual RM0490 (STM32C0 series, revision 6) and
+//! the STM32C031 datasheet DS13867 (revision 4).
 
 use std::collections::HashMap;
 
@@ -19,12 +19,14 @@ use microsim_arm::Config;
 use microsim_arm::mcu::{Builder, Mcu, Standalone};
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
 
 pub mod c0;
 pub mod gate;
 pub mod gpio;
 pub mod rcc;
+pub mod usart;
 
 use gate::Gate;
 
@@ -37,9 +39,45 @@ pub struct Description {
     pub flash: (u32, u32),
     pub ram: (u32, u32),
     pub peripherals: &'static [PeripheralDescription],
-    /// Which RCC enable bit gates which peripheral: the register's offset,
-    /// the bit, and the peripheral's name.
-    pub gates: &'static [(u32, u8, &'static str)],
+    /// Every clock enable bit in RCC, whether or not its peripheral has a
+    /// model.
+    pub gates: &'static [GateDescription],
+    /// Which pins can carry which peripheral signals. Only signals that a
+    /// model uses are listed.
+    pub routes: &'static [Route],
+}
+
+/// An RCC clock enable bit.
+#[derive(Clone, Copy, Debug)]
+pub struct GateDescription {
+    /// The offset of the enable register in RCC.
+    pub register: u32,
+    pub bit: u8,
+    /// The peripheral it clocks.
+    pub peripheral: &'static str,
+    /// Whether the clock is on after reset.
+    pub reset: bool,
+}
+
+/// A peripheral signal that a pin can carry, from the datasheet's
+/// alternate-function tables.
+#[derive(Clone, Copy, Debug)]
+pub struct Route {
+    /// Such as `"PA2"`.
+    pub pin: &'static str,
+    /// The alternate function number that selects it, 0 to 15.
+    pub af: u8,
+    /// Such as `"USART2_TX"`.
+    pub signal: &'static str,
+    pub direction: Direction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// From the peripheral to the pin.
+    Out,
+    /// From the pin to the peripheral.
+    In,
 }
 
 /// One peripheral of a chip.
@@ -52,6 +90,8 @@ pub struct PeripheralDescription {
     pub kind: Kind,
     pub base: u32,
     pub size: u32,
+    /// Its interrupt numbers in the NVIC.
+    pub interrupts: &'static [u32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,18 +106,35 @@ pub enum Family {
 }
 
 /// What a model's constructor gets: the simulation, for nets, the chip
-/// being built, and the clock gates.
+/// being built, the clock gates, and the nets of peripheral signals.
 pub struct Context<'a> {
     pub sim: &'a mut Sim,
     pub builder: &'a mut Builder,
     gates: HashMap<&'static str, Gate>,
+    signals: HashMap<&'static str, NetId>,
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    /// A context with the gates of `gates`, each in its reset state.
+    pub fn new(sim: &'a mut Sim, builder: &'a mut Builder, gates: &[GateDescription]) -> Self {
+        let gates = gates
+            .iter()
+            .map(|gate| (gate.peripheral, if gate.reset { Gate::always_on() } else { Gate::off() }))
+            .collect();
+        Context { sim, builder, gates, signals: HashMap::new() }
+    }
+
     /// The clock gate of a peripheral. A peripheral without one is always
     /// clocked.
     pub fn gate(&self, name: &str) -> Gate {
         self.gates.get(name).cloned().unwrap_or_else(Gate::always_on)
+    }
+
+    /// The net of a peripheral signal, such as `"USART2_TX"`, between the
+    /// peripheral and the GPIO ports that route it to pins. Made on first
+    /// use, by whichever side comes first.
+    pub fn signal(&mut self, name: &'static str) -> NetId {
+        *self.signals.entry(name).or_insert_with(|| self.sim.add_net(name))
     }
 }
 
@@ -89,6 +146,7 @@ pub fn model(kind: Kind) -> Option<Constructor> {
     match (kind.family, kind.block) {
         (Family::C0, "GPIO") => Some(gpio::add),
         (Family::C0, "RCC") => Some(rcc::add),
+        (Family::C0, "USART" | "USART basic") => Some(usart::add),
         _ => None,
     }
 }
@@ -113,8 +171,7 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
     // TODO: other boot modes (system memory, SRAM), chosen by BOOT0 and
     // the option bytes.
     builder.memory("flash", flash, flash_size, false, 0xFF).alias(0, "flash").memory("ram", ram, ram_size, true, 0);
-    let gates = chip.gates.iter().map(|&(_, _, name)| (name, Gate::off())).collect();
-    let mut cx = Context { sim, builder: &mut builder, gates };
+    let mut cx = Context::new(sim, &mut builder, chip.gates);
     for peripheral in chip.peripherals {
         match model(peripheral.kind) {
             Some(add) => add(peripheral, chip, &mut cx),
@@ -167,7 +224,7 @@ mod tests {
     #[test]
     fn a_peripheral_without_a_model_names_itself() {
         let mut mcu = standalone(&c0::STM32C031);
-        assert_eq!(load_from(&mut mcu, 0x4001_3800), Err(Fault::Unmodelled { what: "USART1" }));
+        assert_eq!(load_from(&mut mcu, 0x4001_2C00), Err(Fault::Unmodelled { what: "TIM1" }));
     }
 
     #[test]

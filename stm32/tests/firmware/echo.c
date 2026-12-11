@@ -1,0 +1,42 @@
+// Echo what arrives on USART2 (PA3) back out (PA2) in upper case, at
+// 115200 Bd, driven by interrupts. The core sleeps in WFI in between.
+#include "c031.h"
+
+#define BAUD 115200u
+
+// Bytes waiting to be sent. Only the interrupt handler touches it.
+static uint8_t queue[64];
+static uint8_t head, tail;
+
+void USART2_IRQHandler(void) {
+    uint32_t isr = USART2_ISR;
+    if (isr & USART_ISR_RXNE) {
+        uint8_t byte = USART2_RDR;
+        if (byte >= 'a' && byte <= 'z') {
+            byte -= 'a' - 'A';
+        }
+        queue[head++ % sizeof queue] = byte;
+        USART2_CR1 |= USART_CR1_TXEIE;
+    }
+    if ((isr & USART_ISR_TXE) && (USART2_CR1 & USART_CR1_TXEIE)) {
+        if (tail != head) {
+            USART2_TDR = queue[tail++ % sizeof queue];
+        } else {
+            USART2_CR1 &= ~USART_CR1_TXEIE;
+        }
+    }
+}
+
+int main(void) {
+    RCC_IOPENR |= RCC_IOPENR_GPIOAEN;
+    RCC_APBENR1 |= RCC_APBENR1_USART2EN;
+    // PA2 and PA3: AF1, USART2_TX and USART2_RX.
+    GPIOA_AFRL = (GPIOA_AFRL & ~(0xFFu << 8)) | 0x11u << 8;
+    GPIOA_MODER = (GPIOA_MODER & ~(0xFu << 4)) | 0xAu << 4;
+    USART2_BRR = (HCLK + BAUD / 2) / BAUD;
+    USART2_CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
+    NVIC_ISER = 1u << USART2_IRQn;
+    for (;;) {
+        __asm__ volatile("wfi");
+    }
+}

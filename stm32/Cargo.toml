@@ -8,3 +8,6 @@ edition.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-arm = { path = "../arm" }
+
+[dev-dependencies]
+microsim-devices.workspace = true

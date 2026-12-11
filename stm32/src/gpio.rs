@@ -2,24 +2,35 @@
 //! section "General-purpose I/Os (GPIO)".
 //!
 //! Each pin has a net and a driver. Output mode drives it push-pull or
-//! open-drain; input and alternate-function modes leave only the pull
-//! resistor; analog mode disconnects the pin entirely.
+//! open-drain; input mode leaves only the pull resistor; analog mode
+//! disconnects the pin entirely.
 //!
-//! Not modelled yet: alternate functions (a pin in that mode only keeps
-//! its pull until a peripheral that drives it is modelled), output speed,
-//! and locking the configuration (LCKR, a fault).
+//! In alternate-function mode the port connects the pin to the peripheral
+//! signal that AFRL/AFRH select, from [`Description::routes`]: an output
+//! signal's level drives the pin, push-pull or open-drain as OTYPER says,
+//! and falls back to the pull while the peripheral leaves its signal
+//! undriven; an input signal follows the pin. A function that is not in
+//! the routes leaves only the pull. Its peripheral has no model, so
+//! touching it is a fault anyway, or it is not a peripheral signal (the
+//! debug port on PA13 and PA14).
+//!
+//! Not modelled: output speed, and locking the configuration (LCKR, a
+//! fault).
 // TODO: check on hardware when a write to ODR reaches the pin, and how
 // old the level is that a read of IDR returns. The model changes the pin
 // at the edge that ends the write, and reads the level at the start of
 // the reading cycle.
+// TODO: likewise for alternate functions: the model passes a signal
+// through at the first clock edge at or after it changes, without the
+// synchroniser delay real inputs have.
 
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::Time;
 
 use crate::gate::Gate;
-use crate::{Context, Description, PeripheralDescription};
+use crate::{Context, Description, Direction, PeripheralDescription, Route};
 
 mod reg {
     pub const MODER: u32 = 0x00;
@@ -37,7 +48,19 @@ mod reg {
 
 /// Pin modes, two bits each in MODER.
 const OUTPUT: u32 = 1;
+const ALTERNATE: u32 = 2;
 const ANALOG: u32 = 3;
+
+/// A peripheral signal that a pin of this port can carry.
+struct PinRoute {
+    pin: usize,
+    af: u32,
+    signal: NetId,
+    /// For an input signal, the port's driver on its net.
+    input: Option<DriverId>,
+    /// What that driver was last asked to do.
+    driven: Drive,
+}
 
 pub struct Port {
     base: u32,
@@ -52,17 +75,18 @@ pub struct Port {
     drivers: [DriverId; 16],
     /// What each pin's driver was last asked to do.
     driven: [Drive; 16],
+    routes: Vec<PinRoute>,
 }
 
 /// Add a port, with a net per pin named like `PA5`.
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let port = Port::new(description, cx);
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let port = Port::new(description, chip.routes, cx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(description.name, description.base, last, port);
 }
 
 impl Port {
-    fn new(description: &PeripheralDescription, cx: &mut Context) -> Port {
+    fn new(description: &PeripheralDescription, routes: &[Route], cx: &mut Context) -> Port {
         let letter = description.name.chars().last().expect("a port name ends in its letter");
         // Reset values, RM0490: port A has the debug pins, PA13 (SWDIO) and
         // PA14 (SWCLK), in alternate-function mode with pulls.
@@ -75,6 +99,17 @@ impl Port {
         for (pin, &net) in nets.iter().enumerate() {
             cx.builder.pin(format!("P{letter}{pin}"), net);
         }
+        let prefix = format!("P{letter}");
+        let routes = routes
+            .iter()
+            .filter_map(|route| {
+                let pin: usize = route.pin.strip_prefix(prefix.as_str())?.parse().ok()?;
+                assert!(pin < 16 && route.af < 16, "bad route {route:?}");
+                let signal = cx.signal(route.signal);
+                let input = (route.direction == Direction::In).then(|| cx.sim.add_driver(signal));
+                Some(PinRoute { pin, af: u32::from(route.af), signal, input, driven: Drive::HighZ })
+            })
+            .collect();
         let mut port = Port {
             base: description.base,
             gate: cx.gate(description.name),
@@ -87,10 +122,11 @@ impl Port {
             nets,
             drivers,
             driven: [Drive::HighZ; 16],
+            routes,
         };
         // The pulls are there from reset.
         for pin in 0..16 {
-            let drive = port.drive(pin);
+            let drive = port.drive(pin, cx.sim.nets());
             if drive != Drive::HighZ {
                 port.driven[pin] = drive;
                 cx.sim.nets_mut().drive(drivers[pin], drive, Time::ZERO);
@@ -118,8 +154,23 @@ impl Port {
         value >> (2 * pin) & 3
     }
 
+    /// The alternate function selected for `pin` in AFRL/AFRH.
+    fn af(&self, pin: usize) -> u32 {
+        self.afr[pin / 8] >> (4 * (pin % 8)) & 0xF
+    }
+
+    /// The route `pin` is connected through, if it is in alternate-function
+    /// mode and its function is one of the routes.
+    fn route(&self, pin: usize) -> Option<&PinRoute> {
+        if Self::field(self.moder, pin) != ALTERNATE {
+            return None;
+        }
+        let af = self.af(pin);
+        self.routes.iter().find(|route| route.pin == pin && route.af == af)
+    }
+
     /// What pin `pin` should be driven with.
-    fn drive(&self, pin: usize) -> Drive {
+    fn drive(&self, pin: usize, nets: &Nets) -> Drive {
         let pull = match Self::field(self.pupdr, pin) {
             1 => Drive::PullUp,
             2 => Drive::PullDown,
@@ -137,20 +188,43 @@ impl Port {
             }
             OUTPUT if !high => Drive::Low,
             ANALOG => Drive::HighZ,
+            ALTERNATE => match self.route(pin) {
+                Some(route) if route.input.is_none() => match nets.level(route.signal) {
+                    Level::High if !open_drain => Drive::High,
+                    Level::Low => Drive::Low,
+                    // Released, open-drain high, or nothing to pass on.
+                    _ => pull,
+                },
+                _ => pull,
+            },
             // Input, alternate function, or an open-drain output that is
             // released: only the pull.
             _ => pull,
         }
     }
 
-    /// Ask for every pin whose drive has changed to be driven anew, at
-    /// `cx.cycle`.
+    /// Ask for every pin, and every input signal, whose drive has changed
+    /// to be driven anew, at `cx.cycle`.
     fn drive_pins(&mut self, cx: &mut BusCx) {
         for pin in 0..16 {
-            let drive = self.drive(pin);
+            let drive = self.drive(pin, cx.nets);
             if drive != self.driven[pin] {
                 self.driven[pin] = drive;
                 cx.drive(self.drivers[pin], drive);
+            }
+        }
+        for index in 0..self.routes.len() {
+            let route = &self.routes[index];
+            let Some(driver) = route.input else { continue };
+            let selected = self.route(route.pin).is_some_and(|selected| std::ptr::eq(selected, route));
+            let drive = match cx.nets.level(self.nets[route.pin]) {
+                Level::High if selected => Drive::High,
+                Level::Low if selected => Drive::Low,
+                _ => Drive::HighZ,
+            };
+            if drive != route.driven {
+                self.routes[index].driven = drive;
+                cx.drive(driver, drive);
             }
         }
     }
@@ -236,23 +310,34 @@ impl MemoryMapped for Port {
     }
 }
 
-/// A port only changes when it is written, so there is nothing to poll.
+/// A port changes when it is written, and passes alternate-function
+/// signals through when they change.
 impl Peripheral for Port {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn poll(&mut self, cx: &mut BusCx) {
+        for route in &self.routes {
+            cx.watch(if route.input.is_some() { self.nets[route.pin] } else { route.signal });
+        }
+        self.drive_pins(cx);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
-    use crate::{Family, Kind};
+    use crate::{Family, GateDescription, Kind};
 
     const BASE: u32 = 0x5000_0000;
+
+    /// Two made-up routes on port B, both on AF5.
+    const ROUTES: &[Route] = &[
+        Route { pin: "PB1", af: 5, signal: "TEST_OUT", direction: Direction::Out },
+        Route { pin: "PB2", af: 5, signal: "TEST_IN", direction: Direction::In },
+        Route { pin: "PA1", af: 5, signal: "OTHER_PORT", direction: Direction::Out },
+    ];
 
     struct Bench {
         sim: Sim,
@@ -264,12 +349,14 @@ mod tests {
 
     fn bench(letter: char) -> Bench {
         let name: &'static str = if letter == 'A' { "GPIOA" } else { "GPIOB" };
-        let description = PeripheralDescription { name, kind: Kind { family: Family::C0, block: "GPIO" }, base: BASE, size: 0x400 };
+        let kind = Kind { family: Family::C0, block: "GPIO" };
+        let description = PeripheralDescription { name, kind, base: BASE, size: 0x400, interrupts: &[] };
         let mut sim = Sim::new();
         let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
-        let gate = Gate::always_on();
-        let mut cx = Context { sim: &mut sim, builder: &mut builder, gates: HashMap::from([(name, gate.clone())]) };
-        let port = Port::new(&description, &mut cx);
+        let gates = [GateDescription { register: 0x34, bit: 0, peripheral: name, reset: true }];
+        let mut cx = Context::new(&mut sim, &mut builder, &gates);
+        let gate = cx.gate(name);
+        let port = Port::new(&description, ROUTES, &mut cx);
         Bench { sim, port, clock: Clock::new(1_000_000), gate, cycle: 1 }
     }
 
@@ -291,6 +378,29 @@ mod tests {
 
         fn word(&mut self, offset: u32) -> u32 {
             self.read(offset, Size::Word).unwrap()
+        }
+
+        /// Poll the port, as the chip does when a watched net changes.
+        fn poll(&mut self) {
+            let mut effects = vec![];
+            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects);
+            self.port.poll(&mut cx);
+            self.sim.apply(&mut effects);
+            self.cycle += 1;
+        }
+
+        fn net(&self, name: &str) -> NetId {
+            self.sim.nets().find(name).unwrap()
+        }
+
+        /// Put pin `pin` in alternate-function mode with function `af`.
+        fn alternate(&mut self, pin: u32, af: u32) {
+            let afr = if pin < 8 { reg::AFRL } else { reg::AFRH };
+            let shift = 4 * (pin % 8);
+            let value = self.word(afr);
+            self.write(afr, Size::Word, (value & !(0xF << shift)) | af << shift).unwrap();
+            let moder = self.word(reg::MODER);
+            self.write(reg::MODER, Size::Word, (moder & !(3 << (2 * pin))) | 2 << (2 * pin)).unwrap();
         }
 
         fn level(&self, pin: usize) -> Level {
@@ -374,6 +484,66 @@ mod tests {
         b.output(1);
         b.write(reg::BSRR, Size::Word, 1 << 1).unwrap();
         assert_eq!(b.word(reg::IDR), 1 << 7 | 1 << 1, "an output reads back");
+    }
+
+    /// An output signal drives a pin in alternate-function mode, push-pull
+    /// or open-drain, and the pull takes over while the signal is
+    /// undriven. Another function leaves only the pull.
+    #[test]
+    fn an_alternate_function_output_drives_its_pin() {
+        let mut b = bench('B');
+        let signal = b.net("TEST_OUT");
+        let peripheral = b.sim.add_driver(signal);
+        let set = |b: &mut Bench, drive: Drive| {
+            let time = b.clock.time_of_edge(b.cycle);
+            b.sim.nets_mut().drive(peripheral, drive, time);
+            b.poll();
+        };
+        b.write(reg::PUPDR, Size::Word, 1 << 2).unwrap(); // PB1 pulled up
+        b.alternate(1, 5);
+        set(&mut b, Drive::Low);
+        assert_eq!(b.level(1), Level::Low);
+        set(&mut b, Drive::High);
+        assert_eq!(b.level(1), Level::High);
+        set(&mut b, Drive::HighZ);
+        assert_eq!(b.port.driven[1], Drive::PullUp, "released: the pull");
+        set(&mut b, Drive::High);
+        b.write(reg::OTYPER, Size::Word, 1 << 1).unwrap();
+        assert_eq!(b.port.driven[1], Drive::PullUp, "open-drain high: the pull");
+        set(&mut b, Drive::Low);
+        assert_eq!(b.port.driven[1], Drive::Low);
+        b.alternate(1, 4);
+        assert_eq!(b.port.driven[1], Drive::PullUp, "another function: only the pull");
+        assert!(b.port.routes.iter().all(|route| route.pin != 1 || route.af == 5));
+    }
+
+    /// An input signal follows its pin while the pin is in
+    /// alternate-function mode with that function, and is undriven
+    /// otherwise.
+    #[test]
+    fn an_alternate_function_input_follows_its_pin() {
+        let mut b = bench('B');
+        let signal = b.net("TEST_IN");
+        let outside = b.sim.add_driver(b.port.nets[2]);
+        let set = |b: &mut Bench, drive: Drive| {
+            let time = b.clock.time_of_edge(b.cycle);
+            b.sim.nets_mut().drive(outside, drive, time);
+            b.poll();
+        };
+        set(&mut b, Drive::Low);
+        assert_eq!(b.sim.nets().level(signal), Level::Floating, "analog: not connected");
+        b.alternate(2, 5);
+        assert_eq!(b.sim.nets().level(signal), Level::Low);
+        set(&mut b, Drive::High);
+        assert_eq!(b.sim.nets().level(signal), Level::High);
+        b.output(2);
+        assert_eq!(b.sim.nets().level(signal), Level::Floating, "output mode: not connected");
+    }
+
+    #[test]
+    fn a_port_only_takes_its_own_routes() {
+        let b = bench('B');
+        assert_eq!(b.port.routes.len(), 2);
     }
 
     #[test]

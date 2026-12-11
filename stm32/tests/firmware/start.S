@@ -17,9 +17,39 @@
     .word 0, 0
     .word PendSV_Handler
     .word SysTick_Handler
-    .rept 32
-    .word default_handler
-    .endr
+    @ IRQ 0 to 31, RM0490 table 56.
+    .word WWDG_IRQHandler
+    .word default_handler  @ IRQ 1: nothing on the C031
+    .word RTC_IRQHandler
+    .word FLASH_IRQHandler
+    .word RCC_IRQHandler
+    .word EXTI0_1_IRQHandler
+    .word EXTI2_3_IRQHandler
+    .word EXTI4_15_IRQHandler
+    .word default_handler  @ IRQ 8: nothing on the C031
+    .word DMA1_Channel1_IRQHandler
+    .word DMA1_Channel2_3_IRQHandler
+    .word DMA1_Channel4_5_IRQHandler
+    .word ADC_IRQHandler
+    .word TIM1_BRK_UP_TRG_COM_IRQHandler
+    .word TIM1_CC_IRQHandler
+    .word default_handler  @ IRQ 15: nothing on the C031
+    .word TIM3_IRQHandler
+    .word default_handler  @ IRQ 17: nothing on the C031
+    .word default_handler  @ IRQ 18: nothing on the C031
+    .word TIM14_IRQHandler
+    .word default_handler  @ IRQ 20: nothing on the C031
+    .word TIM16_IRQHandler
+    .word TIM17_IRQHandler
+    .word I2C1_IRQHandler
+    .word default_handler  @ IRQ 24: nothing on the C031
+    .word SPI1_IRQHandler
+    .word default_handler  @ IRQ 26: nothing on the C031
+    .word USART1_IRQHandler
+    .word USART2_IRQHandler
+    .word default_handler  @ IRQ 29: nothing on the C031
+    .word default_handler  @ IRQ 30: nothing on the C031
+    .word default_handler  @ IRQ 31: nothing on the C031
 
     .macro handler name
     .weak \name
@@ -30,6 +60,27 @@
     handler SVC_Handler
     handler PendSV_Handler
     handler SysTick_Handler
+    handler WWDG_IRQHandler
+    handler RTC_IRQHandler
+    handler FLASH_IRQHandler
+    handler RCC_IRQHandler
+    handler EXTI0_1_IRQHandler
+    handler EXTI2_3_IRQHandler
+    handler EXTI4_15_IRQHandler
+    handler DMA1_Channel1_IRQHandler
+    handler DMA1_Channel2_3_IRQHandler
+    handler DMA1_Channel4_5_IRQHandler
+    handler ADC_IRQHandler
+    handler TIM1_BRK_UP_TRG_COM_IRQHandler
+    handler TIM1_CC_IRQHandler
+    handler TIM3_IRQHandler
+    handler TIM14_IRQHandler
+    handler TIM16_IRQHandler
+    handler TIM17_IRQHandler
+    handler I2C1_IRQHandler
+    handler SPI1_IRQHandler
+    handler USART1_IRQHandler
+    handler USART2_IRQHandler
 
     .text
     .thumb_func

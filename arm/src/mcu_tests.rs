@@ -220,3 +220,15 @@ fn a_peripheral_interrupt_wakes_a_sleeping_core() {
     // The flag goes up at 104 and the request shows from 105.
     assert_eq!((mcu.cpu.pc, mcu.cycles()), (h[0], 105 + 15));
 }
+
+/// A debugger's access happens at the core's cycle, after everything due
+/// by then, also when the core has run past where the simulation stopped.
+#[test]
+fn a_debug_access_sees_what_is_due_at_the_cores_cycle() {
+    // STR (start the timer at edge 2); then NOP; NOP; B back to the NOPs.
+    let (mut mcu, _, _) = chip(&[STR_R1_R0, NOP, NOP, 0xE7FC], &[]);
+    (mcu.cpu.r[0], mcu.cpu.r[1]) = (TIMER, 1);
+    assert_eq!(mcu.run_until(Time::from_us(101)), Ok(Stop::Deadline));
+    assert_eq!(mcu.cycles(), 102, "the branch from 100 ends past the deadline");
+    assert_eq!(mcu.read(TIMER, Size::Word), Ok(1), "the flag went up at 102");
+}

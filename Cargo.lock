@@ -40,5 +40,6 @@ version = "0.1.0"
 dependencies = [
  "microsim-arm",
  "microsim-core",
+ "microsim-devices",
  "microsim-loader",
 ]

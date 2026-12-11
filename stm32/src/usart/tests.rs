@@ -1,0 +1,485 @@
+//! USART tests, on a whole STM32C031 whose core sleeps while the test
+//! reads and writes registers at chosen cycles, as a debugger would.
+//!
+//! USART2 runs at BRR = 16, the smallest allowed: 16 cycles per bit, one
+//! cycle per sample. It sends on PA2 and receives on PA3 (AF1). Expected
+//! cycle numbers are worked out by hand from the timing model in
+//! `usart.rs`. A frame sent from cycle 1000 is first seen low at 1001,
+//! which is sample 1 of its start bit.
+
+use microsim_arm::mcu::Standalone;
+use microsim_core::Fault;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::Stop;
+use microsim_loader::Segment;
+
+use super::*;
+use crate::c0::STM32C031;
+
+const USART1: u32 = 0x4001_3800;
+const USART2: u32 = 0x4000_4400;
+const BIT: u64 = 16;
+const IRQ_USART2: u32 = 28;
+
+struct Bench {
+    mcu: Standalone,
+    /// PA2, USART2_TX.
+    tx: NetId,
+    /// A sender outside the chip, on PA3 (USART2_RX).
+    sender: DriverId,
+    usart: u32,
+}
+
+/// A C031 sleeping in a WFI loop, with GPIOA, USART1 and USART2 clocked,
+/// PA2/PA3 on USART2 and PA9/PA10 on USART1. The sender holds PA3 and
+/// PA10 high.
+fn bench() -> Bench {
+    let mut mcu = crate::standalone(&STM32C031);
+    let mut image = vec![];
+    image.extend(0x2000_1000u32.to_le_bytes());
+    image.extend(0x0800_0009u32.to_le_bytes());
+    image.extend([0x30, 0xBF, 0xFD, 0xE7]); // WFI; B back to it
+    mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
+    let w = |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
+    w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
+    w(&mut mcu, 0x4002_103C, 1 << 17); // APBENR1: USART2
+    w(&mut mcu, 0x4002_1040, 1 << 14); // APBENR2: USART1
+    // PA2, PA3, PA9, PA10: AF1, alternate-function mode.
+    w(&mut mcu, 0x5000_0020, 0x0000_1100);
+    w(&mut mcu, 0x5000_0024, 0x0000_0110);
+    let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
+    let moder = (moder & !(0xF << 4) & !(0xF << 18)) | 0xA << 4 | 0xA << 18;
+    w(&mut mcu, 0x5000_0000, moder);
+    let tx = mcu.pin("PA2").unwrap();
+    let pa3 = mcu.pin("PA3").unwrap();
+    let sender = mcu.nets_mut().add_driver(pa3);
+    mcu.drive(sender, Drive::High);
+    let pa10 = mcu.pin("PA10").unwrap();
+    let other = mcu.nets_mut().add_driver(pa10);
+    mcu.drive(other, Drive::High);
+    Bench { mcu, tx, sender, usart: USART2 }
+}
+
+impl Bench {
+    /// Let the chip run up to `cycle`.
+    fn at(&mut self, cycle: u64) -> &mut Self {
+        let time = self.mcu.time_of_cycle(cycle);
+        assert_eq!(self.mcu.run_to(time), Ok(Stop::Deadline));
+        assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
+        self
+    }
+
+    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+        self.mcu.write(self.usart + offset, Size::Word, value)
+    }
+
+    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+        self.write(offset, value).unwrap();
+        self
+    }
+
+    fn read(&mut self, offset: u32) -> u32 {
+        self.mcu.read(self.usart + offset, Size::Word).unwrap()
+    }
+
+    fn isr(&mut self) -> u32 {
+        self.read(reg::ISR)
+    }
+
+    /// Whether USART2's interrupt is requested at `cycle`.
+    fn requested(&self, cycle: u64) -> bool {
+        self.mcu.chip.io.interrupts(cycle) >> IRQ_USART2 & 1 != 0
+    }
+
+    /// The changes on a net after reset, in cycles.
+    fn history(&self, net: NetId) -> Vec<(u64, Level)> {
+        let clock = self.mcu.chip.clock();
+        self.mcu.nets().history(net).iter().skip(1).map(|&(time, level)| (clock.edge_at_or_after(time), level)).collect()
+    }
+
+    /// The changes on PA2.
+    fn tx_history(&self) -> Vec<(u64, Level)> {
+        self.history(self.tx)
+    }
+
+    /// Put a frame on PA3 starting at `start`, `bit` cycles per bit. With
+    /// `stop` false the line stays low through the stop bit, and goes high
+    /// a bit later.
+    fn send(&mut self, start: u64, byte: u8, stop: bool, bit: u64) {
+        let at = |mcu: &Standalone, cycle: u64| mcu.time_of_cycle(cycle);
+        let mut levels = vec![(start, false)];
+        levels.extend((0..8).map(|index| (start + (index + 1) * bit, byte >> index & 1 != 0)));
+        levels.push((start + 9 * bit, stop));
+        if !stop {
+            levels.push((start + 10 * bit, true));
+        }
+        for (cycle, high) in levels {
+            let time = at(&self.mcu, cycle);
+            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+        }
+    }
+
+    /// A short pulse of the opposite level on PA3 at `cycle`.
+    fn glitch(&mut self, cycle: u64, cycles: u64, low: bool) {
+        let (during, after) = if low { (Drive::Low, Drive::High) } else { (Drive::High, Drive::Low) };
+        let (from, to) = (self.mcu.time_of_cycle(cycle), self.mcu.time_of_cycle(cycle + cycles));
+        self.mcu.schedule_drive(self.sender, during, from);
+        self.mcu.schedule_drive(self.sender, after, to);
+    }
+
+    /// BRR = 16, then UE with `cr1`, at `cycle`.
+    fn enable(&mut self, cycle: u64, cr1: u32) -> &mut Self {
+        self.at(cycle).set(reg::BRR, 16).set(reg::CR1, UE | cr1)
+    }
+}
+
+/// The edges of a frame sent with its start bit at `start`.
+fn frame(start: u64, byte: u8, bit: u64) -> Vec<(u64, Level)> {
+    let mut edges = vec![(start, Level::Low)];
+    let mut level = Level::Low;
+    for index in 0..8 {
+        let next = if byte >> index & 1 != 0 { Level::High } else { Level::Low };
+        if next != level {
+            edges.push((start + (index + 1) * bit, next));
+            level = next;
+        }
+    }
+    if level != Level::High {
+        edges.push((start + 9 * bit, Level::High));
+    }
+    edges
+}
+
+// ---- transmitter ----
+
+/// RM0490 section 26.5.5: setting TE sends an idle frame first. A byte
+/// written meanwhile waits in TDR, with TXE clear, and goes out after it.
+#[test]
+fn enabling_the_transmitter_sends_an_idle_frame_first() {
+    let mut b = bench();
+    b.enable(100, TE);
+    assert_eq!(b.isr() & (TXE | TC | TEACK), TXE | TC | TEACK, "reset values, and TE taken into account");
+    b.at(101).set(reg::TDR, 0x55);
+    assert_eq!(b.isr() & (TXE | TC), 0, "waiting behind the idle frame");
+    // The idle frame is ten bits of high: 100 to 260.
+    b.at(259);
+    assert_eq!(b.isr() & TXE, 0);
+    b.at(260);
+    assert_eq!(b.isr() & (TXE | TC), TXE, "the byte has moved to the shift register");
+    b.at(419);
+    assert_eq!(b.isr() & TC, 0);
+    b.at(420);
+    assert_eq!(b.isr() & TC, TC, "the stop bit has ended");
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(260, 0x55, BIT));
+    assert_eq!(b.tx_history(), expected);
+}
+
+/// The idle frame is not a frame containing data: it leaves TC alone.
+#[test]
+fn the_idle_frame_does_not_set_tc() {
+    let mut b = bench();
+    b.enable(100, TE).set(reg::ICR, TC);
+    b.at(400);
+    assert_eq!(b.isr() & (TXE | TC), TXE);
+}
+
+/// A byte written while nothing is being sent goes straight into the shift
+/// register: it starts at the write and TXE stays set. The next one waits
+/// for the end of the frame.
+#[test]
+fn a_byte_written_while_idle_starts_at_once() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.at(300).set(reg::TDR, u32::from(b'A'));
+    assert_eq!(b.isr() & (TXE | TC), TXE);
+    b.at(301).set(reg::TDR, u32::from(b'B'));
+    assert_eq!(b.isr() & TXE, 0);
+    b.at(460);
+    assert_eq!(b.isr() & (TXE | TC), TXE);
+    b.at(620);
+    assert_eq!(b.isr() & TC, TC);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(300, b'A', BIT));
+    expected.extend(frame(460, b'B', BIT));
+    // 'A' ends high and 'B' starts low at 460: one change.
+    assert_eq!(b.tx_history(), expected);
+}
+
+#[test]
+fn two_stop_bits_make_frames_eleven_bits_long() {
+    let mut b = bench();
+    b.at(100).set(reg::CR2, 0b10 << 12).set(reg::BRR, 16).set(reg::CR1, UE | TE);
+    b.at(300).set(reg::TDR, 0x00).set(reg::TDR, 0x00);
+    b.at(700);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(300, 0x00, BIT));
+    expected.extend(frame(300 + 11 * BIT, 0x00, BIT));
+    assert_eq!(b.tx_history(), expected);
+}
+
+/// TXE and TC request the interrupt from the edge after they are set,
+/// while their enables are set.
+#[test]
+fn txe_and_tc_request_the_interrupt() {
+    let mut b = bench();
+    b.enable(100, TE | TXEIE);
+    assert!(b.requested(101), "TXE has been set since reset");
+    b.at(300).set(reg::TDR, 1).set(reg::TDR, 2);
+    assert!(!b.requested(301), "TDR full");
+    b.at(460);
+    assert!(!b.requested(460) && b.requested(461), "from the edge after TXE is set");
+    b.set(reg::CR1, UE | TE | TCIE);
+    assert!(!b.requested(461));
+    b.at(620);
+    assert!(!b.requested(620) && b.requested(621));
+    b.set(reg::ICR, TC);
+    assert!(!b.requested(621));
+    assert_eq!(b.isr() & TC, 0);
+}
+
+/// Disabling the transmitter hands PA2 back to the port: in AF mode, with
+/// no pull, it floats. TC is set at once.
+#[test]
+fn disabling_the_transmitter_releases_the_pin() {
+    let mut b = bench();
+    b.enable(100, TE);
+    b.at(300).set(reg::TDR, 7);
+    b.at(460).set(reg::ICR, TC);
+    assert_eq!(b.isr() & TC, 0);
+    b.at(500).set(reg::CR1, UE);
+    assert_eq!(b.isr() & (TC | TEACK), TC);
+    assert_eq!(b.tx_history().last(), Some(&(500, Level::Floating)));
+}
+
+#[test]
+fn the_transmitter_cannot_be_disabled_while_it_sends() {
+    let mut b = bench();
+    b.enable(100, TE);
+    assert!(b.at(200).write(reg::CR1, UE).is_err(), "during the idle frame");
+    b.at(300).set(reg::TDR, 7);
+    assert!(b.at(310).write(reg::CR1, 0).is_err(), "during a frame");
+    assert_eq!(b.at(460).write(reg::CR1, 0), Ok(()));
+}
+
+// ---- receiver ----
+
+/// A frame is read from samples 8, 9 and 10 of each bit, counted from the
+/// first low sample, and delivered at sample 10 of the stop bit:
+/// 1001 + 9 * 16 + 9.
+#[test]
+fn a_frame_is_received_and_delivered_at_its_stop_bit() {
+    let mut b = bench();
+    b.enable(100, RE | RXNEIE);
+    assert_eq!(b.isr() & (REACK | BUSY), 0, "USART2 has the basic feature set: no REACK");
+    b.send(1000, 0xA3, true, BIT);
+    b.at(1009);
+    assert_eq!(b.isr() & BUSY, 0, "sample 10 of the start bit is at 1010");
+    b.at(1010);
+    assert_eq!(b.isr() & BUSY, BUSY, "the start bit has been confirmed");
+    b.at(1153);
+    assert_eq!(b.isr() & RXNE, 0);
+    b.at(1154);
+    assert_eq!(b.isr() & (RXNE | BUSY | FE | NE | ORE), RXNE);
+    assert!(!b.requested(1154) && b.requested(1155));
+    assert_eq!(b.read(reg::RDR), 0xA3);
+    assert_eq!(b.isr() & RXNE, 0, "reading RDR clears RXNE");
+    assert!(!b.requested(1155));
+}
+
+/// RM0490 section 26.5.6: with two stop bits, "the RXNE flag is set at
+/// the end of the first stop bit": 1001 + 10 * 16.
+#[test]
+fn with_two_stop_bits_a_frame_is_delivered_at_the_end_of_the_first() {
+    let mut b = bench();
+    b.at(100).set(reg::CR2, 0b10 << 12);
+    b.enable(100, RE);
+    b.send(1000, 0x96, true, BIT);
+    b.at(1160);
+    assert_eq!(b.isr() & RXNE, 0);
+    b.at(1161);
+    assert_eq!(b.isr() & (RXNE | FE), RXNE);
+    assert_eq!(b.read(reg::RDR), 0x96);
+}
+
+/// A byte that arrives while RXNE is still set is lost, and sets ORE; RDR
+/// keeps the earlier one. ORE requests the interrupt with RXNEIE.
+#[test]
+fn a_byte_arriving_before_the_last_is_read_overruns() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.send(1000, 0x11, true, BIT);
+    b.send(1000 + 10 * BIT, 0x22, true, BIT);
+    b.at(1153 + 10 * BIT);
+    assert_eq!(b.isr() & (RXNE | ORE), RXNE);
+    b.at(1154 + 10 * BIT);
+    assert_eq!(b.isr() & (RXNE | ORE), RXNE | ORE);
+    assert_eq!(b.read(reg::RDR), 0x11);
+    b.set(reg::CR1, UE | RE | RXNEIE);
+    assert!(b.requested(1155 + 10 * BIT), "ORE with RXNEIE");
+    b.set(reg::ICR, ORE);
+    assert_eq!(b.isr() & ORE, 0);
+    assert!(!b.requested(1155 + 10 * BIT));
+}
+
+/// A stop bit that votes low is a framing error. FE requests the
+/// interrupt with EIE, and RXFRQ throws the byte away.
+#[test]
+fn a_missing_stop_bit_is_a_framing_error() {
+    let mut b = bench();
+    b.enable(100, RE).set(reg::CR3, EIE);
+    b.send(1000, 0x5A, false, BIT);
+    b.at(1154);
+    assert_eq!(b.isr() & (RXNE | FE), RXNE | FE);
+    assert!(b.requested(1155));
+    b.set(reg::RQR, 1 << 3);
+    assert_eq!(b.isr() & (RXNE | FE), FE);
+    b.set(reg::ICR, FE);
+    assert_eq!(b.isr() & FE, 0);
+    assert!(!b.requested(1155));
+    // The line went high again at 1160; the next frame is received.
+    b.send(1200, 0x5A, true, BIT);
+    b.at(1354);
+    assert_eq!(b.isr() & (RXNE | FE), RXNE);
+}
+
+/// A low pulse too short to be a start bit is ignored (fewer than two of
+/// samples 3, 5 and 7 are low), and the receiver looks for the next one.
+#[test]
+fn a_glitch_is_not_a_start_bit() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.glitch(1000, 3, true);
+    b.at(1500);
+    assert_eq!(b.isr() & (RXNE | NE | BUSY), 0);
+    b.send(1600, 0x42, true, BIT);
+    b.at(1754);
+    assert_eq!(b.isr() & (RXNE | NE), RXNE);
+    assert_eq!(b.read(reg::RDR), 0x42);
+}
+
+/// The start bit is checked twice (RM0490 figure 256): at least two of
+/// samples 3, 5 and 7 low, and two of 8, 9 and 10. Here 3, 5 and 7 see the
+/// line high again, so it is not a start bit, even though 8, 9 and 10 see
+/// it low; the fall at 1007 happened during the check, so it does not
+/// start one either. With only sample 5 high, the start bit is good and
+/// NE is set.
+#[test]
+fn the_start_bit_is_checked_twice() {
+    let mut b = bench();
+    b.enable(100, RE);
+    // Low from 1000, high from 1002 to 1007, low until 1200.
+    b.glitch(1000, 2, true);
+    b.glitch(1007, 193, true);
+    b.at(1400);
+    assert_eq!(b.isr() & (RXNE | FE | BUSY), 0);
+    // A frame from 2000, sample 1 at 2001: sample 5 is at 2005 and sees a
+    // pulse from 2004 to 2005.
+    b.send(2000, 0x3C, true, BIT);
+    b.glitch(2004, 1, false);
+    b.at(2154);
+    assert_eq!(b.isr() & (RXNE | NE | FE), RXNE | NE);
+    assert_eq!(b.read(reg::RDR), 0x3C);
+}
+
+/// One of a bit's three samples out of step: the majority wins, and NE is
+/// set with RXNE.
+#[test]
+fn a_disagreeing_sample_is_noise() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.send(1000, 0x00, true, BIT);
+    // Bit 3 is data bit 2, low; its samples 8, 9 and 10 are at 1056, 1057
+    // and 1058. The pulse is high from 1057 to 1058, which only the sample
+    // at 1058 sees.
+    b.glitch(1057, 1, false);
+    b.at(1154);
+    assert_eq!(b.isr() & (RXNE | NE), RXNE | NE);
+    assert_eq!(b.read(reg::RDR), 0x00);
+    b.set(reg::ICR, NE);
+    assert_eq!(b.isr() & NE, 0);
+}
+
+/// The sample points move by a fraction of a cycle each: with BRR = 104,
+/// a sample is 6.5 cycles. A sender 2 % slow is still read correctly.
+#[test]
+fn a_fractional_sample_period_tolerates_a_slow_sender() {
+    let mut b = bench();
+    b.at(100).set(reg::BRR, 104).set(reg::CR1, UE | RE);
+    b.send(1000, 0xC5, true, 106);
+    b.at(1001 + (16 * 9 + 9) * 104 / 16);
+    assert_eq!(b.isr() & (RXNE | NE | FE), RXNE);
+    assert_eq!(b.read(reg::RDR), 0xC5);
+}
+
+/// Clearing RE in the middle of a frame drops it. (0x00 has no falling
+/// edge after its start bit for the receiver to take as a new one.)
+#[test]
+fn disabling_the_receiver_drops_the_frame_in_progress() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.send(1000, 0x00, true, BIT);
+    b.at(1050).set(reg::CR1, UE);
+    b.at(1060).set(reg::CR1, UE | RE);
+    b.at(1500);
+    assert_eq!(b.isr() & (RXNE | BUSY), 0);
+}
+
+/// Clearing UE resets the flags to their reset values.
+#[test]
+fn clearing_ue_resets_the_flags() {
+    let mut b = bench();
+    b.enable(100, RE).set(reg::CR3, EIE);
+    b.send(1000, 0x5A, false, BIT);
+    b.at(1200);
+    assert_eq!(b.isr() & (RXNE | FE), RXNE | FE);
+    b.set(reg::CR1, 0);
+    assert_eq!(b.isr(), TXE | TC);
+}
+
+// ---- the full feature set ----
+
+/// USART1 has the prescaler and REACK. PRESC = 1 divides by 2: 32 cycles
+/// per bit at BRR = 16.
+#[test]
+fn usart1_has_a_prescaler_and_reack() {
+    let mut b = bench();
+    b.usart = USART1;
+    b.at(100).set(reg::PRESC, 1).set(reg::BRR, 16).set(reg::CR1, UE | TE | RE);
+    assert_eq!(b.isr() & (TEACK | REACK), TEACK | REACK);
+    // The idle frame takes 10 * 32 cycles, to 420.
+    b.at(500).set(reg::TDR, 0x0F);
+    b.at(1000);
+    let pa9 = b.mcu.pin("PA9").unwrap();
+    // 0x0F: four high bits from 532, four low from 660, stop at 788.
+    assert_eq!(b.history(pa9), [(100, Level::High), (500, Level::Low), (532, Level::High), (660, Level::Low), (788, Level::High)]);
+}
+
+// ---- what is refused ----
+
+#[test]
+fn unmodelled_settings_and_misuse_are_faults() {
+    let mut b = bench();
+    b.at(100);
+    let refused = |b: &mut Bench, offset: u32, value: u32| b.write(offset, value).is_err();
+    assert!(refused(&mut b, reg::CR1, 1 << 29), "FIFOs");
+    assert!(refused(&mut b, reg::CR1, 1 << 15), "oversampling by 8");
+    assert!(refused(&mut b, reg::CR1, 1 << 10), "parity");
+    assert!(refused(&mut b, reg::CR1, 1 << 12), "9-bit words");
+    assert!(refused(&mut b, reg::CR1, 1 << 4), "idle-line interrupt");
+    assert!(refused(&mut b, reg::CR1, UE | TE), "BRR is 0, below 16");
+    assert!(refused(&mut b, reg::CR3, 1 << 7), "DMA");
+    assert!(refused(&mut b, reg::CR2, 0b01 << 12), "half a stop bit");
+    assert!(refused(&mut b, reg::RQR, 1 << 1), "break");
+    assert!(refused(&mut b, reg::PRESC, 1), "USART2 has no prescaler");
+    assert!(refused(&mut b, reg::TDR, 1), "transmitter disabled");
+    b.set(reg::BRR, 16).set(reg::CR1, UE | TE);
+    assert!(refused(&mut b, reg::BRR, 17), "BRR while UE is set");
+    b.at(300).set(reg::TDR, 1).set(reg::TDR, 2);
+    assert!(refused(&mut b, reg::TDR, 3), "TDR while TXE is clear");
+    assert!(b.mcu.read(USART2, Size::Half).is_err(), "only word accesses");
+    assert!(b.mcu.write(USART2 + 0x30, Size::Word, 0).is_err(), "past the last register");
+    b.at(1000).set(reg::CR1, 0);
+    b.mcu.write(0x4002_103C, Size::Word, 0).unwrap();
+    assert!(b.mcu.read(USART2, Size::Word).is_err(), "clock disabled");
+}

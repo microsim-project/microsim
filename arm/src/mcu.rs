@@ -540,6 +540,52 @@ impl Standalone {
     pub fn run_until(&mut self, deadline: Time) -> Result<Stop, Fault> {
         self.sim.run_until(deadline)
     }
+
+    /// Run until the given time, even if the chip has nothing to do on the
+    /// way: then it sleeps until that time.
+    pub fn run_to(&mut self, deadline: Time) -> Result<Stop, Fault> {
+        self.sim.run_to(deadline)
+    }
+
+    /// Read from the bus at the core's current cycle, as a debugger's
+    /// access port does while the core runs.
+    pub fn read(&mut self, addr: u32, size: Size) -> Result<u32, Fault> {
+        self.debug_access(IoAccess::Read(addr, size))
+    }
+
+    /// Write to the bus at the core's current cycle, as a debugger's access
+    /// port does while the core runs. A peripheral sees the write at that
+    /// cycle's edge.
+    pub fn write(&mut self, addr: u32, size: Size, value: u32) -> Result<(), Fault> {
+        self.debug_access(IoAccess::Write(addr, size, value)).map(|_| ())
+    }
+
+    fn debug_access(&mut self, access: IoAccess) -> Result<u32, Fault> {
+        let me = self.id.device();
+        self.sim.with_device(self.id, |mcu, sim| {
+            match access {
+                IoAccess::Read(addr, size) => {
+                    if let Some(value) = mcu.chip.mem.peek(addr, size) {
+                        return Ok(value);
+                    }
+                }
+                IoAccess::Write(addr, size, value) => {
+                    if let Some(result) = mcu.chip.mem.store(addr, size, value) {
+                        return result.map(|()| 0);
+                    }
+                }
+            }
+            let cycle = mcu.cpu.now();
+            let time = mcu.chip.clock.time_of_edge(cycle);
+            sim.settle(time, Some((me, &mut mcu.chip)))?;
+            let result = mcu.chip.access(sim, me, cycle, access)?;
+            sim.settle(time, Some((me, &mut mcu.chip)))?;
+            // The core may have something to do now: polling it lets it
+            // look.
+            sim.set_wake(me, Some(time));
+            Ok(result)
+        })
+    }
 }
 
 impl Deref for Standalone {

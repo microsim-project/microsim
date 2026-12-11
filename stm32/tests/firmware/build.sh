@@ -10,3 +10,6 @@ LINK="-nostartfiles -nostdlib -T c031.ld"
 # PA5 blinking from SysTick, counting the core clock and the reference.
 $CC $LINK -o blink.elf start.S blink.c
 $CC $LINK -DREFERENCE -o blink-reference.elf start.S blink.c
+
+# USART2 echoing in upper case, from interrupts.
+$CC $LINK -o echo.elf start.S echo.c
