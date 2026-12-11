@@ -95,16 +95,25 @@ pub enum Stop {
 pub struct Machine {
     pub cpu: Cpu,
     pub mem: Memory,
-    /// CPU cycles since reset.
-    pub cycles: u64,
 }
 
 impl Machine {
-    /// A machine with the fast multiplier, as ST builds the core.
+    /// A machine with the fast multiplier, as ST builds the core, that
+    /// stops on a HardFault: test programs have no vector table beyond the
+    /// reset vector.
     // TODO: confirm in ST's documentation which multiplier the STM32C0
     // has; the Cortex-M0+ comes with either.
     pub fn new() -> Self {
-        Machine { cpu: Cpu::new(Config { multiply_cycles: 1 }), mem: Memory::new(), cycles: 0 }
+        Self::with_config(Config { stop_on_hard_fault: true, ..Config::cortex_m0plus() })
+    }
+
+    pub fn with_config(config: Config) -> Self {
+        Machine { cpu: Cpu::new(config), mem: Memory::new() }
+    }
+
+    /// CPU cycles since reset.
+    pub fn cycles(&self) -> u64 {
+        self.cpu.now()
     }
 
     /// Put a firmware image into flash. Segments for RAM are refused: a
@@ -127,25 +136,28 @@ impl Machine {
 
     /// Reset the core from the vector table.
     pub fn reset(&mut self) -> Result<(), Fault> {
-        self.cycles = 0;
         self.cpu.reset(&mut self.mem)
     }
 
-    /// Execute one instruction.
-    pub fn step(&mut self) -> Result<(), Fault> {
-        self.cycles += u64::from(self.cpu.step(&mut self.mem)?);
-        Ok(())
+    /// Execute one instruction or take one exception. Returns the cycles
+    /// that took: 0 if the core is asleep.
+    pub fn step(&mut self) -> Result<u32, Fault> {
+        self.cpu.step(&mut self.mem)
     }
 
-    /// Run until the program halts or `max_instructions` have run.
-    pub fn run(&mut self, max_instructions: u64) -> Result<Stop, Fault> {
-        for _ in 0..max_instructions {
+    /// Run until the program halts or `max_steps` instructions and
+    /// exceptions have run. A sleeping core sleeps until SysTick wakes it.
+    pub fn run(&mut self, max_steps: u64) -> Result<Stop, Fault> {
+        for _ in 0..max_steps {
             let at = self.cpu.pc;
-            self.step()?;
-            if self.cpu.sleeping {
-                return Ok(Stop::Asleep);
+            if self.step()? == 0 {
+                match self.cpu.next_event() {
+                    Some(cycle) => self.cpu.idle_until(cycle),
+                    None => return Ok(Stop::Asleep),
+                }
+                continue;
             }
-            if self.cpu.pc == at {
+            if self.cpu.pc == at && !self.cpu.sleeping() {
                 return Ok(Stop::Halted);
             }
         }

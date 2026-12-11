@@ -1,20 +1,43 @@
-//! The Cortex-M0+ core: ARMv6-M, the Thumb instruction set.
+//! The Cortex-M0+ core: ARMv6-M, the Thumb instruction set, and its
+//! exception model.
 //!
 //! Instruction semantics follow the ARMv6-M Architecture Reference Manual
 //! (DDI 0419). Cycle counts follow the Cortex-M0+ Technical Reference
 //! Manual (DDI 0484), with no wait states: the bus adds those, once it can.
 //!
 //! What the architecture calls UNPREDICTABLE is a fault here, not a guess.
-//!
+//! What it turns into a HardFault (an unaligned access, an undefined
+//! instruction, a branch without the Thumb bit) runs the HardFault handler,
+//! unless the core is configured to stop instead.
+//
 // TODO: measure on hardware: in which cycle of a multi-cycle instruction
 // each data access happens. The model puts the access of a 2-cycle load or
 // store in its second cycle, and the n-th access of LDM, STM, PUSH and POP
 // in cycle n.
+//
+// TODO: late arrival. A more urgent interrupt that becomes pending while
+// the core stacks for another one should get the vector instead. The
+// model decides at the instruction boundary, so the more urgent interrupt
+// preempts the other's handler before its first instruction instead: the
+// same handlers in the same order, but one more stack frame and more
+// cycles.
 
 use super::{Bus, Fault, Size};
+use crate::scs::{self, Scs, exception};
 
 /// CPU cycles taken by an instruction.
 pub type Cycles = u32;
+
+/// From the last instruction boundary to the first instruction of the
+/// handler. Cortex-M0+ TRM, with no wait states.
+const ENTRY_CYCLES: Cycles = 15;
+/// The instruction that returns from an exception, including unstacking.
+// TODO: measure on hardware. 13 is from Microchip's SAM D21 documentation,
+// not from ARM; so is 6 for tail-chaining.
+const RETURN_CYCLES: Cycles = 13;
+/// From the returning instruction to the first instruction of the next
+/// handler, when the core goes straight there.
+const TAIL_CHAIN_CYCLES: Cycles = 6;
 
 /// The bit positions of the condition flags in APSR.
 pub mod flag {
@@ -24,11 +47,47 @@ pub mod flag {
     pub const V: u32 = 28;
 }
 
-/// Options a chip vendor chooses when it builds a Cortex-M0+.
+/// Options a chip vendor chooses when it builds a Cortex-M0+, and how the
+/// emulator should treat it.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     /// Cycles for MULS: 1 with the fast multiplier, 32 with the small one.
     pub multiply_cycles: Cycles,
+    /// External interrupts, at most 32.
+    pub irq_count: u32,
+    /// Implemented bits of each priority: 2 on the Cortex-M0+.
+    pub priority_bits: u32,
+    /// Whether VTOR exists. Without it, the vector table is at 0.
+    pub vtor: bool,
+    pub cpuid: u32,
+    /// SysTick's reference clock, as a divider of the core clock. `None`
+    /// if the chip has none, so SysTick always counts the core clock.
+    pub systick_divider: Option<u32>,
+    /// What SYST_CALIB reads as.
+    pub systick_calib: u32,
+    /// Stop the run with [`Fault::HardFault`] instead of running the
+    /// HardFault handler. For machines without a vector table, and for
+    /// finding the cause of a HardFault.
+    pub stop_on_hard_fault: bool,
+}
+
+impl Config {
+    /// A Cortex-M0+ r0p1 with every option at its most common setting:
+    /// the fast multiplier, 32 interrupts, VTOR, no SysTick reference
+    /// clock.
+    pub fn cortex_m0plus() -> Config {
+        Config {
+            multiply_cycles: 1,
+            irq_count: 32,
+            priority_bits: 2,
+            vtor: true,
+            cpuid: 0x410C_C601,
+            systick_divider: None,
+            // NOREF: no reference clock. SKEW: no exact 10 ms value.
+            systick_calib: 0xC000_0000,
+            stop_on_hard_fault: false,
+        }
+    }
 }
 
 /// System registers for MRS and MSR.
@@ -51,6 +110,39 @@ const SP: usize = 13;
 const LR: usize = 14;
 const PC: usize = 15;
 
+/// The private peripheral bus: the core's own address range, which the
+/// chip's bus never sees.
+const PPB_FIRST: u32 = 0xE000_0000;
+const PPB_LAST: u32 = 0xE00F_FFFF;
+
+/// Why an instruction did not finish normally.
+enum Trap {
+    /// Stop the run.
+    Fault(Fault),
+    /// The architecture raises a HardFault.
+    HardFault(&'static str),
+    /// SVC: a supervisor call.
+    Svc,
+}
+
+impl From<Fault> for Trap {
+    fn from(fault: Fault) -> Trap {
+        Trap::Fault(fault)
+    }
+}
+
+type Exec = Result<Cycles, Trap>;
+
+/// How the core sleeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sleep {
+    /// WFI, or sleep-on-exit: until an exception would preempt, with
+    /// PRIMASK ignored.
+    Interrupt,
+    /// WFE: until an event, or an exception that preempts.
+    Event,
+}
+
 #[derive(Clone, Debug)]
 pub struct Cpu {
     /// r0 to r12.
@@ -64,18 +156,26 @@ pub struct Cpu {
     pub apsr: u32,
     /// The number of the exception being handled; 0 in Thread mode.
     pub ipsr: u32,
+    /// EPSR.T: clear after a branch to an address without bit 0, which
+    /// makes the next instruction raise a HardFault.
+    thumb: bool,
     pub primask: bool,
     /// CONTROL.SPSEL: Thread mode uses the process stack.
     spsel: bool,
     /// CONTROL.nPRIV: Thread mode is unprivileged.
     npriv: bool,
-    /// WFI or WFE stopped the core until something wakes it.
-    pub sleeping: bool,
+    sleep: Option<Sleep>,
     /// The event register of WFE and SEV.
     event: bool,
+    /// The System Control Space: NVIC, SysTick, System Control Block.
+    pub scs: Scs,
     config: Config,
+    /// Cycles since reset.
+    now: u64,
     /// The address of the instruction being executed.
     at: u32,
+    /// An instruction branched to an EXC_RETURN value.
+    exc_return: Option<u32>,
 }
 
 fn sign_extend(value: u32, bits: u32) -> u32 {
@@ -103,13 +203,17 @@ impl Cpu {
             psp: 0,
             apsr: 0,
             ipsr: 0,
+            thumb: true,
             primask: false,
             spsel: false,
             npriv: false,
-            sleeping: false,
+            sleep: None,
             event: false,
+            scs: Scs::new(config),
             config,
+            now: 0,
             at: 0,
+            exc_return: None,
         }
     }
 
@@ -120,11 +224,15 @@ impl Cpu {
         *self = Cpu::new(config);
         self.msp = bus.read(0, Size::Word, 0)? & !3;
         let entry = bus.read(4, Size::Word, 0)?;
-        if entry & 1 == 0 {
-            return Err(Fault::Unmodelled { what: "a HardFault (reset vector without the Thumb bit)" });
-        }
+        // Without bit 0, the first instruction raises a HardFault.
+        self.thumb = entry & 1 != 0;
         self.pc = entry & !1;
         Ok(())
+    }
+
+    /// Cycles since reset.
+    pub fn now(&self) -> u64 {
+        self.now
     }
 
     // ---- registers ----
@@ -145,6 +253,12 @@ impl Cpu {
     /// CONTROL: bit 0 nPRIV, bit 1 SPSEL.
     pub fn control(&self) -> u32 {
         u32::from(self.npriv) | u32::from(self.spsel) << 1
+    }
+
+    /// xPSR as it is stacked: the flags, the exception number and the T
+    /// bit.
+    pub fn xpsr(&self) -> u32 {
+        self.apsr | self.ipsr | u32::from(self.thumb) << 24
     }
 
     fn uses_psp(&self) -> bool {
@@ -225,47 +339,273 @@ impl Cpu {
         self.pc = addr & !1;
     }
 
-    /// BX, BLX and POP into PC: bit 0 must be set, as only Thumb exists.
-    fn bx_write_pc(&mut self, addr: u32) -> Result<(), Fault> {
+    /// BX, BLX and POP into PC. In Handler mode, an address starting with
+    /// 0xF returns from the exception. Bit 0 becomes the T bit: without it
+    /// the next instruction raises a HardFault.
+    fn bx_write_pc(&mut self, addr: u32) {
         if self.ipsr != 0 && addr >> 28 == 0xF {
-            return Err(Fault::Unmodelled { what: "exception return" });
+            self.exc_return = Some(addr);
+            return;
         }
-        if addr & 1 == 0 {
-            // The T bit clears, and the next instruction raises a HardFault.
-            return Err(Fault::Unmodelled { what: "a HardFault (branch to an address without the Thumb bit)" });
-        }
+        self.thumb = addr & 1 != 0;
         self.branch_to(addr);
-        Ok(())
     }
 
     // ---- memory ----
 
-    fn check_alignment(addr: u32, size: Size) -> Result<(), Fault> {
+    fn check_alignment(addr: u32, size: Size) -> Result<(), Trap> {
         if !addr.is_multiple_of(size.bytes()) {
-            return Err(Fault::Unmodelled { what: "a HardFault (unaligned access)" });
+            return Err(Trap::HardFault("an unaligned access"));
         }
         Ok(())
     }
 
-    fn load(&mut self, bus: &mut impl Bus, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Fault> {
-        Self::check_alignment(addr, size)?;
-        bus.read(addr, size, cycle)
+    /// Check an access to the core's own registers. Returns the offset
+    /// into the System Control Space.
+    fn ppb_access(&self, addr: u32, size: Size) -> Result<u32, Trap> {
+        if !self.privileged() {
+            return Err(Trap::HardFault("an unprivileged access to the System Control Space"));
+        }
+        if !(scs::BASE..=scs::LAST).contains(&addr) {
+            return Err(Fault::Unmodelled { what: "the private peripheral bus outside the System Control Space" }.into());
+        }
+        if size != Size::Word {
+            return Err(Fault::Unpredictable { pc: self.at, what: "a byte or halfword access to the System Control Space" }.into());
+        }
+        Ok(addr - scs::BASE)
     }
 
-    fn store(&mut self, bus: &mut impl Bus, addr: u32, size: Size, value: u32, cycle: Cycles) -> Result<(), Fault> {
+    fn load(&mut self, bus: &mut impl Bus, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Trap> {
         Self::check_alignment(addr, size)?;
-        bus.write(addr, size, value, cycle)
+        if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            let offset = self.ppb_access(addr, size)?;
+            return Ok(self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?);
+        }
+        Ok(bus.read(addr, size, cycle)?)
+    }
+
+    fn store(&mut self, bus: &mut impl Bus, addr: u32, size: Size, value: u32, cycle: Cycles) -> Result<(), Trap> {
+        Self::check_alignment(addr, size)?;
+        if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            let offset = self.ppb_access(addr, size)?;
+            let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
+            self.event |= requests.event;
+            if requests.reset {
+                return Err(Fault::Unmodelled { what: "a system reset request (AIRCR.SYSRESETREQ)" }.into());
+            }
+            return Ok(());
+        }
+        Ok(bus.write(addr, size, value, cycle)?)
+    }
+
+    // ---- exceptions ----
+
+    /// Stack the registers, and enter the handler for exception `number`.
+    /// `return_address` is where the interrupted code carries on.
+    /// ARMv6-M ARM B1.5.6, "Exception entry behavior".
+    fn take_exception(&mut self, bus: &mut impl Bus, number: u32, return_address: u32) -> Result<(), Fault> {
+        // The frame is 8-byte aligned; bit 9 of the stacked xPSR says
+        // whether a padding word was added. B1.5.7.
+        let sp = self.sp();
+        let padded = sp & 4 != 0;
+        let frame = sp.wrapping_sub(0x20) & !7;
+        let xpsr = self.xpsr() | u32::from(padded) << 9;
+        let words = [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
+        for (i, word) in words.into_iter().enumerate() {
+            bus.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles)?;
+        }
+        self.set_sp(frame);
+        self.lr = match (self.ipsr != 0, self.spsel) {
+            (true, _) => 0xFFFF_FFF1,
+            (false, false) => 0xFFFF_FFF9,
+            (false, true) => 0xFFFF_FFFD,
+        };
+        self.enter_handler(bus, number)
+    }
+
+    /// Switch to Handler mode and branch to the vector. The registers are
+    /// already stacked.
+    fn enter_handler(&mut self, bus: &mut impl Bus, number: u32) -> Result<(), Fault> {
+        self.ipsr = number;
+        self.spsel = false;
+        self.scs.activate(number);
+        self.event = true;
+        self.sleep = None;
+        let vector = bus.read(self.scs.vtor.wrapping_add(4 * number), Size::Word, 9)?;
+        // A vector without bit 0 makes the handler's first instruction
+        // raise a HardFault.
+        self.thumb = vector & 1 != 0;
+        self.branch_to(vector);
+        Ok(())
+    }
+
+    /// Return from the handler being run to what it interrupted, or go
+    /// straight to the next handler if one is waiting.
+    /// ARMv6-M ARM B1.5.8, "Exception return behavior".
+    fn exception_return(&mut self, bus: &mut impl Bus, exc_return: u32) -> Result<Cycles, Fault> {
+        let unpredictable = |what| Fault::Unpredictable { pc: self.at, what };
+        let (to_handler, use_psp) = match exc_return {
+            0xFFFF_FFF1 => (true, false),
+            0xFFFF_FFF9 => (false, false),
+            0xFFFF_FFFD => (false, true),
+            _ => return Err(unpredictable("an exception return with an invalid EXC_RETURN")),
+        };
+        let returning = self.ipsr;
+        let last = self.scs.active_count() == 1;
+        if to_handler == last {
+            return Err(unpredictable("an exception return whose EXC_RETURN does not match the active exceptions"));
+        }
+
+        // A line still high makes its interrupt pending again as the
+        // handler returns.
+        self.scs.deactivate(returning);
+        self.event |= self.scs.latch().event;
+
+        // Tail-chaining: the frame stays on the stack for the next handler.
+        if let Some(next) = self.scs.to_take(self.primask) {
+            self.lr = exc_return;
+            self.enter_handler(bus, next)?;
+            return Ok(TAIL_CHAIN_CYCLES);
+        }
+
+        let frame = if use_psp { self.psp } else { self.msp };
+        let mut words = [0; 8];
+        for (i, word) in words.iter_mut().enumerate() {
+            *word = bus.read(frame + 4 * i as u32, Size::Word, 1 + i as Cycles)?;
+        }
+        let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
+        if pc & 1 != 0 {
+            return Err(unpredictable("an exception return to an odd address"));
+        }
+        let ipsr = xpsr & 0x3F;
+        if to_handler != (ipsr != 0) {
+            return Err(unpredictable("an exception return whose stacked IPSR does not match EXC_RETURN"));
+        }
+        self.r[..4].copy_from_slice(&[r0, r1, r2, r3]);
+        self.r[12] = r12;
+        self.lr = lr;
+        self.pc = pc;
+        self.apsr = xpsr & 0xF000_0000;
+        self.thumb = xpsr >> 24 & 1 != 0;
+        self.ipsr = ipsr;
+        let top = frame.wrapping_add(0x20 + (xpsr >> 9 & 1) * 4);
+        if use_psp {
+            self.psp = top;
+        } else {
+            self.msp = top;
+        }
+        self.spsel = use_psp;
+        self.event = true;
+        if !to_handler && self.scs.sleep_on_exit {
+            self.sleep = Some(Sleep::Interrupt);
+        }
+        Ok(RETURN_CYCLES)
+    }
+
+    /// Raise a HardFault for the instruction at `self.at`, or stop.
+    fn hard_fault(&mut self, bus: &mut impl Bus, why: &'static str) -> Result<Cycles, Fault> {
+        if self.config.stop_on_hard_fault {
+            return Err(Fault::HardFault { pc: self.at, why });
+        }
+        // In the HardFault or NMI handler, no handler can run.
+        if self.scs.execution_priority(self.primask) <= self.scs.priority(exception::HARD_FAULT) {
+            return Err(Fault::Lockup { pc: self.at, why });
+        }
+        self.take_exception(bus, exception::HARD_FAULT, self.at)?;
+        Ok(ENTRY_CYCLES)
+    }
+
+    // ---- interrupts and sleep ----
+
+    /// Set the interrupt request lines from the chip, bit n for IRQ n. A
+    /// line that is high keeps its interrupt pending.
+    pub fn set_irq_lines(&mut self, lines: u32) {
+        self.event |= self.scs.set_lines(lines).event;
+    }
+
+    /// Whether WFI or WFE has stopped the core.
+    pub fn sleeping(&self) -> bool {
+        self.sleep.is_some()
+    }
+
+    /// The next cycle at which the core itself will have something to do
+    /// while it sleeps: SysTick reaching zero.
+    pub fn next_event(&self) -> Option<u64> {
+        self.scs.next_event()
+    }
+
+    /// Let a sleeping core's time pass until `cycle`.
+    pub fn idle_until(&mut self, cycle: u64) {
+        assert!(self.sleeping(), "only a sleeping core can idle");
+        self.now = self.now.max(cycle);
+    }
+
+    /// Whether something wakes the sleeping core.
+    fn wakes(&mut self) -> bool {
+        match self.sleep {
+            None => true,
+            Some(Sleep::Interrupt) => self.scs.to_take(false).is_some(),
+            Some(Sleep::Event) => std::mem::take(&mut self.event) || self.scs.to_take(self.primask).is_some(),
+        }
     }
 
     // ---- execution ----
 
-    fn unpredictable(&self, what: &'static str) -> Fault {
-        Fault::Unsupported { pc: self.at, what }
+    fn unpredictable(&self, what: &'static str) -> Trap {
+        Trap::Fault(Fault::Unpredictable { pc: self.at, what })
     }
 
-    /// Execute one instruction and return the cycles it took.
+    /// Run until the next instruction boundary: take an exception, or
+    /// execute one instruction. Returns the cycles that took, or 0 if the
+    /// core is asleep and nothing wakes it: then let time pass with
+    /// [`Cpu::idle_until`].
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
+        self.scs.sync(self.now);
+        self.event |= self.scs.latch().event;
+        if self.sleep.is_some() {
+            if !self.wakes() {
+                return Ok(0);
+            }
+            self.sleep = None;
+        }
+        let cycles = match self.scs.to_take(self.primask) {
+            Some(number) => {
+                self.at = self.pc;
+                self.take_exception(bus, number, self.pc)?;
+                ENTRY_CYCLES
+            }
+            None => self.execute(bus)?,
+        };
+        self.now += u64::from(cycles);
+        Ok(cycles)
+    }
+
+    fn execute(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
         self.at = self.pc;
+        let result = if self.thumb { self.decode(bus) } else { Err(Trap::HardFault("execution without the Thumb bit")) };
+        match result {
+            Ok(cycles) => match self.exc_return.take() {
+                Some(exc_return) => self.exception_return(bus, exc_return),
+                None => Ok(cycles),
+            },
+            Err(Trap::Fault(fault)) => Err(fault),
+            Err(Trap::HardFault(why)) => self.hard_fault(bus, why),
+            Err(Trap::Svc) => {
+                // SVC must preempt at once; if it cannot, it escalates.
+                // TODO: check which return address an escalated SVC
+                // stacks. The model uses the SVC's own address, as for
+                // other faults.
+                if self.scs.priority(exception::SVCALL) < self.scs.execution_priority(self.primask) {
+                    self.take_exception(bus, exception::SVCALL, self.pc)?;
+                    Ok(ENTRY_CYCLES)
+                } else {
+                    self.hard_fault(bus, "SVC where its priority cannot preempt")
+                }
+            }
+        }
+    }
+
+    fn decode(&mut self, bus: &mut impl Bus) -> Exec {
         let op = bus.fetch(self.at)?;
         if op >> 11 >= 0b11101 {
             let op2 = bus.fetch(self.at.wrapping_add(2))?;
@@ -277,11 +617,12 @@ impl Cpu {
         }
     }
 
-    fn invalid(&self, opcode: u32) -> Fault {
-        Fault::InvalidOpcode { pc: self.at, opcode }
+    /// An UNDEFINED encoding raises a HardFault.
+    fn undefined(&self) -> Trap {
+        Trap::HardFault("an undefined instruction")
     }
 
-    fn execute16(&mut self, bus: &mut impl Bus, op: u16) -> Result<Cycles, Fault> {
+    fn execute16(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
         let op = u32::from(op);
         let low = |shift: u32| (op >> shift & 7) as usize;
         let (rd, rn) = (low(0), low(3));
@@ -433,8 +774,8 @@ impl Cpu {
             }
             // Conditional branch, UDF and SVC.
             0b11010 | 0b11011 => match op >> 8 & 0xF {
-                0b1110 => Err(self.invalid(op)),
-                0b1111 => Err(Fault::Unmodelled { what: "SVC (exceptions)" }),
+                0b1110 => Err(self.undefined()),
+                0b1111 => Err(Trap::Svc),
                 cond => {
                     if self.condition(cond) {
                         self.branch_to(self.reg(PC).wrapping_add(sign_extend(op & 0xFF, 8) << 1));
@@ -454,7 +795,7 @@ impl Cpu {
     }
 
     /// The sixteen operations of the form `OPS Rdn, Rm`.
-    fn data_processing(&mut self, op: u32, d: usize, m: usize) -> Result<Cycles, Fault> {
+    fn data_processing(&mut self, op: u32, d: usize, m: usize) -> Exec {
         let (x, y) = (self.r[d], self.r[m]);
         let carry_in = self.flag(flag::C);
         let mut cycles = 1;
@@ -529,7 +870,7 @@ impl Cpu {
     }
 
     /// ADD, CMP and MOV with high registers, BX and BLX.
-    fn special_data(&mut self, op: u32) -> Result<Cycles, Fault> {
+    fn special_data(&mut self, op: u32) -> Exec {
         let dn = ((op >> 4 & 8) | (op & 7)) as usize;
         let m = (op >> 3 & 0xF) as usize;
         match op >> 8 & 3 {
@@ -573,13 +914,13 @@ impl Cpu {
                     }
                     self.lr = self.at.wrapping_add(2) | 1;
                 }
-                self.bx_write_pc(target)?;
+                self.bx_write_pc(target);
                 Ok(2)
             }
         }
     }
 
-    fn miscellaneous(&mut self, bus: &mut impl Bus, op: u32) -> Result<Cycles, Fault> {
+    fn miscellaneous(&mut self, bus: &mut impl Bus, op: u32) -> Exec {
         let (d, m) = ((op & 7) as usize, (op >> 3 & 7) as usize);
         match op >> 8 & 0xF {
             // ADD SP, SP, #imm and SUB SP, SP, #imm.
@@ -654,42 +995,42 @@ impl Cpu {
                 self.set_sp(addr);
                 match new_pc {
                     Some(target) => {
-                        self.bx_write_pc(target)?;
+                        self.bx_write_pc(target);
                         Ok(3 + count)
                     }
                     None => Ok(1 + count),
                 }
             }
-            0b1110 => Err(Fault::Unsupported { pc: self.at, what: "BKPT" }),
+            // Without a debugger attached, BKPT raises a HardFault.
+            0b1110 => Err(Trap::HardFault("BKPT without a debugger")),
             // Hints.
             0b1111 if op & 0xF == 0 => match op >> 4 & 0xF {
                 0 | 1 => Ok(1), // NOP, YIELD
                 2 => {
                     // WFE: sleep unless an event is pending.
                     if !std::mem::take(&mut self.event) {
-                        self.sleeping = true;
+                        self.sleep = Some(Sleep::Event);
                     }
                     Ok(2)
                 }
                 3 => {
-                    self.sleeping = true;
+                    self.sleep = Some(Sleep::Interrupt);
                     Ok(2)
                 }
                 4 => {
                     self.event = true;
                     Ok(1)
                 }
-                _ => Err(Fault::Unsupported { pc: self.at, what: "an unallocated hint" }),
+                _ => Err(Fault::Unsupported { pc: self.at, what: "an unallocated hint" }.into()),
             },
-            _ => Err(self.invalid(op)),
+            _ => Err(self.undefined()),
         }
     }
 
     /// The 32-bit instructions: BL and the system instructions, none of
     /// which touch memory.
-    fn execute32(&mut self, op1: u16, op2: u16) -> Result<Cycles, Fault> {
+    fn execute32(&mut self, op1: u16, op2: u16) -> Exec {
         let (op1, op2) = (u32::from(op1), u32::from(op2));
-        let opcode = op1 << 16 | op2;
         // BL.
         if op1 & 0xF800 == 0xF000 && op2 & 0xD000 == 0xD000 {
             let s = op1 >> 10 & 1;
@@ -725,7 +1066,7 @@ impl Cpu {
         if op1 == 0xF3BF && matches!(op2 & 0xFFF0, 0x8F40 | 0x8F50 | 0x8F60) {
             return Ok(3);
         }
-        Err(self.invalid(opcode))
+        Err(self.undefined())
     }
 
     fn valid_sysm(sysm: u32) -> bool {

@@ -13,5 +13,8 @@ for opt in O0 Os O2; do
     $CC -"$opt" -Wall -Wextra $LINK -o "arith-$opt.elf" start.S ../../../firmware/arith.c
 done
 
+# SVC, SysTick and PendSV handlers.
+$CC -O2 -Wall -Wextra $LINK -o exceptions.elf start.S exceptions.c
+
 # Directed instruction test, without the C runtime.
 $CC -nostdlib -T bare.ld -o instr.elf instr.S

@@ -2,15 +2,17 @@
 //! instruction set), and a bare machine with only flash and RAM for
 //! running programs without a chip around them.
 //!
-//! Exceptions (the vector table, stacking on entry, exception return) are
-//! not modelled yet: they come with the NVIC of the first chip. An
-//! instruction that would raise one stops the run with a [`Fault`].
+//! The core includes its own registers at 0xE000_E000: the NVIC, SysTick
+//! and the System Control Block, in [`scs`].
 
 use microsim_core::Fault;
 
 pub mod bare;
 pub mod cpu;
+pub mod scs;
 
+#[cfg(test)]
+mod exception_tests;
 #[cfg(test)]
 mod tests;
 

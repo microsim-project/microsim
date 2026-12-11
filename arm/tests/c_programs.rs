@@ -34,7 +34,7 @@ fn run_arith(name: &str) -> u64 {
         let range = i * 4..i * 4 + 4;
         assert_eq!(actual[range.clone()], expected[range], "{name}: group '{group}' differs from the host");
     }
-    machine.cycles
+    machine.cycles()
 }
 
 #[test]
@@ -59,4 +59,25 @@ fn directed_instruction_test_runs_to_the_end() {
     machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
     machine.reset().unwrap();
     assert_eq!(machine.run(10_000).unwrap(), Stop::Halted);
+}
+
+/// SVC, SysTick waking WFI ten times, and PendSV pended in the third
+/// SysTick handler: PendSV is less urgent, so it runs right after that
+/// handler returns, before the fourth tick.
+#[test]
+fn exceptions_run_their_handlers() {
+    use microsim_arm::Config;
+    let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/exceptions.elf")).unwrap();
+    let mut machine = Machine::with_config(Config::cortex_m0plus());
+    machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
+    machine.reset().unwrap();
+    assert_eq!(machine.run(100_000).unwrap(), Stop::Halted);
+    assert_eq!(machine.cpu.ipsr, 0, "stopped in a handler");
+    let word = |i: u32| machine.mem.peek(RAM_BASE + 4 * i, Size::Word).unwrap();
+    assert_eq!(word(0), 10, "SysTick interrupts");
+    assert_eq!(word(1), 42, "SVC argument");
+    assert_eq!(word(2), 1, "PendSV runs");
+    assert_eq!(&word(3).to_le_bytes(), b"TTTP");
+    // Ten periods of 1000 cycles, and a little before and after.
+    assert!((10_000..11_000).contains(&machine.cycles()), "{} cycles", machine.cycles());
 }

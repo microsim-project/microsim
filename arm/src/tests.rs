@@ -32,9 +32,9 @@ fn cycles(code: &[u16], setup: impl FnOnce(&mut Machine)) -> Vec<u32> {
     let mut result = Vec::new();
     let end = CODE + 2 * code.len() as u32;
     while machine.cpu.pc != end {
-        let before = machine.cycles;
+        let before = machine.cycles();
         machine.step().unwrap();
-        result.push((machine.cycles - before) as u32);
+        result.push((machine.cycles() - before) as u32);
     }
     result
 }
@@ -70,10 +70,10 @@ fn data_processing_takes_one_cycle() {
 fn multiply_takes_the_configured_cycles() {
     assert_eq!(cycles(&[0x4348], |_| {}), [1]);
     let mut slow = machine(&[0x4348]);
-    slow.cpu = crate::Cpu::new(crate::Config { multiply_cycles: 32 });
+    slow.cpu = crate::Cpu::new(crate::Config { multiply_cycles: 32, ..crate::Config::cortex_m0plus() });
     slow.reset().unwrap();
     slow.step().unwrap();
-    assert_eq!(slow.cycles, 32);
+    assert_eq!(slow.cycles(), 32);
 }
 
 #[test]
@@ -110,9 +110,9 @@ fn branches_take_two_cycles_and_three_for_calls() {
     m.cpu.r[0] = (CODE + 14) | 1;
     let mut got = vec![];
     for _ in 0..5 {
-        let before = m.cycles;
+        let before = m.cycles();
         m.step().unwrap();
-        got.push(m.cycles - before);
+        got.push(m.cycles() - before);
     }
     assert_eq!(got, [1, 2, 2, 3, 2]);
     assert_eq!(m.cpu.pc, CODE + 14);
@@ -126,11 +126,11 @@ fn writing_pc_takes_two_cycles_and_pop_into_pc_four_plus_registers() {
     m.cpu.r[0] = CODE + 4;
     m.cpu.lr = (CODE + 8) | 1;
     m.step().unwrap();
-    assert_eq!((m.cycles, m.cpu.pc), (2, CODE + 4));
+    assert_eq!((m.cycles(), m.cpu.pc), (2, CODE + 4));
     m.step().unwrap(); // PUSH {lr}
-    let before = m.cycles;
+    let before = m.cycles();
     m.step().unwrap(); // POP {pc}
-    assert_eq!((m.cycles - before, m.cpu.pc), (4, CODE + 8));
+    assert_eq!((m.cycles() - before, m.cpu.pc), (4, CODE + 8));
 }
 
 #[test]
@@ -144,20 +144,20 @@ fn system_instructions_take_three_cycles() {
 fn wfi_sleeps_and_wfe_sleeps_unless_an_event_is_pending() {
     let mut m = machine(&[0xBF30]); // WFI
     m.step().unwrap();
-    assert!(m.cpu.sleeping);
-    assert_eq!(m.cycles, 2);
+    assert!(m.cpu.sleeping());
+    assert_eq!(m.cycles(), 2);
 
     let mut m = machine(&[0xBF20]); // WFE
     m.step().unwrap();
-    assert!(m.cpu.sleeping);
+    assert!(m.cpu.sleeping());
 
     // SEV, then WFE consumes the event and carries on; a second WFE sleeps.
     let mut m = machine(&[0xBF40, 0xBF20, 0xBF20]);
     m.step().unwrap();
     m.step().unwrap();
-    assert!(!m.cpu.sleeping);
+    assert!(!m.cpu.sleeping());
     m.step().unwrap();
-    assert!(m.cpu.sleeping);
+    assert!(m.cpu.sleeping());
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn unaligned_accesses_fault() {
     let setup = |m: &mut Machine| m.cpu.r[1] = RAM_BASE + 1;
     for op in [0x6808, 0x6008, 0x8808, 0x8008] {
         // LDR, STR, LDRH, STRH at an odd address
-        assert!(matches!(fault(&[op], setup), Fault::Unmodelled { what } if what.contains("unaligned")), "{op:#06x}");
+        assert_eq!(fault(&[op], setup), Fault::HardFault { pc: CODE, why: "an unaligned access" }, "{op:#06x}");
     }
     // Bytes are fine.
     let mut m = machine(&[0x7808]);
@@ -237,7 +237,12 @@ fn unaligned_accesses_fault() {
 #[test]
 fn branching_without_the_thumb_bit_faults() {
     let setup = |m: &mut Machine| m.cpu.r[0] = CODE + 4;
-    assert!(matches!(fault(&[0x4700], setup), Fault::Unmodelled { what } if what.contains("Thumb")));
+    // BX itself succeeds; the instruction at the target raises the
+    // HardFault.
+    let mut m = machine(&[0x4700, 0xBF00, 0xBF00]);
+    setup(&mut m);
+    m.step().unwrap();
+    assert_eq!(m.step(), Err(Fault::HardFault { pc: CODE + 4, why: "execution without the Thumb bit" }));
     // MOV pc does not interwork: bit 0 is ignored.
     let mut m = machine(&[0x4687, 0xBF00, 0xBF00]);
     setup(&mut m);
@@ -246,24 +251,22 @@ fn branching_without_the_thumb_bit_faults() {
 }
 
 #[test]
-fn exception_instructions_stop_the_run() {
-    assert!(matches!(fault(&[0xDF00], |_| {}), Fault::Unmodelled { what } if what.contains("SVC")));
-    assert!(matches!(fault(&[0xBE00], |_| {}), Fault::Unsupported { what: "BKPT", .. }));
-    assert_eq!(fault(&[0xDE00], |_| {}), Fault::InvalidOpcode { pc: CODE, opcode: 0xDE00 });
+fn bkpt_and_udf_raise_a_hard_fault() {
+    assert_eq!(fault(&[0xBE00], |_| {}), Fault::HardFault { pc: CODE, why: "BKPT without a debugger" });
+    assert_eq!(fault(&[0xDE00], |_| {}), Fault::HardFault { pc: CODE, why: "an undefined instruction" });
 }
 
 #[test]
 fn undefined_encodings_are_invalid() {
     // CBZ, IT and a 32-bit Thumb-2 instruction do not exist on ARMv6-M.
-    assert_eq!(fault(&[0xB100], |_| {}), Fault::InvalidOpcode { pc: CODE, opcode: 0xB100 });
-    assert_eq!(fault(&[0xBF08], |_| {}), Fault::InvalidOpcode { pc: CODE, opcode: 0xBF08 });
-    assert_eq!(fault(&[0xF8D0, 0x0004], |_| {}), Fault::InvalidOpcode { pc: CODE, opcode: 0xF8D0_0004 });
-    assert_eq!(fault(&[0xE800, 0x0000], |_| {}), Fault::InvalidOpcode { pc: CODE, opcode: 0xE800_0000 });
+    for code in [&[0xB100][..], &[0xBF08], &[0xF8D0, 0x0004], &[0xE800, 0x0000]] {
+        assert_eq!(fault(code, |_| {}), Fault::HardFault { pc: CODE, why: "an undefined instruction" }, "{code:04x?}");
+    }
 }
 
 #[test]
 fn unpredictable_encodings_are_refused() {
-    let unsupported = |code: &[u16]| matches!(fault(code, |m| m.cpu.r[0] = RAM_BASE), Fault::Unsupported { .. });
+    let unsupported = |code: &[u16]| matches!(fault(code, |m| m.cpu.r[0] = RAM_BASE), Fault::Unpredictable { .. });
     assert!(unsupported(&[0x44FF]), "ADD pc, pc");
     assert!(unsupported(&[0x4508]), "CMP with two low registers");
     assert!(unsupported(&[0x45F8]), "CMP with pc");
@@ -273,7 +276,11 @@ fn unpredictable_encodings_are_refused() {
     assert!(unsupported(&[0xC103]), "STM storing its base register, not as the lowest");
     assert!(unsupported(&[0xF38D, 0x8800]), "MSR from sp");
     assert!(unsupported(&[0xF3EF, 0x8004]), "MRS from an unknown register");
-    assert!(unsupported(&[0xBF50]), "an unallocated hint");
+}
+
+#[test]
+fn unallocated_hints_are_refused() {
+    assert!(matches!(fault(&[0xBF50], |_| {}), Fault::Unsupported { .. }));
 }
 
 #[test]

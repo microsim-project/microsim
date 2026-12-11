@@ -12,6 +12,14 @@ pub enum Fault {
     InvalidOpcode { pc: u32, opcode: u32 },
     /// A real instruction that the emulator does not model yet.
     Unsupported { pc: u32, what: &'static str },
+    /// The architecture does not say what the instruction at `pc` does.
+    Unpredictable { pc: u32, what: &'static str },
+    /// The CPU raised a HardFault, and the machine is set to stop rather
+    /// than run the handler.
+    HardFault { pc: u32, why: &'static str },
+    /// A fault where no handler can run, such as inside the HardFault
+    /// handler. The core stops, as it does on hardware.
+    Lockup { pc: u32, why: &'static str },
     /// Firmware asked a peripheral for something the emulator does not model
     /// yet. Stopping is better than carrying on with wrong behaviour.
     Unmodelled { what: &'static str },
@@ -33,6 +41,11 @@ impl fmt::Display for Fault {
             Fault::Unsupported { pc, what } => {
                 write!(f, "{what} at {pc:#06x} is not modelled yet")
             }
+            Fault::Unpredictable { pc, what } => {
+                write!(f, "{what} at {pc:#06x}: the architecture leaves this unpredictable")
+            }
+            Fault::HardFault { pc, why } => write!(f, "HardFault at {pc:#06x}: {why}"),
+            Fault::Lockup { pc, why } => write!(f, "lockup at {pc:#06x}: {why}"),
             Fault::Unmodelled { what } => write!(f, "{what} is not modelled yet"),
             Fault::BadDataAddress { addr } => {
                 write!(f, "data access outside memory at {addr:#06x}")
