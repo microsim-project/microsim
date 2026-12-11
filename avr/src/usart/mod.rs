@@ -41,7 +41,7 @@
 use std::collections::VecDeque;
 
 use super::Fault;
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, join};
@@ -409,15 +409,17 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, _: &mut BusCx) -> Result<u8, Fault> {
-        Ok(Regs::read(self, addr as u16))
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Ok(u32::from(Regs::read(self, addr as u16)))
     }
 
     /// Also makes the transmitter take or release its pin when TXEN0
     /// changes.
-    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let was_enabled = self.tx_enabled();
-        Regs::write(self, addr as u16, value, cx.cycle)?;
+        Regs::write(self, addr as u16, value as u8, cx.cycle)?;
         if self.tx_enabled() != was_enabled {
             // An idle line is high.
             cx.drive(self.txd, if self.tx_enabled() { Drive::High } else { Drive::HighZ });

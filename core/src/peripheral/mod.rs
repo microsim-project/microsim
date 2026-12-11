@@ -56,21 +56,42 @@ impl<'a> BusCx<'a> {
     }
 }
 
+/// The size of a bus access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    Byte,
+    Half,
+    Word,
+}
+
+impl Size {
+    pub fn bytes(self) -> u32 {
+        match self {
+            Size::Byte => 1,
+            Size::Half => 2,
+            Size::Word => 4,
+        }
+    }
+}
+
 /// Registers on the bus.
+///
+/// Accesses are aligned to their size. A chip whose bus only makes byte
+/// accesses, such as an AVR, only ever passes [`Size::Byte`].
 pub trait MemoryMapped {
-    /// Read a register during `cx.cycle`.
-    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault>;
+    /// Read a register during `cx.cycle`. The value is zero-extended.
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault>;
 
-    /// Write a register. The new value takes effect at the clock edge
-    /// `cx.cycle`.
-    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault>;
+    /// Write the low `size` bytes of `value` to a register. The new value
+    /// takes effect at the clock edge `cx.cycle`.
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault>;
 
-    /// Change a single bit, for chips that have instructions which do
-    /// that. Registers with bits that react to being written need their
-    /// own version of this.
+    /// Change a single bit of a byte, for chips that have instructions
+    /// which do that. Registers with bits that react to being written need
+    /// their own version of this.
     fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
-        let old = self.read(addr, cx)?;
-        self.write(addr, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
+        let old = self.read(addr, Size::Byte, cx)?;
+        self.write(addr, Size::Byte, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
     }
 }
 

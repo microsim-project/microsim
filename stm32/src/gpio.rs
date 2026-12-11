@@ -1,0 +1,394 @@
+//! General-purpose I/O ports, as on the STM32C0, G0 and others: RM0490,
+//! section "General-purpose I/Os (GPIO)".
+//!
+//! Each pin has a net and a driver. Output mode drives it push-pull or
+//! open-drain; input and alternate-function modes leave only the pull
+//! resistor; analog mode disconnects the pin entirely.
+//!
+//! Not modelled yet: alternate functions (a pin in that mode only keeps
+//! its pull until a peripheral that drives it is modelled), output speed,
+//! and locking the configuration (LCKR, a fault).
+// TODO: check on hardware when a write to ODR reaches the pin, and how
+// old the level is that a read of IDR returns. The model changes the pin
+// at the edge that ends the write, and reads the level at the start of
+// the reading cycle.
+
+use microsim_core::Fault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::Time;
+
+use crate::gate::Gate;
+use crate::{Context, Description, PeripheralDescription};
+
+mod reg {
+    pub const MODER: u32 = 0x00;
+    pub const OTYPER: u32 = 0x04;
+    pub const OSPEEDR: u32 = 0x08;
+    pub const PUPDR: u32 = 0x0C;
+    pub const IDR: u32 = 0x10;
+    pub const ODR: u32 = 0x14;
+    pub const BSRR: u32 = 0x18;
+    pub const LCKR: u32 = 0x1C;
+    pub const AFRL: u32 = 0x20;
+    pub const AFRH: u32 = 0x24;
+    pub const BRR: u32 = 0x28;
+}
+
+/// Pin modes, two bits each in MODER.
+const OUTPUT: u32 = 1;
+const ANALOG: u32 = 3;
+
+pub struct Port {
+    base: u32,
+    gate: Gate,
+    moder: u32,
+    otyper: u32,
+    ospeedr: u32,
+    pupdr: u32,
+    odr: u32,
+    afr: [u32; 2],
+    nets: [NetId; 16],
+    drivers: [DriverId; 16],
+    /// What each pin's driver was last asked to do.
+    driven: [Drive; 16],
+}
+
+/// Add a port, with a net per pin named like `PA5`.
+pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let port = Port::new(description, cx);
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(description.name, description.base, last, port);
+}
+
+impl Port {
+    fn new(description: &PeripheralDescription, cx: &mut Context) -> Port {
+        let letter = description.name.chars().last().expect("a port name ends in its letter");
+        // Reset values, RM0490: port A has the debug pins, PA13 (SWDIO) and
+        // PA14 (SWCLK), in alternate-function mode with pulls.
+        let (moder, ospeedr, pupdr) = match letter {
+            'A' => (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000),
+            _ => (0xFFFF_FFFF, 0, 0),
+        };
+        let nets: [NetId; 16] = std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
+        let drivers = nets.map(|net| cx.sim.add_driver(net));
+        for (pin, &net) in nets.iter().enumerate() {
+            cx.builder.pin(format!("P{letter}{pin}"), net);
+        }
+        let mut port = Port {
+            base: description.base,
+            gate: cx.gate(description.name),
+            moder,
+            otyper: 0,
+            ospeedr,
+            pupdr,
+            odr: 0,
+            afr: [0; 2],
+            nets,
+            drivers,
+            driven: [Drive::HighZ; 16],
+        };
+        // The pulls are there from reset.
+        for pin in 0..16 {
+            let drive = port.drive(pin);
+            if drive != Drive::HighZ {
+                port.driven[pin] = drive;
+                cx.sim.nets_mut().drive(drivers[pin], drive, Time::ZERO);
+            }
+        }
+        port
+    }
+}
+
+/// Replace the bits of `old` under `mask` with those of `new`.
+fn merge(old: u32, new: u32, mask: u32) -> u32 {
+    (old & !mask) | (new & mask)
+}
+
+fn size_mask(size: Size) -> u32 {
+    match size {
+        Size::Byte => 0xFF,
+        Size::Half => 0xFFFF,
+        Size::Word => u32::MAX,
+    }
+}
+
+impl Port {
+    fn field(value: u32, pin: usize) -> u32 {
+        value >> (2 * pin) & 3
+    }
+
+    /// What pin `pin` should be driven with.
+    fn drive(&self, pin: usize) -> Drive {
+        let pull = match Self::field(self.pupdr, pin) {
+            1 => Drive::PullUp,
+            2 => Drive::PullDown,
+            _ => Drive::HighZ,
+        };
+        let high = self.odr >> pin & 1 != 0;
+        let open_drain = self.otyper >> pin & 1 != 0;
+        match Self::field(self.moder, pin) {
+            OUTPUT if !open_drain => {
+                if high {
+                    Drive::High
+                } else {
+                    Drive::Low
+                }
+            }
+            OUTPUT if !high => Drive::Low,
+            ANALOG => Drive::HighZ,
+            // Input, alternate function, or an open-drain output that is
+            // released: only the pull.
+            _ => pull,
+        }
+    }
+
+    /// Ask for every pin whose drive has changed to be driven anew, at
+    /// `cx.cycle`.
+    fn drive_pins(&mut self, cx: &mut BusCx) {
+        for pin in 0..16 {
+            let drive = self.drive(pin);
+            if drive != self.driven[pin] {
+                self.driven[pin] = drive;
+                cx.drive(self.drivers[pin], drive);
+            }
+        }
+    }
+
+    fn check_clock(&self) -> Result<(), Fault> {
+        if self.gate.is_on() {
+            Ok(())
+        } else {
+            Err(Fault::Unmodelled { what: "a GPIO port with its clock disabled in RCC_IOPENR" })
+        }
+    }
+
+    fn register(&self, offset: u32, cx: &BusCx) -> Result<u32, Fault> {
+        Ok(match offset {
+            reg::MODER => self.moder,
+            reg::OTYPER => self.otyper,
+            reg::OSPEEDR => self.ospeedr,
+            reg::PUPDR => self.pupdr,
+            reg::IDR => {
+                let time = cx.clock.time_of_edge(cx.cycle);
+                (0..16)
+                    .filter(|&pin| Self::field(self.moder, pin) != ANALOG)
+                    // A floating or shorted pin reads as low. On hardware
+                    // the value would be unpredictable.
+                    .filter(|&pin| cx.nets.level_at(self.nets[pin], time) == Level::High)
+                    .fold(0, |value, pin| value | 1 << pin)
+            }
+            reg::ODR => self.odr,
+            reg::BSRR | reg::BRR => 0,
+            reg::LCKR => 0,
+            reg::AFRL => self.afr[0],
+            reg::AFRH => self.afr[1],
+            _ => return Err(Fault::Unmodelled { what: "this GPIO register" }),
+        })
+    }
+
+    /// Write the bits under `mask` of a register.
+    fn set_register(&mut self, offset: u32, value: u32, mask: u32) -> Result<(), Fault> {
+        match offset {
+            reg::MODER => self.moder = merge(self.moder, value, mask),
+            reg::OTYPER => self.otyper = merge(self.otyper, value, mask & 0xFFFF),
+            reg::OSPEEDR => self.ospeedr = merge(self.ospeedr, value, mask),
+            reg::PUPDR => {
+                let pupdr = merge(self.pupdr, value, mask);
+                if (0..16).any(|pin| Self::field(pupdr, pin) == 3) {
+                    return Err(Fault::Unmodelled { what: "the reserved pull setting 0b11 in GPIO PUPDR" });
+                }
+                self.pupdr = pupdr;
+            }
+            reg::IDR => {}
+            reg::ODR => self.odr = merge(self.odr, value, mask & 0xFFFF),
+            reg::BSRR => {
+                // Set wins over reset for the same pin.
+                let value = value & mask;
+                self.odr = (self.odr & !(value >> 16)) | (value & 0xFFFF);
+            }
+            reg::BRR => self.odr &= !(value & mask & 0xFFFF),
+            reg::LCKR => return Err(Fault::Unmodelled { what: "locking the GPIO configuration (LCKR)" }),
+            reg::AFRL => self.afr[0] = merge(self.afr[0], value, mask),
+            reg::AFRH => self.afr[1] = merge(self.afr[1], value, mask),
+            _ => return Err(Fault::Unmodelled { what: "this GPIO register" }),
+        }
+        Ok(())
+    }
+}
+
+/// Byte, halfword and word accesses all work, on any register.
+impl MemoryMapped for Port {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.check_clock()?;
+        let offset = addr - self.base;
+        let shift = 8 * (offset & 3);
+        Ok(self.register(offset & !3, cx)? >> shift & size_mask(size))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.check_clock()?;
+        let offset = addr - self.base;
+        let shift = 8 * (offset & 3);
+        self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
+        self.drive_pins(cx);
+        Ok(())
+    }
+}
+
+/// A port only changes when it is written, so there is nothing to poll.
+impl Peripheral for Port {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use microsim_arm::Config;
+    use microsim_arm::mcu::Builder;
+    use microsim_core::sim::{Clock, Sim};
+
+    use super::*;
+    use crate::{Family, Kind};
+
+    const BASE: u32 = 0x5000_0000;
+
+    struct Bench {
+        sim: Sim,
+        port: Port,
+        clock: Clock,
+        gate: Gate,
+        cycle: u64,
+    }
+
+    fn bench(letter: char) -> Bench {
+        let name: &'static str = if letter == 'A' { "GPIOA" } else { "GPIOB" };
+        let description = PeripheralDescription { name, kind: Kind { family: Family::C0, block: "GPIO" }, base: BASE, size: 0x400 };
+        let mut sim = Sim::new();
+        let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
+        let gate = Gate::always_on();
+        let mut cx = Context { sim: &mut sim, builder: &mut builder, gates: HashMap::from([(name, gate.clone())]) };
+        let port = Port::new(&description, &mut cx);
+        Bench { sim, port, clock: Clock::new(1_000_000), gate, cycle: 1 }
+    }
+
+    impl Bench {
+        fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
+            let mut effects = vec![];
+            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects);
+            let result = self.port.write(BASE + offset, size, value, &mut cx);
+            self.sim.apply(&mut effects);
+            self.cycle += 1;
+            result
+        }
+
+        fn read(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
+            let mut effects = vec![];
+            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects);
+            self.port.read(BASE + offset, size, &mut cx)
+        }
+
+        fn word(&mut self, offset: u32) -> u32 {
+            self.read(offset, Size::Word).unwrap()
+        }
+
+        fn level(&self, pin: usize) -> Level {
+            self.sim.nets().level(self.port.nets[pin])
+        }
+
+        fn output(&mut self, pin: u32) {
+            let moder = self.word(reg::MODER);
+            self.write(reg::MODER, Size::Word, (moder & !(3 << (2 * pin))) | 1 << (2 * pin)).unwrap();
+        }
+    }
+
+    /// RM0490, GPIO registers: reset values of port A and the others.
+    #[test]
+    fn ports_start_with_their_reset_values() {
+        let mut a = bench('A');
+        assert_eq!((a.word(reg::MODER), a.word(reg::OSPEEDR), a.word(reg::PUPDR)), (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000));
+        // PA13 pulled up, PA14 pulled down; everything else undriven.
+        assert_eq!((a.level(13), a.level(14), a.level(0)), (Level::High, Level::Low, Level::Floating));
+        let mut b = bench('B');
+        assert_eq!((b.word(reg::MODER), b.word(reg::PUPDR)), (0xFFFF_FFFF, 0));
+    }
+
+    /// BSRR: the low half sets ODR bits, the high half resets them, and set
+    /// wins when both are written for a pin. BRR resets.
+    #[test]
+    fn bsrr_and_brr_change_single_outputs() {
+        let mut b = bench('B');
+        b.output(3);
+        b.write(reg::BSRR, Size::Word, 1 << 3, ).unwrap();
+        assert_eq!((b.word(reg::ODR), b.level(3)), (1 << 3, Level::High));
+        b.write(reg::BSRR, Size::Word, 1 << 19).unwrap();
+        assert_eq!((b.word(reg::ODR), b.level(3)), (0, Level::Low));
+        b.write(reg::BSRR, Size::Word, 1 << 19 | 1 << 3).unwrap();
+        assert_eq!(b.word(reg::ODR), 1 << 3, "set wins");
+        b.write(reg::BRR, Size::Word, 1 << 3).unwrap();
+        assert_eq!(b.word(reg::ODR), 0);
+        assert_eq!(b.word(reg::BSRR), 0, "BSRR reads as zero");
+    }
+
+    /// GPIO registers take byte and halfword accesses: a byte write changes
+    /// only its byte, and a halfword write to the upper half of BSRR only
+    /// resets.
+    #[test]
+    fn byte_and_halfword_accesses_touch_only_their_bytes() {
+        let mut b = bench('B');
+        b.write(reg::ODR, Size::Word, 0x00FF).unwrap();
+        b.write(reg::ODR + 1, Size::Byte, 0xA5).unwrap();
+        assert_eq!(b.word(reg::ODR), 0xA5FF);
+        assert_eq!(b.read(reg::ODR + 1, Size::Byte), Ok(0xA5));
+        assert_eq!(b.read(reg::MODER + 2, Size::Half), Ok(0xFFFF));
+        b.write(reg::BSRR + 2, Size::Half, 0x0001).unwrap();
+        assert_eq!(b.word(reg::ODR), 0xA5FE);
+    }
+
+    /// Open-drain outputs drive low or let go, leaving the pull.
+    #[test]
+    fn open_drain_outputs_only_pull_low() {
+        let mut b = bench('B');
+        b.output(2);
+        b.write(reg::OTYPER, Size::Word, 1 << 2).unwrap();
+        b.write(reg::PUPDR, Size::Word, 1 << 4).unwrap(); // pull-up
+        assert_eq!(b.level(2), Level::Low);
+        b.write(reg::BSRR, Size::Word, 1 << 2).unwrap();
+        assert_eq!(b.level(2), Level::High, "released, pulled up");
+        b.write(reg::PUPDR, Size::Word, 0).unwrap();
+        assert_eq!(b.level(2), Level::Floating);
+    }
+
+    /// IDR reads the pins in every mode but analog, where the input is
+    /// disconnected and reads as 0.
+    #[test]
+    fn idr_reads_the_pins_except_in_analog_mode() {
+        let mut b = bench('B');
+        let outside = b.sim.add_driver(b.port.nets[7]);
+        b.sim.nets_mut().drive(outside, Drive::High, Time::ZERO);
+        assert_eq!(b.word(reg::IDR), 0, "analog after reset");
+        let moder = b.word(reg::MODER);
+        b.write(reg::MODER, Size::Word, moder & !(3 << 14)).unwrap();
+        assert_eq!(b.word(reg::IDR), 1 << 7);
+        b.output(1);
+        b.write(reg::BSRR, Size::Word, 1 << 1).unwrap();
+        assert_eq!(b.word(reg::IDR), 1 << 7 | 1 << 1, "an output reads back");
+    }
+
+    #[test]
+    fn a_port_without_its_clock_refuses_accesses() {
+        let mut b = bench('B');
+        b.gate.set(false);
+        assert!(matches!(b.read(reg::IDR, Size::Word), Err(Fault::Unmodelled { .. })));
+        assert!(matches!(b.write(reg::ODR, Size::Word, 1), Err(Fault::Unmodelled { .. })));
+    }
+
+    #[test]
+    fn unmodelled_settings_are_refused() {
+        let mut b = bench('B');
+        assert!(b.write(reg::PUPDR, Size::Word, 3).is_err(), "reserved pull setting");
+        assert!(b.write(reg::LCKR, Size::Word, 1 << 16).is_err(), "locking");
+        assert!(b.read(0x2C, Size::Word).is_err(), "past the last register");
+    }
+}

@@ -18,7 +18,7 @@
 //! - Writing TCNT0 blocks any compare match on the following count.
 
 use super::Fault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 // Data-space addresses.
 pub const TIFR0: u16 = 0x35;
@@ -324,12 +324,14 @@ impl Timer0 {
 /// it catches up whenever it is looked at, and asks to be polled when an
 /// interrupt request will next change.
 impl MemoryMapped for Timer0 {
-    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault> {
-        Ok(Timer0::read(self, addr as u16, cx.cycle))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Ok(u32::from(Timer0::read(self, addr as u16, cx.cycle)))
     }
 
-    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
-        Timer0::write(self, addr as u16, value, cx.cycle)
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Timer0::write(self, addr as u16, value as u8, cx.cycle)
     }
 
     fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {

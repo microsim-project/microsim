@@ -34,19 +34,19 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-use super::{BusCx, MemoryMapped, Peripheral};
+use super::{BusCx, MemoryMapped, Peripheral, Size};
 use crate::fault::Fault;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use crate::sim::{Clock, Effect, Loan};
 
 /// The register side of an async peripheral.
 pub trait Registers: 'static {
-    /// Read a register during `cx.cycle`.
-    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault>;
+    /// Read a register during `cx.cycle`. The value is zero-extended.
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault>;
 
-    /// Write a register. The new value takes effect at the clock edge
-    /// `cx.cycle`.
-    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault>;
+    /// Write the low `size` bytes of `value` to a register. The new value
+    /// takes effect at the clock edge `cx.cycle`.
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault>;
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
     /// vector number.
@@ -208,13 +208,13 @@ impl<R: Registers> Async<R> {
 }
 
 impl<R: Registers> MemoryMapped for Async<R> {
-    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault> {
-        self.shared.regs.borrow_mut().read(addr, cx)
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.shared.regs.borrow_mut().read(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.shared.writes.set(self.shared.writes.get() + 1);
-        self.shared.regs.borrow_mut().write(addr, value, cx)
+        self.shared.regs.borrow_mut().write(addr, size, value, cx)
     }
 }
 
@@ -265,12 +265,12 @@ mod tests {
     }
 
     impl Registers for Pulse {
-        fn read(&mut self, _: u32, _: &mut BusCx) -> Result<u8, Fault> {
-            Ok(self.queued.len() as u8)
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(self.queued.len() as u32)
         }
 
-        fn write(&mut self, _: u32, value: u8, _: &mut BusCx) -> Result<(), Fault> {
-            self.queued.push(value);
+        fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+            self.queued.push(value as u8);
             Ok(())
         }
     }
@@ -324,7 +324,7 @@ mod tests {
         }
 
         fn write(&mut self, cycle: u64, value: u8) {
-            self.with_cx(cycle, |pulse, cx| pulse.write(0, value, cx)).unwrap();
+            self.with_cx(cycle, |pulse, cx| pulse.write(0, Size::Byte, u32::from(value), cx)).unwrap();
         }
 
         /// Poll at every cycle the peripheral asks for, up to `until`.
@@ -351,7 +351,7 @@ mod tests {
         // Two more while the first is running.
         bench.write(12, 3);
         bench.write(13, 2);
-        assert_eq!(bench.with_cx(14, |pulse, cx| pulse.read(0, cx)).unwrap(), 2);
+        assert_eq!(bench.with_cx(14, |pulse, cx| pulse.read(0, Size::Byte, cx)).unwrap(), 2);
         bench.run(100);
 
         // The pulses follow each other without a gap: low and high again at
@@ -384,11 +384,11 @@ mod tests {
     }
 
     impl Registers for u8 {
-        fn read(&mut self, _: u32, _: &mut BusCx) -> Result<u8, Fault> {
-            Ok(*self)
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(u32::from(*self))
         }
-        fn write(&mut self, _: u32, value: u8, _: &mut BusCx) -> Result<(), Fault> {
-            *self = value;
+        fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+            *self = value as u8;
             Ok(())
         }
     }

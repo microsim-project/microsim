@@ -1,0 +1,10 @@
+[package]
+name = "microsim-stm32"
+description = "STM32 microcontrollers for Microsim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+microsim-core.workspace = true
+microsim-loader.workspace = true
+microsim-arm = { path = "../arm" }

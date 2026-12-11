@@ -5,7 +5,7 @@
 //! what the new frequency is and from which edge.
 
 use super::Fault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -97,8 +97,9 @@ impl System {
 }
 
 impl MemoryMapped for System {
-    fn read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u8, Fault> {
-        Ok(match addr as u16 {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Ok(u32::from(match addr as u16 {
             SMCR => self.smcr,
             MCUCR => self.mcucr,
             CLKPR => {
@@ -106,10 +107,12 @@ impl MemoryMapped for System {
                 self.clkps | if armed { CLKPR_CLKPCE } else { 0 }
             }
             _ => unreachable!("not a system register: {addr:#x}"),
-        })
+        }))
     }
 
-    fn write(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        let value = value as u8;
         match addr as u16 {
             SMCR => self.smcr = value & (SMCR_SE | SMCR_MODE),
             MCUCR if value & MCUCR_PUD != 0 => {

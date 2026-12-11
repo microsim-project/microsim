@@ -1,0 +1,195 @@
+//! STM32 microcontrollers for Microsim.
+//!
+//! A chip is built from a [`Description`]: its memories, its core's
+//! configuration, and its peripherals, each with a name, a kind and an
+//! address range. Each kind of peripheral has a model, registered in
+//! [`model`]; a peripheral whose kind has none is still on the bus, and
+//! touching it stops the run with a fault naming it.
+//!
+//! Descriptions are written by hand for now ([`c0::STM32C031`]). The plan
+//! is to read them from SVD files, so that every variant of a family works
+//! once its peripherals' kinds have models.
+//!
+//! Sources: the reference manual RM0490 (STM32C0 series). Citations were
+//! written from memory and need checking against the manual.
+
+use std::collections::HashMap;
+
+use microsim_arm::Config;
+use microsim_arm::mcu::{Builder, Mcu, Standalone};
+use microsim_core::Fault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::sim::{Id, Sim};
+
+pub mod c0;
+pub mod gate;
+pub mod gpio;
+pub mod rcc;
+
+use gate::Gate;
+
+/// A chip: what a model of it is built from.
+pub struct Description {
+    pub name: &'static str,
+    pub core: Config,
+    /// The core clock after reset.
+    pub reset_hz: u64,
+    pub flash: (u32, u32),
+    pub ram: (u32, u32),
+    pub peripherals: &'static [PeripheralDescription],
+    /// Which RCC enable bit gates which peripheral: the register's offset,
+    /// the bit, and the peripheral's name.
+    pub gates: &'static [(u32, u8, &'static str)],
+}
+
+/// One peripheral of a chip.
+#[derive(Clone, Copy, Debug)]
+pub struct PeripheralDescription {
+    pub name: &'static str,
+    /// Which model fits: the family and the kind of block, such as
+    /// `"GPIO"`. ST reuses names across incompatible versions of a block,
+    /// so the family is part of the key.
+    pub kind: Kind,
+    pub base: u32,
+    pub size: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Kind {
+    pub family: Family,
+    pub block: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Family {
+    C0,
+}
+
+/// What a model's constructor gets: the simulation, for nets, the chip
+/// being built, and the clock gates.
+pub struct Context<'a> {
+    pub sim: &'a mut Sim,
+    pub builder: &'a mut Builder,
+    gates: HashMap<&'static str, Gate>,
+}
+
+impl Context<'_> {
+    /// The clock gate of a peripheral. A peripheral without one is always
+    /// clocked.
+    pub fn gate(&self, name: &str) -> Gate {
+        self.gates.get(name).cloned().unwrap_or_else(Gate::always_on)
+    }
+}
+
+/// Adds one peripheral to the chip being built.
+pub type Constructor = fn(&PeripheralDescription, &Description, &mut Context);
+
+/// The model for a kind of peripheral, if there is one.
+pub fn model(kind: Kind) -> Option<Constructor> {
+    match (kind.family, kind.block) {
+        (Family::C0, "GPIO") => Some(gpio::add),
+        (Family::C0, "RCC") => Some(rcc::add),
+        _ => None,
+    }
+}
+
+/// Add a chip to a simulation.
+pub fn add_to(sim: &mut Sim, chip: &Description) -> Id<Mcu> {
+    describe(sim, chip).add_to(sim)
+}
+
+/// A chip in a simulation of its own.
+pub fn standalone(chip: &Description) -> Standalone {
+    Standalone::new_with(Builder::new(chip.core, chip.reset_hz), |sim, builder| {
+        *builder = describe(sim, chip);
+    })
+}
+
+fn describe(sim: &mut Sim, chip: &Description) -> Builder {
+    let mut builder = Builder::new(chip.core, chip.reset_hz);
+    let (flash, flash_size) = chip.flash;
+    let (ram, ram_size) = chip.ram;
+    // Booting from main flash shows it at address 0 too.
+    // TODO: other boot modes (system memory, SRAM), chosen by BOOT0 and
+    // the option bytes.
+    builder.memory("flash", flash, flash_size, false, 0xFF).alias(0, "flash").memory("ram", ram, ram_size, true, 0);
+    let gates = chip.gates.iter().map(|&(_, _, name)| (name, Gate::off())).collect();
+    let mut cx = Context { sim, builder: &mut builder, gates };
+    for peripheral in chip.peripherals {
+        match model(peripheral.kind) {
+            Some(add) => add(peripheral, chip, &mut cx),
+            None => {
+                let last = peripheral.base + peripheral.size - 1;
+                cx.builder.peripheral(peripheral.name, peripheral.base, last, Unmodelled { name: peripheral.name });
+            }
+        }
+    }
+    builder
+}
+
+/// A peripheral without a model: touching it stops the run.
+struct Unmodelled {
+    name: &'static str,
+}
+
+impl MemoryMapped for Unmodelled {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(Fault::Unmodelled { what: self.name })
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(Fault::Unmodelled { what: self.name })
+    }
+}
+
+impl Peripheral for Unmodelled {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_core::Fault;
+    use microsim_loader::Segment;
+
+    use super::*;
+
+    /// A program that loads a word from the address in r0.
+    fn load_from(mcu: &mut Standalone, addr: u32) -> Result<(), Fault> {
+        let mut image = vec![];
+        image.extend(0x2000_1000u32.to_le_bytes());
+        image.extend(0x0800_0009u32.to_le_bytes());
+        image.extend([0x01, 0x68, 0xFE, 0xE7]); // LDR r1, [r0]; B .
+        mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
+        mcu.cpu.r[0] = addr;
+        mcu.step()
+    }
+
+    #[test]
+    fn a_peripheral_without_a_model_names_itself() {
+        let mut mcu = standalone(&c0::STM32C031);
+        assert_eq!(load_from(&mut mcu, 0x4001_3800), Err(Fault::Unmodelled { what: "USART1" }));
+    }
+
+    #[test]
+    fn rcc_iopenr_switches_the_gpio_clocks() {
+        let mut mcu = standalone(&c0::STM32C031);
+        assert!(load_from(&mut mcu, 0x5000_0400).is_err(), "GPIOB is not clocked after reset");
+        let mut mcu = standalone(&c0::STM32C031);
+        // STR r2, [r3] to RCC_IOPENR, LDR r1, [r0] from GPIOB, LDR r4, [r5]
+        // from GPIOA.
+        let mut image = vec![];
+        image.extend(0x2000_1000u32.to_le_bytes());
+        image.extend(0x0800_0009u32.to_le_bytes());
+        image.extend([0x1A, 0x60, 0x01, 0x68, 0x2C, 0x68, 0xFE, 0xE7]);
+        mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
+        (mcu.cpu.r[0], mcu.cpu.r[2], mcu.cpu.r[3], mcu.cpu.r[5]) = (0x5000_0400, 0b10, 0x4002_1034, 0x5000_0000);
+        mcu.step().unwrap();
+        mcu.step().unwrap();
+        assert_eq!(mcu.cpu.r[1], 0xFFFF_FFFF, "GPIOB_MODER after reset");
+        assert_eq!(
+            mcu.step(),
+            Err(Fault::Unmodelled { what: "a GPIO port with its clock disabled in RCC_IOPENR" }),
+            "GPIOA's bit was left clear"
+        );
+    }
+}

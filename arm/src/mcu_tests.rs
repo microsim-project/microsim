@@ -1,0 +1,222 @@
+//! The generic chip in a simulation, with two test peripherals: an LED
+//! register that drives a net, and an async timer that raises IRQ 0.
+//! The clock runs at 1 MHz, so a cycle is a microsecond.
+
+use microsim_core::Fault;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Stop, Time};
+use microsim_loader::Segment;
+
+use crate::mcu::{Builder, Standalone};
+use crate::scs::exception::{IRQ0, SYSTICK};
+use crate::{Config, Size};
+
+const FLASH: u32 = 0x0800_0000;
+const RAM: u32 = 0x2000_0000;
+const MAIN: u32 = FLASH + 0x100;
+const HANDLERS: u32 = FLASH + 0x200;
+const LED: u32 = 0x4000_0000;
+const TIMER: u32 = 0x4000_1000;
+
+const B_SELF: u16 = 0xE7FE;
+const NOP: u16 = 0xBF00;
+const WFI: u16 = 0xBF30;
+const BX_LR: u16 = 0x4770;
+/// STR r1, [r0]
+const STR_R1_R0: u16 = 0x6001;
+/// STR r3, [r2]
+const STR_R3_R2: u16 = 0x6013;
+
+struct Led {
+    driver: DriverId,
+    value: u32,
+}
+
+impl MemoryMapped for Led {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Ok(self.value)
+    }
+
+    fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.value = value;
+        cx.drive(self.driver, if value & 1 != 0 { Drive::High } else { Drive::Low });
+        Ok(())
+    }
+}
+
+impl Peripheral for Led {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+/// Writing 1 starts a count of 100 cycles, after which it requests IRQ 0
+/// until 0 is written.
+#[derive(Default)]
+struct TimerRegs {
+    start: bool,
+    flag_at: Option<u64>,
+}
+
+impl Registers for TimerRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Ok(u32::from(self.flag_at.is_some()))
+    }
+
+    fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+        if value & 1 != 0 {
+            self.start = true;
+        } else {
+            self.flag_at = None;
+        }
+        Ok(())
+    }
+
+    /// A flag raised at one edge requests its interrupt from the next.
+    fn interrupts(&self, cycle: u64) -> u32 {
+        u32::from(self.flag_at.is_some_and(|at| cycle > at))
+    }
+}
+
+async fn count(cx: Cx<TimerRegs>) {
+    loop {
+        while !cx.regs(|regs| std::mem::take(&mut regs.start)) {
+            cx.written().await;
+        }
+        cx.clocks(100).await;
+        let now = cx.now();
+        cx.regs(|regs| regs.flag_at = Some(now));
+    }
+}
+
+/// A chip with the LED and the timer, `main` at [`MAIN`], and handlers for
+/// the given exceptions. Returns it, the LED's net and the handler
+/// addresses.
+fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32>) {
+    let mut image = vec![0xFFu8; 0x400];
+    let mut put = |addr: u32, bytes: &[u8]| {
+        let at = (addr - FLASH) as usize;
+        image[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    let halfwords = |code: &[u16]| code.iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>();
+    put(FLASH, &(RAM + 0x1000).to_le_bytes());
+    put(FLASH + 4, &(MAIN | 1).to_le_bytes());
+    put(MAIN, &halfwords(main));
+    let mut addresses = vec![];
+    let mut at = HANDLERS;
+    for &(number, code) in handlers {
+        put(FLASH + 4 * number, &(at | 1).to_le_bytes());
+        put(at, &halfwords(code));
+        addresses.push(at);
+        at += (2 * code.len() as u32).next_multiple_of(4);
+    }
+
+    let mut sim_builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
+    sim_builder.memory("flash", FLASH, 0x1000, false, 0xFF).alias(0, "flash").memory("ram", RAM, 0x1000, true, 0);
+    let mut mcu = Standalone::new_with(sim_builder, |sim, builder| {
+        let net = sim.add_net("LED");
+        let driver = sim.add_driver(net);
+        builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+        builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
+        builder.pin("LED", net);
+    });
+    mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
+    let net = mcu.pin("LED").unwrap();
+    (mcu, net, addresses)
+}
+
+fn us(us: u64) -> Time {
+    Time::from_us(us)
+}
+
+#[test]
+fn a_peripheral_write_takes_effect_at_the_end_of_its_cycle() {
+    let (mut mcu, led, _) = chip(&[STR_R1_R0, B_SELF], &[]);
+    (mcu.cpu.r[0], mcu.cpu.r[1]) = (LED, 1);
+    mcu.step().unwrap();
+    // STR takes cycles 0 and 1; its access is in cycle 1 and takes effect
+    // at the edge that ends it.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(2), Level::High)));
+}
+
+#[test]
+fn a_loop_that_changes_nothing_ends_the_run() {
+    let (mut mcu, _, _) = chip(&[B_SELF], &[]);
+    assert_eq!(mcu.run(1_000_000), Ok(Stop::Halted));
+}
+
+/// SysTick every 1000 cycles toggles the LED from its handler, while the
+/// core sleeps in WFI. The simulation has to wake the sleeping chip for
+/// SysTick.
+#[test]
+fn systick_wakes_a_sleeping_chip() {
+    // MOVS r6, #1; EORS r5, r6; STR r5, [r4]; BX LR
+    let toggle = [0x2601, 0x4075, 0x6025, BX_LR];
+    // WFI; B back to the WFI
+    let (mut mcu, led, _) = chip(&[STR_R3_R2, STR_R1_R0, 0xBF30, 0xE7FD], &[(SYSTICK, &toggle)]);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (0xE000_E010, 0b111, 0xE000_E014, 999);
+    mcu.cpu.r[4] = LED;
+    assert_eq!(mcu.run(10_500), Ok(Stop::Deadline));
+    // SysTick reaches zero at 1003, 2003, ...: entry takes 15 cycles, and
+    // the STR in the handler ends 4 cycles later.
+    let toggles: Vec<Time> = mcu.nets().history(led).iter().map(|&(time, _)| time).filter(|&t| t > Time::ZERO).collect();
+    let expected: Vec<Time> = (0..10).map(|k| us(1022 + 1000 * k)).collect();
+    assert_eq!(toggles, expected);
+}
+
+/// A peripheral's interrupt reaches a core spinning in `B .`: the chip is
+/// blocked, and the simulation wakes it when the request appears.
+#[test]
+fn a_peripheral_interrupt_reaches_a_spinning_core() {
+    // STR r6, [r0] (clear the request); MOVS r7, #1; BX LR
+    let handler = [0x6006, 0x2701, BX_LR];
+    let (mut mcu, _, h) = chip(&[STR_R3_R2, STR_R1_R0, B_SELF], &[(IRQ0, &handler)]);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (TIMER, 1, 0xE000_E100, 1);
+    mcu.cpu.r[6] = 0;
+    while mcu.cpu.ipsr == 0 {
+        mcu.step().unwrap();
+    }
+    // The timer starts at edge 4 and raises its flag at 104; the request
+    // shows from 105, and B . ends at even cycles, so entry starts at 106.
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (h[0], 106 + 15));
+    while mcu.cpu.ipsr != 0 {
+        mcu.step().unwrap();
+    }
+    assert_eq!(mcu.cpu.r[7], 1);
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted), "nothing more happens");
+}
+
+/// A core skipping round `B .` skips whole iterations: with the loop on odd
+/// cycles, the wake at the timer's even cycle must not put it mid-loop.
+#[test]
+fn a_spinning_core_skips_whole_iterations() {
+    let handler = [0x6006, BX_LR];
+    let (mut mcu, _, h) = chip(&[STR_R3_R2, STR_R1_R0, NOP, B_SELF], &[(IRQ0, &handler)]);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (TIMER, 1, 0xE000_E100, 1);
+    mcu.cpu.r[6] = 0;
+    while mcu.cpu.ipsr == 0 {
+        mcu.step().unwrap();
+    }
+    // The flag goes up at 104 and shows from 105, where an iteration of
+    // B . (started at 5) ends, so entry starts there.
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (h[0], 105 + 15));
+}
+
+/// A core asleep in WFI wakes for a peripheral's request: nothing else is
+/// due, so the chip itself has to wake the simulation when the request
+/// appears, one cycle after the flag.
+#[test]
+fn a_peripheral_interrupt_wakes_a_sleeping_core() {
+    let handler = [0x6006, BX_LR];
+    let (mut mcu, _, h) = chip(&[STR_R3_R2, STR_R1_R0, WFI, B_SELF], &[(IRQ0, &handler)]);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (TIMER, 1, 0xE000_E100, 1);
+    mcu.cpu.r[6] = 0;
+    for _ in 0..100 {
+        if mcu.cpu.ipsr != 0 {
+            break;
+        }
+        mcu.step().unwrap();
+    }
+    // The flag goes up at 104 and the request shows from 105.
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (h[0], 105 + 15));
+}

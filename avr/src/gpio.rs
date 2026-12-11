@@ -11,7 +11,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::fault::Fault;
-use microsim_core::peripheral::{BusCx as Cx, MemoryMapped, Peripheral};
+use microsim_core::peripheral::{BusCx as Cx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::{Clock, Time};
 
 pub struct Port {
@@ -141,12 +141,14 @@ impl Port {
 }
 
 impl MemoryMapped for Port {
-    fn read(&mut self, addr: u32, cx: &mut Cx) -> Result<u8, Fault> {
-        Ok(Port::read(self, addr as u16, cx.nets, Self::sample_time(cx.clock, cx.cycle)))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut Cx) -> Result<u32, Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Ok(u32::from(Port::read(self, addr as u16, cx.nets, Self::sample_time(cx.clock, cx.cycle))))
     }
 
-    fn write(&mut self, addr: u32, value: u8, cx: &mut Cx) -> Result<(), Fault> {
-        Port::write(self, addr as u16, value, cx);
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut Cx) -> Result<(), Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Port::write(self, addr as u16, value as u8, cx);
         Ok(())
     }
 

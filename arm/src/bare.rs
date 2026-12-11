@@ -152,7 +152,7 @@ impl Machine {
             let at = self.cpu.pc;
             if self.step()? == 0 {
                 match self.cpu.next_event() {
-                    Some(cycle) => self.cpu.idle_until(cycle),
+                    Some(cycle) => self.cpu.skip_until(cycle),
                     None => return Ok(Stop::Asleep),
                 }
                 continue;

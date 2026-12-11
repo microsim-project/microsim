@@ -20,7 +20,7 @@ use super::timer0::Timer0;
 use super::usart::{self, Usart0};
 use super::{Bus, Cycles, Fault};
 use microsim_loader::{LoadError, Segment};
-use microsim_core::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals};
+use microsim_core::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
 use microsim_core::sim::{Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Time};
 
@@ -183,8 +183,8 @@ impl Io {
             let peripheral = self.peripherals.get_mut(id);
             let addr = u32::from(addr);
             return match access {
-                IoAccess::Read(_) => peripheral.read(addr, cx),
-                IoAccess::Write(_, value) => peripheral.write(addr, value, cx).map(|()| 0),
+                IoAccess::Read(_) => peripheral.read(addr, Size::Byte, cx).map(|value| value as u8),
+                IoAccess::Write(_, value) => peripheral.write(addr, Size::Byte, u32::from(value), cx).map(|()| 0),
                 IoAccess::WriteBit(_, bit, value) => peripheral.write_bit(addr, bit, value, cx).map(|()| 0),
                 IoAccess::Acknowledge(_) => unreachable!("handled above"),
             };

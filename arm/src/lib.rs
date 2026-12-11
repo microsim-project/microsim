@@ -6,35 +6,21 @@
 //! and the System Control Block, in [`scs`].
 
 use microsim_core::Fault;
+pub use microsim_core::peripheral::Size;
 
 pub mod bare;
 pub mod cpu;
+pub mod mcu;
 pub mod scs;
 
 #[cfg(test)]
 mod exception_tests;
 #[cfg(test)]
+mod mcu_tests;
+#[cfg(test)]
 mod tests;
 
 pub use cpu::{Config, Cpu, Cycles};
-
-/// The size of a data access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Size {
-    Byte,
-    Half,
-    Word,
-}
-
-impl Size {
-    pub fn bytes(self) -> u32 {
-        match self {
-            Size::Byte => 1,
-            Size::Half => 2,
-            Size::Word => 4,
-        }
-    }
-}
 
 /// What the CPU core needs from the rest of the chip.
 ///

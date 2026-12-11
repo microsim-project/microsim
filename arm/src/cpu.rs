@@ -534,10 +534,23 @@ impl Cpu {
         self.scs.next_event()
     }
 
-    /// Let a sleeping core's time pass until `cycle`.
-    pub fn idle_until(&mut self, cycle: u64) {
-        assert!(self.sleeping(), "only a sleeping core can idle");
+    /// Let time pass until `cycle` without executing anything. Only right
+    /// while the core sleeps, or goes round a loop that changes nothing
+    /// and `cycle` is where an iteration would have ended.
+    pub fn skip_until(&mut self, cycle: u64) {
         self.now = self.now.max(cycle);
+    }
+
+    /// Whether the core would do anything at the current cycle: take an
+    /// exception, or wake up. Changes nothing the program can see.
+    pub fn has_work(&mut self) -> bool {
+        self.scs.sync(self.now);
+        self.event |= self.scs.latch().event;
+        match self.sleep {
+            None => self.scs.to_take(self.primask).is_some(),
+            Some(Sleep::Interrupt) => self.scs.to_take(false).is_some(),
+            Some(Sleep::Event) => self.event || self.scs.to_take(self.primask).is_some(),
+        }
     }
 
     /// Whether something wakes the sleeping core.
@@ -558,7 +571,7 @@ impl Cpu {
     /// Run until the next instruction boundary: take an exception, or
     /// execute one instruction. Returns the cycles that took, or 0 if the
     /// core is asleep and nothing wakes it: then let time pass with
-    /// [`Cpu::idle_until`].
+    /// [`Cpu::skip_until`].
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
         self.scs.sync(self.now);
         self.event |= self.scs.latch().event;

@@ -33,3 +33,12 @@ dependencies = [
 [[package]]
 name = "microsim-loader"
 version = "0.1.0"
+
+[[package]]
+name = "microsim-stm32"
+version = "0.1.0"
+dependencies = [
+ "microsim-arm",
+ "microsim-core",
+ "microsim-loader",
+]

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Rebuild the checked-in STM32C031 test firmware.
+# Needs arm-none-eabi-gcc.
+set -eu
+cd "$(dirname "$0")"
+
+CC="arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -Wall -Wextra"
+LINK="-nostartfiles -nostdlib -T c031.ld"
+
+# PA5 blinking from SysTick, counting the core clock and the reference.
+$CC $LINK -o blink.elf start.S blink.c
+$CC $LINK -DREFERENCE -o blink-reference.elf start.S blink.c
