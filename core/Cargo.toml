@@ -1,0 +1,7 @@
+[package]
+name = "microsim-core"
+description = "Simulation time, nets, devices and the peripheral framework of Microsim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

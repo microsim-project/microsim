@@ -1,0 +1,12 @@
+[package]
+name = "microsim-avr"
+description = "AVR CPU core and the ATmega328P for Microsim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+microsim-core.workspace = true
+microsim-loader.workspace = true
+
+[dev-dependencies]
+microsim-devices.workspace = true

@@ -6,8 +6,8 @@
 
 use std::collections::VecDeque;
 
-use crate::sim::net::{Drive, DriverId, Level, NetId};
-use crate::sim::{Signal, Sim, State, TaskCx, Time};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Signal, Sim, State, TaskCx, Time};
 
 /// One received frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +121,7 @@ async fn listen(cx: TaskCx, rx: NetId, baud: u64, mut received: State<VecDeque<F
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::Stop;
+    use microsim_core::sim::Stop;
 
     /// Two ports wired to each other.
     fn pair(sim: &mut Sim, baud_a: u64, baud_b: u64) -> (SerialPort, SerialPort) {

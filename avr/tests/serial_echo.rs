@@ -5,11 +5,11 @@
 //! It sets UBRR0 = 25, so a bit is 16 * 26 = 416 CPU cycles, or exactly
 //! 26 us at 16 MHz: 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
-use microsim::avr::atmega328p::{Standalone, Stop};
-use microsim::devices::serial::{Frame, SerialPort};
-use microsim::loader::{EM_AVR, parse_elf};
-use microsim::sim::Time;
-use microsim::sim::net::Level;
+use microsim_avr::atmega328p::{Standalone, Stop};
+use microsim_devices::serial::{Frame, SerialPort};
+use microsim_loader::{EM_AVR, parse_elf};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Level;
 
 const FIRMWARE_BIT: Time = Time::from_us(26);
 

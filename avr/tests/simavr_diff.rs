@@ -9,17 +9,17 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use microsim::avr::atmega328p::Standalone;
-use microsim::loader::{EM_AVR, parse_elf};
+use microsim_avr::atmega328p::Standalone;
+use microsim_loader::{EM_AVR, parse_elf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn tracer() -> PathBuf {
     let path = match std::env::var_os("SIMAVR_TRACE") {
         Some(path) => PathBuf::from(path),
-        None => Path::new(ROOT).join("tools/simavr-trace/simavr-trace"),
+        None => Path::new(ROOT).join("../tools/simavr-trace/simavr-trace"),
     };
-    assert!(path.exists(), "{} not found; run `make -C tools/simavr-trace`", path.display());
+    assert!(path.exists(), "{} not found; run `make -C tools/simavr-trace` in the repository root", path.display());
     path
 }
 

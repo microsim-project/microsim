@@ -4,8 +4,8 @@
 //! The firmware and the expected results are checked in. Rebuild them with
 //! `tests/firmware/build.sh`.
 
-use microsim::avr::atmega328p::{Standalone, Stop};
-use microsim::loader::{EM_AVR, parse_elf};
+use microsim_avr::atmega328p::{Standalone, Stop};
+use microsim_loader::{EM_AVR, parse_elf};
 
 /// Address of the result buffer in `arith.c`.
 const RESULTS: u16 = 0x0600;
@@ -52,8 +52,8 @@ fn arith_optimised_for_speed() {
 
 // ---- timer interrupts and pins ----
 
-use microsim::sim::Time;
-use microsim::sim::net::Level;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Level;
 
 const CYCLE_PS: u64 = 62_500;
 const OVERFLOW_CYCLES: u64 = 256 * 1024;
@@ -124,7 +124,7 @@ fn blink_waveform_is_valid_vcd() {
     let mut mcu = load("blink-sleep.elf");
     mcu.run_until(Time::from_secs(3)).unwrap();
     let mut vcd = String::new();
-    microsim::vcd::write(&mut vcd, mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
+    microsim_core::vcd::write(&mut vcd, mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
     let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
     let expected_start = format!(
         "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\

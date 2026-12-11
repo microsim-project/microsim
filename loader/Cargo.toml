@@ -1,0 +1,7 @@
+[package]
+name = "microsim-loader"
+description = "Firmware image loading (ELF, Intel HEX) for Microsim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

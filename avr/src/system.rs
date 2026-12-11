@@ -5,7 +5,7 @@
 //! what the new frequency is and from which edge.
 
 use super::Fault;
-use crate::peripheral::{BusCx, MemoryMapped, Peripheral};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;

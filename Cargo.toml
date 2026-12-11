@@ -1,10 +1,15 @@
-[package]
-name = "microsim"
+[workspace]
+resolver = "3"
+members = ["core", "loader", "avr", "devices"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "Cycle-accurate microcontroller emulator for testing unmodified firmware"
 
-[dependencies]
+[workspace.dependencies]
+microsim-core = { path = "core" }
+microsim-loader = { path = "loader" }
+microsim-devices = { path = "devices" }
 
 [profile.test]
 opt-level = 1

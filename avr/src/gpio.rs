@@ -9,10 +9,10 @@
 //! Not modelled: pin-change and external interrupts, and the global pull-up
 //! disable bit (writing it is a fault in the chip model).
 
-use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::fault::Fault;
-use crate::peripheral::{BusCx as Cx, MemoryMapped, Peripheral};
-use crate::sim::{Clock, Time};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::fault::Fault;
+use microsim_core::peripheral::{BusCx as Cx, MemoryMapped, Peripheral};
+use microsim_core::sim::{Clock, Time};
 
 pub struct Port {
     /// Data-space address of PINx. DDRx and PORTx follow.

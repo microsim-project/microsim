@@ -1,8 +1,8 @@
 //! USART0 of the ATmega328P, asynchronous mode, 8 data bits, no parity, one
 //! stop bit.
 //!
-//! An async peripheral (see [`crate::peripheral::task`]): the registers are
-//! [`Regs`], and what happens over time is [`behaviour`], a transmitter and
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the registers are
+//! [`Regs`], and what happens over time is the function `behaviour`, a transmitter and
 //! a receiver side by side.
 //!
 //! # Timing model
@@ -41,10 +41,10 @@
 use std::collections::VecDeque;
 
 use super::Fault;
-use crate::peripheral::BusCx;
-use crate::peripheral::task::{Async, Cx, Registers};
-use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::{Clock, join};
+use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::{Clock, join};
 
 #[cfg(test)]
 mod tests;

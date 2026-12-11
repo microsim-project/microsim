@@ -1,4 +1,5 @@
-//! AVR (8-bit megaAVR) support.
+//! AVR (8-bit megaAVR) support for Microsim: the CPU core and the
+//! ATmega328P.
 
 pub mod atmega328p;
 pub mod cpu;
@@ -14,7 +15,7 @@ mod tests;
 
 pub use cpu::{Cpu, Cycles};
 
-pub use crate::fault::Fault;
+pub use microsim_core::Fault;
 
 /// What the CPU core needs from the rest of the chip.
 ///

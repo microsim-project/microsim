@@ -3,9 +3,9 @@
 //!     cargo run --example blink_vcd -- blink.vcd
 //!     gtkwave blink.vcd        (or: surfer blink.vcd)
 
-use microsim::avr::atmega328p::Standalone;
-use microsim::loader::{EM_AVR, parse_elf};
-use microsim::sim::Time;
+use microsim_avr::atmega328p::Standalone;
+use microsim_loader::{EM_AVR, parse_elf};
+use microsim_core::sim::Time;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::env::args().nth(1).unwrap_or_else(|| "blink.vcd".into());
@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let led = mcu.pin("PB5").expect("PB5 exists");
     let mut vcd = String::new();
-    microsim::vcd::write(&mut vcd, mcu.nets(), &[led], mcu.now())?;
+    microsim_core::vcd::write(&mut vcd, mcu.nets(), &[led], mcu.now())?;
     std::fs::write(&output, vcd)?;
 
     println!("simulated {} ({} CPU cycles)", mcu.now(), mcu.cycles);

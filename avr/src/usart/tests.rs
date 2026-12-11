@@ -5,11 +5,11 @@
 //! out by hand from the timing model in `usart/mod.rs`.
 
 use super::{DOR, FE, RXC, TXC, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0, UDRE};
-use crate::avr::Fault;
-use crate::avr::asm::Asm;
-use crate::avr::atmega328p::{Standalone, Stop};
-use crate::sim::Time;
-use crate::sim::net::{Drive, DriverId, Level, NetId};
+use crate::Fault;
+use crate::asm::Asm;
+use crate::atmega328p::{Standalone, Stop};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
 const BIT_CYCLES: u64 = 32;
 const CYCLE_PS: u64 = 62_500;

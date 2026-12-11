@@ -1,0 +1,8 @@
+[package]
+name = "microsim-devices"
+description = "Board-level devices for Microsim: things that connect to a chip's pins"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+microsim-core.workspace = true

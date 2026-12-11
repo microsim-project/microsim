@@ -3,5 +3,25 @@
 version = 4
 
 [[package]]
-name = "microsim"
+name = "microsim-avr"
+version = "0.1.0"
+dependencies = [
+ "microsim-core",
+ "microsim-devices",
+ "microsim-loader",
+]
+
+[[package]]
+name = "microsim-core"
+version = "0.1.0"
+
+[[package]]
+name = "microsim-devices"
+version = "0.1.0"
+dependencies = [
+ "microsim-core",
+]
+
+[[package]]
+name = "microsim-loader"
 version = "0.1.0"

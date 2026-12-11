@@ -7,7 +7,7 @@ use super::asm::{self, Asm};
 use super::atmega328p::{Access, AccessKind, Standalone, Stop, RAM_END};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::Fault;
-use crate::sim::Clock;
+use microsim_core::sim::Clock;
 
 fn mcu_with(words: &[u16]) -> Standalone {
     let mut mcu = Standalone::new(16_000_000);
@@ -799,7 +799,7 @@ fn unmodelled_timer_modes_stop_the_run() {
 
 #[test]
 fn simulation_time_follows_the_cpu_clock() {
-    use crate::sim::Time;
+    use microsim_core::sim::Time;
     let mut mcu = build(|p| {
         let top = p.here();
         p.nop().nop().rjmp(top); // 4 cycles per iteration
@@ -813,8 +813,8 @@ fn simulation_time_follows_the_cpu_clock() {
 
 // ---- I/O ports and nets ----
 
-use crate::sim::Time;
-use crate::sim::net::{Drive, Level};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, Level};
 
 const PINB_IO: u16 = 0x03;
 const DDRB_IO: u16 = 0x04;

@@ -19,12 +19,12 @@ use super::system::System;
 use super::timer0::Timer0;
 use super::usart::{self, Usart0};
 use super::{Bus, Cycles, Fault};
-use crate::loader::{LoadError, Segment};
-use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals};
-use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Time};
+use microsim_loader::{LoadError, Segment};
+use microsim_core::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals};
+use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
+use microsim_core::sim::{Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Time};
 
-pub use crate::sim::Stop;
+pub use microsim_core::sim::Stop;
 
 /// Flash size in 16-bit words (32 KiB).
 pub const FLASH_WORDS: usize = 0x4000;
@@ -427,7 +427,7 @@ impl Mcu {
         Ok(())
     }
 
-    /// Load a firmware image, as returned by the functions in [`crate::loader`].
+    /// Load a firmware image, as returned by the functions in [`microsim_loader`].
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
         for segment in segments {
             self.load_flash(segment.addr, &segment.data)?;

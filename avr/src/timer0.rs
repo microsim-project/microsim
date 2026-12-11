@@ -18,7 +18,7 @@
 //! - Writing TCNT0 blocks any compare match on the following count.
 
 use super::Fault;
-use crate::peripheral::{BusCx, MemoryMapped, Peripheral};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
 
 // Data-space addresses.
 pub const TIFR0: u16 = 0x35;
