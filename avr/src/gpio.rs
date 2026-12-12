@@ -72,6 +72,11 @@ impl Port {
         self.nets[usize::from(bit)]
     }
 
+    /// Whether the chip has a pin for `bit`.
+    pub fn has_pin(&self, bit: u8) -> bool {
+        self.mask & (1 << bit) != 0
+    }
+
     /// The address range of the registers.
     pub fn range(&self) -> (u16, u16) {
         (self.base, self.base + 2)

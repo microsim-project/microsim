@@ -394,6 +394,11 @@ impl<C: Core> Machine<C> {
         self.pins.get(name).copied()
     }
 
+    /// The chip's pins and their nets, by name.
+    pub fn pins(&self) -> impl Iterator<Item = (&str, NetId)> {
+        self.pins.iter().map(|(name, &net)| (&name[..], net))
+    }
+
     /// Core clock cycles since power-on.
     pub fn cycles(&self) -> u64 {
         self.cpu.now()

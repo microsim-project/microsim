@@ -9,4 +9,5 @@ microsim-core.workspace = true
 microsim-loader.workspace = true
 
 [dev-dependencies]
+microsim-atdf.workspace = true
 microsim-devices.workspace = true

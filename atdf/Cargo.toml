@@ -1,0 +1,8 @@
+[package]
+name = "microsim-atdf"
+description = "Reading Microchip's ATDF device descriptions for Microsim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+roxmltree.workspace = true

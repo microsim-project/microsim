@@ -163,8 +163,9 @@ impl chip::Memory for Memory {
     }
 }
 
-const RXD_BIT: u8 = 0;
-const TXD_BIT: u8 = 1;
+/// The pins of port D that USART0 takes over.
+pub(crate) const RXD_BIT: u8 = 0;
+pub(crate) const TXD_BIT: u8 = 1;
 
 /// What the CPU core sees of the chip while it executes: SRAM directly, and
 /// every access to an I/O register in the simulation as it is at that
@@ -210,7 +211,7 @@ impl Core for Cpu {
     type Config = u64;
 
     /// A chip with a clock source of `source_hz`, and one net per port
-    /// pin, named like `PB5`.
+    /// pin, named like `PB5`. Port C has no PC7 (DS40002061B section 1.1.4).
     ///
     /// The clock prescaler starts at a division by 1, as it does when the
     /// CKDIV8 fuse is not programmed.
@@ -221,14 +222,18 @@ impl Core for Cpu {
             Port::new(nets, 'C', 0x26, 0x7F), // PC6 is the reset pin; there is no PC7
             Port::new(nets, 'D', 0x29, 0xFF),
         ];
-        let pins: [[_; 8]; 3] =
-            [0, 1, 2].map(|port| std::array::from_fn(|bit| ports[port].net(bit as u8)));
+        let mut names = BTreeMap::new();
+        for (letter, port) in ['B', 'C', 'D'].into_iter().zip(&ports) {
+            for bit in (0..8).filter(|&bit| port.has_pin(bit)) {
+                names.insert(format!("P{letter}{bit}"), port.net(bit));
+            }
+        }
         // The USART takes PD1 and PD0 over through nets of the chip's own.
         let (txd_net, rxen_net) = (nets.add("USART0_TXD"), nets.add("USART0_RXEN"));
         let (txd, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
         ports[2].take_over(TXD_BIT, Takeover::Output(txd_net));
         ports[2].take_over(RXD_BIT, Takeover::Input(rxen_net));
-        let rxd = pins[2][usize::from(RXD_BIT)];
+        let rxd = ports[2].net(RXD_BIT);
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -252,12 +257,6 @@ impl Core for Cpu {
         claim(&Gpior::RANGES, gpior);
 
         let chip = Chip::new(Io::new(peripherals, map), source_hz);
-        let mut names = BTreeMap::new();
-        for (port, nets) in ["B", "C", "D"].into_iter().zip(pins) {
-            for (bit, net) in nets.into_iter().enumerate() {
-                names.insert(format!("P{port}{bit}"), net);
-            }
-        }
         let config = Config { pc_mask: FLASH_WORDS as u32 - 1, sp_reset: RAM_END };
         Machine::new(Cpu::new(config), Memory::new(), chip, names)
     }

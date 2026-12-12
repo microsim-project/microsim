@@ -13,6 +13,8 @@ pub mod usart;
 #[cfg(test)]
 mod asm;
 #[cfg(test)]
+mod atdf_tests;
+#[cfg(test)]
 mod tests;
 
 pub use cpu::{Cpu, Cycles};
