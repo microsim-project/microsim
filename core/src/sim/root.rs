@@ -428,11 +428,12 @@ impl Sim {
                 self.now = self.now.max(at);
                 // Everything else on the queue is later, so this takes
                 // exactly the events of this instant.
+                let mut stimuli = Vec::new();
                 while let Some((_, event)) = self.queue.pop_due(at) {
                     match event {
                         // A stimulus is part of the state that everything
                         // running at this instant sees.
-                        Event::Drive { driver, drive } => self.nets.drive(driver, drive, at),
+                        Event::Drive { driver, drive } => stimuli.push((driver, drive, at)),
                         Event::Poll(device) => {
                             self.wakes[device.0 as usize] = None;
                             push_unique(&mut batch.devices, device);
@@ -440,6 +441,7 @@ impl Sim {
                         Event::Task(task) => push_unique(&mut batch.tasks, task),
                     }
                 }
+                self.nets.drive_together(stimuli);
             } else {
                 break;
             }
@@ -546,13 +548,14 @@ impl Sim {
         self.new_watches = new_watches;
     }
 
-    /// Apply effects and empty the list.
+    /// Apply effects as one batch and empty the list: a net changes only
+    /// if it ends up at a different level, whatever the order of the
+    /// effects.
     pub fn apply(&mut self, effects: &mut Vec<Effect>) {
-        for effect in effects.drain(..) {
-            match effect {
-                Effect::Drive { driver, drive, time } => self.nets.drive(driver, drive, time),
-            }
-        }
+        effects.sort_by_key(|&Effect::Drive { time, .. }| time);
+        self.nets.drive_together(
+            effects.drain(..).map(|Effect::Drive { driver, drive, time }| (driver, drive, time)),
+        );
     }
 
     /// Replace the time at which a device is next polled.
@@ -765,6 +768,36 @@ mod tests {
                 (Time::from_us(15), Level::High),
             ]
         );
+    }
+
+    /// Two devices hand a net over in one round, polled in either order:
+    /// one lets go as the other takes over. The net never changes, so the
+    /// device watching it is not woken.
+    #[test]
+    fn a_handover_in_one_round_does_not_wake_a_watcher() {
+        for order in [[0, 1], [1, 0]] {
+            let mut sim = Sim::new();
+            let net = sim.add_net("BUS");
+            let drivers = [sim.add_driver(net), sim.add_driver(net)];
+            sim.drive(drivers[0], Drive::Low);
+            for me in order {
+                let driver = drivers[me];
+                sim.add(Probe(move |cx: &mut DeviceCx| {
+                    if cx.time == Time::ZERO {
+                        cx.wake_at(Time::from_us(10));
+                    } else {
+                        cx.drive(driver, if me == 0 { Drive::HighZ } else { Drive::Low });
+                    }
+                }));
+            }
+            let polls: Log<Time> = Rc::default();
+            let log = polls.clone();
+            let watcher = sim.add(Probe(move |cx: &mut DeviceCx| log.borrow_mut().push(cx.time)));
+            sim.watch(net, watcher.device());
+            sim.run_until(Time::from_us(20)).unwrap();
+            assert_eq!(*polls.borrow(), [Time::ZERO], "order {order:?}");
+            assert_eq!(sim.nets().history(net), [(Time::ZERO, Level::Low)]);
+        }
     }
 
     /// Two devices that each drive their own net high at 10 us, and note

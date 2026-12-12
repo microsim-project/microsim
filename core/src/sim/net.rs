@@ -69,8 +69,12 @@ struct Net {
     watched: bool,
     /// Every level the net has had, with the time it started. Never empty.
     history: Vec<(Time, Level)>,
-    /// How often the level has changed, counting changes that cancel out
-    /// within one instant and so leave no trace in the history.
+    /// How often the level has changed from one batch of drives to the
+    /// next. A batch is what one round of the simulation asks for: changes
+    /// that cancel out within it, such as one driver letting go while
+    /// another takes over, are not counted. Changes that cancel out over
+    /// several rounds of one instant are, although they leave no trace in
+    /// the history.
     changes: u64,
 }
 
@@ -96,6 +100,8 @@ pub struct Nets {
     drivers: Vec<(NetId, usize)>,
     /// Watched nets that changed and have not been collected yet.
     changed: VecDeque<NetId>,
+    /// Nets driven since the last commit, with their level before.
+    touched: Vec<(NetId, Level)>,
 }
 
 impl Nets {
@@ -124,27 +130,63 @@ impl Nets {
         DriverId(self.drivers.len() as u32 - 1)
     }
 
-    /// Change what a driver contributes, at the given time.
+    /// Change what a driver contributes, at the given time: a batch of one.
     ///
     /// Times must not go backwards on any one net.
     pub fn drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
+        self.drive_together([(driver, drive, time)]);
+    }
+
+    /// Change several drivers as one batch: what one round of the
+    /// simulation asks for. Only where a net ends up counts as a change, not
+    /// the levels it passes through as the changes are applied one by one,
+    /// so the order of changes at one instant does not matter.
+    ///
+    /// Changes at different times are batches of their own, so they must
+    /// come in time order. Times must not go backwards on any one net.
+    pub fn drive_together(&mut self, changes: impl IntoIterator<Item = (DriverId, Drive, Time)>) {
+        let mut batch_time = None;
+        for (driver, drive, time) in changes {
+            if batch_time.is_some_and(|batch_time| batch_time != time) {
+                self.commit();
+            }
+            batch_time = Some(time);
+            self.set(driver, drive, time);
+        }
+        self.commit();
+    }
+
+    /// Count and report the nets whose level differs from before the
+    /// batch.
+    fn commit(&mut self) {
+        for (net_id, before) in self.touched.drain(..) {
+            let net = &mut self.nets[net_id.0 as usize];
+            if net.history.last().unwrap().1 != before {
+                net.changes += 1;
+                if net.watched {
+                    self.changed.push_back(net_id);
+                }
+            }
+        }
+    }
+
+    /// Change a driver and the history, without counting the change yet.
+    fn set(&mut self, driver: DriverId, drive: Drive, time: Time) {
         let (net_id, index) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net_id.0 as usize];
-        net.drives[index] = drive;
-        let level = resolve(&net.drives);
-
         let &(last_time, last_level) = net.history.last().unwrap();
         assert!(
             time >= last_time,
             "net {} driven at {time}, before its last change at {last_time}",
             net.name
         );
+        if !self.touched.iter().any(|&(touched, _)| touched == net_id) {
+            self.touched.push((net_id, last_level));
+        }
+        net.drives[index] = drive;
+        let level = resolve(&net.drives);
         if level == last_level {
             return;
-        }
-        net.changes += 1;
-        if net.watched {
-            self.changed.push_back(net_id);
         }
         if time == last_time {
             // Several drivers changing at the same instant leave one entry.
@@ -277,6 +319,55 @@ mod tests {
         nets.drive(b, Drive::High, Time::from_ns(9));
         assert_eq!(nets.history(net).last(), Some(&(Time::from_ns(9), Level::High)));
         assert_eq!(nets.history(net).len(), 3);
+    }
+
+    /// One driver letting go while another takes over, in one batch: the
+    /// net passes through Floating or Conflict only because the changes are
+    /// applied one at a time, so in either order it has not changed.
+    #[test]
+    fn a_handover_within_one_batch_is_no_change_in_either_order() {
+        for handover in [[(0, Drive::HighZ), (1, Drive::Low)], [(1, Drive::Low), (0, Drive::HighZ)]]
+        {
+            let mut nets = Nets::new();
+            let net = nets.add("N");
+            let drivers = [nets.add_driver(net), nets.add_driver(net)];
+            nets.watch(net);
+            nets.drive(drivers[0], Drive::Low, Time::ZERO);
+            assert_eq!((nets.changes(net), nets.take_change()), (1, Some(net)));
+
+            let at = Time::from_ns(10);
+            nets.drive_together(handover.map(|(i, drive)| (drivers[i], drive, at)));
+            assert_eq!(nets.changes(net), 1, "order {handover:?}");
+            assert_eq!(nets.take_change(), None, "order {handover:?}");
+            assert_eq!(nets.history(net), [(Time::ZERO, Level::Low)]);
+        }
+    }
+
+    /// The same two drives as separate batches are two rounds: whoever
+    /// looked in between saw the net float, so both changes count.
+    #[test]
+    fn a_handover_over_two_batches_is_two_changes() {
+        let mut nets = Nets::new();
+        let net = nets.add("N");
+        let (a, b) = (nets.add_driver(net), nets.add_driver(net));
+        nets.drive(a, Drive::Low, Time::ZERO);
+        nets.drive(a, Drive::HighZ, Time::from_ns(10));
+        nets.drive(b, Drive::Low, Time::from_ns(10));
+        assert_eq!(nets.changes(net), 3);
+    }
+
+    /// A batch with changes at different times: each instant is a batch of
+    /// its own, so a pulse with width is two changes.
+    #[test]
+    fn changes_at_different_times_in_one_call_are_separate_batches() {
+        let mut nets = Nets::new();
+        let net = nets.add("N");
+        let driver = nets.add_driver(net);
+        nets.drive_together([
+            (driver, Drive::High, Time::from_ns(1)),
+            (driver, Drive::Low, Time::from_ns(2)),
+        ]);
+        assert_eq!(nets.changes(net), 2);
     }
 
     #[test]
