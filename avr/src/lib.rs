@@ -4,6 +4,8 @@
 pub mod atmega328p;
 pub mod cpu;
 pub mod gpio;
+pub mod gpior;
+pub mod registers;
 pub mod system;
 pub mod timer0;
 pub mod usart;

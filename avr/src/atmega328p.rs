@@ -1,9 +1,10 @@
 //! ATmega328P: memory map, interrupts and the top-level machine.
 //!
-//! Modelled peripherals: the three I/O ports, Timer/Counter0, USART0, and
-//! the system registers for sleep, MCU control and the clock prescaler.
-//! Every access to any other I/O register behaves like plain memory and is
-//! recorded in [`Memory::accesses`].
+//! Modelled peripherals: the three I/O ports, Timer/Counter0, USART0, the
+//! general purpose I/O registers, and the system registers for sleep, MCU
+//! control and the clock prescaler. An access to any other I/O register is
+//! a fault that names the register: a register without a model that acted
+//! as plain memory could make broken firmware look like it works.
 //!
 //! The chip is a device in a [`Sim`]. It owns its clock and its
 //! peripherals, polls them, and turns the clock cycles they wait for into
@@ -15,6 +16,8 @@ use std::ops::{Deref, DerefMut};
 
 use super::cpu::{Config, Cpu, flag};
 use super::gpio::Port;
+use super::gpior::Gpior;
+use super::registers;
 use super::system::System;
 use super::timer0::Timer0;
 use super::usart::{self, Usart0};
@@ -38,30 +41,12 @@ pub const RAM_END: u16 = 0x08FF;
 /// Extra cycles between an interrupt and its handler when it wakes the CPU.
 const WAKE_UP_CYCLES: u64 = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccessKind {
-    Read,
-    Write,
-}
-
-/// One access to an I/O register that has no model behind it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Access {
-    /// The CPU cycle during which the access happened. A write takes effect
-    /// at the end of that cycle.
-    pub cycle: u64,
-    pub kind: AccessKind,
-    pub addr: u16,
-    /// The value read, or the register's value after the write.
-    pub value: u8,
-}
-
-/// Flash, RAM and the I/O registers that have no model yet.
+/// Flash and SRAM.
 pub struct Memory {
     flash: Vec<u16>,
+    /// Data memory by address. Below SRAM it is unused: the CPU registers
+    /// are the core's, and the I/O registers belong to the peripherals.
     data: Vec<u8>,
-    /// Log of accesses to unmodelled I/O registers.
-    pub accesses: Vec<Access>,
 }
 
 impl Memory {
@@ -70,25 +55,17 @@ impl Memory {
             // Erased flash reads as all ones.
             flash: vec![0xFFFF; FLASH_WORDS],
             data: vec![0; usize::from(RAM_END) + 1],
-            accesses: Vec::new(),
         }
     }
 
-    /// Read data memory without side effects, for tests and debuggers.
+    /// Read SRAM without side effects, for tests and debuggers.
     pub fn peek(&self, addr: u16) -> Option<u8> {
-        self.data.get(usize::from(addr)).copied()
+        (addr >= RAM_START).then(|| self.data.get(usize::from(addr)).copied()).flatten()
     }
 
     /// Read one word of flash.
     pub fn flash_word(&self, word_addr: u32) -> Option<u16> {
         self.flash.get(word_addr as usize).copied()
-    }
-
-    fn log(&mut self, kind: AccessKind, addr: u16, cycle: u64) {
-        if addr < RAM_START {
-            let value = self.data[usize::from(addr)];
-            self.accesses.push(Access { cycle, kind, addr, value });
-        }
     }
 
     fn check(addr: u16) -> Result<usize, Fault> {
@@ -128,6 +105,10 @@ pub struct Io {
     usart: PeripheralId,
     port_d: PeripheralId,
     system: PeripheralId,
+    /// Unmodelled I/O registers as plain memory, by data-space address
+    /// from 0x20, for comparing against simulators that model them that
+    /// way. `None`, the default, makes them faults.
+    plain_io: Option<Vec<u8>>,
 }
 
 impl Io {
@@ -182,7 +163,7 @@ impl Io {
         self.peripherals.typed_mut(self.system)
     }
 
-    fn access(&mut self, mem: &mut Memory, access: IoAccess, cx: &mut BusCx) -> Result<u8, Fault> {
+    fn access(&mut self, access: IoAccess, cx: &mut BusCx) -> Result<u8, Fault> {
         let addr = match access {
             IoAccess::Read(addr) | IoAccess::Write(addr, _) | IoAccess::WriteBit(addr, _, _) => {
                 addr
@@ -209,21 +190,19 @@ impl Io {
             };
         }
 
-        // No model: plain memory, and a note in the log.
-        let index = usize::from(addr);
-        match access {
-            IoAccess::Read(_) => {
-                mem.log(AccessKind::Read, addr, cx.cycle);
-                return Ok(mem.data[index]);
+        if let Some(plain) = &mut self.plain_io {
+            let byte = &mut plain[usize::from(addr - 0x20)];
+            match access {
+                IoAccess::Read(_) => return Ok(*byte),
+                IoAccess::Write(_, value) => *byte = value,
+                IoAccess::WriteBit(_, bit, value) => {
+                    *byte = if value { *byte | 1 << bit } else { *byte & !(1 << bit) };
+                }
+                IoAccess::Acknowledge(_) => unreachable!("handled above"),
             }
-            IoAccess::Write(_, value) => mem.data[index] = value,
-            IoAccess::WriteBit(_, bit, true) => mem.data[index] |= 1 << bit,
-            IoAccess::WriteBit(_, bit, false) => mem.data[index] &= !(1 << bit),
-            IoAccess::Acknowledge(_) => unreachable!("handled above"),
+            return Ok(0);
         }
-        // A write takes effect at the edge that ends the cycle of the access.
-        mem.log(AccessKind::Write, addr, cx.cycle - 1);
-        Ok(0)
+        Err(Fault::Unmodelled { what: registers::name(addr).unwrap_or("a reserved I/O register") })
     }
 }
 
@@ -269,7 +248,7 @@ impl Chip {
         let mut watch = std::mem::take(&mut self.watch);
         let result = {
             let mut cx = BusCx::new(cycle, sim.nets(), &self.clock, &mut effects);
-            let result = self.io.access(&mut self.mem, access, &mut cx);
+            let result = self.io.access(access, &mut cx);
             self.io.poll_all(&mut cx, &mut watch);
             result
         };
@@ -414,6 +393,8 @@ impl Mcu {
         claim(&usart::RANGES, usart);
         let system = peripherals.push("SYSTEM", System::new(source_hz));
         claim(&System::RANGES, system);
+        let gpior = peripherals.push("GPIOR", Gpior::default());
+        claim(&Gpior::RANGES, gpior);
 
         let io = Io {
             wakes: vec![None; peripherals.len()],
@@ -425,6 +406,7 @@ impl Mcu {
             usart,
             port_d: port_d_id,
             system,
+            plain_io: None,
         };
         let chip = Chip {
             mem: Memory::new(),
@@ -437,6 +419,14 @@ impl Mcu {
         };
         let config = Config { pc_mask: FLASH_WORDS as u32 - 1, sp_reset: RAM_END };
         sim.add(Mcu { cpu: Cpu::new(config), chip, cycles: 0, idle_period: 1, ports: pins })
+    }
+
+    /// Let I/O registers without a model, reserved ones included, act as
+    /// plain memory instead of faulting. Only for comparing against a
+    /// simulator that does the same: firmware that relies on this would
+    /// work here and not on the chip.
+    pub fn unmodelled_io_as_memory(&mut self) {
+        self.chip.io.plain_io = Some(vec![0; usize::from(RAM_START - 0x20)]);
     }
 
     /// Write bytes into flash at a byte address.

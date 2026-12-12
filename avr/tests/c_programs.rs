@@ -48,11 +48,6 @@ fn run_arith(name: &str) -> u64 {
             "{name}: group '{group}' differs from the host"
         );
     }
-    assert!(
-        mcu.chip.mem.accesses.is_empty(),
-        "{name} touched I/O registers: {:?}",
-        mcu.chip.mem.accesses
-    );
     mcu.cycles
 }
 
@@ -117,10 +112,9 @@ fn run_blink(name: &str) -> Vec<u64> {
     }
     // 15990784 cycles of 62.5 ns.
     assert_eq!(mcu.time_of_cycle(TOGGLE_CYCLES), Time::from_ps(999_424_000_000));
-    // Every other pin stays untouched, and nothing the firmware used is
-    // missing a model.
+    // Every other pin stays untouched. Anything the firmware used without a
+    // model would have been a fault.
     assert_eq!(mcu.nets().history(mcu.pin("PB4").unwrap()).len(), 1);
-    assert!(mcu.chip.mem.accesses.is_empty(), "{name}: {:?}", mcu.chip.mem.accesses);
     delays
 }
 

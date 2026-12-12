@@ -5,7 +5,7 @@
 
 use super::Fault;
 use super::asm::{self, Asm};
-use super::atmega328p::{Access, AccessKind, RAM_END, Standalone, Stop};
+use super::atmega328p::{RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use microsim_core::FindingKind;
 use microsim_core::sim::Clock;
@@ -645,7 +645,6 @@ fn sums_one_to_hundred_into_ram() {
     // 4 LDI, 100 loops of 5 cycles with the last branch one cycle shorter,
     // two STS of 2 cycles, and the 2-cycle halt.
     assert_eq!(cycles, 4 + (100 * 5 - 1) + 4 + 2);
-    assert!(mcu.chip.mem.accesses.is_empty());
 }
 
 /// The delay loop avr-libc generates for `_delay_ms(1000)` at 16 MHz. It must
@@ -894,7 +893,6 @@ fn stack_pointer_and_status_register_are_reachable_as_io() {
     assert_eq!(mcu.cpu.r[19], I);
     assert_eq!(mcu.chip.mem.peek(0x04FF), Some(I));
     assert_eq!(mcu.cpu.r[31], I);
-    assert!(mcu.chip.mem.accesses.is_empty(), "core registers are not I/O accesses");
 }
 
 #[test]
@@ -910,37 +908,78 @@ fn movw_copies_register_pairs() {
 
 // ---- I/O and faults ----
 
+/// When each kind of I/O instruction writes, seen on port B's pins: a
+/// write takes effect at the edge that ends the cycle it happens in, and
+/// two-cycle instructions write in their second cycle.
 #[test]
-fn unmodelled_io_behaves_like_memory_and_is_logged() {
+fn io_writes_take_effect_at_the_end_of_their_cycle() {
     let mut mcu = build(|p| {
-        // Two-cycle instructions access the register in their second cycle.
-        // GPIOR0 (I/O address 0x1E) stands in for any register without a model.
-        p.sbi(0x1E, 5); // cycles 0..2, write in cycle 1
-        p.ldi(16, 0x03).out(0x1E, 16); // write in cycle 3
-        p.sbi(0x1E, 5).cbi(0x1E, 0); // start at 4 and 6, write in 5 and 7
-        p.sbic(0x1E, 5).nop(); // cycle 8, not skipped
-        p.sbis(0x1E, 5).nop(); // cycle 10, skipped
-        p.input(17, 0x1E); // cycle 12
-        p.sts(0x00B0, 17); // TCCR2A in extended I/O: starts at 13, write in 14
+        p.ldi(16, 0xFF).out(DDRB_IO, 16); // write in cycle 1: outputs, low, at edge 2
+        p.sbi(PORTB_IO, 5); // cycles 2..4, write in 3
+        p.ldi(16, 0x03).out(PORTB_IO, 16); // write in 5
+        p.sbi(PORTB_IO, 5).cbi(PORTB_IO, 0); // start at 6 and 8, write in 7 and 9
+        p.sbic(PORTB_IO, 5).nop(); // cycle 10, not skipped
+        p.sbis(PORTB_IO, 5).nop(); // cycle 12, skipped
+        p.input(17, PORTB_IO); // cycle 14
+        p.sts(0x0025, 0); // PORTB in data space: starts at 15, write in 16
         p.halt();
     });
     run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[17], 0x22);
-    let write = |cycle, addr, value| Access { cycle, kind: AccessKind::Write, addr, value };
-    let read = |cycle, addr, value| Access { cycle, kind: AccessKind::Read, addr, value };
+    let history = |name| {
+        let net = mcu.pin(name).unwrap();
+        let edge = |time: Time| time.as_ps() / 62_500; // 16 MHz
+        mcu.nets().history(net).iter().map(|&(time, level)| (edge(time), level)).collect::<Vec<_>>()
+    };
+    use Level::{Floating, High, Low};
     assert_eq!(
-        mcu.chip.mem.accesses,
-        [
-            write(1, 0x3E, 0x20),
-            write(3, 0x3E, 0x03),
-            write(5, 0x3E, 0x23),
-            write(7, 0x3E, 0x22),
-            read(8, 0x3E, 0x22),
-            read(10, 0x3E, 0x22),
-            read(12, 0x3E, 0x22),
-            write(14, 0xB0, 0x22),
-        ]
+        history("PB5"),
+        [(0, Floating), (2, Low), (4, High), (6, Low), (8, High), (17, Low)]
     );
+    assert_eq!(history("PB0"), [(0, Floating), (2, Low), (6, High), (10, Low)]);
+    assert_eq!(history("PB1"), [(0, Floating), (2, Low), (6, High), (17, Low)]);
+}
+
+/// A register without a model is a fault that names it, rather than plain
+/// memory that could make broken firmware look like it works.
+#[test]
+fn unmodelled_io_registers_are_faults() {
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x87).sts(0x007A, 16); // ADCSRA: start the ADC
+        p.halt();
+    });
+    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "ADCSRA" }));
+    let mut mcu = build(|p| {
+        p.input(16, 0x2C); // SPCR, through the I/O space
+    });
+    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "SPCR" }));
+    let mut mcu = build(|p| {
+        p.input(16, 0x00); // data address 0x20: reserved
+    });
+    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "a reserved I/O register" }));
+
+    // Opting in, for comparing against simulators that do this, makes them
+    // plain memory.
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x87).sts(0x007A, 16).sbi(0x00, 3).lds(17, 0x007A).input(18, 0x00);
+        p.halt();
+    });
+    mcu.unmodelled_io_as_memory();
+    run_to_halt(&mut mcu);
+    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0x87, 0x08));
+}
+
+/// DS40002061B section 8.5.1: the general purpose I/O registers store
+/// anything, and GPIOR0 is bit-accessible.
+#[test]
+fn general_purpose_io_registers_store_anything() {
+    let mut mcu = build(|p| {
+        p.sbi(0x1E, 5).ldi(16, 0x5A).out(0x2A, 16).ldi(16, 0xA5).sts(0x004B, 16);
+        p.input(17, 0x1E).input(18, 0x2A).lds(19, 0x004B);
+        p.halt();
+    });
+    run_to_halt(&mut mcu);
+    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]), (0x20, 0x5A, 0xA5));
 }
 
 #[test]
@@ -1248,9 +1287,8 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
             (cycle(14), Level::Floating),
         ]
     );
-    // No other pin moved, and nothing ended up in the unmodelled log.
+    // No other pin moved.
     assert_eq!(mcu.nets().history(mcu.pin("PB4").unwrap()).len(), 1);
-    assert!(mcu.chip.mem.accesses.is_empty());
     assert_eq!(mcu.pin("PA0"), None);
     assert_eq!(mcu.pin("PB8"), None);
 }

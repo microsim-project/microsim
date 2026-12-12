@@ -264,6 +264,9 @@ fn random_instruction_streams() {
         std::fs::write(&path, &bytes).unwrap();
 
         let mut mcu = Standalone::new(16_000_000);
+        // Random instructions touch random I/O registers, which simavr
+        // treats as memory when it has no model for them.
+        mcu.unmodelled_io_as_memory();
         mcu.load_flash(0, &bytes).unwrap();
         let steps = compare(mcu, &path, u64::MAX);
         assert!(steps > 6_000, "seed {seed} ended after only {steps} instructions");
