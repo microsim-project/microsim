@@ -61,7 +61,7 @@ impl MemoryMapped for ClockControl {
     }
 
     fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        cx.set_frequency(u64::from(value));
+        cx.set_frequency(cx.cycle, u64::from(value));
         Ok(())
     }
 }

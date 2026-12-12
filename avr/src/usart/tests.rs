@@ -25,7 +25,7 @@ fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
     program(&mut asm);
     let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let mut mcu = Standalone::new(16_000_000);
-    mcu.load_flash(0, &bytes).unwrap();
+    mcu.mem.load_flash(0, &bytes).unwrap();
     mcu
 }
 
@@ -135,7 +135,7 @@ fn a_frame_goes_out_on_the_bit_clock() {
     // The frame ends at 355, exactly when the poll loop reads the flag.
     // sbrs then skips (2 cycles) and the halt takes 2.
     assert_eq!(mcu.cpu.r[17], TXC | UDRE);
-    assert_eq!(mcu.cycles, 356 + 2 + 2);
+    assert_eq!(mcu.cycles(), 356 + 2 + 2);
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
     assert_eq!(mcu.cpu.r[20], 0xA7);
     assert_eq!(mcu.cpu.r[17], RXC | UDRE);
     assert_eq!(mcu.cpu.r[21], UDRE, "reading the byte clears the flag");
-    assert_eq!(mcu.cycles, 408 + 2 + 2 + 2 + 2);
+    assert_eq!(mcu.cycles(), 408 + 2 + 2 + 2 + 2);
 }
 
 /// A sender that lets go of the line in the middle of a frame leaves it
@@ -296,7 +296,7 @@ fn a_short_glitch_is_not_a_start_bit() {
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     // Exactly as if the glitch had not been there.
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[17]), (0x3C, RXC | UDRE));
-    assert_eq!(mcu.cycles, 416);
+    assert_eq!(mcu.cycles(), 416);
 }
 
 #[test]
@@ -436,7 +436,7 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
     assert_eq!(mcu.cpu.r[20], UDRE);
     // Visible at 359, then 4 cycles to wake up, 4 to enter the interrupt,
     // 3 for the jmp in the vector table, 2 for the lds and 2 for the halt.
-    assert_eq!(mcu.cycles, 359 + 4 + 4 + 3 + 2 + 2);
+    assert_eq!(mcu.cycles(), 359 + 4 + 4 + 3 + 2 + 2);
 }
 
 #[test]

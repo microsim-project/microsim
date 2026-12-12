@@ -68,7 +68,7 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
         };
 
         let pc = mcu.cpu.pc;
-        let opcode = mcu.chip.mem.flash_word(pc).unwrap();
+        let opcode = mcu.mem.flash_word(pc).unwrap();
         let before = (mcu.cpu.sreg, mcu.cpu.sp, mcu.cpu.r);
         if let Err(fault) = mcu.step() {
             panic!("{name}: step {steps}: microsim faulted where simavr continued: {fault}");
@@ -77,7 +77,7 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
             pc: mcu.cpu.pc,
             sp: mcu.cpu.sp,
             sreg: mcu.cpu.sreg,
-            cycle: mcu.cycles,
+            cycle: mcu.cycles(),
             r: mcu.cpu.r,
         };
         assert!(
@@ -98,7 +98,7 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
     for (i, &want) in ram.iter().enumerate() {
         let addr = 0x100 + i as u16;
         assert_eq!(
-            mcu.chip.mem.peek(addr),
+            mcu.mem.peek(addr),
             Some(want),
             "{name}: RAM differs at {addr:#06x} after {steps} steps"
         );
@@ -266,8 +266,8 @@ fn random_instruction_streams() {
         let mut mcu = Standalone::new(16_000_000);
         // Random instructions touch random I/O registers, which simavr
         // treats as memory when it has no model for them.
-        mcu.unmodelled_io_as_memory();
-        mcu.load_flash(0, &bytes).unwrap();
+        mcu.mem.unmodelled_io_as_memory();
+        mcu.mem.load_flash(0, &bytes).unwrap();
         let steps = compare(mcu, &path, u64::MAX);
         assert!(steps > 6_000, "seed {seed} ended after only {steps} instructions");
         total += steps;

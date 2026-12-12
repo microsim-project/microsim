@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     microsim_core::vcd::write(&mut vcd, mcu.nets(), &[led], mcu.now())?;
     std::fs::write(&output, vcd)?;
 
-    println!("simulated {} ({} CPU cycles)", mcu.now(), mcu.cycles);
+    println!("simulated {} ({} CPU cycles)", mcu.now(), mcu.cycles());
     println!(
         "PB5 changed {} times; waveform written to {output}",
         mcu.nets().history(led).len() - 1

@@ -22,6 +22,9 @@ dependencies = [
 [[package]]
 name = "microsim-core"
 version = "0.1.0"
+dependencies = [
+ "microsim-loader",
+]
 
 [[package]]
 name = "microsim-devices"

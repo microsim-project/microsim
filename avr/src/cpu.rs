@@ -60,6 +60,9 @@ pub struct Cpu {
     pub pc: u32,
     /// Set by SLEEP. The chip decides what wakes the CPU.
     pub sleeping: bool,
+    /// Clock cycles since power-on, counted by the chip that runs the core.
+    /// Reset keeps it: time does not go back.
+    pub cycles: u64,
     /// The instruction just executed enabled interrupts or was RETI. The
     /// datasheet guarantees one more instruction runs before any interrupt.
     irq_delay: bool,
@@ -76,6 +79,7 @@ impl Cpu {
             sp: config.sp_reset,
             pc: 0,
             sleeping: false,
+            cycles: 0,
             irq_delay: false,
             access_cycle: 1,
             config,
@@ -83,7 +87,7 @@ impl Cpu {
     }
 
     pub fn reset(&mut self) {
-        *self = Cpu::new(self.config);
+        *self = Cpu { cycles: self.cycles, ..Cpu::new(self.config) };
     }
 
     pub fn flag(&self, mask: u8) -> bool {

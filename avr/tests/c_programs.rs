@@ -39,7 +39,7 @@ fn run_arith(name: &str) -> u64 {
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
 
     let actual: Vec<u8> =
-        (0..expected.len() as u16).map(|i| mcu.chip.mem.peek(RESULTS + i).unwrap()).collect();
+        (0..expected.len() as u16).map(|i| mcu.mem.peek(RESULTS + i).unwrap()).collect();
     for (i, group) in GROUPS.iter().enumerate() {
         let range = i * 4..i * 4 + 4;
         assert_eq!(
@@ -48,7 +48,7 @@ fn run_arith(name: &str) -> u64 {
             "{name}: group '{group}' differs from the host"
         );
     }
-    mcu.cycles
+    mcu.cycles()
 }
 
 #[test]

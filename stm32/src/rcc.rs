@@ -229,7 +229,7 @@ impl Rcc {
                 self.clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
                 return Err(fault);
             }
-            cx.set_frequency(hz);
+            cx.set_frequency(cx.cycle, hz);
         }
         (self.cr, self.cfgr) = (cr, cfgr);
         Ok(())
@@ -369,7 +369,7 @@ mod tests {
             let mut effects = vec![];
             let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects);
             let result = self.rcc.write(self.rcc.base + offset, size, value, &mut cx);
-            self.switched = cx.take_frequency();
+            self.switched = cx.take_frequency().map(|(_, hz)| hz);
             result
         }
 

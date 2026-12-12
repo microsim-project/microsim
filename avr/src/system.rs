@@ -1,8 +1,8 @@
 //! The ATmega328P's system registers: sleep mode (SMCR), MCU control
 //! (MCUCR) and the clock prescaler (CLKPR).
 //!
-//! Changing the clock is up to the chip, which owns it: this only works out
-//! what the new frequency is and from which edge.
+//! The chip owns its clock: this works out what the new frequency is and
+//! from which edge, and asks for the change through [`BusCx`].
 
 use super::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
@@ -42,14 +42,11 @@ pub struct System {
     clkps: u8,
     /// While CLKPCE is set: the first cycle in which it is clear again.
     clkpce_until: Option<u64>,
-    /// A frequency change the chip has not made yet: from which edge, and
-    /// the new frequency.
-    new_frequency: Option<(u64, u64)>,
 }
 
 impl System {
     pub fn new(source_hz: u64) -> Self {
-        System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None, new_frequency: None }
+        System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None }
     }
 
     /// The address ranges of the registers.
@@ -67,13 +64,8 @@ impl System {
         Ok(true)
     }
 
-    /// A change of the clock frequency asked for since the last call: the
-    /// first edge at the new frequency, and the frequency.
-    pub fn take_new_frequency(&mut self) -> Option<(u64, u64)> {
-        self.new_frequency.take()
-    }
-
-    fn write_clkpr(&mut self, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write_clkpr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        let cycle = cx.cycle;
         let armed = self.clkpce_until.is_some_and(|until| cycle <= until);
         if value == CLKPR_CLKPCE {
             self.clkpce_until = Some(cycle + CLKPCE_CYCLES);
@@ -94,7 +86,7 @@ impl System {
             self.clkpce_until = None;
             // The cycle that starts at the edge of the write is the last
             // one at the old frequency.
-            self.new_frequency = Some((cycle + 1, self.source_hz / division));
+            cx.set_frequency(cycle + 1, self.source_hz / division);
         }
         Ok(())
     }
@@ -126,7 +118,7 @@ impl MemoryMapped for System {
                 return Err(Fault::Unmodelled { what: "moving the interrupt vectors (IVSEL)" });
             }
             MCUCR => self.mcucr = value,
-            CLKPR => self.write_clkpr(value, cx.cycle)?,
+            CLKPR => self.write_clkpr(value, cx)?,
             _ => unreachable!("not a system register: {addr:#x}"),
         }
         Ok(())

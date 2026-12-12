@@ -7,13 +7,16 @@ use super::Fault;
 use super::asm::{self, Asm};
 use super::atmega328p::{RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
+use super::timer0::Timer0;
 use microsim_core::FindingKind;
+use microsim_core::peripheral::Size;
 use microsim_core::sim::Clock;
+use microsim_loader::Segment;
 
 fn mcu_with(words: &[u16]) -> Standalone {
     let mut mcu = Standalone::new(16_000_000);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    mcu.load_flash(0, &bytes).unwrap();
+    mcu.mem.load_flash(0, &bytes).unwrap();
     mcu
 }
 
@@ -27,7 +30,7 @@ fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
 /// two cycles of the halting jump itself.
 fn run_to_halt(mcu: &mut Standalone) -> u64 {
     assert_eq!(mcu.run(100_000_000), Ok(Stop::Halted));
-    mcu.cycles
+    mcu.cycles()
 }
 
 // ---- the assembler itself ----
@@ -491,7 +494,7 @@ fn adiw_and_sbiw_flags_match_arithmetic() {
                     (result, want),
                     "a={a:#x} k={k} sign={sign}"
                 );
-                assert_eq!(mcu.cycles % 2, 0);
+                assert_eq!(mcu.cycles() % 2, 0);
             }
         }
     }
@@ -503,7 +506,7 @@ fn multiply_family() {
     let run = |emit: fn(&mut Asm), a: u8, b: u8| {
         let mut mcu = build(emit);
         exec_two_reg(&mut mcu, a, b, H | N);
-        assert_eq!(mcu.cycles, 2);
+        assert_eq!(mcu.cycles(), 2);
         (mcu.cpu.reg16(0), mcu.cpu.sreg & !(H | N))
     };
     assert_eq!(
@@ -640,8 +643,8 @@ fn sums_one_to_hundred_into_ram() {
         p.sts(0x0100, 24).sts(0x0101, 25).halt();
     });
     let cycles = run_to_halt(&mut mcu);
-    assert_eq!(mcu.chip.mem.peek(0x0100), Some(0xBA)); // 5050 = 0x13BA
-    assert_eq!(mcu.chip.mem.peek(0x0101), Some(0x13));
+    assert_eq!(mcu.mem.peek(0x0100), Some(0xBA)); // 5050 = 0x13BA
+    assert_eq!(mcu.mem.peek(0x0101), Some(0x13));
     // 4 LDI, 100 loops of 5 cycles with the last branch one cycle shorter,
     // two STS of 2 cycles, and the 2-cycle halt.
     assert_eq!(cycles, 4 + (100 * 5 - 1) + 4 + 2);
@@ -673,10 +676,10 @@ fn calls_push_the_return_address_and_cost_the_documented_cycles() {
         p.inc(20).ret(); // 8: subroutine, 1 + 4 cycles
     });
     mcu.step().unwrap();
-    assert_eq!((mcu.cpu.pc, mcu.cycles, mcu.cpu.sp), (8, 4, RAM_END - 2));
+    assert_eq!((mcu.cpu.pc, mcu.cycles(), mcu.cpu.sp), (8, 4, RAM_END - 2));
     // Return address 0x0002: low byte pushed first, so it sits at the top.
-    assert_eq!(mcu.chip.mem.peek(RAM_END), Some(0x02));
-    assert_eq!(mcu.chip.mem.peek(RAM_END - 1), Some(0x00));
+    assert_eq!(mcu.mem.peek(RAM_END), Some(0x02));
+    assert_eq!(mcu.mem.peek(RAM_END - 1), Some(0x00));
 
     let cycles = run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[20], 3);
@@ -707,7 +710,7 @@ fn skips_cost_one_extra_cycle_per_skipped_word() {
         let mut mcu = build(emit);
         mcu.cpu.r[17] = 0x01;
         mcu.step().unwrap();
-        (mcu.cpu.pc, mcu.cycles)
+        (mcu.cpu.pc, mcu.cycles())
     };
     // Not skipped.
     assert_eq!(
@@ -768,7 +771,7 @@ fn branches_take_two_cycles_when_taken() {
         let mut mcu = build(emit);
         mcu.cpu.sreg = sreg;
         mcu.step().unwrap();
-        (mcu.cpu.pc, mcu.cycles)
+        (mcu.cpu.pc, mcu.cycles())
     };
     assert_eq!(
         run(
@@ -843,7 +846,7 @@ fn pointer_addressing_modes_copy_and_reverse_a_block() {
         p.halt();
     });
     run_to_halt(&mut mcu);
-    let ram = |addr| mcu.chip.mem.peek(addr).unwrap();
+    let ram = |addr| mcu.mem.peek(addr).unwrap();
     assert_eq!([ram(0x100), ram(0x101), ram(0x102), ram(0x103)], [1, 2, 3, 4]);
     assert_eq!([ram(0x200), ram(0x202), ram(0x203)], [4, 2, 1]);
     assert_eq!(ram(0x208), 1);
@@ -891,7 +894,7 @@ fn stack_pointer_and_status_register_are_reachable_as_io() {
     assert_eq!(mcu.cpu.r[16], I);
     assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0xFF, 0x04));
     assert_eq!(mcu.cpu.r[19], I);
-    assert_eq!(mcu.chip.mem.peek(0x04FF), Some(I));
+    assert_eq!(mcu.mem.peek(0x04FF), Some(I));
     assert_eq!(mcu.cpu.r[31], I);
 }
 
@@ -964,7 +967,7 @@ fn unmodelled_io_registers_are_faults() {
         p.ldi(16, 0x87).sts(0x007A, 16).sbi(0x00, 3).lds(17, 0x007A).input(18, 0x00);
         p.halt();
     });
-    mcu.unmodelled_io_as_memory();
+    mcu.mem.unmodelled_io_as_memory();
     run_to_halt(&mut mcu);
     assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0x87, 0x08));
 }
@@ -982,6 +985,39 @@ fn general_purpose_io_registers_store_anything() {
     assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]), (0x20, 0x5A, 0xA5));
 }
 
+/// A debugger reaches SRAM directly and the I/O registers through their
+/// peripherals, and a register without a model is the same fault as when
+/// the firmware touches it.
+#[test]
+fn a_debugger_reads_and_writes_sram_and_registers() {
+    let mut mcu = build(|p| {
+        p.halt();
+    });
+    mcu.write(0x0200, Size::Half, 0x1234).unwrap();
+    assert_eq!((mcu.mem.peek(0x0200), mcu.mem.peek(0x0201)), (Some(0x34), Some(0x12)));
+    assert_eq!(mcu.read(0x0200, Size::Half), Ok(0x1234));
+
+    mcu.write(0x003E, Size::Byte, 0xA5).unwrap(); // GPIOR0
+    assert_eq!(mcu.read(0x003E, Size::Byte), Ok(0xA5));
+
+    assert_eq!(mcu.read(0x007A, Size::Byte), Err(Fault::Unmodelled { what: "ADCSRA" }));
+    assert_eq!(mcu.read(0x0900, Size::Byte), Err(Fault::BadDataAddress { addr: 0x0900 }));
+}
+
+/// Loading firmware again resets the core, but the chip's time goes on:
+/// the simulation around it cannot go back.
+#[test]
+fn reloading_firmware_keeps_the_time() {
+    let mut program = Asm::new();
+    program.nop().nop().halt();
+    let mut mcu = mcu_with(&program.words);
+    let cycles = run_to_halt(&mut mcu);
+    assert!(cycles > 0);
+    let data = program.words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    mcu.load(&[Segment { addr: 0, data }]).unwrap();
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (0, cycles));
+}
+
 #[test]
 fn faults_stop_execution_at_the_faulting_instruction() {
     // Running into erased flash.
@@ -989,7 +1025,7 @@ fn faults_stop_execution_at_the_faulting_instruction() {
         p.nop();
     });
     assert_eq!(mcu.run(100), Err(Fault::InvalidOpcode { pc: 1, opcode: 0xFFFF }));
-    assert_eq!((mcu.cpu.pc, mcu.cycles), (1, 1));
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (1, 1));
     assert_eq!(mcu.step(), Err(Fault::InvalidOpcode { pc: 1, opcode: 0xFFFF }));
 
     // Reserved encodings.
@@ -1027,7 +1063,7 @@ fn run_stops_at_the_cycle_limit() {
         p.nop().rjmp(top);
     });
     assert_eq!(mcu.run(30), Ok(Stop::Deadline));
-    assert_eq!(mcu.cycles, 30);
+    assert_eq!(mcu.cycles(), 30);
 }
 
 // ---- interrupts, Timer0 and sleep ----
@@ -1099,22 +1135,25 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     // the flag. The interrupt logic sees it from 262, which is a boundary of
     // the idle loop. Entering the handler takes 4 cycles.
     step_until_pc(&mut mcu, VECTOR_OVF);
-    assert_eq!(mcu.cycles, 266);
+    assert_eq!(mcu.cycles(), 266);
     assert_eq!(mcu.cpu.sp, RAM_END - 2);
     assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
-    let cycles = mcu.cycles;
-    assert_eq!(mcu.chip.timer0().read(0x35, cycles) & 1, 0, "taking the vector clears the flag");
+    let cycles = mcu.cycles();
+    let peripherals = &mut mcu.chip.io.peripherals;
+    let timer0 = peripherals.find("TC0").unwrap();
+    let tifr0 = peripherals.typed_mut::<Timer0>(timer0).read(0x35, cycles);
+    assert_eq!(tifr0 & 1, 0, "taking the vector clears the flag");
 
     // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The
     // next overflow is at 261 + 256 = 517, taken at boundary 518.
     step_until_pc(&mut mcu, VECTOR_OVF);
-    assert_eq!(mcu.cycles, 522);
+    assert_eq!(mcu.cycles(), 522);
     assert_eq!(mcu.cpu.r[20], 1);
 
     // From here it repeats every 256 cycles. The run ends just as the
     // handler is entered for the 1002nd time, before its increment.
     assert_eq!(mcu.run(256 * 1000), Ok(Stop::Deadline));
-    assert_eq!(mcu.cycles, 522 + 256 * 1000);
+    assert_eq!(mcu.cycles(), 522 + 256 * 1000);
     assert_eq!(mcu.cpu.pc, u32::from(VECTOR_OVF));
     assert_eq!(mcu.cpu.r[20], (1 + 1000) as u8);
 }
@@ -1163,7 +1202,7 @@ fn polling_the_overflow_flag_sees_it_in_the_cycle_it_is_raised() {
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     // The flag is raised at 261. The first poll at or after that is at 263:
     // skip (2 cycles), sbi (2), in (1) at 267, in (1) at 268.
-    assert_eq!(mcu.cycles, 269 + 2);
+    assert_eq!(mcu.cycles(), 269 + 2);
     assert_eq!(mcu.cpu.r[18], 0x06, "the compare flags (OCR = 0) are untouched by sbi");
     assert_eq!(mcu.cpu.r[19], ((268 - 5) % 256) as u8);
 }
@@ -1186,7 +1225,7 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     // The interrupt is visible one cycle later; waking adds 4 cycles and
     // entering the handler another 4.
     step_until_pc(&mut mcu, VECTOR_OVF);
-    assert_eq!(mcu.cycles, 256 * 1024 + 1 + 4 + 4);
+    assert_eq!(mcu.cycles(), 256 * 1024 + 1 + 4 + 4);
     assert!(!mcu.cpu.sleeping);
     assert_eq!(mcu.cpu.r[21], 0);
     assert_eq!(mcu.run(1000), Ok(Stop::Deadline), "the timer still has an overflow to come");
@@ -1194,7 +1233,7 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     // With interrupts off, that overflow only sets its flag. After that
     // nothing can change any more.
     assert_eq!(mcu.run(1_000_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cycles / (256 * 1024), 2);
+    assert_eq!(mcu.cycles() / (256 * 1024), 2);
 }
 
 #[test]
@@ -1204,7 +1243,7 @@ fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
         p.word(0x9588).inc(21).halt();
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!((mcu.cpu.r[21], mcu.cycles), (1, 4));
+    assert_eq!((mcu.cpu.r[21], mcu.cycles()), (1, 4));
 
     // Asleep with interrupts disabled: nothing can wake it.
     let mut mcu = build(|p| {
@@ -1212,7 +1251,7 @@ fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert!(mcu.cpu.sleeping);
-    assert_eq!((mcu.cpu.r[21], mcu.cycles), (0, 3));
+    assert_eq!((mcu.cpu.r[21], mcu.cycles()), (0, 3));
 
     // Power-down mode.
     let mut mcu = build(|p| {
@@ -1240,7 +1279,7 @@ fn simulation_time_follows_the_cpu_clock() {
     });
     assert_eq!(mcu.now(), Time::ZERO);
     assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
-    assert_eq!(mcu.cycles, 16_000);
+    assert_eq!(mcu.cycles(), 16_000);
     assert_eq!(mcu.now(), Time::from_ms(1));
     assert_eq!(mcu.time_of_cycle(1), Time::from_ps(62_500));
 }
@@ -1325,13 +1364,13 @@ fn external_drivers_are_read_through_the_synchroniser() {
     mcu.drive(button, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Deadline));
-    assert_eq!(mcu.cycles, 100, "stopped in the middle of the poll loop");
+    assert_eq!(mcu.cycles(), 100, "stopped in the middle of the poll loop");
     mcu.drive(button, Drive::High);
 
     // The change at cycle 100 is first captured for a read in cycle 101.
     // The next poll is at 102: skip (2 cycles), in (1), halt (2).
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!(mcu.cycles, 102 + 2 + 1 + 2);
+    assert_eq!(mcu.cycles(), 102 + 2 + 1 + 2);
     assert_eq!(mcu.cpu.r[20], 0x04, "the other pins float and read as low");
 }
 
@@ -1444,7 +1483,7 @@ fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
         mcu.nets().history(mcu.pin("PB5").unwrap()),
         [(Time::ZERO, Level::Floating), (edge(8), Level::Low), (edge(9), Level::High)]
     );
-    assert_eq!(mcu.now(), edge(mcu.cycles));
+    assert_eq!(mcu.now(), edge(mcu.cycles()));
 }
 
 #[test]
@@ -1485,7 +1524,7 @@ fn clock_prescaler_settings_that_cannot_be_modelled_are_faults() {
         asm.ldi(16, 0x80).ldi(17, clkps).sts(CLKPR, 16).sts(CLKPR, 17).halt();
         let mut mcu = Standalone::new(source_hz);
         let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        mcu.load_flash(0, &bytes).unwrap();
+        mcu.mem.load_flash(0, &bytes).unwrap();
         mcu.run(100)
     };
     assert_eq!(set(16_000_000, 8), Ok(Stop::Halted));
@@ -1524,8 +1563,8 @@ fn toggle_on_overflow(clkps: u8) -> (Vec<Time>, Clock) {
     );
     // ldi r17, clkps
     let ldi = 0x40 + 8;
-    assert_eq!(mcu.chip.mem.flash_word(ldi), Some(0xE010));
-    mcu.load_flash(ldi * 2, &[0x10 | clkps]).unwrap();
+    assert_eq!(mcu.mem.flash_word(ldi), Some(0xE010));
+    mcu.mem.load_flash(ldi * 2, &[0x10 | clkps]).unwrap();
 
     assert_eq!(mcu.run_until(Time::from_ms(2)), Ok(Stop::Deadline));
     let nets = mcu.nets();

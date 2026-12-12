@@ -4,6 +4,7 @@
 //!
 //! The library does no I/O and never looks at the wall clock.
 
+pub mod chip;
 pub mod fault;
 pub mod finding;
 pub mod peripheral;
