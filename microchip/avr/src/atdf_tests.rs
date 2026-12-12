@@ -21,7 +21,7 @@ fn atdf() -> Device {
 #[test]
 fn the_copies_are_the_packs() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let pack = crate_dir.join("../resources/microchip/ATmega_DFP");
+    let pack = crate_dir.join("../../resources/microchip/ATmega_DFP");
     for (copy, original) in [
         ("atdf/ATmega328P.atdf", "atdf/ATmega328P.atdf"),
         ("atdf/ATmega168P.atdf", "atdf/ATmega168P.atdf"),

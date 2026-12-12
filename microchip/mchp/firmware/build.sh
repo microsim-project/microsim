@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 avr=../../avr/tests/firmware
 
 for opt in O0 Os O2; do
-    avr-gcc -mmcu=atmega168p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../firmware/arith.c
+    avr-gcc -mmcu=atmega168p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../firmware/arith.c
 done
 
 # The ATmega168P's SRAM ends at 0x04FF.

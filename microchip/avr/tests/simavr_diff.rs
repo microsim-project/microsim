@@ -17,7 +17,7 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 fn tracer() -> PathBuf {
     let path = match std::env::var_os("SIMAVR_TRACE") {
         Some(path) => PathBuf::from(path),
-        None => Path::new(ROOT).join("../tools/simavr-trace/simavr-trace"),
+        None => Path::new(ROOT).join("../../tools/simavr-trace/simavr-trace"),
     };
     assert!(
         path.exists(),

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// fetch them, if the submodule is missing: a test that skips would pass
 /// without checking anything.
 fn atdf_directories() -> Vec<PathBuf> {
-    let microchip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/microchip");
+    let microchip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/microchip");
     let packs = fs::read_dir(&microchip).ok().map(|entries| {
         entries.filter_map(|entry| Some(entry.ok()?.path().join("atdf"))).filter(|dir| dir.is_dir())
     });

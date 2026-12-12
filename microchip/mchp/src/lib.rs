@@ -30,7 +30,7 @@ unsafe extern "C" {
 const RTLD_NOW: c_int = 2;
 
 /// The core, from this crate's directory.
-const CORE: &str = "../resources/microchip/ATmega_DFP/simulator/linux64/libatmega168p.so";
+const CORE: &str = "../../resources/microchip/ATmega_DFP/simulator/linux64/libatmega168p.so";
 
 /// A `Model_verilator*`, the object the core's C++ methods take as their
 /// first argument.

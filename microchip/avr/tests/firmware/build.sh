@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 # Several optimisation levels, because each uses a different mix of
 # instructions.
 for opt in O0 Os O2; do
-    avr-gcc -mmcu=atmega328p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../firmware/arith.c
+    avr-gcc -mmcu=atmega328p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../../firmware/arith.c
 done
 
 # Directed instruction test, assembled without the C runtime.
