@@ -59,7 +59,9 @@ impl Memory {
 
 impl Bus for Memory {
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
-        self.peek(addr, Size::Half).map(|half| half as u16).ok_or(Fault::BadProgramAddress { word_addr: addr })
+        self.peek(addr, Size::Half)
+            .map(|half| half as u16)
+            .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 
     fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<u32, Fault> {

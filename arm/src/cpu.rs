@@ -319,7 +319,8 @@ impl Cpu {
     }
 
     fn condition(&self, cond: u32) -> bool {
-        let (n, z, c, v) = (self.flag(flag::N), self.flag(flag::Z), self.flag(flag::C), self.flag(flag::V));
+        let (n, z, c, v) =
+            (self.flag(flag::N), self.flag(flag::Z), self.flag(flag::C), self.flag(flag::V));
         let result = match cond >> 1 {
             0 => z,
             1 => c,
@@ -367,15 +368,28 @@ impl Cpu {
             return Err(Trap::HardFault("an unprivileged access to the System Control Space"));
         }
         if !(scs::BASE..=scs::LAST).contains(&addr) {
-            return Err(Fault::Unmodelled { what: "the private peripheral bus outside the System Control Space" }.into());
+            return Err(Fault::Unmodelled {
+                what: "the private peripheral bus outside the System Control Space",
+            }
+            .into());
         }
         if size != Size::Word {
-            return Err(Fault::Unpredictable { pc: self.at, what: "a byte or halfword access to the System Control Space" }.into());
+            return Err(Fault::Unpredictable {
+                pc: self.at,
+                what: "a byte or halfword access to the System Control Space",
+            }
+            .into());
         }
         Ok(addr - scs::BASE)
     }
 
-    fn load(&mut self, bus: &mut impl Bus, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Trap> {
+    fn load(
+        &mut self,
+        bus: &mut impl Bus,
+        addr: u32,
+        size: Size,
+        cycle: Cycles,
+    ) -> Result<u32, Trap> {
         Self::check_alignment(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size)?;
@@ -384,14 +398,24 @@ impl Cpu {
         Ok(bus.read(addr, size, cycle)?)
     }
 
-    fn store(&mut self, bus: &mut impl Bus, addr: u32, size: Size, value: u32, cycle: Cycles) -> Result<(), Trap> {
+    fn store(
+        &mut self,
+        bus: &mut impl Bus,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cycle: Cycles,
+    ) -> Result<(), Trap> {
         Self::check_alignment(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size)?;
             let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
             self.event |= requests.event;
             if requests.reset {
-                return Err(Fault::Unmodelled { what: "a system reset request (AIRCR.SYSRESETREQ)" }.into());
+                return Err(Fault::Unmodelled {
+                    what: "a system reset request (AIRCR.SYSRESETREQ)",
+                }
+                .into());
             }
             return Ok(());
         }
@@ -403,14 +427,20 @@ impl Cpu {
     /// Stack the registers, and enter the handler for exception `number`.
     /// `return_address` is where the interrupted code carries on.
     /// ARMv6-M ARM B1.5.6, "Exception entry behavior".
-    fn take_exception(&mut self, bus: &mut impl Bus, number: u32, return_address: u32) -> Result<(), Fault> {
+    fn take_exception(
+        &mut self,
+        bus: &mut impl Bus,
+        number: u32,
+        return_address: u32,
+    ) -> Result<(), Fault> {
         // The frame is 8-byte aligned; bit 9 of the stacked xPSR says
         // whether a padding word was added. B1.5.7.
         let sp = self.sp();
         let padded = sp & 4 != 0;
         let frame = sp.wrapping_sub(0x20) & !7;
         let xpsr = self.xpsr() | u32::from(padded) << 9;
-        let words = [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
+        let words =
+            [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
         for (i, word) in words.into_iter().enumerate() {
             bus.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles)?;
         }
@@ -453,7 +483,9 @@ impl Cpu {
         let returning = self.ipsr;
         let last = self.scs.active_count() == 1;
         if to_handler == last {
-            return Err(unpredictable("an exception return whose EXC_RETURN does not match the active exceptions"));
+            return Err(unpredictable(
+                "an exception return whose EXC_RETURN does not match the active exceptions",
+            ));
         }
 
         // A line still high makes its interrupt pending again as the
@@ -479,7 +511,9 @@ impl Cpu {
         }
         let ipsr = xpsr & 0x3F;
         if to_handler != (ipsr != 0) {
-            return Err(unpredictable("an exception return whose stacked IPSR does not match EXC_RETURN"));
+            return Err(unpredictable(
+                "an exception return whose stacked IPSR does not match EXC_RETURN",
+            ));
         }
         self.r[..4].copy_from_slice(&[r0, r1, r2, r3]);
         self.r[12] = r12;
@@ -558,7 +592,9 @@ impl Cpu {
         match self.sleep {
             None => true,
             Some(Sleep::Interrupt) => self.scs.to_take(false).is_some(),
-            Some(Sleep::Event) => std::mem::take(&mut self.event) || self.scs.to_take(self.primask).is_some(),
+            Some(Sleep::Event) => {
+                std::mem::take(&mut self.event) || self.scs.to_take(self.primask).is_some()
+            }
         }
     }
 
@@ -595,7 +631,11 @@ impl Cpu {
 
     fn execute(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
         self.at = self.pc;
-        let result = if self.thumb { self.decode(bus) } else { Err(Trap::HardFault("execution without the Thumb bit")) };
+        let result = if self.thumb {
+            self.decode(bus)
+        } else {
+            Err(Trap::HardFault("execution without the Thumb bit"))
+        };
         match result {
             Ok(cycles) => match self.exc_return.take() {
                 Some(exc_return) => self.exception_return(bus, exc_return),
@@ -608,7 +648,8 @@ impl Cpu {
                 // TODO: check which return address an escalated SVC
                 // stacks. The model uses the SVC's own address, as for
                 // other faults.
-                if self.scs.priority(exception::SVCALL) < self.scs.execution_priority(self.primask) {
+                if self.scs.priority(exception::SVCALL) < self.scs.execution_priority(self.primask)
+                {
                     self.take_exception(bus, exception::SVCALL, self.pc)?;
                     Ok(ENTRY_CYCLES)
                 } else {
@@ -665,8 +706,11 @@ impl Cpu {
             0b00011 => {
                 let x = self.r[rn];
                 let y = if op & (1 << 10) != 0 { op >> 6 & 7 } else { self.r[low(6)] };
-                let (result, c, v) =
-                    if op & (1 << 9) == 0 { add_with_carry(x, y, false) } else { add_with_carry(x, !y, true) };
+                let (result, c, v) = if op & (1 << 9) == 0 {
+                    add_with_carry(x, y, false)
+                } else {
+                    add_with_carry(x, !y, true)
+                };
                 self.r[rd] = result;
                 self.set_nzcv(result, c, v);
                 Ok(1)
@@ -769,7 +813,9 @@ impl Cpu {
                 let base = self.r[n];
                 let load = op & (1 << 11) != 0;
                 if !load && list & (1 << n) != 0 && list & ((1 << n) - 1) != 0 {
-                    return Err(self.unpredictable("STM that stores its base register, not as the lowest"));
+                    return Err(
+                        self.unpredictable("STM that stores its base register, not as the lowest")
+                    );
                 }
                 let mut addr = base;
                 for (cycle, reg) in (1..).zip((0..8).filter(|&reg| list & (1 << reg) != 0)) {
@@ -845,7 +891,11 @@ impl Cpu {
             },
             0x4 => match amount {
                 0 => shift(x, carry_in, self),
-                1..=31 => shift(((x as i32) >> amount) as u32, ((x as i32) >> (amount - 1)) & 1 != 0, self),
+                1..=31 => shift(
+                    ((x as i32) >> amount) as u32,
+                    ((x as i32) >> (amount - 1)) & 1 != 0,
+                    self,
+                ),
                 _ => shift(((x as i32) >> 31) as u32, x >> 31 != 0, self),
             },
             0x7 => {
@@ -939,7 +989,11 @@ impl Cpu {
             // ADD SP, SP, #imm and SUB SP, SP, #imm.
             0b0000 => {
                 let imm = (op & 0x7F) * 4;
-                let sp = if op & 0x80 == 0 { self.sp().wrapping_add(imm) } else { self.sp().wrapping_sub(imm) };
+                let sp = if op & 0x80 == 0 {
+                    self.sp().wrapping_add(imm)
+                } else {
+                    self.sp().wrapping_sub(imm)
+                };
                 self.set_sp(sp);
                 Ok(1)
             }
@@ -1084,7 +1138,10 @@ impl Cpu {
 
     fn valid_sysm(sysm: u32) -> bool {
         use sysm::*;
-        matches!(sysm, APSR | IAPSR | EAPSR | XPSR | IPSR | EPSR | IEPSR | MSP | PSP | PRIMASK | CONTROL)
+        matches!(
+            sysm,
+            APSR | IAPSR | EAPSR | XPSR | IPSR | EPSR | IEPSR | MSP | PSP | PRIMASK | CONTROL
+        )
     }
 
     fn mrs(&self, sysm: u32) -> u32 {

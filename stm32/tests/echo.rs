@@ -39,7 +39,9 @@ fn the_firmware_echoes_at_48_mhz() {
 #[test]
 fn switching_to_48_mhz_without_a_wait_state_is_a_fault() {
     let mut mcu = chip("echo-no-wait-state.elf");
-    let Err(Fault::Unmodelled { what }) = mcu.run_until(Time::from_ms(1)) else { panic!("no fault") };
+    let Err(Fault::Unmodelled { what }) = mcu.run_until(Time::from_ms(1)) else {
+        panic!("no fault")
+    };
     assert!(what.contains("LATENCY"), "{what}");
     assert_eq!(mcu.chip.clock().hz(), 12_000_000);
 }
@@ -63,8 +65,12 @@ fn echo(mcu: &mut Standalone, bit_cycles: u64) {
     // Every change on PA2 after the line goes high lies a whole number of
     // bits after the start of its frame.
     let clock = mcu.chip.clock();
-    let history: Vec<(u64, Level)> =
-        mcu.nets().history(pa2).iter().map(|&(time, level)| (clock.edge_at_or_after(time), level)).collect();
+    let history: Vec<(u64, Level)> = mcu
+        .nets()
+        .history(pa2)
+        .iter()
+        .map(|&(time, level)| (clock.edge_at_or_after(time), level))
+        .collect();
     assert_eq!(history[0].1, Level::Floating, "analog after reset");
     assert_eq!(history[1].1, Level::High, "idle once the transmitter is on");
     let mut start = None;
@@ -73,10 +79,18 @@ fn echo(mcu: &mut Standalone, bit_cycles: u64) {
         let [(_, previous), (cycle, level)] = [pair[0], pair[1]];
         match start {
             Some(begun) if cycle < begun + 10 * bit_cycles => {
-                assert_eq!((cycle - begun) % bit_cycles, 0, "edge at {cycle} in the frame from {begun}");
+                assert_eq!(
+                    (cycle - begun) % bit_cycles,
+                    0,
+                    "edge at {cycle} in the frame from {begun}"
+                );
             }
             _ => {
-                assert_eq!((previous, level), (Level::High, Level::Low), "a frame starts at {cycle}");
+                assert_eq!(
+                    (previous, level),
+                    (Level::High, Level::Low),
+                    "a frame starts at {cycle}"
+                );
                 start = Some(cycle);
                 frames += 1;
             }

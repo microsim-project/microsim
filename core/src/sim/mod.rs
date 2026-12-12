@@ -104,7 +104,9 @@ impl Segment {
     fn time_of_edge(&self, edge: u64) -> Time {
         let since = u128::from(edge - self.base_edge);
         let ps = u64::try_from(since * PS_PER_SECOND / u128::from(self.hz)).ok();
-        Time(ps.and_then(|ps| self.base_time.0.checked_add(ps)).expect("simulation time overflowed"))
+        Time(
+            ps.and_then(|ps| self.base_time.0.checked_add(ps)).expect("simulation time overflowed"),
+        )
     }
 }
 

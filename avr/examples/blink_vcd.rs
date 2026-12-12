@@ -4,8 +4,8 @@
 //!     gtkwave blink.vcd        (or: surfer blink.vcd)
 
 use microsim_avr::atmega328p::Standalone;
-use microsim_loader::{EM_AVR, parse_elf};
 use microsim_core::sim::Time;
+use microsim_loader::{EM_AVR, parse_elf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::env::args().nth(1).unwrap_or_else(|| "blink.vcd".into());
@@ -21,6 +21,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&output, vcd)?;
 
     println!("simulated {} ({} CPU cycles)", mcu.now(), mcu.cycles);
-    println!("PB5 changed {} times; waveform written to {output}", mcu.nets().history(led).len() - 1);
+    println!(
+        "PB5 changed {} times; waveform written to {output}",
+        mcu.nets().history(led).len() - 1
+    );
     Ok(())
 }

@@ -21,7 +21,8 @@ fn check(name: &str) {
     let history = blink(name, Time::from_ms(1050));
     // PA5 starts in analog mode, undriven; the firmware makes it a low
     // output within microseconds, then toggles it every 100 ms.
-    let changes: Vec<(Time, Level)> = history.into_iter().filter(|&(time, _)| time > Time::ZERO).collect();
+    let changes: Vec<(Time, Level)> =
+        history.into_iter().filter(|&(time, _)| time > Time::ZERO).collect();
     assert_eq!(changes.len(), 11, "{name}: {changes:?}");
     let (start, level) = changes[0];
     assert_eq!(level, Level::Low);
@@ -32,7 +33,10 @@ fn check(name: &str) {
         assert_ne!(pair[0].1, pair[1].1);
     }
     let first = changes[1].0;
-    assert!(first > Time::from_ms(100) && first < Time::from_ms(100) + Time::from_us(10), "{name}: first toggle at {first}");
+    assert!(
+        first > Time::from_ms(100) && first < Time::from_ms(100) + Time::from_us(10),
+        "{name}: first toggle at {first}"
+    );
 }
 
 #[test]

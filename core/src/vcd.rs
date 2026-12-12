@@ -2,8 +2,8 @@
 
 use std::fmt::{self, Write};
 
-use crate::sim::net::{NetId, Nets};
 use crate::sim::Time;
+use crate::sim::net::{NetId, Nets};
 
 /// VCD identifier code for the n-th signal: printable ASCII, base 94.
 fn identifier(mut index: usize) -> String {

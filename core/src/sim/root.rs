@@ -168,7 +168,10 @@ enum Event {
     Poll(DeviceId),
     Task(TaskId),
     /// A stimulus scheduled from outside the simulation.
-    Drive { driver: DriverId, drive: Drive },
+    Drive {
+        driver: DriverId,
+        drive: Drive,
+    },
 }
 
 /// Who is told when a net changes.
@@ -340,12 +343,14 @@ impl Sim {
     }
 
     pub fn get<T: Device>(&self, id: Id<T>) -> &T {
-        let device: &dyn Any = self.devices[id.device.0 as usize].as_deref().expect("device is executing");
+        let device: &dyn Any =
+            self.devices[id.device.0 as usize].as_deref().expect("device is executing");
         device.downcast_ref().expect("device has the type of its id")
     }
 
     pub fn get_mut<T: Device>(&mut self, id: Id<T>) -> &mut T {
-        let device: &mut dyn Any = self.devices[id.device.0 as usize].as_deref_mut().expect("device is executing");
+        let device: &mut dyn Any =
+            self.devices[id.device.0 as usize].as_deref_mut().expect("device is executing");
         device.downcast_mut().expect("device has the type of its id")
     }
 
@@ -353,7 +358,11 @@ impl Sim {
     /// needs both, such as a debugger's access to a chip's bus. While it is
     /// out, the simulation does not know it: pass it to [`Sim::settle`] as
     /// the running device.
-    pub fn with_device<T: Device, R>(&mut self, id: Id<T>, act: impl FnOnce(&mut T, &mut Sim) -> R) -> R {
+    pub fn with_device<T: Device, R>(
+        &mut self,
+        id: Id<T>,
+        act: impl FnOnce(&mut T, &mut Sim) -> R,
+    ) -> R {
         let index = id.device.0 as usize;
         let mut taken = self.devices[index].take().expect("device is in its slot");
         let device: &mut dyn Any = taken.as_mut();
@@ -462,16 +471,25 @@ impl Sim {
         for &device in &batch.devices {
             let target: &mut dyn Pollable = match running {
                 Some((id, running)) if *id == device => &mut **running,
-                _ => self.devices[device.0 as usize].as_deref_mut().expect("a device was polled while it executes"),
+                _ => self.devices[device.0 as usize]
+                    .as_deref_mut()
+                    .expect("a device was polled while it executes"),
             };
-            let mut cx = DeviceCx { time, nets: &self.nets, effects: &mut effects, wake: None, watch: &mut new_watches };
+            let mut cx = DeviceCx {
+                time,
+                nets: &self.nets,
+                effects: &mut effects,
+                wake: None,
+                watch: &mut new_watches,
+            };
             target.poll(&mut cx);
             next_wakes.push((device, cx.wake));
             device_watches.extend(new_watches.drain(..).map(|net| (net, Watcher::Device(device))));
         }
 
         if !batch.tasks.is_empty() {
-            let (tasks, queue, watchers, scope) = (&mut self.tasks, &mut self.queue, &mut self.watchers, &self.scope);
+            let (tasks, queue, watchers, scope) =
+                (&mut self.tasks, &mut self.queue, &mut self.watchers, &self.scope);
             scope.time.set(time);
             scope.nets.lend(&self.nets, || {
                 for &id in &batch.tasks {
@@ -487,7 +505,8 @@ impl Sim {
                     }
 
                     scope.current.set(Some(id));
-                    let finished = future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready();
+                    let finished =
+                        future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready();
                     scope.current.set(None);
                     if finished {
                         task.future = None;
@@ -595,12 +614,14 @@ impl Sim {
 
             let Some((time, index)) = pick else {
                 // Every CPU is blocked: only an event can change that.
-                let next = if self.has_work_now() { Some(self.now) } else { self.queue.next_time() };
+                let next =
+                    if self.has_work_now() { Some(self.now) } else { self.queue.next_time() };
                 match next {
                     Some(next) if next <= deadline => self.settle(next, None)?,
                     None if cpus => {
                         // Nothing is pending, so this only moves the clock.
-                        let end = (0..blocked.len()).filter_map(|index| self.local_time(index)).max();
+                        let end =
+                            (0..blocked.len()).filter_map(|index| self.local_time(index)).max();
                         self.settle(end.unwrap_or(self.now), None)?;
                         return Ok(Stop::Halted);
                     }
@@ -622,7 +643,8 @@ impl Sim {
 
             let epoch = self.epoch;
             self.settle(time, None)?;
-            if self.epoch != epoch && (self.scope.stop.get() || blocked.iter().any(Option::is_some)) {
+            if self.epoch != epoch && (self.scope.stop.get() || blocked.iter().any(Option::is_some))
+            {
                 // A task asked to stop, or a blocked CPU may have been
                 // woken, and it is behind.
                 continue;
@@ -632,7 +654,9 @@ impl Sim {
                 return Ok(Stop::Deadline);
             }
 
-            let limit = deadline.min(self.queue.next_time().unwrap_or(deadline)).min(other.unwrap_or(deadline));
+            let limit = deadline
+                .min(self.queue.next_time().unwrap_or(deadline))
+                .min(other.unwrap_or(deadline));
             let mut device = self.devices[index].take().expect("device is in its slot");
             let activity = device.execute(self, DeviceId(index as u32), limit);
             self.devices[index] = Some(device);
@@ -651,7 +675,9 @@ impl Sim {
             return Ok(stop);
         }
         // Everything is blocked and nothing is pending.
-        let blocked: Vec<Option<u64>> = (0..self.devices.len()).map(|index| self.local_time(index).map(|_| self.epoch)).collect();
+        let blocked: Vec<Option<u64>> = (0..self.devices.len())
+            .map(|index| self.local_time(index).map(|_| self.epoch))
+            .collect();
         self.stop_at(deadline, &blocked)?;
         Ok(Stop::Deadline)
     }
@@ -777,8 +803,12 @@ mod tests {
         // Whichever runs first, both see the other's net floating. Each is
         // then polled again for the other's change, at the same instant,
         // and sees it high.
-        let expected =
-            [(at, 0, Level::Floating), (at, 1, Level::Floating), (at, 0, Level::High), (at, 1, Level::High)];
+        let expected = [
+            (at, 0, Level::Floating),
+            (at, 1, Level::Floating),
+            (at, 0, Level::High),
+            (at, 1, Level::High),
+        ];
         assert_eq!(two_observers([0, 1]), expected);
         assert_eq!(two_observers([1, 0]), expected);
     }
@@ -794,7 +824,10 @@ mod tests {
             let (input, output) = (nets[stage], sim.add_driver(nets[stage + 1]));
             sim.add(Probe(move |cx: &mut DeviceCx| {
                 cx.watch(input);
-                cx.drive(output, if cx.nets.level(input) == Level::High { Drive::High } else { Drive::Low });
+                cx.drive(
+                    output,
+                    if cx.nets.level(input) == Level::High { Drive::High } else { Drive::Low },
+                );
             }));
         }
         sim.schedule_drive(source, Drive::High, Time::from_ns(700));
@@ -817,11 +850,17 @@ mod tests {
             if cx.time == Time::ZERO {
                 cx.wake_at(Time::from_us(3));
             } else {
-                cx.drive(driver, if cx.nets.level(net) == Level::High { Drive::Low } else { Drive::High });
+                cx.drive(
+                    driver,
+                    if cx.nets.level(net) == Level::High { Drive::Low } else { Drive::High },
+                );
             }
         }));
         sim.watch(net, id.device());
-        assert_eq!(sim.run_until(Time::from_ms(1)), Err(Fault::Oscillation { time: Time::from_us(3) }));
+        assert_eq!(
+            sim.run_until(Time::from_ms(1)),
+            Err(Fault::Oscillation { time: Time::from_us(3) })
+        );
     }
 
     #[test]
@@ -859,7 +898,11 @@ mod tests {
                 cx.delay(Time::from_us(5)).await;
                 note("5 more");
                 cx.drive(driver, Drive::High);
-                assert_eq!(cx.level(output), Level::Floating, "a task does not see what it has just driven");
+                assert_eq!(
+                    cx.level(output),
+                    Level::Floating,
+                    "a task does not see what it has just driven"
+                );
                 cx.changed(input).await;
                 note("net");
                 assert_eq!((cx.level(input), cx.level(output)), (Level::Low, Level::High));
@@ -889,7 +932,10 @@ mod tests {
                 ("signal", Time::from_us(30)),
             ]
         );
-        assert_eq!(sim.nets().history(output), [(Time::ZERO, Level::Floating), (Time::from_us(15), Level::High)]);
+        assert_eq!(
+            sim.nets().history(output),
+            [(Time::ZERO, Level::Floating), (Time::from_us(15), Level::High)]
+        );
     }
 
     /// The same as `two_observers`, written as tasks.
@@ -918,8 +964,12 @@ mod tests {
     #[test]
     fn tasks_that_run_at_the_same_instant_do_not_see_each_others_changes() {
         let at = Time::from_us(10);
-        let expected =
-            [(at, 0, Level::Floating), (at, 1, Level::Floating), (at, 0, Level::High), (at, 1, Level::High)];
+        let expected = [
+            (at, 0, Level::Floating),
+            (at, 1, Level::Floating),
+            (at, 0, Level::High),
+            (at, 1, Level::High),
+        ];
         assert_eq!(two_observing_tasks([0, 1]), expected);
         assert_eq!(two_observing_tasks([1, 0]), expected);
     }
@@ -940,7 +990,10 @@ mod tests {
             (first, gave_up_at, second.await, cx.now())
         });
         sim.run_until(Time::from_ms(1)).unwrap();
-        assert_eq!(task.take(), Some((None, Time::from_us(10), Some(Level::High), Time::from_us(30))));
+        assert_eq!(
+            task.take(),
+            Some((None, Time::from_us(10), Some(Level::High), Time::from_us(30)))
+        );
     }
 
     #[test]
@@ -968,7 +1021,9 @@ mod tests {
         let mut sim = Sim::new();
         sim.spawn(|_| async { panic!("the task failed") });
         let cx = sim.cx();
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sim.run_until(Time::from_us(1))));
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sim.run_until(Time::from_us(1))
+        }));
         assert!(run.is_err());
         // The view lent to the task is gone again, not left dangling.
         let look = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cx.now()));

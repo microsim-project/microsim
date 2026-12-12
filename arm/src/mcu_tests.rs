@@ -132,7 +132,10 @@ fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32
     }
 
     let mut sim_builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
-    sim_builder.memory("flash", FLASH, 0x1000, false, 0xFF).alias(0, "flash").memory("ram", RAM, 0x1000, true, 0);
+    sim_builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0);
     let mut mcu = Standalone::new_with(sim_builder, |sim, builder| {
         let net = sim.add_net("LED");
         let driver = sim.add_driver(net);
@@ -175,12 +178,14 @@ fn systick_wakes_a_sleeping_chip() {
     let toggle = [0x2601, 0x4075, 0x6025, BX_LR];
     // WFI; B back to the WFI
     let (mut mcu, led, _) = chip(&[STR_R3_R2, STR_R1_R0, 0xBF30, 0xE7FD], &[(SYSTICK, &toggle)]);
-    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (0xE000_E010, 0b111, 0xE000_E014, 999);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) =
+        (0xE000_E010, 0b111, 0xE000_E014, 999);
     mcu.cpu.r[4] = LED;
     assert_eq!(mcu.run(10_500), Ok(Stop::Deadline));
     // SysTick reaches zero at 1003, 2003, ...: entry takes 15 cycles, and
     // the STR in the handler ends 4 cycles later.
-    let toggles: Vec<Time> = mcu.nets().history(led).iter().map(|&(time, _)| time).filter(|&t| t > Time::ZERO).collect();
+    let toggles: Vec<Time> =
+        mcu.nets().history(led).iter().map(|&(time, _)| time).filter(|&t| t > Time::ZERO).collect();
     let expected: Vec<Time> = (0..10).map(|k| us(1022 + 1000 * k)).collect();
     assert_eq!(toggles, expected);
 }

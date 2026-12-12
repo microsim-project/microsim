@@ -103,7 +103,10 @@ fn frame(m: &Machine, addr: u32) -> [u32; 8] {
 /// everything.
 #[test]
 fn svc_stacks_the_registers_and_returns() {
-    let (mut m, h) = machine(&[movs(0, 1), SVC, movs(1, 2), B_SELF], &[(SVCALL, &[movs(0, 7), movs(4, 3), BX_LR])]);
+    let (mut m, h) = machine(
+        &[movs(0, 1), SVC, movs(1, 2), B_SELF],
+        &[(SVCALL, &[movs(0, 7), movs(4, 3), BX_LR])],
+    );
     m.cpu.r[12] = 0x1212;
     m.cpu.lr = 0x1414;
     step(&mut m);
@@ -162,14 +165,19 @@ fn thread_mode_on_the_process_stack_stacks_there() {
 /// core goes straight to PendSV with the same frame (tail-chaining).
 #[test]
 fn a_waiting_exception_is_tail_chained() {
-    let (mut m, h) =
-        machine(&[SVC, movs(5, 1), B_SELF], &[(SVCALL, &[STR_R1_R0, NOP, BX_LR]), (PENDSV, &[movs(4, 5), BX_LR])]);
+    let (mut m, h) = machine(
+        &[SVC, movs(5, 1), B_SELF],
+        &[(SVCALL, &[STR_R1_R0, NOP, BX_LR]), (PENDSV, &[movs(4, 5), BX_LR])],
+    );
     m.cpu.r[0] = ICSR;
     m.cpu.r[1] = 1 << 28;
     steps(&mut m, 3);
     assert_eq!(m.cpu.ipsr, SVCALL, "PendSV does not preempt an exception of the same priority");
     assert_eq!(step(&mut m), 6, "tail-chaining cycles");
-    assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.lr, m.cpu.sp()), (PENDSV, h[1], 0xFFFF_FFF9, TOP - 0x20));
+    assert_eq!(
+        (m.cpu.ipsr, m.cpu.pc, m.cpu.lr, m.cpu.sp()),
+        (PENDSV, h[1], 0xFFFF_FFF9, TOP - 0x20)
+    );
     steps(&mut m, 2);
     assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.r[4]), (0, MAIN + 2, 5));
 }
@@ -226,7 +234,8 @@ fn only_more_urgent_interrupts_preempt() {
 /// takes it once PRIMASK is cleared.
 #[test]
 fn wfi_wakes_on_an_interrupt_masked_by_primask() {
-    let (mut m, h) = machine(&[STR_R1_R0, CPSID, WFI, movs(5, 1), CPSIE, NOP, B_SELF], &[(IRQ0, &[B_SELF])]);
+    let (mut m, h) =
+        machine(&[STR_R1_R0, CPSID, WFI, movs(5, 1), CPSIE, NOP, B_SELF], &[(IRQ0, &[B_SELF])]);
     (m.cpu.r[0], m.cpu.r[1]) = (ISER, 1);
     steps(&mut m, 3);
     assert!(m.cpu.sleeping());
@@ -285,7 +294,11 @@ fn a_fault_in_the_hard_fault_handler_locks_up() {
     let (mut m, h) = machine(&[UDF], &[(HARD_FAULT, &[UDF])]);
     step(&mut m);
     assert_eq!(m.cpu.ipsr, HARD_FAULT);
-    assert_eq!(word(&m, TOP - 0x20 + 0x18), MAIN, "a fault stacks the faulting instruction's address");
+    assert_eq!(
+        word(&m, TOP - 0x20 + 0x18),
+        MAIN,
+        "a fault stacks the faulting instruction's address"
+    );
     assert_eq!(m.step(), Err(Fault::Lockup { pc: h[0], why: "an undefined instruction" }));
 }
 
@@ -306,7 +319,8 @@ fn an_unaligned_access_runs_the_hard_fault_handler() {
 fn a_vector_without_the_thumb_bit_faults_in_the_handler() {
     let (mut m, h) = machine(&[SVC], &[(SVCALL, &[NOP]), (HARD_FAULT, &[B_SELF])]);
     // Replace the SVC vector with one that lacks bit 0.
-    m.load(&[Segment { addr: FLASH_BASE + 4 * SVCALL, data: h[0].to_le_bytes().to_vec() }]).unwrap();
+    m.load(&[Segment { addr: FLASH_BASE + 4 * SVCALL, data: h[0].to_le_bytes().to_vec() }])
+        .unwrap();
     step(&mut m);
     assert_eq!((m.cpu.ipsr, m.cpu.pc), (SVCALL, h[0]));
     step(&mut m);
@@ -379,7 +393,8 @@ fn systick_interrupts_every_reload_plus_one_cycles() {
 /// core sleeps.
 #[test]
 fn a_sleeping_core_wakes_for_systick() {
-    let (mut m, _) = machine(&[STR_R3_R2, STR_R1_R0, WFI, B_SELF], &[(SYSTICK, &[movs(4, 1), BX_LR])]);
+    let (mut m, _) =
+        machine(&[STR_R3_R2, STR_R1_R0, WFI, B_SELF], &[(SYSTICK, &[movs(4, 1), BX_LR])]);
     (m.cpu.r[0], m.cpu.r[1], m.cpu.r[2], m.cpu.r[3]) = (SYST_CSR, 0b111, SYST_RVR, 999);
     steps(&mut m, 3);
     assert!(m.cpu.sleeping());

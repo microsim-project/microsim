@@ -63,12 +63,16 @@ impl Flash {
         }
         let latency = new & LATENCY;
         if latency > 1 {
-            return Err(Fault::Unmodelled { what: "a reserved FLASH_ACR LATENCY value (only 0 and 1 exist)" });
+            return Err(Fault::Unmodelled {
+                what: "a reserved FLASH_ACR LATENCY value (only 0 and 1 exist)",
+            });
         }
         if new & ICRST != 0 && new & ICEN != 0 {
             // "This bit can be written only when the instruction cache is
             // disabled."
-            return Err(Fault::Unmodelled { what: "resetting the instruction cache while it is enabled (FLASH_ACR ICRST)" });
+            return Err(Fault::Unmodelled {
+                what: "resetting the instruction cache while it is enabled (FLASH_ACR ICRST)",
+            });
         }
         // TODO: on hardware, how long until the new LATENCY reads back
         // ("a new write into the bitfield becomes effective when it returns
@@ -84,10 +88,14 @@ impl MemoryMapped for Flash {
     fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
         let offset = addr - self.base;
         if !self.gate.is_on() {
-            return Err(Fault::Unmodelled { what: "the flash interface with its clock disabled in RCC" });
+            return Err(Fault::Unmodelled {
+                what: "the flash interface with its clock disabled in RCC",
+            });
         }
         if offset & !3 != ACR {
-            return Err(Fault::Unmodelled { what: "this FLASH register (programming flash is not modelled)" });
+            return Err(Fault::Unmodelled {
+                what: "this FLASH register (programming flash is not modelled)",
+            });
         }
         let (mask, shift) = crate::rcc::lanes(offset, size);
         Ok((self.acr & mask) >> shift)
@@ -96,10 +104,14 @@ impl MemoryMapped for Flash {
     fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
         let offset = addr - self.base;
         if !self.gate.is_on() {
-            return Err(Fault::Unmodelled { what: "the flash interface with its clock disabled in RCC" });
+            return Err(Fault::Unmodelled {
+                what: "the flash interface with its clock disabled in RCC",
+            });
         }
         if offset & !3 != ACR {
-            return Err(Fault::Unmodelled { what: "this FLASH register (programming flash is not modelled)" });
+            return Err(Fault::Unmodelled {
+                what: "this FLASH register (programming flash is not modelled)",
+            });
         }
         let (mask, shift) = crate::rcc::lanes(offset, size);
         self.write_acr((self.acr & !mask) | (value << shift & mask))

@@ -62,7 +62,10 @@ fn reset_takes_the_stack_pointer_and_entry_from_the_vector_table() {
 fn data_processing_takes_one_cycle() {
     // MOVS, ADDS, LSLS, ANDS, CMP, MOV high, ADD high, SXTB, REV, ADR,
     // ADD SP, NOP, CPSID, CPSIE.
-    let code = [0x2001, 0x1840, 0x0080, 0x4008, 0x2800, 0x4680, 0x4440, 0xB240, 0xBA00, 0xA000, 0xB001, 0xBF00, 0xB672, 0xB662];
+    let code = [
+        0x2001, 0x1840, 0x0080, 0x4008, 0x2800, 0x4680, 0x4440, 0xB240, 0xBA00, 0xA000, 0xB001,
+        0xBF00, 0xB672, 0xB662,
+    ];
     assert_eq!(cycles(&code, |_| {}), [1; 14]);
 }
 
@@ -70,7 +73,8 @@ fn data_processing_takes_one_cycle() {
 fn multiply_takes_the_configured_cycles() {
     assert_eq!(cycles(&[0x4348], |_| {}), [1]);
     let mut slow = machine(&[0x4348]);
-    slow.cpu = crate::Cpu::new(crate::Config { multiply_cycles: 32, ..crate::Config::cortex_m0plus() });
+    slow.cpu =
+        crate::Cpu::new(crate::Config { multiply_cycles: 32, ..crate::Config::cortex_m0plus() });
     slow.reset().unwrap();
     slow.step().unwrap();
     assert_eq!(slow.cycles(), 32);
@@ -98,13 +102,12 @@ fn multiple_transfers_take_one_cycle_plus_one_per_register() {
 #[test]
 fn branches_take_two_cycles_and_three_for_calls() {
     let code = [
-        0xD0FF,         // BEQ to the next instruction, not taken
-        0xD1FF,         // BNE to the next instruction, taken
-        0xE7FF,         // B to the next instruction
+        0xD0FF, // BEQ to the next instruction, not taken
+        0xD1FF, // BNE to the next instruction, taken
+        0xE7FF, // B to the next instruction
         0xF000, 0xF800, // BL to the next instruction
-        0x4700,         // BX r0
-        0xBF00,
-        0xBF00,
+        0x4700, // BX r0
+        0xBF00, 0xBF00,
     ];
     let mut m = machine(&code);
     m.cpu.r[0] = (CODE + 14) | 1;
@@ -226,7 +229,11 @@ fn unaligned_accesses_fault() {
     let setup = |m: &mut Machine| m.cpu.r[1] = RAM_BASE + 1;
     for op in [0x6808, 0x6008, 0x8808, 0x8008] {
         // LDR, STR, LDRH, STRH at an odd address
-        assert_eq!(fault(&[op], setup), Fault::HardFault { pc: CODE, why: "an unaligned access" }, "{op:#06x}");
+        assert_eq!(
+            fault(&[op], setup),
+            Fault::HardFault { pc: CODE, why: "an unaligned access" },
+            "{op:#06x}"
+        );
     }
     // Bytes are fine.
     let mut m = machine(&[0x7808]);
@@ -242,7 +249,10 @@ fn branching_without_the_thumb_bit_faults() {
     let mut m = machine(&[0x4700, 0xBF00, 0xBF00]);
     setup(&mut m);
     m.step().unwrap();
-    assert_eq!(m.step(), Err(Fault::HardFault { pc: CODE + 4, why: "execution without the Thumb bit" }));
+    assert_eq!(
+        m.step(),
+        Err(Fault::HardFault { pc: CODE + 4, why: "execution without the Thumb bit" })
+    );
     // MOV pc does not interwork: bit 0 is ignored.
     let mut m = machine(&[0x4687, 0xBF00, 0xBF00]);
     setup(&mut m);
@@ -252,21 +262,33 @@ fn branching_without_the_thumb_bit_faults() {
 
 #[test]
 fn bkpt_and_udf_raise_a_hard_fault() {
-    assert_eq!(fault(&[0xBE00], |_| {}), Fault::HardFault { pc: CODE, why: "BKPT without a debugger" });
-    assert_eq!(fault(&[0xDE00], |_| {}), Fault::HardFault { pc: CODE, why: "an undefined instruction" });
+    assert_eq!(
+        fault(&[0xBE00], |_| {}),
+        Fault::HardFault { pc: CODE, why: "BKPT without a debugger" }
+    );
+    assert_eq!(
+        fault(&[0xDE00], |_| {}),
+        Fault::HardFault { pc: CODE, why: "an undefined instruction" }
+    );
 }
 
 #[test]
 fn undefined_encodings_are_invalid() {
     // CBZ, IT and a 32-bit Thumb-2 instruction do not exist on ARMv6-M.
     for code in [&[0xB100][..], &[0xBF08], &[0xF8D0, 0x0004], &[0xE800, 0x0000]] {
-        assert_eq!(fault(code, |_| {}), Fault::HardFault { pc: CODE, why: "an undefined instruction" }, "{code:04x?}");
+        assert_eq!(
+            fault(code, |_| {}),
+            Fault::HardFault { pc: CODE, why: "an undefined instruction" },
+            "{code:04x?}"
+        );
     }
 }
 
 #[test]
 fn unpredictable_encodings_are_refused() {
-    let unsupported = |code: &[u16]| matches!(fault(code, |m| m.cpu.r[0] = RAM_BASE), Fault::Unpredictable { .. });
+    let unsupported = |code: &[u16]| {
+        matches!(fault(code, |m| m.cpu.r[0] = RAM_BASE), Fault::Unpredictable { .. })
+    };
     assert!(unsupported(&[0x44FF]), "ADD pc, pc");
     assert!(unsupported(&[0x4508]), "CMP with two low registers");
     assert!(unsupported(&[0x45F8]), "CMP with pc");

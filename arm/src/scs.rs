@@ -146,7 +146,8 @@ impl SysTick {
     /// any.
     fn sync(&mut self, cycle: u64) -> bool {
         let crossed = self.enable
-            && self.crossings(self.ticks(self.anchor, cycle)) > self.crossings(self.ticks(self.anchor, self.synced));
+            && self.crossings(self.ticks(self.anchor, cycle))
+                > self.crossings(self.ticks(self.anchor, self.synced));
         self.countflag |= crossed;
         self.synced = self.synced.max(cycle);
         crossed
@@ -380,17 +381,29 @@ impl Scs {
             reg::VTOR if self.config.vtor => self.vtor,
             reg::VTOR => 0,
             reg::AIRCR => 0xFA05_0000,
-            reg::SCR => u32::from(self.sleep_on_exit) << 1 | u32::from(self.sleep_deep) << 2 | u32::from(self.sev_on_pend) << 4,
+            reg::SCR => {
+                u32::from(self.sleep_on_exit) << 1
+                    | u32::from(self.sleep_deep) << 2
+                    | u32::from(self.sev_on_pend) << 4
+            }
             // STKALIGN and UNALIGN_TRP, fixed on ARMv6-M.
             reg::CCR => 0x208,
             reg::SHPR2 => u32::from(self.svcall_priority) << 24,
-            reg::SHPR3 => u32::from(self.systick_priority) << 24 | u32::from(self.pendsv_priority) << 16,
+            reg::SHPR3 => {
+                u32::from(self.systick_priority) << 24 | u32::from(self.pendsv_priority) << 16
+            }
             _ => return Err(Fault::Unmodelled { what: "this System Control Space register" }),
         })
     }
 
     /// Write a register.
-    pub fn write(&mut self, offset: u32, value: u32, cycle: u64, pc: u32) -> Result<Requests, Fault> {
+    pub fn write(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cycle: u64,
+        pc: u32,
+    ) -> Result<Requests, Fault> {
         self.sync(cycle);
         let mut requests = Requests::default();
         match offset {
@@ -436,7 +449,10 @@ impl Scs {
                 for (set, clear, number) in [(28, 27, PENDSV), (26, 25, SYSTICK)] {
                     match (value >> set & 1 != 0, value >> clear & 1 != 0) {
                         (true, true) => {
-                            return Err(Fault::Unpredictable { pc, what: "setting and clearing a pending bit in ICSR at once" });
+                            return Err(Fault::Unpredictable {
+                                pc,
+                                what: "setting and clearing a pending bit in ICSR at once",
+                            });
                         }
                         (true, false) => self.set_pending(number),
                         (false, true) => self.pending &= !(1 << number),
@@ -450,7 +466,10 @@ impl Scs {
                 // Without the key, the write is ignored.
                 if value >> 16 == 0x05FA {
                     if value & 2 != 0 {
-                        return Err(Fault::Unpredictable { pc, what: "VECTCLRACTIVE written outside debug state" });
+                        return Err(Fault::Unpredictable {
+                            pc,
+                            what: "VECTCLRACTIVE written outside debug state",
+                        });
                     }
                     requests.reset = value & 4 != 0;
                 }
@@ -515,12 +534,20 @@ mod tests {
                 let st = systick(value, reload);
                 let (values, crossings) = naive(value, reload, 40);
                 for t in 0..=40u64 {
-                    assert_eq!(st.value_after(t), values[t as usize], "value {value} reload {reload} tick {t}");
+                    assert_eq!(
+                        st.value_after(t),
+                        values[t as usize],
+                        "value {value} reload {reload} tick {t}"
+                    );
                     let expected = crossings.iter().filter(|&&c| c <= t).count() as u64;
                     assert_eq!(st.crossings(t), expected, "value {value} reload {reload} tick {t}");
                     let next = crossings.iter().copied().find(|&c| c > t);
                     if t < 30 {
-                        assert_eq!(st.next_crossing(t), next, "value {value} reload {reload} tick {t}");
+                        assert_eq!(
+                            st.next_crossing(t),
+                            next,
+                            "value {value} reload {reload} tick {t}"
+                        );
                     }
                 }
             }
@@ -584,7 +611,10 @@ mod tests {
         assert_eq!(scs.read(reg::AIRCR, 0, 0), Ok(0xFA05_0000));
         // Without the key, AIRCR ignores writes.
         assert_eq!(scs.write(reg::AIRCR, 4, 0, 0), Ok(Requests::default()));
-        assert_eq!(scs.write(reg::AIRCR, 0x05FA_0004, 0, 0), Ok(Requests { reset: true, event: false }));
+        assert_eq!(
+            scs.write(reg::AIRCR, 0x05FA_0004, 0, 0),
+            Ok(Requests { reset: true, event: false })
+        );
         scs.write(reg::VTOR, 0x2000_00FF, 0, 0).unwrap();
         assert_eq!(scs.read(reg::VTOR, 0, 0), Ok(0x2000_0080));
     }
@@ -616,7 +646,11 @@ mod tests {
         assert_eq!(scs.read(reg::SYST_CSR, 14, 0).unwrap() >> 16, 0);
         assert!(!scs.is_pending(SYSTICK));
         assert_eq!(scs.read(reg::SYST_CSR, 15, 0).unwrap() >> 16, 1, "COUNTFLAG");
-        assert_eq!(scs.read(reg::SYST_CSR, 15, 0).unwrap() >> 16, 0, "reading CSR clears COUNTFLAG");
+        assert_eq!(
+            scs.read(reg::SYST_CSR, 15, 0).unwrap() >> 16,
+            0,
+            "reading CSR clears COUNTFLAG"
+        );
         assert!(scs.is_pending(SYSTICK));
         assert_eq!(scs.next_event(), Some(20));
         // Writing CVR clears it and starts again from the reload.

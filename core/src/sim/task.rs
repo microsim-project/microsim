@@ -33,8 +33,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
-use super::net::{Drive, DriverId, Level, NetId, Nets};
 use super::loan::Loan;
+use super::net::{Drive, DriverId, Level, NetId, Nets};
 use super::{Effect, Time};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +228,10 @@ impl<A: Future, B: Future> Future for Join<A, B> {
             this.b_out = Some(out);
         }
         if this.a_out.is_some() && this.b_out.is_some() {
-            return Poll::Ready((this.a_out.take().expect("checked"), this.b_out.take().expect("checked")));
+            return Poll::Ready((
+                this.a_out.take().expect("checked"),
+                this.b_out.take().expect("checked"),
+            ));
         }
         Poll::Pending
     }
@@ -253,7 +256,13 @@ struct SignalInner {
 
 impl Signal {
     pub(super) fn new(scope: Rc<Scope>) -> Signal {
-        Signal { inner: Rc::new(SignalInner { scope, count: Cell::new(0), waiters: RefCell::new(Vec::new()) }) }
+        Signal {
+            inner: Rc::new(SignalInner {
+                scope,
+                count: Cell::new(0),
+                waiters: RefCell::new(Vec::new()),
+            }),
+        }
     }
 
     /// Wake the tasks that wait for this signal. They run at the current
@@ -265,7 +274,10 @@ impl Signal {
 
     /// Wait for the signal to be raised, counting from this call.
     pub fn wait(&self) -> Wait {
-        Wait { scope: self.inner.scope.clone(), on: On::Signal(self.clone(), self.inner.count.get()) }
+        Wait {
+            scope: self.inner.scope.clone(),
+            on: On::Signal(self.clone(), self.inner.count.get()),
+        }
     }
 }
 

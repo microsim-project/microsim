@@ -49,7 +49,11 @@ impl<'a> BusCx<'a> {
 
     /// Change a driver at the cycle being processed.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
-        self.effects.push(Effect::Drive { driver, drive, time: self.clock.time_of_edge(self.cycle) });
+        self.effects.push(Effect::Drive {
+            driver,
+            drive,
+            time: self.clock.time_of_edge(self.cycle),
+        });
     }
 
     /// Ask to be polled at `cycle`. Each poll starts afresh: what was asked

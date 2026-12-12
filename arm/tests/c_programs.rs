@@ -11,14 +11,25 @@ use microsim_arm::bare::{Machine, RAM_BASE, Stop};
 use microsim_loader::{EM_ARM, parse_elf};
 
 const GROUPS: [&str; 12] = [
-    "int8", "int16", "int32", "int64", "crc", "sort", "memory", "progmem", "control flow", "bits",
-    "float basic", "float mul/div",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "crc",
+    "sort",
+    "memory",
+    "progmem",
+    "control flow",
+    "bits",
+    "float basic",
+    "float mul/div",
 ];
 
 fn run_arith(name: &str) -> u64 {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
-    let expected = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
+    let expected =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
     let mut machine = Machine::new();
@@ -28,11 +39,16 @@ fn run_arith(name: &str) -> u64 {
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
 
     // The results are at the start of RAM.
-    let actual: Vec<u8> =
-        (0..expected.len() as u32).map(|i| machine.mem.peek(RAM_BASE + i, Size::Byte).unwrap() as u8).collect();
+    let actual: Vec<u8> = (0..expected.len() as u32)
+        .map(|i| machine.mem.peek(RAM_BASE + i, Size::Byte).unwrap() as u8)
+        .collect();
     for (i, group) in GROUPS.iter().enumerate() {
         let range = i * 4..i * 4 + 4;
-        assert_eq!(actual[range.clone()], expected[range], "{name}: group '{group}' differs from the host");
+        assert_eq!(
+            actual[range.clone()],
+            expected[range],
+            "{name}: group '{group}' differs from the host"
+        );
     }
     machine.cycles()
 }
@@ -54,7 +70,8 @@ fn arith_optimised_for_speed() {
 
 #[test]
 fn directed_instruction_test_runs_to_the_end() {
-    let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/instr.elf")).unwrap();
+    let elf =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/instr.elf")).unwrap();
     let mut machine = Machine::new();
     machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
     machine.reset().unwrap();
@@ -67,7 +84,8 @@ fn directed_instruction_test_runs_to_the_end() {
 #[test]
 fn exceptions_run_their_handlers() {
     use microsim_arm::Config;
-    let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/exceptions.elf")).unwrap();
+    let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/exceptions.elf"))
+        .unwrap();
     let mut machine = Machine::with_config(Config::cortex_m0plus());
     machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
     machine.reset().unwrap();

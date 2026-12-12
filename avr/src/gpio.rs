@@ -9,9 +9,9 @@
 //! Not modelled: pin-change and external interrupts, and the global pull-up
 //! disable bit (writing it is a fault in the chip model).
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::fault::Fault;
 use microsim_core::peripheral::{BusCx as Cx, MemoryMapped, Peripheral, Size};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 
 pub struct Port {
@@ -39,9 +39,18 @@ impl Port {
     pub fn new(nets: &mut Nets, letter: char, base: u16, mask: u8) -> Port {
         let pin_nets: [NetId; 8] = std::array::from_fn(|bit| nets.add(format!("P{letter}{bit}")));
         let drivers = pin_nets.map(|net| nets.add_driver(net));
-        Port { base, mask, ddr: 0, port: 0, peripheral_outputs: 0, peripheral_inputs: 0, nets: pin_nets, drivers, driven: [Drive::HighZ; 8] }
+        Port {
+            base,
+            mask,
+            ddr: 0,
+            port: 0,
+            peripheral_outputs: 0,
+            peripheral_inputs: 0,
+            nets: pin_nets,
+            drivers,
+            driven: [Drive::HighZ; 8],
+        }
     }
-
 
     /// The net a pin is connected to.
     pub fn net(&self, bit: u8) -> NetId {
@@ -72,7 +81,9 @@ impl Port {
                 for bit in 0..8 {
                     // A floating or shorted pin reads as low. On hardware
                     // the value would be unpredictable.
-                    if self.mask & (1 << bit) != 0 && nets.level_at(self.nets[bit], sample) == Level::High {
+                    if self.mask & (1 << bit) != 0
+                        && nets.level_at(self.nets[bit], sample) == Level::High
+                    {
                         value |= 1 << bit;
                     }
                 }

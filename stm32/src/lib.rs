@@ -178,14 +178,22 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
     // Booting from main flash shows it at address 0 too.
     // TODO: other boot modes (system memory, SRAM), chosen by BOOT0 and
     // the option bytes.
-    builder.memory("flash", flash, flash_size, false, 0xFF).alias(0, "flash").memory("ram", ram, ram_size, true, 0);
+    builder
+        .memory("flash", flash, flash_size, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", ram, ram_size, true, 0);
     let mut cx = Context::new(sim, &mut builder, chip.gates);
     for peripheral in chip.peripherals {
         match model(peripheral.kind) {
             Some(add) => add(peripheral, chip, &mut cx),
             None => {
                 let last = peripheral.base + peripheral.size - 1;
-                cx.builder.peripheral(peripheral.name, peripheral.base, last, Unmodelled { name: peripheral.name });
+                cx.builder.peripheral(
+                    peripheral.name,
+                    peripheral.base,
+                    last,
+                    Unmodelled { name: peripheral.name },
+                );
             }
         }
     }
@@ -247,7 +255,8 @@ mod tests {
         image.extend(0x0800_0009u32.to_le_bytes());
         image.extend([0x1A, 0x60, 0x01, 0x68, 0x2C, 0x68, 0xFE, 0xE7]);
         mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
-        (mcu.cpu.r[0], mcu.cpu.r[2], mcu.cpu.r[3], mcu.cpu.r[5]) = (0x5000_0400, 0b10, 0x4002_1034, 0x5000_0000);
+        (mcu.cpu.r[0], mcu.cpu.r[2], mcu.cpu.r[3], mcu.cpu.r[5]) =
+            (0x5000_0400, 0b10, 0x4002_1034, 0x5000_0000);
         mcu.step().unwrap();
         mcu.step().unwrap();
         assert_eq!(mcu.cpu.r[1], 0xFFFF_FFFF, "GPIOB_MODER after reset");

@@ -19,7 +19,11 @@ fn tracer() -> PathBuf {
         Some(path) => PathBuf::from(path),
         None => Path::new(ROOT).join("../tools/simavr-trace/simavr-trace"),
     };
-    assert!(path.exists(), "{} not found; run `make -C tools/simavr-trace` in the repository root", path.display());
+    assert!(
+        path.exists(),
+        "{} not found; run `make -C tools/simavr-trace` in the repository root",
+        path.display()
+    );
     path
 }
 
@@ -69,14 +73,22 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
         if let Err(fault) = mcu.step() {
             panic!("{name}: step {steps}: microsim faulted where simavr continued: {fault}");
         }
-        let got = State { pc: mcu.cpu.pc, sp: mcu.cpu.sp, sreg: mcu.cpu.sreg, cycle: mcu.cycles, r: mcu.cpu.r };
+        let got = State {
+            pc: mcu.cpu.pc,
+            sp: mcu.cpu.sp,
+            sreg: mcu.cpu.sreg,
+            cycle: mcu.cycles,
+            r: mcu.cpu.r,
+        };
         assert!(
             got == want,
             "{name}: step {steps}: opcode {opcode:#06x} at word address {pc:#06x} disagrees\n\
              before:   sreg={:#04x} sp={:#06x} r={:02x?}\n\
              microsim: {got:02x?}\n\
              simavr:   {want:02x?}",
-            before.0, before.1, before.2,
+            before.0,
+            before.1,
+            before.2,
         );
         steps += 1;
     }
@@ -85,7 +97,11 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
     trace.read_exact(&mut ram).unwrap();
     for (i, &want) in ram.iter().enumerate() {
         let addr = 0x100 + i as u16;
-        assert_eq!(mcu.chip.mem.peek(addr), Some(want), "{name}: RAM differs at {addr:#06x} after {steps} steps");
+        assert_eq!(
+            mcu.chip.mem.peek(addr),
+            Some(want),
+            "{name}: RAM differs at {addr:#06x} after {steps} steps"
+        );
     }
     assert!(child.wait().unwrap().success());
     steps

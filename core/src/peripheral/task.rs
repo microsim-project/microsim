@@ -96,7 +96,9 @@ impl<R> Cx<R> {
     /// Look at the nets, with the chip's clock to tell when its cycles
     /// were.
     pub fn nets<T>(&self, read: impl FnOnce(&Nets, &Clock) -> T) -> T {
-        self.shared.nets.with(OUTSIDE, |nets| self.shared.clock.with(OUTSIDE, |clock| read(nets, clock)))
+        self.shared
+            .nets
+            .with(OUTSIDE, |nets| self.shared.clock.with(OUTSIDE, |clock| read(nets, clock)))
     }
 
     pub fn level(&self, net: NetId) -> Level {
@@ -166,7 +168,9 @@ impl<R> Future for Wait<'_, R> {
         }
         match self.on {
             On::Cycle(cycle) => {
-                shared.wake.set(Some(shared.wake.get().map_or(cycle, |earlier| earlier.min(cycle))));
+                shared
+                    .wake
+                    .set(Some(shared.wake.get().map_or(cycle, |earlier| earlier.min(cycle))));
             }
             On::Net(net, _) => shared.watch.borrow_mut().push(net),
             // The chip polls after every write anyway.
@@ -185,7 +189,10 @@ pub struct Async<R> {
 }
 
 impl<R: Registers> Async<R> {
-    pub fn new<F: Future<Output = ()> + 'static>(regs: R, behaviour: impl FnOnce(Cx<R>) -> F) -> Self {
+    pub fn new<F: Future<Output = ()> + 'static>(
+        regs: R,
+        behaviour: impl FnOnce(Cx<R>) -> F,
+    ) -> Self {
         let shared = Rc::new(Shared {
             regs: RefCell::new(regs),
             writes: Cell::new(0),
@@ -196,7 +203,8 @@ impl<R: Registers> Async<R> {
             wake: Cell::new(None),
             watch: RefCell::default(),
         });
-        let behaviour: Pin<Box<dyn Future<Output = ()>>> = Box::pin(behaviour(Cx { shared: shared.clone() }));
+        let behaviour: Pin<Box<dyn Future<Output = ()>>> =
+            Box::pin(behaviour(Cx { shared: shared.clone() }));
         Async { shared, behaviour: Some(behaviour) }
     }
 
@@ -308,7 +316,11 @@ mod tests {
             Bench { clock: Clock::new(1_000_000), nets, net, pulse, wake: None }
         }
 
-        fn with_cx<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Async<Pulse>, &mut BusCx) -> T) -> T {
+        fn with_cx<T>(
+            &mut self,
+            cycle: u64,
+            act: impl FnOnce(&mut Async<Pulse>, &mut BusCx) -> T,
+        ) -> T {
             let mut effects = Vec::new();
             let result = {
                 let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
@@ -324,7 +336,8 @@ mod tests {
         }
 
         fn write(&mut self, cycle: u64, value: u8) {
-            self.with_cx(cycle, |pulse, cx| pulse.write(0, Size::Byte, u32::from(value), cx)).unwrap();
+            self.with_cx(cycle, |pulse, cx| pulse.write(0, Size::Byte, u32::from(value), cx))
+                .unwrap();
         }
 
         /// Poll at every cycle the peripheral asks for, up to `until`.
@@ -336,7 +349,9 @@ mod tests {
 
         fn history(&self) -> Vec<(u64, bool)> {
             let edges = self.nets.history(self.net).iter().skip(1);
-            edges.map(|&(time, level)| (self.clock.edge_at_or_after(time), level == Level::High)).collect()
+            edges
+                .map(|&(time, level)| (self.clock.edge_at_or_after(time), level == Level::High))
+                .collect()
         }
     }
 
@@ -368,7 +383,8 @@ mod tests {
         bench.clock.set_frequency(12, 250_000);
         bench.run(100);
         assert_eq!(bench.history(), [(10, true), (14, false)]);
-        let times: Vec<Time> = bench.nets.history(bench.net).iter().map(|&(time, _)| time).collect();
+        let times: Vec<Time> =
+            bench.nets.history(bench.net).iter().map(|&(time, _)| time).collect();
         assert_eq!(times, [Time::ZERO, Time::from_us(10), Time::from_us(12 + 2 * 4)]);
     }
 

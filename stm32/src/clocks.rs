@@ -88,7 +88,9 @@ impl Clocks {
         if divider != state.apb_divider && state.on_pclk > 0 {
             // A peripheral works out its timing in HCLK cycles from the
             // divider when it starts, so a change would go unnoticed.
-            return Err(Fault::Unmodelled { what: "changing the APB prescaler while a USART is enabled" });
+            return Err(Fault::Unmodelled {
+                what: "changing the APB prescaler while a USART is enabled",
+            });
         }
         state.apb_divider = divider;
         Ok(())
@@ -101,7 +103,8 @@ impl Clocks {
         if running {
             state.on_pclk += 1;
         } else {
-            state.on_pclk = state.on_pclk.checked_sub(1).expect("a peripheral stops only after it started");
+            state.on_pclk =
+                state.on_pclk.checked_sub(1).expect("a peripheral stops only after it started");
         }
     }
 }

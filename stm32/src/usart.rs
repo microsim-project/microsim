@@ -194,7 +194,9 @@ async fn transmit(cx: &Cx<Regs>) {
         let mut sent = false;
         loop {
             let now = cx.now();
-            let Some((byte, bit, stop_bits)) = cx.regs(|regs| regs.load_shifter(now)) else { break };
+            let Some((byte, bit, stop_bits)) = cx.regs(|regs| regs.load_shifter(now)) else {
+                break;
+            };
             sent = true;
             cx.drive(tx, Drive::Low);
             cx.clocks(bit).await;
@@ -221,9 +223,12 @@ async fn receive(cx: &Cx<Regs>) {
             }
             cx.changed(rx).await;
         };
-        let (epoch, div, pclk) = cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.clocks.apb_divider()));
+        let (epoch, div, pclk) =
+            cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.clocks.apb_divider()));
         let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16 * pclk;
-        let level_at = |cycle: u64| cx.nets(|nets, clock| level_before(nets, rx, clock.time_of_edge(cycle)) == Level::High);
+        let level_at = |cycle: u64| {
+            cx.nets(|nets, clock| level_before(nets, rx, clock.time_of_edge(cycle)) == Level::High)
+        };
         let still_on = || cx.regs(|regs| regs.rx_epoch == epoch);
 
         cx.until(sample(0, 10)).await;
@@ -327,7 +332,15 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(base: u32, full: bool, gate: Gate, clocks: Clocks, irq: u32, tx: DriverId, rx: NetId) -> Self {
+    fn new(
+        base: u32,
+        full: bool,
+        gate: Gate,
+        clocks: Clocks,
+        irq: u32,
+        tx: DriverId,
+        rx: NetId,
+    ) -> Self {
         Regs {
             base,
             full,
@@ -465,7 +478,8 @@ impl Regs {
     /// The flags after UE is cleared: "all the USART_ISR status flags are
     /// reset" (RM0490 section 26.8.1), to their reset values.
     fn reset_flags(&mut self) {
-        (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) = (true, true, false, false, false, false, false);
+        (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) =
+            (true, true, false, false, false, false, false);
         self.tdr = None;
     }
 
@@ -479,12 +493,16 @@ impl Regs {
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
         if (sending || receiving) && self.brr < 16 {
             self.cr1 = old;
-            return Err(Fault::Unmodelled { what: "a USART with USARTDIV below 16 (RM0490 section 26.5.7)" });
+            return Err(Fault::Unmodelled {
+                what: "a USART with USARTDIV below 16 (RM0490 section 26.5.7)",
+            });
         }
         if was_sending && !sending {
             if self.tx_busy || self.tdr.is_some() {
                 self.cr1 = old;
-                return Err(Fault::Unmodelled { what: "disabling the USART transmitter while it is sending" });
+                return Err(Fault::Unmodelled {
+                    what: "disabling the USART transmitter while it is sending",
+                });
             }
             // The pin goes back to the port's configuration, and "if TE
             // bit is reset and no transmission is on going, the TC bit is
@@ -532,7 +550,9 @@ impl Regs {
         if size != Size::Word {
             // RM0490 section 26.8: "The peripheral registers have to be
             // accessed by words (32 bits)."
-            return Err(Fault::Unmodelled { what: "a byte or halfword access to a USART register" });
+            return Err(Fault::Unmodelled {
+                what: "a byte or halfword access to a USART register",
+            });
         }
         Ok(())
     }
@@ -540,7 +560,9 @@ impl Regs {
     // ---- interrupts ----
 
     pub fn interrupts(&self, cycle: u64) -> u32 {
-        let on = |set: bool, enabled: bool, flag: Flag| set && enabled && self.raised_at[flag as usize] < cycle;
+        let on = |set: bool, enabled: bool, flag: Flag| {
+            set && enabled && self.raised_at[flag as usize] < cycle
+        };
         let cr1 = |bits: u32| self.cr1 & bits != 0;
         let eie = self.cr3 & EIE != 0;
         let requested = on(self.txe, cr1(TXEIE), Flag::Txe)
@@ -578,17 +600,23 @@ impl Registers for Regs {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => {
                 if value & !STOP != 0 {
-                    return Err(Fault::Unmodelled { what: "this USART_CR2 setting (only STOP is modelled)" });
+                    return Err(Fault::Unmodelled {
+                        what: "this USART_CR2 setting (only STOP is modelled)",
+                    });
                 }
                 if value & STOP != STOP_1 && value & STOP != STOP_2 {
-                    return Err(Fault::Unmodelled { what: "USART 0.5 or 1.5 stop bits (smartcard mode)" });
+                    return Err(Fault::Unmodelled {
+                        what: "USART 0.5 or 1.5 stop bits (smartcard mode)",
+                    });
                 }
                 self.while_disabled(self.cr2, value, "changing USART_CR2 while UE is set")?;
                 self.cr2 = value;
             }
             reg::CR3 => {
                 if value & !EIE != 0 {
-                    return Err(Fault::Unmodelled { what: "this USART_CR3 setting (only EIE is modelled)" });
+                    return Err(Fault::Unmodelled {
+                        what: "this USART_CR3 setting (only EIE is modelled)",
+                    });
                 }
                 self.cr3 = value;
             }
@@ -599,12 +627,16 @@ impl Registers for Regs {
             }
             reg::GTPR | reg::RTOR => {
                 if value != 0 {
-                    return Err(Fault::Unmodelled { what: "USART guard time, IrDA prescaler or receiver timeout" });
+                    return Err(Fault::Unmodelled {
+                        what: "USART guard time, IrDA prescaler or receiver timeout",
+                    });
                 }
             }
             reg::RQR => {
                 if value & !RXFRQ != 0 {
-                    return Err(Fault::Unmodelled { what: "this USART_RQR request (only RXFRQ is modelled)" });
+                    return Err(Fault::Unmodelled {
+                        what: "this USART_RQR request (only RXFRQ is modelled)",
+                    });
                 }
                 if value & RXFRQ != 0 {
                     self.rxne = false;
@@ -623,7 +655,9 @@ impl Registers for Regs {
             }
             reg::TDR => {
                 if !self.transmitter_on() {
-                    return Err(Fault::Unmodelled { what: "writing USART_TDR while the transmitter is disabled" });
+                    return Err(Fault::Unmodelled {
+                        what: "writing USART_TDR while the transmitter is disabled",
+                    });
                 }
                 if !self.txe {
                     // "This register must be written only when TXE/TXFNF = 1."
@@ -636,7 +670,9 @@ impl Registers for Regs {
             }
             reg::PRESC => {
                 if !self.full && value != 0 {
-                    return Err(Fault::Unmodelled { what: "the prescaler of a USART with the basic feature set" });
+                    return Err(Fault::Unmodelled {
+                        what: "the prescaler of a USART with the basic feature set",
+                    });
                 }
                 let value = value & 0xF;
                 self.while_disabled(self.presc, value, "changing USART_PRESC while UE is set")?;

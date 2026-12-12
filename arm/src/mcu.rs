@@ -15,7 +15,9 @@ use std::ops::{Deref, DerefMut};
 use microsim_core::Fault;
 use microsim_core::peripheral::{AddressMap, BusCx, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
-use microsim_core::sim::{Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Stop, Time};
+use microsim_core::sim::{
+    Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Stop, Time,
+};
 use microsim_loader::{LoadError, Segment};
 
 use crate::{Bus, Config, Cpu, Cycles, Size};
@@ -44,8 +46,14 @@ impl Memory {
             let offset = addr.checked_sub(base)? as usize;
             (offset + size.bytes() as usize <= region.data.len()).then_some(offset)
         };
-        let direct = self.regions.iter().enumerate().find_map(|(i, region)| Some((i, inside(region.base, region)?)));
-        direct.or_else(|| self.aliases.iter().find_map(|&(base, i)| Some((i, inside(base, &self.regions[i])?))))
+        let direct = self
+            .regions
+            .iter()
+            .enumerate()
+            .find_map(|(i, region)| Some((i, inside(region.base, region)?)));
+        direct.or_else(|| {
+            self.aliases.iter().find_map(|&(base, i)| Some((i, inside(base, &self.regions[i])?)))
+        })
     }
 
     /// Read without side effects, for tests and debuggers.
@@ -62,7 +70,8 @@ impl Memory {
         if !region.writable {
             return Some(Err(Fault::Unmodelled { what: "writing to flash" }));
         }
-        for (i, byte) in region.data[offset..offset + size.bytes() as usize].iter_mut().enumerate() {
+        for (i, byte) in region.data[offset..offset + size.bytes() as usize].iter_mut().enumerate()
+        {
             *byte = (value >> (8 * i)) as u8;
         }
         Some(Ok(()))
@@ -73,7 +82,8 @@ impl Memory {
         for segment in segments {
             let len = segment.data.len();
             let region = self.regions.iter_mut().find(|region| {
-                segment.addr >= region.base && (segment.addr - region.base) as usize + len <= region.data.len()
+                segment.addr >= region.base
+                    && (segment.addr - region.base) as usize + len <= region.data.len()
             });
             let Some(region) = region else {
                 return Err(LoadError::OutOfRange { addr: segment.addr, len });
@@ -128,7 +138,11 @@ impl Io {
                 }
             }
         }
-        let lines = |cycle| self.peripherals.ids().fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle));
+        let lines = |cycle| {
+            self.peripherals
+                .ids()
+                .fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle))
+        };
         self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
     }
 
@@ -154,7 +168,9 @@ impl Io {
         let peripheral = self.peripherals.get_mut(id);
         match access {
             IoAccess::Read(addr, size) => peripheral.read(addr, size, cx),
-            IoAccess::Write(addr, size, value) => peripheral.write(addr, size, value, cx).map(|()| 0),
+            IoAccess::Write(addr, size, value) => {
+                peripheral.write(addr, size, value, cx).map(|()| 0)
+            }
         }
     }
 }
@@ -182,7 +198,13 @@ impl Chip {
 
     /// Access a peripheral at `cycle`, then poll the peripherals and have
     /// the simulation make the changes they asked for.
-    fn access(&mut self, sim: &mut Sim, me: DeviceId, cycle: u64, access: IoAccess) -> Result<u32, Fault> {
+    fn access(
+        &mut self,
+        sim: &mut Sim,
+        me: DeviceId,
+        cycle: u64,
+        access: IoAccess,
+    ) -> Result<u32, Fault> {
         let mut effects = std::mem::take(&mut self.effects);
         let mut watch = std::mem::take(&mut self.watch);
         let (result, frequency) = {
@@ -235,7 +257,11 @@ impl ChipBus<'_> {
 
 impl Bus for ChipBus<'_> {
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
-        self.chip.mem.peek(addr, Size::Half).map(|half| half as u16).ok_or(Fault::BadProgramAddress { word_addr: addr })
+        self.chip
+            .mem
+            .peek(addr, Size::Half)
+            .map(|half| half as u16)
+            .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 
     fn read(&mut self, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Fault> {
@@ -261,7 +287,10 @@ struct MemoryBus<'a>(&'a mut Memory);
 
 impl Bus for MemoryBus<'_> {
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
-        self.0.peek(addr, Size::Half).map(|half| half as u16).ok_or(Fault::BadProgramAddress { word_addr: addr })
+        self.0
+            .peek(addr, Size::Half)
+            .map(|half| half as u16)
+            .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 
     fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<u32, Fault> {
@@ -303,7 +332,14 @@ impl Builder {
 
     /// Add a memory region of `size` bytes, filled with `fill`. Only
     /// writable regions can be written by the core.
-    pub fn memory(&mut self, name: &'static str, base: u32, size: u32, writable: bool, fill: u8) -> &mut Self {
+    pub fn memory(
+        &mut self,
+        name: &'static str,
+        base: u32,
+        size: u32,
+        writable: bool,
+        fill: u8,
+    ) -> &mut Self {
         self.mem.regions.push(Region { name, base, data: vec![fill; size as usize], writable });
         self
     }
@@ -311,13 +347,24 @@ impl Builder {
     /// Show the region called `name` at `base` too, such as flash at
     /// address 0 for the vector table.
     pub fn alias(&mut self, base: u32, name: &str) -> &mut Self {
-        let region = self.mem.regions.iter().position(|region| region.name == name).expect("the region exists");
+        let region = self
+            .mem
+            .regions
+            .iter()
+            .position(|region| region.name == name)
+            .expect("the region exists");
         self.mem.aliases.push((base, region));
         self
     }
 
     /// Add a peripheral with the addresses `first..=last`.
-    pub fn peripheral(&mut self, name: &str, first: u32, last: u32, peripheral: impl Peripheral) -> PeripheralId {
+    pub fn peripheral(
+        &mut self,
+        name: &str,
+        first: u32,
+        last: u32,
+        peripheral: impl Peripheral,
+    ) -> PeripheralId {
         let id = self.peripherals.push(name, peripheral);
         self.map.claim(first, last, id);
         id
@@ -405,7 +452,8 @@ impl Mcu {
         // An instruction that branches to itself changes nothing, so its
         // repetitions can be skipped, as long as the skipping stops where
         // an iteration would have ended anyway.
-        if self.cpu.pc == pc && self.cpu.sp() == sp && self.cpu.ipsr == ipsr && !self.cpu.sleeping() {
+        if self.cpu.pc == pc && self.cpu.sp() == sp && self.cpu.ipsr == ipsr && !self.cpu.sleeping()
+        {
             return Ok(self.blocked(sim, me, self.cpu.now() - start));
         }
         Ok(Activity::Running)

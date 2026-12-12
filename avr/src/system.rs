@@ -80,11 +80,15 @@ impl System {
         } else if armed && value & CLKPR_CLKPCE == 0 {
             let clkps = value & CLKPR_CLKPS;
             if clkps > 8 {
-                return Err(Fault::Unmodelled { what: "a reserved clock prescaler setting (CLKPS)" });
+                return Err(Fault::Unmodelled {
+                    what: "a reserved clock prescaler setting (CLKPS)",
+                });
             }
             let division = 1 << clkps;
             if !self.source_hz.is_multiple_of(division) {
-                return Err(Fault::Unmodelled { what: "a prescaled clock that is not a whole number of hertz" });
+                return Err(Fault::Unmodelled {
+                    what: "a prescaled clock that is not a whole number of hertz",
+                });
             }
             self.clkps = clkps;
             self.clkpce_until = None;

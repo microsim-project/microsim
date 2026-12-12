@@ -10,8 +10,19 @@ use microsim_arm::Config;
 use crate::Direction::{In, Out};
 use crate::{Description, Family, GateDescription, Kind, PeripheralDescription, Route};
 
-const fn peripheral(name: &'static str, block: &'static str, base: u32, interrupts: &'static [u32]) -> PeripheralDescription {
-    PeripheralDescription { name, kind: Kind { family: Family::C0, block }, base, size: 0x400, interrupts }
+const fn peripheral(
+    name: &'static str,
+    block: &'static str,
+    base: u32,
+    interrupts: &'static [u32],
+) -> PeripheralDescription {
+    PeripheralDescription {
+        name,
+        kind: Kind { family: Family::C0, block },
+        base,
+        size: 0x400,
+        interrupts,
+    }
 }
 
 const IOPENR: u32 = 0x34;
@@ -23,7 +34,12 @@ const fn gate(register: u32, bit: u8, peripheral: &'static str) -> GateDescripti
     GateDescription { register, bit, peripheral, reset: false }
 }
 
-const fn route(pin: &'static str, af: u8, signal: &'static str, direction: crate::Direction) -> Route {
+const fn route(
+    pin: &'static str,
+    af: u8,
+    signal: &'static str,
+    direction: crate::Direction,
+) -> Route {
     Route { pin, af, signal, direction }
 }
 

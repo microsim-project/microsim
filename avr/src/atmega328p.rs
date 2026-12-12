@@ -19,10 +19,12 @@ use super::system::System;
 use super::timer0::Timer0;
 use super::usart::{self, Usart0};
 use super::{Bus, Cycles, Fault};
-use microsim_loader::{LoadError, Segment};
 use microsim_core::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
-use microsim_core::sim::{Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Time};
+use microsim_core::sim::{
+    Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Time,
+};
+use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
 
@@ -90,7 +92,11 @@ impl Memory {
     }
 
     fn check(addr: u16) -> Result<usize, Fault> {
-        if addr <= RAM_END { Ok(usize::from(addr)) } else { Err(Fault::BadDataAddress { addr: u32::from(addr) }) }
+        if addr <= RAM_END {
+            Ok(usize::from(addr))
+        } else {
+            Err(Fault::BadDataAddress { addr: u32::from(addr) })
+        }
     }
 }
 
@@ -143,11 +149,18 @@ impl Io {
         }
 
         // The USART takes its pins over from the port while enabled.
-        let (tx, rx) = self.peripherals.typed::<Usart0>(self.usart).regs(|regs| (regs.tx_enabled(), regs.rx_enabled()));
+        let (tx, rx) = self
+            .peripherals
+            .typed::<Usart0>(self.usart)
+            .regs(|regs| (regs.tx_enabled(), regs.rx_enabled()));
         let port_d = self.peripherals.typed_mut::<Port>(self.port_d);
         port_d.set_overrides(u8::from(tx) << TXD_BIT, u8::from(rx) << RXD_BIT, cx);
 
-        let lines = |cycle| self.peripherals.ids().fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle));
+        let lines = |cycle| {
+            self.peripherals
+                .ids()
+                .fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle))
+        };
         self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
     }
 
@@ -171,7 +184,9 @@ impl Io {
 
     fn access(&mut self, mem: &mut Memory, access: IoAccess, cx: &mut BusCx) -> Result<u8, Fault> {
         let addr = match access {
-            IoAccess::Read(addr) | IoAccess::Write(addr, _) | IoAccess::WriteBit(addr, _, _) => addr,
+            IoAccess::Read(addr) | IoAccess::Write(addr, _) | IoAccess::WriteBit(addr, _, _) => {
+                addr
+            }
             IoAccess::Acknowledge(vector) => {
                 for id in self.peripherals.ids() {
                     self.peripherals.get_mut(id).acknowledge(vector);
@@ -184,8 +199,12 @@ impl Io {
             let addr = u32::from(addr);
             return match access {
                 IoAccess::Read(_) => peripheral.read(addr, Size::Byte, cx).map(|value| value as u8),
-                IoAccess::Write(_, value) => peripheral.write(addr, Size::Byte, u32::from(value), cx).map(|()| 0),
-                IoAccess::WriteBit(_, bit, value) => peripheral.write_bit(addr, bit, value, cx).map(|()| 0),
+                IoAccess::Write(_, value) => {
+                    peripheral.write(addr, Size::Byte, u32::from(value), cx).map(|()| 0)
+                }
+                IoAccess::WriteBit(_, bit, value) => {
+                    peripheral.write_bit(addr, bit, value, cx).map(|()| 0)
+                }
                 IoAccess::Acknowledge(_) => unreachable!("handled above"),
             };
         }
@@ -239,7 +258,13 @@ impl Chip {
 
     /// Make an I/O access at `cycle`, then poll the peripherals and have
     /// the simulation make the changes they asked for.
-    fn access(&mut self, sim: &mut Sim, me: DeviceId, cycle: u64, access: IoAccess) -> Result<u8, Fault> {
+    fn access(
+        &mut self,
+        sim: &mut Sim,
+        me: DeviceId,
+        cycle: u64,
+        access: IoAccess,
+    ) -> Result<u8, Fault> {
         let mut effects = std::mem::take(&mut self.effects);
         let mut watch = std::mem::take(&mut self.watch);
         let result = {
@@ -453,7 +478,8 @@ impl Mcu {
                 self.cycles += WAKE_UP_CYCLES;
             }
             self.chip.instruction_start = self.cycles;
-            let cycles = self.cpu.interrupt(&mut BusAccess { chip: &mut self.chip, sim, me }, vector * 2)?;
+            let cycles =
+                self.cpu.interrupt(&mut BusAccess { chip: &mut self.chip, sim, me }, vector * 2)?;
             self.cycles += u64::from(cycles);
             // The CPU has entered the handler.
             self.chip.access(sim, me, self.cycles, IoAccess::Acknowledge(vector))?;

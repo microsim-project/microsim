@@ -12,14 +12,25 @@ use microsim_loader::{EM_AVR, parse_elf};
 const RESULTS: u16 = 0x0600;
 
 const GROUPS: [&str; 12] = [
-    "int8", "int16", "int32", "int64", "crc", "sort", "memory", "progmem", "control flow", "bits",
-    "float basic", "float mul/div",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "crc",
+    "sort",
+    "memory",
+    "progmem",
+    "control flow",
+    "bits",
+    "float basic",
+    "float mul/div",
 ];
 
 fn run_arith(name: &str) -> u64 {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
-    let expected = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
+    let expected =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
     let mut mcu = Standalone::new(16_000_000);
@@ -27,12 +38,21 @@ fn run_arith(name: &str) -> u64 {
     let stop = mcu.run(2_000_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
 
-    let actual: Vec<u8> = (0..expected.len() as u16).map(|i| mcu.chip.mem.peek(RESULTS + i).unwrap()).collect();
+    let actual: Vec<u8> =
+        (0..expected.len() as u16).map(|i| mcu.chip.mem.peek(RESULTS + i).unwrap()).collect();
     for (i, group) in GROUPS.iter().enumerate() {
         let range = i * 4..i * 4 + 4;
-        assert_eq!(actual[range.clone()], expected[range], "{name}: group '{group}' differs from the host");
+        assert_eq!(
+            actual[range.clone()],
+            expected[range],
+            "{name}: group '{group}' differs from the host"
+        );
     }
-    assert!(mcu.chip.mem.accesses.is_empty(), "{name} touched I/O registers: {:?}", mcu.chip.mem.accesses);
+    assert!(
+        mcu.chip.mem.accesses.is_empty(),
+        "{name} touched I/O registers: {:?}",
+        mcu.chip.mem.accesses
+    );
     mcu.cycles
 }
 
@@ -88,7 +108,11 @@ fn run_blink(name: &str) -> Vec<u64> {
         assert_eq!(level, if i % 2 == 0 { Level::High } else { Level::Low }, "{name}: toggle {i}");
         assert_eq!(time.as_ps() % CYCLE_PS, 0, "{name}: pins change on clock edges");
         let cycle = time.as_ps() / CYCLE_PS;
-        assert_eq!(cycle / OVERFLOW_CYCLES, 61 * (i as u64 + 1), "{name}: toggle {i} overflow count");
+        assert_eq!(
+            cycle / OVERFLOW_CYCLES,
+            61 * (i as u64 + 1),
+            "{name}: toggle {i} overflow count"
+        );
         delays.push(cycle % OVERFLOW_CYCLES);
     }
     // 15990784 cycles of 62.5 ns.

@@ -585,7 +585,13 @@ impl Cpu {
         let res = a.wrapping_add(b).wrapping_add(carry_in);
         let carries = (a & b) | (b & !res) | (!res & a);
         let overflow = (a & b & !res) | (!a & !b & res);
-        self.update(FLAGS_ARITH, carries & 0x80 != 0, res, overflow & 0x80 != 0, carries & 0x08 != 0);
+        self.update(
+            FLAGS_ARITH,
+            carries & 0x80 != 0,
+            res,
+            overflow & 0x80 != 0,
+            carries & 0x08 != 0,
+        );
         res
     }
 

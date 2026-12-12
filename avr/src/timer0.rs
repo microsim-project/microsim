@@ -72,7 +72,8 @@ impl Counter {
         if value == 0xFF {
             raised |= TOV;
         }
-        self.tcnt = if compare && self.ctc && value == self.ocr_a { 0 } else { value.wrapping_add(1) };
+        self.tcnt =
+            if compare && self.ctc && value == self.ocr_a { 0 } else { value.wrapping_add(1) };
         raised
     }
 
@@ -272,7 +273,9 @@ impl Timer0 {
             TIFR0 => self.tifr &= !(value & FLAGS),
             TCCR0A => {
                 if value & 0xF0 != 0 {
-                    return Err(Fault::Unmodelled { what: "Timer0 output-compare pins (COM0A/COM0B)" });
+                    return Err(Fault::Unmodelled {
+                        what: "Timer0 output-compare pins (COM0A/COM0B)",
+                    });
                 }
                 self.set_mode(value & 0x03, self.tccr0b)?;
             }
@@ -535,7 +538,12 @@ mod tests {
             let split = u64::from(random()) % (ticks + 1);
             timer.sync(split);
             timer.sync(ticks);
-            assert_eq!((timer.counter.tcnt, timer.tifr), want, "{:?} for {ticks} ticks", timer.counter);
+            assert_eq!(
+                (timer.counter.tcnt, timer.tifr),
+                want,
+                "{:?} for {ticks} ticks",
+                timer.counter
+            );
         }
     }
 

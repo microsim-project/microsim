@@ -26,8 +26,8 @@
 
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 
 use crate::gate::Gate;
 use crate::{Context, Description, Direction, PeripheralDescription, Route};
@@ -94,7 +94,8 @@ impl Port {
             'A' => (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000),
             _ => (0xFFFF_FFFF, 0, 0),
         };
-        let nets: [NetId; 16] = std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
+        let nets: [NetId; 16] =
+            std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
         let drivers = nets.map(|net| cx.sim.add_driver(net));
         for (pin, &net) in nets.iter().enumerate() {
             cx.builder.pin(format!("P{letter}{pin}"), net);
@@ -216,7 +217,8 @@ impl Port {
         for index in 0..self.routes.len() {
             let route = &self.routes[index];
             let Some(driver) = route.input else { continue };
-            let selected = self.route(route.pin).is_some_and(|selected| std::ptr::eq(selected, route));
+            let selected =
+                self.route(route.pin).is_some_and(|selected| std::ptr::eq(selected, route));
             let drive = match cx.nets.level(self.nets[route.pin]) {
                 Level::High if selected => Drive::High,
                 Level::Low if selected => Drive::Low,
@@ -270,7 +272,9 @@ impl Port {
             reg::PUPDR => {
                 let pupdr = merge(self.pupdr, value, mask);
                 if (0..16).any(|pin| Self::field(pupdr, pin) == 3) {
-                    return Err(Fault::Unmodelled { what: "the reserved pull setting 0b11 in GPIO PUPDR" });
+                    return Err(Fault::Unmodelled {
+                        what: "the reserved pull setting 0b11 in GPIO PUPDR",
+                    });
                 }
                 self.pupdr = pupdr;
             }
@@ -282,7 +286,9 @@ impl Port {
                 self.odr = (self.odr & !(value >> 16)) | (value & 0xFFFF);
             }
             reg::BRR => self.odr &= !(value & mask & 0xFFFF),
-            reg::LCKR => return Err(Fault::Unmodelled { what: "locking the GPIO configuration (LCKR)" }),
+            reg::LCKR => {
+                return Err(Fault::Unmodelled { what: "locking the GPIO configuration (LCKR)" });
+            }
             reg::AFRL => self.afr[0] = merge(self.afr[0], value, mask),
             reg::AFRH => self.afr[1] = merge(self.afr[1], value, mask),
             _ => return Err(Fault::Unmodelled { what: "this GPIO register" }),
@@ -350,7 +356,8 @@ mod tests {
     fn bench(letter: char) -> Bench {
         let name: &'static str = if letter == 'A' { "GPIOA" } else { "GPIOB" };
         let kind = Kind { family: Family::C0, block: "GPIO" };
-        let description = PeripheralDescription { name, kind, base: BASE, size: 0x400, interrupts: &[] };
+        let description =
+            PeripheralDescription { name, kind, base: BASE, size: 0x400, interrupts: &[] };
         let mut sim = Sim::new();
         let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
         let gates = [GateDescription { register: 0x34, bit: 0, peripheral: name, reset: true }];
@@ -400,7 +407,8 @@ mod tests {
             let value = self.word(afr);
             self.write(afr, Size::Word, (value & !(0xF << shift)) | af << shift).unwrap();
             let moder = self.word(reg::MODER);
-            self.write(reg::MODER, Size::Word, (moder & !(3 << (2 * pin))) | 2 << (2 * pin)).unwrap();
+            self.write(reg::MODER, Size::Word, (moder & !(3 << (2 * pin))) | 2 << (2 * pin))
+                .unwrap();
         }
 
         fn level(&self, pin: usize) -> Level {
@@ -409,7 +417,8 @@ mod tests {
 
         fn output(&mut self, pin: u32) {
             let moder = self.word(reg::MODER);
-            self.write(reg::MODER, Size::Word, (moder & !(3 << (2 * pin))) | 1 << (2 * pin)).unwrap();
+            self.write(reg::MODER, Size::Word, (moder & !(3 << (2 * pin))) | 1 << (2 * pin))
+                .unwrap();
         }
     }
 
@@ -417,9 +426,15 @@ mod tests {
     #[test]
     fn ports_start_with_their_reset_values() {
         let mut a = bench('A');
-        assert_eq!((a.word(reg::MODER), a.word(reg::OSPEEDR), a.word(reg::PUPDR)), (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000));
+        assert_eq!(
+            (a.word(reg::MODER), a.word(reg::OSPEEDR), a.word(reg::PUPDR)),
+            (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000)
+        );
         // PA13 pulled up, PA14 pulled down; everything else undriven.
-        assert_eq!((a.level(13), a.level(14), a.level(0)), (Level::High, Level::Low, Level::Floating));
+        assert_eq!(
+            (a.level(13), a.level(14), a.level(0)),
+            (Level::High, Level::Low, Level::Floating)
+        );
         let mut b = bench('B');
         assert_eq!((b.word(reg::MODER), b.word(reg::PUPDR)), (0xFFFF_FFFF, 0));
     }
@@ -430,7 +445,7 @@ mod tests {
     fn bsrr_and_brr_change_single_outputs() {
         let mut b = bench('B');
         b.output(3);
-        b.write(reg::BSRR, Size::Word, 1 << 3, ).unwrap();
+        b.write(reg::BSRR, Size::Word, 1 << 3).unwrap();
         assert_eq!((b.word(reg::ODR), b.level(3)), (1 << 3, Level::High));
         b.write(reg::BSRR, Size::Word, 1 << 19).unwrap();
         assert_eq!((b.word(reg::ODR), b.level(3)), (0, Level::Low));

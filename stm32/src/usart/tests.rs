@@ -9,8 +9,8 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_core::Fault;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_loader::Segment;
 
 use super::*;
@@ -40,7 +40,8 @@ fn bench() -> Bench {
     image.extend(0x0800_0009u32.to_le_bytes());
     image.extend([0x30, 0xBF, 0xFD, 0xE7]); // WFI; B back to it
     mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
-    let w = |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
+    let w =
+        |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
     w(&mut mcu, 0x4002_103C, 1 << 17); // APBENR1: USART2
     w(&mut mcu, 0x4002_1040, 1 << 14); // APBENR2: USART1
@@ -94,7 +95,13 @@ impl Bench {
     /// The changes on a net after reset, in cycles.
     fn history(&self, net: NetId) -> Vec<(u64, Level)> {
         let clock = self.mcu.chip.clock();
-        self.mcu.nets().history(net).iter().skip(1).map(|&(time, level)| (clock.edge_at_or_after(time), level)).collect()
+        self.mcu
+            .nets()
+            .history(net)
+            .iter()
+            .skip(1)
+            .map(|&(time, level)| (clock.edge_at_or_after(time), level))
+            .collect()
     }
 
     /// The changes on PA2.
@@ -121,7 +128,8 @@ impl Bench {
 
     /// A short pulse of the opposite level on PA3 at `cycle`.
     fn glitch(&mut self, cycle: u64, cycles: u64, low: bool) {
-        let (during, after) = if low { (Drive::Low, Drive::High) } else { (Drive::High, Drive::Low) };
+        let (during, after) =
+            if low { (Drive::Low, Drive::High) } else { (Drive::High, Drive::Low) };
         let (from, to) = (self.mcu.time_of_cycle(cycle), self.mcu.time_of_cycle(cycle + cycles));
         self.mcu.schedule_drive(self.sender, during, from);
         self.mcu.schedule_drive(self.sender, after, to);
@@ -158,7 +166,11 @@ fn frame(start: u64, byte: u8, bit: u64) -> Vec<(u64, Level)> {
 fn enabling_the_transmitter_sends_an_idle_frame_first() {
     let mut b = bench();
     b.enable(100, TE);
-    assert_eq!(b.isr() & (TXE | TC | TEACK), TXE | TC | TEACK, "reset values, and TE taken into account");
+    assert_eq!(
+        b.isr() & (TXE | TC | TEACK),
+        TXE | TC | TEACK,
+        "reset values, and TE taken into account"
+    );
     b.at(101).set(reg::TDR, 0x55);
     assert_eq!(b.isr() & (TXE | TC), 0, "waiting behind the idle frame");
     // The idle frame is ten bits of high: 100 to 260.
@@ -452,7 +464,16 @@ fn usart1_has_a_prescaler_and_reack() {
     b.at(1000);
     let pa9 = b.mcu.pin("PA9").unwrap();
     // 0x0F: four high bits from 532, four low from 660, stop at 788.
-    assert_eq!(b.history(pa9), [(100, Level::High), (500, Level::Low), (532, Level::High), (660, Level::Low), (788, Level::High)]);
+    assert_eq!(
+        b.history(pa9),
+        [
+            (100, Level::High),
+            (500, Level::Low),
+            (532, Level::High),
+            (660, Level::Low),
+            (788, Level::High)
+        ]
+    );
 }
 
 // ---- what is refused ----

@@ -6,17 +6,18 @@
 //! 26 us at 16 MHz: 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
 use microsim_avr::atmega328p::{Standalone, Stop};
-use microsim_devices::serial::{Frame, SerialPort};
-use microsim_loader::{EM_AVR, parse_elf};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
+use microsim_devices::serial::{Frame, SerialPort};
+use microsim_loader::{EM_AVR, parse_elf};
 
 const FIRMWARE_BIT: Time = Time::from_us(26);
 
 /// The chip running the echo firmware, and a serial port wired to its
 /// USART pins.
 fn bench(baud: u64) -> (Standalone, SerialPort) {
-    let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/echo.elf")).unwrap();
+    let elf =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/echo.elf")).unwrap();
     let mut mcu = Standalone::new(16_000_000);
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pin("PD0").unwrap(), mcu.pin("PD1").unwrap());
@@ -75,8 +76,15 @@ fn the_reply_starts_within_a_bit_time_of_the_end_of_the_frame() {
     // is exactly 416 CPU cycles long.
     let history = mcu.nets().history(mcu.pin("PD1").unwrap());
     let frame = &history[history.len() - 6..];
-    let expected = [(0, Level::Low), (1, Level::High), (2, Level::Low), (7, Level::High), (8, Level::Low), (9, Level::High)]
-        .map(|(bits, level)| (reply.start + Time::from_ps(bits * FIRMWARE_BIT.as_ps()), level));
+    let expected = [
+        (0, Level::Low),
+        (1, Level::High),
+        (2, Level::Low),
+        (7, Level::High),
+        (8, Level::Low),
+        (9, Level::High),
+    ]
+    .map(|(bits, level)| (reply.start + Time::from_ps(bits * FIRMWARE_BIT.as_ps()), level));
     assert_eq!(frame, expected);
 }
 

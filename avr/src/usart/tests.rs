@@ -124,7 +124,7 @@ fn a_frame_goes_out_on_the_bit_clock() {
         (195, High),
         (227, Low),
         (259, High),
-        (291, Low), // bit 7
+        (291, Low),  // bit 7
         (323, High), // stop
     ]
     .map(|(n, level)| (cycle(n), level));
@@ -167,7 +167,12 @@ fn the_transmitter_takes_its_pin_from_the_port() {
     // No short circuit while both want the pin: the port lets go.
     assert_eq!(
         mcu.nets().history(txd),
-        [(Time::ZERO, Level::Floating), (cycle(2), Level::Low), (cycle(5), Level::High), (cycle(10), Level::Low)]
+        [
+            (Time::ZERO, Level::Floating),
+            (cycle(2), Level::Low),
+            (cycle(5), Level::High),
+            (cycle(10), Level::Low)
+        ]
     );
 }
 
@@ -355,7 +360,10 @@ fn an_echo_answers_each_byte() {
     // bit clock, which is less than two bit times.
     for (i, &(start, _)) in frames.iter().enumerate() {
         let arrived = cycle(101 + 12 * BIT_CYCLES * i as u64 + 9 * BIT_CYCLES + 18);
-        assert!(start > arrived && start < arrived + cycle(2 * BIT_CYCLES), "answer {i} at {start}");
+        assert!(
+            start > arrived && start < arrived + cycle(2 * BIT_CYCLES),
+            "answer {i} at {start}"
+        );
     }
 }
 
@@ -415,10 +423,15 @@ fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
 
     // The frame is the same as at full speed when counted in cycles...
     let txd = mcu.pin("PD1").unwrap();
-    let edges: Vec<u64> = mcu.nets().history(txd)[1..].iter().map(|&(time, _)| clock.edge_at_or_after(time)).collect();
+    let edges: Vec<u64> = mcu.nets().history(txd)[1..]
+        .iter()
+        .map(|&(time, _)| clock.edge_at_or_after(time))
+        .collect();
     assert_eq!(edges, [6, 35, 67, 99, 131, 163, 195, 227, 259, 291, 323]);
     // ...but from edge 107 on each cycle is twice as long.
-    let time = |edge: u64| Time::from_ps(edge.min(107) * CYCLE_PS + edge.saturating_sub(107) * 2 * CYCLE_PS);
+    let time = |edge: u64| {
+        Time::from_ps(edge.min(107) * CYCLE_PS + edge.saturating_sub(107) * 2 * CYCLE_PS)
+    };
     for (&(at, _), edge) in mcu.nets().history(txd)[1..].iter().zip(edges) {
         assert_eq!(at, time(edge), "edge {edge}");
     }

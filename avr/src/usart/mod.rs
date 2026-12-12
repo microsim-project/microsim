@@ -41,8 +41,8 @@
 use std::collections::VecDeque;
 
 use super::Fault;
-use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, join};
 
@@ -147,7 +147,8 @@ async fn receive(cx: &Cx<Regs>) {
 
         cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 9))).await;
         let now = cx.now();
-        let (byte, frame_error) = cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
+        let (byte, frame_error) =
+            cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
         cx.regs(|regs| regs.receive(byte, frame_error, now));
     }
 }
@@ -249,7 +250,9 @@ impl Regs {
                 }
                 let sending = self.tx_busy || self.tx_buffer.is_some();
                 if sending && self.tx_enabled() && value & TXEN == 0 {
-                    return Err(Fault::Unmodelled { what: "disabling the USART transmitter while it is sending" });
+                    return Err(Fault::Unmodelled {
+                        what: "disabling the USART transmitter while it is sending",
+                    });
                 }
                 self.ucsr0b = value & 0xF8;
                 if !self.rx_enabled() {
@@ -269,7 +272,9 @@ impl Regs {
             }
             UDR0 => {
                 if !self.tx_enabled() {
-                    return Err(Fault::Unmodelled { what: "writing UDR0 while the transmitter is disabled" });
+                    return Err(Fault::Unmodelled {
+                        what: "writing UDR0 while the transmitter is disabled",
+                    });
                 }
                 // A write while the buffer is full is ignored.
                 if self.udre {
@@ -391,7 +396,9 @@ impl Regs {
     /// counts as high.
     fn vote(&self, first_sample: u64, bit: u64, nets: &Nets, clock: &Clock) -> bool {
         let samples = self.voting_samples(first_sample, bit);
-        let highs = samples.iter().filter(|&&cycle| nets.level_at(self.rxd, clock.time_of_edge(cycle)) == Level::High);
+        let highs = samples
+            .iter()
+            .filter(|&&cycle| nets.level_at(self.rxd, clock.time_of_edge(cycle)) == Level::High);
         highs.count() >= 2
     }
 

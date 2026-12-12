@@ -21,7 +21,11 @@ fn tracer() -> PathBuf {
         Some(path) => PathBuf::from(path),
         None => Path::new(ROOT).join("../tools/unicorn-trace/unicorn-trace"),
     };
-    assert!(path.exists(), "{} not found; run `make -C tools/unicorn-trace` in the repository root", path.display());
+    assert!(
+        path.exists(),
+        "{} not found; run `make -C tools/unicorn-trace` in the repository root",
+        path.display()
+    );
     path
 }
 
@@ -64,8 +68,12 @@ fn compare(name: &str, image: &[u8]) -> u64 {
     machine.load(&[Segment { addr: FLASH_BASE, data: image.to_vec() }]).unwrap();
     machine.reset().unwrap();
 
-    let mut child =
-        Command::new(tracer()).arg(&path).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    let mut child = Command::new(tracer())
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
     let mut trace = BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
 
     let mut steps = 0u64;
@@ -89,14 +97,27 @@ fn compare(name: &str, image: &[u8]) -> u64 {
         let mut r = [0; 16];
         r.iter_mut().for_each(|r| *r = word());
         let xpsr = word();
-        let want = State { r, flags: xpsr & 0xF000_0000, msp: word(), psp: word(), primask: word(), control: word() };
-        assert_eq!(xpsr & 0x07FF_FFFF, 1 << 24, "{name}: step {steps}: Unicorn left Thread mode or Thumb state");
+        let want = State {
+            r,
+            flags: xpsr & 0xF000_0000,
+            msp: word(),
+            psp: word(),
+            primask: word(),
+            control: word(),
+        };
+        assert_eq!(
+            xpsr & 0x07FF_FFFF,
+            1 << 24,
+            "{name}: step {steps}: Unicorn left Thread mode or Thumb state"
+        );
 
         let pc = machine.cpu.pc;
         let opcode = machine.mem.peek(pc, Size::Half).unwrap();
         let before = State::of(&machine.cpu);
         if let Err(fault) = machine.step() {
-            panic!("{name}: step {steps}: microsim faulted where Unicorn continued: {fault}\nbefore: {before:08x?}");
+            panic!(
+                "{name}: step {steps}: microsim faulted where Unicorn continued: {fault}\nbefore: {before:08x?}"
+            );
         }
         let got = State::of(&machine.cpu);
         assert!(
@@ -199,8 +220,13 @@ enum Item {
     Code(Vec<u16>),
     /// A branch over the next `skip` items: conditional (`Some(cond)`),
     /// unconditional (`None`), or BL.
-    Branch { cond: Option<u16>, skip: usize },
-    Call { skip: usize },
+    Branch {
+        cond: Option<u16>,
+        skip: usize,
+    },
+    Call {
+        skip: usize,
+    },
 }
 
 impl Item {
@@ -283,7 +309,11 @@ fn random_item(rng: &mut Rng) -> Item {
         // SP-relative.
         42 => {
             let imm = rng.below(64);
-            if rng.below(2) == 0 { one(0x9000 | (m << 8) | imm) } else { one(0x9800 | (d << 8) | imm) }
+            if rng.below(2) == 0 {
+                one(0x9000 | (m << 8) | imm)
+            } else {
+                one(0x9800 | (d << 8) | imm)
+            }
         }
         43 => one(0xA800 | (d << 8) | rng.below(256)),
         44 => one(0xB000 | (rng.below(2) << 7) | rng.below(8)),
@@ -351,15 +381,21 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 
     let items: Vec<Item> = (0..instructions).map(|_| random_item(&mut rng)).collect();
     for (i, item) in items.iter().enumerate() {
-        let after = |skip: usize| -> usize { items[i + 1..].iter().take(skip).map(Item::halfwords).sum() };
+        let after =
+            |skip: usize| -> usize { items[i + 1..].iter().take(skip).map(Item::halfwords).sum() };
         match *item {
             Item::Code(ref halfwords) => code.extend(halfwords),
             // Offsets count from the instruction's address + 4.
-            Item::Branch { cond: Some(cond), skip } => code.push(0xD000 | (cond << 8) | (after(skip) as u16 - 1)),
+            Item::Branch { cond: Some(cond), skip } => {
+                code.push(0xD000 | (cond << 8) | (after(skip) as u16 - 1))
+            }
             Item::Branch { cond: None, skip } => code.push(0xE000 | (after(skip) as u16 - 1)),
             Item::Call { skip } => {
                 let imm = 2 * after(skip) as u32;
-                code.extend([0xF000 | (imm >> 12 & 0x3FF) as u16, 0xF800 | (imm >> 1 & 0x7FF) as u16]);
+                code.extend([
+                    0xF000 | (imm >> 12 & 0x3FF) as u16,
+                    0xF800 | (imm >> 1 & 0x7FF) as u16,
+                ]);
             }
         }
     }

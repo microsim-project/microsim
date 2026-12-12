@@ -106,7 +106,13 @@ impl Nets {
     /// Add a net. It floats until something drives it.
     pub fn add(&mut self, name: impl Into<String>) -> NetId {
         let id = NetId(self.nets.len() as u32);
-        self.nets.push(Net { name: name.into(), drives: Vec::new(), watched: false, history: vec![(Time::ZERO, Level::Floating)], changes: 0 });
+        self.nets.push(Net {
+            name: name.into(),
+            drives: Vec::new(),
+            watched: false,
+            history: vec![(Time::ZERO, Level::Floating)],
+            changes: 0,
+        });
         id
     }
 
@@ -128,7 +134,11 @@ impl Nets {
         let level = resolve(&net.drives);
 
         let &(last_time, last_level) = net.history.last().unwrap();
-        assert!(time >= last_time, "net {} driven at {time}, before its last change at {last_time}", net.name);
+        assert!(
+            time >= last_time,
+            "net {} driven at {time}, before its last change at {last_time}",
+            net.name
+        );
         if level == last_level {
             return;
         }
@@ -188,7 +198,11 @@ impl Nets {
     pub fn level_at(&self, net: NetId, time: Time) -> Level {
         let history = &self.nets[net.0 as usize].history;
         // Lookups are almost always near the end.
-        history.iter().rev().find(|&&(since, _)| since <= time).map_or(Level::Floating, |&(_, level)| level)
+        history
+            .iter()
+            .rev()
+            .find(|&&(since, _)| since <= time)
+            .map_or(Level::Floating, |&(_, level)| level)
     }
 
     /// Every level the net has had, oldest first, starting at time zero.
@@ -231,7 +245,11 @@ mod tests {
         assert_eq!(nets.level(net), Level::High);
         assert_eq!(
             nets.history(net),
-            [(Time::ZERO, Level::High), (Time::from_ns(10), Level::Low), (Time::from_ns(20), Level::High)]
+            [
+                (Time::ZERO, Level::High),
+                (Time::from_ns(10), Level::Low),
+                (Time::from_ns(20), Level::High)
+            ]
         );
 
         assert_eq!(nets.level_at(net, Time::from_ns(9)), Level::High);
@@ -250,7 +268,10 @@ mod tests {
         // A glitch with zero width leaves no trace.
         nets.drive(a, Drive::High, Time::from_ns(8));
         nets.drive(a, Drive::Low, Time::from_ns(8));
-        assert_eq!(nets.history(net), [(Time::ZERO, Level::Floating), (Time::from_ns(5), Level::Low)]);
+        assert_eq!(
+            nets.history(net),
+            [(Time::ZERO, Level::Floating), (Time::from_ns(5), Level::Low)]
+        );
         // Two drivers switching together: only the final level is recorded.
         nets.drive(a, Drive::HighZ, Time::from_ns(9));
         nets.drive(b, Drive::High, Time::from_ns(9));

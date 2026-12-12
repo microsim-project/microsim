@@ -36,7 +36,10 @@ pub struct SerialPort {
 /// Computed from the start each time, so that a bit time that is not a
 /// whole number of picoseconds does not add up to an error.
 fn span(baud: u64, bits: u64) -> Time {
-    Time::from_ps(u64::try_from(u128::from(bits) * 1_000_000_000_000 / u128::from(baud)).expect("time overflowed"))
+    Time::from_ps(
+        u64::try_from(u128::from(bits) * 1_000_000_000_000 / u128::from(baud))
+            .expect("time overflowed"),
+    )
 }
 
 impl SerialPort {
@@ -57,7 +60,8 @@ impl SerialPort {
     pub async fn send_byte(&self, byte: u8) {
         let start = self.cx.now();
         // Start bit, data bits with the lowest first, stop bit.
-        let bits = [false].into_iter().chain((0..8).map(|index| byte >> index & 1 != 0)).chain([true]);
+        let bits =
+            [false].into_iter().chain((0..8).map(|index| byte >> index & 1 != 0)).chain([true]);
         for (index, high) in (1..).zip(bits) {
             self.cx.drive(self.tx, if high { Drive::High } else { Drive::Low });
             self.cx.until(start + span(self.baud, index)).await;
@@ -86,7 +90,11 @@ impl SerialPort {
         let mut bytes = Vec::with_capacity(count);
         for _ in 0..count {
             let frame = self.receive().await;
-            assert!(!frame.framing_error, "framing error in the frame that started at {}", frame.start);
+            assert!(
+                !frame.framing_error,
+                "framing error in the frame that started at {}",
+                frame.start
+            );
             bytes.push(frame.byte);
         }
         bytes
@@ -95,7 +103,13 @@ impl SerialPort {
 
 /// The receiver: find each falling edge and sample the middle of the ten
 /// bits that follow.
-async fn listen(cx: TaskCx, rx: NetId, baud: u64, mut received: State<VecDeque<Frame>>, arrived: Signal) {
+async fn listen(
+    cx: TaskCx,
+    rx: NetId,
+    baud: u64,
+    mut received: State<VecDeque<Frame>>,
+    arrived: Signal,
+) {
     let half_bit = Time::from_ps(span(baud, 1).as_ps() / 2);
     loop {
         cx.changed(rx).await;
@@ -185,7 +199,10 @@ mod tests {
             b.receive_bytes(4).await
         });
         sim.run_until(Time::from_ms(10)).unwrap();
-        assert_eq!((from_a.take().unwrap(), from_b.take().unwrap()), (b"pong".to_vec(), b"ping".to_vec()));
+        assert_eq!(
+            (from_a.take().unwrap(), from_b.take().unwrap()),
+            (b"pong".to_vec(), b"ping".to_vec())
+        );
     }
 
     #[test]
