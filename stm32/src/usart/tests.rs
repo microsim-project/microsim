@@ -8,9 +8,9 @@
 //! which is sample 1 of its start bit.
 
 use microsim_arm::mcu::Standalone;
-use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Fault, FindingKind};
 use microsim_loader::Segment;
 
 use super::*;
@@ -297,6 +297,23 @@ fn a_frame_is_received_and_delivered_at_its_stop_bit() {
     assert_eq!(b.read(reg::RDR), 0xA3);
     assert_eq!(b.isr() & RXNE, 0, "reading RDR clears RXNE");
     assert!(!b.requested(1155));
+}
+
+/// A sender that lets go of the line in the middle of a frame leaves it
+/// floating: the receiver samples noise on hardware, so it is a finding.
+#[test]
+fn a_line_released_mid_frame_is_a_finding() {
+    let mut b = bench();
+    b.enable(100, RE);
+    let (low, released) = (b.mcu.time_of_cycle(1000), b.mcu.time_of_cycle(1000 + 2 * BIT));
+    b.mcu.schedule_drive(b.sender, Drive::Low, low);
+    b.mcu.schedule_drive(b.sender, Drive::HighZ, released);
+    let Err(Fault::Finding { kind, net, by, .. }) = b.mcu.run_to(b.mcu.time_of_cycle(1200)) else {
+        panic!("no finding")
+    };
+    // The receiver sees the signal the GPIO passes on, not the pin.
+    let expected = (FindingKind::FloatingInput, "USART2_RX", "a USART receiver");
+    assert_eq!((kind, net.as_str(), by), expected);
 }
 
 /// RM0490 section 26.5.6: with two stop bits, "the RXNE flag is set at

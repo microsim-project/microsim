@@ -2,9 +2,10 @@
 
 use std::fmt;
 
+use crate::FindingKind;
 use crate::sim::Time;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The word at `pc` is not an instruction of this CPU.
     /// For a 32-bit instruction, `opcode` has the first halfword in its
@@ -30,6 +31,12 @@ pub enum Fault {
     /// Devices kept waking each other without time advancing: a loop with
     /// no delay in it.
     Oscillation { time: Time },
+    /// Two drivers force a net to opposite levels: a short circuit, which
+    /// on hardware damages something or at best reads as anything.
+    ShortCircuit { net: String, time: Time },
+    /// A finding of a kind the simulation was not told to allow. See
+    /// [`crate::finding`].
+    Finding { kind: FindingKind, net: String, time: Time, by: &'static str },
 }
 
 impl fmt::Display for Fault {
@@ -55,6 +62,12 @@ impl fmt::Display for Fault {
             }
             Fault::Oscillation { time } => {
                 write!(f, "the simulation did not settle at {time}: devices keep waking each other")
+            }
+            Fault::ShortCircuit { ref net, time } => {
+                write!(f, "short circuit on {net} at {time}: two drivers force opposite levels")
+            }
+            Fault::Finding { kind, ref net, time, by } => {
+                write!(f, "{by} {kind} on {net} at {time} (allow {kind:?} findings if intended)")
             }
         }
     }

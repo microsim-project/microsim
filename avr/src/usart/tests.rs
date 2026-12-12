@@ -8,6 +8,7 @@ use super::{DOR, FE, RXC, TXC, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0, UDRE};
 use crate::Fault;
 use crate::asm::Asm;
 use crate::atmega328p::{Standalone, Stop};
+use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
@@ -243,6 +244,18 @@ fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
     assert_eq!(mcu.cpu.r[17], RXC | UDRE);
     assert_eq!(mcu.cpu.r[21], UDRE, "reading the byte clears the flag");
     assert_eq!(mcu.cycles, 408 + 2 + 2 + 2 + 2);
+}
+
+/// A sender that lets go of the line in the middle of a frame leaves it
+/// floating: the receiver samples noise on hardware, so it is a finding.
+#[test]
+fn a_line_released_mid_frame_is_a_finding() {
+    let mut mcu = build(receive_one);
+    let sender = attach_sender(&mut mcu);
+    mcu.schedule_drive(sender, Drive::Low, START);
+    mcu.schedule_drive(sender, Drive::HighZ, START + BIT + BIT);
+    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100_000) else { panic!("no finding") };
+    assert_eq!((kind, net.as_str(), by), (FindingKind::FloatingInput, "PD0", "a USART receiver"));
 }
 
 #[test]

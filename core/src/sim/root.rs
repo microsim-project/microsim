@@ -51,6 +51,7 @@ use super::net::{Drive, DriverId, NetId, Nets};
 use super::task::{Request, Scope, Signal, Task, TaskCx, TaskId};
 use super::{EventId, Scheduler, Time};
 use crate::fault::Fault;
+use crate::finding::{Finding, FindingKind};
 
 /// Rounds at one instant before the simulation is declared stuck.
 const MAX_DELTA_CYCLES: u32 = 10_000;
@@ -80,7 +81,13 @@ impl<T> Id<T> {
 /// A change to shared state that a task or device asks the root to make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    Drive { driver: DriverId, drive: Drive, time: Time },
+    Drive {
+        driver: DriverId,
+        drive: Drive,
+        time: Time,
+    },
+    /// Something probably wrong was noticed. See [`crate::finding`].
+    Finding(Finding),
 }
 
 /// What a device may look at when it is polled, and where it puts what it
@@ -98,6 +105,11 @@ impl DeviceCx<'_> {
     /// Change a driver at this instant.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         self.effects.push(Effect::Drive { driver, drive, time: self.time });
+    }
+
+    /// Report something probably wrong.
+    pub fn report(&mut self, finding: Finding) {
+        self.effects.push(Effect::Finding(finding));
     }
 
     /// Ask to be polled again at `time`. Each poll starts afresh: without
@@ -223,6 +235,11 @@ pub struct Sim {
     batch: Batch,
     next_wakes: Vec<(DeviceId, Option<Time>)>,
     new_watches: Vec<NetId>,
+    /// Every finding so far, allowed or not.
+    findings: Vec<Finding>,
+    allowed: Vec<FindingKind>,
+    /// A finding that was not allowed, to stop the run with.
+    disallowed: Option<Finding>,
 }
 
 impl Default for Sim {
@@ -254,7 +271,35 @@ impl Sim {
             batch: Batch::default(),
             next_wakes: Vec::new(),
             new_watches: Vec::new(),
+            findings: Vec::new(),
+            allowed: Vec::new(),
+            disallowed: None,
         }
+    }
+
+    // ---- findings ----
+
+    /// Let findings of this kind pass: they are recorded, but no longer
+    /// stop the run.
+    pub fn allow(&mut self, kind: FindingKind) {
+        push_unique(&mut self.allowed, kind);
+    }
+
+    /// Every finding so far, oldest first, including allowed ones.
+    pub fn findings(&self) -> &[Finding] {
+        &self.findings
+    }
+
+    /// The fault to stop with, if a batch of effects left a net shorted or
+    /// reported a finding that is not allowed.
+    fn check(&mut self) -> Result<(), Fault> {
+        if let Some((net, time)) = self.nets.take_short() {
+            return Err(Fault::ShortCircuit { net: self.nets.name(net).to_owned(), time });
+        }
+        if let Some(Finding { kind, net, time, by }) = self.disallowed.take() {
+            return Err(Fault::Finding { kind, net: self.nets.name(net).to_owned(), time, by });
+        }
+        Ok(())
     }
 
     // ---- building ----
@@ -404,6 +449,7 @@ impl Sim {
         let mut round_time = self.now;
         let mut batch = std::mem::take(&mut self.batch);
         loop {
+            self.check()?;
             batch.devices.clear();
             batch.tasks.clear();
             let round_at;
@@ -551,11 +597,24 @@ impl Sim {
     /// Apply effects as one batch and empty the list: a net changes only
     /// if it ends up at a different level, whatever the order of the
     /// effects.
+    ///
+    /// A short circuit, or a finding that is not allowed, stops the run the
+    /// next time the simulation settles.
     pub fn apply(&mut self, effects: &mut Vec<Effect>) {
-        effects.sort_by_key(|&Effect::Drive { time, .. }| time);
-        self.nets.drive_together(
-            effects.drain(..).map(|Effect::Drive { driver, drive, time }| (driver, drive, time)),
-        );
+        let mut drives = Vec::with_capacity(effects.len());
+        for effect in effects.drain(..) {
+            match effect {
+                Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
+                Effect::Finding(finding) => {
+                    self.findings.push(finding);
+                    if !self.allowed.contains(&finding.kind) {
+                        self.disallowed.get_or_insert(finding);
+                    }
+                }
+            }
+        }
+        drives.sort_by_key(|&(_, _, time)| time);
+        self.nets.drive_together(drives);
     }
 
     /// Replace the time at which a device is next polled.
@@ -798,6 +857,76 @@ mod tests {
             assert_eq!(*polls.borrow(), [Time::ZERO], "order {order:?}");
             assert_eq!(sim.nets().history(net), [(Time::ZERO, Level::Low)]);
         }
+    }
+
+    #[test]
+    fn a_short_circuit_stops_the_run() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("PA5");
+        let (low, high) = (sim.add_driver(net), sim.add_driver(net));
+        sim.drive(low, Drive::Low);
+        sim.schedule_drive(high, Drive::High, Time::from_us(3));
+        assert_eq!(
+            sim.run_until(Time::from_us(10)),
+            Err(Fault::ShortCircuit { net: "PA5".into(), time: Time::from_us(3) })
+        );
+    }
+
+    /// Opposing drivers within one round, resolved by the end of it, are no
+    /// short: the order the effects are applied in is not the circuit.
+    #[test]
+    fn a_conflict_that_a_round_resolves_is_no_short() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("BUS");
+        let drivers = [sim.add_driver(net), sim.add_driver(net)];
+        sim.drive(drivers[0], Drive::Low);
+        sim.add(Probe(move |cx: &mut DeviceCx| {
+            // Take over driving high while the other lets go.
+            cx.drive(drivers[1], Drive::High);
+            cx.drive(drivers[0], Drive::HighZ);
+        }));
+        assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+        assert_eq!(sim.nets().level(net), Level::High);
+    }
+
+    /// A device that reports reading a floating input at 2 us.
+    fn reads_floating_input(sim: &mut Sim) -> NetId {
+        let net = sim.add_net("BUTTON");
+        sim.add(Probe(move |cx: &mut DeviceCx| {
+            if cx.time == Time::ZERO {
+                cx.wake_at(Time::from_us(2));
+            } else {
+                cx.report(Finding::floating_input(net, cx.time, "a probe"));
+            }
+        }));
+        net
+    }
+
+    #[test]
+    fn a_finding_stops_the_run_unless_its_kind_is_allowed() {
+        let mut sim = Sim::new();
+        reads_floating_input(&mut sim);
+        let fault = sim.run_until(Time::from_us(10)).unwrap_err();
+        assert_eq!(
+            fault,
+            Fault::Finding {
+                kind: FindingKind::FloatingInput,
+                net: "BUTTON".into(),
+                time: Time::from_us(2),
+                by: "a probe"
+            }
+        );
+        assert_eq!(
+            fault.to_string(),
+            "a probe read a floating input on BUTTON at 0.000002000000 s \
+             (allow FloatingInput findings if intended)"
+        );
+
+        let mut sim = Sim::new();
+        let net = reads_floating_input(&mut sim);
+        sim.allow(FindingKind::FloatingInput);
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        assert_eq!(sim.findings(), [Finding::floating_input(net, Time::from_us(2), "a probe")]);
     }
 
     /// Two devices that each drive their own net high at 10 us, and note

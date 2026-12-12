@@ -9,6 +9,7 @@
 //! Not modelled: pin-change and external interrupts, and the global pull-up
 //! disable bit (writing it is a fault in the chip model).
 
+use microsim_core::Finding;
 use microsim_core::fault::Fault;
 use microsim_core::peripheral::{BusCx as Cx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -29,6 +30,9 @@ pub struct Port {
     drivers: [DriverId; 8],
     /// What each pin's driver was last asked to do.
     driven: [Drive; 8],
+    /// How many drivers the chip itself has on each pin: more than that,
+    /// and something on the board is connected.
+    chip_drivers: [usize; 8],
 }
 
 impl Port {
@@ -49,7 +53,14 @@ impl Port {
             nets: pin_nets,
             drivers,
             driven: [Drive::HighZ; 8],
+            chip_drivers: [1; 8],
         }
+    }
+
+    /// Note that a peripheral has a driver of its own on a pin, besides the
+    /// port's, so that it does not count as something on the board.
+    pub fn add_chip_driver(&mut self, bit: u8) {
+        self.chip_drivers[usize::from(bit)] += 1;
     }
 
     /// The net a pin is connected to.
@@ -72,19 +83,26 @@ impl Port {
         Time::from_ps((start.as_ps() + end.as_ps()) / 2)
     }
 
-    /// Read a register. `sample` is the time at which the input
-    /// synchroniser captured the pins for this read.
-    pub fn read(&self, addr: u16, nets: &Nets, sample: Time) -> u8 {
+    /// Read a register. The pins are as the input synchroniser captured
+    /// them for a read in `cx.cycle`.
+    ///
+    /// A floating pin reads as 0, but on hardware it would be noise: if
+    /// something on the board is connected to it, that is a finding. A pin
+    /// nothing is connected to is usually one the firmware does not look
+    /// at, although it reads the whole register.
+    pub fn read(&self, addr: u16, cx: &mut Cx) -> u8 {
         match addr - self.base {
             0 => {
+                let sample = Self::sample_time(cx.clock, cx.cycle);
                 let mut value = 0;
-                for bit in 0..8 {
-                    // A floating or shorted pin reads as low. On hardware
-                    // the value would be unpredictable.
-                    if self.mask & (1 << bit) != 0
-                        && nets.level_at(self.nets[bit], sample) == Level::High
-                    {
-                        value |= 1 << bit;
+                for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
+                    let net = self.nets[bit];
+                    match cx.nets.level_at(net, sample) {
+                        Level::High => value |= 1 << bit,
+                        Level::Floating if cx.nets.driver_count(net) > self.chip_drivers[bit] => {
+                            cx.report(Finding::floating_input(net, sample, "a PINx register"));
+                        }
+                        _ => {}
                     }
                 }
                 value
@@ -154,7 +172,7 @@ impl Port {
 impl MemoryMapped for Port {
     fn read(&mut self, addr: u32, size: Size, cx: &mut Cx) -> Result<u32, Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Ok(u32::from(Port::read(self, addr as u16, cx.nets, Self::sample_time(cx.clock, cx.cycle))))
+        Ok(u32::from(Port::read(self, addr as u16, cx)))
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut Cx) -> Result<(), Fault> {

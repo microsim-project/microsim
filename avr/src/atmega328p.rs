@@ -381,13 +381,14 @@ impl Mcu {
     /// CKDIV8 fuse is not programmed.
     pub fn add_to(sim: &mut Sim, source_hz: u64) -> Id<Mcu> {
         let nets = sim.nets_mut();
-        let ports = [
+        let mut ports = [
             Port::new(nets, 'B', 0x23, 0xFF),
             Port::new(nets, 'C', 0x26, 0x7F), // PC6 is the reset pin; there is no PC7
             Port::new(nets, 'D', 0x29, 0xFF),
         ];
         let pins = [0, 1, 2].map(|port| std::array::from_fn(|bit| ports[port].net(bit as u8)));
         let txd = nets.add_driver(pins[2][usize::from(TXD_BIT)]);
+        ports[2].add_chip_driver(TXD_BIT);
         let rxd = pins[2][usize::from(RXD_BIT)];
 
         let mut peripherals = Peripherals::new();

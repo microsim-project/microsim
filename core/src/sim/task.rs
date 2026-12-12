@@ -98,6 +98,11 @@ impl TaskCx {
         self.effect(Effect::Drive { driver, drive, time });
     }
 
+    /// Report something probably wrong. See [`crate::finding`].
+    pub fn report(&self, finding: crate::Finding) {
+        self.effect(Effect::Finding(finding));
+    }
+
     /// Ask for a change to the simulation.
     pub fn effect(&self, effect: Effect) {
         self.scope.effects.borrow_mut().push(effect);

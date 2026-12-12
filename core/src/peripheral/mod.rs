@@ -12,8 +12,9 @@ use std::any::Any;
 use std::collections::HashMap;
 
 use crate::fault::Fault;
+use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{Clock, Effect};
+use crate::sim::{Clock, Effect, Time};
 
 pub mod task;
 
@@ -45,6 +46,16 @@ impl<'a> BusCx<'a> {
     /// The frequency a register write asked the chip's clock to change to.
     pub fn take_frequency(&mut self) -> Option<u64> {
         self.frequency.take()
+    }
+
+    /// The time of the cycle being processed.
+    pub fn time(&self) -> Time {
+        self.clock.time_of_edge(self.cycle)
+    }
+
+    /// Report something probably wrong. See [`crate::finding`].
+    pub fn report(&mut self, finding: Finding) {
+        self.effects.push(Effect::Finding(finding));
     }
 
     /// Change a driver at the cycle being processed.

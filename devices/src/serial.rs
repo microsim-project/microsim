@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 
+use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Signal, Sim, State, TaskCx, Time};
 
@@ -120,7 +121,13 @@ async fn listen(
         let mut samples = [false; 10];
         for (index, sample) in (0..).zip(&mut samples) {
             cx.until(start + span(baud, index) + half_bit).await;
-            *sample = cx.level(rx) == Level::High;
+            let level = cx.level(rx);
+            // A floating line reads as low, but on hardware it would be
+            // noise.
+            if level == Level::Floating {
+                cx.report(Finding::floating_input(rx, cx.now(), "a serial port"));
+            }
+            *sample = level == Level::High;
         }
         if samples[0] {
             // Not low in the middle of the start bit: a glitch.
@@ -136,11 +143,29 @@ async fn listen(
 mod tests {
     use super::*;
     use microsim_core::sim::Stop;
+    use microsim_core::{Fault, FindingKind};
 
     /// Two ports wired to each other.
     fn pair(sim: &mut Sim, baud_a: u64, baud_b: u64) -> (SerialPort, SerialPort) {
         let (a_to_b, b_to_a) = (sim.add_net("A_TO_B"), sim.add_net("B_TO_A"));
         (SerialPort::new(sim, a_to_b, b_to_a, baud_a), SerialPort::new(sim, b_to_a, a_to_b, baud_b))
+    }
+
+    /// A sender that lets go of the line in the middle of a frame leaves it
+    /// floating: on hardware the port would sample noise.
+    #[test]
+    fn a_line_released_mid_frame_is_a_finding() {
+        let mut sim = Sim::new();
+        let (tx, line) = (sim.add_net("TX"), sim.add_net("LINE"));
+        let _port = SerialPort::new(&mut sim, tx, line, 9600);
+        let sender = sim.add_driver(line);
+        sim.drive(sender, Drive::High);
+        sim.schedule_drive(sender, Drive::Low, Time::from_ms(1));
+        sim.schedule_drive(sender, Drive::HighZ, Time::from_us(1300));
+        let Err(Fault::Finding { kind, net, by, .. }) = sim.run_until(Time::from_ms(3)) else {
+            panic!("no finding")
+        };
+        assert_eq!((kind, net.as_str(), by), (FindingKind::FloatingInput, "LINE", "a serial port"));
     }
 
     #[test]

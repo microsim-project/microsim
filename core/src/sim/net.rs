@@ -33,7 +33,9 @@ pub enum Level {
     High,
     /// Nothing drives the net, or opposing pulls cancel out.
     Floating,
-    /// Two drivers force opposite levels: a short circuit.
+    /// Two drivers force opposite levels: a short circuit. A simulation
+    /// stops with [`Fault::ShortCircuit`](crate::Fault::ShortCircuit) when a
+    /// round leaves a net like this.
     Conflict,
 }
 
@@ -102,6 +104,8 @@ pub struct Nets {
     changed: VecDeque<NetId>,
     /// Nets driven since the last commit, with their level before.
     touched: Vec<(NetId, Level)>,
+    /// Nets that a batch left shorted, and when, not collected yet.
+    shorts: Vec<(NetId, Time)>,
 }
 
 impl Nets {
@@ -161,7 +165,11 @@ impl Nets {
     fn commit(&mut self) {
         for (net_id, before) in self.touched.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
-            if net.history.last().unwrap().1 != before {
+            let &(time, level) = net.history.last().unwrap();
+            if level != before {
+                if level == Level::Conflict {
+                    self.shorts.push((net_id, time));
+                }
                 net.changes += 1;
                 if net.watched {
                     self.changed.push_back(net_id);
@@ -198,6 +206,13 @@ impl Nets {
         net.history.push((time, level));
     }
 
+    /// A net that a batch of drives left shorted, with the time, oldest
+    /// first. A short within a batch that the batch itself resolves, such
+    /// as one driver taking over as another lets go, does not count.
+    pub fn take_short(&mut self) -> Option<(NetId, Time)> {
+        (!self.shorts.is_empty()).then(|| self.shorts.remove(0))
+    }
+
     /// Ask for changes of this net to be reported by [`Nets::take_change`].
     pub fn watch(&mut self, net: NetId) {
         self.nets[net.0 as usize].watched = true;
@@ -217,6 +232,11 @@ impl Nets {
     /// whether anything happened on the net in between.
     pub fn changes(&self, net: NetId) -> u64 {
         self.nets[net.0 as usize].changes
+    }
+
+    /// How many drivers are attached to the net, driving or not.
+    pub fn driver_count(&self, net: NetId) -> usize {
+        self.nets[net.0 as usize].drives.len()
     }
 
     pub fn name(&self, net: NetId) -> &str {

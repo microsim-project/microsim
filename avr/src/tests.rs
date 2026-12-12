@@ -7,6 +7,7 @@ use super::Fault;
 use super::asm::{self, Asm};
 use super::atmega328p::{Access, AccessKind, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
+use microsim_core::FindingKind;
 use microsim_core::sim::Clock;
 
 fn mcu_with(words: &[u16]) -> Standalone {
@@ -1316,9 +1317,36 @@ fn input_pull_ups_and_short_circuits() {
     assert_eq!(mcu.nets().level(pd3), Level::High);
     assert_eq!(mcu.cpu.r[20], 0x08);
 
-    // Closing the switch on a pin that drives high is a short circuit.
+    // Closing the switch on a pin that drives high is a short circuit,
+    // which stops the run.
     mcu.drive(switch3, Drive::Low);
     assert_eq!(mcu.nets().level(pd3), Level::Conflict);
+    let time = mcu.sim.now();
+    assert_eq!(mcu.run(100), Err(Fault::ShortCircuit { net: "PD3".into(), time }));
+}
+
+/// Firmware reading a button that has no pull-up: while the button is
+/// open the pin floats, which reads as noise on hardware. That stops the
+/// run unless the test allows it. The other pins of port D float too, but
+/// nothing is connected to them.
+#[test]
+fn reading_a_floating_button_is_a_finding() {
+    let program = |p: &mut Asm| {
+        p.nop().input(20, PIND_IO);
+        p.halt();
+    };
+    let mut mcu = build(program);
+    let pd2 = mcu.pin("PD2").unwrap();
+    mcu.nets_mut().add_driver(pd2); // the open button
+    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
+    assert_eq!((kind, net.as_str(), by), (FindingKind::FloatingInput, "PD2", "a PINx register"));
+
+    let mut mcu = build(program);
+    mcu.nets_mut().add_driver(pd2);
+    mcu.sim.allow(FindingKind::FloatingInput);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.sim.findings().len(), 1);
+    assert_eq!(mcu.sim.findings()[0].net, pd2);
 }
 
 #[test]

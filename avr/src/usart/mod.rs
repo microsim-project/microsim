@@ -41,10 +41,11 @@
 use std::collections::VecDeque;
 
 use super::Fault;
+use microsim_core::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use microsim_core::sim::{Clock, join};
+use microsim_core::sim::{Clock, Time, join};
 
 #[cfg(test)]
 mod tests;
@@ -139,13 +140,24 @@ async fn receive(cx: &Cx<Regs>) {
         }
         let first_sample = cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock)));
 
+        // A floating line reads as low, but on hardware it would be noise.
+        let report_floating = |bits| {
+            let floating = cx
+                .nets(|nets, clock| cx.regs(|regs| regs.floating(first_sample, bits, nets, clock)));
+            if let Some(time) = floating {
+                cx.report(Finding::floating_input(rxd, time, "a USART receiver"));
+            }
+        };
+
         // A start bit that votes high was noise.
         cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 0))).await;
+        report_floating(0..1);
         if cx.nets(|nets, clock| cx.regs(|regs| regs.vote(first_sample, 0, nets, clock))) {
             continue;
         }
 
         cx.until(cx.regs(|regs| regs.bit_decided_at(first_sample, 9))).await;
+        report_floating(1..10);
         let now = cx.now();
         let (byte, frame_error) =
             cx.nets(|nets, clock| cx.regs(|regs| regs.frame(first_sample, nets, clock)));
@@ -400,6 +412,20 @@ impl Regs {
             .iter()
             .filter(|&&cycle| nets.level_at(self.rxd, clock.time_of_edge(cycle)) == Level::High);
         highs.count() >= 2
+    }
+
+    /// The first voting sample of the given bits that found the line
+    /// floating, if any.
+    fn floating(
+        &self,
+        first_sample: u64,
+        bits: std::ops::Range<u64>,
+        nets: &Nets,
+        clock: &Clock,
+    ) -> Option<Time> {
+        bits.flat_map(|bit| self.voting_samples(first_sample, bit))
+            .map(|cycle| clock.time_of_edge(cycle))
+            .find(|&time| nets.level_at(self.rxd, time) == Level::Floating)
     }
 
     /// Read a whole frame from the net's history: the byte, and whether the

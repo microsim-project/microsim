@@ -65,12 +65,12 @@
 //! other than PCLK, and disabling the transmitter or the USART while it
 //! is sending.
 
-use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::join;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
+use microsim_core::{Fault, Finding};
 
 use crate::clocks::Clocks;
 use crate::gate::Gate;
@@ -226,8 +226,16 @@ async fn receive(cx: &Cx<Regs>) {
         let (epoch, div, pclk) =
             cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.clocks.apb_divider()));
         let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16 * pclk;
+        // A floating line reads as low, but on hardware it would be noise.
         let level_at = |cycle: u64| {
-            cx.nets(|nets, clock| level_before(nets, rx, clock.time_of_edge(cycle)) == Level::High)
+            let (time, level) = cx.nets(|nets, clock| {
+                let time = clock.time_of_edge(cycle);
+                (time, level_before(nets, rx, time))
+            });
+            if level == Level::Floating {
+                cx.report(Finding::floating_input(rx, time, "a USART receiver"));
+            }
+            level == Level::High
         };
         let still_on = || cx.regs(|regs| regs.rx_epoch == epoch);
 

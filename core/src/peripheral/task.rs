@@ -36,6 +36,7 @@ use std::task::{Context, Poll, Waker};
 
 use super::{BusCx, MemoryMapped, Peripheral, Size};
 use crate::fault::Fault;
+use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use crate::sim::{Clock, Effect, Loan};
 
@@ -110,6 +111,11 @@ impl<R> Cx<R> {
     pub fn drive(&self, driver: DriverId, drive: Drive) {
         let time = self.nets(|_, clock| clock.time_of_edge(self.shared.cycle.get()));
         self.shared.effects.borrow_mut().push(Effect::Drive { driver, drive, time });
+    }
+
+    /// Report something probably wrong. See [`crate::finding`].
+    pub fn report(&self, finding: Finding) {
+        self.shared.effects.borrow_mut().push(Effect::Finding(finding));
     }
 
     fn wait(&self, on: On) -> Wait<'_, R> {
@@ -331,7 +337,10 @@ mod tests {
                 self.wake = cx.take_requests().0;
                 result
             };
-            for Effect::Drive { driver, drive, time } in effects {
+            for effect in effects {
+                let Effect::Drive { driver, drive, time } = effect else {
+                    panic!("unexpected {effect:?}")
+                };
                 self.nets.drive(driver, drive, time);
             }
             result

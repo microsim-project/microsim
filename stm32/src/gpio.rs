@@ -24,10 +24,10 @@
 // through at the first clock edge at or after it changes, without the
 // synchroniser delay real inputs have.
 
-use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::{Fault, Finding};
 
 use crate::gate::Gate;
 use crate::{Context, Description, Direction, PeripheralDescription, Route};
@@ -239,21 +239,34 @@ impl Port {
         }
     }
 
-    fn register(&self, offset: u32, cx: &BusCx) -> Result<u32, Fault> {
+    /// The input data register. Pins in analog mode read as 0. A floating
+    /// pin reads as 0 too, but on hardware it would be noise: if something
+    /// on the board is connected to it, that is a finding. A pin nothing is
+    /// connected to is usually one the firmware does not look at, although
+    /// it reads the whole register.
+    fn idr(&self, cx: &mut BusCx) -> u32 {
+        let time = cx.time();
+        let mut value = 0;
+        for pin in (0..16).filter(|&pin| Self::field(self.moder, pin) != ANALOG) {
+            let net = self.nets[pin];
+            match cx.nets.level_at(net, time) {
+                Level::High => value |= 1 << pin,
+                Level::Floating if cx.nets.driver_count(net) > 1 => {
+                    cx.report(Finding::floating_input(net, time, "a GPIO input data register"));
+                }
+                _ => {}
+            }
+        }
+        value
+    }
+
+    fn register(&self, offset: u32, cx: &mut BusCx) -> Result<u32, Fault> {
         Ok(match offset {
             reg::MODER => self.moder,
             reg::OTYPER => self.otyper,
             reg::OSPEEDR => self.ospeedr,
             reg::PUPDR => self.pupdr,
-            reg::IDR => {
-                let time = cx.clock.time_of_edge(cx.cycle);
-                (0..16)
-                    .filter(|&pin| Self::field(self.moder, pin) != ANALOG)
-                    // A floating or shorted pin reads as low. On hardware
-                    // the value would be unpredictable.
-                    .filter(|&pin| cx.nets.level_at(self.nets[pin], time) == Level::High)
-                    .fold(0, |value, pin| value | 1 << pin)
-            }
+            reg::IDR => self.idr(cx),
             reg::ODR => self.odr,
             reg::BSRR | reg::BRR => 0,
             reg::LCKR => 0,
@@ -331,7 +344,7 @@ impl Peripheral for Port {
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
-    use microsim_core::sim::{Clock, Sim};
+    use microsim_core::sim::{Clock, Effect, Sim};
 
     use super::*;
     use crate::{Family, GateDescription, Kind};
@@ -499,6 +512,28 @@ mod tests {
         b.output(1);
         b.write(reg::BSRR, Size::Word, 1 << 1).unwrap();
         assert_eq!(b.word(reg::IDR), 1 << 7 | 1 << 1, "an output reads back");
+    }
+
+    /// A floating input that something on the board is connected to reads
+    /// as noise on hardware: a finding. Floating pins with nothing
+    /// connected are not, since reading IDR reads every pin.
+    #[test]
+    fn reading_a_connected_floating_input_is_a_finding() {
+        let mut b = bench('B');
+        b.sim.add_driver(b.port.nets[3]); // a button, released
+        let moder = b.word(reg::MODER);
+        b.write(reg::MODER, Size::Word, moder & !(3 << 6) & !(3 << 8)).unwrap(); // PB3, PB4 in
+        let read_idr = |b: &mut Bench| {
+            let mut effects = vec![];
+            let mut cx = BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects);
+            b.port.read(BASE + reg::IDR, Size::Word, &mut cx).unwrap();
+            effects
+        };
+        let time = b.clock.time_of_edge(b.cycle);
+        let finding = Finding::floating_input(b.port.nets[3], time, "a GPIO input data register");
+        assert_eq!(read_idr(&mut b), [Effect::Finding(finding)], "PB4 floats unconnected");
+        b.write(reg::PUPDR, Size::Word, 1 << 6).unwrap(); // pull PB3 up
+        assert_eq!(read_idr(&mut b), []);
     }
 
     /// An output signal drives a pin in alternate-function mode, push-pull

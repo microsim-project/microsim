@@ -5,8 +5,10 @@
 //! The library does no I/O and never looks at the wall clock.
 
 pub mod fault;
+pub mod finding;
 pub mod peripheral;
 pub mod sim;
 pub mod vcd;
 
 pub use fault::Fault;
+pub use finding::{Finding, FindingKind};
