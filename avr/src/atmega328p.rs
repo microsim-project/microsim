@@ -15,12 +15,12 @@
 use std::ops::{Deref, DerefMut};
 
 use super::cpu::{Config, Cpu, flag};
-use super::gpio::Port;
+use super::gpio::{Port, Takeover};
 use super::gpior::Gpior;
 use super::registers;
 use super::system::System;
 use super::timer0::Timer0;
-use super::usart::{self, Usart0};
+use super::usart;
 use super::{Bus, Cycles, Fault};
 use microsim_core::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
@@ -102,8 +102,6 @@ pub struct Io {
     /// Nets the simulation already tells the chip about.
     watched: Vec<NetId>,
     timer0: PeripheralId,
-    usart: PeripheralId,
-    port_d: PeripheralId,
     system: PeripheralId,
     /// Unmodelled I/O registers as plain memory, by data-space address
     /// from 0x20, for comparing against simulators that model them that
@@ -128,14 +126,6 @@ impl Io {
                 }
             }
         }
-
-        // The USART takes its pins over from the port while enabled.
-        let (tx, rx) = self
-            .peripherals
-            .typed::<Usart0>(self.usart)
-            .regs(|regs| (regs.tx_enabled(), regs.rx_enabled()));
-        let port_d = self.peripherals.typed_mut::<Port>(self.port_d);
-        port_d.set_overrides(u8::from(tx) << TXD_BIT, u8::from(rx) << RXD_BIT, cx);
 
         let lines = |cycle| {
             self.peripherals
@@ -366,8 +356,11 @@ impl Mcu {
             Port::new(nets, 'D', 0x29, 0xFF),
         ];
         let pins = [0, 1, 2].map(|port| std::array::from_fn(|bit| ports[port].net(bit as u8)));
-        let txd = nets.add_driver(pins[2][usize::from(TXD_BIT)]);
-        ports[2].add_chip_driver(TXD_BIT);
+        // The USART takes PD1 and PD0 over through nets of the chip's own.
+        let (txd_net, rxen_net) = (nets.add("USART0_TXD"), nets.add("USART0_RXEN"));
+        let (txd, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
+        ports[2].take_over(TXD_BIT, Takeover::Output(txd_net));
+        ports[2].take_over(RXD_BIT, Takeover::Input(rxen_net));
         let rxd = pins[2][usize::from(RXD_BIT)];
 
         let mut peripherals = Peripherals::new();
@@ -377,19 +370,14 @@ impl Mcu {
                 map.claim(u32::from(first), u32::from(last), id);
             }
         };
-        let [port_b, port_c, port_d] = ports;
-        for (name, port) in [("PORTB", port_b), ("PORTC", port_c)] {
+        for (name, port) in ["PORTB", "PORTC", "PORTD"].into_iter().zip(ports) {
             let range = port.range();
             let id = peripherals.push(name, port);
             claim(&[range], id);
         }
-        // The USART takes over pins of port D, so the chip keeps its id.
-        let range = port_d.range();
-        let port_d_id = peripherals.push("PORTD", port_d);
-        claim(&[range], port_d_id);
         let timer0 = peripherals.push("TC0", Timer0::new());
         claim(&Timer0::RANGES, timer0);
-        let usart = peripherals.push("USART0", usart::usart0(txd, rxd));
+        let usart = peripherals.push("USART0", usart::usart0(txd, rxen, rxd));
         claim(&usart::RANGES, usart);
         let system = peripherals.push("SYSTEM", System::new(source_hz));
         claim(&System::RANGES, system);
@@ -403,8 +391,6 @@ impl Mcu {
             lines: (0, 0, 0),
             watched: Vec::new(),
             timer0,
-            usart,
-            port_d: port_d_id,
             system,
             plain_io: None,
         };

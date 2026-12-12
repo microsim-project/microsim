@@ -4,7 +4,8 @@
 //! with its PORT bit set pulls it up, and a plain input leaves it alone.
 //!
 //! A peripheral can take a pin over, as the USART does with its TXD and RXD
-//! pins. The port then stops driving it.
+//! pins, through a net of the chip's own that the port follows. See
+//! [`Takeover`].
 //!
 //! Not modelled: pin-change and external interrupts, and the global pull-up
 //! disable bit (writing it is a fault in the chip model).
@@ -15,6 +16,17 @@ use microsim_core::peripheral::{BusCx as Cx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 
+/// How a peripheral takes over a pin of the port.
+#[derive(Clone, Copy)]
+pub enum Takeover {
+    /// While the peripheral drives this net, the pin follows it. While it
+    /// does not, the pin is the port's again.
+    Output(NetId),
+    /// While this net is high, the pin is an input whatever DDRx says: only
+    /// the pull-up remains.
+    Input(NetId),
+}
+
 pub struct Port {
     /// Data-space address of PINx. DDRx and PORTx follow.
     base: u16,
@@ -22,17 +34,12 @@ pub struct Port {
     mask: u8,
     ddr: u8,
     port: u8,
-    /// Pins a peripheral drives itself: the port lets go of them.
-    peripheral_outputs: u8,
-    /// Pins a peripheral forces to be inputs: only the pull-up remains.
-    peripheral_inputs: u8,
+    /// Pins that peripherals can take over.
+    takeovers: [Option<Takeover>; 8],
     nets: [NetId; 8],
     drivers: [DriverId; 8],
     /// What each pin's driver was last asked to do.
     driven: [Drive; 8],
-    /// How many drivers the chip itself has on each pin: more than that,
-    /// and something on the board is connected.
-    chip_drivers: [usize; 8],
 }
 
 impl Port {
@@ -48,19 +55,16 @@ impl Port {
             mask,
             ddr: 0,
             port: 0,
-            peripheral_outputs: 0,
-            peripheral_inputs: 0,
+            takeovers: [None; 8],
             nets: pin_nets,
             drivers,
             driven: [Drive::HighZ; 8],
-            chip_drivers: [1; 8],
         }
     }
 
-    /// Note that a peripheral has a driver of its own on a pin, besides the
-    /// port's, so that it does not count as something on the board.
-    pub fn add_chip_driver(&mut self, bit: u8) {
-        self.chip_drivers[usize::from(bit)] += 1;
+    /// Let a peripheral take over a pin.
+    pub fn take_over(&mut self, bit: u8, takeover: Takeover) {
+        self.takeovers[usize::from(bit)] = Some(takeover);
     }
 
     /// The net a pin is connected to.
@@ -99,7 +103,7 @@ impl Port {
                     let net = self.nets[bit];
                     match cx.nets.level_at(net, sample) {
                         Level::High => value |= 1 << bit,
-                        Level::Floating if cx.nets.driver_count(net) > self.chip_drivers[bit] => {
+                        Level::Floating if cx.nets.driver_count(net) > 1 => {
                             cx.report(Finding::floating_input(net, sample, "a PINx register"));
                         }
                         _ => {}
@@ -136,30 +140,27 @@ impl Port {
         }
     }
 
-    /// Tell the port which pins peripherals have taken over, from `cx.cycle`.
-    pub fn set_overrides(&mut self, outputs: u8, inputs: u8, cx: &mut Cx) {
-        if (outputs, inputs) != (self.peripheral_outputs, self.peripheral_inputs) {
-            self.peripheral_outputs = outputs;
-            self.peripheral_inputs = inputs;
-            self.drive_pins(cx);
-        }
-    }
-
     /// Ask for every pin whose drive has changed to be driven anew.
     fn drive_pins(&mut self, cx: &mut Cx) {
         for bit in 0..8 {
             if self.mask & (1 << bit) == 0 {
                 continue;
             }
-            let taken = self.peripheral_outputs & (1 << bit) != 0;
-            let output = self.ddr & (1 << bit) != 0 && self.peripheral_inputs & (1 << bit) == 0;
+            let mut output = self.ddr & (1 << bit) != 0;
+            let mut taken = None;
+            match self.takeovers[bit] {
+                Some(Takeover::Output(net)) => taken = Some(cx.nets.level(net)),
+                Some(Takeover::Input(net)) => output &= cx.nets.level(net) != Level::High,
+                None => {}
+            }
             let high = self.port & (1 << bit) != 0;
-            let drive = match (output, high) {
-                _ if taken => Drive::HighZ,
-                (true, true) => Drive::High,
-                (true, false) => Drive::Low,
-                (false, true) => Drive::PullUp,
-                (false, false) => Drive::HighZ,
+            let drive = match (taken, output, high) {
+                (Some(Level::High), ..) => Drive::High,
+                (Some(Level::Low), ..) => Drive::Low,
+                (_, true, true) => Drive::High,
+                (_, true, false) => Drive::Low,
+                (_, false, true) => Drive::PullUp,
+                (_, false, false) => Drive::HighZ,
             };
             if drive != self.driven[bit] {
                 self.driven[bit] = drive;
@@ -187,7 +188,14 @@ impl MemoryMapped for Port {
     }
 }
 
-/// A port only changes when it is written, so there is nothing to poll.
+/// A port changes when it is written, or when a peripheral takes a pin
+/// over or lets go of it.
 impl Peripheral for Port {
-    fn poll(&mut self, _: &mut Cx) {}
+    fn poll(&mut self, cx: &mut Cx) {
+        for takeover in self.takeovers.into_iter().flatten() {
+            let (Takeover::Output(net) | Takeover::Input(net)) = takeover;
+            cx.watch(net);
+        }
+        self.drive_pins(cx);
+    }
 }

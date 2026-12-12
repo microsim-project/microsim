@@ -93,9 +93,12 @@ const DONE: usize = 2;
 /// USART0 as a peripheral of the chip.
 pub type Usart0 = Async<Regs>;
 
-/// Create USART0, sending on `txd` and receiving from `rxd`.
-pub fn usart0(txd: DriverId, rxd: NetId) -> Usart0 {
-    Async::new(Regs::new(txd, rxd), behaviour)
+/// Create USART0. It sends with `txd`, a driver on a net that the port
+/// passes on to the TXD pin while the USART drives it. It drives `rxen` high
+/// while the receiver is on, which makes the port turn the RXD pin into an
+/// input, and it receives from `rxd`, the pin.
+pub fn usart0(txd: DriverId, rxen: DriverId, rxd: NetId) -> Usart0 {
+    Async::new(Regs::new(txd, rxen, rxd), behaviour)
 }
 
 /// Everything USART0 does over time.
@@ -168,6 +171,7 @@ async fn receive(cx: &Cx<Regs>) {
 /// The registers and flags.
 pub struct Regs {
     txd: DriverId,
+    rxen: DriverId,
     rxd: NetId,
     ucsr0b: u8,
     double_speed: bool,
@@ -190,9 +194,10 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(txd: DriverId, rxd: NetId) -> Self {
+    fn new(txd: DriverId, rxen: DriverId, rxd: NetId) -> Self {
         Regs {
             txd,
+            rxen,
             rxd,
             ucsr0b: 0,
             double_speed: false,
@@ -447,15 +452,18 @@ impl Registers for Regs {
         Ok(u32::from(Regs::read(self, addr as u16)))
     }
 
-    /// Also makes the transmitter take or release its pin when TXEN0
-    /// changes.
+    /// Also makes the transmitter and the receiver take or release their
+    /// pins when TXEN0 or RXEN0 changes.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        let was_enabled = self.tx_enabled();
+        let was_enabled = (self.tx_enabled(), self.rx_enabled());
         Regs::write(self, addr as u16, value as u8, cx.cycle)?;
-        if self.tx_enabled() != was_enabled {
+        if self.tx_enabled() != was_enabled.0 {
             // An idle line is high.
             cx.drive(self.txd, if self.tx_enabled() { Drive::High } else { Drive::HighZ });
+        }
+        if self.rx_enabled() != was_enabled.1 {
+            cx.drive(self.rxen, if self.rx_enabled() { Drive::High } else { Drive::HighZ });
         }
         Ok(())
     }

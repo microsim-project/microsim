@@ -177,6 +177,32 @@ fn the_transmitter_takes_its_pin_from_the_port() {
     );
 }
 
+/// DS40002061B section 14.3.3: "When the USART Receiver is enabled this
+/// pin is configured as an input regardless of the value of DDD0", and
+/// the pull-up still follows PORTD0. Section 20.11.3: disabling the
+/// receiver gives the pin back to the port.
+#[test]
+fn the_receiver_makes_its_pin_an_input() {
+    let mut mcu = build(|p| {
+        p.sbi(0x0A, 0); // DDRD: PD0 is an output, low
+        set(p, UCSR0B, 0x10); // receiver on
+        p.nop().nop();
+        set(p, UCSR0B, 0x00); // and off again
+        p.halt();
+    });
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    let rxd = mcu.pin("PD0").unwrap();
+    assert_eq!(
+        mcu.nets().history(rxd),
+        [
+            (Time::ZERO, Level::Floating),
+            (cycle(2), Level::Low),
+            (cycle(5), Level::Floating),
+            (cycle(10), Level::Low)
+        ]
+    );
+}
+
 #[test]
 fn interrupt_driven_bytes_go_out_back_to_back() {
     let mut mcu = build(|p| {
