@@ -100,11 +100,10 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// A machine with the fast multiplier, as ST builds the core, that
-    /// stops on a HardFault: test programs have no vector table beyond the
-    /// reset vector.
-    // TODO: confirm in ST's documentation which multiplier the STM32C0
-    // has; the Cortex-M0+ comes with either.
+    /// A machine with the fast multiplier, as ST builds the core in the
+    /// STM32C0 (DS13867 rev 4 section 3.1: "a single-cycle multiplier"),
+    /// that stops on a HardFault: test programs have no vector table beyond
+    /// the reset vector.
     pub fn new() -> Self {
         Self::with_config(Config { stop_on_hard_fault: true, ..Config::cortex_m0plus() })
     }
@@ -119,7 +118,11 @@ impl Machine {
     }
 
     /// Put a firmware image into flash. Segments for RAM are refused: a
-    /// program copies its initial data there itself.
+    /// program copies its initial data there itself. Unlike [`Mcu::load`],
+    /// this does not reset the core, so tests can patch flash as they go:
+    /// call [`Machine::reset`] for that.
+    ///
+    /// [`Mcu::load`]: crate::mcu::Mcu::load
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
         for segment in segments {
             let len = segment.data.len();

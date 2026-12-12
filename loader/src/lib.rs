@@ -67,9 +67,14 @@ pub fn parse_ihex(text: &str) -> Result<Vec<Segment>, LoadError> {
 
         match bytes[3] {
             0x00 => {
+                // An extended linear address of 0xFFFF leaves room for at
+                // most 0x10000 bytes before the 32-bit address space ends.
                 let addr = base + offset;
+                if !fits(addr, payload.len()) {
+                    return Err(err("data runs past the end of the 32-bit address space"));
+                }
                 match segments.last_mut() {
-                    Some(last) if last.addr + last.data.len() as u32 == addr => {
+                    Some(last) if end(last) == u64::from(addr) => {
                         last.data.extend_from_slice(payload);
                     }
                     _ => segments.push(Segment { addr, data: payload.to_vec() }),
@@ -132,9 +137,23 @@ pub fn parse_elf(bytes: &[u8], machine: u16) -> Result<Vec<Segment>, LoadError> 
         let data = bytes
             .get(offset..offset.saturating_add(file_size))
             .ok_or(LoadError::Elf("segment extends past end of file"))?;
-        segments.push(Segment { addr: u32_at(ph + 12)?, data: data.to_vec() });
+        let addr = u32_at(ph + 12)?;
+        if !fits(addr, data.len()) {
+            return Err(LoadError::Elf("segment runs past the end of the 32-bit address space"));
+        }
+        segments.push(Segment { addr, data: data.to_vec() });
     }
     Ok(segments)
+}
+
+/// Whether `len` bytes from `addr` stay inside the 32-bit address space.
+fn fits(addr: u32, len: usize) -> bool {
+    u64::from(addr) + len as u64 <= 1 << 32
+}
+
+/// The address just past a segment, which may be 2^32.
+fn end(segment: &Segment) -> u64 {
+    u64::from(segment.addr) + segment.data.len() as u64
 }
 
 /// `e_machine` value for AVR.
@@ -166,6 +185,41 @@ mod tests {
             Err(LoadError::Hex { line: 1, reason: "bad checksum" })
         );
         assert!(parse_ihex(":040010000C943E000E\n").is_err());
+    }
+
+    #[test]
+    fn ihex_data_up_to_the_end_of_the_address_space_loads() {
+        // Base 0xFFFF0000, offset 0xFFFE, two bytes: ends exactly at 2^32.
+        // Before the check, joining the next record added to the end
+        // address and overflowed.
+        let text = ":02000004FFFFFC
+:02FFFE00AABB9C
+:0100000011EE
+:00000001FF
+";
+        let segments = parse_ihex(text).unwrap();
+        assert_eq!(
+            segments,
+            vec![
+                Segment { addr: 0xFFFF_FFFE, data: vec![0xAA, 0xBB] },
+                Segment { addr: 0xFFFF_0000, data: vec![0x11] }
+            ]
+        );
+    }
+
+    #[test]
+    fn ihex_data_past_the_end_of_the_address_space_is_an_error() {
+        let text = ":02000004FFFFFC
+:02FFFF00AABB9B
+:00000001FF
+";
+        assert_eq!(
+            parse_ihex(text),
+            Err(LoadError::Hex {
+                line: 2,
+                reason: "data runs past the end of the 32-bit address space"
+            })
+        );
     }
 
     #[test]

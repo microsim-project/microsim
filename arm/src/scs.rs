@@ -2,11 +2,9 @@
 //! (SysTick, the NVIC and the System Control Block) and the exception
 //! state they control.
 //!
-//! Sources: ARMv6-M Architecture Reference Manual (DDI 0419), B1.5 "ARMv6-M
+//! Sources: ARMv6-M Architecture Reference Manual (DDI 0419E), B1.5 "ARMv6-M
 //! exception model", B3.2 "System Control Space (SCS)", B3.3 "The system
 //! timer, SysTick" and B3.4 "Nested Vectored Interrupt Controller, NVIC".
-//! The citations were written from memory and need checking against the
-//! manual.
 //
 // SysTick lives here rather than as a peripheral on the chip's bus: its
 // counter is plain arithmetic on the core's cycle count, and reaching zero
@@ -508,7 +506,7 @@ mod tests {
         }
     }
 
-    /// The counter tick by tick, as B3.3 "The system timer, SysTick"
+    /// The counter tick by tick, as B3.3.1 "SysTick operation"
     /// describes it: at zero, the next tick reloads; otherwise it counts
     /// down, and going from 1 to 0 is the event.
     fn naive(value: u32, reload: u32, ticks: u64) -> (Vec<u32>, Vec<u64>) {

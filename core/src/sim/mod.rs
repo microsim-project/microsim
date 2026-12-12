@@ -32,39 +32,49 @@ impl Time {
         Time(ps)
     }
     pub const fn from_ns(ns: u64) -> Time {
-        Time(ns * 1_000)
+        Time::checked(ns.checked_mul(1_000))
     }
     pub const fn from_us(us: u64) -> Time {
-        Time(us * 1_000_000)
+        Time::checked(us.checked_mul(1_000_000))
     }
     pub const fn from_ms(ms: u64) -> Time {
-        Time(ms * 1_000_000_000)
+        Time::checked(ms.checked_mul(1_000_000_000))
     }
     pub const fn from_secs(secs: u64) -> Time {
-        Time(secs * 1_000_000_000_000)
+        Time::checked(secs.checked_mul(1_000_000_000_000))
     }
     pub const fn as_ps(self) -> u64 {
         self.0
+    }
+
+    /// Panics on `None`. Time past [`Time::MAX`], or before zero, is a bug
+    /// in the caller: wrapping around would put an event at the wrong
+    /// time without anyone noticing.
+    const fn checked(ps: Option<u64>) -> Time {
+        match ps {
+            Some(ps) => Time(ps),
+            None => panic!("simulation time overflowed"),
+        }
     }
 }
 
 impl Add for Time {
     type Output = Time;
     fn add(self, rhs: Time) -> Time {
-        Time(self.0 + rhs.0)
+        Time::checked(self.0.checked_add(rhs.0))
     }
 }
 
 impl AddAssign for Time {
     fn add_assign(&mut self, rhs: Time) {
-        self.0 += rhs.0;
+        *self = *self + rhs;
     }
 }
 
 impl Sub for Time {
     type Output = Time;
     fn sub(self, rhs: Time) -> Time {
-        Time(self.0 - rhs.0)
+        Time::checked(self.0.checked_sub(rhs.0))
     }
 }
 
@@ -222,6 +232,43 @@ mod tests {
         clock.set_frequency(1010, 4_000_000);
         assert_eq!(clock.changes(), 2);
         assert_eq!(clock.time_of_edge(1011), Time::from_ps(72_750_000));
+    }
+
+    // These panic in release builds too, where plain u64 arithmetic would
+    // wrap without a word.
+    #[test]
+    #[should_panic(expected = "simulation time overflowed")]
+    fn adding_past_the_end_of_the_timeline_panics() {
+        let _ = Time::MAX + Time::from_ps(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "simulation time overflowed")]
+    fn add_assign_past_the_end_of_the_timeline_panics() {
+        let mut time = Time::MAX;
+        time += Time::from_ps(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "simulation time overflowed")]
+    fn subtracting_below_zero_panics() {
+        let _ = Time::from_ps(1) - Time::from_ps(2);
+    }
+
+    #[test]
+    #[should_panic(expected = "simulation time overflowed")]
+    fn a_span_too_long_for_the_timeline_panics() {
+        // About 213 days fit; 214 days don't.
+        let _ = Time::from_secs(214 * 24 * 60 * 60);
+    }
+
+    #[test]
+    fn spans_convert_to_picoseconds() {
+        assert_eq!(Time::from_ns(3).as_ps(), 3_000);
+        assert_eq!(Time::from_us(3).as_ps(), 3_000_000);
+        assert_eq!(Time::from_ms(3).as_ps(), 3_000_000_000);
+        assert_eq!(Time::from_secs(3).as_ps(), 3_000_000_000_000);
+        assert_eq!(Time::from_secs(5) - Time::from_secs(2), Time::from_secs(3));
     }
 
     #[test]

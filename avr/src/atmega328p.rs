@@ -398,13 +398,15 @@ impl Mcu {
             }
         };
         let [port_b, port_c, port_d] = ports;
-        let mut port_d_id = None;
-        for (name, port) in [("PORTB", port_b), ("PORTC", port_c), ("PORTD", port_d)] {
+        for (name, port) in [("PORTB", port_b), ("PORTC", port_c)] {
             let range = port.range();
             let id = peripherals.push(name, port);
             claim(&[range], id);
-            port_d_id = Some(id);
         }
+        // The USART takes over pins of port D, so the chip keeps its id.
+        let range = port_d.range();
+        let port_d_id = peripherals.push("PORTD", port_d);
+        claim(&[range], port_d_id);
         let timer0 = peripherals.push("TC0", Timer0::new());
         claim(&Timer0::RANGES, timer0);
         let usart = peripherals.push("USART0", usart::usart0(txd, rxd));
@@ -420,7 +422,7 @@ impl Mcu {
             watched: Vec::new(),
             timer0,
             usart,
-            port_d: port_d_id.expect("port D was added"),
+            port_d: port_d_id,
             system,
         };
         let chip = Chip {
@@ -452,11 +454,13 @@ impl Mcu {
         Ok(())
     }
 
-    /// Load a firmware image, as returned by the functions in [`microsim_loader`].
+    /// Load a firmware image, as returned by the functions in
+    /// [`microsim_loader`], and reset the core, as at power-on.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
         for segment in segments {
             self.load_flash(segment.addr, &segment.data)?;
         }
+        self.cpu.reset();
         Ok(())
     }
 

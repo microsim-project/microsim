@@ -285,3 +285,14 @@ fn a_register_write_can_switch_the_chip_clock() {
     assert_eq!(mcu.run_to(Time::from_ns(28_500)), Ok(Stop::Deadline));
     assert_eq!((mcu.cycles(), mcu.read(TIMER, Size::Word)), (102, Ok(1)));
 }
+
+/// Without memory at address 0 the core has no vector table to reset
+/// from: that is a mistake in the chip's description, found when it is
+/// built rather than when firmware is loaded.
+#[test]
+#[should_panic(expected = "needs memory at address 0 for its vector table")]
+fn a_chip_without_memory_at_address_0_is_refused() {
+    let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF);
+    Standalone::new(builder);
+}

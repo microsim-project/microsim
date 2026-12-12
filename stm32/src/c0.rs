@@ -47,6 +47,7 @@ const fn route(
 pub static STM32C031: Description = Description {
     name: "STM32C031",
     core: Config {
+        // DS13867 rev 4 section 3.1: "a single-cycle multiplier".
         multiply_cycles: 1,
         irq_count: 32,
         priority_bits: 2,

@@ -378,7 +378,13 @@ impl Builder {
 
     /// Add the chip to a simulation. It starts from reset once firmware is
     /// loaded with [`Mcu::load`].
+    ///
+    /// Panics if there is no memory at address 0 for the vector table.
     pub fn add_to(self, sim: &mut Sim) -> Id<Mcu> {
+        assert!(
+            self.mem.peek(0, Size::Word).is_some() && self.mem.peek(4, Size::Word).is_some(),
+            "a Cortex-M0+ chip needs memory at address 0 for its vector table"
+        );
         let io = Io {
             wakes: vec![None; self.peripherals.len()],
             peripherals: self.peripherals,
@@ -414,12 +420,15 @@ impl Mcu {
     /// Load a firmware image and reset the core, as at power-on.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
         self.chip.mem.load(segments)?;
-        self.reset().map_err(|_| LoadError::Elf("no vector table at address 0"))
+        self.reset();
+        Ok(())
     }
 
     /// Reset the core from the vector table.
-    pub fn reset(&mut self) -> Result<(), Fault> {
-        self.cpu.reset(&mut MemoryBus(&mut self.chip.mem))
+    pub fn reset(&mut self) {
+        // Reset only reads the vector table's two words from memory, which
+        // the builder made sure exists.
+        self.cpu.reset(&mut MemoryBus(&mut self.chip.mem)).expect("the vector table is readable")
     }
 
     /// The net of a pin, by name.

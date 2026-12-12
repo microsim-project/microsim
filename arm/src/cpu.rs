@@ -2,8 +2,8 @@
 //! exception model.
 //!
 //! Instruction semantics follow the ARMv6-M Architecture Reference Manual
-//! (DDI 0419). Cycle counts follow the Cortex-M0+ Technical Reference
-//! Manual (DDI 0484), with no wait states: the bus adds those, once it can.
+//! (DDI 0419E). Cycle counts follow the Cortex-M0+ Technical Reference
+//! Manual (DDI 0484C), with no wait states: the bus adds those, once it can.
 //!
 //! What the architecture calls UNPREDICTABLE is a fault here, not a guess.
 //! What it turns into a HardFault (an unaligned access, an undefined

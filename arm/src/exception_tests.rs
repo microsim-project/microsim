@@ -2,8 +2,8 @@
 //! full vector table.
 //!
 //! Each test cites the part of the ARMv6-M Architecture Reference Manual
-//! (DDI 0419) it checks. The citations were written from memory and need
-//! checking against the manual.
+//! it checks, by section number in DDI 0419E (ID070218). The citations and
+//! the behaviour they describe were checked against that revision's text.
 
 use microsim_core::Fault;
 use microsim_loader::Segment;
@@ -127,7 +127,7 @@ fn svc_stacks_the_registers_and_returns() {
 }
 
 /// B1.5.7 "Stack alignment on exception entry": the frame is 8-byte
-/// aligned, and bit 9 of the stacked xPSR records the padding word.
+/// aligned, and bit [9] of the stacked xPSR records the padding word.
 #[test]
 fn the_frame_is_8_byte_aligned_and_return_undoes_the_padding() {
     let (mut m, _) = machine(&[SVC, B_SELF], &[(SVCALL, &[BX_LR])]);
@@ -161,8 +161,9 @@ fn thread_mode_on_the_process_stack_stacks_there() {
 }
 
 /// B1.5.4 "Exception priorities and preemption": PendSV set inside the SVC
-/// handler, at the same priority, waits; when the SVC handler returns, the
-/// core goes straight to PendSV with the same frame (tail-chaining).
+/// handler, at the same priority, waits. B1.5.12 "Exceptions on exception
+/// return, and tail-chaining exceptions": when the SVC handler returns, the
+/// core goes straight to PendSV with the same frame.
 #[test]
 fn a_waiting_exception_is_tail_chained() {
     let (mut m, h) = machine(
@@ -182,9 +183,9 @@ fn a_waiting_exception_is_tail_chained() {
     assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.r[4]), (0, MAIN + 2, 5));
 }
 
-/// B3.4 "Nested Vectored Interrupt Controller": an interrupt is taken only
-/// when enabled; a line still high when the handler returns makes it
-/// pending again.
+/// B3.4.1 "NVIC operation": an interrupt is taken only when enabled; a
+/// level-sensitive interrupt "still asserted on return from the ISR"
+/// becomes pending again.
 #[test]
 fn interrupt_lines_are_level_sensitive() {
     let (mut m, h) = machine(&[NOP, STR_R1_R0, NOP, NOP, B_SELF], &[(IRQ0, &[NOP, BX_LR])]);
@@ -206,8 +207,8 @@ fn interrupt_lines_are_level_sensitive() {
     assert!(!m.cpu.scs.is_pending(IRQ0));
 }
 
-/// B1.5.4: only a strictly more urgent exception preempts. Ties between
-/// pending exceptions go to the lower exception number.
+/// B1.5.4: "only an exception with a higher priority can preempt" an active
+/// one. Ties between pending exceptions go to the lowest exception number.
 #[test]
 fn only_more_urgent_interrupts_preempt() {
     let handler: &[u16] = &[NOP, NOP, NOP, B_SELF];
@@ -229,9 +230,9 @@ fn only_more_urgent_interrupts_preempt() {
     assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.lr), (IRQ0 + 2, h[2], 0xFFFF_FFF1));
 }
 
-/// B1.5.19 "Power management" (WFI): a pending interrupt wakes WFI even
-/// with PRIMASK set; the core carries on after WFI without taking it, and
-/// takes it once PRIMASK is cleared.
+/// B1.5.19 "Wait For Interrupt": a pending interrupt wakes WFI even with
+/// PRIMASK set; the core carries on after WFI without taking it, and takes
+/// it once PRIMASK is cleared.
 #[test]
 fn wfi_wakes_on_an_interrupt_masked_by_primask() {
     let (mut m, h) =
@@ -249,8 +250,9 @@ fn wfi_wakes_on_an_interrupt_masked_by_primask() {
     assert_eq!(word(&m, TOP - 0x20 + 0x18), MAIN + 10);
 }
 
-/// B1.5.19 (WFE) and B3.2 "SCR": with SEVONPEND, an interrupt becoming
-/// pending wakes WFE even while disabled, and is not taken.
+/// B1.5.18 "Wait For Event and Send Event" and B3.2.7 "System Control
+/// Register, SCR": with SEVONPEND, an interrupt becoming pending wakes WFE
+/// even while disabled, and is not taken.
 #[test]
 fn sevonpend_wakes_wfe_on_a_disabled_interrupt() {
     for sevonpend in [false, true] {
@@ -267,8 +269,8 @@ fn sevonpend_wakes_wfe_on_a_disabled_interrupt() {
     }
 }
 
-/// B3.2 "SCR": with SLEEPONEXIT, returning to Thread mode puts the core to
-/// sleep.
+/// B3.2.7 "System Control Register, SCR" and B1.5.17 "Power management":
+/// with SLEEPONEXIT, returning to Thread mode puts the core to sleep.
 #[test]
 fn sleep_on_exit_sleeps_after_the_handler() {
     let (mut m, _) = machine(&[STR_R1_R0, SVC, movs(5, 1), B_SELF], &[(SVCALL, &[BX_LR])]);
@@ -279,8 +281,8 @@ fn sleep_on_exit_sleeps_after_the_handler() {
     assert_eq!(step(&mut m), 0);
 }
 
-/// B1.5.4: SVC that cannot preempt (here because PRIMASK is set) escalates
-/// to HardFault.
+/// B1.5.4, "Priority escalation": SVC that cannot preempt (here because
+/// PRIMASK is set) escalates to HardFault.
 #[test]
 fn svc_with_primask_set_escalates_to_hard_fault() {
     let (mut m, _) = machine(&[CPSID, SVC, B_SELF], &[(HARD_FAULT, &[B_SELF])]);
@@ -288,7 +290,8 @@ fn svc_with_primask_set_escalates_to_hard_fault() {
     assert_eq!(m.cpu.ipsr, HARD_FAULT);
 }
 
-/// B1.5 "Lockup": a fault in the HardFault handler has nowhere to go.
+/// B1.5.15 "Unrecoverable exception cases": a fault in the HardFault
+/// handler has nowhere to go, and the core enters Lockup.
 #[test]
 fn a_fault_in_the_hard_fault_handler_locks_up() {
     let (mut m, h) = machine(&[UDF], &[(HARD_FAULT, &[UDF])]);
@@ -302,8 +305,8 @@ fn a_fault_in_the_hard_fault_handler_locks_up() {
     assert_eq!(m.step(), Err(Fault::Lockup { pc: h[0], why: "an undefined instruction" }));
 }
 
-/// A3 "Alignment behavior": an unaligned word access raises a HardFault,
-/// which stacks the faulting instruction's address.
+/// A3.2.1 "Alignment behavior": a "non word-aligned LDR" always faults,
+/// and the HardFault stacks the faulting instruction's address.
 #[test]
 fn an_unaligned_access_runs_the_hard_fault_handler() {
     let (mut m, h) = machine(&[NOP, LDR_R1_R0], &[(HARD_FAULT, &[B_SELF])]);
@@ -313,8 +316,9 @@ fn an_unaligned_access_runs_the_hard_fault_handler() {
     assert_eq!(word(&m, TOP - 0x20 + 0x18), MAIN + 2);
 }
 
-/// B1.5.3 "The vector table": a vector without bit 0 makes the handler's
-/// first instruction raise a HardFault, which stacks the handler address.
+/// B1.5.3 "The vector table" and A3.2.1: a vector without bit [0] leaves
+/// EPSR.T clear, so the handler's first instruction raises a HardFault,
+/// which stacks the handler address.
 #[test]
 fn a_vector_without_the_thumb_bit_faults_in_the_handler() {
     let (mut m, h) = machine(&[SVC], &[(SVCALL, &[NOP]), (HARD_FAULT, &[B_SELF])]);
@@ -328,7 +332,8 @@ fn a_vector_without_the_thumb_bit_faults_in_the_handler() {
     assert_eq!(word(&m, TOP - 0x40 + 0x18), h[0]);
 }
 
-/// B3.2 "VTOR": the vector table can move to RAM.
+/// B3.2.5 "Vector Table Offset Register, VTOR": the vector table can move
+/// to RAM.
 #[test]
 fn vtor_moves_the_vector_table() {
     let (mut m, h) = machine(&[STR_R1_R0, SVC, B_SELF], &[(SVCALL, &[B_SELF])]);
@@ -339,7 +344,8 @@ fn vtor_moves_the_vector_table() {
     assert_eq!(m.cpu.pc, h[0] + 2);
 }
 
-/// B3.2 "System Control Space": unprivileged code cannot reach it.
+/// B3.1.1 "General rules for PPB register accesses": "Unprivileged
+/// accesses to the PPB generate a HardFault error".
 #[test]
 fn unprivileged_access_to_the_scs_raises_a_hard_fault() {
     let (mut m, _) = machine(&[0xF382, 0x8814, LDR_R1_R0], &[(HARD_FAULT, &[B_SELF])]); // MSR CONTROL, r2
@@ -348,6 +354,8 @@ fn unprivileged_access_to_the_scs_raises_a_hard_fault() {
     assert_eq!(m.cpu.ipsr, HARD_FAULT);
 }
 
+/// B3.1.1: the PPB "only supports aligned word accesses. Byte and halfword
+/// access is UNPREDICTABLE."
 #[test]
 fn byte_accesses_to_the_scs_are_refused() {
     let (mut m, _) = machine(&[0x7001], &[]); // STRB r1, [r0]
@@ -355,8 +363,8 @@ fn byte_accesses_to_the_scs_are_refused() {
     assert!(matches!(m.step(), Err(Fault::Unpredictable { .. })));
 }
 
-/// B1.5.8: EXC_RETURN values other than the three defined ones are
-/// UNPREDICTABLE.
+/// B1.5.8 "Exception return behavior": EXC_RETURN values other than the
+/// three in Table B1-5 are UNPREDICTABLE.
 #[test]
 fn an_invalid_exc_return_is_refused() {
     let (mut m, _) = machine(&[SVC], &[(SVCALL, &[0x4718])]); // BX r3
@@ -365,7 +373,8 @@ fn an_invalid_exc_return_is_refused() {
     assert!(matches!(m.step(), Err(Fault::Unpredictable { .. })));
 }
 
-/// B3.3 "The system timer, SysTick": with the reload at 99, the counter
+/// B3.3.1 "SysTick operation" and B3.3.3 "SysTick Control and Status
+/// Register, SYST_CSR": with the reload at 99, the counter
 /// reaches zero every 100 cycles, and the exception is taken at the next
 /// instruction boundary. Reading CSR reports COUNTFLAG once.
 #[test]

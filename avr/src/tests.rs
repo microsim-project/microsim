@@ -1492,3 +1492,14 @@ fn a_timer_that_is_already_waiting_follows_a_change_of_the_clock() {
         }
     }
 }
+
+/// Loading firmware resets the core, as at power-on, on the AVR as on the
+/// Cortex-M0+.
+#[test]
+fn loading_firmware_resets_the_core() {
+    let mut mcu = mcu_with(&[0x0000, 0x0000]); // NOP; NOP
+    mcu.step().unwrap();
+    assert_eq!(mcu.cpu.pc, 1);
+    mcu.load(&[microsim_loader::Segment { addr: 0, data: vec![0; 4] }]).unwrap();
+    assert_eq!(mcu.cpu.pc, 0);
+}

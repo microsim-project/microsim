@@ -221,8 +221,10 @@ impl<R: Registers> MemoryMapped for Async<R> {
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        // A refused write is no write: `written()` waiters stay asleep.
+        self.shared.regs.borrow_mut().write(addr, size, value, cx)?;
         self.shared.writes.set(self.shared.writes.get() + 1);
-        self.shared.regs.borrow_mut().write(addr, size, value, cx)
+        Ok(())
     }
 }
 
@@ -397,6 +399,38 @@ mod tests {
             async {}
         });
         cx.unwrap().now();
+    }
+
+    /// Registers that refuse every write, and count how often their
+    /// function saw one.
+    #[derive(Default)]
+    struct ReadOnly {
+        seen: u32,
+    }
+
+    impl Registers for ReadOnly {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(self.seen)
+        }
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+            Err(Fault::Unmodelled { what: "a read-only register" })
+        }
+    }
+
+    #[test]
+    fn a_refused_write_does_not_wake_a_wait_for_writes() {
+        let mut peripheral = Async::new(ReadOnly::default(), |cx: Cx<ReadOnly>| async move {
+            loop {
+                cx.written().await;
+                cx.regs(|regs| regs.seen += 1);
+            }
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        peripheral.poll(&mut cx);
+        assert!(peripheral.write(0, Size::Word, 1, &mut cx).is_err());
+        peripheral.poll(&mut cx);
+        assert_eq!(peripheral.read(0, Size::Word, &mut cx), Ok(0));
     }
 
     impl Registers for u8 {
