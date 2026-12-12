@@ -18,6 +18,7 @@
 //! - Writing TCNT0 blocks any compare match on the following count.
 
 use super::Fault;
+use crate::layout::Layout;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 // Data-space addresses.
@@ -35,10 +36,41 @@ pub const OCFA: u8 = 1 << 1;
 pub const OCFB: u8 = 1 << 2;
 const FLAGS: u8 = TOV | OCFA | OCFB;
 
-// Interrupt vector numbers.
+// Interrupt vector numbers on the ATmega328P.
 pub const VECTOR_COMPA: u32 = 14;
 pub const VECTOR_COMPB: u32 = 15;
 pub const VECTOR_OVF: u32 = 16;
+
+/// The registers by their names in the ATDF, and the bytes of each.
+pub const REGISTERS: [(&str, &[u16]); 7] = [
+    ("TIFR0", &[TIFR0]),
+    ("TCCR0A", &[TCCR0A]),
+    ("TCCR0B", &[TCCR0B]),
+    ("TCNT0", &[TCNT0]),
+    ("OCR0A", &[OCR0A]),
+    ("OCR0B", &[OCR0B]),
+    ("TIMSK0", &[TIMSK0]),
+];
+
+/// The interrupt vector numbers of the timer on a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vectors {
+    pub compa: u32,
+    pub compb: u32,
+    pub ovf: u32,
+}
+
+impl Vectors {
+    /// The vectors by their names in the ATDF.
+    pub const NAMES: [&str; 3] = ["TIMER0_COMPA", "TIMER0_COMPB", "TIMER0_OVF"];
+}
+
+impl Default for Vectors {
+    /// The vectors on the ATmega328P.
+    fn default() -> Self {
+        Vectors { compa: VECTOR_COMPA, compb: VECTOR_COMPB, ovf: VECTOR_OVF }
+    }
+}
 
 const WGM01: u8 = 1 << 1;
 const WGM00: u8 = 1 << 0;
@@ -123,6 +155,8 @@ pub struct Timer0 {
     raised_at: [u64; 3],
     /// The cycle up to which the counter has been advanced.
     synced: u64,
+    layout: Layout,
+    vectors: Vectors,
 }
 
 impl Default for Timer0 {
@@ -132,7 +166,13 @@ impl Default for Timer0 {
 }
 
 impl Timer0 {
+    /// A timer as on the ATmega328P.
     pub fn new() -> Self {
+        Timer0::placed(Layout::as_on_the_atmega328p(), Vectors::default())
+    }
+
+    /// A timer with its registers and vectors where a device has them.
+    pub fn placed(layout: Layout, vectors: Vectors) -> Self {
         Timer0 {
             counter: Counter { tcnt: 0, ocr_a: 0, ocr_b: 0, ctc: false, block_compare: false },
             tccr0a: 0,
@@ -141,11 +181,10 @@ impl Timer0 {
             tifr: 0,
             raised_at: [0; 3],
             synced: 0,
+            layout,
+            vectors,
         }
     }
-
-    /// The address ranges of the registers.
-    pub const RANGES: [(u16, u16); 3] = [(TIFR0, TIFR0), (TCCR0A, OCR0B), (TIMSK0, TIMSK0)];
 
     /// CPU cycles per count, or `None` while the timer is stopped.
     fn division(&self) -> Option<u64> {
@@ -213,7 +252,8 @@ impl Timer0 {
     // is not stated in the datasheet. Measure it on hardware.
     pub fn interrupts(&self, cycle: u64) -> u32 {
         let mut vectors = 0;
-        for (bit, vector) in [(0, VECTOR_OVF), (1, VECTOR_COMPA), (2, VECTOR_COMPB)] {
+        let Vectors { compa, compb, ovf } = self.vectors;
+        for (bit, vector) in [(0, ovf), (1, compa), (2, compb)] {
             if self.tifr & self.timsk & (1 << bit) != 0 && self.raised_at[bit] < cycle {
                 vectors |= 1 << vector;
             }
@@ -240,18 +280,19 @@ impl Timer0 {
 
     /// The CPU has started the handler for `vector`, which clears its flag.
     pub fn acknowledge(&mut self, vector: u32) {
+        let Vectors { compa, compb, ovf } = self.vectors;
         match vector {
-            VECTOR_OVF => self.tifr &= !TOV,
-            VECTOR_COMPA => self.tifr &= !OCFA,
-            VECTOR_COMPB => self.tifr &= !OCFB,
+            _ if vector == ovf => self.tifr &= !TOV,
+            _ if vector == compa => self.tifr &= !OCFA,
+            _ if vector == compb => self.tifr &= !OCFB,
             _ => {}
         }
     }
 
-    /// Read a register during `cycle`.
+    /// Read the register at `addr` during `cycle`.
     pub fn read(&mut self, addr: u16, cycle: u64) -> u8 {
         self.sync(cycle);
-        match addr {
+        match self.layout.model(addr) {
             TIFR0 => self.tifr,
             TCCR0A => self.tccr0a,
             TCCR0B => self.tccr0b,
@@ -268,7 +309,7 @@ impl Timer0 {
     /// write to TCNT0 wins over it.
     pub fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
         self.sync(cycle);
-        match addr {
+        match self.layout.model(addr) {
             // Flags are cleared by writing 1 to them.
             TIFR0 => self.tifr &= !(value & FLAGS),
             TCCR0A => {
@@ -302,7 +343,7 @@ impl Timer0 {
     /// SBI or CBI on a register. Only TIFR0 is in range of those
     /// instructions, and there only setting a bit does anything.
     pub fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: u64) -> Result<(), Fault> {
-        if addr == TIFR0 {
+        if self.layout.model(addr) == TIFR0 {
             return self.write(addr, if value { 1 << bit } else { 0 }, cycle);
         }
         let old = self.read(addr, cycle);

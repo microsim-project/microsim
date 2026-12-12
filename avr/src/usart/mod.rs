@@ -41,6 +41,7 @@
 use std::collections::VecDeque;
 
 use super::Fault;
+use crate::layout::Layout;
 use microsim_core::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -58,8 +59,15 @@ pub const UBRR0L: u16 = 0xC4;
 pub const UBRR0H: u16 = 0xC5;
 pub const UDR0: u16 = 0xC6;
 
-/// The address ranges of the registers. 0xC3 is reserved.
-pub const RANGES: [(u16, u16); 2] = [(UCSR0A, UCSR0C), (UBRR0L, UDR0)];
+/// The registers by their names in the ATDF, and the bytes of each. The
+/// ATDF has UBRR0 as one register of two bytes.
+pub const REGISTERS: [(&str, &[u16]); 5] = [
+    ("UCSR0A", &[UCSR0A]),
+    ("UCSR0B", &[UCSR0B]),
+    ("UCSR0C", &[UCSR0C]),
+    ("UBRR0", &[UBRR0L, UBRR0H]),
+    ("UDR0", &[UDR0]),
+];
 
 // UCSR0A
 pub const RXC: u8 = 1 << 7;
@@ -81,9 +89,32 @@ const UCSZ02: u8 = 1 << 2;
 /// UCSR0C for asynchronous 8N1, which is also its reset value.
 const FRAME_8N1: u8 = 0x06;
 
+// Interrupt vector numbers on the ATmega328P.
 pub const VECTOR_RX: u32 = 18;
 pub const VECTOR_UDRE: u32 = 19;
 pub const VECTOR_TX: u32 = 20;
+
+/// The interrupt vector numbers of the USART on a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vectors {
+    pub rx: u32,
+    pub udre: u32,
+    pub tx: u32,
+}
+
+impl Vectors {
+    /// The vectors by their names in the ATDF, after the name of the
+    /// instance or `USART` on a device with only one: `USART_RX` on the
+    /// ATmega328P.
+    pub const NAMES: [&str; 3] = ["RX", "UDRE", "TX"];
+}
+
+impl Default for Vectors {
+    /// The vectors on the ATmega328P.
+    fn default() -> Self {
+        Vectors { rx: VECTOR_RX, udre: VECTOR_UDRE, tx: VECTOR_TX }
+    }
+}
 
 /// Index into `Regs::raised_at`.
 const RX: usize = 0;
@@ -98,7 +129,18 @@ pub type Usart0 = Async<Regs>;
 /// while the receiver is on, which makes the port turn the RXD pin into an
 /// input, and it receives from `rxd`, the pin.
 pub fn usart0(txd: DriverId, rxen: DriverId, rxd: NetId) -> Usart0 {
-    Async::new(Regs::new(txd, rxen, rxd), behaviour)
+    placed(txd, rxen, rxd, Layout::as_on_the_atmega328p(), Vectors::default())
+}
+
+/// Like [`usart0`], with the registers and vectors where a device has them.
+pub fn placed(
+    txd: DriverId,
+    rxen: DriverId,
+    rxd: NetId,
+    layout: Layout,
+    vectors: Vectors,
+) -> Usart0 {
+    Async::new(Regs::new(txd, rxen, rxd, layout, vectors), behaviour)
 }
 
 /// Everything USART0 does over time.
@@ -191,10 +233,12 @@ pub struct Regs {
     raised_at: [u64; 3],
     /// The cycle at which the baud-rate generator was last restarted.
     baud_origin: u64,
+    layout: Layout,
+    vectors: Vectors,
 }
 
 impl Regs {
-    fn new(txd: DriverId, rxen: DriverId, rxd: NetId) -> Self {
+    fn new(txd: DriverId, rxen: DriverId, rxd: NetId, layout: Layout, vectors: Vectors) -> Self {
         Regs {
             txd,
             rxen,
@@ -211,6 +255,8 @@ impl Regs {
             overrun: false,
             raised_at: [0; 3],
             baud_origin: 0,
+            layout,
+            vectors,
         }
     }
 }
@@ -227,7 +273,7 @@ impl Regs {
     // ---- register access ----
 
     fn read(&mut self, addr: u16) -> u8 {
-        match addr {
+        match self.layout.model(addr) {
             UCSR0A => {
                 let front = self.rx_fifo.front();
                 (if front.is_some() { RXC } else { 0 })
@@ -251,7 +297,7 @@ impl Regs {
     }
 
     fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
-        match addr {
+        match self.layout.model(addr) {
             UCSR0A => {
                 if value & MPCM != 0 {
                     return Err(Fault::Unmodelled { what: "USART multi-processor mode" });
@@ -339,9 +385,9 @@ impl Regs {
 
     fn requests(&self) -> [(bool, u32); 3] {
         [
-            (!self.rx_fifo.is_empty() && self.ucsr0b & RXCIE != 0, VECTOR_RX),
-            (self.udre && self.ucsr0b & UDRIE != 0, VECTOR_UDRE),
-            (self.txc && self.ucsr0b & TXCIE != 0, VECTOR_TX),
+            (!self.rx_fifo.is_empty() && self.ucsr0b & RXCIE != 0, self.vectors.rx),
+            (self.udre && self.ucsr0b & UDRIE != 0, self.vectors.udre),
+            (self.txc && self.ucsr0b & TXCIE != 0, self.vectors.tx),
         ]
     }
 
@@ -358,7 +404,7 @@ impl Regs {
     pub fn acknowledge(&mut self, vector: u32) {
         // Only the transmit-complete flag is cleared by its handler. The
         // other two stay until their cause is dealt with.
-        if vector == VECTOR_TX {
+        if vector == self.vectors.tx {
             self.txc = false;
         }
     }

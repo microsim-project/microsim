@@ -1,0 +1,329 @@
+//! A megaAVR chip, built from a [`Device`]: memories, peripherals and the
+//! top-level machine.
+//!
+//! Modelled peripherals: the I/O ports, Timer/Counter0, USART0, the
+//! general purpose I/O registers, and the system registers for sleep, MCU
+//! control and the clock prescaler. An access to any other I/O register is
+//! a fault that names the register: a register without a model that acted
+//! as plain memory could make broken firmware look like it works.
+//!
+//! The chip is a device in a [`Sim`], run by [`microsim_core::chip`] like
+//! every other chip. Peripherals read the nets and change their own
+//! registers; what they want changed outside the chip (pin drivers) they
+//! ask for as effects, which the simulation applies after they have run.
+
+use std::collections::BTreeMap;
+
+use super::cpu::{self, Cpu, flag};
+use super::device::{Device, Model};
+use super::gpio::{Port, Takeover};
+use super::gpior::Gpior;
+use super::system::System;
+use super::timer0::Timer0;
+use super::usart;
+use super::{Bus, Cycles, Fault};
+use microsim_core::chip::{self, Chip, Core, CoreBus, Io, IoAccess, Machine, Step};
+use microsim_core::peripheral::{AddressMap, Peripherals, Size};
+use microsim_core::sim::Sim;
+use microsim_loader::{LoadError, Segment};
+
+pub use microsim_core::sim::Stop;
+
+/// A megaAVR chip: a device in a [`Sim`].
+pub type Mcu = Machine<Cpu>;
+
+/// A simulation with a single megaAVR chip in it.
+pub type Standalone = chip::Standalone<Cpu>;
+
+/// What a chip is built from: the device, and the frequency of its clock
+/// source.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub device: &'static Device,
+    pub source_hz: u64,
+}
+
+/// A frequency alone makes an ATmega328P, the chip this crate started
+/// with.
+impl From<u64> for Config {
+    fn from(source_hz: u64) -> Self {
+        Config { device: super::atmega328p::device(), source_hz }
+    }
+}
+
+/// Extra cycles between an interrupt and its handler when it wakes the CPU.
+const WAKE_UP_CYCLES: u64 = 4;
+
+/// Flash and SRAM.
+pub struct Memory {
+    device: &'static Device,
+    flash: Vec<u16>,
+    /// Data memory by address. Below SRAM it is unused: the CPU registers
+    /// are the core's, and the I/O registers belong to the peripherals.
+    data: Vec<u8>,
+    /// Unmodelled I/O registers as plain memory, by data-space address
+    /// from 0x20, for comparing against simulators that model them that
+    /// way. `None`, the default, makes them faults.
+    plain_io: Option<Vec<u8>>,
+}
+
+impl Memory {
+    fn new(device: &'static Device) -> Self {
+        Memory {
+            device,
+            // Erased flash reads as all ones.
+            flash: vec![0xFFFF; device.flash_words as usize],
+            data: vec![0; usize::from(device.ram_end) + 1],
+            plain_io: None,
+        }
+    }
+
+    /// Let I/O registers without a model, reserved ones included, act as
+    /// plain memory instead of faulting. Only for comparing against a
+    /// simulator that does the same: firmware that relies on this would
+    /// work here and not on the chip.
+    pub fn unmodelled_io_as_memory(&mut self) {
+        self.plain_io = Some(vec![0; usize::from(self.device.ram_start - 0x20)]);
+    }
+
+    /// Write bytes into flash at a byte address.
+    pub fn load_flash(&mut self, addr: u32, bytes: &[u8]) -> Result<(), LoadError> {
+        let end = addr as usize + bytes.len();
+        if end > self.flash.len() * 2 {
+            return Err(LoadError::OutOfRange { addr, len: bytes.len() });
+        }
+        for (i, &byte) in bytes.iter().enumerate() {
+            let byte_addr = addr as usize + i;
+            let mut word = self.flash[byte_addr / 2].to_le_bytes();
+            word[byte_addr % 2] = byte;
+            self.flash[byte_addr / 2] = u16::from_le_bytes(word);
+        }
+        Ok(())
+    }
+
+    /// Read SRAM without side effects, for tests and debuggers.
+    pub fn peek(&self, addr: u16) -> Option<u8> {
+        (addr >= self.device.ram_start).then(|| self.data.get(usize::from(addr)).copied()).flatten()
+    }
+
+    /// Read one word of flash.
+    pub fn flash_word(&self, word_addr: u32) -> Option<u16> {
+        self.flash.get(word_addr as usize).copied()
+    }
+
+    fn check(&self, addr: u16) -> Result<usize, Fault> {
+        if addr <= self.device.ram_end {
+            Ok(usize::from(addr))
+        } else {
+            Err(Fault::BadDataAddress { addr: u32::from(addr) })
+        }
+    }
+
+    /// The SRAM bytes an access of `size` at `addr` covers, if all of them
+    /// are SRAM.
+    fn sram(&self, addr: u32, size: Size) -> Option<std::ops::Range<usize>> {
+        let start = usize::try_from(addr).ok()?;
+        let end = start.checked_add(size.bytes() as usize)?;
+        (start >= usize::from(self.device.ram_start) && end <= self.data.len())
+            .then_some(start..end)
+    }
+}
+
+impl chip::Memory for Memory {
+    /// Program memory only: data memory starts out cleared.
+    fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
+        for segment in segments {
+            self.load_flash(segment.addr, &segment.data)?;
+        }
+        Ok(())
+    }
+
+    /// SRAM, little-endian for accesses wider than a byte.
+    fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
+        let bytes = &self.data[self.sram(addr, size)?];
+        Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
+    }
+
+    fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+        let range = self.sram(addr, size)?;
+        for (i, byte) in self.data[range].iter_mut().enumerate() {
+            *byte = (value >> (8 * i)) as u8;
+        }
+        Some(Ok(()))
+    }
+
+    /// An I/O register that no peripheral has: plain memory if unmodelled
+    /// registers act as such, otherwise a fault that names the register.
+    fn unclaimed(&mut self, access: IoAccess) -> Result<u32, Fault> {
+        let addr = u16::try_from(access.addr())
+            .ok()
+            .filter(|&addr| (0x20..self.device.ram_start).contains(&addr))
+            .ok_or(Fault::BadDataAddress { addr: access.addr() })?;
+        let Some(plain) = &mut self.plain_io else {
+            return Err(Fault::Unmodelled {
+                what: self.device.io_name(addr).unwrap_or("a reserved I/O register"),
+            });
+        };
+        let byte = &mut plain[usize::from(addr - 0x20)];
+        match access {
+            IoAccess::Read(..) => return Ok(u32::from(*byte)),
+            IoAccess::Write(_, _, value) => *byte = value as u8,
+            IoAccess::WriteBit(_, bit, value) => {
+                *byte = if value { *byte | 1 << bit } else { *byte & !(1 << bit) };
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// What the CPU core sees of the chip while it executes: SRAM directly, and
+/// every access to an I/O register in the simulation as it is at that
+/// cycle.
+impl Bus for CoreBus<'_, Memory> {
+    fn fetch(&mut self, word_addr: u32) -> Result<u16, Fault> {
+        self.mem.flash_word(word_addr).ok_or(Fault::BadProgramAddress { word_addr })
+    }
+
+    fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Fault> {
+        if addr >= self.mem.device.ram_start {
+            return self.mem.check(addr).map(|index| self.mem.data[index]);
+        }
+        let cycle = self.instruction_start() + u64::from(cycle);
+        self.io(cycle, IoAccess::Read(u32::from(addr), Size::Byte)).map(|value| value as u8)
+    }
+
+    fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Fault> {
+        if addr >= self.mem.device.ram_start {
+            return self.mem.check(addr).map(|index| self.mem.data[index] = value);
+        }
+        // The write takes effect at the edge that ends its cycle. Events at
+        // that same edge still see the old value.
+        let edge = self.instruction_start() + u64::from(cycle) + 1;
+        self.io(edge, IoAccess::Write(u32::from(addr), Size::Byte, u32::from(value))).map(|_| ())
+    }
+
+    fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Fault> {
+        let edge = self.instruction_start() + u64::from(cycle) + 1;
+        self.io(edge, IoAccess::WriteBit(u32::from(addr), bit, value)).map(|_| ())
+    }
+
+    fn sleep(&mut self) -> Result<bool, Fault> {
+        let peripherals = &self.chip.io.peripherals;
+        let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
+        peripherals.typed::<System>(system).sleep()
+    }
+}
+
+impl Core for Cpu {
+    type Memory = Memory;
+    type Config = Config;
+
+    /// A chip as its device describes it, with one net per port pin, named
+    /// like `PB5`.
+    ///
+    /// The clock prescaler starts at a division by 1, as it does when the
+    /// CKDIV8 fuse is not programmed.
+    fn build(sim: &mut Sim, config: Config) -> Mcu {
+        let Config { device, source_hz } = config;
+        let nets = sim.nets_mut();
+        let mut peripherals = Peripherals::new();
+        let mut map = AddressMap::new();
+        let mut claim = |addresses: &mut dyn Iterator<Item = u16>, id| {
+            for address in addresses {
+                map.claim(u32::from(address), u32::from(address), id);
+            }
+        };
+
+        let mut names = BTreeMap::new();
+        let mut ports = BTreeMap::new();
+        for planned in &device.ports {
+            let port = Port::new(nets, planned.letter, planned.pinx, planned.pins);
+            for bit in (0..8).filter(|&bit| port.has_pin(bit)) {
+                names.insert(format!("P{}{bit}", planned.letter), port.net(bit));
+            }
+            let id = peripherals.push(&planned.name[..], port);
+            claim(&mut (planned.pinx..planned.pinx + 3), id);
+            ports.insert(planned.letter, id);
+        }
+
+        for planned in &device.models {
+            let name = &planned.name[..];
+            let id = match &planned.model {
+                Model::Timer0 { layout, vectors } => {
+                    peripherals.push(name, Timer0::placed(layout.clone(), *vectors))
+                }
+                Model::Usart { layout, vectors, txd, rxd } => {
+                    // The USART takes its pins over through nets of the
+                    // chip's own.
+                    let txd_net = nets.add(format!("{name}_TXD"));
+                    let rxen_net = nets.add(format!("{name}_RXEN"));
+                    let (txd_driver, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
+                    let port = |pin: crate::device::Pin| ports[&pin.port];
+                    peripherals
+                        .typed_mut::<Port>(port(*txd))
+                        .take_over(txd.bit, Takeover::Output(txd_net));
+                    let rx_port = peripherals.typed_mut::<Port>(port(*rxd));
+                    rx_port.take_over(rxd.bit, Takeover::Input(rxen_net));
+                    let rxd_net = rx_port.net(rxd.bit);
+                    let usart = usart::placed(txd_driver, rxen, rxd_net, layout.clone(), *vectors);
+                    peripherals.push(name, usart)
+                }
+                Model::System { layout } => {
+                    peripherals.push(name, System::placed(source_hz, layout.clone()))
+                }
+                Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
+            };
+            claim(&mut planned.addresses.iter().copied(), id);
+        }
+
+        let chip = Chip::new(Io::new(peripherals, map), source_hz);
+        let config = cpu::Config { pc_mask: device.flash_words - 1, sp_reset: device.ram_end };
+        Machine::new(Cpu::new(config), Memory::new(device), chip, names)
+    }
+
+    fn now(&self) -> u64 {
+        self.cycles
+    }
+
+    fn reset(&mut self, _: &mut Memory) {
+        Cpu::reset(self);
+    }
+
+    fn advance(&mut self, lines: u32, bus: &mut CoreBus<'_, Memory>) -> Result<Step, Fault> {
+        if lines != 0 && self.can_interrupt() {
+            let vector = lines.trailing_zeros();
+            if self.sleeping {
+                self.cycles += WAKE_UP_CYCLES;
+            }
+            bus.start_instruction(self.cycles);
+            self.cycles += u64::from(self.interrupt(bus, vector * 2)?);
+            // The CPU has entered the handler.
+            bus.acknowledge(self.cycles, vector);
+            return Ok(Step::Running);
+        }
+
+        if self.sleeping {
+            return Ok(Step::Idle(1));
+        }
+
+        let (pc, sp, start) = (self.pc, self.sp, self.cycles);
+        bus.start_instruction(start);
+        self.cycles += u64::from(self.step(bus)?);
+
+        // An instruction that jumps to itself changes nothing, so its
+        // repetitions can be skipped, as long as the skipping stops at a
+        // point where the instruction would have ended anyway.
+        if self.pc == pc && self.sp == sp && !self.sleeping {
+            return Ok(Step::Idle(self.cycles - start));
+        }
+        Ok(Step::Running)
+    }
+
+    fn has_work(&mut self, lines: u32) -> bool {
+        lines != 0 && self.flag(flag::I)
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        self.cycles = cycle;
+    }
+}

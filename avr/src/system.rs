@@ -5,6 +5,7 @@
 //! from which edge, and asks for the change through [`BusCx`].
 
 use super::Fault;
+use crate::layout::Layout;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 /// Sleep mode control register.
@@ -42,15 +43,23 @@ pub struct System {
     clkps: u8,
     /// While CLKPCE is set: the first cycle in which it is clear again.
     clkpce_until: Option<u64>,
+    layout: Layout,
 }
 
 impl System {
+    /// The registers as on the ATmega328P.
     pub fn new(source_hz: u64) -> Self {
-        System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None }
+        System::placed(source_hz, Layout::as_on_the_atmega328p())
     }
 
-    /// The address ranges of the registers.
-    pub const RANGES: [(u16, u16); 3] = [(SMCR, SMCR), (MCUCR, MCUCR), (CLKPR, CLKPR)];
+    /// The registers where a device has them.
+    pub fn placed(source_hz: u64, layout: Layout) -> Self {
+        System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None, layout }
+    }
+
+    /// The registers by their names in the ATDF, and the bytes of each.
+    pub const REGISTERS: [(&str, &[u16]); 3] =
+        [("SMCR", &[SMCR]), ("MCUCR", &[MCUCR]), ("CLKPR", &[CLKPR])];
 
     /// What SLEEP does: `Ok(true)` if the CPU stops.
     pub fn sleep(&self) -> Result<bool, Fault> {
@@ -95,7 +104,7 @@ impl System {
 impl MemoryMapped for System {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Ok(u32::from(match addr as u16 {
+        Ok(u32::from(match self.layout.model(addr as u16) {
             SMCR => self.smcr,
             MCUCR => self.mcucr,
             CLKPR => {
@@ -109,7 +118,7 @@ impl MemoryMapped for System {
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let value = value as u8;
-        match addr as u16 {
+        match self.layout.model(addr as u16) {
             SMCR => self.smcr = value & (SMCR_SE | SMCR_MODE),
             MCUCR if value & MCUCR_PUD != 0 => {
                 return Err(Fault::Unmodelled { what: "the global pull-up disable (PUD)" });

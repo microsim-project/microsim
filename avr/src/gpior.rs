@@ -4,23 +4,32 @@
 //! information". Plain storage is the whole model.
 
 use super::Fault;
+use crate::layout::Layout;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 const GPIOR0: u16 = 0x3E;
 const GPIOR1: u16 = 0x4A;
 const GPIOR2: u16 = 0x4B;
 
+/// The registers, as on the ATmega328P by default.
 #[derive(Default)]
 pub struct Gpior {
     regs: [u8; 3],
+    layout: Layout,
 }
 
 impl Gpior {
-    /// The data-space addresses of the registers.
-    pub const RANGES: [(u16, u16); 2] = [(GPIOR0, GPIOR0), (GPIOR1, GPIOR2)];
+    /// The registers by their names in the ATDF, and the bytes of each.
+    pub const REGISTERS: [(&str, &[u16]); 3] =
+        [("GPIOR0", &[GPIOR0]), ("GPIOR1", &[GPIOR1]), ("GPIOR2", &[GPIOR2])];
+
+    /// The registers where a device has them.
+    pub fn placed(layout: Layout) -> Self {
+        Gpior { regs: [0; 3], layout }
+    }
 
     fn reg(&mut self, addr: u32) -> &mut u8 {
-        match addr as u16 {
+        match self.layout.model(addr as u16) {
             GPIOR0 => &mut self.regs[0],
             GPIOR1 => &mut self.regs[1],
             GPIOR2 => &mut self.regs[2],
