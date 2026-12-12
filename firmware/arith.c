@@ -8,10 +8,12 @@
 #include <string.h>
 
 #ifdef __AVR__
+#include <avr/io.h>
 #include <avr/pgmspace.h>
 // A fixed RAM address the emulator test reads back. It lies between the
-// program's small data area and the stack.
-#define RESULTS ((volatile uint8_t *)0x0600)
+// program's small data area and the stack: 0x0600 on the ATmega328P and
+// 0x0200 on the ATmega168P.
+#define RESULTS ((volatile uint8_t *)(RAMEND - 0x2FF))
 #elif defined(__ARM_ARCH)
 // The start of RAM, which the linker script keeps free for this.
 #define RESULTS ((volatile uint8_t *)0x20000000)

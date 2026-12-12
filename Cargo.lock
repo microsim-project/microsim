@@ -52,6 +52,15 @@ name = "microsim-loader"
 version = "0.1.0"
 
 [[package]]
+name = "microsim-mchp"
+version = "0.1.0"
+dependencies = [
+ "microsim-avr",
+ "microsim-core",
+ "microsim-loader",
+]
+
+[[package]]
 name = "microsim-stm32"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,347 @@
+//! Microsim's ATmega168P against Microchip's simulator core for it: both run
+//! the same firmware, and after every instruction the CPU state and the
+//! cycle count must agree, and for firmware that uses peripherals, the I/O
+//! registers Microsim models. At the end, so must those and SRAM.
+//!
+//! A disagreement is a mistake on one side. The datasheet decides which.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use std::path::Path;
+
+use microsim_avr::atmega168p;
+use microsim_avr::mega::Standalone;
+use microsim_core::peripheral::Size;
+use microsim_loader::{EM_AVR, Segment, parse_elf};
+use microsim_mchp::{Model, Space};
+
+/// The I/O registers that Microsim models, by data-space address. Not
+/// UDR0: reading it takes a byte from the receiver.
+const IO: [(u16, &str); 27] = [
+    (0x23, "PINB"),
+    (0x24, "DDRB"),
+    (0x25, "PORTB"),
+    (0x26, "PINC"),
+    (0x27, "DDRC"),
+    (0x28, "PORTC"),
+    (0x29, "PIND"),
+    (0x2A, "DDRD"),
+    (0x2B, "PORTD"),
+    (0x35, "TIFR0"),
+    (0x3E, "GPIOR0"),
+    (0x44, "TCCR0A"),
+    (0x45, "TCCR0B"),
+    (0x46, "TCNT0"),
+    (0x47, "OCR0A"),
+    (0x48, "OCR0B"),
+    (0x4A, "GPIOR1"),
+    (0x4B, "GPIOR2"),
+    (0x53, "SMCR"),
+    (0x55, "MCUCR"),
+    (0x61, "CLKPR"),
+    (0x6E, "TIMSK0"),
+    (0xC0, "UCSR0A"),
+    (0xC1, "UCSR0B"),
+    (0xC2, "UCSR0C"),
+    (0xC4, "UBRR0L"),
+    (0xC5, "UBRR0H"),
+];
+
+const RAM: std::ops::RangeInclusive<u16> = 0x0100..=0x04FF;
+
+/// `rjmp .`, which ends a program when interrupts are off.
+const HALT: u16 = 0xCFFF;
+
+#[derive(Debug, PartialEq, Eq)]
+struct State {
+    pc: u32,
+    cycle: u64,
+    sp: u16,
+    sreg: u8,
+    r: [u8; 32],
+    io: Vec<(&'static str, u8)>,
+}
+
+/// Both chips, with the same firmware.
+struct Pair {
+    name: String,
+    ours: Standalone,
+    theirs: Model,
+    /// Microchip's cycle counter where ours is 0.
+    offset: u64,
+    /// Compare the I/O registers after every step, not only at the end.
+    /// Reading them is most of the time a comparison takes, and firmware
+    /// that uses no peripheral does not change them.
+    io_every_step: bool,
+}
+
+impl Pair {
+    fn new(name: &str, load: impl Fn(&mut Standalone, &mut Model)) -> Pair {
+        let mut ours = Standalone::new(atmega168p::config(16_000_000));
+        let mut theirs = Model::atmega168p().unwrap();
+        load(&mut ours, &mut theirs);
+        theirs.reset();
+        let offset = theirs.cycles();
+        Pair { name: name.to_owned(), ours, theirs, offset, io_every_step: true }
+    }
+
+    fn elf(name: &str) -> Pair {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("firmware").join(name);
+        let segments = parse_elf(&std::fs::read(&path).unwrap(), EM_AVR).unwrap();
+        Pair::new(name, |ours, theirs| load(ours, theirs, &segments))
+    }
+
+    fn program(name: &str, words: &[u16]) -> Pair {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let segments = [Segment { addr: 0, data: bytes }];
+        Pair::new(name, |ours, theirs| load(ours, theirs, &segments))
+    }
+
+    fn ours(&mut self, with_io: bool) -> State {
+        let mcu = &mut self.ours;
+        let io = IO
+            .iter()
+            .filter(|_| with_io)
+            .map(|&(addr, name)| {
+                let value = mcu.read(u32::from(addr), Size::Byte);
+                (name, value.unwrap_or_else(|fault| panic!("reading {name}: {fault}")) as u8)
+            })
+            .collect();
+        State {
+            pc: mcu.cpu.pc,
+            cycle: mcu.cycles(),
+            sp: mcu.cpu.sp,
+            sreg: mcu.cpu.sreg,
+            r: mcu.cpu.r,
+            io,
+        }
+    }
+
+    fn theirs(&self, with_io: bool) -> State {
+        let model = &self.theirs;
+        let io = IO
+            .iter()
+            .filter(|_| with_io)
+            .map(|&(addr, name)| (name, model.peek(Space::Data, addr.into())))
+            .collect();
+        State {
+            pc: model.pc(),
+            cycle: model.cycles() - self.offset,
+            sp: model.sp(),
+            sreg: model.sreg(),
+            r: model.registers(),
+            io,
+        }
+    }
+
+    fn their_cycle(&self) -> u64 {
+        self.theirs.cycles() - self.offset
+    }
+
+    /// Run both until the program halts or `max_cycles` have passed,
+    /// comparing after every step. Returns the number of steps compared.
+    ///
+    /// A step is one instruction or one interrupt entry. Where one side
+    /// takes several cycles at once, as Microsim does in a loop that waits
+    /// for an interrupt, the other side catches up before they are
+    /// compared.
+    fn compare(&mut self, max_cycles: u64) -> u64 {
+        let name = self.name.clone();
+        let mut steps = 0;
+        let mut before = self.ours(true);
+        loop {
+            let io = self.io_every_step;
+            let (ours, theirs) = (self.ours(io), self.theirs(io));
+            assert!(
+                ours == theirs,
+                "{name}: step {steps} disagrees\nbefore:    {before:02x?}\nmicrosim:  {ours:02x?}\nmicrochip: {theirs:02x?}"
+            );
+            let opcode = self.ours.mem.flash_word(ours.pc).unwrap();
+            let interrupts_on = ours.sreg & 0x80 != 0;
+            if (opcode == HALT && !interrupts_on) || ours.cycle >= max_cycles {
+                let (ours, theirs) = (self.ours(true), self.theirs(true));
+                assert_eq!(ours.io, theirs.io, "{name}: I/O registers differ at the end");
+                break;
+            }
+            before = ours;
+            if let Err(fault) = self.ours.step() {
+                panic!("{name}: step {steps}: Microsim faulted: {fault}");
+            }
+            for _ in 0..1_000_000 {
+                if self.their_cycle() < self.ours.cycles() {
+                    self.theirs.step();
+                } else if self.ours.cycles() < self.their_cycle() {
+                    if let Err(fault) = self.ours.step() {
+                        panic!("{name}: step {steps}: Microsim faulted: {fault}");
+                    }
+                } else {
+                    break;
+                }
+            }
+            steps += 1;
+        }
+        for addr in RAM {
+            let ours = self.ours.mem.peek(addr).unwrap();
+            let theirs = self.theirs.peek(Space::Data, addr.into());
+            assert_eq!(ours, theirs, "{name}: SRAM differs at {addr:#06x} after {steps} steps");
+        }
+        steps
+    }
+}
+
+fn load(ours: &mut Standalone, theirs: &mut Model, segments: &[Segment]) {
+    ours.load(segments).unwrap();
+    for segment in segments {
+        theirs.load_flash(segment.addr, &segment.data);
+    }
+}
+
+#[test]
+fn directed_instruction_forms() {
+    assert!(Pair::elf("instr.elf").compare(u64::MAX) > 150);
+}
+
+/// Compiled C that uses no peripheral, so the I/O registers are compared
+/// only at the end.
+fn arith(name: &str) -> u64 {
+    let mut pair = Pair::elf(name);
+    pair.io_every_step = false;
+    pair.compare(u64::MAX)
+}
+
+#[test]
+#[ignore = "slow: about half a minute"]
+fn arith_unoptimised() {
+    assert!(arith("arith-O0.elf") > 1_000_000);
+}
+
+#[test]
+#[ignore = "slow: about half a minute"]
+fn arith_optimised_for_size() {
+    assert!(arith("arith-Os.elf") > 1_000_000);
+}
+
+#[test]
+#[ignore = "slow: about half a minute"]
+fn arith_optimised_for_speed() {
+    assert!(arith("arith-O2.elf") > 1_000_000);
+}
+
+/// Timer0's three interrupts at clk/1, from a busy loop, from sleep and in
+/// CTC mode.
+#[test]
+fn timer_interrupts() {
+    assert!(Pair::elf("timer.elf").compare(u64::MAX) > 1000);
+}
+
+/// Timer0 at clk/1, read three times. With OCR0A and OCR0B at 0, the first
+/// count raises no compare flag: reset blocks that match.
+#[test]
+fn timer0_starts() {
+    // ldi r16, 1; out TCCR0B, r16; in r20, TCNT0; in r21, TCNT0; nop x3;
+    // in r22, TCNT0; cli; rjmp .
+    let program = [0xE001, 0xBD05, 0xB546, 0xB556, 0, 0, 0, 0xB566, 0x94F8, HALT];
+    Pair::program("timer0_starts", &program).compare(u64::MAX);
+}
+
+/// Stopping and restarting the timer does not block a compare match, as
+/// reset does: with OCR0A set to the stopped count, the first count after
+/// the restart raises OCF0A.
+#[test]
+fn timer0_restarted_at_the_compare_value() {
+    // ldi r16, 1; out TCCR0B, r16 (clk/1); nop x5; out TCCR0B, r1 (stop);
+    // in r17, TCNT0; out OCR0A, r17; ldi r18, 7; out TIFR0, r18;
+    // out TCCR0B, r16; nop x3; in r19, TIFR0; cli; rjmp .
+    let program = [
+        0xE001, 0xBD05, 0, 0, 0, 0, 0, 0xBC15, 0xB516, 0xBD17, 0xE027, 0xBB25, 0xBD05, 0, 0, 0,
+        0xB335, 0x94F8, HALT,
+    ];
+    let mut pair = Pair::program("timer0_restarted_at_the_compare_value", &program);
+    pair.compare(u64::MAX);
+    assert_eq!(pair.ours.cpu.r[19] & 0x02, 0x02, "OCF0A");
+}
+
+/// `in r<d>, TCNT0`, for each register from r0 to r15: one read a cycle.
+fn read_tcnt0_into_r0_to_r15() -> impl Iterator<Item = u16> {
+    (0..16).map(|d| 0xB406 | d << 4)
+}
+
+/// Runs both sides apart, without comparing them, until each reaches the
+/// word address `pc` or has run `max_cycles`. Returns the cycle at which
+/// each got there.
+fn run_apart_to(pair: &mut Pair, pc: u32, max_cycles: u64) -> (Option<u64>, Option<u64>) {
+    while pair.ours.cpu.pc != pc && pair.ours.cycles() < max_cycles {
+        pair.ours.step().unwrap();
+    }
+    while pair.theirs.pc() != pc && pair.their_cycle() < max_cycles {
+        pair.theirs.step();
+    }
+    let ours = (pair.ours.cpu.pc == pc).then(|| pair.ours.cycles());
+    let theirs = (pair.theirs.pc() == pc).then(|| pair.their_cycle());
+    (ours, theirs)
+}
+
+/// A known disagreement, where the datasheet sides with Microsim.
+///
+/// DS40002061B section 17.2: "The prescaler is free running, i.e., operates
+/// independently of the Clock Select logic of the Timer/Counter", so the
+/// first count after the timer is enabled comes "from 1 to N+1 system clock
+/// cycles" later. In Microchip's core it always comes N cycles after the
+/// timer is enabled, as if the prescaler restarted then. In Microsim it
+/// comes at the next multiple of N since reset.
+///
+/// This pins both down, so that a change on either side shows. Firmware
+/// compared step by step either uses clk/1, or starts a prescaled timer at
+/// a multiple of the division.
+#[test]
+fn known_disagreement_the_prescaler_restarts_with_the_timer() {
+    // ldi r16, 2; out TCCR0B, r16 (clk/8, written in cycle 1); in r0..r15,
+    // TCNT0 (in cycles 2 to 17); rjmp .
+    let mut program = vec![0xE002, 0xBD05];
+    program.extend(read_tcnt0_into_r0_to_r15());
+    program.push(HALT);
+    let mut pair = Pair::program("prescaler", &program);
+    run_apart_to(&mut pair, program.len() as u32 - 1, 100);
+    let first = |r: &[u8]| r[..16].iter().position(|&count| count != 0).map(|d| d + 2);
+    let (ours, theirs) = (first(&pair.ours.cpu.r), first(&pair.theirs.registers()));
+    assert_eq!((ours, theirs), (Some(8), Some(10)), "cycle of the first read to see a count");
+}
+
+/// A known disagreement, where the datasheet sides with Microsim.
+///
+/// DS40002061B section 7.7.1: "If an interrupt occurs when the MCU is in
+/// sleep mode, the interrupt execution response time is increased by four
+/// clock cycles", "in addition to the start-up time from the selected sleep
+/// mode". Idle mode has none. Awake, both sides reach the vector four
+/// cycles after the edge that raises the flag, at the soonest. Asleep in
+/// idle mode, Microsim takes four cycles more and Microchip's core six.
+///
+/// Firmware compared step by step does not sleep with interrupts enabled.
+#[test]
+fn known_disagreement_waking_from_idle_takes_two_cycles_more() {
+    // The vector for compare match A holds `HALT`. main: ldi r16, 1;
+    // out SMCR, r16 (idle); ldi r16, 40; out OCR0A, r16; ldi r16, 2;
+    // sts TIMSK0, r16 (OCIE0A); ldi r16, 1; out TCCR0B, r16 (clk/1); sei;
+    // then `sleep`, or a `nop` in its place, and a row of `nop`s.
+    const MAIN: u32 = 0x20;
+    const COMPARE_A: u32 = 0x1C;
+    let vector_reached = |sleep: bool| {
+        let mut program = vec![0; MAIN as usize];
+        program[0] = 0xC000 | (MAIN as u16 - 1);
+        program[COMPARE_A as usize] = HALT;
+        program.extend([
+            0xE001, 0xBF03, 0xE208, 0xBD07, 0xE002, 0x9300, 0x006E, 0xE001, 0xBD05, 0x9478,
+        ]);
+        program.push(if sleep { 0x9588 } else { 0 });
+        program.extend([0; 64]);
+        let mut pair = Pair::program("asleep", &program);
+        run_apart_to(&mut pair, COMPARE_A, 1000)
+    };
+    let (awake, asleep) = (vector_reached(false), vector_reached(true));
+    assert_eq!(awake.0, awake.1, "awake, both reach the vector at the same cycle");
+    let more = |asleep: Option<u64>, awake: Option<u64>| Some(asleep? - awake?);
+    assert_eq!(
+        (more(asleep.0, awake.0), more(asleep.1, awake.1)),
+        (Some(4), Some(6)),
+        "cycles more asleep"
+    );
+}

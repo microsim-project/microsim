@@ -16,6 +16,15 @@
 //! - The overflow flag is raised by the count that takes the counter from
 //!   0xFF to 0. A compare flag is raised by the count that follows a match.
 //! - Writing TCNT0 blocks any compare match on the following count.
+//!
+//! Where the datasheet says nothing, the model follows Microchip's simulator
+//! core for the ATmega168P, which is compiled from Microchip's hardware
+//! description (see the `microsim-mchp` crate):
+//! - Reset blocks a compare match on the first count, as a write to TCNT0
+//!   does. With OCR0A and OCR0B at their reset value of 0, starting the
+//!   timer raises no compare flag until the counter comes round to 0 again.
+//!   Stopping and restarting the timer does not block one.
+// TODO: confirm on hardware.
 
 use super::Fault;
 use crate::layout::Layout;
@@ -174,7 +183,7 @@ impl Timer0 {
     /// A timer with its registers and vectors where a device has them.
     pub fn placed(layout: Layout, vectors: Vectors) -> Self {
         Timer0 {
-            counter: Counter { tcnt: 0, ocr_a: 0, ocr_b: 0, ctc: false, block_compare: false },
+            counter: Counter { tcnt: 0, ocr_a: 0, ocr_b: 0, ctc: false, block_compare: true },
             tccr0a: 0,
             tccr0b: 0,
             timsk: 0,
@@ -428,10 +437,13 @@ mod tests {
         assert_eq!(timer.read(TCNT0, 0), 0);
         assert_eq!(timer.read(TCNT0, 1), 1);
         assert_eq!(timer.read(TCNT0, 255), 255);
-        assert_eq!(timer.read(TIFR0, 255), OCFA | OCFB); // matched OCR = 0 at the first count
+        // Reset blocked the match with OCR = 0 at the first count.
+        assert_eq!(timer.read(TIFR0, 255), 0);
         assert_eq!(timer.read(TCNT0, 256), 0);
-        assert_eq!(timer.read(TIFR0, 256), TOV | OCFA | OCFB);
-        assert_eq!(timer.raised_at, [256, 1, 1]);
+        assert_eq!(timer.read(TIFR0, 256), TOV);
+        // The next time round, it matches.
+        assert_eq!(timer.read(TIFR0, 257), TOV | OCFA | OCFB);
+        assert_eq!(timer.raised_at, [256, 257, 257]);
     }
 
     #[test]

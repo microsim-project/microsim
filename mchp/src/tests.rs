@@ -1,0 +1,80 @@
+//! That the core is driven as this crate says: these check the wrapper,
+//! not the core.
+
+use super::*;
+
+/// Load `words` at address 0 and reset.
+fn model_with(words: &[u16]) -> Model {
+    let mut model = Model::atmega168p().unwrap();
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    model.load_flash(0, &bytes);
+    model.reset();
+    model
+}
+
+#[test]
+fn a_program_runs_one_instruction_per_step() {
+    // ldi r16, 0x5A; sts 0x0100, r16; inc r16; rjmp .
+    let mut model = model_with(&[0xE50A, 0x9300, 0x0100, 0x9503, 0xCFFF]);
+    assert_eq!((model.pc(), model.cycles(), model.sp()), (0, 1, 0x04FF));
+    let mut trace = Vec::new();
+    for _ in 0..4 {
+        model.step();
+        trace.push((model.pc(), model.cycles()));
+    }
+    assert_eq!(trace, [(1, 2), (3, 4), (4, 5), (4, 7)]);
+    assert_eq!(model.registers()[16], 0x5B);
+    assert_eq!(model.peek(Space::Data, 0x0100), 0x5A);
+}
+
+#[test]
+fn the_data_space_ends_with_the_atmega168ps_sram() {
+    let mut model = model_with(&[0xCFFF]);
+    model.poke(Space::Data, 0x04FF, 0xA5);
+    model.poke(Space::Data, 0x0500, 0xA5);
+    assert_eq!((model.peek(Space::Data, 0x04FF), model.peek(Space::Data, 0x0500)), (0xA5, 0));
+}
+
+/// Timer0 at clk/1, read three times. Also what the first comparison with
+/// Microsim's model found.
+#[test]
+fn timer0_counts() {
+    // ldi r16, 1; out TCCR0B, r16; in r20, TCNT0; in r21, TCNT0; nop x3;
+    // in r22, TCNT0; rjmp .
+    let program = [0xE001, 0xBD05, 0xB546, 0xB556, 0, 0, 0, 0xB566, 0xCFFF];
+    let run = || {
+        let mut model = model_with(&program);
+        for _ in 0..8 {
+            model.step();
+        }
+        let r = model.registers();
+        (r[20], r[21], r[22], model.cycles())
+    };
+    let first = run();
+    assert_eq!(first, (0, 1, 5, 9));
+    assert_eq!(run(), first, "the same program gives the same result");
+}
+
+/// The pins are not connected, so an input is written into PINx. The CPU
+/// sees it from the third cycle on, as if it had gone through the input
+/// synchroniser.
+#[test]
+fn a_poked_input_reaches_the_cpu() {
+    // in r20, PIND; in r21, PIND; in r22, PIND; in r23, PIND; rjmp .
+    let mut model = model_with(&[0xB149, 0xB159, 0xB169, 0xB179, 0xCFFF]);
+    model.poke(Space::Data, 0x29, 0x04);
+    for _ in 0..4 {
+        model.step();
+    }
+    assert_eq!(model.registers()[20..24], [0, 0, 4, 4]);
+}
+
+#[test]
+fn models_take_turns() {
+    let first = Model::atmega168p().unwrap();
+    let handle = std::thread::spawn(|| Model::atmega168p().map(|_| ()));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!handle.is_finished(), "the second model waits for the first");
+    drop(first);
+    handle.join().unwrap().unwrap();
+}

@@ -52,7 +52,24 @@ impl From<u64> for Config {
 }
 
 /// Extra cycles between an interrupt and its handler when it wakes the CPU.
+/// DS40002061B section 7.7.1: "If an interrupt occurs when the MCU is in
+/// sleep mode, the interrupt execution response time is increased by four
+/// clock cycles."
+///
+/// Microchip's simulator core for the ATmega168P takes two cycles more to
+/// wake from idle, which has no start-up time. The model follows the
+/// datasheet.
+// TODO: measure on hardware.
 const WAKE_UP_CYCLES: u64 = 4;
+
+/// The cycles of an interrupt's response that pass before the CPU sees the
+/// request. DS40002061B section 7.7.1 gives the response as "four clock
+/// cycles minimum", and peripherals make a flag raised at one clock edge
+/// visible from the next, so the minimum counts from the edge that raises
+/// the flag. Microchip's simulator core agrees: it reaches the vector three
+/// cycles after the instruction boundary where it takes the interrupt.
+// TODO: confirm on hardware.
+const UNSEEN: u64 = 1;
 
 /// Flash and SRAM.
 pub struct Memory {
@@ -296,7 +313,7 @@ impl Core for Cpu {
                 self.cycles += WAKE_UP_CYCLES;
             }
             bus.start_instruction(self.cycles);
-            self.cycles += u64::from(self.interrupt(bus, vector * 2)?);
+            self.cycles += u64::from(self.interrupt(bus, vector * 2)?) - UNSEEN;
             // The CPU has entered the handler.
             bus.acknowledge(self.cycles, vector);
             return Ok(Step::Running);

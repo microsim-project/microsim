@@ -1140,9 +1140,11 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     );
     // The counter reaches 0xFF at cycle 260 and wraps at edge 261, raising
     // the flag. The interrupt logic sees it from 262, which is a boundary of
-    // the idle loop. Entering the handler takes 4 cycles.
+    // the idle loop. The handler starts 3 cycles after that boundary, 4
+    // after the flag: DS40002061B section 7.7.1, "four clock cycles
+    // minimum", and Microchip's simulator core agrees.
     step_until_pc(&mut mcu, VECTOR_OVF);
-    assert_eq!(mcu.cycles(), 266);
+    assert_eq!(mcu.cycles(), 265);
     assert_eq!(mcu.cpu.sp, RAM_END - 2);
     assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
     let cycles = mcu.cycles();
@@ -1229,10 +1231,10 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
         },
     );
     // The timer counts at multiples of 1024, so it overflows at 256 * 1024.
-    // The interrupt is visible one cycle later; waking adds 4 cycles and
-    // entering the handler another 4.
+    // The interrupt is visible one cycle later. The response takes four
+    // cycles from the flag (DS40002061B section 7.7.1) and waking four more.
     step_until_pc(&mut mcu, VECTOR_OVF);
-    assert_eq!(mcu.cycles(), 256 * 1024 + 1 + 4 + 4);
+    assert_eq!(mcu.cycles(), 256 * 1024 + 4 + 4);
     assert!(!mcu.cpu.sleeping);
     assert_eq!(mcu.cpu.r[21], 0);
     assert_eq!(mcu.run(1000), Ok(Stop::Deadline), "the timer still has an overflow to come");

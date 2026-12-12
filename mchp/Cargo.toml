@@ -1,0 +1,11 @@
+[package]
+name = "microsim-mchp"
+description = "Microchip's simulator core for the ATmega168P, as a reference for Microsim"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dev-dependencies]
+microsim-avr.workspace = true
+microsim-core.workspace = true
+microsim-loader.workspace = true

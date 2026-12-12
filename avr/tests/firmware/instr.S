@@ -7,6 +7,12 @@
 
 GPIOR0 = 0x1E
 
+; Two bytes of RAM for stores. Built for a chip with less RAM than the
+; ATmega328P, the build gives another address.
+#ifndef SCRATCH
+#define SCRATCH 0x0500
+#endif
+
 .section .text
 .global _start
 _start:
@@ -55,7 +61,7 @@ _start:
     ldd r15, Z+33
     ldd r19, Z+63
     lds r20, 0x0210
-    sts 0x0500, r20
+    sts SCRATCH, r20
 
     ; ---- program memory reads ----
     ldi r30, lo8(table)
@@ -101,9 +107,9 @@ _start:
     sbic GPIOR0, 7          ; bit set: no skip
     inc r16
     sbis GPIOR0, 7          ; bit set: skips two words
-    sts 0x0501, r16
+    sts SCRATCH + 1, r16
     sbis GPIOR0, 0          ; bit clear: no skip
-    lds r17, 0x0500
+    lds r17, SCRATCH
     sbic GPIOR0, 3          ; bit clear: skips two words
     jmp _start
     in r22, GPIOR0

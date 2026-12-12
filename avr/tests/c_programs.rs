@@ -122,20 +122,23 @@ fn run_blink(name: &str) -> Vec<u64> {
 /// toggle is exactly 61 overflows after the previous one.
 #[test]
 fn blink_in_sleep_mode_toggles_at_exact_intervals() {
-    // Visible 1 cycle after the overflow, 4 to wake, 4 to enter, 3 for the
-    // vector's jump, 22 cycles of handler, and the write itself: the pin
-    // changes at the end of that cycle.
-    assert_eq!(run_blink("blink-sleep.elf"), [1 + 4 + 4 + 3 + 22 + 1; 5]);
+    // 4 cycles from the overflow to the vector (DS40002061B section 7.7.1),
+    // 4 to wake, 3 for the vector's jump, 22 cycles of handler, and the
+    // write itself: the pin changes at the end of that cycle.
+    assert_eq!(run_blink("blink-sleep.elf"), [4 + 4 + 3 + 22 + 1; 5]);
 }
 
 /// With a busy idle loop the interrupt has to wait for the loop's two-cycle
-/// jump to finish, which costs zero or one cycle. The handler's toggling
-/// path is an odd number of cycles longer than its usual path, so each
-/// toggle shifts the loop's phase and the latency alternates.
+/// jump to finish, which costs zero or one cycle. The handler's usual path
+/// takes an even number of cycles from the overflow back to the loop, so the
+/// wait alternates from one overflow to the next. There are 61 overflows
+/// from toggle to toggle, and the toggling path is an odd number of cycles
+/// longer than the usual one, so every toggle waits the same.
 #[test]
-fn blink_with_a_busy_loop_shows_one_cycle_of_interrupt_jitter() {
-    // As above without the 4 wake-up cycles, plus the wait for the loop.
-    assert_eq!(run_blink("blink.elf"), [31, 32, 31, 32, 31]);
+fn blink_with_a_busy_loop_waits_the_same_at_every_toggle() {
+    // As above without the 4 wake-up cycles. At the toggles the loop's jump
+    // ends where the interrupt becomes visible, so there is no wait.
+    assert_eq!(run_blink("blink.elf"), [4 + 3 + 22 + 1; 5]);
 }
 
 #[test]
@@ -144,7 +147,7 @@ fn blink_waveform_is_valid_vcd() {
     mcu.run_until(Time::from_secs(3)).unwrap();
     let mut vcd = String::new();
     microsim_core::vcd::write(&mut vcd, mcu.nets(), &[mcu.pin("PB5").unwrap()], mcu.now()).unwrap();
-    let first_toggle = (TOGGLE_CYCLES + 35) * CYCLE_PS;
+    let first_toggle = (TOGGLE_CYCLES + 34) * CYCLE_PS;
     let expected_start = format!(
         "$timescale 1ps $end\n$scope module board $end\n$var wire 1 ! PB5 $end\n$upscope $end\n\
          $enddefinitions $end\n#0\nz!\n#{}\n0!\n#{first_toggle}\n1!\n",

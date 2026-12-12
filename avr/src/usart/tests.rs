@@ -434,9 +434,10 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
     assert_eq!(mcu.cpu.pc, 0x32, "the handler ran and halted");
     // Taking the vector cleared the flag.
     assert_eq!(mcu.cpu.r[20], UDRE);
-    // Visible at 359, then 4 cycles to wake up, 4 to enter the interrupt,
-    // 3 for the jmp in the vector table, 2 for the lds and 2 for the halt.
-    assert_eq!(mcu.cycles(), 359 + 4 + 4 + 3 + 2 + 2);
+    // Raised at 358, then 4 cycles to the vector (DS40002061B section
+    // 7.7.1) and 4 to wake up, 3 for the jmp in the vector table, 2 for the
+    // lds and 2 for the halt.
+    assert_eq!(mcu.cycles(), 358 + 4 + 4 + 3 + 2 + 2);
 }
 
 #[test]

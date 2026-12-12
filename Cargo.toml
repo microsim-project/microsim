@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "loader", "atdf", "avr", "arm", "stm32", "devices"]
+members = ["core", "loader", "atdf", "avr", "arm", "stm32", "devices", "mchp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ edition = "2024"
 microsim-core = { path = "core" }
 microsim-loader = { path = "loader" }
 microsim-atdf = { path = "atdf" }
+microsim-avr = { path = "avr" }
 microsim-devices = { path = "devices" }
 roxmltree = "0.21"
 

@@ -1,0 +1,247 @@
+//! Microchip's simulator core for the ATmega168P, as a reference to compare
+//! Microsim against.
+//!
+//! The core is `libatmega168p.so` from Microchip's ATmega_DFP pack, in the
+//! `resources` submodule. It is a Verilator model, compiled from
+//! Microchip's hardware description of the chip, with a debugger's
+//! interface around it. It ships without a header. What this crate calls
+//! was worked out from the library's exported symbols and its machine code,
+//! and checked by running programs on it.
+//!
+//! The core's pins are not connected in this build: its pin map is empty.
+//! Inputs have to be written into the PINx registers, and outputs read from
+//! the registers.
+//!
+//! Only on Linux on x86-64, the one platform the pack has the core for.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlerror() -> *const c_char;
+}
+
+const RTLD_NOW: c_int = 2;
+
+/// The core, from this crate's directory.
+const CORE: &str = "../resources/microchip/ATmega_DFP/simulator/linux64/libatmega168p.so";
+
+/// A `Model_verilator*`, the object the core's C++ methods take as their
+/// first argument.
+type This = *mut c_void;
+
+/// The core's functions. The C++ methods are called by their mangled
+/// names, which is how a C++ compiler calls them on this platform.
+struct Functions {
+    /// `model_ctor(device, error)`: a model, or null with `error` filled
+    /// in.
+    ctor: unsafe extern "C" fn(*const c_char, *mut u8) -> This,
+    dtor: unsafe extern "C" fn(This),
+    reset: unsafe extern "C" fn(This, c_int) -> c_int,
+    step: unsafe extern "C" fn(This, u64) -> c_int,
+    /// The PC in bytes.
+    pc: unsafe extern "C" fn(This) -> u32,
+    cycles: unsafe extern "C" fn(This) -> u64,
+    peek: unsafe extern "C" fn(This, u32, c_int) -> u32,
+    poke: unsafe extern "C" fn(This, u32, u32, c_int),
+}
+
+/// Why the core could not be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The library could not be loaded.
+    Load { path: PathBuf, why: String },
+    /// The library lacks a function this crate calls.
+    Missing(&'static str),
+    /// The core would not make a model of the device.
+    Device(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Load { path, why } => write!(
+                f,
+                "cannot load {}: {why}. Fetch it with `git submodule update --init resources`",
+                path.display()
+            ),
+            Error::Missing(symbol) => write!(f, "the core has no function {symbol}"),
+            Error::Device(device) => write!(f, "the core cannot model {device}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Load the core once. It stays loaded until the process ends.
+fn functions() -> Result<&'static Functions, Error> {
+    static FUNCTIONS: OnceLock<Result<Functions, Error>> = OnceLock::new();
+    FUNCTIONS.get_or_init(load).as_ref().map_err(Clone::clone)
+}
+
+fn load() -> Result<Functions, Error> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CORE);
+    let c_path = CString::new(path.as_os_str().as_encoded_bytes()).expect("no NUL in the path");
+    // SAFETY: dlopen takes a NUL-terminated path. Loading runs the
+    // library's initialisers, which set up its C++ runtime state.
+    let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW) };
+    if handle.is_null() {
+        // SAFETY: after a failed dlopen, dlerror returns a message.
+        let why = unsafe { CStr::from_ptr(dlerror()) }.to_string_lossy().into_owned();
+        return Err(Error::Load { path, why });
+    }
+    let symbol = |name: &'static str| {
+        let c_name = CString::new(name).expect("no NUL in a symbol");
+        // SAFETY: handle is a loaded library and c_name is NUL-terminated.
+        let address = unsafe { dlsym(handle, c_name.as_ptr()) };
+        if address.is_null() { Err(Error::Missing(name)) } else { Ok(address) }
+    };
+    /// A function pointer of type `F` to `address`.
+    ///
+    /// # Safety
+    ///
+    /// `address` must be a function with the signature `F`.
+    unsafe fn function<F: Copy>(address: *mut c_void) -> F {
+        assert_eq!(size_of::<F>(), size_of::<*mut c_void>(), "F is a function pointer");
+        // SAFETY: F is a function pointer, as large as a data pointer, and
+        // the caller vouches for its signature.
+        unsafe { std::mem::transmute_copy::<*mut c_void, F>(&address) }
+    }
+    // SAFETY: each symbol is a function with the signature given, as the
+    // C++ name of a method says (with `this` first) and as the machine
+    // code shows for the return values.
+    unsafe {
+        Ok(Functions {
+            ctor: function(symbol("model_ctor")?),
+            dtor: function(symbol("model_dtor")?),
+            reset: function(symbol("_ZN15Model_verilator5resetE9ResetType")?),
+            step: function(symbol("_ZN15Model_verilator4stepEm")?),
+            pc: function(symbol("_ZN15Model_verilator5getPCEv")?),
+            cycles: function(symbol("_ZN15Model_verilator15getCycleCounterEv")?),
+            peek: function(symbol("_ZN15Model_verilator14peekMemoryByteEj7Segment")?),
+            poke: function(symbol("_ZN15Model_verilator14pokeMemoryByteEjj7Segment")?),
+        })
+    }
+}
+
+/// A memory of the chip, as the core numbers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+    /// Program memory, by byte address.
+    Flash = 0,
+    /// The data space: the CPU registers, the I/O registers and SRAM.
+    Data = 1,
+    Eeprom = 2,
+}
+
+/// One model of the chip.
+///
+/// The core keeps state in globals as well as in the model (Verilator's
+/// scopes), so only one model exists at a time: making a second one waits
+/// until the first is dropped.
+pub struct Model {
+    this: This,
+    functions: &'static Functions,
+    _only_one: MutexGuard<'static, ()>,
+}
+
+impl Model {
+    /// A model of an ATmega168P, held in reset until [`Model::reset`].
+    pub fn atmega168p() -> Result<Model, Error> {
+        Model::new("ATmega168P")
+    }
+
+    /// A model of one of the devices the core covers.
+    pub fn new(device: &str) -> Result<Model, Error> {
+        static ONLY_ONE: Mutex<()> = Mutex::new(());
+        let functions = functions()?;
+        // A test that panics while it holds a model leaves nothing broken
+        // behind: the model is dropped with it.
+        let only_one = ONLY_ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let c_device = CString::new(device).map_err(|_| Error::Device(device.to_owned()))?;
+        // The error information model_ctor fills in. Its layout is not
+        // known, only that it is written up to 0x448 bytes in.
+        let mut error = [0u8; 0x800];
+        // SAFETY: model_ctor takes a NUL-terminated name and a buffer.
+        let this = unsafe { (functions.ctor)(c_device.as_ptr(), error.as_mut_ptr()) };
+        if this.is_null() {
+            return Err(Error::Device(device.to_owned()));
+        }
+        Ok(Model { this, functions, _only_one: only_one })
+    }
+
+    /// Reset the chip, as at power-on: the program starts at address 0.
+    pub fn reset(&mut self) {
+        // SAFETY: this is a live model. Reset type 0 is the one that was
+        // tried; it starts the program at 0 with SP at the end of SRAM.
+        unsafe { (self.functions.reset)(self.this, 0) };
+    }
+
+    /// Execute one instruction.
+    pub fn step(&mut self) {
+        // SAFETY: this is a live model.
+        unsafe { (self.functions.step)(self.this, 1) };
+    }
+
+    /// The program counter, as a word address.
+    pub fn pc(&self) -> u32 {
+        // SAFETY: this is a live model.
+        unsafe { (self.functions.pc)(self.this) / 2 }
+    }
+
+    /// The cycle counter. It reads 1 after a reset.
+    pub fn cycles(&self) -> u64 {
+        // SAFETY: this is a live model.
+        unsafe { (self.functions.cycles)(self.this) }
+    }
+
+    /// Read a byte as the debugger does.
+    pub fn peek(&self, space: Space, addr: u32) -> u8 {
+        // SAFETY: this is a live model. An address outside the space
+        // reads as 0.
+        unsafe { (self.functions.peek)(self.this, addr, space as c_int) as u8 }
+    }
+
+    /// Write a byte as the debugger does.
+    pub fn poke(&mut self, space: Space, addr: u32, value: u8) {
+        // SAFETY: this is a live model. A write outside the space is
+        // ignored.
+        unsafe { (self.functions.poke)(self.this, addr, u32::from(value), space as c_int) };
+    }
+
+    /// Write bytes into flash from a byte address.
+    pub fn load_flash(&mut self, addr: u32, bytes: &[u8]) {
+        for (byte_addr, &byte) in (addr..).zip(bytes) {
+            self.poke(Space::Flash, byte_addr, byte);
+        }
+    }
+
+    pub fn sp(&self) -> u16 {
+        u16::from_le_bytes([self.peek(Space::Data, 0x5D), self.peek(Space::Data, 0x5E)])
+    }
+
+    pub fn sreg(&self) -> u8 {
+        self.peek(Space::Data, 0x5F)
+    }
+
+    /// The CPU registers r0 to r31.
+    pub fn registers(&self) -> [u8; 32] {
+        std::array::from_fn(|r| self.peek(Space::Data, r as u32))
+    }
+}
+
+impl Drop for Model {
+    fn drop(&mut self) {
+        // SAFETY: this is a live model, and is not used again.
+        unsafe { (self.functions.dtor)(self.this) };
+    }
+}
+
+#[cfg(test)]
+mod tests;
