@@ -140,7 +140,13 @@ pub enum Activity {
     Blocked,
 }
 
-pub trait Device: Pollable + Any {
+/// Something in the simulation that acts on its own: a chip, or a model of
+/// something on the board.
+///
+/// A device is `Send`, so that a chip, and the state it was in, can move
+/// to another thread: to run simulations side by side, or to start many
+/// from one snapshot.
+pub trait Device: Pollable + Any + Send {
     /// Where an active device (a CPU) is on the timeline. Passive devices
     /// only react to events and return `None`.
     fn local_time(&self) -> Option<Time> {
@@ -786,15 +792,17 @@ mod tests {
     /// A device made from a closure that is called on every poll.
     struct Probe<F>(F);
 
-    impl<F: FnMut(&mut DeviceCx) + 'static> Pollable for Probe<F> {
+    impl<F: FnMut(&mut DeviceCx) + Send + 'static> Pollable for Probe<F> {
         fn poll(&mut self, cx: &mut DeviceCx) {
             (self.0)(cx);
         }
     }
 
-    impl<F: FnMut(&mut DeviceCx) + 'static> Device for Probe<F> {}
+    impl<F: FnMut(&mut DeviceCx) + Send + 'static> Device for Probe<F> {}
 
     type Log<T> = Rc<RefCell<Vec<T>>>;
+    /// A log that devices write to: they are `Send`.
+    type DeviceLog<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
 
     #[test]
     fn a_device_is_polled_at_the_times_it_asks_for() {
@@ -849,12 +857,13 @@ mod tests {
                     }
                 }));
             }
-            let polls: Log<Time> = Rc::default();
+            let polls: DeviceLog<Time> = DeviceLog::default();
             let log = polls.clone();
-            let watcher = sim.add(Probe(move |cx: &mut DeviceCx| log.borrow_mut().push(cx.time)));
+            let watcher =
+                sim.add(Probe(move |cx: &mut DeviceCx| log.lock().unwrap().push(cx.time)));
             sim.watch(net, watcher.device());
             sim.run_until(Time::from_us(20)).unwrap();
-            assert_eq!(*polls.borrow(), [Time::ZERO], "order {order:?}");
+            assert_eq!(*polls.lock().unwrap(), [Time::ZERO], "order {order:?}");
             assert_eq!(sim.nets().history(net), [(Time::ZERO, Level::Low)]);
         }
     }
@@ -936,7 +945,7 @@ mod tests {
         let mut sim = Sim::new();
         let nets = ["A", "B"].map(|name| sim.add_net(name));
         let drivers = nets.map(|net| sim.add_driver(net));
-        let log: Log<(Time, usize, Level)> = Rc::default();
+        let log: DeviceLog<(Time, usize, Level)> = DeviceLog::default();
         for me in order {
             let (theirs, log) = (nets[1 - me], log.clone());
             let mut driven = false;
@@ -945,7 +954,7 @@ mod tests {
                     cx.wake_at(Time::from_us(10));
                     return;
                 }
-                log.borrow_mut().push((cx.time, me, cx.nets.level(theirs)));
+                log.lock().unwrap().push((cx.time, me, cx.nets.level(theirs)));
                 if !driven {
                     driven = true;
                     cx.drive(drivers[me], Drive::High);
@@ -954,7 +963,7 @@ mod tests {
             sim.watch(theirs, id.device());
         }
         sim.run_until(Time::from_us(20)).unwrap();
-        let mut log = log.borrow().clone();
+        let mut log = log.lock().unwrap().clone();
         log.sort_by_key(|&(time, me, level)| (time, level == Level::High, me));
         log
     }

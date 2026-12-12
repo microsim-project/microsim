@@ -16,6 +16,7 @@
 //! - A core that is asleep, or going round a loop that changes nothing,
 //!   is blocked: time can skip ahead to whatever wakes it.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
@@ -137,22 +138,39 @@ pub struct Chip {
     /// The instruction being executed accessed a peripheral, so what the
     /// simulation has pending may have changed.
     touched_io: bool,
+    /// What the peripherals share. See [`BusCx::shared`].
+    shared: Box<dyn Any + Send>,
     /// Kept between uses to avoid allocating.
     effects: Vec<Effect>,
     watch: Vec<NetId>,
 }
 
 impl Chip {
-    /// Peripherals, counting a clock that starts at `hz`.
+    /// Peripherals, counting a clock that starts at `hz`, and sharing
+    /// nothing.
     pub fn new(io: Io, hz: u64) -> Chip {
         Chip {
             io,
             clock: Clock::new(hz),
             instruction_start: 0,
             touched_io: false,
+            shared: Box::new(()),
             effects: Vec::new(),
             watch: Vec::new(),
         }
+    }
+
+    /// Have the peripherals share `state`, reached through
+    /// [`BusCx::shared`].
+    pub fn with_shared(mut self, state: Box<dyn Any + Send>) -> Chip {
+        self.shared = state;
+        self
+    }
+
+    /// What the peripherals share, to look at from outside. Panics if it
+    /// is not a `T`.
+    pub fn shared<T: Any>(&self) -> &T {
+        self.shared.downcast_ref().expect("the chip's peripherals share a value of this type")
     }
 
     pub fn clock(&self) -> &Clock {
@@ -171,7 +189,8 @@ impl Chip {
         let mut effects = std::mem::take(&mut self.effects);
         let mut watch = std::mem::take(&mut self.watch);
         let (result, frequency) = {
-            let mut cx = BusCx::new(cycle, sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(cycle, sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut *self.shared);
             let result = act(&mut self.io, &mut cx);
             let frequency = cx.take_frequency();
             self.io.poll_all(&mut cx, &mut watch);
@@ -209,7 +228,8 @@ impl Pollable for Chip {
     fn poll(&mut self, cx: &mut DeviceCx) {
         let cycle = self.clock.edge_at_or_after(cx.time);
         let mut watch = std::mem::take(&mut self.watch);
-        let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects);
+        let mut bus =
+            BusCx::new(cycle, cx.nets, &self.clock, cx.effects).with_shared(&mut *self.shared);
         self.io.poll_all(&mut bus, &mut watch);
         assert!(bus.take_frequency().is_none(), "only a register write changes the clock");
         for net in watch.drain(..) {
@@ -282,7 +302,7 @@ pub enum Step {
 }
 
 /// A CPU core, as a [`Machine`] needs it.
-pub trait Core: Sized + 'static {
+pub trait Core: Sized + Send + 'static {
     /// The memory the core reaches without going through the peripherals.
     type Memory: Memory;
     /// What it takes to build the chip.
@@ -317,7 +337,7 @@ pub trait Core: Sized + 'static {
 }
 
 /// The memory a core reaches directly.
-pub trait Memory: 'static {
+pub trait Memory: Send + 'static {
     /// Put firmware into memory.
     fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError>;
 

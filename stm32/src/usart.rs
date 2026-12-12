@@ -72,7 +72,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Fault, Finding};
 
-use crate::clocks::Clocks;
+use crate::Shared;
 use crate::gate::Gate;
 use crate::{Context, Description, PeripheralDescription};
 
@@ -167,7 +167,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let tx = cx.sim.add_driver(tx_signal);
     let rx = cx.signal(leak(format!("{name}_RX")));
     let &[irq] = description.interrupts else { panic!("a USART has one interrupt") };
-    let regs = Regs::new(description.base, full, cx.gate(name), cx.clocks.clone(), irq, tx, rx);
+    let regs = Regs::new(description.base, full, cx.gate(name), irq, tx, rx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -224,7 +224,7 @@ async fn receive(cx: &Cx<Regs>) {
             cx.changed(rx).await;
         };
         let (epoch, div, pclk) =
-            cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.clocks.apb_divider()));
+            cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.apb_divider));
         let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16 * pclk;
         // A floating line reads as low, but on hardware it would be noise.
         let level_at = |cycle: u64| {
@@ -305,7 +305,9 @@ pub struct Regs {
     /// The full feature set, rather than the basic one.
     full: bool,
     gate: Gate,
-    clocks: Clocks,
+    /// HCLK cycles per PCLK cycle, read from the clock tree when UE is set.
+    /// The clock tree keeps it while UE is.
+    apb_divider: u64,
     irq: u32,
     tx: DriverId,
     rx: NetId,
@@ -340,20 +342,12 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(
-        base: u32,
-        full: bool,
-        gate: Gate,
-        clocks: Clocks,
-        irq: u32,
-        tx: DriverId,
-        rx: NetId,
-    ) -> Self {
+    fn new(base: u32, full: bool, gate: Gate, irq: u32, tx: DriverId, rx: NetId) -> Self {
         Regs {
             base,
             full,
             gate,
-            clocks,
+            apb_divider: 1,
             irq,
             tx,
             rx,
@@ -416,7 +410,7 @@ impl Regs {
 
     /// HCLK cycles per bit.
     fn bit_cycles(&self) -> u64 {
-        self.kernel_cycles() * self.clocks.apb_divider()
+        self.kernel_cycles() * self.apb_divider
     }
 
     // ---- what the transmitter and receiver do ----
@@ -538,7 +532,9 @@ impl Regs {
             self.reset_flags();
         }
         if (old ^ value) & UE != 0 {
-            self.clocks.hold_pclk(value & UE != 0);
+            let clocks = &mut cx.shared::<Shared>().clocks;
+            clocks.hold_pclk(value & UE != 0);
+            self.apb_divider = clocks.apb_divider();
         }
         Ok(())
     }
@@ -551,8 +547,8 @@ impl Regs {
         Ok(())
     }
 
-    fn check_access(&self, size: Size) -> Result<(), Fault> {
-        if !self.gate.is_on() {
+    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+        if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled { what: "a USART with its clock disabled in RCC" });
         }
         if size != Size::Word {
@@ -583,8 +579,8 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        self.check_access(size)?;
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.check_access(size, cx)?;
         Ok(match addr - self.base {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -603,7 +599,7 @@ impl Registers for Regs {
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.check_access(size)?;
+        self.check_access(size, cx)?;
         match addr - self.base {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => {

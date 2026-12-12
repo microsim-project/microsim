@@ -231,8 +231,8 @@ impl Port {
         }
     }
 
-    fn check_clock(&self) -> Result<(), Fault> {
-        if self.gate.is_on() {
+    fn check_clock(&self, cx: &mut BusCx) -> Result<(), Fault> {
+        if self.gate.is_on(cx) {
             Ok(())
         } else {
             Err(Fault::Unmodelled { what: "a GPIO port with its clock disabled in RCC_IOPENR" })
@@ -313,14 +313,14 @@ impl Port {
 /// Byte, halfword and word accesses all work, on any register.
 impl MemoryMapped for Port {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.check_clock()?;
+        self.check_clock(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
         Ok(self.register(offset & !3, cx)? >> shift & size_mask(size))
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.check_clock()?;
+        self.check_clock(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
         self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
@@ -347,7 +347,7 @@ mod tests {
     use microsim_core::sim::{Clock, Effect, Sim};
 
     use super::*;
-    use crate::{Family, GateDescription, Kind};
+    use crate::{Family, GateDescription, Kind, Shared};
 
     const BASE: u32 = 0x5000_0000;
 
@@ -362,6 +362,7 @@ mod tests {
         sim: Sim,
         port: Port,
         clock: Clock,
+        shared: Shared,
         gate: Gate,
         cycle: u64,
     }
@@ -377,13 +378,15 @@ mod tests {
         let mut cx = Context::new(&mut sim, &mut builder, &gates);
         let gate = cx.gate(name);
         let port = Port::new(&description, ROUTES, &mut cx);
-        Bench { sim, port, clock: Clock::new(1_000_000), gate, cycle: 1 }
+        let shared = cx.shared;
+        Bench { sim, port, clock: Clock::new(1_000_000), shared, gate, cycle: 1 }
     }
 
     impl Bench {
         fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
             let mut effects = vec![];
-            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
             let result = self.port.write(BASE + offset, size, value, &mut cx);
             self.sim.apply(&mut effects);
             self.cycle += 1;
@@ -392,7 +395,8 @@ mod tests {
 
         fn read(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
             let mut effects = vec![];
-            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
             self.port.read(BASE + offset, size, &mut cx)
         }
 
@@ -403,7 +407,8 @@ mod tests {
         /// Poll the port, as the chip does when a watched net changes.
         fn poll(&mut self) {
             let mut effects = vec![];
-            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
             self.port.poll(&mut cx);
             self.sim.apply(&mut effects);
             self.cycle += 1;
@@ -525,7 +530,8 @@ mod tests {
         b.write(reg::MODER, Size::Word, moder & !(3 << 6) & !(3 << 8)).unwrap(); // PB3, PB4 in
         let read_idr = |b: &mut Bench| {
             let mut effects = vec![];
-            let mut cx = BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects);
+            let mut cx = BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects)
+                .with_shared(&mut b.shared);
             b.port.read(BASE + reg::IDR, Size::Word, &mut cx).unwrap();
             effects
         };
@@ -599,7 +605,7 @@ mod tests {
     #[test]
     fn a_port_without_its_clock_refuses_accesses() {
         let mut b = bench('B');
-        b.gate.set(false);
+        b.shared.gates.set(b.gate, false);
         assert!(matches!(b.read(reg::IDR, Size::Word), Err(Fault::Unmodelled { .. })));
         assert!(matches!(b.write(reg::ODR, Size::Word, 1), Err(Fault::Unmodelled { .. })));
     }

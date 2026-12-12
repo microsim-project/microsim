@@ -26,7 +26,7 @@
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
-use crate::clocks::Clocks;
+use crate::Shared;
 use crate::gate::Gate;
 use crate::{Context, Description, PeripheralDescription};
 
@@ -114,7 +114,6 @@ struct Enable {
 
 pub struct Rcc {
     base: u32,
-    clocks: Clocks,
     /// The bits software sets; HSION always reads 1.
     cr: u32,
     /// HPRE and PPRE; SW is always HSISYS.
@@ -124,7 +123,7 @@ pub struct Rcc {
 }
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let rcc = Rcc::new(description.base, cx.clocks.clone(), enables(chip, cx));
+    let rcc = Rcc::new(description.base, cx.shared.clocks.hclk(), enables(chip, cx));
     let last = description.base + description.size - 1;
     cx.builder.peripheral(description.name, description.base, last, rcc);
 }
@@ -164,13 +163,10 @@ pub(crate) fn lanes(offset: u32, size: Size) -> (u32, u32) {
 }
 
 impl Rcc {
-    fn new(base: u32, clocks: Clocks, enables: Vec<Enable>) -> Self {
-        let rcc = Rcc { base, clocks, cr: CR_RESET & !HSIRDY, cfgr: 0, ccipr: 0, enables };
-        assert_eq!(
-            hclk(rcc.cr, rcc.cfgr),
-            Ok(rcc.clocks.hclk()),
-            "the chip starts at the reset clock"
-        );
+    /// RCC as after reset, with the chip's clock at `reset_hz`.
+    fn new(base: u32, reset_hz: u64, enables: Vec<Enable>) -> Self {
+        let rcc = Rcc { base, cr: CR_RESET & !HSIRDY, cfgr: 0, ccipr: 0, enables };
+        assert_eq!(hclk(rcc.cr, rcc.cfgr), Ok(reset_hz), "the chip starts at the reset clock");
         rcc
     }
 
@@ -222,11 +218,12 @@ impl Rcc {
     /// refuse them and change nothing.
     fn switch(&mut self, cr: u32, cfgr: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let hz = hclk(cr, cfgr)?;
-        let old_divider = self.clocks.apb_divider();
-        self.clocks.set_apb_divider(ppre(cfgr))?;
-        if hz != self.clocks.hclk() {
-            if let Err(fault) = self.clocks.set_hclk(hz) {
-                self.clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
+        let clocks = &mut cx.shared::<Shared>().clocks;
+        let old_divider = clocks.apb_divider();
+        clocks.set_apb_divider(ppre(cfgr))?;
+        if hz != clocks.hclk() {
+            if let Err(fault) = clocks.set_hclk(hz) {
+                clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
                 return Err(fault);
             }
             cx.set_frequency(cx.cycle, hz);
@@ -256,7 +253,13 @@ impl Rcc {
         Ok(())
     }
 
-    fn write_enable(&mut self, register: u32, mask: u32, value: u32) -> Result<(), Fault> {
+    fn write_enable(
+        &mut self,
+        register: u32,
+        mask: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
         let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == register) else {
             return Err(Fault::Unmodelled { what: "this RCC register" });
         };
@@ -276,8 +279,9 @@ impl Rcc {
                 return Err(Fault::Unmodelled { what: "stopping the flash memory's clock" });
             }
         }
-        for (bit, _, gate) in &enable.gates {
-            gate.set(new >> bit & 1 != 0);
+        let gates = &mut cx.shared::<Shared>().gates;
+        for &(bit, _, gate) in &enable.gates {
+            gates.set(gate, new >> bit & 1 != 0);
         }
         enable.value = new;
         Ok(())
@@ -318,7 +322,7 @@ impl MemoryMapped for Rcc {
                     _ => self.write_ccipr(new),
                 }
             }
-            _ => self.write_enable(register, mask, value),
+            _ => self.write_enable(register, mask, value, cx),
         }
     }
 }
@@ -341,7 +345,7 @@ mod tests {
         sim: Sim,
         rcc: Rcc,
         clock: Clock,
-        clocks: Clocks,
+        shared: Shared,
         gates: Vec<(&'static str, Gate)>,
         /// The frequency the last write asked the chip's clock to change to.
         switched: Option<u64>,
@@ -353,28 +357,30 @@ mod tests {
         let cx = Context::new(&mut sim, &mut builder, STM32C031.gates);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
-        let clocks = cx.clocks.clone();
-        let rcc = Rcc::new(0x4002_1000, clocks.clone(), enables(&STM32C031, &cx));
-        Bench { sim, rcc, clock: Clock::new(12_000_000), clocks, gates, switched: None }
+        let rcc = Rcc::new(0x4002_1000, 12_000_000, enables(&STM32C031, &cx));
+        let shared = cx.shared;
+        Bench { sim, rcc, clock: Clock::new(12_000_000), shared, gates, switched: None }
     }
 
     impl Bench {
         fn read(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
             let mut effects = vec![];
-            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
             self.rcc.read(self.rcc.base + offset, size, &mut cx)
         }
 
         fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
             let mut effects = vec![];
-            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
             let result = self.rcc.write(self.rcc.base + offset, size, value, &mut cx);
             self.switched = cx.take_frequency().map(|(_, hz)| hz);
             result
         }
 
         fn gate(&self, name: &str) -> bool {
-            self.gates.iter().find(|(n, _)| *n == name).unwrap().1.is_on()
+            self.shared.gates.is_on(self.gates.iter().find(|(n, _)| *n == name).unwrap().1)
         }
     }
 
@@ -433,7 +439,8 @@ mod tests {
         let mut b = bench();
         assert!(b.write(0x38, Size::Word, 1 << 0).is_err(), "DMA1EN, but FLASHEN cleared");
         let ahbenr = b.rcc.enables.iter().find(|enable| enable.offset == 0x38).unwrap();
-        assert!(ahbenr.gates.iter().all(|(_, name, gate)| gate.is_on() == (*name == "FLASH")));
+        let on = |gate| b.shared.gates.is_on(gate);
+        assert!(ahbenr.gates.iter().all(|&(_, name, gate)| on(gate) == (name == "FLASH")));
         assert_eq!(b.read(0x38, Size::Word), Ok(0x0000_0100));
     }
 
@@ -443,7 +450,7 @@ mod tests {
     fn hsidiv_sets_the_chip_clock() {
         let mut b = bench();
         b.write(CR, Size::Word, 0x0000_0940).unwrap(); // HSIDIV = 2
-        assert_eq!((b.switched, b.clocks.hclk()), (Some(24_000_000), 24_000_000));
+        assert_eq!((b.switched, b.shared.clocks.hclk()), (Some(24_000_000), 24_000_000));
         assert_eq!(b.read(CR, Size::Word), Ok(0x0000_0D40), "HSION and HSIRDY stay set");
         b.write(CR, Size::Word, 0x0000_3940).unwrap(); // HSIDIV = 128
         assert_eq!(b.switched, Some(375_000));
@@ -456,18 +463,18 @@ mod tests {
     #[test]
     fn the_prescalers_divide_hclk_and_pclk() {
         let mut b = bench();
-        b.clocks.set_flash_latency(1).unwrap();
+        b.shared.clocks.set_flash_latency(1).unwrap();
         b.write(CR, Size::Word, 0x0000_0140).unwrap(); // HSIDIV = 1: 48 MHz
         for (hpre, divider) in
             [(0b0111, 1), (0b1000, 2), (0b1001, 4), (0b1011, 16), (0b1100, 64), (0b1111, 512)]
         {
             b.write(CFGR, Size::Word, hpre << 8).unwrap();
-            assert_eq!(b.clocks.hclk(), 48_000_000 / divider, "HPRE {hpre:#06b}");
+            assert_eq!(b.shared.clocks.hclk(), 48_000_000 / divider, "HPRE {hpre:#06b}");
         }
         b.write(CFGR, Size::Word, 0).unwrap();
         for (ppre, divider) in [(0b011, 1), (0b100, 2), (0b101, 4), (0b110, 8), (0b111, 16)] {
             b.write(CFGR, Size::Word, ppre << 12).unwrap();
-            assert_eq!(b.clocks.apb_divider(), divider, "PPRE {ppre:#05b}");
+            assert_eq!(b.shared.clocks.apb_divider(), divider, "PPRE {ppre:#05b}");
             assert_eq!(b.switched, None, "PCLK is not the chip's clock");
         }
         assert_eq!(b.read(CFGR, Size::Word), Ok(0b111 << 12));
@@ -483,7 +490,7 @@ mod tests {
             (None, Ok(0x0000_1540)),
             "nothing changed"
         );
-        b.clocks.set_flash_latency(1).unwrap();
+        b.shared.clocks.set_flash_latency(1).unwrap();
         b.write(CR, Size::Word, 0x0000_0140).unwrap();
         assert_eq!(b.switched, Some(48_000_000));
     }
@@ -493,17 +500,23 @@ mod tests {
     #[test]
     fn a_refused_switch_changes_nothing() {
         let mut b = bench();
-        b.clocks.hold_pclk(true);
+        b.shared.clocks.hold_pclk(true);
         assert!(b.write(CFGR, Size::Word, 0b100 << 12 | 0b1000 << 8).is_err());
-        assert_eq!((b.clocks.hclk(), b.clocks.apb_divider(), b.switched), (12_000_000, 1, None));
-        b.clocks.hold_pclk(false);
+        assert_eq!(
+            (b.shared.clocks.hclk(), b.shared.clocks.apb_divider(), b.switched),
+            (12_000_000, 1, None)
+        );
+        b.shared.clocks.hold_pclk(false);
         // HSI48 / 1 / 2: 24 MHz, which needs no wait state.
-        b.clocks.set_flash_latency(1).unwrap();
+        b.shared.clocks.set_flash_latency(1).unwrap();
         b.write(CR, Size::Word, 0x0000_0140).unwrap();
         b.write(CFGR, Size::Word, 0b1000 << 8).unwrap();
-        b.clocks.set_flash_latency(0).unwrap();
+        b.shared.clocks.set_flash_latency(0).unwrap();
         assert!(b.write(CFGR, Size::Word, 0b100 << 12).is_err(), "48 MHz with no wait state");
-        assert_eq!((b.clocks.hclk(), b.clocks.apb_divider(), b.switched), (24_000_000, 1, None));
+        assert_eq!(
+            (b.shared.clocks.hclk(), b.shared.clocks.apb_divider(), b.switched),
+            (24_000_000, 1, None)
+        );
         assert_eq!(b.read(CFGR, Size::Word), Ok(0b1000 << 8));
     }
 

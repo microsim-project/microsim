@@ -26,6 +26,8 @@ pub struct BusCx<'a> {
     pub nets: &'a Nets,
     pub clock: &'a Clock,
     pub effects: &'a mut Vec<Effect>,
+    /// What the chip's peripherals share. See [`BusCx::shared`].
+    shared: Option<&'a mut (dyn Any + Send)>,
     wake: Option<u64>,
     watch: Vec<NetId>,
     frequency: Option<(u64, u64)>,
@@ -33,7 +35,34 @@ pub struct BusCx<'a> {
 
 impl<'a> BusCx<'a> {
     pub fn new(cycle: u64, nets: &'a Nets, clock: &'a Clock, effects: &'a mut Vec<Effect>) -> Self {
-        BusCx { cycle, nets, clock, effects, wake: None, watch: Vec::new(), frequency: None }
+        BusCx {
+            cycle,
+            nets,
+            clock,
+            effects,
+            shared: None,
+            wake: None,
+            watch: Vec::new(),
+            frequency: None,
+        }
+    }
+
+    /// Lend the peripherals what they share.
+    pub fn with_shared(mut self, shared: &'a mut (dyn Any + Send)) -> Self {
+        self.shared = Some(shared);
+        self
+    }
+
+    /// What the chip's peripherals share, such as a clock tree that one
+    /// sets and others run on. The chip owns it, so that nothing is shared
+    /// behind its back.
+    ///
+    /// Panics if the chip shares nothing of type `T`.
+    pub fn shared<T: Any>(&mut self) -> &mut T {
+        self.shared
+            .as_deref_mut()
+            .and_then(|shared| shared.downcast_mut())
+            .expect("the chip shares state of this type with its peripherals")
     }
 
     /// Change the frequency of the chip's clock, as a clock controller does
@@ -125,7 +154,7 @@ pub trait MemoryMapped {
     }
 }
 
-pub trait Peripheral: MemoryMapped + Any {
+pub trait Peripheral: MemoryMapped + Any + Send {
     /// Do whatever is due at `cx.cycle`, and say through `cx` what to be
     /// polled for next. Called after every access to the registers, and
     /// when something asked for has happened. Being polled for no reason

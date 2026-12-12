@@ -9,6 +9,7 @@
 //! Running the chip in a simulation is [`microsim_core::chip`]'s part, the
 //! same for every core.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 
 use microsim_core::Fault;
@@ -174,6 +175,7 @@ pub struct Builder {
     peripherals: Peripherals,
     map: AddressMap,
     pins: BTreeMap<String, NetId>,
+    shared: Box<dyn Any + Send>,
 }
 
 impl Builder {
@@ -186,7 +188,16 @@ impl Builder {
             peripherals: Peripherals::new(),
             map: AddressMap::new(),
             pins: BTreeMap::new(),
+            shared: Box::new(()),
         }
+    }
+
+    /// Have the peripherals share `state`. See [`BusCx::shared`].
+    ///
+    /// [`BusCx::shared`]: microsim_core::peripheral::BusCx::shared
+    pub fn shared(&mut self, state: impl Any + Send) -> &mut Self {
+        self.shared = Box::new(state);
+        self
     }
 
     /// The frequency of the chip's clock after reset.
@@ -258,7 +269,8 @@ impl Core for Cpu {
             builder.mem.peek(0, Size::Word).is_some() && builder.mem.peek(4, Size::Word).is_some(),
             "a Cortex-M0+ chip needs memory at address 0 for its vector table"
         );
-        let chip = Chip::new(Io::new(builder.peripherals, builder.map), builder.hz);
+        let io = Io::new(builder.peripherals, builder.map);
+        let chip = Chip::new(io, builder.hz).with_shared(builder.shared);
         Machine::new(Cpu::new(builder.config), builder.mem, chip, builder.pins)
     }
 

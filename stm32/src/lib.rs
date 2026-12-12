@@ -31,7 +31,23 @@ pub mod rcc;
 pub mod usart;
 
 use clocks::Clocks;
-use gate::Gate;
+use gate::{Gate, Gates};
+
+/// What an STM32's peripherals share, owned by the chip and reached
+/// through [`BusCx::shared`]: the clock tree, and the clock gates that RCC
+/// opens and closes.
+#[derive(Clone, Debug)]
+pub struct Shared {
+    pub clocks: Clocks,
+    pub gates: Gates,
+}
+
+impl Shared {
+    /// The clock tree as after reset, with HCLK at `hclk`, and no gates.
+    pub fn new(hclk: u64) -> Shared {
+        Shared { clocks: Clocks::new(hclk), gates: Gates::default() }
+    }
+}
 
 /// A chip: what a model of it is built from.
 pub struct Description {
@@ -109,12 +125,13 @@ pub enum Family {
 }
 
 /// What a model's constructor gets: the simulation, for nets, the chip
-/// being built, the clock tree and gates, and the nets of peripheral
-/// signals.
+/// being built, what its peripherals will share, and the nets of
+/// peripheral signals.
 pub struct Context<'a> {
     pub sim: &'a mut Sim,
     pub builder: &'a mut Builder,
-    pub clocks: Clocks,
+    /// What the chip's peripherals will share, as after reset.
+    pub shared: Shared,
     gates: HashMap<&'static str, Gate>,
     signals: HashMap<&'static str, NetId>,
 }
@@ -123,18 +140,16 @@ impl<'a> Context<'a> {
     /// A context with the gates of `gates`, each in its reset state, and
     /// the clock tree as after reset, with HCLK at the builder's frequency.
     pub fn new(sim: &'a mut Sim, builder: &'a mut Builder, gates: &[GateDescription]) -> Self {
-        let gates = gates
-            .iter()
-            .map(|gate| (gate.peripheral, if gate.reset { Gate::always_on() } else { Gate::off() }))
-            .collect();
-        let clocks = Clocks::new(builder.hz());
-        Context { sim, builder, clocks, gates, signals: HashMap::new() }
+        let mut shared = Shared::new(builder.hz());
+        let gates =
+            gates.iter().map(|gate| (gate.peripheral, shared.gates.add(gate.reset))).collect();
+        Context { sim, builder, shared, gates, signals: HashMap::new() }
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
     /// clocked.
     pub fn gate(&self, name: &str) -> Gate {
-        self.gates.get(name).cloned().unwrap_or_else(Gate::always_on)
+        self.gates.get(name).copied().unwrap_or(Gate::ALWAYS_ON)
     }
 
     /// The net of a peripheral signal, such as `"USART2_TX"`, between the
@@ -197,6 +212,8 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
             }
         }
     }
+    let shared = cx.shared;
+    builder.shared(shared);
     builder
 }
 
@@ -235,6 +252,14 @@ mod tests {
         mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
         mcu.cpu.r[0] = addr;
         mcu.step()
+    }
+
+    /// A chip can move to another thread. This test fails to compile if
+    /// not.
+    #[test]
+    fn the_chip_is_send() {
+        fn send<T: Send>() {}
+        send::<Mcu>();
     }
 
     #[test]

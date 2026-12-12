@@ -28,20 +28,21 @@
 //! are at the start of the instant, and what it drives is applied when
 //! everything at that instant has run.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use super::{BusCx, MemoryMapped, Peripheral, Size};
 use crate::fault::Fault;
 use crate::finding::Finding;
+use crate::sim::Clock;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::{Clock, Effect, Loan};
 
 /// The register side of an async peripheral.
-pub trait Registers: 'static {
+pub trait Registers: Send + 'static {
     /// Read a register during `cx.cycle`. The value is zero-extended.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault>;
 
@@ -59,47 +60,109 @@ pub trait Registers: 'static {
     fn acknowledge(&mut self, _vector: u32) {}
 }
 
-/// What the peripheral and its `async` function share.
+/// What the peripheral shares with its `async` function.
 struct Shared<R> {
-    regs: RefCell<R>,
+    regs: R,
     /// How often a register has been written.
-    writes: Cell<u64>,
-    /// The cycle being processed, and the world, while the function runs.
-    cycle: Cell<u64>,
-    nets: Loan<Nets>,
-    clock: Loan<Clock>,
-    /// What the function asked for in the current run.
-    effects: RefCell<Vec<Effect>>,
-    wake: Cell<Option<u64>>,
-    watch: RefCell<Vec<NetId>>,
+    writes: u64,
 }
 
-const OUTSIDE: &str = "a peripheral's context only works while its function runs";
+/// What a peripheral lends its function while it runs: its [`Shared`],
+/// and the [`BusCx`] of the poll, each with the peripheral's id.
+///
+/// The function's future is stored away between polls and outlives every
+/// borrow, so it cannot hold these. Its [`Cx`] holds only the id, and finds
+/// them here, the way a [`crate::sim::Loan`] lends a reference. A use that
+/// hands out a mutable reference takes its part out while it lasts, so a
+/// second one cannot alias it.
+type Lent = Cell<Option<(u64, *mut ())>>;
+
+thread_local! {
+    static SHARED: Lent = const { Cell::new(None) };
+    static BUS: Lent = const { Cell::new(None) };
+}
+
+/// Puts back what was lent before, also when the code in between panics.
+struct Restore(&'static std::thread::LocalKey<Lent>, Option<(u64, *mut ())>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        self.0.set(self.1);
+    }
+}
+
+const OUTSIDE: &str = "a peripheral's context only works while its function runs, \
+                       and not while it is already in use";
 
 /// An async peripheral's handle to its registers, its chip and the nets.
 pub struct Cx<R> {
-    shared: Rc<Shared<R>>,
+    /// The [`Async`] this belongs to.
+    id: u64,
+    _regs: PhantomData<fn() -> R>,
 }
 
 impl<R> Cx<R> {
+    /// The pointer lent in `part`, taken out of it until the returned
+    /// guard drops. Panics outside a poll, inside another use, and for
+    /// another peripheral's.
+    fn take(&self, part: &'static std::thread::LocalKey<Lent>) -> (*mut (), Restore) {
+        let lent = part.take();
+        let restore = Restore(part, lent);
+        let (id, pointer) = lent.expect(OUTSIDE);
+        assert_eq!(id, self.id, "a peripheral's context only works in its own function");
+        (pointer, restore)
+    }
+
+    // SAFETY, for the three functions below: `Async::poll` lends the
+    // pointers, derived from its `&mut self.shared` and its `&mut BusCx`,
+    // for the duration of its future's poll, and takes them back before it
+    // returns or unwinds. It does not touch either while it lends them. The
+    // id says they are this `Cx`'s peripheral's, so `Shared<R>` is the type
+    // behind the first. The closures must accept references of any
+    // lifetime, so they cannot keep them or anything borrowed from them, and
+    // their result's type is chosen before those lifetimes exist.
+
+    /// Use the peripheral's [`Shared`].
+    fn with_shared<T>(&self, use_it: impl FnOnce(&mut Shared<R>) -> T) -> T {
+        let (pointer, _restore) = self.take(&SHARED);
+        // SAFETY: see above. The pointer is out of `SHARED` until
+        // `_restore` drops, so this is the only reference to it.
+        use_it(unsafe { &mut *pointer.cast::<Shared<R>>() })
+    }
+
+    /// Use the [`BusCx`]. Only for code that does not run the caller's.
+    fn with_bus<T>(&self, use_it: impl for<'b> FnOnce(&mut BusCx<'b>) -> T) -> T {
+        let (pointer, _restore) = self.take(&BUS);
+        // SAFETY: see above. The pointer is out of `BUS` until `_restore`
+        // drops, so this is the only reference to the `BusCx`.
+        use_it(unsafe { &mut *pointer.cast::<BusCx<'_>>() })
+    }
+
     /// Use the registers. The borrow ends with the closure, so it cannot
-    /// be held across an `await`. Do not call this again inside the
+    /// be held across an `await`. Do not use them again inside the
     /// closure.
     pub fn regs<T>(&self, access: impl FnOnce(&mut R) -> T) -> T {
-        access(&mut self.shared.regs.borrow_mut())
+        self.with_shared(|shared| access(&mut shared.regs))
     }
 
     /// The cycle of the chip's clock being processed.
     pub fn now(&self) -> u64 {
-        self.nets(|_, _| self.shared.cycle.get())
+        self.with_bus(|bus| bus.cycle)
     }
 
     /// Look at the nets, with the chip's clock to tell when its cycles
     /// were.
     pub fn nets<T>(&self, read: impl FnOnce(&Nets, &Clock) -> T) -> T {
-        self.shared
-            .nets
-            .with(OUTSIDE, |nets| self.shared.clock.with(OUTSIDE, |clock| read(nets, clock)))
+        let (pointer, restore) = self.take(&BUS);
+        // SAFETY: see above `with_shared`. Only the references to the nets
+        // and the clock are copied out, so no reference to the `BusCx` is
+        // left once it is lent again, before `read` runs.
+        let (nets, clock) = {
+            let bus = unsafe { &*pointer.cast::<BusCx<'_>>() };
+            (bus.nets, bus.clock)
+        };
+        drop(restore);
+        read(nets, clock)
     }
 
     pub fn level(&self, net: NetId) -> Level {
@@ -109,17 +172,16 @@ impl<R> Cx<R> {
     /// Change a driver at the cycle being processed. Nothing sees the
     /// change before the next wait.
     pub fn drive(&self, driver: DriverId, drive: Drive) {
-        let time = self.nets(|_, clock| clock.time_of_edge(self.shared.cycle.get()));
-        self.shared.effects.borrow_mut().push(Effect::Drive { driver, drive, time });
+        self.with_bus(|bus| bus.drive(driver, drive));
     }
 
     /// Report something probably wrong. See [`crate::finding`].
     pub fn report(&self, finding: Finding) {
-        self.shared.effects.borrow_mut().push(Effect::Finding(finding));
+        self.with_bus(|bus| bus.report(finding));
     }
 
     fn wait(&self, on: On) -> Wait<'_, R> {
-        Wait { shared: &self.shared, on }
+        Wait { cx: self, on }
     }
 
     /// Wait until the given cycle. Returns at once if it has passed.
@@ -141,7 +203,7 @@ impl<R> Cx<R> {
     /// this call. Which one and what value is for the registers to
     /// remember.
     pub fn written(&self) -> Wait<'_, R> {
-        self.wait(On::Written(self.shared.writes.get()))
+        self.wait(On::Written(self.with_shared(|shared| shared.writes)))
     }
 }
 
@@ -155,7 +217,7 @@ enum On {
 
 /// A wait for one thing. Created by the methods of [`Cx`].
 pub struct Wait<'a, R> {
-    shared: &'a Shared<R>,
+    cx: &'a Cx<R>,
     on: On,
 }
 
@@ -163,73 +225,65 @@ impl<R> Future for Wait<'_, R> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        let shared = self.shared;
         let done = match self.on {
-            On::Cycle(cycle) => shared.nets.with(OUTSIDE, |_| shared.cycle.get() >= cycle),
-            On::Net(net, seen) => shared.nets.with(OUTSIDE, |nets| nets.changes(net) != seen),
-            On::Written(seen) => shared.writes.get() != seen,
-        };
-        if done {
-            return Poll::Ready(());
-        }
-        match self.on {
-            On::Cycle(cycle) => {
-                shared
-                    .wake
-                    .set(Some(shared.wake.get().map_or(cycle, |earlier| earlier.min(cycle))));
-            }
-            On::Net(net, _) => shared.watch.borrow_mut().push(net),
+            On::Cycle(cycle) => self.cx.with_bus(|bus| {
+                if bus.cycle < cycle {
+                    bus.wake_at(cycle);
+                }
+                bus.cycle >= cycle
+            }),
+            On::Net(net, seen) => self.cx.with_bus(|bus| {
+                let changed = bus.nets.changes(net) != seen;
+                if !changed {
+                    bus.watch(net);
+                }
+                changed
+            }),
             // The chip polls after every write anyway.
-            On::Written(_) => {}
-        }
-        Poll::Pending
+            On::Written(seen) => self.cx.with_shared(|shared| shared.writes != seen),
+        };
+        if done { Poll::Ready(()) } else { Poll::Pending }
     }
 }
+
+/// The ids of async peripherals.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// An async peripheral: registers of type `R`, and the function that runs
 /// alongside them.
 pub struct Async<R> {
-    shared: Rc<Shared<R>>,
+    id: u64,
+    shared: Shared<R>,
     /// `None` once the function has returned.
-    behaviour: Option<Pin<Box<dyn Future<Output = ()>>>>,
+    behaviour: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
 impl<R: Registers> Async<R> {
-    pub fn new<F: Future<Output = ()> + 'static>(
+    pub fn new<F: Future<Output = ()> + Send + 'static>(
         regs: R,
         behaviour: impl FnOnce(Cx<R>) -> F,
     ) -> Self {
-        let shared = Rc::new(Shared {
-            regs: RefCell::new(regs),
-            writes: Cell::new(0),
-            cycle: Cell::new(0),
-            nets: Loan::default(),
-            clock: Loan::default(),
-            effects: RefCell::default(),
-            wake: Cell::new(None),
-            watch: RefCell::default(),
-        });
-        let behaviour: Pin<Box<dyn Future<Output = ()>>> =
-            Box::pin(behaviour(Cx { shared: shared.clone() }));
-        Async { shared, behaviour: Some(behaviour) }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let behaviour = Box::pin(behaviour(Cx { id, _regs: PhantomData }));
+        Async { id, shared: Shared { regs, writes: 0 }, behaviour: Some(behaviour) }
     }
 
     /// Look at the registers from outside, as the chip does for the things
     /// that are particular to one kind of peripheral.
     pub fn regs<T>(&self, read: impl FnOnce(&R) -> T) -> T {
-        read(&self.shared.regs.borrow())
+        read(&self.shared.regs)
     }
 }
 
 impl<R: Registers> MemoryMapped for Async<R> {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.shared.regs.borrow_mut().read(addr, size, cx)
+        self.shared.regs.read(addr, size, cx)
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         // A refused write is no write: `written()` waiters stay asleep.
-        self.shared.regs.borrow_mut().write(addr, size, value, cx)?;
-        self.shared.writes.set(self.shared.writes.get() + 1);
+        self.shared.regs.write(addr, size, value, cx)?;
+        self.shared.writes += 1;
         Ok(())
     }
 }
@@ -237,40 +291,30 @@ impl<R: Registers> MemoryMapped for Async<R> {
 impl<R: Registers> Peripheral for Async<R> {
     fn poll(&mut self, cx: &mut BusCx) {
         let Some(behaviour) = self.behaviour.as_mut() else { return };
-        let shared = &self.shared;
-        shared.cycle.set(cx.cycle);
-        shared.wake.set(None);
-        shared.watch.borrow_mut().clear();
-
-        let mut context = Context::from_waker(Waker::noop());
-        let poll = || behaviour.as_mut().poll(&mut context);
-        let finished = shared.nets.lend(cx.nets, || shared.clock.lend(cx.clock, poll)).is_ready();
-        if finished {
+        let shared = (self.id, (&raw mut self.shared).cast());
+        let bus = (self.id, std::ptr::from_mut(cx).cast());
+        let restore =
+            [Restore(&SHARED, SHARED.replace(Some(shared))), Restore(&BUS, BUS.replace(Some(bus)))];
+        let poll = behaviour.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        drop(restore);
+        if poll.is_ready() {
             self.behaviour = None;
-        }
-
-        cx.effects.append(&mut shared.effects.borrow_mut());
-        if let Some(cycle) = shared.wake.take() {
-            cx.wake_at(cycle);
-        }
-        for net in shared.watch.borrow_mut().drain(..) {
-            cx.watch(net);
         }
     }
 
     fn interrupts(&self, cycle: u64) -> u32 {
-        self.shared.regs.borrow().interrupts(cycle)
+        self.shared.regs.interrupts(cycle)
     }
 
     fn acknowledge(&mut self, vector: u32) {
-        self.shared.regs.borrow_mut().acknowledge(vector);
+        self.shared.regs.acknowledge(vector);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::Time;
+    use crate::sim::{Effect, Time};
 
     /// A one-shot pulse generator: writing a length to its register drives
     /// its pin high for that many cycles. While a pulse is running, further
@@ -404,10 +448,59 @@ mod tests {
     fn the_context_cannot_be_used_outside_the_function() {
         let mut cx = None;
         let _pulse = Async::new(0u8, |handle: Cx<u8>| {
-            cx = Some(Cx { shared: handle.shared.clone() });
+            cx = Some(handle);
             async {}
         });
         cx.unwrap().now();
+    }
+
+    /// One peripheral's function cannot reach another's registers through
+    /// a context it got hold of.
+    #[test]
+    #[should_panic(expected = "only works in its own function")]
+    fn the_context_works_only_in_its_own_function() {
+        let mut theirs = None;
+        let _first = Async::new(1u8, |cx: Cx<u8>| {
+            theirs = Some(cx);
+            async {}
+        });
+        let theirs = theirs.unwrap();
+        let mut second = Async::new(2u8, |_| async move {
+            theirs.regs(|regs| *regs = 0);
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        second.poll(&mut BusCx::new(0, &nets, &clock, &mut effects));
+    }
+
+    /// A function can use its registers and drive pins while it looks at
+    /// the nets, as a receiver that compares the line with its state does.
+    #[test]
+    fn the_nets_can_be_looked_at_while_using_the_rest() {
+        let mut nets = Nets::new();
+        let net = nets.add("OUT");
+        let out = nets.add_driver(net);
+        let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
+            cx.nets(|nets, _| {
+                cx.regs(|regs| *regs = nets.changes(net) as u8 + 1);
+                cx.drive(out, Drive::High);
+            });
+        });
+        let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
+        peripheral.poll(&mut BusCx::new(0, &nets, &clock, &mut effects));
+        assert_eq!(peripheral.regs(|regs| *regs), 1);
+        assert_eq!(effects, [Effect::Drive { driver: out, drive: Drive::High, time: Time::ZERO }]);
+    }
+
+    /// Using the registers inside a use of them would borrow them mutably
+    /// twice.
+    #[test]
+    #[should_panic(expected = "not while it is already in use")]
+    fn the_registers_cannot_be_used_inside_a_use_of_them() {
+        let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
+            cx.regs(|regs| *regs = cx.regs(|again| *again));
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        peripheral.poll(&mut BusCx::new(0, &nets, &clock, &mut effects));
     }
 
     /// Registers that refuse every write, and count how often their

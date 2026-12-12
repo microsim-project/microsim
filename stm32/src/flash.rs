@@ -23,7 +23,7 @@
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
-use crate::clocks::Clocks;
+use crate::Shared;
 use crate::gate::Gate;
 use crate::{Context, Description, PeripheralDescription};
 
@@ -42,22 +42,21 @@ const ACR_FIELDS: u32 = LATENCY | 1 << 8 | ICEN | ICRST | 1 << 16 | 1 << 18;
 pub struct Flash {
     base: u32,
     gate: Gate,
-    clocks: Clocks,
     acr: u32,
 }
 
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let flash = Flash::new(description.base, cx.gate(description.name), cx.clocks.clone());
+    let flash = Flash::new(description.base, cx.gate(description.name));
     let last = description.base + description.size - 1;
     cx.builder.peripheral(description.name, description.base, last, flash);
 }
 
 impl Flash {
-    fn new(base: u32, gate: Gate, clocks: Clocks) -> Self {
-        Flash { base, gate, clocks, acr: ACR_RESET }
+    fn new(base: u32, gate: Gate) -> Self {
+        Flash { base, gate, acr: ACR_RESET }
     }
 
-    fn write_acr(&mut self, new: u32) -> Result<(), Fault> {
+    fn write_acr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), Fault> {
         if (new ^ ACR_RESET) & !ACR_FIELDS != 0 {
             return Err(Fault::Unmodelled { what: "changing a reserved bit of FLASH_ACR" });
         }
@@ -77,7 +76,7 @@ impl Flash {
         // TODO: on hardware, how long until the new LATENCY reads back
         // ("a new write into the bitfield becomes effective when it returns
         // the same value upon read"). The model makes it at once.
-        self.clocks.set_flash_latency(latency)?;
+        cx.shared::<Shared>().clocks.set_flash_latency(latency)?;
         self.acr = new;
         Ok(())
     }
@@ -85,9 +84,9 @@ impl Flash {
 
 /// FLASH_ACR takes byte, halfword and word accesses.
 impl MemoryMapped for Flash {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         let offset = addr - self.base;
-        if !self.gate.is_on() {
+        if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled {
                 what: "the flash interface with its clock disabled in RCC",
             });
@@ -101,9 +100,9 @@ impl MemoryMapped for Flash {
         Ok((self.acr & mask) >> shift)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let offset = addr - self.base;
-        if !self.gate.is_on() {
+        if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled {
                 what: "the flash interface with its clock disabled in RCC",
             });
@@ -114,7 +113,7 @@ impl MemoryMapped for Flash {
             });
         }
         let (mask, shift) = crate::rcc::lanes(offset, size);
-        self.write_acr((self.acr & !mask) | (value << shift & mask))
+        self.write_acr((self.acr & !mask) | (value << shift & mask), cx)
     }
 }
 
@@ -133,25 +132,27 @@ mod tests {
         sim: Sim,
         clock: Clock,
         flash: Flash,
-        clocks: Clocks,
+        shared: Shared,
     }
 
     fn bench() -> Bench {
-        let clocks = Clocks::new(12_000_000);
-        let flash = Flash::new(0x4002_2000, Gate::always_on(), clocks.clone());
-        Bench { sim: Sim::new(), clock: Clock::new(12_000_000), flash, clocks }
+        let flash = Flash::new(0x4002_2000, Gate::ALWAYS_ON);
+        let shared = Shared::new(12_000_000);
+        Bench { sim: Sim::new(), clock: Clock::new(12_000_000), flash, shared }
     }
 
     impl Bench {
         fn read(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
             let mut effects = vec![];
-            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
             self.flash.read(0x4002_2000 + offset, size, &mut cx)
         }
 
         fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
             let mut effects = vec![];
-            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects);
+            let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
             self.flash.write(0x4002_2000 + offset, size, value, &mut cx)
         }
     }
@@ -168,14 +169,17 @@ mod tests {
     fn latency_is_shared_with_the_clock_tree() {
         let mut b = bench();
         b.write(ACR, Size::Byte, 1).unwrap();
-        assert_eq!((b.read(ACR, Size::Word), b.clocks.flash_latency()), (Ok(0x0004_0601), 1));
-        b.clocks.set_hclk(48_000_000).unwrap();
+        assert_eq!(
+            (b.read(ACR, Size::Word), b.shared.clocks.flash_latency()),
+            (Ok(0x0004_0601), 1)
+        );
+        b.shared.clocks.set_hclk(48_000_000).unwrap();
         // RM0490 table 14: 48 MHz needs one wait state.
         assert!(b.write(ACR, Size::Word, 0x0004_0600).is_err());
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0601), "a refused write changes nothing");
-        b.clocks.set_hclk(24_000_000).unwrap();
+        b.shared.clocks.set_hclk(24_000_000).unwrap();
         assert_eq!(b.write(ACR, Size::Word, 0x0004_0600), Ok(()));
-        assert_eq!(b.clocks.flash_latency(), 0);
+        assert_eq!(b.shared.clocks.flash_latency(), 0);
     }
 
     #[test]

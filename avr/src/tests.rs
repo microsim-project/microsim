@@ -5,7 +5,7 @@
 
 use super::Fault;
 use super::asm::{self, Asm};
-use super::atmega328p::{RAM_END, Standalone, Stop};
+use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::timer0::Timer0;
 use microsim_core::FindingKind;
@@ -1002,6 +1002,13 @@ fn a_debugger_reads_and_writes_sram_and_registers() {
 
     assert_eq!(mcu.read(0x007A, Size::Byte), Err(Fault::Unmodelled { what: "ADCSRA" }));
     assert_eq!(mcu.read(0x0900, Size::Byte), Err(Fault::BadDataAddress { addr: 0x0900 }));
+}
+
+/// A chip can move to another thread. This test fails to compile if not.
+#[test]
+fn the_chip_is_send() {
+    fn send<T: Send>() {}
+    send::<Mcu>();
 }
 
 /// Loading firmware again resets the core, but the chip's time goes on:
