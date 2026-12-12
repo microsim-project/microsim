@@ -170,7 +170,7 @@ pub struct Cpu {
     /// The System Control Space: NVIC, SysTick, System Control Block.
     pub scs: Scs,
     config: Config,
-    /// Cycles since reset.
+    /// Cycles since power-on. Reset keeps it: time does not go back.
     now: u64,
     /// The address of the instruction being executed.
     at: u32,
@@ -220,8 +220,10 @@ impl Cpu {
     /// Reset: take the main stack pointer and the entry point from the
     /// vector table at address 0.
     pub fn reset(&mut self, bus: &mut impl Bus) -> Result<(), Fault> {
-        let config = self.config;
-        *self = Cpu::new(config);
+        let now = self.now;
+        *self = Cpu { now, ..Cpu::new(self.config) };
+        // SysTick starts out disabled, counting from here.
+        self.scs.sync(now);
         self.msp = bus.read(0, Size::Word, 0)? & !3;
         let entry = bus.read(4, Size::Word, 0)?;
         // Without bit 0, the first instruction raises a HardFault.
@@ -230,7 +232,7 @@ impl Cpu {
         Ok(())
     }
 
-    /// Cycles since reset.
+    /// Cycles since power-on.
     pub fn now(&self) -> u64 {
         self.now
     }

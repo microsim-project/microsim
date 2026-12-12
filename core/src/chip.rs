@@ -291,7 +291,8 @@ pub trait Core: Sized + 'static {
     /// Build the chip, adding its nets to `sim`.
     fn build(sim: &mut Sim, config: Self::Config) -> Machine<Self>;
 
-    /// Cycles since reset.
+    /// Cycles since power-on. Reset must keep counting: the simulation
+    /// around the chip cannot go back in time.
     fn now(&self) -> u64;
 
     /// Reset the core, as at power-on, with `mem` as it is.
@@ -373,7 +374,7 @@ impl<C: Core> Machine<C> {
         self.pins.get(name).copied()
     }
 
-    /// Core clock cycles since reset.
+    /// Core clock cycles since power-on.
     pub fn cycles(&self) -> u64 {
         self.cpu.now()
     }

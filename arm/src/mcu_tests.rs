@@ -190,6 +190,33 @@ fn systick_wakes_a_sleeping_chip() {
     assert_eq!(toggles, expected);
 }
 
+/// Loading firmware again resets the core, but the chip's time goes on:
+/// the simulation around it cannot go back. SysTick counts from the reset.
+#[test]
+fn reloading_firmware_keeps_the_time() {
+    // MOVS r6, #1; EORS r5, r6; STR r5, [r4]; BX LR
+    let toggle = [0x2601, 0x4075, 0x6025, BX_LR];
+    let (mut mcu, led, _) = chip(&[STR_R3_R2, STR_R1_R0, WFI, 0xE7FD], &[(SYSTICK, &toggle)]);
+    let start = |mcu: &mut Standalone| {
+        (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3], mcu.cpu.r[4]) =
+            (0xE000_E010, 0b111, 0xE000_E014, 999, LED);
+    };
+    start(&mut mcu);
+    assert_eq!(mcu.run(2_500), Ok(Stop::Deadline));
+    let reloaded = mcu.cycles();
+    assert!(reloaded >= 2_500);
+
+    let image = mcu.mem.region("flash").unwrap().to_vec();
+    mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (MAIN, reloaded));
+    start(&mut mcu);
+    assert_eq!(mcu.run(2_500), Ok(Stop::Deadline));
+    // As in `systick_wakes_a_sleeping_chip`, counting from the reload.
+    let toggles: Vec<Time> = mcu.nets().history(led).iter().map(|&(time, _)| time).collect();
+    let expected = [1022, 2022, reloaded + 1022, reloaded + 2022].map(us);
+    assert_eq!(toggles[1..], expected);
+}
+
 /// A peripheral's interrupt reaches a core spinning in `B .`: the chip is
 /// blocked, and the simulation wakes it when the request appears.
 #[test]

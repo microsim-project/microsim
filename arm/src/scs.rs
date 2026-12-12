@@ -87,7 +87,7 @@ struct SysTick {
     /// has one.
     // TODO: on hardware, check how the reference clock's edges line up
     // with the core clock's. The model assumes every `divider`-th cycle,
-    // counting from reset.
+    // counting from power-on.
     divider: Option<u32>,
 }
 
