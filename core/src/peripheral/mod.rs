@@ -168,8 +168,10 @@ pub trait Peripheral: MemoryMapped + Any + Send {
         0
     }
 
-    /// The CPU has entered the handler for `vector`.
-    fn acknowledge(&mut self, _vector: u32) {}
+    /// The CPU has entered the handler for `vector`, at `cx.cycle`. A
+    /// peripheral that clears a flag then catches up first, so that a flag
+    /// raised while the CPU was on its way is cleared too.
+    fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

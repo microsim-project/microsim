@@ -46,10 +46,23 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::System { layout } | Model::Gpior { layout } => {
                 assert_eq!(layout, &Layout::default());
             }
+            Model::Exint { layout, vectors, int, pcint } => {
+                assert_eq!((layout, vectors), (&Layout::default(), &exint::Vectors::default()));
+                assert_eq!(*int, [Pin { port: 'D', bit: 2 }, Pin { port: 'D', bit: 3 }]);
+                // PCINT0 to PCINT23, except PCINT15: port C has no PC7.
+                let indices: Vec<u32> = pcint.iter().map(|&(index, _)| index).collect();
+                assert_eq!(indices, (0..24).filter(|&index| index != 15).collect::<Vec<_>>());
+                for (index, port) in [(0, 'B'), (8, 'C'), (16, 'D')] {
+                    for bit in (0..8).filter(|&bit| index + bit != 15) {
+                        let pin = pcint.iter().find(|&&(i, _)| i == index + bit).unwrap().1;
+                        assert_eq!(pin, Pin { port, bit: bit as u8 }, "PCINT{}", index + bit);
+                    }
+                }
+            }
         }
     }
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["TC0", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "TC0", "USART0", "SYSTEM", "GPIOR"]);
 }
 
 /// The names in faults are those of the datasheet's register summary
@@ -81,7 +94,7 @@ fn the_atmega168p_has_half_the_memory() {
     assert_eq!(device.name, "ATmega168P");
     assert_eq!((device.flash_words, device.ram_start, device.ram_end), (0x2000, 0x100, 0x4FF));
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["TC0", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "TC0", "USART0", "SYSTEM", "GPIOR"]);
 }
 
 /// A program runs on the ATmega168P with its own memory bounds, which on
@@ -145,6 +158,25 @@ fn a_model_needs_its_registers_as_wide_as_it_has_them() {
 fn a_model_needs_its_vectors() {
     let xml = altered(r#"name="TIMER0_OVF""#, r#"name="TIMER0_OVERFLOW""#);
     assert_eq!(unsupported(&xml), "no interrupt named TIMER0_OVF");
+}
+
+#[test]
+fn a_signal_needs_its_index_and_a_port_pin() {
+    let xml = altered(
+        r#"<signal group="INT" index="1" function="default" pad="PD3"/>"#,
+        r#"<signal group="INT" function="default" pad="PD3"/>"#,
+    );
+    assert_eq!(unsupported(&xml), "EXINT's INT on PD3 has no index");
+    let xml = altered(
+        r#"<signal group="PCINT" index="0" function="default" pad="PB0"/>"#,
+        r#"<signal group="PCINT" index="0" function="default" pad="PE0"/>"#,
+    );
+    assert_eq!(unsupported(&xml), "EXINT's PCINT0 is on PE0, not a port pin");
+    let xml = altered(
+        r#"<signal group="PCINT" index="0" function="default" pad="PB0"/>"#,
+        r#"<signal group="PCINT" index="24" function="default" pad="PB0"/>"#,
+    );
+    assert_eq!(unsupported(&xml), "EXINT has PCINT24, past the three groups of eight");
 }
 
 #[test]

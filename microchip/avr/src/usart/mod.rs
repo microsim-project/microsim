@@ -518,7 +518,7 @@ impl Registers for Regs {
         Regs::interrupts(self, cycle)
     }
 
-    fn acknowledge(&mut self, vector: u32) {
+    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) {
         Regs::acknowledge(self, vector);
     }
 }

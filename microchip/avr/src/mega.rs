@@ -1,9 +1,9 @@
 //! A megaAVR chip, built from a [`Device`]: memories, peripherals and the
 //! top-level machine.
 //!
-//! Modelled peripherals: the I/O ports, Timer/Counter0, USART0, the
-//! general purpose I/O registers, and the system registers for sleep, MCU
-//! control and the clock prescaler. An access to any other I/O register is
+//! Modelled peripherals: the I/O ports, the external and pin change
+//! interrupts, Timer/Counter0, USART0, the general purpose I/O registers,
+//! and the system registers for sleep, MCU control and the clock prescaler. An access to any other I/O register is
 //! a fault that names the register: a register without a model that acted
 //! as plain memory could make broken firmware look like it works.
 //!
@@ -15,7 +15,8 @@
 use std::collections::BTreeMap;
 
 use super::cpu::{self, Cpu, flag};
-use super::device::{Device, Model};
+use super::device::{Device, Model, Pin};
+use super::exint::{self, Exint};
 use super::gpio::{Port, Takeover};
 use super::gpior::Gpior;
 use super::system::System;
@@ -275,7 +276,7 @@ impl Core for Cpu {
                     let txd_net = nets.add(format!("{name}_TXD"));
                     let rxen_net = nets.add(format!("{name}_RXEN"));
                     let (txd_driver, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
-                    let port = |pin: crate::device::Pin| ports[&pin.port];
+                    let port = |pin: Pin| ports[&pin.port];
                     peripherals
                         .typed_mut::<Port>(port(*txd))
                         .take_over(txd.bit, Takeover::Output(txd_net));
@@ -289,6 +290,15 @@ impl Core for Cpu {
                     peripherals.push(name, System::placed(source_hz, layout.clone()))
                 }
                 Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
+                Model::Exint { layout, vectors, int, pcint } => {
+                    let net = |pin: &Pin| peripherals.typed::<Port>(ports[&pin.port]).net(pin.bit);
+                    let mut pins =
+                        exint::Pins { int: int.each_ref().map(net), pcint: [[None; 8]; 3] };
+                    for (index, pin) in pcint {
+                        pins.pcint[*index as usize / 8][*index as usize % 8] = Some(net(pin));
+                    }
+                    peripherals.push(name, Exint::placed(pins, layout.clone(), *vectors))
+                }
             };
             claim(&mut planned.addresses.iter().copied(), id);
         }

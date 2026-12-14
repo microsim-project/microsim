@@ -405,7 +405,8 @@ impl Peripheral for Timer0 {
         Timer0::interrupts(self, cycle)
     }
 
-    fn acknowledge(&mut self, vector: u32) {
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
+        self.sync(cx.cycle.max(self.synced));
         Timer0::acknowledge(self, vector);
     }
 }

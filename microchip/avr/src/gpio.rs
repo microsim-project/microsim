@@ -7,8 +7,11 @@
 //! pins, through a net of the chip's own that the port follows. See
 //! [`Takeover`].
 //!
-//! Not modelled: pin-change and external interrupts, and the global pull-up
-//! disable bit (writing it is a fault in the chip model).
+//! The external and pin change interrupts watch the same nets, through the
+//! same input synchroniser (see `exint`).
+//!
+//! Not modelled: the global pull-up disable bit (writing it is a fault in
+//! the chip model).
 
 use microsim_core::Finding;
 use microsim_core::fault::Fault;
@@ -86,7 +89,7 @@ impl Port {
     /// half a clock period before the cycle starts. This is why a pin read
     /// by the instruction right after the one that changed it still shows
     /// the old level.
-    fn sample_time(clock: &Clock, cycle: u64) -> Time {
+    pub(crate) fn sample_time(clock: &Clock, cycle: u64) -> Time {
         let end = clock.time_of_edge(cycle);
         let start = clock.time_of_edge(cycle.saturating_sub(1));
         Time::from_ps((start.as_ps() + end.as_ps()) / 2)

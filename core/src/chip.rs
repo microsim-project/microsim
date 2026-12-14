@@ -282,9 +282,9 @@ impl<M: Memory> CoreBus<'_, M> {
     /// The core has entered the handler for `vector` at `cycle`: tell the
     /// peripherals, for those that clear their flag then.
     pub fn acknowledge(&mut self, cycle: u64, vector: u32) {
-        self.chip.run(self.sim, self.me, cycle, |io, _| {
+        self.chip.run(self.sim, self.me, cycle, |io, cx| {
             for id in io.peripherals.ids() {
-                io.peripherals.get_mut(id).acknowledge(vector);
+                io.peripherals.get_mut(id).acknowledge(vector, cx);
             }
         });
         self.chip.touched_io = true;

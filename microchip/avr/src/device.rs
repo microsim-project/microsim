@@ -18,7 +18,7 @@ use microsim_atdf as atdf;
 use crate::gpior::Gpior;
 use crate::layout::Layout;
 use crate::system::System;
-use crate::{timer0, usart};
+use crate::{exint, timer0, usart};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -88,6 +88,7 @@ pub(crate) enum Model {
     Usart { layout: Layout, vectors: usart::Vectors, txd: Pin, rxd: Pin },
     System { layout: Layout },
     Gpior { layout: Layout },
+    Exint { layout: Layout, vectors: exint::Vectors, int: [Pin; 2], pcint: Vec<(u32, Pin)> },
 }
 
 /// Why a chip cannot be built from an ATDF.
@@ -157,8 +158,13 @@ type Plan = fn(&mut Planner, &atdf::Peripheral) -> Result<(), Error>;
 
 /// The models, by the module they model. The ports come first: other
 /// models take pins over.
-const MODELS: [(&str, Plan); 4] =
-    [("PORT", plan_port), ("TC8", plan_timer0), ("USART", plan_usart), ("CPU", plan_cpu)];
+const MODELS: [(&str, Plan); 5] = [
+    ("PORT", plan_port),
+    ("EXINT", plan_exint),
+    ("TC8", plan_timer0),
+    ("USART", plan_usart),
+    ("CPU", plan_cpu),
+];
 
 fn plan_port(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
     let name = &instance.name;
@@ -179,6 +185,27 @@ fn plan_port(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), E
         }
     }
     planner.ports.push(PlannedPort { name: name.clone(), letter, pinx, pins });
+    Ok(())
+}
+
+/// INT0 and INT1, and the pin change interrupts in three groups of eight,
+/// as on the ATmega48 to 328 family.
+fn plan_exint(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
+    let name = &instance.name;
+    let (layout, addresses) = planner.layout(instance, name, &exint::REGISTERS)?;
+    let [int0, int1, pcint0, pcint1, pcint2] =
+        exint::Vectors::NAMES.map(|name| planner.vector(&[name]));
+    let vectors = exint::Vectors { int: [int0?, int1?], pcint: [pcint0?, pcint1?, pcint2?] };
+    let int = planner.signals(instance, "INT")?;
+    let int = match int[..] {
+        [(0, int0), (1, int1)] => [int0, int1],
+        _ => return unsupported(format!("{name}'s INT signals are not INT0 and INT1")),
+    };
+    let pcint = planner.signals(instance, "PCINT")?;
+    if let Some(&(index, _)) = pcint.iter().find(|&&(index, _)| index >= 24) {
+        return unsupported(format!("{name} has PCINT{index}, past the three groups of eight"));
+    }
+    planner.add(name, addresses, Model::Exint { layout, vectors, int, pcint });
     Ok(())
 }
 
@@ -402,14 +429,39 @@ impl<'a> Planner<'a> {
         let Some(signal) = instance.signals.iter().find(|signal| signal.group == group) else {
             return unsupported(format!("{name} has no signal {group}"));
         };
-        let pin = Pin::from_pad(&signal.pad);
-        let on_a_port = |pin: Pin| {
-            self.ports.iter().any(|port| port.letter == pin.port && port.pins & 1 << pin.bit != 0)
-        };
-        match pin.filter(|&pin| on_a_port(pin)) {
+        match Pin::from_pad(&signal.pad).filter(|&pin| self.on_a_port(pin)) {
             Some(pin) => Ok(pin),
             None => unsupported(format!("{name}'s {group} is on {}, not a port pin", signal.pad)),
         }
+    }
+
+    /// The pins of every signal of an instance in a group, by index, which
+    /// each signal has to have, in order of index.
+    fn signals(&self, instance: &atdf::Peripheral, group: &str) -> Result<Vec<(u32, Pin)>, Error> {
+        let name = &instance.name;
+        let mut signals = Vec::new();
+        for signal in instance.signals.iter().filter(|signal| signal.group == group) {
+            let Some(index) = signal.index else {
+                return unsupported(format!("{name}'s {group} on {} has no index", signal.pad));
+            };
+            let pin = Pin::from_pad(&signal.pad).filter(|&pin| self.on_a_port(pin));
+            let Some(pin) = pin else {
+                return unsupported(format!(
+                    "{name}'s {group}{index} is on {}, not a port pin",
+                    signal.pad
+                ));
+            };
+            signals.push((index, pin));
+        }
+        signals.sort_by_key(|&(index, _)| index);
+        if let Some(pair) = signals.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return unsupported(format!("{name} has {group}{} twice", pair[0].0));
+        }
+        Ok(signals)
+    }
+
+    fn on_a_port(&self, pin: Pin) -> bool {
+        self.ports.iter().any(|port| port.letter == pin.port && port.pins & 1 << pin.bit != 0)
     }
 
     fn add(&mut self, name: &str, addresses: Vec<u16>, model: Model) {

@@ -6,17 +6,19 @@
 //! A disagreement is a mistake on one side. The datasheet decides which.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+use std::collections::VecDeque;
 use std::path::Path;
 
 use microsim_avr::atmega168p;
 use microsim_avr::mega::Standalone;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::net::{Drive, DriverId};
 use microsim_loader::{EM_AVR, Segment, parse_elf};
 use microsim_mchp::{Model, Space};
 
 /// The I/O registers that Microsim models, by data-space address. Not
 /// UDR0: reading it takes a byte from the receiver.
-const IO: [(u16, &str); 27] = [
+const IO: [(u16, &str); 35] = [
     (0x23, "PINB"),
     (0x24, "DDRB"),
     (0x25, "PORTB"),
@@ -27,6 +29,9 @@ const IO: [(u16, &str); 27] = [
     (0x2A, "DDRD"),
     (0x2B, "PORTD"),
     (0x35, "TIFR0"),
+    (0x3B, "PCIFR"),
+    (0x3C, "EIFR"),
+    (0x3D, "EIMSK"),
     (0x3E, "GPIOR0"),
     (0x44, "TCCR0A"),
     (0x45, "TCCR0B"),
@@ -38,6 +43,11 @@ const IO: [(u16, &str); 27] = [
     (0x53, "SMCR"),
     (0x55, "MCUCR"),
     (0x61, "CLKPR"),
+    (0x68, "PCICR"),
+    (0x69, "EICRA"),
+    (0x6B, "PCMSK0"),
+    (0x6C, "PCMSK1"),
+    (0x6D, "PCMSK2"),
     (0x6E, "TIMSK0"),
     (0xC0, "UCSR0A"),
     (0xC1, "UCSR0B"),
@@ -61,6 +71,30 @@ struct State {
     io: Vec<(&'static str, u8)>,
 }
 
+/// Pins of a port that change from outside the chip.
+#[derive(Clone, Copy, Debug)]
+struct Stimulus {
+    /// The pins change at the first instruction boundary at or after this
+    /// cycle.
+    cycle: u64,
+    /// `'B'`, `'C'` or `'D'`.
+    port: char,
+    /// The level of each pin the stimuli drive, as PINx shows it.
+    value: u8,
+}
+
+impl Stimulus {
+    /// The data-space address of the port's PINx.
+    fn pinx(&self) -> u32 {
+        match self.port {
+            'B' => 0x23,
+            'C' => 0x26,
+            'D' => 0x29,
+            port => panic!("no port {port}"),
+        }
+    }
+}
+
 /// Both chips, with the same firmware.
 struct Pair {
     name: String,
@@ -72,6 +106,10 @@ struct Pair {
     /// Reading them is most of the time a comparison takes, and firmware
     /// that uses no peripheral does not change them.
     io_every_step: bool,
+    /// Pin changes still to come, in order.
+    stimuli: VecDeque<Stimulus>,
+    /// Our drivers on the pins the stimuli drive, by port and bit.
+    drivers: Vec<(char, u8, DriverId)>,
 }
 
 impl Pair {
@@ -81,7 +119,59 @@ impl Pair {
         load(&mut ours, &mut theirs);
         theirs.reset();
         let offset = theirs.cycles();
-        Pair { name: name.to_owned(), ours, theirs, offset, io_every_step: true }
+        Pair {
+            name: name.to_owned(),
+            ours,
+            theirs,
+            offset,
+            io_every_step: true,
+            stimuli: VecDeque::new(),
+            drivers: Vec::new(),
+        }
+    }
+
+    /// Change pins from outside, on both sides alike.
+    ///
+    /// Microchip's core has no pins, but a value poked into PINx reaches
+    /// its input synchroniser: poked at an instruction boundary in cycle C,
+    /// a PINx read sees it from cycle C + 2. On our side the pins change at
+    /// the clock edge that starts cycle C + 1, which the synchroniser takes
+    /// in for a read in cycle C + 2, the same.
+    ///
+    /// The pins a stimulus drives are low until then. The firmware must not
+    /// wait in a loop Microsim skips while stimuli are to come.
+    fn with_stimuli(mut self, stimuli: &[Stimulus]) -> Pair {
+        for stimulus in stimuli {
+            for bit in 0..8 {
+                let driven =
+                    self.drivers.iter().any(|&(port, b, _)| (port, b) == (stimulus.port, bit));
+                if stimulus.value & 1 << bit != 0 && !driven {
+                    let net = self.ours.pin(&format!("P{}{bit}", stimulus.port)).unwrap();
+                    let driver = self.ours.nets_mut().add_driver(net);
+                    self.ours.drive(driver, Drive::Low);
+                    self.drivers.push((stimulus.port, bit, driver));
+                }
+            }
+        }
+        assert!(stimuli.is_sorted_by_key(|stimulus| stimulus.cycle));
+        self.stimuli = stimuli.iter().copied().collect();
+        self
+    }
+
+    /// Apply the stimuli due by now. Both sides are at the same boundary.
+    fn apply_stimuli(&mut self) {
+        let now = self.ours.cycles();
+        while let Some(stimulus) = self.stimuli.front().copied().filter(|s| s.cycle <= now) {
+            self.stimuli.pop_front();
+            self.theirs.poke(Space::Data, stimulus.pinx(), stimulus.value);
+            let time = self.ours.time_of_cycle(now + 1);
+            for &(_, bit, driver) in
+                self.drivers.iter().filter(|&&(port, ..)| port == stimulus.port)
+            {
+                let high = stimulus.value & 1 << bit != 0;
+                self.ours.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, time);
+            }
+        }
     }
 
     fn elf(name: &str) -> Pair {
@@ -96,11 +186,25 @@ impl Pair {
         Pair::new(name, |ours, theirs| load(ours, theirs, &segments))
     }
 
+    /// Whether to look at an I/O register now. Peeking PINx in Microchip's
+    /// core shows a poked value at once, without the synchroniser a read by
+    /// the CPU goes through, so while pins change from outside, PINx is
+    /// compared only at the end. What the firmware reads from it is
+    /// compared all along.
+    fn looks_at(&self, name: &str, with_io: bool, at_the_end: bool) -> bool {
+        with_io && (at_the_end || self.drivers.is_empty() || !name.starts_with("PIN"))
+    }
+
     fn ours(&mut self, with_io: bool) -> State {
+        self.ours_at(with_io, false)
+    }
+
+    fn ours_at(&mut self, with_io: bool, at_the_end: bool) -> State {
+        let names: Vec<_> =
+            IO.iter().filter(|&&(_, name)| self.looks_at(name, with_io, at_the_end)).collect();
         let mcu = &mut self.ours;
-        let io = IO
-            .iter()
-            .filter(|_| with_io)
+        let io = names
+            .into_iter()
             .map(|&(addr, name)| {
                 let value = mcu.read(u32::from(addr), Size::Byte);
                 (name, value.unwrap_or_else(|fault| panic!("reading {name}: {fault}")) as u8)
@@ -117,10 +221,14 @@ impl Pair {
     }
 
     fn theirs(&self, with_io: bool) -> State {
+        self.theirs_at(with_io, false)
+    }
+
+    fn theirs_at(&self, with_io: bool, at_the_end: bool) -> State {
         let model = &self.theirs;
         let io = IO
             .iter()
-            .filter(|_| with_io)
+            .filter(|&&(_, name)| self.looks_at(name, with_io, at_the_end))
             .map(|&(addr, name)| (name, model.peek(Space::Data, addr.into())))
             .collect();
         State {
@@ -158,13 +266,24 @@ impl Pair {
             let opcode = self.ours.mem.flash_word(ours.pc).unwrap();
             let interrupts_on = ours.sreg & 0x80 != 0;
             if (opcode == HALT && !interrupts_on) || ours.cycle >= max_cycles {
-                let (ours, theirs) = (self.ours(true), self.theirs(true));
+                let (ours, theirs) = (self.ours_at(true, true), self.theirs_at(true, true));
                 assert_eq!(ours.io, theirs.io, "{name}: I/O registers differ at the end");
                 break;
             }
             before = ours;
+            self.apply_stimuli();
             if let Err(fault) = self.ours.step() {
                 panic!("{name}: step {steps}: Microsim faulted: {fault}");
+            }
+            if let Some(stimulus) = self.stimuli.front() {
+                // No instruction and no interrupt entry is this long.
+                assert!(
+                    self.ours.cycles() <= stimulus.cycle.max(before.cycle) + 8,
+                    "{name}: Microsim skipped from cycle {} to {}, past a stimulus at {}",
+                    before.cycle,
+                    self.ours.cycles(),
+                    stimulus.cycle,
+                );
             }
             for _ in 0..1_000_000 {
                 if self.their_cycle() < self.ours.cycles() {
@@ -226,11 +345,97 @@ fn arith_optimised_for_speed() {
     assert!(arith("arith-O2.elf") > 1_000_000);
 }
 
-/// Timer0's three interrupts at clk/1, from a busy loop, from sleep and in
-/// CTC mode.
+/// Timer0's three interrupts at clk/1, from a busy loop and in CTC mode.
 #[test]
 fn timer_interrupts() {
     assert!(Pair::elf("timer.elf").compare(u64::MAX) > 1000);
+}
+
+/// Stimuli from changes of single pins: `(cycle, pin, high)`, with pins
+/// named like `"PD2"`. Changes at the same cycle on one port become one
+/// stimulus.
+fn stimuli(changes: &[(u64, &str, bool)]) -> Vec<Stimulus> {
+    let mut changes = changes.to_vec();
+    changes.sort_by_key(|&(cycle, ..)| cycle);
+    let mut levels = [0u8; 3];
+    let mut stimuli: Vec<Stimulus> = Vec::new();
+    for (cycle, pin, high) in changes {
+        let port = pin.chars().nth(1).unwrap();
+        let bit: u8 = pin[2..].parse().unwrap();
+        let level = &mut levels[(port as u8 - b'B') as usize];
+        *level = if high { *level | 1 << bit } else { *level & !(1 << bit) };
+        match stimuli.last_mut() {
+            Some(last) if (last.cycle, last.port) == (cycle, port) => last.value = *level,
+            _ => stimuli.push(Stimulus { cycle, port, value: *level }),
+        }
+    }
+    stimuli
+}
+
+/// The external and pin change interrupts, with pins changing from outside
+/// (`exint.S`): every sense mode of INT0 and INT1, a change in each group
+/// of pin change interrupts, pulses of one cycle, changes on several pins
+/// at once, an edge from before a change of mode showing in INTF0, and a
+/// mask cleared while changes are on their way.
+#[test]
+fn external_interrupts() {
+    let mut changes = Vec::new();
+    let mut toggle = |pin: &'static str, from: u64, to: u64, every: u64| {
+        for (n, cycle) in (from..to).step_by(every as usize).enumerate() {
+            changes.push((cycle, pin, n % 2 == 0));
+        }
+    };
+    // Phase 1: INT0 on any change, INT1 falling, the pin changes.
+    toggle("PD3", 0, 1400, 101);
+    toggle("PD2", 30, 1390, 37);
+    toggle("PD4", 40, 1400, 53);
+    toggle("PB0", 50, 1400, 61);
+    toggle("PC1", 60, 1400, 79);
+    // Pulses of one cycle, and changes on every pin at once.
+    changes.extend([
+        (700, "PD2", true),
+        (701, "PD2", false),
+        (900, "PD4", true),
+        (901, "PD4", false),
+    ]);
+    for pin in ["PD2", "PD3", "PD4", "PB0", "PC1"] {
+        changes.push((1000, pin, true));
+        changes.push((1100, pin, false));
+    }
+    changes.push((1450, "PD2", false));
+    changes.push((1500, "PB1", true));
+    // Phase 2: INT0 on a low level, held, then pulses.
+    changes.extend([(1700, "PD2", true), (1800, "PD2", false), (1850, "PD2", true)]);
+    changes.extend([(1900, "PD2", false), (1901, "PD2", true)]);
+    // Phase 3: INT0 off while PD2 falls and rises.
+    changes.push((2100, "PB1", false));
+    changes.extend([(2150, "PD2", false), (2200, "PD2", true)]);
+    // Phase 4: INT0 to rising.
+    changes.push((2300, "PB1", true));
+    // Phase 5: PCMSK2 cleared while PD4 changes.
+    changes.push((2500, "PB1", false));
+    toggle_after(&mut changes, "PD4", 2495, 2520, 3);
+    changes.push((2700, "PB1", true));
+
+    let mut pair = Pair::elf("exint.elf").with_stimuli(&stimuli(&changes));
+    assert!(pair.compare(u64::MAX) > 500);
+    let r = pair.ours.cpu.r;
+    for (count, name) in [(2, "INT0"), (3, "INT1"), (4, "PCINT0"), (5, "PCINT1"), (6, "PCINT2")] {
+        assert!(r[count] > 3, "{name} taken {} times", r[count]);
+    }
+    assert_eq!(r[20] & 1, 1, "INTF0 shows the rise from before the switch to rising");
+}
+
+fn toggle_after(
+    changes: &mut Vec<(u64, &'static str, bool)>,
+    pin: &'static str,
+    from: u64,
+    to: u64,
+    every: u64,
+) {
+    for (n, cycle) in (from..to).step_by(every as usize).enumerate() {
+        changes.push((cycle, pin, n % 2 == 0));
+    }
 }
 
 /// Timer0 at clk/1, read three times. With OCR0A and OCR0B at 0, the first

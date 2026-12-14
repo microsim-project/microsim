@@ -56,8 +56,8 @@ pub trait Registers: Send + 'static {
         0
     }
 
-    /// The CPU has entered the handler for `vector`.
-    fn acknowledge(&mut self, _vector: u32) {}
+    /// The CPU has entered the handler for `vector`, at `cx.cycle`.
+    fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
 }
 
 /// What the peripheral shares with its `async` function.
@@ -306,8 +306,8 @@ impl<R: Registers> Peripheral for Async<R> {
         self.shared.regs.interrupts(cycle)
     }
 
-    fn acknowledge(&mut self, vector: u32) {
-        self.shared.regs.acknowledge(vector);
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
+        self.shared.regs.acknowledge(vector, cx);
     }
 }
 
