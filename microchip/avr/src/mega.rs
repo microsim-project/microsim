@@ -2,7 +2,7 @@
 //! top-level machine.
 //!
 //! Modelled peripherals: the I/O ports, the external and pin change
-//! interrupts, Timer/Counter0, USART0, the general purpose I/O registers,
+//! interrupts, the EEPROM, Timer/Counter0, USART0, the general purpose I/O registers,
 //! and the system registers for sleep, MCU control and the clock prescaler. An access to any other I/O register is
 //! a fault that names the register: a register without a model that acted
 //! as plain memory could make broken firmware look like it works.
@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use super::cpu::{self, Cpu, flag};
 use super::device::{Device, Model, Pin};
+use super::eeprom::{self, Eeprom};
 use super::exint::{self, Exint};
 use super::gpio::{Port, Takeover};
 use super::gpior::Gpior;
@@ -148,10 +149,22 @@ impl Memory {
 }
 
 impl chip::Memory for Memory {
-    /// Program memory only: data memory starts out cleared.
-    fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
+    /// Program memory, and the EEPROM from the address avr-gcc links its
+    /// `.eeprom` section at. Data memory starts out cleared, and EEPROM
+    /// that the segments leave out keeps what it had.
+    fn load(&mut self, segments: &[Segment], io: &mut Io) -> Result<(), LoadError> {
         for segment in segments {
-            self.load_flash(segment.addr, &segment.data)?;
+            let Some(offset) = segment.addr.checked_sub(eeprom::ELF_ADDRESS) else {
+                self.load_flash(segment.addr, &segment.data)?;
+                continue;
+            };
+            let out_of_range =
+                LoadError::OutOfRange { addr: segment.addr, len: segment.data.len() };
+            let eeprom = io.peripherals.find("EEPROM").ok_or(out_of_range.clone())?;
+            let contents = io.peripherals.typed_mut::<Eeprom>(eeprom).contents_mut();
+            let start = offset as usize;
+            let bytes = contents.get_mut(start..start + segment.data.len()).ok_or(out_of_range)?;
+            bytes.copy_from_slice(&segment.data);
         }
         Ok(())
     }
@@ -232,6 +245,28 @@ impl Bus for CoreBus<'_, Memory> {
     }
 }
 
+/// What a megaAVR chip has that other chips do not, reached from the chip.
+pub trait Mega {
+    /// The EEPROM. Panics if the chip has none.
+    fn eeprom(&self) -> &Eeprom;
+
+    /// The EEPROM, to change what it holds. Panics if the chip has none.
+    fn eeprom_mut(&mut self) -> &mut Eeprom;
+}
+
+impl Mega for Mcu {
+    fn eeprom(&self) -> &Eeprom {
+        let peripherals = &self.chip.io.peripherals;
+        peripherals.typed(peripherals.find("EEPROM").expect("the chip has an EEPROM"))
+    }
+
+    fn eeprom_mut(&mut self) -> &mut Eeprom {
+        let peripherals = &mut self.chip.io.peripherals;
+        let eeprom = peripherals.find("EEPROM").expect("the chip has an EEPROM");
+        peripherals.typed_mut(eeprom)
+    }
+}
+
 impl Core for Cpu {
     type Memory = Memory;
     type Config = Config;
@@ -290,6 +325,9 @@ impl Core for Cpu {
                     peripherals.push(name, System::placed(source_hz, layout.clone()))
                 }
                 Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
+                Model::Eeprom { layout, vector, size } => {
+                    peripherals.push(name, Eeprom::placed(*size, layout.clone(), *vector))
+                }
                 Model::Exint { layout, vectors, int, pcint } => {
                     let net = |pin: &Pin| peripherals.typed::<Port>(ports[&pin.port]).net(pin.bit);
                     let mut pins =
@@ -336,6 +374,8 @@ impl Core for Cpu {
         let (pc, sp, start) = (self.pc, self.sp, self.cycles);
         bus.start_instruction(start);
         self.cycles += u64::from(self.step(bus)?);
+        // Such as after reading the EEPROM.
+        self.cycles += bus.take_halt();
 
         // An instruction that jumps to itself changes nothing, so its
         // repetitions can be skipped, as long as the skipping stops at a

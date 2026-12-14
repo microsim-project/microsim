@@ -15,6 +15,7 @@ use std::fmt;
 
 use microsim_atdf as atdf;
 
+use crate::eeprom::Eeprom;
 use crate::gpior::Gpior;
 use crate::layout::Layout;
 use crate::system::System;
@@ -89,6 +90,7 @@ pub(crate) enum Model {
     System { layout: Layout },
     Gpior { layout: Layout },
     Exint { layout: Layout, vectors: exint::Vectors, int: [Pin; 2], pcint: Vec<(u32, Pin)> },
+    Eeprom { layout: Layout, vector: u32, size: usize },
 }
 
 /// Why a chip cannot be built from an ATDF.
@@ -158,9 +160,10 @@ type Plan = fn(&mut Planner, &atdf::Peripheral) -> Result<(), Error>;
 
 /// The models, by the module they model. The ports come first: other
 /// models take pins over.
-const MODELS: [(&str, Plan); 5] = [
+const MODELS: [(&str, Plan); 6] = [
     ("PORT", plan_port),
     ("EXINT", plan_exint),
+    ("EEPROM", plan_eeprom),
     ("TC8", plan_timer0),
     ("USART", plan_usart),
     ("CPU", plan_cpu),
@@ -206,6 +209,27 @@ fn plan_exint(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), 
         return unsupported(format!("{name} has PCINT{index}, past the three groups of eight"));
     }
     planner.add(name, addresses, Model::Exint { layout, vectors, int, pcint });
+    Ok(())
+}
+
+/// The EEPROM, which the ATDF has as an address space of its own.
+fn plan_eeprom(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
+    let name = &instance.name;
+    let size = match planner.atdf.address_space("eeprom") {
+        Some(space) if space.start == 0 && space.size.is_power_of_two() && space.size <= 0x400 => {
+            space.size as usize
+        }
+        Some(space) => {
+            return unsupported(format!(
+                "EEPROM of {:#x} bytes from {:#x}",
+                space.size, space.start
+            ));
+        }
+        None => return unsupported(format!("{name} but no address space eeprom")),
+    };
+    let (layout, addresses) = planner.layout(instance, name, &Eeprom::REGISTERS)?;
+    let vector = planner.vector(&["EE_READY"])?;
+    planner.add(name, addresses, Model::Eeprom { layout, vector, size });
     Ok(())
 }
 

@@ -140,6 +140,9 @@ pub struct Chip {
     touched_io: bool,
     /// What the peripherals share. See [`BusCx::shared`].
     shared: Box<dyn Any + Send>,
+    /// Cycles for which the instruction being executed asked to halt the
+    /// core after it. See [`BusCx::halt_core`].
+    halt: u64,
     /// Kept between uses to avoid allocating.
     effects: Vec<Effect>,
     watch: Vec<NetId>,
@@ -155,6 +158,7 @@ impl Chip {
             instruction_start: 0,
             touched_io: false,
             shared: Box::new(()),
+            halt: 0,
             effects: Vec::new(),
             watch: Vec::new(),
         }
@@ -193,8 +197,10 @@ impl Chip {
                 .with_shared(&mut *self.shared);
             let result = act(&mut self.io, &mut cx);
             let frequency = cx.take_frequency();
+            self.halt += cx.take_halt();
             self.io.poll_all(&mut cx, &mut watch);
             assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
+            assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
             (result, frequency)
         };
         // What the peripherals asked for is in cycles, so it still holds,
@@ -232,6 +238,7 @@ impl Pollable for Chip {
             BusCx::new(cycle, cx.nets, &self.clock, cx.effects).with_shared(&mut *self.shared);
         self.io.poll_all(&mut bus, &mut watch);
         assert!(bus.take_frequency().is_none(), "only a register write changes the clock");
+        assert_eq!(bus.take_halt(), 0, "only a register access halts the core");
         for net in watch.drain(..) {
             cx.watch(net);
         }
@@ -277,6 +284,12 @@ impl<M: Memory> CoreBus<'_, M> {
             Some(value) => Ok(value),
             None => self.mem.unclaimed(access),
         }
+    }
+
+    /// The cycles for which the accesses of the instruction just executed
+    /// asked to halt the core before the next. See [`BusCx::halt_core`].
+    pub fn take_halt(&mut self) -> u64 {
+        std::mem::take(&mut self.chip.halt)
     }
 
     /// The core has entered the handler for `vector` at `cycle`: tell the
@@ -338,8 +351,9 @@ pub trait Core: Sized + Send + 'static {
 
 /// The memory a core reaches directly.
 pub trait Memory: Send + 'static {
-    /// Put firmware into memory.
-    fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError>;
+    /// Put firmware into memory, and into a peripheral that keeps memory
+    /// of its own, such as an EEPROM.
+    fn load(&mut self, segments: &[Segment], io: &mut Io) -> Result<(), LoadError>;
 
     /// Read without side effects, for a debugger. `None` if no memory is
     /// there: then the access goes to the peripherals.
@@ -379,7 +393,7 @@ impl<C: Core> Machine<C> {
 
     /// Load a firmware image and reset the core, as at power-on.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
-        self.mem.load(segments)?;
+        self.mem.load(segments, &mut self.chip.io)?;
         self.reset();
         Ok(())
     }

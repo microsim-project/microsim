@@ -46,6 +46,9 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::System { layout } | Model::Gpior { layout } => {
                 assert_eq!(layout, &Layout::default());
             }
+            Model::Eeprom { layout, vector, size } => {
+                assert_eq!((layout, *vector, *size), (&Layout::default(), 22, 1024));
+            }
             Model::Exint { layout, vectors, int, pcint } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &exint::Vectors::default()));
                 assert_eq!(*int, [Pin { port: 'D', bit: 2 }, Pin { port: 'D', bit: 3 }]);
@@ -62,7 +65,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
         }
     }
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "TC0", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "USART0", "SYSTEM", "GPIOR"]);
 }
 
 /// The names in faults are those of the datasheet's register summary
@@ -93,8 +96,24 @@ fn the_atmega168p_has_half_the_memory() {
     let device = atmega168p::device();
     assert_eq!(device.name, "ATmega168P");
     assert_eq!((device.flash_words, device.ram_start, device.ram_end), (0x2000, 0x100, 0x4FF));
+    let eeprom = device.models.iter().find_map(|planned| match planned.model {
+        Model::Eeprom { size, .. } => Some(size),
+        _ => None,
+    });
+    assert_eq!(eeprom, Some(512));
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "TC0", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "USART0", "SYSTEM", "GPIOR"]);
+}
+
+/// The EEPROM model takes EEAR as a mask of the EEPROM's size, which has
+/// to be a power of two, from address 0.
+#[test]
+fn an_eeprom_whose_size_is_not_a_power_of_two_is_unsupported() {
+    let xml = altered(
+        r#"name="eeprom" id="eeprom" start="0x0000" size="0x0400""#,
+        r#"name="eeprom" id="eeprom" start="0x0000" size="0x0300""#,
+    );
+    assert_eq!(unsupported(&xml), "EEPROM of 0x300 bytes from 0x0");
 }
 
 /// A program runs on the ATmega168P with its own memory bounds, which on

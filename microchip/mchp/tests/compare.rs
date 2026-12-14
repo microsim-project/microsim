@@ -10,15 +10,17 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use microsim_avr::atmega168p;
-use microsim_avr::mega::Standalone;
+use microsim_avr::mega::{Mega, Standalone};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_loader::{EM_AVR, Segment, parse_elf};
 use microsim_mchp::{Model, Space};
 
 /// The I/O registers that Microsim models, by data-space address. Not
-/// UDR0: reading it takes a byte from the receiver.
-const IO: [(u16, &str); 35] = [
+/// UDR0: reading it takes a byte from the receiver. Not EEARL and EEARH:
+/// they are undefined until written, and reading them before then is a
+/// fault. Firmware reads them back instead.
+const IO: [(u16, &str); 37] = [
     (0x23, "PINB"),
     (0x24, "DDRB"),
     (0x25, "PORTB"),
@@ -33,6 +35,8 @@ const IO: [(u16, &str); 35] = [
     (0x3C, "EIFR"),
     (0x3D, "EIMSK"),
     (0x3E, "GPIOR0"),
+    (0x3F, "EECR"),
+    (0x40, "EEDR"),
     (0x44, "TCCR0A"),
     (0x45, "TCCR0B"),
     (0x46, "TCNT0"),
@@ -303,14 +307,28 @@ impl Pair {
             let theirs = self.theirs.peek(Space::Data, addr.into());
             assert_eq!(ours, theirs, "{name}: SRAM differs at {addr:#06x} after {steps} steps");
         }
+        for (addr, &ours) in self.ours.eeprom().contents().iter().enumerate() {
+            let theirs = self.theirs.peek(Space::Eeprom, addr as u32);
+            assert_eq!(ours, theirs, "{name}: EEPROM differs at {addr:#05x} after {steps} steps");
+        }
         steps
     }
 }
 
+/// Where avr-gcc links the `.eeprom` section.
+const EEPROM_IN_ELF: u32 = 0x81_0000;
+
 fn load(ours: &mut Standalone, theirs: &mut Model, segments: &[Segment]) {
     ours.load(segments).unwrap();
     for segment in segments {
-        theirs.load_flash(segment.addr, &segment.data);
+        match segment.addr.checked_sub(EEPROM_IN_ELF) {
+            Some(start) => {
+                for (addr, &byte) in (start..).zip(&segment.data) {
+                    theirs.poke(Space::Eeprom, addr, byte);
+                }
+            }
+            None => theirs.load_flash(segment.addr, &segment.data),
+        }
     }
 }
 
@@ -424,6 +442,19 @@ fn external_interrupts() {
         assert!(r[count] > 3, "{name} taken {} times", r[count]);
     }
     assert_eq!(r[20] & 1, 1, "INTF0 shows the rise from before the switch to rising");
+}
+
+/// EEPROM reads by SBI and by OUT, EEAR, EECR and EEDR read back, and the
+/// EEPROM Ready interrupt, with the contents from the ELF file.
+#[test]
+fn eeprom_reads() {
+    let mut pair = Pair::elf("eeprom.elf");
+    assert!(pair.compare(u64::MAX) > 50);
+    let r = pair.ours.cpu.r;
+    assert_eq!(r[2..8], [0x11, 0x33, 0x5A, 0xA5, 0x00, 0x22], "the bytes read");
+    assert_eq!(r[8..13], [0x01, 0xFF, 0x30, 0x00, 0x22], "EEARH, EEARL, EECR, EECR, EEDR");
+    assert_eq!(r[21], 0x5A, "the read with EEPROM Ready interrupts");
+    assert!(r[20] > 3, "EEPROM Ready taken {} times", r[20]);
 }
 
 fn toggle_after(

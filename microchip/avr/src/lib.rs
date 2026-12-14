@@ -6,6 +6,7 @@ pub mod atmega168p;
 pub mod atmega328p;
 pub mod cpu;
 pub mod device;
+pub mod eeprom;
 pub mod exint;
 pub mod gpio;
 pub mod gpior;

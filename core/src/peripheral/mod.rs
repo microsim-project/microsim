@@ -31,6 +31,7 @@ pub struct BusCx<'a> {
     wake: Option<u64>,
     watch: Vec<NetId>,
     frequency: Option<(u64, u64)>,
+    halt: u64,
 }
 
 impl<'a> BusCx<'a> {
@@ -44,6 +45,7 @@ impl<'a> BusCx<'a> {
             wake: None,
             watch: Vec::new(),
             frequency: None,
+            halt: 0,
         }
     }
 
@@ -77,6 +79,18 @@ impl<'a> BusCx<'a> {
     /// asked the chip's clock to change.
     pub fn take_frequency(&mut self) -> Option<(u64, u64)> {
         self.frequency.take()
+    }
+
+    /// Halt the core for `cycles` after the instruction that made this
+    /// access, as an AVR does after it reads its EEPROM. Only a register
+    /// access may ask for this.
+    pub fn halt_core(&mut self, cycles: u64) {
+        self.halt += cycles;
+    }
+
+    /// The cycles for which a register access asked to halt the core.
+    pub fn take_halt(&mut self) -> u64 {
+        std::mem::take(&mut self.halt)
     }
 
     /// The time of the cycle being processed.

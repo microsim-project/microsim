@@ -108,7 +108,7 @@ impl Memory {
 }
 
 impl chip::Memory for Memory {
-    fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
+    fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
         Memory::load(self, segments)
     }
 
