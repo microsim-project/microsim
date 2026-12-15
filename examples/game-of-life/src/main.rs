@@ -105,10 +105,10 @@ fn live_cells(grid: &Grid) -> usize {
 }
 
 /// One frame: the grid in a frame of its own, and the status line under
-/// it.
-fn frame(grid: &Grid, generation: u64, board: &Board, started: Instant) -> String {
-    let wall = started.elapsed();
-    let cycles_per_second = board.cycles() as f64 / wall.as_secs_f64().max(1e-9);
+/// it. `simulating` is the wall time spent simulating so far, without the
+/// pauses between frames or the drawing.
+fn frame(grid: &Grid, generation: u64, board: &Board, simulating: Duration) -> String {
+    let cycles_per_second = board.cycles() as f64 / simulating.as_secs_f64().max(1e-9);
     let bar = "─".repeat(usize::from(grid.width()));
     let mut text = format!("┌{bar}┐\n");
     for line in draw(grid).lines() {
@@ -120,7 +120,7 @@ fn frame(grid: &Grid, generation: u64, board: &Board, started: Instant) -> Strin
         "generation {generation}, {} alive, {} simulated in {:.2} s, {:.1} M MCU cycles/s",
         live_cells(grid),
         span(board.now()),
-        wall.as_secs_f64(),
+        simulating.as_secs_f64(),
         cycles_per_second / 1e6,
     );
     text
@@ -134,6 +134,7 @@ fn run(options: &Options) -> Result<(), String> {
     for _ in 0..seed {
         board.init().map_err(|error| error.to_string())?;
     }
+    let mut simulating = started.elapsed();
     let mut expected = Grid::seeded(size, size, seed);
     let mut out = std::io::stdout().lock();
     // Clear the screen once. Each frame then starts from the top left.
@@ -149,13 +150,15 @@ fn run(options: &Options) -> Result<(), String> {
                 draw(&expected),
             ));
         }
-        let _ = writeln!(out, "\x1b[H{}\x1b[K", frame(&grid, generation, &board, started));
+        let _ = writeln!(out, "\x1b[H{}\x1b[K", frame(&grid, generation, &board, simulating));
         let _ = out.flush();
         if generations.is_some_and(|last| generation >= last) {
             return Ok(());
         }
         std::thread::sleep(delay);
+        let started = Instant::now();
         board.step().map_err(|error| error.to_string())?;
+        simulating += started.elapsed();
         expected = expected.step();
     }
     Ok(())
