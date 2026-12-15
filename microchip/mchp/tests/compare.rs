@@ -355,7 +355,7 @@ fn load(ours: &mut Standalone, theirs: &mut Model, segments: &[Segment]) {
 }
 
 #[test]
-fn directed_instruction_forms() {
+fn every_instruction_form_runs_as_in_microchips_core() {
     assert!(Pair::elf("instr.elf").compare(u64::MAX) > 150);
 }
 
@@ -369,25 +369,25 @@ fn arith(name: &str) -> u64 {
 
 #[test]
 #[ignore = "slow: about half a minute"]
-fn arith_unoptimised() {
+fn the_unoptimised_arithmetic_program_runs_as_in_microchips_core() {
     assert!(arith("arith-O0.elf") > 1_000_000);
 }
 
 #[test]
 #[ignore = "slow: about half a minute"]
-fn arith_optimised_for_size() {
+fn the_arithmetic_program_optimised_for_size_runs_as_in_microchips_core() {
     assert!(arith("arith-Os.elf") > 1_000_000);
 }
 
 #[test]
 #[ignore = "slow: about half a minute"]
-fn arith_optimised_for_speed() {
+fn the_arithmetic_program_optimised_for_speed_runs_as_in_microchips_core() {
     assert!(arith("arith-O2.elf") > 1_000_000);
 }
 
 /// Timer0's three interrupts at clk/1, from a busy loop and in CTC mode.
 #[test]
-fn timer_interrupts() {
+fn timer_interrupts_arrive_as_in_microchips_core() {
     assert!(Pair::elf("timer.elf").compare(u64::MAX) > 1000);
 }
 
@@ -418,7 +418,7 @@ fn stimuli(changes: &[(u64, &str, bool)]) -> Vec<Stimulus> {
 /// at once, an edge from before a change of mode showing in INTF0, and a
 /// mask cleared while changes are on their way.
 #[test]
-fn external_interrupts() {
+fn external_interrupts_arrive_as_in_microchips_core() {
     let mut changes = Vec::new();
     let mut toggle = |pin: &'static str, from: u64, to: u64, every: u64| {
         for (n, cycle) in (from..to).step_by(every as usize).enumerate() {
@@ -469,7 +469,7 @@ fn external_interrupts() {
 /// EEPROM reads by SBI and by OUT, EEAR, EECR and EEDR read back, and the
 /// EEPROM Ready interrupt, with the contents from the ELF file.
 #[test]
-fn eeprom_reads() {
+fn eeprom_reads_go_as_in_microchips_core() {
     let mut pair = Pair::elf("eeprom.elf");
     assert!(pair.compare(u64::MAX) > 50);
     let r = pair.ours.cpu.r;
@@ -494,7 +494,7 @@ fn toggle_after(
 /// Timer0 at clk/1, read three times. With OCR0A and OCR0B at 0, the first
 /// count raises no compare flag: reset blocks that match.
 #[test]
-fn timer0_starts() {
+fn timer0_starts_as_in_microchips_core() {
     let elf = avr_asm!(
         mcu = "atmega168p",
         "
@@ -520,7 +520,7 @@ fn timer0_starts() {
 /// they hold. The firmware writes registers of each peripheral first, and
 /// keeps MCUSR in SRAM each time it starts.
 #[test]
-fn an_external_reset() {
+fn an_external_reset_goes_as_in_microchips_core() {
     let elf = avr_asm!(
         mcu = "atmega168p",
         "
@@ -583,7 +583,7 @@ fn an_external_reset() {
 /// reset does: with OCR0A set to the stopped count, the first count after
 /// the restart raises OCF0A.
 #[test]
-fn timer0_restarted_at_the_compare_value() {
+fn timer0_restarted_at_the_compare_value_counts_as_in_microchips_core() {
     let elf = avr_asm!(
         mcu = "atmega168p",
         "

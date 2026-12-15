@@ -1,7 +1,7 @@
 //! The EEPROM, from DS40002061B sections 8.4 and 8.6, and where it says
-//! nothing, from Microchip's simulator core for the ATmega168P (see
-//! `microchip/mchp`, whose `eeprom_reads` comparison runs the same reads
-//! against the core step by step).
+//! nothing, from Microchip's simulator core for the ATmega168P.
+//! `microchip/mchp` runs the same reads against the core step by step, in
+//! `eeprom_reads_go_as_in_microchips_core`.
 
 use super::*;
 use crate::atmega168p;

@@ -117,25 +117,25 @@ fn compare_elf(name: &str) -> u64 {
 
 #[test]
 #[ignore = "needs the simavr tracer"]
-fn directed_instruction_forms() {
+fn every_instruction_form_runs_as_on_simavr() {
     assert!(compare_elf("instr.elf") > 150);
 }
 
 #[test]
 #[ignore = "needs the simavr tracer"]
-fn arith_unoptimised() {
+fn the_unoptimised_arithmetic_program_runs_as_on_simavr() {
     assert!(compare_elf("arith-O0.elf") > 1_000_000);
 }
 
 #[test]
 #[ignore = "needs the simavr tracer"]
-fn arith_optimised_for_size() {
+fn the_arithmetic_program_optimised_for_size_runs_as_on_simavr() {
     assert!(compare_elf("arith-Os.elf") > 1_000_000);
 }
 
 #[test]
 #[ignore = "needs the simavr tracer"]
-fn arith_optimised_for_speed() {
+fn the_arithmetic_program_optimised_for_speed_runs_as_on_simavr() {
     assert!(compare_elf("arith-O2.elf") > 1_000_000);
 }
 
@@ -255,7 +255,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u16> {
 
 #[test]
 #[ignore = "needs the simavr tracer"]
-fn random_instruction_streams() {
+fn random_instruction_streams_run_as_on_simavr() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let mut total = 0;
     for seed in 1..=40u64 {

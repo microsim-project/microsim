@@ -1,7 +1,7 @@
 //! The external interrupts, from DS40002061B section 13, and where it says
 //! nothing, from measurements on Microchip's simulator core for the
-//! ATmega168P (see `microchip/mchp`, whose `external_interrupts` comparison
-//! runs the same behaviour against the core step by step).
+//! ATmega168P. `microchip/mchp` runs the same behaviour against the core
+//! step by step, in `external_interrupts_arrive_as_in_microchips_core`.
 
 use super::*;
 use crate::mega::{Standalone, Stop};

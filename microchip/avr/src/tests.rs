@@ -124,6 +124,11 @@ fn exec_two_reg(mcu: &mut Standalone, a: u8, b: u8, sreg: u8) -> (u8, u8) {
     (mcu.cpu.r[16], mcu.cpu.sreg)
 }
 
+/// ADD and ADC set H, S, V, N, Z and C as wide arithmetic says, for every
+/// input, and leave T and I alone.
+///
+/// DS40002198B sections 6.1 and 6.2: H is "a carry from bit 3", V "two's
+/// complement overflow", C "a carry from the MSB of the result".
 #[test]
 fn add_and_adc_flags_match_arithmetic_for_all_inputs() {
     for (with_carry, program) in
@@ -153,6 +158,12 @@ fn add_and_adc_flags_match_arithmetic_for_all_inputs() {
     }
 }
 
+/// SUB, SBC, CP and CPC set their flags as wide arithmetic says, for every
+/// input, and SBC and CPC keep Z only if it was set.
+///
+/// DS40002198B sections 6.45, 6.46, 6.93 and 6.119. For SBC and CPC, Z is
+/// "The previous value remains unchanged when the result is zero; cleared
+/// otherwise."
 #[test]
 fn subtract_and_compare_flags_match_arithmetic_for_all_inputs() {
     // (instruction, uses carry and chains Z, stores the result)
@@ -187,6 +198,11 @@ fn subtract_and_compare_flags_match_arithmetic_for_all_inputs() {
     }
 }
 
+/// SUBI, SBCI and CPI give what SUB, SBC and CP give with the constant in a
+/// register.
+///
+/// DS40002198B sections 6.47, 6.94 and 6.120 give the same flags as
+/// sections 6.45, 6.93 and 6.119.
 #[test]
 fn immediate_subtracts_agree_with_register_forms() {
     for k in [0x00u8, 0x01, 0x0F, 0x10, 0x7F, 0x80, 0xFF] {
@@ -213,6 +229,10 @@ fn immediate_subtracts_agree_with_register_forms() {
     }
 }
 
+/// NEG gives what subtracting from zero gives, flags included.
+///
+/// DS40002198B section 6.80: NEG "Replaces the contents of register Rd with
+/// its two's complement".
 #[test]
 fn neg_is_subtraction_from_zero() {
     let mut neg = load_elf(avr_asm!("neg r17"));
@@ -227,6 +247,10 @@ fn neg_is_subtraction_from_zero() {
     }
 }
 
+/// INC and DEC leave C and H alone, and set V on signed overflow.
+///
+/// DS40002198B sections 6.49 and 6.61: neither changes C or H, and V is set
+/// only for 0x7F to 0x80 and 0x80 to 0x7F.
 #[test]
 fn inc_and_dec_leave_carry_and_flag_signed_overflow() {
     for (is_inc, carry) in [(true, 0), (true, C), (false, 0), (false, C)] {
@@ -242,8 +266,15 @@ fn inc_and_dec_leave_carry_and_flag_signed_overflow() {
     }
 }
 
+/// The logic, shift and bit instructions set their flags as the manual
+/// gives them.
+///
+/// DS40002198B sections 6.4, 6.5, 6.54, 6.82 and 6.83: the logic
+/// instructions clear V. Section 6.44: COM sets C. Sections 6.6, 6.74 and
+/// 6.92: a shift puts the bit shifted out in C, and V is N ⊕ C. Sections
+/// 6.121, 6.31 and 6.8 cover SWAP, BST and BLD.
 #[test]
-fn logic_and_shift_flags() {
+fn logic_and_shift_instructions_set_their_flags() {
     // (program, r16, r17, sreg before) -> (r16, sreg after)
     let run = |program: &[u8], a: u8, b: u8, sreg: u8| {
         let mut mcu = load_elf(program);
@@ -273,6 +304,9 @@ fn logic_and_shift_flags() {
     assert_eq!(run(avr_asm!("bld r16, 6"), 0xFF, 0, 0), (0xBF, 0));
 }
 
+/// ADIW and SBIW set their flags as 16-bit arithmetic says, in two cycles.
+///
+/// DS40002198B sections 6.3 and 6.98, tables 6-3 and 6-98.
 #[test]
 fn adiw_and_sbiw_flags_match_arithmetic() {
     for k in [0u16, 1, 31, 63] {
@@ -317,8 +351,13 @@ fn adiw_and_sbiw_flags_match_arithmetic() {
     }
 }
 
+/// The multiplies put their product in r1:r0 in two cycles, with C the
+/// product's top bit and Z set for zero.
+///
+/// DS40002198B sections 6.77 to 6.79 and 6.55 to 6.57. The fractional
+/// multiplies shift the product left by one, and C is the bit shifted out.
 #[test]
-fn multiply_family() {
+fn the_multiplies_put_their_product_in_r1_and_r0() {
     // (emit, r16, r17) -> (r1:r0, sreg)
     let run = |program: &[u8], a: u8, b: u8| {
         let mut mcu = load_elf(program);
@@ -343,8 +382,12 @@ fn multiply_family() {
 
 // ---- programs ----
 
+/// A loop sums one to a hundred in the cycles its instructions take.
+///
+/// DS40002198B tables 6-69 and 6-117 (LDI, STS), 6-2 and 6-1 (ADD, ADC),
+/// 6-49 (DEC) and 6-23 (BRNE: one cycle, two when it branches).
 #[test]
-fn sums_one_to_hundred_into_ram() {
+fn a_loop_sums_one_to_a_hundred_in_its_documented_cycles() {
     let mut mcu = load_elf(avr_asm!(
         "
             ldi r24, 0
@@ -370,8 +413,10 @@ fn sums_one_to_hundred_into_ram() {
     assert_eq!(cycles, 4 + (100 * 5 - 1) + 4 + 2);
 }
 
-/// The delay loop avr-libc generates for `_delay_ms(1000)` at 16 MHz, as
-/// avr-gcc's listing has it. It must take exactly 16 000 000 cycles.
+/// avr-libc's `_delay_ms(1000)` at 16 MHz takes 16 000 000 cycles.
+///
+/// The loop is the one avr-gcc's listing has. The cycles of its
+/// instructions are in DS40002198B tables 6-120, 6-94 and 6-23.
 #[test]
 fn avr_libc_one_second_delay_takes_sixteen_million_cycles() {
     let mut mcu = load_elf(avr_asm!(
@@ -392,6 +437,13 @@ fn avr_libc_one_second_delay_takes_sixteen_million_cycles() {
     assert_eq!(run_to_halt(&mut mcu) - 2, 16_000_000);
 }
 
+/// CALL, RCALL and ICALL push the return address, and with RET take the
+/// cycles the manual gives.
+///
+/// DS40002198B tables 6-32, 6-87, 6-58 and 6-88: 4, 3, 3 and 4 cycles with
+/// a 16-bit PC. The manual does not give the order of the return address's
+/// bytes. Low byte first is what the comparison with simavr checks, as
+/// `instr.S` calls and the comparison checks RAM.
 #[test]
 fn calls_push_the_return_address_and_cost_the_documented_cycles() {
     let elf = avr_asm!(
@@ -425,10 +477,11 @@ fn calls_push_the_return_address_and_cost_the_documented_cycles() {
     assert_eq!(cycles, (4 + 5) + (3 + 5) + 2 + (3 + 5) + 2);
 }
 
-/// A CALL and a RET whose stack is in the general purpose I/O registers
-/// reach the chip twice each, and still push and pop the return address in
-/// the documented cycles. DS40002061B section 7.5 has the stack in SRAM,
-/// so each is a finding, but once allowed the core must not get it wrong.
+/// A CALL and a RET with their stack in the I/O registers reach the chip
+/// once for each byte, and still take the documented cycles.
+///
+/// DS40002061B section 7.5 has the stack in SRAM, so each is a finding. Once
+/// allowed, the core must still get them right.
 #[test]
 fn a_call_and_a_return_reach_a_stack_in_io_registers_byte_by_byte() {
     let elf = avr_asm!(
@@ -491,9 +544,11 @@ fn stack_finding(stop: Result<Stop, Fault>) -> Option<(FindingKind, Option<Strin
     }
 }
 
-/// The stack "must be set to point above start of the SRAM" (DS40002061B
-/// section 7.5), which on the ATmega328P starts at 0x0100 (table 8-3). A
-/// PUSH writes where SP points.
+/// A PUSH with SP below SRAM is a finding.
+///
+/// DS40002061B section 7.5: the stack "must be set to point above start of
+/// the SRAM". On the ATmega328P SRAM starts at 0x0100 (figure 8-3, which
+/// section 7.5 calls table 8-3). A PUSH writes where SP points.
 #[test]
 fn a_push_below_sram_is_a_finding() {
     let push = |a: &mut Asm| {
@@ -506,7 +561,11 @@ fn a_push_below_sram_is_a_finding() {
     assert_eq!(stack_finding(stack_at(0x0100, push)), None);
 }
 
-/// A POP reads from one above where SP points (DS40002061B section 7.5).
+/// A POP from below SRAM is a finding.
+///
+/// DS40002198B section 6.85: "The Stack Pointer is pre-incremented by 1
+/// before the POP", so it reads from one above where SP points. DS40002061B
+/// section 7.5 has the stack above the start of SRAM.
 #[test]
 fn a_pop_below_sram_is_a_finding() {
     let pop = |a: &mut Asm| {
@@ -516,8 +575,10 @@ fn a_pop_below_sram_is_a_finding() {
     assert_eq!(stack_finding(stack_at(0x00FF, pop)), None);
 }
 
-/// A CALL or RCALL pushes two bytes: with only one left in SRAM, the second
-/// is below it (DS40002061B section 7.5).
+/// A CALL or RCALL with one byte of stack left in SRAM is a finding.
+///
+/// It pushes two bytes, and the second is below SRAM (DS40002061B section
+/// 7.5).
 #[test]
 fn a_call_with_one_byte_of_stack_left_is_a_finding() {
     let call = |a: &mut Asm| {
@@ -533,8 +594,10 @@ fn a_call_with_one_byte_of_stack_left_is_a_finding() {
     assert_eq!(stack_finding(stack_at(0x0101, rcall)), None);
 }
 
-/// A RET or RETI pops two bytes: the first is below SRAM here
-/// (DS40002061B section 7.5).
+/// A RET or RETI that pops from below SRAM is a finding.
+///
+/// It pops two bytes, and the first is below SRAM here (DS40002061B section
+/// 7.5).
 #[test]
 fn a_return_from_below_sram_is_a_finding() {
     let ret = |a: &mut Asm| {
@@ -547,8 +610,9 @@ fn a_return_from_below_sram_is_a_finding() {
     assert!(stack_finding(stack_at(0x00FE, reti)).is_some());
 }
 
-/// A stack in the CPU's own registers is below SRAM too (DS40002061B
-/// section 7.5).
+/// A PUSH onto the CPU's own registers is a finding.
+///
+/// They are below SRAM too (DS40002061B section 7.5, figure 8-3).
 #[test]
 fn a_push_onto_the_registers_is_a_finding() {
     let push = |a: &mut Asm| {
@@ -557,9 +621,12 @@ fn a_push_onto_the_registers_is_a_finding() {
     assert!(stack_finding(stack_at(0x001F, push)).is_some());
 }
 
-/// An interrupt entry pushes the return address. With the stack in the I/O
-/// registers it reports, pushes twice to the chip and acknowledges the
-/// interrupt, and once allowed it still enters the handler.
+/// An interrupt entry with SP below SRAM is a finding, and once allowed it
+/// still enters the handler.
+///
+/// DS40002061B section 7.7.1: the entry pushes the return address. With the
+/// stack in the I/O registers, the chip sees the two pushes and acknowledges
+/// the interrupt.
 #[test]
 fn an_interrupt_entry_below_sram_is_a_finding() {
     let elf = avr_asm!(
@@ -592,8 +659,13 @@ fn an_interrupt_entry_below_sram_is_a_finding() {
     assert_eq!(mcu.cpu.sp, 0x4B);
 }
 
+/// JMP, IJMP and RETI go where they point in the cycles the manual gives,
+/// and RETI sets I.
+///
+/// DS40002198B tables 6-62, 6-59 and 6-89: 3, 2 and 4 cycles. Section 6.89:
+/// "the Global Interrupt Enable bit is set".
 #[test]
-fn jumps_and_reti() {
+fn jumps_and_reti_take_their_documented_cycles() {
     let elf = avr_asm!(
         "
             jmp target              ; 3 cycles
@@ -621,6 +693,10 @@ fn jumps_and_reti() {
     assert_eq!(cycles, 3 + 4 + (1 + 2 + 1 + 2) + 4 + 2);
 }
 
+/// A skip costs one cycle more for each word it skips.
+///
+/// DS40002198B tables 6-48, 6-100 and 6-101: 1 cycle without a skip, 2 for
+/// a one-word instruction and 3 for a two-word one.
 #[test]
 fn skips_cost_one_extra_cycle_per_skipped_word() {
     let cycles_of = |program: &[u8]| {
@@ -642,6 +718,12 @@ fn skips_cost_one_extra_cycle_per_skipped_word() {
     assert_eq!(cycles_of(avr_asm!("cpse r16, r17\n nop")), (1, 1));
 }
 
+/// A branch takes two cycles when it branches and one when it does not, and
+/// RJMP wraps around the end of flash.
+///
+/// DS40002198B tables 6-14, 6-23 and 6-10: 1 or 2 cycles. Table 6-90: RJMP
+/// takes 2. Section 6.90 gives PC ← PC + k + 1, and the ATmega328P's PC "is
+/// 11/12/13/14 bits wide" (DS40002061B section 8.2), so the sum wraps.
 #[test]
 fn branches_take_two_cycles_when_taken() {
     // `.` is the byte address after the branch, 2, so `.+18` is byte 20, word 10.
@@ -662,6 +744,10 @@ fn branches_take_two_cycles_when_taken() {
     assert_eq!(mcu.cpu.pc, 0x3FFF);
 }
 
+/// The pointer addressing modes, with pre-decrement, post-increment and
+/// displacement, reach the addresses the manual gives.
+///
+/// DS40002198B sections 3.5 to 3.8, and 6.66 to 6.68 and 6.114 to 6.116.
 #[test]
 fn pointer_addressing_modes_copy_and_reverse_a_block() {
     let mut mcu = load_elf(avr_asm!(
@@ -715,6 +801,11 @@ fn pointer_addressing_modes_copy_and_reverse_a_block() {
     assert_eq!(mcu.cpu.reg16(28), 0x0203);
 }
 
+/// LPM reads a byte of flash at the byte address in Z, in three cycles, and
+/// LPM Z+ increments Z.
+///
+/// DS40002198B section 6.72, table 6-72. Section 3.9: "For LPM, the LSb
+/// selects low byte if cleared (LSb == 0) or high byte if set (LSb == 1)."
 #[test]
 fn lpm_reads_bytes_from_flash() {
     let mut mcu = load_elf(avr_asm!(
@@ -739,6 +830,13 @@ fn lpm_reads_bytes_from_flash() {
     assert_eq!(cycles, 2 + 5 * 3 + 2);
 }
 
+/// SREG, SPL and SPH are I/O registers, and the registers are in data
+/// space too.
+///
+/// DS40002061B section 7.3.1: SREG is at 0x3F (0x5F). Section 7.5.1: SPH
+/// and SPL are at 0x3E and 0x3D. Section 8.3: the 32 registers are the
+/// first 32 data addresses (figure 8-3). Section 7.5: SP's initial value is
+/// RAMEND.
 #[test]
 fn stack_pointer_and_status_register_are_reachable_as_io() {
     // The start-up sequence of every avr-gcc program.
@@ -773,6 +871,9 @@ fn stack_pointer_and_status_register_are_reachable_as_io() {
     assert_eq!(mcu.cpu.r[31], I);
 }
 
+/// MOVW copies a pair of registers.
+///
+/// DS40002198B section 6.76.
 #[test]
 fn movw_copies_register_pairs() {
     let mut mcu = load_elf(avr_asm!(
@@ -794,9 +895,13 @@ fn movw_copies_register_pairs() {
 
 // ---- I/O and faults ----
 
-/// When each kind of I/O instruction writes, seen on port B's pins: a
-/// write takes effect at the edge that ends the cycle it happens in, and
-/// two-cycle instructions write in their second cycle.
+/// An I/O write takes effect at the edge that ends the cycle it happens in,
+/// and a two-cycle instruction writes in its second cycle.
+///
+/// DS40002061B section 14.2.4: OUT sets the synchroniser's latch at the
+/// positive edge of the clock that ends it (figure 14-4). Section 8.3.1:
+/// a data memory access takes two cycles (figure 8-4). Each kind of I/O
+/// instruction is seen on port B's pins.
 #[test]
 fn io_writes_take_effect_at_the_end_of_their_cycle() {
     let mut mcu = load_elf(avr_asm!(
@@ -1004,6 +1109,12 @@ fn run_stops_at_the_cycle_limit() {
 // The programs with interrupts leave the vectors they do not use erased,
 // so that a stray interrupt faults.
 
+/// A timer overflow interrupt reaches its vector four cycles after the flag
+/// is raised.
+///
+/// DS40002061B section 7.7.1: "The interrupt execution response for all the
+/// enabled AVR interrupts is four clock cycles minimum." Microchip's
+/// simulator core agrees.
 #[test]
 fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     let elf = avr_asm!(
@@ -1057,6 +1168,14 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     assert_eq!(mcu.cpu.r[20], (1 + 1000) as u8);
 }
 
+/// One instruction runs after SEI and after RETI before a pending interrupt
+/// is served.
+///
+/// DS40002061B section 7.7: "the instruction following SEI will be executed
+/// before any pending interrupts", and after an interrupt the AVR "will
+/// always return to the main program and execute one more instruction
+/// before any pending interrupt is served". Section 7.7 also gives the
+/// priority: "The lower the address the higher is the priority level."
 #[test]
 fn one_instruction_runs_after_sei_and_after_reti() {
     let mut mcu = load_elf(avr_asm!(
@@ -1101,6 +1220,11 @@ fn one_instruction_runs_after_sei_and_after_reti() {
     assert_eq!(mcu.cpu.r[21], 4);
 }
 
+/// Polling TIFR0 sees the overflow flag in the cycle it is raised.
+///
+/// DS40002061B section 15.7.1: TOV0 "will be set in the same timer clock
+/// cycle as the TCNT0 becomes zero". Section 8.5: SBI on TIFR0 clears only
+/// TOV0.
 #[test]
 fn polling_the_overflow_flag_sees_it_in_the_cycle_it_is_raised() {
     let mut mcu = load_elf(avr_asm!(
@@ -1125,6 +1249,14 @@ fn polling_the_overflow_flag_sees_it_in_the_cycle_it_is_raised() {
     assert_eq!(mcu.cpu.r[19], ((268 - 5) % 256) as u8);
 }
 
+/// A CPU asleep in idle mode wakes at the interrupt, takes it, and carries
+/// on after SLEEP.
+///
+/// DS40002061B section 7.7.1: asleep, the response "is increased by four
+/// clock cycles". Section 10.1: "If an enabled interrupt occurs while the
+/// MCU is in a sleep mode, the MCU wakes up. The MCU is then halted for
+/// four cycles in addition to the start-up time, executes the interrupt
+/// routine, and resumes execution from the instruction following SLEEP."
 #[test]
 fn sleep_skips_straight_to_the_wake_up_interrupt() {
     let elf = avr_asm!(
@@ -1166,6 +1298,11 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     assert_eq!(mcu.cycles() / (256 * 1024), 2);
 }
 
+/// SLEEP does nothing without SE, and only idle mode is modelled.
+///
+/// DS40002061B section 10.11.1: "The SE bit must be written to logic one to
+/// make the MCU enter the sleep mode when the SLEEP instruction is
+/// executed." Asleep with interrupts off, nothing can wake the CPU.
 #[test]
 fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
     // Without the sleep-enable bit, SLEEP is a one-cycle no-op.
@@ -1246,6 +1383,11 @@ fn cycle(n: u64) -> Time {
     Time::from_ps(n * 62_500)
 }
 
+/// An output pin changes at the edge that ends the cycle that writes it.
+///
+/// DS40002061B section 14.2.4, figure 14-4: OUT changes the pin at the end
+/// of its cycle. Section 14.2.1: with DDxn cleared and PORTxn set, the pin
+/// has its pull-up.
 #[test]
 fn output_pins_change_at_the_end_of_the_writing_cycle() {
     let mut mcu = load_elf(avr_asm!(
@@ -1281,9 +1423,11 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
     assert!(mcu.pin("PB8").is_err());
 }
 
-/// The datasheet's "reading a software-assigned pin value": the instruction
-/// right after the write still reads the old level, the one after that reads
-/// the new one.
+/// Reading a pin right after writing it gives the old level, and one
+/// instruction later the new one.
+///
+/// DS40002061B section 14.2.4: "When reading back a software assigned pin
+/// value, a nop instruction must be inserted as indicated in Figure 14-4."
 #[test]
 fn pin_reads_lag_writes_by_one_instruction() {
     let mut mcu = load_elf(avr_asm!(
@@ -1305,6 +1449,11 @@ fn pin_reads_lag_writes_by_one_instruction() {
     assert_eq!(mcu.cpu.r[19], 0xA5);
 }
 
+/// A level driven from outside reaches PINx through the synchroniser.
+///
+/// DS40002061B section 14.2.4, figure 14-3: a change "will be delayed
+/// between ½ and 1½ system clock period depending upon the time of
+/// assertion".
 #[test]
 fn external_drivers_are_read_through_the_synchroniser() {
     let mut mcu = load_elf(avr_asm!(
@@ -1331,8 +1480,13 @@ fn external_drivers_are_read_through_the_synchroniser() {
     assert_eq!(mcu.cpu.r[20], 0x04, "the other pins float and read as low");
 }
 
+/// A pull-up loses to a switch to ground, and an output driving high
+/// against a closed switch is a short circuit.
+///
+/// DS40002061B section 14.2.1: with DDxn cleared and PORTxn set, "the pull-up
+/// resistor is activated". Section 14.2.4: PINx reads the pin.
 #[test]
-fn input_pull_ups_and_short_circuits() {
+fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
     let mut mcu = load_elf(avr_asm!(
         "
             ldi r16, (1 << PORTD3) | (1 << PORTD2)
@@ -1419,6 +1573,11 @@ fn port_c_has_seven_pins_with_rstdisbl_programmed() {
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0x7F; 3]);
 }
 
+/// Changing PUD or IVSEL is a fault, as the model treats them as fixed.
+///
+/// DS40002061B section 14.2.1: PUD "disables the pull-up function for all
+/// pins in all ports when set". Section 12.5.1: IVSEL moves the interrupt
+/// vectors to the boot section.
 #[test]
 fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
     for (program, what) in [
@@ -1461,6 +1620,12 @@ fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
 const CLKPR: u16 = 0x61;
 const PS_PER_CYCLE: u64 = 62_500;
 
+/// The clock prescaler slows the CPU clock from the edge after the write.
+///
+/// DS40002061B section 9.11: "From the time the CLKPS values are written,
+/// it takes between T1 + T2 and T1 + 2 * T2 before the new clock frequency
+/// is active", and "the exact time ... cannot be exactly predicted". The
+/// model takes the earliest, T1 + T2.
 #[test]
 fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
     let mut mcu = load_elf(avr_asm!(
@@ -1489,6 +1654,11 @@ fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
     assert_eq!(mcu.now(), edge(mcu.cycles()));
 }
 
+/// CLKPS changes only within four cycles of setting CLKPCE.
+///
+/// DS40002061B section 9.12.2: "CLKPCE is cleared by hardware four cycles
+/// after it is written or when CLKPS bits are written." Section 9.11: the
+/// change needs CLKPCE first.
 #[test]
 fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
     let with_gap = |nops: usize| {
@@ -1528,6 +1698,10 @@ fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
     assert_eq!((mcu.cpu.r[20], mcu.chip.clock().hz()), (0, 16_000_000));
 }
 
+/// A reserved CLKPS setting, or one that gives a clock that is not a whole
+/// number of hertz, is a fault.
+///
+/// DS40002061B table 9-17: CLKPS above 1000 is reserved.
 #[test]
 fn clock_prescaler_settings_that_cannot_be_modelled_are_faults() {
     let set = |source_hz: u64, clkps: u8| {
@@ -1591,6 +1765,10 @@ fn toggle_on_overflow(clkps: u8) -> (Vec<Time>, Clock) {
     (toggles, mcu.chip.clock().clone())
 }
 
+/// A timer that is already waiting follows a change of the clock.
+///
+/// DS40002061B section 9.11: the prescaler divides "the clock frequency of
+/// the CPU and all synchronous peripherals".
 #[test]
 fn a_timer_that_is_already_waiting_follows_a_change_of_the_clock() {
     let (fast, fast_clock) = toggle_on_overflow(0);

@@ -53,17 +53,17 @@ fn run_arith(name: &str) -> u64 {
 }
 
 #[test]
-fn arith_unoptimised() {
+fn the_unoptimised_arithmetic_program_computes_what_the_host_does() {
     run_arith("arith-O0.elf");
 }
 
 #[test]
-fn arith_optimised_for_size() {
+fn the_arithmetic_program_optimised_for_size_computes_what_the_host_does() {
     run_arith("arith-Os.elf");
 }
 
 #[test]
-fn arith_optimised_for_speed() {
+fn the_arithmetic_program_optimised_for_speed_computes_what_the_host_does() {
     run_arith("arith-O2.elf");
 }
 
