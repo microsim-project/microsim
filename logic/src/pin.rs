@@ -118,27 +118,34 @@ impl Out {
         Out { cx: sim.cx(), driver: sim.add_driver(net), delayed: None }
     }
 
-    /// An output that changes `delay` after it is told to. See the crate's
-    /// documentation for how delays work.
+    /// An output that changes `delay` after it is told to, unless told
+    /// otherwise with [`Out::drive_after`]. See the crate's documentation for
+    /// how delays work.
     pub fn delayed(sim: &mut Sim, net: NetId, delay: Time) -> Out {
         let mut out = Out::new(sim, net);
-        if delay > Time::ZERO {
-            let schedule = sim.state(Schedule { driven: Drive::HighZ, next: VecDeque::new() });
-            let wake = sim.signal();
-            let (driver, applied) = (out.driver, schedule.clone());
-            sim.spawn(move |cx| apply(cx, driver, applied, wake));
-            out.delayed = Some(Delayed { delay, schedule, wake });
-        }
+        let schedule = sim.state(Schedule { driven: Drive::HighZ, next: VecDeque::new() });
+        let wake = sim.signal();
+        let (driver, applied) = (out.driver, schedule.clone());
+        sim.spawn(move |cx| apply(cx, driver, applied, wake));
+        out.delayed = Some(Delayed { delay, schedule, wake });
         out
     }
 
+    /// Drive the output, after its delay if it has one.
     pub fn drive(&mut self, drive: Drive) {
-        let Some(delayed) = &mut self.delayed else {
-            self.cx.drive(self.driver, drive);
-            return;
-        };
+        match &self.delayed {
+            Some(delayed) => self.drive_after(drive, delayed.delay),
+            None => self.cx.drive(self.driver, drive),
+        }
+    }
+
+    /// Drive the output after a delay of its own, for a part whose delay
+    /// depends on the input that caused the change. Only for an output made
+    /// with [`Out::delayed`].
+    pub fn drive_after(&mut self, drive: Drive, delay: Time) {
+        let delayed = self.delayed.as_mut().expect("an output made with Out::new has no delay");
         let now = self.cx.now();
-        let at = now + delayed.delay;
+        let at = now + delay;
         let changed = delayed.schedule.with(|schedule| {
             if schedule.next.back().is_some_and(|&(last, _)| last == drive) {
                 // On its way already: telling it again must not delay it.

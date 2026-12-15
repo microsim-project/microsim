@@ -48,8 +48,14 @@
 //! [`UnknownInput`](microsim_core::FindingKind::UnknownInput). Unknowns are
 //! found where a value is used, not every time one passes through a gate
 //! while the board settles.
+//!
+//! # Parts
+//!
+//! Models of real parts are written from their datasheets, which the
+//! documentation and tests of each cite: [`hc595`].
 
 mod gate;
+pub mod hc595;
 mod pin;
 
 pub use gate::gate;
