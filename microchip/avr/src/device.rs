@@ -400,7 +400,9 @@ impl<'a> Planner<'a> {
                     core.instruction_set
                 ));
             }
-            chipdesc::Core::Arm(_) => return unsupported(format!("{name} is not an AVR")),
+            chipdesc::Core::Arm(_) | chipdesc::Core::W65c02s(_) => {
+                return unsupported(format!("{name} is not an AVR"));
+            }
         };
         let Some(part) = chip.parts.iter().find(|p| p.name == part) else {
             return unsupported(format!("{name} has no part {part}"));

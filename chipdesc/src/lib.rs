@@ -31,6 +31,7 @@ pub struct Chip {
 pub enum Core {
     Arm(ArmCore),
     Avr(AvrCore),
+    W65c02s(W65c02sCore),
 }
 
 /// An Arm Cortex-M core and the options the chip's designer chose for it.
@@ -74,6 +75,12 @@ pub struct AvrCore {
     pub checked: bool,
 }
 
+/// A WDC W65C02S core, which has no options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct W65c02sCore {
+    pub checked: bool,
+}
+
 /// A range of memory in one of the family's address spaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Memory {
@@ -110,6 +117,10 @@ pub struct Peripheral {
     pub n: Option<String>,
     pub base: Option<u32>,
     pub size: Option<u32>,
+    /// Where the registers repeat through the block, the bytes from one
+    /// copy to the next. A board that decodes only some of the address
+    /// lines sees a peripheral's registers many times over.
+    pub repeat: Option<u32>,
     /// In the order the kind names them.
     pub interrupts: Vec<Interrupt>,
     pub gate: Option<Gate>,
@@ -305,6 +316,7 @@ impl Chip {
         let checked = match &self.core {
             Core::Arm(core) => core.checked,
             Core::Avr(core) => core.checked,
+            Core::W65c02s(core) => core.checked,
         };
         if !checked {
             unchecked.push("core".to_owned());
@@ -393,8 +405,10 @@ impl Family {
         }
         check_size(FAMILY, "register_size", file.register_size)?;
         check_widths(FAMILY, "widths", &file.widths, file.register_size)?;
-        if !file.port.contains("{port}") {
-            return invalid(FAMILY, format!("port {:?} has no {{port}}", file.port));
+        if let Some(port) = &file.port
+            && !port.contains("{port}")
+        {
+            return invalid(FAMILY, format!("port {port:?} has no {{port}}"));
         }
         Ok(Family { file })
     }
@@ -567,6 +581,7 @@ impl Loader<'_> {
                 boot_words: core.boot_words.clone(),
                 checked: core.checked,
             }),
+            file::Core::W65c02s(core) => Core::W65c02s(W65c02sCore { checked: core.checked }),
         };
         let memories = self.memories(&chip)?;
         let parts = self.parts(&chip, &memories)?;
@@ -771,6 +786,24 @@ impl Loader<'_> {
             }
             _ => {}
         }
+        if let Some(repeat) = peripheral.repeat {
+            let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
+                return invalid(CHIP, format!("{name} repeats, but has no base and size"));
+            };
+            if repeat == 0 || size % repeat != 0 {
+                return invalid(CHIP, format!("{name}'s size is not a multiple of {repeat:#x}"));
+            }
+            let end = u64::from(base) + u64::from(repeat);
+            if let Some(register) = registers.iter().find(|register| {
+                register.address < base
+                    || u64::from(register.address) + u64::from(register.size / 8) > end
+            }) {
+                return invalid(
+                    CHIP,
+                    format!("{name}'s {} is past the first {repeat:#x} bytes", register.name),
+                );
+            }
+        }
         registers.sort_by_key(|register| register.address);
 
         let given: BTreeSet<_> = peripheral.interrupts.keys().collect();
@@ -829,6 +862,7 @@ impl Loader<'_> {
             n,
             base: peripheral.base,
             size: peripheral.size,
+            repeat: peripheral.repeat,
             interrupts,
             gate,
             registers,
@@ -924,7 +958,10 @@ impl Loader<'_> {
             Ok(bit) if letter.is_ascii_uppercase() && bit < 32 => bit,
             _ => return invalid(CHIP, format!("{pad} is not P, a letter and a number")),
         };
-        let port = self.family.file.port.replace("{port}", &letter.to_string());
+        let Some(port) = &self.family.file.port else {
+            return invalid(CHIP, format!("{pad} is a port's bit, but the family has no ports"));
+        };
+        let port = port.replace("{port}", &letter.to_string());
         if !chip.peripheral.contains_key(&port) {
             return invalid(CHIP, format!("{pad} belongs to {port}, which the chip does not have"));
         }

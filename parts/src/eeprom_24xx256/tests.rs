@@ -341,7 +341,7 @@ fn write_protect_is_sampled_at_the_stop_and_must_be_set_up_before_it() {
     sim.run_until(Time::from_ms(10)).unwrap();
     assert_eq!(eeprom.memory(&mut sim)[0x300], image_byte(0x300));
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.net)).collect();
-    assert_eq!(found, [(FindingKind::SetupTime, pins.wp)]);
+    assert_eq!(found, [(FindingKind::SetupTime, Some(pins.wp))]);
 }
 
 /// Table 1-2, parameter 13: TAA, output valid from clock, is 900 ns at

@@ -398,7 +398,7 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
     let actions = actions(master);
     sim.spawn(move |_| actions);
     match sim.run_until(Time::from_ms(1)) {
-        Err(Fault::Finding { kind, net, by, .. }) => Some((kind, net, by)),
+        Err(Fault::Finding { kind, net: Some(net), by, .. }) => Some((kind, net, by)),
         Ok(Stop::Deadline) => None,
         other => panic!("unexpected {other:?}"),
     }

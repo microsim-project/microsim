@@ -1,4 +1,5 @@
-//! Western Design Center's W65C02S for Microsim: the CPU core.
+//! Western Design Center's W65C02S for Microsim: the CPU core, and a
+//! board built around it.
 //!
 //! The core follows WDC's W65C02S datasheet of 2022-04-08. Where the
 //! datasheet leaves something open, such as the address of a dummy bus
@@ -9,11 +10,17 @@
 //! cycles included, as the chip does. A bus can leave a cycle to whoever runs
 //! the core, as for a peripheral's register: the core then stops with
 //! [`Step::Waiting`] and carries on with [`Cpu::resume`].
+//!
+//! A [`Board`] puts the core on a bus with RAM, ROM and peripherals, as a
+//! description gives them: [`sbc`] has one.
 
+pub mod board;
 pub mod cpu;
 mod execute;
+pub mod sbc;
 
 #[cfg(test)]
 mod tests;
 
+pub use board::{Board, Config, Processor};
 pub use cpu::{Access, Answer, Bus, Cpu, Inputs, Registers, Step};

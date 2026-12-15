@@ -45,9 +45,11 @@ pub enum Fault {
     /// Two drivers force a net to opposite levels: a short circuit, which
     /// on hardware damages something or at best reads as anything.
     ShortCircuit { net: String, time: Time },
-    /// A finding of a kind the simulation was not told to allow. See
-    /// [`crate::finding`].
-    Finding { kind: FindingKind, net: String, time: Time, by: &'static str },
+    /// A write to memory that only reads, such as a board's ROM.
+    ReadOnly { addr: u32 },
+    /// A finding of a kind the simulation was not told to allow, with the
+    /// name of its net if it concerns one. See [`crate::finding`].
+    Finding { kind: FindingKind, net: Option<String>, time: Time, by: &'static str },
 }
 
 impl fmt::Display for Fault {
@@ -90,8 +92,13 @@ impl fmt::Display for Fault {
             Fault::ShortCircuit { ref net, time } => {
                 write!(f, "short circuit on {net} at {time}: two drivers force opposite levels")
             }
+            Fault::ReadOnly { addr } => write!(f, "write to read-only memory at {addr:#06x}"),
             Fault::Finding { kind, ref net, time, by } => {
-                write!(f, "{by} {kind} on {net} at {time} (allow {kind:?} findings if intended)")
+                write!(f, "{by} {kind}")?;
+                if let Some(net) = net {
+                    write!(f, " on {net}")?;
+                }
+                write!(f, " at {time} (allow {kind:?} findings if intended)")
             }
         }
     }

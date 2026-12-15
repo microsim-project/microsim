@@ -168,7 +168,10 @@ mod tests {
         let Err(Fault::Finding { kind, net, by, .. }) = sim.run_until(Time::from_ms(3)) else {
             panic!("no finding")
         };
-        assert_eq!((kind, net.as_str(), by), (FindingKind::FloatingInput, "LINE", "a serial port"));
+        assert_eq!(
+            (kind, net.as_deref(), by),
+            (FindingKind::FloatingInput, Some("LINE"), "a serial port")
+        );
     }
 
     #[test]

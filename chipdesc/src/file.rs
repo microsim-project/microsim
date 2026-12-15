@@ -14,7 +14,7 @@ pub struct Family {
     pub register_size: u32,
     pub widths: Vec<u32>,
     pub interrupt_base: u32,
-    pub port: String,
+    pub port: Option<String>,
     #[serde(default)]
     pub byte_names: Vec<String>,
 }
@@ -89,6 +89,7 @@ pub struct Chip {
 pub enum Core {
     Arm(ArmCore),
     Avr(AvrCore),
+    W65c02s(W65c02sCore),
 }
 
 #[derive(Deserialize)]
@@ -126,6 +127,13 @@ pub struct AvrCore {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct W65c02sCore {
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Memory {
     pub space: Option<String>,
     pub start: u32,
@@ -152,6 +160,7 @@ pub struct Peripheral {
     pub n: Option<N>,
     pub base: Option<u32>,
     pub size: Option<u32>,
+    pub repeat: Option<u32>,
     #[serde(default)]
     pub at: BTreeMap<String, u32>,
     #[serde(default)]

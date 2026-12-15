@@ -1,0 +1,12 @@
+# Boards with a W65C02S. W65C02S datasheet of 2022-04-08.
+
+# Section 2: one 64 KiB address space, for memory and I/O alike.
+spaces = ["main"]
+registers_in = "main"
+
+# Section 2: the data bus is 8 bits wide.
+register_size = 8
+widths = [8]
+
+# The core's interrupts are its pins, IRQB and NMIB, not numbered vectors.
+interrupt_base = 0

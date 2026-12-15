@@ -324,8 +324,8 @@ fn a_line_released_mid_frame_is_a_finding() {
         panic!("no finding")
     };
     // The receiver sees the signal the GPIO passes on, not the pin.
-    let expected = (FindingKind::FloatingInput, "USART2_RX", "a USART receiver");
-    assert_eq!((kind, net.as_str(), by), expected);
+    let expected = (FindingKind::FloatingInput, Some("USART2_RX"), "a USART receiver");
+    assert_eq!((kind, net.as_deref(), by), expected);
 }
 
 /// RM0490 section 26.5.6: with two stop bits, "the RXNE flag is set at

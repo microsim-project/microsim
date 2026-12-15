@@ -194,8 +194,8 @@ fn sampling_a_floating_input_is_a_finding() {
         panic!("no finding")
     };
     assert_eq!(
-        (kind, net.as_str(), time, by),
-        (FindingKind::FloatingInput, "D", ns(100), "a flip-flop's D")
+        (kind, net.as_deref(), time, by),
+        (FindingKind::FloatingInput, Some("D"), ns(100), "a flip-flop's D")
     );
 
     // Allowed, it reads as low.
@@ -225,7 +225,7 @@ fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     let Err(Fault::Finding { kind, net, .. }) = sim.run_until(ns(500)) else {
         panic!("no finding")
     };
-    assert_eq!((kind, net.as_str()), (FindingKind::UnknownInput, "D"));
+    assert_eq!((kind, net.as_deref()), (FindingKind::UnknownInput, Some("D")));
 }
 
 /// Checked at compile time.

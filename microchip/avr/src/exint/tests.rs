@@ -478,8 +478,8 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
     mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(5));
     let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(1000) else { panic!("no finding") };
     assert_eq!(
-        (kind, net.as_str(), by),
-        (FindingKind::FloatingInput, "PD2", "an external interrupt")
+        (kind, net.as_deref(), by),
+        (FindingKind::FloatingInput, Some("PD2"), "an external interrupt")
     );
 }
 

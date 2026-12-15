@@ -267,8 +267,8 @@ fn shifting_in_a_floating_ser_is_a_finding() {
         panic!("no finding")
     };
     assert_eq!(
-        (kind, net.as_str(), time, by),
-        (FindingKind::FloatingInput, "SER", HALF, "74HC595 SER")
+        (kind, net.as_deref(), time, by),
+        (FindingKind::FloatingInput, Some("SER"), HALF, "74HC595 SER")
     );
 }
 
@@ -287,7 +287,7 @@ where
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: net.into(), time, by })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

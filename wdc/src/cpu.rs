@@ -21,6 +21,12 @@
 //! the instruction in progress. Instructions are then plain code that does
 //! one access per cycle, and only the instruction that waits pays for it.
 //!
+//! # Sampling the interrupt inputs
+//!
+//! The core samples IRQB and NMIB in the last cycle of an operation, for
+//! what comes after it. It asks the bus for that sample at the start of the
+//! next step, when whoever runs the core has caught up to the cycle.
+//!
 //! # Undefined registers
 //!
 //! After reset, the datasheet leaves A, X, Y, S and the N, V, Z and C flags
@@ -67,9 +73,9 @@ pub trait Bus {
     /// Write `value` to `addr`.
     fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault>;
 
-    /// The interrupt inputs as they are at `cycle`, counted as
-    /// [`Cpu::now`] counts. The core asks for the cycle in which it
-    /// samples them, which may be ahead of the cycle it is at.
+    /// The interrupt inputs as they were at `cycle`, counted as
+    /// [`Cpu::now`] counts. The core asks for the cycle it is at, or for an
+    /// earlier one.
     fn inputs(&mut self, cycle: u64) -> Inputs;
 }
 
@@ -174,6 +180,9 @@ pub(crate) struct State {
     pub nmi: bool,
     /// IRQB was asserted, with I clear, when last sampled.
     pub irq: bool,
+    /// The inputs are to be sampled as they were in the last cycle of the
+    /// operation before, with I as it was then.
+    pub poll: Option<bool>,
 }
 
 /// Why an instruction stopped before its end.
@@ -240,6 +249,7 @@ impl Cpu {
             nmi_level: false,
             nmi: false,
             irq: false,
+            poll: None,
         };
         Cpu { st, start: st, now: 0, journal: Vec::new(), cycle: 0, waiting: false, poll_i: None }
     }
@@ -279,6 +289,19 @@ impl Cpu {
         matches!(self.st.mode, Mode::Wait | Mode::Stop)
     }
 
+    /// Whether `inputs` would give a core that is idle something to do: one
+    /// asleep in WAI, or one going round a loop that changes nothing. STP
+    /// waits for a reset alone.
+    pub fn is_woken_by(&self, inputs: Inputs) -> bool {
+        let nmi = inputs.nmi && !self.st.nmi_level;
+        match self.st.mode {
+            Mode::Stop => false,
+            Mode::Wait => nmi || inputs.irq,
+            Mode::Run => nmi || (inputs.irq && !self.has(flag::I)),
+            Mode::Reset => true,
+        }
+    }
+
     /// RESB went low and back high: the next step is the reset sequence.
     pub fn reset(&mut self) {
         assert!(!self.waiting, "a reset in the middle of a step");
@@ -295,6 +318,7 @@ impl Cpu {
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
         assert!(!self.waiting, "a step while another waits for its access");
         self.journal.clear();
+        self.sample(bus);
         self.start = self.st;
         self.run(bus)
     }
@@ -323,7 +347,7 @@ impl Cpu {
             Ok(Done::Idle) => Ok(Step::Idle),
             Ok(done) => {
                 let cycles = self.cycle as u32;
-                self.poll(bus, cycles);
+                self.st.poll = Some(self.poll_i.unwrap_or(self.has(flag::I)));
                 self.now += u64::from(cycles);
                 Ok(match done {
                     Done::Reserved(opcode) => Step::Reserved { opcode, pc, cycles },
@@ -339,25 +363,44 @@ impl Cpu {
         }
     }
 
+    /// Sample the interrupt inputs, before the operation in progress
+    /// starts: as they were in the last cycle of the operation before, and
+    /// in WAI as they are.
+    ///
+    /// The datasheet of 2022-04-08 does not say in which cycle the core
+    /// samples them. The last cycle of an operation is when the NMOS 6502
+    /// does, as analyses of its circuit found: an interrupt asserted before
+    /// the last cycle of an instruction is taken after it. CLI, SEI and PLP
+    /// change I in their last cycle, too late for the sample, which sees I
+    /// as it was.
+    // TODO: check on a W65C02S in which cycle it samples IRQB and NMIB.
+    fn sample<B: Bus>(&mut self, bus: &mut B) {
+        if let Some(i) = self.st.poll.take() {
+            let inputs = bus.inputs(self.now - 1);
+            self.sample_nmi(inputs);
+            self.st.irq = inputs.irq && !i;
+        }
+        if self.st.mode == Mode::Wait && !self.st.nmi && !self.st.irq {
+            let inputs = bus.inputs(self.now);
+            self.sample_nmi(inputs);
+            // With I set, IRQB ends WAI without the interrupt: the core
+            // goes on with the next instruction.
+            // TODO: the datasheet of 2022-04-08 does not say what WAI does
+            // with I set. This follows WDC's other documents and common
+            // use, and needs a test on hardware.
+            if inputs.irq {
+                self.st.irq = !self.has(flag::I);
+                self.st.mode = Mode::Run;
+            }
+        }
+    }
+
     /// The reset sequence, an interrupt's entry, or the next instruction.
     fn operate<B: Bus>(&mut self, bus: &mut B) -> Result<Done, Stop> {
         match self.st.mode {
             Mode::Reset => return self.reset_sequence(bus).map(|()| Done::Ran),
             Mode::Stop => return Ok(Done::Idle),
-            Mode::Wait if !self.st.nmi && !self.st.irq => {
-                let inputs = bus.inputs(self.now);
-                self.sample_nmi(inputs);
-                if !self.st.nmi && !inputs.irq {
-                    return Ok(Done::Idle);
-                }
-                // With I set, IRQB ends WAI without the interrupt: the
-                // core goes on with the next instruction.
-                // TODO: the datasheet of 2022-04-08 does not say what WAI
-                // does with I set. This follows WDC's other documents and
-                // common use, and needs a test on hardware.
-                self.st.irq = inputs.irq && !self.has(flag::I);
-                self.st.mode = Mode::Run;
-            }
+            Mode::Wait if !self.st.nmi && !self.st.irq => return Ok(Done::Idle),
             Mode::Wait | Mode::Run => self.st.mode = Mode::Run,
         }
         if std::mem::take(&mut self.st.nmi) {
@@ -370,22 +413,6 @@ impl Cpu {
             return Ok(Done::Ran);
         }
         self.execute(bus)
-    }
-
-    /// Sample the interrupt inputs in the last cycle of an operation of
-    /// `cycles` cycles, for what comes after it.
-    ///
-    /// The datasheet of 2022-04-08 does not say in which cycle the core
-    /// samples them. This is when the NMOS 6502 does, as analyses of its
-    /// circuit found: an interrupt asserted before the last cycle of an
-    /// instruction is taken after it. CLI, SEI and PLP change I in their
-    /// last cycle, too late for the sample, which sees I as it was.
-    // TODO: check on a W65C02S in which cycle it samples IRQB and NMIB.
-    fn poll<B: Bus>(&mut self, bus: &mut B, cycles: u32) {
-        let inputs = bus.inputs(self.now + u64::from(cycles) - 1);
-        self.sample_nmi(inputs);
-        let i = self.poll_i.unwrap_or(self.has(flag::I));
-        self.st.irq = inputs.irq && !i;
     }
 
     /// Take a falling edge of NMIB.

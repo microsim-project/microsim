@@ -565,7 +565,7 @@ fn the_lock_bits_agree_with_the_atdfs() {
 fn avr_core(chip: &Chip) -> &microsim_chipdesc::AvrCore {
     match &chip.core {
         Core::Avr(core) => core,
-        Core::Arm(_) => panic!("{} is not an AVR", chip.name),
+        _ => panic!("{} is not an AVR", chip.name),
     }
 }
 

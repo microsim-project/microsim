@@ -395,7 +395,8 @@ impl Sim {
             return Err(fault);
         }
         if let Some(Finding { kind, net, time, by }) = self.disallowed.take() {
-            return Err(Fault::Finding { kind, net: self.nets.name(net).to_owned(), time, by });
+            let net = net.map(|net| self.nets.name(net).to_owned());
+            return Err(Fault::Finding { kind, net, time, by });
         }
         Ok(())
     }
@@ -1135,7 +1136,7 @@ mod tests {
             fault,
             Fault::Finding {
                 kind: FindingKind::FloatingInput,
-                net: "BUTTON".into(),
+                net: Some("BUTTON".into()),
                 time: Time::from_us(2),
                 by: "a probe"
             }

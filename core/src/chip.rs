@@ -28,6 +28,7 @@ use std::task::{Wake, Waker};
 use microsim_loader::{LoadError, Segment};
 
 use crate::fault::Fault;
+use crate::finding::{Finding, FindingKind};
 use crate::peripheral::{
     AddressMap, BusCx, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitRequest,
 };
@@ -656,6 +657,10 @@ pub enum Request {
     /// The core has entered the handler for this vector: the peripherals
     /// are told, for those that clear their flag then. The answer is 0.
     Acknowledge(u32),
+    /// The core found something that is probably a mistake, such as a
+    /// reserved opcode, at the cycle: a finding of this kind, by this. The
+    /// answer is 0.
+    Report(FindingKind, &'static str),
 }
 
 /// A CPU core, as a [`Machine`] needs it.
@@ -974,6 +979,11 @@ impl<C: Core> Device for Machine<C> {
             Request::Access(access) => self.access(cx, cycle, access),
             Request::Acknowledge(vector) => {
                 self.chip.perform(cx, cycle, |io, bus| io.acknowledge(vector, bus));
+                Ok(0)
+            }
+            Request::Report(kind, by) => {
+                let time = self.chip.clock.time_of_edge(cycle);
+                cx.report(Finding { kind, net: None, time, by });
                 Ok(0)
             }
         };

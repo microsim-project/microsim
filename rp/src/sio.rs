@@ -211,7 +211,7 @@ mod pin_tests {
             chip.read(GPIO_HI_IN, Size::Word),
             Err(Fault::Finding {
                 kind: FindingKind::FloatingInput,
-                net: "WIRE".into(),
+                net: Some("WIRE".into()),
                 time: Time::ZERO,
                 by: "the SIO's GPIO_HI_IN"
             })

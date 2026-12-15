@@ -293,6 +293,15 @@ fn the_core_is_as_the_chip_file_gives_it() {
 }
 
 #[test]
+fn a_w65c02s_core_has_no_options() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let text = with(ARM_CHIP, arm_core, "[core.w65c02s]\nchecked = true\n\n");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    assert_eq!(chip.core, Core::W65c02s(W65c02sCore { checked: true }));
+}
+
+#[test]
 fn a_memory_is_in_the_only_space_unless_it_names_another() {
     let chip = arm();
     assert!(chip.memories.iter().all(|memory| memory.space == "main"));
@@ -667,6 +676,35 @@ fn a_register_outside_its_block_is_refused() {
 }
 
 #[test]
+fn a_peripheral_may_repeat_its_registers_through_its_block() {
+    let text = with(ARM_CHIP, "base = 0x4002_1000\n", "base = 0x4002_1000\nrepeat = 0x80\n");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    assert_eq!(chip.peripheral("RCC").unwrap().repeat, Some(0x80));
+    assert_eq!(arm().peripheral("RCC").unwrap().repeat, None);
+}
+
+#[test]
+fn a_repeating_peripheral_has_its_registers_in_the_first_copy() {
+    let message = arm_error("base = 0x4002_1000\n", "base = 0x4002_1000\nrepeat = 0x40\n");
+    assert!(message.contains("RCC's APBENR2 is past the first 0x40 bytes"), "{message}");
+}
+
+#[test]
+fn a_repeating_peripheral_fills_its_block_with_whole_copies() {
+    let message = arm_error("base = 0x4002_1000\n", "base = 0x4002_1000\nrepeat = 0x300\n");
+    assert!(message.contains("RCC's size is not a multiple of 0x300"), "{message}");
+    let message = arm_error("base = 0x4002_1000\n", "base = 0x4002_1000\nrepeat = 0\n");
+    assert!(message.contains("RCC's size is not a multiple of 0x0"), "{message}");
+}
+
+#[test]
+fn a_repeating_peripheral_has_a_base_and_a_size() {
+    let message =
+        arm_error("base = 0x4002_1000\nsize = 0x400\n", "base = 0x4002_1000\nrepeat = 0x80\n");
+    assert!(message.contains("RCC repeats, but has no base and size"), "{message}");
+}
+
+#[test]
 fn a_shared_register_is_used_by_two_peripherals_or_more() {
     let message = avr_error("by = [\"TC0\", \"TC2\"]", "by = [\"TC0\", \"TC1\"]");
     assert!(message.contains("used by TC1, not a peripheral"), "{message}");
@@ -697,6 +735,17 @@ fn a_pad_of_no_port_says_so_and_a_package_may_carry_it() {
     assert!(message.contains("pad PD7 is a port's bit, but says it is not"), "{message}");
     let message = avr_error("19 = \"ADC6\"", "19 = \"ADC5\"");
     assert!(message.contains("ADC5 is not P, a letter and a number"), "{message}");
+}
+
+#[test]
+fn a_family_without_ports_has_no_pads_that_are_a_ports_bits() {
+    let family = with(ARM_FAMILY, "port = \"GPIO{port}\"\n", "");
+    let error = load(&family, &arm_kinds(), ARM_CHIP).unwrap_err();
+    assert!(
+        error.message.contains("PA2 is a port's bit, but the family has no ports"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]

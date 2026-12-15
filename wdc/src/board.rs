@@ -1,0 +1,476 @@
+//! A board with a W65C02S: the core, RAM and ROM, and peripherals at
+//! addresses that the board decodes, built from a description.
+//!
+//! The board's description is a chip file of the family in `boards/sbc`,
+//! with `[core.w65c02s]`. Its memories named `ram` and `rom`, and those
+//! whose names start so, are RAM and ROM. Its peripherals are on the bus at
+//! their blocks, and a peripheral with `repeat` answers at each copy of its
+//! registers. An address that nothing decodes faults when it is read or
+//! written, as does a write to ROM.
+//!
+//! The core's IRQB and NMIB are pins of the board. The board pulls each of
+//! them up, as the W65C02S datasheet of 2022-04-08 asks of inputs that
+//! nothing drives (table 7-1, "Unused input-only pins ... Must be tied to
+//! VDD"), so that a device on the board's net only has to pull it low.
+
+use std::collections::BTreeMap;
+
+use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription};
+use microsim_core::Fault;
+use microsim_core::chip::{
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
+    Step as CoreStep,
+};
+use microsim_core::finding::{Finding, FindingKind};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{
+    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
+};
+use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::{Sim, join};
+use microsim_loader::{LoadError, Segment};
+
+use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
+
+/// What the core reports itself as, in findings.
+const BY: &str = "a W65C02S";
+
+/// The interrupt lines, as the chip's interrupt requests number them.
+const IRQ_LINE: u32 = 1 << 0;
+const NMI_LINE: u32 = 1 << 1;
+
+/// A board with a W65C02S.
+pub type Board = Machine<Processor>;
+
+/// What it takes to build a board.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub description: Description,
+    /// The frequency of PHI2.
+    pub hz: u64,
+    /// The nets of the board's pins, by name, such as `"IRQB"`. A pin
+    /// left out gets a net of its own.
+    pub pins: BTreeMap<String, NetId>,
+}
+
+impl Config {
+    /// The board `description`, clocked at `hz`.
+    pub fn new(description: Description, hz: u64) -> Config {
+        Config { description, hz, pins: BTreeMap::new() }
+    }
+
+    /// Put the pin `name` on the board's net `net`.
+    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Config {
+        self.pins.insert(name.into(), net);
+        self
+    }
+}
+
+/// The W65C02S as a core of a [`Machine`].
+#[derive(Clone, Debug, Default)]
+pub struct Processor {
+    pub cpu: Cpu,
+    /// What the step in progress waits for the chip to do.
+    waiting: Option<Waiting>,
+}
+
+/// What a step of the core waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting {
+    /// The core does, with the answer.
+    Cpu,
+    /// The finding of a reserved opcode: the step is over after it.
+    Report,
+}
+
+/// What a byte of the address space is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Decode {
+    /// Nothing: a peripheral, or nothing at all.
+    Io,
+    Ram,
+    Rom,
+}
+
+/// The RAM and ROM of a board.
+#[derive(Clone)]
+pub struct Memory {
+    bytes: Box<[u8; 0x10000]>,
+    decode: Box<[Decode; 0x10000]>,
+}
+
+impl Memory {
+    /// The board's memories, from its description, all 0.
+    // TODO: SRAM holds no known value at power-on. Reading a byte that
+    // firmware has not written should be a finding.
+    fn new(description: &Description) -> Result<Memory, String> {
+        let mut decode = Box::new([Decode::Io; 0x10000]);
+        for memory in &description.memories {
+            let kind = if memory.name.starts_with("ram") {
+                Decode::Ram
+            } else if memory.name.starts_with("rom") {
+                Decode::Rom
+            } else {
+                return Err(format!("memory {} is neither RAM nor ROM", memory.name));
+            };
+            let size = memory.size.ok_or_else(|| format!("memory {} has no size", memory.name))?;
+            let end = u64::from(memory.start) + u64::from(size);
+            if end > 0x10000 {
+                return Err(format!("memory {} is past 64 KiB", memory.name));
+            }
+            for byte in &mut decode[memory.start as usize..end as usize] {
+                if *byte != Decode::Io {
+                    return Err(format!("memory {} overlaps another", memory.name));
+                }
+                *byte = kind;
+            }
+        }
+        Ok(Memory { bytes: Box::new([0; 0x10000]), decode })
+    }
+
+    /// Read without side effects, for tests and debuggers. `None` where
+    /// there is no memory.
+    pub fn peek(&self, addr: u16) -> Option<u8> {
+        (self.decode[usize::from(addr)] != Decode::Io).then(|| self.bytes[usize::from(addr)])
+    }
+
+    /// The bytes of `size` at `addr`, if all of them are memory.
+    fn span(&self, addr: u32, size: Size) -> Option<std::ops::Range<usize>> {
+        let end = addr.checked_add(size.bytes())?;
+        let span = addr as usize..end as usize;
+        (end <= 0x10000 && self.decode[span.clone()].iter().all(|&kind| kind != Decode::Io))
+            .then_some(span)
+    }
+}
+
+impl CoreMemory for Memory {
+    /// Put the segments into RAM or ROM. A segment that falls on anything
+    /// else does not fit.
+    fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
+        for segment in segments {
+            let out = LoadError::OutOfRange { addr: segment.addr, len: segment.data.len() };
+            let size = u32::try_from(segment.data.len()).map_err(|_| out.clone())?;
+            let end = segment.addr.checked_add(size).ok_or(out.clone())?;
+            let span = segment.addr as usize..end as usize;
+            if end > 0x10000 || self.decode[span.clone()].contains(&Decode::Io) {
+                return Err(out);
+            }
+            self.bytes[span].copy_from_slice(&segment.data);
+        }
+        Ok(())
+    }
+
+    fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
+        let span = self.span(addr, size)?;
+        Some(self.bytes[span].iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
+    }
+
+    /// A debugger writes ROM too, as a programmer would.
+    fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+        let span = self.span(addr, size)?;
+        for (index, byte) in self.bytes[span].iter_mut().enumerate() {
+            *byte = (value >> (8 * index)) as u8;
+        }
+        Some(Ok(()))
+    }
+}
+
+/// The core's bus on the board: memory answers at once, and the rest is
+/// left to the chip.
+struct BoardBus<'a> {
+    mem: &'a mut Memory,
+    io: &'a Io,
+}
+
+impl Bus for BoardBus<'_> {
+    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+        Ok(match self.mem.decode[usize::from(addr)] {
+            Decode::Io => Answer::Io,
+            Decode::Ram | Decode::Rom => Answer::Now(self.mem.bytes[usize::from(addr)]),
+        })
+    }
+
+    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault> {
+        match self.mem.decode[usize::from(addr)] {
+            Decode::Io => Ok(Answer::Io),
+            Decode::Ram => {
+                self.mem.bytes[usize::from(addr)] = value;
+                Ok(Answer::Now(()))
+            }
+            Decode::Rom => Err(Fault::ReadOnly { addr: u32::from(addr) }),
+        }
+    }
+
+    /// The pins as they are during `cycle`, with what changed at its
+    /// start: the lines requested from the cycle after, as a peripheral's
+    /// request counts from the cycle after its change. The chip has caught
+    /// up to the core, so it knows them.
+    fn inputs(&mut self, cycle: u64) -> Inputs {
+        inputs(self.io.interrupts(cycle + 1))
+    }
+}
+
+/// The interrupt inputs that the interrupt lines `lines` assert.
+fn inputs(lines: u32) -> Inputs {
+    Inputs { irq: lines & IRQ_LINE != 0, nmi: lines & NMI_LINE != 0 }
+}
+
+impl Processor {
+    /// What a step of the core comes to for the chip.
+    fn step(&mut self, step: Step) -> CoreStep {
+        match step {
+            Step::Ran(_) => CoreStep::Running,
+            Step::Reserved { .. } => {
+                self.waiting = Some(Waiting::Report);
+                let report = Request::Report(FindingKind::ReservedOpcode, BY);
+                CoreStep::Waiting(self.cpu.now(), report)
+            }
+            Step::Waiting { cycle, access } => {
+                self.waiting = Some(Waiting::Cpu);
+                let request = match access {
+                    Access::Read(addr) => IoAccess::Read(addr.into(), Size::Byte),
+                    Access::Write(addr, value) => {
+                        IoAccess::Write(addr.into(), Size::Byte, value.into())
+                    }
+                };
+                let request = Request::Access(request);
+                CoreStep::Waiting(cycle, request)
+            }
+            Step::Idle => CoreStep::Idle(1),
+        }
+    }
+
+    /// What a step that did not wait for the chip comes to. One that
+    /// jumped to itself without touching the stack changes nothing, as it
+    /// touched only memory: its repetitions can be skipped, in whole
+    /// repetitions, until an interrupt.
+    fn ran(&mut self, step: Step, before: crate::Registers) -> CoreStep {
+        let after = self.cpu.registers();
+        match step {
+            Step::Ran(cycles) if after.pc == before.pc && after.s == before.s => {
+                CoreStep::Idle(cycles.into())
+            }
+            _ => self.step(step),
+        }
+    }
+}
+
+impl Core for Processor {
+    type Memory = Memory;
+    type Config = Config;
+
+    /// A board as its description gives it, every entry of which is
+    /// checked. Peripherals without a model fault when touched, naming the
+    /// register.
+    fn build(sim: &mut Sim, config: Config) -> Result<Board, BuildError> {
+        let Config { description, hz, pins: mut board } = config;
+        let name = description.name.clone();
+        let refuse = |why: String| BuildError::Config { chip: name.clone(), why };
+        if !matches!(description.core, microsim_chipdesc::Core::W65c02s(_)) {
+            return Err(refuse("its core is not a W65C02S".to_owned()));
+        }
+        if let Some(entry) = description.unchecked().into_iter().next() {
+            return Err(refuse(format!("its {entry} is not checked")));
+        }
+        let memory = Memory::new(&description).map_err(refuse)?;
+
+        let now = sim.now();
+        let nets = sim.nets_mut();
+        let mut pins = BTreeMap::new();
+        for pin in ["IRQB", "NMIB"] {
+            let net = board.remove(pin).unwrap_or_else(|| nets.add(pin));
+            let pull_up = nets.add_driver(net);
+            nets.drive(pull_up, Drive::PullUp, now);
+            pins.insert(pin.to_owned(), net);
+        }
+        if let Some(pin) = board.keys().next() {
+            return Err(BuildError::NoSuchPin(NoSuchPin {
+                chip: name.clone(),
+                pin: pin.clone(),
+                pins: pins.keys().cloned().collect(),
+            }));
+        }
+
+        let mut peripherals = Peripherals::new();
+        let mut map = AddressMap::new();
+        peripherals.push("W65C02S", interrupt_pins(pins["IRQB"], pins["NMIB"]));
+        for peripheral in &description.peripherals {
+            let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
+                return Err(refuse(format!("{} has no block", peripheral.name)));
+            };
+            if u64::from(base) + u64::from(size) > 0x10000 {
+                return Err(refuse(format!("{} is past 64 KiB", peripheral.name)));
+            }
+            if (base..base + size).any(|addr| memory.decode[addr as usize] != Decode::Io) {
+                return Err(refuse(format!("{} overlaps memory", peripheral.name)));
+            }
+            let id = peripherals.push(&peripheral.name, Unmodelled::new(peripheral));
+            map.claim(base, base + size - 1, id);
+        }
+
+        let chip = Chip::new(Io::new(peripherals, map), hz);
+        Ok(Machine::new(name, Processor::default(), memory, chip, pins))
+    }
+
+    fn now(&self) -> u64 {
+        self.cpu.now()
+    }
+
+    fn reset(&mut self, _: &mut Memory) {
+        self.waiting = None;
+        self.cpu.reset();
+    }
+
+    fn advance(&mut self, _: u32, mem: &mut Memory, io: &Io) -> Result<CoreStep, Fault> {
+        let before = self.cpu.registers();
+        let step = self.cpu.step(&mut BoardBus { mem, io })?;
+        Ok(self.ran(step, before))
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, Fault>,
+        mem: &mut Memory,
+        io: &Io,
+    ) -> Result<CoreStep, Fault> {
+        match self.waiting.take().expect("the core waits for the chip") {
+            Waiting::Report => Ok(CoreStep::Running),
+            Waiting::Cpu => {
+                let answer = answer.map(|value| value as u8);
+                // A step that waited touched a peripheral, so it is never a
+                // loop that changes nothing.
+                let step = self.cpu.resume(&mut BoardBus { mem, io }, answer)?;
+                Ok(self.step(step))
+            }
+        }
+    }
+
+    fn has_work(&mut self, lines: u32) -> bool {
+        self.cpu.is_woken_by(inputs(lines))
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        self.cpu.skip_until(cycle);
+    }
+}
+
+/// The core's IRQB and NMIB, as interrupt lines: each is requested while
+/// its pin is low.
+fn interrupt_pins(irqb: NetId, nmib: NetId) -> Async<Lines> {
+    Async::new(Lines::default(), move |cx| async move {
+        join(follow(&cx, irqb, IRQ_LINE), follow(&cx, nmib, NMI_LINE)).await;
+    })
+}
+
+/// Request `line` while `net` is low. A level that is neither high nor low
+/// is a finding, and does not assert the input.
+// TODO: the datasheet of 2022-04-08 gives no set-up time for IRQB and NMIB
+// before the core samples them. This takes a change at the start of a cycle
+// as in time for a sample in that cycle.
+async fn follow(cx: &Cx<Lines>, net: NetId, line: u32) {
+    loop {
+        let level = cx.level(net);
+        let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
+        if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
+            cx.report(finding);
+        }
+        let asserted = level == Level::Low;
+        let cycle = cx.now();
+        cx.regs(|lines| lines.set(cycle, line, asserted));
+        cx.changed(net).await;
+    }
+}
+
+/// The interrupt lines that the core's pins request.
+#[derive(Clone, Debug, Default)]
+struct Lines {
+    /// The lines requested after the last change.
+    lines: u32,
+    /// The cycle of the last change, and the lines before it.
+    changed: u64,
+    before: u32,
+}
+
+impl Lines {
+    /// Request `line`, or not, from the cycle after `cycle`.
+    fn set(&mut self, cycle: u64, line: u32, on: bool) {
+        self.before = self.interrupts(cycle);
+        self.changed = cycle;
+        self.lines = if on { self.lines | line } else { self.lines & !line };
+    }
+}
+
+impl Registers for Lines {
+    /// It has no registers, and so no addresses.
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(Fault::BadDataAddress { addr })
+    }
+
+    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(Fault::BadDataAddress { addr })
+    }
+
+    fn interrupts(&self, cycle: u64) -> u32 {
+        if cycle > self.changed { self.lines } else { self.before }
+    }
+}
+
+/// A peripheral without a model: touching it stops the run, naming the
+/// register.
+struct Unmodelled {
+    name: String,
+    base: u32,
+    repeat: u32,
+    /// The offset, size in bytes and name of each register.
+    registers: Vec<(u32, u32, String)>,
+}
+
+impl Unmodelled {
+    fn new(description: &PeripheralDescription) -> Unmodelled {
+        let base = description.base.expect("the board checks that a peripheral has a base");
+        let size = description.size.expect("the board checks that a peripheral has a size");
+        let registers = description
+            .registers
+            .iter()
+            .map(|register| (register.address - base, register.size / 8, register.name.clone()))
+            .collect();
+        Unmodelled {
+            name: description.name.clone(),
+            base,
+            repeat: description.repeat.unwrap_or(size),
+            registers,
+        }
+    }
+
+    fn fault(&self, addr: u32) -> Fault {
+        let offset = (addr - self.base) % self.repeat;
+        let register = self
+            .registers
+            .iter()
+            .find(|(start, size, _)| (*start..start + size).contains(&offset))
+            .map(|(_, _, name)| name.clone());
+        Fault::NoModel { peripheral: self.name.clone(), register, offset }
+    }
+}
+
+impl MemoryMapped for Unmodelled {
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(self.fault(addr))
+    }
+
+    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(self.fault(addr))
+    }
+}
+
+impl Peripheral for Unmodelled {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    /// It has no state to reset.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

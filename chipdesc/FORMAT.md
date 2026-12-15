@@ -69,8 +69,9 @@ widths = [8, 16, 32]
 # AVR's VectorNo, where RESET is 1.
 interrupt_base = 0
 
-# The peripheral a pad belongs to, where {port} is the pad's letter: PA3 is
-# bit 3 of GPIOA.
+# Optional: the peripheral a pad belongs to, where {port} is the pad's letter:
+# PA3 is bit 3 of GPIOA. A family without it has no pads that are a port's
+# bits.
 port = "GPIO{port}"
 
 # Optional: the names of a wide register's bytes, as in UBRR0L and UBRR0H for
@@ -120,7 +121,7 @@ name = "STM32C031"
 # Optional: signals that belong to no peripheral, which pads may carry.
 signals = ["EVENTOUT"]
 
-# The core: [core.arm] or [core.avr].
+# The core: [core.arm], [core.avr] or [core.w65c02s].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -139,6 +140,9 @@ reset_hz = 12_000_000
 # signature is the chip's signature bytes. boot_words is the boot loader
 # section's size in words for each value of the BOOTSZ fuse, from 0. Both are
 # optional.
+#
+# For a WDC W65C02S, which has no options:
+# [core.w65c02s]
 
 # The memories. The space may be left out where the family has only one. A
 # memory without a size has it from each part.
@@ -157,7 +161,10 @@ STM32C031F6 = { package = "TSSOP20", memory = { flash = 0x8000 }, checked = true
 # unplaced, by their names. interrupts numbers each of the kind's interrupts.
 # gate is the clock enable bit: on when set, or when clear if off_when = 1,
 # and off after reset unless reset = true. reset gives the reset values that
-# differ from the kind's.
+# differ from the kind's. repeat, which needs base and size, says that the
+# registers repeat through the block every so many bytes, as where a board
+# decodes only some address lines: a W65C22 that sees A0 to A3 and is selected
+# for 0x6000 to 0x7FFF has repeat = 0x10.
 [peripheral.USART2]
 kind = "usart"
 variant = "basic"

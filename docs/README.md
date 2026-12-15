@@ -24,7 +24,7 @@ crate's documentation, which these pages point to rather than repeat.
 │ Chips                  │ Cores               │ Off the chip      │
 │ stm32: STM32C0         │ arm: Cortex-M0+     │ devices: a serial │
 │ microchip/avr: ATmega  │ microchip/avr: AVR  │   port            │
-│                        │ wdc: W65C02S        │ logic: gates,     │
+│ wdc: a W65C02S board   │ wdc: W65C02S        │ logic: gates,     │
 │                        │                     │   74HC595         │
 │                        │                     │ parts: W25Q16JV,  │
 │                        │                     │   24XX256, I²C    │
@@ -43,7 +43,8 @@ crate's documentation, which these pages point to rather than repeat.
   (`peripheral`).
 - `arm`, `microchip/avr` and `wdc` each have a CPU core. `arm` also has a
   machine for a Cortex-M0+ with a vendor's peripherals around it, which
-  `stm32` fills in. The AVR crate has its chips itself.
+  `stm32` fills in. The AVR crate has its chips itself, and `wdc` a board
+  with RAM, ROM and peripherals at addresses the board decodes.
 - `chipdesc` reads chip descriptions. `svd` and `microchip/atdf` read the
   vendors' own, and `tools/svd2chipdesc` and `tools/atdf2chipdesc` draft
   descriptions from them.

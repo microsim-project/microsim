@@ -1,0 +1,27 @@
+# The W65C22 Versatile Interface Adapter. W65C22 datasheet of 2010-09-13.
+
+# Section 3: the pins besides the bus. IRQB of the W65C22S drives both
+# levels, section 3.5.
+signals = { "PA{i}" = "inout", "PB{i}" = "inout", CA1 = "in", CA2 = "inout", CB1 = "inout", CB2 = "inout", IRQB = "out" }
+
+# Table 2-1, at RS3 to RS0. The datasheet writes T1C-L and so on, and gives
+# registers 1 and 15 both as ORA/IRA, 15 without the handshake. Section 3.9:
+# reset clears every register except the timers' counters and latches and
+# the shift register. Table 2-12: IER reads with bit 7 set.
+[register]
+ORB = { offset = 0x0, reset = 0x00, checked = true }
+ORA = { offset = 0x1, reset = 0x00, checked = true }
+DDRB = { offset = 0x2, reset = 0x00, checked = true }
+DDRA = { offset = 0x3, reset = 0x00, checked = true }
+T1CL = { offset = 0x4, reset = "0xXX", checked = true }
+T1CH = { offset = 0x5, reset = "0xXX", checked = true }
+T1LL = { offset = 0x6, reset = "0xXX", checked = true }
+T1LH = { offset = 0x7, reset = "0xXX", checked = true }
+T2CL = { offset = 0x8, reset = "0xXX", checked = true }
+T2CH = { offset = 0x9, reset = "0xXX", checked = true }
+SR = { offset = 0xA, reset = "0xXX", checked = true }
+ACR = { offset = 0xB, reset = 0x00, checked = true }
+PCR = { offset = 0xC, reset = 0x00, checked = true }
+IFR = { offset = 0xD, reset = 0x00, checked = true }
+IER = { offset = 0xE, reset = 0x80, checked = true }
+ORA_NH = { offset = 0xF, reset = 0x00, checked = true }

@@ -1246,14 +1246,17 @@ fn reading_a_floating_button_is_a_finding() {
     let pd2 = mcu.pin("PD2").unwrap();
     mcu.nets_mut().add_driver(pd2); // the open button
     let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
-    assert_eq!((kind, net.as_str(), by), (FindingKind::FloatingInput, "PD2", "a PINx register"));
+    assert_eq!(
+        (kind, net.as_deref(), by),
+        (FindingKind::FloatingInput, Some("PD2"), "a PINx register")
+    );
 
     let mut mcu = load_elf(program);
     mcu.nets_mut().add_driver(pd2);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.sim.findings().len(), 1);
-    assert_eq!(mcu.sim.findings()[0].net, pd2);
+    assert_eq!(mcu.sim.findings()[0].net, Some(pd2));
 }
 
 #[test]

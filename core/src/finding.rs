@@ -31,6 +31,10 @@ pub enum FindingKind {
     /// A pulse on an input was shorter than its datasheet's minimum pulse
     /// duration. On hardware the part may miss it.
     PulseDuration,
+    /// A CPU ran an opcode its datasheet reserves. It does what the
+    /// datasheet says, such as nothing, but firmware that runs one has
+    /// almost certainly gone astray.
+    ReservedOpcode,
 }
 
 impl fmt::Display for FindingKind {
@@ -40,15 +44,17 @@ impl fmt::Display for FindingKind {
             FindingKind::UnknownInput => "read an input whose level nobody knows",
             FindingKind::SetupTime => "missed its set-up time",
             FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
+            FindingKind::ReservedOpcode => "ran a reserved opcode",
         })
     }
 }
 
-/// One finding: what, on which net, when, and who noticed.
+/// One finding: what, on which net if it concerns one, when, and who
+/// noticed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Finding {
     pub kind: FindingKind,
-    pub net: NetId,
+    pub net: Option<NetId>,
     pub time: Time,
     /// What noticed it, such as "a GPIO input register".
     pub by: &'static str,
@@ -57,23 +63,23 @@ pub struct Finding {
 impl Finding {
     /// `by` read `net` at `time`, and it was floating.
     pub fn floating_input(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::FloatingInput, net, time, by }
+        Finding { kind: FindingKind::FloatingInput, net: Some(net), time, by }
     }
 
     /// `by` read `net` at `time`, and nobody knows its level.
     pub fn unknown_input(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::UnknownInput, net, time, by }
+        Finding { kind: FindingKind::UnknownInput, net: Some(net), time, by }
     }
 
     /// `by`, a timing requirement on `net`, was not met by the change of
     /// `net` that came too soon before `time`.
     pub fn setup_time(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::SetupTime, net, time, by }
+        Finding { kind: FindingKind::SetupTime, net: Some(net), time, by }
     }
 
     /// `by`, a pulse on `net` that ended at `time`, was too short.
     pub fn pulse_duration(net: NetId, time: Time, by: &'static str) -> Finding {
-        Finding { kind: FindingKind::PulseDuration, net, time, by }
+        Finding { kind: FindingKind::PulseDuration, net: Some(net), time, by }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain
