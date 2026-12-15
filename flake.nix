@@ -122,9 +122,11 @@
               pkgs.cargo-deny
 
               # Test firmware: avr-gcc with avr-libc, arm-none-eabi-gcc
-              # with newlib, and cc65 for the W65C02S.
+              # with newlib, riscv32-none-elf-gcc with newlib, and cc65
+              # for the W65C02S.
               pkgs.pkgsCross.avr.buildPackages.gcc
               pkgs.gcc-arm-embedded
+              pkgs.pkgsCross.riscv32-embedded.buildPackages.gcc
               pkgs.cc65
 
               # The differential tests' reference tracers, and what it

@@ -266,6 +266,9 @@ pub const EM_AVR: u16 = 83;
 /// `e_machine` value for 32-bit ARM.
 pub const EM_ARM: u16 = 40;
 
+/// `e_machine` value for RISC-V.
+pub const EM_RISCV: u16 = 243;
+
 #[cfg(test)]
 mod tests {
     use super::*;

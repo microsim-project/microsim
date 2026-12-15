@@ -1,7 +1,8 @@
 //! Assembly in tests, assembled by the platform's own toolchain.
 //!
 //! [`avr_asm!`] takes AVR assembly and gives the ELF file avr-gcc makes of
-//! it, and [`thumb_asm!`] does the same for Thumb with arm-none-eabi-gcc.
+//! it, and [`thumb_asm!`] does the same for Thumb with arm-none-eabi-gcc
+//! and [`riscv_asm!`] for RV32 with riscv32-none-elf-gcc.
 //! [`w65c02_asm!`] takes W65C02S assembly and gives Intel HEX, made with
 //! cc65's ca65 and ld65:
 //!
@@ -125,6 +126,62 @@ pub fn thumb_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                 format!("-Wl,-e,{THUMB_BASE:#x}"),
             ],
             prelude: ".syntax unified\n.thumb\n",
+            link: Link::Gcc,
+        };
+        expand(&toolchain, &input.source)
+    });
+    result.unwrap_or_else(Error::into_compile_error).into()
+}
+
+/// Where [`riscv_asm!`] links a program: the start of the bare RISC-V
+/// machine's flash.
+const RISCV_BASE: u32 = 0x0000_0000;
+
+/// The extensions of the RP2350's Hazard3 cores, as GCC 14 and later name
+/// them.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.2.
+const RP2350_MARCH: &str = "rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp";
+
+/// RISC-V assembly, assembled by riscv32-none-elf-gcc into an ELF file.
+///
+/// Takes the assembly as a string, after an optional `march = "..."` that
+/// names the extensions, those of the RP2350's Hazard3 by default:
+/// `rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp`. The ABI is
+/// ilp32. Gives the ELF file as `&'static [u8]`, linked at 0x0000_0000
+/// without start files or libraries.
+///
+/// The assembly goes through the C preprocessor. In an operand, `.` is the
+/// address of the instruction: `j .` jumps to itself.
+///
+/// With Zca in `march`, as by default, gas compresses every instruction it
+/// can: `addi a0, a0, 1` becomes C.ADDI. `.option norvc` stops that for
+/// the lines after it, and `march = "rv32i"` for the whole program.
+///
+/// The linker does not relax, so the code is what the assembly says:
+/// `call` stays AUIPC and JALR, and is not shortened to JAL.
+///
+/// Assembler and linker warnings are errors.
+#[proc_macro]
+pub fn riscv_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(input as Input);
+    let result = input.options("riscv_asm", &[("march", RP2350_MARCH)]).and_then(|options| {
+        let [march] = options;
+        let toolchain = Toolchain {
+            name: "riscv_asm",
+            gcc: "riscv32-none-elf-gcc",
+            flags: vec![
+                format!("-march={march}"),
+                "-mabi=ilp32".into(),
+                "-mno-relax".into(),
+                // For the link only. gcc ignores them when it assembles.
+                "-Wl,--fatal-warnings".into(),
+                // Without page alignment, which would pad the file to 4 KiB.
+                "-Wl,--nmagic".into(),
+                format!("-Wl,-Ttext={RISCV_BASE:#x}"),
+                format!("-Wl,-e,{RISCV_BASE:#x}"),
+            ],
+            prelude: "",
             link: Link::Gcc,
         };
         expand(&toolchain, &input.source)
