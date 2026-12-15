@@ -403,12 +403,12 @@ impl Regs {
         vectors
     }
 
-    pub fn acknowledge(&mut self, vector: u32) {
+    /// The CPU has entered the handler for `vector`. Returns whether that
+    /// cleared a flag.
+    pub fn acknowledge(&mut self, vector: u32) -> bool {
         // Only the transmit-complete flag is cleared by its handler. The
         // other two stay until their cause is dealt with.
-        if vector == self.vectors.tx {
-            self.txc = false;
-        }
+        vector == self.vectors.tx && std::mem::take(&mut self.txc)
     }
 
     // ---- baud-rate generator ----
@@ -521,7 +521,7 @@ impl Registers for Regs {
         Regs::interrupts(self, cycle)
     }
 
-    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) {
-        Regs::acknowledge(self, vector);
+    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+        Regs::acknowledge(self, vector)
     }
 }

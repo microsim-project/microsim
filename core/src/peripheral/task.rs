@@ -21,7 +21,7 @@
 //!
 //! [`Async`] puts the two together into a [`Peripheral`]. The function
 //! runs whenever something it waits for has happened; a register write
-//! always counts. Parts that go on side by side, such as a transmitter and
+//! always counts, and so does a handler entry that clears a flag. Parts that go on side by side, such as a transmitter and
 //! a receiver, are joined with [`crate::sim::join`].
 //!
 //! A wait that is not over leaves the waker it was polled with with its
@@ -72,7 +72,12 @@ pub trait Registers: Send + 'static {
     }
 
     /// The CPU has entered the handler for `vector`, at `cx.cycle`.
-    fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
+    /// Returns whether that changed a register, such as a flag that the
+    /// handler clears. Like a write, such a change wakes the function's
+    /// waits for writes.
+    fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) -> bool {
+        false
+    }
 }
 
 /// What the peripheral shares with its `async` function.
@@ -216,7 +221,8 @@ impl<R> Cx<R> {
 
     /// Wait for a register of this peripheral to be written, counting from
     /// this call. Which one and what value is for the registers to
-    /// remember.
+    /// remember. A handler entry that changes a register counts as a
+    /// write: see [`Registers::acknowledge`].
     pub fn written(&self) -> Wait<'_, R> {
         self.wait(On::Written(self.with_shared(|shared| shared.writes)))
     }
@@ -416,7 +422,9 @@ impl<R: Registers> Peripheral for Async<R> {
     }
 
     fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
-        self.shared.regs.acknowledge(vector, cx);
+        if self.shared.regs.acknowledge(vector, cx) {
+            self.shared.wrote();
+        }
     }
 
     fn set_waker(&mut self, waker: Waker) {
@@ -682,6 +690,55 @@ mod tests {
         assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b0111));
         peripheral.poll(&mut cx);
         assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b1000_0111));
+    }
+
+    /// A flag that the handler of vector 3 clears, and how often the
+    /// function saw a write.
+    #[derive(Default)]
+    struct Flag {
+        set: bool,
+        seen: u32,
+    }
+
+    impl Registers for Flag {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(self.seen)
+        }
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+            self.set = true;
+            Ok(())
+        }
+        fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+            vector == 3 && std::mem::take(&mut self.set)
+        }
+    }
+
+    /// Entering a handler can clear a flag, which the function may wait
+    /// for as it does for a write. An entry that changes nothing, such as
+    /// one for another peripheral's vector, does not wake it.
+    #[test]
+    fn a_handler_entry_wakes_a_wait_for_writes_only_if_it_changes_a_register() {
+        let mut peripheral = Async::new(Flag::default(), |cx: Cx<Flag>| async move {
+            loop {
+                cx.written().await;
+                cx.regs(|regs| regs.seen += 1);
+            }
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        let seen = |peripheral: &mut Async<Flag>, cx: &mut BusCx| {
+            peripheral.poll(cx);
+            peripheral.read(0, Size::Word, cx).unwrap()
+        };
+        assert_eq!(seen(&mut peripheral, &mut cx), 0);
+        peripheral.write(0, Size::Word, 1, &mut cx).unwrap();
+        assert_eq!(seen(&mut peripheral, &mut cx), 1);
+        peripheral.acknowledge(4, &mut cx);
+        assert_eq!(seen(&mut peripheral, &mut cx), 1, "another vector");
+        peripheral.acknowledge(3, &mut cx);
+        assert_eq!(seen(&mut peripheral, &mut cx), 2, "the flag was cleared");
+        peripheral.acknowledge(3, &mut cx);
+        assert_eq!(seen(&mut peripheral, &mut cx), 2, "nothing left to clear");
     }
 
     impl Registers for u8 {

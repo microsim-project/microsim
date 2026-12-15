@@ -1195,6 +1195,11 @@ mod tests {
         fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
             Ok(())
         }
+
+        /// The handler of vector 3 clears a flag of theirs.
+        fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+            vector == 3
+        }
     }
 
     impl Bench {
@@ -1295,6 +1300,22 @@ mod tests {
         let probe = bench.io.peripherals.typed::<Probe>(bench.ids[1]);
         assert_eq!(probe.polls, [0, 6], "the probe is polled with all the others");
         assert_eq!(bench.notes(|notes| notes.polls), 1);
+    }
+
+    /// Entering a handler that clears a flag of the peripheral's runs its
+    /// function, as a write does. Entering another's does not.
+    #[test]
+    fn a_handler_entry_that_changes_a_register_runs_the_peripherals_function() {
+        let mut bench = Bench::with_function(|cx, _| async move {
+            loop {
+                cx.written().await;
+                cx.regs(|notes| notes.done.push(("woken", cx.now())));
+            }
+        });
+        bench.at(7, |io, cx| io.acknowledge(4, cx));
+        assert_eq!(bench.notes(|notes| notes.done.clone()), []);
+        bench.at(8, |io, cx| io.acknowledge(3, cx));
+        assert_eq!(bench.notes(|notes| notes.done.clone()), [("woken", 8)]);
     }
 
     /// A wait that loses takes what it left with the chip: its timer, or
