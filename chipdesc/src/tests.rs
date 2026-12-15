@@ -321,6 +321,25 @@ fn a_reset_value_may_leave_digits_undefined() {
     assert_eq!(register(&chip, "GPIOB", "MODER").reset, Reset { value: !0, defined: !0 });
 }
 
+/// As RM0490 rev 6 section 4.7.1 writes FLASH_ACR's reset value.
+#[test]
+fn a_reset_value_may_leave_single_bits_undefined() {
+    let chip = load(
+        ARM_FAMILY,
+        &arm_kinds(),
+        &with(
+            ARM_CHIP,
+            "reset = { MODER = 0xEBFF_FFFF }",
+            "reset = { MODER = \"0b0000_0000_0000_010X_0000_0110_0000_0000\" }",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        register(&chip, "GPIOA", "MODER").reset,
+        Reset { value: 0x0004_0600, defined: 0xFFFE_FFFF }
+    );
+}
+
 #[test]
 fn a_peripheral_can_change_its_kinds_reset_values() {
     let chip = arm();
@@ -544,6 +563,16 @@ fn a_reset_value_must_fit_its_register() {
     let message =
         arm_error("reset = { MODER = 0xEBFF_FFFF }", "reset = { MODER = \"0xEBFF_FFFx\" }");
     assert!(message.contains("8 hexadecimal digits"), "{message}");
+    let message = arm_error("reset = { MODER = 0xEBFF_FFFF }", "reset = { MODER = \"0b0101\" }");
+    assert!(message.contains("32 binary digits"), "{message}");
+    let digits = format!("{}2", "0".repeat(31));
+    let message = arm_error(
+        "reset = { MODER = 0xEBFF_FFFF }",
+        &format!("reset = {{ MODER = \"0b{digits}\" }}"),
+    );
+    assert!(message.contains("32 binary digits"), "{message}");
+    let message = arm_error("reset = { MODER = 0xEBFF_FFFF }", "reset = { MODER = \"EBFF_FFFF\" }");
+    assert!(message.contains("is not 0x"), "{message}");
 }
 
 #[test]

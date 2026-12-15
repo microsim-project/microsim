@@ -14,7 +14,8 @@
 //! ST's `TIM`, becomes one kind for each register layout, named after its
 //! first peripheral, and the draft says so in its notes. Where the SVD gives
 //! alternate views of one register, the draft keeps one entry under their
-//! common name, with the others in a comment.
+//! common name, with the others in a comment. A reset value claims only the
+//! bits the SVD's reset mask covers.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -242,26 +243,32 @@ fn common_name(names: &[String]) -> String {
     if length == 0 { first.clone() } else { first[..length].to_owned() }
 }
 
-/// A reset value in the format's notation. A hexadecimal digit that the mask
-/// does not cover completely is X: the draft claims no bit the SVD leaves
-/// open.
+/// A reset value in the format's notation: an integer if the mask covers
+/// every bit, in hexadecimal with X for each digit the mask leaves out if it
+/// covers whole digits, and in binary with X for each bit otherwise.
 fn reset(value: u32, mask: u32, size: u32) -> String {
-    let digits = (size / 4) as usize;
+    let all = if size == 32 { u32::MAX } else { (1 << size) - 1 };
+    let whole_digits = (0..size / 4).all(|digit| matches!((mask >> (digit * 4)) & 0xF, 0 | 0xF));
+    let bits = if whole_digits { 4 } else { 1 };
+    let digits = size / bits;
     let mut text = String::new();
-    let mut undefined = false;
     for digit in (0..digits).rev() {
-        let shift = digit * 4;
-        if (mask >> shift) & 0xF == 0xF {
-            write!(text, "{:X}", (value >> shift) & 0xF).unwrap();
+        let shift = digit * bits;
+        let part = (1 << bits) - 1;
+        if (mask >> shift) & part == part {
+            write!(text, "{:X}", (value >> shift) & part).unwrap();
         } else {
             text.push('X');
-            undefined = true;
         }
         if digit % 4 == 0 && digit != 0 {
             text.push('_');
         }
     }
-    if undefined { format!("\"0x{text}\"") } else { format!("0x{text}") }
+    match (mask & all == all, bits) {
+        (true, _) => format!("0x{text}"),
+        (false, 4) => format!("\"0x{text}\""),
+        (false, _) => format!("\"0b{text}\""),
+    }
 }
 
 /// A number in hexadecimal, its digits grouped by four, padded to `digits`.

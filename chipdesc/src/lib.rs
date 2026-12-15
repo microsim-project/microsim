@@ -392,34 +392,39 @@ fn reset(file: &str, register: &str, reset: &file::Reset, size: u32) -> Result<R
             _ => invalid(file, format!("{register}'s reset value {value:#x} has over {size} bits")),
         },
         file::Reset::Pattern(text) => {
+            let (digits, radix) = if let Some(digits) = text.strip_prefix("0x") {
+                (digits, 16)
+            } else if let Some(digits) = text.strip_prefix("0b") {
+                (digits, 2)
+            } else {
+                ("", 0)
+            };
+            let bits = if radix == 16 { 4 } else { 1 };
+            let digits: Vec<char> = digits.chars().filter(|&c| c != '_').collect();
             let wrong = || {
                 invalid(
                     file,
                     format!(
-                        "{register}'s reset value {text:?} is not 0x and {} hexadecimal digits \
-                         or X",
+                        "{register}'s reset value {text:?} is not 0x and {} hexadecimal digits or \
+                         X, or 0b and {size} binary digits or X",
                         size / 4
                     ),
                 )
             };
-            let Some(digits) = text.strip_prefix("0x") else {
-                return wrong();
-            };
-            let digits: Vec<char> = digits.chars().filter(|&c| c != '_').collect();
-            if digits.len() as u32 != size / 4 {
+            if radix == 0 || digits.len() as u32 * bits != size {
                 return wrong();
             }
             let (mut value, mut defined) = (0, 0);
             for digit in digits {
-                let (nibble, mask) = match digit {
+                let (digit, mask) = match digit {
                     'X' => (0, 0),
-                    digit => match digit.to_digit(16) {
-                        Some(nibble) => (nibble, 0xF),
+                    digit => match digit.to_digit(radix) {
+                        Some(digit) => (digit, (1 << bits) - 1),
                         None => return wrong(),
                     },
                 };
-                value = value << 4 | nibble;
-                defined = defined << 4 | mask;
+                value = value << bits | digit;
+                defined = defined << bits | mask;
             }
             Ok(Reset { value, defined })
         }

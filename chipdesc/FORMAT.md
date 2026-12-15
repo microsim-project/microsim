@@ -35,10 +35,11 @@ peripheral's entry in the chip file are, as its address comes from the chip.
 # Numbers
 
 Numbers are TOML integers, such as `0x4000_4400`. A reset value is an integer,
-or a string in the manual's own notation, in hexadecimal with `X` for each
-digit the reset leaves undefined: `"0x0000_XXXX"`. It has one digit for each
-four bits of its register. A model has to supply undefined bits, such as an
-input register's from the pins.
+or a string in the manual's own notation with `X` for what the reset leaves
+undefined: in hexadecimal, with a digit for each four bits of the register,
+such as `"0x0000_XXXX"`, or in binary, with a digit for each bit, such as
+`"0b0000_0000_0000_010X_0000_0110_0000_0000"`. A model has to supply undefined
+bits, such as an input register's from the pins.
 
 # Names
 

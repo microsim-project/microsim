@@ -122,9 +122,12 @@ fn alternate_views_go_by_their_common_name() {
 }
 
 #[test]
-fn a_digit_the_mask_does_not_cover_wholly_is_undefined() {
+fn a_reset_value_claims_only_what_the_mask_covers() {
     assert_eq!(reset(0x0080_00C0, 0xF0FF_FFFF, 32), "\"0x0X80_00C0\"");
-    assert_eq!(reset(0x1234, 0xFFC0_FFC0, 32), "\"0x00XX_12XX\"");
+    assert_eq!(
+        reset(0x0000_1234, 0xFFC0_FFC0, 32),
+        "\"0b0000_0000_00XX_XXXX_0001_0010_00XX_XXXX\""
+    );
     assert_eq!(reset(0xEBFF_FFFF, 0xFFFF_FFFF, 32), "0xEBFF_FFFF");
     assert_eq!(reset(0x20, 0xFF, 8), "0x20");
     assert_eq!(reset(0, 0, 16), "\"0xXXXX\"");
