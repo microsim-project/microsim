@@ -24,6 +24,13 @@
 //! always counts. Parts that go on side by side, such as a transmitter and
 //! a receiver, are joined with [`crate::sim::join`].
 //!
+//! A wait that is not over leaves the waker it was polled with with its
+//! chip, or with the registers for a write, and the chip polls the
+//! peripheral when one of them is woken. So futures from elsewhere work
+//! inside the function too. Polled by hand, without a chip, a wait asks
+//! again at every poll instead, through [`BusCx::wake_at`] and
+//! [`BusCx::watch`].
+//!
 //! Like anything else in the simulation, the function sees the nets as they
 //! are at the start of the instant, and what it drives is applied when
 //! everything at that instant has run.
@@ -35,7 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread::LocalKey;
 
-use super::{BusCx, MemoryMapped, Peripheral, Size};
+use super::{BusCx, MemoryMapped, Peripheral, Size, WaitRequest};
 use crate::fault::Fault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -73,6 +80,22 @@ struct Shared<R> {
     regs: R,
     /// How often a register has been written.
     writes: u64,
+    /// The waits for the next write, each with the waker it left.
+    written: Vec<(u64, Waker)>,
+    /// The number of the next wait, to tell them apart.
+    next_wait: u64,
+    /// A chip keeps track of the waits: see [`BusCx::woken`].
+    tracked: bool,
+}
+
+impl<R> Shared<R> {
+    /// A register was written: wake the waits for that.
+    fn wrote(&mut self) {
+        self.writes += 1;
+        for (_, waker) in self.written.drain(..) {
+            waker.wake();
+        }
+    }
 }
 
 // What a peripheral lends its function while it runs: its `Shared`, and
@@ -173,7 +196,7 @@ impl<R> Cx<R> {
     }
 
     fn wait(&self, on: On) -> Wait<'_, R> {
-        Wait { cx: self, on }
+        Wait { cx: self, on, registered: None }
     }
 
     /// Wait until the given cycle. Returns at once if it has passed.
@@ -199,6 +222,7 @@ impl<R> Cx<R> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum On {
     Cycle(u64),
     /// A net, and its change count when the wait began.
@@ -211,30 +235,103 @@ enum On {
 pub struct Wait<'a, R> {
     cx: &'a Cx<R>,
     on: On,
+    /// While the wait is pending with a chip keeping track: its number,
+    /// and the waker it left.
+    registered: Option<(u64, Waker)>,
+}
+
+impl<R> Wait<'_, R> {
+    /// Take the waker back from where it was left, before the event has
+    /// come.
+    fn cancel(&mut self) {
+        let Some((id, _)) = self.registered.take() else { return };
+        match self.on {
+            On::Cycle(cycle) => {
+                self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelUntil(id, cycle)));
+            }
+            On::Net(net, _) => {
+                self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelChanged(id, net)));
+            }
+            On::Written(_) => {
+                // The waker is dropped after the use of what is shared
+                // ends: dropping it may run code of its own.
+                let waker = self.cx.with_shared(|shared| {
+                    let found = shared.written.iter().position(|&(wait, _)| wait == id);
+                    found.map(|position| shared.written.swap_remove(position))
+                });
+                drop(waker);
+            }
+        }
+    }
+
+    /// Leave `waker` where the event will find it.
+    fn register(&mut self, waker: &Waker) {
+        let on = self.on;
+        let left = waker.clone();
+        let id = self.cx.with_shared(|shared| {
+            shared.next_wait += 1;
+            let id = shared.next_wait;
+            if let On::Written(_) = on {
+                shared.written.push((id, left.clone()));
+            }
+            id
+        });
+        match on {
+            On::Cycle(cycle) => {
+                self.cx.with_bus(|bus| bus.wait(WaitRequest::Until(id, cycle, left.clone())));
+            }
+            On::Net(net, _) => {
+                self.cx.with_bus(|bus| bus.wait(WaitRequest::Changed(id, net, left.clone())));
+            }
+            On::Written(_) => {}
+        }
+        self.registered = Some((id, left));
+    }
 }
 
 impl<R> Future for Wait<'_, R> {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        let done = match self.on {
-            On::Cycle(cycle) => self.cx.with_bus(|bus| {
-                if bus.cycle < cycle {
-                    bus.wake_at(cycle);
-                }
-                bus.cycle >= cycle
-            }),
-            On::Net(net, seen) => self.cx.with_bus(|bus| {
-                let changed = bus.nets.changes(net) != seen;
-                if !changed {
-                    bus.watch(net);
-                }
-                changed
-            }),
-            // The chip polls after every write anyway.
-            On::Written(seen) => self.cx.with_shared(|shared| shared.writes != seen),
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let this = &mut *self;
+        let (done, tracked) = match this.on {
+            On::Cycle(cycle) => this.cx.with_bus(|bus| (bus.cycle >= cycle, bus.woken().is_some())),
+            On::Net(net, seen) => {
+                this.cx.with_bus(|bus| (bus.nets.changes(net) != seen, bus.woken().is_some()))
+            }
+            On::Written(seen) => {
+                this.cx.with_shared(|shared| (shared.writes != seen, shared.tracked))
+            }
         };
-        if done { Poll::Ready(()) } else { Poll::Pending }
+        if done {
+            // The chip takes the wakers that were left with an event
+            // before it polls anyone, so there is nothing to take back.
+            this.registered = None;
+            return Poll::Ready(());
+        }
+        if !tracked {
+            // Polled by hand: ask again each time, as a state machine does.
+            match this.on {
+                On::Cycle(cycle) => this.cx.with_bus(|bus| bus.wake_at(cycle)),
+                On::Net(net, _) => this.cx.with_bus(|bus| bus.watch(net)),
+                On::Written(_) => {}
+            }
+        } else if !this.registered.as_ref().is_some_and(|(_, left)| left.will_wake(context.waker()))
+        {
+            this.cancel();
+            this.register(context.waker());
+        }
+        Poll::Pending
+    }
+}
+
+impl<R> Drop for Wait<'_, R> {
+    fn drop(&mut self) {
+        // A wait may be dropped with its peripheral, when nothing is lent.
+        let lent = |part| LoanMut::is_lent_by(part, self.cx.id);
+        if self.registered.is_some() && lent(&SHARED) && lent(&BUS) {
+            self.cancel();
+        }
     }
 }
 
@@ -248,6 +345,10 @@ pub struct Async<R> {
     shared: Shared<R>,
     /// `None` once the function has returned.
     behaviour: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    /// What the function is polled with, once a chip has handed it over.
+    waker: Option<Waker>,
+    /// The function has been polled.
+    started: bool,
 }
 
 impl<R: Registers> Async<R> {
@@ -257,7 +358,8 @@ impl<R: Registers> Async<R> {
     ) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let behaviour = Box::pin(behaviour(Cx { id, _regs: PhantomData }));
-        Async { id, shared: Shared { regs, writes: 0 }, behaviour: Some(behaviour) }
+        let shared = Shared { regs, writes: 0, written: Vec::new(), next_wait: 0, tracked: false };
+        Async { id, shared, behaviour: Some(behaviour), waker: None, started: false }
     }
 
     /// Look at the registers from outside, as the chip does for the things
@@ -275,24 +377,33 @@ impl<R: Registers> MemoryMapped for Async<R> {
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         // A refused write is no write: `written()` waiters stay asleep.
         self.shared.regs.write(addr, size, value, cx)?;
-        self.shared.writes += 1;
+        self.shared.wrote();
         Ok(())
     }
 
     fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
         self.shared.regs.write_bit(addr, bit, value, cx)?;
-        self.shared.writes += 1;
+        self.shared.wrote();
         Ok(())
     }
 }
 
 impl<R: Registers> Peripheral for Async<R> {
+    /// Run the function, if it was woken. Where a chip keeps track, a poll
+    /// for another reason finds every wait as it left it, and so does not
+    /// run the function.
     fn poll(&mut self, cx: &mut BusCx) {
         let Some(behaviour) = self.behaviour.as_mut() else { return };
+        let started = std::mem::replace(&mut self.started, true);
+        if started && cx.woken() == Some(false) {
+            return;
+        }
+        self.shared.tracked = cx.woken().is_some();
+        let waker = self.waker.as_ref().unwrap_or(Waker::noop());
         let (shared, bus) = ((&raw mut self.shared).cast(), std::ptr::from_mut(cx).cast());
         let poll = LoanMut::lend(&SHARED, self.id, shared, || {
             LoanMut::lend(&BUS, self.id, bus, || {
-                behaviour.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+                behaviour.as_mut().poll(&mut Context::from_waker(waker))
             })
         });
         if poll.is_ready() {
@@ -306,6 +417,10 @@ impl<R: Registers> Peripheral for Async<R> {
 
     fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
         self.shared.regs.acknowledge(vector, cx);
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
     }
 }
 

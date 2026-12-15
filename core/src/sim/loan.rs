@@ -114,6 +114,11 @@ impl LoanMut {
         run()
     }
 
+    /// Whether `owner` has lent something that is not taken at the moment.
+    pub fn is_lent_by(loan: &'static LocalKey<LoanMut>, owner: u64) -> bool {
+        loan.with(|loan| matches!(loan.lent.get(), Some((lender, _)) if lender == owner))
+    }
+
     /// Take what `owner` lent out of the loan, until the returned guard
     /// drops. Panics with `outside` if nothing is lent, or it is already
     /// taken, and with `elsewhere` if another owner lent it.

@@ -45,10 +45,11 @@ use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
 
 use super::net::{Drive, DriverId, NetId, Nets};
-use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId, WaitId};
+use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId, WaitId, Woken};
 use super::{EventId, Scheduler, Time};
 use crate::fault::Fault;
 use crate::finding::{Finding, FindingKind};
@@ -99,9 +100,18 @@ pub struct DeviceCx<'a> {
     pub effects: &'a mut Vec<Effect>,
     wake: Option<Time>,
     watch: &'a mut Vec<NetId>,
+    waker: &'a Waker,
 }
 
 impl DeviceCx<'_> {
+    /// The device's waker: waking it has the simulation poll the device at
+    /// the instant it is processing, the next time it looks for work. For a
+    /// device that runs futures of its own, as a chip does for its
+    /// peripherals. It may be kept, and used from anywhere.
+    pub fn waker(&self) -> &Waker {
+        self.waker
+    }
+
     /// Change a driver at this instant.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         self.effects.push(Effect::Drive { driver, drive, time: self.time });
@@ -215,6 +225,22 @@ struct TaskSlot {
     waker: Waker,
 }
 
+/// A device's waker. See [`DeviceCx::waker`].
+struct DeviceWaker {
+    device: DeviceId,
+    woken: Arc<Woken<DeviceId>>,
+}
+
+impl Wake for DeviceWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.woken.add(self.device);
+    }
+}
+
 /// What runs in one round.
 #[derive(Default)]
 struct Batch {
@@ -277,6 +303,10 @@ pub struct Sim {
     device_watches: HashSet<(NetId, DeviceId)>,
     /// Devices to poll at the current instant without an event: new ones.
     ready: Vec<DeviceId>,
+    /// Devices whose waker was woken, to poll at the current instant.
+    woken: Arc<Woken<DeviceId>>,
+    /// For each device, its waker.
+    device_wakers: Vec<Waker>,
     /// The time up to which everything has been processed.
     now: Time,
     /// For each device, whether it is a CPU that reported being blocked
@@ -326,6 +356,8 @@ impl Sim {
             net_waits: Vec::new(),
             device_watches: HashSet::new(),
             ready: Vec::new(),
+            woken: Arc::default(),
+            device_wakers: Vec::new(),
             now: Time::ZERO,
             blocked: Vec::new(),
             unblocked: Vec::new(),
@@ -381,6 +413,8 @@ impl Sim {
         self.wakes.push(None);
         self.blocked.push(false);
         self.waiting.push(false);
+        let waker = DeviceWaker { device: id, woken: self.woken.clone() };
+        self.device_wakers.push(Waker::from(Arc::new(waker)));
         let device = build(self, id);
         self.devices[index] = Some(Box::new(device));
         self.ready.push(id);
@@ -543,7 +577,10 @@ impl Sim {
 
     /// Whether something is waiting to run at the current instant.
     fn has_work_now(&self) -> bool {
-        self.nets.has_changes() || !self.ready.is_empty() || self.scope.woken.any()
+        self.nets.has_changes()
+            || !self.ready.is_empty()
+            || self.scope.woken.any()
+            || self.woken.any()
     }
 
     /// Process everything due at or before `time`, in time order, until
@@ -598,6 +635,7 @@ impl Sim {
             } else {
                 break;
             }
+            self.woken.drain(|device| batch.add_device(device));
             // The tasks woken for this round, in the order they were
             // spawned.
             self.scope.woken.drain(|task| batch.add_task(task));
@@ -635,6 +673,7 @@ impl Sim {
                 effects: &mut effects,
                 wake: None,
                 watch: &mut new_watches,
+                waker: &self.device_wakers[device.0 as usize],
             };
             target.poll(&mut cx);
             if std::mem::take(&mut self.blocked[device.0 as usize]) {
@@ -860,6 +899,7 @@ impl Sim {
             effects: &mut effects,
             wake: None,
             watch: &mut watch,
+            waker: &self.device_wakers[device.0 as usize],
         };
         let result = act(target, &mut cx);
         let wake = cx.wake;
@@ -1328,6 +1368,35 @@ mod tests {
         assert_eq!((sim.now(), sim.nets().level(net)), (Time::from_us(5), Level::High));
         assert_eq!(sim.run_until(Time::from_us(50)), Ok(Stop::Deadline));
         assert_eq!((sim.now(), sim.nets().level(net)), (Time::from_us(50), Level::Low));
+    }
+
+    /// A device that keeps its waker and notes when it is polled.
+    struct Keeper {
+        waker: Arc<Mutex<Option<Waker>>>,
+        polls: Log<Time>,
+    }
+
+    impl Device for Keeper {
+        fn poll(&mut self, cx: &mut DeviceCx) {
+            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            self.polls.lock().unwrap().push(cx.time);
+        }
+    }
+
+    /// A device that runs futures of its own, as a chip does, hands out
+    /// its waker. Waking it, from anywhere, has the simulation poll the
+    /// device at the instant it is at.
+    #[test]
+    fn a_device_whose_waker_is_woken_is_polled() {
+        let mut sim = Sim::new();
+        let (waker, polls) = (Arc::default(), Log::default());
+        sim.add(Keeper { waker: Arc::clone(&waker), polls: polls.clone() });
+        assert_eq!(sim.run_until(Time::from_us(3)), Ok(Stop::Deadline));
+        assert_eq!(*polls.lock().unwrap(), [Time::ZERO]);
+        let waker: Waker = waker.lock().unwrap().take().expect("the device was polled");
+        std::thread::spawn(move || waker.wake()).join().unwrap();
+        assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+        assert_eq!(*polls.lock().unwrap(), [Time::ZERO, Time::from_us(3)]);
     }
 
     // ---- tasks ----

@@ -233,6 +233,10 @@ impl Pins {
     }
 
     /// What pin `pin` should be driven with.
+    ///
+    /// Inlined, as it runs for each of the sixteen pins when the port is
+    /// polled: the toggle benchmark takes 2% more instructions without.
+    #[inline]
     fn drive_of(&self, pin: usize, setup: Setup, nets: &Nets) -> Drive {
         let pull = match Setup::field(setup.pupdr, pin) {
             1 => Drive::PullUp,

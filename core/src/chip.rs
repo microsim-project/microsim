@@ -18,11 +18,14 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::task::{Wake, Waker};
 
 use microsim_loader::{LoadError, Segment};
 
 use crate::fault::Fault;
-use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Size};
+use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Size, WaitRequest};
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
 
@@ -75,8 +78,21 @@ pub struct Io {
     // peripheral raising its flag and the NVIC seeing the request. The
     // model makes it one, as on the AVR.
     lines: (u64, u32, u32),
-    /// The peripherals to poll. Kept between polls to avoid allocating.
-    due: Vec<PeripheralId>,
+    /// The peripherals to poll, a bit for each. Kept between polls to
+    /// avoid allocating.
+    due: Vec<u64>,
+    /// The waits for a cycle, of async peripherals.
+    timers: Vec<Timer>,
+    /// What the peripherals' wakers share with the chip.
+    wakes_through: Arc<Wakes>,
+    /// The peripherals whose waker was woken for the poll in progress, a
+    /// bit for each.
+    woken: Vec<u64>,
+    /// A peripheral that was polled said something new about its interrupt
+    /// requests, so `lines` has to be worked out again.
+    requests_changed: bool,
+    /// A wake or a timer has changed, so `wake` has to be worked out again.
+    wakes_changed: bool,
 }
 
 /// A net that peripherals watch.
@@ -84,8 +100,56 @@ struct Watched {
     net: NetId,
     /// The net's change count at the last poll of the chip.
     seen: u64,
-    /// Who is polled when it changes.
+    /// Who is polled whenever it changes.
     by: Vec<PeripheralId>,
+    /// The waits for its next change, each with the waker it left.
+    waits: Vec<(WaitKey, Waker)>,
+}
+
+/// Which wait of which peripheral.
+type WaitKey = (PeripheralId, u64);
+
+/// A wait for a cycle, with the waker it left.
+struct Timer {
+    cycle: u64,
+    wait: WaitKey,
+    waker: Waker,
+}
+
+/// What the wakers of a chip's peripherals share with the chip.
+struct Wakes {
+    /// The peripherals that were woken and not polled since, a bit for
+    /// each. A chip's peripherals are a fixed set, so bits do, and they
+    /// come out in the order of the peripherals.
+    woken: Box<[AtomicU64]>,
+    /// The chip is at work on its peripherals, and looks at `woken` before
+    /// it is done.
+    busy: AtomicBool,
+    /// The chip's own waker in the simulation. A wake from outside the
+    /// chip's work goes on to it, so that the simulation polls the chip.
+    device: OnceLock<Waker>,
+}
+
+/// A peripheral's waker: waking it has the chip poll the peripheral.
+struct PeripheralWaker {
+    peripheral: PeripheralId,
+    wakes: Arc<Wakes>,
+}
+
+impl Wake for PeripheralWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let index = self.peripheral.index();
+        self.wakes.woken[index / 64].fetch_or(1 << (index % 64), Ordering::AcqRel);
+        if !self.wakes.busy.load(Ordering::Acquire)
+            && let Some(device) = self.wakes.device.get()
+        {
+            device.wake_by_ref();
+        }
+    }
 }
 
 /// What a peripheral said of its interrupt requests when it was last
@@ -107,8 +171,18 @@ impl Requests {
 }
 
 impl Io {
-    /// Peripherals at the addresses `map` gives them.
-    pub fn new(peripherals: Peripherals, map: AddressMap) -> Io {
+    /// Peripherals at the addresses `map` gives them. Each gets its waker.
+    pub fn new(mut peripherals: Peripherals, map: AddressMap) -> Io {
+        let words = peripherals.len().div_ceil(64);
+        let wakes_through = Arc::new(Wakes {
+            woken: (0..words).map(|_| AtomicU64::new(0)).collect(),
+            busy: AtomicBool::new(false),
+            device: OnceLock::new(),
+        });
+        for peripheral in peripherals.ids() {
+            let waker = PeripheralWaker { peripheral, wakes: wakes_through.clone() };
+            peripherals.get_mut(peripheral).set_waker(Waker::from(Arc::new(waker)));
+        }
         Io {
             wakes: vec![None; peripherals.len()],
             wake: None,
@@ -118,13 +192,32 @@ impl Io {
             peripherals,
             map,
             lines: (0, 0, 0),
-            due: Vec::new(),
+            due: vec![0; words],
+            timers: Vec::new(),
+            wakes_through,
+            woken: vec![0; words],
+            requests_changed: true,
+            wakes_changed: true,
+        }
+    }
+
+    /// The chip's own waker in the simulation, for wakes that come while
+    /// the chip is not at work.
+    fn wake_through(&self, device: &Waker) {
+        if self.wakes_through.device.get().is_none() {
+            let _ = self.wakes_through.device.set(device.clone());
         }
     }
 
     /// Poll the peripherals that are due at `cx.cycle`, and those `also`
     /// names. The contract is with [`Peripheral::poll`]. `watch` collects
     /// nets the simulation has to start telling the chip about.
+    ///
+    /// A peripheral is due when the cycle it asked for has come, when a
+    /// net it watches has changed, or when its waker was woken: by a wait
+    /// of its own whose cycle or net this is, or by anything else that
+    /// holds the waker. A peripheral that is woken while the chip polls is
+    /// polled before the chip is done.
     ///
     /// Nothing here asks every peripheral anything, unless all of them are
     /// polled: a chip has dozens, and most of them have nothing to do at
@@ -134,61 +227,89 @@ impl Io {
     fn poll(&mut self, cx: &mut BusCx, also: Also, watch: &mut Vec<NetId>) {
         let all = also == Also::All || !std::mem::replace(&mut self.started, true);
         let mut due = std::mem::take(&mut self.due);
-        due.clear();
+        let mark =
+            |due: &mut [u64], id: PeripheralId| due[id.index() / 64] |= 1 << (id.index() % 64);
+        due.fill(0);
         if let Also::One(id) = also {
-            due.push(id);
+            mark(&mut due, id);
         }
         // Those whose cycle has come.
         if self.wake.is_some_and(|wake| wake <= cx.cycle) {
             let wakes = self.wakes.iter().zip(self.peripherals.ids());
-            due.extend(
-                wakes
-                    .filter(|(wake, _)| wake.is_some_and(|wake| wake <= cx.cycle))
-                    .map(|(_, id)| id),
-            );
+            for (_, id) in wakes.filter(|(wake, _)| wake.is_some_and(|wake| wake <= cx.cycle)) {
+                mark(&mut due, id);
+            }
+            let mut index = 0;
+            while index < self.timers.len() {
+                if self.timers[index].cycle <= cx.cycle {
+                    self.wakes_changed = true;
+                    self.timers.swap_remove(index).waker.wake();
+                } else {
+                    index += 1;
+                }
+            }
         }
         // Those that watch a net which has changed since the last poll.
         for watched in &mut self.watched {
             let count = cx.nets.changes(watched.net);
             if std::mem::replace(&mut watched.seen, count) != count {
-                due.extend(&watched.by);
+                for &id in &watched.by {
+                    mark(&mut due, id);
+                }
+                for (_, waker) in watched.waits.drain(..) {
+                    waker.wake();
+                }
             }
         }
         if all {
-            due.clear();
-            due.extend(self.peripherals.ids());
-        } else {
-            // In the order of the peripherals, each once.
-            due.sort_unstable();
-            due.dedup();
+            for id in self.peripherals.ids() {
+                mark(&mut due, id);
+            }
         }
 
-        for &id in &due {
-            let index = id.index();
-            let peripheral = self.peripherals.get_mut(id);
-            peripheral.poll(cx);
-            let (now, next) =
-                (peripheral.interrupts(cx.cycle), peripheral.interrupts(cx.cycle + 1));
-            self.requests[index] = Requests { polled: cx.cycle, now, next };
-            let (wake, nets) = cx.take_requests();
-            self.wakes[index] = wake;
-            for net in nets {
-                match self.watched.iter_mut().find(|watched| watched.net == net) {
-                    Some(watched) if watched.by.contains(&id) => {}
-                    Some(watched) => watched.by.push(id),
-                    None => {
-                        let seen = cx.nets.changes(net);
-                        self.watched.push(Watched { net, seen, by: vec![id] });
-                        watch.push(net);
-                    }
+        // Until nobody is woken any more, in the order of the peripherals.
+        // A future may wake itself to be polled again, but not for ever.
+        let mut woken = std::mem::take(&mut self.woken);
+        for round in 0.. {
+            let mut any = 0;
+            for (word, bits) in self.wakes_through.woken.iter().enumerate() {
+                woken[word] = bits.swap(0, Ordering::AcqRel);
+                due[word] |= woken[word];
+                any |= due[word];
+            }
+            if any == 0 {
+                break;
+            }
+            assert!(round < 1000, "a peripheral keeps waking itself at cycle {}", cx.cycle);
+            for word in 0..due.len() {
+                let mut bits = std::mem::take(&mut due[word]);
+                while bits != 0 {
+                    let bit = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    cx.set_woken(woken[word] >> bit & 1 != 0);
+                    self.poll_one(PeripheralId::from_index(64 * word + bit), cx, watch);
                 }
             }
         }
         self.due = due;
+        self.woken = woken;
 
-        let lines =
-            |cycle| self.requests.iter().fold(0, |lines, requests| lines | requests.at(cycle));
-        self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
+        // Going through every peripheral for the lines and for the earliest
+        // wake was a third of the toggle benchmark's polls, so both are
+        // only worked out again when a peripheral said something new.
+        //
+        // Without that, every peripheral still requests what it did from
+        // the cycle after its poll, which is what the lines were to be
+        // from the cycle after the last poll.
+        let (_, now, next) = self.lines;
+        if std::mem::take(&mut self.requests_changed) || now != next {
+            let requests = self.requests.iter();
+            let lines =
+                |cycle| requests.clone().fold(0, |lines, requests| lines | requests.at(cycle));
+            self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
+        } else {
+            self.lines = (cx.cycle, next, next);
+        }
         // A peripheral's requests change only when it is polled, so asking
         // all of them must give the same.
         debug_assert_eq!(
@@ -197,7 +318,63 @@ impl Io {
             "a peripheral's interrupt requests changed without it being polled, at cycle {}",
             cx.cycle
         );
-        self.wake = self.wakes.iter().flatten().copied().min();
+        if std::mem::take(&mut self.wakes_changed) {
+            let wakes = self.wakes.iter().flatten().copied();
+            self.wake = wakes.chain(self.timers.iter().map(|timer| timer.cycle)).min();
+        }
+    }
+
+    /// Poll one peripheral, and take in what it says and asks for.
+    fn poll_one(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<NetId>) {
+        let index = id.index();
+        let peripheral = self.peripherals.get_mut(id);
+        peripheral.poll(cx);
+        let (now, next) = (peripheral.interrupts(cx.cycle), peripheral.interrupts(cx.cycle + 1));
+        // Nothing new is the same request as at its last poll, now and from
+        // the next cycle on.
+        let before = self.requests[index];
+        self.requests_changed |= [now, next, before.now] != [before.next; 3];
+        self.requests[index] = Requests { polled: cx.cycle, now, next };
+        let (wake, nets) = cx.take_requests();
+        self.wakes_changed |= std::mem::replace(&mut self.wakes[index], wake) != wake;
+        for net in nets {
+            let watched = self.watched(net, cx, watch);
+            if !watched.by.contains(&id) {
+                watched.by.push(id);
+            }
+        }
+        for request in cx.take_waits() {
+            match request {
+                WaitRequest::Until(wait, cycle, waker) => {
+                    self.wakes_changed = true;
+                    self.timers.push(Timer { cycle, wait: (id, wait), waker });
+                }
+                WaitRequest::Changed(wait, net, waker) => {
+                    self.watched(net, cx, watch).waits.push(((id, wait), waker));
+                }
+                WaitRequest::CancelUntil(wait, _) => {
+                    self.wakes_changed = true;
+                    self.timers.retain(|timer| timer.wait != (id, wait));
+                }
+                WaitRequest::CancelChanged(wait, net) => {
+                    self.watched(net, cx, watch).waits.retain(|&(key, _)| key != (id, wait));
+                }
+            }
+        }
+    }
+
+    /// What the chip keeps for a net that a peripheral watches or waits
+    /// for. The first time, the simulation is asked to tell the chip of
+    /// its changes.
+    fn watched(&mut self, net: NetId, cx: &BusCx, watch: &mut Vec<NetId>) -> &mut Watched {
+        let found = self.watched.iter().position(|watched| watched.net == net);
+        let index = found.unwrap_or_else(|| {
+            let seen = cx.nets.changes(net);
+            self.watched.push(Watched { net, seen, by: Vec::new(), waits: Vec::new() });
+            watch.push(net);
+            self.watched.len() - 1
+        });
+        &mut self.watched[index]
     }
 
     /// The interrupt requests at `cycle`, asking every peripheral.
@@ -217,11 +394,22 @@ impl Io {
         watch: &mut Vec<NetId>,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> (R, Option<(u64, u64)>, u64) {
+        // A wake from here on is seen before this returns, so the
+        // simulation need not be told of it.
+        self.wakes_through.busy.store(true, Ordering::Release);
         let (result, also) = act(self, cx);
         let frequency = cx.take_frequency();
         let halt = cx.take_halt();
         let changed = cx.take_shared_changed() || frequency.is_some();
         self.poll(cx, if changed { Also::All } else { also }, watch);
+        self.wakes_through.busy.store(false, Ordering::Release);
+        // A wake from another thread may have come since the chip last
+        // looked: pass it on.
+        if self.wakes_through.woken.iter().any(|bits| bits.load(Ordering::Acquire) != 0)
+            && let Some(device) = self.wakes_through.device.get()
+        {
+            device.wake_by_ref();
+        }
         assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
         assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
         assert!(
@@ -322,6 +510,7 @@ impl Chip {
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> R {
         let mut watch = std::mem::take(&mut self.watch);
+        self.io.wake_through(cx.waker());
         let mut bus =
             BusCx::new(cycle, cx.nets, &self.clock, cx.effects).with_shared(&mut *self.shared);
         let (result, frequency, halt) = self.io.perform(&mut bus, &mut watch, act);
@@ -729,7 +918,14 @@ impl<C: Core> DerefMut for Standalone<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::Poll;
+
+    use crate::peripheral::task::{Async, Cx, Registers, Wait};
     use crate::peripheral::{MemoryMapped, Peripheral};
+    use crate::sim::first;
 
     /// A peripheral that records the cycles it is polled at.
     #[derive(Default)]
@@ -804,10 +1000,15 @@ mod tests {
 
         /// Probes that may watch the bench's net.
         fn with(probes: impl FnOnce(NetId) -> (Probe, Probe)) -> Bench {
+            Self::of(probes)
+        }
+
+        /// Any two peripherals, which may use the bench's net.
+        fn of<A: Peripheral, B: Peripheral>(peripherals: impl FnOnce(NetId) -> (A, B)) -> Bench {
             let mut nets = Nets::new();
             let net = nets.add("NET");
             let driver = nets.add_driver(net);
-            let (first, second) = probes(net);
+            let (first, second) = peripherals(net);
             let mut peripherals = Peripherals::new();
             let ids = [peripherals.push("FIRST", first), peripherals.push("SECOND", second)];
             let mut map = AddressMap::new();
@@ -974,5 +1175,176 @@ mod tests {
     fn a_request_that_changes_without_a_poll_is_caught() {
         let mut bench = Bench::new(Probe { raised: Some(5), ..Probe::default() }, Probe::default());
         bench.write(7, 0x20, 0);
+    }
+
+    // ---- async peripherals in a chip ----
+
+    /// Registers that do nothing, with room for what their function notes.
+    #[derive(Default)]
+    struct Notes {
+        /// How often the function was polled, where it counts.
+        polls: u32,
+        done: Vec<(&'static str, u64)>,
+    }
+
+    impl Registers for Notes {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(0)
+        }
+
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    impl Bench {
+        /// An async peripheral at 0x10 with the given function, and a probe.
+        fn with_function<F>(function: impl FnOnce(Cx<Notes>, NetId) -> F) -> Bench
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            Bench::of(|net| {
+                (Async::new(Notes::default(), |cx| function(cx, net)), Probe::default())
+            })
+        }
+
+        fn notes<T>(&self, read: impl FnOnce(&Notes) -> T) -> T {
+            self.io.peripherals.typed::<Async<Notes>>(self.ids[0]).regs(read)
+        }
+
+        /// Change the bench's net at `cycle`, and poll as the chip does
+        /// when the simulation tells it.
+        fn change(&mut self, cycle: u64, drive: Drive) {
+            self.nets.drive(self.driver, drive, self.clock.time_of_edge(cycle));
+            self.poll(cycle);
+        }
+    }
+
+    /// Counts how often it is woken, in place of the chip's waker in the
+    /// simulation.
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A wait, and when it was over.
+    async fn named<'a>(
+        name: &'static str,
+        wait: Wait<'a, Notes>,
+        cx: &'a Cx<Notes>,
+    ) -> (&'static str, u64) {
+        wait.await;
+        (name, cx.now())
+    }
+
+    /// `FuturesUnordered` polls only those of its futures whose own waker
+    /// was woken. So each wait has to wake the waker it was polled with,
+    /// and the chip has to poll the peripheral for it.
+    #[test]
+    fn a_future_that_polls_only_what_was_woken_runs_to_its_end_in_a_peripheral() {
+        use futures_util::StreamExt;
+        use futures_util::stream::FuturesUnordered;
+
+        let mut bench = Bench::with_function(|cx, net| async move {
+            let cx = &cx;
+            let mut waits = FuturesUnordered::new();
+            waits.push(named("cycle 30", cx.until(30), cx));
+            waits.push(named("net", cx.changed(net), cx));
+            waits.push(named("write", cx.written(), cx));
+            waits.push(named("cycle 10", cx.until(10), cx));
+            while let Some(done) = waits.next().await {
+                cx.regs(|notes| notes.done.push(done));
+            }
+        });
+        let outside = Arc::new(Count::default());
+        bench.io.wake_through(&Waker::from(outside.clone()));
+        assert_eq!((bench.io.wake(), &bench.watched[..]), (Some(10), &[bench.net][..]));
+        bench.poll(10);
+        bench.change(15, Drive::High);
+        bench.write(20, 0x10, 0);
+        assert_eq!(bench.io.wake(), Some(30));
+        bench.poll(30);
+        let done = [("cycle 10", 10), ("net", 15), ("write", 20), ("cycle 30", 30)];
+        assert_eq!(bench.notes(|notes| notes.done.clone()), done);
+        assert_eq!(bench.io.wake(), None);
+        // Every wake came while the chip was at work, so the simulation
+        // was never asked to poll the chip.
+        assert_eq!(outside.0.load(Ordering::SeqCst), 0);
+    }
+
+    /// A function is polled when its waker was woken, and at the start.
+    /// A read wakes nobody, and neither does polling every peripheral
+    /// because another changed what they share.
+    #[test]
+    fn a_peripherals_function_runs_only_when_it_was_woken() {
+        let mut bench = Bench::with_function(|cx, _| async move {
+            let count = std::future::poll_fn(|_| {
+                cx.regs(|notes| notes.polls += 1);
+                Poll::<()>::Pending
+            });
+            count.await;
+        });
+        assert_eq!(bench.notes(|notes| notes.polls), 1);
+        let read = IoAccess::Read(0x10, Size::Word);
+        assert_eq!(bench.at(5, |io, cx| io.access(read, cx)), Ok(Some(0)));
+        bench.write(6, 0x20, SHARE);
+        let probe = bench.io.peripherals.typed::<Probe>(bench.ids[1]);
+        assert_eq!(probe.polls, [0, 6], "the probe is polled with all the others");
+        assert_eq!(bench.notes(|notes| notes.polls), 1);
+    }
+
+    /// A wait that loses takes what it left with the chip: its timer, or
+    /// its place among the waits for a net. A timer left behind would wake
+    /// the chip for nothing.
+    #[test]
+    fn a_wait_that_is_dropped_leaves_nothing_with_the_chip() {
+        let mut bench = Bench::with_function(|cx, net| async move {
+            first([cx.changed(net), cx.until(100)]).await;
+            first([cx.written(), cx.changed(net)]).await;
+            cx.regs(|notes| notes.done.push(("both", cx.now())));
+        });
+        assert_eq!(bench.io.wake(), Some(100));
+        bench.change(5, Drive::High);
+        assert_eq!(bench.io.wake(), None, "the net won: the timer is gone");
+        bench.write(8, 0x10, 0);
+        assert_eq!(bench.notes(|notes| notes.done.clone()), [("both", 8)]);
+        assert!(bench.io.timers.is_empty());
+        assert!(bench.io.watched.iter().all(|watched| watched.waits.is_empty()));
+    }
+
+    /// A future of somebody else's keeps the waker and wakes it when it
+    /// likes, while the chip is not at work. The wake goes on to the
+    /// chip's waker in the simulation, and the chip polls the peripheral
+    /// when the simulation polls the chip.
+    #[test]
+    fn a_wake_from_outside_the_chips_work_goes_on_to_the_simulation() {
+        let kept: Arc<Mutex<Option<Waker>>> = Arc::default();
+        let open = Arc::new(AtomicBool::new(false));
+        let mut bench = Bench::with_function({
+            let (kept, open) = (kept.clone(), open.clone());
+            |cx, _| async move {
+                std::future::poll_fn(|context| {
+                    *kept.lock().unwrap() = Some(context.waker().clone());
+                    if open.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
+                })
+                .await;
+                cx.regs(|notes| notes.done.push(("open", cx.now())));
+            }
+        });
+        let outside = Arc::new(Count::default());
+        bench.io.wake_through(&Waker::from(outside.clone()));
+        bench.poll(3);
+        assert_eq!(bench.notes(|notes| notes.done.len()), 0);
+
+        open.store(true, Ordering::SeqCst);
+        let waker = kept.lock().unwrap().take().expect("the function was polled");
+        std::thread::spawn(move || waker.wake()).join().unwrap();
+        assert_eq!(outside.0.load(Ordering::SeqCst), 1);
+        bench.poll(7);
+        assert_eq!(bench.notes(|notes| notes.done.clone()), [("open", 7)]);
     }
 }

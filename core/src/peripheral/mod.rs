@@ -10,6 +10,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::task::Waker;
 
 use crate::fault::Fault;
 use crate::finding::Finding;
@@ -32,8 +33,24 @@ pub struct BusCx<'a> {
     shared_changed: bool,
     wake: Option<u64>,
     watch: Vec<NetId>,
+    /// See [`BusCx::woken`].
+    woken: Option<bool>,
+    waits: Vec<WaitRequest>,
     frequency: Option<(u64, u64)>,
     halt: u64,
+}
+
+/// What a wait of an async peripheral asks its chip to arrange. The number
+/// tells the waits of one peripheral apart.
+pub enum WaitRequest {
+    /// Wake the waker at a cycle.
+    Until(u64, u64, Waker),
+    /// Wake the waker at the next change of a net.
+    Changed(u64, NetId, Waker),
+    /// The wait for a cycle is gone before the cycle came.
+    CancelUntil(u64, u64),
+    /// The wait for a net is gone before the net changed.
+    CancelChanged(u64, NetId),
 }
 
 impl<'a> BusCx<'a> {
@@ -47,6 +64,8 @@ impl<'a> BusCx<'a> {
             shared_changed: false,
             wake: None,
             watch: Vec::new(),
+            woken: None,
+            waits: Vec::new(),
             frequency: None,
             halt: 0,
         }
@@ -149,6 +168,29 @@ impl<'a> BusCx<'a> {
     pub fn take_requests(&mut self) -> (Option<u64>, Vec<NetId>) {
         (self.wake.take(), std::mem::take(&mut self.watch))
     }
+
+    /// Whether the peripheral being polled is polled because its waker was
+    /// woken. `None` when no chip keeps track: a peripheral polled by
+    /// hand, as in a test of it alone.
+    pub fn woken(&self) -> Option<bool> {
+        self.woken
+    }
+
+    /// For the chip: say whether the peripheral it polls next was woken.
+    pub fn set_woken(&mut self, woken: bool) {
+        self.woken = Some(woken);
+    }
+
+    /// Ask the chip to arrange something for a wait. Only where a chip
+    /// keeps track: see [`BusCx::woken`].
+    pub fn wait(&mut self, request: WaitRequest) {
+        self.waits.push(request);
+    }
+
+    /// What the waits of the peripheral that was just polled asked for.
+    pub fn take_waits(&mut self) -> Vec<WaitRequest> {
+        std::mem::take(&mut self.waits)
+    }
 }
 
 /// The size of a bus access.
@@ -224,6 +266,11 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// peripheral that clears a flag then catches up first, so that a flag
     /// raised while the CPU was on its way is cleared too.
     fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
+
+    /// The chip hands over the peripheral's waker, once, before it first
+    /// polls it. Waking it has the chip poll the peripheral. A peripheral
+    /// that runs a future polls it with this.
+    fn set_waker(&mut self, _waker: Waker) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -232,6 +279,12 @@ pub struct PeripheralId(usize);
 impl PeripheralId {
     pub fn index(self) -> usize {
         self.0
+    }
+
+    /// The id of the peripheral at `index`, as [`Peripherals::ids`] gives
+    /// them.
+    pub fn from_index(index: usize) -> PeripheralId {
+        PeripheralId(index)
     }
 }
 

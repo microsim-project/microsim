@@ -80,37 +80,44 @@ impl SimId {
     }
 }
 
-/// The tasks that have been woken and not run since.
+/// What has been woken and not run since: tasks, devices, or the
+/// peripherals of a chip.
 ///
 /// Wakers hold it, and a waker may be used from any thread, so it is
 /// shared and locked.
-#[derive(Default)]
-pub(super) struct Woken {
-    tasks: Mutex<Vec<TaskId>>,
-    /// Whether there are any. The simulation asks far more often than a
-    /// task is woken, and this answers without taking the lock.
+pub struct Woken<I> {
+    woken: Mutex<Vec<I>>,
+    /// Whether there are any. Whoever runs them asks far more often than
+    /// anything is woken, and this answers without taking the lock.
     any: AtomicBool,
 }
 
-impl Woken {
-    pub(super) fn add(&self, task: TaskId) {
-        let mut tasks = self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        tasks.push(task);
+impl<I> Default for Woken<I> {
+    fn default() -> Self {
+        Woken { woken: Mutex::default(), any: AtomicBool::default() }
+    }
+}
+
+impl<I> Woken<I> {
+    pub fn add(&self, id: I) {
+        let mut woken = self.woken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        woken.push(id);
         self.any.store(true, Ordering::Release);
     }
 
-    pub(super) fn any(&self) -> bool {
+    pub fn any(&self) -> bool {
         self.any.load(Ordering::Acquire)
     }
 
-    /// Hand each woken task to `take`, and forget them.
-    pub(super) fn drain(&self, mut take: impl FnMut(TaskId)) {
+    /// Hand each one that was woken to `take`, and forget them. One that
+    /// was woken twice comes twice.
+    pub fn drain(&self, mut take: impl FnMut(I)) {
         if !self.any() {
             return;
         }
-        let mut tasks = self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut woken = self.woken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.any.store(false, Ordering::Release);
-        tasks.drain(..).for_each(&mut take);
+        woken.drain(..).for_each(&mut take);
     }
 }
 
@@ -118,7 +125,7 @@ impl Woken {
 /// at the instant it is processing, the next time it looks for work.
 struct TaskWaker {
     task: TaskId,
-    woken: Arc<Woken>,
+    woken: Arc<Woken<TaskId>>,
 }
 
 impl Wake for TaskWaker {
@@ -163,7 +170,7 @@ pub(super) struct Scope {
     pub(super) effects: RefCell<Vec<Effect>>,
     pub(super) requests: RefCell<Vec<Request>>,
     /// Tasks to run at the current instant.
-    pub(super) woken: Arc<Woken>,
+    pub(super) woken: Arc<Woken<TaskId>>,
     next_wait: Cell<WaitId>,
     /// A task asked for the run to end.
     pub(super) stop: Cell<bool>,

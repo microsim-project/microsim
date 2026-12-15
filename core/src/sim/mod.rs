@@ -14,7 +14,7 @@ pub mod task;
 pub use loan::{Loan, LoanMut, Taken};
 pub use root::{Activity, Device, DeviceCx, DeviceId, Effect, Id, Sim, Stop};
 pub use scheduler::{EventId, Scheduler};
-pub use task::{Signal, State, Task, TaskCx, TaskId, first, join};
+pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 
 const PS_PER_SECOND: u128 = 1_000_000_000_000;
 
