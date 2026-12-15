@@ -25,7 +25,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, PeripheralDescription};
 
 const ACR: u32 = 0x00;
 
@@ -44,6 +44,11 @@ pub struct Flash {
     gate: Gate,
     acr: u32,
 }
+
+/// The one register the model implements. The others, for programming flash,
+/// are faults.
+pub const REGISTERS: &[ModelledRegister] =
+    &[ModelledRegister { name: "ACR", offset: ACR, reset: Some(ACR_RESET) }];
 
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let flash = Flash::new(description.base, cx.gate(&description.name));

@@ -74,7 +74,7 @@ use microsim_core::{Fault, Finding};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, PeripheralDescription};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -152,6 +152,22 @@ enum Flag {
     Ore,
     Fe,
 }
+
+/// The registers of a USART. ISR resets to TXE and TC, as with the FIFO off.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
+    ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
+    ModelledRegister { name: "GTPR", offset: reg::GTPR, reset: Some(0) },
+    ModelledRegister { name: "RTOR", offset: reg::RTOR, reset: Some(0) },
+    ModelledRegister { name: "RQR", offset: reg::RQR, reset: Some(0) },
+    ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0x0000_00C0) },
+    ModelledRegister { name: "ICR", offset: reg::ICR, reset: Some(0) },
+    ModelledRegister { name: "RDR", offset: reg::RDR, reset: Some(0) },
+    ModelledRegister { name: "TDR", offset: reg::TDR, reset: Some(0) },
+    ModelledRegister { name: "PRESC", offset: reg::PRESC, reset: Some(0) },
+];
 
 pub type Usart = Async<Regs>;
 

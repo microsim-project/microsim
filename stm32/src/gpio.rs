@@ -38,7 +38,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Fault, Finding};
 
 use crate::gate::Gate;
-use crate::{Context, Description, Direction, PeripheralDescription, Route};
+use crate::{Context, Description, Direction, ModelledRegister, PeripheralDescription, Route};
 
 mod reg {
     pub const MODER: u32 = 0x00;
@@ -53,6 +53,22 @@ mod reg {
     pub const AFRH: u32 = 0x24;
     pub const BRR: u32 = 0x28;
 }
+
+/// The registers of a port. MODER, OSPEEDR and PUPDR reset to the description's
+/// values, and IDR reads the pins.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "MODER", offset: reg::MODER, reset: None },
+    ModelledRegister { name: "OTYPER", offset: reg::OTYPER, reset: Some(0) },
+    ModelledRegister { name: "OSPEEDR", offset: reg::OSPEEDR, reset: None },
+    ModelledRegister { name: "PUPDR", offset: reg::PUPDR, reset: None },
+    ModelledRegister { name: "IDR", offset: reg::IDR, reset: None },
+    ModelledRegister { name: "ODR", offset: reg::ODR, reset: Some(0) },
+    ModelledRegister { name: "BSRR", offset: reg::BSRR, reset: Some(0) },
+    ModelledRegister { name: "LCKR", offset: reg::LCKR, reset: Some(0) },
+    ModelledRegister { name: "AFRL", offset: reg::AFRL, reset: Some(0) },
+    ModelledRegister { name: "AFRH", offset: reg::AFRH, reset: Some(0) },
+    ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
+];
 
 /// Pin modes, two bits each in MODER.
 const OUTPUT: u32 = 1;

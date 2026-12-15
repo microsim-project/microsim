@@ -142,9 +142,11 @@ const DIFFERENCES: &[&str] = &[
     "RCC.IOPSMENR: reset 0x0000002F/0xFFFFFFFF, SVD 0x0000003F/0xFFFFFFFF",
     "RCC.AHBSMENR: reset 0x00001301/0xFFFFFFFF, SVD 0x00051303/0xFFFFFFFF",
     "RCC.APBSMENR1: reset 0x186F7C03/0xFFFFFFFF, SVD 0x18EF7F36/0xFFFFFFFF",
-    // Not settled: RM0490 table 125 gives basic USARTs no prescaler, but not
-    // whether the register is there. The description leaves it out, unchecked.
-    "USART2: SVD has USART_PRESC at 0x2C",
+    // Not settled: RM0490 section 26.8.9 gives 0x0X80_00C0 with the FIFO on,
+    // and 26.8.10 0x0000_00C0 with it off. The description leaves the bits
+    // on which they differ undefined, unchecked.
+    "USART1.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x008000C0/0xF0FFFFFF",
+    "USART2.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x008000C0/0xF0FFFFFF",
 ];
 
 #[test]
@@ -173,6 +175,7 @@ fn what_is_unchecked_is_known() {
             // 26.8.14 does not say whether basic ones have the register.
             "register USART1.PRESC",
             "register USART2.ISR",
+            "register USART2.PRESC",
             // DS13867 table 12 gives the pins. Not written yet.
             "package LQFP32",
             "package LQFP48",

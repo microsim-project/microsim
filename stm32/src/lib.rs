@@ -189,7 +189,7 @@ impl Description {
             let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
                 return error(format!("{} has no block of registers", peripheral.name));
             };
-            peripherals.push(PeripheralDescription {
+            let description = PeripheralDescription {
                 name: peripheral.name.clone(),
                 kind: peripheral.kind.clone(),
                 variant: peripheral.variant.clone(),
@@ -197,7 +197,11 @@ impl Description {
                 size,
                 interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
                 registers: peripheral.registers.clone(),
-            });
+            };
+            if let Some(model) = model(family, &description.kind) {
+                check(&description, model.registers)?;
+            }
+            peripherals.push(description);
         }
         Ok(Description {
             name: part.name.clone(),
@@ -216,6 +220,35 @@ impl Description {
     pub fn peripheral(&self, name: &str) -> Option<&PeripheralDescription> {
         self.peripherals.iter().find(|peripheral| peripheral.name == name)
     }
+}
+
+/// Check that `description` gives each of a model's `registers` at the same
+/// offset, and with a reset value that agrees with the model's.
+fn check(description: &PeripheralDescription, registers: &[ModelledRegister]) -> Result<(), Error> {
+    let peripheral = &description.name;
+    for modelled in registers {
+        let name = modelled.name;
+        let Some(register) = description.register(name) else {
+            return error(format!("{peripheral} has no {name}, which its model implements"));
+        };
+        let offset = register.address - description.base;
+        if offset != modelled.offset {
+            return error(format!(
+                "{peripheral}.{name} is at offset {offset:#x}, but its model has it at {:#x}",
+                modelled.offset
+            ));
+        }
+        let reset = register.reset;
+        if let Some(value) = modelled.reset
+            && (value ^ reset.value) & reset.defined != 0
+        {
+            return error(format!(
+                "{peripheral}.{name} resets to {:#010x}, but its model to {value:#010x}",
+                reset.value
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The clock enable bits of `chip`'s peripherals, which are all in RCC.
@@ -242,6 +275,25 @@ fn gates(
             peripheral: peripheral.name.clone(),
             reset: gate.on_at_reset,
         });
+    }
+    // The model's enable registers have only the gates' bits, so the
+    // description's reset values have to be those of the gates.
+    if let Some(rcc) = peripherals.iter().find(|rcc| rcc.name == "RCC") {
+        for register in &rcc.registers {
+            let offset = register.address - rcc.base;
+            let mut ours = gates.iter().filter(|gate| gate.register == offset).peekable();
+            if ours.peek().is_none() {
+                continue;
+            }
+            let value: u32 = ours.filter(|gate| gate.reset).map(|gate| 1 << gate.bit).sum();
+            let reset = register.reset;
+            if (value ^ reset.value) & reset.defined != 0 {
+                return error(format!(
+                    "RCC.{} resets to {:#010x}, but its gates to {value:#010x}",
+                    register.name, reset.value
+                ));
+            }
+        }
     }
     Ok(gates)
 }
@@ -324,21 +376,35 @@ pub type Constructor = fn(&PeripheralDescription, &Description, &mut Context);
 #[derive(Clone, Copy, Debug)]
 pub struct Model {
     pub add: Constructor,
+    /// The registers the model implements. Accesses to others are faults.
+    pub registers: &'static [ModelledRegister],
     /// The signals of the kind that the model drives or reads. Ports route
     /// only these to pins.
     pub signals: &'static [&'static str],
 }
 
+/// A register that a model implements, which a peripheral's description has
+/// to give at the same offset.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelledRegister {
+    pub name: &'static str,
+    pub offset: u32,
+    /// Its value after reset, which has to agree with the bits the
+    /// description defines. None where the model takes it from the
+    /// description, or from the pins.
+    pub reset: Option<u32>,
+}
+
 /// The model for a kind of peripheral, if there is one.
 pub fn model(family: Family, kind: &str) -> Option<Model> {
-    let (add, signals): (Constructor, &[&str]) = match (family, kind) {
-        (Family::C0, "flash") => (flash::add, &[]),
-        (Family::C0, "gpio") => (gpio::add, &[]),
-        (Family::C0, "rcc") => (rcc::add, &[]),
-        (Family::C0, "usart") => (usart::add, &["TX", "RX"]),
+    let (add, registers, signals): (Constructor, _, &[&str]) = match (family, kind) {
+        (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
+        (Family::C0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
+        (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
+        (Family::C0, "usart") => (usart::add, usart::REGISTERS, &["TX", "RX"]),
         _ => return None,
     };
-    Some(Model { add, signals })
+    Some(Model { add, registers, signals })
 }
 
 /// Add a chip to a simulation.
@@ -463,14 +529,24 @@ APBENR2 = { offset = 0x40, reset = 0 }
 MODER = { offset = 0x00, reset = 0xFFFF_FFFF }
 "#;
 
-    const USART: &str = r#"
+    /// A USART kind with the registers the model implements.
+    fn usart() -> String {
+        let mut text = String::from(
+            r#"
 variants = ["full", "basic"]
 interrupts = ["global"]
 signals = { TX = "out", RX = "in", CK = "inout" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0 }
-"#;
+"#,
+        );
+        for register in usart::REGISTERS {
+            let (name, offset) = (register.name, register.offset);
+            let reset = register.reset.unwrap();
+            text += &format!("{name} = {{ offset = {offset:#x}, reset = {reset:#x} }}\n");
+        }
+        text
+    }
 
     const CHIP: &str = r#"
 name = "SAMPLE32"
@@ -493,12 +569,12 @@ sram = { start = 0x2000_0000, size = 0x3000 }
 SAMPLE32F6 = { package = "TSSOP20", memory = { flash = 0x8000 } }
 
 [peripheral.RCC]
-kind = "rcc"
+kind = "clocks"
 base = 0x4002_1000
 size = 0x400
 
 [peripheral.GPIOA]
-kind = "gpio"
+kind = "port"
 base = 0x5000_0000
 size = 0x400
 
@@ -519,7 +595,7 @@ TSSOP20 = { pins = {} }
 
     /// The sample chip, with `edit` applied to its files.
     fn sample(edit: impl Fn(&str) -> String) -> Result<Description, Error> {
-        let kinds = [("gpio", &edit(GPIO)[..]), ("rcc", &edit(RCC)), ("usart", &edit(USART))];
+        let kinds = [("clocks", &edit(RCC)[..]), ("port", &edit(GPIO)), ("usart", &edit(&usart()))];
         let chip = microsim_chipdesc::load(FAMILY, &kinds, &edit(CHIP))?;
         Description::new(Family::C0, &chip, "SAMPLE32F6")
     }
@@ -577,6 +653,58 @@ TSSOP20 = { pins = {} }
     fn a_gate_that_stops_the_clock_when_set_is_refused() {
         let chip = sample(|text| text.replace("bit = 14 }", "bit = 14, off_when = 1 }"));
         assert!(chip.unwrap_err().message.starts_with("USART1's clock is gated other than"));
+    }
+
+    #[test]
+    fn a_register_a_model_implements_has_to_be_described() {
+        let chip = sample(|text| text.replace("RTOR = ", "RTOX = "));
+        assert_eq!(chip.unwrap_err().message, "USART1 has no RTOR, which its model implements");
+    }
+
+    #[test]
+    fn a_register_a_model_implements_has_to_be_at_its_offset() {
+        let chip = sample(|text| text.replace("RTOR = { offset = 0x14", "RTOR = { offset = 0x30"));
+        let message = chip.unwrap_err().message;
+        assert_eq!(message, "USART1.RTOR is at offset 0x30, but its model has it at 0x14");
+    }
+
+    #[test]
+    fn a_register_has_to_reset_as_its_model_does_in_the_bits_described() {
+        let chip = sample(|text| {
+            text.replace(
+                "ISR = { offset = 0x1c, reset = 0xc0",
+                "ISR = { offset = 0x1c, reset = 0x80",
+            )
+        });
+        let message = chip.unwrap_err().message;
+        assert_eq!(message, "USART1.ISR resets to 0x00000080, but its model to 0x000000c0");
+        let chip = sample(|text| {
+            text.replace(
+                "ISR = { offset = 0x1c, reset = 0xc0",
+                r#"ISR = { offset = 0x1c, reset = "0x0000_00X0""#,
+            )
+        });
+        assert!(chip.is_ok(), "{chip:?}");
+    }
+
+    #[test]
+    fn an_enable_register_has_to_reset_as_its_gates_do() {
+        let chip = sample(|text| {
+            text.replace(
+                "APBENR2 = { offset = 0x40, reset = 0 }",
+                "APBENR2 = { offset = 0x40, reset = 0x4000 }",
+            )
+        });
+        let message = chip.unwrap_err().message;
+        assert_eq!(message, "RCC.APBENR2 resets to 0x00004000, but its gates to 0x00000000");
+        let chip = sample(|text| {
+            text.replace(
+                "APBENR2 = { offset = 0x40, reset = 0 }",
+                "APBENR2 = { offset = 0x40, reset = 0x4000 }",
+            )
+            .replace("bit = 14 }", "bit = 14, reset = true }")
+        });
+        assert!(chip.is_ok(), "{chip:?}");
     }
 
     #[test]

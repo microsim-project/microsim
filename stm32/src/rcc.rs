@@ -28,7 +28,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, PeripheralDescription};
 
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;
@@ -121,6 +121,13 @@ pub struct Rcc {
     ccipr: u32,
     enables: Vec<Enable>,
 }
+
+/// The registers of the clock tree. The enable registers are the gates'.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR", offset: CR, reset: Some(CR_RESET) },
+    ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
+    ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
+];
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let rcc = Rcc::new(description.base, cx.shared.clocks.hclk(), enables(chip, cx));

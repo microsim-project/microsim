@@ -22,11 +22,13 @@ GTPR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 26.8.6
 RTOR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 26.8.7
 RQR = { offset = 0x18, reset = 0x0000_0000, checked = true }  # 26.8.8
 # 26.8.9 gives 0x0X80_00C0 with the FIFO on, 26.8.10 gives 0x0000_00C0 with
-# it off, and the FIFO is off after reset. Which holds is left to hardware.
-ISR = { offset = 0x1C, reset = "0x0X80_00C0" }
-ICR = { offset = 0x20, reset = 0x0000_0000, checked = true } # 26.8.11
-RDR = { offset = 0x24, reset = 0x0000_0000, checked = true } # 26.8.12
-TDR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 26.8.13
+# it off, and the FIFO is off after reset. Which holds is left to hardware, so
+# the bits on which they differ are undefined.
+ISR = { offset = 0x1C, reset = "0b0000_XXXX_X000_0000_0000_0000_1100_0000" }
+ICR = { offset = 0x20, reset = 0x0000_0000, checked = true }                 # 26.8.11
+RDR = { offset = 0x24, reset = 0x0000_0000, checked = true }                 # 26.8.12
+TDR = { offset = 0x28, reset = 0x0000_0000, checked = true }                 # 26.8.13
 # 26.8.14. Table 125 gives basic USARTs no prescaler, but not whether the
-# register is there. Left to hardware.
-PRESC = { offset = 0x2C, reset = 0x0000_0000, variants = ["full"] }
+# register is there. Left to hardware. It is given to both, as reading it, or
+# writing 0 to it, does the same either way.
+PRESC = { offset = 0x2C, reset = 0x0000_0000 }
