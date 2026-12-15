@@ -1,0 +1,224 @@
+# The ATmega168P. DS40002065A, and the AVR Instruction Set Manual DS40002198B.
+# Addresses are in data memory, as the register summary gives them in
+# brackets, chapter 31. The kind files cite DS40002061B. DS40002065A gives the
+# same facts in sections and tables of the same numbers, but for the USART's
+# registers, section 20.10 here, and the vector table, table 12-4 here.
+#
+# Section 11.9.1 places MCUSR at 0x55, which is MCUCR's address. The register
+# summary places it at 0x54, as does DS40002061B, and that decides.
+
+name = "ATmega168P"
+
+# Section 14.3.2: PC6 is the reset pin unless the RSTDISBL fuse is programmed.
+signals = ["RESET"]
+
+# DS40002198B table 5-1: AVRe+ is AVRe with the multiply instructions, which
+# DS40002065A chapter 32 gives this chip.
+[core.avr]
+instruction_set = "AVRe+"
+checked = true
+
+# Table 2-1 and figure 8-3.
+[memory]
+flash = { space = "prog", start = 0x0000, size = 0x4000, checked = true }
+sram = { space = "data", start = 0x0100, size = 0x0400, checked = true }
+eeprom = { space = "eeprom", start = 0x0000, size = 0x0200, checked = true }
+
+# Interrupts by VectorNo, table 12-4. Gates are the bits of PRR, section
+# 10.11.3, which stop a peripheral's clock when set and are clear after reset.
+
+[peripheral.USART0]
+kind = "usart"
+n = 0
+interrupts = { RX = 19, UDRE = 20, TX = 21 }
+gate = { register = "CPU.PRR", bit = 1, off_when = 1, reset = true }
+at = { UCSR0A = 0xC0, UCSR0B = 0xC1, UCSR0C = 0xC2, UBRR0 = 0xC4, UDR0 = 0xC6 }
+checked = true
+
+[peripheral.TWI]
+kind = "twi"
+interrupts = { TWI = 25 }
+gate = { register = "CPU.PRR", bit = 7, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TWI.at]
+TWBR = 0xB8
+TWSR = 0xB9
+TWAR = 0xBA
+TWDR = 0xBB
+TWCR = 0xBC
+TWAMR = 0xBD
+
+[peripheral.TC1]
+kind = "tc16"
+n = 1
+interrupts = { CAPT = 11, COMPA = 12, COMPB = 13, OVF = 14 }
+gate = { register = "CPU.PRR", bit = 3, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC1.at]
+TIFR1 = 0x36
+TIMSK1 = 0x6F
+TCCR1A = 0x80
+TCCR1B = 0x81
+TCCR1C = 0x82
+TCNT1 = 0x84
+ICR1 = 0x86
+OCR1A = 0x88
+OCR1B = 0x8A
+
+# Section 10.11.3: PRTIM2 stops Timer/Counter2 in synchronous mode, with AS2
+# clear, only.
+[peripheral.TC2]
+kind = "tc8_async"
+n = 2
+interrupts = { COMPA = 8, COMPB = 9, OVF = 10 }
+gate = { register = "CPU.PRR", bit = 6, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC2.at]
+TIFR2 = 0x37
+TIMSK2 = 0x70
+TCCR2A = 0xB0
+TCCR2B = 0xB1
+TCNT2 = 0xB2
+OCR2A = 0xB3
+OCR2B = 0xB4
+ASSR = 0xB6
+
+[peripheral.ADC]
+kind = "adc"
+interrupts = { ADC = 22 }
+gate = { register = "CPU.PRR", bit = 0, off_when = 1, reset = true }
+at = { ADC = 0x78, ADCSRA = 0x7A, ADCSRB = 0x7B, ADMUX = 0x7C, DIDR0 = 0x7E }
+checked = true
+
+[peripheral.AC]
+kind = "ac"
+interrupts = { ANALOG_COMP = 24 }
+at = { ACSR = 0x50, DIDR1 = 0x7F }
+checked = true
+
+[peripheral.PORTB]
+kind = "port"
+n = "B"
+at = { PINB = 0x23, DDRB = 0x24, PORTB = 0x25 }
+checked = true
+
+# Section 14.4.7: PINC's bit 7 reads as 0.
+[peripheral.PORTC]
+kind = "port"
+n = "C"
+at = { PINC = 0x26, DDRC = 0x27, PORTC = 0x28 }
+reset = { PINC = "0b0XXX_XXXX" }
+checked = true
+
+[peripheral.PORTD]
+kind = "port"
+n = "D"
+at = { PIND = 0x29, DDRD = 0x2A, PORTD = 0x2B }
+checked = true
+
+[peripheral.TC0]
+kind = "tc8"
+n = 0
+interrupts = { COMPA = 15, COMPB = 16, OVF = 17 }
+gate = { register = "CPU.PRR", bit = 5, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC0.at]
+TIFR0 = 0x35
+TCCR0A = 0x44
+TCCR0B = 0x45
+TCNT0 = 0x46
+OCR0A = 0x47
+OCR0B = 0x48
+TIMSK0 = 0x6E
+
+[peripheral.EXINT]
+kind = "exint"
+interrupts = { INT0 = 2, INT1 = 3, PCINT0 = 4, PCINT1 = 5, PCINT2 = 6 }
+checked = true
+
+[peripheral.EXINT.at]
+PCIFR = 0x3B
+EIFR = 0x3C
+EIMSK = 0x3D
+PCICR = 0x68
+EICRA = 0x69
+PCMSK0 = 0x6B
+PCMSK1 = 0x6C
+PCMSK2 = 0x6D
+
+[peripheral.SPI]
+kind = "spi"
+interrupts = { STC = 18 }
+gate = { register = "CPU.PRR", bit = 2, off_when = 1, reset = true }
+at = { SPCR = 0x4C, SPSR = 0x4D, SPDR = 0x4E }
+checked = true
+
+[peripheral.WDT]
+kind = "wdt"
+interrupts = { WDT = 7 }
+at = { WDTCSR = 0x60 }
+checked = true
+
+[peripheral.EEPROM]
+kind = "eeprom"
+interrupts = { EE_READY = 23 }
+at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }
+# Section 8.6.1: bits 15 to 9 read as zero, and EEAR8 to 0 are undefined.
+reset = { EEAR = "0b0000_000X_XXXX_XXXX" }
+checked = true
+
+# Section 7.5.1 and figure 8-3: SP starts at RAMEND, 0x04FF.
+[peripheral.CPU]
+kind = "cpu"
+interrupts = { SPM_Ready = 26 }
+reset = { SP = 0x04FF }
+checked = true
+
+[peripheral.CPU.at]
+GPIOR0 = 0x3E
+GPIOR1 = 0x4A
+GPIOR2 = 0x4B
+SMCR = 0x53
+MCUSR = 0x54
+MCUCR = 0x55
+SPMCSR = 0x57
+SP = 0x5D
+SREG = 0x5F
+CLKPR = 0x61
+PRR = 0x64
+OSCCAL = 0x66
+
+# Sections 17.4.1 and 18.11.9: GTCCR's TSM halts all three, PSRSYNC resets the
+# prescaler of Timer/Counter0 and 1, and PSRASY that of Timer/Counter2.
+[shared]
+GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
+
+# Tables 14-3, 14-6 and 14-9.
+[pad]
+PB0 = { functions = ["TC1.ICP", "CPU.CLKO", "EXINT.PCINT0"], checked = true }
+PB1 = { functions = ["TC1.OCA", "EXINT.PCINT1"], checked = true }
+PB2 = { functions = ["SPI.SS", "TC1.OCB", "EXINT.PCINT2"], checked = true }
+PB3 = { functions = ["SPI.MOSI", "TC2.OCA", "EXINT.PCINT3"], checked = true }
+PB4 = { functions = ["SPI.MISO", "EXINT.PCINT4"], checked = true }
+PB5 = { functions = ["SPI.SCK", "EXINT.PCINT5"], checked = true }
+PB6 = { functions = ["CPU.XTAL1", "TC2.TOSC1", "EXINT.PCINT6"], checked = true }
+PB7 = { functions = ["CPU.XTAL2", "TC2.TOSC2", "EXINT.PCINT7"], checked = true }
+PC0 = { functions = ["ADC.ADC0", "EXINT.PCINT8"], checked = true }
+PC1 = { functions = ["ADC.ADC1", "EXINT.PCINT9"], checked = true }
+PC2 = { functions = ["ADC.ADC2", "EXINT.PCINT10"], checked = true }
+PC3 = { functions = ["ADC.ADC3", "EXINT.PCINT11"], checked = true }
+PC4 = { functions = ["ADC.ADC4", "TWI.SDA", "EXINT.PCINT12"], checked = true }
+PC5 = { functions = ["ADC.ADC5", "TWI.SCL", "EXINT.PCINT13"], checked = true }
+PC6 = { functions = ["RESET", "EXINT.PCINT14"], checked = true }
+PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
+PD1 = { functions = ["USART0.TXD", "EXINT.PCINT17"], checked = true }
+PD2 = { functions = ["EXINT.INT0", "EXINT.PCINT18"], checked = true }
+PD3 = { functions = ["EXINT.INT1", "TC2.OCB", "EXINT.PCINT19"], checked = true }
+PD4 = { functions = ["USART0.XCK", "TC0.T", "EXINT.PCINT20"], checked = true }
+PD5 = { functions = ["TC1.T", "TC0.OCB", "EXINT.PCINT21"], checked = true }
+PD6 = { functions = ["AC.AIN0", "TC0.OCA", "EXINT.PCINT22"], checked = true }
+PD7 = { functions = ["AC.AIN1", "EXINT.PCINT23"], checked = true }
