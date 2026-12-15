@@ -26,7 +26,8 @@ crate's documentation, which these pages point to rather than repeat.
 │ microchip/avr: ATmega  │ microchip/avr: AVR  │   port            │
 │                        │ wdc: W65C02S        │ logic: gates,     │
 │                        │                     │   74HC595         │
-│                        │                     │ parts: W25Q16JV   │
+│                        │                     │ parts: W25Q16JV,  │
+│                        │                     │   24XX256, I²C    │
 ├────────────────────────┴─────────────────────┴───────────────────┤
 │ Descriptions: chipdesc, with drafts from svd and microchip/atdf  │
 ├──────────────────────────────────────────────────────────────────┤

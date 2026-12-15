@@ -11,9 +11,14 @@
 //! [`microsim_logic`]'s [`In`](microsim_logic::In) and
 //! [`Out`](microsim_logic::Out). Each family is behind a feature:
 //!
-//! | Feature  | Parts                        |
-//! |----------|------------------------------|
-//! | `memory` | [`w25q16jv`]: serial flash   |
+//! | Feature  | Parts                                          |
+//! |----------|------------------------------------------------|
+//! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx256`]: I²C EEPROM |
+//!
+//! Parts on a bus share its protocol: [`i2c`] for I²C.
 
+#[cfg(feature = "memory")]
+pub mod eeprom_24xx256;
+pub mod i2c;
 #[cfg(feature = "memory")]
 pub mod w25q16jv;
