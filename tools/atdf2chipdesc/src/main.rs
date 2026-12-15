@@ -1,0 +1,49 @@
+//! Draft Microsim chip descriptions from Microchip's ATDF.
+//!
+//! ```sh
+//! atdf2chipdesc ATDF SOURCE DIRECTORY
+//! ```
+//!
+//! Reads the ATDF, and writes the family, kind and chip files into the
+//! directory. SOURCE names the ATDF in the files' comments, such as
+//! "Microchip's ATmega328P.atdf, pack 3.2.0". An existing file is never
+//! overwritten, so that a draft cannot replace checked work. What the reader
+//! of the draft should know goes to standard error.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [atdf, source, directory] = &args[..] else {
+        eprintln!("usage: atdf2chipdesc ATDF SOURCE DIRECTORY");
+        return ExitCode::FAILURE;
+    };
+    match run(Path::new(atdf), source, Path::new(directory)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("atdf2chipdesc: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(atdf: &Path, source: &str, directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let xml = std::fs::read_to_string(atdf).map_err(|e| format!("{}: {e}", atdf.display()))?;
+    let device = microsim_atdf::parse(&xml).map_err(|e| format!("{}: {e}", atdf.display()))?;
+    let draft = atdf2chipdesc::draft(&device, source)?;
+    for (name, _) in &draft.files {
+        let path = directory.join(name);
+        if path.exists() {
+            return Err(format!("{} exists, and a draft does not overwrite", path.display()).into());
+        }
+    }
+    std::fs::create_dir_all(directory)?;
+    for (name, text) in &draft.files {
+        std::fs::write(directory.join(name), text)?;
+    }
+    for note in &draft.notes {
+        eprintln!("{note}");
+    }
+    Ok(())
+}

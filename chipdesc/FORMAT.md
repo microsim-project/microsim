@@ -44,7 +44,8 @@ bits, such as an input register's from the pins.
 # Names
 
 A kind's register names may hold `{n}`, which becomes the peripheral's
-number, as the AVR datasheets write `UCSRnA` for `UCSR0A`. A kind's signal
+number or letter, as the AVR datasheets write `UCSRnA` for `UCSR0A` and `PINx`
+for `PINB`. A kind's signal
 names may hold `{i}`, which stands for any number, such as `PCINT{i}` for
 `PCINT0` to `PCINT23`.
 
@@ -142,13 +143,14 @@ sram = { start = 0x2000_0000, size = 0x3000 }
 [part]
 STM32C031F6 = { package = "TSSOP20", memory = { flash = 0x8000 }, checked = true }
 
-# The peripherals. variant names one of the kind's variants. n is the number
-# that takes the place of {n} in the kind's register names. base is where
-# registers with an offset start, and size, if given, is the block they must
-# fit in. at places the registers the kind leaves unplaced, by their names.
-# interrupts numbers each of the kind's interrupts. gate is the clock enable
-# bit: on when set, or when clear if off_when = 1, and off after reset unless
-# reset = true. reset gives the reset values that differ from the kind's.
+# The peripherals. variant names one of the kind's variants. n is the number,
+# or the capital letter, that takes the place of {n} in the kind's register
+# names. base is where registers with an offset start, and size, if given, is
+# the block they must fit in. at places the registers the kind leaves
+# unplaced, by their names. interrupts numbers each of the kind's interrupts.
+# gate is the clock enable bit: on when set, or when clear if off_when = 1,
+# and off after reset unless reset = true. reset gives the reset values that
+# differ from the kind's.
 [peripheral.USART2]
 kind = "usart"
 variant = "basic"

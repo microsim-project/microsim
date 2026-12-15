@@ -141,7 +141,7 @@ pub struct Part {
 pub struct Peripheral {
     pub kind: String,
     pub variant: Option<String>,
-    pub n: Option<u32>,
+    pub n: Option<N>,
     pub base: Option<u32>,
     pub size: Option<u32>,
     #[serde(default)]
@@ -153,6 +153,14 @@ pub struct Peripheral {
     pub reset: BTreeMap<String, Reset>,
     #[serde(default)]
     pub checked: bool,
+}
+
+/// What takes the place of `{n}`: a number, or a letter.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum N {
+    Number(u32),
+    Letter(String),
 }
 
 #[derive(Deserialize)]

@@ -94,8 +94,9 @@ pub struct Peripheral {
     /// The name of its kind file, such as `"usart"`.
     pub kind: String,
     pub variant: Option<String>,
-    /// What takes the place of `{n}` in its registers' names.
-    pub n: Option<u32>,
+    /// What takes the place of `{n}` in its registers' names: a number, such as `"0"` in
+    /// `UCSR0A`, or a letter, such as `"B"` in `PINB`.
+    pub n: Option<String>,
     pub base: Option<u32>,
     pub size: Option<u32>,
     /// In the order the kind names them.
@@ -571,6 +572,18 @@ impl Loader<'_> {
             _ => {}
         }
 
+        let n = match &peripheral.n {
+            None => None,
+            Some(file::N::Number(number)) => Some(number.to_string()),
+            Some(file::N::Letter(letter))
+                if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_uppercase()) =>
+            {
+                Some(letter.clone())
+            }
+            Some(file::N::Letter(letter)) => {
+                return invalid(CHIP, format!("{name}'s n {letter:?} is not a number or a letter"));
+            }
+        };
         let mut placed_by_name = BTreeSet::new();
         let mut uses_n = false;
         let mut registers = Vec::new();
@@ -584,10 +597,10 @@ impl Loader<'_> {
             }
             let register = if pattern.contains("{n}") {
                 uses_n = true;
-                let Some(n) = peripheral.n else {
+                let Some(n) = &n else {
                     return invalid(CHIP, format!("{name} has no n for its register {pattern}"));
                 };
-                pattern.replace("{n}", &n.to_string())
+                pattern.replace("{n}", n)
             } else {
                 pattern.clone()
             };
@@ -645,7 +658,7 @@ impl Loader<'_> {
         {
             return invalid(CHIP, format!("{name} resets {register}, which it does not have"));
         }
-        if peripheral.n.is_some() && !uses_n {
+        if n.is_some() && !uses_n {
             return invalid(CHIP, format!("{name} has an n, but its kind's names have no {{n}}"));
         }
         match (peripheral.base, peripheral.size) {
@@ -710,7 +723,7 @@ impl Loader<'_> {
             name: name.into(),
             kind: peripheral.kind.clone(),
             variant: peripheral.variant.clone(),
-            n: peripheral.n,
+            n,
             base: peripheral.base,
             size: peripheral.size,
             interrupts,

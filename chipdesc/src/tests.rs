@@ -148,6 +148,7 @@ const PORT: &str = r#"
 [register]
 "PIN{n}" = { offset = 0, reset = "0xXX", checked = true }
 "DDR{n}" = { offset = 1, reset = 0x00, checked = true }
+"PORT{n}" = { offset = 2, reset = 0x00, checked = true }
 "#;
 
 const EXINT: &str = r#"
@@ -197,7 +198,7 @@ checked = true
 
 [peripheral.PORTD]
 kind = "port"
-n = 0
+n = "D"
 base = 0x29
 checked = true
 
@@ -532,6 +533,20 @@ fn n_is_needed_exactly_where_names_hold_it() {
     assert!(message.contains("USART0 has no n"), "{message}");
     let message = avr_error("kind = \"cpu\"", "kind = \"cpu\"\nn = 1");
     assert!(message.contains("CPU has an n"), "{message}");
+}
+
+#[test]
+fn n_is_a_number_or_a_letter() {
+    let chip = avr();
+    let port = chip.peripheral("PORTD").unwrap();
+    assert_eq!(port.n.as_deref(), Some("D"));
+    let names: Vec<_> = port.registers.iter().map(|r| &r.name[..]).collect();
+    assert_eq!(names, ["PIND", "DDRD", "PORTD"]);
+    assert_eq!(chip.peripheral("USART0").unwrap().n.as_deref(), Some("0"));
+    let message = avr_error("n = \"D\"", "n = \"d\"");
+    assert!(message.contains("PORTD's n \"d\" is not a number or a letter"), "{message}");
+    let message = avr_error("n = \"D\"", "n = \"DD\"");
+    assert!(message.contains("is not a number or a letter"), "{message}");
 }
 
 #[test]

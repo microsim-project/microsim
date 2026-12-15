@@ -12,6 +12,7 @@ members = [
   "svd",
   "chipdesc",
   "tools/svd2chipdesc",
+  "tools/atdf2chipdesc",
   "devices",
   "examples/game-of-life",
   "logic",
