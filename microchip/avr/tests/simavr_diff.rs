@@ -9,7 +9,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use microsim_avr::atmega328p::Standalone;
+use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_loader::{EM_AVR, parse_elf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -109,7 +109,7 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
 
 fn compare_elf(name: &str) -> u64 {
     let path = Path::new(ROOT).join("tests/firmware").join(name);
-    let mut mcu = Standalone::new(16_000_000);
+    let mut mcu = Standalone::new(crystal_16mhz());
     mcu.load(&parse_elf(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
     compare(mcu, &path, u64::MAX)
 }
@@ -263,7 +263,7 @@ fn random_instruction_streams() {
         let path = dir.join(format!("random-{seed}.bin"));
         std::fs::write(&path, &bytes).unwrap();
 
-        let mut mcu = Standalone::new(16_000_000);
+        let mut mcu = Standalone::new(crystal_16mhz());
         // Random instructions touch random I/O registers, which simavr
         // treats as memory when it has no model for them.
         mcu.mem.unmodelled_io_as_memory();
@@ -273,4 +273,10 @@ fn random_instruction_streams() {
         total += steps;
     }
     println!("compared {total} random instructions");
+}
+
+/// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
+/// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed.
+fn crystal_16mhz() -> Config {
+    Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
 }

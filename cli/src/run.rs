@@ -85,9 +85,16 @@ pub fn run(args: &Args) -> Result<(), String> {
     }
 }
 
-/// An AVR on its own, clocked from [`AVR_CLOCK_HZ`].
+/// An AVR on its own, on a crystal of [`AVR_CLOCK_HZ`] with an Arduino
+/// Uno's low fuse, 0xFF: the low power crystal oscillator for 8 to 16 MHz,
+/// undivided. Its other fuses are as shipped.
 fn avr_chip(device: &'static avr::device::Device) -> avr::mega::Standalone {
-    avr::mega::Standalone::new(avr::mega::Config::new(device, AVR_CLOCK_HZ))
+    let config = avr::mega::Config::new(device)
+        .crystal(AVR_CLOCK_HZ)
+        .fuse("CKSEL", 0b1111)
+        .fuse("SUT", 0b11)
+        .unprogram("CKDIV8");
+    avr::mega::Standalone::new(config)
 }
 
 /// Read the firmware at `path`.

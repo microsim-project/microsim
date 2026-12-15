@@ -19,6 +19,7 @@ use microsim_chipdesc as chipdesc;
 use microsim_chipdesc::Chip;
 
 use crate::eeprom::Eeprom;
+use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::system::System;
@@ -54,6 +55,8 @@ pub struct Device {
     pub ram_end: u16,
     /// The name of each I/O register, by address from 0x20 up to SRAM.
     io_names: Vec<Option<String>>,
+    /// The fuse bytes, by their addresses from 0.
+    pub fuses: Vec<FuseByte>,
     pub(crate) ports: Vec<PlannedPort>,
     pub(crate) models: Vec<Planned>,
 }
@@ -291,6 +294,39 @@ fn check_reset(
     ))
 }
 
+/// The fuse bytes, which have to be checked bytes at the addresses from 0,
+/// with the fuses the models need.
+fn fuses(chip: &Chip) -> Result<Vec<FuseByte>, Error> {
+    let mut bytes = Vec::new();
+    for (address, fuse) in chip.fuses.iter().enumerate() {
+        let name = &fuse.name;
+        if !fuse.checked {
+            return unsupported(format!("fuse {name} is not checked"));
+        }
+        if (fuse.address, fuse.size) != (address as u32, 8) {
+            return unsupported(format!("fuse {name} is not a byte after the others"));
+        }
+        let fields = fuse.fields.iter().map(|field| FuseField {
+            name: field.name.clone(),
+            bit: field.bit as u8,
+            width: field.width as u8,
+        });
+        bytes.push(FuseByte {
+            name: name.clone(),
+            shipped: fuse.shipped as u8,
+            fields: fields.collect(),
+        });
+    }
+    for (name, width) in fuses::NEEDED {
+        let field = bytes.iter().flat_map(|byte| &byte.fields).find(|field| field.name == name);
+        if field.is_none_or(|field| field.width != width) {
+            let bits = if width == 1 { "1 bit".to_owned() } else { format!("{width} bits") };
+            return unsupported(format!("{} has no fuse {name} of {bits}", chip.name));
+        }
+    }
+    Ok(bytes)
+}
+
 fn bytes(count: u32) -> String {
     if count == 1 { "1 byte".to_owned() } else { format!("{count} bytes") }
 }
@@ -312,6 +348,7 @@ struct Planner<'a> {
     ram_start: u16,
     ram_end: u16,
     io_names: Vec<Option<String>>,
+    fuses: Vec<FuseByte>,
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
 }
@@ -355,6 +392,7 @@ impl<'a> Planner<'a> {
             ram_start: 0,
             ram_end: 0,
             io_names: Vec::new(),
+            fuses: Vec::new(),
             ports: Vec::new(),
             models: Vec::new(),
         };
@@ -396,6 +434,7 @@ impl<'a> Planner<'a> {
             }
         }
         planner.io_names = io_names;
+        planner.fuses = fuses(chip)?;
         Ok(planner)
     }
 
@@ -602,6 +641,7 @@ impl<'a> Planner<'a> {
             ram_start: self.ram_start,
             ram_end: self.ram_end,
             io_names: self.io_names,
+            fuses: self.fuses,
             ports: self.ports,
             models: self.models,
         })

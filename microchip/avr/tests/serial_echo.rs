@@ -5,7 +5,7 @@
 //! It sets UBRR0 = 25, so a bit is 16 * 26 = 416 CPU cycles, or exactly
 //! 26 us at 16 MHz: 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
-use microsim_avr::atmega328p::{Standalone, Stop};
+use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_devices::serial::{Frame, SerialPort};
@@ -18,7 +18,7 @@ const FIRMWARE_BIT: Time = Time::from_us(26);
 fn bench(baud: u64) -> (Standalone, SerialPort) {
     let elf =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/echo.elf")).unwrap();
-    let mut mcu = Standalone::new(16_000_000);
+    let mut mcu = Standalone::new(crystal_16mhz());
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pin("PD0").unwrap(), mcu.pin("PD1").unwrap());
     let port = SerialPort::new(&mut mcu.sim, rxd, txd, baud);
@@ -115,4 +115,10 @@ fn a_script_whose_answer_never_comes_does_not_finish() {
     assert_eq!(mcu.run_until(Time::from_secs(10)), Ok(Stop::Halted));
     assert!(mcu.sim.now() < Time::from_ms(1));
     assert!(!mcu.sim.is_finished(&script));
+}
+
+/// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
+/// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed.
+fn crystal_16mhz() -> Config {
+    Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
 }

@@ -8,7 +8,7 @@ use super::asm::Asm;
 use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::testing::{
-    build, build_for, elf_flash, label, load_elf, mcu_with, run_to_halt, step_to,
+    build, build_for, crystal, elf_flash, label, load_elf, mcu_with, run_to_halt, step_to,
 };
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
@@ -795,7 +795,7 @@ fn reloading_firmware_keeps_the_time() {
         EM_AVR,
     )
     .unwrap();
-    let mut mcu = Standalone::new(16_000_000);
+    let mut mcu = Standalone::new(crystal(16_000_000));
     mcu.load(&program).unwrap();
     let cycles = run_to_halt(&mut mcu);
     assert!(cycles > 0);
@@ -1386,7 +1386,7 @@ fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
 #[test]
 fn clock_prescaler_settings_that_cannot_be_modelled_are_faults() {
     let set = |source_hz: u64, clkps: u8| {
-        let mut mcu = build_for(source_hz, |p| {
+        let mut mcu = build_for(crystal(source_hz), |p| {
             p.ldi(16, 0x80).ldi(17, clkps).sts(CLKPR, 16).sts(CLKPR, 17).halt();
         });
         mcu.run(100)
@@ -1488,13 +1488,12 @@ fn loading_firmware_resets_the_core() {
 /// connects them: one drives PD5 high, the other reads it on its PC0.
 #[test]
 fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
-    use super::mega::Config;
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
     let wire = sim.nets_mut().add("wire");
-    let driver = Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PD5", wire));
-    let reader = Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PC0", wire));
+    let driver = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PD5", wire));
+    let reader = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC0", wire));
     let mut load = |id: microsim_core::sim::Id<Mcu>, elf: &[u8]| {
         sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
     };
@@ -1533,11 +1532,9 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
 #[test]
 #[should_panic(expected = "the ATmega328P has no pin PC7 to put on a net of the board")]
 fn a_board_cannot_wire_a_pin_the_chip_lacks() {
-    use super::mega::Config;
-
     let mut sim = microsim_core::sim::Sim::new();
     let wire = sim.nets_mut().add("wire");
-    Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PC7", wire));
+    Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC7", wire));
 }
 
 // ---- images: one program for many chips ----
@@ -1561,7 +1558,7 @@ fn chips_loaded_from_one_image_share_its_flash() {
     )
     .unwrap();
     let image = Image::new(device(), &program).unwrap();
-    let mut chips: Vec<Standalone> = (0..3).map(|_| Standalone::new(16_000_000)).collect();
+    let mut chips: Vec<Standalone> = (0..3).map(|_| Standalone::new(crystal(16_000_000))).collect();
     for chip in &mut chips {
         chip.load_image(&image).unwrap();
         assert!(chip.mem.shares_flash_with(&image));
@@ -1589,8 +1586,8 @@ fn a_chip_that_writes_its_flash_stops_sharing_it() {
     )
     .unwrap();
     let image = Image::new(device(), &program).unwrap();
-    let mut changed = Standalone::new(16_000_000);
-    let mut other = Standalone::new(16_000_000);
+    let mut changed = Standalone::new(crystal(16_000_000));
+    let mut other = Standalone::new(crystal(16_000_000));
     changed.load_image(&image).unwrap();
     other.load_image(&image).unwrap();
     changed.mem.load_flash(0, &elf_flash(avr_asm!("ldi r16, 0x2B"))).unwrap();
@@ -1628,7 +1625,7 @@ fn an_image_is_for_one_device() {
     use super::mega::{Image, Mega};
 
     let image = Image::new(super::atmega168p::device(), &[]).unwrap();
-    Standalone::new(16_000_000).load_image(&image).unwrap();
+    Standalone::new(crystal(16_000_000)).load_image(&image).unwrap();
 }
 
 // ---- chips that share a net ----
@@ -1640,7 +1637,6 @@ fn share_a_net(
     first: &[u8],
     second: &[u8],
 ) -> Vec<(microsim_core::sim::Time, microsim_core::sim::net::Level)> {
-    use super::mega::Config;
     use microsim_core::sim::net::Drive;
     use microsim_core::sim::{Sim, Time};
 
@@ -1649,7 +1645,7 @@ fn share_a_net(
     let pull_up = sim.add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
     for (hz, program) in hz.into_iter().zip([first, second]) {
-        let id = Mcu::add_to(&mut sim, Config::from(hz).with_pin("PD5", wire));
+        let id = Mcu::add_to(&mut sim, crystal(hz).pin("PD5", wire));
         sim.get_mut(id).mem.load_flash(0, &elf_flash(program)).unwrap();
     }
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));

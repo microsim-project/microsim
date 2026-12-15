@@ -4,7 +4,21 @@
 use microsim_loader::{EM_AVR, parse_elf, parse_elf_symbols};
 
 use crate::asm::Asm;
+use crate::atmega328p;
+use crate::device::Device;
 use crate::mega::{Config, Standalone, Stop};
+
+/// A `device` on a crystal of `hz`, with the fuses set to run from it
+/// undivided: the full swing crystal oscillator (DS40002061B table 9-5)
+/// and CKDIV8 unprogrammed.
+pub fn crystal_for(device: &'static Device, hz: u64) -> Config {
+    Config::new(device).crystal(hz).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
+}
+
+/// An ATmega328P on a crystal of `hz`, as [`crystal_for`] sets it up.
+pub fn crystal(hz: u64) -> Config {
+    crystal_for(atmega328p::device(), hz)
+}
 
 /// The bytes of flash that hold what `program` writes with the builder.
 pub fn flash(program: impl FnOnce(&mut Asm)) -> Vec<u8> {
@@ -17,9 +31,8 @@ fn bytes(words: &[u16]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
-/// A chip of `config` with `bytes` at the start of its flash. A clock
-/// frequency gives an ATmega328P.
-fn with_flash(config: impl Into<Config>, bytes: &[u8]) -> Standalone {
+/// A chip of `config` with `bytes` at the start of its flash.
+fn with_flash(config: Config, bytes: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config);
     mcu.mem.load_flash(0, bytes).unwrap();
     mcu
@@ -27,28 +40,26 @@ fn with_flash(config: impl Into<Config>, bytes: &[u8]) -> Standalone {
 
 /// An ATmega328P at 16 MHz with `words` at the start of its flash.
 pub fn mcu_with(words: &[u16]) -> Standalone {
-    with_flash(16_000_000, &bytes(words))
+    with_flash(crystal(16_000_000), &bytes(words))
 }
 
 /// An ATmega328P at 16 MHz with what `program` writes with the builder.
 pub fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
-    build_for(16_000_000, program)
+    build_for(crystal(16_000_000), program)
 }
 
-/// A chip of `config` with what `program` writes with the builder. A clock
-/// frequency gives an ATmega328P.
-pub fn build_for(config: impl Into<Config>, program: impl FnOnce(&mut Asm)) -> Standalone {
+/// A chip of `config` with what `program` writes with the builder.
+pub fn build_for(config: Config, program: impl FnOnce(&mut Asm)) -> Standalone {
     with_flash(config, &flash(program))
 }
 
 /// An ATmega328P at 16 MHz with the program of an ELF file.
 pub fn load_elf(elf: &[u8]) -> Standalone {
-    load_elf_for(16_000_000, elf)
+    load_elf_for(crystal(16_000_000), elf)
 }
 
-/// A chip of `config` with the program of an ELF file. A clock frequency
-/// gives an ATmega328P.
-pub fn load_elf_for(config: impl Into<Config>, elf: &[u8]) -> Standalone {
+/// A chip of `config` with the program of an ELF file.
+pub fn load_elf_for(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config);
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     mcu

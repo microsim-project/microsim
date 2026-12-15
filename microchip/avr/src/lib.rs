@@ -9,6 +9,7 @@ pub mod cpu;
 pub mod device;
 pub mod eeprom;
 pub mod exint;
+pub mod fuses;
 pub mod gpio;
 pub mod gpior;
 pub mod layout;

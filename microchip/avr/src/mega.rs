@@ -19,6 +19,7 @@ use super::cpu::{self, Cpu, Snapshot, flag};
 use super::device::{Device, Model, Pin};
 use super::eeprom::{self, Eeprom};
 use super::exint;
+use super::fuses;
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::System;
@@ -38,37 +39,147 @@ pub type Mcu = Machine<Cpu>;
 /// A simulation with a single megaAVR chip in it.
 pub type Standalone = chip::Standalone<Cpu>;
 
-/// What a chip is built from: the device, the frequency of its clock
-/// source, and the nets of a board that its pins are on.
+/// What a chip is built from: the device, its fuses, the clocks the board
+/// gives it, and the nets of the board that its pins are on.
+///
+/// The fuses start as the chip is shipped: running from the internal RC
+/// oscillator at 8 MHz, divided by 8 (DS40002061B section 9.2.1). The
+/// methods change them by name, as the device's description has them:
+///
+/// ```
+/// # use microsim_avr::atmega328p;
+/// # use microsim_avr::mega::Config;
+/// // A 16 MHz crystal on a full swing oscillator, not divided.
+/// let config = Config::new(atmega328p::device())
+///     .crystal(16_000_000)
+///     .fuse("CKSEL", 0b0111)
+///     .unprogram("CKDIV8");
+/// assert_eq!(config.fuse_value("CKSEL"), 0b0111);
+/// ```
+///
+/// A method given a fuse the device does not have, or a value that does not
+/// fit it, panics. Building a chip whose fuses select a clock the board does
+/// not give, or a fuse whose effect is not modelled, panics too.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Device,
-    pub source_hz: u64,
+    /// The fuse bytes, by their addresses.
+    fuses: Vec<u8>,
+    board: fuses::Board,
     /// Pins on nets of the board, by pin name. The other pins get nets of
     /// their own.
     pins: BTreeMap<String, NetId>,
 }
 
 impl Config {
-    /// A chip whose pins are on nets of its own.
-    pub fn new(device: &'static Device, source_hz: u64) -> Self {
-        Config { device, source_hz, pins: BTreeMap::new() }
+    /// A chip as it is shipped, whose pins are on nets of their own.
+    pub fn new(device: &'static Device) -> Self {
+        Config {
+            device,
+            fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
+            board: fuses::Board::default(),
+            pins: BTreeMap::new(),
+        }
+    }
+
+    /// Give the chip a crystal, or a ceramic resonator, of `hz` between
+    /// XTAL1 and XTAL2. The fuses decide whether it is used.
+    pub fn crystal(mut self, hz: u64) -> Self {
+        self.board.crystal = Some(hz);
+        self
+    }
+
+    /// Drive a clock of `hz` into XTAL1. The fuses decide whether it is
+    /// used.
+    pub fn external_clock(mut self, hz: u64) -> Self {
+        self.board.external = Some(hz);
+        self
+    }
+
+    /// Set every fuse byte, in the order of their addresses: low, high and
+    /// extended on the ATmega328P, as avrdude and avr-gcc's `FUSES` give
+    /// them.
+    #[track_caller]
+    pub fn fuses(mut self, bytes: &[u8]) -> Self {
+        let device = self.device;
+        assert_eq!(
+            bytes.len(),
+            device.fuses.len(),
+            "the {} has {} fuse bytes",
+            device.name,
+            device.fuses.len()
+        );
+        self.fuses = bytes.to_vec();
+        self
+    }
+
+    /// Set the fuse `name`, such as `"CKSEL"`, to `value`, in the bits as the
+    /// datasheet writes them: 0 for a programmed bit.
+    #[track_caller]
+    pub fn fuse(mut self, name: &str, value: u8) -> Self {
+        let (index, field) = self.field(name);
+        let mask = field.mask();
+        assert!(
+            value << field.bit & !mask == 0 && u16::from(value) >> field.width == 0,
+            "fuse {name} has {} bits, too few for {value:#b}",
+            field.width
+        );
+        self.fuses[index] = self.fuses[index] & !mask | value << field.bit;
+        self
+    }
+
+    /// Program the fuse bit `name`, such as `"CKDIV8"`: make it 0.
+    #[track_caller]
+    pub fn program(self, name: &str) -> Self {
+        self.bit(name);
+        self.fuse(name, 0)
+    }
+
+    /// Unprogram the fuse bit `name`: make it 1.
+    #[track_caller]
+    pub fn unprogram(self, name: &str) -> Self {
+        self.bit(name);
+        self.fuse(name, 1)
+    }
+
+    /// The value of the fuse `name`, such as `"CKSEL"`.
+    #[track_caller]
+    pub fn fuse_value(&self, name: &str) -> u8 {
+        let (index, field) = self.field(name);
+        (self.fuses[index] & field.mask()) >> field.bit
+    }
+
+    /// The fuse bytes, in the order of their addresses.
+    pub fn fuse_bytes(&self) -> &[u8] {
+        &self.fuses
+    }
+
+    /// The system clock the fuses select, or why the chip would not run as
+    /// they ask.
+    pub(crate) fn system_clock(&self) -> Result<fuses::SystemClock, String> {
+        fuses::system_clock(self.device, &self.fuses, self.board)
     }
 
     /// Put the pin named like `PD5` on a net of the board, as a board's
     /// wiring connects it to other parts. Building the chip panics if it
     /// has no such pin.
-    pub fn with_pin(mut self, name: impl Into<String>, net: NetId) -> Self {
+    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
         self.pins.insert(name.into(), net);
         self
     }
-}
 
-/// A frequency alone makes an ATmega328P, the chip this crate started
-/// with.
-impl From<u64> for Config {
-    fn from(source_hz: u64) -> Self {
-        Config::new(super::atmega328p::device(), source_hz)
+    #[track_caller]
+    fn field(&self, name: &str) -> (usize, &'static fuses::FuseField) {
+        match fuses::find(self.device, name) {
+            Some(found) => found,
+            None => panic!("the {} has no fuse {name}", self.device.name),
+        }
+    }
+
+    #[track_caller]
+    fn bit(&self, name: &str) {
+        let width = self.field(name).1.width;
+        assert_eq!(width, 1, "fuse {name} has {width} bits: give its value");
     }
 }
 
@@ -509,14 +620,14 @@ impl Core for Cpu {
     type Memory = Memory;
     type Config = Config;
 
-    /// A chip as its device describes it. Each port pin is on the board's
-    /// net that the config gives for it, or else on a net of its own,
-    /// named like `PB5`.
-    ///
-    /// The clock prescaler starts at a division by 1, as it does when the
-    /// CKDIV8 fuse is not programmed.
+    /// A chip as its device describes it, clocked as its fuses select. Each
+    /// port pin is on the board's net that the config gives for it, or else
+    /// on a net of its own, named like `PB5`.
     fn build(sim: &mut Sim, config: Config) -> Mcu {
-        let Config { device, source_hz, pins: mut board } = config;
+        let clock = config
+            .system_clock()
+            .unwrap_or_else(|why| panic!("the {}'s fuses: {why}", config.device.name));
+        let Config { device, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -587,7 +698,7 @@ impl Core for Cpu {
                     peripherals.push(name, usart)
                 }
                 Model::System { layout } => {
-                    peripherals.push(name, System::placed(source_hz, layout.clone()))
+                    peripherals.push(name, System::placed(clock, layout.clone()))
                 }
                 Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
                 Model::Eeprom { layout, vector, size } => {
@@ -606,7 +717,7 @@ impl Core for Cpu {
             claim(&mut planned.addresses.iter().copied(), id);
         }
 
-        let chip = Chip::new(Io::new(peripherals, map), source_hz);
+        let chip = Chip::new(Io::new(peripherals, map), clock.hz());
         let config = cpu::Config { pc_mask: device.flash_words - 1, sp_reset: device.ram_end };
         Machine::new(Cpu::new(config), Memory::new(device), chip, names)
     }

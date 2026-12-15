@@ -6,7 +6,7 @@
 use super::*;
 use crate::atmega168p;
 use crate::mega::{Mega, Standalone, Stop};
-use crate::testing::{load_elf, load_elf_for};
+use crate::testing::{crystal, crystal_for, load_elf, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
@@ -86,7 +86,7 @@ fn eear_keeps_the_bits_that_address_the_eeprom() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x03, 0xFF));
 
-    let atmega168p = atmega168p::config(16_000_000);
+    let atmega168p = crystal_for(atmega168p::device(), 16_000_000);
     let mut mcu = load_elf_for(atmega168p, program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x01, 0xFF));
@@ -256,7 +256,7 @@ fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
             .byte 3, 4
         "#
     );
-    let mut mcu = Standalone::new(16_000_000);
+    let mut mcu = Standalone::new(crystal(16_000_000));
     mcu.eeprom_mut().contents_mut()[0x10] = 0x77;
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     assert_eq!(mcu.eeprom().contents()[..4], [3, 4, 0xFF, 0xFF]);

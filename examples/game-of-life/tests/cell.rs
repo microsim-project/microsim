@@ -12,7 +12,7 @@ use microsim::loader::{EM_AVR, parse_elf};
 use microsim::sim::Time;
 use microsim::sim::net::{Drive, DriverId, Level, NetId};
 use microsim::sim::task::TaskCx;
-use microsim_life::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, pins, seeded};
+use microsim_life::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, cell_chip, pins, seeded};
 
 /// Longer than the firmware takes to deal with any edge, which is a few
 /// hundred cycles at most: 62.5 ns each at 16 MHz.
@@ -34,7 +34,7 @@ struct Lines {
 /// on BUSY.
 fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/firmware/cell.elf")).unwrap();
-    let mut mcu = Standalone::new(16_000_000);
+    let mut mcu = Standalone::new(cell_chip());
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     mcu.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);
 

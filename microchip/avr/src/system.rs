@@ -5,6 +5,7 @@
 //! from which edge, and asks for the change through [`BusCx`].
 
 use super::Fault;
+use crate::fuses::SystemClock;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
@@ -47,24 +48,25 @@ pub struct System {
 }
 
 impl System {
-    /// The registers as on the ATmega328P.
+    /// The registers as on the ATmega328P, with the prescaler at a division
+    /// by 1, as with the CKDIV8 fuse unprogrammed.
     pub fn new(source_hz: u64) -> Self {
-        System::placed(source_hz, Layout::as_on_the_atmega328p())
+        System::placed(SystemClock { source_hz, clkps: 0 }, Layout::as_on_the_atmega328p())
     }
 
-    /// The registers where a device has them.
-    pub fn placed(source_hz: u64, layout: Layout) -> Self {
-        System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None, layout }
+    /// The registers where a device has them, for the clock the fuses
+    /// select.
+    pub(crate) fn placed(clock: SystemClock, layout: Layout) -> Self {
+        let SystemClock { source_hz, clkps } = clock;
+        System { smcr: 0, mcucr: 0, source_hz, clkps, clkpce_until: None, layout }
     }
 
-    /// The registers the model implements.
-    ///
-    /// CLKPR's CLKPS bits start as they do with the CKDIV8 fuse not
-    /// programmed: a division by 1.
+    /// The registers the model implements. CLKPR starts as the CKDIV8 fuse
+    /// says.
     pub const REGISTERS: [ModelledRegister; 3] = [
         ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) },
         ModelledRegister { name: "MCUCR", bytes: &[MCUCR], reset: Some(0) },
-        ModelledRegister { name: "CLKPR", bytes: &[CLKPR], reset: Some(0) },
+        ModelledRegister { name: "CLKPR", bytes: &[CLKPR], reset: None },
     ];
 
     /// What SLEEP does: `Ok(true)` if the CPU stops.

@@ -23,14 +23,19 @@
 pub use microsim_core::*;
 pub use microsim_loader as loader;
 
-/// AVR: the CPU core, and chips built from Microchip's ATDF device
-/// descriptions. See [`microsim_avr`].
+/// AVR: the CPU core, and chips built from their descriptions. See
+/// [`microsim_avr`].
 ///
 /// ```
 /// use microsim::avr::*;
 ///
-/// // An ATmega328P on its own, clocked at 16 MHz.
-/// let mcu = atmega328p::Standalone::new(16_000_000);
+/// // An ATmega328P on its own, on a 16 MHz crystal, with its fuses set to
+/// // run from it undivided.
+/// let config = atmega328p::Config::new(atmega328p::device())
+///     .crystal(16_000_000)
+///     .fuse("CKSEL", 0b0111)
+///     .unprogram("CKDIV8");
+/// let mcu = atmega328p::Standalone::new(config);
 /// assert!(mcu.pin("PB5").is_some());
 /// ```
 #[cfg(feature = "avr")]

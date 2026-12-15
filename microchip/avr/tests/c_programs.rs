@@ -5,7 +5,7 @@
 //! firmware with `tests/firmware/build.sh`, the expected results with
 //! `firmware/build.sh` in the repository root.
 
-use microsim_avr::atmega328p::{Standalone, Stop};
+use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_loader::{EM_AVR, parse_elf};
 
 /// Address of the result buffer in `arith.c`.
@@ -34,7 +34,7 @@ fn run_arith(name: &str) -> u64 {
             .unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
-    let mut mcu = Standalone::new(16_000_000);
+    let mut mcu = Standalone::new(crystal_16mhz());
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let stop = mcu.run(2_000_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
@@ -79,7 +79,7 @@ const TOGGLE_CYCLES: u64 = 61 * OVERFLOW_CYCLES;
 fn load(name: &str) -> Standalone {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
-    let mut mcu = Standalone::new(16_000_000);
+    let mut mcu = Standalone::new(crystal_16mhz());
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     mcu
 }
@@ -157,4 +157,10 @@ fn blink_waveform_is_valid_vcd() {
     assert!(vcd.starts_with(&expected_start), "{vcd}");
     assert!(vcd.ends_with(&format!("#{}\n", mcu.now().as_ps())));
     assert_eq!(vcd.lines().filter(|line| line.ends_with('!') && !line.starts_with('$')).count(), 5);
+}
+
+/// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
+/// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed.
+fn crystal_16mhz() -> Config {
+    Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
 }

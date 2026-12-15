@@ -11,7 +11,7 @@ use std::path::Path;
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
-use microsim_avr::mega::{Mega, Standalone};
+use microsim_avr::mega::{Config, Mega, Standalone};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_loader::{EM_AVR, Segment, parse_elf, parse_elf_symbols};
@@ -119,7 +119,12 @@ struct Pair {
 
 impl Pair {
     fn new(name: &str, load: impl Fn(&mut Standalone, &mut Model)) -> Pair {
-        let mut ours = Standalone::new(atmega168p::config(16_000_000));
+        // A 16 MHz crystal on the full swing oscillator, undivided.
+        let config = Config::new(atmega168p::device())
+            .crystal(16_000_000)
+            .fuse("CKSEL", 0b0111)
+            .unprogram("CKDIV8");
+        let mut ours = Standalone::new(config);
         let mut theirs = Model::atmega168p().unwrap();
         load(&mut ours, &mut theirs);
         theirs.reset();

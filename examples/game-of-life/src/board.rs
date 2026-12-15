@@ -24,6 +24,12 @@ const FIRMWARE: &[u8] = include_bytes!("../firmware/cell.elf");
 /// The cells' clock.
 const CLOCK_HZ: u64 = 16_000_000;
 
+/// A cell's chip: an ATmega328P on a 16 MHz crystal, undivided,
+/// with the full swing crystal oscillator (DS40002061B table 9-5).
+pub fn cell_chip() -> Config {
+    Config::new(device()).crystal(CLOCK_HZ).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
+}
+
 /// Far longer than any cell takes to deal with an edge: a few hundred
 /// cycles, at 62.5 ns each.
 const DEALT_WITH: Time = Time::from_ms(1);
@@ -102,15 +108,15 @@ impl Board {
         let mut cells = Vec::with_capacity(live.len());
         for (x, y) in grid.positions() {
             let index = |(x, y): (u8, u8)| usize::from(y) * usize::from(width) + usize::from(x);
-            let mut config = Config::from(CLOCK_HZ)
-                .with_pin(pins::LIVE, live[index((x, y))])
-                .with_pin(pins::STEP, step_net)
-                .with_pin(pins::INIT, init_net)
-                .with_pin(pins::RESET, reset_net)
-                .with_pin(pins::BUSY, busy);
+            let mut config = cell_chip()
+                .pin(pins::LIVE, live[index((x, y))])
+                .pin(pins::STEP, step_net)
+                .pin(pins::INIT, init_net)
+                .pin(pins::RESET, reset_net)
+                .pin(pins::BUSY, busy);
             for (pin, &offset) in pins::NEIGHBOURS.iter().zip(&NEIGHBOURS) {
                 let net = grid.neighbour(x, y, offset).map_or(dead, |at| live[index(at)]);
-                config = config.with_pin(*pin, net);
+                config = config.pin(*pin, net);
             }
             let id = Mcu::add_to(&mut sim, config);
             let chip = sim.get_mut(id);

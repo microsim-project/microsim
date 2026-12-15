@@ -3,7 +3,7 @@
 //!     cargo run --example blink_vcd -- blink.vcd
 //!     gtkwave blink.vcd        (or: surfer blink.vcd)
 
-use microsim_avr::atmega328p::Standalone;
+use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_core::sim::Time;
 use microsim_loader::{EM_AVR, parse_elf};
 
@@ -11,7 +11,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::env::args().nth(1).unwrap_or_else(|| "blink.vcd".into());
     let firmware = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/blink-sleep.elf");
 
-    let mut mcu = Standalone::new(16_000_000);
+    // A 16 MHz crystal on the full swing oscillator, undivided.
+    let config =
+        Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
+    let mut mcu = Standalone::new(config);
     mcu.load(&parse_elf(&std::fs::read(firmware)?, EM_AVR)?)?;
     mcu.run_until(Time::from_secs(10))?;
 

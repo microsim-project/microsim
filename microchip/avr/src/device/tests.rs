@@ -1,8 +1,8 @@
 use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
-use crate::mega::{Config, Stop};
-use crate::testing::load_elf_for;
+use crate::mega::Stop;
+use crate::testing::{crystal, crystal_for, load_elf_for};
 use crate::{Fault, atmega168p};
 use microsim_asm::avr_asm;
 
@@ -110,7 +110,7 @@ fn the_atmega168p_has_half_the_memory() {
 /// ADC7 are pins of their own (DS40002061B section 1.1.9).
 #[test]
 fn the_atmega328p_has_the_port_pins_of_its_package() {
-    let mcu = Standalone::new(16_000_000);
+    let mcu = Standalone::new(crystal(16_000_000));
     let pins: Vec<&str> = mcu.pins().map(|(name, _)| name).collect();
     let mut expected: Vec<String> = Vec::new();
     for (port, bits) in [('B', 0..8), ('C', 0..7), ('D', 0..8)] {
@@ -165,14 +165,14 @@ fn a_program_on_the_atmega168p_ends_where_its_memory_does() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(Config::new(atmega168p::device(), 16_000_000), program);
+    let mut mcu = load_elf_for(crystal_for(atmega168p::device(), 16_000_000), program);
     assert_eq!(mcu.cpu.sp, 0x04FF, "the stack starts at the end of SRAM");
     assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x0500 }));
     assert_eq!(mcu.cpu.r[17], 0x5A);
     assert_eq!(mcu.mem.load_flash(0x3FFF, &[0]), Ok(()));
     assert!(mcu.mem.load_flash(0x4000, &[0]).is_err(), "16 KiB of flash");
 
-    let mut mcu = load_elf_for(Config::new(atmega328p::device(), 16_000_000), program);
+    let mut mcu = load_elf_for(crystal_for(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
 }
 
@@ -201,12 +201,12 @@ fn a_model_works_where_the_device_has_its_registers() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(Config::new(device, 16_000_000), program);
+    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFA, "OCR0A matched, OCR0B did not");
 
     // The same program on the ATmega328P sets the top to 200 instead.
-    let mut mcu = load_elf_for(Config::new(atmega328p::device(), 16_000_000), program);
+    let mut mcu = load_elf_for(crystal_for(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFB);
 }
@@ -344,7 +344,7 @@ fn reads_as_described_after_reset(chip: &Chip, device: &'static Device) {
         let shift = 8 * (u32::from(address) - register.address);
         let defined = (register.reset.defined >> shift) as u8;
         let expected = (register.reset.value >> shift) as u8 & defined;
-        let mut mcu = load_elf_for(Config::new(device, 16_000_000), program);
+        let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
         [mcu.cpu.r[26], mcu.cpu.r[27]] = address.to_le_bytes();
         let name = format!("{}.{} at {address:#x}", peripheral.name, register.name);
         match mcu.run(100) {
