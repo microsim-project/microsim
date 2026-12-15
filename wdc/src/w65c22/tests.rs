@@ -10,8 +10,8 @@ use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::{Stop, Time};
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::parse_ihex;
 
@@ -70,6 +70,31 @@ fn irqb_falls(mcu: &Board) -> Vec<u64> {
     let falls =
         history.windows(2).filter(|pair| pair[1].1 == Level::Low && pair[0].1 != Level::Low);
     falls.map(|pair| pair[1].0.as_ps() / (1_000_000_000_000 / HZ)).collect()
+}
+
+/// The cycles at which `pin` changed, and to what, after its first level.
+fn changes(mcu: &Board, pin: &str) -> Vec<(u64, Level)> {
+    let history = mcu.nets().history(mcu.pin(pin).unwrap());
+    let cycle = |time: Time| time.as_ps() / (1_000_000_000_000 / HZ);
+    history.iter().skip(1).map(|&(time, level)| (cycle(time), level)).collect()
+}
+
+/// Drivers on the eight pins of `port`, such as `"VIA.PA"`, driving
+/// `value`.
+fn port_drivers(mcu: &mut Board, port: &str, value: u8) -> [DriverId; 8] {
+    std::array::from_fn(|bit| {
+        let driver = driver(mcu, &format!("{port}{bit}"));
+        mcu.drive(driver, if value & 1 << bit != 0 { Drive::High } else { Drive::Low });
+        driver
+    })
+}
+
+/// Have `drivers` drive `value` from `time` on.
+fn schedule_port(mcu: &mut Board, drivers: [DriverId; 8], value: u8, time: Time) {
+    for (bit, driver) in drivers.into_iter().enumerate() {
+        let drive = if value & 1 << bit != 0 { Drive::High } else { Drive::Low };
+        mcu.schedule_drive(driver, drive, time);
+    }
 }
 
 // ---- ports ----
@@ -748,6 +773,284 @@ fn pcr_drives_ca2_and_cb2_low_or_high() {
     assert_eq!((level(&mcu, "VIA.CA2"), level(&mcu, "VIA.CB2")), (Level::Low, Level::High));
 }
 
+// ---- input latching ----
+
+/// Firmware that sets ACR from 0x0200, waits for CA1's or CB1's flag,
+/// waits 200 cycles more, and stores IRA at 0x00 and IRB at 0x01.
+fn latching(acr: u8) -> Board {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda $0200
+            sta $600B
+            lda #$0F
+            sta $6002
+            lda #$0A
+            sta $6000
+        wait:
+            lda $600D
+            beq wait
+            ldx #40
+        delay:
+            dex
+            bne delay
+            lda $6001
+            sta $00
+            lda $6000
+            sta $01
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    mcu.mem.debug_write(0x0200, Size::Byte, acr.into()).unwrap().unwrap();
+    mcu
+}
+
+/// Drive the inputs of [`latching`]'s port B, PB4 to PB7, low.
+fn drive_pb_inputs(mcu: &mut Board) {
+    for bit in 4..8 {
+        let driver = driver(mcu, &format!("VIA.PB{bit}"));
+        mcu.drive(driver, Drive::Low);
+    }
+}
+
+/// With ACR bit 0 set, IRA reads PA as it was at CA1's active edge.
+/// Table 2-3.
+#[test]
+fn a_latched_ira_reads_pa_at_ca1s_active_edge() {
+    let mut mcu = latching(0x01);
+    let pa = port_drivers(&mut mcu, "VIA.PA", 0x5A);
+    drive_pb_inputs(&mut mcu);
+    let ca1 = driver(&mut mcu, "VIA.CA1");
+    mcu.drive(ca1, Drive::High);
+    mcu.schedule_drive(ca1, Drive::Low, mcu.time_of_cycle(100));
+    let after = mcu.time_of_cycle(150);
+    schedule_port(&mut mcu, pa, 0xFF, after);
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x00), Some(0x5A));
+}
+
+/// With ACR bit 1 set, IRB reads the input pins of PB as they were at
+/// CB1's active edge, and ORB for the outputs. Table 2-2.
+#[test]
+fn a_latched_irb_reads_pb_inputs_at_cb1s_active_edge() {
+    let mut mcu = latching(0x02);
+    port_drivers(&mut mcu, "VIA.PA", 0x00);
+    // PB4 to PB7 are inputs, at 0xA0 at CB1's edge and 0x50 after it.
+    for bit in 4..8 {
+        let driver = driver(&mut mcu, &format!("VIA.PB{bit}"));
+        let high = 0xA0 & 1 << bit != 0;
+        mcu.drive(driver, if high { Drive::High } else { Drive::Low });
+        let after = if high { Drive::Low } else { Drive::High };
+        mcu.schedule_drive(driver, after, mcu.time_of_cycle(150));
+    }
+    let cb1 = driver(&mut mcu, "VIA.CB1");
+    mcu.drive(cb1, Drive::High);
+    mcu.schedule_drive(cb1, Drive::Low, mcu.time_of_cycle(100));
+    assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x01), Some(0xAA));
+}
+
+/// A read of IRA with latching on before CA1's first active edge reads
+/// nothing latched.
+#[test]
+fn a_latched_ira_before_ca1s_first_edge_is_undefined() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$01
+            sta $600B
+            lda $6001
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    port_drivers(&mut mcu, "VIA.PA", 0x00);
+    assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
+}
+
+/// Table 2-3 has a read of IRA with latching on give "the level of the PA
+/// pin at the time of the last CA1 active transition". Section 2.1 says
+/// that "once IRA has been read, it will appear transparent, reflecting the
+/// current state of the PA bus pins until the next CA1 latching
+/// transition". So a second read before the next edge faults.
+// TODO: settle on hardware what a second read gives.
+#[test]
+fn a_second_read_of_a_latched_ira_before_the_next_edge_faults() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$01
+            sta $600B
+        wait:
+            lda $600D
+            beq wait
+            lda $6001
+            lda $6001
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    port_drivers(&mut mcu, "VIA.PA", 0x00);
+    let ca1 = driver(&mut mcu, "VIA.CA1");
+    mcu.drive(ca1, Drive::High);
+    mcu.schedule_drive(ca1, Drive::Low, mcu.time_of_cycle(100));
+    assert!(matches!(mcu.run(10_000), Err(Fault::UnmodelledIn { .. })));
+}
+
+/// Port data must be valid tIL, 62 ns at 5 V, before the active edge that
+/// latches it. Table 4-4b and figure 4-7.
+#[test]
+fn port_data_that_changes_within_til_of_the_latching_edge_is_a_finding() {
+    for (before, finding) in [(30_000, true), (100_000, false)] {
+        let mut mcu = latching(0x01);
+        let pa = port_drivers(&mut mcu, "VIA.PA", 0x00);
+        drive_pb_inputs(&mut mcu);
+        let ca1 = driver(&mut mcu, "VIA.CA1");
+        mcu.drive(ca1, Drive::High);
+        let edge = mcu.time_of_cycle(100);
+        mcu.schedule_drive(ca1, Drive::Low, edge);
+        mcu.schedule_drive(pa[3], Drive::High, Time::from_ps(edge.as_ps() - before));
+        let result = mcu.run(10_000);
+        if finding {
+            assert!(
+                matches!(&result, Err(Fault::Finding { kind: FindingKind::SetupTime, net, .. })
+                    if net.as_deref() == Some("VIA.PA3")),
+                "{result:?}"
+            );
+        } else {
+            assert_eq!(result, Ok(Stop::Halted));
+            assert_eq!(mcu.mem.peek(0x00), Some(0x08));
+        }
+    }
+}
+
+// ---- handshake and pulse outputs ----
+
+/// Firmware that sets PCR from 0x0200, makes PA0 and PB0 outputs, writes
+/// ORB in cycle W, which PB0 shows, and then accesses ORA: a read at W+4
+/// with 0x0201 at 0, or a write at W+4 with 0x0201 at 1.
+fn handshake(pcr: u8, write: bool) -> Board {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda $0200
+            sta $600C
+            lda #$01
+            sta $6002
+            sta $6003
+            ldx $0201
+            sta $6000
+            bne write
+            lda $6001
+            stp
+        write:
+            sta $6001
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    mcu.mem.debug_write(0x0200, Size::Byte, pcr.into()).unwrap().unwrap();
+    mcu.mem.debug_write(0x0201, Size::Byte, u32::from(write)).unwrap().unwrap();
+    mcu
+}
+
+/// The cycle W in which the firmware of [`handshake`] wrote ORB.
+fn orb_written(mcu: &Board) -> u64 {
+    let pb0 = changes(mcu, "VIA.PB0");
+    pb0.into_iter().find(|&(_, level)| level == Level::High).unwrap().0
+}
+
+/// Changes of a pin, in cycles after W.
+type Changes = Vec<(u64, Level)>;
+
+/// Run the firmware of [`handshake`] with an active edge on CA1 and CB1 at
+/// cycle 200, and return W and the changes of CA2 and CB2 after it.
+fn handshake_changes(mut mcu: Board) -> (u64, Changes, Changes) {
+    for pin in ["VIA.CA1", "VIA.CB1"] {
+        let driver = driver(&mut mcu, pin);
+        mcu.drive(driver, Drive::High);
+        mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(200));
+    }
+    run_to(&mut mcu, 300);
+    let w = orb_written(&mcu);
+    let after = |pin| changes(&mcu, pin).into_iter().filter(|&(cycle, _)| cycle > w);
+    let ca2 = after("VIA.CA2").map(|(cycle, level)| (cycle - w, level)).collect();
+    let cb2 = after("VIA.CB2").map(|(cycle, level)| (cycle - w, level)).collect();
+    (w, ca2, cb2)
+}
+
+fn run_to(mcu: &mut Board, cycle: u64) {
+    let time = mcu.time_of_cycle(cycle);
+    mcu.run_to(time).unwrap();
+}
+
+/// In read handshake mode, PCR bits 1 to 3 at 100, CA2 falls at the end of
+/// a read of ORA and rises at CA1's active edge. Figures 2-1 and 4-4. The
+/// read is at W+6, so CA2 falls at W+7, and rises at cycle 200.
+#[test]
+fn a_read_of_ora_pulls_ca2_low_until_ca1s_active_edge() {
+    let mut mcu = handshake(0x08, false);
+    port_drivers(&mut mcu, "VIA.PA", 0x00);
+    let (w, ca2, _) = handshake_changes(mcu);
+    assert_eq!(ca2, [(7, Level::Low), (200 - w, Level::High)]);
+}
+
+/// In pulse mode, PCR bits 1 to 3 at 101, CA2 is low for a cycle after a
+/// read of ORA. Figure 4-3.
+#[test]
+fn a_read_of_ora_pulses_ca2_low_for_a_cycle() {
+    let mut mcu = handshake(0x0A, false);
+    port_drivers(&mut mcu, "VIA.PA", 0x00);
+    let (_, ca2, _) = handshake_changes(mcu);
+    assert_eq!(ca2, [(7, Level::Low), (8, Level::High)]);
+}
+
+/// In write handshake mode CA2 falls after a write to ORA, figure 4-6,
+/// and in pulse mode it is low for a cycle, figure 4-5. The write is at
+/// W+7, so CA2 falls at W+8. The datasheet has it fall at the PHI2 rising
+/// edge, half a cycle into W+8, and the model acts on whole cycles.
+#[test]
+fn a_write_to_ora_pulls_ca2_low_for_a_handshake_or_a_pulse() {
+    let (w, ca2, _) = handshake_changes(handshake(0x08, true));
+    assert_eq!(ca2, [(8, Level::Low), (200 - w, Level::High)]);
+    let (_, ca2, _) = handshake_changes(handshake(0x0A, true));
+    assert_eq!(ca2, [(8, Level::Low), (9, Level::High)]);
+}
+
+/// A write to ORB pulls CB2 low in handshake mode, PCR bits 5 to 7 at
+/// 100, until CB1's active edge, and for a cycle in pulse mode, 101.
+/// Figures 2-2, 4-5 and 4-6.
+#[test]
+fn a_write_to_orb_pulls_cb2_low_for_a_handshake_or_a_pulse() {
+    let (w, _, cb2) = handshake_changes(handshake(0x80, true));
+    assert_eq!(cb2, [(1, Level::Low), (200 - w, Level::High)]);
+    let (_, _, cb2) = handshake_changes(handshake(0xA0, true));
+    assert_eq!(cb2, [(1, Level::Low), (2, Level::High)]);
+}
+
+/// Register 15 is ORA "except no Handshake". Table 2-1.
+#[test]
+fn a_read_of_register_15_leaves_ca2_alone() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$08
+            sta $600C
+            lda $600F
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    port_drivers(&mut mcu, "VIA.PA", 0x00);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let levels: Vec<Level> = changes(&mcu, "VIA.CA2").into_iter().map(|(_, level)| level).collect();
+    assert_eq!(levels, [Level::High], "driven high by the PCR, and nothing more");
+}
+
 // ---- not modelled ----
 
 /// The features not modelled fault, naming the W65C22.
@@ -773,16 +1076,6 @@ fn what_is_not_modelled_faults() {
         "#
     ));
     assert_eq!(mcu.run(100), unmodelled("the shift register"));
-    let mut mcu = board(w65c02_asm!(
-        r#"
-        reset:
-            lda #$08
-            sta $600C
-        .segment "VECTORS"
-            .word reset, reset, reset
-        "#
-    ));
-    assert_eq!(mcu.run(100), unmodelled("CA2's handshake and pulse outputs"));
 
     // Table 2-7 has a read of T1L-H give T1's high counter byte, as a read
     // of T1C-H does, where the latch would be expected. Unsettled on

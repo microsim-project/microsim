@@ -33,6 +33,8 @@ pub struct BusCx<'a> {
     shared_changed: bool,
     /// See [`BusCx::woken`].
     woken: Option<bool>,
+    /// See [`BusCx::wake`].
+    wake: bool,
     waits: Vec<WaitRequest>,
     frequency: Option<(u64, u64)>,
     halt: u64,
@@ -75,6 +77,7 @@ impl<'a> BusCx<'a> {
             shared: None,
             shared_changed: false,
             woken: None,
+            wake: false,
             waits: Vec::new(),
             frequency: None,
             halt: 0,
@@ -242,6 +245,18 @@ impl<'a> BusCx<'a> {
     /// For the chip: say whether the peripheral it polls next was woken.
     pub fn set_woken(&mut self, woken: bool) {
         self.woken = Some(woken);
+    }
+
+    /// Wake the `async` function of the peripheral whose register is being
+    /// accessed, as a write does: for a read that sets off something the
+    /// function carries out, such as a handshake on a pin in the next cycle.
+    pub fn wake(&mut self) {
+        self.wake = true;
+    }
+
+    /// Whether a register access asked to wake its peripheral's function.
+    pub fn take_wake(&mut self) -> bool {
+        std::mem::take(&mut self.wake)
     }
 
     /// Ask the chip to arrange something for a wait: to wake a waker at a

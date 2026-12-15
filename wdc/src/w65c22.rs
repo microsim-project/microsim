@@ -1,13 +1,12 @@
 //! The W65C22 Versatile Interface Adapter, after the W65C22 datasheet of
 //! 2010-09-13, cited below as "the datasheet".
 //!
-//! Modelled: ports A and B with their data direction registers, CA1, CA2,
-//! CB1 and CB2 as interrupt inputs and CA2 and CB2 as fixed outputs, the
-//! interrupt flags and enables with IRQB, T1 in its one-shot and free-run
-//! modes, and T2 as an interval timer. Not modelled, and a fault when
-//! firmware selects it: the shift register, input latching, T1's output on
-//! PB7, T2's counting of pulses on PB6, and the handshake and pulse outputs
-//! on CA2 and CB2.
+//! Modelled: ports A and B with their data direction registers and input
+//! latching, CA1, CA2, CB1 and CB2 as interrupt inputs, CA2 and CB2 as
+//! fixed, handshake and pulse outputs, the interrupt flags and enables
+//! with IRQB, T1 in its one-shot and free-run modes, and T2 as an interval
+//! timer. Not modelled, and a fault when firmware selects it: the shift
+//! register, T1's output on PB7 and T2's counting of pulses on PB6.
 //!
 //! The timers are not stepped every cycle. They catch up when a register is
 //! accessed, and the `async` function waits for the cycle at which an
@@ -28,8 +27,8 @@ use microsim_core::Fault;
 use microsim_core::finding::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::{Time, first};
 
 /// The registers at RS3 to RS0. Table 2-1.
 const REGISTERS: [&str; 16] = [
@@ -45,6 +44,11 @@ const CB1: u8 = 1 << 4;
 const T2: u8 = 1 << 5;
 const T1: u8 = 1 << 6;
 const FLAGS: u8 = 0x7F;
+
+/// tIL, the time for which port data must be valid before the active edge
+/// on CA1 or CB1 that latches it, table 4-4b. The board's supply is not
+/// modelled, so this is the shortest, at 5.0 V.
+const T_IL: Time = Time::from_ps(62_000);
 
 /// The control lines, in the order of [`Via::control`], with their flags.
 const CONTROL: [(u8, &str); 4] = [
@@ -75,6 +79,25 @@ struct Drivers {
     ca2: DriverId,
     cb2: DriverId,
     irqb: DriverId,
+}
+
+/// What an input register with latching on holds. Table 2-3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Latch {
+    /// No active edge since latching was turned on.
+    Empty,
+    /// The pins at the last active edge, not read yet.
+    Held(u8),
+    /// The pins at the last active edge, read once.
+    Read,
+}
+
+/// When a handshake or pulse output on CA2 or CB2 is low: from cycle
+/// `from`, and until cycle `until` if it is known yet.
+#[derive(Clone, Copy, Debug)]
+struct Low {
+    from: u64,
+    until: Option<u64>,
 }
 
 /// A count down of T1 or T2: the counter reads `value` in cycle `from`, and
@@ -119,6 +142,12 @@ pub struct Via {
     t2: Option<Run>,
     /// T2 sets its flag once for each load.
     t2_armed: bool,
+    /// IRA and IRB, where latching is on. ACR bits 0 and 1.
+    latch: [Option<Latch>; 2],
+    /// When CA2 and CB2 are low as handshake or pulse outputs.
+    low: [Option<Low>; 2],
+    /// CA2 and CB2 as last driven.
+    output: [Option<Drive>; 2],
     /// The control lines as last seen high or low.
     control: [Option<bool>; 4],
     /// IRQB as last driven: low while true.
@@ -169,6 +198,9 @@ pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Asy
         t2_latch: None,
         t2: None,
         t2_armed: false,
+        latch: [None; 2],
+        low: [None; 2],
+        output: [None; 2],
         control: [None; 4],
         irqb: None,
     };
@@ -183,7 +215,8 @@ async fn behaviour(cx: Cx<Via>) {
             via.catch_up(bus.cycle);
             via.edges(bus);
             via.drive_irqb(bus);
-            (via.next_wake(), via.pins.control)
+            via.drive_control(bus);
+            (via.next_wake(bus.cycle), via.pins.control)
         });
         let lines = control.into_iter().map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(lines).chain(wake.map(|cycle| cx.until(cycle)))).await;
@@ -253,11 +286,14 @@ impl Via {
         u16::from_le_bytes([low, high])
     }
 
-    /// The cycle at which an enabled timer next sets its flag.
-    fn next_wake(&self) -> Option<u64> {
+    /// The cycle at which an enabled timer next sets its flag, or CA2 or
+    /// CB2 next changes as a handshake or pulse output.
+    fn next_wake(&self, cycle: u64) -> Option<u64> {
         let t1 = self.t1.filter(|_| self.ier & T1 != 0 && (self.t1_armed || self.free_run()));
         let t2 = self.t2.filter(|_| self.ier & T2 != 0 && self.t2_armed);
-        [t1, t2].into_iter().flatten().map(Run::timeout).min()
+        let timers = [t1, t2].into_iter().flatten().map(Run::timeout);
+        let outputs = self.low.iter().flatten().flat_map(|low| [Some(low.from), low.until]);
+        timers.chain(outputs.flatten().filter(|&at| at > cycle)).min()
     }
 
     /// Set the flags of the control lines that changed to their active
@@ -292,8 +328,51 @@ impl Via {
             let positive = self.pcr & [0x01, 0x04, 0x10, 0x40][index] != 0;
             if self.control[index] == Some(!high) && high == positive {
                 self.ifr |= flag;
+                if index % 2 == 0 {
+                    self.active_edge(index / 2, net, cx);
+                }
             }
             self.control[index] = Some(high);
+        }
+    }
+
+    /// An active edge on CA1, or with `port` 1 on CB1, at `net`: latch the
+    /// port's pins where latching is on, and end a handshake on CA2 or CB2.
+    /// "Input latching" and figures 2-1, 2-2, 4-4 and 4-6.
+    fn active_edge(&mut self, port: usize, net: NetId, cx: &mut BusCx) {
+        // The edge is the net's latest change: the function wakes for each.
+        let history = cx.nets.history(net);
+        let time = history[history.partition_point(|&(at, _)| at <= cx.time()) - 1].0;
+        if self.latch[port].is_some() {
+            let (pins, by) = if port == 0 {
+                (self.pins.pa, "the W65C22's input latch on PA")
+            } else {
+                (self.pins.pb, "the W65C22's input latch on PB")
+            };
+            let mut value = 0;
+            for (bit, &pin) in pins.iter().enumerate() {
+                let level = cx.nets.level_at(pin, time);
+                if let Some(finding) = Finding::unclear_input(level, pin, time, by) {
+                    cx.report(finding);
+                }
+                let changes = cx.nets.history(pin);
+                let last = changes[changes.partition_point(|&(at, _)| at <= time) - 1].0;
+                if last != Time::ZERO && last + T_IL > time {
+                    cx.report(Finding::setup_time(pin, time, by));
+                }
+                if level == Level::High {
+                    value |= 1 << bit;
+                }
+            }
+            self.latch[port] = Some(Latch::Held(value));
+        }
+        let handshake = self.mode2(port == 1) == 4;
+        if let Some(low) = &mut self.low[port]
+            && handshake
+            && low.until.is_none()
+            && low.from <= cx.cycle
+        {
+            low.until = Some(cx.cycle);
         }
     }
 
@@ -307,8 +386,8 @@ impl Via {
         }
     }
 
-    /// Drive the ports and the fixed outputs on CA2 and CB2. A pin is an
-    /// output where its DDR bit is 1, at its OR bit. Table 2-4.
+    /// Drive the ports. A pin is an output where its DDR bit is 1, at its OR
+    /// bit. Table 2-4.
     fn drive_pins(&self, cx: &mut BusCx) {
         let level = |high: bool| if high { Drive::High } else { Drive::Low };
         for bit in 0..8 {
@@ -318,13 +397,65 @@ impl Via {
             cx.drive(self.drivers.pa[bit], output(self.ddra, self.ora));
             cx.drive(self.drivers.pb[bit], output(self.ddrb, self.orb));
         }
-        for (b, driver) in [(false, self.drivers.ca2), (true, self.drivers.cb2)] {
-            let drive = match self.mode2(b) {
+    }
+
+    /// Drive CA2 and CB2 where they are outputs: fixed, or high but for
+    /// a handshake or pulse. Table 2-5.
+    fn drive_control(&mut self, cx: &mut BusCx) {
+        for (port, driver) in [self.drivers.ca2, self.drivers.cb2].into_iter().enumerate() {
+            let low = self.low[port].is_some_and(|low| {
+                low.from <= cx.cycle && low.until.is_none_or(|until| cx.cycle < until)
+            });
+            let drive = match self.mode2(port == 1) {
+                4 | 5 if low => Drive::Low,
+                4 | 5 | 7 => Drive::High,
                 6 => Drive::Low,
-                7 => Drive::High,
                 _ => Drive::HighZ,
             };
-            cx.drive(driver, drive);
+            if self.output[port] != Some(drive) {
+                self.output[port] = Some(drive);
+                cx.drive(driver, drive);
+            }
+        }
+    }
+
+    /// Start a handshake or a pulse on CA2, or with `port` 1 on CB2, after
+    /// an access to ORA or ORB in the cycle being processed. CA2 falls at
+    /// the end of a read, figure 4-3, and at the next PHI2 rising edge
+    /// after a write, figure 4-5, which the model takes as the start of
+    /// the next cycle too. A pulse lasts a cycle.
+    fn handshake(&mut self, port: usize, cx: &mut BusCx) {
+        let from = cx.cycle + 1;
+        self.low[port] = match self.mode2(port == 1) {
+            4 => Some(Low { from, until: None }),
+            5 => Some(Low { from, until: Some(from + 1) }),
+            _ => return,
+        };
+        cx.wake();
+    }
+
+    /// The input register of port A, or with `port` 1 of port B, where
+    /// latching is on: the pins at the last active edge on CA1 or CB1.
+    // Table 2-3 has a read of IRA with latching on give "the level of the PA
+    // pin at the time of the last CA1 active transition", and table 2-2 the
+    // same of IRB. Section 2.1 says that "once IRA has been read, it will
+    // appear transparent, reflecting the current state of the PA bus pins
+    // until the next CA1 latching transition", and that IRB "operates
+    // similar". A second read before the next edge faults.
+    // TODO: settle on hardware what a second read gives.
+    fn latched(&mut self, port: usize) -> Result<Option<u8>, Fault> {
+        match self.latch[port] {
+            None => Ok(None),
+            Some(Latch::Held(value)) => {
+                self.latch[port] = Some(Latch::Read);
+                Ok(Some(value))
+            }
+            Some(Latch::Empty) => Err(Fault::Undefined {
+                what: "a latched input register before the active edge that latches it",
+            }),
+            Some(Latch::Read) => Err(self.unmodelled(
+                "a second read of a latched input register before the next active edge",
+            )),
         }
     }
 
@@ -377,20 +508,29 @@ impl Via {
     fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, Fault> {
         let undefined = |what| Fault::Undefined { what };
         Ok(match register {
-            // IRB: the pins where an input, ORB where an output. Table 2-2.
+            // IRB: the pins where an input, or what CB1 latched, and ORB
+            // where an output. Table 2-2.
             0x0 => {
-                let pins = self.port(self.pins.pb, !self.ddrb, "the W65C22's IRB", cx);
+                let pins = match self.latched(1)? {
+                    Some(latched) => latched & !self.ddrb,
+                    None => self.port(self.pins.pb, !self.ddrb, "the W65C22's IRB", cx),
+                };
                 self.clear_port_flags(true);
                 (self.orb & self.ddrb) | pins
             }
-            // IRA: the pins, inputs and outputs alike. Table 2-3.
+            // IRA: the pins, inputs and outputs alike, or what CA1 latched.
+            // Table 2-3. Register 15 has no handshake.
             0x1 | 0xF => {
                 if register == 0xF {
                     self.check_ora_nh()?;
                 } else {
                     self.clear_port_flags(false);
+                    self.handshake(0, cx);
                 }
-                self.port(self.pins.pa, 0xFF, "the W65C22's IRA", cx)
+                match self.latched(0)? {
+                    Some(latched) => latched,
+                    None => self.port(self.pins.pa, 0xFF, "the W65C22's IRA", cx),
+                }
             }
             0x2 => self.ddrb,
             0x3 => self.ddra,
@@ -436,15 +576,18 @@ impl Via {
 
     fn write_register(&mut self, register: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
         match register {
+            // Only a write to ORB starts a handshake on CB2. Section 2.2.
             0x0 => {
                 self.orb = value;
                 self.clear_port_flags(true);
+                self.handshake(1, cx);
             }
             0x1 | 0xF => {
                 if register == 0xF {
                     self.check_ora_nh()?;
                 } else {
                     self.clear_port_flags(false);
+                    self.handshake(0, cx);
                 }
                 self.ora = value;
             }
@@ -495,18 +638,24 @@ impl Via {
                 if value & 0x1C != 0 {
                     return Err(self.unmodelled("the shift register"));
                 }
-                if value & 0x03 != 0 {
-                    return Err(self.unmodelled("input latching"));
+                // Bit 0 turns latching on for PA, and bit 1 for PB.
+                for (port, latch) in self.latch.iter_mut().enumerate() {
+                    let on = value & 1 << port != 0;
+                    if on != latch.is_some() {
+                        *latch = on.then_some(Latch::Empty);
+                    }
                 }
                 self.acr = value;
             }
             // Table 2-5.
+            // A handshake or pulse output starts high.
+            // TODO: the datasheet does not say at what level CA2 and CB2
+            // start when the PCR makes them handshake or pulse outputs.
             0xC => {
-                if matches!((value >> 1) & 7, 4 | 5) {
-                    return Err(self.unmodelled("CA2's handshake and pulse outputs"));
-                }
-                if matches!((value >> 5) & 7, 4 | 5) {
-                    return Err(self.unmodelled("CB2's handshake and pulse outputs"));
+                for (port, shift) in [(0, 1), (1, 5)] {
+                    if (value >> shift) & 7 != (self.pcr >> shift) & 7 {
+                        self.low[port] = None;
+                    }
                 }
                 self.pcr = value;
             }
@@ -527,6 +676,7 @@ impl Registers for Via {
         self.catch_up(cx.cycle);
         let value = self.read_register(self.register(addr), cx)?;
         self.drive_irqb(cx);
+        self.drive_control(cx);
         Ok(value.into())
     }
 
@@ -534,6 +684,7 @@ impl Registers for Via {
         self.catch_up(cx.cycle);
         self.write_register(self.register(addr), value as u8, cx)?;
         self.drive_irqb(cx);
+        self.drive_control(cx);
         Ok(())
     }
 }

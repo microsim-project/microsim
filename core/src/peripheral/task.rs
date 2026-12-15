@@ -451,11 +451,19 @@ impl<R: Registers> Async<R> {
 }
 
 impl<R: Registers> MemoryMapped for Async<R> {
+    /// A read that is deferred, or that asks with [`BusCx::wake`], wakes
+    /// the function's waits for writes.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         self.noting(cx, |this, cx| {
-            let value = this.shared.regs.read(addr, size, cx)?;
+            let value = this.shared.regs.read(addr, size, cx);
+            // Taken before `?`, so that a read that faults leaves no wake
+            // behind for the next access.
+            let wake = cx.take_wake();
+            let value = value?;
             if cx.deferred() {
                 this.shared.deferred = Some(Deferred { addr, size, write: None });
+            }
+            if cx.deferred() || wake {
                 this.shared.wrote();
             }
             Ok(value)
@@ -863,6 +871,47 @@ mod tests {
         assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b0111));
         peripheral.poll(&mut cx);
         assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b1000_0111));
+    }
+
+    /// A register whose reads set off something in the function.
+    #[derive(Clone, Default)]
+    struct Handshake {
+        reads: u32,
+        seen: u32,
+    }
+
+    impl Registers for Handshake {
+        fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+            if addr == 0 {
+                self.reads += 1;
+                cx.wake();
+            }
+            Ok(self.seen)
+        }
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    /// A read that asks to wake the function wakes its waits for writes,
+    /// and other reads do not.
+    #[test]
+    fn a_read_can_wake_the_function() {
+        let mut peripheral = Async::new(Handshake::default(), |cx: Cx<Handshake>| async move {
+            loop {
+                cx.written().await;
+                cx.regs(|regs| regs.seen = regs.reads);
+            }
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        peripheral.poll(&mut cx);
+        assert_eq!(peripheral.read(1, Size::Byte, &mut cx), Ok(0));
+        peripheral.poll(&mut cx);
+        assert_eq!(peripheral.read(1, Size::Byte, &mut cx), Ok(0), "not woken");
+        assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0));
+        peripheral.poll(&mut cx);
+        assert_eq!(peripheral.read(1, Size::Byte, &mut cx), Ok(1), "woken");
     }
 
     /// A flag that the handler of vector 3 clears, and how often the
