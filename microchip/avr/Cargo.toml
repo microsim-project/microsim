@@ -4,6 +4,7 @@ description = "AVR CPU core and megaAVR chips for Microsim"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 microsim-atdf.workspace = true

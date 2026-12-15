@@ -4,6 +4,7 @@ description = "Conway's Game of Life on a grid of simulated ATmega328Ps: the cel
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 microsim-avr.workspace = true

@@ -4,6 +4,7 @@ description = "Microchip's simulator core for the ATmega168P, as a reference for
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dev-dependencies]
 microsim-avr.workspace = true

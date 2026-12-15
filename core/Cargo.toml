@@ -4,6 +4,7 @@ description = "Simulation time, nets, devices and the peripheral framework of Mi
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 microsim-loader.workspace = true

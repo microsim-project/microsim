@@ -4,6 +4,7 @@ description = "STM32 microcontrollers for Microsim"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 microsim-core.workspace = true
