@@ -207,10 +207,15 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     fn poll(&mut self, cx: &mut BusCx);
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
-    /// vector number. The chip asks every peripheral whenever it has
-    /// polled any, for that cycle and the one after. A peripheral that was
-    /// not polled is asked too, so the answer must hold for every cycle up
-    /// to the one it asked to be polled at.
+    /// vector number.
+    ///
+    /// The chip asks after it has polled the peripheral, for the cycle of
+    /// the poll and the one after, and takes the second answer to hold
+    /// until it polls the peripheral again. So the answer may depend on
+    /// the peripheral's state, and on `cycle` only to tell the cycle of
+    /// the poll from the next: a flag raised at one edge requests its
+    /// interrupt from the next. A request that changes later needs a poll
+    /// at that cycle, asked for with [`BusCx::wake_at`].
     fn interrupts(&self, _cycle: u64) -> u32 {
         0
     }
