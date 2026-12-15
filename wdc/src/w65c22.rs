@@ -5,8 +5,8 @@
 //! latching, CA1, CA2, CB1 and CB2 as interrupt inputs, CA2 and CB2 as
 //! fixed, handshake and pulse outputs, the interrupt flags and enables
 //! with IRQB, T1 in its one-shot and free-run modes with its output on
-//! PB7, and T2 as an interval timer and as a counter of pulses on PB6. Not
-//! modelled, and a fault when firmware selects it: the shift register.
+//! PB7, T2 as an interval timer and as a counter of pulses on PB6, and the
+//! shift register in all its modes.
 //!
 //! The timers are not stepped every cycle. They catch up when a register is
 //! accessed, and the `async` function waits for the cycle at which an
@@ -30,6 +30,10 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
 
+use shift::Shift;
+
+mod shift;
+
 /// The registers at RS3 to RS0. Table 2-1.
 const REGISTERS: [&str; 16] = [
     "ORB", "ORA", "DDRB", "DDRA", "T1CL", "T1CH", "T1LL", "T1LH", "T2CL", "T2CH", "SR", "ACR",
@@ -39,6 +43,7 @@ const REGISTERS: [&str; 16] = [
 /// The bits of IFR and IER. Table 2-11.
 const CA2: u8 = 1 << 0;
 const CA1: u8 = 1 << 1;
+const SR: u8 = 1 << 2;
 const CB2: u8 = 1 << 3;
 const CB1: u8 = 1 << 4;
 const T2: u8 = 1 << 5;
@@ -80,6 +85,7 @@ struct Drivers {
     pa: [DriverId; 8],
     pb: [DriverId; 8],
     ca2: DriverId,
+    cb1: DriverId,
     cb2: DriverId,
     irqb: DriverId,
 }
@@ -173,6 +179,7 @@ pub struct Via {
     t2_armed: bool,
     /// PB6, while T2 counts pulses on it.
     pb6: Option<Pb6>,
+    shift: Shift,
     /// IRA and IRB, where latching is on. ACR bits 0 and 1.
     latch: [Option<Latch>; 2],
     /// When CA2 and CB2 are low as handshake or pulse outputs.
@@ -206,6 +213,7 @@ pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Asy
         pa: pins.pa.map(|net| nets.add_driver(net)),
         pb: pins.pb.map(|net| nets.add_driver(net)),
         ca2: nets.add_driver(pins.control[1]),
+        cb1: nets.add_driver(pins.control[2]),
         cb2: nets.add_driver(pins.control[3]),
         irqb: nets.add_driver(pins.irqb),
     };
@@ -232,6 +240,7 @@ pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Asy
         t2: None,
         t2_armed: false,
         pb6: None,
+        shift: Shift::default(),
         latch: [None; 2],
         low: [None; 2],
         output: [None; 2],
@@ -248,6 +257,7 @@ async fn behaviour(cx: Cx<Via>) {
         let (wake, inputs) = cx.access(|via, bus| {
             via.catch_up(bus.cycle);
             via.count_pulses(bus);
+            via.shift(bus);
             via.edges(bus);
             via.drive_irqb(bus);
             via.drive_control(bus);
@@ -391,7 +401,7 @@ impl Via {
         let timers = [t1, t2].into_iter().flatten().map(Run::timeout);
         let outputs = self.low.iter().flatten().flat_map(|low| [Some(low.from), low.until]);
         let changes = outputs.chain([self.pb7_low_from]).flatten().filter(|&at| at > cycle);
-        timers.chain(changes).min()
+        timers.chain(changes).chain(self.shift_wake(cycle)).min()
     }
 
     /// Set the flags of the control lines that changed to their active
@@ -401,7 +411,8 @@ impl Via {
         for (index, &(flag, by)) in CONTROL.iter().enumerate() {
             let input = match index {
                 1 => self.mode2(false) < 4,
-                3 => self.mode2(true) < 4,
+                2 => !self.mode().on(),
+                3 => self.mode2(true) < 4 && !self.mode().on(),
                 _ => true,
             };
             if !input {
@@ -514,13 +525,16 @@ impl Via {
     }
 
     /// Drive CA2 and CB2 where they are outputs: fixed, or high but for
-    /// a handshake or pulse. Table 2-5.
+    /// a handshake or pulse, table 2-5, or CB2 as the shift register has
+    /// it, and CB1 as its clock.
     fn drive_control(&mut self, cx: &mut BusCx) {
+        self.drive_cb1(cx);
         for (port, driver) in [self.drivers.ca2, self.drivers.cb2].into_iter().enumerate() {
             let low = self.low[port].is_some_and(|low| {
                 low.from <= cx.cycle && low.until.is_none_or(|until| cx.cycle < until)
             });
             let drive = match self.mode2(port == 1) {
+                _ if port == 1 && self.mode().on() => self.shift_cb2(),
                 4 | 5 if low => Drive::Low,
                 4 | 5 | 7 => Drive::High,
                 6 => Drive::Low,
@@ -539,6 +553,9 @@ impl Via {
     /// after a write, figure 4-5, which the model takes as the start of
     /// the next cycle too. A pulse lasts a cycle.
     fn handshake(&mut self, port: usize, cx: &mut BusCx) {
+        if port == 1 && self.mode().on() {
+            return;
+        }
         let from = cx.cycle + 1;
         self.low[port] = match self.mode2(port == 1) {
             4 => Some(Low { from, until: None }),
@@ -603,6 +620,16 @@ impl Via {
         if !self.independent(b) {
             self.ifr &= !two;
         }
+    }
+
+    /// Fault on an access to T2 that would disturb its timing of the shift
+    /// register, which the datasheet does not describe. T2's low latch sets
+    /// the rate in modes 001, 100 and 101. Sections 2.12.2 and 2.13.1.
+    fn check_t2_free(&self) -> Result<(), Fault> {
+        if self.mode().under_t2() {
+            return Err(self.unmodelled("T2 while it times the shift register"));
+        }
+        Ok(())
     }
 
     /// Register 15 is ORA "except no Handshake", table 2-1. The datasheet
@@ -675,6 +702,7 @@ impl Via {
             0x7 => return Err(self.unmodelled("a read of T1L-H")),
             // Reading T2C-L clears T2's flag. Table 2-9.
             0x8 | 0x9 => {
+                self.check_t2_free()?;
                 let value = match self.t2 {
                     Some(Count::Timed(run)) => run.at(cx.cycle),
                     Some(Count::Pulses(count)) => count,
@@ -685,7 +713,8 @@ impl Via {
                 }
                 value.to_le_bytes()[register as usize - 0x8]
             }
-            0xA => return Err(self.unmodelled("the shift register")),
+            // Section 2.11.
+            0xA => self.read_shift(cx)?,
             0xB => self.acr,
             0xC => self.pcr,
             // Bit 7 is set while any enabled flag is. Section 2.14.
@@ -744,9 +773,15 @@ impl Via {
                 self.t1_latch[1] = Some(value);
                 self.ifr &= !T1;
             }
-            0x8 => self.t2_latch = Some(value),
+            0x8 => {
+                if self.mode().under_t2() && self.shift.running() {
+                    return Err(self.unmodelled("T2 while it times the shift register"));
+                }
+                self.t2_latch = Some(value);
+            }
             // T2C-H loads the counter and starts it. Table 2-9.
             0x9 => {
+                self.check_t2_free()?;
                 let Some(low) = self.t2_latch else {
                     return Err(Fault::Undefined {
                         what: "T2's low latch, loaded into its counter by a write to T2C-H",
@@ -761,13 +796,13 @@ impl Via {
                 self.t2_armed = true;
                 self.ifr &= !T2;
             }
-            0xA => return Err(self.unmodelled("the shift register")),
+            // Section 2.11.
+            0xA => self.write_shift(value, cx)?,
             // Table 2-8.
             0xB => {
                 self.check_pb6_and_pb7(value, self.ddrb)?;
-                if value & 0x1C != 0 {
-                    return Err(self.unmodelled("the shift register"));
-                }
+                self.check_shift(value, self.ier)?;
+                self.set_shift_mode(value, cx)?;
                 // Bit 0 turns latching on for PA, and bit 1 for PB.
                 for (port, latch) in self.latch.iter_mut().enumerate() {
                     let on = value & 1 << port != 0;
@@ -805,7 +840,10 @@ impl Via {
             // A 1 clears a flag. Section 2.14.
             0xD => self.ifr &= !(value & FLAGS),
             // Bit 7 says whether the 1s set or clear enables. Table 2-12.
-            0xE if value & 0x80 != 0 => self.ier |= value & FLAGS,
+            0xE if value & 0x80 != 0 => {
+                self.check_shift(self.acr, self.ier | value)?;
+                self.ier |= value & FLAGS;
+            }
             0xE => self.ier &= !(value & FLAGS),
             _ => unreachable!("a W65C22 has 16 registers"),
         }
@@ -818,6 +856,7 @@ impl Registers for Via {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         self.catch_up(cx.cycle);
         self.count_pulses(cx);
+        self.shift(cx);
         let value = self.read_register(self.register(addr), cx)?;
         self.drive_irqb(cx);
         self.drive_control(cx);
@@ -830,6 +869,7 @@ impl Registers for Via {
     fn write(&mut self, addr: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.catch_up(cx.cycle);
         self.count_pulses(cx);
+        self.shift(cx);
         self.write_register(self.register(addr), value as u8, cx)?;
         self.drive_irqb(cx);
         self.drive_control(cx);

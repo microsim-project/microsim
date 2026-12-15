@@ -1291,12 +1291,338 @@ fn counting_pulses_on_pb6_while_pb6_is_an_output_faults() {
     );
 }
 
-// ---- not modelled ----
+// ---- shift register ----
 
-/// The features not modelled fault, naming the W65C22.
+/// The cycles after `cycle` at which `pin` changed, and to what.
+fn changes_after(mcu: &Board, pin: &str, cycle: u64) -> Vec<(u64, Level)> {
+    changes(mcu, pin).into_iter().filter(|&(at, _)| at > cycle).collect()
+}
+
+/// Under PHI2, shifting out puts eight pulses on CB1, low for a cycle and
+/// high for a cycle, the first falling in cycle W+2 after the write to SR
+/// in W. CB2 takes each bit, bit 7 first, in the cycle after CB1 falls,
+/// and the flag sets with the eighth rise. Sections 2.11 and 2.13.3, and
+/// figures 2-11 and 4-8. The STA writes SR in cycle 24.
 #[test]
-fn what_is_not_modelled_faults() {
-    let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
+fn shifting_out_under_phi2_puts_eight_pulses_on_cb1_and_the_bits_on_cb2() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$18
+            sta $600B
+            lda #$84
+            sta $600E
+            lda #$A5
+            sta $600A
+        loop:
+            inc $00
+            bra loop
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
+    let pulses: Vec<_> = (0..8)
+        .flat_map(|pulse| [(26 + 2 * pulse, Level::Low), (27 + 2 * pulse, Level::High)])
+        .collect();
+    assert_eq!(changes_after(&mcu, "VIA.CB1", 24), pulses);
+    // 0xA5 goes out as 1, 0, 1, 0, 0, 1, 0, 1.
+    assert_eq!(
+        changes_after(&mcu, "VIA.CB2", 24),
+        [
+            (27, Level::High),
+            (29, Level::Low),
+            (31, Level::High),
+            (33, Level::Low),
+            (37, Level::High),
+            (39, Level::Low),
+            (41, Level::High)
+        ]
+    );
+    assert_eq!(irqb_falls(&mcu), [41]);
+}
+
+/// Data out is unknown from when the ACR selects a mode that shifts out to
+/// the first bit. Figures 2-9 to 2-12. The STA writes the ACR in cycle 12.
+#[test]
+fn data_out_is_unknown_before_the_first_bit() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$18
+            sta $600B
+        loop:
+            inc $00
+            bra loop
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
+    assert_eq!(changes(&mcu, "VIA.CB2").last(), Some(&(12, Level::Unknown)));
+    assert_eq!(level(&mcu, "VIA.CB1"), Level::High);
+}
+
+/// Under T2, CB1 changes every N+2 cycles, N being T2's low latch.
+/// Section 2.12.2 and figure 2-10. The first fall is in cycle W+N+2, as
+/// T2's timeout after a load in W.
+// TODO: figure 2-6 has the first fall half a cycle into W+N+1, and figure
+// 2-10 half a cycle into W+N+3. Unsettled on hardware.
+#[test]
+fn shifting_out_under_t2_changes_cb1_every_n_plus_2_cycles() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #3
+            sta $6008
+            lda #$14
+            sta $600B
+            lda #$84
+            sta $600E
+            lda #$A5
+            sta $600A
+        loop:
+            inc $00
+            bra loop
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(200), Ok(Stop::Deadline));
+    // The STA writes SR in cycle 30.
+    let pulses: Vec<_> = (0..8)
+        .flat_map(|pulse| [(35 + 10 * pulse, Level::Low), (40 + 10 * pulse, Level::High)])
+        .collect();
+    assert_eq!(changes_after(&mcu, "VIA.CB1", 30), pulses);
+    assert_eq!(changes_after(&mcu, "VIA.CB2", 30)[..2], [(36, Level::High), (46, Level::Low)]);
+    assert_eq!(irqb_falls(&mcu), [110]);
+}
+
+/// In mode 100, the bits go out again and again, and the flag never sets.
+/// Section 2.13.1 and figure 2-9.
+#[test]
+fn shifting_out_freely_under_t2_repeats_the_bits_and_sets_no_flag() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #0
+            sta $6008
+            lda #$10
+            sta $600B
+            lda #$84
+            sta $600E
+            lda #$80
+            sta $600A
+        loop:
+            inc $00
+            bra loop
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(200), Ok(Stop::Deadline));
+    // The STA writes SR in cycle 30, and CB1 falls every 4 cycles from 32:
+    // bit 7 goes out in cycles 33, 65, 97 and so on.
+    let cb2 = changes_after(&mcu, "VIA.CB2", 30);
+    assert_eq!(
+        cb2[..6],
+        [
+            (33, Level::High),
+            (37, Level::Low),
+            (65, Level::High),
+            (69, Level::Low),
+            (97, Level::High),
+            (101, Level::Low)
+        ]
+    );
+    assert_eq!(irqb_falls(&mcu), []);
+}
+
+/// Firmware that shifts in under PHI2 from a write to SR in cycle 18,
+/// waits for the flag, and stores SR at 0x00.
+fn shifting_in_under_phi2() -> Board {
+    board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$08
+            sta $600B
+            lda #0
+            sta $600A
+        wait:
+            lda #$04
+            bit $600D
+            beq wait
+            lda $600A
+            sta $00
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ))
+}
+
+/// Drive CB2 with the bits of `value`, bit 7 first, each from cycle
+/// `first` + 2 times its place, offset by `offset` ps.
+fn drive_cb2_bits(mcu: &mut Board, value: u8, first: u64, offset: i64) {
+    let cb2 = driver(mcu, "VIA.CB2");
+    mcu.drive(cb2, Drive::Low);
+    for bit in 0..8 {
+        let high = value & 0x80 >> bit != 0;
+        let time = mcu.time_of_cycle(first + 2 * bit);
+        let time = Time::from_ps(time.as_ps().strict_add_signed(offset));
+        mcu.schedule_drive(cb2, if high { Drive::High } else { Drive::Low }, time);
+    }
+}
+
+/// Shifting in, CB2 is sampled at PHI2's rising edge in the cycle after
+/// each rise of CB1, and the bits enter at bit 0 and move up. After eight,
+/// the flag sets. Sections 2.11 and 2.12.3, and figures 2-7 and 4-9. CB1
+/// rises in cycles 21, 23 and so on, and the bits change there.
+#[test]
+fn shifting_in_under_phi2_samples_cb2_after_each_rise_of_cb1() {
+    let mut mcu = shifting_in_under_phi2();
+    drive_cb2_bits(&mut mcu, 0xC3, 21, 0);
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x00), Some(0xC3));
+}
+
+/// Data in must be stable tSR2, 105 ns at 5 V, before the PHI2 rising edge
+/// that samples it. Table 4-4b and figure 4-9. The first bit is sampled
+/// halfway through cycle 22.
+#[test]
+fn data_in_that_changes_within_tsr2_of_its_sample_is_a_finding() {
+    let mut mcu = shifting_in_under_phi2();
+    // 450 ns into cycle 22 is 50 ns before the sample.
+    drive_cb2_bits(&mut mcu, 0xFF, 22, 450_000);
+    let result = mcu.run(1000);
+    assert!(
+        matches!(&result, Err(Fault::Finding { kind: FindingKind::SetupTime, net, .. })
+            if net.as_deref() == Some("VIA.CB2")),
+        "{result:?}"
+    );
+}
+
+/// Pulse a driver on CB1 low at each cycle of `falls` for `low` cycles.
+fn pulse_cb1(mcu: &mut Board, falls: impl IntoIterator<Item = u64>, low: u64) {
+    let cb1 = driver(mcu, "VIA.CB1");
+    mcu.drive(cb1, Drive::High);
+    for fall in falls {
+        mcu.schedule_drive(cb1, Drive::Low, mcu.time_of_cycle(fall));
+        mcu.schedule_drive(cb1, Drive::High, mcu.time_of_cycle(fall + low));
+    }
+}
+
+/// Firmware that shifts in under CB1, waits for the flag, and stores SR
+/// at 0x00.
+fn shifting_in_under_cb1() -> Board {
+    board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$0C
+            sta $600B
+        wait:
+            lda #$04
+            bit $600D
+            beq wait
+            lda $600A
+            sta $00
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ))
+}
+
+/// Under CB1 from outside, a bit shifts in after each rise of CB1, and the
+/// flag sets after eight. Section 2.12.4 and figure 2-8.
+#[test]
+fn shifting_in_under_cb1_takes_a_bit_at_each_rise() {
+    let mut mcu = shifting_in_under_cb1();
+    pulse_cb1(&mut mcu, (0..8).map(|pulse| 100 + 10 * pulse), 5);
+    let cb2 = driver(&mut mcu, "VIA.CB2");
+    mcu.drive(cb2, Drive::Low);
+    for bit in 0..8 {
+        let high = 0x5A_u8 & 0x80 >> bit != 0;
+        let time = mcu.time_of_cycle(100 + 10 * bit);
+        mcu.schedule_drive(cb2, if high { Drive::High } else { Drive::Low }, time);
+    }
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x00), Some(0x5A));
+}
+
+/// A shift clock from outside must be low for 2 cycles, tICW, and high for
+/// 2 cycles between pulses, tICS. Table 4-4b and figure 4-10.
+#[test]
+fn a_shift_clock_pulse_shorter_than_2_cycles_is_a_finding() {
+    let mut mcu = shifting_in_under_cb1();
+    let cb2 = driver(&mut mcu, "VIA.CB2");
+    mcu.drive(cb2, Drive::Low);
+    pulse_cb1(&mut mcu, [100], 1);
+    let result = mcu.run(1000);
+    assert!(
+        matches!(&result, Err(Fault::Finding { kind: FindingKind::PulseDuration, net, .. })
+            if net.as_deref() == Some("VIA.CB1")),
+        "{result:?}"
+    );
+}
+
+/// Under CB1 from outside, CB2 takes the next bit at the first PHI2 falling
+/// edge after CB1 falls, and the flag sets with the eighth bit, while CB1
+/// is still low. Section 2.13.4 and figures 2-12 and 4-8. CB1 falls with
+/// PHI2 in cycles 100, 110 and so on, and CB2 changes in the cycles after.
+#[test]
+fn shifting_out_under_cb1_gives_a_bit_after_each_fall() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$1C
+            sta $600B
+            lda #$84
+            sta $600E
+            lda #$81
+            sta $600A
+        loop:
+            inc $00
+            bra loop
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    pulse_cb1(&mut mcu, (0..8).map(|pulse| 100 + 10 * pulse), 5);
+    assert_eq!(mcu.run(300), Ok(Stop::Deadline));
+    assert_eq!(
+        changes_after(&mcu, "VIA.CB2", 24),
+        [(101, Level::High), (111, Level::Low), (171, Level::High)]
+    );
+    assert_eq!(irqb_falls(&mcu), [171]);
+}
+
+/// With the shift register disabled, SR reads back what was written, and
+/// the flag stays low. Section 2.12.1.
+#[test]
+fn a_disabled_shift_register_holds_its_value() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$3C
+            sta $600A
+            lda $600A
+            sta $00
+            lda $600D
+            sta $01
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!((mcu.mem.peek(0x00), mcu.mem.peek(0x01)), (Some(0x3C), Some(0x00)));
+}
+
+/// The shift register holds nothing defined until written or shifted full.
+/// Section 3.9.
+#[test]
+fn reading_the_shift_register_before_it_is_full_is_undefined() {
     let mut mcu = board(w65c02_asm!(
         r#"
         reset:
@@ -1305,8 +1631,71 @@ fn what_is_not_modelled_faults() {
             .word reset, reset, reset
         "#
     ));
-    assert_eq!(mcu.run(100), unmodelled("the shift register"));
+    assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
+}
 
+/// What the datasheet does not say of the shift register faults: CB1's and
+/// CB2's interrupts or PB's latching while it has the lines, an access to
+/// SR while the W65C22's clock shifts, and T2 while it sets the rate.
+#[test]
+fn what_the_shift_register_does_not_describe_faults() {
+    let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$18
+            sta $600B
+            lda #$90
+            sta $600E
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(
+        mcu.run(100),
+        unmodelled("CB1's or CB2's interrupt while the shift register has them")
+    );
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$1A
+            sta $600B
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), unmodelled("latching PB while the shift register has CB1"));
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$18
+            sta $600B
+            sta $600A
+            sta $600A
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), unmodelled("an access to the shift register while it shifts"));
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$14
+            sta $600B
+            sta $6009
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), unmodelled("T2 while it times the shift register"));
+}
+
+// ---- not modelled ----
+
+/// The features not modelled fault, naming the W65C22.
+#[test]
+fn what_is_not_modelled_faults() {
+    let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
     // Table 2-7 has a read of T1L-H give T1's high counter byte, as a read
     // of T1C-H does, where the latch would be expected. Unsettled on
     // hardware.
