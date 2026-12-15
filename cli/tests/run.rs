@@ -1,0 +1,101 @@
+//! `microsim run`, as someone at a terminal uses it.
+
+use std::process::{Command, Output};
+
+fn microsim(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_microsim"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn what_the_firmware_sends_is_printed() {
+    let output =
+        microsim(&["run", "--chip", "atmega328p", "tests/firmware/hello.elf", "--uart", "38400"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the ATmega328P!\n");
+    // The firmware sleeps with interrupts off once it is done.
+    assert!(stderr(&output).starts_with("halted after 7.1 ms"), "{}", stderr(&output));
+}
+
+#[test]
+fn a_serial_port_at_the_wrong_baud_rate_gets_a_warning() {
+    let output =
+        microsim(&["run", "--chip", "atmega328p", "tests/firmware/hello.elf", "--uart", "9600"]);
+    assert!(output.status.success());
+    assert!(stderr(&output).contains("framing errors. Is the baud rate 9600?"));
+}
+
+#[test]
+fn a_run_ends_at_the_time_limit() {
+    let output = microsim(&[
+        "run",
+        "--chip",
+        "atmega328p",
+        "../microchip/avr/tests/firmware/blink.elf",
+        "--for",
+        "20ms",
+    ]);
+    assert!(output.status.success());
+    assert_eq!(stderr(&output), "stopped at the time limit, after 20.0 ms (320000 cycles)\n");
+}
+
+#[test]
+fn the_pins_are_written_as_a_waveform() {
+    let vcd = std::env::temp_dir().join(format!("microsim-cli-{}.vcd", std::process::id()));
+    let output = microsim(&[
+        "run",
+        "--chip",
+        "atmega328p",
+        "../microchip/avr/tests/firmware/blink-sleep.elf",
+        "--for",
+        "1s",
+        "--vcd",
+        vcd.to_str().unwrap(),
+        "--trace",
+        "PB5,PD1",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = std::fs::read_to_string(&vcd).unwrap();
+    std::fs::remove_file(&vcd).unwrap();
+    assert!(text.contains("$var wire 1 ! PB5 $end\n$var wire 1 \" PD1 $end\n"), "{text}");
+    // The run's end is the last timestamp.
+    assert!(text.ends_with("#1000000000000\n"), "{text}");
+}
+
+#[test]
+fn a_fault_ends_the_run_with_its_message() {
+    let output =
+        microsim(&["run", "--chip", "stm32c031", "../stm32/tests/firmware/echo-no-wait-state.elf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("FLASH_ACR LATENCY"), "{}", stderr(&output));
+}
+
+#[test]
+fn firmware_for_another_architecture_is_refused() {
+    let output = microsim(&["run", "--chip", "stm32c031", "tests/firmware/hello.elf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("different CPU architecture"), "{}", stderr(&output));
+}
+
+#[test]
+fn an_unknown_pin_is_named_with_the_pins_there_are() {
+    let output = microsim(&[
+        "run",
+        "--chip",
+        "atmega328p",
+        "tests/firmware/hello.elf",
+        "--vcd",
+        "unused.vcd",
+        "--trace",
+        "PZ9",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("no pin PZ9. Its pins are PB0, PB1,"), "{}", stderr(&output));
+}

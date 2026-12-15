@@ -12,6 +12,7 @@ members = [
   "examples/game-of-life",
   "logic",
   "microsim",
+  "cli",
 ]
 
 [workspace.package]
