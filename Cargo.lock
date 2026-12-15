@@ -279,6 +279,7 @@ dependencies = [
 name = "microsim-mchp"
 version = "0.1.0"
 dependencies = [
+ "microsim-asm",
  "microsim-avr",
  "microsim-core",
  "microsim-loader",
