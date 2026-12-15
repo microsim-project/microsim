@@ -7,7 +7,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
-use super::testing::{Controller, SLOTS};
+use super::testing::{Controller, SLOTS, search};
 use super::{Labels, Target, Timing, crc, rom};
 
 const LABELS: Labels = Labels {
@@ -231,53 +231,6 @@ fn a_reset_ends_a_function_and_a_rom_command_follows() {
     });
     assert_eq!(finish(&mut sim, &task), (Level::Low, 0xFF));
     assert_eq!(sim.with_state(&commands, |commands| commands.clone()), [ECHO]);
-}
-
-/// The controller's side of a search, which returns the codes found in
-/// order.
-///
-/// Application note 187, figure 2 and table 3: it takes the 0 path at a new
-/// discrepancy, the 1 path at the last one, and the path of the last code
-/// found before it.
-async fn search(controller: Controller, command: u8) -> Vec<[u8; 8]> {
-    let mut found = Vec::new();
-    let mut last_discrepancy = 0;
-    let mut code = [0u8; 8];
-    loop {
-        if controller.reset().await != Level::Low {
-            return found;
-        }
-        controller.write(command).await;
-        let mut discrepancy = 0;
-        for index in 0..64 {
-            let position = index + 1;
-            let bit = controller.read_bit().await.bit();
-            let complement = controller.read_bit().await.bit();
-            let direction = match (bit, complement) {
-                (Some(false), Some(false)) => {
-                    let direction = match position.cmp(&last_discrepancy) {
-                        std::cmp::Ordering::Equal => true,
-                        std::cmp::Ordering::Greater => false,
-                        std::cmp::Ordering::Less => code[index / 8] >> (index % 8) & 1 != 0,
-                    };
-                    if !direction {
-                        discrepancy = position;
-                    }
-                    direction
-                }
-                (Some(bit), Some(complement)) if bit != complement => bit,
-                _ => return found,
-            };
-            code[index / 8] &= !(1 << (index % 8));
-            code[index / 8] |= u8::from(direction) << (index % 8);
-            controller.write_bit(direction).await;
-        }
-        found.push(code);
-        if discrepancy == 0 {
-            return found;
-        }
-        last_discrepancy = discrepancy;
-    }
 }
 
 /// Search ROM finds every target on the bus.

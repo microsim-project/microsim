@@ -154,7 +154,10 @@ pub struct Reset;
 enum Part {
     /// Nothing: it waits for a reset.
     None,
-    Send(bool),
+    /// Send a bit, or one nobody knows.
+    Send(Option<bool>),
+    /// Send whether an operation that ends at the time is over.
+    Done(Time),
     Receive,
 }
 
@@ -235,6 +238,16 @@ impl Target {
         while self.slot(Part::None).await.is_ok() {}
     }
 
+    /// Wait for a reset that must come next.
+    ///
+    /// A slot before it stops the run with `fault`.
+    pub async fn expect_reset(&mut self, fault: Fault) {
+        if self.slot(Part::None).await.is_ok() {
+            self.cx.fault(fault);
+            self.idle().await;
+        }
+    }
+
     /// Take a byte from the controller, least significant bit first.
     pub async fn receive(&mut self) -> Result<u8, Reset> {
         let mut byte = 0;
@@ -246,10 +259,26 @@ impl Target {
 
     /// Send a byte to the controller, least significant bit first.
     pub async fn send(&mut self, byte: u8) -> Result<(), Reset> {
+        self.transmit(byte, 0).await
+    }
+
+    /// Send a byte whose bits set in `unknown` are bits nobody knows.
+    ///
+    /// The target drives DQ unknown through those bits' slots.
+    pub async fn transmit(&mut self, byte: u8, unknown: u8) -> Result<(), Reset> {
         for bit in 0..8 {
-            self.send_bit(byte >> bit & 1 != 0).await?;
+            let level = (unknown >> bit & 1 == 0).then_some(byte >> bit & 1 != 0);
+            self.slot(Part::Send(level)).await?;
         }
         Ok(())
+    }
+
+    /// Send whether an operation that ends at `done` is over.
+    ///
+    /// The target sends 0 in a slot that starts before `done` and 1 in one
+    /// that starts at or after it. Returns which.
+    pub async fn send_done(&mut self, done: Time) -> Result<bool, Reset> {
+        self.slot(Part::Done(done)).await
     }
 
     pub async fn receive_bit(&mut self) -> Result<bool, Reset> {
@@ -257,7 +286,7 @@ impl Target {
     }
 
     pub async fn send_bit(&mut self, bit: bool) -> Result<(), Reset> {
-        self.slot(Part::Send(bit)).await.map(|_| ())
+        self.slot(Part::Send(Some(bit))).await.map(|_| ())
     }
 
     /// A ROM command and what follows it, up to a function command.
@@ -309,17 +338,15 @@ impl Target {
     /// through.
     ///
     /// The DS18B20 data sheet says the controller "must return to Step 1
-    /// (Initialization)" after every Search ROM cycle (section Search ROM
-    /// [F0h]), but its figure 13 has the function command follow. A slot
+    /// (Initialization)" after every Search ROM cycle (section Search ROM),
+    /// but its figure 13 has the function command follow. A slot
     /// stops the run.
     async fn searched(&mut self) {
-        if self.slot(Part::None).await.is_ok() {
-            self.cx.fault(Fault::Undefined {
-                what: "a 1-Wire slot after Search ROM without a reset, which the DS18B20 data \
-                       sheet forbids and its figure 13 allows",
-            });
-            self.idle().await;
-        }
+        self.expect_reset(Fault::Undefined {
+            what: "a 1-Wire slot after Search ROM without a reset, which the DS18B20 data \
+                   sheet forbids and its figure 13 allows",
+        })
+        .await;
     }
 
     /// One time slot, from the controller pulling DQ low to DQ high again.
@@ -333,9 +360,19 @@ impl Target {
             self.fell = Some(fell);
         }
         let t = self.timing;
+        let part = match part {
+            Part::Done(done) => Part::Send(Some(fell >= done)),
+            part => part,
+        };
         let bit = match part {
-            Part::None => false,
-            Part::Send(false) => {
+            Part::None | Part::Done(_) => false,
+            Part::Send(None) => {
+                self.out.drive(Drive::Unknown);
+                self.cx.until(fell + t.slot).await;
+                self.out.drive(Drive::HighZ);
+                false
+            }
+            Part::Send(Some(false)) => {
                 self.out.drive(Drive::Low);
                 self.cx.delay(t.read_valid).await;
                 self.out.drive(Drive::Unknown);
@@ -343,7 +380,7 @@ impl Target {
                 self.out.drive(Drive::HighZ);
                 false
             }
-            Part::Send(true) => true,
+            Part::Send(Some(true)) => true,
             Part::Receive => {
                 self.cx.until(fell + t.sample[1]).await;
                 self.sample(fell)

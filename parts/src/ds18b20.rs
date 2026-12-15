@@ -1,0 +1,429 @@
+//! The DS18B20: a digital thermometer on 1-Wire.
+//!
+//! Written from Maxim's data sheet 19-7487 rev 6. The chip is a target on
+//! the [`onewire`] bus with family code 28h. It takes the function commands
+//! of table 3: Convert T, Read, Write and Copy Scratchpad, Recall E2 and
+//! Read Power Supply.
+//!
+//! # Power
+//!
+//! The chip is powered on VDD from time zero. Parasite power is not
+//! modelled, so Read Power Supply sends a 1, and read slots after Convert
+//! T and Copy Scratchpad say whether the operation is over.
+//!
+//! # The temperature
+//!
+//! The test gives the temperature the chip measures, its error included,
+//! as a [`Quantity`] in °C. A conversion takes tCONV for the resolution
+//! the configuration register sets, at its longest (table 2). The
+//! temperature register holds the temperature from any time in the
+//! conversion, to the resolution. Which way the chip rounds, the data
+//! sheet does not say. Bits in which the possible results differ, and the
+//! bits a resolution below 12 bits leaves undefined (Operation—Measuring
+//! Temperature), read as unknown. The scratchpad's CRC has the bits that
+//! depend on them unknown too.
+//!
+//! The alarm flag is set after a conversion whose result is at most TL or
+//! at least TH (Operation—Alarm Signaling). Before the first conversion
+//! the data sheet gives it no value.
+//!
+//! # Memory
+//!
+//! The test gives what the EEPROM holds, which the scratchpad's TH, TL and
+//! configuration register take at power-up. Copy Scratchpad takes tWR, at
+//! its longest. Byte 6 of the scratchpad is reserved, and the data sheet
+//! gives it no value, so the test gives it too.
+//!
+//! # What the data sheet leaves open
+//!
+//! These stop the run with [`Fault::Undefined`], which names them:
+//!
+//! - Alarm Search before the first conversion, or after one whose alarm
+//!   could go either way;
+//! - a reset before Write Scratchpad has its three bytes, after which
+//!   "the data may be corrupted" (section Write Scratchpad);
+//! - a slot after a function command is over, such as a tenth byte of Read
+//!   Scratchpad;
+//! - a read slot after Recall E2, as the data sheet gives no time for it.
+//!   The recalled data is in the scratchpad at once;
+//! - Convert T, Write or Copy Scratchpad or Recall E2 while a conversion
+//!   or a copy is running;
+//! - a function command the chip does not have;
+//! - a temperature outside the operating range of -55 °C to +125 °C.
+
+use microsim_core::Fault;
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Quantity, Sim, State, TaskCx, Time};
+
+use crate::onewire::{self, Labels, Reset, Target};
+
+/// The family code of the ROM code (64-Bit Lasered ROM Code).
+pub const FAMILY: u8 = 0x28;
+
+/// The function commands (table 3).
+const CONVERT_T: u8 = 0x44;
+const READ_SCRATCHPAD: u8 = 0xBE;
+const WRITE_SCRATCHPAD: u8 = 0x4E;
+const COPY_SCRATCHPAD: u8 = 0x48;
+const RECALL_E2: u8 = 0xB8;
+const READ_POWER_SUPPLY: u8 = 0xB4;
+
+/// The configuration register's bits that are reserved and read as 0 and
+/// 1s (figure 10).
+const CONFIG_FIXED: u8 = 0x1F;
+const CONFIG_RESOLUTION: u8 = 0x60;
+
+/// The chip's timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub bus: onewire::Timing,
+    /// tCONV at 12 bits.
+    ///
+    /// Each bit less halves it (table 2).
+    pub conversion: Time,
+    /// tWR, the EEPROM write of Copy Scratchpad.
+    pub copy: Time,
+}
+
+impl Timing {
+    /// The chip's timing at its longest, from AC Electrical
+    /// Characteristics.
+    pub const LONGEST: Timing = Timing {
+        bus: onewire::Timing::STANDARD_SPEED,
+        conversion: Time::from_ms(750),
+        copy: Time::from_ms(10),
+    };
+}
+
+const LABELS: Labels = Labels {
+    dq: "DS18B20 DQ",
+    reset_high: "DS18B20 tRSTH, reset to the first slot",
+    slot: "DS18B20 tSLOT, slot to slot",
+    recovery: "DS18B20 tREC, high between slots",
+    low_min: "DS18B20 tLOW1, low that starts a slot",
+    write_low: "DS18B20 tLOW0 and tLOW1, low ending in the sampling window",
+    reset_low: "DS18B20 tRSTL, low too long for a slot",
+};
+
+/// What the EEPROM holds: TH, TL and the configuration register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Memory {
+    pub th: u8,
+    pub tl: u8,
+    pub config: u8,
+}
+
+/// What a test gives a DS18B20 that the data sheet does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Setup {
+    /// The 48-bit serial number of the ROM code, least significant byte
+    /// first.
+    pub serial: [u8; 6],
+    /// What the EEPROM holds at power-up.
+    pub eeprom: Memory,
+    /// Byte 6 of the scratchpad, which is reserved.
+    pub reserved: u8,
+}
+
+/// The temperature register, with the bits nobody knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Reading {
+    value: u16,
+    unknown: u16,
+}
+
+/// The temperature register at power-up: +85 °C (table 1).
+const POWER_ON_READING: Reading = Reading { value: 0x0550, unknown: 0 };
+
+/// The chip's state, shared by its task and the test.
+#[derive(Clone, Debug)]
+struct Chip {
+    reading: Reading,
+    th: u8,
+    tl: u8,
+    config: u8,
+    reserved: u8,
+    eeprom: Memory,
+    /// The alarm flag, if known.
+    alarm: Option<bool>,
+    /// A conversion: when it started and when it is over.
+    conversion: Option<(Time, Time)>,
+    /// A copy to the EEPROM: what it writes and when it is over.
+    copy: Option<(Memory, Time)>,
+}
+
+impl Chip {
+    /// Finish a copy that is over by `now`.
+    fn settle_copy(&mut self, now: Time) {
+        if let Some((memory, done)) = self.copy
+            && done <= now
+        {
+            self.eeprom = memory;
+            self.copy = None;
+        }
+    }
+
+    /// Whether a conversion or a copy runs at `now`.
+    fn busy(&self, now: Time) -> bool {
+        let running = |done: Time| now < done;
+        self.conversion.is_some_and(|(_, done)| running(done))
+            || self.copy.is_some_and(|(_, done)| running(done))
+    }
+
+    /// The bits of the temperature register a resolution leaves undefined.
+    fn undefined_bits(&self) -> u32 {
+        3 - u32::from((self.config & CONFIG_RESOLUTION) >> 5)
+    }
+
+    /// The scratchpad's nine bytes, with the bits nobody knows (figure 9).
+    fn scratchpad(&self) -> [(u8, u8); 9] {
+        let [low, high] = self.reading.value.to_le_bytes();
+        let [low_unknown, high_unknown] = self.reading.unknown.to_le_bytes();
+        let mut bytes = [
+            (low, low_unknown),
+            (high, high_unknown),
+            (self.th, 0),
+            (self.tl, 0),
+            (self.config, 0),
+            (0xFF, 0),
+            (self.reserved, 0),
+            (0x10, 0),
+            (0, 0),
+        ];
+        let data: Vec<u8> = bytes[..8].iter().map(|&(value, _)| value).collect();
+        let crc = onewire::crc(&data);
+        // The CRC is linear: each unknown bit flips the CRC bits it
+        // reaches, whatever the others are.
+        let mut unknown = 0;
+        for index in 0..8 {
+            for bit in 0..8 {
+                if bytes[index].1 >> bit & 1 != 0 {
+                    let mut flipped = data.clone();
+                    flipped[index] ^= 1 << bit;
+                    unknown |= onewire::crc(&flipped) ^ crc;
+                }
+            }
+        }
+        bytes[8] = (crc, unknown);
+        bytes
+    }
+}
+
+/// A DS18B20 on the board, for a test to look at.
+pub struct Ds18b20 {
+    chip: State<Chip>,
+    rom: [u8; 8],
+}
+
+impl Ds18b20 {
+    /// The 64-bit ROM code, least significant byte first.
+    pub fn rom(&self) -> [u8; 8] {
+        self.rom
+    }
+
+    /// What the EEPROM holds.
+    pub fn eeprom(&self, sim: &mut Sim) -> Memory {
+        let now = sim.now();
+        sim.with_state(&self.chip, |chip| {
+            chip.settle_copy(now);
+            chip.eeprom
+        })
+    }
+}
+
+/// Put a DS18B20 on the bus on `dq`, which measures `temperature`, in °C.
+///
+/// # Panics
+///
+/// If the configuration register in `setup` does not have its reserved
+/// bits as figure 10 gives them.
+pub fn add(
+    sim: &mut Sim,
+    dq: NetId,
+    timing: Timing,
+    setup: Setup,
+    temperature: Quantity<f64>,
+) -> Ds18b20 {
+    let config = setup.eeprom.config;
+    assert_eq!(config & !CONFIG_RESOLUTION, CONFIG_FIXED, "{config:#04x} is no configuration");
+    let rom = onewire::rom(FAMILY, setup.serial);
+    let chip = sim.state(Chip {
+        reading: POWER_ON_READING,
+        th: setup.eeprom.th,
+        tl: setup.eeprom.tl,
+        config,
+        reserved: setup.reserved,
+        eeprom: setup.eeprom,
+        alarm: None,
+        conversion: None,
+        copy: None,
+    });
+    let mut bus = Target::new(sim, dq, rom, timing.bus, &LABELS);
+    let mut device = Device { cx: sim.cx(), chip: chip.clone(), temperature, timing };
+    sim.spawn(move |cx| async move {
+        loop {
+            let alarm = device.clone();
+            bus.select(move || alarm.alarm()).await;
+            if let Err(fault) = device.function(&mut bus).await {
+                cx.fault(fault);
+                bus.idle().await;
+            }
+        }
+    });
+    Ds18b20 { chip, rom }
+}
+
+/// The chip as its task sees it.
+#[derive(Clone)]
+struct Device {
+    cx: TaskCx,
+    chip: State<Chip>,
+    temperature: Quantity<f64>,
+    timing: Timing,
+}
+
+const BUSY: Fault = Fault::Undefined { what: "a DS18B20 command while it converts or copies" };
+
+impl Device {
+    /// Finish a conversion or a copy that is over by now.
+    fn settle(&mut self) -> Result<(), Fault> {
+        let now = self.cx.now();
+        self.chip.with(|chip| chip.settle_copy(now));
+        let Some((started, done)) = self.chip.get(|chip| chip.conversion) else { return Ok(()) };
+        if now < done {
+            return Ok(());
+        }
+        let celsius = self.temperature.during(started, done);
+        let (undefined, th, tl) = self.chip.get(|chip| (chip.undefined_bits(), chip.th, chip.tl));
+        let mut codes = Vec::new();
+        for celsius in celsius {
+            if !(-55.0..=125.0).contains(&celsius) {
+                return Err(Fault::Undefined {
+                    what: "a DS18B20 temperature outside its operating range",
+                });
+            }
+            // In steps of the resolution, which within the operating
+            // range fit an i16 exactly.
+            let steps = celsius * 16.0 / f64::from(1u16 << undefined);
+            for step in [steps.floor(), steps.ceil()] {
+                codes.push((step as i16) << undefined);
+            }
+        }
+        let first = codes[0] as u16;
+        let unknown = codes
+            .iter()
+            .fold((1 << undefined) - 1, |unknown, &code| unknown | (code as u16 ^ first));
+        // Operation—Alarm Signaling: bits 11 to 4 are compared with TH and
+        // TL, as two's complement.
+        let alarms: Vec<bool> = codes
+            .iter()
+            .map(|&code| {
+                let whole = (code >> 4) as i8;
+                whole <= tl as i8 || whole >= th as i8
+            })
+            .collect();
+        let alarm = alarms.iter().all(|&alarm| alarm == alarms[0]).then_some(alarms[0]);
+        self.chip.with(|chip| {
+            chip.reading = Reading { value: first, unknown };
+            chip.alarm = alarm;
+            chip.conversion = None;
+        });
+        Ok(())
+    }
+
+    /// Whether the chip answers Alarm Search.
+    fn alarm(&self) -> bool {
+        let mut device = self.clone();
+        if let Err(fault) = device.settle() {
+            self.cx.fault(fault);
+            return false;
+        }
+        match self.chip.get(|chip| chip.alarm) {
+            Some(alarm) => alarm,
+            None => {
+                self.cx.fault(Fault::Undefined {
+                    what: "the DS18B20's alarm flag, before a conversion has set it either way",
+                });
+                false
+            }
+        }
+    }
+
+    /// A function command and what follows it, up to the reset after it.
+    async fn function(&mut self, bus: &mut Target) -> Result<(), Fault> {
+        let Ok(command) = bus.receive().await else { return Ok(()) };
+        self.settle()?;
+        let now = self.cx.now();
+        let busy = self.chip.get(|chip| chip.busy(now));
+        let over = Fault::Undefined { what: "a slot after a DS18B20 function command was over" };
+        match command {
+            CONVERT_T if busy => return Err(BUSY),
+            CONVERT_T => {
+                let shift = self.chip.get(Chip::undefined_bits);
+                let done = now + Time::from_ps(self.timing.conversion.as_ps() >> shift);
+                self.chip.with(|chip| chip.conversion = Some((now, done)));
+                while bus.send_done(done).await.is_ok() {}
+                return Ok(());
+            }
+            READ_SCRATCHPAD => {
+                for (value, unknown) in self.chip.get(Chip::scratchpad) {
+                    if bus.transmit(value, unknown).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+            WRITE_SCRATCHPAD if busy => return Err(BUSY),
+            WRITE_SCRATCHPAD => {
+                let mut bytes = [0; 3];
+                for byte in &mut bytes {
+                    *byte = bus.receive().await.map_err(|Reset| Fault::Undefined {
+                        what: "a reset before DS18B20 Write Scratchpad had its three bytes",
+                    })?;
+                }
+                let [th, tl, config] = bytes;
+                // Figure 10: the reserved bits cannot be overwritten.
+                let config = config & CONFIG_RESOLUTION | CONFIG_FIXED;
+                self.chip.with(|chip| (chip.th, chip.tl, chip.config) = (th, tl, config));
+            }
+            COPY_SCRATCHPAD if busy => return Err(BUSY),
+            COPY_SCRATCHPAD => {
+                let done = now + self.timing.copy;
+                self.chip.with(|chip| {
+                    let memory = Memory { th: chip.th, tl: chip.tl, config: chip.config };
+                    chip.copy = Some((memory, done));
+                });
+                while bus.send_done(done).await.is_ok() {}
+                return Ok(());
+            }
+            RECALL_E2 if busy => return Err(BUSY),
+            RECALL_E2 => {
+                self.chip.with(|chip| {
+                    (chip.th, chip.tl, chip.config) =
+                        (chip.eeprom.th, chip.eeprom.tl, chip.eeprom.config);
+                });
+                bus.expect_reset(Fault::Undefined {
+                    what: "a read slot after DS18B20 Recall E2, which takes a time the data \
+                           sheet does not give",
+                })
+                .await;
+                return Ok(());
+            }
+            // Powered on VDD.
+            READ_POWER_SUPPLY => {
+                if bus.send_bit(true).await.is_err() {
+                    return Ok(());
+                }
+            }
+            _ => {
+                return Err(Fault::Undefined {
+                    what: "a function command the DS18B20 does not have",
+                });
+            }
+        }
+        bus.expect_reset(over).await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

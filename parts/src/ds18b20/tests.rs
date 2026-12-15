@@ -1,0 +1,508 @@
+//! Tests of the DS18B20.
+//!
+//! They cite Maxim's DS18B20 data sheet, 19-7487 rev 6, by its section
+//! headings.
+
+use microsim_core::Fault;
+use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
+
+use super::{Ds18b20, Memory, Setup, Timing, add};
+use crate::onewire::testing::{Controller, search};
+use crate::onewire::{self, crc};
+
+const READ_ROM: u8 = 0x33;
+const MATCH_ROM: u8 = 0x55;
+const SKIP_ROM: u8 = 0xCC;
+const ALARM_SEARCH: u8 = 0xEC;
+const CONVERT_T: u8 = 0x44;
+const READ_SCRATCHPAD: u8 = 0xBE;
+const WRITE_SCRATCHPAD: u8 = 0x4E;
+const COPY_SCRATCHPAD: u8 = 0x48;
+const RECALL_E2: u8 = 0xB8;
+const READ_POWER_SUPPLY: u8 = 0xB4;
+
+/// The configuration register at 12 bits and at 9 bits (figure 10).
+const BITS_12: u8 = 0x7F;
+const BITS_9: u8 = 0x1F;
+
+const SETUP: Setup = Setup {
+    serial: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
+    eeprom: Memory { th: 0x4B, tl: 0x46, config: BITS_12 },
+    reserved: 0x0C,
+};
+
+struct Bench {
+    controller: Controller,
+    dq: NetId,
+    chip: Ds18b20,
+    temperature: Quantity<f64>,
+}
+
+/// One DS18B20 with `setup`, at 25 °C from the start.
+fn bench(sim: &mut Sim, setup: Setup) -> Bench {
+    let dq = sim.add_net("DQ");
+    let controller = Controller::on(sim, dq);
+    let temperature = Quantity::new(sim, 25.0);
+    let chip = add(sim, dq, Timing::LONGEST, setup, temperature.clone());
+    Bench { controller, dq, chip, temperature }
+}
+
+/// A reset, Skip ROM and a function command.
+async fn command(controller: Controller, command: u8) {
+    assert_eq!(controller.reset().await, Level::Low, "the chip answers the reset");
+    controller.write(SKIP_ROM).await;
+    controller.write(command).await;
+}
+
+/// Read Scratchpad, as the levels of its 72 bits, least significant first.
+async fn scratchpad_levels(controller: Controller) -> Vec<Level> {
+    command(controller, READ_SCRATCHPAD).await;
+    let mut levels = Vec::new();
+    for _ in 0..72 {
+        levels.push(controller.read_bit().await);
+    }
+    levels
+}
+
+/// Read Scratchpad, as its nine bytes.
+async fn scratchpad(controller: Controller) -> [u8; 9] {
+    command(controller, READ_SCRATCHPAD).await;
+    let mut bytes = [0; 9];
+    for byte in &mut bytes {
+        *byte = controller.read().await;
+    }
+    bytes
+}
+
+/// Convert T, then wait until `at` without slots.
+async fn convert(controller: Controller, at: Time) {
+    command(controller, CONVERT_T).await;
+    controller.cx.until(at).await;
+}
+
+fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>, until: Time) -> T {
+    assert_eq!(sim.run_until(until), Ok(Stop::Deadline));
+    sim.take_result(task).expect("the bench is done")
+}
+
+/// The levels of the bits of `bytes`, least significant first, with those
+/// set in `unknown` unknown.
+fn levels(bytes: &[u8], unknown: &[u8]) -> Vec<Level> {
+    let mut levels = Vec::new();
+    for (&byte, &unknown) in bytes.iter().zip(unknown) {
+        for bit in 0..8 {
+            levels.push(match (unknown >> bit & 1, byte >> bit & 1) {
+                (1, _) => Level::Unknown,
+                (_, 1) => Level::High,
+                _ => Level::Low,
+            });
+        }
+    }
+    levels
+}
+
+const fn ms(ms: u64) -> Time {
+    Time::from_ms(ms)
+}
+
+/// Read ROM sends family code 28h, the serial number and their CRC.
+///
+/// 64-Bit Lasered ROM Code and figure 8.
+#[test]
+fn the_rom_code_has_family_code_28h_and_its_crc() {
+    let mut sim = Sim::new();
+    let Bench { controller, chip, .. } = bench(&mut sim, SETUP);
+    let task = sim.spawn(move |_| async move {
+        controller.reset().await;
+        controller.write(READ_ROM).await;
+        let mut code = [0; 8];
+        for byte in &mut code {
+            *byte = controller.read().await;
+        }
+        code
+    });
+    let code = finish(&mut sim, &task, ms(10));
+    assert_eq!(code, chip.rom());
+    assert_eq!(code[..7], [0x28, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+    assert_eq!(code[7], crc(&code[..7]));
+}
+
+/// The scratchpad powers up as figure 9 gives it.
+///
+/// The temperature register is +85 °C (table 1), TH, TL and the
+/// configuration register come from the EEPROM, byte 5 is FFh, byte 7 10h,
+/// and byte 8 the CRC of the others (CRC Generation). Byte 6 is reserved,
+/// and the test gives it.
+#[test]
+fn the_scratchpad_powers_up_as_figure_9_gives_it() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    let task = sim.spawn(move |_| scratchpad(controller));
+    let bytes = finish(&mut sim, &task, ms(10));
+    assert_eq!(bytes[..8], [0x50, 0x05, 0x4B, 0x46, 0x7F, 0xFF, 0x0C, 0x10]);
+    assert_eq!(bytes[8], crc(&bytes[..8]));
+}
+
+/// The temperature register holds twelve bits in two's complement.
+///
+/// Figure 4 and table 1, at 12-bit resolution.
+#[test]
+fn the_temperature_register_holds_table_1s_codes() {
+    let cases =
+        [(125.0, 0x07D0), (25.0625, 0x0191), (-10.125, 0xFF5E), (-0.5, 0xFFF8), (-55.0, 0xFC90)];
+    for (celsius, code) in cases {
+        let mut sim = Sim::new();
+        let Bench { controller, temperature, .. } = bench(&mut sim, SETUP);
+        temperature.set(&mut sim, Time::from_ns(1), celsius);
+        let task = sim.spawn(move |_| async move {
+            convert(controller, ms(800)).await;
+            scratchpad(controller).await
+        });
+        let bytes = finish(&mut sim, &task, ms(900));
+        assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), code, "{celsius} °C");
+        assert_eq!(bytes[8], crc(&bytes[..8]));
+    }
+}
+
+/// Read slots after Convert T give 0 until tCONV is over, then 1.
+///
+/// Convert T [44h]: "the DS18B20 will respond by transmitting a 0 while the
+/// temperature conversion is in progress and a 1 when the conversion is
+/// done". Table 2: tCONV at 12 bits is 750 ms at most, which the model
+/// takes.
+#[test]
+fn convert_t_reads_0_until_tconv_is_over_then_1() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    let task = sim.spawn(move |cx| async move {
+        command(controller, CONVERT_T).await;
+        let started = cx.now();
+        cx.until(started + ms(749)).await;
+        let before = controller.read_bit().await;
+        cx.until(started + ms(751)).await;
+        (before, controller.read_bit().await)
+    });
+    assert_eq!(finish(&mut sim, &task, ms(800)), (Level::Low, Level::High));
+}
+
+/// At 9 bits a conversion takes tCONV/8, and bits 2 to 0 are undefined.
+///
+/// Table 2 and Operation—Measuring Temperature: "for 9-bit resolution
+/// bits 2, 1, and 0 are undefined". The CRC bits they reach are unknown
+/// too.
+#[test]
+fn at_9_bits_conversion_takes_tconv_over_8_and_bits_2_to_0_are_unknown() {
+    let mut sim = Sim::new();
+    let Bench { controller, temperature, .. } =
+        bench(&mut sim, Setup { eeprom: Memory { config: BITS_9, ..SETUP.eeprom }, ..SETUP });
+    temperature.set(&mut sim, Time::from_ns(1), 25.5);
+    let task = sim.spawn(move |cx| async move {
+        command(controller, CONVERT_T).await;
+        let started = cx.now();
+        cx.until(started + Time::from_us(93_700)).await;
+        let before = controller.read_bit().await;
+        cx.until(started + Time::from_us(93_800)).await;
+        let after = controller.read_bit().await;
+        (before, after, scratchpad_levels(controller).await)
+    });
+    let (before, after, read) = finish(&mut sim, &task, ms(200));
+    assert_eq!((before, after), (Level::Low, Level::High));
+    assert_eq!(read[..16], levels(&[0x98, 0x01], &[0x07, 0x00]));
+    assert!(read[64..].contains(&Level::Unknown), "the CRC depends on bits 2 to 0");
+}
+
+/// A temperature between steps reads with the bits that differ unknown.
+///
+/// Operation—Measuring Temperature gives the resolution, 0.0625 °C at 12
+/// bits, but not which way the chip rounds.
+#[test]
+fn a_temperature_between_steps_reads_with_the_differing_bits_unknown() {
+    let mut sim = Sim::new();
+    let Bench { controller, temperature, .. } = bench(&mut sim, SETUP);
+    temperature.set(&mut sim, Time::from_ns(1), 25.03);
+    let task = sim.spawn(move |_| async move {
+        convert(controller, ms(800)).await;
+        scratchpad_levels(controller).await
+    });
+    let read = finish(&mut sim, &task, ms(900));
+    assert_eq!(read[..16], levels(&[0x90, 0x01], &[0x01, 0x00]));
+}
+
+/// A temperature that changes during a conversion reads with the bits
+/// that differ unknown.
+///
+/// The data sheet does not say when in tCONV the chip measures.
+#[test]
+fn a_temperature_that_changes_during_a_conversion_reads_as_unknown_bits() {
+    let mut sim = Sim::new();
+    let Bench { controller, temperature, .. } = bench(&mut sim, SETUP);
+    temperature.set(&mut sim, ms(300), 26.0);
+    let task = sim.spawn(move |_| async move {
+        convert(controller, ms(800)).await;
+        scratchpad_levels(controller).await
+    });
+    let read = finish(&mut sim, &task, ms(900));
+    // 25 °C is 0190h and 26 °C 01A0h.
+    assert_eq!(read[..16], levels(&[0x90, 0x01], &[0x30, 0x00]));
+}
+
+/// Write Scratchpad writes TH, TL and the configuration register.
+///
+/// Write Scratchpad [4Eh] and figure 10: bit 7 and bits 4 to 0 of the
+/// configuration register "cannot be overwritten".
+#[test]
+fn write_scratchpad_writes_th_tl_and_the_resolution_bits() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    let task = sim.spawn(move |_| async move {
+        command(controller, WRITE_SCRATCHPAD).await;
+        for byte in [0x20, 0xF0, 0xC0] {
+            controller.write(byte).await;
+        }
+        scratchpad(controller).await
+    });
+    let bytes = finish(&mut sim, &task, ms(20));
+    assert_eq!(bytes[2..5], [0x20, 0xF0, 0x5F]);
+}
+
+/// Copy Scratchpad writes the EEPROM once tWR is over.
+///
+/// Copy Scratchpad [48h], figure 14 and NV Write Cycle Time: tWR is 10 ms
+/// at most, which the model takes, and read slots give 0 while the copy
+/// runs and 1 after.
+#[test]
+fn copy_scratchpad_writes_the_eeprom_after_twr() {
+    let mut sim = Sim::new();
+    let Bench { controller, chip, .. } = bench(&mut sim, SETUP);
+    let task = sim.spawn(move |cx| async move {
+        command(controller, WRITE_SCRATCHPAD).await;
+        for byte in [0x20, 0xF0, BITS_9] {
+            controller.write(byte).await;
+        }
+        command(controller, COPY_SCRATCHPAD).await;
+        let started = cx.now();
+        cx.until(started + Time::from_us(9_900)).await;
+        let before = controller.read_bit().await;
+        cx.until(started + Time::from_us(10_100)).await;
+        (before, controller.read_bit().await)
+    });
+    assert_eq!(finish(&mut sim, &task, ms(20)), (Level::Low, Level::High));
+    assert_eq!(chip.eeprom(&mut sim), Memory { th: 0x20, tl: 0xF0, config: BITS_9 });
+}
+
+/// Recall E2 puts the EEPROM's TH, TL and configuration in the scratchpad.
+///
+/// Recall E2 [B8h].
+#[test]
+fn recall_e2_puts_the_eeprom_back_in_the_scratchpad() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    let task = sim.spawn(move |_| async move {
+        command(controller, WRITE_SCRATCHPAD).await;
+        for byte in [0x20, 0xF0, BITS_9] {
+            controller.write(byte).await;
+        }
+        command(controller, RECALL_E2).await;
+        scratchpad(controller).await
+    });
+    assert_eq!(finish(&mut sim, &task, ms(20))[2..5], [0x4B, 0x46, BITS_12]);
+}
+
+/// A read slot after Recall E2 is undefined.
+///
+/// Recall E2 [B8h]: read slots give 0 "while the recall is in progress",
+/// for a time the data sheet does not give.
+#[test]
+fn a_read_slot_after_recall_e2_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    sim.spawn(move |_| async move {
+        command(controller, RECALL_E2).await;
+        controller.read_bit().await;
+    });
+    let what = "a read slot after DS18B20 Recall E2, which takes a time the data sheet does \
+                not give";
+    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+}
+
+/// Read Power Supply sends a 1 from a chip powered on VDD.
+///
+/// Read Power Supply [B4h]: "externally powered DS18B20s will let the bus
+/// remain high".
+#[test]
+fn read_power_supply_sends_1_on_vdd() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    let task = sim.spawn(move |_| async move {
+        command(controller, READ_POWER_SUPPLY).await;
+        controller.read_bit().await
+    });
+    assert_eq!(finish(&mut sim, &task, ms(10)), Level::High);
+}
+
+/// Alarm Search finds the chips whose last conversion was at most TL or at
+/// least TH.
+///
+/// Operation—Alarm Signaling: bits 11 to 4 of the temperature are compared
+/// with TH and TL, and the alarm holds if "lower than or equal to TL or
+/// higher than or equal to TH".
+#[test]
+fn alarm_search_finds_the_chips_at_or_beyond_th_or_tl() {
+    let mut sim = Sim::new();
+    let dq = sim.add_net("DQ");
+    let controller = Controller::on(&mut sim, dq);
+    let chips: Vec<_> = [(1, 20.0), (2, 30.9), (3, 31.0), (4, 10.0), (5, 9.5)]
+        .into_iter()
+        .map(|(serial, celsius)| {
+            let setup = Setup {
+                serial: [serial, 0, 0, 0, 0, 0],
+                eeprom: Memory { th: 31, tl: 10, config: BITS_12 },
+                ..SETUP
+            };
+            let temperature = Quantity::new(&sim, celsius);
+            add(&mut sim, dq, Timing::LONGEST, setup, temperature).rom()
+        })
+        .collect();
+    let task = sim.spawn(move |_| async move {
+        convert(controller, ms(800)).await;
+        search(controller, ALARM_SEARCH).await
+    });
+    let mut found = finish(&mut sim, &task, ms(900));
+    found.sort_unstable();
+    assert_eq!(found, [chips[2], chips[3], chips[4]]);
+}
+
+/// Alarm Search before the first conversion is undefined.
+///
+/// The data sheet gives the alarm flag no power-up value.
+#[test]
+fn alarm_search_before_a_conversion_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    sim.spawn(move |_| search(controller, ALARM_SEARCH));
+    let what = "the DS18B20's alarm flag, before a conversion has set it either way";
+    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+}
+
+/// Match ROM picks one of several chips that convert together.
+///
+/// Skip ROM [CCh]: Skip ROM and Convert T make all DS18B20s convert at
+/// once. Match Rom [55h] then reads one.
+#[test]
+fn chips_convert_together_and_match_rom_reads_one() {
+    let mut sim = Sim::new();
+    let Bench { controller, dq, .. } = bench(&mut sim, SETUP);
+    let other = Setup { serial: [9, 9, 9, 9, 9, 9], ..SETUP };
+    let temperature = Quantity::new(&sim, -10.125);
+    let rom = add(&mut sim, dq, Timing::LONGEST, other, temperature).rom();
+    let task = sim.spawn(move |_| async move {
+        convert(controller, ms(800)).await;
+        controller.reset().await;
+        controller.write(MATCH_ROM).await;
+        for byte in rom {
+            controller.write(byte).await;
+        }
+        controller.write(READ_SCRATCHPAD).await;
+        [controller.read().await, controller.read().await]
+    });
+    assert_eq!(finish(&mut sim, &task, ms(900)), [0x5E, 0xFF]);
+}
+
+/// A reset before Write Scratchpad has its three bytes is undefined.
+///
+/// Write Scratchpad [4Eh]: "All three bytes MUST be written before the
+/// master issues a reset, or the data may be corrupted."
+#[test]
+fn a_reset_in_write_scratchpad_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    sim.spawn(move |_| async move {
+        command(controller, WRITE_SCRATCHPAD).await;
+        controller.write(0x20).await;
+        controller.reset().await;
+    });
+    let what = "a reset before DS18B20 Write Scratchpad had its three bytes";
+    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+}
+
+/// A tenth byte of Read Scratchpad is undefined.
+///
+/// Read Scratchpad [BEh]: the transfer "continues through the scratchpad
+/// until the 9th byte (byte 8 – CRC) is read". What follows, the data
+/// sheet does not say.
+#[test]
+fn a_slot_after_the_ninth_byte_of_read_scratchpad_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    sim.spawn(move |_| async move {
+        scratchpad(controller).await;
+        controller.read_bit().await;
+    });
+    let what = "a slot after a DS18B20 function command was over";
+    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+}
+
+/// Convert T while a conversion runs is undefined.
+///
+/// Figure 14 has a function command start only once the last is over.
+#[test]
+fn convert_t_while_a_conversion_runs_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    sim.spawn(move |_| async move {
+        command(controller, CONVERT_T).await;
+        command(controller, CONVERT_T).await;
+    });
+    let what = "a DS18B20 command while it converts or copies";
+    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+}
+
+/// A temperature outside the operating range is undefined.
+///
+/// Absolute Maximum Ratings: the operating range is -55 °C to +125 °C.
+#[test]
+fn a_temperature_outside_the_operating_range_is_undefined() {
+    let mut sim = Sim::new();
+    let Bench { controller, temperature, .. } = bench(&mut sim, SETUP);
+    temperature.set(&mut sim, Time::from_ns(1), 130.0);
+    sim.spawn(move |_| async move {
+        convert(controller, ms(800)).await;
+        scratchpad(controller).await;
+    });
+    let what = "a DS18B20 temperature outside its operating range";
+    assert_eq!(sim.run_until(ms(900)), Err(Fault::Undefined { what }));
+}
+
+/// A function command the chip does not have is undefined.
+///
+/// Table 3 lists six.
+#[test]
+fn an_unknown_function_command_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, SETUP).controller;
+    sim.spawn(move |_| command(controller, 0xAA));
+    let what = "a function command the DS18B20 does not have";
+    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+}
+
+/// The bus timing is checked with the DS18B20's names.
+///
+/// AC Electrical Characteristics: tRSTH is 480 µs at least.
+#[test]
+fn bus_findings_name_the_ds18b20() {
+    let mut sim = Sim::new();
+    sim.allow(microsim_core::FindingKind::PulseDuration);
+    let controller = bench(&mut sim, SETUP).controller;
+    let hasty = Controller {
+        slots: onewire::testing::Slots { reset_high: Time::from_us(400), ..controller.slots },
+        ..controller
+    };
+    let task = sim.spawn(move |_| async move {
+        hasty.reset().await;
+        hasty.write(SKIP_ROM).await;
+    });
+    finish(&mut sim, &task, ms(10));
+    let by: Vec<_> = sim.findings().iter().map(|finding| finding.by).collect();
+    assert_eq!(by, ["DS18B20 tRSTH, reset to the first slot"]);
+}

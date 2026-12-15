@@ -16,10 +16,13 @@
 //! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx256`]: I²C EEPROM |
 //! | `io`     | [`mcp23017`]: I²C I/O expander                 |
 //! | `rtc`    | [`ds3231`]: I²C real-time clock                |
+//! | `sensor` | [`ds18b20`]: 1-Wire thermometer                |
 //!
 //! Parts on a bus share its protocol: [`i2c`] for I²C and [`onewire`] for
 //! 1-Wire.
 
+#[cfg(feature = "sensor")]
+pub mod ds18b20;
 #[cfg(feature = "rtc")]
 pub mod ds3231;
 #[cfg(feature = "memory")]
