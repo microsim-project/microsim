@@ -130,15 +130,19 @@ base = 0x4002_4000
 size = 0x1000
 checked = true
 
+# Section 2.2.2 gives PLL_SYS_BASE, and section 2.1.2 the 4 kB.
 [peripheral.PLL_SYS]
 kind = "pll"
 base = 0x4002_8000
 size = 0x1000
+checked = true
 
+# Section 2.2.2 gives PLL_USB_BASE, and section 2.1.2 the 4 kB.
 [peripheral.PLL_USB]
 kind = "pll"
 base = 0x4002_C000
 size = 0x1000
+checked = true
 
 [peripheral.BUSCTRL]
 kind = "busctrl"

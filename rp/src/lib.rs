@@ -9,6 +9,7 @@ mod io_qspi;
 mod pad;
 mod pads_bank0;
 mod pads_qspi;
+mod pll;
 mod psm;
 mod resets;
 mod rosc;
@@ -40,8 +41,6 @@ struct Shared {
     qspi: [pad::Pad; 6],
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
-    /// The frequency of the board's crystal, in hertz, if it has one.
-    crystal_hz: Option<u64>,
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -74,8 +73,7 @@ impl Shared {
         Shared {
             held: resets::ALL,
             qspi: std::array::from_fn(|_| pads.next().expect("six")),
-            clocks: clocks::Tree::new(rosc_hz),
-            crystal_hz,
+            clocks: clocks::Tree::new(rosc_hz, crystal_hz),
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),
@@ -107,6 +105,28 @@ mod tests {
     /// An RP2040 with [`rom`] as its boot ROM.
     pub(crate) fn chip() -> Standalone {
         crate::rp2040::standalone(crate::rp2040::Config::new(&rom())).unwrap()
+    }
+
+    /// An RP2040 on a board with a 12 MHz crystal, as "the Hardware
+    /// design with RP2040 uses" (datasheet section 2.16.1). Its ROM runs
+    /// a loop of two instructions, so that time passes.
+    pub(crate) fn chip_with_crystal() -> Standalone {
+        // nop, and a branch back to it.
+        let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+        crate::rp2040::standalone(crate::rp2040::Config::new(&rom).crystal(12_000_000)).unwrap()
+    }
+
+    /// [`chip_with_crystal`] with its crystal oscillator stable, after a
+    /// start-up delay of 256 periods, and the PLLs out of reset.
+    pub(crate) fn chip_with_xosc() -> Standalone {
+        let mut chip = chip_with_crystal();
+        chip.write(0x4002_400C, Size::Word, 1).unwrap();
+        chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
+        let start = chip.now();
+        chip.run_to(start + microsim_core::sim::Time::from_us(22)).unwrap();
+        release(&mut chip, "PLL_SYS");
+        release(&mut chip, "PLL_USB");
+        chip
     }
 
     /// An RP2040 with [`rom`] as its boot ROM, on a board with a W25Q16JV

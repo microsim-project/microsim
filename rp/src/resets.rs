@@ -84,6 +84,8 @@ impl Block for Resets {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
             RESET => {
+                // A PLL in reset gives no clock.
+                cx.shared::<Shared>().clocks.without_plls(value).set(cx)?;
                 let shared = cx.shared_mut::<Shared>();
                 shared.hold(value & ALL);
                 // Pads that are now in reset act as after reset.
@@ -200,5 +202,34 @@ mod tests {
         );
         crate::tests::release(&mut chip, "SYSCFG");
         assert_eq!(chip.read(0x4000_4000, Size::Word), Ok(0));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f table 203: PLL_SYS is bit 12
+    /// of RESET. A PLL in reset is powered down, as its PWR resets to
+    /// (table 277), and its registers are as after reset when it comes
+    /// out. The clock that runs from it would stop.
+    #[test]
+    fn a_pll_in_reset_is_off_and_one_that_the_system_clock_runs_from_cannot_be_reset() {
+        let mut chip = crate::tests::chip_with_xosc();
+        // 12 MHz * 125 / 6 / 2 is 125 MHz.
+        chip.write(0x4002_8008, Size::Word, 125).unwrap();
+        chip.write(0x4002_800C, Size::Word, 6 << 16 | 2 << 12).unwrap();
+        chip.write(0x4002_8004, Size::Word, 0x04).unwrap();
+        chip.write(0x4000_803C, Size::Word, 1).unwrap();
+        let what = "clk_sys from a PLL that has no output";
+        assert_eq!(
+            chip.write(RESET + 0x2000, Size::Word, 1 << 12),
+            Err(Fault::UnmodelledIn { peripheral: "RESETS".into(), what })
+        );
+        chip.write(0x4000_803C, Size::Word, 0).unwrap();
+        chip.write(RESET + 0x2000, Size::Word, 1 << 12).unwrap();
+        chip.write(RESET + 0x3000, Size::Word, 1 << 12).unwrap();
+        // Not locked, and powered down.
+        assert_eq!(chip.read(0x4002_8000, Size::Word), Ok(1));
+        assert_eq!(chip.read(0x4002_8004, Size::Word), Ok(0x2D));
+        assert_eq!(
+            chip.write(0x4000_803C, Size::Word, 1),
+            Err(Fault::UnmodelledIn { peripheral: "CLOCKS".into(), what })
+        );
     }
 }

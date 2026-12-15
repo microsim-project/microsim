@@ -19,7 +19,7 @@
 //! the reset controller, the pad controls, the watchdog's scratch
 //! registers, the testbench manager's platform, the power-on state
 //! machine's reset of the SIO, the ring oscillator's range and divider,
-//! the start of the crystal oscillator,
+//! the start of the crystal oscillator, the PLLs,
 //! the generators of the reference and the system clock on the ring
 //! oscillator, and the clocks' wake enables and
 //! the NMI masks, both only as they are after reset. The pins
@@ -60,6 +60,7 @@ use crate::io_qspi::{self, IoQspi};
 use crate::pad;
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
+use crate::pll::{self, Pll};
 use crate::psm::{self, Psm};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
@@ -218,6 +219,13 @@ fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rule
     cx.builder.peripheral(name, range.0, range.1, bus::<B>(rules));
 }
 
+/// Add a PLL: the system PLL, or else the USB PLL.
+fn add_pll(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Pll::new(usize::from(name != "PLL_SYS"));
+    let pll = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, pll);
+}
+
 /// Add the pads of the QSPI bank, which follow the SSI's outputs.
 fn add_pads_qspi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let xip = cx.xip;
@@ -244,6 +252,7 @@ fn model(kind: &str) -> Option<Model> {
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
         "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
+        "pll" => model(pll::REGISTERS, add_pll),
         "psm" => model(psm::REGISTERS, add::<Psm>),
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),

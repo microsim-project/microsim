@@ -21,6 +21,7 @@ use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
+use crate::clocks::Pll;
 
 const CTRL: u32 = 0x000;
 const STATUS: u32 = 0x004;
@@ -58,8 +59,6 @@ pub(crate) struct Xosc {
     ctrl: Option<u32>,
     /// What the firmware wrote to STARTUP, if it has.
     startup: Option<u32>,
-    /// When the oscillator is stable, if it is enabled.
-    stable_at: Option<Time>,
 }
 
 impl Block for Xosc {
@@ -68,7 +67,7 @@ impl Block for Xosc {
             Refused::Unmodelled("a read of a register whose reset value is not defined");
         match offset {
             CTRL => self.ctrl.ok_or(undefined),
-            STATUS => Ok(match self.stable_at {
+            STATUS => Ok(match cx.shared::<Shared>().clocks.xosc_stable_at {
                 Some(at) if cx.clock.time_of_edge(cx.cycle) >= at => STABLE | ENABLED,
                 Some(_) => ENABLED,
                 None => 0,
@@ -80,26 +79,32 @@ impl Block for Xosc {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let unmodelled = |what| Err(Refused::Unmodelled(what));
+        let tree = cx.shared::<Shared>().clocks;
         match offset {
             CTRL if value & 0xFFF != RANGE_1_15MHZ => unmodelled("an invalid FREQ_RANGE"),
             CTRL if value & 0x00FF_F000 == DISABLE => {
-                (self.ctrl, self.stable_at) = (Some(value & 0x00FF_FFFF), None);
+                if tree.plls != [Pll::Off; 2] {
+                    return unmodelled("disabling the crystal oscillator while a PLL runs from it");
+                }
+                tree.with_xosc(None).set(cx)?;
+                self.ctrl = Some(value & 0x00FF_FFFF);
                 Ok(())
             }
             CTRL if value & 0x00FF_F000 != ENABLE => unmodelled("an invalid ENABLE"),
             CTRL => {
-                let Some(hz) = cx.shared::<Shared>().crystal_hz else {
+                let Some(hz) = tree.crystal_hz else {
                     return unmodelled("the crystal oscillator on a board without a crystal");
                 };
                 let Some(startup) = self.startup else {
                     return unmodelled("the start-up delay before STARTUP is written");
                 };
-                if self.stable_at.is_none() {
+                if tree.xosc_stable_at.is_none() {
                     let times = if startup & X4 != 0 { 4 } else { 1 };
                     let periods = u64::from(startup & DELAY) * 256 * times;
                     // At most 2^24 periods, so the product fits.
                     let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
-                    self.stable_at = Some(cx.clock.time_of_edge(cx.cycle) + delay);
+                    let stable_at = Some(cx.clock.time_of_edge(cx.cycle) + delay);
+                    tree.with_xosc(stable_at).set(cx)?;
                 }
                 self.ctrl = Some(value & 0x00FF_FFFF);
                 Ok(())
@@ -107,7 +112,7 @@ impl Block for Xosc {
             // The one bit a write could change is BADWRITE, which is
             // never set.
             STATUS => Ok(()),
-            STARTUP if self.stable_at.is_some() => {
+            STARTUP if tree.xosc_stable_at.is_some() => {
                 unmodelled("a change of the start-up delay while the oscillator is enabled")
             }
             STARTUP => {
@@ -150,13 +155,8 @@ mod tests {
         Fault::UnmodelledIn { peripheral: "XOSC".into(), what }
     }
 
-    /// An RP2040 on a board with a 12 MHz crystal, as "the Hardware
-    /// design with RP2040 uses" (section 2.16.1). Its ROM runs a loop of
-    /// two instructions, so that time passes.
     fn chip() -> Standalone {
-        // nop, and a branch back to it.
-        let rom = crate::tests::rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        standalone(Config::new(&rom).crystal(12_000_000)).unwrap()
+        crate::tests::chip_with_crystal()
     }
 
     /// RP2040-datasheet build 4c5ccacb2c2f section 2.16.2: "The XOSC is
@@ -220,6 +220,31 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
         assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.18.1: "On both PLLs,
+    /// the FREF (reference) input is connected to the crystal
+    /// oscillator's XI input". Table 260: a clock that runs from the
+    /// oscillator stops with it, and "DISABLE may lock-up the chip".
+    /// Table 221: 2 in SRC of CLK_REF_CTRL, at offset 0x30 of CLOCKS, is
+    /// xosc_clksrc.
+    #[test]
+    fn disabling_the_oscillator_under_a_pll_or_a_clock_is_not_modelled() {
+        let mut chip = crate::tests::chip_with_xosc();
+        chip.write(0x4000_8030, Size::Word, 2).unwrap();
+        assert_eq!(
+            chip.write(CTRL, Size::Word, DISABLE),
+            Err(unmodelled("a clock from a crystal oscillator that is not stable"))
+        );
+        chip.write(0x4000_8030, Size::Word, 0).unwrap();
+        // The system PLL, with a feedback divider of 125, locks.
+        chip.write(0x4002_8008, Size::Word, 125).unwrap();
+        chip.write(0x4002_8004, Size::Word, 0x0C).unwrap();
+        assert_eq!(
+            chip.write(CTRL, Size::Word, DISABLE),
+            Err(unmodelled("disabling the crystal oscillator while a PLL runs from it"))
+        );
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
     }
 
     /// The crystal is on the board, between XIN and XOUT. Without one the

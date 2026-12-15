@@ -1,8 +1,9 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From PLL_SYS, and PLL_USB is the same. Nothing is checked.
+# From PLL_SYS, and PLL_USB is the same. Checked against the RP2040 datasheet,
+# build 4c5ccacb2c2f, tables 275 to 279. Reserved bits have no reset value.
 
 [register]
-CS = { offset = 0x00, reset = 0x0000_0001 }
-PWR = { offset = 0x04, reset = 0x0000_002D }
-FBDIV_INT = { offset = 0x08, reset = 0x0000_0000 }
-PRIM = { offset = 0x0C, reset = 0x0007_7000 }
+CS = { offset = 0x00, reset = "0b0XXX_XXXX_XXXX_XXXX_XXXX_XXX0_XX00_0001", checked = true }
+PWR = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX1X_11X1", checked = true }
+FBDIV_INT = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_0000_0000_0000", checked = true }
+PRIM = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_X111_X111_XXXX_XXXX_XXXX", checked = true }
