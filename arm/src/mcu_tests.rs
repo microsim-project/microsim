@@ -2,33 +2,57 @@
 //! register that drives a net, and an async timer that raises IRQ 0.
 //! The clock runs at 1 MHz, so a cycle is a microsecond.
 
+use microsim_asm::thumb_asm;
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_loader::Segment;
+use microsim_loader::{EM_ARM, Segment, parse_elf};
 
+use crate::exception_tests::label;
 use crate::mcu::{Builder, Standalone};
-use crate::scs::exception::{IRQ0, SYSTICK};
 use crate::{Config, Size};
 
 const FLASH: u32 = 0x0800_0000;
 const RAM: u32 = 0x2000_0000;
-const MAIN: u32 = FLASH + 0x100;
-const HANDLERS: u32 = FLASH + 0x200;
 const LED: u32 = 0x4000_0000;
 const TIMER: u32 = 0x4000_1000;
 const CLOCK: u32 = 0x4000_2000;
 
-const B_SELF: u16 = 0xE7FE;
-const NOP: u16 = 0xBF00;
-const WFI: u16 = 0xBF30;
-const BX_LR: u16 = 0x4770;
-/// STR r1, [r0]
-const STR_R1_R0: u16 = 0x6001;
-/// STR r3, [r2]
-const STR_R3_R2: u16 = 0x6013;
+/// A program that spins in `B .`.
+const B_SELF: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        b .
+    "
+);
+
+/// SysTick, started by the stores, toggles the LED in r4 from its handler
+/// while `main` sleeps in WFI.
+const SYSTICK_TOGGLES_THE_LED: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .org 4 * 15 // SysTick
+        .word toggle
+        .org 0x100
+        .thumb_func
+    main:
+        str r3, [r2]
+        str r1, [r0]
+    sleep:
+        wfi
+        b sleep
+        .thumb_func
+    toggle:
+        movs r6, #1
+        eors r5, r6
+        str r5, [r4]
+        bx lr
+    "
+);
 
 struct Led {
     driver: DriverId,
@@ -109,28 +133,9 @@ async fn count(cx: Cx<TimerRegs>) {
     }
 }
 
-/// A chip with the LED and the timer, `main` at [`MAIN`], and handlers for
-/// the given exceptions. Returns it, the LED's net and the handler
-/// addresses.
-fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32>) {
-    let mut image = vec![0xFFu8; 0x400];
-    let mut put = |addr: u32, bytes: &[u8]| {
-        let at = (addr - FLASH) as usize;
-        image[at..at + bytes.len()].copy_from_slice(bytes);
-    };
-    let halfwords = |code: &[u16]| code.iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>();
-    put(FLASH, &(RAM + 0x1000).to_le_bytes());
-    put(FLASH + 4, &(MAIN | 1).to_le_bytes());
-    put(MAIN, &halfwords(main));
-    let mut addresses = vec![];
-    let mut at = HANDLERS;
-    for &(number, code) in handlers {
-        put(FLASH + 4 * number, &(at | 1).to_le_bytes());
-        put(at, &halfwords(code));
-        addresses.push(at);
-        at += (2 * code.len() as u32).next_multiple_of(4);
-    }
-
+/// A chip with the LED and the timer, and a program from `thumb_asm!` in
+/// its flash, reset. Returns it and the LED's net.
+fn chip(elf: &[u8]) -> (Standalone, NetId) {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
@@ -145,9 +150,9 @@ fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32
     builder.pin("LED", net);
     let id = builder.add_to(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id };
-    mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let net = mcu.pin("LED").unwrap();
-    (mcu, net, addresses)
+    (mcu, net)
 }
 
 fn us(us: u64) -> Time {
@@ -156,7 +161,15 @@ fn us(us: u64) -> Time {
 
 #[test]
 fn a_peripheral_write_takes_effect_at_the_end_of_its_cycle() {
-    let (mut mcu, led, _) = chip(&[STR_R1_R0, B_SELF], &[]);
+    let (mut mcu, led) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r1, [r0]
+            b .
+        "
+    ));
     (mcu.cpu.r[0], mcu.cpu.r[1]) = (LED, 1);
     mcu.step().unwrap();
     // STR takes cycles 0 and 1; its access is in cycle 1 and takes effect
@@ -166,7 +179,7 @@ fn a_peripheral_write_takes_effect_at_the_end_of_its_cycle() {
 
 #[test]
 fn a_loop_that_changes_nothing_ends_the_run() {
-    let (mut mcu, _, _) = chip(&[B_SELF], &[]);
+    let (mut mcu, _) = chip(B_SELF);
     assert_eq!(mcu.run(1_000_000), Ok(Stop::Halted));
 }
 
@@ -175,10 +188,7 @@ fn a_loop_that_changes_nothing_ends_the_run() {
 /// SysTick.
 #[test]
 fn systick_wakes_a_sleeping_chip() {
-    // MOVS r6, #1; EORS r5, r6; STR r5, [r4]; BX LR
-    let toggle = [0x2601, 0x4075, 0x6025, BX_LR];
-    // WFI; B back to the WFI
-    let (mut mcu, led, _) = chip(&[STR_R3_R2, STR_R1_R0, 0xBF30, 0xE7FD], &[(SYSTICK, &toggle)]);
+    let (mut mcu, led) = chip(SYSTICK_TOGGLES_THE_LED);
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) =
         (0xE000_E010, 0b111, 0xE000_E014, 999);
     mcu.cpu.r[4] = LED;
@@ -195,9 +205,7 @@ fn systick_wakes_a_sleeping_chip() {
 /// the simulation around it cannot go back. SysTick counts from the reset.
 #[test]
 fn reloading_firmware_keeps_the_time() {
-    // MOVS r6, #1; EORS r5, r6; STR r5, [r4]; BX LR
-    let toggle = [0x2601, 0x4075, 0x6025, BX_LR];
-    let (mut mcu, led, _) = chip(&[STR_R3_R2, STR_R1_R0, WFI, 0xE7FD], &[(SYSTICK, &toggle)]);
+    let (mut mcu, led) = chip(SYSTICK_TOGGLES_THE_LED);
     let start = |mcu: &mut Standalone| {
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3], mcu.cpu.r[4]) =
             (0xE000_E010, 0b111, 0xE000_E014, 999, LED);
@@ -209,7 +217,8 @@ fn reloading_firmware_keeps_the_time() {
 
     let image = mcu.mem.region("flash").unwrap().to_vec();
     mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
-    assert_eq!((mcu.cpu.pc, mcu.cycles()), (MAIN, reloaded));
+    let main = label(SYSTICK_TOGGLES_THE_LED, "main");
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (main, reloaded));
     start(&mut mcu);
     assert_eq!(mcu.run(2_500), Ok(Stop::Deadline));
     // As in `systick_wakes_a_sleeping_chip`, counting from the reload.
@@ -222,9 +231,25 @@ fn reloading_firmware_keeps_the_time() {
 /// blocked, and the simulation wakes it when the request appears.
 #[test]
 fn a_peripheral_interrupt_reaches_a_spinning_core() {
-    // STR r6, [r0] (clear the request); MOVS r7, #1; BX LR
-    let handler = [0x6006, 0x2701, BX_LR];
-    let (mut mcu, _, h) = chip(&[STR_R3_R2, STR_R1_R0, B_SELF], &[(IRQ0, &handler)]);
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .org 4 * 16 // IRQ 0
+            .word handler
+            .org 0x100
+            .thumb_func
+        main:
+            str r3, [r2]
+            str r1, [r0]
+            b .
+            .thumb_func
+        handler:
+            str r6, [r0] // clear the request
+            movs r7, #1
+            bx lr
+        "
+    );
+    let (mut mcu, _) = chip(elf);
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (TIMER, 1, 0xE000_E100, 1);
     mcu.cpu.r[6] = 0;
     while mcu.cpu.ipsr == 0 {
@@ -232,7 +257,7 @@ fn a_peripheral_interrupt_reaches_a_spinning_core() {
     }
     // The timer starts at edge 4 and raises its flag at 104; the request
     // shows from 105, and B . ends at even cycles, so entry starts at 106.
-    assert_eq!((mcu.cpu.pc, mcu.cycles()), (h[0], 106 + 15));
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (label(elf, "handler"), 106 + 15));
     while mcu.cpu.ipsr != 0 {
         mcu.step().unwrap();
     }
@@ -244,8 +269,26 @@ fn a_peripheral_interrupt_reaches_a_spinning_core() {
 /// cycles, the wake at the timer's even cycle must not put it mid-loop.
 #[test]
 fn a_spinning_core_skips_whole_iterations() {
-    let handler = [0x6006, BX_LR];
-    let (mut mcu, _, h) = chip(&[STR_R3_R2, STR_R1_R0, NOP, B_SELF], &[(IRQ0, &handler)]);
+    // NOP is the hint, not the MOV that gas makes of `nop` for ARMv6-M.
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .org 4 * 16 // IRQ 0
+            .word handler
+            .org 0x100
+            .thumb_func
+        main:
+            str r3, [r2]
+            str r1, [r0]
+            .inst.n 0xbf00 // NOP
+            b .
+            .thumb_func
+        handler:
+            str r6, [r0]
+            bx lr
+        "
+    );
+    let (mut mcu, _) = chip(elf);
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (TIMER, 1, 0xE000_E100, 1);
     mcu.cpu.r[6] = 0;
     while mcu.cpu.ipsr == 0 {
@@ -253,7 +296,7 @@ fn a_spinning_core_skips_whole_iterations() {
     }
     // The flag goes up at 104 and shows from 105, where an iteration of
     // B . (started at 5) ends, so entry starts there.
-    assert_eq!((mcu.cpu.pc, mcu.cycles()), (h[0], 105 + 15));
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (label(elf, "handler"), 105 + 15));
 }
 
 /// A core asleep in WFI wakes for a peripheral's request: nothing else is
@@ -261,8 +304,25 @@ fn a_spinning_core_skips_whole_iterations() {
 /// appears, one cycle after the flag.
 #[test]
 fn a_peripheral_interrupt_wakes_a_sleeping_core() {
-    let handler = [0x6006, BX_LR];
-    let (mut mcu, _, h) = chip(&[STR_R3_R2, STR_R1_R0, WFI, B_SELF], &[(IRQ0, &handler)]);
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .org 4 * 16 // IRQ 0
+            .word handler
+            .org 0x100
+            .thumb_func
+        main:
+            str r3, [r2]
+            str r1, [r0]
+            wfi
+            b .
+            .thumb_func
+        handler:
+            str r6, [r0]
+            bx lr
+        "
+    );
+    let (mut mcu, _) = chip(elf);
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (TIMER, 1, 0xE000_E100, 1);
     mcu.cpu.r[6] = 0;
     for _ in 0..100 {
@@ -272,15 +332,25 @@ fn a_peripheral_interrupt_wakes_a_sleeping_core() {
         mcu.step().unwrap();
     }
     // The flag goes up at 104 and the request shows from 105.
-    assert_eq!((mcu.cpu.pc, mcu.cycles()), (h[0], 105 + 15));
+    assert_eq!((mcu.cpu.pc, mcu.cycles()), (label(elf, "handler"), 105 + 15));
 }
 
 /// A debugger's access happens at the core's cycle, after everything due
 /// by then, also when the core has run past where the simulation stopped.
 #[test]
 fn a_debug_access_sees_what_is_due_at_the_cores_cycle() {
-    // STR (start the timer at edge 2); then NOP; NOP; B back to the NOPs.
-    let (mut mcu, _, _) = chip(&[STR_R1_R0, NOP, NOP, 0xE7FC], &[]);
+    let (mut mcu, _) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r1, [r0] // start the timer at edge 2
+        again:
+            .inst.n 0xbf00 // NOP
+            .inst.n 0xbf00
+            b again
+        "
+    ));
     (mcu.cpu.r[0], mcu.cpu.r[1]) = (TIMER, 1);
     assert_eq!(mcu.run_until(Time::from_us(101)), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles(), 102, "the branch from 100 ends past the deadline");
@@ -293,9 +363,17 @@ fn a_debug_access_sees_what_is_due_at_the_cores_cycle() {
 /// same number of them.
 #[test]
 fn a_register_write_can_switch_the_chip_clock() {
-    // STR r3, [r2] (start the timer at edge 2); STR r1, [r0] (switch to
-    // 4 MHz at edge 4); STR r5, [r4] (LED on at edge 6); B .
-    let (mut mcu, led, _) = chip(&[STR_R3_R2, STR_R1_R0, 0x6025, B_SELF], &[]);
+    let (mut mcu, led) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r3, [r2] // start the timer at edge 2
+            str r1, [r0] // switch to 4 MHz at edge 4
+            str r5, [r4] // LED on at edge 6
+            b .
+        "
+    ));
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (CLOCK, 4_000_000, TIMER, 1);
     (mcu.cpu.r[4], mcu.cpu.r[5]) = (LED, 1);
     for _ in 0..3 {
@@ -347,7 +425,7 @@ fn a_chip_without_memory_at_address_0_is_refused() {
 /// error that lists the pins it has.
 #[test]
 fn an_unknown_pin_is_named_with_the_pins_there_are() {
-    let (mcu, net, _) = chip(&[B_SELF], &[]);
+    let (mcu, net) = chip(B_SELF);
     assert_eq!(mcu.pin("LED"), Ok(net));
     let error = mcu.pin("LDE").unwrap_err();
     assert_eq!(error.to_string(), "the TEST has no pin LDE. Its pins are LED");
@@ -386,17 +464,26 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
     let pull_up = sim.add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
 
-    let programs: [(u64, &[u16]); 2] = [
-        (1_000_000, &[STR_R1_R0, B_SELF]),             // low from 2 us
-        (16_000_000, &[STR_R1_R0, STR_R3_R2, B_SELF]), // low from 125 ns, let go at 250 ns
-    ];
-    for (hz, main) in programs {
-        let mut image = vec![0xFFu8; 0x200];
-        image[..4].copy_from_slice(&(RAM + 0x1000).to_le_bytes());
-        image[4..8].copy_from_slice(&(MAIN | 1).to_le_bytes());
-        for (index, halfword) in main.iter().enumerate() {
-            image[0x100 + 2 * index..][..2].copy_from_slice(&halfword.to_le_bytes());
-        }
+    let low = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r1, [r0] // low from 2 us
+            b .
+        "
+    );
+    let pulse = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r1, [r0] // low from 125 ns
+            str r3, [r2] // let go at 250 ns
+            b .
+        "
+    );
+    for (hz, elf) in [(1_000_000, low), (16_000_000, pulse)] {
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         builder
             .memory("flash", FLASH, 0x1000, false, 0xFF)
@@ -405,7 +492,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
         builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
         let id = builder.add_to(&mut sim).unwrap();
         let mcu = sim.get_mut(id);
-        mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
+        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);
     }
 

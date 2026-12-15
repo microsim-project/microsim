@@ -39,7 +39,7 @@ fn machine(elf: &[u8]) -> Machine {
 
 /// The address of the label `name`. A `.thumb_func` label has bit 0 set
 /// in the symbol table, as in a vector, and this clears it.
-fn label(elf: &[u8], name: &str) -> u32 {
+pub(crate) fn label(elf: &[u8], name: &str) -> u32 {
     let symbols = parse_elf_symbols(elf, EM_ARM).unwrap();
     let mut found = symbols.iter().filter(|symbol| symbol.name == name);
     let symbol = found.next().unwrap_or_else(|| panic!("the program has no label `{name}`"));
