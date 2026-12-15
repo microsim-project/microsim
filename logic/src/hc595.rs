@@ -32,6 +32,7 @@ use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Time, first};
 
+use crate::bits::Bits;
 use crate::check::check_pulse;
 use crate::{In, Out};
 
@@ -135,35 +136,6 @@ impl Timing {
         disable: Time::from_ns(50),
         requirements: Requirements::SN74_4V5,
     };
-}
-
-/// Eight bits of a register, each of which may not be known.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Bits {
-    value: u8,
-    known: u8,
-}
-
-impl Bits {
-    const UNKNOWN: Bits = Bits { value: 0, known: 0 };
-    const CLEAR: Bits = Bits { value: 0, known: 0xff };
-
-    /// Shift towards stage H, with `bit` into stage A, if anyone knows it.
-    fn shift(self, bit: Option<bool>) -> Bits {
-        Bits {
-            value: self.value << 1 | u8::from(bit == Some(true)),
-            known: self.known << 1 | u8::from(bit.is_some()),
-        }
-    }
-
-    /// How an output that shows a stage is driven.
-    fn drive(self, stage: usize) -> Drive {
-        match (self.known >> stage & 1 != 0, self.value >> stage & 1 != 0) {
-            (false, _) => Drive::Unknown,
-            (true, false) => Drive::Low,
-            (true, true) => Drive::High,
-        }
-    }
 }
 
 /// Put a 74HC595 on the board.

@@ -28,6 +28,10 @@ pub enum FindingKind {
     /// before another input that depends on it: less than the set-up time
     /// its datasheet asks for. On hardware the part may take either level.
     SetupTime,
+    /// An input changed too soon after the clock edge that samples it: less
+    /// than the hold time its datasheet asks for. On hardware the part may
+    /// take either level.
+    HoldTime,
     /// A pulse on an input was shorter than its datasheet's minimum pulse
     /// duration. On hardware the part may miss it.
     PulseDuration,
@@ -52,6 +56,7 @@ impl fmt::Display for FindingKind {
             FindingKind::FloatingInput => "read a floating input",
             FindingKind::UnknownInput => "read an input whose level nobody knows",
             FindingKind::SetupTime => "missed its set-up time",
+            FindingKind::HoldTime => "missed its hold time",
             FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
@@ -86,6 +91,12 @@ impl Finding {
     /// `net` that came too soon before `time`.
     pub fn setup_time(net: NetId, time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::SetupTime, net: Some(net), time, by }
+    }
+
+    /// `by`, a timing requirement on `net`, was not met by the change of
+    /// `net` at `time`, too soon after the edge that sampled it.
+    pub fn hold_time(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::HoldTime, net: Some(net), time, by }
     }
 
     /// `by`, a pulse on `net` that ended at `time`, was too short.

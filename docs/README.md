@@ -26,7 +26,8 @@ crate's documentation, which these pages point to rather than repeat.
 │ microchip/avr: ATmega  │ microchip/avr: AVR  │   port            │
 │ wdc: a W65C02S board   │ wdc: W65C02S        │ logic: gates,     │
 │                        │                     │   74HC00, 04, 08, │
-│                        │                     │   32, 74, 86, 595 │
+│                        │                     │   32, 74, 86,     │
+│                        │                     │   165, 595        │
 │                        │                     │ parts: W25Q16JV,  │
 │                        │                     │   24XX EEPROMs,   │
 │                        │                     │   MCP23017,       │

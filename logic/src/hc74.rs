@@ -27,9 +27,10 @@
 //! edge.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, Time, first};
 
+use crate::bits::drive;
 use crate::check::check_pulse;
 use crate::{In, Out};
 
@@ -157,15 +158,6 @@ const NAMES: [Names; 2] = [
         clr_before_clk: "74HC74 2CLR inactive before 2CLK↑",
     },
 ];
-
-/// How an output that shows `bit` is driven.
-fn drive(bit: Option<bool>) -> Drive {
-    match bit {
-        None => Drive::Unknown,
-        Some(false) => Drive::Low,
-        Some(true) => Drive::High,
-    }
-}
 
 /// What a flip-flop holding `held` holds, and what Q and Q̄ show, while
 /// PRE and CLR are at `pre` and `clr`, as in table 8-1.
