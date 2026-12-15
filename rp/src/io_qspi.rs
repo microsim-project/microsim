@@ -6,7 +6,7 @@
 //!
 //! The status registers and the pins' interrupts have no model.
 
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::BusCx;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
@@ -67,9 +67,6 @@ impl Block for IoQspi {
 
     /// The pads are the chip's, which resets them. See [`Shared::hold`].
     fn reset(&mut self) {}
-
-    /// The pads' own block sees to the pins.
-    fn chip_reset(&mut self, _: Reset, _: &mut BusCx) {}
 }
 
 #[cfg(test)]
@@ -220,15 +217,29 @@ mod tests {
         assert_eq!(chip.read(SD0_CTRL, Size::Word), Ok(0x3000_331F));
     }
 
-    /// Table 282: a pin of the QSPI bank has the functions XIP, 0, and
-    /// SIO, 5. The SSI behind XIP has no model.
+    /// Table 329: XIP is function 0 of SCLK, "xip_sclk". Section
+    /// 4.10.2.1: QSPI_SCLK is "Connected to output clock sclk_out", which
+    /// "is held in inactive state" while the SSI is disabled (section
+    /// 4.10.9.1): high with SCPOL, bit 7 of the SSI's CTRLR0, set.
     #[test]
-    fn the_xip_function_and_functions_a_pin_lacks_are_not_modelled() {
+    fn a_pin_with_the_xip_function_follows_the_ssi() {
+        const SSI_CTRLR0: u32 = 0x1800_0000;
         let mut chip = chip();
-        assert_eq!(
-            chip.write(SD0_CTRL, Size::Word, 0),
-            Err(unmodelled("the XIP function of a pin"))
-        );
+        chip.write(SSI_CTRLR0, Size::Word, 1 << 7).unwrap();
+        assert_eq!(level(&chip, "QSPI_SCLK"), Level::Low, "no function, and pulled down");
+        chip.write(SCLK_CTRL, Size::Word, 0).unwrap();
+        assert_eq!(level(&chip, "QSPI_SCLK"), Level::High);
+        chip.write(SSI_CTRLR0, Size::Word, 0).unwrap();
+        assert_eq!(level(&chip, "QSPI_SCLK"), Level::Low);
+        chip.write(SCLK_CTRL, Size::Word, 1 << OUTOVER).unwrap();
+        assert_eq!(level(&chip, "QSPI_SCLK"), Level::High, "inverted");
+    }
+
+    /// Table 282: a pin of the QSPI bank has the functions XIP, 0, and
+    /// SIO, 5.
+    #[test]
+    fn a_function_that_a_pin_lacks_is_not_modelled() {
+        let mut chip = chip();
         for function in (1..31).filter(|&function| function != SIO) {
             assert_eq!(
                 chip.write(SD0_CTRL, Size::Word, function),

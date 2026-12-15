@@ -3,6 +3,7 @@
 use microsim_chipdesc::Peripheral as Described;
 use microsim_core::Fault;
 use microsim_core::chip::BuildError;
+use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::{BLOCK, Shared};
@@ -162,6 +163,7 @@ pub(crate) trait Block: Send + 'static {
 /// unless the block is known to be read so on the chip. A write is a fault
 /// too, unless it writes what the register holds already: the boot ROM
 /// clears the NMI masks while SYSCFG is still in reset.
+#[derive(Clone)]
 pub(crate) struct Bus<B> {
     pub block: B,
     pub names: Names,
@@ -253,6 +255,18 @@ impl<B: Block> Peripheral for Bus<B> {
     }
 }
 
+/// So that a block with a function that runs alongside it can be an
+/// [`Async`](microsim_core::peripheral::task::Async) peripheral.
+impl<B: Block> Registers for Bus<B> {
+    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        MemoryMapped::read(self, address, size, cx)
+    }
+
+    fn write(&mut self, address: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        MemoryMapped::write(self, address, size, value, cx)
+    }
+}
+
 /// A peripheral without a model: touching it stops the run, naming the
 /// register.
 pub(crate) struct Unmodelled(pub Names);
@@ -333,7 +347,7 @@ mod tests {
             let resets = Bus { block: Resets, names: names("RESETS", RESETS), reset: None };
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
             let nets = crate::pad::QSPI.map(|name| sim.add_net(name));
-            let mut shared = Shared::new(sim, nets);
+            let mut shared = Shared::new(sim, nets, nets);
             shared.held = u32::from(self.held);
             builder.shared(shared);
             Ok(builder)

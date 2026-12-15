@@ -3,12 +3,18 @@
 //! The controls are those of the pads the peripherals share, see
 //! [`crate::pad`]. A write changes the pin's pull at once.
 //!
+//! An `async` function, [`follow`], has the pins follow the outputs of the
+//! SSI.
+//!
 //! VOLTAGE_SELECT has no model.
 
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::task::Cx;
+use microsim_core::sim::first;
+use microsim_core::sim::net::NetId;
 
 use crate::Shared;
-use crate::bus::{Block, Modelled, Refused};
+use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pad::{Pad, QSPI_RESET};
 
 /// The first pad's register. The others follow, four bytes apart (table
@@ -39,8 +45,29 @@ pub(crate) const REGISTERS: &[Modelled] = &{
     registers
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PadsQspi;
+
+/// Drive the pins as the pads say, and again whenever one of the SSI's
+/// outputs, the nets `xip`, changes.
+///
+/// The first time, and so after a reset of the chip, every pin is driven
+/// anew, whatever it was driven with before.
+pub(crate) async fn follow(cx: Cx<Bus<PadsQspi>>, xip: [NetId; 6]) {
+    cx.access(|_, bus| {
+        for pad in bus.shared::<Shared>().qspi {
+            bus.drive(pad.driver, pad.drive(bus.nets));
+        }
+    });
+    loop {
+        first(xip.map(|net| cx.changed(net))).await;
+        cx.access(|_, bus| {
+            for pad in bus.shared::<Shared>().qspi {
+                pad.settle(bus);
+            }
+        });
+    }
+}
 
 /// The place of the pad whose register is at `offset`.
 fn pad(offset: u32) -> Result<usize, Refused> {
@@ -66,12 +93,6 @@ impl Block for PadsQspi {
 
     /// The pads are the chip's, which resets them. See [`Shared::hold`].
     fn reset(&mut self) {}
-
-    fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
-        for pad in cx.shared::<Shared>().qspi {
-            pad.settle(cx);
-        }
-    }
 }
 
 #[cfg(test)]

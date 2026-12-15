@@ -309,6 +309,7 @@ dependencies = [
  "microsim-arm",
  "microsim-chipdesc",
  "microsim-core",
+ "microsim-parts",
 ]
 
 [[package]]

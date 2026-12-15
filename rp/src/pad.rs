@@ -7,9 +7,13 @@
 //! enable it gets, and can override either (figure 36). The peripherals
 //! share the pads: the SIO drives the pins through them, and reads them.
 //!
-//! Of the functions, the SIO and none are modelled. The XIP function is
-//! not, as its peripheral, the SSI, has no model. Neither are the
-//! override of the input and bus keeper mode (section 2.19.4.1). The
+//! With the XIP function a pad follows an output of the SSI, which is a
+//! net inside the chip: driven, it is the output's level with the output
+//! enabled, and released, the output is not enabled. The pads' own
+//! peripheral, PADS_QSPI, follows those nets.
+//!
+//! The override of the input and bus keeper mode (section 2.19.4.1) are
+//! not modelled. The
 //! override of the interrupt is held and does nothing, as the pins'
 //! interrupts have no model. Drive strength, slew rate and the Schmitt
 //! trigger change nothing here, as a net has a level and no voltage.
@@ -23,7 +27,7 @@
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 
 use crate::bus::Refused;
 
@@ -82,6 +86,8 @@ pub(crate) struct Pad {
     /// The SIO's output level and output enable for the pin.
     pub out: bool,
     pub oe: bool,
+    /// The net of the SSI's output for the pin.
+    pub xip: NetId,
 }
 
 impl Pad {
@@ -97,8 +103,7 @@ impl Pad {
     /// for.
     pub fn check_io(io: u32) -> Result<(), Refused> {
         match io & FUNCSEL {
-            FUNCSEL_SIO | FUNCSEL_NULL => {}
-            FUNCSEL_XIP => return Err(Refused::Unmodelled("the XIP function of a pin")),
+            FUNCSEL_XIP | FUNCSEL_SIO | FUNCSEL_NULL => {}
             _ => return Err(Refused::Unmodelled("a function that the pin does not have")),
         }
         match io & INOVER {
@@ -115,10 +120,15 @@ impl Pad {
     /// drives the level. Otherwise it pulls: "A pull-up or pull-down can
     /// be enabled, to set the output signal level when the output driver
     /// is disabled" (section 2.19.4).
-    pub fn drive(&self) -> Drive {
+    pub fn drive(&self, nets: &Nets) -> Drive {
         // Without a function the output is not enabled, as the pins have
         // only their pulls in reset (table 637). No level is known for it.
         let (out, oe) = match self.io & FUNCSEL {
+            FUNCSEL_XIP => match nets.level(self.xip) {
+                Level::High => (Some(true), true),
+                Level::Low => (Some(false), true),
+                _ => (None, false),
+            },
             FUNCSEL_SIO => (Some(self.out), self.oe),
             _ => (None, false),
         };
@@ -151,8 +161,9 @@ impl Pad {
 
     /// Have the pin driven as the control says.
     pub fn settle(&self, cx: &mut BusCx) {
-        if cx.nets.drive_of(self.driver) != self.drive() {
-            cx.drive(self.driver, self.drive());
+        let drive = self.drive(cx.nets);
+        if cx.nets.drive_of(self.driver) != drive {
+            cx.drive(self.driver, drive);
         }
     }
 

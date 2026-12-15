@@ -12,6 +12,7 @@ mod pads_qspi;
 mod resets;
 pub mod rp2040;
 mod sio;
+mod ssi;
 mod syscfg;
 mod tbman;
 mod watchdog;
@@ -36,13 +37,15 @@ struct Shared {
 
 impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets`, pulling
-    /// as after reset.
-    fn new(sim: &mut Sim, nets: [NetId; 6]) -> Shared {
-        let mut pads = nets.iter().zip(pad::QSPI_RESET).map(|(&net, control)| {
+    /// as after reset. `xip` are the nets of the SSI's outputs for them.
+    fn new(sim: &mut Sim, nets: [NetId; 6], xip: [NetId; 6]) -> Shared {
+        let mut pads = (0..6).map(|pin| {
+            let (net, xip, control) = (nets[pin], xip[pin], pad::QSPI_RESET[pin]);
             let driver = sim.add_driver(net);
-            let pad = pad::Pad { net, driver, control, io: pad::IO_RESET, out: false, oe: false };
-            let now = sim.now();
-            sim.nets_mut().drive(pad.driver, pad.drive(), now);
+            let (io, out, oe) = (pad::IO_RESET, false, false);
+            let pad = pad::Pad { net, driver, control, io, out, oe, xip };
+            let (drive, now) = (pad.drive(sim.nets()), sim.now());
+            sim.nets_mut().drive(pad.driver, drive, now);
             pad
         });
         Shared { held: resets::ALL, qspi: std::array::from_fn(|_| pads.next().expect("six")) }
@@ -73,6 +76,31 @@ mod tests {
     /// An RP2040 with [`rom`] as its boot ROM.
     pub(crate) fn chip() -> Standalone {
         crate::rp2040::standalone(crate::rp2040::Config::new(&rom())).unwrap()
+    }
+
+    /// An RP2040 with [`rom`] as its boot ROM, on a board with a W25Q16JV
+    /// that holds `image`, wired as on a Raspberry Pi Pico.
+    ///
+    /// The flash's DO, on SD1, floats while the flash is not selected or
+    /// takes in an instruction, and the SSI samples it all the same. The
+    /// board allows that.
+    pub(crate) fn chip_with_flash(image: &[u8]) -> Standalone {
+        use microsim_core::FindingKind;
+        use microsim_core::sim::Sim;
+        use microsim_parts::w25q16jv::{self, Part, Pins, Timing};
+
+        let mut sim = Sim::new();
+        let nets = crate::rp2040::PINS.map(|name| sim.add_net(name));
+        let [clk, cs, di, r#do, wp, hold] = nets;
+        let pins = Pins { cs, clk, di, r#do, wp, hold };
+        w25q16jv::add(&mut sim, pins, Part::Iq, Timing::MAX_3V0, image);
+        sim.allow_on(FindingKind::FloatingInput, r#do);
+        let mut config = crate::rp2040::Config::new(&rom());
+        for (name, net) in crate::rp2040::PINS.into_iter().zip(nets) {
+            config = config.pin(name, net);
+        }
+        let id = crate::rp2040::add_to(&mut sim, config).unwrap();
+        Standalone { sim, id }
     }
 
     /// Deassert the reset of the peripheral called `name`.

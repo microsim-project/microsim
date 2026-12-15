@@ -41,10 +41,12 @@ base = 0x1400_0000
 size = 0x20
 interrupts = { XIP_IRQ = 6 }
 
+# Section 2.2.2 gives XIP_SSI_BASE. The registers of table 603 end at 0xFC.
 [peripheral.XIP_SSI]
 kind = "xip_ssi"
 base = 0x1800_0000
 size = 0x100
+checked = true
 
 [peripheral.SYSINFO]
 kind = "sysinfo"

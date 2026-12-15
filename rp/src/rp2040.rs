@@ -20,11 +20,14 @@
 //! registers, the testbench manager's platform, and the clocks' wake
 //! enables and the NMI masks, both only as they are after reset. The pins
 //! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
-//! reads them. Their XIP function has no model yet.
-//! The pins of the user bank have no model. The other registers are on the bus
-//! without a model: touching one stops the run with a fault that names
-//! the register, at its plain address or at one of the aliases for atomic
-//! access of the datasheet's section 2.1.2.
+//! reads them. With the XIP function they are the SSI's, which reads a
+//! flash chip on the board in standard SPI. The pins of the user bank have
+//! no model.
+//!
+//! The other registers are on the bus without a model: touching one stops
+//! the run with a fault that names the register, at its plain address or
+//! at one of the aliases for atomic access of the datasheet's section
+//! 2.1.2.
 //!
 //! A register "ignores the width" of an access (section 2.1.4): a narrow
 //! read picks its bytes out of the whole register, and a narrow write
@@ -39,6 +42,7 @@ use std::collections::BTreeMap;
 use microsim_arm::mcu::{Builder, Describe, Mcu, Standalone};
 use microsim_chipdesc::{Chip, Core, Error};
 use microsim_core::chip::{BuildError, NoSuchPin};
+use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
 
@@ -51,6 +55,7 @@ use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
 use crate::resets::{self, Resets};
 use crate::sio::{self, Sio};
+use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
 use crate::tbman::{self, Tbman};
 use crate::watchdog::{self, Watchdog};
@@ -166,13 +171,42 @@ struct Model {
     registers: &'static [Modelled],
     /// Add a peripheral of the kind, called `name`, at the addresses
     /// `first..=last`.
-    add: fn(&mut Builder, &str, (u32, u32), Rules),
+    add: fn(&mut Context, &str, (u32, u32), Rules),
 }
 
-/// Add a peripheral with the registers `B`, as they are after reset.
-fn add<B: Block + Default>(builder: &mut Builder, name: &str, range: (u32, u32), rules: Rules) {
-    let Rules { names, reset } = rules;
-    builder.peripheral(name, range.0, range.1, Bus { block: B::default(), names, reset });
+/// What the models are added to.
+struct Context<'a> {
+    builder: Builder,
+    sim: &'a mut Sim,
+    /// The nets of the SSI's outputs for the pins of the QSPI bank, in
+    /// the order of [`pad::QSPI`].
+    xip: [NetId; 6],
+}
+
+/// The registers `B` as they are after reset, on the bus.
+fn bus<B: Block + Default>(rules: Rules) -> Bus<B> {
+    Bus { block: B::default(), names: rules.names, reset: rules.reset }
+}
+
+/// Add a peripheral with the registers `B`.
+fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    cx.builder.peripheral(name, range.0, range.1, bus::<B>(rules));
+}
+
+/// Add the pads of the QSPI bank, which follow the SSI's outputs.
+fn add_pads_qspi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let xip = cx.xip;
+    let pads = Async::new(bus::<PadsQspi>(rules), move |cx| pads_qspi::follow(cx, xip));
+    cx.builder.peripheral(name, range.0, range.1, pads);
+}
+
+/// Add the SSI, with its outputs for the clock, the slave select and SD0,
+/// and its input from SD1.
+fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let [clock, select, sd0, ..] = cx.xip;
+    let outputs = [clock, select, sd0].map(|net| cx.sim.add_driver(net));
+    let ssi = Async::new(bus::<Ssi>(rules), move |cx| ssi::shift(cx, outputs, 3));
+    cx.builder.peripheral(name, range.0, range.1, ssi);
 }
 
 /// The model for a kind of peripheral, if there is one.
@@ -182,13 +216,14 @@ fn model(kind: &str) -> Option<Model> {
         "clocks" => model(clocks::REGISTERS, add::<Clocks>),
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
-        "pads_qspi" => model(pads_qspi::REGISTERS, add::<PadsQspi>),
+        "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
+        "xip_ssi" => model(ssi::REGISTERS, add_ssi),
         _ => None,
     }
 }
@@ -228,6 +263,8 @@ impl Describe for Config {
         };
         let mut builder = Builder::new(&chip.name, config, core.reset_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
+        let xip = pad::QSPI.map(|name| sim.add_net(name.replace("QSPI", "XIP")));
+        let mut cx = Context { builder, sim, xip };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
@@ -236,13 +273,14 @@ impl Describe for Config {
             let last = base + blocks * BLOCK - 1;
             let (name, names) = (&peripheral.name, Names::new(peripheral, base));
             let Some(model) = model(&peripheral.kind) else {
-                builder.peripheral(name, base, last, Unmodelled(names));
+                cx.builder.peripheral(name, base, last, Unmodelled(names));
                 continue;
             };
             check(peripheral, base, model.registers)?;
             let reset = resets::bit(name);
-            (model.add)(&mut builder, name, (base, last), Rules { names, reset });
+            (model.add)(&mut cx, name, (base, last), Rules { names, reset });
         }
+        let Context { mut builder, sim, .. } = cx;
         // A pin is on the board's net, if the board gives one.
         let nets = pad::QSPI.map(|name| {
             let net = self.pins.remove(name).unwrap_or_else(|| sim.add_net(name));
@@ -253,7 +291,7 @@ impl Describe for Config {
             let pins = PINS.map(String::from).to_vec();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        builder.shared(Shared::new(sim, nets));
+        builder.shared(Shared::new(sim, nets, xip));
         Ok(builder)
     }
 }
@@ -458,8 +496,8 @@ mod tests {
                 Err(no_model("RESETS", Some("WDSEL"), alias + 4))
             );
             assert_eq!(
-                chip.write(0x1800_0008 + alias, Size::Word, 1),
-                Err(no_model("XIP_SSI", Some("SSIENR"), alias + 8))
+                chip.write(0x1800_0004 + alias, Size::Word, 1),
+                Err(no_model("XIP_SSI", Some("CTRLR1"), alias + 4))
             );
         }
     }

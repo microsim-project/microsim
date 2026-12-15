@@ -1,18 +1,24 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From XIP_SSI. Nothing is checked.
+# From XIP_SSI. The registers that say so are checked against the RP2040
+# datasheet, build 4c5ccacb2c2f: table 603 has their offsets, and tables 604,
+# 606, 608, 609, 612 to 614, 622 and 628 their fields and reset values.
+#
+# Table 614 gives every flag of SR a reset value of 0. The flags for an empty
+# transmit FIFO, TFE and TFNF, are left open here: the FIFO is empty after
+# reset.
 
 [register]
-CTRLR0 = { offset = 0x00, reset = 0x0000_0000 }
+CTRLR0 = { offset = 0x00, reset = 0x0000_0000, checked = true }
 CTRLR1 = { offset = 0x04, reset = 0x0000_0000 }
-SSIENR = { offset = 0x08, reset = 0x0000_0000 }
+SSIENR = { offset = 0x08, reset = 0x0000_0000, checked = true }
 MWCR = { offset = 0x0C, reset = 0x0000_0000 }
-SER = { offset = 0x10, reset = 0x0000_0000 }
-BAUDR = { offset = 0x14, reset = 0x0000_0000 }
+SER = { offset = 0x10, reset = 0x0000_0000, checked = true }
+BAUDR = { offset = 0x14, reset = 0x0000_0000, checked = true }
 TXFTLR = { offset = 0x18, reset = 0x0000_0000 }
 RXFTLR = { offset = 0x1C, reset = 0x0000_0000 }
-TXFLR = { offset = 0x20, reset = 0x0000_0000 }
-RXFLR = { offset = 0x24, reset = 0x0000_0000 }
-SR = { offset = 0x28, reset = 0x0000_0000 }
+TXFLR = { offset = 0x20, reset = 0x0000_0000, checked = true }
+RXFLR = { offset = 0x24, reset = 0x0000_0000, checked = true }
+SR = { offset = 0x28, reset = "0b0000_0000_0000_0000_0000_0000_0000_0XX0", checked = true }
 IMR = { offset = 0x2C, reset = 0x0000_0000 }
 ISR = { offset = 0x30, reset = 0x0000_0000 }
 RISR = { offset = 0x34, reset = 0x0000_0000 }
@@ -20,13 +26,13 @@ TXOICR = { offset = 0x38, reset = 0x0000_0000 }
 RXOICR = { offset = 0x3C, reset = 0x0000_0000 }
 RXUICR = { offset = 0x40, reset = 0x0000_0000 }
 MSTICR = { offset = 0x44, reset = 0x0000_0000 }
-ICR = { offset = 0x48, reset = 0x0000_0000 }
+ICR = { offset = 0x48, reset = 0x0000_0000, checked = true }
 DMACR = { offset = 0x4C, reset = 0x0000_0000 }
 DMATDLR = { offset = 0x50, reset = 0x0000_0000 }
 DMARDLR = { offset = 0x54, reset = 0x0000_0000 }
 IDR = { offset = 0x58, reset = 0x5153_5049 }
 SSI_VERSION_ID = { offset = 0x5C, reset = 0x3430_312A }
-DR0 = { offset = 0x60, reset = 0x0000_0000 }
+DR0 = { offset = 0x60, reset = 0x0000_0000, checked = true }
 RX_SAMPLE_DLY = { offset = 0xF0, reset = 0x0000_0000 }
 SPI_CTRLR0 = { offset = 0xF4, reset = 0x0300_0000 }
 TXD_DRIVE_EDGE = { offset = 0xF8, reset = 0x0000_0000 }
