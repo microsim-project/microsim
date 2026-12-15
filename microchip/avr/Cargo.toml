@@ -3,6 +3,7 @@ name = "microsim-avr"
 description = "AVR CPU core and megaAVR chips for Microsim"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 
 [dependencies]
 microsim-atdf.workspace = true

@@ -3,6 +3,7 @@ name = "microsim-logic"
 description = "Digital logic for Microsim, written as async processes on pins"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 
 [dependencies]
 microsim-core.workspace = true

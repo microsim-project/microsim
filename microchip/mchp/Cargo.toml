@@ -3,7 +3,7 @@ name = "microsim-mchp"
 description = "Microchip's simulator core for the ATmega168P, as a reference for Microsim"
 version.workspace = true
 edition.workspace = true
-publish = false
+publish.workspace = true
 
 [dev-dependencies]
 microsim-avr.workspace = true
