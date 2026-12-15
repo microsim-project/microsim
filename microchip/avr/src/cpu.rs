@@ -105,8 +105,12 @@ impl Cpu {
         }
     }
 
+    /// Reset the core: it starts again from the reset vector, and r0 to r31 keep what they hold.
+    ///
+    /// DS40002061B section 11.1 sets the I/O registers to their initial values during reset, and
+    /// says nothing of r0 to r31. Microchip's simulator core keeps them.
     pub fn reset(&mut self) {
-        *self = Cpu { cycles: self.cycles, ..Cpu::new(self.config) };
+        *self = Cpu { cycles: self.cycles, r: self.r, ..Cpu::new(self.config) };
     }
 
     /// What an instruction may change, as it is now.

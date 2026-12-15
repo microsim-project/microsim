@@ -15,8 +15,8 @@ use super::timer0::Timer0;
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::chip::BuildError;
-use microsim_core::peripheral::Size;
 use microsim_core::peripheral::task::Async;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Clock;
 use microsim_loader::{EM_AVR, Segment, parse_elf};
 
@@ -1783,4 +1783,24 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             (Time::from_us(2), Level::Low),
         ]
     );
+}
+
+/// A reset sets the I/O registers to their initial values and starts the program from the reset
+/// vector (DS40002061B section 11.1). It says nothing of r0 to r31. Microchip's simulator core
+/// keeps them through every reset, and so does this model. Hardware has not been asked yet.
+#[test]
+fn a_reset_keeps_r0_to_r31() {
+    for cause in [Reset::External, Reset::PowerOn] {
+        let mut mcu = load_elf(avr_asm!(
+            "
+                ldi r16, 0xA5
+                ldi r31, 0x5A
+                mov r0, r16
+            1:  rjmp 1b
+            "
+        ));
+        run_to_halt(&mut mcu);
+        assert_eq!(mcu.reset(cause), Ok(()));
+        assert_eq!((mcu.cpu.pc, mcu.cpu.r[0], mcu.cpu.r[16], mcu.cpu.r[31]), (0, 0xA5, 0xA5, 0x5A));
+    }
 }

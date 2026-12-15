@@ -12,7 +12,7 @@ use std::path::Path;
 use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
 use microsim_avr::mega::{Config, Mega, Standalone};
-use microsim_core::peripheral::Size;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_loader::{EM_AVR, Segment, elf_symbol, parse_elf};
 use microsim_mchp::{Model, Space};
@@ -21,7 +21,7 @@ use microsim_mchp::{Model, Space};
 /// UDR0: reading it takes a byte from the receiver. Not EEARL and EEARH:
 /// they are undefined until written, and reading them before then is a
 /// fault. Firmware reads them back instead.
-const IO: [(u16, &str); 37] = [
+const IO: [(u16, &str); 38] = [
     (0x23, "PINB"),
     (0x24, "DDRB"),
     (0x25, "PORTB"),
@@ -46,6 +46,7 @@ const IO: [(u16, &str); 37] = [
     (0x4A, "GPIOR1"),
     (0x4B, "GPIOR2"),
     (0x53, "SMCR"),
+    (0x54, "MCUSR"),
     (0x55, "MCUCR"),
     (0x61, "CLKPR"),
     (0x68, "PCICR"),
@@ -105,12 +106,15 @@ struct Pair {
     name: String,
     ours: Standalone,
     theirs: Model,
-    /// Microchip's cycle counter where ours is 0.
+    /// Microchip's cycle counter where ours is 0, modulo 2^64.
     offset: u64,
     /// Compare the I/O registers after every step, not only at the end.
     /// Reading them is most of the time a comparison takes, and firmware
     /// that uses no peripheral does not change them.
     io_every_step: bool,
+    /// Compare PINx. Microchip's core has no pins: its PINx shows neither a
+    /// pull-up nor a floating pin.
+    pinx: bool,
     /// Pin changes still to come, in order.
     stimuli: VecDeque<Stimulus>,
     /// Our drivers on the pins the stimuli drive, by port and bit.
@@ -135,6 +139,7 @@ impl Pair {
             theirs,
             offset,
             io_every_step: true,
+            pinx: true,
             stimuli: VecDeque::new(),
             drivers: Vec::new(),
         }
@@ -202,7 +207,8 @@ impl Pair {
     /// compared only at the end. What the firmware reads from it is
     /// compared all along.
     fn looks_at(&self, name: &str, with_io: bool, at_the_end: bool) -> bool {
-        with_io && (at_the_end || self.drivers.is_empty() || !name.starts_with("PIN"))
+        let pin = name.starts_with("PIN");
+        with_io && (!pin || (self.pinx && (at_the_end || self.drivers.is_empty())))
     }
 
     fn ours(&mut self, with_io: bool) -> State {
@@ -243,7 +249,7 @@ impl Pair {
             .collect();
         State {
             pc: model.pc(),
-            cycle: model.cycles() - self.offset,
+            cycle: model.cycles().wrapping_sub(self.offset),
             sp: model.sp(),
             sreg: model.sreg(),
             r: model.registers(),
@@ -252,7 +258,15 @@ impl Pair {
     }
 
     fn their_cycle(&self) -> u64 {
-        self.theirs.cycles() - self.offset
+        self.theirs.cycles().wrapping_sub(self.offset)
+    }
+
+    /// Reset both chips as a low level on RESET does. Microchip's cycle
+    /// counter starts again, while ours goes on.
+    fn external_reset(&mut self) {
+        assert_eq!(self.ours.reset(Reset::External), Ok(()));
+        self.theirs.external_reset();
+        self.offset = self.theirs.cycles().wrapping_sub(self.ours.cycles());
     }
 
     /// Run both until the program halts or `max_cycles` have passed,
@@ -496,6 +510,71 @@ fn timer0_starts() {
         "
     );
     Pair::from_elf("timer0_starts", elf).compare(u64::MAX);
+}
+
+/// An external reset sets every I/O register to its initial value, sets
+/// EXTRF in MCUSR, and starts the program again from the reset vector
+/// (DS40002061B sections 11.1 and 11.9.1). SRAM and r0 to r31 keep what
+/// they hold. The firmware writes registers of each peripheral first, and
+/// keeps MCUSR in SRAM each time it starts.
+#[test]
+fn an_external_reset() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            in r17, MCUSR
+            sbrc r17, EXTRF
+            rjmp again
+            ldi r16, 0xFF
+            out DDRB, r16
+            out DDRD, r16
+            ldi r16, 0xA5
+            out PORTB, r16
+            out PORTC, r16
+            out GPIOR0, r16
+            out GPIOR1, r16
+            out GPIOR2, r16
+            out OCR0A, r16
+            sts UBRR0L, r16
+            ldi r16, 1
+            out TCCR0B, r16     ; clk/1
+            ldi r16, 2
+            out TCCR0A, r16     ; CTC
+            ldi r16, 0x0F
+            sts EICRA, r16
+            ldi r16, 0x03
+            out EIMSK, r16
+            sts PCICR, r16
+            sts PCMSK0, r16
+            sts TIMSK0, r16
+            ldi r16, 1 << TXEN0
+            sts UCSR0B, r16
+            ldi r16, 1 << SE
+            out SMCR, r16
+            ldi r16, 1 << CLKPCE
+            sts CLKPR, r16
+            ldi r16, 1
+            sts CLKPR, r16      ; clk/2
+            out MCUSR, r1
+            sts 0x0100, r17
+            ldi r18, 0x5A
+        first:
+            rjmp first
+        again:
+            sts 0x0101, r17
+        done:
+            rjmp done
+        "
+    );
+    // PORTC's pull-ups raise PINC, and after the reset every pin floats.
+    let mut pair = Pair::from_elf("an_external_reset", elf);
+    pair.pinx = false;
+    pair.compare(u64::MAX);
+    pair.external_reset();
+    pair.compare(u64::MAX);
+    let ours = &mut pair.ours;
+    assert_eq!((ours.mem.peek(0x0100), ours.mem.peek(0x0101)), (Some(0b01), Some(0b10)));
+    assert_eq!(ours.cpu.r[18], 0x5A);
 }
 
 /// Stopping and restarting the timer does not block a compare match, as

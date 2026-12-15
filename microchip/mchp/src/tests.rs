@@ -55,6 +55,19 @@ fn timer0_counts() {
     assert_eq!(run(), first, "the same program gives the same result");
 }
 
+/// MCUSR is at 0x54 in the data space.
+#[test]
+fn an_external_reset_starts_the_program_again_with_extrf_set() {
+    // ldi r16, 1; rjmp .
+    let mut model = model_with(&[0xE001, 0xCFFF]);
+    assert_eq!(model.peek(Space::Data, 0x54), 0b01);
+    model.step();
+    model.external_reset();
+    assert_eq!((model.pc(), model.peek(Space::Data, 0x54)), (0, 0b11));
+    model.reset();
+    assert_eq!(model.peek(Space::Data, 0x54), 0b01);
+}
+
 /// The pins are not connected, so an input is written into PINx. The CPU
 /// sees it from the third cycle on, as if it had gone through the input
 /// synchroniser.

@@ -178,9 +178,17 @@ impl Model {
 
     /// Reset the chip, as at power-on: the program starts at address 0.
     pub fn reset(&mut self) {
-        // SAFETY: this is a live model. Reset type 0 is the one that was
-        // tried; it starts the program at 0 with SP at the end of SRAM.
+        // SAFETY: this is a live model. Reset type 0 starts the program at
+        // 0 with SP at the end of SRAM, and leaves PORF alone set in MCUSR.
         unsafe { (self.functions.reset)(self.this, 0) };
+    }
+
+    /// Reset the chip as a low level on its RESET pin does: the program
+    /// starts at address 0, and MCUSR has EXTRF set as well.
+    pub fn external_reset(&mut self) {
+        // SAFETY: this is a live model. Reset type 1 sets EXTRF and keeps
+        // the other flags.
+        unsafe { (self.functions.reset)(self.this, 1) };
     }
 
     /// Execute one instruction.

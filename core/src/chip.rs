@@ -677,7 +677,7 @@ pub trait Core: Sized + Send + 'static {
     /// around the chip cannot go back in time.
     fn now(&self) -> u64;
 
-    /// Reset the core, as at power-on, with `mem` as it is.
+    /// Reset the core, with `mem` as it is. Each core says what it keeps.
     fn reset(&mut self, mem: &mut Self::Memory);
 
     /// Do the next thing: take an interrupt, or execute one instruction.
