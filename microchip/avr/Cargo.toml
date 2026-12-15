@@ -8,11 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-microsim-atdf.workspace = true
+microsim-chipdesc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
-microsim-chipdesc.workspace = true
+microsim-atdf.workspace = true
 microsim-devices.workspace = true

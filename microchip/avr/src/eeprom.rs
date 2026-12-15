@@ -61,7 +61,7 @@ pub struct Eeprom {
 }
 
 impl Eeprom {
-    /// The registers by their names in the ATDF, and the bytes of each.
+    /// The registers by their names in the description, and the bytes of each.
     pub const REGISTERS: [(&str, &[u16]); 3] =
         [("EEAR", &[EEARL, EEARH]), ("EEDR", &[EEDR]), ("EECR", &[EECR])];
 

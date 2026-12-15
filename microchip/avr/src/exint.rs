@@ -52,7 +52,7 @@ pub const PCMSK0: u16 = 0x6B;
 pub const PCMSK1: u16 = 0x6C;
 pub const PCMSK2: u16 = 0x6D;
 
-/// The registers by their names in the ATDF, and the bytes of each.
+/// The registers by their names in the description, and the bytes of each.
 pub const REGISTERS: [(&str, &[u16]); 8] = [
     ("EICRA", &[EICRA]),
     ("EIMSK", &[EIMSK]),
@@ -77,8 +77,8 @@ pub struct Vectors {
 }
 
 impl Vectors {
-    /// The vectors by their names in the ATDF: INT0, INT1, then PCINT0 to
-    /// PCINT2.
+    /// The vectors by their names in the description's exint kind: INT0,
+    /// INT1, then PCINT0 to PCINT2.
     pub const NAMES: [&str; INTS + GROUPS] = ["INT0", "INT1", "PCINT0", "PCINT1", "PCINT2"];
 }
 

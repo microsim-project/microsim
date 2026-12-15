@@ -19,7 +19,7 @@ pub struct Gpior {
 }
 
 impl Gpior {
-    /// The registers by their names in the ATDF, and the bytes of each.
+    /// The registers by their names in the description, and the bytes of each.
     pub const REGISTERS: [(&str, &[u16]); 3] =
         [("GPIOR0", &[GPIOR0]), ("GPIOR1", &[GPIOR1]), ("GPIOR2", &[GPIOR2])];
 

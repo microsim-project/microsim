@@ -1,9 +1,10 @@
-//! AVR (8-bit megaAVR) support for Microsim: the CPU core, and chips
-//! built from Microchip's ATDF device descriptions. The ATmega328P and the
-//! ATmega168P come with the crate.
+//! AVR (8-bit megaAVR) support for Microsim: the CPU core, and chips built
+//! from their descriptions. The ATmega328P and the ATmega168P come with the
+//! crate, described in `chips/atmega48` from their datasheets.
 
 pub mod atmega168p;
 pub mod atmega328p;
+pub mod atmega48;
 pub mod cpu;
 pub mod device;
 pub mod eeprom;

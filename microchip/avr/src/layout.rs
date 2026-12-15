@@ -3,7 +3,7 @@
 //! A model knows its registers by their data-space addresses on the
 //! ATmega328P, the chip it was written from, as named constants such as
 //! `TCNT0`. Another device can place the same registers elsewhere. Its
-//! ATDF says where, and a [`Layout`] translates from there to the
+//! description says where, and a [`Layout`] translates from there to the
 //! addresses the model knows.
 
 /// The addresses of a model's registers on one device.

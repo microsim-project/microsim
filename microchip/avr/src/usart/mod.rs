@@ -59,8 +59,8 @@ pub const UBRR0L: u16 = 0xC4;
 pub const UBRR0H: u16 = 0xC5;
 pub const UDR0: u16 = 0xC6;
 
-/// The registers by their names in the ATDF, and the bytes of each. The
-/// ATDF has UBRR0 as one register of two bytes.
+/// The registers by their names in the description, and the bytes of each.
+/// The description has UBRR0 as one register of two bytes.
 pub const REGISTERS: [(&str, &[u16]); 5] = [
     ("UCSR0A", &[UCSR0A]),
     ("UCSR0B", &[UCSR0B]),
@@ -103,9 +103,7 @@ pub struct Vectors {
 }
 
 impl Vectors {
-    /// The vectors by their names in the ATDF, after the name of the
-    /// instance or `USART` on a device with only one: `USART_RX` on the
-    /// ATmega328P.
+    /// The vectors by their names in the description's usart kind.
     pub const NAMES: [&str; 3] = ["RX", "UDRE", "TX"];
 }
 

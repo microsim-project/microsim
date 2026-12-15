@@ -1,29 +1,38 @@
 use super::*;
 use crate::asm::Asm;
-use crate::atmega328p::{self, FLASH_WORDS, RAM_END, RAM_START};
+use crate::atmega48::{self, ATMEGA328P};
+use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::{Config, Stop};
 use crate::testing::build_for;
 use crate::{Fault, atmega168p};
 
-const ATMEGA328P: &str = include_str!("../../atdf/ATmega328P.atdf");
-
-/// The ATmega328P's ATDF with one piece of text replaced.
+/// The ATmega328P's chip file with one piece of text replaced.
 fn altered(from: &str, to: &str) -> String {
     assert_eq!(ATMEGA328P.matches(from).count(), 1, "{from}");
     ATMEGA328P.replace(from, to)
 }
 
-fn unsupported(xml: &str) -> String {
-    match Device::from_atdf(xml) {
+/// The ATmega328P's description from an altered chip file.
+fn chip(text: &str) -> Chip {
+    atmega48::chip(text).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Why a part of an altered ATmega328P cannot be built.
+fn unsupported(text: &str, part: &str) -> String {
+    match Device::new(&chip(text), part) {
         Err(Error::Unsupported(why)) => why,
         other => panic!("{other:?}"),
     }
 }
 
+fn peripheral<'a>(chip: &'a Chip, name: &str) -> &'a chipdesc::Peripheral {
+    chip.peripherals.iter().find(|p| p.name == name).unwrap()
+}
+
 #[test]
 fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     let device = atmega328p::device();
-    assert_eq!(device.name, "ATmega328P");
+    assert_eq!((&device.name[..], &device.part[..]), ("ATmega328P", "ATmega328P-AU"));
     assert_eq!(device.flash_words as usize, FLASH_WORDS);
     assert_eq!((device.ram_start, device.ram_end), (RAM_START, RAM_END));
     for planned in &device.models {
@@ -97,15 +106,49 @@ fn the_atmega168p_has_half_the_memory() {
     assert_eq!(names, ["EXINT", "EEPROM", "TC0", "USART0", "SYSTEM", "GPIOR"]);
 }
 
+/// The pins of the three ports that the TQFP has, and no others: ADC6 and
+/// ADC7 are pins of their own (DS40002061B section 1.1.9).
+#[test]
+fn the_atmega328p_has_the_port_pins_of_its_package() {
+    let mcu = Standalone::new(16_000_000);
+    let pins: Vec<&str> = mcu.pins().map(|(name, _)| name).collect();
+    let mut expected: Vec<String> = Vec::new();
+    for (port, bits) in [('B', 0..8), ('C', 0..7), ('D', 0..8)] {
+        expected.extend(bits.map(|bit| format!("P{port}{bit}")));
+    }
+    let mut pins: Vec<String> = pins.into_iter().map(str::to_owned).collect();
+    pins.sort();
+    assert_eq!(pins, expected);
+}
+
+/// Every part of the ATmega328P in DS40002061B section 38.8 builds, and
+/// each of its packages has every port pin.
+#[test]
+fn every_part_builds_with_every_port_pin() {
+    for part in ["-AU", "-MMH", "-MU", "-PU", "-AN", "-MN", "-PN"] {
+        let device = atmega328p::part(&format!("ATmega328P{part}")).unwrap();
+        let pins: Vec<_> = device.ports.iter().map(|port| (port.letter, port.pins)).collect();
+        assert_eq!(pins, [('B', 0xFF), ('C', 0x7F), ('D', 0xFF)], "{part}");
+    }
+    for part in ["ATmega168PV-10AU", "ATmega168PV-10MU", "ATmega168PV-10PU"] {
+        assert_eq!(atmega168p::part(part).unwrap().part, part);
+    }
+}
+
+#[test]
+fn a_chip_is_built_for_one_of_its_parts() {
+    assert_eq!(unsupported(ATMEGA328P, "ATmega328P-XX"), "ATmega328P has no part ATmega328P-XX");
+}
+
 /// The EEPROM model takes EEAR as a mask of the EEPROM's size, which has
 /// to be a power of two, from address 0.
 #[test]
 fn an_eeprom_whose_size_is_not_a_power_of_two_is_unsupported() {
-    let xml = altered(
-        r#"name="eeprom" id="eeprom" start="0x0000" size="0x0400""#,
-        r#"name="eeprom" id="eeprom" start="0x0000" size="0x0300""#,
+    let text = altered(
+        "eeprom = { space = \"eeprom\", start = 0x0000, size = 0x0400",
+        "eeprom = { space = \"eeprom\", start = 0x0000, size = 0x0300",
     );
-    assert_eq!(unsupported(&xml), "EEPROM of 0x300 bytes from 0x0");
+    assert_eq!(unsupported(&text, PART), "EEPROM of 0x300 bytes from 0x0");
 }
 
 /// A program runs on the ATmega168P with its own memory bounds, which on
@@ -130,9 +173,8 @@ fn a_program_on_the_atmega168p_ends_where_its_memory_does() {
 /// behaviour there. This one has OCR0A and OCR0B swapped.
 #[test]
 fn a_model_works_where_the_device_has_its_registers() {
-    let xml = altered(r#"name="OCR0B" offset="0x48""#, r#"name="OCR0B" offset="0x47""#);
-    let xml = xml.replacen(r#"name="OCR0A" offset="0x47""#, r#"name="OCR0A" offset="0x48""#, 1);
-    let device: &'static Device = Box::leak(Box::new(Device::from_atdf(&xml).unwrap()));
+    let text = altered("OCR0A = 0x47\nOCR0B = 0x48", "OCR0A = 0x48\nOCR0B = 0x47");
+    let device: &'static Device = Box::leak(Box::new(Device::new(&chip(&text), PART).unwrap()));
     // CTC mode with OCR0A, the top, at 9, and OCR0B out of reach.
     let program = |p: &mut Asm| {
         p.ldi(16, 9).sts(0x48, 16).ldi(16, 200).sts(0x47, 16);
@@ -154,53 +196,103 @@ fn a_model_works_where_the_device_has_its_registers() {
 
 #[test]
 fn a_model_needs_every_register_it_claims() {
-    let xml = altered(r#"name="OCR0B""#, r#"name="OCR0X""#);
-    assert_eq!(unsupported(&xml), "TC0 has no register OCR0B");
+    let chip = chip(ATMEGA328P);
+    let mut planner = Planner::new(&chip, PART).unwrap();
+    let registers: [(&str, &[u16]); 1] = [("OCR0C", &[0x49])];
+    let Err(Error::Unsupported(why)) = planner.layout(peripheral(&chip, "TC0"), "TC0", &registers)
+    else {
+        panic!("claimed a register the description does not have");
+    };
+    assert_eq!(why, "TC0 has no register OCR0C");
 }
 
 #[test]
 fn a_model_needs_its_registers_as_wide_as_it_has_them() {
-    let xml =
-        altered(r#"name="UBRR0" offset="0xC4" size="2""#, r#"name="UBRR0" offset="0xC4" size="1""#);
-    assert_eq!(unsupported(&xml), "UBRR0 of USART0: 1 byte in the ATDF, 2 bytes in our model");
+    let chip = chip(ATMEGA328P);
+    let mut planner = Planner::new(&chip, PART).unwrap();
+    let registers: [(&str, &[u16]); 1] = [("UBRR0", &[0xC4])];
+    let usart = peripheral(&chip, "USART0");
+    let Err(Error::Unsupported(why)) = planner.layout(usart, "USART0", &registers) else {
+        panic!("claimed a register of two bytes as one");
+    };
+    assert_eq!(why, "UBRR0 of USART0: 2 bytes in the description, 1 byte in our model");
 }
 
 #[test]
 fn a_model_needs_its_vectors() {
-    let xml = altered(r#"name="TIMER0_OVF""#, r#"name="TIMER0_OVERFLOW""#);
-    assert_eq!(unsupported(&xml), "no interrupt named TIMER0_OVF");
+    let chip = chip(ATMEGA328P);
+    let planner = Planner::new(&chip, PART).unwrap();
+    let tc0 = peripheral(&chip, "TC0");
+    assert_eq!(planner.vector(tc0, "OVF"), Ok(16));
+    assert_eq!(
+        planner.vector(tc0, "OVERFLOW"),
+        Err(Error::Unsupported("TC0 has no interrupt OVERFLOW".into()))
+    );
 }
 
 #[test]
-fn a_signal_needs_its_index_and_a_port_pin() {
-    let xml = altered(
-        r#"<signal group="INT" index="1" function="default" pad="PD3"/>"#,
-        r#"<signal group="INT" function="default" pad="PD3"/>"#,
-    );
-    assert_eq!(unsupported(&xml), "EXINT's INT on PD3 has no index");
-    let xml = altered(
-        r#"<signal group="PCINT" index="0" function="default" pad="PB0"/>"#,
-        r#"<signal group="PCINT" index="0" function="default" pad="PE0"/>"#,
-    );
-    assert_eq!(unsupported(&xml), "EXINT's PCINT0 is on PE0, not a port pin");
-    let xml = altered(
-        r#"<signal group="PCINT" index="0" function="default" pad="PB0"/>"#,
-        r#"<signal group="PCINT" index="24" function="default" pad="PB0"/>"#,
-    );
-    assert_eq!(unsupported(&xml), "EXINT has PCINT24, past the three groups of eight");
+fn a_signal_needs_a_port_pin() {
+    let text = altered("PD3 = { functions = [\"EXINT.INT1\", ", "PD3 = { functions = [");
+    let text = text.replacen("[\"ADC.ADC6\"]", "[\"ADC.ADC6\", \"EXINT.INT1\"]", 1);
+    assert_eq!(unsupported(&text, PART), "EXINT's INT1 is on ADC6, not a port pin");
 }
 
 #[test]
-fn only_avr8_devices_are_built() {
-    let xml = altered(r#"architecture="AVR8""#, r#"architecture="AVR8X""#);
-    assert_eq!(unsupported(&xml), "ATmega328P is not an AVR8 but AVR8X");
+fn the_external_interrupts_need_int0_and_int1() {
+    let text = altered("PD3 = { functions = [\"EXINT.INT1\", ", "PD3 = { functions = [");
+    assert_eq!(unsupported(&text, PART), "EXINT's INT signals are not INT0 and INT1");
+}
+
+#[test]
+fn pin_change_interrupts_come_in_three_groups_of_eight() {
+    let text = altered("\"EXINT.PCINT14\"", "\"EXINT.PCINT24\"");
+    assert_eq!(unsupported(&text, PART), "EXINT has PCINT24, past the three groups of eight");
+}
+
+#[test]
+fn a_chip_needs_the_instruction_set_the_cpu_core_runs() {
+    let text = altered("instruction_set = \"AVRe+\"", "instruction_set = \"AVRxt\"");
+    assert_eq!(unsupported(&text, PART), "ATmega328P runs AVRxt, where the CPU core runs AVRe+");
+}
+
+/// DS40002061B section 7.5.1: the stack pointer starts at RAMEND, which the
+/// CPU core sets it to.
+#[test]
+fn the_stack_pointer_has_to_reset_to_the_end_of_sram() {
+    let text = altered("reset = { SP = 0x08FF }", "reset = { SP = 0x07FF }");
+    let why = unsupported(&text, PART);
+    assert!(
+        why.starts_with("SP resets to") && why.ends_with("not the end of SRAM, 0x8ff"),
+        "{why}"
+    );
+}
+
+/// A model takes only what the description has checked against the
+/// datasheet.
+#[test]
+fn a_model_takes_only_what_is_checked() {
+    let part = "ATmega328P-AU = { package = \"32A\", checked = true }";
+    let text = altered(part, &part.replace("true", "false"));
+    assert_eq!(unsupported(&text, PART), "part ATmega328P-AU is not checked");
+
+    let memory = "size = 0x0400, checked = true";
+    let text = altered(memory, &memory.replace("true", "false"));
+    assert_eq!(unsupported(&text, PART), "memory eeprom is not checked");
+
+    let pad = "PD1 = { functions = [\"USART0.TXD\", \"EXINT.PCINT17\"], checked = true }";
+    let text = altered(pad, &pad.replace("true", "false"));
+    assert_eq!(unsupported(&text, PART), "pad PD1 is not checked");
+
+    let tc0 = "bit = 5, off_when = 1, reset = true }\nchecked = true";
+    let text = altered(tc0, &tc0.replace("checked = true", "checked = false"));
+    assert_eq!(unsupported(&text, PART), "TC0.TIFR0 is not checked");
 }
 
 #[test]
 fn two_models_cannot_claim_one_register() {
-    let atdf = atdf::parse(ATMEGA328P).unwrap();
-    let mut planner = Planner::new(&atdf).unwrap();
-    let tc0 = atdf.peripheral("TC0").unwrap();
+    let chip = chip(ATMEGA328P);
+    let mut planner = Planner::new(&chip, PART).unwrap();
+    let tc0 = peripheral(&chip, "TC0");
     planner.layout(tc0, "TC0", &timer0::REGISTERS).unwrap();
     let Err(Error::Unsupported(why)) = planner.layout(tc0, "another", &timer0::REGISTERS) else {
         panic!("claimed twice");

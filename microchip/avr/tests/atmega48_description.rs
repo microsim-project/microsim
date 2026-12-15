@@ -5,31 +5,14 @@
 
 use microsim_chipdesc::{Chip, Reset};
 
-const KINDS: [&str; 13] = [
-    "ac",
-    "adc",
-    "cpu",
-    "eeprom",
-    "exint",
-    "port",
-    "spi",
-    "tc16",
-    "tc8",
-    "tc8_async",
-    "twi",
-    "usart",
-    "wdt",
-];
-
-/// A chip's description, as the crate's files give it, such as
-/// `"atmega328p"`'s.
+/// A chip's description, as the crate builds it, such as `"atmega328p"`'s.
 fn description(chip: &str) -> Chip {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/chips/atmega48");
-    let read = |name: &str| std::fs::read_to_string(format!("{directory}/{name}.toml")).unwrap();
-    let kinds: Vec<(&str, String)> = KINDS.iter().map(|&kind| (kind, read(kind))).collect();
-    let kinds: Vec<(&str, &str)> = kinds.iter().map(|(name, text)| (*name, &text[..])).collect();
-    microsim_chipdesc::load(&read("family"), &kinds, &read(chip))
-        .unwrap_or_else(|error| panic!("{error}"))
+    let chip = match chip {
+        "atmega328p" => microsim_avr::atmega48::atmega328p(),
+        "atmega168p" => microsim_avr::atmega48::atmega168p(),
+        _ => panic!("no description of {chip}"),
+    };
+    chip.unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// Microchip's ATDF of a chip, such as `"ATmega328P"`.

@@ -1,8 +1,8 @@
-//! The ATmega328P, built from its ATDF.
+//! The ATmega328P, built from its description in `chips/atmega48`.
 
 use std::sync::OnceLock;
 
-use super::device::Device;
+use super::device::{Device, Error};
 
 pub use super::mega::{Config, Mcu, Memory, Standalone, Stop};
 
@@ -13,11 +13,17 @@ pub const RAM_START: u16 = 0x0100;
 /// Last address of SRAM.
 pub const RAM_END: u16 = 0x08FF;
 
-/// The ATmega328P as its ATDF describes it.
+/// The part that [`device`] is: the ATmega328P in a 32-lead TQFP, whose
+/// pins carry every pad.
+pub const PART: &str = "ATmega328P-AU";
+
+/// A part of the ATmega328P, such as `"ATmega328P-PU"`.
+pub fn part(name: &str) -> Result<Device, Error> {
+    Device::new(&super::atmega48::atmega328p()?, name)
+}
+
+/// The ATmega328P as [`PART`].
 pub fn device() -> &'static Device {
     static DEVICE: OnceLock<Device> = OnceLock::new();
-    DEVICE.get_or_init(|| {
-        Device::from_atdf(include_str!("../atdf/ATmega328P.atdf"))
-            .expect("our models fit the ATmega328P")
-    })
+    DEVICE.get_or_init(|| part(PART).unwrap_or_else(|error| panic!("{error}")))
 }

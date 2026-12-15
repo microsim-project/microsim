@@ -1,19 +1,22 @@
-//! A megaAVR device as its ATDF describes it, and which of our models take
+//! A megaAVR part as its description gives it, and which of our models take
 //! which of its registers.
 //!
-//! [`Device::from_atdf`] works out the whole chip from the file: the
-//! memories, the pins, and for each peripheral instance whose module has a
-//! model, the registers and vectors that model takes. Every problem shows
-//! here, so that building a chip from a [`Device`] cannot fail.
+//! [`Device::new`] works out the whole chip from a description and the part:
+//! the memories, the pins of the part's package, and for each peripheral whose
+//! kind has a model, the registers, vectors and pins that model takes. Every
+//! problem shows here, so that building a chip from a [`Device`] cannot fail.
+//! A model takes only what the description has checked against the
+//! datasheet.
 //!
-//! A model claims registers by their names in the ATDF. Every register no
-//! model claims stays a fault that names it, as does every address in the
-//! I/O range with no register at all.
+//! A model claims registers by their names in the description. Every
+//! register no model claims stays a fault that names it, as does every
+//! address in the I/O range with no register at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use microsim_atdf as atdf;
+use microsim_chipdesc as chipdesc;
+use microsim_chipdesc::Chip;
 
 use crate::eeprom::Eeprom;
 use crate::gpior::Gpior;
@@ -28,10 +31,17 @@ const IO_START: u16 = 0x20;
 /// addresses the core has them (`cpu.rs`).
 const CORE_REGISTERS: [(&str, &[u16]); 2] = [("SP", &[0x5D, 0x5E]), ("SREG", &[0x5F])];
 
-/// A megaAVR device that a chip can be built from.
+/// The instruction set the CPU core implements, as DS40002198B table 5-1
+/// names it.
+const INSTRUCTION_SET: &str = "AVRe+";
+
+/// A megaAVR part that a chip can be built from.
 #[derive(Debug)]
 pub struct Device {
+    /// The chip's name, such as `"ATmega328P"`.
     pub name: String,
+    /// The part's name, such as `"ATmega328P-AU"`.
+    pub part: String,
     /// Flash size in 16-bit words.
     pub flash_words: u32,
     /// The first address of SRAM. Everything below is registers and I/O.
@@ -51,27 +61,13 @@ pub struct Pin {
     pub bit: u8,
 }
 
-impl Pin {
-    /// A pin from its name in the ATDF, such as `PD1`.
-    fn from_pad(pad: &str) -> Option<Pin> {
-        let mut chars = pad.chars();
-        let (Some('P'), Some(port), Some(bit), None) =
-            (chars.next(), chars.next(), chars.next(), chars.next())
-        else {
-            return None;
-        };
-        let bit = bit.to_digit(10).filter(|&bit| bit < 8)?;
-        port.is_ascii_uppercase().then_some(Pin { port, bit: bit as u8 })
-    }
-}
-
 /// An I/O port: PINx, with DDRx and PORTx after it.
 #[derive(Debug)]
 pub(crate) struct PlannedPort {
     pub name: String,
     pub letter: char,
     pub pinx: u16,
-    /// Which bits have a pin.
+    /// Which bits have a pin on the part's package.
     pub pins: u8,
 }
 
@@ -93,19 +89,19 @@ pub(crate) enum Model {
     Eeprom { layout: Layout, vector: u32, size: usize },
 }
 
-/// Why a chip cannot be built from an ATDF.
+/// Why a chip cannot be built from a description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The file could not be read.
-    Atdf(atdf::Error),
-    /// The file describes something our models do not fit.
+    /// The description's files could not be read.
+    Description(chipdesc::Error),
+    /// The description gives something our models do not fit.
     Unsupported(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Atdf(error) => write!(f, "cannot read the ATDF: {error}"),
+            Error::Description(error) => write!(f, "cannot read the description: {error}"),
             Error::Unsupported(why) => write!(f, "cannot build the chip: {why}"),
         }
     }
@@ -113,9 +109,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<atdf::Error> for Error {
-    fn from(error: atdf::Error) -> Self {
-        Error::Atdf(error)
+impl From<chipdesc::Error> for Error {
+    fn from(error: chipdesc::Error) -> Self {
+        Error::Description(error)
     }
 }
 
@@ -127,20 +123,17 @@ fn unsupported<T>(why: impl Into<String>) -> Result<T, Error> {
 }
 
 impl Device {
-    /// Work out a chip from the text of its ATDF.
+    /// Work out a chip from its description, for the part named `part`,
+    /// such as `"ATmega328P-AU"`.
     ///
     /// A chip keeps a `&'static Device`, for the names in its faults. To
-    /// build chips from a device read at run time, leak it once with
+    /// build chips from a device made at run time, leak it once with
     /// `Box::leak`.
-    pub fn from_atdf(xml: &str) -> Result<Device, Error> {
-        let atdf = atdf::parse(xml)?;
-        if atdf.architecture != "AVR8" {
-            return unsupported(format!("{} is not an AVR8 but {}", atdf.name, atdf.architecture));
-        }
-        let mut planner = Planner::new(&atdf)?;
-        for (module, plan) in MODELS {
-            for instance in atdf.peripherals.iter().filter(|instance| instance.module == module) {
-                plan(&mut planner, instance)?;
+    pub fn new(chip: &Chip, part: &str) -> Result<Device, Error> {
+        let mut planner = Planner::new(chip, part)?;
+        for (kind, plan) in MODELS {
+            for peripheral in chip.peripherals.iter().filter(|p| p.kind == kind) {
+                plan(&mut planner, peripheral)?;
             }
         }
         planner.finish()
@@ -155,37 +148,43 @@ impl Device {
     }
 }
 
-/// How a model takes an instance of its module.
-type Plan = fn(&mut Planner, &atdf::Peripheral) -> Result<(), Error>;
+/// How a model takes a peripheral of its kind.
+type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
-/// The models, by the module they model. The ports come first: other
-/// models take pins over.
+/// The models, by the kind they model. The ports come first: other models
+/// take pins over.
 const MODELS: [(&str, Plan); 6] = [
-    ("PORT", plan_port),
-    ("EXINT", plan_exint),
-    ("EEPROM", plan_eeprom),
-    ("TC8", plan_timer0),
-    ("USART", plan_usart),
-    ("CPU", plan_cpu),
+    ("port", plan_port),
+    ("exint", plan_exint),
+    ("eeprom", plan_eeprom),
+    ("tc8", plan_timer0),
+    ("usart", plan_usart),
+    ("cpu", plan_cpu),
 ];
 
-fn plan_port(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
-    let name = &instance.name;
-    let Some(letter) = name.strip_prefix("PORT").and_then(single_char) else {
-        return unsupported(format!("a port named {name}, not PORT and a letter"));
+fn plan_port(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let Some(letter) = peripheral.n.as_deref().and_then(single_char) else {
+        return unsupported(format!("{name} has no letter"));
     };
     let names = ["PIN", "DDR", "PORT"].map(|register| format!("{register}{letter}"));
-    let registers = planner.claim(instance, name, &names)?;
+    let registers = planner.claim(peripheral, name, &names)?;
     let pinx = registers[0];
     if registers != [pinx, pinx + 1, pinx + 2] {
         return unsupported(format!("{name}'s registers are not PINx, DDRx and PORTx in a row"));
     }
     let mut pins = 0;
-    for signal in instance.signals.iter().filter(|signal| signal.group == "P") {
-        match Pin::from_pad(&signal.pad) {
-            Some(pin) if pin.port == letter => pins |= 1 << pin.bit,
-            _ => return unsupported(format!("{name} has a pin {}", signal.pad)),
+    for pad in planner.chip.pads.iter().filter(|pad| planner.packaged.contains(&pad.name)) {
+        let Some(port) = pad.port.as_ref().filter(|port| port.peripheral == *name) else {
+            continue;
+        };
+        if port.bit >= 8 {
+            return unsupported(format!("{name} has a pin {}", pad.name));
         }
+        if !pad.checked {
+            return unsupported(format!("pad {} is not checked", pad.name));
+        }
+        pins |= 1 << port.bit;
     }
     planner.ports.push(PlannedPort { name: name.clone(), letter, pinx, pins });
     Ok(())
@@ -193,18 +192,18 @@ fn plan_port(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), E
 
 /// INT0 and INT1, and the pin change interrupts in three groups of eight,
 /// as on the ATmega48 to 328 family.
-fn plan_exint(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
-    let name = &instance.name;
-    let (layout, addresses) = planner.layout(instance, name, &exint::REGISTERS)?;
+fn plan_exint(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &exint::REGISTERS)?;
     let [int0, int1, pcint0, pcint1, pcint2] =
-        exint::Vectors::NAMES.map(|name| planner.vector(&[name]));
+        exint::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = exint::Vectors { int: [int0?, int1?], pcint: [pcint0?, pcint1?, pcint2?] };
-    let int = planner.signals(instance, "INT")?;
+    let int = planner.signals(peripheral, "INT")?;
     let int = match int[..] {
         [(0, int0), (1, int1)] => [int0, int1],
         _ => return unsupported(format!("{name}'s INT signals are not INT0 and INT1")),
     };
-    let pcint = planner.signals(instance, "PCINT")?;
+    let pcint = planner.signals(peripheral, "PCINT")?;
     if let Some(&(index, _)) = pcint.iter().find(|&&(index, _)| index >= 24) {
         return unsupported(format!("{name} has PCINT{index}, past the three groups of eight"));
     }
@@ -212,57 +211,58 @@ fn plan_exint(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), 
     Ok(())
 }
 
-/// The EEPROM, which the ATDF has as an address space of its own.
-fn plan_eeprom(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
-    let name = &instance.name;
-    let size = match planner.atdf.address_space("eeprom") {
-        Some(space) if space.start == 0 && space.size.is_power_of_two() && space.size <= 0x400 => {
-            space.size as usize
-        }
-        Some(space) => {
-            return unsupported(format!(
-                "EEPROM of {:#x} bytes from {:#x}",
-                space.size, space.start
-            ));
-        }
-        None => return unsupported(format!("{name} but no address space eeprom")),
-    };
-    let (layout, addresses) = planner.layout(instance, name, &Eeprom::REGISTERS)?;
-    let vector = planner.vector(&["EE_READY"])?;
-    planner.add(name, addresses, Model::Eeprom { layout, vector, size });
+/// The EEPROM, which the description has as a memory of its own.
+fn plan_eeprom(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (start, size) = planner.memory("eeprom", "eeprom")?;
+    if start != 0 || !size.is_power_of_two() || size > 0x400 {
+        return unsupported(format!("EEPROM of {size:#x} bytes from {start:#x}"));
+    }
+    let (layout, addresses) = planner.layout(peripheral, name, &Eeprom::REGISTERS)?;
+    let vector = planner.vector(peripheral, "EE_READY")?;
+    planner.add(name, addresses, Model::Eeprom { layout, vector, size: size as usize });
     Ok(())
 }
 
-fn plan_timer0(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
-    let (layout, addresses) = planner.layout(instance, &instance.name, &timer0::REGISTERS)?;
-    let [compa, compb, ovf] = timer0::Vectors::NAMES.map(|name| planner.vector(&[name]));
+fn plan_timer0(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &timer0::REGISTERS)?;
+    let [compa, compb, ovf] =
+        timer0::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = timer0::Vectors { compa: compa?, compb: compb?, ovf: ovf? };
-    planner.add(&instance.name, addresses, Model::Timer0 { layout, vectors });
+    planner.add(name, addresses, Model::Timer0 { layout, vectors });
     Ok(())
 }
 
-fn plan_usart(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
-    let name = &instance.name;
-    let (layout, addresses) = planner.layout(instance, name, &usart::REGISTERS)?;
-    let [rx, udre, tx] = usart::Vectors::NAMES
-        .map(|event| planner.vector(&[&format!("{name}_{event}"), &format!("USART_{event}")]));
+fn plan_usart(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &usart::REGISTERS)?;
+    let [rx, udre, tx] = usart::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = usart::Vectors { rx: rx?, udre: udre?, tx: tx? };
-    let [txd, rxd] = ["TXD", "RXD"].map(|group| planner.signal(instance, group));
+    let [txd, rxd] = ["TXD", "RXD"].map(|signal| planner.signal(peripheral, signal));
     let model = Model::Usart { layout, vectors, txd: txd?, rxd: rxd? };
     planner.add(name, addresses, model);
     Ok(())
 }
 
-/// The CPU module has the core's own registers, and some that our
-/// [`System`] and [`Gpior`] models have.
-fn plan_cpu(planner: &mut Planner, instance: &atdf::Peripheral) -> Result<(), Error> {
-    let (layout, _) = planner.layout(instance, "the CPU core", &CORE_REGISTERS)?;
+/// The CPU's registers are the core's own, and some that our [`System`] and
+/// [`Gpior`] models have.
+fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let (layout, _) = planner.layout(peripheral, "the CPU core", &CORE_REGISTERS)?;
     if layout != Layout::as_on_the_atmega328p() {
         return unsupported("SP and SREG are not where the CPU core has them");
     }
-    let (layout, addresses) = planner.layout(instance, "SYSTEM", &System::REGISTERS)?;
+    // DS40002061B section 7.5.1: the stack pointer starts at RAMEND.
+    let sp = planner.register(peripheral, "SP")?;
+    if sp.reset != (chipdesc::Reset { value: planner.ram_end.into(), defined: 0xFFFF }) {
+        return unsupported(format!(
+            "SP resets to {:?}, not the end of SRAM, {:#x}",
+            sp.reset, planner.ram_end
+        ));
+    }
+    let (layout, addresses) = planner.layout(peripheral, "SYSTEM", &System::REGISTERS)?;
     planner.add("SYSTEM", addresses, Model::System { layout });
-    let (layout, addresses) = planner.layout(instance, "GPIOR", &Gpior::REGISTERS)?;
+    let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
     Ok(())
 }
@@ -276,16 +276,12 @@ fn single_char(text: &str) -> Option<char> {
     chars.next().filter(|_| chars.next().is_none())
 }
 
-/// Where a register is.
-struct Placed {
-    address: u16,
-    size: u32,
-}
-
 struct Planner<'a> {
-    atdf: &'a atdf::Device,
-    /// The registers of each instance in data memory.
-    registers: BTreeMap<&'a str, BTreeMap<&'a str, Placed>>,
+    chip: &'a Chip,
+    /// The part's memory sizes, where its chip leaves them to its parts.
+    part: &'a chipdesc::Part,
+    /// The pads on the pins of the part's package.
+    packaged: BTreeSet<String>,
     /// Who has claimed each address.
     claimed: BTreeMap<u16, String>,
     flash_words: u32,
@@ -297,96 +293,121 @@ struct Planner<'a> {
 }
 
 impl<'a> Planner<'a> {
-    /// Work out the memories and the registers.
-    fn new(atdf: &'a atdf::Device) -> Result<Self, Error> {
-        let name = &atdf.name;
-        let space = |id| {
-            atdf.address_space(id)
-                .ok_or_else(|| Error::Unsupported(format!("{name} has no address space {id}")))
-        };
-        let prog = space("prog")?;
-        let flash_words = prog.size / 2;
-        if prog.start != 0 || !flash_words.is_power_of_two() {
-            return unsupported(format!("flash of {:#x} bytes from {:#x}", prog.size, prog.start));
+    /// Work out the core, the memories and the registers' names.
+    fn new(chip: &'a Chip, part: &str) -> Result<Self, Error> {
+        let name = &chip.name;
+        match &chip.core {
+            chipdesc::Core::Avr(core) if !core.checked => {
+                return unsupported(format!("{name}'s core is not checked"));
+            }
+            chipdesc::Core::Avr(core) if core.instruction_set == INSTRUCTION_SET => {}
+            chipdesc::Core::Avr(core) => {
+                return unsupported(format!(
+                    "{name} runs {}, where the CPU core runs {INSTRUCTION_SET}",
+                    core.instruction_set
+                ));
+            }
+            chipdesc::Core::Arm(_) => return unsupported(format!("{name} is not an AVR")),
         }
-        let data = space("data")?;
-        let segment = |name| {
-            data.segment(name)
-                .ok_or_else(|| Error::Unsupported(format!("data memory has no {name}")))
+        let Some(part) = chip.parts.iter().find(|p| p.name == part) else {
+            return unsupported(format!("{name} has no part {part}"));
         };
-        let (io, ram) = (segment("MAPPED_IO")?, segment("IRAM")?);
-        let ram_end = ram.start + ram.size - 1;
-        if io.start != u32::from(IO_START) || io.start + io.size != ram.start || ram_end > 0xFFFF {
-            return unsupported(format!(
-                "I/O at {:#x}..{:#x} and SRAM at {:#x}..={ram_end:#x}, \
-                 where the chip has I/O from 0x20 up to SRAM",
-                io.start,
-                io.start + io.size,
-                ram.start,
-            ));
+        if !part.checked {
+            return unsupported(format!("part {} is not checked", part.name));
         }
-        let (ram_start, ram_end) = (ram.start as u16, ram_end as u16);
+        let package = chip.packages.iter().find(|p| p.name == part.package);
+        let package = package.expect("the description gives each part's package");
+        if !package.checked {
+            return unsupported(format!("package {} is not checked", package.name));
+        }
+        let packaged = package.pins.iter().flat_map(|(_, pads)| pads.iter().cloned()).collect();
 
-        let mut registers: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
-        let mut io_names = vec![None; usize::from(ram_start - IO_START)];
-        for placed in atdf.registers("data") {
-            let register = placed.register;
-            let address = u16::try_from(placed.address)
+        let mut planner = Planner {
+            chip,
+            part,
+            packaged,
+            claimed: BTreeMap::new(),
+            flash_words: 0,
+            ram_start: 0,
+            ram_end: 0,
+            io_names: Vec::new(),
+            ports: Vec::new(),
+            models: Vec::new(),
+        };
+        let (start, size) = planner.memory("flash", "prog")?;
+        if start != 0 || !(size / 2).is_power_of_two() {
+            return unsupported(format!("flash of {size:#x} bytes from {start:#x}"));
+        }
+        planner.flash_words = size / 2;
+        let (start, size) = planner.memory("sram", "data")?;
+        let end = u64::from(start) + u64::from(size) - 1;
+        if start < u32::from(IO_START) || end > 0xFFFF {
+            return unsupported(format!("SRAM at {start:#x}..={end:#x}"));
+        }
+        (planner.ram_start, planner.ram_end) = (start as u16, end as u16);
+
+        let mut io_names = vec![None; usize::from(planner.ram_start - IO_START)];
+        let registers = chip
+            .peripherals
+            .iter()
+            .flat_map(|p| &p.registers)
+            .chain(chip.shared.iter().map(|s| &s.register));
+        for register in registers {
+            let address = u16::try_from(register.address)
                 .ok()
                 .filter(|&address| address >= IO_START)
-                .filter(|&address| u32::from(address) + register.size <= u32::from(ram_start));
+                .filter(|&address| {
+                    u32::from(address) + register.size / 8 <= u32::from(planner.ram_start)
+                });
             let Some(address) = address else {
                 return unsupported(format!("{} is not in the I/O range", register.name));
             };
             let names = match register.size {
-                1 => vec![register.name.clone()],
-                2 => vec![format!("{}L", register.name), format!("{}H", register.name)],
-                size => return unsupported(format!("{} has {}", register.name, bytes(size))),
+                8 => vec![register.name.clone()],
+                16 => register.byte_names.clone(),
+                size => return unsupported(format!("{} has {size} bits", register.name)),
             };
             for (byte, name) in (address..).zip(names) {
-                let slot = &mut io_names[usize::from(byte - IO_START)];
-                match slot {
-                    Some(other) if *other != name => {
-                        return unsupported(format!("{byte:#x} is both {other} and {name}"));
-                    }
-                    _ => *slot = Some(name),
-                }
+                io_names[usize::from(byte - IO_START)] = Some(name);
             }
-            let size = register.size;
-            registers
-                .entry(&placed.peripheral.name[..])
-                .or_default()
-                .insert(&register.name[..], Placed { address, size });
         }
-        Ok(Planner {
-            atdf,
-            registers,
-            claimed: BTreeMap::new(),
-            flash_words,
-            ram_start,
-            ram_end,
-            io_names,
-            ports: Vec::new(),
-            models: Vec::new(),
-        })
+        planner.io_names = io_names;
+        Ok(planner)
     }
 
-    /// Claim registers of one byte of an instance for `by`, by name, and
+    /// The start and size of the memory `name` in the address space
+    /// `space`, which has to be checked.
+    fn memory(&self, name: &str, space: &str) -> Result<(u32, u32), Error> {
+        let chip = &self.chip.name;
+        let Some(memory) = self.chip.memories.iter().find(|m| m.name == name) else {
+            return unsupported(format!("{chip} has no memory {name}"));
+        };
+        if memory.space != space {
+            return unsupported(format!("{chip}'s {name} is in {}, not {space}", memory.space));
+        }
+        if !memory.checked {
+            return unsupported(format!("memory {name} is not checked"));
+        }
+        let size = memory.size.or_else(|| self.part.memory.get(name).copied());
+        Ok((memory.start, size.expect("the description gives each memory's size")))
+    }
+
+    /// Claim registers of one byte of a peripheral for `by`, by name, and
     /// return their addresses.
     fn claim(
         &mut self,
-        instance: &atdf::Peripheral,
+        peripheral: &chipdesc::Peripheral,
         by: &str,
         names: &[String],
     ) -> Result<Vec<u16>, Error> {
         let mut addresses = Vec::new();
         for name in names {
-            let placed = self.register(instance, name)?;
-            if placed.size != 1 {
-                let width = bytes(placed.size);
-                return unsupported(format!("{name} of {} has {width}", instance.name));
+            let register = self.register(peripheral, name)?;
+            if register.size != 8 {
+                let width = bytes(register.size / 8);
+                return unsupported(format!("{name} of {} has {width}", peripheral.name));
             }
-            addresses.push(placed.address);
+            addresses.push(register.address as u16);
         }
         for &address in &addresses {
             self.take(address, by)?;
@@ -398,22 +419,22 @@ impl<'a> Planner<'a> {
     /// on this device and every address they cover.
     fn layout(
         &mut self,
-        instance: &atdf::Peripheral,
+        peripheral: &chipdesc::Peripheral,
         by: &str,
         registers: &[(&str, &[u16])],
     ) -> Result<(Layout, Vec<u16>), Error> {
         let mut pairs = Vec::new();
         for &(name, bytes) in registers {
-            let placed = self.register(instance, name)?;
-            if placed.size as usize != bytes.len() {
+            let register = self.register(peripheral, name)?;
+            if register.size as usize != bytes.len() * 8 {
                 return unsupported(format!(
-                    "{name} of {}: {} in the ATDF, {} in our model",
-                    instance.name,
-                    self::bytes(placed.size),
+                    "{name} of {}: {} in the description, {} in our model",
+                    peripheral.name,
+                    self::bytes(register.size / 8),
                     self::bytes(bytes.len() as u32),
                 ));
             }
-            pairs.extend((placed.address..).zip(bytes.iter().copied()));
+            pairs.extend((register.address as u16..).zip(bytes.iter().copied()));
         }
         let addresses: Vec<u16> = pairs.iter().map(|&(address, _)| address).collect();
         for &address in &addresses {
@@ -422,11 +443,17 @@ impl<'a> Planner<'a> {
         Ok((Layout::new(pairs), addresses))
     }
 
-    fn register(&self, instance: &atdf::Peripheral, name: &str) -> Result<&Placed, Error> {
-        let registers = self.registers.get(&instance.name[..]);
-        match registers.and_then(|registers| registers.get(name)) {
-            Some(placed) => Ok(placed),
-            None => unsupported(format!("{} has no register {name}", instance.name)),
+    /// A peripheral's register, which has to be checked.
+    fn register(
+        &self,
+        peripheral: &'a chipdesc::Peripheral,
+        name: &str,
+    ) -> Result<&'a chipdesc::Register, Error> {
+        let peripheral_name = &peripheral.name;
+        match peripheral.registers.iter().find(|register| register.name == name) {
+            Some(register) if register.checked => Ok(register),
+            Some(_) => unsupported(format!("{peripheral_name}.{name} is not checked")),
+            None => unsupported(format!("{peripheral_name} has no register {name}")),
         }
     }
 
@@ -438,54 +465,95 @@ impl<'a> Planner<'a> {
         Ok(())
     }
 
-    /// The number of the first vector in `names` that the device has.
-    fn vector(&self, names: &[&str]) -> Result<u32, Error> {
-        match names.iter().find_map(|&name| self.atdf.interrupt(name)) {
-            Some(interrupt) => Ok(interrupt.index),
-            None => unsupported(format!("no interrupt named {}", names.join(" or "))),
+    /// The number of a peripheral's vector, from 0 for RESET.
+    fn vector(&self, peripheral: &chipdesc::Peripheral, name: &str) -> Result<u32, Error> {
+        if !peripheral.checked {
+            return unsupported(format!("{} is not checked", peripheral.name));
+        }
+        match peripheral.interrupts.iter().find(|interrupt| interrupt.name == name) {
+            Some(interrupt) => Ok(interrupt.number),
+            None => unsupported(format!("{} has no interrupt {name}", peripheral.name)),
         }
     }
 
-    /// The pin of an instance's signal, which has to be on a port that has
-    /// it.
-    fn signal(&self, instance: &atdf::Peripheral, group: &str) -> Result<Pin, Error> {
-        let name = &instance.name;
-        let Some(signal) = instance.signals.iter().find(|signal| signal.group == group) else {
-            return unsupported(format!("{name} has no signal {group}"));
-        };
-        match Pin::from_pad(&signal.pad).filter(|&pin| self.on_a_port(pin)) {
-            Some(pin) => Ok(pin),
-            None => unsupported(format!("{name}'s {group} is on {}, not a port pin", signal.pad)),
+    /// The pins on the part's package that carry a peripheral's signal
+    /// `signal`, such as `"TXD"` or `"PCINT16"`, each on a port. Their pads
+    /// have to be checked.
+    fn pins_of(&self, peripheral: &chipdesc::Peripheral, signal: &str) -> Result<Vec<Pin>, Error> {
+        let mut pins = Vec::new();
+        for pad in self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name)) {
+            let carries = pad.functions.iter().any(|function| {
+                function.peripheral.as_ref() == Some(&peripheral.name) && function.signal == signal
+            });
+            if !carries {
+                continue;
+            }
+            if !pad.checked {
+                return unsupported(format!("pad {} is not checked", pad.name));
+            }
+            let port = pad.port.as_ref().and_then(|port| {
+                let letter = self.ports.iter().find(|p| p.name == port.peripheral)?.letter;
+                Some(Pin { port: letter, bit: u8::try_from(port.bit).ok()? })
+            });
+            match port {
+                Some(pin) => pins.push(pin),
+                None => {
+                    return unsupported(format!(
+                        "{}'s {signal} is on {}, not a port pin",
+                        peripheral.name, pad.name
+                    ));
+                }
+            }
+        }
+        Ok(pins)
+    }
+
+    /// The one pin that carries a peripheral's signal.
+    fn signal(&self, peripheral: &chipdesc::Peripheral, signal: &str) -> Result<Pin, Error> {
+        match self.pins_of(peripheral, signal)?[..] {
+            [pin] => Ok(pin),
+            [] => unsupported(format!(
+                "no pin of {} carries {}'s {signal}",
+                self.part.name, peripheral.name
+            )),
+            _ => unsupported(format!("several pins carry {}'s {signal}", peripheral.name)),
         }
     }
 
-    /// The pins of every signal of an instance in a group, by index, which
-    /// each signal has to have, in order of index.
-    fn signals(&self, instance: &atdf::Peripheral, group: &str) -> Result<Vec<(u32, Pin)>, Error> {
-        let name = &instance.name;
+    /// The pins of a peripheral's numbered signals, such as `PCINT0` to
+    /// `PCINT23` for `"PCINT"`, by number.
+    fn signals(
+        &self,
+        peripheral: &chipdesc::Peripheral,
+        group: &str,
+    ) -> Result<Vec<(u32, Pin)>, Error> {
+        let mut numbers = BTreeSet::new();
+        for pad in self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name)) {
+            for function in &pad.functions {
+                if function.peripheral.as_ref() != Some(&peripheral.name) {
+                    continue;
+                }
+                let number =
+                    function.signal.strip_prefix(group).and_then(|n| n.parse::<u32>().ok());
+                if let Some(number) = number {
+                    numbers.insert(number);
+                }
+            }
+        }
         let mut signals = Vec::new();
-        for signal in instance.signals.iter().filter(|signal| signal.group == group) {
-            let Some(index) = signal.index else {
-                return unsupported(format!("{name}'s {group} on {} has no index", signal.pad));
-            };
-            let pin = Pin::from_pad(&signal.pad).filter(|&pin| self.on_a_port(pin));
-            let Some(pin) = pin else {
-                return unsupported(format!(
-                    "{name}'s {group}{index} is on {}, not a port pin",
-                    signal.pad
-                ));
-            };
-            signals.push((index, pin));
-        }
-        signals.sort_by_key(|&(index, _)| index);
-        if let Some(pair) = signals.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-            return unsupported(format!("{name} has {group}{} twice", pair[0].0));
+        for number in numbers {
+            let signal = format!("{group}{number}");
+            match self.pins_of(peripheral, &signal)?[..] {
+                [pin] => signals.push((number, pin)),
+                _ => {
+                    return unsupported(format!(
+                        "several pins carry {}'s {signal}",
+                        peripheral.name
+                    ));
+                }
+            }
         }
         Ok(signals)
-    }
-
-    fn on_a_port(&self, pin: Pin) -> bool {
-        self.ports.iter().any(|port| port.letter == pin.port && port.pins & 1 << pin.bit != 0)
     }
 
     fn add(&mut self, name: &str, addresses: Vec<u16>, model: Model) {
@@ -497,7 +565,8 @@ impl<'a> Planner<'a> {
             return unsupported("there are no system registers: SMCR, MCUCR and CLKPR");
         }
         Ok(Device {
-            name: self.atdf.name.clone(),
+            name: self.chip.name.clone(),
+            part: self.part.name.clone(),
             flash_words: self.flash_words,
             ram_start: self.ram_start,
             ram_end: self.ram_end,

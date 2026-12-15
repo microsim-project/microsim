@@ -50,7 +50,7 @@ pub const VECTOR_COMPA: u32 = 14;
 pub const VECTOR_COMPB: u32 = 15;
 pub const VECTOR_OVF: u32 = 16;
 
-/// The registers by their names in the ATDF, and the bytes of each.
+/// The registers by their names in the description, and the bytes of each.
 pub const REGISTERS: [(&str, &[u16]); 7] = [
     ("TIFR0", &[TIFR0]),
     ("TCCR0A", &[TCCR0A]),
@@ -70,8 +70,8 @@ pub struct Vectors {
 }
 
 impl Vectors {
-    /// The vectors by their names in the ATDF.
-    pub const NAMES: [&str; 3] = ["TIMER0_COMPA", "TIMER0_COMPB", "TIMER0_OVF"];
+    /// The vectors by their names in the description's tc8 kind.
+    pub const NAMES: [&str; 3] = ["COMPA", "COMPB", "OVF"];
 }
 
 impl Default for Vectors {

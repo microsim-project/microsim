@@ -57,7 +57,7 @@ impl System {
         System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None, layout }
     }
 
-    /// The registers by their names in the ATDF, and the bytes of each.
+    /// The registers by their names in the description, and the bytes of each.
     pub const REGISTERS: [(&str, &[u16]); 3] =
         [("SMCR", &[SMCR]), ("MCUCR", &[MCUCR]), ("CLKPR", &[CLKPR])];
 
