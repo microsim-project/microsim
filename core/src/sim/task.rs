@@ -377,6 +377,34 @@ impl<A: Future, B: Future> Future for Join<A, B> {
     }
 }
 
+/// Run futures side by side until one of them finishes. Returns its
+/// position among them and its output, and drops the others.
+///
+/// When several could finish in the same poll, the first of them wins.
+pub fn first<F: Future + Unpin>(futures: impl IntoIterator<Item = F>) -> First<F> {
+    let futures: Vec<F> = futures.into_iter().collect();
+    assert!(!futures.is_empty(), "the first of no futures would never come");
+    First { futures }
+}
+
+/// See [`first`].
+pub struct First<F> {
+    futures: Vec<F>,
+}
+
+impl<F: Future + Unpin> Future for First<F> {
+    type Output = (usize, F::Output);
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        for (index, future) in self.futures.iter_mut().enumerate() {
+            if let Poll::Ready(output) = Pin::new(future).poll(context) {
+                return Poll::Ready((index, output));
+            }
+        }
+        Poll::Pending
+    }
+}
+
 /// A way to tell tasks that something happened, without saying what.
 ///
 /// A task that waits starts waiting when it calls

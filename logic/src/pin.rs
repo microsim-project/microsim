@@ -1,0 +1,195 @@
+//! Input and output pins of a part.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use microsim_core::Finding;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::task::Wait;
+use microsim_core::sim::{Signal, Sim, State, TaskCx, Time, first};
+
+/// An input pin: a part's view of a net.
+#[derive(Clone, Copy, Debug)]
+pub struct In {
+    cx: TaskCx,
+    net: NetId,
+    by: &'static str,
+}
+
+impl In {
+    pub fn new(sim: &Sim, net: NetId) -> In {
+        In { cx: sim.cx(), net, by: "a logic input" }
+    }
+
+    /// Name the input in findings, such as "74HC595 SER".
+    pub fn named(self, by: &'static str) -> In {
+        In { by, ..self }
+    }
+
+    pub fn net(self) -> NetId {
+        self.net
+    }
+
+    pub fn level(self) -> Level {
+        self.cx.level(self.net)
+    }
+
+    /// The level as a bit, or `None` if nobody knows it.
+    pub fn bit(self) -> Option<bool> {
+        match self.level() {
+            Level::Low => Some(false),
+            Level::High => Some(true),
+            Level::Floating | Level::Conflict => None,
+        }
+    }
+
+    /// Sample the input. A level nobody knows reads as low, and is reported
+    /// as a finding.
+    pub fn is_high(self) -> bool {
+        self.bit().unwrap_or_else(|| {
+            self.cx.report(Finding::floating_input(self.net, self.cx.now(), self.by));
+            false
+        })
+    }
+
+    /// Wait for the level to change, counting from this call.
+    pub fn changed(self) -> Wait {
+        self.cx.changed(self.net)
+    }
+
+    /// Wait for the level to change to high, from whatever it was.
+    pub fn rising(self) -> Edge {
+        Edge { input: self, to: Level::High, wait: self.changed() }
+    }
+
+    /// Wait for the level to change to low, from whatever it was.
+    pub fn falling(self) -> Edge {
+        Edge { input: self, to: Level::Low, wait: self.changed() }
+    }
+}
+
+/// A wait for an input to change to a level. See [`In::rising`].
+pub struct Edge {
+    input: In,
+    to: Level,
+    wait: Wait,
+}
+
+impl Future for Edge {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        loop {
+            if Pin::new(&mut self.wait).poll(context).is_pending() {
+                return Poll::Pending;
+            }
+            if self.input.level() == self.to {
+                return Poll::Ready(());
+            }
+            self.wait = self.input.changed();
+        }
+    }
+}
+
+/// An output pin: a driver on a net, with or without a delay.
+#[derive(Clone)]
+pub struct Out {
+    cx: TaskCx,
+    driver: DriverId,
+    delayed: Option<Delayed>,
+}
+
+#[derive(Clone)]
+struct Delayed {
+    delay: Time,
+    schedule: State<Schedule>,
+    wake: Signal,
+}
+
+/// What a delayed output drives, and what it will drive.
+struct Schedule {
+    driven: Drive,
+    /// Changes still to make, oldest first.
+    next: VecDeque<(Drive, Time)>,
+}
+
+impl Out {
+    /// An output that changes as soon as it is told to.
+    pub fn new(sim: &mut Sim, net: NetId) -> Out {
+        Out { cx: sim.cx(), driver: sim.add_driver(net), delayed: None }
+    }
+
+    /// An output that changes `delay` after it is told to. See the crate's
+    /// documentation for how delays work.
+    pub fn delayed(sim: &mut Sim, net: NetId, delay: Time) -> Out {
+        let mut out = Out::new(sim, net);
+        if delay > Time::ZERO {
+            let schedule = sim.state(Schedule { driven: Drive::HighZ, next: VecDeque::new() });
+            let wake = sim.signal();
+            let (driver, applied) = (out.driver, schedule.clone());
+            sim.spawn(move |cx| apply(cx, driver, applied, wake));
+            out.delayed = Some(Delayed { delay, schedule, wake });
+        }
+        out
+    }
+
+    pub fn drive(&mut self, drive: Drive) {
+        let Some(delayed) = &mut self.delayed else {
+            self.cx.drive(self.driver, drive);
+            return;
+        };
+        let now = self.cx.now();
+        let at = now + delayed.delay;
+        let changed = delayed.schedule.with(|schedule| {
+            if schedule.next.back().is_some_and(|&(last, _)| last == drive) {
+                // On its way already: telling it again must not delay it.
+                return false;
+            }
+            // A change due now happens now, whichever task runs first.
+            // Those still to come are overtaken.
+            let before = schedule.next.len();
+            schedule.next.retain(|&(_, at)| at <= now);
+            let overtaken = schedule.next.len() != before;
+            let will_drive = schedule.next.back().map_or(schedule.driven, |&(drive, _)| drive);
+            let adds = will_drive != drive;
+            if adds {
+                schedule.next.push_back((drive, at));
+            }
+            overtaken || adds
+        });
+        if changed {
+            delayed.wake.raise();
+        }
+    }
+
+    pub fn set(&mut self, high: bool) {
+        self.drive(if high { Drive::High } else { Drive::Low });
+    }
+
+    /// Stop driving.
+    pub fn release(&mut self) {
+        self.drive(Drive::HighZ);
+    }
+}
+
+/// Make a delayed output's changes when they are due.
+async fn apply(cx: TaskCx, driver: DriverId, mut schedule: State<Schedule>, wake: Signal) {
+    loop {
+        match schedule.get(|schedule| schedule.next.front().copied()) {
+            None => wake.wait().await,
+            Some((drive, at)) if at <= cx.now() => {
+                cx.drive(driver, drive);
+                schedule.with(|schedule| {
+                    schedule.next.pop_front();
+                    schedule.driven = drive;
+                });
+            }
+            Some((_, at)) => {
+                // Woken by either, it looks at the schedule again.
+                let _ = first([cx.until(at), wake.wait()]).await;
+            }
+        }
+    }
+}

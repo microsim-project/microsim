@@ -201,6 +201,7 @@ crates/
   stm32/      STM32 peripheral models, grouped by IP version
   rp/         RP2040 / RP2350 peripherals
   models/     external devices and plant models
+  logic/      digital logic as async processes on pins: gates, flip-flops, 74xx parts
   spice/      ngspice bridge (later)
   gdb/        GDB server (gdbstub)
   vcd/        waveform output

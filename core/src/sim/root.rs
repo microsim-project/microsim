@@ -1258,6 +1258,22 @@ mod tests {
     }
 
     #[test]
+    fn the_first_wait_to_finish_wins() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("IN");
+        let stimulus = sim.add_driver(net);
+        sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
+        let task = sim.spawn(move |cx| async move {
+            let by_net = crate::sim::first([cx.changed(net), cx.delay(Time::from_us(9))]).await;
+            let at = cx.now();
+            let by_time = crate::sim::first([cx.changed(net), cx.delay(Time::from_us(9))]).await;
+            (by_net.0, at, by_time.0, cx.now())
+        });
+        sim.run_until(Time::from_ms(1)).unwrap();
+        assert_eq!(sim.take_result(&task), Some((0, Time::from_us(5), 1, Time::from_us(14))));
+    }
+
+    #[test]
     fn stopping_is_not_carried_over_to_the_next_run() {
         let mut sim = Sim::new();
         let done = sim.state(false);

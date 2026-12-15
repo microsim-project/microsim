@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "loader", "microchip/atdf", "microchip/avr", "microchip/mchp", "arm", "stm32", "devices", "examples/game-of-life"]
+members = ["core", "loader", "microchip/atdf", "microchip/avr", "microchip/mchp", "arm", "stm32", "devices", "examples/game-of-life", "logic"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,203 @@
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Sim, Stop, Time, first};
+use microsim_core::{Fault, FindingKind};
+
+use crate::{In, Out, gate};
+
+const fn ns(ns: u64) -> Time {
+    Time::from_ns(ns)
+}
+
+/// A net with a stimulus driver on it.
+fn source(sim: &mut Sim, name: &str) -> (NetId, DriverId) {
+    let net = sim.add_net(name);
+    (net, sim.add_driver(net))
+}
+
+/// An inverter from `input` to a new net `name`, with a delay.
+fn inverter(sim: &mut Sim, input: NetId, name: &str, delay: Time) -> NetId {
+    let output = sim.add_net(name);
+    let (input, output_pin) = (In::new(sim, input), Out::delayed(sim, output, delay));
+    gate(sim, [input], output_pin, |[a]| !a);
+    output
+}
+
+#[test]
+fn a_gate_follows_its_inputs_after_its_delay() {
+    let mut sim = Sim::new();
+    let (a, stimulus) = source(&mut sim, "A");
+    let y = inverter(&mut sim, a, "Y", ns(10));
+    sim.schedule_drive(stimulus, Drive::Low, ns(50));
+    sim.schedule_drive(stimulus, Drive::High, ns(200));
+    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+    assert_eq!(
+        sim.nets().history(y),
+        [(Time::ZERO, Level::Floating), (ns(60), Level::High), (ns(210), Level::Low)]
+    );
+}
+
+/// The delay is inertial: a pulse shorter than it does not get through,
+/// and one as long as it does.
+#[test]
+fn a_pulse_shorter_than_the_delay_is_swallowed() {
+    let mut sim = Sim::new();
+    let (a, stimulus) = source(&mut sim, "A");
+    let y = inverter(&mut sim, a, "Y", ns(10));
+    sim.drive(stimulus, Drive::Low);
+    for (at, drive) in
+        [(100, Drive::High), (109, Drive::Low), (200, Drive::High), (210, Drive::Low)]
+    {
+        sim.schedule_drive(stimulus, drive, ns(at));
+    }
+    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+    assert_eq!(
+        sim.nets().history(y),
+        [
+            (Time::ZERO, Level::Floating),
+            (ns(10), Level::High),
+            (ns(210), Level::Low),
+            (ns(220), Level::High),
+        ]
+    );
+}
+
+/// A change of input that leaves the output as it will be does not move
+/// the output's pending edge.
+#[test]
+fn an_input_change_that_keeps_the_output_does_not_delay_it() {
+    let mut sim = Sim::new();
+    let ((a, drive_a), (b, drive_b)) = (source(&mut sim, "A"), source(&mut sim, "B"));
+    let y = sim.add_net("Y");
+    let (inputs, output) =
+        ([In::new(&sim, a), In::new(&sim, b)], Out::delayed(&mut sim, y, ns(10)));
+    gate(&mut sim, inputs, output, |[a, b]| a || b);
+    sim.drive(drive_a, Drive::Low);
+    sim.drive(drive_b, Drive::Low);
+    sim.schedule_drive(drive_a, Drive::High, ns(100));
+    sim.schedule_drive(drive_b, Drive::High, ns(105));
+    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+    assert_eq!(
+        sim.nets().history(y),
+        [(Time::ZERO, Level::Floating), (ns(10), Level::Low), (ns(110), Level::High)]
+    );
+}
+
+/// Until its input is known, a chain of gates floats from end to end.
+/// Then the change ripples through, with the delays added up.
+#[test]
+fn an_unknown_level_passes_through_a_chain_of_gates() {
+    let mut sim = Sim::new();
+    let (a, stimulus) = source(&mut sim, "A");
+    let b = inverter(&mut sim, a, "B", ns(5));
+    let c = inverter(&mut sim, b, "C", ns(7));
+    let d = inverter(&mut sim, c, "D", ns(3));
+    sim.schedule_drive(stimulus, Drive::High, ns(100));
+    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().history(d), [(Time::ZERO, Level::Floating), (ns(115), Level::Low)]);
+    assert!(sim.findings().is_empty());
+}
+
+/// A change that falls due at the instant the output is told something
+/// new happens, whichever of the two runs first at that instant.
+#[test]
+fn a_change_due_now_happens_whatever_runs_first() {
+    for detour in [false, true] {
+        let mut sim = Sim::new();
+        let y = sim.add_net("Y");
+        let mut out = Out::delayed(&mut sim, y, ns(10));
+        sim.spawn(move |cx| async move {
+            cx.until(ns(100)).await;
+            out.set(true); // due at 110
+            if detour {
+                // The wait for 110 is then queued after the output's own,
+                // so the output runs first at 110.
+                cx.until(ns(105)).await;
+            }
+            cx.until(ns(110)).await;
+            out.set(false);
+        });
+        assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+        assert_eq!(
+            sim.nets().history(y),
+            [(Time::ZERO, Level::Floating), (ns(110), Level::High), (ns(120), Level::Low)],
+            "detour {detour}"
+        );
+    }
+}
+
+/// A D flip-flop with an active-low asynchronous reset, as in the crate's
+/// documentation. Returns its inputs' drivers and its output.
+fn flip_flop(sim: &mut Sim) -> ([DriverId; 3], NetId) {
+    let [(d, drive_d), (clk, drive_clk), (rst_n, drive_rst)] =
+        ["D", "CLK", "RST_N"].map(|name| source(sim, name));
+    let q = sim.add_net("Q");
+    let d = In::new(sim, d).named("a flip-flop's D");
+    let (clk, rst_n) = (In::new(sim, clk), In::new(sim, rst_n));
+    let mut q_pin = Out::delayed(sim, q, ns(15));
+    sim.spawn(move |_| async move {
+        loop {
+            match first([clk.rising(), rst_n.falling()]).await {
+                (0, ()) => q_pin.set(d.is_high()),
+                _ => q_pin.set(false),
+            }
+        }
+    });
+    ([drive_d, drive_clk, drive_rst], q)
+}
+
+#[test]
+fn a_flip_flop_samples_on_the_rising_edge_and_resets_at_once() {
+    let mut sim = Sim::new();
+    let ([d, clk, rst_n], q) = flip_flop(&mut sim);
+    sim.drive(rst_n, Drive::High);
+    sim.drive(clk, Drive::Low);
+    for (at, driver, drive) in [
+        (40, d, Drive::High),
+        (100, clk, Drive::High),  // Q goes high at 115
+        (150, clk, Drive::Low),   // falling edge: nothing
+        (160, d, Drive::Low),     // D alone: nothing
+        (300, rst_n, Drive::Low), // Q goes low at 315, without a clock
+    ] {
+        sim.schedule_drive(driver, drive, ns(at));
+    }
+    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+    assert_eq!(
+        sim.nets().history(q),
+        [(Time::ZERO, Level::Floating), (ns(115), Level::High), (ns(315), Level::Low)]
+    );
+}
+
+#[test]
+fn sampling_a_floating_input_is_a_finding() {
+    let mut sim = Sim::new();
+    let ([_, clk, rst_n], q) = flip_flop(&mut sim);
+    sim.drive(rst_n, Drive::High);
+    sim.drive(clk, Drive::Low);
+    sim.schedule_drive(clk, Drive::High, ns(100));
+    let Err(Fault::Finding { kind, net, time, by }) = sim.run_until(ns(500)) else {
+        panic!("no finding")
+    };
+    assert_eq!(
+        (kind, net.as_str(), time, by),
+        (FindingKind::FloatingInput, "D", ns(100), "a flip-flop's D")
+    );
+
+    // Allowed, it reads as low.
+    let mut sim = Sim::new();
+    let ([_, clk, rst_n], q2) = flip_flop(&mut sim);
+    assert_eq!(q, q2);
+    sim.allow(FindingKind::FloatingInput);
+    sim.drive(rst_n, Drive::High);
+    sim.drive(clk, Drive::Low);
+    sim.schedule_drive(clk, Drive::High, ns(100));
+    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(q), Level::Low);
+}
+
+/// Checked at compile time.
+#[allow(dead_code)]
+fn pins_are_send() {
+    fn send<T: Send>() {}
+    send::<In>();
+    send::<Out>();
+}
