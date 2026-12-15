@@ -323,3 +323,73 @@ fn a_chip_without_memory_at_address_0_is_refused() {
     builder.memory("flash", FLASH, 0x1000, false, 0xFF);
     Standalone::new(builder);
 }
+
+// ---- chips that share a net ----
+
+/// An open-drain output: writing 1 pulls its net low, writing 0 lets it
+/// go.
+struct OpenDrain(DriverId);
+
+impl MemoryMapped for OpenDrain {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        cx.drive(self.0, if value & 1 != 0 { Drive::Low } else { Drive::HighZ });
+        Ok(())
+    }
+}
+
+impl Peripheral for OpenDrain {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+/// Two chips on different clocks change one net in the order of their
+/// writes, not in the order the simulation executes their instructions.
+/// The slow chip's first store ends after the fast chip has pulled the
+/// net low and let it go again. A store takes two cycles (Cortex-M0+ TRM,
+/// DDI 0484C, table 3-1), and takes effect at the edge that ends it.
+#[test]
+fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
+    use microsim_core::sim::Sim;
+
+    let mut sim = Sim::new();
+    let wire = sim.add_net("wire");
+    let pull_up = sim.add_driver(wire);
+    sim.drive(pull_up, Drive::PullUp);
+
+    let programs: [(u64, &[u16]); 2] = [
+        (1_000_000, &[STR_R1_R0, B_SELF]),             // low from 2 us
+        (16_000_000, &[STR_R1_R0, STR_R3_R2, B_SELF]), // low from 125 ns, let go at 250 ns
+    ];
+    for (hz, main) in programs {
+        let mut image = vec![0xFFu8; 0x200];
+        image[..4].copy_from_slice(&(RAM + 0x1000).to_le_bytes());
+        image[4..8].copy_from_slice(&(MAIN | 1).to_le_bytes());
+        for (index, halfword) in main.iter().enumerate() {
+            image[0x100 + 2 * index..][..2].copy_from_slice(&halfword.to_le_bytes());
+        }
+        let mut builder = Builder::new(Config::cortex_m0plus(), hz);
+        builder
+            .memory("flash", FLASH, 0x1000, false, 0xFF)
+            .alias(0, "flash")
+            .memory("ram", RAM, 0x1000, true, 0);
+        builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
+        let id = builder.add_to(&mut sim);
+        let mcu = sim.get_mut(id);
+        mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
+        (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);
+    }
+
+    assert_eq!(sim.run_until(us(10)), Ok(Stop::Halted));
+    assert_eq!(
+        sim.nets().history(wire),
+        [
+            (Time::ZERO, Level::High),
+            (Time::from_ns(125), Level::Low),
+            (Time::from_ns(250), Level::High),
+            (us(2), Level::Low),
+        ]
+    );
+}
