@@ -54,6 +54,12 @@ pub fn load_elf_for(config: impl Into<Config>, elf: &[u8]) -> Standalone {
     mcu
 }
 
+/// The bytes at the start of flash that the program of an ELF file holds.
+pub fn elf_flash(elf: &[u8]) -> Vec<u8> {
+    let segments = parse_elf(elf, EM_AVR).unwrap();
+    segments.into_iter().find(|segment| segment.addr == 0).unwrap().data
+}
+
 /// The word address of the label `name` in the program of an ELF file.
 pub fn label(elf: &[u8], name: &str) -> u16 {
     // Where avr-gcc links data memory. Flash is below it.
