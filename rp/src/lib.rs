@@ -5,6 +5,7 @@
 mod bus;
 mod chip_reset;
 mod clocks;
+mod io_qspi;
 mod pad;
 mod pads_bank0;
 mod pads_qspi;
@@ -38,7 +39,8 @@ impl Shared {
     /// as after reset.
     fn new(sim: &mut Sim, nets: [NetId; 6]) -> Shared {
         let mut pads = nets.iter().zip(pad::QSPI_RESET).map(|(&net, control)| {
-            let pad = pad::Pad { net, driver: sim.add_driver(net), control };
+            let driver = sim.add_driver(net);
+            let pad = pad::Pad { net, driver, control, io: pad::IO_RESET, out: false, oe: false };
             let now = sim.now();
             sim.nets_mut().drive(pad.driver, pad.drive(), now);
             pad
@@ -47,12 +49,17 @@ impl Shared {
     }
 
     /// Have RESETS hold the peripherals `held` in reset, and no others.
-    /// Pads that are held in reset have their controls as after reset.
+    /// Pads have their registers in PADS_QSPI and IO_QSPI as after reset
+    /// while those are held in reset.
     fn hold(&mut self, held: u32) {
+        let holds = |name| held & resets::bit(name).expect("RESETS has the pads") != 0;
         self.held = held;
-        if held & resets::bit("PADS_QSPI").expect("RESETS has the pads") != 0 {
-            for (pad, control) in self.qspi.iter_mut().zip(pad::QSPI_RESET) {
+        for (pad, control) in self.qspi.iter_mut().zip(pad::QSPI_RESET) {
+            if holds("PADS_QSPI") {
                 pad.control = control;
+            }
+            if holds("IO_QSPI") {
+                pad.io = pad::IO_RESET;
             }
         }
     }

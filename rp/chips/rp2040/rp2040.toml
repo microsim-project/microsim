@@ -85,11 +85,14 @@ base = 0x4001_4000
 size = 0x1000
 interrupts = { IO_IRQ_BANK0 = 13 }
 
+# Section 2.2.2 gives IO_QSPI_BASE, section 2.1.2 the 4 kB, and table 81
+# IO_IRQ_QSPI.
 [peripheral.IO_QSPI]
 kind = "io_qspi"
 base = 0x4001_8000
 size = 0x1000
 interrupts = { IO_IRQ_QSPI = 14 }
+checked = true
 
 # Section 2.2.2 gives PADS_BANK0_BASE, and section 2.1.2 the 4 kB.
 [peripheral.PADS_BANK0]

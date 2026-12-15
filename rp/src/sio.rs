@@ -1,13 +1,14 @@
 //! The SIO, the single-cycle IO block: RP2040 datasheet section 2.3.1.
 //!
-//! CPUID and GPIO_HI_IN are modelled. The chip has one processor here,
+//! CPUID and the registers of the QSPI bank's pins are modelled. The chip has one processor here,
 //! core 0, so CPUID reads 0. On the chip, core 1 sleeps in the boot ROM
 //! until core 0 wakes it through the SIO's FIFOs, which have no model.
 //!
 //! GPIO_HI_IN reads the pins of the QSPI bank through their pads, see
 //! [`crate::pad`]: "the input is always connected, so software can check
-//! the state of GPIOs at any time" (table 283). The SIO cannot drive them
-//! yet.
+//! the state of GPIOs at any time" (table 283). GPIO_HI_OUT and GPIO_HI_OE
+//! give the pins their output levels and output enables, which reach a pin
+//! that has the SIO as its function (section 2.3.1.2).
 
 use microsim_core::peripheral::BusCx;
 
@@ -16,12 +17,38 @@ use crate::bus::{Block, Modelled, Refused};
 
 const CPUID: u32 = 0x000;
 const GPIO_HI_IN: u32 = 0x008;
+/// GPIO_HI_OUT, then its aliases that set, clear and toggle bits (table
+/// 17). GPIO_HI_OE and its aliases follow in the same order.
+const GPIO_HI_OUT: u32 = 0x030;
+const GPIO_HI_OE: u32 = 0x040;
+const GPIO_HI_OE_XOR: u32 = 0x04C;
+
+/// The QSPI bank's pins, one bit each.
+const PINS: u32 = 0x3F;
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "CPUID", offset: CPUID, reset: None },
     Modelled { name: "GPIO_HI_IN", offset: GPIO_HI_IN, reset: None },
+    Modelled { name: "GPIO_HI_OUT", offset: 0x030, reset: Some(0) },
+    Modelled { name: "GPIO_HI_OUT_SET", offset: 0x034, reset: None },
+    Modelled { name: "GPIO_HI_OUT_CLR", offset: 0x038, reset: None },
+    Modelled { name: "GPIO_HI_OUT_XOR", offset: 0x03C, reset: None },
+    Modelled { name: "GPIO_HI_OE", offset: 0x040, reset: Some(0) },
+    Modelled { name: "GPIO_HI_OE_SET", offset: 0x044, reset: None },
+    Modelled { name: "GPIO_HI_OE_CLR", offset: 0x048, reset: None },
+    Modelled { name: "GPIO_HI_OE_XOR", offset: 0x04C, reset: None },
 ];
+
+/// The SIO's output levels and output enables for the QSPI bank's pins,
+/// one bit each.
+fn outputs(cx: &BusCx) -> (u32, u32) {
+    let bits = |of: fn(&crate::pad::Pad) -> bool| {
+        let pads = cx.shared::<Shared>().qspi.iter().enumerate();
+        pads.fold(0, |bits, (bit, pad)| bits | u32::from(of(pad)) << bit)
+    };
+    (bits(|pad| pad.out), bits(|pad| pad.oe))
+}
 
 #[derive(Default)]
 pub(crate) struct Sio;
@@ -40,17 +67,47 @@ impl Block for Sio {
                 }
                 Ok(value)
             }
+            // "Reading back gives the last value written, NOT the input
+            // value from the pins" (table 29), and likewise table 33.
+            GPIO_HI_OUT => Ok(outputs(cx).0),
+            GPIO_HI_OE => Ok(outputs(cx).1),
+            // Write-only in tables 30 to 32 and 34 to 36, which do not
+            // say what a read returns.
+            0x034 | 0x038 | 0x03C | 0x044 | 0x048 | 0x04C => {
+                Err(Refused::Unmodelled("a read of a write-only register"))
+            }
             _ => Err(Refused::NoModel),
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
-        let _ = value;
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
             // Read-only in table 18, which does not say what a write does.
             CPUID => Err(Refused::Unmodelled("a write to the read-only CPUID")),
             // Read-only in table 20, likewise.
             GPIO_HI_IN => Err(Refused::Unmodelled("a write to the read-only GPIO_HI_IN")),
+            GPIO_HI_OUT..=GPIO_HI_OE_XOR => {
+                let (out, oe) = outputs(cx);
+                let enables = offset >= GPIO_HI_OE;
+                let old = if enables { oe } else { out };
+                // The register, and "an atomic bit-set", "bit-clear" and
+                // "bitwise XOR" on it (tables 30 to 32).
+                let new = PINS
+                    & match offset & 0xC {
+                        0x0 => value,
+                        0x4 => old | value,
+                        0x8 => old & !value,
+                        _ => old ^ value,
+                    };
+                for bit in 0..6 {
+                    let pad = &mut cx.shared_mut::<Shared>().qspi[bit];
+                    let level = new >> bit & 1 != 0;
+                    *(if enables { &mut pad.oe } else { &mut pad.out }) = level;
+                    let pad = *pad;
+                    pad.settle(cx);
+                }
+                Ok(())
+            }
             _ => Err(Refused::NoModel),
         }
     }
@@ -184,6 +241,43 @@ mod pin_tests {
             chip.write(GPIO_HI_IN, Size::Word, 0),
             Err(Fault::UnmodelledIn { peripheral: "SIO".into(), what })
         );
+    }
+
+    /// Tables 29 to 36: GPIO_HI_OUT and GPIO_HI_OE have bits 5 to 0, read
+    /// back "the last value written", and each has aliases at the next
+    /// three registers for "an atomic bit-set", "bit-clear" and "bitwise
+    /// XOR". Table 17 has GPIO_HI_OUT at 0x030 and GPIO_HI_OE at 0x040.
+    #[test]
+    fn the_output_registers_have_aliases_that_set_clear_and_toggle_bits() {
+        let mut chip = crate::tests::chip();
+        for register in [0xD000_0030, 0xD000_0040] {
+            chip.write(register, Size::Word, 0xFFFF_FFC5).unwrap();
+            assert_eq!(chip.read(register, Size::Word), Ok(0b00_0101));
+            chip.write(register + 4, Size::Word, 0b01_0001).unwrap();
+            assert_eq!(chip.read(register, Size::Word), Ok(0b01_0101), "set");
+            chip.write(register + 8, Size::Word, 0b00_0110).unwrap();
+            assert_eq!(chip.read(register, Size::Word), Ok(0b01_0001), "clear");
+            chip.write(register + 12, Size::Word, 0b11_0000).unwrap();
+            assert_eq!(chip.read(register, Size::Word), Ok(0b10_0001), "toggle");
+        }
+        // The two registers are apart.
+        chip.write(0xD000_0030, Size::Word, 0).unwrap();
+        assert_eq!(chip.read(0xD000_0040, Size::Word), Ok(0b10_0001));
+    }
+
+    /// Tables 30 to 32 and 34 to 36: the aliases are write-only. What a
+    /// read returns, the datasheet does not say.
+    #[test]
+    fn a_read_of_an_alias_of_an_output_register_is_not_modelled() {
+        let mut chip = crate::tests::chip();
+        let what = "a read of a write-only register";
+        for alias in [0x34, 0x38, 0x3C, 0x44, 0x48, 0x4C] {
+            assert_eq!(
+                chip.read(0xD000_0000 + alias, Size::Word),
+                Err(Fault::UnmodelledIn { peripheral: "SIO".into(), what }),
+                "{alias:#x}"
+            );
+        }
     }
 
     /// A board cannot wire a pin the chip does not have.

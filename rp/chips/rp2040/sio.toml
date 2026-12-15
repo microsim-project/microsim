@@ -4,6 +4,9 @@
 # reset value of "undef". The model supplies the value. Table 17 has
 # GPIO_HI_IN at offset 0x008, and table 20 its bits 5 to 0 as the "Input value
 # on QSPI IO", read-only, and the others reserved. Its value is the pins'.
+# Table 17 has GPIO_HI_OUT and GPIO_HI_OE and their SET, CLR and XOR aliases at
+# 0x030 to 0x04C, and tables 29 to 36 their bits 5 to 0, with a reset value of
+# 0, and the others reserved.
 
 interrupts = ["IRQ_PROC0", "IRQ_PROC1"]
 
@@ -19,14 +22,14 @@ GPIO_OE = { offset = 0x20, reset = 0x0000_0000 }
 GPIO_OE_SET = { offset = 0x24, reset = 0x0000_0000 }
 GPIO_OE_CLR = { offset = 0x28, reset = 0x0000_0000 }
 GPIO_OE_XOR = { offset = 0x2C, reset = 0x0000_0000 }
-GPIO_HI_OUT = { offset = 0x30, reset = 0x0000_0000 }
-GPIO_HI_OUT_SET = { offset = 0x34, reset = 0x0000_0000 }
-GPIO_HI_OUT_CLR = { offset = 0x38, reset = 0x0000_0000 }
-GPIO_HI_OUT_XOR = { offset = 0x3C, reset = 0x0000_0000 }
-GPIO_HI_OE = { offset = 0x40, reset = 0x0000_0000 }
-GPIO_HI_OE_SET = { offset = 0x44, reset = 0x0000_0000 }
-GPIO_HI_OE_CLR = { offset = 0x48, reset = 0x0000_0000 }
-GPIO_HI_OE_XOR = { offset = 0x4C, reset = 0x0000_0000 }
+GPIO_HI_OUT = { offset = 0x30, reset = "0xXXXX_XX00", checked = true }
+GPIO_HI_OUT_SET = { offset = 0x34, reset = "0xXXXX_XX00", checked = true }
+GPIO_HI_OUT_CLR = { offset = 0x38, reset = "0xXXXX_XX00", checked = true }
+GPIO_HI_OUT_XOR = { offset = 0x3C, reset = "0xXXXX_XX00", checked = true }
+GPIO_HI_OE = { offset = 0x40, reset = "0xXXXX_XX00", checked = true }
+GPIO_HI_OE_SET = { offset = 0x44, reset = "0xXXXX_XX00", checked = true }
+GPIO_HI_OE_CLR = { offset = 0x48, reset = "0xXXXX_XX00", checked = true }
+GPIO_HI_OE_XOR = { offset = 0x4C, reset = "0xXXXX_XX00", checked = true }
 FIFO_ST = { offset = 0x50, reset = 0x0000_0002 }
 FIFO_WR = { offset = 0x54, reset = 0x0000_0000 }
 FIFO_RD = { offset = 0x58, reset = 0x0000_0000 }

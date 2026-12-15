@@ -1,21 +1,23 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From IO_QSPI. Nothing is checked.
+# From IO_QSPI. The pins' control registers are checked against the RP2040
+# datasheet, build 4c5ccacb2c2f: table 327 has their offsets, and tables 329,
+# 331 and 333 to 336 their fields and reset values.
 
 interrupts = ["IO_IRQ_QSPI"]
 
 [register]
 GPIO_QSPI_SCLK_STATUS = { offset = 0x00, reset = 0x0000_0000 }
-GPIO_QSPI_SCLK_CTRL = { offset = 0x04, reset = 0x0000_001F }
+GPIO_QSPI_SCLK_CTRL = { offset = 0x04, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SS_STATUS = { offset = 0x08, reset = 0x0000_0000 }
-GPIO_QSPI_SS_CTRL = { offset = 0x0C, reset = 0x0000_001F }
+GPIO_QSPI_SS_CTRL = { offset = 0x0C, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD0_STATUS = { offset = 0x10, reset = 0x0000_0000 }
-GPIO_QSPI_SD0_CTRL = { offset = 0x14, reset = 0x0000_001F }
+GPIO_QSPI_SD0_CTRL = { offset = 0x14, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD1_STATUS = { offset = 0x18, reset = 0x0000_0000 }
-GPIO_QSPI_SD1_CTRL = { offset = 0x1C, reset = 0x0000_001F }
+GPIO_QSPI_SD1_CTRL = { offset = 0x1C, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD2_STATUS = { offset = 0x20, reset = 0x0000_0000 }
-GPIO_QSPI_SD2_CTRL = { offset = 0x24, reset = 0x0000_001F }
+GPIO_QSPI_SD2_CTRL = { offset = 0x24, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD3_STATUS = { offset = 0x28, reset = 0x0000_0000 }
-GPIO_QSPI_SD3_CTRL = { offset = 0x2C, reset = 0x0000_001F }
+GPIO_QSPI_SD3_CTRL = { offset = 0x2C, reset = 0x0000_001F, checked = true }
 INTR = { offset = 0x30, reset = 0x0000_0000 }
 PROC0_INTE = { offset = 0x34, reset = 0x0000_0000 }
 PROC0_INTF = { offset = 0x38, reset = 0x0000_0000 }

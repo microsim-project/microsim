@@ -28,15 +28,16 @@ fn boot_rom() -> Vec<u8> {
 /// pins and the timer, finds that it is not on an FPGA, and reads the
 /// flash's chip select pin: "Check if SPI CS pin is tied low (“bootrom
 /// button”), and skip flash boot if so." The pad pulls the pin up, so the
-/// ROM goes on to the flash, and first connects the pins to the SSI.
+/// ROM goes on to the flash, and first gives the pins the XIP function,
+/// which connects them to the SSI.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_finds_the_chip_select_high_and_turns_to_the_flash() {
     let mut chip = rp2040::standalone(Config::new(&boot_rom())).unwrap();
-    let register = Some("GPIO_QSPI_SCLK_CTRL".into());
+    let what = "the XIP function of a pin";
     assert_eq!(
         chip.run(1_000_000),
-        Err(Fault::NoModel { peripheral: "IO_QSPI".into(), register, offset: 4 })
+        Err(Fault::UnmodelledIn { peripheral: "IO_QSPI".into(), what })
     );
 }
 

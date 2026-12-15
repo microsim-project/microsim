@@ -86,7 +86,7 @@ impl Block for Resets {
             RESET => {
                 let shared = cx.shared_mut::<Shared>();
                 shared.hold(value & ALL);
-                // Pads that are now in reset pull as after reset.
+                // Pads that are now in reset act as after reset.
                 for pad in shared.qspi {
                     pad.settle(cx);
                 }

@@ -19,7 +19,8 @@
 //! the reset controller, the pad controls, the watchdog's scratch
 //! registers, the testbench manager's platform, and the clocks' wake
 //! enables and the NMI masks, both only as they are after reset. The pins
-//! of the QSPI bank, [`PINS`], have their pulls, and the SIO reads them.
+//! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
+//! reads them. Their XIP function has no model yet.
 //! The pins of the user bank have no model. The other registers are on the bus
 //! without a model: touching one stops the run with a fault that names
 //! the register, at its plain address or at one of the aliases for atomic
@@ -44,6 +45,7 @@ use microsim_core::sim::{Id, Sim};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
+use crate::io_qspi::{self, IoQspi};
 use crate::pad;
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
@@ -178,6 +180,7 @@ fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
         "clocks" => model(clocks::REGISTERS, add::<Clocks>),
+        "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
         "pads_qspi" => model(pads_qspi::REGISTERS, add::<PadsQspi>),
         "resets" => model(resets::REGISTERS, add::<Resets>),

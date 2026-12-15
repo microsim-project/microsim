@@ -1,15 +1,22 @@
-//! The pads of the QSPI bank: RP2040 datasheet section 2.19.4.
+//! The pads of the QSPI bank, and what selects their function: RP2040
+//! datasheet sections 2.19.2 and 2.19.4.
 //!
 //! A pad is the chip's side of a pin. Its control register, in PADS_QSPI,
-//! enables its pulls and its input. The peripherals share the pads: the
-//! SIO reads the pins through them.
+//! enables its pulls and its input, and can disable its output. Its
+//! register in IO_QSPI selects the function whose output and output
+//! enable it gets, and can override either (figure 36). The peripherals
+//! share the pads: the SIO drives the pins through them, and reads them.
 //!
-//! Nothing gives a pad an output yet, so a pad only pulls its pin. Drive
-//! strength, slew rate and the Schmitt trigger change nothing here, as a
-//! net has a level and no voltage. Bus keeper mode (section 2.19.4.1) has
-//! no model.
+//! Of the functions, the SIO and none are modelled. The XIP function is
+//! not, as its peripheral, the SSI, has no model. Neither are the
+//! override of the input and bus keeper mode (section 2.19.4.1). The
+//! override of the interrupt is held and does nothing, as the pins'
+//! interrupts have no model. Drive strength, slew rate and the Schmitt
+//! trigger change nothing here, as a net has a level and no voltage.
 // TODO: check on hardware what a pad with its input disabled reads as.
 // The datasheet does not say, so reading one is a fault.
+// TODO: check on hardware when a write reaches the pin. The model changes
+// the pin at the edge that ends the write.
 // TODO: check on hardware how old the level is that a read returns. The
 // model reads the level at the start of the reading cycle, without the
 // delay of the synchroniser inputs have on the chip.
@@ -33,6 +40,27 @@ pub(crate) const QSPI: [&str; 6] =
 /// pulled down, SS pulled up, and SD0 to SD3 have no pull.
 pub(crate) const QSPI_RESET: [u8; 6] = [0x56, 0x5A, 0x52, 0x52, 0x52, 0x52];
 
+/// The pads' registers in IO_QSPI after reset (tables 329, 331 and 333 to
+/// 336): no function, and no override.
+pub(crate) const IO_RESET: u32 = FUNCSEL_NULL;
+
+/// The bits of a pad's register in IO_QSPI that are not reserved: IRQOVER,
+/// INOVER, OEOVER, OUTOVER and FUNCSEL.
+pub(crate) const IO_BITS: u32 = 3 << 28 | INOVER | 3 << OEOVER | 3 << OUTOVER | FUNCSEL;
+
+const INOVER: u32 = 3 << 16;
+/// Where OEOVER and OUTOVER start. Each has two bits.
+const OEOVER: u32 = 12;
+const OUTOVER: u32 = 8;
+const FUNCSEL: u32 = 0x1F;
+/// The functions a pin of the QSPI bank has (table 282), by their numbers
+/// in FUNCSEL.
+const FUNCSEL_XIP: u32 = 0;
+const FUNCSEL_SIO: u32 = 5;
+const FUNCSEL_NULL: u32 = 31;
+
+/// OD: "Output disable. Has priority over output enable from peripherals".
+const OD: u8 = 1 << 7;
 /// IE: "Input enable".
 const IE: u8 = 1 << 6;
 /// PUE: "Pull up enable".
@@ -49,6 +77,11 @@ pub(crate) struct Pad {
     /// Bits 7 to 0 of the pad's control register. The others are
     /// reserved.
     pub control: u8,
+    /// The pad's register in IO_QSPI.
+    pub io: u32,
+    /// The SIO's output level and output enable for the pin.
+    pub out: bool,
+    pub oe: bool,
 }
 
 impl Pad {
@@ -60,10 +93,54 @@ impl Pad {
         }
     }
 
-    /// What the pad does to its pin: "A pull-up or pull-down can be
-    /// enabled, to set the output signal level when the output driver is
-    /// disabled" (section 2.19.4).
+    /// Whether the model has what a value of the register in IO_QSPI asks
+    /// for.
+    pub fn check_io(io: u32) -> Result<(), Refused> {
+        match io & FUNCSEL {
+            FUNCSEL_SIO | FUNCSEL_NULL => {}
+            FUNCSEL_XIP => return Err(Refused::Unmodelled("the XIP function of a pin")),
+            _ => return Err(Refused::Unmodelled("a function that the pin does not have")),
+        }
+        match io & INOVER {
+            0 => Ok(()),
+            _ => Err(Refused::Unmodelled("an override of a pin's input")),
+        }
+    }
+
+    /// What the pad does to its pin.
+    ///
+    /// The selected function gives an output level and an output enable,
+    /// either of which the register in IO_QSPI can invert or force. With
+    /// the output enabled, and not disabled by the pad's control, the pad
+    /// drives the level. Otherwise it pulls: "A pull-up or pull-down can
+    /// be enabled, to set the output signal level when the output driver
+    /// is disabled" (section 2.19.4).
     pub fn drive(&self) -> Drive {
+        // Without a function the output is not enabled, as the pins have
+        // only their pulls in reset (table 637). No level is known for it.
+        let (out, oe) = match self.io & FUNCSEL {
+            FUNCSEL_SIO => (Some(self.out), self.oe),
+            _ => (None, false),
+        };
+        let oe = match self.io >> OEOVER & 3 {
+            0 => oe,
+            1 => !oe,
+            2 => false,
+            _ => true,
+        };
+        let out = match self.io >> OUTOVER & 3 {
+            0 => out,
+            1 => out.map(|out| !out),
+            2 => Some(false),
+            _ => Some(true),
+        };
+        if oe && self.control & OD == 0 {
+            return match out {
+                Some(true) => Drive::High,
+                Some(false) => Drive::Low,
+                None => Drive::Unknown,
+            };
+        }
         match (self.control & PUE != 0, self.control & PDE != 0) {
             (true, false) => Drive::PullUp,
             (false, true) => Drive::PullDown,
