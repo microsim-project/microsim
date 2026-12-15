@@ -165,16 +165,24 @@ pub struct Shared {
     pub by: Vec<String>,
 }
 
-/// A pad, the port bit that a pin carries, and its other functions.
+/// A pad: what a pin carries, a port's bit and other functions, or other
+/// functions only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pad {
-    /// Such as `"PA2"`.
+    /// Such as `"PA2"`, or `"ADC6"` for a pad of no port.
     pub name: String,
-    /// The port peripheral it belongs to, such as `"GPIOA"`.
-    pub port: String,
-    pub bit: u32,
+    /// The port bit it is, if any.
+    pub port: Option<PortBit>,
     pub functions: Vec<Function>,
     pub checked: bool,
+}
+
+/// A bit of a port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortBit {
+    /// The port peripheral, such as `"GPIOA"`.
+    pub peripheral: String,
+    pub bit: u32,
 }
 
 /// A signal a pad can carry.
@@ -784,7 +792,14 @@ impl Loader<'_> {
     fn pads(&self, chip: &file::Chip) -> Result<Vec<Pad>, Error> {
         let mut pads = Vec::new();
         for (name, pad) in &chip.pad {
-            let (port, bit) = self.port(chip, name)?;
+            let port = if pad.port {
+                let (peripheral, bit) = self.port(chip, name)?;
+                Some(PortBit { peripheral, bit })
+            } else if self.port(chip, name).is_ok() {
+                return invalid(CHIP, format!("pad {name} is a port's bit, but says it is not"));
+            } else {
+                None
+            };
             let written: Vec<(Option<u8>, &String)> = match (&pad.af, &pad.functions) {
                 (Some(af), None) => af
                     .iter()
@@ -804,7 +819,7 @@ impl Loader<'_> {
             for (af, function) in written {
                 functions.push(self.function(chip, name, af, function)?);
             }
-            pads.push(Pad { name: name.clone(), port, bit, functions, checked: pad.checked });
+            pads.push(Pad { name: name.clone(), port, functions, checked: pad.checked });
         }
         Ok(pads)
     }
@@ -864,7 +879,9 @@ impl Loader<'_> {
             let mut pins = Vec::new();
             for (&pin, pads) in &package.pins {
                 for pad in pads.names() {
-                    self.port(chip, pad)?;
+                    if !chip.pad.contains_key(pad) {
+                        self.port(chip, pad)?;
+                    }
                 }
                 pins.push((pin, pads.names().to_vec()));
             }

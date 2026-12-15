@@ -134,7 +134,60 @@ fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
             differences.push(format!("{pad}: the ATDF's {function}, not ours"));
         }
     }
+
+    for variant in &atdf.variants {
+        let package = package_name(&variant.package);
+        match chip.parts.iter().find(|part| part.name == variant.ordercode) {
+            None => differences.push(format!("ATDF has part {}", variant.ordercode)),
+            Some(part) if part.package != package => differences
+                .push(format!("part {}: {}, ATDF {}", part.name, part.package, variant.package)),
+            Some(_) => {}
+        }
+    }
+    for part in &chip.parts {
+        if !atdf.variants.iter().any(|variant| variant.ordercode == part.name) {
+            differences.push(format!("part {}: not in the ATDF", part.name));
+        }
+    }
+
+    for pinout in &atdf.pinouts {
+        let name = package_name(&pinout.name);
+        let Some(package) = chip.packages.iter().find(|package| package.name == name) else {
+            differences.push(format!("ATDF has package {}", pinout.name));
+            continue;
+        };
+        let theirs: Vec<(u32, Vec<String>)> = pinout
+            .pins
+            .iter()
+            .filter(|(_, pad)| !UNDESCRIBED.contains(&&pad[..]))
+            .map(|(pin, pad)| (pin.parse().unwrap(), vec![pad.clone()]))
+            .collect();
+        if package.pins != theirs {
+            differences.push(format!("package {name}: pins differ from the ATDF's"));
+        }
+    }
+    for package in &chip.packages {
+        if !atdf.pinouts.iter().any(|pinout| package_name(&pinout.name) == package.name) {
+            differences.push(format!("package {}: not in the ATDF", package.name));
+        }
+    }
     differences
+}
+
+/// What the ATDFs' pinouts give that the descriptions leave out: supplies,
+/// and the ADC's reference, as the STM32C031's leave out VREF+.
+const UNDESCRIBED: [&str; 4] = ["GND", "VCC", "AVCC", "AREF"];
+
+/// The datasheets' name for a package, the drawing code of the ordering
+/// information, where the ATDF names it by its type.
+fn package_name(atdf: &str) -> &str {
+    match atdf {
+        "TQFP32" => "32A",
+        "QFN32" => "32M1-A",
+        "QFN28" => "28M1",
+        "PDIP28" => "28P3",
+        other => other,
+    }
 }
 
 /// Where a description and its ATDF differ, and why the description is
@@ -144,6 +197,10 @@ fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
 const DIFFERENCES: &[&str] = &[
     // Table 12-6: RESET is vector 1, of no peripheral.
     "RESET: no peripheral's",
+    // Section 1.1.9: ADC6 and ADC7 are the ADC's inputs on pins of their own.
+    // The ATDF has the pins, but lists no signals on them.
+    "ADC6: ADC.ADC6, not in the ATDF",
+    "ADC7: ADC.ADC7, not in the ATDF",
     // Table 14-3 and section 14.3.1: the divided system clock output is CLKO,
     // with the letter O. The ATDF gives it as signal CLK with index 0.
     "PB0: CPU.CLKO, not in the ATDF",
@@ -160,7 +217,81 @@ fn the_328p_differs_from_its_atdf_only_where_the_datasheet_says_so() {
 
 #[test]
 fn the_168p_differs_from_its_atdf_only_where_the_datasheet_says_so() {
-    assert_eq!(differences(&description("atmega168p"), &atdf("ATmega168P")), DIFFERENCES);
+    let mut expected = DIFFERENCES.to_vec();
+    // DS40002065A section 33.3: no 168P part comes in the 28-pad package,
+    // which figure 1-1 gives the 48P and 88P.
+    expected.push("ATDF has package QFN28");
+    assert_eq!(differences(&description("atmega168p"), &atdf("ATmega168P")), expected);
+}
+
+/// The pads on a package's pins.
+fn pads_of(chip: &Chip, package: &str) -> Vec<String> {
+    let package = chip.packages.iter().find(|p| p.name == package).unwrap();
+    package.pins.iter().flat_map(|(_, pads)| pads.clone()).collect()
+}
+
+/// DS40002061B figure 1-1: the 32-pin packages carry every pad, ADC6 and
+/// ADC7 among them, and the 28-pin ones all but those two.
+#[test]
+fn the_32_pin_packages_carry_every_pad() {
+    let chip = description("atmega328p");
+    let mut every: Vec<_> = chip.pads.iter().map(|pad| pad.name.clone()).collect();
+    every.sort();
+    for package in ["32A", "32M1-A"] {
+        let mut pads = pads_of(&chip, package);
+        pads.sort();
+        assert_eq!(pads, every, "{package}");
+    }
+    for package in ["28M1", "28P3"] {
+        let pads = pads_of(&chip, package);
+        assert_eq!(pads.len(), every.len() - 2, "{package}");
+        assert!(!pads.iter().any(|pad| pad.starts_with("ADC")), "{package}");
+    }
+}
+
+/// DS40002061B figure 1-1: where some pads are, from pin 1.
+#[test]
+fn pins_carry_the_pads_figure_1_1_gives_them() {
+    let chip = description("atmega328p");
+    let pin = |package: &str, number: u32| {
+        let package = chip.packages.iter().find(|p| p.name == package).unwrap();
+        package.pins.iter().find(|(pin, _)| *pin == number).map(|(_, pads)| pads[0].clone())
+    };
+    assert_eq!(pin("28P3", 1).as_deref(), Some("PC6"));
+    assert_eq!(pin("28P3", 7), None, "VCC");
+    assert_eq!(pin("32A", 1).as_deref(), Some("PD3"));
+    assert_eq!(pin("32A", 19).as_deref(), Some("ADC6"));
+    assert_eq!(pin("32A", 20), None, "AREF");
+    assert_eq!(pin("28M1", 28).as_deref(), Some("PD2"));
+}
+
+/// DS40002061B section 1.1.9: ADC6 and ADC7 are pins of no port.
+#[test]
+fn adc6_and_adc7_belong_to_no_port() {
+    let chip = description("atmega328p");
+    for name in ["ADC6", "ADC7"] {
+        let pad = chip.pad(name).unwrap();
+        assert_eq!(pad.port, None);
+        assert_eq!(pad.functions[0].peripheral.as_deref(), Some("ADC"));
+    }
+}
+
+/// DS40002061B section 38.8 and DS40002065A section 33.3: the parts and
+/// their packages.
+#[test]
+fn parts_come_in_the_packages_of_the_ordering_information() {
+    let parts = |chip: &str| -> Vec<(String, String)> {
+        let chip = description(chip);
+        chip.parts.iter().map(|p| (p.name.clone(), p.package.clone())).collect()
+    };
+    let m328p = parts("atmega328p");
+    assert_eq!(m328p.len(), 7);
+    assert!(m328p.contains(&("ATmega328P-MMH".into(), "28M1".into())));
+    assert!(m328p.contains(&("ATmega328P-PU".into(), "28P3".into())));
+    let m168p = parts("atmega168p");
+    assert_eq!(m168p.len(), 6);
+    assert!(m168p.contains(&("ATmega168PV-10MU".into(), "32M1-A".into())));
+    assert!(!m168p.iter().any(|(_, package)| package == "28M1"));
 }
 
 #[test]

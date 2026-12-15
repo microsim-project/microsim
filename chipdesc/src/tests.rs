@@ -213,6 +213,11 @@ GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC2"], checked = true }
 [pad]
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
 PD6 = { functions = ["TC0.OCA", "EXINT.PCINT22"], checked = true }
+ADC6 = { functions = [], port = false, checked = true }
+
+[package.TQFP32]
+pins = { 19 = "ADC6", 30 = "PD0", 31 = "PD1" }
+checked = true
 "#;
 
 fn arm_kinds() -> Vec<(&'static str, &'static str)> {
@@ -424,7 +429,7 @@ fn a_shared_register_names_the_peripherals_that_use_it() {
 fn pads_carry_peripheral_signals_with_their_directions() {
     let chip = arm();
     let pad = chip.pad("PA2").unwrap();
-    assert_eq!((pad.port.as_str(), pad.bit), ("GPIOA", 2));
+    assert_eq!(pad.port, Some(PortBit { peripheral: "GPIOA".into(), bit: 2 }));
     assert_eq!(
         pad.functions,
         [
@@ -449,7 +454,7 @@ fn pads_carry_peripheral_signals_with_their_directions() {
 fn avr_pads_list_their_functions_without_numbers() {
     let chip = avr();
     let pad = chip.pad("PD0").unwrap();
-    assert_eq!((pad.port.as_str(), pad.bit), ("PORTD", 0));
+    assert_eq!(pad.port, Some(PortBit { peripheral: "PORTD".into(), bit: 0 }));
     let functions: Vec<_> =
         pad.functions.iter().map(|f| (f.af, f.signal.as_str(), f.direction)).collect();
     assert_eq!(
@@ -658,6 +663,21 @@ fn a_pad_of_a_port_the_chip_lacks_is_refused() {
     assert!(message.contains("PC2 belongs to GPIOC"), "{message}");
     let message = arm_error("PB7 = {", "VDD = {");
     assert!(message.contains("VDD is not P, a letter and a number"), "{message}");
+}
+
+#[test]
+fn a_pad_of_no_port_says_so_and_a_package_may_carry_it() {
+    let chip = avr();
+    let adc6 = chip.pad("ADC6").unwrap();
+    assert_eq!(adc6.port, None);
+    let package = &chip.packages[0];
+    assert_eq!(package.pins[0], (19, vec!["ADC6".to_owned()]));
+    // PD1 has no entry of its own, and is a port's bit.
+    assert_eq!(package.pins[2], (31, vec!["PD1".to_owned()]));
+    let message = avr_error("ADC6 = {", "PD7 = {");
+    assert!(message.contains("pad PD7 is a port's bit, but says it is not"), "{message}");
+    let message = avr_error("19 = \"ADC6\"", "19 = \"ADC5\"");
+    assert!(message.contains("ADC5 is not P, a letter and a number"), "{message}");
 }
 
 #[test]

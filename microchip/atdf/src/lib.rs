@@ -2,12 +2,13 @@
 //! Microchip ships in its device family packs.
 //!
 //! An ATDF describes a device's memories, its peripherals and their
-//! registers, its interrupts, and the pins its peripherals' signals can use.
-//! [`parse`] turns one into a [`Device`], a plain description with nothing
-//! of a simulation in it.
+//! registers, its interrupts, the pins its peripherals' signals can use, and
+//! the parts that are sold and the pins of their packages. [`parse`] turns
+//! one into a [`Device`], a plain description with nothing of a simulation
+//! in it.
 //!
-//! Only what Microsim uses is read. Value groups, pinouts, interfaces and
-//! property groups are skipped.
+//! Only what Microsim uses is read. Value groups, interfaces and property
+//! groups are skipped.
 
 use std::fmt;
 
@@ -28,6 +29,32 @@ pub struct Device {
     /// The kinds of peripheral, with their registers. A [`Peripheral`] is
     /// one instance of a module.
     pub modules: Vec<Module>,
+    /// The parts that are sold, in files that list them.
+    pub variants: Vec<Variant>,
+    /// The pins of each package, in files that give them.
+    pub pinouts: Vec<Pinout>,
+}
+
+/// A part that is sold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    /// Such as `"ATmega328P-AU"`.
+    pub ordercode: String,
+    /// Such as `"TQFP32"`.
+    pub package: String,
+    /// The [`Pinout`] of its package, in files that give it.
+    pub pinout: Option<String>,
+}
+
+/// The pins of a package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinout {
+    /// Such as `"TQFP32"`.
+    pub name: String,
+    /// Each pin's position and what it carries, such as `("1", "PD3")`,
+    /// `("3", "GND")` or, on a ball grid array, `("A1", "PG5")`, in the file's
+    /// order.
+    pub pins: Vec<(String, String)>,
 }
 
 /// A range of addresses, such as program memory (`"prog"`) or data memory
@@ -253,6 +280,25 @@ pub fn parse(xml: &str) -> Result<Device, Error> {
     let modules = elements(cx.child(root, "modules")?, "module")
         .map(|module| cx.module(module))
         .collect::<Result<_, _>>()?;
+    let variants = optional_elements(root, "variants", "variant")
+        .map(|variant| {
+            Ok(Variant {
+                ordercode: cx.attribute(variant, "ordercode")?.into(),
+                package: cx.attribute(variant, "package")?.into(),
+                pinout: cx.optional(variant, "pinout"),
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    let pinouts = optional_elements(root, "pinouts", "pinout")
+        .map(|pinout| {
+            let pins = elements(pinout, "pin")
+                .map(|pin| {
+                    Ok((cx.attribute(pin, "position")?.into(), cx.attribute(pin, "pad")?.into()))
+                })
+                .collect::<Result<_, Error>>()?;
+            Ok(Pinout { name: cx.attribute(pinout, "name")?.into(), pins })
+        })
+        .collect::<Result<_, Error>>()?;
 
     let device = Device {
         name: cx.attribute(device, "name")?.into(),
@@ -262,6 +308,8 @@ pub fn parse(xml: &str) -> Result<Device, Error> {
         peripherals,
         interrupts,
         modules,
+        variants,
+        pinouts,
     };
     for peripheral in &device.peripherals {
         for placement in &peripheral.register_groups {
@@ -283,6 +331,18 @@ fn elements<'a, 'input>(
     name: &'static str,
 ) -> impl Iterator<Item = Node<'a, 'input>> {
     node.children().filter(move |child| child.has_tag_name(name))
+}
+
+/// The elements called `name` in `node`'s child `list`, or none if it has
+/// no such child.
+fn optional_elements<'a, 'input>(
+    node: Node<'a, 'input>,
+    list: &'static str,
+    name: &'static str,
+) -> impl Iterator<Item = Node<'a, 'input>> {
+    node.children()
+        .filter(move |child| child.has_tag_name(list))
+        .flat_map(move |list| elements(list, name))
 }
 
 /// The document, for line numbers in errors.

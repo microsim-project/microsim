@@ -24,6 +24,17 @@ flash = { space = "prog", start = 0x0000, size = 0x4000, checked = true }
 sram = { space = "data", start = 0x0100, size = 0x0400, checked = true }
 eeprom = { space = "eeprom", start = 0x0000, size = 0x0200, checked = true }
 
+# Section 33.3. The codes ending in R are the same parts on tape and reel.
+# Packages are named by Microchip's drawing codes, which both datasheets
+# share where they name the packages differently.
+[part]
+ATmega168PV-10AU = { package = "32A", checked = true }
+ATmega168PV-10MU = { package = "32M1-A", checked = true }
+ATmega168PV-10PU = { package = "28P3", checked = true }
+ATmega168P-20AU = { package = "32A", checked = true }
+ATmega168P-20MU = { package = "32M1-A", checked = true }
+ATmega168P-20PU = { package = "28P3", checked = true }
+
 # Interrupts by VectorNo, table 12-4. Gates are the bits of PRR, section
 # 10.11.3, which stop a peripheral's clock when set and are clear after reset.
 
@@ -222,3 +233,100 @@ PD4 = { functions = ["USART0.XCK", "TC0.T", "EXINT.PCINT20"], checked = true }
 PD5 = { functions = ["TC1.T", "TC0.OCB", "EXINT.PCINT21"], checked = true }
 PD6 = { functions = ["AC.AIN0", "TC0.OCA", "EXINT.PCINT22"], checked = true }
 PD7 = { functions = ["AC.AIN1", "EXINT.PCINT23"], checked = true }
+# Section 1.1.9: ADC6 and ADC7 are the ADC's inputs on pins of their own, in
+# the TQFP and VQFN packages.
+ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
+ADC7 = { functions = ["ADC.ADC7"], port = false, checked = true }
+
+# 32A: 32-lead TQFP, figure 1-1's TQFP. Pins 3 and 5 are GND, 4 and 6 VCC,
+# 18 AVCC, 20 AREF and 21 GND.
+[package.32A]
+checked = true
+
+[package.32A.pins]
+1 = "PD3"
+2 = "PD4"
+7 = "PB6"
+8 = "PB7"
+9 = "PD5"
+10 = "PD6"
+11 = "PD7"
+12 = "PB0"
+13 = "PB1"
+14 = "PB2"
+15 = "PB3"
+16 = "PB4"
+17 = "PB5"
+19 = "ADC6"
+22 = "ADC7"
+23 = "PC0"
+24 = "PC1"
+25 = "PC2"
+26 = "PC3"
+27 = "PC4"
+28 = "PC5"
+29 = "PC6"
+30 = "PD0"
+31 = "PD1"
+32 = "PD2"
+
+# 32M1-A: 32-pad QFN/MLF, figure 1-1's 32 MLF, with the pins of the 32A.
+[package.32M1-A]
+checked = true
+
+[package.32M1-A.pins]
+1 = "PD3"
+2 = "PD4"
+7 = "PB6"
+8 = "PB7"
+9 = "PD5"
+10 = "PD6"
+11 = "PD7"
+12 = "PB0"
+13 = "PB1"
+14 = "PB2"
+15 = "PB3"
+16 = "PB4"
+17 = "PB5"
+19 = "ADC6"
+22 = "ADC7"
+23 = "PC0"
+24 = "PC1"
+25 = "PC2"
+26 = "PC3"
+27 = "PC4"
+28 = "PC5"
+29 = "PC6"
+30 = "PD0"
+31 = "PD1"
+32 = "PD2"
+
+# 28P3: 28-lead PDIP, figure 1-1's PDIP. Pin 7 is VCC, 8 GND, 20 AVCC,
+# 21 AREF and 22 GND.
+[package.28P3]
+checked = true
+
+[package.28P3.pins]
+1 = "PC6"
+2 = "PD0"
+3 = "PD1"
+4 = "PD2"
+5 = "PD3"
+6 = "PD4"
+9 = "PB6"
+10 = "PB7"
+11 = "PD5"
+12 = "PD6"
+13 = "PD7"
+14 = "PB0"
+15 = "PB1"
+16 = "PB2"
+17 = "PB3"
+18 = "PB4"
+19 = "PB5"
+23 = "PC0"
+24 = "PC1"
+25 = "PC2"
+26 = "PC3"
+27 = "PC4"
+28 = "PC5"

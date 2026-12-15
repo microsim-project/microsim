@@ -175,14 +175,17 @@ GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
 # What each pad carries besides its port: for an STM32, by alternate function
 # number, and for an AVR, as a list. A function is PERIPHERAL.SIGNAL, or a
 # signal of the chip's own list. Where the manual gives one function two
-# names, the number has a list.
+# names, the number has a list. A pad that is no port's bit, such as the
+# ATmega328P's ADC6, says port = false.
 [pad]
 PA2 = { af = { 0 = ["SPI1.MOSI", "SPI1.I2S_SD"], 1 = "USART2.TX" }, checked = true }
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
+ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
 
 # The packages: which pads each pin carries. Pins that carry no pad, such as
 # supplies, are left out. A pin with several pads has them bonded together, as
-# pin 1 of the STM32C091's TSSOP20 has PB7 and PB8.
+# pin 1 of the STM32C091's TSSOP20 has PB7 and PB8. A pad that is a port's bit
+# needs no entry of its own under [pad].
 [package.TSSOP20]
 pins = { 1 = ["PB7", "PB8"], 2 = "PC14", 3 = "PC15" }
 checked = true

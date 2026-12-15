@@ -4,6 +4,9 @@ use super::*;
 /// registers are placed at an offset.
 const SAMPLE: &str = r#"<?xml version='1.0' encoding='UTF-8'?>
 <avr-tools-device-file schema-version="0.3">
+  <variants>
+    <variant ordercode="ATtest-AU" pinout="TQFP32" package="TQFP32" speedmax="20000000"/>
+  </variants>
   <devices>
     <device name="ATtest" architecture="AVR8" family="megaAVR">
       <address-spaces>
@@ -42,6 +45,12 @@ const SAMPLE: &str = r#"<?xml version='1.0' encoding='UTF-8'?>
       </register-group>
     </module>
   </modules>
+  <pinouts>
+    <pinout name="TQFP32" caption="TQFP32">
+      <pin position="1" pad="PD3"/>
+      <pin position="3" pad="GND"/>
+    </pinout>
+  </pinouts>
 </avr-tools-device-file>
 "#;
 
@@ -82,6 +91,38 @@ fn a_device_is_read_with_its_memories_peripherals_and_interrupts() {
 }
 
 #[test]
+fn parts_and_the_pins_of_their_packages_are_read() {
+    let device = parse(SAMPLE).unwrap();
+    assert_eq!(
+        device.variants,
+        [Variant {
+            ordercode: "ATtest-AU".into(),
+            package: "TQFP32".into(),
+            pinout: Some("TQFP32".into())
+        }]
+    );
+    assert_eq!(
+        device.pinouts,
+        [Pinout {
+            name: "TQFP32".into(),
+            pins: vec![("1".into(), "PD3".into()), ("3".into(), "GND".into())]
+        }]
+    );
+}
+
+#[test]
+fn a_file_without_parts_or_pinouts_has_none() {
+    let start = SAMPLE.find("  <variants>").unwrap();
+    let end = SAMPLE.find("  <devices>").unwrap();
+    let without = format!("{}{}", &SAMPLE[..start], &SAMPLE[end..]);
+    let start = without.find("  <pinouts>").unwrap();
+    let end = without.find("</avr-tools-device-file>").unwrap();
+    let without = format!("{}{}", &without[..start], &without[end..]);
+    let device = parse(&without).unwrap();
+    assert!(device.variants.is_empty() && device.pinouts.is_empty());
+}
+
+#[test]
 fn registers_are_placed_at_their_group_offset() {
     let device = parse(SAMPLE).unwrap();
     let registers = device.registers("data");
@@ -104,7 +145,7 @@ fn a_missing_attribute_is_an_error_with_its_line() {
     );
     assert_eq!(
         parse(&xml),
-        Err(Error::Missing { what: "attribute offset of <register>".into(), line: 34 })
+        Err(Error::Missing { what: "attribute offset of <register>".into(), line: 37 })
     );
 }
 
@@ -113,7 +154,7 @@ fn a_number_that_is_not_one_is_an_error() {
     let xml = SAMPLE.replace(r#"mask="0x0FFF""#, r#"mask="0xFFFFFFFFF""#);
     assert_eq!(
         parse(&xml),
-        Err(Error::NotANumber { attribute: "mask".into(), value: "0xFFFFFFFFF".into(), line: 35 })
+        Err(Error::NotANumber { attribute: "mask".into(), value: "0xFFFFFFFFF".into(), line: 38 })
     );
 }
 

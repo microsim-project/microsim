@@ -191,8 +191,14 @@ pub struct Shared {
 pub struct Pad {
     pub af: Option<BTreeMap<u8, OneOrMore>>,
     pub functions: Option<Vec<String>>,
+    #[serde(default = "yes")]
+    pub port: bool,
     #[serde(default)]
     pub checked: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
