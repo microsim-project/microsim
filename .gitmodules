@@ -8,3 +8,6 @@
 [submodule "vendor/6502_65C02_functional_tests"]
 	path = vendor/6502_65C02_functional_tests
 	url = https://github.com/Klaus2m5/6502_65C02_functional_tests
+[submodule "vendor/riscv-arch-test"]
+	path = vendor/riscv-arch-test
+	url = https://github.com/riscv-non-isa/riscv-arch-test

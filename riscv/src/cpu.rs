@@ -470,6 +470,11 @@ impl Cpu {
     /// if MEICONTEXT.MRETEIRQ says to. A return to U-mode, which the core
     /// does not model yet, stops the run. RP2350 datasheet f6dffdf503a8,
     /// sections 3.8.4 and 3.8.6.1.5.
+    ///
+    /// The return ends the local monitor's reservation, as a trap does.
+    /// Section 3.8.1.13 names only interrupts and exceptions. Hazard3's
+    /// hdl/hazard3_core.v at commit 86fc4e3 clears the local monitor on
+    /// "trap entry/exit". No test on hardware settles it yet.
     fn mret(&mut self) -> Result<(), Trap> {
         let mstatus = self.csrs.mstatus;
         if mstatus & MSTATUS_MPP == 0 {
@@ -479,6 +484,8 @@ impl Cpu {
         self.csrs.mstatus = mstatus & !(MSTATUS_MIE | MSTATUS_MPP) | MSTATUS_MPIE | mie;
         self.csrs.irq.mret();
         self.jump(self.csrs.mepc);
+        self.reserved = false;
+        self.exclusive = false;
         Ok(())
     }
 

@@ -2544,6 +2544,30 @@ fn a_trap_ends_the_reservation() {
     assert_eq!(machine.cpu.x(A2), 1);
 }
 
+/// MRET ends the reservation too, so an SC.W after it fails.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.13, names only interrupts
+/// and exceptions. Hazard3's hdl/hazard3_core.v at commit 86fc4e3 clears
+/// the local monitor on "trap entry/exit". No test on hardware settles it
+/// yet.
+#[test]
+fn mret_ends_the_reservation() {
+    let machine = run(riscv_asm!(
+        march = "rv32ia_zicsr",
+        "
+        lui a4, 0x20000
+        lr.w a0, (a4)
+        la t0, back
+        csrw mepc, t0
+        mret
+    back:
+        sc.w a2, a0, (a4)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 1);
+}
+
 /// FENCE.I clears the branch target buffer, so a backward branch taken
 /// again after it is mispredicted again, and takes two cycles, as a jump to
 /// the next instruction.

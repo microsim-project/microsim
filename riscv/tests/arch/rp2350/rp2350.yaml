@@ -1,0 +1,236 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/riscv/riscv-unified-db/main/spec/schemas/config_schema.json
+
+# Copyright (c) 2026, Harvey Mudd College
+# SPDX-License-Identifier: Apache-2.0
+
+# UDB architecture configuration for the RP2350's Hazard3: Hazard3 at Wren6991/Hazard3
+# commit 86fc4e3f2dbe457ba289921b9985c76bf16d9b8f, with the RP2350's configuration (RP2350
+# datasheet f6dffdf503a8, table 387). Adapted from riscv-arch-test's config/cores/hazard3.
+#
+# The RP2350 has U-mode, but this configuration leaves it out: the suite's start-up code
+# then programs the PMP for U-mode, which Microsim does not model yet.
+---
+$schema: config_schema.json#
+kind: architecture configuration
+type: fully configured
+name: rp2350
+description: The RP2350's Hazard3 - RV32IMAC_Zba_Zbb_Zbs_Zbkb_Zcb_Zicsr_Zifencei in M-mode
+
+implemented_extensions:
+  - { name: I, version: "= 2.1" }
+  - { name: M, version: "= 2.0" }
+  - { name: Zmmul, version: "= 1.0.0" }
+  - { name: A, version: "= 2.1.0" }
+  - { name: Zaamo, version: "= 1.0.0" }
+  - { name: Zalrsc, version: "= 1.0.0" }
+  - { name: C, version: "= 2.0" }
+  - { name: Zca, version: "= 1.0.0" }
+  - { name: Zcb, version: "= 1.0.0" }
+  - { name: B, version: "= 1.0.0" }
+  - { name: Zba, version: "= 1.0.0" }
+  - { name: Zbb, version: "= 1.0.0" }
+  - { name: Zbs, version: "= 1.0.0" }
+  - { name: Zbkb, version: "= 1.0.0" }
+  - { name: Zicsr, version: "= 2.0" }
+  - { name: Zifencei, version: "= 2.0" }
+  - { name: Zicntr, version: "= 2.0" }
+  # The decoder accepts every FENCE encoding, so pause runs as a fence that orders nothing,
+  # and ntl.* and c.ntl.* are adds to x0.
+  # https://github.com/Wren6991/Hazard3/blob/ba0c83c657a21f2e9946cf02cbc6c8d3d9a7dab6/hdl/hazard3_decode.v#L520
+  # https://github.com/Wren6991/Hazard3/blob/ba0c83c657a21f2e9946cf02cbc6c8d3d9a7dab6/hdl/hazard3_instr_decompress.v#L236-L238
+  - { name: Zihintntl, version: "= 1.0.0" }
+  - { name: Zihintpause, version: "= 2.0.0" }
+  - { name: Sm, version: "= 1.12.0" }
+
+params:
+  MXLEN: 32
+  PHYS_ADDR_WIDTH: 32
+
+  # misa is read-only. misa.X is set for the custom Xh3misa extension.
+  MISA_CSR_IMPLEMENTED: true
+  NON_STANDARD_EXTENSION_IMPLEMENTED: true
+  MUTABLE_MISA_A: false
+  MUTABLE_MISA_B: false
+  MUTABLE_MISA_C: false
+  MUTABLE_MISA_M: false
+
+  M_MODE_ENDIANNESS: little
+
+  TRAP_ON_ECALL_FROM_M: true
+  TRAP_ON_EBREAK: true
+  TRAP_ON_UNIMPLEMENTED_INSTRUCTION: true
+  TRAP_ON_RESERVED_INSTRUCTION: true
+  TRAP_ON_UNIMPLEMENTED_CSR: true
+  TRAP_ON_ILLEGAL_WLRL: false
+
+  # mtval is read-only zero.
+  REPORT_VA_IN_MTVAL_ON_BREAKPOINT: false
+  REPORT_VA_IN_MTVAL_ON_LOAD_MISALIGNED: false
+  REPORT_VA_IN_MTVAL_ON_STORE_AMO_MISALIGNED: false
+  REPORT_VA_IN_MTVAL_ON_INSTRUCTION_MISALIGNED: false
+  REPORT_VA_IN_MTVAL_ON_LOAD_ACCESS_FAULT: false
+  REPORT_VA_IN_MTVAL_ON_STORE_AMO_ACCESS_FAULT: false
+  REPORT_VA_IN_MTVAL_ON_INSTRUCTION_ACCESS_FAULT: false
+  REPORT_ENCODING_IN_MTVAL_ON_ILLEGAL_INSTRUCTION: false
+  MTVAL_WIDTH: 0
+
+  PRECISE_SYNCHRONOUS_EXCEPTIONS: true
+
+  MEI_INTR_IMPL: true
+  MSI_INTR_IMPL: true
+  MTI_INTR_IMPL: true
+
+  WFI_U_MODE: false
+  WFI_FINITE: false
+
+  MISALIGNED_LDST: false
+  MISALIGNED_LDST_EXCEPTION_PRIORITY: high
+  MISALIGNED_AMO: false
+  LRSC_MISALIGNED_BEHAVIOR: "always raise misaligned exception"
+  # The testbench's global exclusive monitor compares addresses masked to 64 bytes.
+  LRSC_RESERVATION_STRATEGY: "reserve naturally-aligned 64-byte region"
+  LRSC_FAIL_ON_NON_EXACT_LRSC: false
+  LRSC_FAIL_ON_VA_SYNONYM: false
+
+  # JEP106 bank 10, ID 0x13: Raspberry Pi Ltd. RP2350 datasheet f6dffdf503a8, table 439.
+  VENDOR_ID_BANK: 9
+  VENDOR_ID_OFFSET: 0x13
+  MARCHID_IMPLEMENTED: true
+  ARCH_ID_VALUE: 0x1b
+  MIMPID_IMPLEMENTED: true
+  # RP2350 datasheet f6dffdf503a8, table 441.
+  IMP_ID_VALUE: 0x86fc4e3f
+  CONFIG_PTR_ADDRESS: 0
+
+  # MODE bit 1 is hardwired to 0, so a write of MODE = 2 or 3 selects Direct or Vectored.
+  MTVEC_MODES: [0, 1]
+  MTVEC_ACCESS: rw
+  MTVEC_ILLEGAL_WRITE_BEHAVIOR: custom
+  MTVEC_BASE_ALIGNMENT_DIRECT: 4
+  MTVEC_BASE_ALIGNMENT_VECTORED: 4
+
+  PMA_GRANULARITY: 2
+
+  # 11 PMP regions, 3 of them hardwired, which appear as 16, with a grain of 32 bytes.
+  # RP2350 datasheet f6dffdf503a8, table 387.
+  NUM_PMP_ENTRIES: 16
+  NUM_USABLE_PMP_ENTRIES: 11
+  PMP_GRANULARITY: 5
+  # NA4 needs a 4-byte grain.
+  PMP_NA4_SUPPORTED: false
+  PMP_NAPOT_SUPPORTED: true
+  # Writing TOR sets a region to OFF. RP2350 datasheet f6dffdf503a8, table 406.
+  PMP_TOR_SUPPORTED: false
+
+  # mhpmcounter3..31 and mhpmevent3..31 are read-only zero.
+  HPM_COUNTER_EN:
+    [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]
+
+  MCOUNTINHIBIT_IMPLEMENTED: true
+  COUNTINHIBIT_EN:
+    [
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]
+
+  MCOUNTENABLE_EN:
+    [
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]
+
+  # There is no time CSR. ACT emulates reads of time from the testbench's mtime.
+  TIME_CSR_IMPLEMENTED: false

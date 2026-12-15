@@ -47,8 +47,10 @@ Only what the names do not say:
   git submodule update --init resources
   ```
 
-- `vendor` has test suites by others as git submodules, for the W65C02S
-  core's ignored tests:
+- `vendor` has test suites by others as git submodules: those for the
+  W65C02S core's ignored tests, and riscv-arch-test, from which
+  `riscv/tests/arch/build.sh` builds the checked-in programs of the RISC-V
+  core's tests:
 
   ```sh
   git submodule update --init vendor
