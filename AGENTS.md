@@ -1,0 +1,123 @@
+# Agents
+
+Microsim runs unmodified firmware on simulated microcontrollers, with the
+hardware around them simulated too, so that embedded systems can be tested like
+ordinary software. [README.md](README.md) has the goals and
+[ARCHITECTURE.md](ARCHITECTURE.md) the design.
+
+## Principles
+
+- **Never silently wrong.** Hardware that is not modelled faults when the
+  firmware touches it, naming the peripheral and register. It never acts as a
+  plain register file. Behaviour that works by luck on hardware, such as
+  reading a floating input, is a finding.
+- **The datasheet decides.** Models follow the vendor's documents. Reference
+  simulators (simavr, Unicorn, Microchip's simulator) are witnesses, not
+  judges. Where they disagree with the datasheet, the datasheet wins, and
+  hardware settles what the datasheet leaves open.
+- **Deterministic.** The same firmware and inputs give the same run. The
+  libraries do no I/O and never read the wall clock. Frontends such as the CLI
+  do that.
+- **Library first.** The crates are the product. The CLI and any other
+  frontend sit on top and add no simulation logic of their own.
+- **Async first.** Peripherals and devices are written as `async` tasks that
+  wait on registers, pins and clocks. A state machine is the exception, for
+  where it is clearly simpler.
+- **Tests work at the pins,** as a test bench would. Firmware symbols are not
+  the default, as production firmware has none.
+- **Chips come from descriptions.** A chip is built from its vendor
+  description (ATDF, later SVD), with a model registered per kind of
+  peripheral. Do not hard-wire one variant's layout.
+- Devices are `Send`. Do not work around that with `unsafe impl Send`.
+
+## Layout
+
+Only what the names do not say:
+
+- `microsim` is the façade crate that users depend on. It re-exports the others
+  behind features.
+- `microchip/mchp` loads Microchip's simulator from the `resources` submodule.
+  It is a reference for tests, not part of the façade.
+- `resources` is a git submodule with the Microchip device packs. Some tests
+  need it:
+
+  ```sh
+  git submodule update --init resources
+  ```
+
+- Test firmware is checked in as ELF files, next to its source and a
+  `build.sh` that rebuilds it. Change the source, rerun `build.sh` and commit
+  both.
+- `tools` has the reference tracers for the differential tests.
+
+## Datasheets
+
+Every modelled component, on the chip or off it, has its datasheet or manual
+in the private `../datasheets` repository: the PDF, a `pdftotext -layout`
+extract and an entry in `index.toml`. Add the document before or together with
+the model. Read what it says from the extract, never from memory.
+
+## Code
+
+- Prefer simple, clear code over clever code. Cleverness has to earn its
+  place: keep it only where a measurement shows it pays off in performance,
+  and say so in a comment.
+
+## Tests
+
+- Every behaviour has a unit test.
+- Every behaviour a datasheet describes, such as a cycle count, a register's
+  bits or a timing limit, has a unit test of its own. A comment cites the
+  document's number and revision and the section or page, such as
+  `DS40002061B section 8.4`.
+- Test against what the datasheet says, not against what the code does.
+- Name tests as sentences that state the behaviour:
+  `erased_eeprom_reads_as_all_ones`.
+- The differential tests against simavr, Unicorn and Microchip's simulator are
+  `#[ignore]`d. `nix develop` sets `SIMAVR_TRACE` and `UNICORN_TRACE` to
+  tracers it builds, and then they run with:
+
+  ```sh
+  cargo test --workspace --no-fail-fast -- --include-ignored
+  ```
+
+## Checks
+
+`nix develop` has everything the checks need. Before handing over a change,
+run:
+
+```sh
+scripts/pre-commit.sh
+```
+
+It checks TOML and Rust formatting, clippy with warnings denied, the docs,
+the tests and the dependencies with cargo-deny. CI runs the same checks, and
+builds with the oldest supported Rust, which is `rust-version` in
+`Cargo.toml`.
+
+## Writing
+
+This covers documentation, comments, commit messages and issues.
+
+- British spelling: behaviour, modelled, initialise. Quotes from documents
+  keep their own spelling.
+- Few semicolons. A full stop usually does it.
+- Terse and precise. Say what exists, not its history or plans.
+- Doc comments start with a one-sentence summary of what the item is or does.
+  Detail follows after a blank line.
+- Wrap Rust at 100 columns and Markdown at 80.
+
+## Commits
+
+- Agents do not commit, stage or rebase. Commits are signed with a key only
+  the maintainer holds. End a change with a suggested commit message.
+- Each change is one step that passes the checks on its own.
+- A commit message is a one-line summary in the imperative, such as "Model the
+  74HC595", without a prefix. A body, if needed, is plain prose that says what
+  changed and why, without Markdown.
+
+## Issues
+
+Work is tracked in Linear, in the project "microsim". Move an issue to In
+Progress when starting it, and mention it in the commit message body where it
+helps the reader.
