@@ -144,15 +144,18 @@ fn parts(
     let moder = reset(description, "MODER");
     let ospeedr = reset(description, "OSPEEDR");
     let pupdr = reset(description, "PUPDR");
-    let nets: [NetId; 16] = std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
-    let drivers = nets.map(|net| cx.sim.add_driver(net));
-    // Pads that the package does not bond to a pin keep their nets inside.
-    for (pin, &net) in nets.iter().enumerate() {
+    // A pad that the package bonds to a pin is on the board's net, if it
+    // gives one. The others keep their nets inside.
+    let nets: [NetId; 16] = std::array::from_fn(|pin| {
         let name = format!("P{letter}{pin}");
-        if pads.contains(&name) {
-            cx.builder.pin(name, net);
+        if !pads.contains(&name) {
+            return cx.sim.add_net(name);
         }
-    }
+        let net = cx.pin(&name);
+        cx.builder.pin(name, net);
+        net
+    });
+    let drivers = nets.map(|net| cx.sim.add_driver(net));
     let prefix = format!("P{letter}");
     let routes = routes
         .iter()

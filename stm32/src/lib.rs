@@ -22,14 +22,14 @@
 //! Sources: the reference manual RM0490 (STM32C0 series, revision 6) and
 //! the STM32C031 datasheet DS13867 (revision 4).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use microsim_arm::Config as CoreConfig;
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_chipdesc::{Chip, Core, Register};
 use microsim_core::Fault;
-use microsim_core::chip::BuildError;
+use microsim_core::chip::{BuildError, NoSuchPin};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
@@ -372,6 +372,9 @@ pub struct Context<'a> {
     pub shared: Shared,
     gates: HashMap<String, Gate>,
     signals: HashMap<String, NetId>,
+    /// The nets of the board that pins are on, by pin name, until a port
+    /// takes them.
+    board: BTreeMap<String, NetId>,
 }
 
 impl<'a> Context<'a> {
@@ -383,13 +386,20 @@ impl<'a> Context<'a> {
             .iter()
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
             .collect();
-        Context { sim, builder, shared, gates, signals: HashMap::new() }
+        let (signals, board) = (HashMap::new(), BTreeMap::new());
+        Context { sim, builder, shared, gates, signals, board }
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
     /// clocked.
     pub fn gate(&self, name: &str) -> Gate {
         self.gates.get(name).copied().unwrap_or(Gate::ALWAYS_ON)
+    }
+
+    /// The net of a pin, such as `"PA5"`: the board's, if the config puts
+    /// the pin on one, else a net of its own.
+    pub fn pin(&mut self, name: &str) -> NetId {
+        self.board.remove(name).unwrap_or_else(|| self.sim.add_net(name))
     }
 
     /// The net of a peripheral signal, such as `"USART2_TX"`, between the
@@ -444,19 +454,31 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
 }
 
 /// What an STM32 chip is built from: the part, as its description gives
-/// it.
+/// it, and the nets of the board that its pins are on.
 ///
 /// [`Standalone::new`] and [`Mcu::add_to`] take one, or the part's
 /// description itself.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
+    /// Pins on nets of the board, by pin name. The other pins get nets of
+    /// their own.
+    pins: BTreeMap<String, NetId>,
 }
 
 impl Config {
-    /// The part `device`, as it comes out of reset.
+    /// The part `device`, as it comes out of reset, with its pins on nets
+    /// of their own.
     pub fn new(device: &'static Description) -> Self {
-        Config { device }
+        Config { device, pins: BTreeMap::new() }
+    }
+
+    /// Put the pin named like `PA5` on a net of the board, as a board's
+    /// wiring connects it to other parts. Building the chip fails if its
+    /// package has no such pin.
+    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
+        self.pins.insert(name.into(), net);
+        self
     }
 }
 
@@ -468,7 +490,8 @@ impl From<&'static Description> for Config {
 
 impl Describe for Config {
     fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
-        Ok(describe(sim, self.device))
+        let Config { device, pins } = *self;
+        describe(sim, device, pins)
     }
 }
 
@@ -478,7 +501,11 @@ impl Describe for &'static Description {
     }
 }
 
-fn describe(sim: &mut Sim, chip: &Description) -> Builder {
+fn describe(
+    sim: &mut Sim,
+    chip: &Description,
+    board: BTreeMap<String, NetId>,
+) -> Result<Builder, BuildError> {
     let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
@@ -490,6 +517,7 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
         .alias(0, "flash")
         .memory("ram", ram, ram_size, true, 0);
     let mut cx = Context::new(sim, &mut builder, &chip.gates);
+    cx.board = board;
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
             Some(model) => (model.add)(peripheral, chip, &mut cx),
@@ -500,9 +528,16 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
             }
         }
     }
+    if let Some(pin) = cx.board.keys().next() {
+        return Err(BuildError::NoSuchPin(NoSuchPin {
+            chip: chip.name.clone(),
+            pin: pin.clone(),
+            pins: chip.pins.clone(),
+        }));
+    }
     let shared = cx.shared;
     builder.shared(shared);
-    builder
+    Ok(builder)
 }
 
 /// The names of a peripheral and of its registers, for the faults it
@@ -834,6 +869,51 @@ TSSOP20 = { pins = {} }
     fn the_chip_is_send() {
         fn send<T: Send>() {}
         send::<Mcu>();
+    }
+
+    /// A chip on a board shares the board's net with the other parts on
+    /// it: the net carries what the chip drives, and the chip reads what
+    /// the others drive. RM0490 rev 6 section 6.4.12 for IOPENR, and
+    /// sections 8.5.1, 8.5.5 and 8.5.6 for MODER, IDR and ODR.
+    #[test]
+    fn a_pin_on_a_board_net_shares_it_with_the_other_parts() {
+        const IOPENR: u32 = 0x4002_1034;
+        const GPIOA: u32 = 0x5000_0000;
+        let (moder, idr, odr) = (GPIOA, GPIOA + 0x10, GPIOA + 0x14);
+        use microsim_core::sim::net::{Drive, Level};
+
+        let mut sim = Sim::new();
+        let wire = sim.add_net("WIRE");
+        let other = sim.add_driver(wire);
+        let id = Mcu::add_to(&mut sim, Config::new(stm32c031::device()).pin("PA0", wire)).unwrap();
+        let mut mcu = Standalone { sim, id };
+        assert_eq!(mcu.pin("PA0"), Ok(wire));
+        mcu.write(IOPENR, Size::Word, 1).unwrap();
+
+        // PA0 as an output, driving 1.
+        mcu.write(odr, Size::Word, 1).unwrap();
+        mcu.write(moder, Size::Word, 0xEBFF_FFFD).unwrap();
+        assert_eq!(mcu.nets().level(wire), Level::High);
+
+        // PA0 as an input, and the other part driving.
+        mcu.write(moder, Size::Word, 0xEBFF_FFFC).unwrap();
+        for (drive, bit) in [(Drive::Low, 0), (Drive::High, 1)] {
+            mcu.drive(other, drive);
+            assert_eq!(mcu.read(idr, Size::Word).unwrap() & 1, bit, "{drive:?}");
+        }
+    }
+
+    /// DS13867 rev 4 table 12: no package has PC0, so no board can wire it.
+    #[test]
+    fn a_board_cannot_wire_a_pin_the_package_lacks() {
+        let mut sim = Sim::new();
+        let wire = sim.add_net("WIRE");
+        let config = Config::new(stm32c031::device()).pin("PC0", wire);
+        let Err(BuildError::NoSuchPin(error)) = Mcu::add_to(&mut sim, config) else {
+            panic!("the chip was built");
+        };
+        assert_eq!((&error.chip[..], &error.pin[..]), ("STM32C031C6T", "PC0"));
+        assert!(error.pins.iter().any(|pin| pin == "PA0"));
     }
 
     #[test]
