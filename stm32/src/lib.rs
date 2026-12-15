@@ -618,18 +618,31 @@ impl Peripheral for Unmodelled {
 
 #[cfg(test)]
 mod tests {
+    use microsim_asm::thumb_asm;
     use microsim_core::Fault;
-    use microsim_loader::Segment;
+    use microsim_loader::{EM_ARM, parse_elf};
 
     use super::*;
 
-    /// A program that loads a word from the address in r0.
+    /// Load a program from `thumb_asm!` and reset the core.
+    fn load(mcu: &mut Standalone, elf: &[u8]) {
+        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    }
+
+    /// Run a program that loads a word from `addr`.
     fn load_from(mcu: &mut Standalone, addr: u32) -> Result<(), Fault> {
-        let mut image = vec![];
-        image.extend(0x2000_1000u32.to_le_bytes());
-        image.extend(0x0800_0009u32.to_le_bytes());
-        image.extend([0x01, 0x68, 0xFE, 0xE7]); // LDR r1, [r0]; B .
-        mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
+        load(
+            mcu,
+            thumb_asm!(
+                "
+                    .word 0x20001000, main
+                    .thumb_func
+                main:
+                    ldr r1, [r0]
+                    b .
+                "
+            ),
+        );
         mcu.cpu.r[0] = addr;
         mcu.step()
     }
@@ -943,13 +956,19 @@ TSSOP20 = { pins = {} }
         let refusal = Err(unclocked("GPIOB"));
         assert_eq!(load_from(&mut mcu, 0x5000_0400), refusal, "GPIOB is not clocked after reset");
         let mut mcu = Standalone::new(stm32c031::device()).unwrap();
-        // STR r2, [r3] to RCC_IOPENR, LDR r1, [r0] from GPIOB, LDR r4, [r5]
-        // from GPIOA.
-        let mut image = vec![];
-        image.extend(0x2000_1000u32.to_le_bytes());
-        image.extend(0x0800_0009u32.to_le_bytes());
-        image.extend([0x1A, 0x60, 0x01, 0x68, 0x2C, 0x68, 0xFE, 0xE7]);
-        mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
+        // Set RCC_IOPENR, then read GPIOB and GPIOA.
+        let elf = thumb_asm!(
+            "
+                .word 0x20001000, main
+                .thumb_func
+            main:
+                str r2, [r3]
+                ldr r1, [r0]
+                ldr r4, [r5]
+                b .
+            "
+        );
+        load(&mut mcu, elf);
         (mcu.cpu.r[0], mcu.cpu.r[2], mcu.cpu.r[3], mcu.cpu.r[5]) =
             (0x5000_0400, 0b10, 0x4002_1034, 0x5000_0000);
         mcu.step().unwrap();

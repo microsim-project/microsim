@@ -8,10 +8,11 @@
 //! which is sample 1 of its start bit.
 
 use microsim_arm::mcu::Standalone;
+use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Fault, FindingKind};
-use microsim_loader::Segment;
+use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::device;
@@ -40,11 +41,16 @@ struct Bench {
 /// PA10 high.
 fn bench() -> Bench {
     let mut mcu = crate::Standalone::new(device()).unwrap();
-    let mut image = vec![];
-    image.extend(0x2000_1000u32.to_le_bytes());
-    image.extend(0x0800_0009u32.to_le_bytes());
-    image.extend([0x30, 0xBF, 0xFD, 0xE7]); // WFI; B back to it
-    mcu.load(&[Segment { addr: 0x0800_0000, data: image }]).unwrap();
+    let elf = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            wfi
+            b main
+        "
+    );
+    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA

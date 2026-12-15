@@ -300,6 +300,7 @@ name = "microsim-stm32"
 version = "0.1.0"
 dependencies = [
  "microsim-arm",
+ "microsim-asm",
  "microsim-chipdesc",
  "microsim-core",
  "microsim-devices",
