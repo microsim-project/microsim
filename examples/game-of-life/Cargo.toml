@@ -1,0 +1,10 @@
+[package]
+name = "microsim-life"
+description = "Conway's Game of Life on a grid of simulated ATmega328Ps: the cell firmware and the reference"
+version.workspace = true
+edition.workspace = true
+
+[dev-dependencies]
+microsim-avr.workspace = true
+microsim-core.workspace = true
+microsim-loader.workspace = true
