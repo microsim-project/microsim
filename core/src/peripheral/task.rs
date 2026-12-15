@@ -50,6 +50,14 @@ pub trait Registers: Send + 'static {
     /// takes effect at the clock edge `cx.cycle`.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault>;
 
+    /// Change a single bit of a byte, for chips that have instructions
+    /// which do that. Registers with bits that react to being written need
+    /// their own version of this.
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+        let old = self.read(addr, Size::Byte, cx)?;
+        self.write(addr, Size::Byte, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
+    }
+
     /// The interrupts requested at the clock edge `cycle`, one bit per
     /// vector number.
     fn interrupts(&self, _cycle: u64) -> u32 {
@@ -267,6 +275,12 @@ impl<R: Registers> MemoryMapped for Async<R> {
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         // A refused write is no write: `written()` waiters stay asleep.
         self.shared.regs.write(addr, size, value, cx)?;
+        self.shared.writes += 1;
+        Ok(())
+    }
+
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+        self.shared.regs.write_bit(addr, bit, value, cx)?;
         self.shared.writes += 1;
         Ok(())
     }
@@ -517,6 +531,42 @@ mod tests {
         assert!(peripheral.write(0, Size::Word, 1, &mut cx).is_err());
         peripheral.poll(&mut cx);
         assert_eq!(peripheral.read(0, Size::Word, &mut cx), Ok(0));
+    }
+
+    /// A register whose bits toggle when written with 1, as an AVR's PINx
+    /// does.
+    struct Toggle(u8);
+
+    impl Registers for Toggle {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(u32::from(self.0))
+        }
+        fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+            self.0 ^= value as u8;
+            Ok(())
+        }
+        fn write_bit(&mut self, _: u32, bit: u8, value: bool, _: &mut BusCx) -> Result<(), Fault> {
+            self.0 ^= u8::from(value) << bit;
+            Ok(())
+        }
+    }
+
+    /// Reading the byte and writing it back would toggle every bit that is
+    /// set, so such registers say themselves what a bit write does. It
+    /// counts as a write.
+    #[test]
+    fn a_bit_write_goes_to_the_registers_and_wakes_a_wait_for_writes() {
+        let mut peripheral = Async::new(Toggle(0b0101), |cx: Cx<Toggle>| async move {
+            cx.written().await;
+            cx.regs(|regs| regs.0 |= 0x80);
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        peripheral.poll(&mut cx);
+        peripheral.write_bit(0, 1, true, &mut cx).unwrap();
+        assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b0111));
+        peripheral.poll(&mut cx);
+        assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b1000_0111));
     }
 
     impl Registers for u8 {

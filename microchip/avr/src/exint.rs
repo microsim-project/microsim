@@ -36,7 +36,7 @@
 // TODO: confirm the timing and the records on hardware.
 
 use super::Fault;
-use crate::gpio::Port;
+use crate::gpio::sample_time;
 use crate::layout::Layout;
 use microsim_core::Finding;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
@@ -227,7 +227,7 @@ impl Exint {
     /// `time`.
     fn edge_seeing(cx: &BusCx, time: microsim_core::sim::Time) -> u64 {
         let edge = cx.clock.edge_at_or_after(time);
-        if time <= Port::sample_time(cx.clock, edge) { edge } else { edge + 1 }
+        if time <= sample_time(cx.clock, edge) { edge } else { edge + 1 }
     }
 
     /// Run the logic for every edge up to `to`, and raise the flags due by
@@ -237,7 +237,7 @@ impl Exint {
             // Only the edge after the last one run, which sees any register
             // written then, and the edges at which a pin's synchronised
             // level changes can do anything.
-            let since = Port::sample_time(cx.clock, self.done);
+            let since = sample_time(cx.clock, self.done);
             let mut edges = std::mem::take(&mut self.edges);
             edges.push(self.done + 1);
             for &net in &self.nets {
@@ -260,7 +260,7 @@ impl Exint {
 
     /// The logic at one edge.
     fn run(&mut self, edge: u64, cx: &mut BusCx) {
-        let time = Port::sample_time(cx.clock, edge);
+        let time = sample_time(cx.clock, edge);
         let mut high = |net: NetId, matters: bool| match cx.nets.level_at(net, time) {
             Level::High => true,
             Level::Floating if matters && cx.nets.driver_count(net) > 1 => {
@@ -440,7 +440,7 @@ impl Exint {
         // A pin that changed after the synchroniser sampled it for this
         // edge needs a later edge, even when the change is one that leaves
         // the level low, such as a pin left floating.
-        let sampled = Port::sample_time(cx.clock, cycle);
+        let sampled = sample_time(cx.clock, cycle);
         let behind = self
             .nets
             .iter()

@@ -19,7 +19,7 @@ use super::cpu::{self, Cpu, Snapshot, flag};
 use super::device::{Device, Model, Pin};
 use super::eeprom::{self, Eeprom};
 use super::exint::{self, Exint};
-use super::gpio::{Port, Takeover};
+use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::System;
 use super::timer0::Timer0;
@@ -528,7 +528,7 @@ impl Core for Cpu {
         };
 
         let mut names = BTreeMap::new();
-        let mut ports = BTreeMap::new();
+        let mut pins = BTreeMap::new();
         for planned in &device.ports {
             let letter = planned.letter;
             let pin_nets = std::array::from_fn(|bit| {
@@ -537,16 +537,43 @@ impl Core for Cpu {
                     if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
                 on_board.unwrap_or_else(|| nets.add(name))
             });
-            let port = Port::new(nets, pin_nets, planned.pinx, planned.pins);
+            let port = Pins::new(nets, pin_nets, planned.pins);
             for bit in (0..8).filter(|&bit| port.has_pin(bit)) {
                 names.insert(format!("P{}{bit}", planned.letter), port.net(bit));
             }
-            let id = peripherals.push(&planned.name[..], port);
-            claim(&mut (planned.pinx..planned.pinx + 3), id);
-            ports.insert(planned.letter, id);
+            pins.insert(letter, port);
         }
         if let Some(name) = board.keys().next() {
             panic!("the {} has no pin {name} to put on a net of the board", device.name);
+        }
+
+        // A USART takes its pins over through nets of the chip's own. The
+        // ports have to know before they are built.
+        let mut usarts = BTreeMap::new();
+        for planned in &device.models {
+            let Model::Usart { txd, rxd, .. } = &planned.model else { continue };
+            let name = &planned.name[..];
+            let txd_net = nets.add(format!("{name}_TXD"));
+            let rxen_net = nets.add(format!("{name}_RXEN"));
+            let (txd_driver, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
+            let mut port = |pin: &Pin, takeover| {
+                let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+                port.take_over(pin.bit, takeover);
+                port.net(pin.bit)
+            };
+            port(txd, Takeover::Output(txd_net));
+            let rxd_net = port(rxd, Takeover::Input(rxen_net));
+            usarts.insert(name, (txd_driver, rxen, rxd_net));
+        }
+
+        let pin_nets: BTreeMap<char, [NetId; 8]> = pins
+            .iter()
+            .map(|(&letter, port)| (letter, std::array::from_fn(|bit| port.net(bit as u8))))
+            .collect();
+        for planned in &device.ports {
+            let port = pins.remove(&planned.letter).expect("made above");
+            let id = peripherals.push(&planned.name[..], gpio::port(port, planned.pinx));
+            claim(&mut (planned.pinx..planned.pinx + 3), id);
         }
 
         for planned in &device.models {
@@ -555,19 +582,8 @@ impl Core for Cpu {
                 Model::Timer0 { layout, vectors } => {
                     peripherals.push(name, Timer0::placed(layout.clone(), *vectors))
                 }
-                Model::Usart { layout, vectors, txd, rxd } => {
-                    // The USART takes its pins over through nets of the
-                    // chip's own.
-                    let txd_net = nets.add(format!("{name}_TXD"));
-                    let rxen_net = nets.add(format!("{name}_RXEN"));
-                    let (txd_driver, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
-                    let port = |pin: Pin| ports[&pin.port];
-                    peripherals
-                        .typed_mut::<Port>(port(*txd))
-                        .take_over(txd.bit, Takeover::Output(txd_net));
-                    let rx_port = peripherals.typed_mut::<Port>(port(*rxd));
-                    rx_port.take_over(rxd.bit, Takeover::Input(rxen_net));
-                    let rxd_net = rx_port.net(rxd.bit);
+                Model::Usart { layout, vectors, .. } => {
+                    let (txd_driver, rxen, rxd_net) = usarts[name];
                     let usart = usart::placed(txd_driver, rxen, rxd_net, layout.clone(), *vectors);
                     peripherals.push(name, usart)
                 }
@@ -579,7 +595,7 @@ impl Core for Cpu {
                     peripherals.push(name, Eeprom::placed(*size, layout.clone(), *vector))
                 }
                 Model::Exint { layout, vectors, int, pcint } => {
-                    let net = |pin: &Pin| peripherals.typed::<Port>(ports[&pin.port]).net(pin.bit);
+                    let net = |pin: &Pin| pin_nets[&pin.port][usize::from(pin.bit)];
                     let mut pins =
                         exint::Pins { int: int.each_ref().map(net), pcint: [[None; 8]; 3] };
                     for (index, pin) in pcint {

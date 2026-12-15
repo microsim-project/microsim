@@ -7,17 +7,23 @@
 //! pins, through a net of the chip's own that the port follows. See
 //! [`Takeover`].
 //!
+//! The registers are [`Regs`]. An `async` function drives the pins from
+//! them: it runs after a write, and when a takeover's net changes.
+//!
 //! The external and pin change interrupts watch the same nets, through the
 //! same input synchroniser (see `exint`).
 //!
 //! Not modelled: the global pull-up disable bit (writing it is a fault in
 //! the chip model).
 
+use std::iter;
+
 use microsim_core::Finding;
 use microsim_core::fault::Fault;
-use microsim_core::peripheral::{BusCx as Cx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Time};
+use microsim_core::sim::{Clock, Time, first};
 
 /// How a peripheral takes over a pin of the port.
 #[derive(Clone, Copy)]
@@ -30,47 +36,75 @@ pub enum Takeover {
     Input(NetId),
 }
 
-pub struct Port {
+/// A port's registers.
+pub struct Regs {
     /// Data-space address of PINx. DDRx and PORTx follow.
     base: u16,
     /// Which bits have a pin behind them.
     mask: u8,
     ddr: u8,
     port: u8,
-    /// Pins that peripherals can take over.
-    takeovers: [Option<Takeover>; 8],
+    nets: [NetId; 8],
+}
+
+/// A port's side of its pins.
+pub struct Pins {
+    /// Which bits have a pin behind them.
+    mask: u8,
     nets: [NetId; 8],
     drivers: [DriverId; 8],
     /// What each pin's driver was last asked to do.
     driven: [Drive; 8],
-    /// The nets of the takeovers are watched.
-    watching: bool,
+    /// Pins that peripherals can take over.
+    takeovers: [Option<Takeover>; 8],
 }
 
-impl Port {
-    /// Create a port whose pins are on `pin_nets`, with a driver on each.
+pub type Port = Async<Regs>;
+
+/// A port with its registers at `base`, driving `pins`.
+pub fn port(pins: Pins, base: u16) -> Port {
+    let regs = Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets };
+    Async::new(regs, |cx| behaviour(cx, pins))
+}
+
+/// When the input synchroniser captured the pins for a read in `cycle`:
+/// half a clock period before the cycle starts. This is why a pin read by
+/// the instruction right after the one that changed it still shows the old
+/// level.
+pub(crate) fn sample_time(clock: &Clock, cycle: u64) -> Time {
+    let end = clock.time_of_edge(cycle);
+    let start = clock.time_of_edge(cycle.saturating_sub(1));
+    Time::from_ps((start.as_ps() + end.as_ps()) / 2)
+}
+
+/// Drive the pins as the registers and the takeovers say, and again
+/// whenever that can have changed: after a write, and when a takeover's
+/// net changes.
+async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
+    loop {
+        let (ddr, port) = cx.regs(|regs| (regs.ddr, regs.port));
+        pins.drive(ddr, port, &cx);
+        let taken = pins.takeovers.into_iter().flatten().map(|takeover| {
+            let (Takeover::Output(net) | Takeover::Input(net)) = takeover;
+            cx.changed(net)
+        });
+        first(iter::once(cx.written()).chain(taken)).await;
+    }
+}
+
+impl Pins {
+    /// The pins of a port on `nets`, with a driver on each.
     ///
     /// Bits outside `mask` have a net too, to keep indexing simple, but the
     /// port never drives or reads it.
-    pub fn new(nets: &mut Nets, pin_nets: [NetId; 8], base: u16, mask: u8) -> Port {
-        let drivers = pin_nets.map(|net| nets.add_driver(net));
-        Port {
-            base,
-            mask,
-            ddr: 0,
-            port: 0,
-            takeovers: [None; 8],
-            nets: pin_nets,
-            drivers,
-            driven: [Drive::HighZ; 8],
-            watching: false,
-        }
+    pub fn new(all: &mut Nets, nets: [NetId; 8], mask: u8) -> Pins {
+        let drivers = nets.map(|net| all.add_driver(net));
+        Pins { mask, nets, drivers, driven: [Drive::HighZ; 8], takeovers: [None; 8] }
     }
 
     /// Let a peripheral take over a pin.
     pub fn take_over(&mut self, bit: u8, takeover: Takeover) {
         self.takeovers[usize::from(bit)] = Some(takeover);
-        self.watching = false;
     }
 
     /// The net a pin is connected to.
@@ -83,21 +117,37 @@ impl Port {
         self.mask & (1 << bit) != 0
     }
 
-    /// The address range of the registers.
-    pub fn range(&self) -> (u16, u16) {
-        (self.base, self.base + 2)
+    /// Ask for every pin whose drive has changed to be driven anew, at the
+    /// cycle being processed.
+    fn drive(&mut self, ddr: u8, port: u8, cx: &Cx<Regs>) {
+        cx.nets(|nets, _| {
+            for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
+                let mut output = ddr & (1 << bit) != 0;
+                let mut taken = None;
+                match self.takeovers[bit] {
+                    Some(Takeover::Output(net)) => taken = Some(nets.level(net)),
+                    Some(Takeover::Input(net)) => output &= nets.level(net) != Level::High,
+                    None => {}
+                }
+                let high = port & (1 << bit) != 0;
+                let drive = match (taken, output, high) {
+                    (Some(Level::High), ..) => Drive::High,
+                    (Some(Level::Low), ..) => Drive::Low,
+                    (_, true, true) => Drive::High,
+                    (_, true, false) => Drive::Low,
+                    (_, false, true) => Drive::PullUp,
+                    (_, false, false) => Drive::HighZ,
+                };
+                if drive != self.driven[bit] {
+                    self.driven[bit] = drive;
+                    cx.drive(self.drivers[bit], drive);
+                }
+            }
+        });
     }
+}
 
-    /// When the input synchroniser captured the pins for a read in `cycle`:
-    /// half a clock period before the cycle starts. This is why a pin read
-    /// by the instruction right after the one that changed it still shows
-    /// the old level.
-    pub(crate) fn sample_time(clock: &Clock, cycle: u64) -> Time {
-        let end = clock.time_of_edge(cycle);
-        let start = clock.time_of_edge(cycle.saturating_sub(1));
-        Time::from_ps((start.as_ps() + end.as_ps()) / 2)
-    }
-
+impl Regs {
     /// Read a register. The pins are as the input synchroniser captured
     /// them for a read in `cx.cycle`.
     ///
@@ -106,10 +156,10 @@ impl Port {
     /// nothing is connected to is usually one the firmware does not look
     /// at, although it reads the whole register. A pin driven to a level
     /// nobody knows reads as 0 and is always a finding.
-    pub fn read(&self, addr: u16, cx: &mut Cx) -> u8 {
+    fn get(&self, addr: u16, cx: &mut BusCx) -> u8 {
         match addr - self.base {
             0 => {
-                let sample = Self::sample_time(cx.clock, cx.cycle);
+                let sample = sample_time(cx.clock, cx.cycle);
                 let mut value = 0;
                 for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
                     let net = self.nets[bit];
@@ -131,8 +181,7 @@ impl Port {
         }
     }
 
-    /// Write a register. The pins follow in the poll after the write.
-    pub fn write(&mut self, addr: u16, value: u8) {
+    fn set(&mut self, addr: u16, value: u8) {
         let value = value & self.mask;
         match addr - self.base {
             // Writing 1 to a PINx bit toggles the PORTx bit.
@@ -141,112 +190,64 @@ impl Port {
             _ => self.port = value,
         }
     }
+}
 
-    /// SBI or CBI on a register.
-    pub fn write_bit(&mut self, addr: u16, bit: u8, value: bool) {
-        let mask = 1 << bit;
+/// A write only changes the registers: the `async` function sees to the
+/// pins.
+impl Registers for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Ok(u32::from(self.get(addr as u16, cx)))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        self.set(addr as u16, value as u8);
+        Ok(())
+    }
+
+    /// SBI or CBI on a register. On PINx only the one bit counts: setting
+    /// it toggles the PORTx bit, and clearing it does nothing.
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, _: &mut BusCx) -> Result<(), Fault> {
+        let (addr, mask) = (addr as u16, 1 << bit);
         let register = if addr - self.base == 1 { self.ddr } else { self.port };
         match (addr - self.base, value) {
-            (0, true) => self.write(addr, mask),
-            (0, false) => {} // clearing a PINx bit does nothing
-            (_, true) => self.write(addr, register | mask),
-            (_, false) => self.write(addr, register & !mask),
+            (0, true) => self.set(addr, mask),
+            (0, false) => {}
+            (_, true) => self.set(addr, register | mask),
+            (_, false) => self.set(addr, register & !mask),
         }
-    }
-
-    /// Ask for every pin whose drive has changed to be driven anew.
-    fn drive_pins(&mut self, cx: &mut Cx) {
-        for bit in 0..8 {
-            if self.mask & (1 << bit) == 0 {
-                continue;
-            }
-            let mut output = self.ddr & (1 << bit) != 0;
-            let mut taken = None;
-            match self.takeovers[bit] {
-                Some(Takeover::Output(net)) => taken = Some(cx.nets.level(net)),
-                Some(Takeover::Input(net)) => output &= cx.nets.level(net) != Level::High,
-                None => {}
-            }
-            let high = self.port & (1 << bit) != 0;
-            let drive = match (taken, output, high) {
-                (Some(Level::High), ..) => Drive::High,
-                (Some(Level::Low), ..) => Drive::Low,
-                (_, true, true) => Drive::High,
-                (_, true, false) => Drive::Low,
-                (_, false, true) => Drive::PullUp,
-                (_, false, false) => Drive::HighZ,
-            };
-            if drive != self.driven[bit] {
-                self.driven[bit] = drive;
-                cx.drive(self.drivers[bit], drive);
-            }
-        }
-    }
-}
-
-impl MemoryMapped for Port {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut Cx) -> Result<u32, Fault> {
-        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Ok(u32::from(Port::read(self, addr as u16, cx)))
-    }
-
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut Cx) -> Result<(), Fault> {
-        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Port::write(self, addr as u16, value as u8);
         Ok(())
-    }
-
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, _: &mut Cx) -> Result<(), Fault> {
-        Port::write_bit(self, addr as u16, bit, value);
-        Ok(())
-    }
-}
-
-/// A port drives its pins when it is polled: after a write to its
-/// registers, and when a peripheral takes a pin over or lets go of it. A
-/// write itself only changes the registers.
-impl Peripheral for Port {
-    fn poll(&mut self, cx: &mut Cx) {
-        if !std::mem::replace(&mut self.watching, true) {
-            for takeover in self.takeovers.into_iter().flatten() {
-                let (Takeover::Output(net) | Takeover::Input(net)) = takeover;
-                cx.watch(net);
-            }
-        }
-        self.drive_pins(cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use microsim_core::peripheral::{MemoryMapped, Peripheral};
     use microsim_core::sim::Effect;
 
     use super::*;
 
-    /// The nets a port asks to watch when it is polled.
-    fn asked(port: &mut Port, nets: &Nets) -> Vec<NetId> {
-        let clock = Clock::new(16_000_000);
-        let mut effects = Vec::new();
-        let mut cx = Cx::new(0, nets, &clock, &mut effects);
-        port.poll(&mut cx);
-        cx.take_requests().1
+    /// Port D on its nets, with TXD taking PD1 over.
+    fn bench() -> (Nets, Port, [DriverId; 8], NetId) {
+        let mut nets = Nets::new();
+        let on = std::array::from_fn(|bit| nets.add(format!("PD{bit}")));
+        let txd = nets.add("TXD");
+        let mut pins = Pins::new(&mut nets, on, 0xFF);
+        pins.take_over(1, Takeover::Output(txd));
+        let drivers = pins.drivers;
+        (nets, port(pins, 0x29), drivers, txd)
     }
 
-    /// A watch lasts, so the port asks once for each takeover, and again
-    /// only when a peripheral takes another pin over.
+    /// The port asks to watch the nets of its takeovers, and no other.
     #[test]
-    fn a_port_asks_to_watch_the_nets_of_its_takeovers_once() {
-        let mut nets = Nets::new();
-        let pins = std::array::from_fn(|bit| nets.add(format!("PD{bit}")));
-        let (txd, rxen) = (nets.add("TXD"), nets.add("RXEN"));
-        let mut port = Port::new(&mut nets, pins, 0x29, 0xFF);
-        port.take_over(1, Takeover::Output(txd));
-        assert_eq!(asked(&mut port, &nets), [txd]);
-        assert_eq!(asked(&mut port, &nets), []);
-
-        port.take_over(0, Takeover::Input(rxen));
-        assert_eq!(asked(&mut port, &nets), [rxen, txd]);
-        assert_eq!(asked(&mut port, &nets), []);
+    fn a_port_watches_the_nets_of_its_takeovers() {
+        let (nets, mut port, _, txd) = bench();
+        let clock = Clock::new(16_000_000);
+        let mut effects = Vec::new();
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        port.poll(&mut cx);
+        assert_eq!(cx.take_requests().1, [txd]);
     }
 
     /// The chip polls a port after every access to its registers, so a
@@ -254,16 +255,32 @@ mod tests {
     /// once.
     #[test]
     fn a_write_changes_the_pins_in_the_poll_that_follows_it() {
-        let mut nets = Nets::new();
-        let pins = std::array::from_fn(|bit| nets.add(format!("PB{bit}")));
-        let mut port = Port::new(&mut nets, pins, 0x23, 0xFF);
+        let (nets, mut port, drivers, _) = bench();
         let clock = Clock::new(16_000_000);
         let mut effects = Vec::new();
-        let mut cx = Cx::new(7, &nets, &clock, &mut effects);
-        port.write(0x24, 1 << 5); // DDRB: PB5 an output, low
-        port.write_bit(0x25, 5, true); // PORTB: and high
+        let mut cx = BusCx::new(7, &nets, &clock, &mut effects);
+        port.write(0x2A, Size::Byte, 1 << 5, &mut cx).unwrap(); // DDRD: PD5 an output, low
+        port.write_bit(0x2B, 5, true, &mut cx).unwrap(); // PORTD: and high
         port.poll(&mut cx);
-        let (driver, time) = (port.drivers[5], clock.time_of_edge(7));
+        let (driver, time) = (drivers[5], clock.time_of_edge(7));
         assert_eq!(effects, [Effect::Drive { driver, drive: Drive::High, time }]);
+    }
+
+    /// DS40002061B section 14.2.2: "Writing a logic one to PINxn toggles
+    /// the value of PORTxn, independent on the value of DDRxn. Note that
+    /// the SBI instruction can be used to toggle one single bit in a
+    /// port." So the bits of pins that read high stay as they are.
+    #[test]
+    fn setting_a_bit_of_pinx_toggles_that_bit_of_portx_and_no_other() {
+        let (mut nets, mut port, drivers, _) = bench();
+        let clock = Clock::new(16_000_000);
+        nets.drive(drivers[2], Drive::High, Time::ZERO); // PD2 reads as 1
+        let mut effects = Vec::new();
+        let mut cx = BusCx::new(7, &nets, &clock, &mut effects);
+        port.write(0x2B, Size::Byte, 0b0100, &mut cx).unwrap();
+        port.write_bit(0x29, 0, true, &mut cx).unwrap();
+        assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101));
+        port.write_bit(0x29, 0, false, &mut cx).unwrap();
+        assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101), "clearing does nothing");
     }
 }
