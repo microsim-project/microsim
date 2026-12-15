@@ -43,9 +43,9 @@ await psu.net("VOUT").settles_to(7.0, tol=0.05, timeout=ms(50))
 |---|---|---|
 | 1 | ARMv6-M (Cortex-M0+) | STM32C0 / G0, RP2040 |
 | 2 | ARMv7-M / ARMv7E-M (Cortex-M3 / M4F) | STM32F1 / F3 / F4 / G4 |
-| 3 | ARMv8-M (Cortex-M33) | RP2350, STM32 U5 / H5 |
+| 3 | RV32 (Hazard3) | RP2350 |
+| 4 | ARMv8-M (Cortex-M33) | RP2350, STM32 U5 / H5 |
 | Later | AVR | ATmega |
-| Later | RV32 | RP2350 (Hazard3) |
 
 The order may change to reach the first real test case (the power supply
 firmware) sooner.
@@ -61,10 +61,11 @@ firmware) sooner.
 4. **See into it.** VCD waveform output (GTKWave / Surfer), GDB server.
 5. **Behavioural plant models.** Simple Rust models of external hardware (e.g.
    an averaged buck-boost converter) for closed-loop tests.
-6. **More cores.** ARMv7E-M with FPU, then ARMv8-M.
+6. **More cores.** RV32 for the RP2350's Hazard3, then ARMv7E-M with FPU
+   and ARMv8-M.
 7. **SPICE co-simulation.** ngspice in shared-library mode, synchronised with
    the emulator's event queue.
-8. **Further out.** AVR, RISC-V, RP2040 PIO, a web UI (WASM) with live pin and
+8. **Further out.** AVR, RP2040 PIO, a web UI (WASM) with live pin and
    peripheral views.
 
 See [docs](docs/README.md) for the design.

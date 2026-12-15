@@ -10,9 +10,20 @@ license.workspace = true
 [features]
 default = ["devices", "logic", "parts"]
 # Every architecture, chip family and part library.
-full = ["avr", "arm", "stm32", "rp", "wdc", "devices", "logic", "parts"]
+full = [
+  "avr",
+  "arm",
+  "riscv",
+  "stm32",
+  "rp",
+  "wdc",
+  "devices",
+  "logic",
+  "parts",
+]
 avr = ["dep:microsim-avr"]
 arm = ["dep:microsim-arm"]
+riscv = ["dep:microsim-riscv"]
 # STM32 chips are built from ARM cores, so this brings `arm` along.
 stm32 = ["arm", "dep:microsim-stm32"]
 # Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
@@ -27,6 +38,7 @@ microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-avr = { workspace = true, optional = true }
 microsim-arm = { workspace = true, optional = true }
+microsim-riscv = { workspace = true, optional = true }
 microsim-stm32 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
 microsim-wdc = { workspace = true, optional = true }

@@ -13,6 +13,7 @@
 //! |-----------|-------------|-----------------------------------------------|
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
 //! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
+//! | `riscv`   | `riscv`     | the RP2350's Hazard3 core and a bare machine  |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
@@ -48,6 +49,11 @@ pub use microsim_avr as avr;
 /// RAM. See [`microsim_arm`].
 #[cfg(feature = "arm")]
 pub use microsim_arm as arm;
+
+/// RISC-V: the RP2350's Hazard3 core, RV32I so far, and a bare machine
+/// with only flash and RAM. See [`microsim_riscv`].
+#[cfg(feature = "riscv")]
+pub use microsim_riscv as riscv;
 
 /// STM32 microcontrollers. See [`microsim_stm32`].
 ///

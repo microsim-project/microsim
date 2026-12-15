@@ -1,0 +1,808 @@
+//! Unit tests of the core on the bare machine: what instructions do, how
+//! long they take, and what stops the run.
+//!
+//! Programs are written with `riscv_asm!` for RV32I alone, so that gas
+//! compresses nothing, unless a test is about another extension.
+
+use microsim_asm::riscv_asm;
+use microsim_core::Fault;
+use microsim_loader::{EM_RISCV, parse_elf};
+
+use crate::bare::{Machine, RAM_BASE, Stop};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Progress, Size};
+
+const RA: usize = 1;
+const T0: usize = 5;
+const T1: usize = 6;
+const T2: usize = 7;
+const A0: usize = 10;
+const A1: usize = 11;
+const A2: usize = 12;
+const A3: usize = 13;
+const A4: usize = 14;
+const A5: usize = 15;
+const A6: usize = 16;
+const A7: usize = 17;
+
+/// `j .`, which ends every test program.
+const HALT: u32 = 0x0000_006F;
+
+/// A machine with the program in flash, reset and ready.
+fn machine(elf: &[u8]) -> Machine {
+    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let mut machine = Machine::new();
+    machine.load(&segments).unwrap();
+    machine.reset();
+    machine
+}
+
+/// The machine after it ran the program to its end.
+fn run(elf: &[u8]) -> Machine {
+    let mut machine = machine(elf);
+    assert_eq!(machine.run(10_000).unwrap(), Stop::Halted);
+    machine
+}
+
+/// Run to the `j .` that ends the program, and return the address of each
+/// instruction executed and the cycles it took.
+fn trace(elf: &[u8]) -> Vec<(u32, Cycles)> {
+    let mut machine = machine(elf);
+    let mut trace = Vec::new();
+    while machine.mem.peek(machine.cpu.pc, Size::Word) != Some(HALT) {
+        let at = machine.cpu.pc;
+        trace.push((at, machine.step().unwrap()));
+    }
+    trace
+}
+
+/// The cycles each instruction took, run to the `j .` at the end.
+fn cycles(elf: &[u8]) -> Vec<Cycles> {
+    trace(elf).into_iter().map(|(_, cycles)| cycles).collect()
+}
+
+/// The fault the program stops with.
+fn fault(elf: &[u8]) -> Fault {
+    let mut machine = machine(elf);
+    for _ in 0..10_000 {
+        if let Err(fault) = machine.step() {
+            return fault;
+        }
+    }
+    panic!("the program ran without a fault");
+}
+
+// ---- reset ----
+
+/// Reset clears every register and starts at the reset vector.
+///
+/// RP2350 datasheet f6dffdf503a8, table 387: RESET_REGFILE is 1.
+#[test]
+fn reset_clears_the_registers_and_starts_at_the_reset_vector() {
+    let mut machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi a0, zero, 5
+        j .
+        "
+    ));
+    let before = machine.cycles();
+    machine.reset();
+    assert!((0..32).all(|n| machine.cpu.x(n) == 0));
+    assert_eq!(machine.cpu.pc, 0);
+    assert_eq!(machine.cycles(), before, "time does not go back");
+}
+
+// ---- integer instructions ----
+
+/// Addition and subtraction ignore overflow, keeping the low 32 bits.
+///
+/// RISC-V unprivileged ISA 20191213, section 2.4.
+#[test]
+fn addition_and_subtraction_wrap_around() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi a0, zero, -1
+        addi a1, a0, 1
+        lui a2, 0x80000
+        addi a3, a2, -1
+        sub a4, a2, a0
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A1), 0);
+    assert_eq!(machine.cpu.x(A3), 0x7FFF_FFFF);
+    assert_eq!(machine.cpu.x(A4), 0x8000_0001);
+}
+
+/// SLT and SLTI compare as signed numbers, SLTU and SLTIU as unsigned
+/// ones, with the immediate sign-extended first.
+///
+/// RISC-V unprivileged ISA 20191213, section 2.4.
+#[test]
+fn set_less_than_compares_signed_or_unsigned() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi a0, zero, -1
+        slt t0, a0, zero
+        sltu t1, a0, zero
+        slti t2, a0, 0
+        sltiu a1, zero, -1
+        sltiu a2, a0, 1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(T0), 1);
+    assert_eq!(machine.cpu.x(T1), 0);
+    assert_eq!(machine.cpu.x(T2), 1);
+    assert_eq!(machine.cpu.x(A1), 1, "0 is below 0xFFFF_FFFF");
+    assert_eq!(machine.cpu.x(A2), 0);
+}
+
+/// ANDI, ORI and XORI take the immediate sign-extended, and AND, OR and
+/// XOR take a register.
+///
+/// RISC-V unprivileged ISA 20191213, section 2.4.
+#[test]
+fn logical_operations_take_a_sign_extended_immediate() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi a0, zero, 0xF0
+        xori a1, a0, -1
+        ori a2, a0, -0x800
+        andi a3, a1, 0x7FF
+        and a4, a1, a2
+        or a5, a0, a3
+        xor a6, a2, a1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A1), 0xFFFF_FF0F);
+    assert_eq!(machine.cpu.x(A2), 0xFFFF_F8F0);
+    assert_eq!(machine.cpu.x(A3), 0x0000_070F);
+    assert_eq!(machine.cpu.x(A4), 0xFFFF_F800);
+    assert_eq!(machine.cpu.x(A5), 0x0000_07FF);
+    assert_eq!(machine.cpu.x(A6), 0x0000_07FF);
+}
+
+/// Shifts by a register take the amount from its low five bits.
+///
+/// SRA and SRAI copy the sign bit in, SRL and SRLI zeros. RISC-V unprivileged ISA 20191213, section 2.4.
+#[test]
+fn shifts_take_the_low_five_bits_of_the_amount() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi a0, zero, -16
+        addi a1, zero, 33
+        sll a2, a0, a1
+        srl a3, a0, a1
+        sra a4, a0, a1
+        srai a5, a0, 4
+        srli a6, a0, 28
+        slli a7, a0, 31
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 0xFFFF_FFE0);
+    assert_eq!(machine.cpu.x(A3), 0x7FFF_FFF8);
+    assert_eq!(machine.cpu.x(A4), 0xFFFF_FFF8);
+    assert_eq!(machine.cpu.x(A5), 0xFFFF_FFFF);
+    assert_eq!(machine.cpu.x(A6), 0x0000_000F);
+    assert_eq!(machine.cpu.x(A7), 0);
+}
+
+/// x0 reads as zero, and what is written to it is lost.
+///
+/// RISC-V unprivileged ISA 20191213, section 2.1.
+#[test]
+fn x0_reads_as_zero_and_ignores_writes() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi zero, zero, 5
+        lui zero, 0x12345
+        add a0, zero, zero
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(0), 0);
+    assert_eq!(machine.cpu.x(A0), 0);
+}
+
+/// LUI sets the upper 20 bits and AUIPC adds them to its own address.
+///
+/// LUI clears the lower 12 bits. RISC-V unprivileged ISA 20191213, section 2.4.
+#[test]
+fn lui_and_auipc_build_upper_immediates() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        lui a0, 0x12345
+        auipc a1, 0x1
+        auipc a2, 0
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x1234_5000);
+    assert_eq!(machine.cpu.x(A1), 0x0000_1004);
+    assert_eq!(machine.cpu.x(A2), 0x0000_0008);
+}
+
+// ---- control transfer ----
+
+/// JAL writes the address of the next instruction to rd and jumps.
+///
+/// RISC-V unprivileged ISA 20191213, section 2.5.
+#[test]
+fn jal_links_the_next_address_and_jumps() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+            jal ra, target
+            addi a0, zero, 1
+        target:
+            addi a1, zero, 2
+            j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(RA), 4);
+    assert_eq!(machine.cpu.x(A0), 0, "skipped");
+    assert_eq!(machine.cpu.x(A1), 2);
+}
+
+/// JALR clears bit 0 of the target, and takes rs1 before it writes rd,
+/// even where they are the same register.
+///
+/// RISC-V unprivileged ISA 20191213, section 2.5.
+#[test]
+fn jalr_clears_bit_0_of_the_target_and_reads_rs1_before_writing_rd() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi ra, zero, 13
+        jalr ra, 0(ra)
+        addi a0, zero, 1
+        addi a1, zero, 2
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(RA), 8);
+    assert_eq!(machine.cpu.x(A0), 0, "skipped");
+    assert_eq!(machine.cpu.x(A1), 2);
+}
+
+/// BLT and BGE compare as signed numbers, BLTU and BGEU as unsigned ones.
+///
+/// Each branch skips an ORI when it is taken, so A2 collects a bit for
+/// each branch not taken. RISC-V unprivileged ISA 20191213, section 2.5.
+#[test]
+fn branches_compare_as_signed_or_unsigned() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+            addi a0, zero, -1
+            addi a1, zero, 1
+            blt a0, a1, 1f
+            ori a2, a2, 1
+        1:  bltu a0, a1, 2f
+            ori a2, a2, 2
+        2:  bge a1, a0, 3f
+            ori a2, a2, 4
+        3:  bgeu a1, a0, 4f
+            ori a2, a2, 8
+        4:  beq a0, a0, 5f
+            ori a2, a2, 16
+        5:  bne a0, a0, 6f
+            ori a2, a2, 32
+        6:  j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 2 | 8 | 32);
+}
+
+// ---- loads and stores ----
+
+/// Memory is little-endian: a word's least significant byte is at its
+/// lowest address.
+///
+/// The example of RP2350 datasheet f6dffdf503a8, section 3.8.2.1.
+#[test]
+fn memory_is_little_endian() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        lui a0, 0x0d0c1
+        addi a0, a0, -0x4f6
+        lui a4, 0x20000
+        sw a0, 0(a4)
+        lbu a0, 0(a4)
+        lbu a1, 1(a4)
+        lbu a2, 2(a4)
+        lbu a3, 3(a4)
+        j .
+        "
+    ));
+    assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(0x0d0c_0b0a));
+    let bytes = [A0, A1, A2, A3].map(|reg| machine.cpu.x(reg));
+    assert_eq!(bytes, [0x0a, 0x0b, 0x0c, 0x0d]);
+}
+
+/// LB and LH sign-extend, LBU and LHU zero-extend, and SB and SH store
+/// the low bits of rs2.
+///
+/// RISC-V unprivileged ISA 20191213, section 2.6.
+#[test]
+fn loads_extend_and_stores_take_the_low_bits() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        lui a4, 0x20000
+        addi a0, zero, -16
+        sh a0, 0(a4)
+        lb a1, 0(a4)
+        lbu a2, 0(a4)
+        lh a3, 0(a4)
+        lhu a5, 0(a4)
+        lw a6, 0(a4)
+        sb zero, 1(a4)
+        lw a7, 0(a4)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A1), 0xFFFF_FFF0);
+    assert_eq!(machine.cpu.x(A2), 0x0000_00F0);
+    assert_eq!(machine.cpu.x(A3), 0xFFFF_FFF0);
+    assert_eq!(machine.cpu.x(A5), 0x0000_FFF0);
+    assert_eq!(machine.cpu.x(A6), 0x0000_FFF0);
+    assert_eq!(machine.cpu.x(A7), 0x0000_00F0);
+}
+
+/// A misaligned load raises the load-alignment exception.
+///
+/// It stops the run until the core takes traps. RP2350 datasheet f6dffdf503a8, table 378, cause 4.
+#[test]
+fn a_misaligned_load_raises_the_load_alignment_exception() {
+    let fault = fault(riscv_asm!(
+        march = "rv32i",
+        "
+        lui a4, 0x20000
+        lh a0, 2(a4)
+        lw a0, 2(a4)
+        "
+    ));
+    assert_eq!(fault, Fault::Unsupported { pc: 8, what: "the load-alignment exception" });
+}
+
+/// A misaligned store raises the store/AMO-alignment exception.
+///
+/// It stops the run until the core takes traps. RP2350 datasheet f6dffdf503a8, table 378, cause 6.
+#[test]
+fn a_misaligned_store_raises_the_store_alignment_exception() {
+    let fault = fault(riscv_asm!(
+        march = "rv32i",
+        "
+        lui a4, 0x20000
+        sb a0, 1(a4)
+        sh a0, 1(a4)
+        "
+    ));
+    assert_eq!(fault, Fault::Unsupported { pc: 8, what: "the store/AMO-alignment exception" });
+}
+
+/// FENCE changes nothing, as Hazard3 has no store buffer.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.21.
+#[test]
+fn fence_is_a_no_op() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        addi a0, zero, 1
+        fence
+        fence rw, rw
+        fence.tso
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 1);
+    assert_eq!(machine.cpu.pc, 16);
+}
+
+// ---- timing ----
+
+/// Register-register, register-immediate and large-immediate instructions
+/// take one cycle, and so do loads and stores without a dependency.
+///
+/// RP2350 datasheet f6dffdf503a8, table 381.
+#[test]
+fn integer_instructions_loads_and_stores_take_one_cycle() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i",
+        "
+        addi a0, zero, 1
+        add a1, a0, a0
+        sra a2, a1, a0
+        lui a4, 0x20000
+        auipc a3, 0
+        sw a0, 0(a4)
+        sb a0, 4(a4)
+        lw a5, 0(a4)
+        lbu a6, 4(a4)
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1; 9]);
+}
+
+/// JAL and JALR take two cycles.
+///
+/// RP2350 datasheet f6dffdf503a8, table 381.
+#[test]
+fn jumps_take_two_cycles() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i",
+        "
+            jal ra, 1f
+        1:  addi t0, zero, 16
+            jalr zero, 0(t0)
+            addi zero, zero, 0
+            j .
+        "
+    ));
+    assert_eq!(cycles, [2, 1, 2]);
+}
+
+/// A jump to a 32-bit instruction that is not 32-bit aligned takes a cycle
+/// more, and running into one does not.
+///
+/// The instruction is fetched in two halves. The model counts the cycle at the target instruction, where the
+/// datasheet counts it at the jump: the sum is the same. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.7.9, footnote 1.
+#[test]
+fn a_jump_to_a_misaligned_32_bit_instruction_takes_a_cycle_more() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i",
+        "
+            jal zero, 1f
+            .2byte 0
+        1:  addi a0, zero, 1
+            addi a0, a0, 1
+            j .
+        "
+    ));
+    assert_eq!(cycles, [2, 2, 1]);
+}
+
+/// A branch predicted not taken takes one cycle when it is not taken, and
+/// two when it is.
+///
+/// RP2350 datasheet f6dffdf503a8, table 381 and section 3.8.7.10.
+#[test]
+fn a_branch_predicted_not_taken_takes_two_cycles_when_taken() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i",
+        "
+            addi a0, zero, 1
+            beq a0, zero, 1f
+            bne a0, zero, 1f
+            addi zero, zero, 0
+        1:  j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 2]);
+}
+
+/// The datasheet's copy loop: 10 bytes in 52 cycles.
+///
+/// Five cycles per iteration, as the backward branch is predicted taken
+/// from its second time on. The first, taken, and the last, not taken, are
+/// mispredicted and cost one cycle each. A store of a loaded value does
+/// not wait for it. RP2350 datasheet f6dffdf503a8, section 3.8.7.10.
+#[test]
+fn the_datasheets_copy_loop_takes_52_cycles_for_10_bytes() {
+    let elf = riscv_asm!(
+        march = "rv32i",
+        "
+            lui a0, 0x20000
+            la a1, src
+            addi a2, zero, 10
+        copy_data:
+            beqz a2, 2f
+            add a2, a2, a1
+        1:
+            lbu a3, (a1)
+            sb a3, (a0)
+            addi a0, a0, 1
+            addi a1, a1, 1
+            bltu a1, a2, 1b
+        2:
+            j .
+        src:
+            .ascii \"0123456789\"
+        "
+    );
+    // The loop runs from 24 to 44.
+    let in_loop: u32 = trace(elf)
+        .into_iter()
+        .filter(|&(at, _)| (24..44).contains(&at))
+        .map(|(_, cycles)| cycles)
+        .sum();
+    assert_eq!(in_loop, 52);
+    assert_eq!(&run(elf).mem.ram()[..10], b"0123456789");
+}
+
+/// A delay loop of a 32-bit ADDI and a backward branch takes two cycles
+/// per iteration, once the branch is predicted.
+///
+/// The first iteration takes three, with the branch mispredicted taken,
+/// and so does the last, with it mispredicted not taken. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.7.10.1.
+#[test]
+fn a_delay_loop_takes_two_cycles_per_iteration() {
+    let trace = trace(riscv_asm!(
+        march = "rv32i",
+        "
+            addi a0, zero, 3
+        1:  addi a0, a0, -1
+            bgez a0, 1b
+            j .
+        "
+    ));
+    let iterations: Vec<Cycles> = trace[1..].chunks(2).map(|pair| pair[0].1 + pair[1].1).collect();
+    assert_eq!(iterations, [3, 2, 2, 3]);
+}
+
+/// A predicted branch that is not taken clears the branch target buffer,
+/// so it is predicted not taken the next time.
+///
+/// The branch at 16 runs taken, not taken, taken and not taken. Each time
+/// it is mispredicted. RP2350 datasheet f6dffdf503a8, section 3.8.7.10.
+#[test]
+fn a_predicted_branch_not_taken_is_forgotten() {
+    let trace = trace(riscv_asm!(
+        march = "rv32i",
+        "
+            addi a2, zero, 1
+            addi a0, zero, 0
+            jal zero, 2f
+        1:  addi a0, a0, 1
+        2:  bltu a0, a2, 1b
+            bnez a3, 3f
+            addi a3, zero, 1
+            addi a0, zero, 0
+            jal zero, 2b
+        3:  j .
+        "
+    ));
+    let branch: Vec<Cycles> =
+        trace.iter().filter(|&&(at, _)| at == 16).map(|&(_, cycles)| cycles).collect();
+    assert_eq!(branch, [2, 2, 2, 2]);
+}
+
+/// Only backward branches go into the branch target buffer: a forward
+/// branch taken twice is mispredicted both times.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.10.
+#[test]
+fn a_forward_branch_is_not_predicted_taken() {
+    let trace = trace(riscv_asm!(
+        march = "rv32i",
+        "
+            addi a1, zero, 2
+        1:  bnez a1, 2f
+            addi zero, zero, 0
+        2:  addi a1, a1, -1
+            beqz a1, 3f
+            jal zero, 1b
+        3:  j .
+        "
+    ));
+    let branch: Vec<Cycles> =
+        trace.iter().filter(|&&(at, _)| at == 4).map(|&(_, cycles)| cycles).collect();
+    assert_eq!(branch, [2, 2]);
+}
+
+/// An instruction that uses a load's result in stage 2, as an operand or
+/// an address, waits a cycle for it when it comes right after the load.
+///
+/// RP2350 datasheet f6dffdf503a8, table 381 and section 3.8.7.9, footnote
+/// 2.
+#[test]
+fn an_instruction_that_needs_a_load_just_before_it_waits_a_cycle() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i",
+        "
+            lui a4, 0x20000
+            sw a4, 8(a4)
+            lw a0, 0(a4)
+            addi a1, a0, 1
+            lw a2, 0(a4)
+            addi a3, a1, 1
+            lw a6, 8(a4)
+            lw a7, 0(a6)
+            lw t0, 0(a4)
+            bnez t0, 1f
+        1:  j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 1, 2, 1, 1, 1, 2, 1, 2]);
+}
+
+/// A store of a value just loaded does not wait for it: the load's result
+/// and the store's data are both in stage 3.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2.
+#[test]
+fn a_store_of_a_value_just_loaded_does_not_wait() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i",
+        "
+        lui a4, 0x20000
+        lw a5, 0(a4)
+        sw a5, 4(a4)
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 1]);
+}
+
+// ---- what stops the run ----
+
+/// Instructions the core does not model yet stop the run, named.
+#[test]
+fn instructions_outside_rv32i_stop_the_run() {
+    let cases: [(&[u8], &str); 13] = [
+        (riscv_asm!("addi a0, a0, 1"), "a compressed instruction (C)"),
+        (riscv_asm!(march = "rv32im", "mul a0, a1, a2"), "the M extension"),
+        (riscv_asm!(march = "rv32ia", "amoadd.w a0, a1, (a2)"), "the A extension"),
+        (
+            riscv_asm!(march = "rv32i_zbb", "andn a0, a1, a2"),
+            "an instruction outside RV32I, such as one from Zba, Zbb, Zbs or Zbkb,",
+        ),
+        (
+            riscv_asm!(march = "rv32i_zbs", "bseti a0, a1, 3"),
+            "an instruction outside RV32I, such as one from Zba, Zbb, Zbs or Zbkb,",
+        ),
+        (riscv_asm!(march = "rv32i_zifencei", "fence.i"), "FENCE.I (Zifencei)"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mstatus"), "a CSR instruction (Zicsr)"),
+        (riscv_asm!(march = "rv32i", "ecall"), "ECALL"),
+        (riscv_asm!(march = "rv32i", "ebreak"), "EBREAK"),
+        (riscv_asm!(march = "rv32i", "mret"), "MRET"),
+        (riscv_asm!(march = "rv32i", "wfi"), "WFI"),
+        (
+            riscv_asm!(march = "rv32i", ".insn r CUSTOM_0, 0, 0, a0, a1, a2"),
+            "h3.bextm or h3.bextmi (Xh3bextm)",
+        ),
+        (riscv_asm!(march = "rv32i", "sfence.vma"), "a privileged instruction"),
+    ];
+    for (elf, what) in cases {
+        assert_eq!(fault(elf), Fault::Unsupported { pc: 0, what });
+    }
+}
+
+/// h3.block and h3.unblock, which are no-ops on other cores, stop the run
+/// until the core models them.
+///
+/// They are `slt x0, x0, x0` and `slt x0, x0, x1`. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.6.3.
+#[test]
+fn hazard3s_power_hints_stop_the_run() {
+    let block = fault(riscv_asm!(march = "rv32i", "slt x0, x0, x0"));
+    assert_eq!(block, Fault::Unsupported { pc: 0, what: "h3.block (Xh3power)" });
+    let unblock = fault(riscv_asm!(march = "rv32i", "slt x0, x0, x1"));
+    assert_eq!(unblock, Fault::Unsupported { pc: 0, what: "h3.unblock (Xh3power)" });
+    // Other SLTs to x0 are no-ops.
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        slt x0, x1, x0
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.pc, 4);
+}
+
+/// An encoding that is no instruction stops the run with its opcode.
+///
+/// LD, funct3 3 of LOAD, is RV64 only. RISC-V unprivileged ISA 20191213,
+/// chapter 24.
+#[test]
+fn an_encoding_that_is_no_instruction_stops_the_run() {
+    let fault = fault(riscv_asm!(march = "rv32i", ".word 0x00003003"));
+    assert_eq!(fault, Fault::InvalidOpcode { pc: 0, opcode: 0x0000_3003 });
+}
+
+// ---- the bus ----
+
+/// A bus that leaves every data access to whoever runs the core.
+struct Deferred {
+    code: Vec<u8>,
+}
+
+impl Bus for Deferred {
+    /// The access: its address, size, and the value of a write.
+    type Io = (u32, Size, Option<u32>);
+
+    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+        let at = addr as usize;
+        Ok(u16::from_le_bytes([self.code[at], self.code[at + 1]]))
+    }
+
+    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Self::Io>, Fault> {
+        Ok(Answer::Io((addr, size, None)))
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        _: Cycles,
+    ) -> Result<Answer<(), Self::Io>, Fault> {
+        Ok(Answer::Io((addr, size, Some(value))))
+    }
+}
+
+fn deferred(elf: &[u8]) -> Deferred {
+    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    Deferred { code: segments.into_iter().flat_map(|segment| segment.data).collect() }
+}
+
+/// A load the bus leaves to whoever runs the core waits for the value,
+/// then finishes with it.
+#[test]
+fn a_load_waits_for_an_access_the_bus_leaves_to_others() {
+    let mut bus = deferred(riscv_asm!(march = "rv32i", "lb a0, 3(zero)"));
+    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((3, Size::Byte, None))));
+    assert_eq!(cpu.now(), 0, "the load has not finished");
+    assert_eq!(cpu.resume(Ok(0x80)), Ok(1));
+    assert_eq!(cpu.x(A0), 0xFFFF_FF80);
+    assert_eq!(cpu.now(), 1);
+    assert_eq!(cpu.pc, 4);
+}
+
+/// A store the bus leaves to whoever runs the core waits until it is done.
+///
+/// A failed access stops the run.
+#[test]
+fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
+    let mut bus = deferred(riscv_asm!(
+        march = "rv32i",
+        "
+        sw zero, 8(zero)
+        sw zero, 12(zero)
+        "
+    ));
+    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((8, Size::Word, Some(0)))));
+    assert_eq!(cpu.resume(Ok(0)), Ok(1));
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((12, Size::Word, Some(0)))));
+    let fault = Fault::BadDataAddress { addr: 12 };
+    assert_eq!(cpu.resume(Err(fault.clone())), Err(fault));
+}
+
+// ---- the bare machine ----
+
+/// The bare machine's flash only reads: a store to it stops the run.
+#[test]
+fn a_store_to_the_bare_machines_flash_stops_the_run() {
+    let fault = fault(riscv_asm!(march = "rv32i", "sw zero, 0(zero)"));
+    assert_eq!(fault, Fault::ReadOnly { addr: 0 });
+}
+
+/// An access outside the bare machine's flash and RAM stops the run.
+#[test]
+fn an_access_outside_the_bare_machines_memory_stops_the_run() {
+    let fault = fault(riscv_asm!(
+        march = "rv32i",
+        "
+        lui t0, 0x10000
+        lw a0, 0(t0)
+        "
+    ));
+    assert_eq!(fault, Fault::BadDataAddress { addr: 0x1000_0000 });
+}

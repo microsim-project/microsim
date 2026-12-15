@@ -1,0 +1,524 @@
+//! The Hazard3 core as the RP2350 has it: RV32I so far.
+//!
+//! Instruction semantics follow the RISC-V unprivileged ISA, version
+//! 20191213. Cycle counts follow the RP2350 datasheet f6dffdf503a8, section
+//! 3.8.7, with no bus stalls: the bus adds those, once it can.
+//!
+//! The core does not take traps yet. An instruction it does not model, or
+//! one that would raise an exception, stops the run with a [`Fault`] that
+//! names it. So does an instruction that is not one at all, which would
+//! raise the illegal-instruction exception.
+
+use std::convert::Infallible;
+
+use microsim_core::Fault;
+
+use crate::{Answer, Bus, Size};
+
+/// CPU cycles taken by an instruction.
+pub type Cycles = u32;
+
+/// What differs between chips that have a Hazard3.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// The address of the first instruction after reset.
+    pub reset_vector: u32,
+}
+
+/// How far an instruction got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress<Io> {
+    /// Done, in this many cycles.
+    Done(Cycles),
+    /// Waiting for this access, which the bus left to whoever runs the
+    /// core. [`Cpu::resume`] finishes the instruction with its result.
+    Waiting(Io),
+}
+
+/// An exception that an RV32I instruction raises.
+///
+/// The causes are those of RP2350 datasheet f6dffdf503a8, table 378.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exception {
+    /// Cause 4: a load from an address that is not a multiple of its size.
+    LoadAlignment,
+    /// Cause 6: a store to an address that is not a multiple of its size.
+    StoreAlignment,
+}
+
+impl Exception {
+    fn name(self) -> &'static str {
+        match self {
+            Exception::LoadAlignment => "the load-alignment exception",
+            Exception::StoreAlignment => "the store/AMO-alignment exception",
+        }
+    }
+}
+
+/// Why an instruction did not finish.
+enum Trap {
+    /// Stop the run.
+    Fault(Fault),
+    /// The instruction raises an exception, which the core does not take
+    /// yet.
+    Exception(Exception),
+}
+
+impl From<Fault> for Trap {
+    fn from(fault: Fault) -> Trap {
+        Trap::Fault(fault)
+    }
+}
+
+/// The access of a load or store that the bus left to whoever runs the
+/// core, and the cycles the instruction takes.
+#[derive(Clone, Copy, Debug)]
+enum Pending {
+    Load { rd: usize, size: Size, signed: bool, cycles: Cycles },
+    Store { cycles: Cycles },
+}
+
+/// The major opcodes, bits 6 to 0 of a 32-bit instruction.
+///
+/// RISC-V unprivileged ISA 20191213, table 24.1.
+mod opcode {
+    pub const LOAD: u32 = 0b000_0011;
+    pub const CUSTOM_0: u32 = 0b000_1011;
+    pub const MISC_MEM: u32 = 0b000_1111;
+    pub const OP_IMM: u32 = 0b001_0011;
+    pub const AUIPC: u32 = 0b001_0111;
+    pub const STORE: u32 = 0b010_0011;
+    pub const AMO: u32 = 0b010_1111;
+    pub const OP: u32 = 0b011_0011;
+    pub const LUI: u32 = 0b011_0111;
+    pub const BRANCH: u32 = 0b110_0011;
+    pub const JALR: u32 = 0b110_0111;
+    pub const JAL: u32 = 0b110_1111;
+    pub const SYSTEM: u32 = 0b111_0011;
+}
+
+/// h3.block and h3.unblock, which are no-ops on other cores.
+///
+/// They are `slt x0, x0, x0` and `slt x0, x0, x1`. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.6.3.
+const H3_BLOCK: u32 = 0x0000_2033;
+const H3_UNBLOCK: u32 = 0x0010_2033;
+
+// The fields and immediates of a 32-bit instruction.
+//
+// RISC-V unprivileged ISA 20191213, sections 2.2 and 2.3.
+
+fn rd(op: u32) -> usize {
+    (op >> 7 & 0x1F) as usize
+}
+
+fn rs1(op: u32) -> usize {
+    (op >> 15 & 0x1F) as usize
+}
+
+fn rs2(op: u32) -> usize {
+    (op >> 20 & 0x1F) as usize
+}
+
+fn funct3(op: u32) -> u32 {
+    op >> 12 & 7
+}
+
+fn funct7(op: u32) -> u32 {
+    op >> 25
+}
+
+fn imm_i(op: u32) -> u32 {
+    ((op as i32) >> 20) as u32
+}
+
+fn imm_s(op: u32) -> u32 {
+    (((op as i32) >> 20) as u32 & !0x1F) | (op >> 7 & 0x1F)
+}
+
+fn imm_b(op: u32) -> u32 {
+    (((op as i32) >> 19) as u32 & !0xFFF)
+        | (op << 4 & 0x800)
+        | (op >> 20 & 0x7E0)
+        | (op >> 7 & 0x1E)
+}
+
+fn imm_u(op: u32) -> u32 {
+    op & !0xFFF
+}
+
+fn imm_j(op: u32) -> u32 {
+    (((op as i32) >> 11) as u32 & !0xF_FFFF)
+        | (op & 0xF_F000)
+        | (op >> 9 & 0x800)
+        | (op >> 20 & 0x7FE)
+}
+
+/// The registers an instruction reads in stage 2 of the pipeline, where
+/// it waits a cycle for a load just before it.
+///
+/// A store's data is not among them: it is used in stage 3, as is a load's
+/// result, so it does not wait. RP2350 datasheet f6dffdf503a8, section
+/// 3.8.7.9, footnote 2.
+fn read_in_stage_2(op: u32) -> [Option<usize>; 2] {
+    match op & 0x7F {
+        opcode::OP | opcode::BRANCH => [Some(rs1(op)), Some(rs2(op))],
+        opcode::OP_IMM | opcode::LOAD | opcode::STORE | opcode::JALR => [Some(rs1(op)), None],
+        _ => [None, None],
+    }
+}
+
+fn sign_extend(value: u32, bits: u32) -> u32 {
+    let shift = 32 - bits;
+    (((value << shift) as i32) >> shift) as u32
+}
+
+/// A Hazard3 core.
+#[derive(Debug)]
+pub struct Cpu {
+    /// x0 to x31. x0 stays zero: writes to it go nowhere.
+    x: [u32; 32],
+    /// The address of the next instruction.
+    pub pc: u32,
+    config: Config,
+    /// Cycles since power-on. Reset keeps it: time does not go back.
+    now: u64,
+    /// The address of the instruction being executed.
+    at: u32,
+    /// The register the last instruction loaded, if it was a load. The
+    /// next instruction waits a cycle if it reads it in stage 2.
+    loaded: Option<usize>,
+    /// The branch target buffer: the address of the last taken backward
+    /// branch, which is predicted taken when it comes again.
+    btb: Option<u32>,
+    /// The last instruction jumped, or took a branch the predictor did not
+    /// expect, so the next one is fetched from a new address.
+    jumped: bool,
+    /// The access of an instruction that waits for it.
+    pending: Option<Pending>,
+}
+
+impl Cpu {
+    /// A core as it comes out of reset.
+    pub fn new(config: Config) -> Cpu {
+        Cpu {
+            // RESET_REGFILE is 1: reset clears the registers. RP2350
+            // datasheet f6dffdf503a8, table 387.
+            x: [0; 32],
+            pc: config.reset_vector,
+            config,
+            now: 0,
+            at: 0,
+            loaded: None,
+            btb: None,
+            jumped: false,
+            pending: None,
+        }
+    }
+
+    /// Reset: clear the registers and start at the reset vector.
+    pub fn reset(&mut self) {
+        *self = Cpu { now: self.now, ..Cpu::new(self.config) };
+    }
+
+    /// Cycles since power-on.
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// Register xn.
+    pub fn x(&self, n: usize) -> u32 {
+        self.x[n]
+    }
+
+    /// Set register xn. Setting x0 does nothing.
+    pub fn set_x(&mut self, n: usize, value: u32) {
+        if n != 0 {
+            self.x[n] = value;
+        }
+    }
+
+    // ---- execution ----
+
+    /// Execute one instruction on a bus that does every access at once,
+    /// and return the cycles it took.
+    pub fn step(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, Fault> {
+        match self.begin(bus)? {
+            Progress::Done(cycles) => Ok(cycles),
+            Progress::Waiting(never) => match never {},
+        }
+    }
+
+    /// Execute one instruction, up to an access the bus leaves to whoever
+    /// runs the core.
+    ///
+    /// [`Cpu::resume`] then finishes it. Panics while an instruction
+    /// waits.
+    pub fn begin<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Fault> {
+        assert!(self.pending.is_none(), "an instruction waits for its access");
+        self.at = self.pc;
+        match self.execute(bus) {
+            Ok(Progress::Done(cycles)) => {
+                self.now += u64::from(cycles);
+                Ok(Progress::Done(cycles))
+            }
+            Ok(waiting) => Ok(waiting),
+            Err(Trap::Fault(fault)) => Err(fault),
+            Err(Trap::Exception(exception)) => {
+                Err(Fault::Unsupported { pc: self.at, what: exception.name() })
+            }
+        }
+    }
+
+    /// Finish the instruction that waits, and return the cycles it took.
+    ///
+    /// `answer` is what its access came to: the value read, or anything for
+    /// a write. Panics if no instruction waits.
+    pub fn resume(&mut self, answer: Result<u32, Fault>) -> Result<Cycles, Fault> {
+        let pending = self.pending.take().expect("an instruction waits for its access");
+        let value = answer?;
+        let cycles = match pending {
+            Pending::Load { rd, size, signed, cycles } => {
+                self.set_x(rd, Self::extend(value, size, signed));
+                cycles
+            }
+            Pending::Store { cycles } => cycles,
+        };
+        self.now += u64::from(cycles);
+        Ok(cycles)
+    }
+
+    fn unsupported(&self, what: &'static str) -> Trap {
+        Trap::Fault(Fault::Unsupported { pc: self.at, what })
+    }
+
+    fn invalid(&self, op: u32) -> Trap {
+        Trap::Fault(Fault::InvalidOpcode { pc: self.at, opcode: op })
+    }
+
+    fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Trap> {
+        let low = bus.fetch(self.at)?;
+        if low & 3 != 3 {
+            return Err(self.unsupported("a compressed instruction (C)"));
+        }
+        let high = bus.fetch(self.at.wrapping_add(2))?;
+        let op = u32::from(high) << 16 | u32::from(low);
+        self.pc = self.at.wrapping_add(4);
+
+        let mut cycles = 1;
+        // A jump or branch to a misaligned 32-bit instruction takes a cycle
+        // more.
+        //
+        // The instruction is fetched in two halves. The cycle counts here,
+        // at the target, not at the jump, which sums the same. RP2350
+        // datasheet f6dffdf503a8, section 3.8.7.9, footnote 1.
+        if std::mem::take(&mut self.jumped) && self.at & 2 != 0 {
+            cycles += 1;
+        }
+        // An instruction that reads in stage 2 what a load just before it
+        // loads waits a cycle for it.
+        //
+        // RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2.
+        if let Some(reg) = self.loaded.take()
+            && read_in_stage_2(op).contains(&Some(reg))
+        {
+            cycles += 1;
+        }
+
+        let (rd, rs1, rs2) = (rd(op), self.x[rs1(op)], self.x[rs2(op)]);
+        match op & 0x7F {
+            opcode::LUI => self.set_x(rd, imm_u(op)),
+            opcode::AUIPC => self.set_x(rd, self.at.wrapping_add(imm_u(op))),
+            opcode::JAL => {
+                self.set_x(rd, self.pc);
+                self.jump(self.at.wrapping_add(imm_j(op)));
+                cycles += 1;
+            }
+            opcode::JALR if funct3(op) == 0 => {
+                // The target comes from rs1 before rd is written.
+                //
+                // They may be the same register.
+                let target = rs1.wrapping_add(imm_i(op)) & !1;
+                self.set_x(rd, self.pc);
+                self.jump(target);
+                cycles += 1;
+            }
+            opcode::BRANCH => {
+                let taken = match funct3(op) {
+                    0b000 => rs1 == rs2,
+                    0b001 => rs1 != rs2,
+                    0b100 => (rs1 as i32) < (rs2 as i32),
+                    0b101 => (rs1 as i32) >= (rs2 as i32),
+                    0b110 => rs1 < rs2,
+                    0b111 => rs1 >= rs2,
+                    _ => return Err(self.invalid(op)),
+                };
+                cycles += self.branch(op, taken);
+            }
+            opcode::LOAD => {
+                let (size, signed) = match funct3(op) {
+                    0b000 => (Size::Byte, true),
+                    0b001 => (Size::Half, true),
+                    0b010 => (Size::Word, false),
+                    0b100 => (Size::Byte, false),
+                    0b101 => (Size::Half, false),
+                    _ => return Err(self.invalid(op)),
+                };
+                let addr = rs1.wrapping_add(imm_i(op));
+                if addr % size.bytes() != 0 {
+                    return Err(Trap::Exception(Exception::LoadAlignment));
+                }
+                // A load into x0 still reads, for the access's side effects.
+                //
+                // RISC-V unprivileged ISA 20191213, section 2.6. It loads no
+                // register that a later instruction can wait for: the
+                // datasheet does not say, and the differential tests against
+                // Hazard3 check it.
+                self.loaded = (rd != 0).then_some(rd);
+                match bus.read(addr, size, 0)? {
+                    Answer::Now(value) => self.set_x(rd, Self::extend(value, size, signed)),
+                    Answer::Io(io) => {
+                        self.pending = Some(Pending::Load { rd, size, signed, cycles });
+                        return Ok(Progress::Waiting(io));
+                    }
+                }
+            }
+            opcode::STORE => {
+                let size = match funct3(op) {
+                    0b000 => Size::Byte,
+                    0b001 => Size::Half,
+                    0b010 => Size::Word,
+                    _ => return Err(self.invalid(op)),
+                };
+                let addr = rs1.wrapping_add(imm_s(op));
+                if addr % size.bytes() != 0 {
+                    return Err(Trap::Exception(Exception::StoreAlignment));
+                }
+                if let Answer::Io(io) = bus.write(addr, size, rs2, 0)? {
+                    self.pending = Some(Pending::Store { cycles });
+                    return Ok(Progress::Waiting(io));
+                }
+            }
+            opcode::OP_IMM => {
+                let imm = imm_i(op);
+                let shamt = imm & 0x1F;
+                let result = match (funct3(op), funct7(op)) {
+                    (0b000, _) => rs1.wrapping_add(imm),
+                    (0b010, _) => u32::from((rs1 as i32) < (imm as i32)),
+                    (0b011, _) => u32::from(rs1 < imm),
+                    (0b100, _) => rs1 ^ imm,
+                    (0b110, _) => rs1 | imm,
+                    (0b111, _) => rs1 & imm,
+                    (0b001, 0b000_0000) => rs1 << shamt,
+                    (0b101, 0b000_0000) => rs1 >> shamt,
+                    (0b101, 0b010_0000) => ((rs1 as i32) >> shamt) as u32,
+                    _ => return Err(self.outside_rv32i()),
+                };
+                self.set_x(rd, result);
+            }
+            opcode::OP => {
+                if op == H3_BLOCK {
+                    return Err(self.unsupported("h3.block (Xh3power)"));
+                }
+                if op == H3_UNBLOCK {
+                    return Err(self.unsupported("h3.unblock (Xh3power)"));
+                }
+                let shamt = rs2 & 0x1F;
+                let result = match (funct7(op), funct3(op)) {
+                    (0b000_0000, 0b000) => rs1.wrapping_add(rs2),
+                    (0b010_0000, 0b000) => rs1.wrapping_sub(rs2),
+                    (0b000_0000, 0b001) => rs1 << shamt,
+                    (0b000_0000, 0b010) => u32::from((rs1 as i32) < (rs2 as i32)),
+                    (0b000_0000, 0b011) => u32::from(rs1 < rs2),
+                    (0b000_0000, 0b100) => rs1 ^ rs2,
+                    (0b000_0000, 0b101) => rs1 >> shamt,
+                    (0b010_0000, 0b101) => ((rs1 as i32) >> shamt) as u32,
+                    (0b000_0000, 0b110) => rs1 | rs2,
+                    (0b000_0000, 0b111) => rs1 & rs2,
+                    (0b000_0001, _) => return Err(self.unsupported("the M extension")),
+                    _ => return Err(self.outside_rv32i()),
+                };
+                self.set_x(rd, result);
+            }
+            // FENCE and FENCE.TSO are no-ops, as Hazard3 has no store buffer.
+            //
+            // RP2350 datasheet f6dffdf503a8, section 3.8.1.21. Table 381
+            // does not give their cycles. They take the one of a no-op here,
+            // which the differential tests against Hazard3 check.
+            opcode::MISC_MEM if funct3(op) == 0b000 => {}
+            opcode::MISC_MEM if funct3(op) == 0b001 => {
+                return Err(self.unsupported("FENCE.I (Zifencei)"));
+            }
+            opcode::SYSTEM => {
+                return Err(self.unsupported(match (op, funct3(op)) {
+                    (0x0000_0073, _) => "ECALL",
+                    (0x0010_0073, _) => "EBREAK",
+                    (0x3020_0073, _) => "MRET",
+                    (0x1050_0073, _) => "WFI",
+                    (_, 0b000) => "a privileged instruction",
+                    (_, 0b100) => return Err(self.invalid(op)),
+                    _ => "a CSR instruction (Zicsr)",
+                }));
+            }
+            opcode::AMO => return Err(self.unsupported("the A extension")),
+            opcode::CUSTOM_0 => return Err(self.unsupported("h3.bextm or h3.bextmi (Xh3bextm)")),
+            _ => return Err(self.invalid(op)),
+        }
+        Ok(Progress::Done(cycles))
+    }
+
+    /// An instruction in the encodings of RV32I's register-register and
+    /// register-immediate instructions that is not one of them.
+    fn outside_rv32i(&self) -> Trap {
+        self.unsupported("an instruction outside RV32I, such as one from Zba, Zbb, Zbs or Zbkb,")
+    }
+
+    /// Continue at `target`, fetched from there.
+    fn jump(&mut self, target: u32) {
+        self.pc = target;
+        self.jumped = true;
+    }
+
+    /// Branch or not, and return the cycle a misprediction adds.
+    ///
+    /// The branch target buffer holds the last taken backward branch, and
+    /// predicts it taken when it comes again. Every other branch is
+    /// predicted not taken. A predicted branch that is not taken clears the
+    /// buffer. RP2350 datasheet f6dffdf503a8, section 3.8.7.10.
+    ///
+    /// A backward branch is one with a negative offset. The datasheet does
+    /// not say whether a branch to itself is one. Here it is not, which the
+    /// differential tests against Hazard3 check.
+    fn branch(&mut self, op: u32, taken: bool) -> Cycles {
+        let predicted = self.btb == Some(self.at);
+        let offset = imm_b(op);
+        match (taken, predicted) {
+            // The frontend fetches the target as if it were sequential.
+            (true, true) => {
+                self.pc = self.at.wrapping_add(offset);
+                0
+            }
+            (true, false) => {
+                if (offset as i32) < 0 {
+                    self.btb = Some(self.at);
+                }
+                self.jump(self.at.wrapping_add(offset));
+                1
+            }
+            (false, true) => {
+                self.btb = None;
+                1
+            }
+            (false, false) => 0,
+        }
+    }
+
+    /// The register value of a load of `size` that read `value`.
+    fn extend(value: u32, size: Size, signed: bool) -> u32 {
+        match (size, signed) {
+            (Size::Byte, true) => sign_extend(value, 8),
+            (Size::Half, true) => sign_extend(value, 16),
+            _ => value,
+        }
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "microsim-riscv"
+description = "RISC-V CPU core for Microsim: the Hazard3 of the RP2350"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+microsim-core.workspace = true
+microsim-loader.workspace = true
+
+[dev-dependencies]
+microsim-asm.workspace = true

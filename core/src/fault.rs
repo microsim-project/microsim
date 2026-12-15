@@ -8,8 +8,10 @@ use crate::sim::Time;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The word at `pc` is not an instruction of this CPU.
-    /// For a 32-bit instruction, `opcode` has the first halfword in its
-    /// upper half.
+    ///
+    /// For a 32-bit Thumb instruction, `opcode` has the first halfword in
+    /// its upper half. For a RISC-V instruction, it is the instruction as
+    /// a little-endian word.
     InvalidOpcode { pc: u32, opcode: u32 },
     /// A real instruction that the emulator does not model yet.
     Unsupported { pc: u32, what: &'static str },
