@@ -18,8 +18,9 @@
 //! first instructions touch: the SIO's CPUID, the cause of the last reset,
 //! the reset controller, the pad controls, the watchdog's scratch
 //! registers, the testbench manager's platform, the power-on state
-//! machine's reset of the SIO, the generators of the reference and the
-//! system clock on the ring oscillator, and the clocks' wake enables and
+//! machine's reset of the SIO, the ring oscillator's range and divider,
+//! the generators of the reference and the system clock on the ring
+//! oscillator, and the clocks' wake enables and
 //! the NMI masks, both only as they are after reset. The pins
 //! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
 //! reads them. With the XIP function they are the SSI's, which reads a
@@ -60,6 +61,7 @@ use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
 use crate::psm::{self, Psm};
 use crate::resets::{self, Resets};
+use crate::rosc::{self, Rosc};
 use crate::sio::{self, Sio};
 use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
@@ -232,6 +234,7 @@ fn model(kind: &str) -> Option<Model> {
         "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
         "psm" => model(psm::REGISTERS, add::<Psm>),
         "resets" => model(resets::REGISTERS, add::<Resets>),
+        "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),

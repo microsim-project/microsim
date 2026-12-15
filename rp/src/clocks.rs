@@ -8,8 +8,9 @@
 //! that changes its frequency changes how long the chip's cycles are
 //! from then on.
 //!
-//! The ring oscillator runs at its nominal frequency after reset, which
-//! the chip's description gives.
+//! The ring oscillator's frequency is the one that its registers set, see
+//! [`crate::rosc`]. What the oscillators and the generators come to
+//! together is the [`Tree`], which the chip's peripherals share.
 //!
 //! Not modelled, and faults: every other source, a fractional divisor, a
 //! change of the auxiliary source while it is selected, which "will
@@ -75,39 +76,56 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "WAKE_EN1", offset: WAKE_EN1, reset: Some(WAKE_EN1_CLOCKS) },
 ];
 
-/// The registers of the two generators.
+/// The chip's clocks: the frequencies of the oscillators, and the
+/// registers of the generators that choose among them and divide them.
 #[derive(Clone, Copy)]
-pub(crate) struct Clocks {
+pub(crate) struct Tree {
+    /// The frequency of the ring oscillator's output after reset, in
+    /// hertz.
+    pub(crate) nominal_rosc_hz: u64,
+    /// The frequency of the ring oscillator's output, in hertz.
+    rosc_hz: u64,
     ref_ctrl: u32,
     ref_div: u32,
     sys_ctrl: u32,
     sys_div: u32,
-    resus_timeout: u32,
 }
 
-impl Default for Clocks {
-    /// As after reset: "clk_ref is running from the ring oscillator with
-    /// no divider. clk_sys is running from clk_ref" (section 2.13.2).
-    fn default() -> Self {
-        Clocks { ref_ctrl: 0, ref_div: 1 << 8, sys_ctrl: 0, sys_div: 1 << 8, resus_timeout: 0xFF }
+impl Tree {
+    /// As after reset, with the ring oscillator at `rosc_hz`: "clk_ref is
+    /// running from the ring oscillator with no divider. clk_sys is
+    /// running from clk_ref" (section 2.13.2).
+    pub(crate) fn new(rosc_hz: u64) -> Tree {
+        let nominal_rosc_hz = rosc_hz;
+        Tree {
+            nominal_rosc_hz,
+            rosc_hz,
+            ref_ctrl: 0,
+            ref_div: 1 << 8,
+            sys_ctrl: 0,
+            sys_div: 1 << 8,
+        }
     }
-}
 
-impl Clocks {
-    /// The frequency of `clk_sys` with these registers, in hertz, or what
-    /// about them has no model.
+    /// The tree with the ring oscillator's output at `rosc_hz`.
+    pub(crate) fn with_rosc(self, rosc_hz: u64) -> Tree {
+        Tree { rosc_hz, ..self }
+    }
+
+    /// The frequency of `clk_sys`, in hertz, or what about the tree has
+    /// no model.
     ///
     /// An INT of 0 is a division "by 2^16" (tables 222 and 225). A
     /// frequency that is not a whole number of hertz is rounded down.
-    fn sys_hz(&self, rosc_hz: u64) -> Result<u64, &'static str> {
+    fn sys_hz(&self) -> Result<u64, &'static str> {
         if self.ref_ctrl & REF_SRC != 0 {
             return Err("clk_ref from a source other than the ring oscillator");
         }
         let divisor = |int: u32| if int == 0 { 1 << 16 } else { u64::from(int) };
-        let ref_hz = rosc_hz / divisor((self.ref_div & REF_INT) >> 8);
+        let ref_hz = self.rosc_hz / divisor((self.ref_div & REF_INT) >> 8);
         let source = match self.sys_ctrl & SYS_SRC {
             0 => ref_hz,
-            _ if self.sys_ctrl & SYS_AUXSRC == SYS_AUXSRC_ROSC => rosc_hz,
+            _ if self.sys_ctrl & SYS_AUXSRC == SYS_AUXSRC_ROSC => self.rosc_hz,
             _ => return Err("clk_sys from an auxiliary source other than the ring oscillator"),
         };
         if self.sys_div & SYS_FRAC != 0 {
@@ -116,20 +134,15 @@ impl Clocks {
         Ok(source / divisor(self.sys_div >> 8))
     }
 
-    /// Take the registers as `new` has them, if the model has what they
-    /// ask for, and change the chip's clock if they change `clk_sys`.
-    fn set(&mut self, new: Clocks, cx: &mut BusCx) -> Result<(), Refused> {
-        let aux_selected = self.sys_ctrl & new.sys_ctrl & SYS_SRC != 0;
-        if aux_selected && (self.sys_ctrl ^ new.sys_ctrl) & SYS_AUXSRC != 0 {
-            return Err(Refused::Unmodelled(
-                "a change of the auxiliary source of clk_sys while it is selected",
-            ));
-        }
-        let hz = new.sys_hz(cx.shared::<Shared>().rosc_hz).map_err(Refused::Unmodelled)?;
+    /// Make this the chip's clocks, if the model has what it asks for,
+    /// and change the chip's clock if `clk_sys` is another now. For the
+    /// register write that changed an oscillator or a generator.
+    pub(crate) fn set(self, cx: &mut BusCx) -> Result<(), Refused> {
+        let hz = self.sys_hz().map_err(Refused::Unmodelled)?;
         if hz == 0 {
             return Err(Refused::Unmodelled("a clk_sys of less than 1 Hz"));
         }
-        *self = new;
+        cx.shared_mut::<Shared>().clocks = self;
         if hz != cx.clock.hz() {
             cx.set_frequency(cx.cycle, hz);
         }
@@ -137,17 +150,29 @@ impl Clocks {
     }
 }
 
+/// The registers of CLOCKS that are not in the [`Tree`].
+pub(crate) struct Clocks {
+    resus_timeout: u32,
+}
+
+impl Default for Clocks {
+    fn default() -> Self {
+        Clocks { resus_timeout: 0xFF }
+    }
+}
+
 impl Block for Clocks {
-    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        let tree = cx.shared::<Shared>().clocks;
         match offset {
-            CLK_REF_CTRL => Ok(self.ref_ctrl),
-            CLK_REF_DIV => Ok(self.ref_div),
+            CLK_REF_CTRL => Ok(tree.ref_ctrl),
+            CLK_REF_DIV => Ok(tree.ref_div),
             // "one decoded bit for each of the clock sources enumerated
             // in the CTRL SRC field" (tables 223 and 226).
-            CLK_REF_SELECTED => Ok(1 << (self.ref_ctrl & REF_SRC)),
-            CLK_SYS_CTRL => Ok(self.sys_ctrl),
-            CLK_SYS_DIV => Ok(self.sys_div),
-            CLK_SYS_SELECTED => Ok(1 << (self.sys_ctrl & SYS_SRC)),
+            CLK_REF_SELECTED => Ok(1 << (tree.ref_ctrl & REF_SRC)),
+            CLK_SYS_CTRL => Ok(tree.sys_ctrl),
+            CLK_SYS_DIV => Ok(tree.sys_div),
+            CLK_SYS_SELECTED => Ok(1 << (tree.sys_ctrl & SYS_SRC)),
             CLK_SYS_RESUS_CTRL => Ok(self.resus_timeout),
             // Every clock is enabled, as a write of anything else is
             // refused. The datasheet does not say what the reserved bits
@@ -165,15 +190,21 @@ impl Block for Clocks {
             true => Ok(()),
             false => Err(Refused::Unmodelled("a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)")),
         };
+        let tree = cx.shared::<Shared>().clocks;
         match offset {
-            CLK_REF_CTRL => {
-                self.set(Clocks { ref_ctrl: value & (REF_AUXSRC | REF_SRC), ..*self }, cx)
-            }
-            CLK_REF_DIV => self.set(Clocks { ref_div: value & REF_INT, ..*self }, cx),
+            CLK_REF_CTRL => Tree { ref_ctrl: value & (REF_AUXSRC | REF_SRC), ..tree }.set(cx),
+            CLK_REF_DIV => Tree { ref_div: value & REF_INT, ..tree }.set(cx),
             CLK_SYS_CTRL => {
-                self.set(Clocks { sys_ctrl: value & (SYS_AUXSRC | SYS_SRC), ..*self }, cx)
+                let new = value & (SYS_AUXSRC | SYS_SRC);
+                let aux_selected = tree.sys_ctrl & new & SYS_SRC != 0;
+                if aux_selected && (tree.sys_ctrl ^ new) & SYS_AUXSRC != 0 {
+                    return Err(Refused::Unmodelled(
+                        "a change of the auxiliary source of clk_sys while it is selected",
+                    ));
+                }
+                Tree { sys_ctrl: new, ..tree }.set(cx)
             }
-            CLK_SYS_DIV => self.set(Clocks { sys_div: value, ..*self }, cx),
+            CLK_SYS_DIV => Tree { sys_div: value, ..tree }.set(cx),
             // Read-only in tables 223 and 226, which do not say what a
             // write does.
             CLK_REF_SELECTED | CLK_SYS_SELECTED => read_only,
@@ -193,8 +224,8 @@ impl Block for Clocks {
     /// RESETS has no reset for the clocks.
     fn reset(&mut self) {}
 
-    /// The chip's clock returns to its frequency after reset with the
-    /// chip.
+    /// The chip's clock and the tree return to what they are after reset
+    /// with the chip.
     fn chip_reset(&mut self, _: Reset, _: &mut BusCx) {
         *self = Clocks::default();
     }

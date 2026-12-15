@@ -210,10 +210,12 @@ base = 0x4005_C000
 size = 0x1000
 interrupts = { IRQ = 25 }
 
+# Section 2.2.2 gives ROSC_BASE, and section 2.1.2 the 4 kB.
 [peripheral.ROSC]
 kind = "rosc"
 base = 0x4006_0000
 size = 0x1000
+checked = true
 
 # Section 2.2.2 gives VREG_AND_CHIP_RESET_BASE, and section 2.1.2 the 4 kB.
 [peripheral.VREG_AND_CHIP_RESET]

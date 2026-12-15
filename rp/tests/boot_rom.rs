@@ -118,6 +118,10 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
 
 /// Section 2.8.1: with the chip select tied low, the ROM skips the flash
 /// and turns to USB boot, which begins at the ring oscillator.
+///
+/// The ROM writes the enable value to CTRL with a FREQ_RANGE of 0, which
+/// is none of the codes of table 266. The datasheet does not say which
+/// range that selects, so it has no model.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
@@ -128,11 +132,8 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let config = Config::new(&boot_rom()).pin("QSPI_SS", chip_select);
     let id = rp2040::add_to(&mut sim, config).unwrap();
     let mut chip = Standalone { sim, id };
-    let register = Some("CTRL".into());
-    assert_eq!(
-        chip.run(1_000_000),
-        Err(Fault::NoModel { peripheral: "ROSC".into(), register, offset: 0 })
-    );
+    let what = "an invalid FREQ_RANGE";
+    assert_eq!(chip.run(1_000_000), Err(Fault::UnmodelledIn { peripheral: "ROSC".into(), what }));
 }
 
 /// Section 2.8.1.3: "The flash second stage must configure the SSI and
