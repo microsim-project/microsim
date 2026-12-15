@@ -326,18 +326,18 @@ impl MemoryMapped for Port {
         Ok(self.register(offset & !3, cx)? >> shift & size_mask(size))
     }
 
+    /// The pins follow in the poll after the write.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.check_clock(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
-        self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
-        self.drive_pins(cx);
-        Ok(())
+        self.set_register(offset & !3, value << shift, size_mask(size) << shift)
     }
 }
 
-/// A port changes when it is written, and passes alternate-function
-/// signals through when they change.
+/// A port drives its pins when it is polled: after a write to its
+/// registers, and when an alternate-function signal or the pin of one
+/// changes. A write itself only changes the registers.
 impl Peripheral for Port {
     fn poll(&mut self, cx: &mut BusCx) {
         if !std::mem::replace(&mut self.watching, true) {
@@ -392,11 +392,14 @@ mod tests {
     }
 
     impl Bench {
+        /// Write a register and poll the port in the same cycle, as the
+        /// chip does after every access.
         fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
             let mut effects = vec![];
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             let result = self.port.write(BASE + offset, size, value, &mut cx);
+            self.port.poll(&mut cx);
             self.apply(effects);
             self.cycle += 1;
             result
@@ -640,6 +643,23 @@ mod tests {
         let again = requests();
         assert_eq!(first, [b.net("TEST_OUT"), b.net("PB2")]);
         assert_eq!(again, []);
+    }
+
+    /// The chip polls a port after every access to its registers, so a
+    /// write leaves the pins to that poll, which drives each changed pin
+    /// once.
+    #[test]
+    fn a_write_changes_the_pins_in_the_poll_that_follows_it() {
+        let mut b = bench('B');
+        b.output(3);
+        let mut effects = vec![];
+        let mut cx =
+            BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects).with_shared(&mut b.shared);
+        b.port.write(BASE + reg::BSRR, Size::Word, 1 << 3, &mut cx).unwrap();
+        b.port.poll(&mut cx);
+        let time = b.clock.time_of_edge(b.cycle);
+        let driver = b.port.drivers[3];
+        assert_eq!(effects, [Effect::Drive { driver, drive: Drive::High, time }]);
     }
 
     #[test]

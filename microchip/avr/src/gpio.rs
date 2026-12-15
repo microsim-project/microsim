@@ -131,8 +131,8 @@ impl Port {
         }
     }
 
-    /// Write a register; the pins change at `cx.cycle`.
-    pub fn write(&mut self, addr: u16, value: u8, cx: &mut Cx) {
+    /// Write a register. The pins follow in the poll after the write.
+    pub fn write(&mut self, addr: u16, value: u8) {
         let value = value & self.mask;
         match addr - self.base {
             // Writing 1 to a PINx bit toggles the PORTx bit.
@@ -140,18 +140,17 @@ impl Port {
             1 => self.ddr = value,
             _ => self.port = value,
         }
-        self.drive_pins(cx);
     }
 
     /// SBI or CBI on a register.
-    pub fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cx: &mut Cx) {
+    pub fn write_bit(&mut self, addr: u16, bit: u8, value: bool) {
         let mask = 1 << bit;
         let register = if addr - self.base == 1 { self.ddr } else { self.port };
         match (addr - self.base, value) {
-            (0, true) => self.write(addr, mask, cx),
+            (0, true) => self.write(addr, mask),
             (0, false) => {} // clearing a PINx bit does nothing
-            (_, true) => self.write(addr, register | mask, cx),
-            (_, false) => self.write(addr, register & !mask, cx),
+            (_, true) => self.write(addr, register | mask),
+            (_, false) => self.write(addr, register & !mask),
         }
     }
 
@@ -191,20 +190,21 @@ impl MemoryMapped for Port {
         Ok(u32::from(Port::read(self, addr as u16, cx)))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut Cx) -> Result<(), Fault> {
+    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut Cx) -> Result<(), Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Port::write(self, addr as u16, value as u8, cx);
+        Port::write(self, addr as u16, value as u8);
         Ok(())
     }
 
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut Cx) -> Result<(), Fault> {
-        Port::write_bit(self, addr as u16, bit, value, cx);
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, _: &mut Cx) -> Result<(), Fault> {
+        Port::write_bit(self, addr as u16, bit, value);
         Ok(())
     }
 }
 
-/// A port changes when it is written, or when a peripheral takes a pin
-/// over or lets go of it.
+/// A port drives its pins when it is polled: after a write to its
+/// registers, and when a peripheral takes a pin over or lets go of it. A
+/// write itself only changes the registers.
 impl Peripheral for Port {
     fn poll(&mut self, cx: &mut Cx) {
         if !std::mem::replace(&mut self.watching, true) {
@@ -219,6 +219,8 @@ impl Peripheral for Port {
 
 #[cfg(test)]
 mod tests {
+    use microsim_core::sim::Effect;
+
     use super::*;
 
     /// The nets a port asks to watch when it is polled.
@@ -245,5 +247,23 @@ mod tests {
         port.take_over(0, Takeover::Input(rxen));
         assert_eq!(asked(&mut port, &nets), [rxen, txd]);
         assert_eq!(asked(&mut port, &nets), []);
+    }
+
+    /// The chip polls a port after every access to its registers, so a
+    /// write leaves the pins to that poll, which drives each changed pin
+    /// once.
+    #[test]
+    fn a_write_changes_the_pins_in_the_poll_that_follows_it() {
+        let mut nets = Nets::new();
+        let pins = std::array::from_fn(|bit| nets.add(format!("PB{bit}")));
+        let mut port = Port::new(&mut nets, pins, 0x23, 0xFF);
+        let clock = Clock::new(16_000_000);
+        let mut effects = Vec::new();
+        let mut cx = Cx::new(7, &nets, &clock, &mut effects);
+        port.write(0x24, 1 << 5); // DDRB: PB5 an output, low
+        port.write_bit(0x25, 5, true); // PORTB: and high
+        port.poll(&mut cx);
+        let (driver, time) = (port.drivers[5], clock.time_of_edge(7));
+        assert_eq!(effects, [Effect::Drive { driver, drive: Drive::High, time }]);
     }
 }
