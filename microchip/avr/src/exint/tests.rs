@@ -4,59 +4,17 @@
 //! runs the same behaviour against the core step by step).
 
 use super::*;
-use crate::asm::Asm;
 use crate::mega::{Standalone, Stop};
-use crate::testing::{self, step_to};
+use crate::testing::{label, load_elf, step_to};
+use microsim_asm::avr_asm;
 use microsim_core::peripheral::{MemoryMapped, Waits};
 use microsim_core::sim::Clock;
 use microsim_core::sim::net::{Drive, DriverId, Nets};
 use microsim_core::{Fault, FindingKind};
 
-// I/O addresses, for IN, OUT, SBI and friends.
-const PIND_IO: u16 = 0x09;
-const DDRD_IO: u16 = 0x0A;
-const PORTD_IO: u16 = 0x0B;
-const PCIFR_IO: u16 = 0x1B;
-const EIFR_IO: u16 = 0x1C;
-const EIMSK_IO: u16 = 0x1D;
-const SMCR_IO: u16 = 0x33;
-
-/// Where `build` puts the code.
-const MAIN: u16 = 0x80;
-const HANDLERS: u16 = 0x40;
-
-/// A vector and the code that handles it.
-type Handler = (u32, fn(&mut Asm));
-
-/// A program with `main` at [`MAIN`] and a handler for each vector given,
-/// eight words each from [`HANDLERS`] on.
-fn build(handlers: &[Handler], main: impl FnOnce(&mut Asm)) -> Standalone {
-    testing::build(|p| lay_out(p, handlers, main))
-}
-
-fn lay_out(p: &mut Asm, handlers: &[Handler], main: impl FnOnce(&mut Asm)) {
-    p.jmp(MAIN);
-    let mut code = Vec::new();
-    for (index, &(vector, handler)) in handlers.iter().enumerate() {
-        let at = HANDLERS + 8 * index as u16;
-        while p.here() < 2 * vector as u16 {
-            p.word(0xFFFF);
-        }
-        p.jmp(at);
-        code.push((at, handler));
-    }
-    for (at, handler) in code {
-        while p.here() < at {
-            p.word(0xFFFF);
-        }
-        handler(p);
-        assert!(p.here() <= at + 8, "handler too long");
-    }
-    while p.here() < MAIN {
-        p.word(0xFFFF);
-    }
-    main(p);
-}
+// The programs start with a jump over the vector table, as firmware does,
+// and leave the vectors they do not use erased, so that a stray interrupt
+// faults. The handlers count in r20.
 
 /// A driver on a pin, low from the start.
 fn driver(mcu: &mut Standalone, pin: &str) -> DriverId {
@@ -66,22 +24,9 @@ fn driver(mcu: &mut Standalone, pin: &str) -> DriverId {
     driver
 }
 
-/// `in r0..r15, io`: one read a cycle.
-fn read_row(p: &mut Asm, io: u16) {
-    for d in 0..16 {
-        p.input(d, io);
-    }
-}
-
 /// The index of the first of r0..r15 with any of `bits` set.
 fn first_with(mcu: &Standalone, bits: u8) -> Option<usize> {
     mcu.cpu.r[..16].iter().position(|&value| value & bits != 0)
-}
-
-/// Rising edges on INT0 and on PCINT18, which are both PD2.
-fn rising_on_pd2(p: &mut Asm) {
-    p.ldi(16, 0x03).sts(EICRA, 16); // INT0 rising
-    p.ldi(16, 0x04).sts(PCMSK2, 16); // PCINT18
 }
 
 /// Figure 13-1 of section 13.1: a pin change raises PCIFx two edges after
@@ -90,14 +35,63 @@ fn rising_on_pd2(p: &mut Asm) {
 #[test]
 fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
     let mut seen = Vec::new();
-    for io in [PIND_IO, EIFR_IO, PCIFR_IO] {
-        let mut mcu = build(&[], |p| {
-            rising_on_pd2(p);
-            read_row(p, io);
-            p.halt();
-        });
+    let programs = [
+        avr_asm!(
+            "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; INT0 rising
+            ldi r16, 1 << PCINT18
+            sts PCMSK2, r16         ; PCINT18, also PD2
+        reads:                      ; one read a cycle into r0 to r15
+            .irp d, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+            in r\\d, PIND
+            .endr
+        done:
+            rjmp done
+        "
+        ),
+        avr_asm!(
+            "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; INT0 rising
+            ldi r16, 1 << PCINT18
+            sts PCMSK2, r16         ; PCINT18, also PD2
+        reads:                      ; one read a cycle into r0 to r15
+            .irp d, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+            in r\\d, EIFR
+            .endr
+        done:
+            rjmp done
+        "
+        ),
+        avr_asm!(
+            "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; INT0 rising
+            ldi r16, 1 << PCINT18
+            sts PCMSK2, r16         ; PCINT18, also PD2
+        reads:                      ; one read a cycle into r0 to r15
+            .irp d, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+            in r\\d, PCIFR
+            .endr
+        done:
+            rjmp done
+        "
+        ),
+    ];
+    for elf in programs {
+        let mut mcu = load_elf(elf);
         let pd2 = driver(&mut mcu, "PD2");
-        let start = step_to(&mut mcu, MAIN + 6);
+        let start = step_to(&mut mcu, label(elf, "reads"));
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(start + 2));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         seen.push(first_with(&mcu, 0x04 | 0x01));
@@ -110,18 +104,85 @@ fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
 /// Table 13-2: which edges each sense mode reacts to.
 #[test]
 fn each_sense_mode_sets_intf0_on_its_edges() {
-    for (mode, after_rise, after_fall) in [(1, true, true), (2, false, true), (3, true, false)] {
-        let mut mcu = build(&[], |p| {
-            p.ldi(16, mode).sts(EICRA, 16);
-            for _ in 0..20 {
-                p.nop();
-            }
-            p.input(20, EIFR_IO).sbi(EIFR_IO, 0); // after the rise, then clear
-            for _ in 0..20 {
-                p.nop();
-            }
-            p.input(21, EIFR_IO).halt(); // after the fall
-        });
+    let modes = [
+        (
+            1,
+            avr_asm!(
+                "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, 1 << ISC00
+            sts EICRA, r16
+            .rept 20
+            nop
+            .endr
+            in r20, EIFR            ; after the rise
+            sbi EIFR, INTF0         ; then clear
+            .rept 20
+            nop
+            .endr
+            in r21, EIFR            ; after the fall
+        done:
+            rjmp done
+        "
+            ),
+            true,
+            true,
+        ),
+        (
+            2,
+            avr_asm!(
+                "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, 1 << ISC01
+            sts EICRA, r16
+            .rept 20
+            nop
+            .endr
+            in r20, EIFR            ; after the rise
+            sbi EIFR, INTF0         ; then clear
+            .rept 20
+            nop
+            .endr
+            in r21, EIFR            ; after the fall
+        done:
+            rjmp done
+        "
+            ),
+            false,
+            true,
+        ),
+        (
+            3,
+            avr_asm!(
+                "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16
+            .rept 20
+            nop
+            .endr
+            in r20, EIFR            ; after the rise
+            sbi EIFR, INTF0         ; then clear
+            .rept 20
+            nop
+            .endr
+            in r21, EIFR            ; after the fall
+        done:
+            rjmp done
+        "
+            ),
+            true,
+            false,
+        ),
+    ];
+    for (mode, program, after_rise, after_fall) in modes {
+        let mut mcu = load_elf(program);
         let pd2 = driver(&mut mcu, "PD2");
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10));
         mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(35));
@@ -139,18 +200,27 @@ fn each_sense_mode_sets_intf0_on_its_edges() {
 /// PCICR, only the interrupt does.
 #[test]
 fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
-    let mut mcu = build(&[], |p| {
-        p.ldi(16, 0x10).sts(PCMSK2, 16); // PCINT20 (PD4) only
-        for _ in 0..20 {
-            p.nop();
-        }
-        p.input(20, PCIFR_IO);
-        p.ldi(16, 0x01).sts(PCMSK0, 16); // PCINT0 (PB0)
-        for _ in 0..20 {
-            p.nop();
-        }
-        p.input(21, PCIFR_IO).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, 1 << PCINT20
+            sts PCMSK2, r16         ; PCINT20 (PD4) only
+            .rept 20
+            nop
+            .endr
+            in r20, PCIFR
+            ldi r16, 1 << PCINT0
+            sts PCMSK0, r16         ; PCINT0 (PB0)
+            .rept 20
+            nop
+            .endr
+            in r21, PCIFR
+        done:
+            rjmp done
+        "
+    ));
     let (pd2, pb0) = (driver(&mut mcu, "PD2"), driver(&mut mcu, "PB0"));
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10)); // not enabled
     mcu.schedule_drive(pb0, Drive::High, mcu.time_of_cycle(40));
@@ -158,21 +228,32 @@ fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x00, 0x01));
 }
 
-fn count_in_r20(p: &mut Asm) {
-    p.inc(20).reti();
-}
-
 /// Section 13: "the interrupt will trigger as long as the pin is held low".
 /// INTF0 reads as 0 in low-level mode (section 13.2.3).
 #[test]
 fn a_low_level_requests_the_interrupt_while_it_lasts() {
-    let mut mcu = build(&[(1, count_in_r20)], |p| {
-        p.ldi(16, 0x01).out(EIMSK_IO, 16).sei(); // INT0, low level
-        for _ in 0..200 {
-            p.nop();
-        }
-        p.cli().input(21, EIFR_IO).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org 4 * INT0_vect_num, 0xff
+            jmp count
+            .org _VECTORS_SIZE, 0xff
+        count:
+            inc r20
+            reti
+        main:
+            ldi r16, 1 << INT0
+            out EIMSK, r16          ; INT0, low level
+            sei
+            .rept 200
+            nop
+            .endr
+            cli
+            in r21, EIFR
+        done:
+            rjmp done
+        "
+    ));
     let pd2 = driver(&mut mcu, "PD2");
     mcu.drive(pd2, Drive::High);
     mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(50));
@@ -189,13 +270,23 @@ fn a_low_level_requests_the_interrupt_while_it_lasts() {
 /// writes only that bit, so the other flag stays.
 #[test]
 fn sbi_clears_only_its_own_flag() {
-    let mut mcu = build(&[], |p| {
-        p.ldi(16, 0x0F).sts(EICRA, 16); // INT0 and INT1 rising
-        for _ in 0..20 {
-            p.nop();
-        }
-        p.input(20, EIFR_IO).sbi(EIFR_IO, 0).input(21, EIFR_IO).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, (1 << ISC11) | (1 << ISC10) | (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; INT0 and INT1 rising
+            .rept 20
+            nop
+            .endr
+            in r20, EIFR
+            sbi EIFR, INTF0
+            in r21, EIFR
+        done:
+            rjmp done
+        "
+    ));
     let (pd2, pd3) = (driver(&mut mcu, "PD2"), driver(&mut mcu, "PD3"));
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(5));
     mcu.schedule_drive(pd3, Drive::High, mcu.time_of_cycle(5));
@@ -209,19 +300,41 @@ fn sbi_clears_only_its_own_flag() {
 /// not.
 #[test]
 fn a_change_of_sense_mode_shows_an_earlier_edge() {
-    let mut mcu = build(&[], |p| {
-        let mode = |p: &mut Asm, mode: u8, into: u16| {
-            p.ldi(16, mode).sts(EICRA, 16);
-            p.nop().nop().input(into, EIFR_IO);
-        };
-        p.nop().nop().nop().nop().nop().nop().nop().nop().nop().nop(); // PD2 rises: low-level mode
-        mode(p, 0x03, 20); // rising: shows the rise
-        mode(p, 0x02, 21); // falling: does not
-        mode(p, 0x03, 22); // rising again: shows it again
-        p.sbi(EIFR_IO, 0).nop().input(23, EIFR_IO); // cleared
-        mode(p, 0x01, 24); // any change: nothing left
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            .rept 10
+            nop
+            .endr                   ; PD2 rises: low-level mode
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; rising: shows the rise
+            nop
+            nop
+            in r20, EIFR
+            ldi r16, 1 << ISC01
+            sts EICRA, r16          ; falling: does not
+            nop
+            nop
+            in r21, EIFR
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; rising again: shows it again
+            nop
+            nop
+            in r22, EIFR
+            sbi EIFR, INTF0         ; cleared
+            nop
+            in r23, EIFR
+            ldi r16, 1 << ISC00
+            sts EICRA, r16          ; any change: nothing left
+            nop
+            nop
+            in r24, EIFR
+        done:
+            rjmp done
+        "
+    ));
     let pd2 = driver(&mut mcu, "PD2");
     mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(3));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
@@ -232,15 +345,35 @@ fn a_change_of_sense_mode_shows_an_earlier_edge() {
 /// entering the handler clears PCIF2.
 #[test]
 fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
-    let mut mcu = build(&[(5, count_in_r20)], |p| {
-        p.ldi(16, 0x10).sts(PCMSK2, 16).ldi(16, 0x04).sts(PCICR, 16); // PD4
-        p.ldi(16, 0x01).out(SMCR_IO, 16).sei(); // idle mode, sleep enabled
-        p.word(0x9588); // sleep
-        p.cli().input(21, PCIFR_IO).halt();
-    });
+    let elf = avr_asm!(
+        "
+            jmp main
+            .org 4 * PCINT2_vect_num, 0xff
+        pcint2_vector:
+            jmp count
+            .org _VECTORS_SIZE, 0xff
+        count:
+            inc r20
+            reti
+        main:
+            ldi r16, 1 << PCINT20
+            sts PCMSK2, r16         ; PD4
+            ldi r16, 1 << PCIE2
+            sts PCICR, r16
+            ldi r16, 1 << SE
+            out SMCR, r16           ; idle mode, sleep enabled
+            sei
+            sleep
+            cli
+            in r21, PCIFR
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf(elf);
     let pd4 = driver(&mut mcu, "PD4");
     mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(1000));
-    let vector = step_to(&mut mcu, 2 * 5);
+    let vector = step_to(&mut mcu, label(elf, "pcint2_vector"));
     // The synchroniser has the change at 1001 and PCIF2 goes up at 1003.
     // Four cycles from the flag to the vector, and four to wake up
     // (DS40002061B section 7.7.1).
@@ -254,18 +387,34 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
 /// interrupt.
 #[test]
 fn the_chip_can_interrupt_itself_through_an_output_pin() {
-    let mut mcu = build(&[(1, count_in_r20)], |p| {
-        p.ldi(16, 0x01).sts(EICRA, 16).out(EIMSK_IO, 16).sei(); // INT0, any change
-        p.sbi(DDRD_IO, 2).sbi(PORTD_IO, 2); // PD2 an output, driven high
-        for _ in 0..20 {
-            p.nop();
-        }
-        p.sbi(PIND_IO, 2); // toggled low
-        for _ in 0..20 {
-            p.nop();
-        }
-        p.cli().halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org 4 * INT0_vect_num, 0xff
+            jmp count
+            .org _VECTORS_SIZE, 0xff
+        count:
+            inc r20
+            reti
+        main:
+            ldi r16, 1 << ISC00
+            sts EICRA, r16          ; INT0, any change
+            out EIMSK, r16          ; and enabled: INT0 is bit 0 too
+            sei
+            sbi DDRD, DDD2          ; PD2 an output, driven high
+            sbi PORTD, PORTD2
+            .rept 20
+            nop
+            .endr
+            sbi PIND, PIND2         ; toggled low
+            .rept 20
+            nop
+            .endr
+            cli
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 2);
 }
@@ -276,14 +425,23 @@ fn the_chip_can_interrupt_itself_through_an_output_pin() {
 /// each edge, so a shorter pulse that falls between two samples is lost.
 #[test]
 fn a_pulse_between_two_samples_is_missed() {
+    let program = avr_asm!(
+        "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, 1 << ISC00
+            sts EICRA, r16          ; INT0, any change
+            .rept 200
+            nop
+            .endr
+            in r20, EIFR
+        done:
+            rjmp done
+        "
+    );
     for (from, to, seen) in [(100.0, 101.0, true), (100.0, 100.4, false), (100.4, 100.6, true)] {
-        let mut mcu = build(&[], |p| {
-            p.ldi(16, 0x01).sts(EICRA, 16); // INT0, any change
-            for _ in 0..200 {
-                p.nop();
-            }
-            p.input(20, EIFR_IO).halt();
-        });
+        let mut mcu = load_elf(program);
         let pd2 = driver(&mut mcu, "PD2");
         let at = |cycle: f64| {
             let period = mcu.time_of_cycle(1).as_ps();
@@ -300,13 +458,20 @@ fn a_pulse_between_two_samples_is_missed() {
 /// A floating pin whose interrupt is enabled reads as noise on hardware.
 #[test]
 fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
-    let mut mcu = build(&[], |p| {
-        p.ldi(16, 0x01).out(EIMSK_IO, 16); // INT0, low level
-        for _ in 0..20 {
-            p.nop();
-        }
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, 1 << INT0
+            out EIMSK, r16          ; INT0, low level
+            .rept 20
+            nop
+            .endr
+        done:
+            rjmp done
+        "
+    ));
     let pd2 = mcu.pin("PD2").unwrap();
     let button = mcu.nets_mut().add_driver(pd2);
     mcu.drive(button, Drive::Low);
@@ -323,20 +488,74 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
 /// it is: the pin is not watched until then, and its edge is not lost.
 #[test]
 fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
-    for (enable, vector) in [(EIMSK, 1), (PCICR, 5)] {
-        let mut mcu = build(&[(vector, count_in_r20)], |p| {
-            rising_on_pd2(p);
-            p.sei();
-            for _ in 0..40 {
-                p.nop();
-            }
-            p.input(21, EIFR_IO).input(22, PCIFR_IO);
-            p.ldi(16, if enable == EIMSK { 0x01 } else { 0x04 }).sts(enable, 16);
-            for _ in 0..10 {
-                p.nop();
-            }
-            p.halt();
-        });
+    let programs = [
+        (
+            "INT0",
+            avr_asm!(
+                "
+            jmp main
+            .org 4 * INT0_vect_num, 0xff
+            jmp count
+            .org _VECTORS_SIZE, 0xff
+        count:
+            inc r20
+            reti
+        main:
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; INT0 rising
+            ldi r16, 1 << PCINT18
+            sts PCMSK2, r16         ; PCINT18, also PD2
+            sei
+            .rept 40
+            nop
+            .endr
+            in r21, EIFR
+            in r22, PCIFR
+            ldi r16, 1 << INT0
+            sts EIMSK + 0x20, r16
+            .rept 10
+            nop
+            .endr
+        done:
+            rjmp done
+        "
+            ),
+        ),
+        (
+            "PCINT2",
+            avr_asm!(
+                "
+            jmp main
+            .org 4 * PCINT2_vect_num, 0xff
+            jmp count
+            .org _VECTORS_SIZE, 0xff
+        count:
+            inc r20
+            reti
+        main:
+            ldi r16, (1 << ISC01) | (1 << ISC00)
+            sts EICRA, r16          ; INT0 rising
+            ldi r16, 1 << PCINT18
+            sts PCMSK2, r16         ; PCINT18, also PD2
+            sei
+            .rept 40
+            nop
+            .endr
+            in r21, EIFR
+            in r22, PCIFR
+            ldi r16, 1 << PCIE2
+            sts PCICR, r16
+            .rept 10
+            nop
+            .endr
+        done:
+            rjmp done
+        "
+            ),
+        ),
+    ];
+    for (vector, program) in programs {
+        let mut mcu = load_elf(program);
         let pd2 = driver(&mut mcu, "PD2");
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(20));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));

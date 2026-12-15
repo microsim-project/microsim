@@ -71,9 +71,6 @@ impl Asm {
         self.word(reg_imm(0xE000, d, k))
     }
 
-    pub fn inc(&mut self, d: u16) -> &mut Self {
-        self.word(one_reg(0x9403, d))
-    }
     pub fn push(&mut self, r: u16) -> &mut Self {
         self.word(one_reg(0x920F, r))
     }
