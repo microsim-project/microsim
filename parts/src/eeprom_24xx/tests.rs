@@ -29,6 +29,7 @@ struct Bench {
     wp: DriverId,
 }
 
+mod kbit1024;
 mod sizes;
 mod small;
 

@@ -141,10 +141,10 @@ fn a_24xx512_page_write_wraps_within_128_bytes() {
 
 /// The timing at VCC = 2.5 V to 5.5 V is the same for every size.
 ///
-/// Table 1-2 of DS20001713P, DS20001189V, DS20001191V and DS20001754R:
-/// FCLK 400 kHz, THIGH 600 ns, TLOW 1300 ns, THD:STA, TSU:STA and TSU:STO
-/// 600 ns, TSU:DAT 100 ns, TSU:WP 600 ns, TAA 900 ns, TBUF 1300 ns and TWC
-/// 5 ms.
+/// Table 1-2 of DS20001713P, DS20001189V, DS20001191V, DS20001754R and
+/// DS20001941M: FCLK 400 kHz, THIGH 600 ns, TLOW 1300 ns, THD:STA, TSU:STA
+/// and TSU:STO 600 ns, TSU:DAT 100 ns, TSU:WP 600 ns, TAA 900 ns, TBUF
+/// 1300 ns and TWC 5 ms.
 #[test]
 fn every_size_has_the_same_timing_at_2_5_v_and_above() {
     let ns = Time::from_ns;

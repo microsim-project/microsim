@@ -1,4 +1,4 @@
-//! Microchip's 24XX EEPROMs on I²C, from 1 Kbit to 512 Kbit.
+//! Microchip's 24XX EEPROMs on I²C, from 1 Kbit to 1024 Kbit.
 //!
 //! Each size, a [`Size`], is written from its own data sheet, which also
 //! covers the 24AA, 24LC and, for most sizes, 24FC parts of that size.
@@ -18,6 +18,7 @@
 //! | [`Size::Kbit128`]   | DS20001191V | 16 Kbyte  | 64 bytes  |
 //! | [`Size::Kbit256`]   | DS20001203W | 32 Kbyte  | 64 bytes  |
 //! | [`Size::Kbit512`]   | DS20001754R | 64 Kbyte  | 128 bytes |
+//! | [`Size::Kbit1024`]  | DS20001941M | 128 Kbyte | 128 bytes |
 //!
 //! The chip answers to a control byte of `1010`, three bits, and the R/W
 //! bit (section 5.0). A write sets the address counter and takes up to a
@@ -28,11 +29,16 @@
 //!
 //! The sizes differ in how they address the memory:
 //!
-//! - From 32 Kbit up, the three bits are compared with the levels of the
-//!   A2, A1 and A0 pins, and two address bytes follow. Packages without
-//!   some of the address pins have them at 0, so a board with such a
-//!   package ties those pins low. A read rolls over from the last address
-//!   to the first (section 8.3).
+//! - From 32 Kbit to 512 Kbit, the three bits are compared with the levels
+//!   of the A2, A1 and A0 pins, and two address bytes follow. Packages
+//!   without some of the address pins have them at 0, so a board with
+//!   such a package ties those pins low. A read rolls over from the last
+//!   address to the first (section 8.3).
+//! - The 24XX1025 takes the highest of the three bits as block select bit
+//!   B0, address bit 16, and compares the other two with A1 and A0. Two
+//!   address bytes follow. A2 must be tied high (section 2.2). A read rolls
+//!   over within each half of the memory, from 0FFFFh to 00000h and from
+//!   1FFFFh to 10000h (section 8.3).
 //! - Up to 16 Kbit, the A pins are not used, and one address byte follows.
 //!   Of the three bits, the 24XX04 takes the lowest, the 24XX08 the two
 //!   lowest and the 24XX16 all three as block select bits, the address
@@ -49,10 +55,16 @@
 //! - a write cut short by a START or STOP before both address bytes, or in
 //!   the middle of a data byte;
 //! - a write whose data is followed by a START rather than a STOP;
-//! - up to 16 Kbit, a read whose block select bits differ from the address
-//!   counter's. The data sheets give a current address read the address
-//!   counter, and show block select bits in its control byte, without
-//!   saying which wins.
+//! - a read whose block select bits differ from the address counter's.
+//!   The data sheets give a current address read the address counter, and
+//!   show block select bits in its control byte, without saying which
+//!   wins;
+//! - a 24XX1025 whose A2 is not high when it takes a control byte, where
+//!   section 2.2 has its "operation will be undefined";
+//! - during a 24XX1025's write cycle, a control byte for it other than the
+//!   one that started the cycle. Section 6.1 has the chip not acknowledge
+//!   "as long as the control byte being polled matches", and section 7.0
+//!   says "Care must be taken".
 //!
 //! Up to 16 Kbit, the data sheets do not say what a read sends after the
 //! last address. The chip drives such bytes to a level nobody knows, which
@@ -108,6 +120,8 @@ pub enum Size {
     Kbit256,
     /// The 24AA512, 24LC512 and 24FC512.
     Kbit512,
+    /// The 24AA1025, 24LC1025 and 24FC1025.
+    Kbit1024,
 }
 
 impl Size {
@@ -124,6 +138,7 @@ impl Size {
             Size::Kbit128 => 16 * 1024,
             Size::Kbit256 => 32 * 1024,
             Size::Kbit512 => 64 * 1024,
+            Size::Kbit1024 => 128 * 1024,
         }
     }
 
@@ -134,25 +149,46 @@ impl Size {
             Size::Kbit4 | Size::Kbit8 | Size::Kbit16 => 16,
             Size::Kbit32 | Size::Kbit64 => 32,
             Size::Kbit128 | Size::Kbit256 => 64,
-            Size::Kbit512 => 128,
+            Size::Kbit512 | Size::Kbit1024 => 128,
         }
     }
 
-    /// Whether the chip has two address bytes and compares the three bits
-    /// of the control byte with its A pins, rather than one address byte
-    /// and block select bits (section 5.0).
+    /// Whether the chip has two address bytes rather than one (section
+    /// 5.0).
     const fn two_address_bytes(self) -> bool {
         !matches!(self, Size::Kbit1 | Size::Kbit2 | Size::Kbit4 | Size::Kbit8 | Size::Kbit16)
     }
 
-    /// How many of the control byte's three bits, from the lowest, select
-    /// the block (section 5.0).
-    const fn block_bits(self) -> u32 {
+    /// Which of the control byte's three bits are compared with the A2, A1
+    /// and A0 pins (section 5.0).
+    const fn chip_select_bits(self) -> u8 {
         match self {
-            Size::Kbit4 => 1,
-            Size::Kbit8 => 2,
-            Size::Kbit16 => 3,
+            Size::Kbit1 | Size::Kbit2 | Size::Kbit4 | Size::Kbit8 | Size::Kbit16 => 0,
+            Size::Kbit1024 => 0b011,
+            _ => 0b111,
+        }
+    }
+
+    /// Which of the control byte's three bits select the block, the
+    /// address bits above the address bytes (section 5.0).
+    const fn block_bits(self) -> u8 {
+        match self {
+            Size::Kbit4 => 0b001,
+            Size::Kbit8 => 0b011,
+            Size::Kbit16 => 0b111,
+            Size::Kbit1024 => 0b100,
             _ => 0,
+        }
+    }
+
+    /// The span within which a sequential read rolls over, or `None` where
+    /// the data sheet does not say what follows the last address (section
+    /// 8.3).
+    const fn read_span(self) -> Option<usize> {
+        match self {
+            Size::Kbit1 | Size::Kbit2 | Size::Kbit4 | Size::Kbit8 | Size::Kbit16 => None,
+            Size::Kbit1024 => Some(64 * 1024),
+            _ => Some(self.bytes()),
         }
     }
 }
@@ -183,7 +219,8 @@ impl Timing {
     /// The 24AA and 24LC parts from 32 Kbit up at VCC = 2.5 V to 5.5 V,
     /// where SCL runs at up to 400 kHz.
     ///
-    /// The data sheets of these sizes give the same values.
+    /// The data sheets of these sizes give the same values, except for the
+    /// 24LC1025 at extended temperatures, which holds them from 4.5 V.
     pub const VCC_2V5: Timing = Timing {
         bus: i2c::Timing {
             output_valid: Time::from_ns(900),
@@ -262,7 +299,9 @@ pub fn add(sim: &mut Sim, pins: Pins, size: Size, timing: Timing, memory: Vec<u8
         page_mask: size.page() - 1,
         memory: memory.clone(),
         counter: None,
+        control: 0,
         busy_until: Time::ZERO,
+        busy_control: 0,
     };
     sim.spawn(move |cx| async move {
         loop {
@@ -293,8 +332,12 @@ struct Chip {
     /// The address counter, if anything has set it (section 8.1). Past the
     /// last address, up to 16 Kbit, it is the size of the memory.
     counter: Option<usize>,
+    /// The control byte of the transfer in progress.
+    control: u8,
     /// The end of the write cycle in progress, or of the last one.
     busy_until: Time,
+    /// The control byte of the write that started the last write cycle.
+    busy_control: u8,
 }
 
 impl Chip {
@@ -304,42 +347,64 @@ impl Chip {
         let Ok(control) = self.bus.receive().await else {
             return Ok(());
         };
-        // Section 5.0, and the note in section 4.5: the chip does not
-        // acknowledge during a write cycle.
-        if !self.selected_by(control) || self.cx.now() < self.busy_until {
+        if control >> 4 == 0b1010
+            && self.size == Size::Kbit1024
+            && self.address_pins[2].sample() != Some(true)
+        {
+            return Err("what a 24XX1025 does with A2 not tied high");
+        }
+        if !self.selected_by(control) {
+            return Ok(());
+        }
+        // Sections 6.1 and 7.0, and the note in section 4.5: the chip does
+        // not acknowledge during a write cycle.
+        if self.cx.now() < self.busy_until {
+            if self.size == Size::Kbit1024 && control != self.busy_control {
+                return Err("what a 24XX1025 does with another control byte in a write cycle");
+            }
             return Ok(());
         }
         if self.bus.respond(true).await.is_err() {
             return Ok(());
         }
-        let block = usize::from(control >> 1) & ((1 << self.size.block_bits()) - 1);
+        self.control = control;
+        let mask = self.size.block_bits();
+        let block = if mask == 0 { 0 } else { (control >> 1 & mask) >> mask.trailing_zeros() };
+        let block = usize::from(block);
         if control & 1 == 1 { self.read(block).await } else { self.write(block).await }
     }
 
     /// Whether a control byte is for this chip: the control code `1010`,
-    /// then, from 32 Kbit up, the levels of A2, A1 and A0.
+    /// then the levels of those of A2, A1 and A0 that are compared.
     fn selected_by(&self, control: u8) -> bool {
-        if !self.size.two_address_bytes() {
-            return control >> 4 == 0b1010;
-        }
-        let [a0, a1, a2] = self.address_pins.map(|pin| u8::from(pin.is_high()));
-        control >> 4 == 0b1010 && control >> 1 & 0b111 == a2 << 2 | a1 << 1 | a0
+        let mask = self.size.chip_select_bits();
+        let pins = (0..3)
+            .filter(|bit| mask >> bit & 1 != 0)
+            .fold(0, |pins, bit| pins | u8::from(self.address_pins[bit].is_high()) << bit);
+        control >> 4 == 0b1010 && control >> 1 & mask == pins
     }
 
-    /// The address after `address` in a read: the first after the last
-    /// from 32 Kbit up, and past the end below.
+    /// How far the block select bits are shifted in an address.
+    fn block_shift(&self) -> u32 {
+        if self.size.two_address_bytes() { 16 } else { 8 }
+    }
+
+    /// The address after `address` in a read: within the span the read
+    /// rolls over in, or past the end where it does not.
     fn next(&self, address: usize) -> usize {
-        let bytes = self.size.bytes();
-        if self.size.two_address_bytes() { (address + 1) % bytes } else { (address + 1).min(bytes) }
+        match self.size.read_span() {
+            Some(span) => address & !(span - 1) | (address + 1) & (span - 1),
+            None => (address + 1).min(self.size.bytes()),
+        }
     }
 
     /// A read, from the address counter (sections 8.1 and 8.3), with the
     /// block select bits of its control byte.
     async fn read(&mut self, block: usize) -> Result<(), &'static str> {
         if let Some(address) = self.counter
+            && self.size.block_bits() != 0
             && address < self.size.bytes()
-            && address >> 8 != block
-            && self.size.block_bits() > 0
+            && address >> self.block_shift() != block
         {
             return Err("what a 24XX EEPROM reads with block select bits other than its counter's");
         }
@@ -390,12 +455,13 @@ impl Chip {
             Err(_) => return Err(CUT_SHORT),
         };
         self.bus.respond(true).await.map_err(|_| CUT_SHORT)?;
-        let mut address = block << 8 | usize::from(first);
+        let mut address = usize::from(first);
         if self.size.two_address_bytes() {
             let low = self.bus.receive().await.map_err(|_| CUT_SHORT)?;
             self.bus.respond(true).await.map_err(|_| CUT_SHORT)?;
-            address = usize::from(first) << 8 | usize::from(low);
+            address = address << 8 | usize::from(low);
         }
+        address |= block << self.block_shift();
         let mut counter = address & self.address_mask;
         self.counter = Some(counter);
         let mut page = Vec::new();
@@ -454,6 +520,7 @@ impl Chip {
             }
         });
         self.busy_until = now + self.timing.write_cycle;
+        self.busy_control = self.control;
     }
 }
 
