@@ -1,0 +1,508 @@
+//! Tests cite NXP's PCF8574/PCF8574A data sheet, PCF8574_PCF8574A rev 5.
+
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Sim, Stop, Task, Time};
+use microsim_core::{Fault, FindingKind};
+
+use super::{Pins, Timing, Variant, add};
+use crate::i2c;
+use crate::i2c::testing::Controller;
+
+const fn us(us: u64) -> Time {
+    Time::from_us(us)
+}
+
+/// A quarter of the period of SCL: 50 kHz, within the limits of table 10.
+const QUARTER: Time = us(5);
+
+/// The controller's address bytes for a PCF8574 with A2 to A0 low:
+/// `0100 000` (table 4).
+const WRITE: u8 = 0x40;
+const READ: u8 = 0x41;
+
+struct Bench {
+    controller: Controller,
+    pins: Pins,
+    /// The bench's drivers on P0 to P7, not driving.
+    p: [DriverId; 8],
+    /// The bench's drivers on A0 to A2, driving them low.
+    address: [DriverId; 3],
+}
+
+/// One PCF8574 or PCF8574A, with A2 to A0 low, a pull-up on INT and
+/// nothing on its P pins.
+fn bench_of(sim: &mut Sim, variant: Variant) -> Bench {
+    let mut net = |name: String| sim.add_net(&name);
+    let pins = Pins {
+        a0: net("A0".into()),
+        a1: net("A1".into()),
+        a2: net("A2".into()),
+        scl: net("SCL".into()),
+        sda: net("SDA".into()),
+        int: net("INT".into()),
+        p: std::array::from_fn(|bit| net(format!("P{bit}"))),
+    };
+    add(sim, variant, pins, Timing::MAX);
+    let mut controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
+    controller.quarter = QUARTER;
+    let mut driver = |net, drive| {
+        let driver = sim.add_driver(net);
+        sim.drive(driver, drive);
+        driver
+    };
+    driver(pins.int, Drive::PullUp);
+    let address = [pins.a0, pins.a1, pins.a2].map(|net| driver(net, Drive::Low));
+    let p = pins.p.map(|net| sim.add_driver(net));
+    Bench { controller, pins, p, address }
+}
+
+fn bench(sim: &mut Sim) -> Bench {
+    bench_of(sim, Variant::Pcf8574)
+}
+
+/// Send a byte that the chip acknowledges. Returns when SCL rose in its
+/// acknowledge clock: a quarter into the ninth of its clocks of four
+/// quarters.
+async fn send(controller: Controller, byte: u8) -> Time {
+    let rise = controller.cx.now() + QUARTER * 33;
+    assert!(controller.send(byte).await, "the chip acknowledges {byte:#04x}");
+    rise
+}
+
+/// Write `data` to the port (section 8.2). Returns when SCL rose in each
+/// acknowledge, the address's first.
+async fn write(controller: Controller, data: &[u8]) -> Vec<Time> {
+    controller.start().await;
+    let mut rises = Vec::new();
+    for &byte in [WRITE].iter().chain(data) {
+        rises.push(send(controller, byte).await);
+    }
+    controller.stop().await;
+    rises
+}
+
+/// Read `count` bytes from the port (section 8.3). Returns them, and when
+/// SCL rose in the acknowledge of the address.
+async fn read(controller: Controller, count: usize) -> (Vec<u8>, Time) {
+    controller.start().await;
+    let rise = send(controller, READ).await;
+    (controller.receive_all(count).await, rise)
+}
+
+/// Run the simulation until the bench is done and return its result.
+fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
+    assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
+    sim.take_result(task).expect("the bench is done")
+}
+
+/// The changes of a net after time zero.
+fn changes(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
+    sim.nets().history(net).iter().copied().filter(|&(time, _)| time > Time::ZERO).collect()
+}
+
+/// Tables 4 and 5: the PCF8574 answers to `0100` and the levels of A2, A1
+/// and A0, and the PCF8574A to `0111` and the same.
+#[test]
+fn each_variant_answers_to_its_own_addresses() {
+    for (variant, fixed) in [(Variant::Pcf8574, 0x20), (Variant::Pcf8574A, 0x38)] {
+        for pins in 0..8u8 {
+            let mut sim = Sim::new();
+            let bench = bench_of(&mut sim, variant);
+            for (bit, driver) in bench.address.into_iter().enumerate() {
+                let high = pins >> bit & 1 != 0;
+                sim.drive(driver, if high { Drive::High } else { Drive::Low });
+            }
+            let controller = bench.controller;
+            let task = sim.spawn(move |_| async move {
+                let mut answered = Vec::new();
+                for address in 0..0x80u8 {
+                    controller.start().await;
+                    if controller.send(address << 1).await {
+                        answered.push(address);
+                    }
+                    controller.stop().await;
+                }
+                answered
+            });
+            assert_eq!(sim.run_until(Time::from_ms(30)), Ok(Stop::Deadline));
+            let answered = sim.take_result(&task).expect("the bench is done");
+            assert_eq!(answered, [fixed | pins], "{variant:?} with {pins:03b}");
+        }
+    }
+}
+
+/// Section 7.1: the address pins have no pull-ups, "so they must be
+/// externally held HIGH or LOW". One that floats is a finding, and as
+/// nobody knows whether the chip answers then, the run stops.
+#[test]
+fn a_floating_address_pin_is_a_finding() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.address[2], Drive::HighZ);
+    sim.allow(FindingKind::FloatingInput);
+    let controller = bench.controller;
+    sim.spawn(move |_| write(controller, &[0x00]));
+    let undefined = Fault::Undefined {
+        what: "whether a PCF8574 answers with an address pin that is not a plain 0 or 1",
+    };
+    assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
+    let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
+    assert_eq!(found, [(FindingKind::FloatingInput, "PCF8574 A2")]);
+}
+
+/// Section 8.4 and table 9 note 1: at power-on every pin is an input,
+/// held high by a weak current source that an external low overcomes.
+#[test]
+fn every_pin_is_pulled_weakly_high_at_power_on() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.p[5], Drive::Low);
+    assert_eq!(sim.run_until(us(1)), Ok(Stop::Deadline));
+    let levels = bench.pins.p.map(|net| sim.nets().level(net));
+    let mut expected = [Level::High; 8];
+    expected[5] = Level::Low;
+    assert_eq!(levels, expected);
+}
+
+/// Section 8.2 and figure 8: the port takes each byte written at the
+/// write pulse, the rising edge of its acknowledge clock. A 0 pulls a pin
+/// low and a 1 leaves it to the weak pull-up. Table 10: within tv(Q),
+/// 4 µs.
+#[test]
+fn each_byte_written_sets_the_pins_tv_q_after_its_acknowledge() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| write(controller, &[0b1010_0011, 0b1010_0111]));
+    let rises = finish(&mut sim, &task);
+    let p = |bit: usize| changes(&sim, bench.pins.p[bit]);
+    assert_eq!(p(2), [(rises[1] + us(4), Level::Low), (rises[2] + us(4), Level::High)]);
+    assert_eq!(p(4), [(rises[1] + us(4), Level::Low)]);
+    assert_eq!(p(1), []);
+}
+
+/// Section 8.1: a pin written 1 is held high only by the weak pull-up, so
+/// that something else can pull it low. The accelerator only speeds up
+/// its rising edge.
+#[test]
+fn a_pin_written_1_can_be_pulled_low_from_outside() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.p[0], Drive::Low);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| async move {
+        write(controller, &[0xFF]).await;
+        read(controller, 1).await.0
+    });
+    assert_eq!(finish(&mut sim, &task), [0xFE]);
+}
+
+/// Section 8.3: a read gives "the actual state of the pin". A pin
+/// written 0 reads 0, though something outside pulls it up: a pin used
+/// as an input must be written 1 first (section 8.2).
+#[test]
+fn a_pin_written_0_reads_0() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.p[3], Drive::PullUp);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| async move {
+        write(controller, &[0xF7]).await;
+        read(controller, 1).await.0
+    });
+    assert_eq!(finish(&mut sim, &task), [0xF7]);
+}
+
+/// Section 8.3 and figure 9: the read pulse in the acknowledge of the
+/// address, and in each acknowledge from the controller, takes the levels
+/// that the next byte sends.
+#[test]
+fn each_byte_read_gives_the_levels_at_the_acknowledge_before_it() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    let (controller, p) = (bench.controller, bench.p);
+    let task = sim.spawn(move |cx| async move {
+        controller.start().await;
+        assert!(controller.send(READ).await);
+        cx.drive(p[0], Drive::Low);
+        let first = controller.receive(true).await;
+        cx.drive(p[1], Drive::Low);
+        let second = controller.receive(false).await;
+        controller.stop().await;
+        [first, second]
+    });
+    assert_eq!(finish(&mut sim, &task), [0xFF, 0xFE]);
+}
+
+/// Figure 9 and table 10: the pins must hold their levels for th(D),
+/// 4 µs, after a read pulse. A change sooner is lost.
+#[test]
+fn a_pin_changing_within_th_d_of_a_read_pulse_is_a_finding() {
+    for (after, finding) in [(us(3), true), (us(4), false)] {
+        let mut sim = Sim::new();
+        let bench = bench(&mut sim);
+        let (controller, p) = (bench.controller, bench.p);
+        sim.spawn(move |cx| async move {
+            controller.start().await;
+            for bit in (0..8).rev() {
+                controller.clock(READ >> bit & 1 != 0).await;
+            }
+            // The acknowledge clock rises a quarter into it.
+            controller.sda(true);
+            controller.wait().await;
+            controller.scl(true);
+            cx.delay(after).await;
+            cx.drive(p[6], Drive::Low);
+        });
+        let result = sim.run_until(Time::from_ms(1));
+        if finding {
+            let Err(Fault::Finding { kind, by, .. }) = result else { panic!("no finding") };
+            assert_eq!(
+                (kind, by),
+                (FindingKind::HoldTime, "PCF8574 th(D), read pulse to P changing")
+            );
+        } else {
+            assert_eq!(result, Ok(Stop::Deadline));
+        }
+    }
+}
+
+/// Section 8.5: "At power-on reset all ports are in Input mode and the
+/// initial state of the ports is HIGH, therefore, for any port pin that
+/// is pulled LOW or driven LOW by external source, the interrupt output
+/// will be active".
+#[test]
+fn int_is_active_from_power_on_while_a_pin_is_held_low() {
+    for (drive, level) in [(Drive::Low, Level::Low), (Drive::HighZ, Level::High)] {
+        let mut sim = Sim::new();
+        let bench = bench(&mut sim);
+        sim.drive(bench.p[2], drive);
+        assert_eq!(sim.run_until(us(1)), Ok(Stop::Deadline));
+        assert_eq!(sim.nets().level(bench.pins.int), level);
+    }
+}
+
+/// Section 8.5: an edge on a pin makes INT active, and it resets when
+/// "data on the port is changed to the original setting". Table 10: INT
+/// is valid within tv(INT), 4 µs.
+#[test]
+fn int_follows_a_pin_away_from_its_last_read_level_and_back() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.schedule_drive(bench.p[7], Drive::Low, us(100));
+    sim.schedule_drive(bench.p[7], Drive::HighZ, us(200));
+    assert_eq!(sim.run_until(us(300)), Ok(Stop::Deadline));
+    assert_eq!(changes(&sim, bench.pins.int), [(us(104), Level::Low), (us(204), Level::High)]);
+}
+
+/// Section 8.5: "The interrupt is reset (HIGH) in the Read mode on the
+/// rising edge of the read from port pulse", in the acknowledge of the
+/// address (figure 9). Table 10: within trst(INT), 4 µs.
+#[test]
+fn a_read_resets_int_trst_int_after_its_address_is_acknowledged() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.p[0], Drive::Low);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| read(controller, 1));
+    let (bytes, rise) = finish(&mut sim, &task);
+    assert_eq!(bytes, [0xFE]);
+    assert_eq!(changes(&sim, bench.pins.int), [(rise + us(4), Level::High)]);
+}
+
+/// Section 8.5: a write resets INT, always by the end of its write pulse.
+/// The pins it changes then raise INT again, as "any rising or falling
+/// edge of the port inputs" does.
+#[test]
+fn a_write_resets_int_and_the_pins_it_changes_raise_it_again() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    let controller = bench.controller;
+    let task = sim.spawn(move |cx| async move {
+        let mut rises = write(controller, &[0xFF]).await;
+        cx.delay(us(100)).await;
+        rises.extend(write(controller, &[0xFE]).await);
+        rises
+    });
+    sim.schedule_drive(bench.p[4], Drive::Low, us(1));
+    let rises = finish(&mut sim, &task);
+    // The first write's address leaves INT unknown, its byte resets it.
+    // The second write's byte pulls P0 low.
+    assert_eq!(
+        changes(&sim, bench.pins.int),
+        [
+            (us(5), Level::Low),
+            (rises[0] + us(4), Level::Unknown),
+            (rises[1] + us(4), Level::High),
+            (rises[3] + us(8), Level::Low),
+        ]
+    );
+}
+
+/// Section 8.5: a write "may" reset INT at the acknowledge of its
+/// address. Nobody says whether it does, so an active INT is then a level
+/// nobody knows until a read or a write to the port decides it.
+#[test]
+fn a_write_of_only_an_address_leaves_an_active_int_unknown() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.p[4], Drive::Low);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| async move {
+        let written = write(controller, &[]).await;
+        (written[0], read(controller, 1).await)
+    });
+    let (written, (bytes, read)) = finish(&mut sim, &task);
+    assert_eq!(bytes, [0xEF]);
+    assert_eq!(
+        changes(&sim, bench.pins.int),
+        [(written + us(4), Level::Unknown), (read + us(4), Level::High)]
+    );
+}
+
+/// A write of only an address leaves an inactive INT inactive: a reset
+/// changes nothing then.
+#[test]
+fn a_write_of_only_an_address_leaves_an_inactive_int_alone() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| write(controller, &[]));
+    finish(&mut sim, &task);
+    assert_eq!(changes(&sim, bench.pins.int), []);
+}
+
+/// Figure 9: a transfer that a STOP cuts short leaves the port as "data
+/// present at the last acknowledge phase".
+#[test]
+fn a_byte_cut_short_by_a_stop_leaves_the_pins_alone() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| async move {
+        controller.start().await;
+        assert!(controller.send(WRITE).await);
+        assert!(controller.send(0x0F).await);
+        for _ in 0..4 {
+            controller.clock(false).await;
+        }
+        controller.stop().await;
+    });
+    finish(&mut sim, &task);
+    let levels = bench.pins.p.map(|net| sim.nets().level(net));
+    let expected: [Level; 8] =
+        std::array::from_fn(|bit| if bit < 4 { Level::High } else { Level::Low });
+    assert_eq!(levels, expected);
+}
+
+/// Table 10: a START is held at least tHD;STA, 4 µs, as Standard-mode
+/// asks. The chip runs at up to 100 kHz.
+#[test]
+fn a_start_held_under_4_us_is_a_finding() {
+    let mut sim = Sim::new();
+    let mut controller = bench(&mut sim).controller;
+    controller.quarter = Time::from_ns(3900);
+    sim.spawn(move |_| write(controller, &[0x00]));
+    let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(1)) else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::SetupTime, "PCF8574 tHD;STA, START to SCL falling"));
+}
+
+/// Section 8.3: a read sends the levels on the pins. One that nobody
+/// knows is a finding, and goes out as a level nobody knows.
+#[test]
+fn reading_a_pin_at_an_unknown_level_is_a_finding() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.p[1], Drive::Unknown);
+    sim.allow(FindingKind::UnknownInput);
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| async move {
+        controller.start().await;
+        send(controller, READ).await;
+        let levels = controller.receive_levels(false).await;
+        controller.stop().await;
+        levels
+    });
+    let mut expected = [Level::High; 8];
+    expected[6] = Level::Unknown;
+    assert_eq!(finish(&mut sim, &task), expected);
+    let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
+    assert_eq!(found, [(FindingKind::UnknownInput, "PCF8574 P1")]);
+}
+
+/// Section 8.5: INT is active while a pin differs from what the last read
+/// took. A pin that nobody knows leaves that unknown, unless another pin
+/// certainly differs.
+#[test]
+fn a_pin_at_an_unknown_level_leaves_int_unknown_unless_another_decides_it() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.schedule_drive(bench.p[1], Drive::Unknown, us(100));
+    sim.schedule_drive(bench.p[2], Drive::Low, us(200));
+    sim.schedule_drive(bench.p[2], Drive::HighZ, us(300));
+    assert_eq!(sim.run_until(us(400)), Ok(Stop::Deadline));
+    assert_eq!(
+        changes(&sim, bench.pins.int),
+        [(us(104), Level::Unknown), (us(204), Level::Low), (us(304), Level::Unknown)]
+    );
+}
+
+/// The same holds for a pin whose level a read took as unknown: after it
+/// settles, INT stays unknown until a later read takes a plain level.
+#[test]
+fn a_pin_read_at_an_unknown_level_leaves_int_unknown() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    sim.drive(bench.p[1], Drive::Unknown);
+    sim.allow(FindingKind::UnknownInput);
+    let (controller, p) = (bench.controller, bench.p);
+    let task = sim.spawn(move |cx| async move {
+        controller.start().await;
+        send(controller, READ).await;
+        controller.receive_levels(false).await;
+        controller.stop().await;
+        cx.drive(p[1], Drive::HighZ);
+    });
+    finish(&mut sim, &task);
+    assert_eq!(changes(&sim, bench.pins.int), []);
+    assert_eq!(sim.nets().level(bench.pins.int), Level::Unknown);
+}
+
+/// Figure 9: the controller's acknowledge takes a read pulse, its
+/// not-acknowledge of the last byte does not. So a pin that changes in
+/// the last byte keeps INT active.
+#[test]
+fn the_not_acknowledge_of_the_last_byte_takes_no_read_pulse() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    let (controller, p) = (bench.controller, bench.p);
+    let task = sim.spawn(move |cx| async move {
+        controller.start().await;
+        send(controller, READ).await;
+        controller.wait().await;
+        cx.drive(p[3], Drive::Low);
+        controller.receive(false).await;
+        controller.stop().await;
+    });
+    finish(&mut sim, &task);
+    assert_eq!(sim.nets().level(bench.pins.int), Level::Low);
+}
+
+/// Section 8.1: a pin written 0 is held low by a strong transistor, and
+/// driving it high from outside "could potentially damage the part".
+#[test]
+fn driving_a_pin_written_0_high_is_a_short_circuit() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim);
+    let (controller, p) = (bench.controller, bench.p);
+    sim.spawn(move |cx| async move {
+        write(controller, &[0xFE]).await;
+        cx.drive(p[0], Drive::High);
+    });
+    let Err(Fault::ShortCircuit { net, .. }) = sim.run_until(Time::from_ms(1)) else {
+        panic!("no short circuit");
+    };
+    assert_eq!(net, "P0");
+}

@@ -125,6 +125,41 @@ fn a_target_sends_msb_first_and_learns_whether_the_controller_acknowledged() {
     assert_eq!(finish(&mut sim, &controller, &target), ([0x3C, 0x81], [Ok(true), Ok(false)]));
 }
 
+/// A part can act at the rising edge of an acknowledge clock: when the
+/// receiver's acknowledge is taken, by the definition of section 3.1.6.
+/// The acknowledge it gives holds through the clock's high period.
+#[test]
+fn an_acknowledge_clock_can_be_split_at_its_rising_edge() {
+    let mut sim = Sim::new();
+    let (controller, mut target) = bus(&mut sim);
+    let target = sim.spawn(move |cx| async move {
+        target.start().await;
+        target.receive().await.unwrap();
+        target.acknowledge(true).await.unwrap();
+        let given = cx.now();
+        target.end_ninth_clock().await.unwrap();
+        target.transmit(0xA5, 0).await.unwrap();
+        let taken = (target.acknowledgement().await, cx.now());
+        target.end_ninth_clock().await.unwrap();
+        (given, taken)
+    });
+    let controller = sim.spawn(move |cx| async move {
+        controller.start().await;
+        // The ninth clock rises a quarter into it, 8 clocks of 4 quarters on.
+        let ninth_rise = |byte_began: Time| byte_began + QUARTER * 33;
+        let address = ninth_rise(cx.now());
+        let acknowledged = controller.send(0x42).await;
+        let data = ninth_rise(cx.now());
+        let byte = controller.receive(true).await;
+        controller.stop().await;
+        (acknowledged, byte, address, data)
+    });
+    let ((acknowledged, byte, address, data), (given, taken)) =
+        finish(&mut sim, &controller, &target);
+    assert_eq!((acknowledged, byte), (true, 0xA5));
+    assert_eq!((given, taken), (address, (Ok(true), data)));
+}
+
 /// Section 3.1.4: a repeated START is "functionally identical" to a
 /// START. One where the next byte would begin ends that byte before any of
 /// its clocks, and is the START of a new transfer.

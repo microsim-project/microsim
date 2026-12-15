@@ -14,8 +14,10 @@
 //! [`Target`] follows the bus and checks its timing. A part's task awaits
 //! its methods: [`Target::start`] for a transfer to begin, then
 //! [`Target::receive`], [`Target::respond`] and [`Target::send`] for its
-//! bytes. A START or STOP that comes in the middle of one ends it with
-//! [`Interrupted`].
+//! bytes. A part that acts at the rising edge of an acknowledge clock
+//! splits that clock with [`Target::acknowledge`] or
+//! [`Target::acknowledgement`], then [`Target::end_ninth_clock`]. A START
+//! or STOP that comes in the middle of one ends it with [`Interrupted`].
 //!
 //! # Timing
 //!
@@ -249,7 +251,27 @@ impl Target {
     /// Acknowledge the byte just received, by pulling SDA low through its
     /// ninth clock, or not. Returns when SCL falls at the end of it.
     pub async fn respond(&mut self, acknowledge: bool) -> Result<(), Interrupted> {
-        let result = self.respond_bit(acknowledge).await;
+        self.acknowledge(acknowledge).await?;
+        self.end_ninth_clock().await
+    }
+
+    /// Acknowledge the byte just received, or not, as [`Target::respond`]
+    /// does, but return at the rising edge of the ninth clock.
+    ///
+    /// A part that acts as the controller takes the acknowledge does so
+    /// then. [`Target::end_ninth_clock`] finishes the clock.
+    pub async fn acknowledge(&mut self, acknowledge: bool) -> Result<(), Interrupted> {
+        let result = self.acknowledge_until_rise(acknowledge).await;
+        if result.is_err() {
+            self.out.release();
+        }
+        result
+    }
+
+    /// Wait for SCL to fall at the end of the ninth clock, and let go of
+    /// SDA.
+    pub async fn end_ninth_clock(&mut self) -> Result<(), Interrupted> {
+        let result = self.fell().await;
         self.out.release();
         result
     }
@@ -277,18 +299,24 @@ impl Target {
     /// Whether the controller acknowledged the byte just transmitted.
     /// Returns when SCL falls at the end of the ninth clock.
     pub async fn acknowledged(&mut self) -> Result<bool, Interrupted> {
-        let acknowledged = !self.bit_in().await?;
+        let acknowledged = self.acknowledgement().await?;
         self.fell().await?;
         Ok(acknowledged)
     }
 
-    async fn respond_bit(&mut self, acknowledge: bool) -> Result<(), Interrupted> {
+    /// Whether the controller acknowledges the byte just transmitted, as
+    /// [`Target::acknowledged`] says, but returned at the rising edge of
+    /// the ninth clock. [`Target::end_ninth_clock`] finishes the clock.
+    pub async fn acknowledgement(&mut self) -> Result<bool, Interrupted> {
+        Ok(!self.bit_in().await?)
+    }
+
+    async fn acknowledge_until_rise(&mut self, acknowledge: bool) -> Result<(), Interrupted> {
         self.fell().await?;
         if acknowledge {
             self.out.drive(Drive::Low);
         }
-        self.rose().await?;
-        self.fell().await
+        self.rose().await
     }
 
     async fn send_bits(&mut self, byte: u8, unknown: u8) -> Result<(), Interrupted> {
