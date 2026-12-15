@@ -1,7 +1,9 @@
 # Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
 # From EXTI. Nothing is checked.
 
-interrupts = ["PVM", "EXTI0_1", "EXTI2_3", "EXTI4_15"]
+# RM0490 rev 6 table 56 also gives PVM, the VDDIO2 monitor, which only chips
+# with VDDIO2 have.
+interrupts = ["EXTI0_1", "EXTI2_3", "EXTI4_15"]
 
 [register]
 RTSR1 = { offset = 0x00, reset = 0x0000_0000 }

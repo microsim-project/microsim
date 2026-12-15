@@ -1,7 +1,7 @@
 # Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
 # From SPI1. Nothing is checked.
 
-interrupts = ["SPI"]
+interrupts = ["global"]
 
 [register]
 CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }

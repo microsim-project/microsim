@@ -1,10 +1,16 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# Every rule has to be checked against the manual.
+# The STM32C0 series. RM0490 rev 6.
 
 spaces = ["main"]
 registers_in = "main"
 register_size = 32
-# The narrowest choice: the SVD does not say which accesses registers take.
+
+# Where the manual says nothing of the accesses a peripheral's registers take,
+# words only: the narrowest choice. A kind that the manual says more of gives
+# its own widths.
 widths = [32]
+
+# Interrupts as the "Position" column of the vector table counts them, table 56.
 interrupt_base = 0
+
+# GPIOx_* registers, x = A, B, C, D, F. Section 8.5.
 port = "GPIO{port}"

@@ -1,7 +1,9 @@
 # Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
 # From DMAMUX. Nothing is checked.
 
-interrupts = ["DMA1_Channel4_5"]
+# RM0490 rev 6 table 56: DMAMUX/DMA1_Channel4_5_6_7, shared with DMA1 on chips
+# with more than three channels.
+interrupts = ["global"]
 
 [register]
 C0CR = { offset = 0x00, reset = 0x0000_0000 }

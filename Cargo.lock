@@ -251,9 +251,11 @@ name = "microsim-stm32"
 version = "0.1.0"
 dependencies = [
  "microsim-arm",
+ "microsim-chipdesc",
  "microsim-core",
  "microsim-devices",
  "microsim-loader",
+ "microsim-svd",
 ]
 
 [[package]]

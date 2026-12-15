@@ -1,15 +1,19 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From GPIOA, GPIOB, GPIOC, GPIOD, GPIOF. Nothing is checked.
+# The GPIO port of the STM32C0 series. RM0490 rev 6 section 8.5. The reset
+# values are those of ports other than A, whose own are in the chip files.
+
+# Section 8.3: "accessed as 32-bit words, half-words or bytes".
+widths = [8, 16, 32]
 
 [register]
-MODER = { offset = 0x00, reset = 0xEBFF_FFFF }
-OTYPER = { offset = 0x04, reset = 0x0000_0000 }
-OSPEEDR = { offset = 0x08, reset = 0x0C00_0000 }
-PUPDR = { offset = 0x0C, reset = 0x2400_0000 }
-IDR = { offset = 0x10, reset = "0x0000_XXXX" }
-ODR = { offset = 0x14, reset = 0x0000_0000 }
-BSRR = { offset = 0x18, reset = 0x0000_0000 }
-LCKR = { offset = 0x1C, reset = 0x0000_0000 }
-AFRL = { offset = 0x20, reset = 0x0000_0000 }
-AFRH = { offset = 0x24, reset = 0x0000_0000 }
-BRR = { offset = 0x28, reset = 0x0000_0000 }
+MODER = { offset = 0x00, reset = 0xFFFF_FFFF, checked = true }   # 8.5.1
+OTYPER = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 8.5.2
+OSPEEDR = { offset = 0x08, reset = 0x0000_0000, checked = true } # 8.5.3
+PUPDR = { offset = 0x0C, reset = 0x0000_0000, checked = true }   # 8.5.4
+IDR = { offset = 0x10, reset = "0x0000_XXXX", checked = true }   # 8.5.5
+ODR = { offset = 0x14, reset = 0x0000_0000, checked = true }     # 8.5.6
+BSRR = { offset = 0x18, reset = 0x0000_0000, checked = true }    # 8.5.7
+# 8.5.8: "Only word access" for its write sequence.
+LCKR = { offset = 0x1C, reset = 0x0000_0000, widths = [32], checked = true }
+AFRL = { offset = 0x20, reset = 0x0000_0000, checked = true }                # 8.5.9
+AFRH = { offset = 0x24, reset = 0x0000_0000, checked = true }                # 8.5.10
+BRR = { offset = 0x28, reset = 0x0000_0000, checked = true }                 # 8.5.11

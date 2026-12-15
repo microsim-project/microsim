@@ -1,27 +1,38 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From RCC. Nothing is checked.
+# The reset and clock control of the STM32C0 series. RM0490 rev 6 section 6.4.
+# RCC_CRRCR (6.4.4) and RCC_CCIPR2 (6.4.21) are on the STM32C071 only, and are
+# left out until a chip has them.
 
+# Section 6.4: "Unless otherwise specified, the RCC registers support word,
+# half-word, and byte access".
+widths = [8, 16, 32]
+
+# Table 56: RCC/CRS, with the CRS only on chips that have one.
 interrupts = ["global"]
 
 [register]
-CR = { offset = 0x00, reset = 0x0000_0500 }
-ICSCR = { offset = 0x04, reset = "0x0000_40XX" }
-CFGR = { offset = 0x08, reset = 0x0000_0000 }
-CIER = { offset = 0x18, reset = 0x0000_0000 }
-CIFR = { offset = 0x1C, reset = 0x0000_0000 }
-CICR = { offset = 0x20, reset = 0x0000_0000 }
-IOPRSTR = { offset = 0x24, reset = 0x0000_0000 }
-AHBRSTR = { offset = 0x28, reset = 0x0000_0000 }
-APBRSTR1 = { offset = 0x2C, reset = 0x0000_0000 }
-APBRSTR2 = { offset = 0x30, reset = 0x0000_0000 }
-IOPENR = { offset = 0x34, reset = 0x0000_0000 }
-AHBENR = { offset = 0x38, reset = 0x0000_0100 }
-APBENR1 = { offset = 0x3C, reset = 0x0000_0000 }
-APBENR2 = { offset = 0x40, reset = 0x0000_0000 }
-IOPSMENR = { offset = 0x44, reset = 0x0000_003F }
-AHBSMENR = { offset = 0x48, reset = 0x0005_1303 }
-APBSMENR1 = { offset = 0x4C, reset = 0x18EF_7F36 }
-APBSMENR2 = { offset = 0x50, reset = 0x0017_D801 }
-CCIPR = { offset = 0x54, reset = 0x0000_0000 }
-CSR1 = { offset = 0x5C, reset = 0x0000_0000 }
-CSR2 = { offset = 0x60, reset = "0xXX00_0000" }
+# 6.4.1. The power-on reset value. Other resets keep HSEBYP. "This register
+# only supports word and half-word access."
+CR = { offset = 0x00, reset = 0x0000_1540, widths = [16, 32], checked = true }
+ICSCR = { offset = 0x04, reset = "0x0000_40XX", checked = true }               # 6.4.2
+CFGR = { offset = 0x08, reset = 0x0000_0000, checked = true }                  # 6.4.3
+CIER = { offset = 0x18, reset = 0x0000_0000, checked = true }                  # 6.4.5
+CIFR = { offset = 0x1C, reset = 0x0000_0000, checked = true }                  # 6.4.6
+CICR = { offset = 0x20, reset = 0x0000_0000, checked = true }                  # 6.4.7
+IOPRSTR = { offset = 0x24, reset = 0x0000_0000, checked = true }               # 6.4.8
+AHBRSTR = { offset = 0x28, reset = 0x0000_0000, checked = true }               # 6.4.9
+APBRSTR1 = { offset = 0x2C, reset = 0x0000_0000, checked = true }              # 6.4.10
+APBRSTR2 = { offset = 0x30, reset = 0x0000_0000, checked = true }              # 6.4.11
+IOPENR = { offset = 0x34, reset = 0x0000_0000, checked = true }                # 6.4.12
+AHBENR = { offset = 0x38, reset = 0x0000_0100, checked = true }                # 6.4.13
+APBENR1 = { offset = 0x3C, reset = 0x0000_0000, checked = true }               # 6.4.14
+APBENR2 = { offset = 0x40, reset = 0x0000_0000, checked = true }               # 6.4.15
+IOPSMENR = { offset = 0x44, reset = 0x0000_002F, checked = true }              # 6.4.16
+AHBSMENR = { offset = 0x48, reset = 0x0000_1301, checked = true }              # 6.4.17
+APBSMENR1 = { offset = 0x4C, reset = 0x186F_7C03, checked = true }             # 6.4.18
+APBSMENR2 = { offset = 0x50, reset = 0x0017_D801, checked = true }             # 6.4.19
+CCIPR = { offset = 0x54, reset = 0x0000_0000, checked = true }                 # 6.4.20
+# 6.4.22. Reset only by an RTC domain reset, which VDD power-on causes (6.1.3).
+CSR1 = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+# 6.4.23. Its reset flags are reset only at power-on, so after it they read as
+# whatever caused the reset.
+CSR2 = { offset = 0x60, reset = "0xXX00_0000", checked = true }

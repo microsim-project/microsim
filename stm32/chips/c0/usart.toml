@@ -1,22 +1,28 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From USART1, USART2. Nothing is checked.
+# The USART of the STM32C0 series. RM0490 rev 6 chapter 26.
+
+# Table 125: full and basic feature sets. Table 124 gives each instance's.
+variants = ["full", "basic"]
+
+# Section 26.8: "The peripheral registers have to be accessed by words".
+widths = [32]
 
 interrupts = ["global"]
 
 [register]
-# The SVD also gives the view USART_CR1_disabled,
-# which resets to 0x0000_0000.
-CR1 = { offset = 0x00, reset = 0x0000_0000 }
-CR2 = { offset = 0x04, reset = 0x0000_0000 }
-CR3 = { offset = 0x08, reset = 0x0000_0000 }
-BRR = { offset = 0x0C, reset = 0x0000_0000 }
-GTPR = { offset = 0x10, reset = 0x0000_0000 }
-RTOR = { offset = 0x14, reset = 0x0000_0000 }
-RQR = { offset = 0x18, reset = 0x0000_0000 }
-# The SVD also gives the view USART_ISR_disabled,
-# which resets to "0x0X80_00C0".
+# 26.8.1 with the FIFO on, 26.8.2 with it off.
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 26.8.3
+CR3 = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 26.8.4
+BRR = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 26.8.5
+GTPR = { offset = 0x10, reset = 0x0000_0000, checked = true } # 26.8.6
+RTOR = { offset = 0x14, reset = 0x0000_0000, checked = true } # 26.8.7
+RQR = { offset = 0x18, reset = 0x0000_0000, checked = true }  # 26.8.8
+# 26.8.9 gives 0x0X80_00C0 with the FIFO on, 26.8.10 gives 0x0000_00C0 with
+# it off, and the FIFO is off after reset. Which holds is left to hardware.
 ISR = { offset = 0x1C, reset = "0x0X80_00C0" }
-ICR = { offset = 0x20, reset = 0x0000_0000 }
-RDR = { offset = 0x24, reset = 0x0000_0000 }
-TDR = { offset = 0x28, reset = 0x0000_0000 }
-PRESC = { offset = 0x2C, reset = 0x0000_0000 }
+ICR = { offset = 0x20, reset = 0x0000_0000, checked = true } # 26.8.11
+RDR = { offset = 0x24, reset = 0x0000_0000, checked = true } # 26.8.12
+TDR = { offset = 0x28, reset = 0x0000_0000, checked = true } # 26.8.13
+# 26.8.14. Table 125 gives basic USARTs no prescaler, but not whether the
+# register is there. Left to hardware.
+PRESC = { offset = 0x2C, reset = 0x0000_0000, variants = ["full"] }
