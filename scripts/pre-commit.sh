@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
+# The checks of CI (.github/workflows/ci.yml), apart from the build with the
+# oldest supported Rust.
 set -euxo pipefail
 
 # assemble nothing: the tests must build from the cache, as in CI
 export MICROSIM_ASM=offline
 
-# check toml file formatting
+# check toml file formatting and syntax
 taplo fmt --check $(git ls-files '*.toml')
+taplo check $(git ls-files '*.toml')
 
 # check rust code formatting
-cargo fmt --check
+cargo fmt --all --check
 
-# check clippy warnings, in tests, benches and examples too
-cargo clippy --workspace --all-targets -- -Dwarnings
+# check clippy warnings, in tests, benches and examples too. Only the
+# microsim façade has features: turning them all on lints everything
+# through it.
+cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
 
 # check that the docs build without warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 
-# run unit tests
-cargo test
+# run the tests, and build the façade with no features
+cargo test --workspace --locked --no-fail-fast --all-features
+cargo check -p microsim --locked --no-default-features
 
 # check dependencies: advisories, licenses, bans and sources. Last, as
 # the advisories need the network.
-cargo deny check
+cargo deny check all

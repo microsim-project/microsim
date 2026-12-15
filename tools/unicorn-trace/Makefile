@@ -1,4 +1,4 @@
-# Builds the Unicorn reference tracer used by `cargo test -p microsim-arm -- --ignored`.
+# Builds the Unicorn reference tracer used by `cargo test -p microsim-arm -- --include-ignored`.
 #
 # UNICORN must point at a checkout of https://github.com/unicorn-engine/unicorn,
 # UNICORN_BUILD at its CMake build directory with the static library:

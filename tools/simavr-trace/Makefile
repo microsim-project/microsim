@@ -1,4 +1,4 @@
-# Builds the simavr reference tracer used by `cargo test -p microsim-avr -- --ignored`.
+# Builds the simavr reference tracer used by `cargo test -p microsim-avr -- --include-ignored`.
 #
 # SIMAVR must point at a built checkout of https://github.com/buserror/simavr
 # (run `make -C simavr` there first). The default assumes it sits next to

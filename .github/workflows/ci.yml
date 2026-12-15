@@ -1,6 +1,7 @@
 name: CI
 
-# Everything scripts/pre-commit.sh checks, and the oldest supported Rust.
+# What scripts/pre-commit.sh checks, and the build with the oldest supported
+# Rust.
 
 on:
   push:

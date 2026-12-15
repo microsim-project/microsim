@@ -4,7 +4,8 @@
 //! Unicorn does not count cycles, so these check instruction semantics only.
 //!
 //! These need the tracer in `tools/unicorn-trace` (see its Makefile), so
-//! they are ignored by default. Run them with `cargo test -- --ignored`.
+//! they are ignored by default. Run them with
+//! `cargo test --workspace --no-fail-fast -- --include-ignored`.
 
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};

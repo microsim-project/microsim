@@ -47,25 +47,18 @@
           microsim = pkgs.rustPlatform.buildRustPackage {
             pname = "microsim";
             inherit (cargo.workspace.package) version;
-            # Only what the workspace needs to build, so that changes to
-            # anything else do not rebuild it.
+            # Only the workspace and the files its tests share, so that
+            # changes to anything else do not rebuild it.
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./arm
-                ./cli
-                ./core
-                ./devices
-                ./examples
-                ./firmware
-                ./loader
-                ./logic
-                ./microchip
-                ./microsim
-                ./stm32
-              ];
+              fileset = lib.fileset.unions (
+                [
+                  ./Cargo.toml
+                  ./Cargo.lock
+                  ./firmware
+                ]
+                ++ map (member: ./. + "/${member}") cargo.workspace.members
+              );
             };
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [
@@ -89,7 +82,8 @@
           default = self.packages.${pkgs.stdenv.hostPlatform.system}.microsim;
 
           # The reference tracers of the differential tests, which are
-          # #[ignore]d: `cargo test -- --ignored`.
+          # #[ignore]d:
+          # `cargo test --workspace --no-fail-fast -- --include-ignored`.
           simavr-trace = pkgs.stdenv.mkDerivation {
             name = "simavr-trace";
             src = ./tools/simavr-trace;
