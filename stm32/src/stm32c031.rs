@@ -24,6 +24,8 @@ pub fn device() -> &'static Description {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use microsim_core::Fault;
+    use microsim_core::peripheral::Reset;
 
     /// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1 but no PB10,
     /// and no package has PC0.
@@ -51,5 +53,14 @@ mod tests {
     fn a_part_the_chip_does_not_have_is_refused() {
         let error = part("STM32C031F8P").unwrap_err();
         assert_eq!(error.message, "STM32C031 has no part STM32C031F8P");
+    }
+
+    /// The peripherals written by hand have not been taught to reset yet,
+    /// so a reset of the chip faults, naming the first.
+    #[test]
+    fn a_reset_faults_on_a_peripheral_that_cannot_reset() {
+        let mut mcu = Standalone::new(device()).unwrap();
+        let fault = Fault::UnmodelledIn { peripheral: "FLASH".into(), what: "its reset" };
+        assert_eq!(mcu.reset(Reset::External), Err(fault));
     }
 }

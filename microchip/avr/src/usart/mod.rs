@@ -213,6 +213,7 @@ async fn receive(cx: &Cx<Regs>) {
 }
 
 /// The registers and flags.
+#[derive(Clone)]
 pub struct Regs {
     txd: DriverId,
     rxen: DriverId,

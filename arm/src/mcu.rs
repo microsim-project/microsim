@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use microsim_core::Fault;
-use microsim_core::chip::{self, BuildError, Core, IoAccess, Machine, Request, Step};
+use microsim_core::chip::{self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step};
 use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
@@ -243,7 +243,7 @@ pub struct Builder {
     peripherals: Peripherals,
     map: AddressMap,
     pins: BTreeMap<String, NetId>,
-    shared: Box<dyn Any + Send>,
+    shared: SharedState,
 }
 
 impl Builder {
@@ -258,15 +258,16 @@ impl Builder {
             peripherals: Peripherals::new(),
             map: AddressMap::new(),
             pins: BTreeMap::new(),
-            shared: Box::new(()),
+            shared: SharedState::default(),
         }
     }
 
-    /// Have the peripherals share `state`. See [`BusCx::shared`].
+    /// Have the peripherals share `state`, which a reset puts back as it is
+    /// now. See [`BusCx::shared`].
     ///
     /// [`BusCx::shared`]: microsim_core::peripheral::BusCx::shared
-    pub fn shared(&mut self, state: impl Any + Send) -> &mut Self {
-        self.shared = Box::new(state);
+    pub fn shared(&mut self, state: impl Any + Send + Clone) -> &mut Self {
+        self.shared = SharedState::new(state);
         self
     }
 

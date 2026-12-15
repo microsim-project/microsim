@@ -121,6 +121,7 @@ struct Raised {
     last: u64,
 }
 
+#[derive(Clone)]
 pub struct Exint {
     pins: Pins,
     /// The nets of the pins, each once: INT0 and INT1 are also PCINT18

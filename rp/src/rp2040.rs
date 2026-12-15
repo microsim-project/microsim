@@ -96,7 +96,7 @@ fn has_atomic_aliases(kind: &str) -> bool {
 /// it.
 pub fn add_to(sim: &mut Sim, rom: &[u8]) -> Result<Id<Mcu>, BuildError> {
     let id = Mcu::add_to(sim, Rp2040 { rom: rom.to_vec() })?;
-    sim.get_mut(id).reset();
+    sim.get_mut(id).reset_core();
     Ok(id)
 }
 
@@ -104,7 +104,7 @@ pub fn add_to(sim: &mut Sim, rom: &[u8]) -> Result<Id<Mcu>, BuildError> {
 /// of reset.
 pub fn standalone(rom: &[u8]) -> Result<Standalone, BuildError> {
     let mut chip = Standalone::new(Rp2040 { rom: rom.to_vec() })?;
-    chip.reset();
+    chip.reset_core();
     Ok(chip)
 }
 

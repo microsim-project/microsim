@@ -657,7 +657,7 @@ impl Mega for Mcu {
 
     fn load_image(&mut self, image: &Image) -> Result<(), LoadError> {
         self.mem.load_image(image, &mut self.chip.io)?;
-        self.reset();
+        self.reset_core();
         Ok(())
     }
 }

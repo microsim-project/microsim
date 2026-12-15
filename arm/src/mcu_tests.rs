@@ -5,7 +5,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
@@ -73,10 +73,17 @@ impl MemoryMapped for Led {
 
 impl Peripheral for Led {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// Off, and the pin let go, as at power-on.
+    fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+        self.value = 0;
+        cx.drive(self.driver, Drive::HighZ);
+        Ok(())
+    }
 }
 
 /// Writing a frequency in hertz switches the chip's clock to it, as a
-/// clock controller does.
+/// clock controller does. The peripherals share how often it did.
 struct ClockControl;
 
 impl MemoryMapped for ClockControl {
@@ -86,17 +93,22 @@ impl MemoryMapped for ClockControl {
 
     fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         cx.set_frequency(cx.cycle, u64::from(value));
+        *cx.shared_mut::<u32>() += 1;
         Ok(())
     }
 }
 
 impl Peripheral for ClockControl {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        Ok(())
+    }
 }
 
 /// Writing 1 starts a count of 100 cycles, after which it requests IRQ 0
 /// until 0 is written.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct TimerRegs {
     start: bool,
     flag_at: Option<u64>,
@@ -148,6 +160,7 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
     builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
     builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
     builder.pin("LED", net);
+    builder.shared(0u32);
     let id = builder.add_to(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
@@ -506,4 +519,42 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             (us(2), Level::Low),
         ]
     );
+}
+
+/// A reset of the chip, at the cycle the core has reached, resets the core
+/// and every peripheral: the clock runs at its power-on frequency again,
+/// what the peripherals share is as it was built, the LED's pin is let go,
+/// and the timer forgets the count it had started. Time goes on.
+#[test]
+fn a_reset_resets_the_core_and_every_peripheral() {
+    const PROGRAM: &[u8] = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r3, [r2] // start the timer at edge 2
+            str r1, [r0] // switch to 4 MHz at edge 4
+            str r5, [r4] // LED on at edge 6
+            b .
+        "
+    );
+    let (mut mcu, led) = chip(PROGRAM);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (CLOCK, 4_000_000, TIMER, 1);
+    (mcu.cpu.r[4], mcu.cpu.r[5]) = (LED, 1);
+    for _ in 0..4 {
+        mcu.step().unwrap();
+    }
+    assert_eq!((mcu.chip.clock().hz(), *mcu.chip.shared::<u32>()), (4_000_000, 1));
+    assert_eq!(mcu.nets().level(led), Level::High);
+
+    let cycle = mcu.cycles();
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!((mcu.cycles(), mcu.cpu.pc), (cycle, label(PROGRAM, "main")));
+    assert_eq!((mcu.chip.clock().hz(), *mcu.chip.shared::<u32>()), (1_000_000, 0));
+    assert_eq!(mcu.nets().level(led), Level::Floating);
+
+    // Nothing is left to happen: the timer's flag does not go up.
+    mcu.load(&parse_elf(B_SELF, EM_ARM).unwrap()).unwrap();
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.read(TIMER, Size::Word), Ok(0));
 }

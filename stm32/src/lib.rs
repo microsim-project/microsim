@@ -30,7 +30,7 @@ use microsim_arm::mcu::{Builder, Describe};
 use microsim_chipdesc::{Chip, Core, Register};
 use microsim_core::Fault;
 use microsim_core::chip::{BuildError, NoSuchPin};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
 
@@ -614,6 +614,11 @@ impl MemoryMapped for Unmodelled {
 
 impl Peripheral for Unmodelled {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// It has no state to reset.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

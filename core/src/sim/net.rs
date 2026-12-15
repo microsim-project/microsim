@@ -286,6 +286,12 @@ impl Nets {
         self.nets[net.0 as usize].changes
     }
 
+    /// What a driver contributes to its net.
+    pub fn drive_of(&self, driver: DriverId) -> Drive {
+        let (net, index) = self.drivers[driver.0 as usize];
+        self.nets[net.0 as usize].drives[index]
+    }
+
     /// How many drivers are attached to the net, driving or not.
     pub fn driver_count(&self, net: NetId) -> usize {
         self.nets[net.0 as usize].drives.len()

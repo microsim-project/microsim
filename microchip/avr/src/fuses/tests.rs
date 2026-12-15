@@ -284,7 +284,7 @@ fn a_chip_with_bootrst_programmed_runs_the_boot_loader_after_every_reset() {
     mcu.load(&program).unwrap();
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[16], 0x55);
-    mcu.reset();
+    mcu.reset_core();
     assert_eq!(mcu.cpu.pc, 0x3F00);
 }
 

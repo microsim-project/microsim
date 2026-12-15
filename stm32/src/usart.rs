@@ -312,6 +312,7 @@ fn level_before(nets: &Nets, net: NetId, time: Time) -> Level {
 }
 
 /// The registers and flags.
+#[derive(Clone)]
 pub struct Regs {
     base: u32,
     names: Names,

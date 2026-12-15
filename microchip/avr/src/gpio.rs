@@ -37,6 +37,7 @@ pub enum Takeover {
 }
 
 /// A port's registers.
+#[derive(Clone)]
 pub struct Regs {
     /// Data-space address of PINx. DDRx and PORTx follow.
     base: u16,
@@ -48,6 +49,7 @@ pub struct Regs {
 }
 
 /// A port's side of its pins.
+#[derive(Clone)]
 pub struct Pins {
     /// Which bits have a pin behind them.
     mask: u8,
@@ -64,7 +66,7 @@ pub type Port = Async<Regs>;
 /// A port with its registers at `base`, driving `pins`.
 pub fn port(pins: Pins, base: u16) -> Port {
     let regs = Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets };
-    Async::new(regs, |cx| behaviour(cx, pins))
+    Async::new(regs, move |cx| behaviour(cx, pins.clone()))
 }
 
 /// When the input synchroniser captured the pins for a read in `cycle`:

@@ -258,6 +258,16 @@ pub trait MemoryMapped {
     }
 }
 
+/// What reset a chip. A peripheral that records the cause, such as a reset
+/// status register, sets its flags from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reset {
+    /// The supply came up.
+    PowerOn,
+    /// The reset pin was held low.
+    External,
+}
+
 pub trait Peripheral: MemoryMapped + Any + Send {
     /// Do whatever is due at `cx.cycle`.
     ///
@@ -296,6 +306,16 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// polls it. Waking it has the chip poll the peripheral. A peripheral
     /// that runs a future polls it with this.
     fn set_waker(&mut self, _waker: Waker) {}
+
+    /// Return to the state the chip's reset gives, as after `cause`, at
+    /// `cx.cycle`: registers, what goes on over time, and the pins it
+    /// drives. Memory that a reset keeps, such as an EEPROM's, stays.
+    ///
+    /// The chip forgets the peripheral's waits first, and polls it after.
+    /// A peripheral that has not been taught to reset faults.
+    fn reset(&mut self, _cause: Reset, _cx: &mut BusCx) -> Result<(), Fault> {
+        Err(Fault::Unmodelled { what: "its reset" })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -317,6 +337,7 @@ impl PeripheralId {
 #[derive(Default)]
 pub struct Peripherals {
     items: Vec<Box<dyn Peripheral>>,
+    names: Vec<String>,
     by_name: HashMap<String, PeripheralId>,
 }
 
@@ -327,10 +348,17 @@ impl Peripherals {
 
     pub fn push(&mut self, name: impl Into<String>, peripheral: impl Peripheral) -> PeripheralId {
         let id = PeripheralId(self.items.len());
-        let previous = self.by_name.insert(name.into(), id);
+        let name = name.into();
+        let previous = self.by_name.insert(name.clone(), id);
         assert!(previous.is_none(), "two peripherals with the same name");
         self.items.push(Box::new(peripheral));
+        self.names.push(name);
         id
+    }
+
+    /// The name a peripheral was added with.
+    pub fn name(&self, id: PeripheralId) -> &str {
+        &self.names[id.0]
     }
 
     pub fn len(&self) -> usize {

@@ -42,11 +42,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread::LocalKey;
 
-use super::{BusCx, MemoryMapped, Peripheral, Size, WaitRequest};
+use super::{BusCx, MemoryMapped, Peripheral, Reset, Size, WaitRequest};
 use crate::fault::Fault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use crate::sim::{Clock, LoanMut, Taken};
+use crate::sim::{Clock, Effect, LoanMut, Taken};
 
 /// The register side of an async peripheral.
 pub trait Registers: Send + 'static {
@@ -336,30 +336,57 @@ impl<R> Drop for Wait<'_, R> {
 /// The ids of async peripherals.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+type Behaviour = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// An async peripheral: registers of type `R`, and the function that runs
 /// alongside them.
+///
+/// A reset puts the registers back as they were built, starts the function
+/// again, and drives each pin the peripheral changed as it was before the
+/// first change. So a peripheral resets with nothing of its own to write.
 pub struct Async<R> {
     id: u64,
     shared: Shared<R>,
     /// `None` once the function has returned.
-    behaviour: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    behaviour: Option<Behaviour>,
     /// What the function is polled with, once a chip has handed it over.
     waker: Option<Waker>,
     /// The function has been polled.
     started: bool,
+    /// The registers as they were built, which a reset returns to.
+    initial: R,
+    /// Starts the function.
+    start: Box<dyn Fn(Cx<R>) -> Behaviour + Send>,
+    /// Each driver the peripheral has changed, with what it drove before
+    /// the first change: what it drives at power-on.
+    driven: Vec<(DriverId, Drive)>,
+}
+
+impl<R: Registers + Clone> Async<R> {
+    /// The registers `regs` as after reset, and the function that runs
+    /// alongside them, which `behaviour` starts. A reset starts it again.
+    pub fn new<F: Future<Output = ()> + Send + 'static>(
+        regs: R,
+        behaviour: impl Fn(Cx<R>) -> F + Send + 'static,
+    ) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let start: Box<dyn Fn(Cx<R>) -> Behaviour + Send> =
+            Box::new(move |cx| Box::pin(behaviour(cx)));
+        let shared = Shared { regs: regs.clone(), writes: 0, written: Vec::new(), next_wait: 0 };
+        Async {
+            id,
+            shared,
+            behaviour: Some(start(Cx { id, _regs: PhantomData })),
+            waker: None,
+            started: false,
+            initial: regs,
+            start,
+            driven: Vec::new(),
+        }
+    }
 }
 
 impl<R: Registers> Async<R> {
-    pub fn new<F: Future<Output = ()> + Send + 'static>(
-        regs: R,
-        behaviour: impl FnOnce(Cx<R>) -> F,
-    ) -> Self {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let behaviour = Box::pin(behaviour(Cx { id, _regs: PhantomData }));
-        let shared = Shared { regs, writes: 0, written: Vec::new(), next_wait: 0 };
-        Async { id, shared, behaviour: Some(behaviour), waker: None, started: false }
-    }
-
     /// Look at the registers from outside, as the chip does for the things
     /// that are particular to one kind of peripheral.
     pub fn regs<T>(&self, read: impl FnOnce(&R) -> T) -> T {
@@ -367,30 +394,92 @@ impl<R: Registers> Async<R> {
     }
 }
 
-impl<R: Registers> MemoryMapped for Async<R> {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.shared.regs.read(addr, size, cx)
-    }
-
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        // A refused write is no write: `written()` waiters stay asleep.
-        self.shared.regs.write(addr, size, value, cx)?;
-        self.shared.wrote();
-        Ok(())
-    }
-
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
-        self.shared.regs.write_bit(addr, bit, value, cx)?;
-        self.shared.wrote();
-        Ok(())
+impl<R: Registers> Async<R> {
+    /// Do something to the peripheral, and note what each driver it
+    /// changes for the first time drove before: what the driver drives at
+    /// power-on, as nothing else drives a peripheral's drivers.
+    fn noting<T>(&mut self, cx: &mut BusCx, act: impl FnOnce(&mut Self, &mut BusCx) -> T) -> T {
+        let from = cx.effects.len();
+        let result = act(self, cx);
+        for effect in &cx.effects[from..] {
+            if let &Effect::Drive { driver, .. } = effect
+                && !self.driven.iter().any(|&(known, _)| known == driver)
+            {
+                self.driven.push((driver, cx.nets.drive_of(driver)));
+            }
+        }
+        result
     }
 }
 
-impl<R: Registers> Peripheral for Async<R> {
+impl<R: Registers> MemoryMapped for Async<R> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.noting(cx, |this, cx| this.shared.regs.read(addr, size, cx))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.noting(cx, |this, cx| {
+            // A refused write is no write: `written()` waiters stay asleep.
+            this.shared.regs.write(addr, size, value, cx)?;
+            this.shared.wrote();
+            Ok(())
+        })
+    }
+
+    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+        self.noting(cx, |this, cx| {
+            this.shared.regs.write_bit(addr, bit, value, cx)?;
+            this.shared.wrote();
+            Ok(())
+        })
+    }
+}
+
+impl<R: Registers + Clone> Peripheral for Async<R> {
     /// Run the function, if it was woken. Where a chip keeps track, a poll
     /// for another reason finds every wait as it left it, and so does not
     /// run the function.
     fn poll(&mut self, cx: &mut BusCx) {
+        self.noting(cx, Self::run);
+    }
+
+    fn interrupts(&self, cycle: u64) -> u32 {
+        self.shared.regs.interrupts(cycle)
+    }
+
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
+        self.noting(cx, |this, cx| {
+            if this.shared.regs.acknowledge(vector, cx) {
+                this.shared.wrote();
+            }
+        });
+    }
+
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// Put the registers back as they were built, start the function
+    /// again, and drive the pins as at power-on.
+    fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+        // Its waits go with it, which the chip has forgotten: nothing is
+        // lent, so they do not try to take their wakers back.
+        self.behaviour = None;
+        for (driver, drive) in std::mem::take(&mut self.driven) {
+            cx.drive(driver, drive);
+        }
+        let next_wait = self.shared.next_wait;
+        let regs = self.initial.clone();
+        self.shared = Shared { regs, writes: 0, written: Vec::new(), next_wait };
+        self.behaviour = Some((self.start)(Cx { id: self.id, _regs: PhantomData }));
+        self.started = false;
+        Ok(())
+    }
+}
+
+impl<R: Registers> Async<R> {
+    /// Run the function, if it was woken.
+    fn run(&mut self, cx: &mut BusCx) {
         let Some(behaviour) = self.behaviour.as_mut() else { return };
         let started = std::mem::replace(&mut self.started, true);
         if started && cx.woken() == Some(false) {
@@ -407,20 +496,6 @@ impl<R: Registers> Peripheral for Async<R> {
             self.behaviour = None;
         }
     }
-
-    fn interrupts(&self, cycle: u64) -> u32 {
-        self.shared.regs.interrupts(cycle)
-    }
-
-    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
-        if self.shared.regs.acknowledge(vector, cx) {
-            self.shared.wrote();
-        }
-    }
-
-    fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
-    }
 }
 
 #[cfg(test)]
@@ -428,10 +503,12 @@ mod tests {
     use super::*;
     use crate::peripheral::Waits;
     use crate::sim::{Effect, Time};
+    use std::sync::{Arc, Mutex};
 
     /// A one-shot pulse generator: writing a length to its register drives
     /// its pin high for that many cycles. While a pulse is running, further
     /// writes are remembered and start the next pulse straight after.
+    #[derive(Clone)]
     struct Pulse {
         out: DriverId,
         queued: Vec<u8>,
@@ -567,12 +644,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "only works while its function runs")]
     fn the_context_cannot_be_used_outside_the_function() {
-        let mut cx = None;
-        let _pulse = Async::new(0u8, |handle: Cx<u8>| {
-            cx = Some(handle);
+        let cx = Arc::new(Mutex::new(None));
+        let kept = cx.clone();
+        let _pulse = Async::new(0u8, move |handle: Cx<u8>| {
+            *kept.lock().unwrap() = Some(handle);
             async {}
         });
-        cx.unwrap().now();
+        cx.lock().unwrap().take().unwrap().now();
     }
 
     /// One peripheral's function cannot reach another's registers through
@@ -580,14 +658,18 @@ mod tests {
     #[test]
     #[should_panic(expected = "only works in its own function")]
     fn the_context_works_only_in_its_own_function() {
-        let mut theirs = None;
-        let _first = Async::new(1u8, |cx: Cx<u8>| {
-            theirs = Some(cx);
+        let theirs = Arc::new(Mutex::new(None));
+        let kept = theirs.clone();
+        let _first = Async::new(1u8, move |cx: Cx<u8>| {
+            *kept.lock().unwrap() = Some(cx);
             async {}
         });
-        let theirs = theirs.unwrap();
-        let mut second = Async::new(2u8, |_| async move {
-            theirs.regs(|regs| *regs = 0);
+        let mut second = Async::new(2u8, move |_| {
+            let theirs = theirs.clone();
+            async move {
+                let theirs = theirs.lock().unwrap().take().unwrap();
+                theirs.regs(|regs| *regs = 0);
+            }
         });
         let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
         second.poll(&mut BusCx::new(0, &nets, &clock, &mut effects));
@@ -665,7 +747,7 @@ mod tests {
 
     /// Registers that refuse every write, and count how often their
     /// function saw one.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct ReadOnly {
         seen: u32,
     }
@@ -697,6 +779,7 @@ mod tests {
 
     /// A register whose bits toggle when written with 1, as an AVR's PINx
     /// does.
+    #[derive(Clone)]
     struct Toggle(u8);
 
     impl Registers for Toggle {
@@ -733,7 +816,7 @@ mod tests {
 
     /// A flag that the handler of vector 3 clears, and how often the
     /// function saw a write.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Flag {
         set: bool,
         seen: u32,
@@ -788,5 +871,80 @@ mod tests {
             *self = value as u8;
             Ok(())
         }
+    }
+
+    /// Registers that drive a pin of their own when written, as a USART
+    /// takes its pin when it is enabled.
+    #[derive(Clone)]
+    struct Enable {
+        pin: DriverId,
+        on: bool,
+    }
+
+    impl Registers for Enable {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(u32::from(self.on))
+        }
+
+        fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+            self.on = value != 0;
+            cx.drive(self.pin, if self.on { Drive::High } else { Drive::HighZ });
+            Ok(())
+        }
+    }
+
+    /// A reset puts the registers back as they were built, and the function
+    /// starts again from its beginning.
+    #[test]
+    fn a_reset_puts_the_registers_back_and_starts_the_function_again() {
+        let mut nets = Nets::new();
+        let net = nets.add("EN");
+        let pin = nets.add_driver(net);
+        let starts = Arc::new(Mutex::new(0));
+        let counted = starts.clone();
+        let mut peripheral = Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| {
+            *counted.lock().unwrap() += 1;
+            async move { cx.written().await }
+        });
+        let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        peripheral.poll(&mut cx);
+        peripheral.write(0, Size::Byte, 1, &mut cx).unwrap();
+        assert!(peripheral.regs(|regs| regs.on));
+        assert_eq!(peripheral.reset(Reset::External, &mut cx), Ok(()));
+        assert!(!peripheral.regs(|regs| regs.on));
+        peripheral.poll(&mut cx);
+        assert_eq!(*starts.lock().unwrap(), 2);
+    }
+
+    /// A reset drives each pin that the peripheral changed as it was before
+    /// the first change, whether the function changed it or a register
+    /// write: as at power-on, where a pull may have been set up. Pins it
+    /// never changed are left alone.
+    #[test]
+    fn a_reset_drives_the_pins_as_at_power_on() {
+        let mut nets = Nets::new();
+        let (out, pin, other) = (nets.add("OUT"), nets.add("EN"), nets.add("OTHER"));
+        let (out, pin, _other) =
+            (nets.add_driver(out), nets.add_driver(pin), nets.add_driver(other));
+        nets.drive(out, Drive::PullUp, Time::ZERO);
+        let mut peripheral =
+            Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| async move {
+                cx.drive(out, Drive::Low);
+                cx.drive(out, Drive::High);
+                std::future::pending::<()>().await;
+            });
+        let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        peripheral.poll(&mut cx);
+        peripheral.write(0, Size::Byte, 1, &mut cx).unwrap();
+        cx.effects.clear();
+        assert_eq!(peripheral.reset(Reset::External, &mut cx), Ok(()));
+        let at = Time::ZERO;
+        let restored = [
+            Effect::Drive { driver: out, drive: Drive::PullUp, time: at },
+            Effect::Drive { driver: pin, drive: Drive::HighZ, time: at },
+        ];
+        assert_eq!(effects, restored);
     }
 }

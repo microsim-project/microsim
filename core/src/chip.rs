@@ -14,6 +14,8 @@
 //!   core next reaches outside itself.
 //! - A core that is asleep, or going round a loop that changes nothing,
 //!   is blocked: time can skip ahead to whatever wakes it.
+//! - A reset of the chip resets the core and every peripheral, at the
+//!   cycle the core has reached. Memory keeps what it holds.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -26,7 +28,7 @@ use std::task::{Wake, Waker};
 use microsim_loader::{LoadError, Segment};
 
 use crate::fault::Fault;
-use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Size, WaitRequest};
+use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Reset, Size, WaitRequest};
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
 
@@ -438,6 +440,58 @@ impl Io {
         }
         ((), Also::All)
     }
+
+    /// Reset every peripheral, after forgetting their waits, which belong
+    /// to what the reset ends. A peripheral that cannot reset faults, by
+    /// its name.
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> (Result<(), Fault>, Also) {
+        self.timers.clear();
+        for watched in &mut self.watched {
+            watched.waits.clear();
+        }
+        self.timers_changed = true;
+        self.requests_changed = true;
+        for id in self.peripherals.ids() {
+            let result = self.peripherals.get_mut(id).reset(cause, cx);
+            if let Err(fault) = result {
+                let fault = match fault {
+                    Fault::Unmodelled { what } => {
+                        let peripheral = self.peripherals.name(id).to_owned();
+                        Fault::UnmodelledIn { peripheral, what }
+                    }
+                    fault => fault,
+                };
+                return (Err(fault), Also::All);
+            }
+        }
+        (Ok(()), Also::All)
+    }
+}
+
+/// What the peripherals of a chip share, see [`BusCx::shared`], and what a
+/// reset makes it again.
+pub struct SharedState {
+    value: Box<dyn Any + Send>,
+    initial: Box<dyn Fn() -> Box<dyn Any + Send> + Send>,
+}
+
+impl SharedState {
+    /// `state`, which a reset puts back as it is now.
+    pub fn new<S: Any + Send + Clone>(state: S) -> SharedState {
+        let value = Box::new(state.clone());
+        SharedState { value, initial: Box::new(move || Box::new(state.clone())) }
+    }
+
+    fn reset(&mut self) {
+        self.value = (self.initial)();
+    }
+}
+
+impl Default for SharedState {
+    /// Nothing.
+    fn default() -> Self {
+        SharedState::new(())
+    }
 }
 
 /// Everything on the chip except the core and its memory.
@@ -445,8 +499,10 @@ pub struct Chip {
     pub io: Io,
     /// The core clock, which is also what the peripherals count.
     clock: Clock,
-    /// What the peripherals share. See [`BusCx::shared`].
-    shared: Box<dyn Any + Send>,
+    /// The clock's frequency at power-on, which a reset returns to.
+    hz: u64,
+    /// What the peripherals share.
+    shared: SharedState,
     /// Cycles for which the instruction being executed asked to halt the
     /// core after it. See [`BusCx::halt_core`].
     halt: u64,
@@ -458,12 +514,13 @@ impl Chip {
     /// Peripherals, counting a clock that starts at `hz`, and sharing
     /// nothing.
     pub fn new(io: Io, hz: u64) -> Chip {
-        Chip { io, clock: Clock::new(hz), shared: Box::new(()), halt: 0, watch: Vec::new() }
+        let shared = SharedState::default();
+        Chip { io, clock: Clock::new(hz), hz, shared, halt: 0, watch: Vec::new() }
     }
 
     /// Have the peripherals share `state`, reached through
     /// [`BusCx::shared`].
-    pub fn with_shared(mut self, state: Box<dyn Any + Send>) -> Chip {
+    pub fn with_shared(mut self, state: SharedState) -> Chip {
         self.shared = state;
         self
     }
@@ -471,7 +528,8 @@ impl Chip {
     /// What the peripherals share, to look at from outside. Panics if it
     /// is not a `T`.
     pub fn shared<T: Any>(&self) -> &T {
-        self.shared.downcast_ref().expect("the chip's peripherals share a value of this type")
+        let value = self.shared.value.downcast_ref();
+        value.expect("the chip's peripherals share a value of this type")
     }
 
     pub fn clock(&self) -> &Clock {
@@ -489,8 +547,8 @@ impl Chip {
     ) -> R {
         let mut watch = std::mem::take(&mut self.watch);
         self.io.wake_through(cx.waker());
-        let mut bus =
-            BusCx::new(cycle, cx.nets, &self.clock, cx.effects).with_shared(&mut *self.shared);
+        let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
+            .with_shared(&mut *self.shared.value);
         let (result, frequency, halt) = self.io.perform(&mut bus, &mut watch, act);
         self.halt += halt;
         // What the peripherals asked for is in cycles, so it still holds,
@@ -506,6 +564,17 @@ impl Chip {
             cx.wake_at(self.clock.time_of_edge(cycle));
         }
         result
+    }
+
+    /// Reset the peripherals at `cycle`, after `cause`. The clock and what
+    /// the peripherals share go back to what they were at power-on.
+    fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
+        self.halt = 0;
+        if self.clock.hz() != self.hz {
+            self.clock.set_frequency(cycle, self.hz);
+        }
+        self.shared.reset();
+        self.perform(cx, cycle, |io, bus| io.reset(cause, bus))
     }
 
     /// Poll the peripherals that are due at `cx.time`.
@@ -688,16 +757,44 @@ impl<C: Core> Machine<C> {
         &self.name
     }
 
-    /// Load a firmware image and reset the core, as at power-on.
+    /// Load a firmware image and reset the core, as at power-on. The
+    /// peripherals stay as they are: load into a chip that has not run, or
+    /// reset it with [`Machine::reset_in`] after.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
         self.mem.load(segments, &mut self.chip.io)?;
-        self.reset();
+        self.reset_core();
         Ok(())
     }
 
-    /// Reset the core.
-    pub fn reset(&mut self) {
+    /// Reset the core alone. The peripherals stay as they are.
+    pub fn reset_core(&mut self) {
         self.cpu.reset(&mut self.mem);
+    }
+
+    /// Reset the chip `id` in `sim` after `cause`, at the cycle its core
+    /// has reached, between runs: the core and every peripheral. Memory
+    /// keeps what it holds. Faults if a peripheral cannot reset.
+    pub fn reset_in(sim: &mut Sim, id: Id<Self>, cause: Reset) -> Result<(), Fault> {
+        let machine = sim.get(id);
+        let cycle = machine.cpu.now();
+        let time = machine.chip.clock.time_of_edge(cycle);
+        sim.settle(time)?;
+        sim.round_of(id, time, |machine, cx| {
+            // The core starts again, and may have been blocked: polling it
+            // lets it run.
+            cx.wake_at(time);
+            machine.reset(cx, cycle, cause)
+        })?;
+        // Pins the reset changed may be ones a peripheral watches.
+        sim.settle(time)
+    }
+
+    fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
+        self.waiting = None;
+        self.idle_period = 1;
+        self.chip.reset(cx, cycle, cause)?;
+        self.cpu.reset(&mut self.mem);
+        Ok(())
     }
 
     /// The net of a pin, by name, such as `"PB5"`.
@@ -866,6 +963,11 @@ impl<C: Core> Standalone<C> {
     /// on a net with exact timing.
     pub fn schedule_drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
         self.sim.schedule_drive(driver, drive, time);
+    }
+
+    /// Reset the chip after `cause`: see [`Machine::reset_in`].
+    pub fn reset(&mut self, cause: Reset) -> Result<(), Fault> {
+        Machine::reset_in(&mut self.sim, self.id, cause)
     }
 
     /// Do the next thing: take an interrupt, or execute one instruction. A
@@ -1226,7 +1328,7 @@ mod tests {
     // ---- async peripherals in a chip ----
 
     /// Registers that do nothing, with room for what their function notes.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Notes {
         /// How often the function was polled, where it counts.
         polls: u32,
@@ -1250,12 +1352,12 @@ mod tests {
 
     impl Bench {
         /// An async peripheral at 0x10 with the given function, and a probe.
-        fn with_function<F>(function: impl FnOnce(Cx<Notes>, NetId) -> F) -> Bench
+        fn with_function<F>(function: impl Fn(Cx<Notes>, NetId) -> F + Send + 'static) -> Bench
         where
             F: Future<Output = ()> + Send + 'static,
         {
             Bench::of(|net| {
-                (Async::new(Notes::default(), |cx| function(cx, net)), Probe::default())
+                (Async::new(Notes::default(), move |cx| function(cx, net)), Probe::default())
             })
         }
 
@@ -1393,13 +1495,16 @@ mod tests {
         let open = Arc::new(AtomicBool::new(false));
         let mut bench = Bench::with_function({
             let (kept, open) = (kept.clone(), open.clone());
-            |cx, _| async move {
-                std::future::poll_fn(|context| {
-                    *kept.lock().unwrap() = Some(context.waker().clone());
-                    if open.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
-                })
-                .await;
-                cx.regs(|notes| notes.done.push(("open", cx.now())));
+            move |cx, _| {
+                let (kept, open) = (kept.clone(), open.clone());
+                async move {
+                    std::future::poll_fn(|context| {
+                        *kept.lock().unwrap() = Some(context.waker().clone());
+                        if open.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
+                    })
+                    .await;
+                    cx.regs(|notes| notes.done.push(("open", cx.now())));
+                }
             }
         });
         let outside = Arc::new(Count::default());
@@ -1413,5 +1518,34 @@ mod tests {
         assert_eq!(outside.0.load(Ordering::SeqCst), 1);
         bench.poll(7);
         assert_eq!(bench.notes(|notes| notes.done.clone()), [("open", 7)]);
+    }
+
+    /// A peripheral that has not been taught to reset faults, named.
+    #[test]
+    fn a_peripheral_that_cannot_reset_faults_by_its_name() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        let fault = Fault::UnmodelledIn { peripheral: "FIRST".into(), what: "its reset" };
+        assert_eq!(bench.at(5, |io, cx| io.reset(Reset::External, cx)), Err(fault));
+    }
+
+    /// The waits of what a reset ends are forgotten: the function that
+    /// starts again leaves its own.
+    #[test]
+    fn a_reset_forgets_every_wait_and_starts_the_functions_again() {
+        let function = |cx: Cx<Notes>, net| async move {
+            cx.regs(|notes| notes.done.push(("start", cx.now())));
+            first([cx.until(cx.now() + 100), cx.changed(net)]).await;
+            cx.regs(|notes| notes.done.push(("woken", cx.now())));
+        };
+        let mut bench = Bench::of(|net| {
+            let idle = Async::new(Notes::default(), |_| std::future::pending());
+            (Async::new(Notes::default(), move |cx| function(cx, net)), idle)
+        });
+        assert_eq!(bench.io.wake(), Some(100));
+        assert_eq!(bench.at(10, |io, cx| io.reset(Reset::External, cx)), Ok(()));
+        assert_eq!(bench.io.wake(), Some(110));
+        assert_eq!(bench.notes(|notes| notes.done.clone()), [("start", 10)]);
+        let watching = bench.io.watched.iter().map(|watched| watched.waits.len()).sum::<usize>();
+        assert_eq!(watching, 1, "the net's first wait is gone");
     }
 }

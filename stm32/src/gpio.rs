@@ -78,6 +78,7 @@ const ALTERNATE: u32 = 2;
 const ANALOG: u32 = 3;
 
 /// A peripheral signal that a pin of this port can carry.
+#[derive(Clone)]
 struct PinRoute {
     pin: usize,
     af: u32,
@@ -99,6 +100,7 @@ struct Setup {
 }
 
 /// A port's registers.
+#[derive(Clone)]
 pub struct Regs {
     base: u32,
     names: Names,
@@ -109,6 +111,7 @@ pub struct Regs {
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
+#[derive(Clone)]
 struct Pins {
     nets: [NetId; 16],
     drivers: [DriverId; 16],
@@ -127,7 +130,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 }
 
 fn port(regs: Regs, pins: Pins) -> Port {
-    Async::new(regs, |cx| behaviour(cx, pins))
+    Async::new(regs, move |cx| behaviour(cx, pins.clone()))
 }
 
 /// The registers and pins of a port as after reset, with the reset pulls
