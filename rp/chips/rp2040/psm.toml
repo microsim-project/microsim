@@ -1,8 +1,10 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From PSM. Nothing is checked.
+# From PSM. FRCE_ON, FRCE_OFF and DONE are checked against the RP2040
+# datasheet, build 4c5ccacb2c2f, tables 197 to 199 and 201: each has a bit for
+# 17 blocks, bits 16 to 0, that resets to 0, and bits 31 to 17 are reserved.
 
 [register]
-FRCE_ON = { offset = 0x00, reset = 0x0000_0000 }
-FRCE_OFF = { offset = 0x04, reset = 0x0000_0000 }
+FRCE_ON = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_0000_0000", checked = true }
+FRCE_OFF = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_0000_0000", checked = true }
 WDSEL = { offset = 0x08, reset = 0x0000_0000 }
-DONE = { offset = 0x0C, reset = 0x0000_0000 }
+DONE = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_0000_0000", checked = true }

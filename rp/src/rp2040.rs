@@ -17,7 +17,8 @@
 //! The core, the memories, and of the peripherals what the boot ROM's
 //! first instructions touch: the SIO's CPUID, the cause of the last reset,
 //! the reset controller, the pad controls, the watchdog's scratch
-//! registers, the testbench manager's platform, and the clocks' wake
+//! registers, the testbench manager's platform, the power-on state
+//! machine's reset of the SIO, and the clocks' wake
 //! enables and the NMI masks, both only as they are after reset. The pins
 //! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
 //! reads them. With the XIP function they are the SSI's, which reads a
@@ -56,6 +57,7 @@ use crate::io_qspi::{self, IoQspi};
 use crate::pad;
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
+use crate::psm::{self, Psm};
 use crate::resets::{self, Resets};
 use crate::sio::{self, Sio};
 use crate::ssi::{self, Ssi};
@@ -227,6 +229,7 @@ fn model(kind: &str) -> Option<Model> {
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
         "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
+        "psm" => model(psm::REGISTERS, add::<Psm>),
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),

@@ -9,6 +9,7 @@ mod io_qspi;
 mod pad;
 mod pads_bank0;
 mod pads_qspi;
+mod psm;
 mod resets;
 pub mod rp2040;
 mod sio;
@@ -35,6 +36,8 @@ struct Shared {
     held: u32,
     /// The pads of the QSPI bank, in the order of [`pad::QSPI`].
     qspi: [pad::Pad; 6],
+    /// The power-on state machine holds the SIO in reset.
+    sio_held: bool,
     /// What XIP_CTRL has for the XIP cache.
     cache: xip_ctrl::Cache,
 }
@@ -55,6 +58,7 @@ impl Shared {
         Shared {
             held: resets::ALL,
             qspi: std::array::from_fn(|_| pads.next().expect("six")),
+            sio_held: false,
             cache: xip_ctrl::Cache::default(),
         }
     }

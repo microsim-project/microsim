@@ -53,8 +53,20 @@ fn outputs(cx: &BusCx) -> (u32, u32) {
 #[derive(Default)]
 pub(crate) struct Sio;
 
+/// What the datasheet does not describe: an access while the SIO is in
+/// reset. See [`crate::psm`].
+fn held(cx: &BusCx) -> Result<(), Refused> {
+    match cx.shared::<Shared>().sio_held {
+        true => {
+            Err(Refused::Unmodelled("an access while the power-on state machine holds it in reset"))
+        }
+        false => Ok(()),
+    }
+}
+
 impl Block for Sio {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        held(cx)?;
         match offset {
             // "Value is 0 when read from processor core 0" (table 18).
             CPUID => Ok(0),
@@ -81,6 +93,7 @@ impl Block for Sio {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        held(cx)?;
         match offset {
             // Read-only in table 18, which does not say what a write does.
             CPUID => Err(Refused::Unmodelled("a write to the read-only CPUID")),
