@@ -1,0 +1,90 @@
+# Peripherals
+
+A peripheral is registers on the bus and, if it does anything over time, an
+`async` function. `core/src/peripheral` has the framework, and its
+documentation the details.
+
+## Registers and an async function
+
+The registers are a plain struct that implements `Registers`: what a read or
+a write does, at the cycle it happens. A bus access has to return within the
+access, so this side is synchronous.
+
+What happens over time is one `async` function. It gets a `Cx`, through
+which it reaches the registers and waits:
+
+- `cx.written()` for a write to the registers
+- `cx.clocks(n)` and `cx.until(cycle)` for cycles of the chip's clock
+- `cx.changed(net)` for a change on a net
+
+It drives its pins with `cx.drive`. A USART's transmitter, in outline:
+
+```rust
+async fn transmit(cx: &Cx<Regs>) {
+    loop {
+        while cx.regs(|regs| regs.buffer.is_none()) {
+            cx.written().await;
+        }
+        cx.drive(TXD, Drive::Low);
+        cx.clocks(16).await;
+        // ...
+    }
+}
+```
+
+`Async` puts the two together into a `Peripheral`, which the chip polls when
+something the function waits for has happened. Parts that run side by side,
+such as a transmitter and a receiver, are joined with `sim::join`.
+
+A wait is for an event, never for every cycle. A loop of `cx.clocks(1)` is a
+simulation that steps every cycle, in disguise.
+
+A peripheral that only has registers, with nothing happening over time,
+implements `Peripheral` itself.
+
+## Counters catch up
+
+A counter, such as the AVR's Timer/Counter0, is not counted cycle by cycle.
+It records up to which cycle it has counted, and catches up by arithmetic when
+its registers are accessed. It can say at which cycle it will next raise a
+flag, and its `async` function waits for that cycle. Timer/Counter0, in
+`microchip/avr/src/timer0.rs`, is the example.
+
+## Interrupts
+
+A peripheral says which interrupts it requests, one bit per vector. A flag
+raised at one clock edge requests its interrupt from the next. When the core
+enters a handler, the peripheral hears of it, so that it can clear a flag
+that the hardware clears then.
+
+## Pins
+
+A pin is a driver on a net. A peripheral sees the nets as they were at the
+start of the instant, and what it drives is applied once everything at the
+instant has run, as with everything else in the simulation (see
+[Time](time.md)).
+
+Off the chip, parts are written the same way. `logic` has gates and the
+74HC595 as `async` tasks that wait for edges on their input pins and
+drive their outputs, as a VHDL process does. `devices` has what a test bench
+has, such as a serial port.
+
+## Cores
+
+The CPU cores are interpreters, written here rather than taken from Unicorn or
+QEMU. Those translate blocks of guest code into host code, which is fast but
+knows nothing of cycles, so peripherals could not be interleaved with the core
+at the cycle they act.
+
+A core executes one instruction at a time, and counts the cycles each takes
+from the vendor's tables: the Cortex-M0+ Technical Reference Manual, and the
+ATmega328P's instruction set summary. An instruction that reaches a peripheral
+waits for the simulation to catch up to its cycle (see [Time](time.md)).
+
+Memory wait states are not modelled. The STM32's flash latency is
+checked, so that firmware running the clock too fast for it faults, but code
+from flash runs as if it had none.
+
+The Cortex-M0+'s own registers, the NVIC, SysTick and the System Control
+Block, are part of the core in `arm/src/scs.rs`, as they are part of the core
+on the chip.

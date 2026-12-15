@@ -1,0 +1,76 @@
+# Time
+
+Everything in a simulation happens at a point on one timeline. Nothing runs
+every cycle: each part works out when it next has something to do, and time
+skips ahead to the earliest such moment. `core/src/sim` has it all.
+
+## The timeline
+
+`Time` is a `u64` of picoseconds, which covers about 213 days. It is the same
+for every chip and device on a board, whatever their clocks. Arithmetic that
+would leave the range panics, as an event at a wrapped time would go unnoticed.
+
+The `Sim` owns the timeline, the nets, the devices and the tasks. A frontend
+or a test asks it to run to a time. It stops there, at a fault, when a task
+asks it to, or when nothing can happen any more: every CPU is blocked and no
+event is pending.
+
+## Instants and rounds
+
+What runs at an instant does not change shared state directly. It sees the
+nets as they were at the start of the instant, and what it wants changed, such
+as a pin it drives, becomes an effect. Once everything due at the instant has
+run, the `Sim` applies the effects. Two things at the same instant cannot see
+each other's changes, so the order in which they run does not matter, and a
+run is deterministic without anyone choosing an order.
+
+Applying effects can change a net that something waits on. That runs at the
+same instant, in a new round, and so on until nothing is left: only then does
+time move on. Each round is what VHDL calls a delta cycle.
+
+A net that two drivers force to opposite levels at the end of a round is a
+short circuit, and stops the run.
+
+A stimulus scheduled from outside for an instant is applied before anything
+runs at that instant, so everything sees it.
+
+## Tasks and devices
+
+Behaviour is written as `async` tasks, run by the `Sim`'s own executor on
+simulation time. A task waits for a time, a span, a change on a net, or a
+signal from another task, through its `TaskCx`. No runtime that reads the wall
+clock is involved.
+
+A device is something on the board that keeps state of its own, such as a
+chip. The `Sim` polls a device when the time it asked for has come or a net it
+watches has changed. A device is `Send`, so that it, and the state it is in,
+can move to another thread.
+
+## Clocks belong to chips
+
+The `Sim` knows only time. A clock belongs to the chip it drives, which counts
+its edges and turns "at edge n" into a time. When firmware changes the
+frequency, the clock records from which edge, and every wait for a later edge
+moves with it. The chip's peripherals and its core all count its cycles.
+
+A clock that several chips share would be a device of its own that drives a
+net.
+
+## CPUs run ahead
+
+A CPU executes on its own, ahead of the timeline, until it reaches outside
+itself, as with an access to a peripheral. That access has to see the world as
+it is at its cycle, so the CPU waits until everything due by then has
+happened, then makes the access, and carries on. What the access sets off at
+that instant happens before the core next reaches outside itself.
+
+A core that sleeps, or goes round a loop that changes nothing, is blocked:
+time skips ahead to whatever wakes it, such as a timer's flag or a change on a
+pin.
+
+With more than one CPU, the one furthest behind runs next, up to the time of
+the next one. Its last instruction may overshoot that by a few cycles, but
+what it does outside itself waits at its own time, so no other CPU sees it
+early.
+
+`core/src/chip.rs` does this for every chip, whatever its core.

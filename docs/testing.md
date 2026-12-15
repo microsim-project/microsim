@@ -1,0 +1,48 @@
+# Testing
+
+[AGENTS.md](../AGENTS.md) has the rules for writing tests and the commands
+that run them. This page is about what the tests are measured against.
+
+## The datasheet is the judge
+
+A model follows the vendor's documents, and so do its tests: each behaviour
+a datasheet describes has a test that cites the document, its revision and
+the section. A test states what the datasheet says, not what the code
+happens to do. Where the datasheet leaves something open, hardware settles
+it.
+
+## Other simulators are witnesses
+
+The differential tests run the same programs on other simulators and compare
+their state with ours. Where they disagree, the datasheet decides.
+
+- **Unicorn** for the Cortex-M0+ core. It does not count cycles, so it
+  witnesses what instructions do, not how long they take.
+- **simavr** for the AVR core: registers, memory and the cycle count.
+
+Both are compared after every instruction.
+- **Microchip's simulator core** for the ATmega168P, in `microchip/mchp`. It
+  is compiled from Microchip's hardware description of the chip, so it
+  witnesses the peripherals too, where the datasheet says nothing.
+
+The vendors' description files, SVD and ATDF, are witnesses in the same way
+for our chip descriptions (see [Chips](chips.md)).
+
+Unicorn and simavr need tracers that `nix develop` builds, so their tests are
+`#[ignore]`d. Microchip's core comes from the `resources` submodule and runs
+only on Linux on x86-64.
+
+## Tests work at the pins
+
+A test drives a chip's pins and watches them, as a test bench would. Firmware
+symbols are not the default, as production firmware has none.
+
+## Test programs
+
+Small programs are written in the test itself, in assembly, with
+`microsim_asm::avr_asm!` or `thumb_asm!`. The platform's own toolchain
+assembles them, and each crate keeps the results in `tests/asm`, so that the
+tests build without the toolchain.
+
+Larger test firmware, in C, is checked in as ELF files next to its source and
+the `build.sh` that rebuilds it.

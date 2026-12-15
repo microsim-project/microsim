@@ -3,7 +3,7 @@
 Microsim runs unmodified firmware on simulated microcontrollers, with the
 hardware around them simulated too, so that embedded systems can be tested like
 ordinary software. [README.md](README.md) has the goals and
-[ARCHITECTURE.md](ARCHITECTURE.md) the design.
+[docs](docs/README.md) the design.
 
 ## Principles
 
@@ -25,9 +25,10 @@ ordinary software. [README.md](README.md) has the goals and
   where it is clearly simpler.
 - **Tests work at the pins,** as a test bench would. Firmware symbols are not
   the default, as production firmware has none.
-- **Chips come from descriptions.** A chip is built from its vendor
-  description (ATDF, later SVD), with a model registered per kind of
-  peripheral. Do not hard-wire one variant's layout.
+- **Chips come from descriptions.** A chip is built from its description in
+  our own format (`chipdesc`), with a model registered per kind of
+  peripheral. Vendor files, ATDF and SVD, are witnesses that tests check the
+  descriptions against. Do not hard-wire one variant's layout.
 - Devices are `Send`. Do not work around that with `unsafe impl Send`.
 
 ## Layout
@@ -52,7 +53,8 @@ Only what the names do not say:
   `thumb_asm!`, which assemble them with the platform's toolchain. Each crate
   keeps the results in `tests/asm`, so that the tests build without it. After
   changing one, run `scripts/asm-cache.sh` and commit the cache.
-- `tools` has the reference tracers for the differential tests.
+- `tools` has the reference tracers for the differential tests, and the
+  tools that draft chip descriptions from SVD and ATDF.
 
 ## Datasheets
 

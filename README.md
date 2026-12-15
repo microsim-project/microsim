@@ -14,8 +14,8 @@ await psu.net("VOUT").settles_to(7.0, tol=0.05, timeout=ms(50))
 ## Goals
 
 - **Faithful peripherals.** Model registers and peripheral behaviour from the
-  reference manuals. Unmodelled hardware is never silently wrong. Every access
-  to it is logged.
+  reference manuals. Unmodelled hardware is never silently wrong. Firmware that
+  touches it stops with a fault that names it.
 - **Cycle accuracy, refined over time.** Every instruction, bus access and
   peripheral event happens at a defined point on one global timeline. Timing
   starts close to the real chip (from documented cycle tables) and gets closer
@@ -67,7 +67,7 @@ firmware) sooner.
 8. **Further out.** AVR, RISC-V, RP2040 PIO, a web UI (WASM) with live pin and
    peripheral views.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
+See [docs](docs/README.md) for the design.
 
 ## Using it
 

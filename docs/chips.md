@@ -1,0 +1,84 @@
+# Chips
+
+A chip is built from a description of it, with a model for each kind of
+peripheral it has. Everything the description has that no model covers is
+still there, and faults when firmware touches it.
+
+## Descriptions
+
+A description is a set of TOML files in our own format, which
+`chipdesc/FORMAT.md` defines:
+
+- a **family file** with the rules every chip of the family follows
+- a **kind file** for each kind of peripheral, such as the STM32C0's USART,
+  with its registers, interrupts and signals
+- a **chip file** for each chip: its core, memories, which peripheral of which
+  kind sits where, its pads and packages, and its fuses
+
+The descriptions are with the crates that model the families:
+`stm32/chips/c0` and `microchip/avr/chips/atmega48`.
+
+The format is ours, not a vendor's, because the vendors' files are not the
+datasheet. They have mistakes, and they leave out what a simulation needs,
+such as clock gates, reset values and pins. Our files are written from the
+datasheet and the reference manual, and cite them by document, revision and
+section.
+
+### Checked entries
+
+An entry that someone has compared with the document it cites says
+`checked = true`. The models use only checked entries, so nothing reaches the
+simulation that no one has read in the datasheet.
+
+### Vendor files are witnesses
+
+A vendor's SVD or ATDF is a witness, not a source. `tools/svd2chipdesc` and
+`tools/atdf2chipdesc` draft a description from one, with every entry
+unchecked, as a start for writing one by hand. Tests then compare each
+description with the vendor's file. Every difference is listed with the
+section of the datasheet that decides it.
+
+## Models
+
+A model is written once for a kind of peripheral and serves every chip that
+has that kind. It says which registers it implements, at which offsets, and
+which signals it uses. Reading a description checks that it agrees, and fails
+if it does not, as when a register is at another offset than the model has it.
+So a chip that is built runs as described.
+
+- STM32: `stm32::model` maps a family and a kind to its model.
+- AVR: `microchip/avr/src/device.rs` works out which model takes which
+  registers, vectors and pins, by their names in the description.
+
+A Cortex-M0+ chip is the core from `arm`, with a vendor's peripherals put
+around it by `arm::mcu::Builder`. An AVR chip is built in the AVR crate. Both
+run in a simulation through `core::chip::Machine`, the same for every core.
+
+Chip-wide state that several peripherals depend on, such as the STM32's clock
+tree and clock gates, is owned by the chip and shared with the peripherals
+through their bus context. Peripherals hear of each other only through it and
+through nets.
+
+## Faults
+
+The simulation refuses to guess. A `Fault` stops the run and says why:
+
+- A register the description has but no model implements faults with the
+  peripheral's and the register's names: "TIM3.CR1 is not modelled yet".
+- A setting a model does not cover, such as a timer's PWM mode or the
+  Cortex-M0+'s deep sleep, faults naming the setting, and its peripheral if it
+  has one.
+- An access to an address with nothing there faults with the address.
+- What the architecture leaves UNPREDICTABLE faults, rather than taking one
+  chip's behaviour.
+
+A register without a model that acted as plain memory could make broken
+firmware look like it works. A fault shows what to model next.
+
+## Findings
+
+A finding is softer than a fault: something that works by luck on hardware,
+if at all, such as reading an input that nothing drives, or a setup time
+violated at a flip-flop. A finding stops the run as a fault does, unless the
+simulation was told to allow that kind of finding. Allowed findings are still
+recorded. `core/src/finding.rs` lists the kinds.

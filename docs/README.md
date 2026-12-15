@@ -1,0 +1,65 @@
+# Design
+
+How Microsim is built, and why. [README.md](../README.md) has the goals and
+[AGENTS.md](../AGENTS.md) the rules for working on it. The details are in each
+crate's documentation, which these pages point to rather than repeat.
+
+- [Time](time.md): one timeline, instants and their rounds, clocks, and CPUs
+  that run ahead of everything else.
+- [Chips](chips.md): chips built from descriptions, a model per kind of
+  peripheral, and faults on everything else.
+- [Peripherals](peripherals.md): registers and an `async` function, counters
+  that catch up by arithmetic, and the cores.
+- [Testing](testing.md): tests at the pins, the datasheet as the judge, and
+  other simulators as witnesses.
+
+## Layers
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ Frontends: the CLI                                         cli   │
+├──────────────────────────────────────────────────────────────────┤
+│ The façade users depend on                            microsim   │
+├────────────────────────┬─────────────────────┬───────────────────┤
+│ Chips                  │ Cores               │ Off the chip      │
+│ stm32: STM32C0         │ arm: Cortex-M0+     │ devices: a serial │
+│ microchip/avr: ATmega  │ microchip/avr: AVR  │   port            │
+│                        │                     │ logic: gates,     │
+│                        │                     │   74HC595         │
+├────────────────────────┴─────────────────────┴───────────────────┤
+│ Descriptions: chipdesc, with drafts from svd and microchip/atdf  │
+├──────────────────────────────────────────────────────────────────┤
+│ core: time, nets, tasks, devices, chips, faults, findings, VCD   │
+│ loader: ELF and Intel HEX                                        │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+- `core` knows no chip. It has the simulation (`sim`): time, nets, the tasks
+  and devices on a board, and the loop that runs them. It also has what every
+  chip is made of: a `Machine` that runs a core with its memory and
+  peripherals (`chip`), and the framework peripherals are written in
+  (`peripheral`).
+- `arm` and `microchip/avr` each have a CPU core. `arm` also has a machine
+  for a Cortex-M0+ with a vendor's peripherals around it, which `stm32` fills
+  in. The AVR crate has its chips itself.
+- `chipdesc` reads chip descriptions. `svd` and `microchip/atdf` read the
+  vendors' own, and `tools/svd2chipdesc` and `tools/atdf2chipdesc` draft
+  descriptions from them.
+- `devices` and `logic` are what sits on the board around a chip.
+- `microsim` re-exports the others behind features. The CLI and any other
+  frontend use it, and add no simulation logic of their own.
+- `microchip/mchp`, `tools/simavr-trace` and `tools/unicorn-trace` run other
+  simulators for the differential tests.
+- `asm` assembles the small programs of the tests.
+
+## Principles
+
+These shape everything in the pages that follow. AGENTS.md has them in full.
+
+- **Never silently wrong.** What is not modelled faults when firmware touches
+  it. What works by luck on hardware is a finding.
+- **Deterministic.** The libraries do no I/O and never read the wall clock.
+  The same firmware and inputs give the same run.
+- **Library first.** The crates are the product.
+- **Async first.** Peripherals and devices are `async` tasks that wait on
+  registers, pins and clocks.
