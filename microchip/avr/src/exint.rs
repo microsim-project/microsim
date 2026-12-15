@@ -119,6 +119,13 @@ struct Raised {
 
 pub struct Exint {
     pins: Pins,
+    /// The nets of the pins, each once: INT0 and INT1 are also PCINT18
+    /// and PCINT19.
+    nets: Vec<NetId>,
+    /// The nets have been watched: asking again does nothing.
+    watching: bool,
+    /// Kept between uses to avoid allocating.
+    edges: Vec<u64>,
     eicra: u8,
     /// EICRA before its last write, and the edge of that write.
     eicra_before: u8,
@@ -165,8 +172,16 @@ impl Exint {
     /// The external interrupts with their registers and vectors where a
     /// device has them.
     pub fn placed(pins: Pins, layout: Layout, vectors: Vectors) -> Self {
+        let Pins { int, pcint } = pins;
+        let mut nets: Vec<NetId> =
+            int.into_iter().chain(pcint.into_iter().flatten().flatten()).collect();
+        nets.sort_unstable();
+        nets.dedup();
         Exint {
             pins,
+            nets,
+            watching: false,
+            edges: Vec::new(),
             eicra: 0,
             eicra_before: 0,
             eicra_from: 0,
@@ -208,11 +223,6 @@ impl Exint {
         (0..INTS).filter(|&int| self.intf(int, cycle)).fold(0, |eifr, int| eifr | 1 << int)
     }
 
-    fn nets(&self) -> impl Iterator<Item = NetId> + use<> {
-        let Pins { int, pcint } = self.pins;
-        int.into_iter().chain(pcint.into_iter().flatten().flatten())
-    }
-
     /// The first edge at which the synchroniser has the level a net took at
     /// `time`.
     fn edge_seeing(cx: &BusCx, time: microsim_core::sim::Time) -> u64 {
@@ -228,8 +238,9 @@ impl Exint {
             // written then, and the edges at which a pin's synchronised
             // level changes can do anything.
             let since = Port::sample_time(cx.clock, self.done);
-            let mut edges = vec![self.done + 1];
-            for net in self.nets() {
+            let mut edges = std::mem::take(&mut self.edges);
+            edges.push(self.done + 1);
+            for &net in &self.nets {
                 let changes =
                     cx.nets.history(net).iter().rev().take_while(|&&(time, _)| time > since);
                 edges.extend(changes.map(|&(time, _)| Self::edge_seeing(cx, time)));
@@ -237,9 +248,11 @@ impl Exint {
             edges.sort_unstable();
             edges.dedup();
             let done = self.done;
-            for edge in edges.into_iter().filter(|&edge| edge > done && edge <= to) {
+            for &edge in edges.iter().filter(|&&edge| edge > done && edge <= to) {
                 self.run(edge, cx);
             }
+            edges.clear();
+            self.edges = edges;
             self.done = to;
         }
         self.raise(to);
@@ -429,8 +442,9 @@ impl Exint {
         // the level low, such as a pin left floating.
         let sampled = Port::sample_time(cx.clock, cycle);
         let behind = self
-            .nets()
-            .any(|net| cx.nets.history(net).last().is_some_and(|&(time, _)| time > sampled));
+            .nets
+            .iter()
+            .any(|&net| cx.nets.history(net).last().is_some_and(|&(time, _)| time > sampled));
         let next = behind.then_some(cycle + 1);
         [raise, shown, next].into_iter().flatten().min()
     }
@@ -462,8 +476,10 @@ impl Peripheral for Exint {
     fn poll(&mut self, cx: &mut BusCx) {
         let cycle = cx.cycle.max(self.done);
         self.catch_up(cycle, cx);
-        for net in self.nets() {
-            cx.watch(net);
+        if !std::mem::replace(&mut self.watching, true) {
+            for &net in &self.nets {
+                cx.watch(net);
+            }
         }
         if let Some(wake) = self.next_wake(cycle, cx) {
             cx.wake_at(wake);
