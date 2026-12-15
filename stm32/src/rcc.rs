@@ -24,7 +24,7 @@
 //! kept, for when those have models.
 
 use microsim_core::Fault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Shared;
 use crate::gate::Gate;
@@ -107,6 +107,8 @@ fn hclk(cr: u32, cfgr: u32) -> Result<u64, Fault> {
 struct Enable {
     offset: u32,
     value: u32,
+    /// The value after reset.
+    reset: u32,
     /// The bits that exist on this chip.
     mask: u32,
     gates: Vec<(u8, String, Gate)>,
@@ -144,14 +146,16 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
         let index = match enables.iter().position(|enable| enable.offset == gate.register) {
             Some(index) => index,
             None => {
-                enables.push(Enable { offset: gate.register, value: 0, mask: 0, gates: vec![] });
+                let offset = gate.register;
+                enables.push(Enable { offset, value: 0, reset: 0, mask: 0, gates: vec![] });
                 enables.len() - 1
             }
         };
         let enable = &mut enables[index];
         enable.mask |= 1 << gate.bit;
         if gate.reset {
-            enable.value |= 1 << gate.bit;
+            enable.reset |= 1 << gate.bit;
+            enable.value = enable.reset;
         }
         enable.gates.push((gate.bit, gate.peripheral.clone(), cx.gate(&gate.peripheral)));
     }
@@ -361,6 +365,19 @@ impl MemoryMapped for Rcc {
 /// Nothing here changes over time.
 impl Peripheral for Rcc {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// The registers go back to their reset values. The clock tree and the
+    /// gates they set are shared, and the chip puts those back itself.
+    ///
+    /// RM0490 section 6.4.1: a reset other than power-on keeps RCC_CR's
+    /// HSEBYP, which the model never lets firmware set.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        (self.cr, self.cfgr, self.ccipr) = (CR_RESET & !HSIRDY, 0, 0);
+        for enable in &mut self.enables {
+            enable.value = enable.reset;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -440,6 +457,25 @@ mod tests {
         assert_eq!(b.read(0x38, Size::Word), Ok(0x0000_0100));
         assert_eq!((b.read(0x3C, Size::Word), b.read(0x40, Size::Word)), (Ok(0), Ok(0)));
         assert!(b.gate("FLASH") && !b.gate("USART1") && !b.gate("USART2") && !b.gate("GPIOA"));
+    }
+
+    /// RM0490 section 6.4: a reset puts CR, CFGR, CCIPR and the enable
+    /// registers back to their reset values.
+    #[test]
+    fn a_reset_puts_the_registers_back() {
+        let mut b = bench();
+        b.write(CR, Size::Word, 0x0000_0D40).unwrap(); // HSIDIV 2
+        b.write(CFGR, Size::Word, 0b1000 << 8).unwrap(); // HPRE 2
+        b.write(CCIPR, Size::Word, 1 << 12).unwrap(); // I2C1SEL
+        b.write(0x40, Size::Word, 1 << 14).unwrap(); // USART1EN
+        b.write(0x34, Size::Word, 1).unwrap(); // GPIOAEN
+        let mut effects = vec![];
+        let mut cx = BusCx::new(1, b.sim.nets(), &b.clock, &mut effects);
+        b.rcc.reset(Reset::External, &mut cx).unwrap();
+        assert_eq!(b.read(CR, Size::Word), Ok(0x0000_1540));
+        assert_eq!((b.read(CFGR, Size::Word), b.read(CCIPR, Size::Word)), (Ok(0), Ok(0)));
+        assert_eq!(b.read(0x38, Size::Word), Ok(0x0000_0100));
+        assert_eq!((b.read(0x34, Size::Word), b.read(0x40, Size::Word)), (Ok(0), Ok(0)));
     }
 
     #[test]

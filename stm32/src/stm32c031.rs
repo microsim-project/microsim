@@ -24,8 +24,11 @@ pub fn device() -> &'static Description {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use microsim_core::Fault;
+    use microsim_asm::thumb_asm;
     use microsim_core::peripheral::Reset;
+    use microsim_core::sim::Time;
+    use microsim_core::sim::net::Level;
+    use microsim_loader::{EM_ARM, parse_elf};
 
     /// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1 but no PB10,
     /// and no package has PC0.
@@ -55,12 +58,42 @@ mod tests {
         assert_eq!(error.message, "STM32C031 has no part STM32C031F8P");
     }
 
-    /// The peripherals written by hand have not been taught to reset yet,
-    /// so a reset of the chip faults, naming the first.
+    /// Enables GPIOA and drives PA5 high, unless GPIOA is clocked
+    /// already, which it is not after a reset (RM0490 section 6.4.12).
+    const PA5_ON_ONCE: &[u8] = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40021034 @ RCC_IOPENR
+            ldr r1, [r0]
+            cmp r1, #0
+            bne seen
+            movs r1, #1
+            str r1, [r0]
+            ldr r0, =0x50000000 @ GPIOA_MODER: PA5 an output
+            ldr r1, =0xEBFFF7FF
+            str r1, [r0]
+            ldr r0, =0x50000018 @ GPIOA_BSRR
+            movs r1, #0x20
+            str r1, [r0]
+        seen:
+            b seen
+        "
+    );
+
+    /// A reset puts the pins and RCC back as they were after power-on, and
+    /// the firmware starts again from its reset vector.
     #[test]
-    fn a_reset_faults_on_a_peripheral_that_cannot_reset() {
+    fn a_reset_starts_the_firmware_again() {
         let mut mcu = Standalone::new(device()).unwrap();
-        let fault = Fault::UnmodelledIn { peripheral: "FLASH".into(), what: "its reset" };
-        assert_eq!(mcu.reset(Reset::External), Err(fault));
+        mcu.load(&parse_elf(PA5_ON_ONCE, EM_ARM).unwrap()).unwrap();
+        let pa5 = mcu.pin("PA5").unwrap();
+        assert_eq!(mcu.run_to(Time::from_us(10)), Ok(Stop::Deadline));
+        assert_eq!(mcu.nets().level(pa5), Level::High);
+        mcu.reset(Reset::External).unwrap();
+        assert_eq!(mcu.nets().level(pa5), Level::Floating);
+        assert_eq!(mcu.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+        assert_eq!(mcu.nets().level(pa5), Level::High);
     }
 }

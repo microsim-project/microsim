@@ -21,7 +21,7 @@
 //! bytes, are a fault.
 
 use microsim_core::Fault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Shared;
 use crate::gate::Gate;
@@ -139,6 +139,13 @@ impl MemoryMapped for Flash {
 /// Nothing here changes over time.
 impl Peripheral for Flash {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// FLASH_ACR goes back to its reset value. The flash latency it sets
+    /// is the clock tree's, which the chip puts back itself.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        self.acr = ACR_RESET;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +202,17 @@ mod tests {
         let mut b = bench();
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0600));
         assert_eq!(b.read(ACR + 1, Size::Byte), Ok(0x06));
+    }
+
+    /// RM0490 section 4.7.1: FLASH_ACR's reset value holds for every reset.
+    #[test]
+    fn a_reset_puts_acr_back() {
+        let mut b = bench();
+        b.write(ACR, Size::Word, 0x0004_0501).unwrap(); // PRFTEN, a wait state, cache off
+        let mut effects = vec![];
+        let mut cx = BusCx::new(1, b.sim.nets(), &b.clock, &mut effects);
+        b.flash.reset(Reset::External, &mut cx).unwrap();
+        assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0600));
     }
 
     #[test]
