@@ -1770,3 +1770,94 @@ fn an_image_is_for_one_device() {
     let image = Image::new(super::atmega168p::device(), &[]).unwrap();
     Standalone::new(16_000_000).load_image(&image).unwrap();
 }
+
+// ---- chips that share a net ----
+
+/// Two chips with PD5 on one net that the board pulls up, running `first`
+/// and `second`, until both have halted. The net's history.
+fn share_a_net(
+    hz: [u64; 2],
+    first: fn(&mut Asm),
+    second: fn(&mut Asm),
+) -> Vec<(microsim_core::sim::Time, microsim_core::sim::net::Level)> {
+    use super::mega::Config;
+    use microsim_core::sim::net::Drive;
+    use microsim_core::sim::{Sim, Time};
+
+    let mut sim = Sim::new();
+    let wire = sim.add_net("wire");
+    let pull_up = sim.add_driver(wire);
+    sim.drive(pull_up, Drive::PullUp);
+    for (hz, program) in hz.into_iter().zip([first, second]) {
+        let id = Mcu::add_to(&mut sim, Config::from(hz).with_pin("PD5", wire));
+        let mut asm = Asm::new();
+        program(&mut asm);
+        let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        sim.get_mut(id).mem.load_flash(0, &bytes).unwrap();
+    }
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
+    sim.nets().history(wire).to_vec()
+}
+
+/// Two chips on the same clock change one net in the order of their
+/// writes, not in the order the simulation executes their instructions.
+/// Both start an instruction at cycle 2: the first chip an SBI, the second
+/// an OUT that lets the net go. The OUT ends a cycle before the SBI, so
+/// the net is high for that cycle. DS40002061B section 37, instruction
+/// set summary: SBI takes 2 clocks, OUT, LDI and NOP take 1. A write
+/// takes effect at the edge that ends its instruction.
+#[test]
+fn chips_on_one_clock_change_a_shared_net_in_time_order() {
+    use microsim_core::sim::Time;
+    use microsim_core::sim::net::Level;
+
+    let history = share_a_net(
+        [16_000_000; 2],
+        |p| {
+            p.nop().nop().sbi(0x0A, 5).halt(); // DDRD5: low from edge 4
+        },
+        |p| {
+            p.ldi(16, 0x20).out(0x0A, 16); // DDRD5: low from edge 2
+            p.out(0x0A, 1).halt(); // r1 is 0: released from edge 3
+        },
+    );
+    let edge = |n: u64| Time::from_ps(n * 62_500);
+    assert_eq!(
+        history,
+        [
+            (Time::ZERO, Level::High),
+            (edge(2), Level::Low),
+            (edge(3), Level::High),
+            (edge(4), Level::Low),
+        ]
+    );
+}
+
+/// The same with a slow chip and a fast one. The slow chip's first
+/// instruction ends after the fast chip has run its whole program.
+/// DS40002061B section 37, as above.
+#[test]
+fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
+    use microsim_core::sim::Time;
+    use microsim_core::sim::net::Level;
+
+    let history = share_a_net(
+        [1_000_000, 16_000_000],
+        |p| {
+            p.sbi(0x0A, 5).halt(); // DDRD5: low from its edge 2, at 2 us
+        },
+        |p| {
+            p.ldi(16, 0x20).out(0x0A, 16); // low from its edge 2, at 125 ns
+            p.out(0x0A, 1).halt(); // released from its edge 3
+        },
+    );
+    assert_eq!(
+        history,
+        [
+            (Time::ZERO, Level::High),
+            (Time::from_ps(125_000), Level::Low),
+            (Time::from_ps(187_500), Level::High),
+            (Time::from_us(2), Level::Low),
+        ]
+    );
+}
