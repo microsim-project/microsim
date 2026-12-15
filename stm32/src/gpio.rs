@@ -5,6 +5,10 @@
 //! open-drain; input mode leaves only the pull resistor; analog mode
 //! disconnects the pin entirely.
 //!
+//! The registers are [`Regs`]. An `async` function drives the pins from them: it
+//! runs after a write, and when a net changes that a pin is connected to
+//! through an alternate function.
+//!
 //! In alternate-function mode the port connects the pin to the peripheral
 //! signal that AFRL/AFRH select, from [`Description::routes`]: an output
 //! signal's level drives the pin, push-pull or open-drain as OTYPER says,
@@ -24,9 +28,12 @@
 // through at the first clock edge at or after it changes, without the
 // synchroniser delay real inputs have.
 
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
-use microsim_core::sim::Time;
+use std::iter;
+
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::{Time, first};
 use microsim_core::{Fault, Finding};
 
 use crate::gate::Gate;
@@ -62,81 +69,97 @@ struct PinRoute {
     driven: Drive,
 }
 
-pub struct Port {
-    base: u32,
-    gate: Gate,
+/// The registers that decide what the pins do.
+#[derive(Clone, Copy)]
+struct Setup {
     moder: u32,
     otyper: u32,
-    ospeedr: u32,
     pupdr: u32,
     odr: u32,
     afr: [u32; 2],
+}
+
+/// A port's registers.
+pub struct Regs {
+    base: u32,
+    gate: Gate,
+    setup: Setup,
+    ospeedr: u32,
+    nets: [NetId; 16],
+}
+
+/// A port's side of its pins and of the signals it can connect them to.
+struct Pins {
     nets: [NetId; 16],
     drivers: [DriverId; 16],
     /// What each pin's driver was last asked to do.
     driven: [Drive; 16],
     routes: Vec<PinRoute>,
-    /// The nets of the routes are watched.
-    watching: bool,
 }
+
+pub type Port = Async<Regs>;
 
 /// Add a port, with a net per pin named like `PA5`.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let port = Port::new(description, chip.routes, cx);
+    let (regs, pins) = parts(description, chip.routes, cx);
     let last = description.base + description.size - 1;
-    cx.builder.peripheral(description.name, description.base, last, port);
+    cx.builder.peripheral(description.name, description.base, last, port(regs, pins));
 }
 
-impl Port {
-    fn new(description: &PeripheralDescription, routes: &[Route], cx: &mut Context) -> Port {
-        let letter = description.name.chars().last().expect("a port name ends in its letter");
-        // Reset values, RM0490: port A has the debug pins, PA13 (SWDIO) and
-        // PA14 (SWCLK), in alternate-function mode with pulls.
-        let (moder, ospeedr, pupdr) = match letter {
-            'A' => (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000),
-            _ => (0xFFFF_FFFF, 0, 0),
-        };
-        let nets: [NetId; 16] =
-            std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
-        let drivers = nets.map(|net| cx.sim.add_driver(net));
-        for (pin, &net) in nets.iter().enumerate() {
-            cx.builder.pin(format!("P{letter}{pin}"), net);
+fn port(regs: Regs, pins: Pins) -> Port {
+    Async::new(regs, |cx| behaviour(cx, pins))
+}
+
+/// The registers and pins of a port as after reset, with the reset pulls
+/// on its nets.
+fn parts(description: &PeripheralDescription, routes: &[Route], cx: &mut Context) -> (Regs, Pins) {
+    let letter = description.name.chars().last().expect("a port name ends in its letter");
+    // Reset values, RM0490: port A has the debug pins, PA13 (SWDIO) and
+    // PA14 (SWCLK), in alternate-function mode with pulls.
+    let (moder, ospeedr, pupdr) = match letter {
+        'A' => (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000),
+        _ => (0xFFFF_FFFF, 0, 0),
+    };
+    let nets: [NetId; 16] = std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
+    let drivers = nets.map(|net| cx.sim.add_driver(net));
+    for (pin, &net) in nets.iter().enumerate() {
+        cx.builder.pin(format!("P{letter}{pin}"), net);
+    }
+    let prefix = format!("P{letter}");
+    let routes = routes
+        .iter()
+        .filter_map(|route| {
+            let pin: usize = route.pin.strip_prefix(prefix.as_str())?.parse().ok()?;
+            assert!(pin < 16 && route.af < 16, "bad route {route:?}");
+            let signal = cx.signal(route.signal);
+            let input = (route.direction == Direction::In).then(|| cx.sim.add_driver(signal));
+            Some(PinRoute { pin, af: u32::from(route.af), signal, input, driven: Drive::HighZ })
+        })
+        .collect();
+    let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2] };
+    let mut pins = Pins { nets, drivers, driven: [Drive::HighZ; 16], routes };
+    // The pulls are there from reset.
+    for pin in 0..16 {
+        let drive = pins.drive_of(pin, setup, cx.sim.nets());
+        if drive != Drive::HighZ {
+            pins.driven[pin] = drive;
+            cx.sim.nets_mut().drive(drivers[pin], drive, Time::ZERO);
         }
-        let prefix = format!("P{letter}");
-        let routes = routes
-            .iter()
-            .filter_map(|route| {
-                let pin: usize = route.pin.strip_prefix(prefix.as_str())?.parse().ok()?;
-                assert!(pin < 16 && route.af < 16, "bad route {route:?}");
-                let signal = cx.signal(route.signal);
-                let input = (route.direction == Direction::In).then(|| cx.sim.add_driver(signal));
-                Some(PinRoute { pin, af: u32::from(route.af), signal, input, driven: Drive::HighZ })
-            })
-            .collect();
-        let mut port = Port {
-            base: description.base,
-            gate: cx.gate(description.name),
-            moder,
-            otyper: 0,
-            ospeedr,
-            pupdr,
-            odr: 0,
-            afr: [0; 2],
-            nets,
-            drivers,
-            driven: [Drive::HighZ; 16],
-            routes,
-            watching: false,
-        };
-        // The pulls are there from reset.
-        for pin in 0..16 {
-            let drive = port.drive(pin, cx.sim.nets());
-            if drive != Drive::HighZ {
-                port.driven[pin] = drive;
-                cx.sim.nets_mut().drive(drivers[pin], drive, Time::ZERO);
-            }
-        }
-        port
+    }
+    let regs =
+        Regs { base: description.base, gate: cx.gate(description.name), setup, ospeedr, nets };
+    (regs, pins)
+}
+
+/// Drive the pins as the registers say, and again whenever that can have
+/// changed: after a write, and when a net changes that a pin follows or
+/// passes on.
+async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
+    loop {
+        let setup = cx.regs(|regs| regs.setup);
+        pins.drive(setup, &cx);
+        let followed = pins.followed(setup).map(|net| cx.changed(net));
+        first(iter::once(cx.written()).chain(followed)).await;
     }
 }
 
@@ -153,36 +176,36 @@ fn size_mask(size: Size) -> u32 {
     }
 }
 
-impl Port {
+impl Setup {
     fn field(value: u32, pin: usize) -> u32 {
         value >> (2 * pin) & 3
     }
 
-    /// The alternate function selected for `pin` in AFRL/AFRH.
-    fn af(&self, pin: usize) -> u32 {
-        self.afr[pin / 8] >> (4 * (pin % 8)) & 0xF
+    /// Whether `route` is the one its pin is connected through: the pin is
+    /// in alternate-function mode, with the route's function selected in
+    /// AFRL/AFRH.
+    fn selects(&self, route: &PinRoute) -> bool {
+        let af = self.afr[route.pin / 8] >> (4 * (route.pin % 8)) & 0xF;
+        Self::field(self.moder, route.pin) == ALTERNATE && af == route.af
     }
+}
 
-    /// The route `pin` is connected through, if it is in alternate-function
-    /// mode and its function is one of the routes.
-    fn route(&self, pin: usize) -> Option<&PinRoute> {
-        if Self::field(self.moder, pin) != ALTERNATE {
-            return None;
-        }
-        let af = self.af(pin);
-        self.routes.iter().find(|route| route.pin == pin && route.af == af)
+impl Pins {
+    /// The route `pin` is connected through, if any.
+    fn route(&self, pin: usize, setup: Setup) -> Option<&PinRoute> {
+        self.routes.iter().find(|route| route.pin == pin && setup.selects(route))
     }
 
     /// What pin `pin` should be driven with.
-    fn drive(&self, pin: usize, nets: &Nets) -> Drive {
-        let pull = match Self::field(self.pupdr, pin) {
+    fn drive_of(&self, pin: usize, setup: Setup, nets: &Nets) -> Drive {
+        let pull = match Setup::field(setup.pupdr, pin) {
             1 => Drive::PullUp,
             2 => Drive::PullDown,
             _ => Drive::HighZ,
         };
-        let high = self.odr >> pin & 1 != 0;
-        let open_drain = self.otyper >> pin & 1 != 0;
-        match Self::field(self.moder, pin) {
+        let high = setup.odr >> pin & 1 != 0;
+        let open_drain = setup.otyper >> pin & 1 != 0;
+        match Setup::field(setup.moder, pin) {
             OUTPUT if !open_drain => {
                 if high {
                     Drive::High
@@ -192,7 +215,7 @@ impl Port {
             }
             OUTPUT if !high => Drive::Low,
             ANALOG => Drive::HighZ,
-            ALTERNATE => match self.route(pin) {
+            ALTERNATE => match self.route(pin, setup) {
                 Some(route) if route.input.is_none() => match nets.level(route.signal) {
                     Level::High if !open_drain => Drive::High,
                     Level::Low => Drive::Low,
@@ -201,39 +224,50 @@ impl Port {
                 },
                 _ => pull,
             },
-            // Input, alternate function, or an open-drain output that is
-            // released: only the pull.
+            // Input, or an open-drain output that is released: only the
+            // pull.
             _ => pull,
         }
     }
 
     /// Ask for every pin, and every input signal, whose drive has changed
-    /// to be driven anew, at `cx.cycle`.
-    fn drive_pins(&mut self, cx: &mut BusCx) {
-        for pin in 0..16 {
-            let drive = self.drive(pin, cx.nets);
-            if drive != self.driven[pin] {
-                self.driven[pin] = drive;
-                cx.drive(self.drivers[pin], drive);
+    /// to be driven anew, at the cycle being processed.
+    fn drive(&mut self, setup: Setup, cx: &Cx<Regs>) {
+        cx.nets(|nets, _| {
+            for pin in 0..16 {
+                let drive = self.drive_of(pin, setup, nets);
+                if drive != self.driven[pin] {
+                    self.driven[pin] = drive;
+                    cx.drive(self.drivers[pin], drive);
+                }
             }
-        }
-        for index in 0..self.routes.len() {
-            let route = &self.routes[index];
-            let Some(driver) = route.input else { continue };
-            let selected =
-                self.route(route.pin).is_some_and(|selected| std::ptr::eq(selected, route));
-            let drive = match cx.nets.level(self.nets[route.pin]) {
-                Level::High if selected => Drive::High,
-                Level::Low if selected => Drive::Low,
-                _ => Drive::HighZ,
-            };
-            if drive != route.driven {
-                self.routes[index].driven = drive;
-                cx.drive(driver, drive);
+            for route in &mut self.routes {
+                let Some(driver) = route.input else { continue };
+                let drive = match nets.level(self.nets[route.pin]) {
+                    Level::High if setup.selects(route) => Drive::High,
+                    Level::Low if setup.selects(route) => Drive::Low,
+                    _ => Drive::HighZ,
+                };
+                if drive != route.driven {
+                    route.driven = drive;
+                    cx.drive(driver, drive);
+                }
             }
-        }
+        });
     }
 
+    /// The nets whose changes reach through the port as it is set up: the
+    /// signal of each output route a pin is connected through, and the pin
+    /// of each such input route.
+    fn followed(&self, setup: Setup) -> impl Iterator<Item = NetId> {
+        self.routes
+            .iter()
+            .filter(move |route| setup.selects(route))
+            .map(|route| if route.input.is_some() { self.nets[route.pin] } else { route.signal })
+    }
+}
+
+impl Regs {
     fn check_clock(&self, cx: &mut BusCx) -> Result<(), Fault> {
         if self.gate.is_on(cx) {
             Ok(())
@@ -251,7 +285,7 @@ impl Port {
     fn idr(&self, cx: &mut BusCx) -> u32 {
         let time = cx.time();
         let mut value = 0;
-        for pin in (0..16).filter(|&pin| Self::field(self.moder, pin) != ANALOG) {
+        for pin in (0..16).filter(|&pin| Setup::field(self.setup.moder, pin) != ANALOG) {
             let net = self.nets[pin];
             match cx.nets.level_at(net, time) {
                 Level::High => value |= 1 << pin,
@@ -268,57 +302,60 @@ impl Port {
     }
 
     fn register(&self, offset: u32, cx: &mut BusCx) -> Result<u32, Fault> {
+        let setup = &self.setup;
         Ok(match offset {
-            reg::MODER => self.moder,
-            reg::OTYPER => self.otyper,
+            reg::MODER => setup.moder,
+            reg::OTYPER => setup.otyper,
             reg::OSPEEDR => self.ospeedr,
-            reg::PUPDR => self.pupdr,
+            reg::PUPDR => setup.pupdr,
             reg::IDR => self.idr(cx),
-            reg::ODR => self.odr,
+            reg::ODR => setup.odr,
             reg::BSRR | reg::BRR => 0,
             reg::LCKR => 0,
-            reg::AFRL => self.afr[0],
-            reg::AFRH => self.afr[1],
+            reg::AFRL => setup.afr[0],
+            reg::AFRH => setup.afr[1],
             _ => return Err(Fault::Unmodelled { what: "this GPIO register" }),
         })
     }
 
     /// Write the bits under `mask` of a register.
     fn set_register(&mut self, offset: u32, value: u32, mask: u32) -> Result<(), Fault> {
+        let setup = &mut self.setup;
         match offset {
-            reg::MODER => self.moder = merge(self.moder, value, mask),
-            reg::OTYPER => self.otyper = merge(self.otyper, value, mask & 0xFFFF),
+            reg::MODER => setup.moder = merge(setup.moder, value, mask),
+            reg::OTYPER => setup.otyper = merge(setup.otyper, value, mask & 0xFFFF),
             reg::OSPEEDR => self.ospeedr = merge(self.ospeedr, value, mask),
             reg::PUPDR => {
-                let pupdr = merge(self.pupdr, value, mask);
-                if (0..16).any(|pin| Self::field(pupdr, pin) == 3) {
+                let pupdr = merge(setup.pupdr, value, mask);
+                if (0..16).any(|pin| Setup::field(pupdr, pin) == 3) {
                     return Err(Fault::Unmodelled {
                         what: "the reserved pull setting 0b11 in GPIO PUPDR",
                     });
                 }
-                self.pupdr = pupdr;
+                setup.pupdr = pupdr;
             }
             reg::IDR => {}
-            reg::ODR => self.odr = merge(self.odr, value, mask & 0xFFFF),
+            reg::ODR => setup.odr = merge(setup.odr, value, mask & 0xFFFF),
             reg::BSRR => {
                 // Set wins over reset for the same pin.
                 let value = value & mask;
-                self.odr = (self.odr & !(value >> 16)) | (value & 0xFFFF);
+                setup.odr = (setup.odr & !(value >> 16)) | (value & 0xFFFF);
             }
-            reg::BRR => self.odr &= !(value & mask & 0xFFFF),
+            reg::BRR => setup.odr &= !(value & mask & 0xFFFF),
             reg::LCKR => {
                 return Err(Fault::Unmodelled { what: "locking the GPIO configuration (LCKR)" });
             }
-            reg::AFRL => self.afr[0] = merge(self.afr[0], value, mask),
-            reg::AFRH => self.afr[1] = merge(self.afr[1], value, mask),
+            reg::AFRL => setup.afr[0] = merge(setup.afr[0], value, mask),
+            reg::AFRH => setup.afr[1] = merge(setup.afr[1], value, mask),
             _ => return Err(Fault::Unmodelled { what: "this GPIO register" }),
         }
         Ok(())
     }
 }
 
-/// Byte, halfword and word accesses all work, on any register.
-impl MemoryMapped for Port {
+/// Byte, halfword and word accesses all work, on any register. A write
+/// only changes the registers: the `async` function sees to the pins.
+impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         self.check_clock(cx)?;
         let offset = addr - self.base;
@@ -326,7 +363,6 @@ impl MemoryMapped for Port {
         Ok(self.register(offset & !3, cx)? >> shift & size_mask(size))
     }
 
-    /// The pins follow in the poll after the write.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.check_clock(cx)?;
         let offset = addr - self.base;
@@ -335,24 +371,13 @@ impl MemoryMapped for Port {
     }
 }
 
-/// A port drives its pins when it is polled: after a write to its
-/// registers, and when an alternate-function signal or the pin of one
-/// changes. A write itself only changes the registers.
-impl Peripheral for Port {
-    fn poll(&mut self, cx: &mut BusCx) {
-        if !std::mem::replace(&mut self.watching, true) {
-            for route in &self.routes {
-                cx.watch(if route.input.is_some() { self.nets[route.pin] } else { route.signal });
-            }
-        }
-        self.drive_pins(cx);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
+    use microsim_core::peripheral::{MemoryMapped, Peripheral};
     use microsim_core::sim::{Clock, Effect, Sim};
 
     use super::*;
@@ -370,6 +395,12 @@ mod tests {
     struct Bench {
         sim: Sim,
         port: Port,
+        nets: [NetId; 16],
+        drivers: [DriverId; 16],
+        /// How many of [`ROUTES`] the port took.
+        routes: usize,
+        /// What the port last asked each of its drivers to do.
+        driven: HashMap<DriverId, Drive>,
         clock: Clock,
         shared: Shared,
         gate: Gate,
@@ -386,9 +417,21 @@ mod tests {
         let gates = [GateDescription { register: 0x34, bit: 0, peripheral: name, reset: true }];
         let mut cx = Context::new(&mut sim, &mut builder, &gates);
         let gate = cx.gate(name);
-        let port = Port::new(&description, ROUTES, &mut cx);
+        let (regs, pins) = parts(&description, ROUTES, &mut cx);
         let shared = cx.shared;
-        Bench { sim, port, clock: Clock::new(1_000_000), shared, gate, cycle: 1 }
+        let driven = pins.drivers.into_iter().zip(pins.driven).collect();
+        Bench {
+            sim,
+            nets: pins.nets,
+            drivers: pins.drivers,
+            routes: pins.routes.len(),
+            driven,
+            port: port(regs, pins),
+            clock: Clock::new(1_000_000),
+            shared,
+            gate,
+            cycle: 1,
+        }
     }
 
     impl Bench {
@@ -418,7 +461,14 @@ mod tests {
                 Effect::Drive { driver, drive, time } => (driver, drive, time),
                 Effect::Finding(finding) => panic!("the port reported {finding:?}"),
             });
+            let drives: Vec<_> = drives.collect();
+            self.driven.extend(drives.iter().map(|&(driver, drive, _)| (driver, drive)));
             self.sim.nets_mut().drive_together(drives);
+        }
+
+        /// What the port last asked the driver of pin `pin` to do.
+        fn driven(&self, pin: usize) -> Drive {
+            self.driven[&self.drivers[pin]]
         }
 
         fn word(&mut self, offset: u32) -> u32 {
@@ -451,7 +501,7 @@ mod tests {
         }
 
         fn level(&self, pin: usize) -> Level {
-            self.sim.nets().level(self.port.nets[pin])
+            self.sim.nets().level(self.nets[pin])
         }
 
         fn output(&mut self, pin: u32) {
@@ -529,7 +579,7 @@ mod tests {
     #[test]
     fn idr_reads_the_pins_except_in_analog_mode() {
         let mut b = bench('B');
-        let outside = b.sim.add_driver(b.port.nets[7]);
+        let outside = b.sim.add_driver(b.nets[7]);
         b.sim.nets_mut().drive(outside, Drive::High, Time::ZERO);
         assert_eq!(b.word(reg::IDR), 0, "analog after reset");
         let moder = b.word(reg::MODER);
@@ -547,7 +597,7 @@ mod tests {
     #[test]
     fn reading_a_connected_floating_input_is_a_finding() {
         let mut b = bench('B');
-        b.sim.add_driver(b.port.nets[3]); // a button, released
+        b.sim.add_driver(b.nets[3]); // a button, released
         let moder = b.word(reg::MODER);
         b.write(reg::MODER, Size::Word, moder & !(3 << 6) & !(3 << 8)).unwrap(); // PB3, PB4 in
         let read_idr = |b: &mut Bench| {
@@ -558,7 +608,7 @@ mod tests {
             effects
         };
         let time = b.clock.time_of_edge(b.cycle);
-        let finding = Finding::floating_input(b.port.nets[3], time, "a GPIO input data register");
+        let finding = Finding::floating_input(b.nets[3], time, "a GPIO input data register");
         assert_eq!(read_idr(&mut b), [Effect::Finding(finding)], "PB4 floats unconnected");
         b.write(reg::PUPDR, Size::Word, 1 << 6).unwrap(); // pull PB3 up
         assert_eq!(read_idr(&mut b), []);
@@ -566,10 +616,10 @@ mod tests {
         // Driven by something whose level nobody knows, such as a shift
         // register's output before it is loaded, PB3 reads as 0: a finding
         // whatever the pull.
-        let register = b.sim.add_driver(b.port.nets[3]);
+        let register = b.sim.add_driver(b.nets[3]);
         let time = b.clock.time_of_edge(b.cycle);
         b.sim.nets_mut().drive(register, Drive::Unknown, time);
-        let finding = Finding::unknown_input(b.port.nets[3], time, "a GPIO input data register");
+        let finding = Finding::unknown_input(b.nets[3], time, "a GPIO input data register");
         assert_eq!(read_idr(&mut b), [Effect::Finding(finding)]);
     }
 
@@ -593,15 +643,14 @@ mod tests {
         set(&mut b, Drive::High);
         assert_eq!(b.level(1), Level::High);
         set(&mut b, Drive::HighZ);
-        assert_eq!(b.port.driven[1], Drive::PullUp, "released: the pull");
+        assert_eq!(b.driven(1), Drive::PullUp, "released: the pull");
         set(&mut b, Drive::High);
         b.write(reg::OTYPER, Size::Word, 1 << 1).unwrap();
-        assert_eq!(b.port.driven[1], Drive::PullUp, "open-drain high: the pull");
+        assert_eq!(b.driven(1), Drive::PullUp, "open-drain high: the pull");
         set(&mut b, Drive::Low);
-        assert_eq!(b.port.driven[1], Drive::Low);
+        assert_eq!(b.driven(1), Drive::Low);
         b.alternate(1, 4);
-        assert_eq!(b.port.driven[1], Drive::PullUp, "another function: only the pull");
-        assert!(b.port.routes.iter().all(|route| route.pin != 1 || route.af == 5));
+        assert_eq!(b.driven(1), Drive::PullUp, "another function: only the pull");
     }
 
     /// An input signal follows its pin while the pin is in
@@ -611,7 +660,7 @@ mod tests {
     fn an_alternate_function_input_follows_its_pin() {
         let mut b = bench('B');
         let signal = b.net("TEST_IN");
-        let outside = b.sim.add_driver(b.port.nets[2]);
+        let outside = b.sim.add_driver(b.nets[2]);
         let set = |b: &mut Bench, drive: Drive| {
             let time = b.clock.time_of_edge(b.cycle);
             b.sim.nets_mut().drive(outside, drive, time);
@@ -627,22 +676,42 @@ mod tests {
         assert_eq!(b.sim.nets().level(signal), Level::Floating, "output mode: not connected");
     }
 
-    /// A watch lasts, so the port asks once: for the pin of its input
-    /// route and the signal of its output route.
+    /// The port asks to watch a net only while a pin is connected through
+    /// a route: the signal of an output route, the pin of an input route.
     #[test]
-    fn a_port_asks_to_watch_the_nets_of_its_routes_once() {
+    fn a_port_watches_only_the_nets_of_the_routes_its_pins_are_connected_through() {
         let mut b = bench('B');
-        let mut requests = || {
+        let requests = |b: &mut Bench| {
             let mut effects = vec![];
             let mut cx = BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects)
                 .with_shared(&mut b.shared);
             b.port.poll(&mut cx);
             cx.take_requests().1
         };
-        let first = requests();
-        let again = requests();
-        assert_eq!(first, [b.net("TEST_OUT"), b.net("PB2")]);
-        assert_eq!(again, []);
+        assert_eq!(requests(&mut b), [], "no pin is in alternate-function mode");
+        b.alternate(1, 5);
+        assert_eq!(requests(&mut b), [b.net("TEST_OUT")]);
+        b.alternate(2, 5);
+        assert_eq!(requests(&mut b), [b.net("TEST_OUT"), b.net("PB2")]);
+        b.alternate(1, 4);
+        assert_eq!(requests(&mut b), [b.net("PB2")], "AF4 of PB1 is not a route");
+        b.output(2);
+        assert_eq!(requests(&mut b), []);
+    }
+
+    /// A read changes nothing, so the poll after it leaves the pins alone
+    /// even when a register says otherwise. Only a write has the port look
+    /// again.
+    #[test]
+    fn the_pins_are_looked_at_again_only_after_a_write() {
+        let mut b = bench('B');
+        b.output(3);
+        let before = b.sim.nets().changes(b.nets[3]);
+        b.read(reg::ODR, Size::Word).unwrap();
+        b.poll();
+        assert_eq!(b.sim.nets().changes(b.nets[3]), before);
+        b.write(reg::BSRR, Size::Word, 1 << 3).unwrap();
+        assert_eq!(b.level(3), Level::High);
     }
 
     /// The chip polls a port after every access to its registers, so a
@@ -658,14 +727,14 @@ mod tests {
         b.port.write(BASE + reg::BSRR, Size::Word, 1 << 3, &mut cx).unwrap();
         b.port.poll(&mut cx);
         let time = b.clock.time_of_edge(b.cycle);
-        let driver = b.port.drivers[3];
+        let driver = b.drivers[3];
         assert_eq!(effects, [Effect::Drive { driver, drive: Drive::High, time }]);
     }
 
     #[test]
     fn a_port_only_takes_its_own_routes() {
         let b = bench('B');
-        assert_eq!(b.port.routes.len(), 2);
+        assert_eq!(b.routes, 2);
     }
 
     #[test]
