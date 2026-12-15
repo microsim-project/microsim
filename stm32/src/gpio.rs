@@ -392,7 +392,7 @@ mod tests {
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             let result = self.port.write(BASE + offset, size, value, &mut cx);
-            self.sim.apply(&mut effects);
+            self.apply(effects);
             self.cycle += 1;
             result
         }
@@ -402,6 +402,15 @@ mod tests {
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             self.port.read(BASE + offset, size, &mut cx)
+        }
+
+        /// Make the changes the port asked for, as the simulation would.
+        fn apply(&mut self, effects: Vec<Effect>) {
+            let drives = effects.into_iter().map(|effect| match effect {
+                Effect::Drive { driver, drive, time } => (driver, drive, time),
+                Effect::Finding(finding) => panic!("the port reported {finding:?}"),
+            });
+            self.sim.nets_mut().drive_together(drives);
         }
 
         fn word(&mut self, offset: u32) -> u32 {
@@ -414,7 +423,7 @@ mod tests {
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             self.port.poll(&mut cx);
-            self.sim.apply(&mut effects);
+            self.apply(effects);
             self.cycle += 1;
         }
 

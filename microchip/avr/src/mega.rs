@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::cpu::{self, Cpu, flag};
+use super::cpu::{self, Cpu, Snapshot, flag};
 use super::device::{Device, Model, Pin};
 use super::eeprom::{self, Eeprom};
 use super::exint::{self, Exint};
@@ -25,7 +25,7 @@ use super::system::System;
 use super::timer0::Timer0;
 use super::usart;
 use super::{Bus, Cycles, Fault};
-use microsim_core::chip::{self, Chip, Core, CoreBus, Io, IoAccess, Machine, Step};
+use microsim_core::chip::{self, Chip, Core, Io, IoAccess, Machine, Request, Step};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
@@ -295,41 +295,180 @@ impl chip::Memory for Memory {
     }
 }
 
-/// What the CPU core sees of the chip while it executes: SRAM directly, and
-/// every access to an I/O register in the simulation as it is at that
-/// cycle.
-impl Bus for CoreBus<'_, Memory> {
-    fn fetch(&mut self, word_addr: u32) -> Result<u16, Fault> {
-        self.mem.flash_word(word_addr).ok_or(Fault::BadProgramAddress { word_addr })
-    }
+/// What ends an instruction early on a chip.
+enum Stopped {
+    Fault(Fault),
+    /// The instruction needs the chip to do something at this cycle.
+    Waiting(u64, Request),
+}
 
-    fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Fault> {
-        if addr >= self.mem.device.ram_start {
-            return self.mem.check(addr).map(|index| self.mem.data[index]);
+impl From<Fault> for Stopped {
+    fn from(fault: Fault) -> Self {
+        Stopped::Fault(fault)
+    }
+}
+
+/// An instruction, or an interrupt entry, that waits for the chip.
+///
+/// The core goes back to where it started and does it again once the chip
+/// has answered, with the answers so far in hand. Doing it again changes
+/// nothing else: it reads and writes the same SRAM with the same values,
+/// and it makes the requests it made before in the same order, which get
+/// the same answers without reaching the chip again.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Replay {
+    /// The core as it was when it started.
+    before: Snapshot,
+    /// What it does: enter the handler for this vector, or execute the
+    /// instruction at the program counter.
+    entry: Option<u32>,
+    /// The requests it made, with their cycles, in order.
+    asked: [Option<(u64, Request)>; MAX_REQUESTS],
+    /// The answers to all but the last of them.
+    answers: [u32; MAX_REQUESTS],
+    answered: usize,
+}
+
+/// The most requests an instruction, or interrupt entry, makes: an
+/// interrupt entry with its stack in the I/O registers pushes two bytes
+/// there, then has its interrupt acknowledged.
+const MAX_REQUESTS: usize = 3;
+
+impl Replay {
+    fn new(before: Snapshot, entry: Option<u32>) -> Self {
+        Replay {
+            before,
+            entry,
+            asked: [None; MAX_REQUESTS],
+            answers: [0; MAX_REQUESTS],
+            answered: 0,
         }
-        let cycle = self.instruction_start() + u64::from(cycle);
-        self.io(cycle, IoAccess::Read(u32::from(addr), Size::Byte)).map(|value| value as u8)
     }
 
-    fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Fault> {
+    /// It waits for `request` at `cycle`.
+    fn ask(&mut self, cycle: u64, request: Request) {
+        let slot = self.asked.get_mut(self.answered);
+        *slot.expect("an instruction makes at most three requests") = Some((cycle, request));
+    }
+
+    /// The chip answered what it waits for.
+    fn answer(&mut self, answer: u32) {
+        self.answers[self.answered] = answer;
+        self.answered += 1;
+    }
+}
+
+/// What an instruction reaches: SRAM and flash at once, and the I/O
+/// registers through requests, which the chip performs while the
+/// instruction waits.
+struct InstructionBus<'a> {
+    mem: &'a mut Memory,
+    io: &'a Io,
+    /// The cycle the instruction, or interrupt entry, started at.
+    start: u64,
+    /// The requests it made before it was done again, and their answers.
+    asked: &'a [Option<(u64, Request)>],
+    answers: &'a [u32],
+    /// How many of those it has made again.
+    made: usize,
+}
+
+impl InstructionBus<'_> {
+    /// The answer to `request` at `cycle`, if the chip has given it.
+    fn request(&mut self, cycle: u64, request: Request) -> Result<u32, Stopped> {
+        let Some(&answer) = self.answers.get(self.made) else {
+            return Err(Stopped::Waiting(cycle, request));
+        };
+        assert_eq!(
+            self.asked[self.made],
+            Some((cycle, request)),
+            "an instruction done again makes the requests it made before",
+        );
+        self.made += 1;
+        Ok(answer)
+    }
+
+    /// The core has entered the handler for `vector` at `cycle`.
+    fn acknowledge(&mut self, cycle: u64, vector: u32) -> Result<(), Stopped> {
+        self.request(cycle, Request::Acknowledge(vector)).map(|_| ())
+    }
+}
+
+impl Bus for InstructionBus<'_> {
+    type Error = Stopped;
+
+    fn fetch(&mut self, word_addr: u32) -> Result<u16, Stopped> {
+        Ok(self.mem.flash_word(word_addr).ok_or(Fault::BadProgramAddress { word_addr })?)
+    }
+
+    fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Stopped> {
         if addr >= self.mem.device.ram_start {
-            return self.mem.check(addr).map(|index| self.mem.data[index] = value);
+            return Ok(self.mem.check(addr).map(|index| self.mem.data[index])?);
+        }
+        let access = IoAccess::Read(u32::from(addr), Size::Byte);
+        self.request(self.start + u64::from(cycle), Request::Access(access))
+            .map(|value| value as u8)
+    }
+
+    fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Stopped> {
+        if addr >= self.mem.device.ram_start {
+            return Ok(self.mem.check(addr).map(|index| self.mem.data[index] = value)?);
         }
         // The write takes effect at the edge that ends its cycle. Events at
         // that same edge still see the old value.
-        let edge = self.instruction_start() + u64::from(cycle) + 1;
-        self.io(edge, IoAccess::Write(u32::from(addr), Size::Byte, u32::from(value))).map(|_| ())
+        let edge = self.start + u64::from(cycle) + 1;
+        let access = IoAccess::Write(u32::from(addr), Size::Byte, u32::from(value));
+        self.request(edge, Request::Access(access)).map(|_| ())
     }
 
-    fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Fault> {
-        let edge = self.instruction_start() + u64::from(cycle) + 1;
-        self.io(edge, IoAccess::WriteBit(u32::from(addr), bit, value)).map(|_| ())
+    fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
+        let edge = self.start + u64::from(cycle) + 1;
+        let access = IoAccess::WriteBit(u32::from(addr), bit, value);
+        self.request(edge, Request::Access(access)).map(|_| ())
     }
 
-    fn sleep(&mut self) -> Result<bool, Fault> {
-        let peripherals = &self.chip.io.peripherals;
+    /// The sleep-enable bit is the core's to change, so it is as the core
+    /// left it.
+    fn sleep(&mut self) -> Result<bool, Stopped> {
+        let peripherals = &self.io.peripherals;
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
-        peripherals.typed::<System>(system).sleep()
+        Ok(peripherals.typed::<System>(system).sleep()?)
+    }
+}
+
+impl Cpu {
+    /// Enter the handler for `entry`, or else execute one instruction.
+    fn perform(&mut self, entry: Option<u32>, bus: &mut InstructionBus) -> Result<(), Stopped> {
+        let Some(vector) = entry else {
+            self.cycles += u64::from(self.step(bus)?);
+            return Ok(());
+        };
+        if self.sleeping {
+            self.cycles += WAKE_UP_CYCLES;
+        }
+        bus.start = self.cycles;
+        self.cycles += u64::from(self.interrupt(bus, vector * 2)?) - UNSEEN;
+        // The CPU has entered the handler.
+        bus.acknowledge(self.cycles, vector)
+    }
+
+    /// What became of an instruction, or interrupt entry, that `replay`
+    /// describes and that has just been done.
+    fn performed(
+        &mut self,
+        result: Result<(), Stopped>,
+        mut replay: Replay,
+    ) -> Result<Step, Fault> {
+        match result {
+            Ok(()) => Ok(Step::Running),
+            Err(Stopped::Fault(fault)) => Err(fault),
+            Err(Stopped::Waiting(cycle, request)) => {
+                replay.ask(cycle, request);
+                self.restore(replay.before);
+                self.waiting = Some(replay);
+                Ok(Step::Waiting(cycle, request))
+            }
+        }
     }
 }
 
@@ -465,36 +604,53 @@ impl Core for Cpu {
         Cpu::reset(self);
     }
 
-    fn advance(&mut self, lines: u32, bus: &mut CoreBus<'_, Memory>) -> Result<Step, Fault> {
-        if lines != 0 && self.can_interrupt() {
-            let vector = lines.trailing_zeros();
-            if self.sleeping {
-                self.cycles += WAKE_UP_CYCLES;
-            }
-            bus.start_instruction(self.cycles);
-            self.cycles += u64::from(self.interrupt(bus, vector * 2)?) - UNSEEN;
-            // The CPU has entered the handler.
-            bus.acknowledge(self.cycles, vector);
-            return Ok(Step::Running);
-        }
-
-        if self.sleeping {
+    fn advance(&mut self, lines: u32, mem: &mut Memory, io: &Io) -> Result<Step, Fault> {
+        let entry = if lines != 0 && self.can_interrupt() {
+            Some(lines.trailing_zeros())
+        } else if self.sleeping {
             return Ok(Step::Idle(1));
-        }
-
+        } else {
+            None
+        };
+        let before = self.snapshot();
         let (pc, sp, start) = (self.pc, self.sp, self.cycles);
-        bus.start_instruction(start);
-        self.cycles += u64::from(self.step(bus)?);
-        // Such as after reading the EEPROM.
-        self.cycles += bus.take_halt();
+        let mut bus = InstructionBus { mem, io, start, asked: &[], answers: &[], made: 0 };
+        let result = self.perform(entry, &mut bus);
+        if result.is_err() {
+            return self.performed(result, Replay::new(before, entry));
+        }
 
         // An instruction that jumps to itself changes nothing, so its
         // repetitions can be skipped, as long as the skipping stops at a
         // point where the instruction would have ended anyway.
-        if self.pc == pc && self.sp == sp && !self.sleeping {
+        if entry.is_none() && self.pc == pc && self.sp == sp && !self.sleeping {
             return Ok(Step::Idle(self.cycles - start));
         }
         Ok(Step::Running)
+    }
+
+    /// Do the instruction, or interrupt entry, that waits again, from the
+    /// start. One that waited never jumps to itself unchanged, so it is
+    /// never idle.
+    fn resume(
+        &mut self,
+        answer: Result<u32, Fault>,
+        mem: &mut Memory,
+        io: &Io,
+    ) -> Result<Step, Fault> {
+        let mut replay = self.waiting.take().expect("the core waits for the chip");
+        self.restore(replay.before);
+        replay.answer(answer?);
+        let mut bus = InstructionBus {
+            mem,
+            io,
+            start: self.cycles,
+            asked: &replay.asked,
+            answers: &replay.answers[..replay.answered],
+            made: 0,
+        };
+        let result = self.perform(replay.entry, &mut bus);
+        self.performed(result, replay)
     }
 
     fn has_work(&mut self, lines: u32) -> bool {

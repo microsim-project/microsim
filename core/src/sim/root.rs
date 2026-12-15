@@ -29,15 +29,16 @@
 //! # CPUs
 //!
 //! A device that executes code is "active": it has its own position on the
-//! timeline and is given the root to work with while it executes, because a
-//! bus access has to see the world as it is at that moment and act on it
-//! before the next instruction.
+//! timeline, and executes on its own until it reaches outside itself, such
+//! as with a bus access. That has to see the world as it is at that moment,
+//! so the CPU waits ([`Activity::Waiting`]). Once everything up to then has
+//! happened, the root resumes it ([`Device::resume`]) in a round of its
+//! own, in which it makes the access and carries on.
 //!
 //! With more than one CPU, the one that is furthest behind runs next, up to
 //! the time of the next one. Its last instruction may overshoot that by a
-//! few cycles, and the other CPU then sees those few cycles of its effects
-//! early.
-// TODO: bound or remove that overshoot before two CPUs talk to each other.
+//! few cycles, but what it does outside itself waits in line at its own
+//! time, so no other CPU sees it early.
 
 use std::any::Any;
 use std::collections::{BTreeSet, HashSet};
@@ -100,23 +101,7 @@ pub struct DeviceCx<'a> {
     watch: &'a mut Vec<NetId>,
 }
 
-impl<'a> DeviceCx<'a> {
-    /// A context for a device that acts at `time`, outside a round of the
-    /// simulation's. Whoever makes it applies what the device asked for.
-    pub(crate) fn new(
-        time: Time,
-        nets: &'a Nets,
-        effects: &'a mut Vec<Effect>,
-        watch: &'a mut Vec<NetId>,
-    ) -> Self {
-        DeviceCx { time, nets, effects, wake: None, watch }
-    }
-
-    /// The time the device asked to be polled at, if any.
-    pub(crate) fn wake(&self) -> Option<Time> {
-        self.wake
-    }
-
+impl DeviceCx<'_> {
     /// Change a driver at this instant.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         self.effects.push(Effect::Drive { driver, drive, time: self.time });
@@ -176,13 +161,13 @@ pub trait Device: Pollable + Any + Send {
     }
 
     /// Execute one step: an instruction or an interrupt entry.
-    fn step(&mut self, _sim: &mut Sim, _me: DeviceId) -> Result<Activity, Fault> {
+    fn step(&mut self) -> Result<Activity, Fault> {
         unreachable!("only active devices are stepped")
     }
 
-    /// Execute until `limit`, or until blocked, or until the device has
-    /// changed something the root must look at.
-    fn execute(&mut self, _sim: &mut Sim, _me: DeviceId, _limit: Time) -> Result<Activity, Fault> {
+    /// Execute until `limit`, or until blocked, or until the device waits
+    /// for something outside it.
+    fn execute(&mut self, _limit: Time) -> Result<Activity, Fault> {
         unreachable!("only active devices are executed")
     }
 
@@ -239,10 +224,6 @@ struct TaskSlot {
     /// The events on the queue that will run this task.
     timers: Vec<EventId>,
 }
-
-/// The device that is executing right now. It is not in its slot, so the
-/// root reaches it through this.
-pub type Running<'a> = Option<(DeviceId, &'a mut dyn Pollable)>;
 
 /// What runs in one round.
 #[derive(Default)]
@@ -561,7 +542,7 @@ impl Sim {
     /// in a round sees the same state; what it asks for is applied together
     /// at the end of the round. What that sets off runs in the next round,
     /// at the same instant.
-    pub fn settle(&mut self, time: Time, mut running: Running<'_>) -> Result<(), Fault> {
+    pub fn settle(&mut self, time: Time) -> Result<(), Fault> {
         let mut rounds = 0;
         let mut round_time = self.now;
         let mut batch = std::mem::take(&mut self.batch);
@@ -607,7 +588,7 @@ impl Sim {
             } else {
                 break;
             }
-            self.evaluate(&batch, round_at, &mut running);
+            self.evaluate(&batch, round_at);
 
             if self.now > round_time {
                 round_time = self.now;
@@ -625,19 +606,15 @@ impl Sim {
 
     /// One round: run the given devices and tasks against the state as it
     /// is, then apply everything they asked for.
-    fn evaluate(&mut self, batch: &Batch, time: Time, running: &mut Running<'_>) {
+    fn evaluate(&mut self, batch: &Batch, time: Time) {
         let mut effects = std::mem::take(&mut self.scratch);
         let mut next_wakes = std::mem::take(&mut self.next_wakes);
         let mut new_watches = std::mem::take(&mut self.new_watches);
         let mut device_watches = Vec::new();
 
         for &device in &batch.devices {
-            let target: &mut dyn Pollable = match running {
-                Some((id, running)) if *id == device => &mut **running,
-                _ => self.devices[device.0 as usize]
-                    .as_deref_mut()
-                    .expect("a device was polled while it executes"),
-            };
+            let target =
+                self.devices[device.0 as usize].as_deref_mut().expect("device is in its slot");
             let mut cx = DeviceCx {
                 time,
                 nets: &self.nets,
@@ -718,7 +695,7 @@ impl Sim {
     ///
     /// A short circuit, or a finding that is not allowed, stops the run the
     /// next time the simulation settles.
-    pub fn apply(&mut self, effects: &mut Vec<Effect>) {
+    fn apply(&mut self, effects: &mut Vec<Effect>) {
         let mut drives = Vec::with_capacity(effects.len());
         for effect in effects.drain(..) {
             match effect {
@@ -736,7 +713,7 @@ impl Sim {
     }
 
     /// Replace the time at which a device is next polled.
-    pub fn set_wake(&mut self, device: DeviceId, next: Option<Time>) {
+    fn set_wake(&mut self, device: DeviceId, next: Option<Time>) {
         let slot = &mut self.wakes[device.0 as usize];
         if slot.map(|(time, _)| time) == next {
             return;
@@ -784,7 +761,7 @@ impl Sim {
                     if self.has_work_now() { Some(self.now) } else { self.queue.next_time() };
                 match next {
                     Some(next) if next <= deadline => {
-                        self.settle(next, None)?;
+                        self.settle(next)?;
                         self.take_up_unblocked(&mut ready);
                     }
                     None if cpus => {
@@ -792,7 +769,7 @@ impl Sim {
                         let end = (0..self.devices.len())
                             .filter_map(|index| self.local_time(index))
                             .max();
-                        self.settle(end.unwrap_or(self.now), None)?;
+                        self.settle(end.unwrap_or(self.now))?;
                         return Ok(Stop::Halted);
                     }
                     _ => {
@@ -804,7 +781,7 @@ impl Sim {
             };
             let other = ready.first().map(|&(time, _)| time);
 
-            self.settle(time, None)?;
+            self.settle(time)?;
             if self.take_up_unblocked(&mut ready) || self.scope.stop.get() {
                 // A task asked to stop, or a blocked CPU has been woken,
                 // and it is behind.
@@ -828,10 +805,9 @@ impl Sim {
             let limit = deadline
                 .min(self.queue.next_time().unwrap_or(deadline))
                 .min(other.unwrap_or(deadline));
-            let mut device = self.devices[index].take().expect("device is in its slot");
-            let activity = device.execute(self, DeviceId(index as u32), limit);
-            self.devices[index] = Some(device);
-            self.carry_on(index, activity?, &mut ready);
+            let device = self.devices[index].as_mut().expect("device is in its slot");
+            let activity = device.execute(limit)?;
+            self.carry_on(index, activity, &mut ready);
             self.take_up_unblocked(&mut ready);
         }
     }
@@ -860,7 +836,7 @@ impl Sim {
         while let Some(&(time, index)) = ready.iter().find(|&&(_, index)| self.waiting[index]) {
             ready.remove(&(time, index));
             self.waiting[index] = false;
-            self.settle(time, None)?;
+            self.settle(time)?;
             let activity = self.resume(DeviceId(index as u32), time)?;
             self.carry_on(index, activity, ready);
         }
@@ -950,7 +926,7 @@ impl Sim {
 
     /// The run ends at `time`: blocked CPUs slept until then.
     fn stop_at(&mut self, time: Time) -> Result<(), Fault> {
-        self.settle(time, None)?;
+        self.settle(time)?;
         // Those polled on the way there are no longer blocked, but they
         // slept as well.
         for device in self.unblocked.drain(..) {
@@ -970,13 +946,10 @@ impl Sim {
     pub fn step(&mut self, device: DeviceId) -> Result<(), Fault> {
         let index = device.0 as usize;
         let local = |sim: &Sim| sim.local_time(index).expect("only active devices can be stepped");
-        self.settle(local(self), None)?;
-        let mut taken = self.devices[index].take().expect("device is in its slot");
-        let activity = taken.step(self, device);
-        self.devices[index] = Some(taken);
-        let mut activity = activity?;
+        self.settle(local(self))?;
+        let mut activity = self.devices[index].as_mut().expect("device is in its slot").step()?;
         while let Activity::Waiting(at) = activity {
-            self.settle(at, None)?;
+            self.settle(at)?;
             activity = self.resume(device, at)?;
         }
         if let Activity::Blocked { wake } = activity {
@@ -987,7 +960,7 @@ impl Sim {
                 self.devices[index].as_mut().expect("device is in its slot").idle_until(event);
             }
         }
-        self.settle(local(self), None)
+        self.settle(local(self))
     }
 }
 
@@ -1192,7 +1165,7 @@ mod tests {
             Some(self.time)
         }
 
-        fn execute(&mut self, _: &mut Sim, _: DeviceId, _: Time) -> Result<Activity, Fault> {
+        fn execute(&mut self, _: Time) -> Result<Activity, Fault> {
             self.log.lock().unwrap().push((self.name, self.time));
             self.time += Time::from_us(1);
             Ok(Activity::Blocked { wake: None })
@@ -1227,6 +1200,68 @@ mod tests {
         // Both slept until the end of the run.
         assert_eq!(sim.get(a).time, Time::from_us(20));
         assert_eq!(sim.get(b).time, Time::from_us(20));
+    }
+
+    /// A CPU each of whose instructions reaches outside it, at the given
+    /// times. It logs the level of `IN` that each access sees.
+    struct Accessor {
+        name: char,
+        time: Time,
+        accesses: Vec<Time>,
+        input: NetId,
+        log: Log<(char, Time, Level)>,
+    }
+
+    impl Pollable for Accessor {
+        fn poll(&mut self, _: &mut DeviceCx) {}
+    }
+
+    impl Device for Accessor {
+        fn local_time(&self) -> Option<Time> {
+            Some(self.time)
+        }
+
+        fn execute(&mut self, _: Time) -> Result<Activity, Fault> {
+            Ok(match self.accesses.first() {
+                Some(&at) => Activity::Waiting(at),
+                None => Activity::Blocked { wake: None },
+            })
+        }
+
+        fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, Fault> {
+            let at = self.accesses.remove(0);
+            assert_eq!(cx.time, at, "an access is resumed at its time");
+            self.log.lock().unwrap().push((self.name, at, cx.nets.level(self.input)));
+            self.time = at;
+            Ok(Activity::Running)
+        }
+    }
+
+    /// A CPU that waits for an access lets the CPUs behind it run first,
+    /// and the access sees everything due by its time.
+    #[test]
+    fn accesses_of_several_cpus_happen_in_time_order() {
+        let mut sim = Sim::new();
+        let input = sim.add_net("IN");
+        let driver = sim.add_driver(input);
+        sim.schedule_drive(driver, Drive::Low, Time::ZERO);
+        sim.schedule_drive(driver, Drive::High, Time::from_us(25));
+        let log = Log::default();
+        let us = |times: &[u64]| times.iter().map(|&us| Time::from_us(us)).collect();
+        for (name, accesses) in [('A', us(&[30])), ('B', us(&[10, 20, 40]))] {
+            sim.add(Accessor { name, time: Time::ZERO, accesses, input, log: log.clone() });
+        }
+
+        assert_eq!(sim.run_until(Time::from_us(50)), Ok(Stop::Halted));
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                ('B', Time::from_us(10), Level::Low),
+                ('B', Time::from_us(20), Level::Low),
+                ('A', Time::from_us(30), Level::High),
+                ('B', Time::from_us(40), Level::High),
+            ]
+        );
     }
 
     #[test]

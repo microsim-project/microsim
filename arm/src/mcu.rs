@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use microsim_core::Fault;
-use microsim_core::chip::{self, Core, CoreBus, IoAccess, Machine, Step};
+use microsim_core::chip::{self, Core, IoAccess, Machine, Request, Step};
 use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
@@ -124,7 +124,7 @@ impl chip::Memory for Memory {
 }
 
 /// A peripheral access, and the clock edge it happens at.
-type Request = (u64, IoAccess);
+type IoRequest = (u64, IoAccess);
 
 /// What an instruction reaches: the chip's memory at once, and its
 /// peripherals through requests, which the chip performs while the
@@ -136,7 +136,7 @@ struct InstructionBus<'a> {
 }
 
 impl Bus for InstructionBus<'_> {
-    type Io = Request;
+    type Io = IoRequest;
 
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
         self.mem
@@ -150,7 +150,7 @@ impl Bus for InstructionBus<'_> {
         addr: u32,
         size: Size,
         cycle: Cycles,
-    ) -> Result<Answer<u32, Request>, Fault> {
+    ) -> Result<Answer<u32, IoRequest>, Fault> {
         if let Some(value) = self.mem.peek(addr, size) {
             return Ok(Answer::Now(value));
         }
@@ -163,7 +163,7 @@ impl Bus for InstructionBus<'_> {
         size: Size,
         value: u32,
         cycle: Cycles,
-    ) -> Result<Answer<(), Request>, Fault> {
+    ) -> Result<Answer<(), IoRequest>, Fault> {
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
@@ -319,15 +319,17 @@ impl Core for Cpu {
         Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable")
     }
 
-    fn advance(&mut self, lines: u32, bus: &mut CoreBus<'_, Memory>) -> Result<Step, Fault> {
+    fn advance(&mut self, lines: u32, mem: &mut Memory, _: &Io) -> Result<Step, Fault> {
         self.set_irq_lines(lines);
         let (pc, sp, ipsr, start) = (self.pc, self.sp(), self.ipsr, Cpu::now(self));
-        let mut bus = InstructionBus { mem: bus.mem, start };
+        let mut bus = InstructionBus { mem, start };
         let cycles = match self.begin(&mut bus) {
             Some(cycles) => cycles,
             None => match self.finish(&mut bus) {
                 Slowly::Done(result) => result?,
-                Slowly::Waiting((cycle, access)) => return Ok(Step::Waiting(cycle, access)),
+                Slowly::Waiting((cycle, access)) => {
+                    return Ok(Step::Waiting(cycle, Request::Access(access)));
+                }
             },
         };
         if cycles == 0 {
@@ -344,11 +346,16 @@ impl Core for Cpu {
 
     /// An instruction that waited for a peripheral never branches to
     /// itself unchanged, so it is never idle.
-    fn resume(&mut self, answer: Result<u32, Fault>, mem: &mut Memory) -> Result<Step, Fault> {
+    fn resume(
+        &mut self,
+        answer: Result<u32, Fault>,
+        mem: &mut Memory,
+        _: &Io,
+    ) -> Result<Step, Fault> {
         let mut bus = InstructionBus { mem, start: Cpu::now(self) };
         match Cpu::resume(self, &mut bus, answer) {
             Slowly::Done(result) => result.map(|_| Step::Running),
-            Slowly::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, access)),
+            Slowly::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
         }
     }
 

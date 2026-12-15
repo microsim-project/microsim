@@ -4,6 +4,7 @@
 //! Cycle counts follow the instruction set summary in the ATmega328P
 //! datasheet.
 
+use super::mega::Replay;
 use super::{Bus, Fault};
 
 /// CPU clock cycles taken by one instruction.
@@ -69,6 +70,21 @@ pub struct Cpu {
     /// Which cycle of the current instruction its data accesses fall in.
     access_cycle: Cycles,
     config: Config,
+    /// The instruction, or interrupt entry, that waits for the chip.
+    pub(crate) waiting: Option<Replay>,
+}
+
+/// What an instruction may change in the core. The rest is fixed, or set
+/// again by each instruction before it is used.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Snapshot {
+    r: [u8; 32],
+    sreg: u8,
+    sp: u16,
+    pc: u32,
+    sleeping: bool,
+    cycles: u64,
+    irq_delay: bool,
 }
 
 impl Cpu {
@@ -83,11 +99,45 @@ impl Cpu {
             irq_delay: false,
             access_cycle: 1,
             config,
+            waiting: None,
         }
     }
 
     pub fn reset(&mut self) {
         *self = Cpu { cycles: self.cycles, ..Cpu::new(self.config) };
+    }
+
+    /// What an instruction may change, as it is now.
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        // Every field is named, so that a new one has to be placed.
+        let Cpu {
+            r,
+            sreg,
+            sp,
+            pc,
+            sleeping,
+            cycles,
+            irq_delay,
+            access_cycle: _,
+            config: _,
+            waiting: _,
+        } = self;
+        Snapshot {
+            r: *r,
+            sreg: *sreg,
+            sp: *sp,
+            pc: *pc,
+            sleeping: *sleeping,
+            cycles: *cycles,
+            irq_delay: *irq_delay,
+        }
+    }
+
+    /// Go back to a snapshot.
+    pub(crate) fn restore(&mut self, snapshot: Snapshot) {
+        let Snapshot { r, sreg, sp, pc, sleeping, cycles, irq_delay } = snapshot;
+        (self.r, self.sreg, self.sp, self.pc) = (r, sreg, sp, pc);
+        (self.sleeping, self.cycles, self.irq_delay) = (sleeping, cycles, irq_delay);
     }
 
     pub fn flag(&self, mask: u8) -> bool {
@@ -98,7 +148,7 @@ impl Cpu {
     ///
     /// On a fault the program counter is left pointing at the faulting
     /// instruction. Other state may be partly updated.
-    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Cycles, Fault> {
+    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Cycles, B::Error> {
         let at = self.pc;
         let op = bus.fetch(at)?;
         self.pc = (at + 1) & self.config.pc_mask;
@@ -121,7 +171,7 @@ impl Cpu {
 
     /// Enter an interrupt handler: push the return address, disable
     /// interrupts and jump to the vector. Returns the cycles taken.
-    pub fn interrupt<B: Bus>(&mut self, bus: &mut B, vector_addr: u32) -> Result<Cycles, Fault> {
+    pub fn interrupt<B: Bus>(&mut self, bus: &mut B, vector_addr: u32) -> Result<Cycles, B::Error> {
         self.access_cycle = 1;
         self.push_pc(bus)?;
         self.sreg &= !flag::I;
@@ -130,7 +180,7 @@ impl Cpu {
         Ok(4)
     }
 
-    fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, Fault> {
+    fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
         let invalid = Fault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         // Common operand fields.
         let d = usize::from((op >> 4) & 0x1F);
@@ -144,7 +194,7 @@ impl Cpu {
                     if op == 0 {
                         Ok(1) // NOP
                     } else {
-                        Err(invalid)
+                        Err(invalid.into())
                     }
                 }
                 0x1 => {
@@ -301,7 +351,7 @@ impl Cpu {
                             Ok(1)
                         }
                     }
-                    _ if op & 0x08 != 0 => Err(invalid),
+                    _ if op & 0x08 != 0 => Err(invalid.into()),
                     4 => {
                         // BLD
                         if self.flag(flag::T) {
@@ -330,7 +380,7 @@ impl Cpu {
     }
 
     /// Instructions whose top nibble is 9.
-    fn exec_9<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, Fault> {
+    fn exec_9<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
         let invalid = Fault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         let unsupported = |what| Fault::Unsupported { pc: at, what };
         let d = usize::from((op >> 4) & 0x1F);
@@ -364,7 +414,7 @@ impl Cpu {
                     0xD => self.r[d] = self.load_post_inc(bus, X)?,
                     0xE => self.r[d] = self.load_pre_dec(bus, X)?,
                     0xF => self.r[d] = self.pop(bus)?,
-                    _ => return Err(invalid),
+                    _ => return Err(invalid.into()),
                 }
                 Ok(2)
             }
@@ -385,7 +435,7 @@ impl Cpu {
                     0xD => self.store_post_inc(bus, X, value)?,
                     0xE => self.store_pre_dec(bus, X, value)?,
                     0xF => self.push(bus, value)?,
-                    _ => return Err(invalid),
+                    _ => return Err(invalid.into()),
                 }
                 Ok(2)
             }
@@ -474,9 +524,9 @@ impl Cpu {
                         self.sleeping = bus.sleep()?;
                         Ok(1)
                     }
-                    0x9598 => Err(unsupported("BREAK")),
-                    0x95E8 => Err(unsupported("SPM")),
-                    _ => Err(invalid),
+                    0x9598 => Err(unsupported("BREAK").into()),
+                    0x95E8 => Err(unsupported("SPM").into()),
+                    _ => Err(invalid.into()),
                 },
                 0x9 => match op {
                     0x9409 => {
@@ -490,7 +540,7 @@ impl Cpu {
                         self.pc = u32::from(self.reg16(Z)) & self.config.pc_mask;
                         Ok(3)
                     }
-                    _ => Err(invalid),
+                    _ => Err(invalid.into()),
                 },
                 0xC..=0xF => {
                     // JMP / CALL
@@ -503,7 +553,7 @@ impl Cpu {
                     self.pc = target & self.config.pc_mask;
                     Ok(if call { 4 } else { 3 })
                 }
-                _ => Err(invalid),
+                _ => Err(invalid.into()),
             },
             0x6 | 0x7 => {
                 // ADIW / SBIW
@@ -652,7 +702,7 @@ impl Cpu {
     }
 
     /// Read data memory, including the registers that live inside the core.
-    pub fn read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, Fault> {
+    pub fn read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, B::Error> {
         match addr {
             0..=31 => Ok(self.r[usize::from(addr)]),
             SPL => Ok(self.sp as u8),
@@ -663,7 +713,7 @@ impl Cpu {
     }
 
     /// Write data memory, including the registers that live inside the core.
-    pub fn write<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), Fault> {
+    pub fn write<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), B::Error> {
         match addr {
             0..=31 => self.r[usize::from(addr)] = value,
             SPL => self.sp = (self.sp & 0xFF00) | u16::from(value),
@@ -674,50 +724,60 @@ impl Cpu {
         Ok(())
     }
 
-    fn load_post_inc<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, Fault> {
+    fn load_post_inc<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, B::Error> {
         let addr = self.reg16(ptr);
         let value = self.read(bus, addr)?;
         self.set_reg16(ptr, addr.wrapping_add(1));
         Ok(value)
     }
 
-    fn load_pre_dec<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, Fault> {
+    fn load_pre_dec<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, B::Error> {
         let addr = self.reg16(ptr).wrapping_sub(1);
         self.set_reg16(ptr, addr);
         self.read(bus, addr)
     }
 
-    fn store_post_inc<B: Bus>(&mut self, bus: &mut B, ptr: usize, value: u8) -> Result<(), Fault> {
+    fn store_post_inc<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        ptr: usize,
+        value: u8,
+    ) -> Result<(), B::Error> {
         let addr = self.reg16(ptr);
         self.write(bus, addr, value)?;
         self.set_reg16(ptr, addr.wrapping_add(1));
         Ok(())
     }
 
-    fn store_pre_dec<B: Bus>(&mut self, bus: &mut B, ptr: usize, value: u8) -> Result<(), Fault> {
+    fn store_pre_dec<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        ptr: usize,
+        value: u8,
+    ) -> Result<(), B::Error> {
         let addr = self.reg16(ptr).wrapping_sub(1);
         self.set_reg16(ptr, addr);
         self.write(bus, addr, value)
     }
 
-    fn push<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), Fault> {
+    fn push<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), B::Error> {
         self.write(bus, self.sp, value)?;
         self.sp = self.sp.wrapping_sub(1);
         Ok(())
     }
 
-    fn pop<B: Bus>(&mut self, bus: &mut B) -> Result<u8, Fault> {
+    fn pop<B: Bus>(&mut self, bus: &mut B) -> Result<u8, B::Error> {
         self.sp = self.sp.wrapping_add(1);
         self.read(bus, self.sp)
     }
 
     /// Push the current program counter (the return address), low byte first.
-    fn push_pc<B: Bus>(&mut self, bus: &mut B) -> Result<(), Fault> {
+    fn push_pc<B: Bus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
         self.push(bus, self.pc as u8)?;
         self.push(bus, (self.pc >> 8) as u8)
     }
 
-    fn pop_pc<B: Bus>(&mut self, bus: &mut B) -> Result<u32, Fault> {
+    fn pop_pc<B: Bus>(&mut self, bus: &mut B) -> Result<u32, B::Error> {
         let high = self.pop(bus)?;
         let low = self.pop(bus)?;
         Ok(u32::from(u16::from_be_bytes([high, low])) & self.config.pc_mask)
@@ -726,13 +786,13 @@ impl Cpu {
     // ---- program memory and control flow ----
 
     /// Fetch the second word of a two-word instruction.
-    fn fetch_operand<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Fault> {
+    fn fetch_operand<B: Bus>(&mut self, bus: &mut B) -> Result<u16, B::Error> {
         let word = bus.fetch(self.pc)?;
         self.pc = (self.pc + 1) & self.config.pc_mask;
         Ok(word)
     }
 
-    fn read_program_byte<B: Bus>(&mut self, bus: &mut B, byte_addr: u16) -> Result<u8, Fault> {
+    fn read_program_byte<B: Bus>(&mut self, bus: &mut B, byte_addr: u16) -> Result<u8, B::Error> {
         let word = bus.fetch(u32::from(byte_addr >> 1))?;
         Ok(word.to_le_bytes()[usize::from(byte_addr & 1)])
     }
@@ -743,7 +803,7 @@ impl Cpu {
     }
 
     /// Skip the next instruction, which may be one or two words long.
-    fn skip<B: Bus>(&mut self, bus: &mut B) -> Result<Cycles, Fault> {
+    fn skip<B: Bus>(&mut self, bus: &mut B) -> Result<Cycles, B::Error> {
         let next = bus.fetch(self.pc)?;
         let words = if is_two_word(next) { 2 } else { 1 };
         self.pc = (self.pc + words) & self.config.pc_mask;

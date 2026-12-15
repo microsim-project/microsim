@@ -34,27 +34,37 @@ pub use microsim_core::Fault;
 /// that live inside the core (r0..r31, SP and SREG) and never passes those
 /// addresses to the bus.
 pub trait Bus {
+    /// What ends an instruction early: a fault, or whatever else the bus
+    /// stops an instruction for.
+    type Error: From<Fault>;
+
     /// Read one word of program memory.
-    fn fetch(&mut self, word_addr: u32) -> Result<u16, Fault>;
+    fn fetch(&mut self, word_addr: u32) -> Result<u16, Self::Error>;
 
     /// Read one byte of data memory.
     ///
     /// `cycle` says in which cycle of the instruction the access happens,
     /// counting from zero. A read sees the state during that cycle. A write
     /// takes effect at the clock edge that ends it.
-    fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Fault>;
+    fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Self::Error>;
 
     /// Write one byte of data memory.
-    fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Fault>;
+    fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Self::Error>;
 
     /// Change a single bit of an I/O register, as SBI and CBI do.
     ///
     /// This is separate from `write` because on this chip family SBI and CBI
     /// affect only the addressed bit. A read-modify-write of the whole byte
     /// would wrongly clear other flags that clear when written with 1.
-    fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Fault>;
+    fn write_bit(
+        &mut self,
+        addr: u16,
+        bit: u8,
+        value: bool,
+        cycle: Cycles,
+    ) -> Result<(), Self::Error>;
 
     /// The CPU executed SLEEP. Returns whether it should actually stop,
     /// which depends on the chip's sleep-enable bit.
-    fn sleep(&mut self) -> Result<bool, Fault>;
+    fn sleep(&mut self) -> Result<bool, Self::Error>;
 }

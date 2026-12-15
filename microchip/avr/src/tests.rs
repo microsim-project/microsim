@@ -687,6 +687,26 @@ fn calls_push_the_return_address_and_cost_the_documented_cycles() {
     assert_eq!(cycles, (4 + 5) + (3 + 5) + 2 + (3 + 5) + 2);
 }
 
+/// A CALL and a RET whose stack is in the general purpose I/O registers
+/// reach the chip twice each, and still push and pop the return address in
+/// the documented cycles. DS40002061B section 7.5 has the stack in SRAM,
+/// so firmware should never do this, but the core must not get it wrong.
+#[test]
+fn a_call_and_a_return_reach_a_stack_in_io_registers_byte_by_byte() {
+    let mut mcu = build(|p| {
+        p.ldi(16, 0x4B).out(0x3D, 16).ldi(16, 0).out(0x3E, 16); // 0..3: SP at GPIOR2
+        p.ldi(16, 0xFF).out(0x2A, 16); // 4, 5: GPIOR1
+        p.call(9); // 6: 4 cycles
+        p.halt(); // 8
+        p.input(17, 0x2A).input(18, 0x2B).ret(); // 9..11: 1 + 1 + 4 cycles
+    });
+    let cycles = run_to_halt(&mut mcu);
+    // Return address 0x0008: low byte pushed first, to GPIOR2.
+    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0x00, 0x08));
+    assert_eq!((mcu.cpu.pc, mcu.cpu.sp), (8, 0x4B));
+    assert_eq!(cycles, 6 + 4 + 6 + 2);
+}
+
 #[test]
 fn jumps_and_reti() {
     let mut mcu = build(|p| {

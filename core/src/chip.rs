@@ -9,10 +9,9 @@
 //!   wait for, and what the core sleeps until, become times for the
 //!   simulation.
 //! - An access to a peripheral happens in the simulation as it is at that
-//!   cycle: everything due by then happens first, and everything the access
-//!   sets off at that instant happens before the instruction carries on.
-//! - While the core executes, the simulation can still poll the
-//!   peripherals, through the [`Chip`].
+//!   cycle. The core waits for it while everything due by then happens,
+//!   and everything the access sets off at that instant happens before the
+//!   core next reaches outside itself.
 //! - A core that is asleep, or going round a loop that changes nothing,
 //!   is blocked: time can skip ahead to whatever wakes it.
 
@@ -25,9 +24,7 @@ use microsim_loader::{LoadError, Segment};
 use crate::fault::Fault;
 use crate::peripheral::{AddressMap, BusCx, Peripherals, Size};
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{
-    Activity, Clock, Device, DeviceCx, DeviceId, Effect, Id, Pollable, Sim, Stop, Time,
-};
+use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Pollable, Sim, Stop, Time};
 
 /// One access by the core, or a debugger, to a peripheral's registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,18 +131,12 @@ pub struct Chip {
     pub io: Io,
     /// The core clock, which is also what the peripherals count.
     clock: Clock,
-    /// Cycle at which the instruction being executed started.
-    instruction_start: u64,
-    /// The instruction being executed accessed a peripheral, so what the
-    /// simulation has pending may have changed.
-    touched_io: bool,
     /// What the peripherals share. See [`BusCx::shared`].
     shared: Box<dyn Any + Send>,
     /// Cycles for which the instruction being executed asked to halt the
     /// core after it. See [`BusCx::halt_core`].
     halt: u64,
     /// Kept between uses to avoid allocating.
-    effects: Vec<Effect>,
     watch: Vec<NetId>,
 }
 
@@ -153,16 +144,7 @@ impl Chip {
     /// Peripherals, counting a clock that starts at `hz`, and sharing
     /// nothing.
     pub fn new(io: Io, hz: u64) -> Chip {
-        Chip {
-            io,
-            clock: Clock::new(hz),
-            instruction_start: 0,
-            touched_io: false,
-            shared: Box::new(()),
-            halt: 0,
-            effects: Vec::new(),
-            watch: Vec::new(),
-        }
+        Chip { io, clock: Clock::new(hz), shared: Box::new(()), halt: 0, watch: Vec::new() }
     }
 
     /// Have the peripherals share `state`, reached through
@@ -217,116 +199,10 @@ impl Chip {
         result
     }
 
-    /// Like [`Chip::perform`], for a core that performs its accesses
-    /// itself, in the middle of executing: the simulation makes the changes
-    /// at once.
-    fn run<R>(
-        &mut self,
-        sim: &mut Sim,
-        me: DeviceId,
-        cycle: u64,
-        act: impl FnOnce(&mut Io, &mut BusCx) -> R,
-    ) -> R {
-        let mut effects = std::mem::take(&mut self.effects);
-        let mut watch = Vec::new();
-        let time = self.clock.time_of_edge(cycle);
-        let (result, wake) = {
-            let mut cx = DeviceCx::new(time, sim.nets(), &mut effects, &mut watch);
-            let result = self.perform(&mut cx, cycle, act);
-            (result, cx.wake())
-        };
-        for net in watch {
-            sim.watch(net, me);
-        }
-        sim.apply(&mut effects);
-        self.effects = effects;
-        sim.set_wake(me, wake);
-        result
-    }
-
-    fn access(
-        &mut self,
-        sim: &mut Sim,
-        me: DeviceId,
-        cycle: u64,
-        access: IoAccess,
-    ) -> Result<Option<u32>, Fault> {
-        self.run(sim, me, cycle, |io, cx| io.access(access, cx))
-    }
-}
-
-/// While the core executes, the simulation polls the chip without it.
-impl Pollable for Chip {
+    /// Poll the peripherals at `cx.time`.
     fn poll(&mut self, cx: &mut DeviceCx) {
         let cycle = self.clock.edge_at_or_after(cx.time);
-        let mut watch = std::mem::take(&mut self.watch);
-        let mut bus =
-            BusCx::new(cycle, cx.nets, &self.clock, cx.effects).with_shared(&mut *self.shared);
-        self.io.poll_all(&mut bus, &mut watch);
-        assert!(bus.take_frequency().is_none(), "only a register write changes the clock");
-        assert_eq!(bus.take_halt(), 0, "only a register access halts the core");
-        for net in watch.drain(..) {
-            cx.watch(net);
-        }
-        self.watch = watch;
-        if let Some(cycle) = self.io.wake() {
-            cx.wake_at(self.clock.time_of_edge(cycle));
-        }
-    }
-}
-
-/// What a core sees of the chip while it executes: its memory directly, and
-/// every peripheral access in the simulation as it is at that cycle.
-pub struct CoreBus<'a, M> {
-    pub mem: &'a mut M,
-    pub chip: &'a mut Chip,
-    sim: &'a mut Sim,
-    me: DeviceId,
-}
-
-impl<M: Memory> CoreBus<'_, M> {
-    /// The instruction or exception entry about to run starts at `cycle`.
-    pub fn start_instruction(&mut self, cycle: u64) {
-        self.chip.instruction_start = cycle;
-    }
-
-    /// The cycle the current instruction started at.
-    pub fn instruction_start(&self) -> u64 {
-        self.chip.instruction_start
-    }
-
-    /// Access a peripheral at `cycle`. Everything due by then happens
-    /// first, and everything the access sets off at that instant happens
-    /// before the instruction carries on. An address no peripheral has is
-    /// up to [`Memory::unclaimed`].
-    pub fn io(&mut self, cycle: u64, access: IoAccess) -> Result<u32, Fault> {
-        let time = self.chip.clock.time_of_edge(cycle);
-        self.sim.settle(time, Some((self.me, &mut *self.chip)))?;
-        let result = self.chip.access(self.sim, self.me, cycle, access)?;
-        // A pin the chip just changed may be one a peripheral watches.
-        self.sim.settle(time, Some((self.me, &mut *self.chip)))?;
-        self.chip.touched_io = true;
-        match result {
-            Some(value) => Ok(value),
-            None => self.mem.unclaimed(access),
-        }
-    }
-
-    /// The cycles for which the accesses of the instruction just executed
-    /// asked to halt the core before the next. See [`BusCx::halt_core`].
-    pub fn take_halt(&mut self) -> u64 {
-        std::mem::take(&mut self.chip.halt)
-    }
-
-    /// The core has entered the handler for `vector` at `cycle`: tell the
-    /// peripherals, for those that clear their flag then.
-    pub fn acknowledge(&mut self, cycle: u64, vector: u32) {
-        self.chip.run(self.sim, self.me, cycle, |io, cx| {
-            for id in io.peripherals.ids() {
-                io.peripherals.get_mut(id).acknowledge(vector, cx);
-            }
-        });
-        self.chip.touched_io = true;
+        self.perform(cx, cycle, |_, _| ());
     }
 }
 
@@ -334,13 +210,23 @@ impl<M: Memory> CoreBus<'_, M> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Running,
-    /// The instruction waits for an access to a peripheral at this cycle.
-    /// [`Core::resume`] carries on with its answer.
-    Waiting(u64, IoAccess),
+    /// The instruction waits for the chip to do something at this cycle.
+    /// [`Core::resume`] carries on with the answer.
+    Waiting(u64, Request),
     /// The core is asleep, or going round a loop of this many cycles that
     /// changes nothing. It may only skip time in multiples of it: 1 when
     /// asleep.
     Idle(u64),
+}
+
+/// What a core that waits asks of the rest of the chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// An access to a peripheral. The answer is what a read reads.
+    Access(IoAccess),
+    /// The core has entered the handler for this vector: the peripherals
+    /// are told, for those that clear their flag then. The answer is 0.
+    Acknowledge(u32),
 }
 
 /// A CPU core, as a [`Machine`] needs it.
@@ -361,18 +247,18 @@ pub trait Core: Sized + Send + 'static {
     fn reset(&mut self, mem: &mut Self::Memory);
 
     /// Do the next thing: take an interrupt, or execute one instruction.
-    /// `lines` are the interrupt requests at the current cycle.
-    fn advance(&mut self, lines: u32, bus: &mut CoreBus<'_, Self::Memory>) -> Result<Step, Fault>;
+    /// `lines` are the interrupt requests at the current cycle. `io` is
+    /// there to look at, not to access: an access is a [`Step::Waiting`].
+    fn advance(&mut self, lines: u32, mem: &mut Self::Memory, io: &Io) -> Result<Step, Fault>;
 
     /// Carry on with the instruction that [`Core::advance`], or this,
-    /// left waiting for an access, with what the access came to.
+    /// left waiting, with what the request came to.
     fn resume(
         &mut self,
-        _answer: Result<u32, Fault>,
-        _mem: &mut Self::Memory,
-    ) -> Result<Step, Fault> {
-        unreachable!("this core performs its accesses itself")
-    }
+        answer: Result<u32, Fault>,
+        mem: &mut Self::Memory,
+        io: &Io,
+    ) -> Result<Step, Fault>;
 
     /// Whether an idle core has something to do with these interrupt
     /// requests.
@@ -415,8 +301,8 @@ pub struct Machine<C: Core> {
     /// While blocked: the core is in a loop of this many cycles that
     /// changes nothing, so it may only skip time in multiples of it.
     idle_period: u64,
-    /// The access the instruction being executed waits for, and its cycle.
-    waiting: Option<(u64, IoAccess)>,
+    /// What the instruction being executed waits for, and its cycle.
+    waiting: Option<(u64, Request)>,
     pins: BTreeMap<String, NetId>,
 }
 
@@ -467,22 +353,26 @@ impl<C: Core> Machine<C> {
     }
 
     /// Do the next thing. Everything due at the current cycle has happened.
-    fn advance(&mut self, sim: &mut Sim, me: DeviceId) -> Result<Activity, Fault> {
+    fn advance(&mut self) -> Result<Activity, Fault> {
         let lines = self.chip.io.interrupts(self.cpu.now());
-        let mut bus = CoreBus { mem: &mut self.mem, chip: &mut self.chip, sim, me };
-        let step = self.cpu.advance(lines, &mut bus)?;
+        let step = self.cpu.advance(lines, &mut self.mem, &self.chip.io)?;
         Ok(self.activity(step))
     }
 
     /// What the core's step comes to for the simulation.
     fn activity(&mut self, step: Step) -> Activity {
+        if let Step::Waiting(cycle, request) = step {
+            self.waiting = Some((cycle, request));
+            return Activity::Waiting(self.chip.clock.time_of_edge(cycle));
+        }
+        // The instruction is over: a halt it asked for starts now.
+        let halt = std::mem::take(&mut self.chip.halt);
+        if halt > 0 {
+            self.cpu.skip_until(self.cpu.now() + halt);
+        }
         match step {
-            Step::Running => Activity::Running,
-            Step::Waiting(cycle, access) => {
-                self.waiting = Some((cycle, access));
-                Activity::Waiting(self.chip.clock.time_of_edge(cycle))
-            }
             Step::Idle(period) => self.blocked(period),
+            _ => Activity::Running,
         }
     }
 
@@ -521,30 +411,36 @@ impl<C: Core> Device for Machine<C> {
         Some(self.chip.clock.time_of_edge(self.cpu.now()))
     }
 
-    fn step(&mut self, sim: &mut Sim, me: DeviceId) -> Result<Activity, Fault> {
-        self.advance(sim, me)
+    fn step(&mut self) -> Result<Activity, Fault> {
+        self.advance()
     }
 
-    fn execute(&mut self, sim: &mut Sim, me: DeviceId, limit: Time) -> Result<Activity, Fault> {
-        // Until the core touches a peripheral, nothing outside it can
-        // change, so neither can the limit, in cycles.
+    fn execute(&mut self, limit: Time) -> Result<Activity, Fault> {
+        // Until the core waits for the chip, nothing outside it can change,
+        // so neither can the limit, in cycles.
         let limit = self.chip.clock.edge_at_or_after(limit);
-        self.chip.touched_io = false;
         loop {
-            let activity = self.advance(sim, me)?;
-            if activity != Activity::Running {
+            let activity = self.advance()?;
+            if activity != Activity::Running || self.cpu.now() >= limit {
                 return Ok(activity);
-            }
-            if self.chip.touched_io || self.cpu.now() >= limit {
-                return Ok(Activity::Running);
             }
         }
     }
 
     fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, Fault> {
-        let (cycle, access) = self.waiting.take().expect("the core waits for an access");
-        let answer = self.access(cx, cycle, access);
-        let step = self.cpu.resume(answer, &mut self.mem)?;
+        let (cycle, request) = self.waiting.take().expect("the core waits for the chip");
+        let answer = match request {
+            Request::Access(access) => self.access(cx, cycle, access),
+            Request::Acknowledge(vector) => {
+                self.chip.perform(cx, cycle, |io, bus| {
+                    for id in io.peripherals.ids() {
+                        io.peripherals.get_mut(id).acknowledge(vector, bus);
+                    }
+                });
+                Ok(0)
+            }
+        };
+        let step = self.cpu.resume(answer, &mut self.mem, &self.chip.io)?;
         Ok(self.activity(step))
     }
 
@@ -667,7 +563,7 @@ impl<C: Core> Standalone<C> {
         }
         let cycle = machine.cpu.now();
         let time = machine.chip.clock.time_of_edge(cycle);
-        self.sim.settle(time, None)?;
+        self.sim.settle(time)?;
         let value = self.sim.round_of(self.id, time, |machine, cx| {
             // The core may have something to do now: polling it lets it
             // look.
@@ -675,7 +571,7 @@ impl<C: Core> Standalone<C> {
             machine.access(cx, cycle, access)
         })?;
         // A pin the chip just changed may be one a peripheral watches.
-        self.sim.settle(time, None)?;
+        self.sim.settle(time)?;
         Ok(value)
     }
 }
