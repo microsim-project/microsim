@@ -40,10 +40,12 @@ pub mod flash;
 pub mod gate;
 pub mod gpio;
 pub mod rcc;
+pub mod reset;
 pub mod stm32c031;
 pub mod usart;
 
 pub use microsim_arm::mcu::{Mcu, Standalone};
+pub use microsim_core::chip::StartUp;
 pub use microsim_core::sim::Stop;
 
 use clocks::Clocks;
@@ -464,13 +466,21 @@ pub struct Config {
     /// Pins on nets of the board, by pin name. The other pins get nets of
     /// their own.
     pins: BTreeMap<String, NetId>,
+    start_up: StartUp,
 }
 
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
-    /// of their own.
+    /// of their own. It waits the typical tRSTTEMPO after power-on.
     pub fn new(device: &'static Description) -> Self {
-        Config { device, pins: BTreeMap::new() }
+        Config { device, pins: BTreeMap::new(), start_up: StartUp::Typical }
+    }
+
+    /// How long the chip stays in reset after power-on: tRSTTEMPO, see
+    /// [`reset`].
+    pub fn start_up(mut self, start_up: StartUp) -> Self {
+        self.start_up = start_up;
+        self
     }
 
     /// Put the pin named like `PA5` on a net of the board, as a board's
@@ -490,8 +500,8 @@ impl From<&'static Description> for Config {
 
 impl Describe for Config {
     fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
-        let Config { device, pins } = *self;
-        describe(sim, device, pins)
+        let Config { device, pins, start_up } = *self;
+        describe(sim, device, pins, start_up)
     }
 }
 
@@ -505,6 +515,7 @@ fn describe(
     sim: &mut Sim,
     chip: &Description,
     board: BTreeMap<String, NetId>,
+    start_up: StartUp,
 ) -> Result<Builder, BuildError> {
     let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
@@ -537,6 +548,9 @@ fn describe(
     }
     let shared = cx.shared;
     builder.shared(shared);
+    if let Some(temporization) = reset::temporization(start_up) {
+        builder.unmapped("RESET", reset::power_on(temporization));
+    }
     Ok(builder)
 }
 
@@ -628,6 +642,12 @@ mod tests {
     use microsim_loader::{EM_ARM, parse_elf};
 
     use super::*;
+
+    /// `device`, running its first instruction at power-on, for tests that
+    /// step instruction by instruction.
+    fn skip(device: &'static Description) -> Config {
+        Config::new(device).start_up(StartUp::Skip)
+    }
 
     /// Load a program from `thumb_asm!` and reset the core.
     fn load(mcu: &mut Standalone, elf: &[u8]) {
@@ -965,7 +985,7 @@ TSSOP20 = { pins = {} }
 
     #[test]
     fn a_peripheral_without_a_model_names_the_register() {
-        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
+        let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
         let fault = load_from(&mut mcu, 0x4001_2C04).unwrap_err();
         let register = Some("CR2".into());
         assert_eq!(fault, Fault::NoModel { peripheral: "TIM1".into(), register, offset: 4 });
@@ -974,7 +994,7 @@ TSSOP20 = { pins = {} }
 
     #[test]
     fn a_peripheral_without_a_model_names_an_offset_without_a_register() {
-        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
+        let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
         let fault = load_from(&mut mcu, 0x4001_2FFC).unwrap_err();
         let peripheral = "TIM1".into();
         assert_eq!(fault, Fault::NoModel { peripheral, register: None, offset: 0x3FC });
@@ -986,10 +1006,10 @@ TSSOP20 = { pins = {} }
             peripheral: port.into(),
             what: "a GPIO port with its clock disabled in RCC_IOPENR",
         };
-        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
+        let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
         let refusal = Err(unclocked("GPIOB"));
         assert_eq!(load_from(&mut mcu, 0x5000_0400), refusal, "GPIOB is not clocked after reset");
-        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
+        let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
         // Set RCC_IOPENR, then read GPIOB and GPIOA.
         let elf = thumb_asm!(
             "

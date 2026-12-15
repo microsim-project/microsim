@@ -326,6 +326,12 @@ impl Builder {
         id
     }
 
+    /// Add a peripheral with no addresses, such as the chip's reset logic,
+    /// which the core never reaches.
+    pub fn unmapped(&mut self, name: &str, peripheral: impl Peripheral) -> PeripheralId {
+        self.peripherals.push(name, peripheral)
+    }
+
     /// Give a peripheral the addresses `first..=last` too.
     pub fn claim(&mut self, peripheral: PeripheralId, first: u32, last: u32) -> &mut Self {
         self.map.claim(first, last, peripheral);

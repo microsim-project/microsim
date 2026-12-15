@@ -4,6 +4,7 @@
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
+use microsim_stm32::reset::TYPICAL;
 use microsim_stm32::stm32c031::{Standalone, device};
 
 /// The times PA5 changed, and the levels, during the first `run` of
@@ -19,14 +20,18 @@ fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
 
 fn check(name: &str) {
     let history = blink(name, Time::from_ms(1050));
-    // PA5 starts in analog mode, undriven; the firmware makes it a low
-    // output within microseconds, then toggles it every 100 ms.
+    // PA5 starts in analog mode, undriven. The firmware starts after the
+    // typical tRSTTEMPO, makes PA5 a low output within microseconds, then
+    // toggles it every 100 ms.
     let changes: Vec<(Time, Level)> =
         history.into_iter().filter(|&(time, _)| time > Time::ZERO).collect();
     assert_eq!(changes.len(), 11, "{name}: {changes:?}");
     let (start, level) = changes[0];
     assert_eq!(level, Level::Low);
-    assert!(start < Time::from_us(10), "{name}: PA5 became an output at {start}");
+    assert!(
+        start > TYPICAL && start < TYPICAL + Time::from_us(10),
+        "{name}: PA5 became an output at {start}"
+    );
     for (k, pair) in changes[1..].windows(2).enumerate() {
         let interval = pair[1].0.as_ps() - pair[0].0.as_ps();
         assert_eq!(interval, Time::from_ms(100).as_ps(), "{name}: interval {k}");
@@ -34,7 +39,8 @@ fn check(name: &str) {
     }
     let first = changes[1].0;
     assert!(
-        first > Time::from_ms(100) && first < Time::from_ms(100) + Time::from_us(10),
+        first > TYPICAL + Time::from_ms(100)
+            && first < TYPICAL + Time::from_ms(100) + Time::from_us(10),
         "{name}: first toggle at {first}"
     );
 }

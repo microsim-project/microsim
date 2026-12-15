@@ -82,9 +82,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Keep in step with rust-version in Cargo.toml.
-      - run: rustup toolchain install 1.88 --profile minimal
+      - run: rustup toolchain install 1.91 --profile minimal
       - uses: Swatinem/rust-cache@v2
-      - run: cargo +1.88 check --workspace --all-targets --all-features --locked
+      - run: cargo +1.91 check --workspace --all-targets --all-features --locked
 
   deny:
     name: cargo-deny

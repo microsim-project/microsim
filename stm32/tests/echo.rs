@@ -7,6 +7,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
+use microsim_stm32::reset::TYPICAL;
 use microsim_stm32::stm32c031::{Standalone, device};
 
 fn chip(firmware: &str) -> Standalone {
@@ -53,8 +54,8 @@ fn echo(mcu: &mut Standalone, bit_cycles: u64) {
     let mut adapter = SerialPort::new(&mut mcu.sim, pa3, pa2, 115_200);
     let cx = mcu.sim.cx();
     let session = mcu.sim.spawn(|_| async move {
-        // Give the firmware time to set up.
-        cx.delay(Time::from_us(100)).await;
+        // Give the firmware time to start, after tRSTTEMPO, and set up.
+        cx.delay(TYPICAL + Time::from_us(100)).await;
         adapter.send(b"Hello, World! 123").await;
         adapter.receive_bytes(17).await
     });

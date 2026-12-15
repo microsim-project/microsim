@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use crate::{Description, Error, Family};
 
-pub use crate::{Config, Mcu, Standalone, Stop};
+pub use crate::{Config, Mcu, Standalone, StartUp, Stop};
 
 /// The part that [`device`] is: the STM32C031 with 32 KiB of flash and
 /// 12 KiB of RAM in an LQFP48, whose pins carry every pad.
@@ -86,7 +86,7 @@ mod tests {
     /// the firmware starts again from its reset vector.
     #[test]
     fn a_reset_starts_the_firmware_again() {
-        let mut mcu = Standalone::new(device()).unwrap();
+        let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
         mcu.load(&parse_elf(PA5_ON_ONCE, EM_ARM).unwrap()).unwrap();
         let pa5 = mcu.pin("PA5").unwrap();
         assert_eq!(mcu.run_to(Time::from_us(10)), Ok(Stop::Deadline));
