@@ -605,6 +605,281 @@ fn compressed_instructions_expand_into_base_instructions() {
     }
 }
 
+/// Each instruction of Zcb stands for the 32-bit one it is an alias of.
+///
+/// zext.h is pack with rs2 = x0. Zc v1.0.3-1, sections 2.1 to 2.12, and
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.7.
+#[test]
+fn zcb_instructions_expand_into_base_instructions() {
+    let elf = riscv_asm!(
+        "
+        c.lbu a0, 3(a1)
+        c.lhu a2, 2(a3)
+        c.lh a4, 0(a5)
+        c.sb s0, 1(s1)
+        c.sh a0, 2(a1)
+        c.zext.b a2
+        c.sext.b a3
+        c.zext.h a4
+        c.sext.h a5
+        c.not s0
+        c.mul s1, a0
+        .option norvc
+        lbu a0, 3(a1)
+        lhu a2, 2(a3)
+        lh a4, 0(a5)
+        sb s0, 1(s1)
+        sh a0, 2(a1)
+        andi a2, a2, 0xff
+        sext.b a3, a3
+        zext.h a4, a4
+        sext.h a5, a5
+        xori s0, s0, -1
+        mul s1, s1, a0
+        "
+    );
+    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let code = &segments[0].data;
+    let count = code.len() / 6;
+    let (short, long) = code.split_at(2 * count);
+    for (c, word) in short.chunks(2).zip(long.chunks(4)) {
+        let c = u16::from_le_bytes([c[0], c[1]]);
+        let word = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        assert_eq!(expand(c), Ok(word), "{c:#06x} expands into {word:#010x}");
+    }
+}
+
+/// cm.push stores ra and the saved registers just below sp, ra lowest and
+/// the last register highest, and lowers sp by the registers' size rounded
+/// up to 16 bytes, plus 16 bytes for each step of spimm.
+///
+/// Zc v1.0.3-1, sections 3.4.1, 3.6.1 and 3.7.
+#[test]
+fn cm_push_stores_its_registers_below_sp_and_lowers_it() {
+    let machine = run(riscv_asm!(
+        "
+        li sp, 0x20000100
+        li ra, 1
+        li s0, 2
+        li s1, 3
+        li s2, 4
+        li s3, 5
+        cm.push {ra, s0-s2}, -64
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(2), RAM_BASE + 0x100 - 64);
+    let stored: Vec<u32> = (0..5)
+        .map(|i| machine.mem.peek(RAM_BASE + 0x100 - 20 + 4 * i, Size::Word).unwrap())
+        .collect();
+    assert_eq!(stored, [0, 1, 2, 3, 4], "s3 is not in the list");
+}
+
+/// cm.pop loads what cm.push stored, from the top of the frame, and raises
+/// sp by the frame's size. All twelve saved registers come with
+/// {ra, s0-s11}.
+///
+/// Zc v1.0.3-1, sections 3.4.2, 3.7 and 3.8.
+#[test]
+fn cm_pop_restores_what_cm_push_stored() {
+    let machine = run(riscv_asm!(
+        "
+        li sp, 0x20000100
+        li ra, 1
+        li s0, 2
+        li s1, 3
+        li s2, 4
+        li s3, 5
+        li s4, 6
+        li s5, 7
+        li s6, 8
+        li s7, 9
+        li s8, 10
+        li s9, 11
+        li s10, 12
+        li s11, 13
+        cm.push {ra, s0-s11}, -112
+        li ra, 0
+        li s0, 0
+        li s1, 0
+        li s2, 0
+        li s11, 0
+        cm.pop {ra, s0-s11}, 112
+        cm.push {ra, s0-s1}, -32
+        li s1, 0
+        cm.pop {ra, s0-s1}, 32
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(2), RAM_BASE + 0x100);
+    let regs = [1, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27];
+    let values: Vec<u32> = regs.iter().map(|&reg| machine.cpu.x(reg)).collect();
+    assert_eq!(values, (1..=13).collect::<Vec<u32>>());
+}
+
+/// cm.popret returns through the ra it loads, and cm.popretz also clears
+/// a0.
+///
+/// Zc v1.0.3-1, sections 3.9 and 3.10.
+#[test]
+fn cm_popret_returns_and_cm_popretz_also_clears_a0() {
+    let machine = run(riscv_asm!(
+        "
+        li sp, 0x20000100
+        li a0, 5
+        call 1f
+        mv a1, a0
+        call 2f
+        j .
+    1:  cm.push {ra, s0}, -16
+        li ra, 0
+        cm.popret {ra, s0}, 16
+    2:  cm.push {ra}, -16
+        li ra, 0
+        cm.popretz {ra}, 16
+        "
+    ));
+    assert_eq!(machine.cpu.x(A1), 5, "cm.popret leaves a0");
+    assert_eq!(machine.cpu.x(A0), 0, "cm.popretz clears a0");
+    assert_eq!(machine.cpu.x(2), RAM_BASE + 0x100);
+}
+
+/// cm.mvsa01 moves a0 and a1 into two of s0 to s7, and cm.mva01s moves two
+/// of them into a0 and a1.
+///
+/// Zc v1.0.3-1, sections 3.11 and 3.12.
+#[test]
+fn cm_mvsa01_and_cm_mva01s_move_argument_registers() {
+    let machine = run(riscv_asm!(
+        "
+        li a0, 1
+        li a1, 2
+        cm.mvsa01 s7, s0
+        li s1, 3
+        li s2, 4
+        cm.mva01s s2, s1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(23), 1, "s7");
+    assert_eq!(machine.cpu.x(8), 2, "s0");
+    assert_eq!(machine.cpu.x(A0), 4);
+    assert_eq!(machine.cpu.x(A1), 3);
+}
+
+/// cm.mvsa01 with the same register twice is reserved, but Hazard3 runs
+/// it: the register ends up with a1.
+///
+/// Zc v1.0.3-1, section 3.11, calls the encoding reserved. Hazard3's
+/// hdl/hazard3_instr_decompress.v at commit 86fc4e3 moves a0 and then a1
+/// into it. No test on hardware settles it yet.
+#[test]
+fn cm_mvsa01_into_one_register_leaves_a1_there() {
+    let machine = run(riscv_asm!(
+        "
+        li a0, 1
+        li a1, 2
+        .2byte 0xac22
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(8), 2);
+}
+
+/// cm.push and cm.pop with sp not word-aligned raise the alignment
+/// exception of their first store or load.
+///
+/// Hazard3 runs them as stores and loads. Zc v1.0.3-1, section 3.3.
+#[test]
+fn cm_push_and_cm_pop_on_a_misaligned_sp_raise_alignment_exceptions() {
+    let push = fault(riscv_asm!("li sp, 0x20000102\ncm.push {ra}, -16"));
+    assert_eq!(push, Fault::Unsupported { pc: 8, what: "the store/AMO-alignment exception" });
+    let pop = fault(riscv_asm!("li sp, 0x20000102\ncm.pop {ra}, 16"));
+    assert_eq!(pop, Fault::Unsupported { pc: 8, what: "the load-alignment exception" });
+}
+
+/// Reserved encodings of Zcb and Zcmp are no instructions.
+///
+/// Zc v1.0.3-1, sections 1.10, 2 and 3.7, and Hazard3's hdl/rv_opcodes.vh
+/// at commit 86fc4e3.
+#[test]
+fn reserved_zcb_and_zcmp_encodings_are_no_instructions() {
+    let cases: [(&[u8], u32); 4] = [
+        // Quadrant 0, funct3 100, bits 12 to 10 1xx.
+        (riscv_asm!(".2byte 0x9000"), 0x9000),
+        // c.sh with bit 6 set.
+        (riscv_asm!(".2byte 0x8c40"), 0x8C40),
+        // The unary instruction after c.sext.h, between it and c.not.
+        (riscv_asm!(".2byte 0x9c71"), 0x9C71),
+        // cm.push with rlist 0, which is for an EABI variant.
+        (riscv_asm!(".2byte 0xb802"), 0xB802),
+    ];
+    for (elf, opcode) in cases {
+        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+    }
+}
+
+/// cm.push and cm.pop take one cycle and one for each register, ra
+/// included. cm.popret takes two and cm.popretz three, and one for each
+/// register but at least two. The moves take two.
+///
+/// RP2350 datasheet f6dffdf503a8, table 386 and section 3.8.7.9, footnote
+/// 5.
+#[test]
+fn zcmp_instructions_take_the_cycles_of_their_sequences() {
+    let trace = trace(riscv_asm!(
+        "
+        li sp, 0x20000100
+        cm.push {ra, s0-s2}, -16
+        cm.pop {ra, s0-s2}, 16
+        cm.mvsa01 s0, s1
+        cm.mva01s s0, s1
+        call 1f
+        call 2f
+        call 3f
+        call 4f
+        j .
+    1:  cm.push {ra}, -16
+        cm.popret {ra}, 16
+    2:  cm.push {ra, s0-s2}, -16
+        cm.popret {ra, s0-s2}, 16
+    3:  cm.push {ra}, -16
+        cm.popretz {ra}, 16
+    4:  cm.push {ra, s0-s2}, -16
+        cm.popretz {ra, s0-s2}, 16
+        "
+    ));
+    // Each call is auipc and jalr.
+    let cycles: Vec<Cycles> = trace.iter().map(|&(_, cycles)| cycles).collect();
+    assert_eq!(cycles[2..6], [5, 5, 2, 2]);
+    let returns: Vec<Cycles> = cycles[6..].chunks(4).map(|call| call[3]).collect();
+    assert_eq!(returns, [4, 6, 5, 7]);
+}
+
+/// A Zcmp instruction waits a cycle for a load just before it of the
+/// register its first step reads: sp for a push or pop, a0 for cm.mvsa01.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2, with the
+/// steps of Hazard3's hdl/hazard3_instr_decompress.v at commit 86fc4e3.
+#[test]
+fn zcmp_instructions_wait_for_a_load_of_what_they_read_first() {
+    let cycles = cycles(riscv_asm!(
+        "
+        li sp, 0x20000100
+        lw a1, 0(sp)
+        cm.mvsa01 s0, s1
+        lw a0, 0(sp)
+        cm.mvsa01 s0, s1
+        lw sp, 0(sp)
+        li sp, 0x20000100
+        lw a0, 0(sp)
+        cm.push {ra}, -16
+        j .
+        "
+    ));
+    assert_eq!(cycles[3..], [2, 1, 3, 1, 1, 1, 1, 2]);
+}
+
 /// Reserved encodings, those of the F and D extensions, and the all-zero
 /// halfword are no instructions.
 ///
@@ -1810,13 +2085,7 @@ fn a_store_of_a_value_just_loaded_does_not_wait() {
 /// Instructions the core does not model yet stop the run, named.
 #[test]
 fn instructions_outside_rv32imac_stop_the_run() {
-    let cases: [(&[u8], &str); 14] = [
-        (riscv_asm!("c.lbu a0, 0(a1)"), "a load or store of Zcb"),
-        (riscv_asm!("c.sh a0, 2(a1)"), "a load or store of Zcb"),
-        (riscv_asm!("c.mul a0, a1"), "an arithmetic instruction of Zcb"),
-        (riscv_asm!("c.not a0"), "an arithmetic instruction of Zcb"),
-        (riscv_asm!("cm.push {ra, s0}, -16"), "cm.push, cm.pop, cm.popret or cm.popretz (Zcmp)"),
-        (riscv_asm!("cm.mvsa01 s0, s1"), "cm.mvsa01 or cm.mva01s (Zcmp)"),
+    let cases: [(&[u8], &str); 8] = [
         (riscv_asm!(march = "rv32i_zifencei", "fence.i"), "FENCE.I (Zifencei)"),
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mstatus"), "a CSR instruction (Zicsr)"),
         (riscv_asm!(march = "rv32i", "ecall"), "ECALL"),

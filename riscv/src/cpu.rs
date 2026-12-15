@@ -1,5 +1,5 @@
 //! The Hazard3 core as the RP2350 has it: RV32IMAC with Zba, Zbb, Zbs,
-//! Zbkb and Xh3bextm so far.
+//! Zbkb, Zcb, Zcmp and Xh3bextm so far.
 //!
 //! Instruction semantics follow the RISC-V unprivileged ISA, version
 //! 20191213. Cycle counts follow the RP2350 datasheet f6dffdf503a8, section
@@ -17,7 +17,7 @@ use std::convert::Infallible;
 use microsim_core::Fault;
 
 use crate::bitmanip;
-use crate::compressed::{self, NoExpansion};
+use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
 use crate::{Answer, Bus, Exclusive, Size};
 
 /// CPU cycles taken by an instruction.
@@ -183,6 +183,20 @@ fn read_in_stage_2(op: u32) -> [Option<usize>; 2] {
     }
 }
 
+/// The register the first step of a Zcmp instruction reads in stage 2:
+/// sp for the address of the first load or store, or the source of the
+/// first move.
+///
+/// Hazard3 runs a Zcmp instruction as a sequence of base instructions,
+/// in hdl/hazard3_instr_decompress.v at commit 86fc4e3.
+fn zcmp_reads_in_stage_2(zcmp: Zcmp) -> [Option<usize>; 2] {
+    match zcmp {
+        Zcmp::Push { .. } | Zcmp::Pop { .. } => [Some(2), None],
+        Zcmp::Mvsa01 { .. } => [Some(10), None],
+        Zcmp::Mva01s { r1, .. } => [Some(r1), None],
+    }
+}
+
 fn sign_extend(value: u32, bits: u32) -> u32 {
     let shift = 32 - bits;
     (((value << shift) as i32) >> shift) as u32
@@ -319,16 +333,17 @@ impl Cpu {
 
     fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Trap> {
         // A 16-bit instruction runs as the 32-bit one it stands for, with
-        // the next instruction two bytes on.
+        // the next instruction two bytes on. One of Zcmp stands for a
+        // sequence of them.
         let low = bus.fetch(self.at)?;
-        let (op, len) = if low & 3 == 3 {
+        let (decoded, len) = if low & 3 == 3 {
             let high = bus.fetch(self.at.wrapping_add(2))?;
-            (u32::from(high) << 16 | u32::from(low), 4)
+            (Ok(u32::from(high) << 16 | u32::from(low)), 4)
         } else {
             match compressed::expand(low) {
-                Ok(op) => (op, 2),
+                Ok(op) => (Ok(op), 2),
+                Err(NoExpansion::Zcmp(zcmp)) => (Err(zcmp), 2),
                 Err(NoExpansion::Invalid) => return Err(self.invalid(u32::from(low))),
-                Err(NoExpansion::Unsupported(what)) => return Err(self.unsupported(what)),
             }
         };
         self.pc = self.at.wrapping_add(len);
@@ -350,13 +365,20 @@ impl Cpu {
         // RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnotes 2 and 4.
         // Table 383 points to footnote 3 for the latter, which is the one on
         // AMOs.
-        let dependent =
-            self.loaded.take().is_some_and(|reg| read_in_stage_2(op).contains(&Some(reg)));
+        let reads = match decoded {
+            Ok(op) => read_in_stage_2(op),
+            Err(zcmp) => zcmp_reads_in_stage_2(zcmp),
+        };
+        let dependent = self.loaded.take().is_some_and(|reg| reads.contains(&Some(reg)));
         let exclusive_after_exclusive =
-            std::mem::take(&mut self.exclusive) && op & 0x7F == opcode::AMO;
+            std::mem::take(&mut self.exclusive) && decoded.is_ok_and(|op| op & 0x7F == opcode::AMO);
         if dependent || exclusive_after_exclusive {
             cycles += 1;
         }
+        let op = match decoded {
+            Ok(op) => op,
+            Err(zcmp) => return self.zcmp(bus, zcmp, cycles),
+        };
 
         let (rd, rs1, rs2) = (rd(op), self.x[rs1(op)], self.x[rs2(op)]);
         match op & 0x7F {
@@ -646,6 +668,92 @@ impl Cpu {
                 return Ok(Progress::Done(cycles - 1 + start));
             }
         }
+    }
+
+    /// Run a Zcmp instruction, which has taken `cycles` so far.
+    ///
+    /// Hazard3 runs it as a sequence of base instructions. For a push or
+    /// pop, they are the stores or loads, in the order of their addresses,
+    /// then for cm.popretz the clearing of a0, for cm.popret and cm.popretz
+    /// the return through ra, and last the adjustment of sp. A move is one
+    /// for each register. Its stores and loads do not wait: the bus
+    /// answers them at once, or the run stops. A fault midway leaves sp as
+    /// it was, but may leave some registers loaded or stored, as Zc
+    /// v1.0.3-1, sections 3.3 and 3.4, allow. Hazard3's
+    /// hdl/hazard3_instr_decompress.v at commit 86fc4e3.
+    ///
+    /// cm.push and cm.pop take one cycle and one more for each register.
+    /// cm.popret takes two cycles, cm.popretz three, and one more for each
+    /// register, but at least two more: with a single register, the return
+    /// waits for ra to load. The moves take two cycles. RP2350 datasheet
+    /// f6dffdf503a8, table 386 and section 3.8.7.9, footnote 5.
+    fn zcmp<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        zcmp: Zcmp,
+        mut cycles: Cycles,
+    ) -> Result<Progress<B::Io>, Trap> {
+        let sp = self.x[2];
+        match zcmp {
+            Zcmp::Push { regs, stack_adj } => {
+                if !sp.is_multiple_of(4) {
+                    return Err(Trap::Exception(Exception::StoreAlignment));
+                }
+                let base = sp.wrapping_sub(4 * regs as u32);
+                for (i, &reg) in STACK_REGS[..regs].iter().enumerate() {
+                    let addr = base.wrapping_add(4 * i as u32);
+                    if let Answer::Io(_) = bus.write(addr, Size::Word, self.x[reg], i as Cycles)? {
+                        return Err(self.unsupported("a cm.push the bus does not answer at once"));
+                    }
+                }
+                self.set_x(2, sp.wrapping_sub(stack_adj));
+                cycles += regs as Cycles;
+            }
+            Zcmp::Pop { regs, stack_adj, ret, zero } => {
+                if !sp.is_multiple_of(4) {
+                    return Err(Trap::Exception(Exception::LoadAlignment));
+                }
+                let base = sp.wrapping_add(stack_adj).wrapping_sub(4 * regs as u32);
+                for (i, &reg) in STACK_REGS[..regs].iter().enumerate() {
+                    let addr = base.wrapping_add(4 * i as u32);
+                    let Answer::Now(value) = bus.read(addr, Size::Word, i as Cycles)? else {
+                        return Err(self.unsupported("a cm.pop the bus does not answer at once"));
+                    };
+                    self.set_x(reg, value);
+                }
+                if zero {
+                    self.set_x(10, 0);
+                }
+                if ret {
+                    self.jump(self.x[1] & !1);
+                }
+                self.set_x(2, sp.wrapping_add(stack_adj));
+                cycles += match (ret, zero) {
+                    (false, _) => regs as Cycles,
+                    (true, false) => 1 + regs.max(2) as Cycles,
+                    (true, true) => 2 + regs.max(2) as Cycles,
+                };
+            }
+            Zcmp::Mvsa01 { r1, r2 } => {
+                // With r1 = r2 the encoding is reserved, but Hazard3 runs it,
+                // and the register ends up with a1.
+                //
+                // Zc v1.0.3-1, section 3.11, and Hazard3's
+                // hdl/hazard3_instr_decompress.v at commit 86fc4e3. No test on
+                // hardware settles it yet.
+                let (a0, a1) = (self.x[10], self.x[11]);
+                self.set_x(r1, a0);
+                self.set_x(r2, a1);
+                cycles += 1;
+            }
+            Zcmp::Mva01s { r1, r2 } => {
+                let (s1, s2) = (self.x[r1], self.x[r2]);
+                self.set_x(10, s1);
+                self.set_x(11, s2);
+                cycles += 1;
+            }
+        }
+        Ok(Progress::Done(cycles))
     }
 
     /// Continue at `target`, fetched from there.
