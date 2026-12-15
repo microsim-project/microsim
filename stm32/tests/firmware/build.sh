@@ -17,3 +17,6 @@ $CC $LINK -o echo.elf start.S echo.c
 # state that needs.
 $CC $LINK -DFAST -o echo-48mhz.elf start.S echo.c
 $CC $LINK -DFAST -DNO_WAIT_STATE -o echo-no-wait-state.elf start.S echo.c
+
+# PA5 toggled in a busy loop, for benchmarking peripheral accesses.
+$CC $LINK -o toggle.elf start.S toggle.c

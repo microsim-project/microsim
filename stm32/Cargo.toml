@@ -14,3 +14,7 @@ microsim-arm.workspace = true
 
 [dev-dependencies]
 microsim-devices.workspace = true
+
+[[bench]]
+name = "cores"
+harness = false
