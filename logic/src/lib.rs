@@ -54,16 +54,20 @@
 //!
 //! The 74-series chips are written from their datasheets, which the
 //! documentation and tests of each cite: the gates [`hc00`], [`hc04`],
-//! [`hc08`], [`hc32`] and [`hc86`], the flip-flops [`hc74`], and the
-//! shift registers [`hc165`], parallel in, and [`hc595`], parallel out.
-//! Other parts, such as memories and sensors, are in `microsim-parts`.
+//! [`hc08`], [`hc32`] and [`hc86`], the flip-flops [`hc74`], the decoders
+//! [`hc138`] and [`hc154`], and the shift registers [`hc165`], parallel in,
+//! and [`hc595`], parallel out. Other parts, such as memories and sensors,
+//! are in `microsim-parts`.
 
 mod bits;
 mod check;
+mod decoder;
 mod gate;
 pub mod hc00;
 pub mod hc04;
 pub mod hc08;
+pub mod hc138;
+pub mod hc154;
 pub mod hc165;
 pub mod hc32;
 pub mod hc595;

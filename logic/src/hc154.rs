@@ -1,0 +1,65 @@
+//! The 74HC154: a 4-to-16 line decoder with two enable inputs.
+//!
+//! Written from Texas Instruments' CD74HC154 datasheet, SCHS152 rev D.
+//! Other makers' parts behave the same, with their own timing.
+//!
+//! While E1 and E2 are both low, the output that A3 to A0 name is low, and
+//! the others are high. While either enable is high, every output is
+//! high, whatever the address does (the truth table).
+//!
+//! As with a [`gate`](crate::gate), an output is driven to a level nobody
+//! knows while an input it depends on is not a plain 0 or 1: an address or
+//! enable input, unless the other enable is high.
+
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Sim, Time};
+
+use crate::decoder::{Delays, Enable, decoder};
+use crate::{In, Out};
+
+/// The nets the chip's pins are on, by the names of the datasheet's
+/// pinout.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    /// A0 to A3, A0 the least significant.
+    pub address: [NetId; 4],
+    /// E1, active low.
+    pub e1: NetId,
+    /// E2, active low.
+    pub e2: NetId,
+    /// Y0 to Y15, active low.
+    pub y: [NetId; 16],
+}
+
+/// Propagation delays, from the datasheet's switching specifications.
+///
+/// The datasheet gives no typical delay at VCC = 4.5 V, only maxima.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// tPLH and tPHL, from the address to an output.
+    pub address_to_y: Time,
+    /// tPLH and tPHL, from E1 or E2 to an output.
+    pub enable_to_y: Time,
+}
+
+impl Timing {
+    /// The maximum at VCC = 4.5 V, 25 °C and a 50 pF load.
+    pub const MAX_25C_4V5: Timing =
+        Timing { address_to_y: Time::from_ns(35), enable_to_y: Time::from_ns(35) };
+
+    /// The maximum over −40 °C to 85 °C, at VCC = 4.5 V and a 50 pF load.
+    pub const MAX_85C_4V5: Timing =
+        Timing { address_to_y: Time::from_ns(44), enable_to_y: Time::from_ns(44) };
+}
+
+/// Put a 74HC154 on the board.
+pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+    let address = pins.address.map(|net| In::new(sim, net));
+    let enables = [pins.e1, pins.e2].map(|net| Enable { input: In::new(sim, net), active: false });
+    let outputs = pins.y.map(|net| Out::delayed(sim, net, timing.address_to_y));
+    let delays = Delays { select: timing.address_to_y, enable: timing.enable_to_y };
+    decoder(sim, address, enables, outputs, delays);
+}
+
+#[cfg(test)]
+mod tests;

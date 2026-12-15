@@ -1,0 +1,82 @@
+//! Tests cite Texas Instruments' CD74HC154 datasheet, SCHS152 rev D.
+
+use microsim_core::sim::Sim;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
+use microsim_core::sim::net::{Level, NetId};
+
+use super::{Pins, Timing, add};
+use crate::testing::{check_function_table, output_delay, settled};
+
+/// A 74HC154 with its inputs in the order of the truth table: E1, E2, A3,
+/// A2, A1 and A0.
+fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 16]) {
+    move |sim, [e1, e2, a3, a2, a1, a0], y| {
+        add(sim, Pins { address: [a0, a1, a2, a3], e1, e2, y }, timing)
+    }
+}
+
+/// The truth table, as the datasheet gives it.
+#[test]
+fn the_outputs_follow_the_truth_table() {
+    #[rustfmt::skip]
+    let rows = [
+        // E1 E2  A3 A2 A1 A0  Y0 to Y15
+        "L L  L L L L  L H H H H H H H H H H H H H H H",
+        "L L  L L L H  H L H H H H H H H H H H H H H H",
+        "L L  L L H L  H H L H H H H H H H H H H H H H",
+        "L L  L L H H  H H H L H H H H H H H H H H H H",
+        "L L  L H L L  H H H H L H H H H H H H H H H H",
+        "L L  L H L H  H H H H H L H H H H H H H H H H",
+        "L L  L H H L  H H H H H H L H H H H H H H H H",
+        "L L  L H H H  H H H H H H H L H H H H H H H H",
+        "L L  H L L L  H H H H H H H H L H H H H H H H",
+        "L L  H L L H  H H H H H H H H H L H H H H H H",
+        "L L  H L H L  H H H H H H H H H H L H H H H H",
+        "L L  H L H H  H H H H H H H H H H H L H H H H",
+        "L L  H H L L  H H H H H H H H H H H H L H H H",
+        "L L  H H L H  H H H H H H H H H H H H H L H H",
+        "L L  H H H L  H H H H H H H H H H H H H H L H",
+        "L L  H H H H  H H H H H H H H H H H H H H H L",
+        "L H  X X X X  H H H H H H H H H H H H H H H H",
+        "H L  X X X X  H H H H H H H H H H H H H H H H",
+        "H H  X X X X  H H H H H H H H H H H H H H H H",
+    ];
+    check_function_table(chip(Timing::MAX_25C_4V5), &rows);
+}
+
+/// While both enables are low, an address input that is not a plain 0 or
+/// 1 leaves every output unknown. While an enable is high, the truth
+/// table marks the address X, and every output is high.
+#[test]
+fn an_unknown_address_matters_only_while_enabled() {
+    let chip = chip(Timing::MAX_25C_4V5);
+    assert_eq!(settled(&chip, [L, L, L, U, L, L]), [Level::Unknown; 16]);
+    assert_eq!(settled(&chip, [L, H, L, U, L, L]), [Level::High; 16]);
+    assert_eq!(settled(&chip, [U, L, L, L, L, L]), [Level::Unknown; 16]);
+    assert_eq!(settled(&chip, [U, H, L, L, L, L]), [Level::High; 16]);
+}
+
+/// Switching specifications: tPLH and tPHL from the address, E1 or E2 to
+/// an output at VCC = 4.5 V and 50 pF, at most 35 ns at 25 °C and 44 ns
+/// over −40 °C to 85 °C.
+#[test]
+fn outputs_follow_their_inputs_after_tpd() {
+    let enabled = [false; 6];
+    let mut a0_high = enabled;
+    a0_high[5] = true;
+    for (timing, tpd) in [(Timing::MAX_25C_4V5, 35), (Timing::MAX_85C_4V5, 44)] {
+        let chip = chip(timing);
+        let tpd = Time::from_ns(tpd);
+        // Y0 rises and Y1 falls when A0 rises.
+        assert_eq!(output_delay(&chip, enabled, a0_high, 0), tpd);
+        assert_eq!(output_delay(&chip, enabled, a0_high, 1), tpd);
+        // Y0 rises when E1 or E2 rises, and falls when it falls again.
+        for enable in [0, 1] {
+            let mut disabled = enabled;
+            disabled[enable] = true;
+            assert_eq!(output_delay(&chip, enabled, disabled, 0), tpd);
+            assert_eq!(output_delay(&chip, disabled, enabled, 0), tpd);
+        }
+    }
+}

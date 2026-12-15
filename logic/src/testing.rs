@@ -107,3 +107,120 @@ pub(crate) fn inverter_delay(add: impl Fn(&mut Sim, [OneInput; 6])) -> Time {
     assert_eq!(level, Level::Low);
     changed - SETTLE
 }
+
+/// A chip on the board, its inputs and outputs on the nets given, in the
+/// order a test chooses.
+pub(crate) trait Chip<const I: usize, const O: usize>:
+    Fn(&mut Sim, [NetId; I], [NetId; O])
+{
+}
+
+impl<const I: usize, const O: usize, F: Fn(&mut Sim, [NetId; I], [NetId; O])> Chip<I, O> for F {}
+
+/// Nets for a chip's inputs and outputs.
+fn nets<const I: usize, const O: usize>(sim: &mut Sim) -> ([NetId; I], [NetId; O]) {
+    let inputs = std::array::from_fn(|index| sim.add_net(format!("I{index}")));
+    let outputs = std::array::from_fn(|index| sim.add_net(format!("O{index}")));
+    (inputs, outputs)
+}
+
+/// What a chip's outputs show once settled, with its inputs driven to
+/// `drives`.
+pub(crate) fn settled<const I: usize, const O: usize>(
+    add: impl Chip<I, O>,
+    drives: [Drive; I],
+) -> [Level; O] {
+    let mut sim = Sim::new();
+    let (inputs, outputs) = nets(&mut sim);
+    add(&mut sim, inputs, outputs);
+    for (net, drive) in inputs.into_iter().zip(drives) {
+        let driver = sim.add_driver(net);
+        sim.drive(driver, drive);
+    }
+    assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
+    outputs.map(|net| sim.nets().level_at(net, SETTLE))
+}
+
+/// The rows of a function table, as a datasheet writes them: the inputs,
+/// each H, L or X, then the outputs, each H, L or Z, all apart by spaces.
+/// Each X stands for both levels, and the rows give back every
+/// combination.
+pub(crate) fn function_table<const I: usize, const O: usize>(
+    rows: &[&str],
+) -> Vec<([bool; I], [Level; O])> {
+    let mut table = Vec::new();
+    for row in rows {
+        let words: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(words.len(), I + O, "{row}");
+        let outputs = std::array::from_fn(|index| match words[I + index] {
+            "H" => Level::High,
+            "L" => Level::Low,
+            "Z" => Level::Floating,
+            word => panic!("{word} is no output level"),
+        });
+        let mut inputs = vec![[false; I]];
+        for (index, word) in words[..I].iter().enumerate() {
+            let levels: &[bool] = match *word {
+                "H" => &[true],
+                "L" => &[false],
+                "X" => &[false, true],
+                word => panic!("{word} is no input level"),
+            };
+            inputs = inputs
+                .into_iter()
+                .flat_map(|row| {
+                    levels.iter().map(move |&level| {
+                        let mut row = row;
+                        row[index] = level;
+                        row
+                    })
+                })
+                .collect();
+        }
+        table.extend(inputs.into_iter().map(|inputs| (inputs, outputs)));
+    }
+    table
+}
+
+/// Check that a chip's outputs settle as `rows` of its function table say,
+/// for each combination of inputs, and that the rows give every one.
+pub(crate) fn check_function_table<const I: usize, const O: usize>(
+    add: impl Chip<I, O>,
+    rows: &[&str],
+) {
+    let table = function_table::<I, O>(rows);
+    let mut seen = std::collections::BTreeSet::new();
+    for (inputs, outputs) in table {
+        seen.insert(inputs);
+        let drives = inputs.map(|high| if high { Drive::High } else { Drive::Low });
+        assert_eq!(settled(&add, drives), outputs, "inputs {inputs:?}");
+    }
+    assert_eq!(seen.len(), 1 << I, "the table gives every combination of inputs");
+}
+
+/// How long after a chip's inputs change, all at once, from `from` to `to`,
+/// output `output` changes.
+pub(crate) fn output_delay<const I: usize, const O: usize>(
+    add: impl Chip<I, O>,
+    from: [bool; I],
+    to: [bool; I],
+    output: usize,
+) -> Time {
+    let mut sim = Sim::new();
+    let (inputs, outputs) = nets(&mut sim);
+    add(&mut sim, inputs, outputs);
+    let level = |high| if high { Drive::High } else { Drive::Low };
+    let drivers = inputs.map(|net| sim.add_driver(net));
+    for (driver, high) in drivers.into_iter().zip(from) {
+        sim.drive(driver, level(high));
+    }
+    sim.spawn(move |cx| async move {
+        cx.delay(SETTLE).await;
+        for (driver, high) in drivers.into_iter().zip(to) {
+            cx.drive(driver, level(high));
+        }
+    });
+    assert_eq!(sim.run_until(SETTLE * 2), Ok(Stop::Deadline));
+    let (changed, _) = *sim.nets().history(outputs[output]).last().expect("output changed");
+    changed - SETTLE
+}
