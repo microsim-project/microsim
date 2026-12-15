@@ -28,7 +28,8 @@ crate's documentation, which these pages point to rather than repeat.
 │                        │                     │   74HC00, 04, 08, │
 │                        │                     │   32, 74, 86,     │
 │                        │                     │   138, 154, 165,  │
-│                        │                     │   595, CD4017B    │
+│                        │                     │   244, 595,       │
+│                        │                     │   CD4017B         │
 │                        │                     │ parts: W25Q16JV,  │
 │                        │                     │   24XX EEPROMs,   │
 │                        │                     │   MCP23017,       │

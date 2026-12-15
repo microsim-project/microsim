@@ -398,7 +398,11 @@ impl Sim {
 
     /// The fault to stop with, if a batch of effects left a net shorted,
     /// or a task asked for a fault or reported a finding that is not allowed.
+    /// Contentions that batches left are recorded as findings first.
     fn check(&mut self) -> Result<(), Fault> {
+        while let Some((net, time, by)) = self.nets.take_contention() {
+            self.record(Finding::contention(net, time, by));
+        }
         if let Some((net, time)) = self.nets.take_short() {
             return Err(Fault::ShortCircuit { net: self.nets.name(net).to_owned(), time });
         }
@@ -442,6 +446,14 @@ impl Sim {
 
     pub fn add_driver(&mut self, net: NetId) -> DriverId {
         self.nets.add_driver(net)
+    }
+
+    /// Mark a driver as a push-pull output, named `by`: while it drives its
+    /// net, another driver that drives the net too is a
+    /// [`Contention`](FindingKind::Contention) finding. See
+    /// [`Nets::push_pull`](super::net::Nets::push_pull).
+    pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
+        self.nets.push_pull(driver, by);
     }
 
     /// Poll `device` whenever `net` changes.
@@ -747,23 +759,26 @@ impl Sim {
         for effect in effects.drain(..) {
             match effect {
                 Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
-                // The same finding again at once is one finding, as from a
-                // peripheral that starts over after a reset it set off.
-                Effect::Finding(finding) if self.findings.last() == Some(&finding) => {}
-                Effect::Finding(finding) => {
-                    self.findings.push(finding);
-                    let allowed = self.allowed.contains(&finding.kind)
-                        || finding
-                            .net
-                            .is_some_and(|net| self.allowed_on.contains(&(finding.kind, net)));
-                    if !allowed {
-                        self.disallowed.get_or_insert(finding);
-                    }
-                }
+                Effect::Finding(finding) => self.record(finding),
             }
         }
         drives.sort_by_key(|&(_, _, time)| time);
         self.nets.drive_together(drives);
+    }
+
+    /// Record a finding, and stop the run with it unless it is allowed.
+    fn record(&mut self, finding: Finding) {
+        // The same finding again at once is one finding, as from a
+        // peripheral that starts over after a reset it set off.
+        if self.findings.last() == Some(&finding) {
+            return;
+        }
+        self.findings.push(finding);
+        let allowed = self.allowed.contains(&finding.kind)
+            || finding.net.is_some_and(|net| self.allowed_on.contains(&(finding.kind, net)));
+        if !allowed {
+            self.disallowed.get_or_insert(finding);
+        }
     }
 
     /// Replace the time at which a device is next polled.
@@ -1131,6 +1146,97 @@ mod tests {
         }));
         assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
         assert_eq!(sim.nets().level(net), Level::High);
+    }
+
+    /// A push-pull output and another driver driving one net at once is a
+    /// contention, even when they agree: as soon as they do not, it is a
+    /// short.
+    #[test]
+    fn a_push_pull_output_driving_with_another_is_a_contention() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("BUS");
+        let (output, other) = (sim.add_driver(net), sim.add_driver(net));
+        sim.push_pull(output, "a buffer");
+        sim.drive(output, Drive::High);
+        sim.schedule_drive(other, Drive::High, Time::from_us(3));
+        let finding = Finding::contention(net, Time::from_us(3), "a buffer");
+        assert_eq!(
+            sim.run_until(Time::from_us(10)),
+            Err(Fault::Finding {
+                kind: FindingKind::Contention,
+                net: Some("BUS".into()),
+                time: finding.time,
+                by: "a buffer"
+            })
+        );
+        assert_eq!(sim.findings(), [finding]);
+    }
+
+    /// Driving to a level nobody knows is driving: it is a contention too,
+    /// as is another driver that does.
+    #[test]
+    fn a_contention_includes_unknown_levels() {
+        for (mine, theirs) in [(Drive::Unknown, Drive::Low), (Drive::High, Drive::Unknown)] {
+            let mut sim = Sim::new();
+            let net = sim.add_net("BUS");
+            let (output, other) = (sim.add_driver(net), sim.add_driver(net));
+            sim.push_pull(output, "a buffer");
+            sim.drive(output, mine);
+            sim.schedule_drive(other, theirs, Time::from_us(3));
+            sim.allow(FindingKind::Contention);
+            assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+            assert_eq!(sim.findings(), [Finding::contention(net, Time::from_us(3), "a buffer")]);
+        }
+    }
+
+    /// Pulls, and outputs that let go, are not driving. Nor is a contention
+    /// that a round resolves, such as one output taking over as the other
+    /// lets go. Open-drain outputs, which are not push-pull, may drive low
+    /// together.
+    #[test]
+    fn pulls_handovers_and_open_drain_outputs_are_no_contention() {
+        let mut sim = Sim::new();
+        let bus = sim.add_net("BUS");
+        let (output, other) = (sim.add_driver(bus), sim.add_driver(bus));
+        let pull = sim.add_driver(bus);
+        sim.push_pull(output, "a buffer");
+        sim.drive(output, Drive::Low);
+        sim.drive(pull, Drive::PullUp);
+        sim.add(Probe(move |cx: &mut DeviceCx| {
+            if cx.time == Time::ZERO {
+                cx.wake_at(Time::from_us(2));
+            } else {
+                cx.drive(other, Drive::High);
+                cx.drive(output, Drive::HighZ);
+            }
+        }));
+        let sda = sim.add_net("SDA");
+        let open_drain = [sim.add_driver(sda), sim.add_driver(sda)];
+        for driver in open_drain {
+            sim.drive(driver, Drive::Low);
+        }
+        assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+        assert_eq!(sim.findings(), []);
+    }
+
+    /// A contention is found once, when it starts, and again only after it
+    /// has ended.
+    #[test]
+    fn a_contention_is_found_when_it_starts() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("BUS");
+        let (output, other) = (sim.add_driver(net), sim.add_driver(net));
+        sim.push_pull(output, "a buffer");
+        sim.allow(FindingKind::Contention);
+        sim.drive(output, Drive::Low);
+        for (us, drive) in
+            [(1, Drive::Low), (2, Drive::Unknown), (3, Drive::HighZ), (4, Drive::Low)]
+        {
+            sim.schedule_drive(other, drive, Time::from_us(us));
+        }
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        let found = |us| Finding::contention(net, Time::from_us(us), "a buffer");
+        assert_eq!(sim.findings(), [found(1), found(4)]);
     }
 
     /// A device that reports reading a floating input at 2 us.

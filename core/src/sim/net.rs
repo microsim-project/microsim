@@ -90,6 +90,14 @@ pub struct DriverId(u32);
 struct Net {
     name: String,
     drives: Vec<Drive>,
+    /// For each driver, what names it if it is a push-pull output: one that
+    /// must be the only driver forcing the net while it forces it.
+    push_pull: Vec<Option<&'static str>>,
+    /// Whether any driver is push-pull: most nets have none to look for.
+    has_push_pull: bool,
+    /// Whether a push-pull driver forces the net while another driver forces
+    /// it too, as of the last batch.
+    contended: bool,
     /// How many drivers drive each [`Drive`], by its index: a net may have
     /// thousands of drivers, and is resolved on every change of one.
     counts: Counts,
@@ -106,6 +114,22 @@ struct Net {
     /// several rounds of one instant are, although they leave no trace in
     /// the history.
     changes: u64,
+}
+
+impl Net {
+    /// The push-pull driver that forces the net while another driver forces
+    /// it too, if one does.
+    fn contender(&self) -> Option<&'static str> {
+        let forcing: u32 = [Drive::Low, Drive::High, Drive::Unknown]
+            .into_iter()
+            .map(|drive| self.counts.0[drive as usize])
+            .sum();
+        if forcing < 2 || !self.has_push_pull {
+            return None;
+        }
+        let forces = |drive: &Drive| matches!(drive, Drive::Low | Drive::High | Drive::Unknown);
+        self.drives.iter().zip(&self.push_pull).find_map(|(drive, by)| by.filter(|_| forces(drive)))
+    }
 }
 
 /// How many drivers drive each [`Drive`], by its index.
@@ -149,10 +173,14 @@ pub struct Nets {
     drivers: Vec<(NetId, usize)>,
     /// Watched nets that changed and have not been collected yet.
     changed: VecDeque<NetId>,
-    /// Nets driven since the last commit, with their level before.
-    touched: Vec<(NetId, Level)>,
+    /// Nets driven since the last commit, with their level before and the
+    /// time of the batch.
+    touched: Vec<(NetId, Level, Time)>,
     /// Nets that a batch left shorted, and when, not collected yet.
     shorts: Vec<(NetId, Time)>,
+    /// Nets that a batch left contended, when, and the push-pull driver
+    /// that found it so, not collected yet.
+    contentions: Vec<(NetId, Time, &'static str)>,
 }
 
 impl Nets {
@@ -166,6 +194,9 @@ impl Nets {
         self.nets.push(Net {
             name: name.into(),
             drives: Vec::new(),
+            push_pull: Vec::new(),
+            has_push_pull: false,
+            contended: false,
             counts: Counts::default(),
             touched: false,
             watched: false,
@@ -179,9 +210,24 @@ impl Nets {
     pub fn add_driver(&mut self, net: NetId) -> DriverId {
         let state = &mut self.nets[net.0 as usize];
         state.drives.push(Drive::HighZ);
+        state.push_pull.push(None);
         state.counts.add(Drive::HighZ);
         self.drivers.push((net, state.drives.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
+    }
+
+    /// Mark a driver as a push-pull output, named `by`: while it forces its
+    /// net, low, high or to a level nobody knows, no other driver may force
+    /// the net too. When a batch leaves it so, [`Nets::take_contention`]
+    /// reports it.
+    ///
+    /// Open-drain outputs and pulls are not push-pull: several may drive a
+    /// net low together, as on an I²C bus.
+    pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
+        let (net, index) = self.drivers[driver.0 as usize];
+        let net = &mut self.nets[net.0 as usize];
+        net.push_pull[index] = Some(by);
+        net.has_push_pull = true;
     }
 
     /// Change what a driver contributes, at the given time: a batch of one.
@@ -213,9 +259,15 @@ impl Nets {
     /// Count and report the nets whose level differs from before the
     /// batch.
     fn commit(&mut self) {
-        for (net_id, before) in self.touched.drain(..) {
+        for (net_id, before, batch) in self.touched.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
             net.touched = false;
+            let contender = net.contender();
+            if contender.is_some() != std::mem::replace(&mut net.contended, contender.is_some())
+                && let Some(by) = contender
+            {
+                self.contentions.push((net_id, batch, by));
+            }
             let &(time, level) = net.history.last().unwrap();
             if level != before {
                 if level == Level::Conflict {
@@ -240,7 +292,7 @@ impl Nets {
             net.name
         );
         if !std::mem::replace(&mut net.touched, true) {
-            self.touched.push((net_id, last_level));
+            self.touched.push((net_id, last_level, time));
         }
         net.counts.remove(std::mem::replace(&mut net.drives[index], drive));
         net.counts.add(drive);
@@ -263,6 +315,14 @@ impl Nets {
     /// as one driver taking over as another lets go, does not count.
     pub fn take_short(&mut self) -> Option<(NetId, Time)> {
         (!self.shorts.is_empty()).then(|| self.shorts.remove(0))
+    }
+
+    /// A net that a batch of drives left contended, with the time and the
+    /// push-pull driver that found it so, oldest first: see
+    /// [`Nets::push_pull`]. Like a short, a contention that the batch itself
+    /// resolves does not count.
+    pub fn take_contention(&mut self) -> Option<(NetId, Time, &'static str)> {
+        (!self.contentions.is_empty()).then(|| self.contentions.remove(0))
     }
 
     /// Ask for changes of this net to be reported by [`Nets::take_change`].

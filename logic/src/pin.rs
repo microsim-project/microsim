@@ -151,6 +151,15 @@ impl Out {
         out
     }
 
+    /// Make the output push-pull, named `by`: while it drives its net,
+    /// another driver that drives the net too is a
+    /// [`Contention`](microsim_core::FindingKind::Contention) finding. See
+    /// [`Sim::push_pull`].
+    pub fn push_pull(self, sim: &mut Sim, by: &'static str) -> Out {
+        sim.push_pull(self.driver, by);
+        self
+    }
+
     /// Drive the output, after its delay if it has one.
     pub fn drive(&mut self, drive: Drive) {
         match &self.delayed {

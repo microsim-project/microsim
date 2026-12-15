@@ -35,6 +35,10 @@ pub enum FindingKind {
     /// A pulse on an input was shorter than its datasheet's minimum pulse
     /// duration. On hardware the part may miss it.
     PulseDuration,
+    /// A push-pull output drove a net while another driver drove it too.
+    /// On hardware the two fight as soon as they disagree, if they do not
+    /// already: a short that only luck has kept away.
+    Contention,
     /// A CPU ran an opcode its datasheet reserves. It does what the
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
@@ -62,6 +66,7 @@ impl fmt::Display for FindingKind {
             FindingKind::SetupTime => "missed its set-up time",
             FindingKind::HoldTime => "missed its hold time",
             FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
+            FindingKind::Contention => "drove a net that another driver drove too",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
@@ -107,6 +112,12 @@ impl Finding {
     /// `by`, a pulse on `net` that ended at `time`, was too short.
     pub fn pulse_duration(net: NetId, time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::PulseDuration, net: Some(net), time, by }
+    }
+
+    /// `by`, a push-pull output on `net`, drove it from `time` while
+    /// another driver drove it too.
+    pub fn contention(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::Contention, net: Some(net), time, by }
     }
 
     /// `by` was given new work at `time` before it had finished the last.
