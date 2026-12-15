@@ -1,0 +1,19 @@
+//! Western Design Center's W65C02S for Microsim: the CPU core.
+//!
+//! The core follows WDC's W65C02S datasheet of 2022-04-08. Where the
+//! datasheet leaves something open, such as the address of a dummy bus
+//! cycle, or disagrees with another source, the code says which source it
+//! follows and cites the others.
+//!
+//! [`Cpu`] runs on a [`Bus`] that it reads or writes in every cycle, dummy
+//! cycles included, as the chip does. A bus can leave a cycle to whoever runs
+//! the core, as for a peripheral's register: the core then stops with
+//! [`Step::Waiting`] and carries on with [`Cpu::resume`].
+
+pub mod cpu;
+mod execute;
+
+#[cfg(test)]
+mod tests;
+
+pub use cpu::{Access, Answer, Bus, Cpu, Inputs, Registers, Step};

@@ -46,6 +46,13 @@ Only what the names do not say:
   git submodule update --init resources
   ```
 
+- `vendor` has test suites by others as git submodules, for the W65C02S
+  core's ignored tests:
+
+  ```sh
+  git submodule update --init vendor
+  ```
+
 - Test firmware is checked in as ELF files, next to its source and a
   `build.sh` that rebuilds it. Change the source, rerun `build.sh` and commit
   both.

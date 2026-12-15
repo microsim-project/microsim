@@ -7,6 +7,7 @@ members = [
   "microchip/atdf",
   "microchip/avr",
   "microchip/mchp",
+  "wdc",
   "arm",
   "stm32",
   "rp",

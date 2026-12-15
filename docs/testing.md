@@ -25,6 +25,16 @@ Both are compared after every instruction.
   is compiled from Microchip's hardware description of the chip, so it
   witnesses the peripherals too, where the datasheet says nothing.
 
+Test suites that others wrote are witnesses too:
+
+- **SingleStepTests**, the wdc65c02 set, for the W65C02S core: 10,000
+  instructions for each opcode, with the registers and memory before and after
+  and every bus cycle.
+- **Klaus Dormann's functional tests** for the W65C02S core: programs that
+  test every instruction and run to a trap at success or at the failed check.
+
+They are submodules in `vendor`, so their tests are `#[ignore]`d.
+
 The vendors' description files, SVD and ATDF, are witnesses in the same way
 for our chip descriptions (see [Chips](chips.md)).
 
