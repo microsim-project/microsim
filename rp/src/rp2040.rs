@@ -21,10 +21,11 @@
 //! enables and the NMI masks, both only as they are after reset. The pins
 //! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
 //! reads them. With the XIP function they are the SSI's, which reads a
-//! flash chip on the board in standard SPI. That is as far as the boot
-//! ROM needs to load the second stage of the boot loader from the flash
-//! and run it. The flash cannot be read through the XIP address window
-//! yet, and the pins of the user bank have no model.
+//! flash chip on the board in standard SPI, as the boot ROM does to load
+//! the second stage of the boot loader, and on four data lines. Once the
+//! second stage has set the SSI up, the flash is memory in the XIP
+//! address window, behind the XIP cache, and the chip runs the code
+//! there. The pins of the user bank have no model.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -61,6 +62,7 @@ use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
 use crate::tbman::{self, Tbman};
 use crate::watchdog::{self, Watchdog};
+use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
 use crate::{BLOCK, Shared};
 
@@ -184,6 +186,9 @@ struct Context<'a> {
     /// The nets of the SSI's outputs for the pins of the QSPI bank, in
     /// the order of [`pad::QSPI`].
     xip: [NetId; 6],
+    /// The start and size of the XIP address window, and of the XIP cache
+    /// as SRAM.
+    windows: [(u32, u32); 2],
 }
 
 /// The registers `B` as they are after reset, on the bus.
@@ -204,11 +209,14 @@ fn add_pads_qspi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) 
 }
 
 /// Add the SSI, with its outputs for the clock, the slave select and SD0
-/// to SD3.
+/// to SD3. The XIP address window and the cache as SRAM are its too.
 fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let outputs = cx.xip.map(|net| cx.sim.add_driver(net));
-    let ssi = Async::new(bus::<Ssi>(rules), move |cx| ssi::shift(cx, outputs));
-    cx.builder.peripheral(name, range.0, range.1, ssi);
+    let xip = Async::new(Xip::new(bus::<Ssi>(rules)), move |cx| ssi::shift(cx, outputs));
+    let id = cx.builder.peripheral(name, range.0, range.1, xip);
+    for (start, size) in cx.windows {
+        cx.builder.claim(id, start, start + (size - 1));
+    }
 }
 
 /// The model for a kind of peripheral, if there is one.
@@ -267,7 +275,8 @@ impl Describe for Config {
         let mut builder = Builder::new(&chip.name, config, core.reset_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         let xip = pad::QSPI.map(|name| sim.add_net(name.replace("QSPI", "XIP")));
-        let mut cx = Context { builder, sim, xip };
+        let windows = [memory("xip")?, memory("xip_cache")?];
+        let mut cx = Context { builder, sim, xip, windows };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));

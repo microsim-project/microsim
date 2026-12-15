@@ -326,6 +326,12 @@ impl Builder {
         id
     }
 
+    /// Give a peripheral the addresses `first..=last` too.
+    pub fn claim(&mut self, peripheral: PeripheralId, first: u32, last: u32) -> &mut Self {
+        self.map.claim(first, last, peripheral);
+        self
+    }
+
     /// Give a pin's net a name, such as `"PA5"`.
     pub fn pin(&mut self, name: impl Into<String>, net: NetId) -> &mut Self {
         self.pins.insert(name.into(), net);

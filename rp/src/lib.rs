@@ -16,6 +16,7 @@ mod ssi;
 mod syscfg;
 mod tbman;
 mod watchdog;
+mod xip;
 mod xip_ctrl;
 
 use microsim_core::sim::Sim;
@@ -34,6 +35,8 @@ struct Shared {
     held: u32,
     /// The pads of the QSPI bank, in the order of [`pad::QSPI`].
     qspi: [pad::Pad; 6],
+    /// What XIP_CTRL has for the XIP cache.
+    cache: xip_ctrl::Cache,
 }
 
 impl Shared {
@@ -49,7 +52,11 @@ impl Shared {
             sim.nets_mut().drive(pad.driver, drive, now);
             pad
         });
-        Shared { held: resets::ALL, qspi: std::array::from_fn(|_| pads.next().expect("six")) }
+        Shared {
+            held: resets::ALL,
+            qspi: std::array::from_fn(|_| pads.next().expect("six")),
+            cache: xip_ctrl::Cache::default(),
+        }
     }
 
     /// Have RESETS hold the peripherals `held` in reset, and no others.
@@ -86,6 +93,12 @@ mod tests {
     /// takes in an instruction, and the SSI samples it all the same. The
     /// board allows that.
     pub(crate) fn chip_with_flash(image: &[u8]) -> Standalone {
+        chip_with_flash_running(image, &[])
+    }
+
+    /// As [`chip_with_flash`], with `program` at the reset vector of the
+    /// boot ROM.
+    pub(crate) fn chip_with_flash_running(image: &[u8], program: &[u8]) -> Standalone {
         use microsim_core::FindingKind;
         use microsim_core::sim::Sim;
         use microsim_parts::w25q16jv::{self, Part, Pins, Timing};
@@ -96,7 +109,7 @@ mod tests {
         let pins = Pins { cs, clk, di, r#do, wp, hold };
         w25q16jv::add(&mut sim, pins, Part::Iq, Timing::MAX_3V0, image);
         sim.allow_on(FindingKind::FloatingInput, r#do);
-        let mut config = crate::rp2040::Config::new(&rom());
+        let mut config = crate::rp2040::Config::new(&rom_with(program));
         for (name, net) in crate::rp2040::PINS.into_iter().zip(nets) {
             config = config.pin(name, net);
         }
@@ -119,11 +132,24 @@ mod tests {
         rom
     }
 
+    /// [`rom`] with `program` at the reset vector.
+    fn rom_with(program: &[u8]) -> Vec<u8> {
+        let mut rom = rom();
+        rom[0x100..0x100 + program.len()].copy_from_slice(program);
+        rom
+    }
+
     /// An RP2040 whose boot ROM is [`rom`] with `program` at the reset
     /// vector.
     pub(crate) fn chip_running(program: &[u8]) -> Standalone {
-        let mut rom = rom();
-        rom[0x100..0x100 + program.len()].copy_from_slice(program);
-        crate::rp2040::standalone(crate::rp2040::Config::new(&rom)).unwrap()
+        crate::rp2040::standalone(crate::rp2040::Config::new(&rom_with(program))).unwrap()
+    }
+
+    /// The code of a program from `thumb_asm!`, to put where a test wants
+    /// it. It must not depend on where it is.
+    pub(crate) fn code(elf: &[u8]) -> Vec<u8> {
+        let segments = microsim_loader::parse_elf(elf, microsim_loader::EM_ARM).unwrap();
+        let [segment] = &segments[..] else { panic!("the program is one segment") };
+        segment.data.clone()
     }
 }

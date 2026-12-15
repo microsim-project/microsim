@@ -460,6 +460,23 @@ fn a_fault_of_the_peripheral_that_holds_the_code_is_reported_as_it_is() {
 }
 
 #[test]
+fn a_peripheral_can_have_more_than_one_range_of_addresses() {
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder.memory("flash", 0, 0x1000, false, 0xFF);
+    let mut sim = Sim::new();
+    let net = sim.add_net("LED");
+    let driver = sim.add_driver(net);
+    let led = builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+    builder.claim(led, 0x5000_0000, 0x5000_0003);
+    let id = builder.add_to(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id };
+    mcu.write(0x5000_0000, Size::Word, 1).unwrap();
+    assert_eq!(mcu.read(LED, Size::Word), Ok(1));
+    assert_eq!(mcu.read(0x5000_0000, Size::Word), Ok(1));
+    assert_eq!(mcu.read(0x5000_0004, Size::Word), Err(Fault::BadDataAddress { addr: 0x5000_0004 }));
+}
+
+#[test]
 fn a_loop_that_changes_nothing_ends_the_run() {
     let (mut mcu, _) = chip(B_SELF);
     assert_eq!(mcu.run(1_000_000), Ok(Stop::Halted));

@@ -15,6 +15,11 @@
 //!   line or four, waits for a number of clocks with the data lines
 //!   released, and then receives the frames that CTRLR1 asks for.
 //!
+//! An access to the XIP address window that its cache cannot answer is a
+//! read in the quad format too, of one frame, with XIP_CMD and the
+//! address of the access in place of what the transmit FIFO holds. See
+//! [`crate::xip`].
+//!
 //! The registers are [`Ssi`]. An `async` function, [`shift`], shifts the
 //! frames. Its outputs are nets inside the chip, which the pads pass on
 //! to the pins that have the XIP function (see [`crate::pad`]): the clock,
@@ -27,7 +32,7 @@
 //! Not modelled, and faults: the dual format, the other transfer modes
 //! and combinations of mode and format, the TI and Microwire formats, the
 //! slave select toggle, the loop-back test mode, double data rate,
-//! interrupts, DMA, and reading the flash through the XIP address window.
+//! interrupts and DMA.
 //! The conditions that raise an interrupt are faults too: a write to the
 //! full transmit FIFO, a read of the empty receive FIFO, and a frame
 //! received while the receive FIFO is full. So is changing the set-up
@@ -50,7 +55,8 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId};
 
 use crate::Shared;
-use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::bus::{Block, Modelled, Refused};
+use crate::xip::{Miss, Xip, lanes};
 
 const CTRLR0: u32 = 0x000;
 const CTRLR1: u32 = 0x004;
@@ -218,6 +224,16 @@ struct Read {
     frames: u32,
 }
 
+/// A read of the flash for an access to the XIP address window.
+#[derive(Clone, Copy)]
+pub(crate) struct XipRead {
+    transfer: Transfer,
+    read: Read,
+    /// XIP_CMD: "SPI Command to send in XIP mode (INST_L = 8-bit) or to
+    /// append to Address (INST_L = 0-bit)" (table 630).
+    command: u32,
+}
+
 impl Read {
     /// The frames of the transmit FIFO that the read sends: "An
     /// instruction takes one FIFO location", and so does an address of up
@@ -253,14 +269,58 @@ impl Ssi {
             return None;
         }
         self.busy = true;
-        Some(Transfer {
+        Some(self.transfer(read))
+    }
+
+    /// What a transfer is shifted with, as the registers are.
+    fn transfer(&self, read: Option<Read>) -> Transfer {
+        Transfer {
             half: u64::from(self.baudr / 2),
             bits: self.bits() + 1,
             polarity: self.polarity(),
             phase: self.ctrlr0 & ctrlr0::SCPH != 0,
             delay: u64::from(self.sample_delay),
             read,
-        })
+        }
+    }
+
+    /// The read of the flash for an access to the XIP address window, as
+    /// the registers are, or what about it has no model.
+    ///
+    /// Section 4.10.10.6: the read is one in an enhanced format, with the
+    /// address length, the wait cycles and the transaction type of
+    /// SPI_CTRLR0. Section 4.10.3 has the two ways to send XIP_CMD: as an
+    /// instruction of 8 bits before an address of 24, or without an
+    /// instruction after the address, as the last 8 of its 32 bits.
+    ///
+    /// The datasheet does not say what the window does while the SSI is
+    /// disabled, has no slave selected or is in a transfer, nor with
+    /// other lengths, so those are without a model.
+    pub(crate) fn xip(&self) -> Result<XipRead, &'static str> {
+        if !self.enabled {
+            return Err("a read through the XIP address window while the SSI is disabled");
+        }
+        if !self.selected || self.baudr == 0 {
+            return Err(
+                "a read through the XIP address window without a slave selected and a clock",
+            );
+        }
+        if self.busy || !self.tx.is_empty() {
+            return Err("a read through the XIP address window during a transfer of the SSI");
+        }
+        let Some(read) = self.quad_read() else {
+            return Err("a read through the XIP address window in the standard SPI frame format");
+        };
+        if self.bits() + 1 != 32 || read.frames != 1 {
+            return Err(
+                "a read through the XIP address window of other than one data frame of 32 bits",
+            );
+        }
+        if !matches!((read.instruction, read.address), (8, 24) | (0, 32)) {
+            return Err("a read through the XIP address window with other than an instruction \
+                 of 8 bits and an address of 24, or no instruction and an address of 32");
+        }
+        Ok(XipRead { transfer: self.transfer(Some(read)), read, command: self.spi_ctrlr0 >> 24 })
     }
 
     /// The phases of a transfer, if the frame format is the quad one.
@@ -458,7 +518,7 @@ impl Line {
         Line { driver, driven: Drive::HighZ }
     }
 
-    fn set(&mut self, drive: Drive, cx: &Cx<Bus<Ssi>>) {
+    fn set(&mut self, drive: Drive, cx: &Cx<Xip>) {
         if drive != self.driven {
             self.driven = drive;
             cx.drive(self.driver, drive);
@@ -480,7 +540,7 @@ const RXD: usize = 1;
 
 /// The SSI's outputs, and how the transfer in progress clocks them.
 struct Wires<'a> {
-    cx: &'a Cx<Bus<Ssi>>,
+    cx: &'a Cx<Xip>,
     clock: Line,
     select: Line,
     /// The transmit data on SD0 to SD3.
@@ -531,12 +591,12 @@ impl Wires<'_> {
 
     /// The levels at the pads of the data lines in `lines`.
     fn sample(&self, lines: &[usize]) -> u32 {
-        self.cx.access(|ssi, bus| {
+        self.cx.access(|xip, bus| {
             let mut received = 0;
             for &line in lines {
                 let pad = bus.shared::<Shared>().qspi[SD0 + line];
                 let bit = pad.input("the SSI's receive data", bus).unwrap_or_else(|_| {
-                    ssi.block.failed = Some("receive data from a pad with its input disabled");
+                    xip.ssi.block.failed = Some("receive data from a pad with its input disabled");
                     false
                 });
                 received = received << 1 | u32::from(bit);
@@ -567,7 +627,7 @@ impl Wires<'_> {
     /// transmit FIFO is empty" (section 4.10.9.1.3). Until then the frames
     /// follow each other with the slave selected.
     async fn exchange(&mut self) {
-        while let Some(frame) = self.cx.regs(|ssi| ssi.block.tx.pop_front()) {
+        while let Some(frame) = self.cx.regs(|xip| xip.ssi.block.tx.pop_front()) {
             let mut received = 0;
             for bit in (0..self.transfer.bits).rev() {
                 let bit = level(frame >> bit & 1 != 0);
@@ -586,29 +646,81 @@ impl Wires<'_> {
             [(read.instruction, read.wide_instruction), (read.address, read.wide_address)]
         {
             if bits != 0 {
-                let frame = self.cx.regs(|ssi| ssi.block.tx.pop_front());
+                let frame = self.cx.regs(|xip| xip.ssi.block.tx.pop_front());
                 self.send(frame.expect("the transfer waited for it"), bits, wide).await;
             }
         }
-        for _ in 0..read.wait {
-            self.cycle([Drive::HighZ; 4], &[]).await;
-        }
+        self.wait(read.wait).await;
         for _ in 0..read.frames {
-            let mut received = 0;
-            for _ in 0..self.transfer.bits / 4 {
-                received = received << 4 | self.cycle([Drive::HighZ; 4], &[3, 2, 1, 0]).await;
-            }
+            let received = self.frame().await;
             self.receive(received);
         }
+    }
+
+    /// Clocks with the data lines released.
+    async fn wait(&mut self, clocks: u32) {
+        for _ in 0..clocks {
+            self.cycle([Drive::HighZ; 4], &[]).await;
+        }
+    }
+
+    /// Receive a data frame on all four lines.
+    async fn frame(&mut self) -> u32 {
+        let mut received = 0;
+        for _ in 0..self.transfer.bits / 4 {
+            received = received << 4 | self.cycle([Drive::HighZ; 4], &[3, 2, 1, 0]).await;
+        }
+        received
+    }
+
+    /// Read the word at the flash address `word` for the XIP address
+    /// window: XIP_CMD and the address, the wait cycles, and one frame.
+    ///
+    /// "XIP accesses are byte-swapped, such that the least-addressed byte
+    /// is in the least-significant position" (section 4.10.3).
+    async fn xip(&mut self, xip: XipRead, word: u32) -> u32 {
+        let read = xip.read;
+        if read.instruction == 0 {
+            self.send(word << 8 | xip.command, 32, read.wide_address).await;
+        } else {
+            self.send(xip.command, 8, read.wide_instruction).await;
+            self.send(word, 24, read.wide_address).await;
+        }
+        self.wait(read.wait).await;
+        self.frame().await.swap_bytes()
+    }
+
+    /// Read the flash for an access to the XIP address window, and answer
+    /// the access.
+    async fn serve(&mut self, miss: Miss) {
+        let cx = self.cx;
+        let access = cx.deferred().await;
+        let ready = cx.access(|xip, bus| xip.ready(bus));
+        cx.until(ready).await;
+        // The registers refused the access if the SSI could not read.
+        let read = cx.regs(|xip| xip.ssi.block.xip()).expect("the access waits for a read");
+        cx.regs(|xip| xip.ssi.block.busy = true);
+        self.transfer = read.transfer;
+        self.select.set(Drive::Low, cx);
+        let data = self.xip(read, miss.word).await;
+        let answer = cx.access(|xip, bus| {
+            xip.ssi.block.busy = false;
+            if let Some(what) = xip.ssi.block.failed {
+                return Err(xip.ssi.names.unmodelled(what));
+            }
+            xip.fill(miss, data, bus);
+            Ok(lanes(data, access.addr, access.size))
+        });
+        cx.answer(access, answer);
     }
 
     /// "The receive data from the target device is moved from the receive
     /// shift register into the receive FIFO at the end of each data frame"
     /// (section 4.10.8.1).
     fn receive(&self, frame: u32) {
-        self.cx.regs(|ssi| match ssi.block.rx.len() {
-            DEPTH => ssi.block.failed = Some("a frame received with the receive FIFO full"),
-            _ => ssi.block.rx.push_back(frame),
+        self.cx.regs(|xip| match xip.ssi.block.rx.len() {
+            DEPTH => xip.ssi.block.failed = Some("a frame received with the receive FIFO full"),
+            _ => xip.ssi.block.rx.push_back(frame),
         });
     }
 }
@@ -618,7 +730,10 @@ impl Wires<'_> {
 ///
 /// `outputs` are the SSI's drivers on the nets of its clock, its slave
 /// select and its transmit data on SD0 to SD3.
-pub(crate) async fn shift(cx: Cx<Bus<Ssi>>, outputs: [DriverId; 6]) {
+///
+/// It reads the flash for the XIP address window too: an access there
+/// that the cache cannot answer waits for it.
+pub(crate) async fn shift(cx: Cx<Xip>, outputs: [DriverId; 6]) {
     let [clock, select, data @ ..] = outputs.map(Line::new);
     let idle = Transfer { half: 0, bits: 0, polarity: false, phase: false, delay: 0, read: None };
     let mut wires = Wires { cx: &cx, clock, select, data, transfer: idle };
@@ -626,13 +741,15 @@ pub(crate) async fn shift(cx: Cx<Bus<Ssi>>, outputs: [DriverId; 6]) {
         // Idle: "sclk_out is held in inactive state", and "The slave
         // select line is held high" (sections 4.10.9.1 and 4.10.1).
         wires.transfer = loop {
-            let (polarity, transfer) = cx.regs(|ssi| (ssi.block.polarity(), ssi.block.start()));
+            let (polarity, transfer, miss) =
+                cx.regs(|xip| (xip.ssi.block.polarity(), xip.ssi.block.start(), xip.miss.take()));
             wires.clock.set(level(polarity), &cx);
             wires.select.set(Drive::High, &cx);
             wires.put([Drive::HighZ; 4]);
-            match transfer {
-                Some(transfer) => break transfer,
-                None => cx.written().await,
+            match (transfer, miss) {
+                (Some(transfer), _) => break transfer,
+                (None, Some(miss)) => wires.serve(miss).await,
+                (None, None) => cx.written().await,
             }
         };
         wires.select.set(Drive::Low, &cx);
@@ -640,7 +757,7 @@ pub(crate) async fn shift(cx: Cx<Bus<Ssi>>, outputs: [DriverId; 6]) {
             Some(read) => wires.read(read).await,
             None => wires.exchange().await,
         }
-        cx.regs(|ssi| ssi.block.busy = false);
+        cx.regs(|xip| xip.ssi.block.busy = false);
     }
 }
 

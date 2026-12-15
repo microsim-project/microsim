@@ -6,10 +6,12 @@
 //! `cargo test --workspace --no-fail-fast -- --include-ignored`.
 
 use microsim_arm::mcu::Standalone;
+use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Stop};
 use microsim_core::{Fault, FindingKind};
+use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::w25q16jv::{self, Part, Pins, Timing};
 use microsim_rp::rp2040::{self, Config};
 
@@ -52,6 +54,14 @@ fn second_stage(code: &[u8]) -> Vec<u8> {
 const DRIVES_SD3_LOW: [u8; 16] = [
     0x01, 0x48, 0x02, 0x49, 0x01, 0x60, 0xFE, 0xE7, 0x2C, 0x80, 0x01, 0x40, 0x00, 0x32, 0x00, 0x00,
 ];
+
+/// The code of a program from `thumb_asm!`, which must not depend on
+/// where it is.
+fn code(elf: &[u8]) -> Vec<u8> {
+    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let [segment] = &segments[..] else { panic!("the program is one segment") };
+    segment.data.clone()
+}
 
 /// An RP2040 with the real boot ROM on a board with a W25Q16JV that holds
 /// `image`, wired as on a Raspberry Pi Pico.
@@ -123,4 +133,58 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
         chip.run(1_000_000),
         Err(Fault::NoModel { peripheral: "ROSC".into(), register, offset: 0 })
     );
+}
+
+/// Section 2.8.1.3: "The flash second stage must configure the SSI and
+/// the external flash for the best possible execute-in-place
+/// performance", and the rest of the firmware is "executed over the XIP
+/// interface, once the second stage has run".
+///
+/// This second stage sets the SSI up for the W25Q16JV's Fast Read Quad
+/// I/O with its instruction on every read, a system clock divided by 4,
+/// and pull-ups on the data pins for the flash's mode bits. Then it runs
+/// the code that follows it in the flash, which drives QSPI_SD3 low and
+/// stays where it is, in the XIP cache.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
+    let stage = code(thumb_asm!(
+        "
+            ldr r3, =0x18000000     @ XIP_SSI
+            movs r1, #0
+            str r1, [r3, #0x08]     @ SSIENR: disabled
+            str r1, [r3, #0x04]     @ CTRLR1: one data frame
+            movs r1, #4
+            str r1, [r3, #0x14]     @ BAUDR
+            ldr r1, =0x005F0300     @ quad format, 32 bits, EEPROM read
+            str r1, [r3]            @ CTRLR0
+            ldr r1, =0xEB003219     @ XIP_CMD EBh, 6 wait cycles, an instruction
+            movs r2, #0xF4          @ of 8 bits, an address of 24 on four lines
+            str r1, [r3, r2]        @ SPI_CTRLR0
+            ldr r0, =0x40020000     @ PADS_QSPI
+            movs r1, #0x5A          @ as after reset, and PUE
+            str r1, [r0, #0x08]     @ GPIO_QSPI_SD0
+            str r1, [r0, #0x0C]
+            str r1, [r0, #0x10]
+            str r1, [r0, #0x14]
+            movs r1, #1
+            str r1, [r3, #0x08]     @ SSIENR: enabled
+            ldr r0, =0x10000101
+            bx r0
+            .p2align 2
+        "
+    ));
+    let mut image = second_stage(&stage);
+    image.extend(DRIVES_SD3_LOW);
+    let mut chip = pico(&image);
+    let sd3 = chip.pin("QSPI_SD3").unwrap();
+    // The loop at the end is fetched from the cache again and again.
+    assert_eq!(chip.run(200_000), Ok(Stop::Deadline));
+    assert_eq!(chip.cpu.pc, 0x1000_0106);
+    assert_eq!(chip.nets().level(sd3), Level::Low);
+    // The code is two words, and its two constants two more: the flash
+    // is not read again once the cache has them.
+    let selected = chip.nets().history(chip.pin("QSPI_SS").unwrap()).to_vec();
+    chip.run(10_000).unwrap();
+    assert_eq!(chip.nets().history(chip.pin("QSPI_SS").unwrap()), selected);
 }

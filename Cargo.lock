@@ -307,8 +307,10 @@ name = "microsim-rp"
 version = "0.1.0"
 dependencies = [
  "microsim-arm",
+ "microsim-asm",
  "microsim-chipdesc",
  "microsim-core",
+ "microsim-loader",
  "microsim-parts",
 ]
 

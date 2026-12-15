@@ -2,10 +2,9 @@
 //! 2.6.3. The datasheet calls the block XIP, and the chip's description
 //! XIP_CTRL.
 //!
-//! The flash is not readable through the XIP address window yet, so the
-//! cache has nothing to hold, and its enable does nothing. What is
-//! modelled is that a flush takes time, during which a read of FLUSH
-//! stalls the processor.
+//! The registers enable the cache and flush it. The cache itself is with
+//! the XIP address window, in [`crate::xip`]. A flush takes time, during
+//! which a read of FLUSH stalls the processor.
 //!
 //! Powering the cache down, the status register, the counters and the
 //! stream have no model.
@@ -14,6 +13,7 @@
 
 use microsim_core::peripheral::{BusCx, Reset};
 
+use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 
 const CTRL: u32 = 0x000;
@@ -37,17 +37,32 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "FLUSH", offset: FLUSH, reset: Some(0) },
 ];
 
-pub(crate) struct XipCtrl {
-    ctrl: u32,
-    /// The cycle at which the last flush is over.
-    flushed: u64,
+/// What the registers have for the cache, which the chip's peripherals
+/// share.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cache {
+    /// EN.
+    pub enabled: bool,
+    /// The cycle at which the last flush is over. The flush emptied the
+    /// cache when it began.
+    pub flushed: u64,
 }
 
-impl Default for XipCtrl {
+impl Default for Cache {
     /// As after power-on. Cache flushes are triggered "automatically when
     /// the XIP block is brought out of reset" (section 2.6.3.2).
     fn default() -> Self {
-        XipCtrl { ctrl: EN | ERR_BADWRITE, flushed: FLUSH_CYCLES }
+        Cache { enabled: true, flushed: FLUSH_CYCLES }
+    }
+}
+
+pub(crate) struct XipCtrl {
+    ctrl: u32,
+}
+
+impl Default for XipCtrl {
+    fn default() -> Self {
+        XipCtrl { ctrl: EN | ERR_BADWRITE }
     }
 }
 
@@ -58,7 +73,8 @@ impl Block for XipCtrl {
             // "Reading will hold the bus (stall the processor) until the
             // flush completes" (table 157).
             FLUSH => {
-                cx.halt_core(self.flushed.saturating_sub(cx.cycle));
+                let flushed = cx.shared::<Shared>().cache.flushed;
+                cx.halt_core(flushed.saturating_sub(cx.cycle));
                 Ok(0)
             }
             _ => Err(Refused::NoModel),
@@ -72,12 +88,13 @@ impl Block for XipCtrl {
             }
             CTRL => {
                 self.ctrl = value & (EN | ERR_BADWRITE);
+                cx.shared_mut::<Shared>().cache.enabled = value & EN != 0;
                 Ok(())
             }
             // "Write 1 to flush the cache" (table 157).
             FLUSH => {
                 if value & 1 != 0 {
-                    self.flushed = cx.cycle + FLUSH_CYCLES;
+                    cx.shared_mut::<Shared>().cache.flushed = cx.cycle + FLUSH_CYCLES;
                 }
                 Ok(())
             }
@@ -89,7 +106,9 @@ impl Block for XipCtrl {
     fn reset(&mut self) {}
 
     fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
-        *self = XipCtrl { flushed: cx.cycle + FLUSH_CYCLES, ..XipCtrl::default() };
+        *self = XipCtrl::default();
+        let flushed = cx.cycle + FLUSH_CYCLES;
+        cx.shared_mut::<Shared>().cache = Cache { flushed, ..Cache::default() };
     }
 }
 
