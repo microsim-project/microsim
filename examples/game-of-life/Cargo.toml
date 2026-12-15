@@ -8,3 +8,7 @@ edition.workspace = true
 microsim-avr.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
+
+[[bench]]
+name = "board"
+harness = false
