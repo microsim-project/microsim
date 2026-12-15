@@ -1,6 +1,6 @@
 //! Combinational logic.
 
-use microsim_core::sim::net::Drive;
+use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Sim, first};
 
 use crate::{In, Out};
@@ -38,4 +38,22 @@ pub fn gate<const N: usize>(
             first(inputs.map(In::changed)).await;
         }
     });
+}
+
+/// The nets of a gate with two inputs, by the names of a 74-series
+/// datasheet without the gate's number: 1A, 1B and 1Y are `a`, `b` and
+/// `y` of the first.
+#[derive(Clone, Copy, Debug)]
+pub struct TwoInputs {
+    pub a: NetId,
+    pub b: NetId,
+    pub y: NetId,
+}
+
+/// The nets of an inverter, by the names of a 74-series datasheet without
+/// the inverter's number.
+#[derive(Clone, Copy, Debug)]
+pub struct OneInput {
+    pub a: NetId,
+    pub y: NetId,
 }

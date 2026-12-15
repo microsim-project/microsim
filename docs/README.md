@@ -25,7 +25,8 @@ crate's documentation, which these pages point to rather than repeat.
 │ stm32: STM32C0         │ arm: Cortex-M0+     │ devices: a serial │
 │ microchip/avr: ATmega  │ microchip/avr: AVR  │   port            │
 │ wdc: a W65C02S board   │ wdc: W65C02S        │ logic: gates,     │
-│                        │                     │   74HC595         │
+│                        │                     │   74HC00, 04, 08, │
+│                        │                     │   32, 86, 595     │
 │                        │                     │ parts: W25Q16JV,  │
 │                        │                     │   24XX EEPROMs,   │
 │                        │                     │   MCP23017,       │

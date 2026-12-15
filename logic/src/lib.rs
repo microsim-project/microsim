@@ -53,15 +53,23 @@
 //! # Logic chips
 //!
 //! The 74-series chips are written from their datasheets, which the
-//! documentation and tests of each cite: [`hc595`]. Other parts, such as
+//! documentation and tests of each cite: the gates [`hc00`], [`hc04`],
+//! [`hc08`], [`hc32`] and [`hc86`], and [`hc595`]. Other parts, such as
 //! memories and sensors, are in `microsim-parts`.
 
 mod gate;
+pub mod hc00;
+pub mod hc04;
+pub mod hc08;
+pub mod hc32;
 pub mod hc595;
+pub mod hc86;
 mod pin;
 
-pub use gate::gate;
+pub use gate::{OneInput, TwoInputs, gate};
 pub use pin::{Edge, In, Out};
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

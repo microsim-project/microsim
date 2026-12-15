@@ -1,0 +1,24 @@
+//! Tests cite Texas Instruments' SNx4HC04 datasheet, SCLS078 rev H.
+
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Level::{High as H, Low as L};
+
+use super::{Timing, add};
+use crate::testing::{inverter_delay, inverter_table};
+
+/// Table 8-1: Y is high while A is low, and low while A is high.
+#[test]
+fn each_inverter_inverts() {
+    let table = inverter_table(|sim, inverters| add(sim, inverters, Timing::TYPICAL_4V5));
+    assert_eq!(table, [[H, L]; 6]);
+}
+
+/// Section 6.7: tpd from A to Y at VCC = 4.5 V is 9 ns typical, and at most
+/// 19 ns at 25 °C and 24 ns from −40 °C to 85 °C.
+#[test]
+fn y_follows_a_after_tpd() {
+    for (timing, tpd) in [(Timing::TYPICAL_4V5, 9), (Timing::MAX_SN74_4V5, 24)] {
+        let delay = inverter_delay(|sim, inverters| add(sim, inverters, timing));
+        assert_eq!(delay, Time::from_ns(tpd));
+    }
+}
