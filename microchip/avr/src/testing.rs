@@ -1,0 +1,69 @@
+//! What the test modules share: chips with a program in their flash, and
+//! runs to a point in the program.
+
+use microsim_loader::{EM_AVR, parse_elf};
+
+use crate::asm::Asm;
+use crate::mega::{Config, Standalone, Stop};
+
+/// The bytes of flash that hold what `program` writes with the builder.
+pub fn flash(program: impl FnOnce(&mut Asm)) -> Vec<u8> {
+    let mut asm = Asm::new();
+    program(&mut asm);
+    bytes(&asm.words)
+}
+
+fn bytes(words: &[u16]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// A chip of `config` with `bytes` at the start of its flash. A clock
+/// frequency gives an ATmega328P.
+fn with_flash(config: impl Into<Config>, bytes: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config);
+    mcu.mem.load_flash(0, bytes).unwrap();
+    mcu
+}
+
+/// An ATmega328P at 16 MHz with `words` at the start of its flash.
+pub fn mcu_with(words: &[u16]) -> Standalone {
+    with_flash(16_000_000, &bytes(words))
+}
+
+/// An ATmega328P at 16 MHz with what `program` writes with the builder.
+pub fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
+    build_for(16_000_000, program)
+}
+
+/// A chip of `config` with what `program` writes with the builder. A clock
+/// frequency gives an ATmega328P.
+pub fn build_for(config: impl Into<Config>, program: impl FnOnce(&mut Asm)) -> Standalone {
+    with_flash(config, &flash(program))
+}
+
+/// An ATmega328P at 16 MHz with the program of an ELF file.
+pub fn load_elf(elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(16_000_000);
+    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    mcu
+}
+
+/// Run to the halt instruction and return the cycles used, including the
+/// two cycles of the halting jump itself.
+pub fn run_to_halt(mcu: &mut Standalone) -> u64 {
+    assert_eq!(mcu.run(100_000_000), Ok(Stop::Halted));
+    mcu.cycles()
+}
+
+/// Step until the program counter is next at `pc`, a word address, and
+/// return the cycles then. At least one instruction runs, so a chip that is
+/// at `pc` already runs until it comes back.
+pub fn step_to(mcu: &mut Standalone, pc: u16) -> u64 {
+    for _ in 0..100_000 {
+        mcu.step().unwrap();
+        if mcu.cpu.pc == u32::from(pc) {
+            return mcu.cycles();
+        }
+    }
+    panic!("never reached {pc:#x}");
+}

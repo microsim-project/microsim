@@ -8,6 +8,7 @@ use super::{DOR, FE, RXC, TXC, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0, UDRE};
 use crate::Fault;
 use crate::asm::Asm;
 use crate::atmega328p::{Standalone, Stop};
+use crate::testing::build;
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -18,15 +19,6 @@ const BIT: Time = Time::from_ps(BIT_CYCLES * CYCLE_PS);
 
 fn cycle(n: u64) -> Time {
     Time::from_ps(n * CYCLE_PS)
-}
-
-fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
-    let mut asm = Asm::new();
-    program(&mut asm);
-    let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let mut mcu = Standalone::new(16_000_000);
-    mcu.mem.load_flash(0, &bytes).unwrap();
-    mcu
 }
 
 /// `ldi r16, value; sts addr, r16`: three cycles, taking effect at the end.

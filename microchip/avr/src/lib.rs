@@ -21,6 +21,8 @@ mod asm;
 #[cfg(test)]
 mod atdf_tests;
 #[cfg(test)]
+mod testing;
+#[cfg(test)]
 mod tests;
 
 pub use cpu::{Cpu, Cycles};

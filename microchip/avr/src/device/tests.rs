@@ -1,7 +1,8 @@
 use super::*;
 use crate::asm::Asm;
 use crate::atmega328p::{self, FLASH_WORDS, RAM_END, RAM_START};
-use crate::mega::{Config, Standalone, Stop};
+use crate::mega::{Config, Stop};
+use crate::testing::build_for;
 use crate::{Fault, atmega168p};
 
 const ATMEGA328P: &str = include_str!("../../atdf/ATmega328P.atdf");
@@ -17,15 +18,6 @@ fn unsupported(xml: &str) -> String {
         Err(Error::Unsupported(why)) => why,
         other => panic!("{other:?}"),
     }
-}
-
-fn build(device: &'static Device, program: impl FnOnce(&mut Asm)) -> Standalone {
-    let mut asm = Asm::new();
-    program(&mut asm);
-    let mut mcu = Standalone::new(Config::new(device, 16_000_000));
-    let bytes: Vec<u8> = asm.words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    mcu.mem.load_flash(0, &bytes).unwrap();
-    mcu
 }
 
 #[test]
@@ -123,14 +115,14 @@ fn a_program_on_the_atmega168p_ends_where_its_memory_does() {
     let program = |p: &mut Asm| {
         p.ldi(16, 0x5A).sts(0x04FF, 16).lds(17, 0x04FF).sts(0x0500, 16).halt();
     };
-    let mut mcu = build(atmega168p::device(), program);
+    let mut mcu = build_for(Config::new(atmega168p::device(), 16_000_000), program);
     assert_eq!(mcu.cpu.sp, 0x04FF, "the stack starts at the end of SRAM");
     assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x0500 }));
     assert_eq!(mcu.cpu.r[17], 0x5A);
     assert_eq!(mcu.mem.load_flash(0x3FFF, &[0]), Ok(()));
     assert!(mcu.mem.load_flash(0x4000, &[0]).is_err(), "16 KiB of flash");
 
-    let mut mcu = build(atmega328p::device(), program);
+    let mut mcu = build_for(Config::new(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
 }
 
@@ -150,12 +142,12 @@ fn a_model_works_where_the_device_has_its_registers() {
         }
         p.lds(20, 0x35).halt(); // TIFR0
     };
-    let mut mcu = build(device, program);
+    let mut mcu = build_for(Config::new(device, 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFA, "OCR0A matched, OCR0B did not");
 
     // The same program on the ATmega328P sets the top to 200 instead.
-    let mut mcu = build(atmega328p::device(), program);
+    let mut mcu = build_for(Config::new(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFB);
 }

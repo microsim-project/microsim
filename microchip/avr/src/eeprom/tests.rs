@@ -6,7 +6,8 @@
 use super::*;
 use crate::asm::Asm;
 use crate::atmega168p;
-use crate::mega::{Config, Mega, Standalone, Stop};
+use crate::mega::{Mega, Stop};
+use crate::testing::{build, build_for};
 use microsim_loader::{LoadError, Segment};
 
 // I/O addresses, for IN, OUT and SBI.
@@ -14,19 +15,6 @@ const EECR_IO: u16 = 0x1F;
 const EEDR_IO: u16 = 0x20;
 const EEARL_IO: u16 = 0x21;
 const EEARH_IO: u16 = 0x22;
-
-fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
-    build_for(Config::from(16_000_000), program)
-}
-
-fn build_for(config: Config, program: impl FnOnce(&mut Asm)) -> Standalone {
-    let mut p = Asm::new();
-    program(&mut p);
-    let mut mcu = Standalone::new(config);
-    let bytes: Vec<u8> = p.words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    mcu.mem.load_flash(0, &bytes).unwrap();
-    mcu
-}
 
 /// EEAR = `address`, from r16.
 fn set_address(p: &mut Asm, address: u16) {

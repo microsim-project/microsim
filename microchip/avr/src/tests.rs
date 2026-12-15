@@ -7,39 +7,13 @@ use super::Fault;
 use super::asm::Asm;
 use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
+use super::testing::{build, build_for, flash, load_elf, mcu_with, run_to_halt, step_to};
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Clock;
 use microsim_loader::{EM_AVR, Segment, parse_elf};
-
-fn mcu_with(words: &[u16]) -> Standalone {
-    let mut mcu = Standalone::new(16_000_000);
-    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    mcu.mem.load_flash(0, &bytes).unwrap();
-    mcu
-}
-
-/// A chip with the program of an ELF file in its flash.
-fn load_elf(elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(16_000_000);
-    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
-    mcu
-}
-
-fn build(program: impl FnOnce(&mut Asm)) -> Standalone {
-    let mut asm = Asm::new();
-    program(&mut asm);
-    mcu_with(&asm.words)
-}
-
-/// Run to the halt instruction and return the cycles used, including the
-/// two cycles of the halting jump itself.
-fn run_to_halt(mcu: &mut Standalone) -> u64 {
-    assert_eq!(mcu.run(100_000_000), Ok(Stop::Halted));
-    mcu.cycles()
-}
 
 // ---- the assembler itself ----
 
@@ -1132,13 +1106,14 @@ fn the_chip_is_send() {
 /// the simulation around it cannot go back.
 #[test]
 fn reloading_firmware_keeps_the_time() {
-    let mut program = Asm::new();
-    program.nop().nop().halt();
-    let mut mcu = mcu_with(&program.words);
+    let program = segments(|p| {
+        p.nop().nop().halt();
+    });
+    let mut mcu = Standalone::new(16_000_000);
+    mcu.load(&program).unwrap();
     let cycles = run_to_halt(&mut mcu);
     assert!(cycles > 0);
-    let data = program.words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    mcu.load(&[Segment { addr: 0, data }]).unwrap();
+    mcu.load(&program).unwrap();
     assert_eq!((mcu.cpu.pc, mcu.cycles()), (0, cycles));
 }
 
@@ -1230,16 +1205,6 @@ fn build_with_vectors(compa: fn(&mut Asm), ovf: fn(&mut Asm), main: fn(&mut Asm)
 
 fn no_handler(_: &mut Asm) {}
 
-fn step_until_pc(mcu: &mut Standalone, pc: u16) {
-    for _ in 0..100_000 {
-        mcu.step().unwrap();
-        if mcu.cpu.pc == u32::from(pc) {
-            return;
-        }
-    }
-    panic!("never reached {pc:#x}");
-}
-
 #[test]
 fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     let mut mcu = build_with_vectors(
@@ -1260,7 +1225,7 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     // the idle loop. The handler starts 3 cycles after that boundary, 4
     // after the flag: DS40002061B section 7.7.1, "four clock cycles
     // minimum", and Microchip's simulator core agrees.
-    step_until_pc(&mut mcu, VECTOR_OVF);
+    step_to(&mut mcu, VECTOR_OVF);
     assert_eq!(mcu.cycles(), 265);
     assert_eq!(mcu.cpu.sp, RAM_END - 2);
     assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
@@ -1272,7 +1237,7 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
 
     // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The
     // next overflow is at 261 + 256 = 517, taken at boundary 518.
-    step_until_pc(&mut mcu, VECTOR_OVF);
+    step_to(&mut mcu, VECTOR_OVF);
     assert_eq!(mcu.cycles(), 522);
     assert_eq!(mcu.cpu.r[20], 1);
 
@@ -1350,7 +1315,7 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
     // The timer counts at multiples of 1024, so it overflows at 256 * 1024.
     // The interrupt is visible one cycle later. The response takes four
     // cycles from the flag (DS40002061B section 7.7.1) and waking four more.
-    step_until_pc(&mut mcu, VECTOR_OVF);
+    step_to(&mut mcu, VECTOR_OVF);
     assert_eq!(mcu.cycles(), 256 * 1024 + 4 + 4);
     assert!(!mcu.cpu.sleeping);
     assert_eq!(mcu.cpu.r[21], 0);
@@ -1646,11 +1611,9 @@ fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
 #[test]
 fn clock_prescaler_settings_that_cannot_be_modelled_are_faults() {
     let set = |source_hz: u64, clkps: u8| {
-        let mut asm = Asm::new();
-        asm.ldi(16, 0x80).ldi(17, clkps).sts(CLKPR, 16).sts(CLKPR, 17).halt();
-        let mut mcu = Standalone::new(source_hz);
-        let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        mcu.mem.load_flash(0, &bytes).unwrap();
+        let mut mcu = build_for(source_hz, |p| {
+            p.ldi(16, 0x80).ldi(17, clkps).sts(CLKPR, 16).sts(CLKPR, 17).halt();
+        });
         mcu.run(100)
     };
     assert_eq!(set(16_000_000, 8), Ok(Stop::Halted));
@@ -1749,10 +1712,7 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     let driver = Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PD5", wire));
     let reader = Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PC0", wire));
     let mut load = |id: microsim_core::sim::Id<Mcu>, program: fn(&mut Asm)| {
-        let mut asm = Asm::new();
-        program(&mut asm);
-        let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        sim.get_mut(id).mem.load_flash(0, &bytes).unwrap();
+        sim.get_mut(id).mem.load_flash(0, &flash(program)).unwrap();
     };
     load(driver, |p| {
         p.sbi(0x0A, 5).sbi(0x0B, 5).halt(); // DDRD5, PORTD5
@@ -1785,9 +1745,7 @@ fn a_board_cannot_wire_a_pin_the_chip_lacks() {
 
 /// The program, as the segments of an ELF file would hold it.
 fn segments(program: impl FnOnce(&mut Asm)) -> Vec<Segment> {
-    let mut asm = Asm::new();
-    program(&mut asm);
-    vec![Segment { addr: 0, data: asm.words.iter().flat_map(|w| w.to_le_bytes()).collect() }]
+    vec![Segment { addr: 0, data: flash(program) }]
 }
 
 /// Chips loaded from one image keep one copy of its flash between them,
@@ -1887,10 +1845,7 @@ fn share_a_net(
     sim.drive(pull_up, Drive::PullUp);
     for (hz, program) in hz.into_iter().zip([first, second]) {
         let id = Mcu::add_to(&mut sim, Config::from(hz).with_pin("PD5", wire));
-        let mut asm = Asm::new();
-        program(&mut asm);
-        let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        sim.get_mut(id).mem.load_flash(0, &bytes).unwrap();
+        sim.get_mut(id).mem.load_flash(0, &flash(program)).unwrap();
     }
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
     sim.nets().history(wire).to_vec()

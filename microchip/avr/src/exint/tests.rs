@@ -6,6 +6,7 @@
 use super::*;
 use crate::asm::Asm;
 use crate::mega::{Standalone, Stop};
+use crate::testing::{self, step_to};
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_core::{Fault, FindingKind};
 
@@ -28,7 +29,10 @@ type Handler = (u32, fn(&mut Asm));
 /// A program with `main` at [`MAIN`] and a handler for each vector given,
 /// eight words each from [`HANDLERS`] on.
 fn build(handlers: &[Handler], main: impl FnOnce(&mut Asm)) -> Standalone {
-    let mut p = Asm::new();
+    testing::build(|p| lay_out(p, handlers, main))
+}
+
+fn lay_out(p: &mut Asm, handlers: &[Handler], main: impl FnOnce(&mut Asm)) {
     p.jmp(MAIN);
     let mut code = Vec::new();
     for (index, &(vector, handler)) in handlers.iter().enumerate() {
@@ -43,17 +47,13 @@ fn build(handlers: &[Handler], main: impl FnOnce(&mut Asm)) -> Standalone {
         while p.here() < at {
             p.word(0xFFFF);
         }
-        handler(&mut p);
+        handler(p);
         assert!(p.here() <= at + 8, "handler too long");
     }
     while p.here() < MAIN {
         p.word(0xFFFF);
     }
-    main(&mut p);
-    let mut mcu = Standalone::new(16_000_000);
-    let bytes: Vec<u8> = p.words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    mcu.mem.load_flash(0, &bytes).unwrap();
-    mcu
+    main(p);
 }
 
 /// A driver on a pin, low from the start.
@@ -62,17 +62,6 @@ fn driver(mcu: &mut Standalone, pin: &str) -> DriverId {
     let driver = mcu.nets_mut().add_driver(net);
     mcu.drive(driver, Drive::Low);
     driver
-}
-
-/// Step until the program counter is at `pc`, and return the cycle.
-fn run_to(mcu: &mut Standalone, pc: u16) -> u64 {
-    for _ in 0..100_000 {
-        if mcu.cpu.pc == u32::from(pc) {
-            return mcu.cycles();
-        }
-        mcu.step().unwrap();
-    }
-    panic!("never reached {pc:#x}");
 }
 
 /// `in r0..r15, io`: one read a cycle.
@@ -106,7 +95,7 @@ fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
             p.halt();
         });
         let pd2 = driver(&mut mcu, "PD2");
-        let start = run_to(&mut mcu, MAIN + 6);
+        let start = step_to(&mut mcu, MAIN + 6);
         mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(start + 2));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         seen.push(first_with(&mcu, 0x04 | 0x01));
@@ -249,7 +238,7 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
     });
     let pd4 = driver(&mut mcu, "PD4");
     mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(1000));
-    let vector = run_to(&mut mcu, 2 * 5);
+    let vector = step_to(&mut mcu, 2 * 5);
     // The synchroniser has the change at 1001 and PCIF2 goes up at 1003.
     // Four cycles from the flag to the vector, and four to wake up
     // (DS40002061B section 7.7.1).
