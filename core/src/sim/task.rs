@@ -64,6 +64,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use super::loan::Loan;
 use super::net::{Drive, DriverId, Level, NetId, Nets};
 use super::{Effect, Time};
+use crate::Fault;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TaskId(pub(super) u32);
@@ -174,6 +175,8 @@ pub(super) struct Scope {
     next_wait: Cell<WaitId>,
     /// A task asked for the run to end.
     pub(super) stop: Cell<bool>,
+    /// The first fault a task asked the run to stop with.
+    pub(super) fault: RefCell<Option<Fault>>,
     signals: RefCell<Vec<SignalSlot>>,
     /// The values of [`State`]s. One is out of its slot while it is used.
     states: RefCell<Vec<Option<Box<dyn Any + Send>>>>,
@@ -232,6 +235,7 @@ impl Scope {
             woken: Arc::default(),
             next_wait: Cell::default(),
             stop: Cell::default(),
+            fault: RefCell::default(),
             signals: RefCell::default(),
             states: RefCell::default(),
         }
@@ -364,6 +368,15 @@ impl TaskCx {
     /// Report something probably wrong. See [`crate::finding`].
     pub fn report(&self, finding: crate::Finding) {
         self.effect(Effect::Finding(finding));
+    }
+
+    /// Stop the run with a fault: something this model refuses to guess
+    /// its way past, such as an instruction of its part that it does not
+    /// model. See [`crate::Fault`].
+    pub fn fault(&self, fault: Fault) {
+        self.scope(|scope| {
+            scope.fault.borrow_mut().get_or_insert(fault);
+        });
     }
 
     /// Ask for a change to the simulation.

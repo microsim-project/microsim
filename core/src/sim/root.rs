@@ -385,11 +385,14 @@ impl Sim {
         &self.findings
     }
 
-    /// The fault to stop with, if a batch of effects left a net shorted or
-    /// reported a finding that is not allowed.
+    /// The fault to stop with, if a batch of effects left a net shorted,
+    /// or a task asked for a fault or reported a finding that is not allowed.
     fn check(&mut self) -> Result<(), Fault> {
         if let Some((net, time)) = self.nets.take_short() {
             return Err(Fault::ShortCircuit { net: self.nets.name(net).to_owned(), time });
+        }
+        if let Some(fault) = self.scope.fault.take() {
+            return Err(fault);
         }
         if let Some(Finding { kind, net, time, by }) = self.disallowed.take() {
             return Err(Fault::Finding { kind, net: self.nets.name(net).to_owned(), time, by });
@@ -725,8 +728,8 @@ impl Sim {
     /// if it ends up at a different level, whatever the order of the
     /// effects.
     ///
-    /// A short circuit, or a finding that is not allowed, stops the run the
-    /// next time the simulation settles.
+    /// A short circuit, a fault, or a finding that is not allowed, stops the
+    /// run the next time the simulation settles.
     fn apply(&mut self, effects: &mut Vec<Effect>) {
         let mut drives = Vec::with_capacity(effects.len());
         for effect in effects.drain(..) {
@@ -1148,6 +1151,18 @@ mod tests {
         sim.allow(FindingKind::FloatingInput);
         assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
         assert_eq!(sim.findings(), [Finding::floating_input(net, Time::from_us(2), "a probe")]);
+    }
+
+    #[test]
+    fn a_task_that_faults_stops_the_run_with_its_fault() {
+        let mut sim = Sim::new();
+        sim.spawn(|cx| async move {
+            cx.delay(Time::from_us(2)).await;
+            cx.fault(Fault::Unmodelled { what: "the part's self-test" });
+        });
+        let fault = sim.run_until(Time::from_us(10)).unwrap_err();
+        assert_eq!(fault, Fault::Unmodelled { what: "the part's self-test" });
+        assert_eq!(sim.now(), Time::from_us(2));
     }
 
     /// Two devices that each drive their own net high at 10 us, and note
