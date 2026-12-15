@@ -14,7 +14,7 @@ use std::convert::Infallible;
 use microsim_core::Fault;
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Size};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
 
 pub const FLASH_BASE: u32 = 0x0000_0000;
 pub const FLASH_SIZE: u32 = 64 * 1024;
@@ -158,12 +158,23 @@ pub enum Stop {
 pub struct Machine {
     pub cpu: Cpu,
     pub mem: Memory,
+    /// Whether an illegal instruction only traps, as on hardware.
+    ///
+    /// Off by default: then it stops the run with
+    /// [`Fault::InvalidOpcode`] after the trap, as firmware that runs one
+    /// has almost always gone astray.
+    pub allow_illegal: bool,
 }
 
 impl Machine {
-    /// A machine whose core starts at the start of flash.
+    /// A machine whose core starts at the start of flash, with core 0's
+    /// mtvec and hart ID.
+    ///
+    /// mtvec resets to 0x7ffc, a BASE of 0x1fff. RP2350 datasheet
+    /// f6dffdf503a8, tables 394 and 442.
     pub fn new() -> Self {
-        Machine { cpu: Cpu::new(Config { reset_vector: FLASH_BASE }), mem: Memory::new() }
+        let config = Config { reset_vector: FLASH_BASE, mtvec_reset: 0x7FFC, hart_id: 0 };
+        Machine { cpu: Cpu::new(config), mem: Memory::new(), allow_illegal: false }
     }
 
     /// CPU cycles since power-on.
@@ -195,7 +206,12 @@ impl Machine {
 
     /// Execute one instruction. Returns the cycles it took.
     pub fn step(&mut self) -> Result<Cycles, Fault> {
-        self.cpu.step(&mut self.mem)
+        match self.cpu.step(&mut self.mem)? {
+            Progress::Done(cycles) => Ok(cycles),
+            Progress::Illegal { cycles, .. } if self.allow_illegal => Ok(cycles),
+            Progress::Illegal { pc, opcode, .. } => Err(Fault::InvalidOpcode { pc, opcode }),
+            Progress::Waiting(never) => match never {},
+        }
     }
 
     /// Run until the program halts or `max_steps` instructions have run.

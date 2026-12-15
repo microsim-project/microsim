@@ -33,6 +33,10 @@ const A7: usize = 17;
 /// `j .`, which ends every test program: 32 bits for RV32I.
 const HALT: u32 = 0x0000_006F;
 
+/// A core that starts at 0, with mtvec at 0x7ffc as after reset on the
+/// RP2350.
+const CONFIG: Config = Config { reset_vector: 0, mtvec_reset: 0x7FFC, hart_id: 0 };
+
 /// `j .` as gas compresses it, `c.j .`.
 const HALT_COMPRESSED: u16 = 0xA001;
 
@@ -381,36 +385,52 @@ fn loads_extend_and_stores_take_the_low_bits() {
     assert_eq!(machine.cpu.x(A7), 0x0000_00F0);
 }
 
-/// A misaligned load raises the load-alignment exception.
+/// A misaligned load raises the load-alignment exception, cause 4.
 ///
-/// It stops the run until the core takes traps. RP2350 datasheet f6dffdf503a8, table 378, cause 4.
+/// RP2350 datasheet f6dffdf503a8, table 378.
 #[test]
 fn a_misaligned_load_raises_the_load_alignment_exception() {
-    let fault = fault(riscv_asm!(
-        march = "rv32i",
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
         "
+        la t0, trap
+        csrw mtvec, t0
         lui a4, 0x20000
         lh a0, 2(a4)
         lw a0, 2(a4)
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
         "
     ));
-    assert_eq!(fault, Fault::Unsupported { pc: 8, what: "the load-alignment exception" });
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (4, 20));
 }
 
-/// A misaligned store raises the store/AMO-alignment exception.
+/// A misaligned store raises the store/AMO-alignment exception, cause 6.
 ///
-/// It stops the run until the core takes traps. RP2350 datasheet f6dffdf503a8, table 378, cause 6.
+/// RP2350 datasheet f6dffdf503a8, table 378.
 #[test]
 fn a_misaligned_store_raises_the_store_alignment_exception() {
-    let fault = fault(riscv_asm!(
-        march = "rv32i",
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
         "
+        la t0, trap
+        csrw mtvec, t0
         lui a4, 0x20000
         sb a0, 1(a4)
         sh a0, 1(a4)
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
         "
     ));
-    assert_eq!(fault, Fault::Unsupported { pc: 8, what: "the store/AMO-alignment exception" });
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (6, 20));
 }
 
 /// FENCE changes nothing, as Hazard3 has no store buffer.
@@ -787,15 +807,39 @@ fn cm_mvsa01_into_one_register_leaves_a1_there() {
 }
 
 /// cm.push and cm.pop with sp not word-aligned raise the alignment
-/// exception of their first store or load.
+/// exception of their first store or load, and leave sp as it was.
 ///
 /// Hazard3 runs them as stores and loads. Zc v1.0.3-1, section 3.3.
 #[test]
 fn cm_push_and_cm_pop_on_a_misaligned_sp_raise_alignment_exceptions() {
-    let push = fault(riscv_asm!("li sp, 0x20000102\ncm.push {ra}, -16"));
-    assert_eq!(push, Fault::Unsupported { pc: 8, what: "the store/AMO-alignment exception" });
-    let pop = fault(riscv_asm!("li sp, 0x20000102\ncm.pop {ra}, 16"));
-    assert_eq!(pop, Fault::Unsupported { pc: 8, what: "the load-alignment exception" });
+    let push = run(riscv_asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li sp, 0x20000102
+        cm.push {ra}, -16
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!((push.cpu.x(T5), push.cpu.x(2)), (6, 0x2000_0102));
+    let pop = run(riscv_asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li sp, 0x20000102
+        cm.pop {ra}, 16
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!((pop.cpu.x(T5), pop.cpu.x(2)), (4, 0x2000_0102));
 }
 
 /// Reserved encodings of Zcb and Zcmp are no instructions.
@@ -1640,33 +1684,85 @@ fn an_amo_reads_rs2_before_writing_rd() {
 /// A misaligned LR.W raises the load-alignment exception, and a misaligned
 /// SC.W or AMO the store/AMO-alignment exception.
 ///
-/// They stop the run until the core takes traps. RP2350 datasheet
-/// f6dffdf503a8, section 3.8.1.13.
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
 #[test]
 fn misaligned_atomics_raise_alignment_exceptions() {
-    let cases: [(&[u8], &str); 3] = [
-        (riscv_asm!("li a4, 0x20000002\nlr.w a0, (a4)"), "the load-alignment exception"),
-        (riscv_asm!("li a4, 0x20000002\nsc.w a0, a1, (a4)"), "the store/AMO-alignment exception"),
+    let cases: [(&[u8], u32); 3] = [
         (
-            riscv_asm!("li a4, 0x20000002\namoor.w a0, a1, (a4)"),
-            "the store/AMO-alignment exception",
+            riscv_asm!(
+                "
+                la t0, trap
+                csrw mtvec, t0
+                li a4, 0x20000002
+                lr.w a0, (a4)
+                j .
+                .p2align 2
+            trap:
+                csrr t5, mcause
+                j .
+                "
+            ),
+            4,
+        ),
+        (
+            riscv_asm!(
+                "
+                la t0, trap
+                csrw mtvec, t0
+                li a4, 0x20000002
+                sc.w a0, a1, (a4)
+                j .
+                .p2align 2
+            trap:
+                csrr t5, mcause
+                j .
+                "
+            ),
+            6,
+        ),
+        (
+            riscv_asm!(
+                "
+                la t0, trap
+                csrw mtvec, t0
+                li a4, 0x20000002
+                amoor.w a0, a1, (a4)
+                j .
+                .p2align 2
+            trap:
+                csrr t5, mcause
+                j .
+                "
+            ),
+            6,
         ),
     ];
-    for (elf, what) in cases {
-        assert_eq!(fault(elf), Fault::Unsupported { pc: 6, what });
+    for (elf, cause) in cases {
+        assert_eq!(run(elf).cpu.x(T5), cause);
     }
 }
 
 /// An AMO on memory without exclusive support raises the store/AMO-fault
-/// exception, as its write could never succeed.
+/// exception, cause 7, as its write could never succeed.
 ///
-/// It stops the run until the core takes traps. On the bare machine, flash
-/// has no exclusive support. RP2350 datasheet f6dffdf503a8, sections
-/// 2.1.6.2 and 3.8.1.13.
+/// On the bare machine, flash has no exclusive support. RP2350 datasheet
+/// f6dffdf503a8, sections 2.1.6.2 and 3.8.1.13.
 #[test]
 fn an_amo_without_exclusive_support_raises_the_store_amo_fault_exception() {
-    let fault = fault(riscv_asm!("amoadd.w a0, a1, (zero)"));
-    assert_eq!(fault, Fault::Unsupported { pc: 0, what: "the store/AMO-fault exception" });
+    let machine = run(riscv_asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        amoadd.w a0, a1, (zero)
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (7, 12));
 }
 
 /// Encodings in the AMO opcode that are no RV32A instruction stop the run
@@ -1781,7 +1877,7 @@ fn an_amo_tries_again_while_the_monitor_shoots_its_write_down() {
         "
     );
     let (mut cpu, mut bus) = Rigged::after(elf, 2, vec![Exclusive::ShotDown; 2]);
-    assert_eq!(cpu.step(&mut bus), Ok(12));
+    assert_eq!(cpu.step(&mut bus), Ok(Progress::Done(12)));
     assert_eq!(cpu.x(A0), 0);
     assert_eq!(bus.mem.peek(RAM_BASE, Size::Word), Some(5), "added once");
 }
@@ -2080,20 +2176,444 @@ fn a_store_of_a_value_just_loaded_does_not_wait() {
     assert_eq!(cycles, [1, 1, 1]);
 }
 
+// ---- CSRs and traps ----
+
+/// CSRRW writes a CSR, CSRRS sets bits and CSRRC clears them, each
+/// returning the old value. The immediate forms take a 5-bit value.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.22.
+#[test]
+fn csr_instructions_write_set_and_clear() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li a1, 0xF0F0
+        csrrw zero, mscratch, a1
+        li a2, 0x0F00
+        csrrs a3, mscratch, a2
+        li a2, 0x00F0
+        csrrc a4, mscratch, a2
+        csrrwi a5, mscratch, 0x1F
+        csrrsi a6, mscratch, 0x0
+        csrrci a7, mscratch, 0x3
+        csrr t0, mscratch
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A3), 0xF0F0);
+    assert_eq!(machine.cpu.x(A4), 0xFFF0);
+    assert_eq!(machine.cpu.x(A5), 0xFF00);
+    assert_eq!(machine.cpu.x(A6), 0x1F);
+    assert_eq!(machine.cpu.x(A7), 0x1F);
+    assert_eq!(machine.cpu.x(T0), 0x1C);
+}
+
+/// The CSRs that identify the core read as the RP2350's: misa for RV32IMAC
+/// with U-mode and custom extensions, Raspberry Pi's vendor ID, Hazard3's
+/// architecture ID, its implementation ID, the hart ID, and no
+/// configuration pointer.
+///
+/// RP2350 datasheet f6dffdf503a8, tables 390 and 439 to 443.
+#[test]
+fn the_identification_csrs_read_as_the_rp2350s() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        csrr a0, misa
+        csrr a1, mvendorid
+        csrr a2, marchid
+        csrr a3, mimpid
+        csrr a4, mhartid
+        csrr a5, mconfigptr
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x4090_1105);
+    assert_eq!(machine.cpu.x(A1), 0x493);
+    assert_eq!(machine.cpu.x(A2), 27);
+    assert_eq!(machine.cpu.x(A3), 0x86FC_4E3F);
+    assert_eq!(machine.cpu.x(A4), 0);
+    assert_eq!(machine.cpu.x(A5), 0);
+}
+
+/// After reset, mstatus has machine mode in MPP and interrupts disabled,
+/// mtvec is 0x7ffc, and both counters are inhibited.
+///
+/// RP2350 datasheet f6dffdf503a8, tables 389, 394 and 399.
+#[test]
+fn the_trap_csrs_reset_as_the_datasheet_says() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        csrr a0, mstatus
+        csrr a1, mtvec
+        csrr a2, mcountinhibit
+        csrr a3, mcycle
+        csrr a4, minstret
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x1800);
+    assert_eq!(machine.cpu.x(A1), 0x7FFC);
+    assert_eq!(machine.cpu.x(A2), 0b101);
+    assert_eq!(machine.cpu.x(A3), 0, "mcycle does not count");
+    assert_eq!(machine.cpu.x(A4), 0, "minstret does not count");
+}
+
+/// Only the implemented bits of the trap CSRs take writes: mstatus's TW,
+/// MPRV, MPP, MPIE and MIE, with MPP rounded to M or U-mode by its high
+/// bit, all of mtvec but bit 1, all of mepc but bit 0, and mcause's
+/// interrupt bit and 4-bit code.
+///
+/// RP2350 datasheet f6dffdf503a8, tables 389, 394 and 403. For mepc, table
+/// 402 calls bits 1 and 0 reserved, but Hazard3's hdl/hazard3_csr.v at
+/// commit 86fc4e3 keeps bit 1, as the C extension needs. No test on
+/// hardware settles it yet.
+#[test]
+fn trap_csrs_keep_only_their_implemented_bits() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li a0, -1
+        csrw mstatus, a0
+        csrr a1, mstatus
+        li a0, 0x0800
+        csrw mstatus, a0
+        csrr a2, mstatus
+        li a0, -1
+        csrw mtvec, a0
+        csrr a3, mtvec
+        csrw mepc, a0
+        csrr a4, mepc
+        csrw mcause, a0
+        csrr a5, mcause
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A1), 0x0022_1888);
+    assert_eq!(machine.cpu.x(A2), 0, "MPP 1 rounds to U-mode");
+    assert_eq!(machine.cpu.x(A3), 0xFFFF_FFFD);
+    assert_eq!(machine.cpu.x(A4), 0xFFFF_FFFE);
+    assert_eq!(machine.cpu.x(A5), 0x8000_000F);
+}
+
+/// The CSRs that Hazard3 hardwires to zero read as zero and ignore
+/// writes.
+///
+/// RP2350 datasheet f6dffdf503a8, tables 396, 397, 400, 404 and 422.
+#[test]
+fn hardwired_csrs_read_as_zero() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li a0, -1
+        csrrw a1, mtval, a0
+        csrr a1, mtval
+        csrrw a2, mstatush, a0
+        csrr a2, mstatush
+        csrrw a3, mhpmcounter3, a0
+        csrr a3, mhpmcounter3
+        csrrw a4, mhpmevent31, a0
+        csrr a4, mhpmevent31
+        csrrw a5, menvcfg, a0
+        csrr a5, menvcfg
+        j .
+        "
+    ));
+    for reg in [A1, A2, A3, A4, A5] {
+        assert_eq!(machine.cpu.x(reg), 0);
+    }
+}
+
+/// Once mcountinhibit allows them, mcycle counts cycles and minstret
+/// retired instructions, from the instruction after the write to
+/// mcountinhibit. The instruction that reads a counter is not yet counted
+/// in what it reads, and a write sets the counter.
+///
+/// RP2350 datasheet f6dffdf503a8, tables 399 and 435 to 438. Hazard3's
+/// hdl/hazard3_csr.v at commit 86fc4e3 gives a write precedence over the
+/// count.
+#[test]
+fn mcycle_and_minstret_count_once_allowed() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zicsr",
+        "
+        csrw mcountinhibit, zero
+        csrr a0, mcycle
+        csrr a1, minstret
+        divu t0, t0, t1
+        csrr a2, cycle
+        csrr a3, instret
+        li t2, -2
+        csrw mcycleh, t2
+        csrr a4, mcycleh
+        csrr a5, cycleh
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0);
+    assert_eq!(machine.cpu.x(A1), 1, "after the csrr of mcycle");
+    assert_eq!(machine.cpu.x(A2), 1 + 1 + 18, "two csrrs and a DIVU");
+    assert_eq!(machine.cpu.x(A3), 4);
+    assert_eq!(machine.cpu.x(A4), 0xFFFF_FFFE);
+    assert_eq!(machine.cpu.x(A5), 0xFFFF_FFFE);
+}
+
+/// A write to a read-only CSR is an illegal instruction, and so is an
+/// access to a CSR Hazard3 does not have, such as time, medeleg, an S-mode
+/// one, or a debug CSR outside Debug Mode. Reading a read-only CSR is
+/// fine.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.4.1 and tables 388, 391
+/// and 435.
+#[test]
+fn illegal_csr_accesses_are_illegal_instructions() {
+    let cases: [(&[u8], u32); 6] = [
+        (riscv_asm!(march = "rv32i_zicsr", "csrw cycle, a0"), 0xC005_1073),
+        (riscv_asm!(march = "rv32i_zicsr", "csrrsi a0, mhartid, 1"), 0xF140_E573),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, time"), 0xC010_2573),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, medeleg"), 0x3020_2573),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, sstatus"), 0x1000_2573),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, dcsr"), 0x7B00_2573),
+    ];
+    for (elf, opcode) in cases {
+        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+    }
+    let machine = run(riscv_asm!(march = "rv32i_zicsr", "csrr a0, cycle\nj ."));
+    assert_eq!(machine.cpu.pc, 4);
+}
+
+/// An illegal instruction, where the test allows it, traps with mcause 2
+/// and mepc at the instruction, so that a handler can emulate it and
+/// return after it.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.4 and 3.8.4.1.
+#[test]
+fn an_allowed_illegal_instruction_traps() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        .word 0
+        li a1, 1
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        addi t1, t6, 4
+        csrw mepc, t1
+        mret
+        "
+    ));
+    machine.allow_illegal = true;
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (2, 12));
+    assert_eq!(machine.cpu.x(A1), 1, "returned after it");
+}
+
+/// Without the test's leave, an illegal instruction stops the run, after
+/// the core took the trap.
+#[test]
+fn an_illegal_instruction_stops_the_run_unless_allowed() {
+    let mut machine = machine(riscv_asm!(march = "rv32i", ".word 0"));
+    assert_eq!(machine.step(), Err(Fault::InvalidOpcode { pc: 0, opcode: 0 }));
+    assert_eq!(machine.cpu.pc, 0x7FFC, "at mtvec");
+}
+
+/// ECALL raises cause 11 in machine mode, and EBREAK and C.EBREAK cause 3,
+/// each with mepc at the instruction.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.23.
+#[test]
+fn ecall_and_ebreak_raise_their_exceptions() {
+    let ecall = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        ecall
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    assert_eq!((ecall.cpu.x(T5), ecall.cpu.x(T6)), (11, 12));
+    let ebreak = run(riscv_asm!(
+        march = "rv32ic_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        c.ebreak
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    assert_eq!((ebreak.cpu.x(T5), ebreak.cpu.x(T6)), (3, 12));
+}
+
+/// A trap saves mstatus.MIE in MPIE, clears MIE and saves machine mode in
+/// MPP. MRET restores MIE from MPIE, sets MPIE and puts U-mode in MPP.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.4.
+#[test]
+fn traps_and_mret_save_and_restore_the_interrupt_enable() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrsi mstatus, 8
+        ecall
+        csrr a1, mstatus
+        j .
+        .p2align 2
+    trap:
+        csrr a0, mstatus
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x1880, "MPP M-mode, MPIE set, MIE clear");
+    assert_eq!(machine.cpu.x(A1), 0x0088, "MPP U-mode, MPIE and MIE set");
+}
+
+/// Exceptions go to mtvec's base even when mtvec is vectored.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.4.1.
+#[test]
+fn exceptions_ignore_vectoring() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        ori t0, t0, 1
+        csrw mtvec, t0
+        ecall
+        .p2align 6
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(T5), 11);
+}
+
+/// MRET with U-mode in mstatus.MPP would enter U-mode, which the core does
+/// not model yet: it stops the run.
+#[test]
+fn mret_to_u_mode_stops_the_run() {
+    let mret = fault(riscv_asm!(march = "rv32i_zicsr", "csrw mstatus, zero\nmret"));
+    assert_eq!(mret, Fault::Unsupported { pc: 4, what: "MRET to U-mode" });
+    let mprv = fault(riscv_asm!(march = "rv32i_zicsr", "li a0, 0x20000\ncsrw mstatus, a0"));
+    let what = "mstatus.MPRV with U-mode in mstatus.MPP";
+    assert_eq!(mprv, Fault::Unsupported { pc: 4, what });
+}
+
+/// A trap between LR.W and SC.W ends the reservation, so the SC.W fails.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
+#[test]
+fn a_trap_ends_the_reservation() {
+    let machine = run(riscv_asm!(
+        march = "rv32ia_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        lui a4, 0x20000
+        lr.w a0, (a4)
+        ecall
+        sc.w a2, a0, (a4)
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 1);
+}
+
+/// FENCE.I clears the branch target buffer, so a backward branch taken
+/// again after it is mispredicted again, and takes two cycles, as a jump to
+/// the next instruction.
+///
+/// The branch at 12 runs taken, taken and not taken. Without FENCE.I, the
+/// second time would be predicted and the third mispredicted. RP2350
+/// datasheet f6dffdf503a8, sections 3.8.1.21 and 3.8.7.10. Table 384 does
+/// not give FENCE.I's cycles. The differential tests against Hazard3 check
+/// them.
+#[test]
+fn fence_i_clears_the_branch_target_buffer() {
+    let trace = trace(riscv_asm!(
+        march = "rv32i_zifencei",
+        "
+            addi a0, zero, 2
+        1:  fence.i
+            addi a0, a0, -1
+            bgez a0, 1b
+            j .
+        "
+    ));
+    let at = |pc| -> Vec<Cycles> {
+        trace.iter().filter(|&&(at, _)| at == pc).map(|&(_, cycles)| cycles).collect()
+    };
+    assert_eq!(at(4), [2, 2, 2]);
+    assert_eq!(at(12), [2, 2, 1]);
+}
+
+/// CSR instructions take one cycle, ECALL and EBREAK three up to the jump
+/// to mtvec, and MRET two.
+///
+/// RP2350 datasheet f6dffdf503a8, table 384. It gives MRET "21": 2 with
+/// the marker of footnote 1, as in its other tables.
+#[test]
+fn csr_instructions_traps_and_mret_take_their_cycles() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        ecall
+        ebreak
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    // auipc, addi, csrw, then ECALL and its handler, then EBREAK and its.
+    assert_eq!(cycles[2..], [1, 3, 1, 1, 1, 2, 3, 1, 1, 1, 2]);
+}
+
 // ---- what stops the run ----
 
-/// Instructions the core does not model yet stop the run, named.
+/// Instructions and CSRs for hardware the core does not model yet stop the
+/// run, named.
 #[test]
 fn instructions_outside_rv32imac_stop_the_run() {
     let cases: [(&[u8], &str); 8] = [
-        (riscv_asm!(march = "rv32i_zifencei", "fence.i"), "FENCE.I (Zifencei)"),
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mstatus"), "a CSR instruction (Zicsr)"),
-        (riscv_asm!(march = "rv32i", "ecall"), "ECALL"),
-        (riscv_asm!(march = "rv32i", "ebreak"), "EBREAK"),
-        (riscv_asm!("c.ebreak"), "EBREAK"),
-        (riscv_asm!(march = "rv32i", "mret"), "MRET"),
         (riscv_asm!(march = "rv32i", "wfi"), "WFI"),
-        (riscv_asm!(march = "rv32i", "sfence.vma"), "a privileged instruction"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mie"), "mie or mip (interrupts)"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mip"), "mie or mip (interrupts)"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, pmpcfg0"), "a PMP CSR"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, 0xbd0"), "a PMP CSR"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, tselect"), "a trigger CSR (debug)"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, 0xbe0"), "an Xh3irq CSR"),
+        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, 0xbf0"), "msleep (Xh3power)"),
     ];
     for (elf, what) in cases {
         assert_eq!(fault(elf), Fault::Unsupported { pc: 0, what });
@@ -2182,7 +2702,7 @@ fn deferred(elf: &[u8]) -> Deferred {
 #[test]
 fn a_load_waits_for_an_access_the_bus_leaves_to_others() {
     let mut bus = deferred(riscv_asm!(march = "rv32i", "lb a0, 3(zero)"));
-    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    let mut cpu = Cpu::new(CONFIG);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((3, Size::Byte, None))));
     assert_eq!(cpu.now(), 0, "the load has not finished");
     assert_eq!(cpu.resume(Ok(0x80)), Ok(1));
@@ -2203,7 +2723,7 @@ fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
         sw zero, 12(zero)
         "
     ));
-    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    let mut cpu = Cpu::new(CONFIG);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((8, Size::Word, Some(0)))));
     assert_eq!(cpu.resume(Ok(0)), Ok(1));
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((12, Size::Word, Some(0)))));
@@ -2221,7 +2741,7 @@ fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
         sc.w a1, a2, (a4)
         "
     ));
-    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    let mut cpu = Cpu::new(CONFIG);
     cpu.set_x(A1, 7);
     cpu.set_x(A2, 9);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, None))));
@@ -2237,7 +2757,7 @@ fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
 #[test]
 fn an_amo_the_bus_does_not_answer_at_once_stops_the_run() {
     let mut bus = deferred(riscv_asm!("amoswap.w a0, a1, (a4)"));
-    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    let mut cpu = Cpu::new(CONFIG);
     let what = "an AMO the bus does not answer at once";
     assert_eq!(cpu.begin(&mut bus), Err(Fault::Unsupported { pc: 0, what }));
 }

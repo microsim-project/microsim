@@ -7,10 +7,12 @@
 //! datasheet leaves them open, they follow Hazard3's source at commit
 //! 86fc4e3, which the datasheet's section 3.8.1.1 points to.
 //!
-//! The core does not take traps yet. An instruction it does not model, or
-//! one that would raise an exception, stops the run with a [`Fault`] that
-//! names it. So does an instruction that is not one at all, which would
-//! raise the illegal-instruction exception.
+//! The core runs in machine mode and takes exceptions as traps, as section
+//! 3.8.4 says. It does not take interrupts yet. An illegal instruction traps
+//! too, but the core reports it, as firmware that runs one has almost
+//! always gone astray. An instruction or CSR for hardware the core does not
+//! model stops the run with a [`Fault`] that names it. So does an access
+//! the bus fails, which would raise a fault exception.
 
 use std::convert::Infallible;
 
@@ -18,6 +20,7 @@ use microsim_core::Fault;
 
 use crate::bitmanip;
 use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
+use crate::csr::{Csrs, MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, Refused, Update};
 use crate::{Answer, Bus, Exclusive, Size};
 
 /// CPU cycles taken by an instruction.
@@ -28,6 +31,10 @@ pub type Cycles = u32;
 pub struct Config {
     /// The address of the first instruction after reset.
     pub reset_vector: u32,
+    /// mtvec after reset, where traps go until firmware sets it.
+    pub mtvec_reset: u32,
+    /// The hart's ID, which mhartid reads.
+    pub hart_id: u32,
 }
 
 /// How far an instruction got.
@@ -35,16 +42,24 @@ pub struct Config {
 pub enum Progress<Io> {
     /// Done, in this many cycles.
     Done(Cycles),
+    /// The instruction at `pc` was the illegal instruction `opcode`, its 16
+    /// or 32 bits. The core took the illegal-instruction exception, in
+    /// `cycles` cycles, as hardware does. Firmware that runs one has almost
+    /// always gone astray, so whoever runs the core reports it.
+    Illegal { pc: u32, opcode: u32, cycles: Cycles },
     /// Waiting for this access, which the bus left to whoever runs the
     /// core. [`Cpu::resume`] finishes the instruction with its result.
     Waiting(Io),
 }
 
-/// An exception that an RV32IMAC instruction raises.
+/// An exception that an instruction raises, other than the
+/// illegal-instruction exception.
 ///
 /// The causes are those of RP2350 datasheet f6dffdf503a8, table 378.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exception {
+    /// Cause 3: EBREAK.
+    Breakpoint,
     /// Cause 4: a load from an address that is not a multiple of its size.
     LoadAlignment,
     /// Cause 6: a store or AMO at an address that is not a multiple of its
@@ -52,25 +67,43 @@ enum Exception {
     StoreAlignment,
     /// Cause 7: a store or AMO that the bus refuses.
     StoreFault,
+    /// Cause 11: ECALL in machine mode.
+    MachineCall,
 }
 
 impl Exception {
-    fn name(self) -> &'static str {
+    fn cause(self) -> u32 {
         match self {
-            Exception::LoadAlignment => "the load-alignment exception",
-            Exception::StoreAlignment => "the store/AMO-alignment exception",
-            Exception::StoreFault => "the store/AMO-fault exception",
+            Exception::Breakpoint => 3,
+            Exception::LoadAlignment => 4,
+            Exception::StoreAlignment => 6,
+            Exception::StoreFault => 7,
+            Exception::MachineCall => 11,
         }
     }
 }
+
+/// The cause of the illegal-instruction exception.
+///
+/// RP2350 datasheet f6dffdf503a8, table 378.
+const ILLEGAL_INSTRUCTION: u32 = 2;
+
+/// The cycles an instruction takes that raises an exception, up to the
+/// jump to mtvec.
+///
+/// RP2350 datasheet f6dffdf503a8, table 384, gives them for ECALL and
+/// EBREAK. The other exceptions take them too here, which the differential
+/// tests against Hazard3 check.
+const TRAP_CYCLES: Cycles = 3;
 
 /// Why an instruction did not finish.
 enum Trap {
     /// Stop the run.
     Fault(Fault),
-    /// The instruction raises an exception, which the core does not take
-    /// yet.
+    /// The instruction raises an exception.
     Exception(Exception),
+    /// The instruction is an illegal one, with these 16 or 32 bits.
+    Illegal(u32),
 }
 
 impl From<Fault> for Trap {
@@ -173,6 +206,7 @@ fn read_in_stage_2(op: u32) -> [Option<usize>; 2] {
     match op & 0x7F {
         opcode::OP | opcode::BRANCH => [Some(rs1(op)), Some(rs2(op))],
         opcode::CUSTOM_0 if funct3(op) == 0b000 => [Some(rs1(op)), Some(rs2(op))],
+        opcode::SYSTEM if funct3(op) & 3 != 0 && funct3(op) & 4 == 0 => [Some(rs1(op)), None],
         opcode::OP_IMM
         | opcode::LOAD
         | opcode::STORE
@@ -229,6 +263,7 @@ pub struct Cpu {
     jumped: bool,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
+    csrs: Csrs,
 }
 
 impl Cpu {
@@ -248,6 +283,7 @@ impl Cpu {
             btb: None,
             jumped: false,
             pending: None,
+            csrs: Csrs::new(config.mtvec_reset, config.hart_id),
         }
     }
 
@@ -275,13 +311,12 @@ impl Cpu {
 
     // ---- execution ----
 
-    /// Execute one instruction on a bus that does every access at once,
-    /// and return the cycles it took.
-    pub fn step(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, Fault> {
-        match self.begin(bus)? {
-            Progress::Done(cycles) => Ok(cycles),
-            Progress::Waiting(never) => match never {},
-        }
+    /// Execute one instruction on a bus that does every access at once.
+    pub fn step(
+        &mut self,
+        bus: &mut impl Bus<Io = Infallible>,
+    ) -> Result<Progress<Infallible>, Fault> {
+        self.begin(bus)
     }
 
     /// Execute one instruction, up to an access the bus leaves to whoever
@@ -293,16 +328,91 @@ impl Cpu {
         assert!(self.pending.is_none(), "an instruction waits for its access");
         self.at = self.pc;
         match self.execute(bus) {
-            Ok(Progress::Done(cycles)) => {
-                self.now += u64::from(cycles);
-                Ok(Progress::Done(cycles))
-            }
-            Ok(waiting) => Ok(waiting),
+            Ok(Progress::Done(cycles)) => Ok(Progress::Done(self.finish(cycles, true))),
+            Ok(progress) => Ok(progress),
             Err(Trap::Fault(fault)) => Err(fault),
             Err(Trap::Exception(exception)) => {
-                Err(Fault::Unsupported { pc: self.at, what: exception.name() })
+                self.take_trap(exception.cause());
+                Ok(Progress::Done(self.finish(TRAP_CYCLES, false)))
+            }
+            Err(Trap::Illegal(opcode)) => {
+                self.take_trap(ILLEGAL_INSTRUCTION);
+                let cycles = self.finish(TRAP_CYCLES, false);
+                Ok(Progress::Illegal { pc: self.at, opcode, cycles })
             }
         }
+    }
+
+    /// Count an instruction that took `cycles`, and retired if `retired`,
+    /// and return its cycles.
+    ///
+    /// One that raises an exception does not retire. RISC-V privileged
+    /// architecture 20211203, section 3.3.1.
+    fn finish(&mut self, cycles: Cycles, retired: bool) -> Cycles {
+        self.now += u64::from(cycles);
+        self.csrs.count(cycles, retired);
+        cycles
+    }
+
+    /// Take a trap with cause `cause`: save the instruction's address in
+    /// mepc, the cause in mcause and the interrupt enable in mstatus.MPIE,
+    /// disable interrupts, and go to mtvec.
+    ///
+    /// The core is always in machine mode, which mstatus.MPP saves.
+    /// Exceptions go to mtvec's base even when it is vectored. The trap
+    /// ends the local monitor's reservation. RP2350 datasheet f6dffdf503a8,
+    /// sections 3.8.1.13 and 3.8.4.
+    fn take_trap(&mut self, cause: u32) {
+        let csrs = &mut self.csrs;
+        csrs.mepc = self.at;
+        csrs.mcause = cause;
+        let mpie = if csrs.mstatus & MSTATUS_MIE != 0 { MSTATUS_MPIE } else { 0 };
+        csrs.mstatus = csrs.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE) | mpie | MSTATUS_MPP;
+        let target = csrs.mtvec & !3;
+        self.jump(target);
+        self.reserved = false;
+        self.exclusive = false;
+        self.loaded = None;
+    }
+
+    /// MRET: return from a trap to mepc, with the interrupt enable from
+    /// mstatus.MPIE.
+    ///
+    /// MPIE becomes 1, and MPP U-mode. A return to U-mode, which the core
+    /// does not model yet, stops the run. RP2350 datasheet f6dffdf503a8,
+    /// section 3.8.4.
+    fn mret(&mut self) -> Result<(), Trap> {
+        let mstatus = self.csrs.mstatus;
+        if mstatus & MSTATUS_MPP == 0 {
+            return Err(self.unsupported("MRET to U-mode"));
+        }
+        let mie = if mstatus & MSTATUS_MPIE != 0 { MSTATUS_MIE } else { 0 };
+        self.csrs.mstatus = mstatus & !(MSTATUS_MIE | MSTATUS_MPP) | MSTATUS_MPIE | mie;
+        self.jump(self.csrs.mepc);
+        Ok(())
+    }
+
+    /// A CSR instruction: access CSR `csr` and set rd to what it read.
+    ///
+    /// CSRRW and CSRRWI write. CSRRS, CSRRC and their immediate forms set or
+    /// clear bits, but write nothing with x0 or an immediate of 0, so they
+    /// may read a read-only CSR. RP2350 datasheet f6dffdf503a8, section
+    /// 3.8.1.22.
+    fn csr_instruction(&mut self, op: u32) -> Result<(), Trap> {
+        let source = rs1(op);
+        let operand = if funct3(op) & 4 != 0 { source as u32 } else { self.x[source] };
+        let update = match (funct3(op) & 3, source) {
+            (0b01, _) => Update::Write(operand),
+            (_, 0) => Update::None,
+            (0b10, _) => Update::Set(operand),
+            _ => Update::Clear(operand),
+        };
+        let old = self.csrs.access((op >> 20) as u16, update).map_err(|refused| match refused {
+            Refused::Illegal => self.invalid(op),
+            Refused::Unsupported(what) => self.unsupported(what),
+        })?;
+        self.set_x(rd(op), old);
+        Ok(())
     }
 
     /// Finish the instruction that waits, and return the cycles it took.
@@ -319,8 +429,7 @@ impl Cpu {
             }
             Pending::Store { cycles } => cycles,
         };
-        self.now += u64::from(cycles);
-        Ok(cycles)
+        Ok(self.finish(cycles, true))
     }
 
     fn unsupported(&self, what: &'static str) -> Trap {
@@ -328,7 +437,7 @@ impl Cpu {
     }
 
     fn invalid(&self, op: u32) -> Trap {
-        Trap::Fault(Fault::InvalidOpcode { pc: self.at, opcode: op })
+        Trap::Illegal(op)
     }
 
     fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Trap> {
@@ -502,20 +611,33 @@ impl Cpu {
             // does not give their cycles. They take the one of a no-op here,
             // which the differential tests against Hazard3 check.
             opcode::MISC_MEM if funct3(op) == 0b000 => {}
+            // FENCE.I clears the branch target buffer and jumps to the next
+            // instruction, to refetch it.
+            //
+            // RP2350 datasheet f6dffdf503a8, section 3.8.1.21. Table 384 does
+            // not give its cycles. It takes a jump's here, which the
+            // differential tests against Hazard3 check.
             opcode::MISC_MEM if funct3(op) == 0b001 => {
-                return Err(self.unsupported("FENCE.I (Zifencei)"));
+                self.btb = None;
+                self.jump(self.pc);
+                cycles += 1;
             }
-            opcode::SYSTEM => {
-                return Err(self.unsupported(match (op, funct3(op)) {
-                    (0x0000_0073, _) => "ECALL",
-                    (0x0010_0073, _) => "EBREAK",
-                    (0x3020_0073, _) => "MRET",
-                    (0x1050_0073, _) => "WFI",
-                    (_, 0b000) => "a privileged instruction",
-                    (_, 0b100) => return Err(self.invalid(op)),
-                    _ => "a CSR instruction (Zicsr)",
-                }));
-            }
+            // MRET takes two cycles, and one more to a misaligned 32-bit
+            // instruction.
+            //
+            // RP2350 datasheet f6dffdf503a8, table 384, gives "21": 2 with the
+            // marker of footnote 1, as in its other tables.
+            opcode::SYSTEM => match (op, funct3(op)) {
+                (0x0000_0073, _) => return Err(Trap::Exception(Exception::MachineCall)),
+                (0x0010_0073, _) => return Err(Trap::Exception(Exception::Breakpoint)),
+                (0x3020_0073, _) => {
+                    self.mret()?;
+                    cycles += 1;
+                }
+                (0x1050_0073, _) => return Err(self.unsupported("WFI")),
+                (_, 0b000 | 0b100) => return Err(self.invalid(op)),
+                _ => self.csr_instruction(op)?,
+            },
             opcode::AMO => return self.atomic(bus, op, cycles),
             opcode::CUSTOM_0 => {
                 let result = bitmanip::custom_0(op, rs1, rs2).ok_or_else(|| self.invalid(op))?;

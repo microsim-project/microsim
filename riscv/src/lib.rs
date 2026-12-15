@@ -11,6 +11,7 @@ pub mod bare;
 mod bitmanip;
 mod compressed;
 pub mod cpu;
+mod csr;
 
 #[cfg(test)]
 mod tests;
