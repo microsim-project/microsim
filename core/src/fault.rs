@@ -24,6 +24,10 @@ pub enum Fault {
     /// Firmware asked a peripheral for something the emulator does not model
     /// yet. Stopping is better than carrying on with wrong behaviour.
     Unmodelled { what: &'static str },
+    /// Firmware asked the peripheral named `peripheral` for something the
+    /// emulator does not model yet, such as a setting of one of its
+    /// registers.
+    UnmodelledIn { peripheral: String, what: &'static str },
     /// Firmware touched a peripheral that has no model, at one of its
     /// registers, or at an offset where `register` is None and it has none.
     NoModel { peripheral: String, register: Option<String>, offset: u32 },
@@ -61,6 +65,9 @@ impl fmt::Display for Fault {
             Fault::HardFault { pc, why } => write!(f, "HardFault at {pc:#06x}: {why}"),
             Fault::Lockup { pc, why } => write!(f, "lockup at {pc:#06x}: {why}"),
             Fault::Unmodelled { what } => write!(f, "{what} is not modelled yet"),
+            Fault::UnmodelledIn { ref peripheral, what } => {
+                write!(f, "{peripheral}: {what} is not modelled yet")
+            }
             Fault::NoModel { ref peripheral, register: Some(ref register), .. } => {
                 write!(f, "{peripheral}.{register} is not modelled yet")
             }
@@ -91,3 +98,15 @@ impl fmt::Display for Fault {
 }
 
 impl std::error::Error for Fault {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fault in a peripheral says which, before what is not modelled.
+    #[test]
+    fn an_unmodelled_fault_in_a_peripheral_names_it() {
+        let fault = Fault::UnmodelledIn { peripheral: "USART2".into(), what: "USART parity (PCE)" };
+        assert_eq!(fault.to_string(), "USART2: USART parity (PCE) is not modelled yet");
+    }
+}

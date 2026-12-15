@@ -30,9 +30,8 @@ fn max_hclk(latency: u32) -> u64 {
     }
 }
 
-const TOO_FAST: Fault = Fault::Unmodelled {
-    what: "an HCLK frequency above what FLASH_ACR LATENCY allows (RM0490 table 14), at which flash reads fail",
-};
+/// What a clock faster than the flash allows is not.
+pub(crate) const TOO_FAST: &str = "an HCLK frequency above what FLASH_ACR LATENCY allows (RM0490 table 14), at which flash reads fail";
 
 impl Clocks {
     /// The clocks after reset: HCLK at `hclk`, PCLK the same, no flash
@@ -58,7 +57,7 @@ impl Clocks {
     /// Change HCLK, if the flash keeps up with it.
     pub fn set_hclk(&mut self, hz: u64) -> Result<(), Fault> {
         if hz > max_hclk(self.flash_latency) {
-            return Err(TOO_FAST);
+            return Err(Fault::Unmodelled { what: TOO_FAST });
         }
         self.hclk = hz;
         Ok(())
@@ -67,7 +66,7 @@ impl Clocks {
     /// Change the flash wait states, if they are enough for HCLK.
     pub fn set_flash_latency(&mut self, latency: u32) -> Result<(), Fault> {
         if self.hclk > max_hclk(latency) {
-            return Err(TOO_FAST);
+            return Err(Fault::Unmodelled { what: TOO_FAST });
         }
         self.flash_latency = latency;
         Ok(())
@@ -108,11 +107,12 @@ mod tests {
     #[test]
     fn hclk_is_limited_by_the_flash_wait_states() {
         let mut clocks = Clocks::new(12_000_000);
+        let too_fast = Err(Fault::Unmodelled { what: TOO_FAST });
         assert_eq!(clocks.set_hclk(24_000_000), Ok(()));
-        assert_eq!(clocks.set_hclk(48_000_000), Err(TOO_FAST));
+        assert_eq!(clocks.set_hclk(48_000_000), too_fast);
         assert_eq!(clocks.set_flash_latency(1), Ok(()));
         assert_eq!(clocks.set_hclk(48_000_000), Ok(()));
-        assert_eq!(clocks.set_flash_latency(0), Err(TOO_FAST));
+        assert_eq!(clocks.set_flash_latency(0), too_fast);
         assert_eq!((clocks.hclk(), clocks.flash_latency()), (48_000_000, 1));
     }
 
@@ -120,7 +120,9 @@ mod tests {
     fn the_apb_prescaler_stays_while_a_peripheral_counts_pclk() {
         let mut clocks = Clocks::new(12_000_000);
         clocks.hold_pclk(true);
-        assert!(clocks.set_apb_divider(2).is_err());
+        let refusal =
+            Fault::Unmodelled { what: "changing the APB prescaler while a USART is enabled" };
+        assert_eq!(clocks.set_apb_divider(2), Err(refusal));
         assert_eq!(clocks.set_apb_divider(1), Ok(()), "keeping it is fine");
         clocks.hold_pclk(false);
         assert_eq!(clocks.set_apb_divider(2), Ok(()));

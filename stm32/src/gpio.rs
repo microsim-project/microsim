@@ -38,7 +38,9 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Fault, Finding};
 
 use crate::gate::Gate;
-use crate::{Context, Description, Direction, ModelledRegister, PeripheralDescription, Route};
+use crate::{
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Route,
+};
 
 mod reg {
     pub const MODER: u32 = 0x00;
@@ -99,6 +101,7 @@ struct Setup {
 /// A port's registers.
 pub struct Regs {
     base: u32,
+    names: Names,
     gate: Gate,
     setup: Setup,
     ospeedr: u32,
@@ -171,8 +174,14 @@ fn parts(
             cx.sim.nets_mut().drive(drivers[pin], drive, Time::ZERO);
         }
     }
-    let regs =
-        Regs { base: description.base, gate: cx.gate(&description.name), setup, ospeedr, nets };
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        setup,
+        ospeedr,
+        nets,
+    };
     (regs, pins)
 }
 
@@ -354,7 +363,7 @@ impl Regs {
             reg::LCKR => 0,
             reg::AFRL => setup.afr[0],
             reg::AFRH => setup.afr[1],
-            _ => return Err(Fault::Unmodelled { what: "this GPIO register" }),
+            _ => return Err(self.names.no_model(offset)),
         })
     }
 
@@ -387,7 +396,7 @@ impl Regs {
             }
             reg::AFRL => setup.afr[0] = merge(setup.afr[0], value, mask),
             reg::AFRH => setup.afr[1] = merge(setup.afr[1], value, mask),
-            _ => return Err(Fault::Unmodelled { what: "this GPIO register" }),
+            _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
     }
@@ -395,19 +404,35 @@ impl Regs {
 
 /// Byte, halfword and word accesses all work, on any register. A write
 /// only changes the registers: the `async` function sees to the pins.
-impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+impl Regs {
+    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         self.check_clock(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
         Ok(self.register(offset & !3, cx)? >> shift & size_mask(size))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
         self.check_clock(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
         self.set_register(offset & !3, value << shift, size_mask(size) << shift)
+    }
+}
+
+impl Registers for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
     }
 }
 
@@ -792,15 +817,22 @@ mod tests {
     fn a_port_without_its_clock_refuses_accesses() {
         let mut b = bench('B');
         b.shared.gates.set(b.gate, false);
-        assert!(matches!(b.read(reg::IDR, Size::Word), Err(Fault::Unmodelled { .. })));
-        assert!(matches!(b.write(reg::ODR, Size::Word, 1), Err(Fault::Unmodelled { .. })));
+        let refused = |what| Err(Fault::UnmodelledIn { peripheral: "GPIOB".into(), what });
+        let refusal = refused("a GPIO port with its clock disabled in RCC_IOPENR");
+        assert_eq!(b.read(reg::IDR, Size::Word), refusal);
+        assert_eq!(b.write(reg::ODR, Size::Word, 1), refusal.map(|_| ()));
     }
 
     #[test]
     fn unmodelled_settings_are_refused() {
         let mut b = bench('B');
-        assert!(b.write(reg::PUPDR, Size::Word, 3).is_err(), "reserved pull setting");
-        assert!(b.write(reg::LCKR, Size::Word, 1 << 16).is_err(), "locking");
-        assert!(b.read(0x2C, Size::Word).is_err(), "past the last register");
+        let refused = |what| Err(Fault::UnmodelledIn { peripheral: "GPIOB".into(), what });
+        let refusal = refused("the reserved pull setting 0b11 in GPIO PUPDR");
+        assert_eq!(b.write(reg::PUPDR, Size::Word, 3), refusal);
+        let refusal = refused("locking the GPIO configuration (LCKR)");
+        assert_eq!(b.write(reg::LCKR, Size::Word, 1 << 16), refusal);
+        // Past the last register.
+        let no_model = Fault::NoModel { peripheral: "GPIOB".into(), register: None, offset: 0x2C };
+        assert_eq!(b.read(0x2C, Size::Word), Err(no_model));
     }
 }

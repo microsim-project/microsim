@@ -21,6 +21,11 @@ const USART2: u32 = 0x4000_4400;
 const BIT: u64 = 16;
 const IRQ_USART2: u32 = 28;
 
+/// `peripheral` refusing something it does not model.
+fn refused<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
+    Err(Fault::UnmodelledIn { peripheral: peripheral.into(), what })
+}
+
 struct Bench {
     mcu: Standalone,
     /// PA2, USART2_TX.
@@ -268,9 +273,10 @@ fn disabling_the_transmitter_releases_the_pin() {
 fn the_transmitter_cannot_be_disabled_while_it_sends() {
     let mut b = bench();
     b.enable(100, TE);
-    assert!(b.at(200).write(reg::CR1, UE).is_err(), "during the idle frame");
+    let refusal = refused("USART2", "disabling the USART transmitter while it is sending");
+    assert_eq!(b.at(200).write(reg::CR1, UE), refusal, "during the idle frame");
     b.at(300).set(reg::TDR, 7);
-    assert!(b.at(310).write(reg::CR1, 0).is_err(), "during a frame");
+    assert_eq!(b.at(310).write(reg::CR1, 0), refusal, "during a frame");
     assert_eq!(b.at(460).write(reg::CR1, 0), Ok(()));
 }
 
@@ -499,27 +505,39 @@ fn usart1_has_a_prescaler_and_reack() {
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
     b.at(100);
-    let refused = |b: &mut Bench, offset: u32, value: u32| b.write(offset, value).is_err();
-    assert!(refused(&mut b, reg::CR1, 1 << 29), "FIFOs");
-    assert!(refused(&mut b, reg::CR1, 1 << 15), "oversampling by 8");
-    assert!(refused(&mut b, reg::CR1, 1 << 10), "parity");
-    assert!(refused(&mut b, reg::CR1, 1 << 12), "9-bit words");
-    assert!(refused(&mut b, reg::CR1, 1 << 4), "idle-line interrupt");
-    assert!(refused(&mut b, reg::CR1, UE | TE), "BRR is 0, below 16");
-    assert!(refused(&mut b, reg::CR3, 1 << 7), "DMA");
-    assert!(refused(&mut b, reg::CR2, 0b01 << 12), "half a stop bit");
-    assert!(refused(&mut b, reg::RQR, 1 << 1), "break");
-    assert!(refused(&mut b, reg::PRESC, 1), "USART2 has no prescaler");
-    assert!(refused(&mut b, reg::TDR, 1), "transmitter disabled");
+    let mut refuses = |offset: u32, value: u32, what: &'static str| {
+        assert_eq!(b.write(offset, value), refused("USART2", what), "{value:#x} at {offset:#x}");
+    };
+    refuses(reg::CR1, 1 << 29, "USART FIFOs (FIFOEN, TXFEIE, RXFFIE)");
+    refuses(reg::CR1, 1 << 15, "USART oversampling by 8 (OVER8)");
+    refuses(reg::CR1, 1 << 10, "USART parity (PCE)");
+    refuses(reg::CR1, 1 << 12, "USART word lengths other than 8 bits (M)");
+    refuses(reg::CR1, 1 << 4, "USART idle-line detection (IDLEIE)");
+    // BRR is 0, below 16.
+    refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 section 26.5.7)");
+    // DMA.
+    refuses(reg::CR3, 1 << 7, "this USART_CR3 setting (only EIE is modelled)");
+    refuses(reg::CR2, 0b01 << 12, "USART 0.5 or 1.5 stop bits (smartcard mode)");
+    // Break.
+    refuses(reg::RQR, 1 << 1, "this USART_RQR request (only RXFRQ is modelled)");
+    // USART2 has no prescaler.
+    refuses(reg::PRESC, 1, "the prescaler of a USART with the basic feature set");
+    refuses(reg::TDR, 1, "writing USART_TDR while the transmitter is disabled");
     b.set(reg::BRR, 16).set(reg::CR1, UE | TE);
-    assert!(refused(&mut b, reg::BRR, 17), "BRR while UE is set");
+    let refusal = refused("USART2", "changing USART_BRR while UE is set");
+    assert_eq!(b.write(reg::BRR, 17), refusal);
     b.at(300).set(reg::TDR, 1).set(reg::TDR, 2);
-    assert!(refused(&mut b, reg::TDR, 3), "TDR while TXE is clear");
-    assert!(b.mcu.read(USART2, Size::Half).is_err(), "only word accesses");
-    assert!(b.mcu.write(USART2 + 0x30, Size::Word, 0).is_err(), "past the last register");
+    let refusal = refused("USART2", "writing USART_TDR while TXE is clear");
+    assert_eq!(b.write(reg::TDR, 3), refusal);
+    let refusal = refused("USART2", "a byte or halfword access to a USART register");
+    assert_eq!(b.mcu.read(USART2, Size::Half), refusal);
+    // Past the last register.
+    let no_model = Fault::NoModel { peripheral: "USART2".into(), register: None, offset: 0x30 };
+    assert_eq!(b.mcu.write(USART2 + 0x30, Size::Word, 0), Err(no_model));
     b.at(1000).set(reg::CR1, 0);
     b.mcu.write(0x4002_103C, Size::Word, 0).unwrap();
-    assert!(b.mcu.read(USART2, Size::Word).is_err(), "clock disabled");
+    let refusal = refused("USART2", "a USART with its clock disabled in RCC");
+    assert_eq!(b.mcu.read(USART2, Size::Word), refusal);
 }
 
 // ---- clocks ----
@@ -594,12 +612,13 @@ fn the_apb_prescaler_stays_while_a_usart_is_enabled() {
     b.usart = USART1;
     b.set(reg::BRR, 16).set(reg::CR1, UE | RE);
     let ppre = |b: &mut Bench, value: u32| b.mcu.write(RCC_CFGR, Size::Word, value << 12);
-    assert!(ppre(&mut b, 0b100).is_err());
+    let refusal = refused("RCC", "changing the APB prescaler while a USART is enabled");
+    assert_eq!(ppre(&mut b, 0b100), refusal);
     assert_eq!(ppre(&mut b, 0b000), Ok(()), "keeping it is fine");
     b.set(reg::CR1, UE | RE | RXNEIE);
-    assert!(ppre(&mut b, 0b100).is_err(), "USART1 is still enabled");
+    assert_eq!(ppre(&mut b, 0b100), refusal, "USART1 is still enabled");
     b.set(reg::CR1, 0);
-    assert!(ppre(&mut b, 0b100).is_err(), "USART2 is still enabled");
+    assert_eq!(ppre(&mut b, 0b100), refusal, "USART2 is still enabled");
     b.usart = USART2;
     b.at(400).set(reg::CR1, 0);
     assert_eq!(ppre(&mut b, 0b100), Ok(()));

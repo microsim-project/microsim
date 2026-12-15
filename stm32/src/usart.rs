@@ -74,7 +74,7 @@ use microsim_core::{Fault, Finding};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -183,7 +183,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let tx = cx.sim.add_driver(tx_signal);
     let rx = cx.signal(&format!("{name}_RX"));
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
-    let regs = Regs::new(description.base, full, cx.gate(name), irq, tx, rx);
+    let regs = Regs::new(description, full, cx.gate(name), irq, tx, rx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -314,6 +314,7 @@ fn level_before(nets: &Nets, net: NetId, time: Time) -> Level {
 /// The registers and flags.
 pub struct Regs {
     base: u32,
+    names: Names,
     /// The full feature set, rather than the basic one.
     full: bool,
     gate: Gate,
@@ -354,9 +355,17 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(base: u32, full: bool, gate: Gate, irq: u32, tx: DriverId, rx: NetId) -> Self {
+    fn new(
+        description: &PeripheralDescription,
+        full: bool,
+        gate: Gate,
+        irq: u32,
+        tx: DriverId,
+        rx: NetId,
+    ) -> Self {
         Regs {
-            base,
+            base: description.base,
+            names: Names::new(description),
             full,
             gate,
             apb_divider: 1,
@@ -590,8 +599,8 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+impl Regs {
+    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         self.check_access(size, cx)?;
         Ok(match addr - self.base {
             reg::CR1 => self.cr1,
@@ -606,11 +615,17 @@ impl Registers for Regs {
             }
             reg::TDR => self.tdr_value,
             reg::PRESC => self.presc,
-            _ => return Err(Fault::Unmodelled { what: "this USART register" }),
+            offset => return Err(self.names.no_model(offset)),
         })
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
         self.check_access(size, cx)?;
         match addr - self.base {
             reg::CR1 => self.write_cr1(value, cx)?,
@@ -694,9 +709,19 @@ impl Registers for Regs {
                 self.while_disabled(self.presc, value, "changing USART_PRESC while UE is set")?;
                 self.presc = value;
             }
-            _ => return Err(Fault::Unmodelled { what: "this USART register" }),
+            offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
+    }
+}
+
+impl Registers for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
     }
 
     fn interrupts(&self, cycle: u64) -> u32 {

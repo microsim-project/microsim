@@ -25,7 +25,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 
 const ACR: u32 = 0x00;
 
@@ -41,6 +41,7 @@ const ACR_FIELDS: u32 = LATENCY | 1 << 8 | ICEN | ICRST | 1 << 16 | 1 << 18;
 
 pub struct Flash {
     base: u32,
+    names: Names,
     gate: Gate,
     acr: u32,
 }
@@ -51,14 +52,14 @@ pub const REGISTERS: &[ModelledRegister] =
     &[ModelledRegister { name: "ACR", offset: ACR, reset: Some(ACR_RESET) }];
 
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let flash = Flash::new(description.base, cx.gate(&description.name));
+    let flash = Flash::new(description, cx.gate(&description.name));
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, flash);
 }
 
 impl Flash {
-    fn new(base: u32, gate: Gate) -> Self {
-        Flash { base, gate, acr: ACR_RESET }
+    fn new(description: &PeripheralDescription, gate: Gate) -> Self {
+        Flash { base: description.base, names: Names::new(description), gate, acr: ACR_RESET }
     }
 
     fn write_acr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), Fault> {
@@ -87,9 +88,8 @@ impl Flash {
     }
 }
 
-/// FLASH_ACR takes byte, halfword and word accesses.
-impl MemoryMapped for Flash {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+impl Flash {
+    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         let offset = addr - self.base;
         if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled {
@@ -97,15 +97,19 @@ impl MemoryMapped for Flash {
             });
         }
         if offset & !3 != ACR {
-            return Err(Fault::Unmodelled {
-                what: "this FLASH register (programming flash is not modelled)",
-            });
+            return Err(self.names.no_model(offset));
         }
         let (mask, shift) = crate::rcc::lanes(offset, size);
         Ok((self.acr & mask) >> shift)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
         let offset = addr - self.base;
         if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled {
@@ -113,12 +117,22 @@ impl MemoryMapped for Flash {
             });
         }
         if offset & !3 != ACR {
-            return Err(Fault::Unmodelled {
-                what: "this FLASH register (programming flash is not modelled)",
-            });
+            return Err(self.names.no_model(offset));
         }
         let (mask, shift) = crate::rcc::lanes(offset, size);
         self.write_acr((self.acr & !mask) | (value << shift & mask), cx)
+    }
+}
+
+/// FLASH_ACR takes byte, halfword and word accesses. The other registers,
+/// for programming flash, are faults.
+impl MemoryMapped for Flash {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
     }
 }
 
@@ -132,6 +146,19 @@ mod tests {
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
+    use crate::c0::STM32C031;
+    use crate::clocks::TOO_FAST;
+
+    /// FLASH refusing something it does not model.
+    fn refused<T>(what: &'static str) -> Result<T, Fault> {
+        Err(Fault::UnmodelledIn { peripheral: "FLASH".into(), what })
+    }
+
+    /// A FLASH register the model does not implement.
+    fn no_model<T>(register: &str, offset: u32) -> Result<T, Fault> {
+        let peripheral = "FLASH".into();
+        Err(Fault::NoModel { peripheral, register: Some(register.into()), offset })
+    }
 
     struct Bench {
         sim: Sim,
@@ -141,7 +168,7 @@ mod tests {
     }
 
     fn bench() -> Bench {
-        let flash = Flash::new(0x4002_2000, Gate::ALWAYS_ON);
+        let flash = Flash::new(STM32C031.peripheral("FLASH").unwrap(), Gate::ALWAYS_ON);
         let shared = Shared::new(12_000_000);
         Bench { sim: Sim::new(), clock: Clock::new(12_000_000), flash, shared }
     }
@@ -180,7 +207,7 @@ mod tests {
         );
         b.shared.clocks.set_hclk(48_000_000).unwrap();
         // RM0490 table 14: 48 MHz needs one wait state.
-        assert!(b.write(ACR, Size::Word, 0x0004_0600).is_err());
+        assert_eq!(b.write(ACR, Size::Word, 0x0004_0600), refused(TOO_FAST));
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0601), "a refused write changes nothing");
         b.shared.clocks.set_hclk(24_000_000).unwrap();
         assert_eq!(b.write(ACR, Size::Word, 0x0004_0600), Ok(()));
@@ -198,11 +225,15 @@ mod tests {
     #[test]
     fn unmodelled_writes_are_refused() {
         let mut b = bench();
-        assert!(b.write(ACR, Size::Word, 0x0004_0602).is_err(), "LATENCY = 2 is reserved");
-        assert!(b.write(ACR, Size::Word, 0x0004_0E00).is_err(), "ICRST with the cache on");
-        assert!(b.write(ACR, Size::Word, 0x0004_0200).is_err(), "clearing reserved bit 10");
-        assert!(b.write(0x08, Size::Word, 0x4567_0123).is_err(), "FLASH_KEYR");
-        assert!(b.read(0x10, Size::Word).is_err(), "FLASH_SR");
+        let refusal = refused("a reserved FLASH_ACR LATENCY value (only 0 and 1 exist)");
+        assert_eq!(b.write(ACR, Size::Word, 0x0004_0602), refusal);
+        let refusal =
+            refused("resetting the instruction cache while it is enabled (FLASH_ACR ICRST)");
+        assert_eq!(b.write(ACR, Size::Word, 0x0004_0E00), refusal);
+        let refusal = refused("changing a reserved bit of FLASH_ACR");
+        assert_eq!(b.write(ACR, Size::Word, 0x0004_0200), refusal, "clearing bit 10");
+        assert_eq!(b.write(0x08, Size::Word, 0x4567_0123), no_model("KEYR", 0x08));
+        assert_eq!(b.read(0x10, Size::Word), no_model("SR", 0x10));
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0600));
     }
 }

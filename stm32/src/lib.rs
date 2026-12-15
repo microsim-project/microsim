@@ -467,17 +467,17 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
     builder
 }
 
-/// A peripheral without a model: touching it stops the run, naming the
-/// register.
-struct Unmodelled {
-    name: String,
-    base: u32,
+/// The names of a peripheral and of its registers, for the faults it
+/// raises.
+#[derive(Clone, Debug)]
+pub(crate) struct Names {
+    peripheral: String,
     /// The offset, size in bytes and name of each register.
     registers: Vec<(u32, u32, String)>,
 }
 
-impl Unmodelled {
-    fn new(description: &PeripheralDescription) -> Self {
+impl Names {
+    pub(crate) fn new(description: &PeripheralDescription) -> Self {
         let registers = description
             .registers
             .iter()
@@ -485,17 +485,47 @@ impl Unmodelled {
                 (register.address - description.base, register.size / 8, register.name.clone())
             })
             .collect();
-        Unmodelled { name: description.name.clone(), base: description.base, registers }
+        Names { peripheral: description.name.clone(), registers }
     }
 
-    fn fault(&self, address: u32) -> Fault {
-        let offset = address - self.base;
+    /// The fault for an access at `offset` that the model does not
+    /// implement, naming the register the description has there.
+    pub(crate) fn no_model(&self, offset: u32) -> Fault {
         let register = self
             .registers
             .iter()
             .find(|(start, size, _)| (*start..start + size).contains(&offset))
             .map(|(_, _, name)| name.clone());
-        Fault::NoModel { peripheral: self.name.clone(), register, offset }
+        Fault::NoModel { peripheral: self.peripheral.clone(), register, offset }
+    }
+
+    /// `fault`, with the peripheral named if it is about something not
+    /// modelled. The models, and the clock tree they change, say what in
+    /// fixed text, and the access that ran into it says where.
+    pub(crate) fn name(&self, fault: Fault) -> Fault {
+        match fault {
+            Fault::Unmodelled { what } => {
+                Fault::UnmodelledIn { peripheral: self.peripheral.clone(), what }
+            }
+            fault => fault,
+        }
+    }
+}
+
+/// A peripheral without a model: touching it stops the run, naming the
+/// register.
+struct Unmodelled {
+    base: u32,
+    names: Names,
+}
+
+impl Unmodelled {
+    fn new(description: &PeripheralDescription) -> Self {
+        Unmodelled { base: description.base, names: Names::new(description) }
+    }
+
+    fn fault(&self, address: u32) -> Fault {
+        self.names.no_model(address - self.base)
     }
 }
 
@@ -787,8 +817,13 @@ TSSOP20 = { pins = {} }
 
     #[test]
     fn rcc_iopenr_switches_the_gpio_clocks() {
+        let unclocked = |port: &str| Fault::UnmodelledIn {
+            peripheral: port.into(),
+            what: "a GPIO port with its clock disabled in RCC_IOPENR",
+        };
         let mut mcu = standalone(&c0::STM32C031);
-        assert!(load_from(&mut mcu, 0x5000_0400).is_err(), "GPIOB is not clocked after reset");
+        let refusal = Err(unclocked("GPIOB"));
+        assert_eq!(load_from(&mut mcu, 0x5000_0400), refusal, "GPIOB is not clocked after reset");
         let mut mcu = standalone(&c0::STM32C031);
         // STR r2, [r3] to RCC_IOPENR, LDR r1, [r0] from GPIOB, LDR r4, [r5]
         // from GPIOA.
@@ -802,10 +837,6 @@ TSSOP20 = { pins = {} }
         mcu.step().unwrap();
         mcu.step().unwrap();
         assert_eq!(mcu.cpu.r[1], 0xFFFF_FFFF, "GPIOB_MODER after reset");
-        assert_eq!(
-            mcu.step(),
-            Err(Fault::Unmodelled { what: "a GPIO port with its clock disabled in RCC_IOPENR" }),
-            "GPIOA's bit was left clear"
-        );
+        assert_eq!(mcu.step(), Err(unclocked("GPIOA")), "GPIOA's bit was left clear");
     }
 }

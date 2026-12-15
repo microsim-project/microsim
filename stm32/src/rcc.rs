@@ -28,7 +28,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;
@@ -114,6 +114,7 @@ struct Enable {
 
 pub struct Rcc {
     base: u32,
+    names: Names,
     /// The bits software sets; HSION always reads 1.
     cr: u32,
     /// HPRE and PPRE; SW is always HSISYS.
@@ -130,7 +131,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 ];
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let rcc = Rcc::new(description.base, cx.shared.clocks.hclk(), enables(chip, cx));
+    let rcc = Rcc::new(description, cx.shared.clocks.hclk(), enables(chip, cx));
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -171,8 +172,15 @@ pub(crate) fn lanes(offset: u32, size: Size) -> (u32, u32) {
 
 impl Rcc {
     /// RCC as after reset, with the chip's clock at `reset_hz`.
-    fn new(base: u32, reset_hz: u64, enables: Vec<Enable>) -> Self {
-        let rcc = Rcc { base, cr: CR_RESET & !HSIRDY, cfgr: 0, ccipr: 0, enables };
+    fn new(description: &PeripheralDescription, reset_hz: u64, enables: Vec<Enable>) -> Self {
+        let rcc = Rcc {
+            base: description.base,
+            names: Names::new(description),
+            cr: CR_RESET & !HSIRDY,
+            cfgr: 0,
+            ccipr: 0,
+            enables,
+        };
         assert_eq!(hclk(rcc.cr, rcc.cfgr), Ok(reset_hz), "the chip starts at the reset clock");
         rcc
     }
@@ -185,7 +193,7 @@ impl Rcc {
             CCIPR => Ok(self.ccipr),
             _ => match self.enables.iter().find(|enable| enable.offset == offset) {
                 Some(enable) => Ok(enable.value),
-                None => Err(Fault::Unmodelled { what: "this RCC register" }),
+                None => Err(self.names.no_model(offset)),
             },
         }
     }
@@ -268,7 +276,7 @@ impl Rcc {
         cx: &mut BusCx,
     ) -> Result<(), Fault> {
         let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == register) else {
-            return Err(Fault::Unmodelled { what: "this RCC register" });
+            return Err(self.names.no_model(register));
         };
         let new = (enable.value & !mask) | (value & mask);
         if new & !enable.mask != 0 {
@@ -295,10 +303,8 @@ impl Rcc {
     }
 }
 
-/// RCC takes byte, halfword and word accesses, except RCC_CR, which takes
-/// no byte accesses (RM0490 section 6.4).
-impl MemoryMapped for Rcc {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+impl Rcc {
+    fn read_register(&mut self, addr: u32, size: Size) -> Result<u32, Fault> {
         let offset = addr - self.base;
         if offset & !3 == CR && size == Size::Byte {
             return Err(Fault::Unmodelled {
@@ -309,7 +315,13 @@ impl MemoryMapped for Rcc {
         Ok((self.register(offset & !3)? & mask) >> shift)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
         let offset = addr - self.base;
         let register = offset & !3;
         if register == CR && size == Size::Byte {
@@ -334,6 +346,18 @@ impl MemoryMapped for Rcc {
     }
 }
 
+/// RCC takes byte, halfword and word accesses, except RCC_CR, which takes
+/// no byte accesses (RM0490 section 6.4).
+impl MemoryMapped for Rcc {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        self.read_register(addr, size).map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    }
+}
+
 /// Nothing here changes over time.
 impl Peripheral for Rcc {
     fn poll(&mut self, _: &mut BusCx) {}
@@ -347,6 +371,18 @@ mod tests {
 
     use super::*;
     use crate::c0::STM32C031;
+    use crate::clocks::TOO_FAST;
+
+    /// RCC refusing something it does not model.
+    fn refused<T>(what: &'static str) -> Result<T, Fault> {
+        Err(Fault::UnmodelledIn { peripheral: "RCC".into(), what })
+    }
+
+    /// An RCC register the model does not implement.
+    fn no_model<T>(register: &str, offset: u32) -> Result<T, Fault> {
+        let peripheral = "RCC".into();
+        Err(Fault::NoModel { peripheral, register: Some(register.into()), offset })
+    }
 
     struct Bench {
         sim: Sim,
@@ -364,7 +400,8 @@ mod tests {
         let cx = Context::new(&mut sim, &mut builder, &STM32C031.gates);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
-        let rcc = Rcc::new(0x4002_1000, 12_000_000, enables(&STM32C031, &cx));
+        let description = STM32C031.peripheral("RCC").unwrap();
+        let rcc = Rcc::new(description, 12_000_000, enables(&STM32C031, &cx));
         let shared = cx.shared;
         Bench { sim, rcc, clock: Clock::new(12_000_000), shared, gates, switched: None }
     }
@@ -444,7 +481,9 @@ mod tests {
     #[test]
     fn a_refused_enable_write_changes_no_gate() {
         let mut b = bench();
-        assert!(b.write(0x38, Size::Word, 1 << 0).is_err(), "DMA1EN, but FLASHEN cleared");
+        // DMA1EN, but FLASHEN cleared.
+        let refusal = refused("stopping the flash memory's clock");
+        assert_eq!(b.write(0x38, Size::Word, 1 << 0), refusal);
         let ahbenr = b.rcc.enables.iter().find(|enable| enable.offset == 0x38).unwrap();
         let on = |gate| b.shared.gates.is_on(gate);
         assert!(ahbenr.gates.iter().all(|(_, name, gate)| on(*gate) == (name == "FLASH")));
@@ -491,7 +530,8 @@ mod tests {
     #[test]
     fn hclk_stays_within_what_the_flash_allows() {
         let mut b = bench();
-        assert!(b.write(CR, Size::Word, 0x0000_0140).is_err(), "48 MHz with no wait state");
+        // 48 MHz with no wait state.
+        assert_eq!(b.write(CR, Size::Word, 0x0000_0140), refused(TOO_FAST));
         assert_eq!(
             (b.switched, b.read(CR, Size::Word)),
             (None, Ok(0x0000_1540)),
@@ -508,7 +548,8 @@ mod tests {
     fn a_refused_switch_changes_nothing() {
         let mut b = bench();
         b.shared.clocks.hold_pclk(true);
-        assert!(b.write(CFGR, Size::Word, 0b100 << 12 | 0b1000 << 8).is_err());
+        let refusal = refused("changing the APB prescaler while a USART is enabled");
+        assert_eq!(b.write(CFGR, Size::Word, 0b100 << 12 | 0b1000 << 8), refusal);
         assert_eq!(
             (b.shared.clocks.hclk(), b.shared.clocks.apb_divider(), b.switched),
             (12_000_000, 1, None)
@@ -519,7 +560,8 @@ mod tests {
         b.write(CR, Size::Word, 0x0000_0140).unwrap();
         b.write(CFGR, Size::Word, 0b1000 << 8).unwrap();
         b.shared.clocks.set_flash_latency(0).unwrap();
-        assert!(b.write(CFGR, Size::Word, 0b100 << 12).is_err(), "48 MHz with no wait state");
+        // 48 MHz with no wait state.
+        assert_eq!(b.write(CFGR, Size::Word, 0b100 << 12), refused(TOO_FAST));
         assert_eq!(
             (b.shared.clocks.hclk(), b.shared.clocks.apb_divider(), b.switched),
             (24_000_000, 1, None)
@@ -544,29 +586,44 @@ mod tests {
     #[test]
     fn unmodelled_writes_are_refused() {
         let mut b = bench();
-        assert!(b.write(0x3C, Size::Word, 1 << 18).is_err(), "USART3EN does not exist on the C031");
-        assert!(b.write(0x38, Size::Word, 0).is_err(), "stopping the flash clock");
-        assert!(b.write(CR, Size::Byte, 0x40).is_err(), "byte access to CR");
-        assert!(b.write(CR, Size::Word, 0x0001_1540).is_err(), "HSEON");
-        assert!(b.write(CR, Size::Word, 0x0004_1540).is_err(), "HSEBYP");
-        assert!(b.write(CR, Size::Word, 0x0008_1540).is_err(), "CSSON");
-        assert!(b.write(CR, Size::Word, 0x0000_1544).is_err(), "SYSDIV is reserved on the C031");
-        assert!(b.write(CFGR, Size::Word, 0b001).is_err(), "SYSCLK from HSE");
-        assert!(b.write(CFGR, Size::Word, 1 << 24).is_err(), "MCO");
-        assert!(b.write(CFGR, Size::Word, 1 << 15).is_err(), "reserved");
+        let reserved = refused("setting a reserved bit in an RCC register");
+        // USART3EN does not exist on the C031.
+        let refusal = refused("setting a reserved bit in an RCC clock enable register");
+        assert_eq!(b.write(0x3C, Size::Word, 1 << 18), refusal);
+        let refusal = refused("stopping the flash memory's clock");
+        assert_eq!(b.write(0x38, Size::Word, 0), refusal);
+        let refusal = refused("a byte access to RCC_CR, which the bus does not support");
+        assert_eq!(b.write(CR, Size::Byte, 0x40), refusal);
+        let hse = refused("the HSE oscillator (RCC_CR HSEON, HSEBYP)");
+        assert_eq!(b.write(CR, Size::Word, 0x0001_1540), hse, "HSEON");
+        assert_eq!(b.write(CR, Size::Word, 0x0004_1540), hse, "HSEBYP");
+        let refusal = refused("the clock security system (RCC_CR CSSON)");
+        assert_eq!(b.write(CR, Size::Word, 0x0008_1540), refusal);
+        // SYSDIV is reserved on the C031.
+        assert_eq!(b.write(CR, Size::Word, 0x0000_1544), reserved);
+        // SYSCLK from HSE.
+        let refusal = refused("a system clock other than HSISYS (RCC_CFGR SW)");
+        assert_eq!(b.write(CFGR, Size::Word, 0b001), refusal);
+        let refusal = refused("the clock outputs MCO and MCO2 (RCC_CFGR)");
+        assert_eq!(b.write(CFGR, Size::Word, 1 << 24), refusal);
+        assert_eq!(b.write(CFGR, Size::Word, 1 << 15), reserved);
         assert!(b.write(CR, Size::Word, 0x0000_3940).is_ok());
-        assert!(
-            b.write(CFGR, Size::Word, 0b1111 << 8).is_err(),
-            "48 MHz / 128 / 512 is not whole hertz"
+        // 48 MHz / 128 / 512 is not whole hertz.
+        let refusal = refused(
+            "an HCLK frequency that is not a whole number of hertz (HSIDIV × HPRE above 1024)",
         );
-        assert!(b.write(CCIPR, Size::Word, 0b01).is_err(), "USART1 on SYSCLK");
-        assert!(b.write(CCIPR, Size::Word, 0b01 << 30).is_err(), "a reserved ADCSEL");
-        assert!(
-            b.write(CCIPR, Size::Word, 0b01 << 8).is_err(),
-            "FDCAN1SEL is reserved on the C031"
-        );
-        assert!(b.read(0x04, Size::Word).is_err(), "ICSCR holds a factory value");
-        assert!(b.write(0x2C, Size::Word, 1).is_err(), "IOPRSTR");
+        assert_eq!(b.write(CFGR, Size::Word, 0b1111 << 8), refusal);
+        // USART1 on SYSCLK.
+        let refusal = refused("a USART1 kernel clock other than PCLK (RCC_CCIPR USART1SEL)");
+        assert_eq!(b.write(CCIPR, Size::Word, 0b01), refusal);
+        let refusal = refused("a reserved kernel clock selection in RCC_CCIPR");
+        assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 30), refusal, "ADCSEL 01");
+        // FDCAN1SEL is reserved on the C031.
+        assert_eq!(b.write(CCIPR, Size::Word, 0b01 << 8), reserved);
+        // ICSCR holds a factory value.
+        assert_eq!(b.read(0x04, Size::Word), no_model("ICSCR", 0x04));
+        // RM0490 rev 6 section 6.4.10: APBRSTR1 is at offset 0x2C.
+        assert_eq!(b.write(0x2C, Size::Word, 1), no_model("APBRSTR1", 0x2C));
         assert_eq!(b.read(CFGR, Size::Word), Ok(0));
         assert_eq!(b.read(CCIPR, Size::Word), Ok(0));
     }
