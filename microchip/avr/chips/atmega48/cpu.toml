@@ -1,0 +1,29 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's and self-programming's. DS40002061B.
+
+# Table 12-6: SPM_Ready, which SPMCSR's SPMIE enables, section 26.3.1.
+interrupts = ["SPM_Ready"]
+
+# Table 14-3: CLKO is the divided system clock output. Sections 1.1.3 and
+# 14.3.1: XTAL1 is the input of the clock oscillator's inverting amplifier, or
+# of an external clock, and XTAL2 its output.
+signals = { CLKO = "out", XTAL1 = "in", XTAL2 = "out" }
+
+[register]
+GPIOR0 = { reset = 0x00, checked = true } # 8.6.6
+GPIOR1 = { reset = 0x00, checked = true } # 8.6.5
+GPIOR2 = { reset = 0x00, checked = true } # 8.6.4
+SMCR = { reset = 0x00, checked = true }   # 10.11.1
+# 11.9.1: the flags say which reset it was.
+MCUSR = { reset = "0b0000_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }          # 10.11.2 and 14.4.1
+SPMCSR = { reset = 0x00, checked = true }         # 26.3.1 and 27.9.1
+# 7.5.1: RAMEND, which each chip gives.
+SP = { size = 16, reset = "0xXXXX", checked = true }
+SREG = { reset = 0x00, checked = true }              # 7.3.1
+# 9.12.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+PRR = { reset = 0x00, checked = true }            # 10.11.3
+# 9.12.1: a calibration value for each device.
+OSCCAL = { reset = "0xXX", checked = true }

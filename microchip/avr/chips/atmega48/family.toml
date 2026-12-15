@@ -1,0 +1,20 @@
+# The ATmega48A/PA/88A/PA/168A/PA/328/P. DS40002061B.
+
+# Section 8.1: program memory, data memory and EEPROM are separate spaces.
+spaces = ["prog", "data", "eeprom"]
+registers_in = "data"
+
+# Section 8.3 and figure 8-3: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own, section 16.3.
+register_size = 8
+widths = [8]
+
+# Tables 12-1 to 12-6 count vectors from 1, for RESET.
+interrupt_base = 1
+
+# Sections 14.4.2 to 14.4.10: PORTx, DDRx and PINx, x = B, C, D.
+port = "PORT{port}"
+
+# The register summary, chapter 36, names a 16-bit register's bytes such as
+# UBRR0L and UBRR0H.
+byte_names = ["L", "H"]

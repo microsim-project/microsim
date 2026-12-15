@@ -215,6 +215,7 @@ version = "0.1.0"
 dependencies = [
  "microsim-asm",
  "microsim-atdf",
+ "microsim-chipdesc",
  "microsim-core",
  "microsim-devices",
  "microsim-loader",

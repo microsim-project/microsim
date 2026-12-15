@@ -1,0 +1,17 @@
+# The 8-bit Timer/Counter0 with PWM. DS40002061B chapter 15.
+
+# Table 12-6: TIMER0_COMPA, TIMER0_COMPB and TIMER0_OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Table 14-9: OCA and OCB are the datasheet's OC0A and OC0B, the compare
+# match outputs, and T its T0, the external counter input.
+signals = { OCA = "out", OCB = "out", T = "in" }
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }  # 15.9.7
+"TCCR{n}A" = { reset = 0x00, checked = true } # 15.9.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 15.9.2
+"TCNT{n}" = { reset = 0x00, checked = true }  # 15.9.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 15.9.4
+"OCR{n}B" = { reset = 0x00, checked = true }  # 15.9.5
+"TIMSK{n}" = { reset = 0x00, checked = true } # 15.9.6

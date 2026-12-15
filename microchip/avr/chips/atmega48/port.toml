@@ -1,0 +1,7 @@
+# The I/O ports. DS40002061B chapter 14.
+
+[register]
+# 14.4.4, 14.4.7 and 14.4.10: the pins' levels, N/A after reset.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 14.4.3, 14.4.6 and 14.4.9
+"PORT{n}" = { reset = 0x00, checked = true }  # 14.4.2, 14.4.5 and 14.4.8

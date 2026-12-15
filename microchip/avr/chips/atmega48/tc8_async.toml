@@ -1,0 +1,21 @@
+# The 8-bit Timer/Counter2 with PWM and asynchronous operation. DS40002061B
+# chapter 18.
+
+# Table 12-6: TIMER2_COMPA, TIMER2_COMPB and TIMER2_OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Tables 14-3 and 14-9: OCA and OCB are the datasheet's OC2A and OC2B, the
+# compare match outputs. Section 14.3.1: TOSC1 is the input of the timer
+# oscillator's inverting amplifier, or of an external clock, and TOSC2 its
+# output.
+signals = { OCA = "out", OCB = "out", TOSC1 = "in", TOSC2 = "out" }
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }  # 18.11.7
+"TIMSK{n}" = { reset = 0x00, checked = true } # 18.11.6
+"TCCR{n}A" = { reset = 0x00, checked = true } # 18.11.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 18.11.2
+"TCNT{n}" = { reset = 0x00, checked = true }  # 18.11.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 18.11.4
+"OCR{n}B" = { reset = 0x00, checked = true }  # 18.11.5
+ASSR = { reset = 0x00, checked = true }       # 18.11.8

@@ -1,0 +1,13 @@
+# The EEPROM's registers. DS40002061B section 8.6.
+
+# Table 12-6.
+interrupts = ["EE_READY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 8.6.3
+EEDR = { reset = 0x00, checked = true }          # 8.6.2
+# 8.6.1: "The initial value of EEAR is undefined", and bits 15 to 10 read as
+# zero. The table above that text gives bit 9 as 0 and read-only, as on parts
+# whose EEPROM has 512 bytes or fewer. The text, which holds for every part,
+# decides.
+EEAR = { size = 16, reset = "0b0000_00XX_XXXX_XXXX", checked = true }

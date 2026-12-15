@@ -1,0 +1,16 @@
+# The analog-to-digital converter. DS40002061B chapter 24.
+
+# Table 12-6.
+interrupts = ["ADC"]
+
+# Table 14-6: ADC0 to ADC5 are input channels. Section 1.1.9 gives the TQFP
+# and VQFN packages ADC6 and ADC7 too, on pins of their own.
+signals = { "ADC{i}" = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 24.9.3
+ADCSRA = { reset = 0x00, checked = true }           # 24.9.2
+# 24.9.4, and 23.3.1, as its ACME bit is the comparator's.
+ADCSRB = { reset = 0x00, checked = true }
+ADMUX = { reset = 0x00, checked = true }  # 24.9.1
+DIDR0 = { reset = 0x00, checked = true }  # 24.9.5

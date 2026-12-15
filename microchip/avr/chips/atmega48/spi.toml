@@ -1,0 +1,13 @@
+# The serial peripheral interface. DS40002061B chapter 19.
+
+# Table 12-6: SPI_STC.
+interrupts = ["STC"]
+
+# Table 19-1: each of the bus's pins is an input or an output, as the SPI is
+# master or slave.
+signals = { SS = "inout", MOSI = "inout", MISO = "inout", SCK = "inout" }
+
+[register]
+SPCR = { reset = 0x00, checked = true }   # 19.5.1
+SPSR = { reset = 0x00, checked = true }   # 19.5.2
+SPDR = { reset = "0xXX", checked = true } # 19.5.3: undefined
