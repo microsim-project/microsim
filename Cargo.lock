@@ -290,7 +290,10 @@ dependencies = [
 name = "microsim-rp"
 version = "0.1.0"
 dependencies = [
+ "microsim-arm",
  "microsim-chipdesc",
+ "microsim-core",
+ "microsim-loader",
 ]
 
 [[package]]

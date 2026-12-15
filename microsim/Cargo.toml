@@ -15,8 +15,8 @@ avr = ["dep:microsim-avr"]
 arm = ["dep:microsim-arm"]
 # STM32 chips are built from ARM cores, so this brings `arm` along.
 stm32 = ["arm", "dep:microsim-stm32"]
-# Raspberry Pi chips. Only the description of the RP2040 so far.
-rp = ["dep:microsim-rp"]
+# Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
+rp = ["arm", "dep:microsim-rp"]
 devices = ["dep:microsim-devices"]
 logic = ["dep:microsim-logic"]
 

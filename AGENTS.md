@@ -86,6 +86,9 @@ the model. Read what it says from the extract, never from memory.
   ```sh
   cargo test --workspace --no-fail-fast -- --include-ignored
   ```
+- The tests that run the RP2040's boot ROM are `#[ignore]`d too. The ROM's
+  image is not in the repository, as parts of it may only be used on an
+  RP2040. They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
 
 ## Checks
 

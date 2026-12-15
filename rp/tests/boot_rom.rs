@@ -1,0 +1,29 @@
+//! The RP2040 running its real boot ROM.
+//!
+//! The ROM's image is not part of Microsim, so these tests are ignored by
+//! default. They need `RP2040_BOOTROM` to name a 16 kB image of the ROM of
+//! a B2 chip, such as Raspberry Pi's `b2.bin`, and then run with
+//! `cargo test --workspace --no-fail-fast -- --include-ignored`.
+
+use microsim_core::Fault;
+use microsim_rp::rp2040;
+
+fn boot_rom() -> Vec<u8> {
+    let path = std::env::var_os("RP2040_BOOTROM")
+        .expect("RP2040_BOOTROM names an image of the RP2040's boot ROM");
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// How far the boot ROM gets: to the first register that has no model.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the boot sequence
+/// begins by checking which processor it runs on, from the SIO's CPUID.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn the_boot_rom_runs_until_it_asks_which_processor_it_is_on() {
+    let mut chip = rp2040::standalone(&boot_rom()).unwrap();
+    assert_eq!(
+        chip.run(1_000_000),
+        Err(Fault::NoModel { peripheral: "SIO".into(), register: Some("CPUID".into()), offset: 0 })
+    );
+}

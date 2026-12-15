@@ -1,10 +1,37 @@
-//! The RP2040, from its description files in `chips/rp2040`.
+//! The RP2040, built from its description files in `chips/rp2040`.
 //!
 //! The files cite their source, the RP2040 datasheet. Most of them are a
 //! draft from Raspberry Pi's SVD that nobody has compared with the
 //! datasheet yet: [`Chip::unchecked`] lists what is.
+//!
+//! # The boot ROM
+//!
+//! The chip starts in its boot ROM, which finds the firmware in the flash
+//! chip on the board. The ROM's image is not part of Microsim, as parts
+//! of it may only be used on an RP2040. Whoever builds the chip supplies
+//! it: 16 kB, as read from address 0 of a chip, or built from Raspberry
+//! Pi's `pico-bootrom-rp2040`.
+//!
+//! # What is modelled
+//!
+//! The core and the memories. Every peripheral is on the bus without a
+//! model: touching one stops the run with a fault that names the
+//! register, at its plain address or at one of the aliases for atomic
+//! access of the datasheet's section 2.1.2.
+//!
+//! SysTick has no reference clock here, so it counts the core clock
+//! whatever its CLKSOURCE says. On the chip the reference is a 1 µs tick
+//! from the watchdog (section 2.4.5.1.1).
 
-use microsim_chipdesc::{Chip, Error};
+use microsim_arm::Config;
+use microsim_arm::mcu::{Builder, Mcu, Standalone};
+use microsim_chipdesc::{Chip, Core, Peripheral as Described};
+use microsim_core::Fault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::sim::{Id, Sim};
+use microsim_loader::Segment;
+
+use crate::{Error, error};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");
@@ -45,14 +72,132 @@ const KINDS: &[(&str, &str)] = &[
 const CHIP: &str = include_str!("../chips/rp2040/rp2040.toml");
 
 /// The RP2040, as its description files give it.
-pub fn rp2040() -> Result<Chip, Error> {
-    microsim_chipdesc::load(FAMILY, KINDS, CHIP)
+pub fn description() -> Result<Chip, Error> {
+    Ok(microsim_chipdesc::load(FAMILY, KINDS, CHIP)?)
+}
+
+/// The address space each peripheral's registers have (section 2.1.2):
+/// "Each peripheral register block is allocated 4 kB of address space".
+const BLOCK: u32 = 0x1000;
+
+/// Whether a kind of peripheral has the aliases for atomic access
+/// (section 2.1.2): its block again at 0x1000, 0x2000 and 0x3000, where a
+/// write is an XOR, a bitmask set and a bitmask clear. All have them but
+/// the SIO, which "does not support atomic accesses at the bus level".
+fn has_atomic_aliases(kind: &str) -> bool {
+    kind != "sio"
+}
+
+/// Add an RP2040 to a simulation, with `rom` as its boot ROM.
+pub fn add_to(sim: &mut Sim, rom: &[u8]) -> Result<Id<Mcu>, Error> {
+    let (builder, rom) = describe(rom)?;
+    let id = builder.add_to(sim);
+    sim.get_mut(id).load(&[rom]).expect("the image is the size of the ROM");
+    Ok(id)
+}
+
+/// An RP2040 in a simulation of its own, with `rom` as its boot ROM.
+pub fn standalone(rom: &[u8]) -> Result<Standalone, Error> {
+    let (builder, rom) = describe(rom)?;
+    let mut chip = Standalone::new(builder);
+    chip.load(&[rom]).expect("the image is the size of the ROM");
+    Ok(chip)
+}
+
+/// The chip, and its boot ROM's image as what to load into it.
+fn describe(rom: &[u8]) -> Result<(Builder, Segment), Error> {
+    let chip = description()?;
+    let Core::Arm(core) = &chip.core else {
+        return error(format!("{} does not have an Arm core", chip.name));
+    };
+    let memory = |name: &str| -> Result<(u32, u32), Error> {
+        match chip.memories.iter().find(|memory| memory.name == name) {
+            Some(memory) => match memory.size {
+                Some(size) => Ok((memory.start, size)),
+                None => error(format!("{} gives no size for its {name}", chip.name)),
+            },
+            None => error(format!("{} has no memory {name}", chip.name)),
+        }
+    };
+    let (rom_start, rom_size) = memory("rom")?;
+    let (sram_start, sram_size) = memory("sram")?;
+    if rom.len() != rom_size as usize {
+        return error(format!(
+            "the boot ROM's image has {} bytes, and the ROM {rom_size}",
+            rom.len()
+        ));
+    }
+    let config = Config {
+        multiply_cycles: core.multiply_cycles,
+        irq_count: core.interrupts,
+        priority_bits: core.priority_bits,
+        vtor: core.vtor,
+        cpuid: core.cpuid,
+        systick_divider: core.systick.map(|systick| systick.divider),
+        systick_calib: core.systick.map_or(0, |systick| systick.calibration),
+        stop_on_hard_fault: false,
+    };
+    let mut builder = Builder::new(config, core.reset_hz);
+    builder.rom("rom", rom_start, rom_size).memory("sram", sram_start, sram_size, true, 0);
+    for peripheral in &chip.peripherals {
+        let Some(base) = peripheral.base else {
+            return error(format!("{} has no block of registers", peripheral.name));
+        };
+        let blocks = if has_atomic_aliases(&peripheral.kind) { 4 } else { 1 };
+        let last = base + blocks * BLOCK - 1;
+        builder.peripheral(&peripheral.name, base, last, Unmodelled::new(peripheral, base));
+    }
+    Ok((builder, Segment { addr: rom_start, data: rom.to_vec() }))
+}
+
+/// A peripheral without a model: touching it stops the run, naming the
+/// register.
+struct Unmodelled {
+    name: String,
+    base: u32,
+    /// The offset, size in bytes and name of each register.
+    registers: Vec<(u32, u32, String)>,
+}
+
+impl Unmodelled {
+    fn new(peripheral: &Described, base: u32) -> Self {
+        let registers = peripheral
+            .registers
+            .iter()
+            .map(|register| (register.address - base, register.size / 8, register.name.clone()))
+            .collect();
+        Unmodelled { name: peripheral.name.clone(), base, registers }
+    }
+
+    /// The fault for an access at `address`. At an alias for atomic access
+    /// it names the register the alias is of.
+    fn fault(&self, address: u32) -> Fault {
+        let offset = address - self.base;
+        let register = self
+            .registers
+            .iter()
+            .find(|(start, size, _)| (*start..start + size).contains(&(offset % BLOCK)))
+            .map(|(_, _, name)| name.clone());
+        Fault::NoModel { peripheral: self.name.clone(), register, offset }
+    }
+}
+
+impl MemoryMapped for Unmodelled {
+    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(self.fault(address))
+    }
+
+    fn write(&mut self, address: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(self.fault(address))
+    }
+}
+
+impl Peripheral for Unmodelled {
+    fn poll(&mut self, _: &mut BusCx) {}
 }
 
 #[cfg(test)]
 mod tests {
-    use microsim_chipdesc::Core;
-
     use super::*;
 
     /// The interrupts of a peripheral, by number.
@@ -66,7 +211,7 @@ mod tests {
     /// on-chip SRAM", "mapped to system addresses starting at 0x20000000".
     #[test]
     fn the_rom_is_16_kb_at_zero_and_the_sram_264_kb_at_0x2000_0000() {
-        let chip = rp2040().unwrap();
+        let chip = description().unwrap();
         let memory = |name: &str| {
             let memory = chip.memories.iter().find(|memory| memory.name == name).unwrap();
             (memory.start, memory.size, memory.checked)
@@ -81,7 +226,7 @@ mod tests {
     /// cycle)" and "Vector Table Offset Register (VTOR)".
     #[test]
     fn the_core_is_a_cortex_m0_plus_with_26_interrupts_and_a_fast_multiplier() {
-        let Core::Arm(core) = rp2040().unwrap().core else { panic!("not an ARM core") };
+        let Core::Arm(core) = description().unwrap().core else { panic!("not an ARM core") };
         assert_eq!(core.cpuid, 0x41 << 24 | 0xC << 16 | 0xC60 << 4 | 1);
         assert_eq!(core.interrupts, 26);
         assert_eq!(core.multiply_cycles, 1);
@@ -92,7 +237,7 @@ mod tests {
     /// address of each peripheral.
     #[test]
     fn the_peripherals_are_at_the_bases_of_the_address_map() {
-        let chip = rp2040().unwrap();
+        let chip = description().unwrap();
         let bases = [
             ("XIP_CTRL", 0x1400_0000),
             ("XIP_SSI", 0x1800_0000),
@@ -139,7 +284,7 @@ mod tests {
     /// interrupts its source.
     #[test]
     fn each_interrupt_belongs_to_the_peripheral_of_the_interrupt_table() {
-        let chip = rp2040().unwrap();
+        let chip = description().unwrap();
         let sources = [
             ("TIMER", vec![0, 1, 2, 3]),
             ("PWM", vec![4]),
@@ -169,11 +314,111 @@ mod tests {
         assert_eq!(connected, 26);
     }
 
+    /// A boot ROM image with a vector table and nothing else: the stack at
+    /// the top of the SRAM and the reset vector at 0x100.
+    fn rom() -> Vec<u8> {
+        let mut rom = vec![0; 0x4000];
+        rom[..4].copy_from_slice(&0x2004_2000u32.to_le_bytes());
+        rom[4..8].copy_from_slice(&0x0000_0101u32.to_le_bytes());
+        rom
+    }
+
+    fn no_model(peripheral: &str, register: Option<&str>, offset: u32) -> Fault {
+        let register = register.map(str::to_owned);
+        Fault::NoModel { peripheral: peripheral.to_owned(), register, offset }
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the processors
+    /// start in the boot ROM, whose vector table is at address 0.
+    #[test]
+    fn the_core_starts_at_the_reset_vector_of_the_boot_rom() {
+        let chip = standalone(&rom()).unwrap();
+        assert_eq!(chip.cpu.pc, 0x100);
+    }
+
+    /// The ROM is 16 kB (section 2.6.1), and so is its image.
+    #[test]
+    fn a_boot_rom_image_of_another_size_is_refused() {
+        let Err(error) = standalone(&[0; 0x3FFF]) else { panic!("the image is too short") };
+        assert_eq!(error.message, "the boot ROM's image has 16383 bytes, and the ROM 16384");
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.6.1: "Attempting to
+    /// write to the ROM has no effect (no bus fault is generated)."
+    #[test]
+    fn a_write_to_the_rom_has_no_effect() {
+        let mut chip = standalone(&rom()).unwrap();
+        assert_eq!(chip.write(0, Size::Word, 0), Ok(()));
+        assert_eq!(chip.read(0, Size::Word), Ok(0x2004_2000));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.6.2: 264 kB of SRAM
+    /// that "software may treat" "as a single 264 kB memory region",
+    /// starting at 0x20000000.
+    #[test]
+    fn the_sram_is_one_region_of_264_kb() {
+        let mut chip = standalone(&rom()).unwrap();
+        for address in [0x2000_0000, 0x2004_0000, 0x2004_1FFC] {
+            assert_eq!(chip.write(address, Size::Word, address), Ok(()));
+            assert_eq!(chip.read(address, Size::Word), Ok(address));
+        }
+        assert_eq!(
+            chip.read(0x2004_2000, Size::Word),
+            Err(Fault::BadDataAddress { addr: 0x2004_2000 })
+        );
+    }
+
+    #[test]
+    fn touching_a_peripheral_stops_the_run_and_names_the_register() {
+        let mut chip = standalone(&rom()).unwrap();
+        assert_eq!(chip.read(0xD000_0000, Size::Word), Err(no_model("SIO", Some("CPUID"), 0)));
+        assert_eq!(
+            chip.write(0x4000_C008, Size::Word, 0),
+            Err(no_model("RESETS", Some("RESET_DONE"), 8))
+        );
+        assert_eq!(
+            chip.read(0x4000_C008, Size::Word).unwrap_err().to_string(),
+            "RESETS.RESET_DONE is not modelled yet"
+        );
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: "Each peripheral
+    /// register block is allocated 4 kB of address space", and has
+    /// aliases at 0x1000, 0x2000 and 0x3000 for an atomic XOR, bitmask set
+    /// and bitmask clear on write.
+    #[test]
+    fn a_peripherals_block_is_4_kb_with_three_aliases_for_atomic_access() {
+        let mut chip = standalone(&rom()).unwrap();
+        assert_eq!(chip.read(0x4000_CFFC, Size::Word), Err(no_model("RESETS", None, 0xFFC)));
+        for alias in [0x1000, 0x2000, 0x3000] {
+            assert_eq!(
+                chip.write(0x4000_C000 + alias, Size::Word, 1),
+                Err(no_model("RESETS", Some("RESET"), alias))
+            );
+            assert_eq!(
+                chip.write(0x1800_0008 + alias, Size::Word, 1),
+                Err(no_model("XIP_SSI", Some("SSIENR"), alias + 8))
+            );
+        }
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: the SIO "does not
+    /// support atomic accesses at the bus level".
+    #[test]
+    fn the_sio_has_no_aliases_for_atomic_access() {
+        let mut chip = standalone(&rom()).unwrap();
+        assert_eq!(chip.read(0xD000_0FFC, Size::Word), Err(no_model("SIO", None, 0xFFC)));
+        assert_eq!(
+            chip.write(0xD000_1000, Size::Word, 1),
+            Err(Fault::BadDataAddress { addr: 0xD000_1000 })
+        );
+    }
+
     /// The registers are a draft from the SVD. No model may use one until
     /// it is checked against the datasheet.
     #[test]
     fn no_peripheral_is_checked_yet() {
-        let chip = rp2040().unwrap();
+        let chip = description().unwrap();
         assert!(chip.peripherals.iter().all(|peripheral| !peripheral.checked));
     }
 }

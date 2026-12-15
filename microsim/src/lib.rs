@@ -14,7 +14,7 @@
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
 //! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
-//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040's description  |
+//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `logic`   | `logic`     | digital logic parts, such as the 74HC595      |
 //!
