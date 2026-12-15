@@ -10,6 +10,7 @@ members = [
   "arm",
   "stm32",
   "svd",
+  "chipdesc",
   "devices",
   "examples/game-of-life",
   "logic",
@@ -36,6 +37,8 @@ microsim-arm = { path = "arm" }
 microsim-stm32 = { path = "stm32" }
 microsim-logic = { path = "logic" }
 roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
 
 [profile.test]
 opt-level = 1

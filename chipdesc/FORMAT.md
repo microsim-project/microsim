@@ -1,0 +1,185 @@
+Reading Microsim's chip descriptions: TOML files that describe a chip from its
+datasheet and reference manual.
+
+A chip is described by three kinds of file:
+
+- A **family file**, `family.toml`, gives the rules that hold for every chip
+  of a family.
+- A **kind file** describes one kind of peripheral, such as the USART of the
+  STM32C0 series: its interrupts, its signals and its registers. Every chip of
+  the family that has the kind shares the file. The file's name, without
+  `.toml`, is the kind's name.
+- A **chip file** describes one chip: its core, its memories, its parts, which
+  peripheral of which kind sits where, and its pads and packages.
+
+[`load`] reads the three and resolves them into a [`Chip`], a plain
+description with nothing of a simulation in it. It checks that they fit
+together, and refuses any key it does not know, so that nothing in a file is
+silently ignored.
+
+The examples below show the syntax. Their values are excerpts, not a whole
+chip: the real files are with the crates that model each family.
+
+# Checked entries
+
+A file cites its sources in comments, by document, revision and section, such
+as `# RM0490 rev 6 section 8.5.1`. An entry that someone has compared with the
+source it cites says `checked = true`. An entry without it is unchecked, such
+as one extracted from a vendor's file and not yet compared with the manual.
+[`Chip::unchecked`] lists what is unchecked, and the models use only checked
+entries.
+
+A register is checked if both its entry in the kind file and its
+peripheral's entry in the chip file are, as its address comes from the chip.
+
+# Numbers
+
+Numbers are TOML integers, such as `0x4000_4400`. A reset value is an integer,
+or a string in the manual's own notation, in hexadecimal with `X` for each
+digit the reset leaves undefined: `"0x0000_XXXX"`. It has one digit for each
+four bits of its register. A model has to supply undefined bits, such as an
+input register's from the pins.
+
+# Names
+
+A kind's register names may hold `{n}`, which becomes the peripheral's
+number, as the AVR datasheets write `UCSRnA` for `UCSR0A`. A kind's signal
+names may hold `{i}`, which stands for any number, such as `PCINT{i}` for
+`PCINT0` to `PCINT23`.
+
+# The family file
+
+```toml
+# The STM32C0 series. RM0490 rev 6.
+
+# The address spaces. Peripheral registers are in the one named here.
+spaces = ["main"]
+registers_in = "main"
+
+# The default size of a register in bits, and the widths of the accesses a
+# register takes, also in bits.
+register_size = 32
+widths = [8, 16, 32]
+
+# Subtracted from an interrupt's number as the files write it, which is as the
+# manual counts them: 0 for the position in an STM32's vector table, 1 for an
+# AVR's VectorNo, where RESET is 1.
+interrupt_base = 0
+
+# The peripheral a pad belongs to, where {port} is the pad's letter: PA3 is
+# bit 3 of GPIOA.
+port = "GPIO{port}"
+
+# Optional: the names of a wide register's bytes, as in UBRR0L and UBRR0H for
+# the AVR's UBRR0. Without it, a register keeps one name.
+byte_names = ["L", "H"]
+```
+
+# A kind file
+
+```toml
+# The USART of the STM32C0 series. RM0490 rev 6 chapter 26.
+
+# Optional: the variants of the kind. A peripheral of a kind with variants
+# names one.
+variants = ["full", "basic"]
+
+# Optional: the access widths of every register of the kind, in place of the
+# family's.
+widths = [32]
+
+# The names of its interrupts, which a chip numbers.
+interrupts = ["global"]
+
+# Its signals and their directions: "in" to the peripheral, "out" from it, or
+# "inout".
+signals = { TX = "out", RX = "in" }
+
+# Its registers. Each one has an offset from the peripheral's base, or, where
+# the kind's registers are not in one block, none, and the chip places it.
+# size, widths and variants are optional: size and widths default to the
+# family's and the kind's, and a register without variants is in all of them.
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+ISR = { offset = 0x1C, reset = "0x0X80_00C0" }
+PRESC = { offset = 0x2C, reset = 0x0000_0000, variants = ["full"] }
+LCKR = { offset = 0x1C, reset = 0x0000_0000, widths = [32], checked = true }
+"UBRR{n}" = { offset = 4, size = 16, reset = 0x0000, checked = true }
+```
+
+# A chip file
+
+```toml
+# The STM32C031x4/x6. DS13867 rev 4, RM0490 rev 6.
+
+name = "STM32C031"
+
+# Optional: signals that belong to no peripheral, which pads may carry.
+signals = ["EVENTOUT"]
+
+# The core: [core.arm] or [core.avr].
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 32
+vtor = true
+multiply_cycles = 1
+systick = { divider = 8, calibration = 1000 }
+reset_hz = 12_000_000
+
+# For an AVR:
+# [core.avr]
+# instruction_set = "AVRe+"
+
+# The memories. The space may be left out where the family has only one. A
+# memory without a size has it from each part.
+[memory]
+flash = { start = 0x0800_0000 }
+sram = { start = 0x2000_0000, size = 0x3000 }
+
+# The parts that are sold: their package and the memory sizes that differ.
+[part]
+STM32C031F6 = { package = "TSSOP20", memory = { flash = 0x8000 }, checked = true }
+
+# The peripherals. variant names one of the kind's variants. n is the number
+# that takes the place of {n} in the kind's register names. base is where
+# registers with an offset start, and size, if given, is the block they must
+# fit in. at places the registers the kind leaves unplaced, by their names.
+# interrupts numbers each of the kind's interrupts. gate is the clock enable
+# bit: on when set, or when clear if off_when = 1, and off after reset unless
+# reset = true. reset gives the reset values that differ from the kind's.
+[peripheral.USART2]
+kind = "usart"
+variant = "basic"
+base = 0x4000_4400
+size = 0x400
+interrupts = { global = 28 }
+gate = { register = "RCC.APBENR1", bit = 17 }
+checked = true
+
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x5000_0000
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 0 }
+reset = { MODER = 0xEBFF_FFFF }
+checked = true
+
+# Registers that several peripherals use, such as the AVR's GTCCR.
+[shared]
+GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
+
+# What each pad carries besides its port: for an STM32, by alternate function
+# number, and for an AVR, as a list. A function is PERIPHERAL.SIGNAL, or a
+# signal of the chip's own list. Where the manual gives one function two
+# names, the number has a list.
+[pad]
+PA2 = { af = { 0 = ["SPI1.MOSI", "I2S1.SD"], 1 = "USART2.TX" }, checked = true }
+PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
+
+# The packages: which pads each pin carries. Pins that carry no pad, such as
+# supplies, are left out.
+[package.TSSOP20]
+pins = { 2 = "PC14", 3 = "PC15", 4 = ["PB7", "PB8"] }
+checked = true
+```

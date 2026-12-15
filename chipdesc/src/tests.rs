@@ -1,0 +1,731 @@
+//! The loader on two small samples written to the format: one like an
+//! STM32, one like an AVR. Their values are made up to exercise the format.
+
+use super::*;
+
+const ARM_FAMILY: &str = r#"
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+widths = [8, 16, 32]
+interrupt_base = 0
+port = "GPIO{port}"
+"#;
+
+const USART: &str = r#"
+variants = ["full", "basic"]
+widths = [32]
+interrupts = ["global"]
+signals = { TX = "out", RX = "in", CK = "inout" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+ISR = { offset = 0x1C, reset = "0x0X80_00C0" }
+PRESC = { offset = 0x2C, reset = 0x0000_0000, variants = ["full"], checked = true }
+"#;
+
+const GPIO: &str = r#"
+[register]
+MODER = { offset = 0x00, reset = 0xFFFF_FFFF, checked = true }
+IDR = { offset = 0x10, reset = "0x0000_XXXX", checked = true }
+LCKR = { offset = 0x1C, reset = 0, widths = [32], checked = true }
+"#;
+
+const RCC: &str = r#"
+interrupts = ["global"]
+
+[register]
+IOPENR = { offset = 0x34, reset = 0, checked = true }
+APBENR1 = { offset = 0x3C, reset = 0, checked = true }
+APBENR2 = { offset = 0x40, reset = 0, checked = true }
+"#;
+
+const ARM_CHIP: &str = r#"
+name = "SAMPLE32"
+signals = ["EVENTOUT"]
+
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 32
+vtor = true
+multiply_cycles = 1
+systick = { divider = 8, calibration = 1000 }
+reset_hz = 12_000_000
+checked = true
+
+[memory]
+flash = { start = 0x0800_0000, checked = true }
+sram = { space = "main", start = 0x2000_0000, size = 0x3000, checked = true }
+
+[part]
+SAMPLE32F4 = { package = "TSSOP20", memory = { flash = 0x4000 }, checked = true }
+SAMPLE32F6 = { package = "TSSOP20", memory = { flash = 0x8000 } }
+
+[peripheral.RCC]
+kind = "rcc"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart"
+variant = "full"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 27 }
+gate = { register = "RCC.APBENR2", bit = 14 }
+checked = true
+
+[peripheral.USART2]
+kind = "usart"
+variant = "basic"
+base = 0x4000_4400
+size = 0x400
+interrupts = { global = 28 }
+gate = { register = "RCC.APBENR1", bit = 17 }
+checked = true
+
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x5000_0000
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 0 }
+reset = { MODER = 0xEBFF_FFFF }
+checked = true
+
+[peripheral.GPIOB]
+kind = "gpio"
+base = 0x5000_0400
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 1 }
+
+[pad]
+PA2 = { af = { 0 = ["USART1.CK", "EVENTOUT"], 1 = "USART2.TX" }, checked = true }
+PB7 = { af = { 0 = "USART1.RX" } }
+
+[package.TSSOP20]
+pins = { 1 = ["PB7", "PA2"], 3 = "PA2" }
+checked = true
+"#;
+
+const AVR_FAMILY: &str = r#"
+spaces = ["program", "data", "eeprom"]
+registers_in = "data"
+register_size = 8
+widths = [8]
+interrupt_base = 1
+port = "PORT{port}"
+byte_names = ["L", "H"]
+"#;
+
+const AVR_USART: &str = r#"
+interrupts = ["RX", "UDRE", "TX"]
+signals = { TXD = "out", RXD = "in", XCK = "inout" }
+
+[register]
+"UCSR{n}A" = { offset = 0, reset = 0x20, checked = true }
+"UBRR{n}" = { offset = 4, size = 16, reset = 0x0000, checked = true }
+"UDR{n}" = { offset = 6, reset = 0x00, checked = true }
+"#;
+
+const TC8: &str = r#"
+interrupts = ["COMPA", "OVF"]
+signals = { OCA = "out", T = "in" }
+
+[register]
+"TCCR{n}A" = { reset = 0x00, checked = true }
+"TIFR{n}" = { reset = 0x00, checked = true }
+"#;
+
+const CPU: &str = r#"
+[register]
+PRR = { offset = 0, reset = 0x00, checked = true }
+"#;
+
+const PORT: &str = r#"
+[register]
+"PIN{n}" = { offset = 0, reset = "0xXX", checked = true }
+"DDR{n}" = { offset = 1, reset = 0x00, checked = true }
+"#;
+
+const EXINT: &str = r#"
+signals = { "PCINT{i}" = "in", "INT{i}" = "in" }
+
+[register]
+PCICR = { offset = 0, reset = 0x00, checked = true }
+"#;
+
+const AVR_CHIP: &str = r#"
+name = "SAMPLE8"
+
+[core.avr]
+instruction_set = "AVRe+"
+
+[memory]
+flash = { space = "program", start = 0, size = 0x8000 }
+sram = { space = "data", start = 0x100, size = 0x800 }
+
+[peripheral.USART0]
+kind = "usart"
+n = 0
+base = 0xC0
+interrupts = { RX = 19, UDRE = 20, TX = 21 }
+gate = { register = "CPU.PRR", bit = 1, off_when = 1 }
+checked = true
+
+[peripheral.TC0]
+kind = "tc8"
+n = 0
+at = { TCCR0A = 0x44, TIFR0 = 0x35 }
+interrupts = { COMPA = 15, OVF = 17 }
+gate = { register = "CPU.PRR", bit = 5, off_when = 1 }
+checked = true
+
+[peripheral.TC2]
+kind = "tc8"
+n = 2
+at = { TCCR2A = 0xB0, TIFR2 = 0x37 }
+interrupts = { COMPA = 8, OVF = 10 }
+checked = true
+
+[peripheral.CPU]
+kind = "cpu"
+base = 0x64
+checked = true
+
+[peripheral.PORTD]
+kind = "port"
+n = 0
+base = 0x29
+checked = true
+
+[peripheral.EXINT]
+kind = "exint"
+base = 0x68
+checked = true
+
+[shared]
+GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC2"], checked = true }
+
+[pad]
+PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
+PD6 = { functions = ["TC0.OCA", "EXINT.PCINT22"], checked = true }
+"#;
+
+fn arm_kinds() -> Vec<(&'static str, &'static str)> {
+    vec![("usart", USART), ("gpio", GPIO), ("rcc", RCC)]
+}
+
+fn avr_kinds() -> Vec<(&'static str, &'static str)> {
+    vec![("usart", AVR_USART), ("tc8", TC8), ("cpu", CPU), ("port", PORT), ("exint", EXINT)]
+}
+
+fn arm() -> Chip {
+    load(ARM_FAMILY, &arm_kinds(), ARM_CHIP).unwrap()
+}
+
+fn avr() -> Chip {
+    load(AVR_FAMILY, &avr_kinds(), AVR_CHIP).unwrap()
+}
+
+/// `text` with `old`, which it has exactly once, replaced by `new`.
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old:?} is not in the sample once");
+    text.replacen(old, new, 1)
+}
+
+/// The message of the error that loading the Arm sample gives, with `old` in
+/// its chip file replaced by `new`.
+fn arm_error(old: &str, new: &str) -> String {
+    let error = load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, old, new)).unwrap_err();
+    assert_eq!(error.file, "the chip file");
+    error.message
+}
+
+/// As [`arm_error`], for the AVR sample.
+fn avr_error(old: &str, new: &str) -> String {
+    let error = load(AVR_FAMILY, &avr_kinds(), &with(AVR_CHIP, old, new)).unwrap_err();
+    assert_eq!(error.file, "the chip file");
+    error.message
+}
+
+fn register<'a>(chip: &'a Chip, peripheral: &str, name: &str) -> &'a Register {
+    let peripheral = chip.peripheral(peripheral).unwrap();
+    peripheral.registers.iter().find(|register| register.name == name).unwrap()
+}
+
+#[test]
+fn the_core_is_as_the_chip_file_gives_it() {
+    let Core::Arm(core) = arm().core else { panic!("not an Arm core") };
+    assert_eq!(core.cpuid, 0x410C_C601);
+    assert_eq!((core.priority_bits, core.interrupts, core.vtor), (2, 32, true));
+    assert_eq!(core.systick, Some(Systick { divider: 8, calibration: 1000 }));
+    assert_eq!(core.reset_hz, 12_000_000);
+    let Core::Avr(core) = avr().core else { panic!("not an AVR core") };
+    assert_eq!(core.instruction_set, "AVRe+");
+}
+
+#[test]
+fn a_memory_is_in_the_only_space_unless_it_names_another() {
+    let chip = arm();
+    assert!(chip.memories.iter().all(|memory| memory.space == "main"));
+    let chip = avr();
+    let flash = chip.memories.iter().find(|memory| memory.name == "flash").unwrap();
+    assert_eq!((flash.space.as_str(), flash.size), ("program", Some(0x8000)));
+}
+
+#[test]
+fn a_memory_without_a_size_has_it_from_each_part() {
+    let chip = arm();
+    let flash = chip.memories.iter().find(|memory| memory.name == "flash").unwrap();
+    assert_eq!(flash.size, None);
+    let part = chip.parts.iter().find(|part| part.name == "SAMPLE32F6").unwrap();
+    assert_eq!(part.memory["flash"], 0x8000);
+    assert_eq!(part.package, "TSSOP20");
+}
+
+#[test]
+fn a_memory_without_a_size_needs_it_from_every_part() {
+    let message = arm_error(r#"memory = { flash = 0x8000 } }"#, r#"memory = {} }"#);
+    assert!(message.contains("memory flash has no size"), "{message}");
+}
+
+#[test]
+fn registers_with_an_offset_are_at_the_base_and_offset() {
+    let chip = arm();
+    assert_eq!(register(&chip, "USART2", "ISR").address, 0x4000_441C);
+    assert_eq!(register(&chip, "GPIOA", "MODER").address, 0x5000_0000);
+    let registers: Vec<_> =
+        chip.peripheral("USART1").unwrap().registers.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(registers, ["CR1", "ISR", "PRESC"]);
+}
+
+#[test]
+fn a_register_outside_its_variant_is_left_out() {
+    let chip = arm();
+    let names: Vec<_> =
+        chip.peripheral("USART2").unwrap().registers.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(names, ["CR1", "ISR"]);
+}
+
+#[test]
+fn a_reset_value_may_leave_digits_undefined() {
+    let chip = arm();
+    assert_eq!(
+        register(&chip, "USART2", "ISR").reset,
+        Reset { value: 0x0080_00C0, defined: 0xF0FF_FFFF }
+    );
+    assert_eq!(register(&chip, "GPIOB", "IDR").reset, Reset { value: 0, defined: 0xFFFF_0000 });
+    assert_eq!(register(&chip, "GPIOB", "MODER").reset, Reset { value: !0, defined: !0 });
+}
+
+#[test]
+fn a_peripheral_can_change_its_kinds_reset_values() {
+    let chip = arm();
+    assert_eq!(register(&chip, "GPIOA", "MODER").reset.value, 0xEBFF_FFFF);
+    assert_eq!(register(&chip, "GPIOB", "MODER").reset.value, 0xFFFF_FFFF);
+}
+
+#[test]
+fn access_widths_come_from_the_register_the_kind_or_the_family() {
+    let chip = arm();
+    assert_eq!(register(&chip, "GPIOA", "LCKR").widths, [32]);
+    assert_eq!(register(&chip, "GPIOA", "MODER").widths, [8, 16, 32]);
+    assert_eq!(register(&chip, "USART1", "CR1").widths, [32]);
+}
+
+#[test]
+fn interrupts_are_numbered_from_0() {
+    let chip = arm();
+    let usart = chip.peripheral("USART2").unwrap();
+    assert_eq!(usart.interrupts, [Interrupt { name: "global".into(), number: 28 }]);
+    // The AVR family writes VectorNo, which counts RESET as 1.
+    let chip = avr();
+    let numbers: Vec<_> =
+        chip.peripheral("USART0").unwrap().interrupts.iter().map(|i| i.number).collect();
+    assert_eq!(numbers, [18, 19, 20]);
+}
+
+#[test]
+fn gates_name_their_register_and_polarity() {
+    let chip = arm();
+    let gate = chip.peripheral("USART2").unwrap().gate.clone().unwrap();
+    assert_eq!(
+        gate,
+        Gate {
+            peripheral: "RCC".into(),
+            register: "APBENR1".into(),
+            bit: 17,
+            on_when_set: true,
+            on_at_reset: false,
+        }
+    );
+    let chip = avr();
+    let gate = chip.peripheral("TC0").unwrap().gate.clone().unwrap();
+    assert!(!gate.on_when_set);
+    assert_eq!((gate.register.as_str(), gate.bit), ("PRR", 5));
+}
+
+#[test]
+fn n_takes_its_place_in_register_names() {
+    let chip = avr();
+    assert_eq!(register(&chip, "USART0", "UCSR0A").address, 0xC0);
+    assert_eq!(register(&chip, "TC2", "TCCR2A").address, 0xB0);
+}
+
+#[test]
+fn the_chip_places_registers_without_an_offset() {
+    let chip = avr();
+    let names: Vec<_> =
+        chip.peripheral("TC0").unwrap().registers.iter().map(|r| r.address).collect();
+    assert_eq!(names, [0x35, 0x44]);
+}
+
+#[test]
+fn a_wide_register_has_its_bytes_named_where_the_family_names_them() {
+    let chip = avr();
+    let ubrr = register(&chip, "USART0", "UBRR0");
+    assert_eq!((ubrr.address, ubrr.size), (0xC4, 16));
+    assert_eq!(ubrr.byte_names, ["UBRR0L", "UBRR0H"]);
+    assert!(register(&chip, "USART0", "UDR0").byte_names.is_empty());
+}
+
+#[test]
+fn a_shared_register_names_the_peripherals_that_use_it() {
+    let chip = avr();
+    let [gtccr] = &chip.shared[..] else { panic!("not one shared register") };
+    assert_eq!((gtccr.register.name.as_str(), gtccr.register.address), ("GTCCR", 0x43));
+    assert_eq!(gtccr.by, ["TC0", "TC2"]);
+}
+
+#[test]
+fn pads_carry_peripheral_signals_with_their_directions() {
+    let chip = arm();
+    let pad = chip.pad("PA2").unwrap();
+    assert_eq!((pad.port.as_str(), pad.bit), ("GPIOA", 2));
+    assert_eq!(
+        pad.functions,
+        [
+            Function {
+                af: Some(0),
+                peripheral: Some("USART1".into()),
+                signal: "CK".into(),
+                direction: Some(Direction::InOut),
+            },
+            Function { af: Some(0), peripheral: None, signal: "EVENTOUT".into(), direction: None },
+            Function {
+                af: Some(1),
+                peripheral: Some("USART2".into()),
+                signal: "TX".into(),
+                direction: Some(Direction::Out),
+            },
+        ]
+    );
+}
+
+#[test]
+fn avr_pads_list_their_functions_without_numbers() {
+    let chip = avr();
+    let pad = chip.pad("PD0").unwrap();
+    assert_eq!((pad.port.as_str(), pad.bit), ("PORTD", 0));
+    let functions: Vec<_> =
+        pad.functions.iter().map(|f| (f.af, f.signal.as_str(), f.direction)).collect();
+    assert_eq!(
+        functions,
+        [(None, "RXD", Some(Direction::In)), (None, "PCINT16", Some(Direction::In))]
+    );
+}
+
+#[test]
+fn a_package_maps_pins_to_one_pad_or_several() {
+    let chip = arm();
+    let package = &chip.packages[0];
+    assert_eq!(package.name, "TSSOP20");
+    assert_eq!(
+        package.pins,
+        [(1, vec!["PB7".to_owned(), "PA2".to_owned()]), (3, vec!["PA2".to_owned()])]
+    );
+}
+
+#[test]
+fn what_is_not_checked_is_listed() {
+    assert_eq!(
+        arm().unchecked(),
+        [
+            "part SAMPLE32F6",
+            "peripheral GPIOB",
+            "register USART1.ISR",
+            "register USART2.ISR",
+            "pad PB7",
+        ]
+    );
+    assert_eq!(avr().unchecked(), ["core", "memory flash", "memory sram"]);
+}
+
+#[test]
+fn a_register_is_checked_only_if_its_peripheral_is() {
+    let chip = arm();
+    assert!(register(&chip, "GPIOA", "MODER").checked);
+    assert!(!register(&chip, "GPIOB", "MODER").checked);
+}
+
+#[test]
+fn unknown_keys_are_refused_in_every_file() {
+    let error = load(&format!("{ARM_FAMILY}\nendian = \"little\""), &arm_kinds(), ARM_CHIP);
+    assert!(error.unwrap_err().message.contains("endian"));
+    let gpio = with(GPIO, "IDR = { offset", "IDR = { access = \"r\", offset");
+    let kinds = [("usart", USART), ("gpio", &gpio), ("rcc", RCC)];
+    let error = load(ARM_FAMILY, &kinds, ARM_CHIP).unwrap_err();
+    assert_eq!(error.file, "kind file gpio");
+    assert!(error.message.contains("access"), "{error}");
+    let message =
+        arm_error("kind = \"gpio\"\nbase = 0x5000_0000", "kind = \"gpio\"\nbsae = 0x5000_0000");
+    assert!(message.contains("bsae"), "{message}");
+}
+
+#[test]
+fn a_peripheral_of_a_kind_without_a_file_is_refused() {
+    let message = arm_error("kind = \"rcc\"", "kind = \"rcc2\"");
+    assert!(message.contains("rcc2, which has no kind file"), "{message}");
+}
+
+#[test]
+fn a_kind_given_twice_is_refused() {
+    let kinds = [("usart", USART), ("usart", USART), ("gpio", GPIO), ("rcc", RCC)];
+    assert_eq!(load(ARM_FAMILY, &kinds, ARM_CHIP).unwrap_err().message, "given twice");
+}
+
+#[test]
+fn a_peripheral_names_a_variant_exactly_where_its_kind_has_them() {
+    let message = arm_error("variant = \"basic\"\n", "");
+    assert!(message.contains("USART2 names none of its variants"), "{message}");
+    let message = arm_error("variant = \"basic\"", "variant = \"lite\"");
+    assert!(message.contains("not a variant"), "{message}");
+    let message = arm_error("kind = \"rcc\"", "kind = \"rcc\"\nvariant = \"full\"");
+    assert!(message.contains("its kind has no variants"), "{message}");
+}
+
+#[test]
+fn n_is_needed_exactly_where_names_hold_it() {
+    let message = avr_error("kind = \"usart\"\nn = 0\n", "kind = \"usart\"\n");
+    assert!(message.contains("USART0 has no n"), "{message}");
+    let message = avr_error("kind = \"cpu\"", "kind = \"cpu\"\nn = 1");
+    assert!(message.contains("CPU has an n"), "{message}");
+}
+
+#[test]
+fn every_register_without_an_offset_is_placed_and_only_those() {
+    let message = avr_error("at = { TCCR0A = 0x44, TIFR0 = 0x35 }", "at = { TCCR0A = 0x44 }");
+    assert!(message.contains("TC0 does not place TIFR0"), "{message}");
+    let message = avr_error(
+        "at = { TCCR0A = 0x44, TIFR0 = 0x35 }",
+        "at = { TCCR0A = 0x44, TIFR0 = 0x35, X = 1 }",
+    );
+    assert!(message.contains("TC0 places X"), "{message}");
+    let message = avr_error("base = 0xC0", "base = 0xC0\nat = { UDR0 = 0xC6 }");
+    assert!(message.contains("which has an offset"), "{message}");
+}
+
+#[test]
+fn a_reset_value_for_a_register_the_peripheral_lacks_is_refused() {
+    let message = arm_error("reset = { MODER = 0xEBFF_FFFF }", "reset = { MODR = 0xEBFF_FFFF }");
+    assert!(message.contains("GPIOA resets MODR"), "{message}");
+}
+
+#[test]
+fn a_reset_value_must_fit_its_register() {
+    let message = arm_error("reset = { MODER = 0xEBFF_FFFF }", "reset = { MODER = 0x1_EBFF_FFFF }");
+    assert!(message.contains("has over 32 bits"), "{message}");
+    let message =
+        arm_error("reset = { MODER = 0xEBFF_FFFF }", "reset = { MODER = \"0xEBFF_FFF\" }");
+    assert!(message.contains("8 hexadecimal digits"), "{message}");
+    let message =
+        arm_error("reset = { MODER = 0xEBFF_FFFF }", "reset = { MODER = \"0xEBFF_FFFx\" }");
+    assert!(message.contains("8 hexadecimal digits"), "{message}");
+}
+
+#[test]
+fn every_interrupt_of_the_kind_is_numbered_and_only_those() {
+    let message = arm_error("interrupts = { global = 28 }", "interrupts = {}");
+    assert!(message.contains("USART2 numbers the interrupts"), "{message}");
+    let message =
+        arm_error("interrupts = { global = 28 }", "interrupts = { global = 28, wake = 29 }");
+    assert!(message.contains("USART2 numbers the interrupts"), "{message}");
+}
+
+#[test]
+fn an_interrupt_beyond_the_cores_count_is_refused() {
+    let message = arm_error("interrupts = { global = 28 }", "interrupts = { global = 32 }");
+    assert!(message.contains("but the core has 32"), "{message}");
+}
+
+#[test]
+fn an_interrupt_before_the_familys_first_is_refused() {
+    let message =
+        avr_error("interrupts = { COMPA = 15, OVF = 17 }", "interrupts = { COMPA = 0, OVF = 17 }");
+    assert!(message.contains("TC0's COMPA has number 0"), "{message}");
+}
+
+#[test]
+fn a_gate_in_a_register_the_chip_lacks_is_refused() {
+    let message = arm_error("RCC.APBENR1", "RCC.APBENR3");
+    assert!(message.contains("RCC.APBENR3, which the chip does not have"), "{message}");
+    let message = arm_error("RCC.APBENR1", "APBENR1");
+    assert!(message.contains("is not P.R"), "{message}");
+    let message = arm_error("bit = 17", "bit = 32");
+    assert!(message.contains("gate is bit 32"), "{message}");
+}
+
+#[test]
+fn overlapping_registers_are_refused() {
+    let message = avr_error("at = { TCCR2A = 0xB0", "at = { TCCR2A = 0x44");
+    assert!(message.contains("TC0.TCCR0A and TC2.TCCR2A overlap"), "{message}");
+    let message = avr_error("GTCCR = { at = 0x43", "GTCCR = { at = 0x44");
+    assert!(message.contains("overlap"), "{message}");
+}
+
+#[test]
+fn overlapping_blocks_are_refused() {
+    let message = arm_error("base = 0x5000_0400", "base = 0x5000_0200");
+    assert!(message.contains("GPIOA's block and GPIOB's block overlap"), "{message}");
+}
+
+#[test]
+fn a_register_outside_its_block_is_refused() {
+    let message = arm_error("base = 0x4002_1000\nsize = 0x400", "base = 0x4002_1000\nsize = 0x40");
+    assert!(message.contains("RCC's APBENR2 is outside its block"), "{message}");
+}
+
+#[test]
+fn a_shared_register_is_used_by_two_peripherals_or_more() {
+    let message = avr_error("by = [\"TC0\", \"TC2\"]", "by = [\"TC0\", \"TC1\"]");
+    assert!(message.contains("used by TC1, not a peripheral"), "{message}");
+    let message = avr_error("by = [\"TC0\", \"TC2\"]", "by = [\"TC0\"]");
+    assert!(message.contains("by fewer than two"), "{message}");
+}
+
+#[test]
+fn a_pad_of_a_port_the_chip_lacks_is_refused() {
+    let message = arm_error("PB7 = {", "PC7 = {");
+    assert!(message.contains("PC7 belongs to GPIOC"), "{message}");
+    let message = arm_error("3 = \"PA2\"", "3 = \"PC2\"");
+    assert!(message.contains("PC2 belongs to GPIOC"), "{message}");
+    let message = arm_error("PB7 = {", "VDD = {");
+    assert!(message.contains("VDD is not P, a letter and a number"), "{message}");
+}
+
+#[test]
+fn a_pad_has_either_alternate_functions_or_a_list() {
+    let message = arm_error("PB7 = { af = { 0 = \"USART1.RX\" } }", "PB7 = {}");
+    assert!(message.contains("neither af nor functions"), "{message}");
+    let message = arm_error(
+        "PB7 = { af = { 0 = \"USART1.RX\" } }",
+        "PB7 = { af = { 0 = \"USART1.RX\" }, functions = [] }",
+    );
+    assert!(message.contains("or both"), "{message}");
+}
+
+#[test]
+fn an_alternate_function_number_is_at_most_15() {
+    let message = arm_error("0 = \"USART1.RX\"", "16 = \"USART1.RX\"");
+    assert!(message.contains("alternate function 16"), "{message}");
+}
+
+#[test]
+fn a_pad_carries_only_signals_of_peripherals_or_the_chip() {
+    let message = arm_error("\"USART1.RX\"", "\"USART3.RX\"");
+    assert!(message.contains("USART3.RX, of no peripheral"), "{message}");
+    let message = arm_error("\"USART1.RX\"", "\"USART1.RTS\"");
+    assert!(message.contains("not a signal of its kind"), "{message}");
+    let message = arm_error("\"USART1.RX\"", "\"MCO\"");
+    assert!(message.contains("MCO, not a signal of the chip"), "{message}");
+    let message = avr_error("EXINT.PCINT16", "EXINT.PCINT");
+    assert!(message.contains("not a signal of its kind"), "{message}");
+}
+
+#[test]
+fn a_part_comes_in_a_package_the_chip_has() {
+    let message =
+        arm_error("SAMPLE32F4 = { package = \"TSSOP20\"", "SAMPLE32F4 = { package = \"SO8\"");
+    assert!(message.contains("SO8, not a package"), "{message}");
+}
+
+#[test]
+fn a_family_with_impossible_rules_is_refused() {
+    let family = with(ARM_FAMILY, "registers_in = \"main\"", "registers_in = \"io\"");
+    let error = load(&family, &arm_kinds(), ARM_CHIP).unwrap_err();
+    assert_eq!(error.file, "the family file");
+    let family = with(ARM_FAMILY, "widths = [8, 16, 32]", "widths = [8, 16, 64]");
+    assert!(load(&family, &arm_kinds(), ARM_CHIP).is_err());
+    let family = with(ARM_FAMILY, "port = \"GPIO{port}\"", "port = \"GPIO\"");
+    assert!(load(&family, &arm_kinds(), ARM_CHIP).is_err());
+}
+
+#[test]
+fn a_register_cannot_take_accesses_wider_than_itself() {
+    let tc8 = with(TC8, "\"TIFR{n}\" = { reset", "\"TIFR{n}\" = { widths = [16], reset");
+    let kinds =
+        [("usart", AVR_USART), ("tc8", &tc8), ("cpu", CPU), ("port", PORT), ("exint", EXINT)];
+    let error = load(AVR_FAMILY, &kinds, AVR_CHIP).unwrap_err();
+    assert_eq!(error.file, "kind file tc8");
+    assert!(error.message.contains("cannot take 16-bit accesses"), "{error}");
+}
+
+#[test]
+fn a_register_past_4_gb_is_refused() {
+    // A block may end at 4 GB.
+    let chip = load(
+        ARM_FAMILY,
+        &arm_kinds(),
+        &with(ARM_CHIP, "base = 0x5000_0400\nsize = 0x400", "base = 0xFFFF_FC00\nsize = 0x400"),
+    );
+    assert!(chip.is_ok(), "{chip:?}");
+    let message = arm_error("base = 0x5000_0400\nsize = 0x400", "base = 0xFFFF_FE00\nsize = 0x400");
+    assert!(message.contains("GPIOB's block is past 4 GB"), "{message}");
+    let message = arm_error("base = 0x5000_0400\nsize = 0x400\n", "base = 0xFFFF_FFF0\n");
+    assert!(message.contains("GPIOB's IDR is past 4 GB"), "{message}");
+}
+
+#[test]
+fn a_memory_is_in_one_of_the_familys_spaces() {
+    let message = avr_error("space = \"program\"", "space = \"code\"");
+    assert!(message.contains("memory flash is in code, not a space"), "{message}");
+    let message = avr_error("space = \"program\", ", "");
+    assert!(message.contains("memory flash names no space"), "{message}");
+}
+
+#[test]
+fn a_part_sizes_only_memories_the_chip_has() {
+    let message =
+        arm_error("memory = { flash = 0x4000 }", "memory = { flash = 0x4000, eeprom = 1 }");
+    assert!(message.contains("part SAMPLE32F4 sizes eeprom, not a memory"), "{message}");
+}
+
+#[test]
+fn a_peripheral_with_a_size_has_a_base() {
+    let message = avr_error(
+        "at = { TCCR0A = 0x44, TIFR0 = 0x35 }",
+        "at = { TCCR0A = 0x44, TIFR0 = 0x35 }\nsize = 2",
+    );
+    assert!(message.contains("TC0 has a size but no base"), "{message}");
+}
+
+#[test]
+fn a_kind_register_in_a_variant_the_kind_lacks_is_refused() {
+    let usart = with(USART, "variants = [\"full\"]", "variants = [\"fast\"]");
+    let kinds = [("usart", &usart[..]), ("gpio", GPIO), ("rcc", RCC)];
+    let error = load(ARM_FAMILY, &kinds, ARM_CHIP).unwrap_err();
+    assert_eq!(error.file, "kind file usart");
+    assert!(error.message.contains("PRESC is in fast, not a variant"), "{error}");
+}
+
+#[test]
+fn a_register_wider_than_the_familys_byte_names_is_refused() {
+    let usart = with(AVR_USART, "size = 16", "size = 24");
+    let kinds =
+        [("usart", &usart[..]), ("tc8", TC8), ("cpu", CPU), ("port", PORT), ("exint", EXINT)];
+    let error = load(AVR_FAMILY, &kinds, AVR_CHIP).unwrap_err();
+    assert!(error.message.contains("UBRR0 has more bytes than the family names"), "{error}");
+}

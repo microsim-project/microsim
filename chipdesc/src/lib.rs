@@ -1,0 +1,936 @@
+#![doc = include_str!("../FORMAT.md")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+mod file;
+
+/// A chip, resolved from its family, kind and chip files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chip {
+    /// Such as `"STM32C031"`.
+    pub name: String,
+    pub core: Core,
+    pub memories: Vec<Memory>,
+    pub parts: Vec<Part>,
+    /// In the order of their names.
+    pub peripherals: Vec<Peripheral>,
+    /// Registers that several peripherals use.
+    pub shared: Vec<Shared>,
+    pub pads: Vec<Pad>,
+    pub packages: Vec<Package>,
+}
+
+/// The processor of a chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Core {
+    Arm(ArmCore),
+    Avr(AvrCore),
+}
+
+/// An Arm Cortex-M core and the options the chip's designer chose for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArmCore {
+    pub cpuid: u32,
+    /// The bits of priority the NVIC implements.
+    pub priority_bits: u32,
+    /// The number of external interrupts.
+    pub interrupts: u32,
+    /// Whether the vector table can move.
+    pub vtor: bool,
+    /// The cycles a multiplication takes.
+    pub multiply_cycles: u32,
+    pub systick: Option<Systick>,
+    /// The core clock after reset.
+    pub reset_hz: u64,
+    pub checked: bool,
+}
+
+/// The SysTick's external reference clock and calibration value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Systick {
+    /// The core clock divided by this is the reference clock.
+    pub divider: u32,
+    /// What SYST_CALIB's TENMS reads.
+    pub calibration: u32,
+}
+
+/// An AVR core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvrCore {
+    /// Such as `"AVRe+"`.
+    pub instruction_set: String,
+    pub checked: bool,
+}
+
+/// A range of memory in one of the family's address spaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Memory {
+    /// Such as `"flash"`.
+    pub name: String,
+    pub space: String,
+    pub start: u32,
+    /// In bytes. None where each part gives it.
+    pub size: Option<u32>,
+    pub checked: bool,
+}
+
+/// A part that is sold: a chip in a package, with its memory sizes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// Such as `"STM32C031F6"`.
+    pub name: String,
+    pub package: String,
+    /// The size of each memory that differs between parts.
+    pub memory: BTreeMap<String, u32>,
+    pub checked: bool,
+}
+
+/// One peripheral of a chip, with its registers placed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peripheral {
+    /// Such as `"USART2"`.
+    pub name: String,
+    /// The name of its kind file, such as `"usart"`.
+    pub kind: String,
+    pub variant: Option<String>,
+    /// What takes the place of `{n}` in its registers' names.
+    pub n: Option<u32>,
+    pub base: Option<u32>,
+    pub size: Option<u32>,
+    /// In the order the kind names them.
+    pub interrupts: Vec<Interrupt>,
+    pub gate: Option<Gate>,
+    /// In the order of their addresses.
+    pub registers: Vec<Register>,
+    pub checked: bool,
+}
+
+/// One of a peripheral's interrupts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interrupt {
+    /// As its kind names it, such as `"OVF"`.
+    pub name: String,
+    /// Its number, counted from 0, as the core counts them: an Arm core's
+    /// IRQ number, an AVR's vector index.
+    pub number: u32,
+}
+
+/// The clock enable bit of a peripheral.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gate {
+    /// The peripheral the enable register belongs to, such as `"RCC"`.
+    pub peripheral: String,
+    /// Such as `"APBENR1"`.
+    pub register: String,
+    pub bit: u32,
+    /// Whether the clock runs when the bit is set, not clear.
+    pub on_when_set: bool,
+    /// Whether the clock runs after reset.
+    pub on_at_reset: bool,
+}
+
+/// A register at its address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Register {
+    /// With `{n}` replaced, such as `"UCSR0A"`.
+    pub name: String,
+    /// In the family's register space.
+    pub address: u32,
+    /// In bits.
+    pub size: u32,
+    pub reset: Reset,
+    /// The widths of the accesses it takes, in bits.
+    pub widths: Vec<u32>,
+    /// The names of its bytes, from the lowest, where the family names a
+    /// wide register's bytes. Empty otherwise.
+    pub byte_names: Vec<String>,
+    pub checked: bool,
+}
+
+/// A register's value after reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reset {
+    pub value: u32,
+    /// The bits that the reset defines. A model has to supply the others.
+    pub defined: u32,
+}
+
+/// A register that several peripherals use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shared {
+    pub register: Register,
+    /// The peripherals that use it.
+    pub by: Vec<String>,
+}
+
+/// A pad, the port bit that a pin carries, and its other functions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pad {
+    /// Such as `"PA2"`.
+    pub name: String,
+    /// The port peripheral it belongs to, such as `"GPIOA"`.
+    pub port: String,
+    pub bit: u32,
+    pub functions: Vec<Function>,
+    pub checked: bool,
+}
+
+/// A signal a pad can carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    /// The alternate function number that selects it, where the family has
+    /// them.
+    pub af: Option<u8>,
+    /// None for a signal of the chip's own, which belongs to no peripheral.
+    pub peripheral: Option<String>,
+    /// Such as `"TX"`, or `"EVENTOUT"`.
+    pub signal: String,
+    /// None for a signal of the chip's own.
+    pub direction: Option<Direction>,
+}
+
+/// Which way a signal goes, seen from its peripheral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// From the pin to the peripheral.
+    In,
+    /// From the peripheral to the pin.
+    Out,
+    /// Either way, as the peripheral is configured.
+    InOut,
+}
+
+/// A package and the pads on its pins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    /// Such as `"TSSOP20"`.
+    pub name: String,
+    /// Each pin by number, with the pads it carries, in the order of the pins.
+    pub pins: Vec<(u32, Vec<String>)>,
+    pub checked: bool,
+}
+
+/// Why a chip's files cannot be read, or do not fit together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    /// Which file: `"the family file"`, `"kind file usart"` or `"the chip
+    /// file"`.
+    pub file: String,
+    pub message: String,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.file, self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl Chip {
+    pub fn peripheral(&self, name: &str) -> Option<&Peripheral> {
+        self.peripherals.iter().find(|peripheral| peripheral.name == name)
+    }
+
+    pub fn pad(&self, name: &str) -> Option<&Pad> {
+        self.pads.iter().find(|pad| pad.name == name)
+    }
+
+    /// What is not checked: one line for each entry, such as `"peripheral
+    /// CRC"` or `"register USART2.ISR"`. A register is listed only where its
+    /// peripheral is checked.
+    pub fn unchecked(&self) -> Vec<String> {
+        let mut unchecked = Vec::new();
+        let checked = match &self.core {
+            Core::Arm(core) => core.checked,
+            Core::Avr(core) => core.checked,
+        };
+        if !checked {
+            unchecked.push("core".to_owned());
+        }
+        for memory in self.memories.iter().filter(|memory| !memory.checked) {
+            unchecked.push(format!("memory {}", memory.name));
+        }
+        for part in self.parts.iter().filter(|part| !part.checked) {
+            unchecked.push(format!("part {}", part.name));
+        }
+        for peripheral in &self.peripherals {
+            if !peripheral.checked {
+                unchecked.push(format!("peripheral {}", peripheral.name));
+                continue;
+            }
+            for register in peripheral.registers.iter().filter(|register| !register.checked) {
+                unchecked.push(format!("register {}.{}", peripheral.name, register.name));
+            }
+        }
+        for shared in self.shared.iter().filter(|shared| !shared.register.checked) {
+            unchecked.push(format!("shared register {}", shared.register.name));
+        }
+        for pad in self.pads.iter().filter(|pad| !pad.checked) {
+            unchecked.push(format!("pad {}", pad.name));
+        }
+        for package in self.packages.iter().filter(|package| !package.checked) {
+            unchecked.push(format!("package {}", package.name));
+        }
+        unchecked
+    }
+}
+
+/// Read a chip from its family file, the kind files of its peripherals, each
+/// with its name, and its chip file.
+pub fn load(family: &str, kinds: &[(&str, &str)], chip: &str) -> Result<Chip, Error> {
+    let family: file::Family = parse("the family file", family)?;
+    let family = Family::check(family)?;
+    let mut checked_kinds = BTreeMap::new();
+    for &(name, text) in kinds {
+        let file = format!("kind file {name}");
+        let kind = family.check_kind(&file, parse(&file, text)?)?;
+        if checked_kinds.insert(name, kind).is_some() {
+            return Err(Error { file, message: "given twice".into() });
+        }
+    }
+    let chip: file::Chip = parse("the chip file", chip)?;
+    Loader { family: &family, kinds: &checked_kinds }.chip(chip)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(file: &str, text: &str) -> Result<T, Error> {
+    toml::from_str(text)
+        .map_err(|error| Error { file: file.into(), message: error.to_string().trim_end().into() })
+}
+
+fn invalid<T>(file: &str, message: impl Into<String>) -> Result<T, Error> {
+    Err(Error { file: file.into(), message: message.into() })
+}
+
+const FAMILY: &str = "the family file";
+const CHIP: &str = "the chip file";
+
+/// A family file whose rules make sense.
+struct Family {
+    file: file::Family,
+}
+
+/// A kind file that fits its family.
+struct Kind {
+    file: file::Kind,
+    widths: Vec<u32>,
+}
+
+impl Family {
+    fn check(file: file::Family) -> Result<Family, Error> {
+        if !file.spaces.contains(&file.registers_in) {
+            return invalid(
+                FAMILY,
+                format!("registers_in names {}, not a space", file.registers_in),
+            );
+        }
+        check_size(FAMILY, "register_size", file.register_size)?;
+        check_widths(FAMILY, "widths", &file.widths, file.register_size)?;
+        if !file.port.contains("{port}") {
+            return invalid(FAMILY, format!("port {:?} has no {{port}}", file.port));
+        }
+        Ok(Family { file })
+    }
+
+    fn check_kind(&self, name: &str, file: file::Kind) -> Result<Kind, Error> {
+        let widths = file.widths.clone().unwrap_or_else(|| self.file.widths.clone());
+        check_widths(name, "widths", &widths, 32)?;
+        for (register, entry) in &file.register {
+            let size = entry.size.unwrap_or(self.file.register_size);
+            check_size(name, register, size)?;
+            check_widths(name, register, entry.widths.as_ref().unwrap_or(&widths), size)?;
+            reset(name, register, &entry.reset, size)?;
+            for variant in entry.variants.iter().flatten() {
+                if !file.variants.contains(variant) {
+                    return invalid(name, format!("{register} is in {variant}, not a variant"));
+                }
+            }
+        }
+        Ok(Kind { file, widths })
+    }
+
+    /// The byte names of a register, where the family names them.
+    fn byte_names(&self, file: &str, name: &str, size: u32) -> Result<Vec<String>, Error> {
+        let names = &self.file.byte_names;
+        let bytes = (size / 8) as usize;
+        if names.is_empty() || bytes == 1 {
+            return Ok(Vec::new());
+        }
+        if bytes > names.len() {
+            return invalid(file, format!("{name} has more bytes than the family names"));
+        }
+        Ok(names[..bytes].iter().map(|suffix| format!("{name}{suffix}")).collect())
+    }
+}
+
+/// A register's size, which has to be a whole number of bytes, up to 32
+/// bits.
+fn check_size(file: &str, what: &str, size: u32) -> Result<(), Error> {
+    match size {
+        8 | 16 | 24 | 32 => Ok(()),
+        _ => invalid(file, format!("{what} has {size} bits, not 8, 16, 24 or 32")),
+    }
+}
+
+fn check_widths(file: &str, what: &str, widths: &[u32], size: u32) -> Result<(), Error> {
+    if widths.is_empty() {
+        return invalid(file, format!("{what} takes no access widths"));
+    }
+    match widths.iter().find(|&&width| !matches!(width, 8 | 16 | 32) || width > size) {
+        Some(width) => invalid(file, format!("{what} cannot take {width}-bit accesses")),
+        None => Ok(()),
+    }
+}
+
+/// A reset value as a file writes it, for a register of `size` bits.
+fn reset(file: &str, register: &str, reset: &file::Reset, size: u32) -> Result<Reset, Error> {
+    let all = if size == 32 { u32::MAX } else { (1 << size) - 1 };
+    match reset {
+        file::Reset::Value(value) => match u32::try_from(*value) {
+            Ok(value) if value & !all == 0 => Ok(Reset { value, defined: all }),
+            _ => invalid(file, format!("{register}'s reset value {value:#x} has over {size} bits")),
+        },
+        file::Reset::Pattern(text) => {
+            let wrong = || {
+                invalid(
+                    file,
+                    format!(
+                        "{register}'s reset value {text:?} is not 0x and {} hexadecimal digits \
+                         or X",
+                        size / 4
+                    ),
+                )
+            };
+            let Some(digits) = text.strip_prefix("0x") else {
+                return wrong();
+            };
+            let digits: Vec<char> = digits.chars().filter(|&c| c != '_').collect();
+            if digits.len() as u32 != size / 4 {
+                return wrong();
+            }
+            let (mut value, mut defined) = (0, 0);
+            for digit in digits {
+                let (nibble, mask) = match digit {
+                    'X' => (0, 0),
+                    digit => match digit.to_digit(16) {
+                        Some(nibble) => (nibble, 0xF),
+                        None => return wrong(),
+                    },
+                };
+                value = value << 4 | nibble;
+                defined = defined << 4 | mask;
+            }
+            Ok(Reset { value, defined })
+        }
+    }
+}
+
+/// Whether `name` is `pattern` with a number in the place of `{i}`.
+fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once("{i}") {
+        None => pattern == name,
+        Some((before, after)) => name
+            .strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix(after))
+            .is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())),
+    }
+}
+
+struct Loader<'a> {
+    family: &'a Family,
+    kinds: &'a BTreeMap<&'a str, Kind>,
+}
+
+impl Loader<'_> {
+    fn chip(&self, chip: file::Chip) -> Result<Chip, Error> {
+        let core = match &chip.core {
+            file::Core::Arm(core) => Core::Arm(ArmCore {
+                cpuid: core.cpuid,
+                priority_bits: core.priority_bits,
+                interrupts: core.interrupts,
+                vtor: core.vtor,
+                multiply_cycles: core.multiply_cycles,
+                systick: core.systick.as_ref().map(|systick| Systick {
+                    divider: systick.divider,
+                    calibration: systick.calibration,
+                }),
+                reset_hz: core.reset_hz,
+                checked: core.checked,
+            }),
+            file::Core::Avr(core) => Core::Avr(AvrCore {
+                instruction_set: core.instruction_set.clone(),
+                checked: core.checked,
+            }),
+        };
+        let memories = self.memories(&chip)?;
+        let parts = self.parts(&chip, &memories)?;
+        let mut peripherals = Vec::new();
+        for (name, peripheral) in &chip.peripheral {
+            peripherals.push(self.peripheral(name, peripheral, &core)?);
+        }
+        let shared = self.shared(&chip)?;
+        let pads = self.pads(&chip)?;
+        let packages = self.packages(&chip)?;
+        let chip = Chip {
+            name: chip.name.clone(),
+            core,
+            memories,
+            parts,
+            peripherals,
+            shared,
+            pads,
+            packages,
+        };
+        check_overlaps(&chip)?;
+        check_gates(&chip)?;
+        Ok(chip)
+    }
+
+    fn memories(&self, chip: &file::Chip) -> Result<Vec<Memory>, Error> {
+        let spaces = &self.family.file.spaces;
+        let mut memories = Vec::new();
+        for (name, memory) in &chip.memory {
+            let space = match (&memory.space, &spaces[..]) {
+                (Some(space), _) if spaces.contains(space) => space.clone(),
+                (Some(space), _) => {
+                    return invalid(CHIP, format!("memory {name} is in {space}, not a space"));
+                }
+                (None, [only]) => only.clone(),
+                (None, _) => return invalid(CHIP, format!("memory {name} names no space")),
+            };
+            if memory.size.is_none() && chip.part.values().any(|p| !p.memory.contains_key(name)) {
+                return invalid(CHIP, format!("memory {name} has no size, and not every part has"));
+            }
+            if memory.size.is_none() && chip.part.is_empty() {
+                return invalid(CHIP, format!("memory {name} has no size, and there are no parts"));
+            }
+            memories.push(Memory {
+                name: name.clone(),
+                space,
+                start: memory.start,
+                size: memory.size,
+                checked: memory.checked,
+            });
+        }
+        Ok(memories)
+    }
+
+    fn parts(&self, chip: &file::Chip, memories: &[Memory]) -> Result<Vec<Part>, Error> {
+        let mut parts = Vec::new();
+        for (name, part) in &chip.part {
+            if !chip.package.contains_key(&part.package) {
+                return invalid(
+                    CHIP,
+                    format!("part {name} comes in {}, not a package", part.package),
+                );
+            }
+            for memory in part.memory.keys() {
+                if !memories.iter().any(|m| &m.name == memory) {
+                    return invalid(CHIP, format!("part {name} sizes {memory}, not a memory"));
+                }
+            }
+            parts.push(Part {
+                name: name.clone(),
+                package: part.package.clone(),
+                memory: part.memory.clone(),
+                checked: part.checked,
+            });
+        }
+        Ok(parts)
+    }
+
+    fn peripheral(
+        &self,
+        name: &str,
+        peripheral: &file::Peripheral,
+        core: &Core,
+    ) -> Result<Peripheral, Error> {
+        let Some(kind) = self.kinds.get(&peripheral.kind[..]) else {
+            return invalid(
+                CHIP,
+                format!("{name} is a {}, which has no kind file", peripheral.kind),
+            );
+        };
+        match (&peripheral.variant, kind.file.variants.is_empty()) {
+            (None, false) => return invalid(CHIP, format!("{name} names none of its variants")),
+            (Some(variant), true) => {
+                return invalid(
+                    CHIP,
+                    format!("{name} is a {variant}, but its kind has no variants"),
+                );
+            }
+            (Some(variant), false) if !kind.file.variants.contains(variant) => {
+                return invalid(CHIP, format!("{name} is a {variant}, not a variant of its kind"));
+            }
+            _ => {}
+        }
+
+        let mut placed_by_name = BTreeSet::new();
+        let mut uses_n = false;
+        let mut registers = Vec::new();
+        for (pattern, entry) in &kind.file.register {
+            let in_variant = match (&entry.variants, &peripheral.variant) {
+                (Some(variants), Some(variant)) => variants.contains(variant),
+                _ => true,
+            };
+            if !in_variant {
+                continue;
+            }
+            let register = if pattern.contains("{n}") {
+                uses_n = true;
+                let Some(n) = peripheral.n else {
+                    return invalid(CHIP, format!("{name} has no n for its register {pattern}"));
+                };
+                pattern.replace("{n}", &n.to_string())
+            } else {
+                pattern.clone()
+            };
+            let address = match entry.offset {
+                Some(offset) => {
+                    let Some(base) = peripheral.base else {
+                        return invalid(CHIP, format!("{name} has no base for {register}"));
+                    };
+                    if peripheral.at.contains_key(&register) {
+                        return invalid(
+                            CHIP,
+                            format!("{name} places {register}, which has an offset"),
+                        );
+                    }
+                    match base.checked_add(offset) {
+                        Some(address) => address,
+                        None => return invalid(CHIP, format!("{name}'s {register} is past 4 GB")),
+                    }
+                }
+                None => match peripheral.at.get(&register) {
+                    Some(&address) => {
+                        placed_by_name.insert(register.clone());
+                        address
+                    }
+                    None => return invalid(CHIP, format!("{name} does not place {register}")),
+                },
+            };
+            let size = entry.size.unwrap_or(self.family.file.register_size);
+            let written = peripheral.reset.get(&register).unwrap_or(&entry.reset);
+            let reset = reset(CHIP, &format!("{name}.{register}"), written, size)?;
+            let end = u64::from(address) + u64::from(size / 8);
+            if let (Some(base), Some(block)) = (peripheral.base, peripheral.size)
+                && (address < base || end > u64::from(base) + u64::from(block))
+            {
+                return invalid(CHIP, format!("{name}'s {register} is outside its block"));
+            }
+            registers.push(Register {
+                byte_names: self.family.byte_names(CHIP, &register, size)?,
+                name: register,
+                address,
+                size,
+                reset,
+                widths: entry.widths.clone().unwrap_or_else(|| kind.widths.clone()),
+                checked: entry.checked && peripheral.checked,
+            });
+        }
+        if let Some(register) = peripheral.at.keys().find(|r| !placed_by_name.contains(*r)) {
+            return invalid(
+                CHIP,
+                format!("{name} places {register}, which its kind does not have"),
+            );
+        }
+        if let Some(register) =
+            peripheral.reset.keys().find(|r| !registers.iter().any(|placed| &placed.name == *r))
+        {
+            return invalid(CHIP, format!("{name} resets {register}, which it does not have"));
+        }
+        if peripheral.n.is_some() && !uses_n {
+            return invalid(CHIP, format!("{name} has an n, but its kind's names have no {{n}}"));
+        }
+        match (peripheral.base, peripheral.size) {
+            (None, Some(_)) => return invalid(CHIP, format!("{name} has a size but no base")),
+            (Some(base), Some(size)) if u64::from(base) + u64::from(size) > 1 << 32 => {
+                return invalid(CHIP, format!("{name}'s block is past 4 GB"));
+            }
+            _ => {}
+        }
+        registers.sort_by_key(|register| register.address);
+
+        let given: BTreeSet<_> = peripheral.interrupts.keys().collect();
+        let named: BTreeSet<_> = kind.file.interrupts.iter().collect();
+        if given != named {
+            return invalid(
+                CHIP,
+                format!("{name} numbers the interrupts {given:?}, where its kind has {named:?}"),
+            );
+        }
+        let mut interrupts = Vec::new();
+        for interrupt in &kind.file.interrupts {
+            let written = peripheral.interrupts[interrupt];
+            let Some(number) = written.checked_sub(self.family.file.interrupt_base) else {
+                return invalid(CHIP, format!("{name}'s {interrupt} has number {written}"));
+            };
+            if let Core::Arm(arm) = core
+                && number >= arm.interrupts
+            {
+                return invalid(
+                    CHIP,
+                    format!(
+                        "{name}'s {interrupt} is {number}, but the core has {}",
+                        arm.interrupts
+                    ),
+                );
+            }
+            interrupts.push(Interrupt { name: interrupt.clone(), number });
+        }
+
+        let gate = match &peripheral.gate {
+            None => None,
+            Some(gate) => {
+                let Some((owner, register)) = gate.register.split_once('.') else {
+                    return invalid(CHIP, format!("{name}'s gate {} is not P.R", gate.register));
+                };
+                let on_when_set = match gate.off_when {
+                    0 => true,
+                    1 => false,
+                    other => return invalid(CHIP, format!("{name}'s gate is off when {other}")),
+                };
+                Some(Gate {
+                    peripheral: owner.into(),
+                    register: register.into(),
+                    bit: gate.bit,
+                    on_when_set,
+                    on_at_reset: gate.reset,
+                })
+            }
+        };
+
+        Ok(Peripheral {
+            name: name.into(),
+            kind: peripheral.kind.clone(),
+            variant: peripheral.variant.clone(),
+            n: peripheral.n,
+            base: peripheral.base,
+            size: peripheral.size,
+            interrupts,
+            gate,
+            registers,
+            checked: peripheral.checked,
+        })
+    }
+
+    fn shared(&self, chip: &file::Chip) -> Result<Vec<Shared>, Error> {
+        let mut shared = Vec::new();
+        for (name, entry) in &chip.shared {
+            for user in &entry.by {
+                if !chip.peripheral.contains_key(user) {
+                    return invalid(CHIP, format!("{name} is used by {user}, not a peripheral"));
+                }
+            }
+            if entry.by.len() < 2 {
+                return invalid(CHIP, format!("{name} is shared, but by fewer than two"));
+            }
+            let size = entry.size.unwrap_or(self.family.file.register_size);
+            check_size(CHIP, name, size)?;
+            let widths = entry.widths.clone().unwrap_or_else(|| self.family.file.widths.clone());
+            check_widths(CHIP, name, &widths, size)?;
+            shared.push(Shared {
+                register: Register {
+                    name: name.clone(),
+                    address: entry.at,
+                    size,
+                    reset: reset(CHIP, name, &entry.reset, size)?,
+                    widths,
+                    byte_names: self.family.byte_names(CHIP, name, size)?,
+                    checked: entry.checked,
+                },
+                by: entry.by.clone(),
+            });
+        }
+        Ok(shared)
+    }
+
+    /// The port peripheral and bit of a pad, such as GPIOA and 2 for PA2.
+    fn port(&self, chip: &file::Chip, pad: &str) -> Result<(String, u32), Error> {
+        let mut chars = pad.chars();
+        let (Some('P'), Some(letter)) = (chars.next(), chars.next()) else {
+            return invalid(CHIP, format!("{pad} is not P, a letter and a number"));
+        };
+        let bit = match chars.as_str().parse::<u32>() {
+            Ok(bit) if letter.is_ascii_uppercase() && bit < 32 => bit,
+            _ => return invalid(CHIP, format!("{pad} is not P, a letter and a number")),
+        };
+        let port = self.family.file.port.replace("{port}", &letter.to_string());
+        if !chip.peripheral.contains_key(&port) {
+            return invalid(CHIP, format!("{pad} belongs to {port}, which the chip does not have"));
+        }
+        Ok((port, bit))
+    }
+
+    fn pads(&self, chip: &file::Chip) -> Result<Vec<Pad>, Error> {
+        let mut pads = Vec::new();
+        for (name, pad) in &chip.pad {
+            let (port, bit) = self.port(chip, name)?;
+            let written: Vec<(Option<u8>, &String)> = match (&pad.af, &pad.functions) {
+                (Some(af), None) => af
+                    .iter()
+                    .flat_map(|(&number, names)| {
+                        names.names().iter().map(move |n| (Some(number), n))
+                    })
+                    .collect(),
+                (None, Some(functions)) => functions.iter().map(|f| (None, f)).collect(),
+                _ => {
+                    return invalid(
+                        CHIP,
+                        format!("pad {name} has neither af nor functions, or both"),
+                    );
+                }
+            };
+            let mut functions = Vec::new();
+            for (af, function) in written {
+                functions.push(self.function(chip, name, af, function)?);
+            }
+            pads.push(Pad { name: name.clone(), port, bit, functions, checked: pad.checked });
+        }
+        Ok(pads)
+    }
+
+    fn function(
+        &self,
+        chip: &file::Chip,
+        pad: &str,
+        af: Option<u8>,
+        function: &str,
+    ) -> Result<Function, Error> {
+        if let Some(number) = af
+            && number > 15
+        {
+            return invalid(CHIP, format!("pad {pad} has alternate function {number}"));
+        }
+        let Some((peripheral, signal)) = function.split_once('.') else {
+            if chip.signals.iter().any(|signal| signal == function) {
+                return Ok(Function {
+                    af,
+                    peripheral: None,
+                    signal: function.into(),
+                    direction: None,
+                });
+            }
+            return invalid(
+                CHIP,
+                format!("pad {pad} carries {function}, not a signal of the chip"),
+            );
+        };
+        let Some(entry) = chip.peripheral.get(peripheral) else {
+            return invalid(CHIP, format!("pad {pad} carries {function}, of no peripheral"));
+        };
+        let kind = &self.kinds[&entry.kind[..]];
+        let direction = kind.file.signals.iter().find(|(pattern, _)| matches(pattern, signal));
+        let Some((_, &direction)) = direction else {
+            return invalid(
+                CHIP,
+                format!("pad {pad} carries {function}, not a signal of its kind"),
+            );
+        };
+        Ok(Function {
+            af,
+            peripheral: Some(peripheral.into()),
+            signal: signal.into(),
+            direction: Some(match direction {
+                file::Direction::In => Direction::In,
+                file::Direction::Out => Direction::Out,
+                file::Direction::Inout => Direction::InOut,
+            }),
+        })
+    }
+
+    fn packages(&self, chip: &file::Chip) -> Result<Vec<Package>, Error> {
+        let mut packages = Vec::new();
+        for (name, package) in &chip.package {
+            let mut pins = Vec::new();
+            for (&pin, pads) in &package.pins {
+                for pad in pads.names() {
+                    self.port(chip, pad)?;
+                }
+                pins.push((pin, pads.names().to_vec()));
+            }
+            packages.push(Package { name: name.clone(), pins, checked: package.checked });
+        }
+        Ok(packages)
+    }
+}
+
+/// Refuse gates in registers the chip does not have.
+fn check_gates(chip: &Chip) -> Result<(), Error> {
+    for peripheral in &chip.peripherals {
+        let Some(gate) = &peripheral.gate else { continue };
+        let register = chip
+            .peripheral(&gate.peripheral)
+            .and_then(|owner| owner.registers.iter().find(|r| r.name == gate.register));
+        match register {
+            None => {
+                return invalid(
+                    CHIP,
+                    format!(
+                        "{}'s gate is in {}.{}, which the chip does not have",
+                        peripheral.name, gate.peripheral, gate.register
+                    ),
+                );
+            }
+            Some(register) if gate.bit >= register.size => {
+                return invalid(
+                    CHIP,
+                    format!("{}'s gate is bit {} of {}", peripheral.name, gate.bit, register.name),
+                );
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Refuse registers, and peripherals' blocks, that overlap.
+fn check_overlaps(chip: &Chip) -> Result<(), Error> {
+    let mut ranges = Vec::new();
+    for peripheral in &chip.peripherals {
+        if let (Some(base), Some(size)) = (peripheral.base, peripheral.size) {
+            ranges.push(Range::new(base, size, format!("{}'s block", peripheral.name)));
+        }
+    }
+    check_disjoint(ranges)?;
+    let mut ranges = Vec::new();
+    for peripheral in &chip.peripherals {
+        for register in &peripheral.registers {
+            let name = format!("{}.{}", peripheral.name, register.name);
+            ranges.push(Range::new(register.address, register.size / 8, name));
+        }
+    }
+    for shared in &chip.shared {
+        let register = &shared.register;
+        ranges.push(Range::new(register.address, register.size / 8, register.name.clone()));
+    }
+    check_disjoint(ranges)
+}
+
+/// Addresses from `start` up to `end`, for what `name` says.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Range {
+    start: u64,
+    end: u64,
+    name: String,
+}
+
+impl Range {
+    fn new(start: u32, size: u32, name: String) -> Range {
+        Range { start: start.into(), end: u64::from(start) + u64::from(size), name }
+    }
+}
+
+fn check_disjoint(mut ranges: Vec<Range>) -> Result<(), Error> {
+    ranges.sort();
+    for pair in ranges.windows(2) {
+        if pair[1].start < pair[0].end {
+            return invalid(CHIP, format!("{} and {} overlap", pair[0].name, pair[1].name));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

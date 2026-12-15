@@ -1,0 +1,212 @@
+//! The files as they are written, before they are resolved into a [`Chip`].
+//!
+//! [`Chip`]: crate::Chip
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Family {
+    pub spaces: Vec<String>,
+    pub registers_in: String,
+    pub register_size: u32,
+    pub widths: Vec<u32>,
+    pub interrupt_base: u32,
+    pub port: String,
+    #[serde(default)]
+    pub byte_names: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kind {
+    #[serde(default)]
+    pub variants: Vec<String>,
+    pub widths: Option<Vec<u32>>,
+    #[serde(default)]
+    pub interrupts: Vec<String>,
+    #[serde(default)]
+    pub signals: BTreeMap<String, Direction>,
+    #[serde(default)]
+    pub register: BTreeMap<String, Register>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    In,
+    Out,
+    Inout,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Register {
+    pub offset: Option<u32>,
+    pub size: Option<u32>,
+    pub reset: Reset,
+    pub widths: Option<Vec<u32>>,
+    pub variants: Option<Vec<String>>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Reset {
+    Value(u64),
+    Pattern(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chip {
+    pub name: String,
+    #[serde(default)]
+    pub signals: Vec<String>,
+    pub core: Core,
+    pub memory: BTreeMap<String, Memory>,
+    #[serde(default)]
+    pub part: BTreeMap<String, Part>,
+    #[serde(default)]
+    pub peripheral: BTreeMap<String, Peripheral>,
+    #[serde(default)]
+    pub shared: BTreeMap<String, Shared>,
+    #[serde(default)]
+    pub pad: BTreeMap<String, Pad>,
+    #[serde(default)]
+    pub package: BTreeMap<String, Package>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "lowercase")]
+pub enum Core {
+    Arm(ArmCore),
+    Avr(AvrCore),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArmCore {
+    pub cpuid: u32,
+    pub priority_bits: u32,
+    pub interrupts: u32,
+    pub vtor: bool,
+    pub multiply_cycles: u32,
+    pub systick: Option<Systick>,
+    pub reset_hz: u64,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Systick {
+    pub divider: u32,
+    pub calibration: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvrCore {
+    pub instruction_set: String,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Memory {
+    pub space: Option<String>,
+    pub start: u32,
+    pub size: Option<u32>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub package: String,
+    #[serde(default)]
+    pub memory: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Peripheral {
+    pub kind: String,
+    pub variant: Option<String>,
+    pub n: Option<u32>,
+    pub base: Option<u32>,
+    pub size: Option<u32>,
+    #[serde(default)]
+    pub at: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub interrupts: BTreeMap<String, u32>,
+    pub gate: Option<Gate>,
+    #[serde(default)]
+    pub reset: BTreeMap<String, Reset>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    pub register: String,
+    pub bit: u32,
+    #[serde(default)]
+    pub off_when: u8,
+    #[serde(default)]
+    pub reset: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    pub at: u32,
+    pub size: Option<u32>,
+    pub reset: Reset,
+    pub widths: Option<Vec<u32>>,
+    pub by: Vec<String>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pad {
+    pub af: Option<BTreeMap<u8, OneOrMore>>,
+    pub functions: Option<Vec<String>>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum OneOrMore {
+    One(String),
+    Several(Vec<String>),
+}
+
+impl OneOrMore {
+    pub fn names(&self) -> &[String] {
+        match self {
+            OneOrMore::One(name) => std::slice::from_ref(name),
+            OneOrMore::Several(names) => names,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    pub pins: BTreeMap<u32, OneOrMore>,
+    #[serde(default)]
+    pub checked: bool,
+}
