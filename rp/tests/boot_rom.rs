@@ -18,15 +18,17 @@ fn boot_rom() -> Vec<u8> {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the boot sequence
 /// begins by checking which processor it runs on, from the SIO's CPUID.
-/// On core 0 the ROM then enables every clock, clears the NMI masks, and
-/// looks for the rescue flag in CHIP_RESET.
+/// On core 0 the ROM then enables every clock, clears the NMI masks,
+/// looks for the rescue flag in CHIP_RESET, takes the pads out of reset,
+/// and disables the inputs of the pads that the ADC shares, GPIO26 first,
+/// through the alias that clears bits.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
-fn the_boot_rom_runs_until_it_looks_for_the_rescue_flag() {
+fn the_boot_rom_runs_until_it_disables_the_adc_pads_inputs() {
     let mut chip = rp2040::standalone(&boot_rom()).unwrap();
-    let register = Some("CHIP_RESET".into());
+    let register = Some("GPIO26".into());
     assert_eq!(
         chip.run(1_000_000),
-        Err(Fault::NoModel { peripheral: "VREG_AND_CHIP_RESET".into(), register, offset: 8 })
+        Err(Fault::NoModel { peripheral: "PADS_BANK0".into(), register, offset: 0x306C })
     );
 }

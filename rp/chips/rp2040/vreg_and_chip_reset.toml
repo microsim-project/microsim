@@ -1,7 +1,10 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From VREG_AND_CHIP_RESET. Nothing is checked.
+# From VREG_AND_CHIP_RESET. CHIP_RESET is checked against the RP2040
+# datasheet, build 4c5ccacb2c2f, table 192. Its HAD_POR, bit 8, is 0 in the
+# table and 1 after a power-on reset (section 2.12.7), so the model supplies
+# it. The reserved bits have no reset value.
 
 [register]
 VREG = { offset = 0x00, reset = 0x0000_00B1 }
 BOD = { offset = 0x04, reset = 0x0000_0091 }
-CHIP_RESET = { offset = 0x08, reset = 0x0000_0000 }
+CHIP_RESET = { offset = 0x08, reset = "0bXXXX_XXX0_XXX0_XXX0_XXXX_XXXX_XXXX_XXXX", checked = true }

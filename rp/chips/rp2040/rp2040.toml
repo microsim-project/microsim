@@ -67,10 +67,12 @@ size = 0x1000
 interrupts = { IRQ = 17 }
 checked = true
 
+# Section 2.2.2 gives RESETS_BASE, and section 2.1.2 the 4 kB.
 [peripheral.RESETS]
 kind = "resets"
 base = 0x4000_C000
 size = 0x1000
+checked = true
 
 [peripheral.PSM]
 kind = "psm"
@@ -189,10 +191,12 @@ kind = "rosc"
 base = 0x4006_0000
 size = 0x1000
 
+# Section 2.2.2 gives VREG_AND_CHIP_RESET_BASE, and section 2.1.2 the 4 kB.
 [peripheral.VREG_AND_CHIP_RESET]
 kind = "vreg_and_chip_reset"
 base = 0x4006_4000
 size = 0x1000
+checked = true
 
 [peripheral.TBMAN]
 kind = "tbman"

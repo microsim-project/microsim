@@ -1,7 +1,9 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From RESETS. Nothing is checked.
+# From RESETS. RESET and RESET_DONE are checked against the RP2040 datasheet,
+# build 4c5ccacb2c2f, tables 203 and 205. Bits 31 to 25 of both are reserved,
+# without a reset value.
 
 [register]
-RESET = { offset = 0x00, reset = 0x01FF_FFFF }
+RESET = { offset = 0x00, reset = "0bXXXX_XXX1_1111_1111_1111_1111_1111_1111", checked = true }
 WDSEL = { offset = 0x04, reset = 0x0000_0000 }
-RESET_DONE = { offset = 0x08, reset = 0x0000_0000 }
+RESET_DONE = { offset = 0x08, reset = "0bXXXX_XXX0_0000_0000_0000_0000_0000_0000", checked = true }

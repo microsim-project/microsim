@@ -4,47 +4,36 @@
 //! CPUID reads 0. On the chip, core 1 sleeps in the boot ROM until core 0
 //! wakes it through the SIO's FIFOs, which have no model.
 
-use microsim_core::Fault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::BusCx;
 
-use crate::bus::{Modelled, Names};
+use crate::bus::{Block, Modelled, Refused};
 
 const CPUID: u32 = 0x000;
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[Modelled { name: "CPUID", offset: CPUID, reset: None }];
 
-pub(crate) struct Sio {
-    base: u32,
-    names: Names,
-}
+pub(crate) struct Sio;
 
-impl Sio {
-    pub(crate) fn new(base: u32, names: Names) -> Self {
-        Sio { base, names }
-    }
-}
-
-impl MemoryMapped for Sio {
-    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        match address - self.base {
+impl Block for Sio {
+    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+        match offset {
             // "Value is 0 when read from processor core 0" (table 18).
             CPUID => Ok(0),
-            _ => Err(self.names.no_model(address)),
+            _ => Err(Refused::NoModel),
         }
     }
 
-    fn write(&mut self, address: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        match address - self.base {
+    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
+        let _ = value;
+        match offset {
             // Read-only in table 18, which does not say what a write does.
-            CPUID => Err(self.names.unmodelled("a write to the read-only CPUID")),
-            _ => Err(self.names.no_model(address)),
+            CPUID => Err(Refused::Unmodelled("a write to the read-only CPUID")),
+            _ => Err(Refused::NoModel),
         }
     }
-}
 
-impl Peripheral for Sio {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn reset(&mut self) {}
 }
 
 #[cfg(test)]

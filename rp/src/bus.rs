@@ -1,11 +1,11 @@
 //! What every peripheral of an RP2040 has in common on the bus.
 
-use std::task::Waker;
-
 use microsim_chipdesc::Peripheral as Described;
 use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+
+use crate::{BLOCK, Shared};
 
 /// The names of a peripheral and of its registers, for the faults it
 /// raises.
@@ -35,7 +35,7 @@ impl Names {
         let register = self
             .registers
             .iter()
-            .find(|(start, size, _)| (*start..start + size).contains(&(offset % crate::BLOCK)))
+            .find(|(start, size, _)| (*start..start + size).contains(&(offset % BLOCK)))
             .map(|(_, _, name)| name.clone());
         Fault::NoModel { peripheral: self.peripheral.clone(), register, offset }
     }
@@ -100,19 +100,91 @@ pub(crate) fn check(
     Ok(())
 }
 
-/// A peripheral behind the RP2040's bus, where registers "ignore the width
-/// of bus read/write accesses" (section 2.1.4).
-///
-/// The peripheral inside sees only whole registers: reads and writes of 32
-/// bits at addresses that are multiples of four. A narrow read picks its
-/// bytes out of the register. A narrow write writes the whole register,
-/// with the data repeated across it, as "the Cortex-M0+ and DMA on RP2040
-/// will always replicate narrow data across the bus".
-pub(crate) struct Bus<P>(pub P);
+/// Why a block of registers refuses an access.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// The register has no model, or there is none at the offset.
+    NoModel,
+    /// The access asks for something of the peripheral that has no model.
+    Unmodelled(&'static str),
+}
 
-impl<P: MemoryMapped> MemoryMapped for Bus<P> {
+/// The model of a peripheral's registers, as [`Bus`] shows them to it:
+/// whole registers of 32 bits, by their offset in the block.
+pub(crate) trait Block: Send + 'static {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused>;
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused>;
+
+    /// Return to the state after reset. RESETS holds the peripheral in
+    /// reset, or the chip starts.
+    fn reset(&mut self);
+
+    /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
+    fn poll(&mut self, _cx: &mut BusCx) {}
+}
+
+/// A peripheral on the RP2040's bus: a [`Block`] with the rules that all
+/// of the chip's registers follow.
+///
+/// Registers "ignore the width of bus read/write accesses" (section
+/// 2.1.4). A narrow read picks its bytes out of the register. A narrow
+/// write writes the whole register, with the data repeated across it, as
+/// "the Cortex-M0+ and DMA on RP2040 will always replicate narrow data
+/// across the bus".
+///
+/// A block that the chip gives 16 kB has itself again at 0x1000, 0x2000 and 0x3000,
+/// where a write is an "atomic XOR", "atomic bitmask set" and "atomic
+/// bitmask clear" of the register (section 2.1.2). The datasheet does not
+/// say what a read there gives, so that is a fault. The change is made
+/// from what a read of the register gives.
+// TODO: UART, SPI, I2C and SSI have the aliases from "a bus interposer,
+// which translates upstream atomic writes into downstream read-modify-write
+// sequences" and "extends the access time by two system clock cycles".
+///
+/// A peripheral that RESETS holds in reset has its registers at their
+/// reset values, and they are not "ready to be accessed" (table 202). What
+/// an access does then, the datasheet does not say. A read is a fault. A
+/// write is one too, unless it writes what the register holds already: the
+/// boot ROM clears the NMI masks while SYSCFG is still in reset.
+pub(crate) struct Bus<B> {
+    pub block: B,
+    pub names: Names,
+    /// The peripheral's bit in the registers of RESETS, as a mask, if it
+    /// has one.
+    pub reset: Option<u32>,
+}
+
+impl<B: Block> Bus<B> {
+    /// Whether RESETS holds the peripheral in reset, which resets the
+    /// block.
+    fn in_reset(&mut self, cx: &BusCx) -> bool {
+        let held = self.reset.is_some_and(|bit| cx.shared::<Shared>().held & bit != 0);
+        if held {
+            self.block.reset();
+        }
+        held
+    }
+
+    fn fault(&self, address: u32, refused: Refused) -> Fault {
+        match refused {
+            Refused::NoModel => self.names.no_model(address),
+            Refused::Unmodelled(what) => self.names.unmodelled(what),
+        }
+    }
+}
+
+impl<B: Block> MemoryMapped for Bus<B> {
     fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        let register = self.0.read(address & !3, Size::Word, cx)?;
+        if self.in_reset(cx) {
+            return Err(self.names.unmodelled("a read while RESETS holds it in reset"));
+        }
+        let offset = (address - self.names.base) & !3;
+        if offset >= BLOCK {
+            return Err(self.names.unmodelled("a read at an alias for atomic access"));
+        }
+        let register =
+            self.block.read(offset, cx).map_err(|refused| self.fault(address, refused))?;
         let lanes = register >> (8 * (address & 3));
         Ok(match size {
             Size::Byte => lanes & 0xFF,
@@ -127,25 +199,37 @@ impl<P: MemoryMapped> MemoryMapped for Bus<P> {
             Size::Half => (value & 0xFFFF) * 0x0001_0001,
             Size::Word => value,
         };
-        self.0.write(address & !3, Size::Word, replicated, cx)
+        let offset = (address - self.names.base) & !3;
+        let (alias, offset) = (offset / BLOCK, offset % BLOCK);
+        let in_reset = self.in_reset(cx);
+        let held = |bus: &mut Self, cx: &mut BusCx| {
+            bus.block.read(offset, cx).map_err(|refused| bus.fault(address, refused))
+        };
+        let new = match alias {
+            0 => replicated,
+            1 => held(self, cx)? ^ replicated,
+            2 => held(self, cx)? | replicated,
+            _ => held(self, cx)? & !replicated,
+        };
+        if in_reset {
+            let unchanged = held(self, cx)? == new;
+            self.block.reset();
+            return match unchanged {
+                true => Ok(()),
+                false => Err(self
+                    .names
+                    .unmodelled("a write that changes a register while RESETS holds it in reset")),
+            };
+        }
+        self.block.write(offset, new, cx).map_err(|refused| self.fault(address, refused))
     }
 }
 
-impl<P: Peripheral> Peripheral for Bus<P> {
+impl<B: Block> Peripheral for Bus<B> {
     fn poll(&mut self, cx: &mut BusCx) {
-        self.0.poll(cx)
-    }
-
-    fn interrupts(&self, cycle: u64) -> u32 {
-        self.0.interrupts(cycle)
-    }
-
-    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
-        self.0.acknowledge(vector, cx)
-    }
-
-    fn set_waker(&mut self, waker: Waker) {
-        self.0.set_waker(waker)
+        if !self.in_reset(cx) {
+            self.block.poll(cx)
+        }
     }
 }
 
@@ -173,44 +257,51 @@ mod tests {
     use microsim_arm::mcu::{Builder, Standalone};
 
     use super::*;
+    use crate::resets::Resets;
 
     const BASE: u32 = 0x4000_0000;
+    const RESETS: u32 = 0x4000_C000;
 
-    /// Two registers that hold what was last written to them, and count
-    /// the accesses that were not of a whole register.
+    /// Two registers that hold what was last written to them.
     #[derive(Default)]
     struct Plain {
         registers: [u32; 2],
     }
 
-    impl MemoryMapped for Plain {
-        fn read(&mut self, address: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
-            assert_eq!((address % 4, size), (0, Size::Word), "not a whole register");
-            Ok(self.registers[((address - BASE) / 4) as usize])
+    impl Block for Plain {
+        fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+            self.registers.get((offset / 4) as usize).copied().ok_or(Refused::NoModel)
         }
 
-        fn write(
-            &mut self,
-            address: u32,
-            size: Size,
-            value: u32,
-            _: &mut BusCx,
-        ) -> Result<(), Fault> {
-            assert_eq!((address % 4, size), (0, Size::Word), "not a whole register");
-            self.registers[((address - BASE) / 4) as usize] = value;
+        fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
+            *self.registers.get_mut((offset / 4) as usize).ok_or(Refused::NoModel)? = value;
             Ok(())
         }
+
+        fn reset(&mut self) {
+            self.registers = [0; 2];
+        }
     }
 
-    impl Peripheral for Plain {
-        fn poll(&mut self, _: &mut BusCx) {}
+    fn names(peripheral: &str, base: u32) -> Names {
+        Names { peripheral: peripheral.into(), base, registers: vec![(4, 4, "SECOND".into())] }
     }
 
-    fn chip() -> Standalone {
+    /// A chip with the two registers at `BASE`, with aliases, on bit 0 of
+    /// RESETS, which holds them in reset if `held`.
+    fn chip(held: bool) -> Standalone {
         let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
         builder.memory("ram", 0, 0x100, true, 0);
-        builder.peripheral("PLAIN", BASE, BASE + 7, Bus(Plain::default()));
+        let plain = Bus { block: Plain::default(), names: names("PLAIN", BASE), reset: Some(1) };
+        builder.peripheral("PLAIN", BASE, BASE + 4 * BLOCK - 1, plain);
+        let resets = Bus { block: Resets, names: names("RESETS", RESETS), reset: None };
+        builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
+        builder.shared(Shared { held: u32::from(held) });
         Standalone::new(builder).unwrap()
+    }
+
+    fn unmodelled(what: &'static str) -> Fault {
+        Fault::UnmodelledIn { peripheral: "PLAIN".into(), what }
     }
 
     /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.4: "IO registers
@@ -219,7 +310,7 @@ mod tests {
     /// example reads 0xdeadbeef back as the bytes ef, be, ad, de.
     #[test]
     fn a_narrow_read_picks_its_bytes_out_of_the_register() {
-        let mut chip = chip();
+        let mut chip = chip(false);
         chip.write(BASE + 4, Size::Word, 0xDEAD_BEEF).unwrap();
         let bytes = [0, 1, 2, 3].map(|byte| chip.read(BASE + 4 + byte, Size::Byte).unwrap());
         assert_eq!(bytes, [0xEF, 0xBE, 0xAD, 0xDE]);
@@ -234,12 +325,95 @@ mod tests {
     /// always replicate narrow data across the bus".
     #[test]
     fn a_narrow_write_writes_the_whole_register_with_its_data_repeated() {
-        let mut chip = chip();
+        let mut chip = chip(false);
         chip.write(BASE + 4, Size::Word, 0xDEAD_BEEF).unwrap();
         chip.write(BASE + 5, Size::Byte, 0xA5).unwrap();
         assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0xA5A5_A5A5));
         chip.write(BASE + 6, Size::Half, 0x1234).unwrap();
         assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0x1234_1234));
         assert_eq!(chip.read(BASE, Size::Word), Ok(0));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: "Addr + 0x1000 :
+    /// atomic XOR on write", "Addr + 0x2000 : atomic bitmask set on write"
+    /// and "Addr + 0x3000 : atomic bitmask clear on write".
+    #[test]
+    fn a_write_at_an_alias_changes_only_the_bits_it_names() {
+        let mut chip = chip(false);
+        chip.write(BASE + 4, Size::Word, 0x0000_FF00).unwrap();
+        chip.write(BASE + 0x1004, Size::Word, 0x0000_0FF0).unwrap();
+        assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0x0000_F0F0));
+        chip.write(BASE + 0x2004, Size::Word, 0x8000_0001).unwrap();
+        assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0x8000_F0F1));
+        chip.write(BASE + 0x3004, Size::Word, 0x0000_F001).unwrap();
+        assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0x8000_00F0));
+        assert_eq!(chip.read(BASE, Size::Word), Ok(0));
+    }
+
+    /// Section 2.1.2 gives the aliases for writes only.
+    #[test]
+    fn a_read_at_an_alias_is_not_modelled() {
+        assert_eq!(
+            chip(false).read(BASE + 0x2004, Size::Word),
+            Err(unmodelled("a read at an alias for atomic access"))
+        );
+    }
+
+    /// A register the block refuses is named, at an alias too.
+    #[test]
+    fn a_register_without_a_model_is_named() {
+        let named = |offset: u32, register: Option<&str>| Fault::NoModel {
+            peripheral: "PLAIN".into(),
+            register: register.map(str::to_owned),
+            offset,
+        };
+        let mut chip = chip(false);
+        assert_eq!(chip.read(BASE + 8, Size::Word), Err(named(8, None)));
+        assert_eq!(chip.write(BASE + 0x3008, Size::Word, 0), Err(named(0x3008, None)));
+        assert_eq!(names("PLAIN", BASE).no_model(BASE + 0x2004), named(0x2004, Some("SECOND")));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f table 202: a bit of RESET_DONE
+    /// "indicates that the peripheral's registers are ready to be
+    /// accessed". Before that, the datasheet does not say what an access
+    /// does.
+    #[test]
+    fn a_peripheral_held_in_reset_refuses_a_read_and_a_write_that_changes_it() {
+        let mut chip = chip(true);
+        assert_eq!(
+            chip.read(BASE, Size::Word),
+            Err(unmodelled("a read while RESETS holds it in reset"))
+        );
+        assert_eq!(
+            chip.write(BASE, Size::Word, 1),
+            Err(unmodelled("a write that changes a register while RESETS holds it in reset"))
+        );
+        assert_eq!(
+            chip.write(BASE + 0x2000, Size::Word, 1),
+            Err(unmodelled("a write that changes a register while RESETS holds it in reset"))
+        );
+    }
+
+    /// The boot ROM writes the reset value to registers of a peripheral
+    /// that is still held in reset. Whether such a write is taken or
+    /// ignored, the register holds the same afterwards.
+    #[test]
+    fn a_write_of_what_a_register_holds_in_reset_is_harmless() {
+        let mut chip = chip(true);
+        assert_eq!(chip.write(BASE, Size::Word, 0), Ok(()));
+        assert_eq!(chip.write(BASE + 0x3000, Size::Word, 0xFFFF_FFFF), Ok(()));
+        chip.write(RESETS + 0x3000, Size::Word, 1).unwrap();
+        assert_eq!(chip.read(BASE, Size::Word), Ok(0));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f table 203: "If a bit is set it
+    /// means the peripheral is in reset".
+    #[test]
+    fn a_peripheral_put_into_reset_comes_back_with_its_reset_values() {
+        let mut chip = chip(false);
+        chip.write(BASE + 4, Size::Word, 0x1234_5678).unwrap();
+        chip.write(RESETS + 0x2000, Size::Word, 1).unwrap();
+        chip.write(RESETS + 0x3000, Size::Word, 1).unwrap();
+        assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0));
     }
 }

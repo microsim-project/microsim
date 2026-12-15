@@ -15,8 +15,9 @@
 //! # What is modelled
 //!
 //! The core, the memories, and of the peripherals what the boot ROM's
-//! first instructions touch: the SIO's CPUID, the clocks' wake enables
-//! and the NMI masks, the last two only as they are after reset. The
+//! first instructions touch: the SIO's CPUID, the cause of the last reset,
+//! the reset controller, and the clocks' wake enables and the NMI masks,
+//! both only as they are after reset. The
 //! other registers are on the bus without a model: touching one stops the
 //! run with a fault that names the register, at its plain address or at
 //! one of the aliases for atomic access of the datasheet's section 2.1.2.
@@ -35,11 +36,13 @@ use microsim_chipdesc::{Chip, Core, Error};
 use microsim_core::chip::BuildError;
 use microsim_core::sim::{Id, Sim};
 
-use crate::BLOCK;
-use crate::bus::{Bus, Names, Unmodelled, check};
+use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
+use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
+use crate::resets::{self, Resets};
 use crate::sio::{self, Sio};
 use crate::syscfg::{self, Syscfg};
+use crate::{BLOCK, Shared};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");
@@ -117,6 +120,49 @@ fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
     Err(BuildError::Config { chip: "RP2040".into(), why: why.into() })
 }
 
+/// The rules of the bus for one peripheral. See [`Bus`].
+struct Rules {
+    names: Names,
+    reset: Option<u32>,
+}
+
+/// The model of a kind of peripheral.
+struct Model {
+    /// The registers the model implements, which the description has to
+    /// have checked.
+    registers: &'static [Modelled],
+    /// Add a peripheral of the kind, called `name`, at the addresses
+    /// `first..=last`.
+    add: fn(&mut Builder, &str, (u32, u32), Rules),
+}
+
+/// Add `block` to the chip as a peripheral.
+fn add(builder: &mut Builder, name: &str, range: (u32, u32), rules: Rules, block: impl Block) {
+    let Rules { names, reset } = rules;
+    builder.peripheral(name, range.0, range.1, Bus { block, names, reset });
+}
+
+/// The model for a kind of peripheral, if there is one.
+fn model(kind: &str) -> Option<Model> {
+    let model = |registers, add| Some(Model { registers, add });
+    match kind {
+        "clocks" => {
+            model(clocks::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Clocks))
+        }
+        "resets" => {
+            model(resets::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Resets))
+        }
+        "sio" => model(sio::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Sio)),
+        "syscfg" => {
+            model(syscfg::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Syscfg))
+        }
+        "vreg_and_chip_reset" => model(chip_reset::REGISTERS, |b, name, range, rules| {
+            add(b, name, range, rules, ChipReset)
+        }),
+        _ => None,
+    }
+}
+
 impl Describe for Rp2040 {
     fn describe(self: Box<Self>, _: &mut Sim) -> Result<Builder, BuildError> {
         let chip = description().or_else(|description| error(description.to_string()))?;
@@ -159,24 +205,15 @@ impl Describe for Rp2040 {
             let blocks = if has_atomic_aliases(&peripheral.kind) { 4 } else { 1 };
             let last = base + blocks * BLOCK - 1;
             let (name, names) = (&peripheral.name, Names::new(peripheral, base));
-            match peripheral.kind.as_str() {
-                "clocks" => {
-                    check(peripheral, base, clocks::REGISTERS)?;
-                    builder.peripheral(name, base, last, Bus(Clocks::new(base, names)));
-                }
-                "syscfg" => {
-                    check(peripheral, base, syscfg::REGISTERS)?;
-                    builder.peripheral(name, base, last, Bus(Syscfg::new(base, names)));
-                }
-                "sio" => {
-                    check(peripheral, base, sio::REGISTERS)?;
-                    builder.peripheral(name, base, last, Bus(Sio::new(base, names)));
-                }
-                _ => {
-                    builder.peripheral(name, base, last, Unmodelled(names));
-                }
-            }
+            let Some(model) = model(&peripheral.kind) else {
+                builder.peripheral(name, base, last, Unmodelled(names));
+                continue;
+            };
+            check(peripheral, base, model.registers)?;
+            let reset = resets::bit(name);
+            (model.add)(&mut builder, name, (base, last), Rules { names, reset });
         }
+        builder.shared(Shared { held: resets::ALL });
         Ok(builder)
     }
 }
@@ -356,12 +393,12 @@ mod tests {
         let mut chip = standalone(&rom()).unwrap();
         assert_eq!(chip.read(0xD000_0004, Size::Word), Err(no_model("SIO", Some("GPIO_IN"), 4)));
         assert_eq!(
-            chip.write(0x4000_C008, Size::Word, 0),
-            Err(no_model("RESETS", Some("RESET_DONE"), 8))
+            chip.write(0x4000_C004, Size::Word, 0),
+            Err(no_model("RESETS", Some("WDSEL"), 4))
         );
         assert_eq!(
-            chip.read(0x4000_C008, Size::Word).unwrap_err().to_string(),
-            "RESETS.RESET_DONE is not modelled yet"
+            chip.read(0x4000_C004, Size::Word).unwrap_err().to_string(),
+            "RESETS.WDSEL is not modelled yet"
         );
     }
 
@@ -375,8 +412,8 @@ mod tests {
         assert_eq!(chip.read(0x4000_CFFC, Size::Word), Err(no_model("RESETS", None, 0xFFC)));
         for alias in [0x1000, 0x2000, 0x3000] {
             assert_eq!(
-                chip.write(0x4000_C000 + alias, Size::Word, 1),
-                Err(no_model("RESETS", Some("RESET"), alias))
+                chip.write(0x4000_C004 + alias, Size::Word, 1),
+                Err(no_model("RESETS", Some("WDSEL"), alias + 4))
             );
             assert_eq!(
                 chip.write(0x1800_0008 + alias, Size::Word, 1),
@@ -414,9 +451,12 @@ mod tests {
             [
                 "CLOCKS.WAKE_EN0",
                 "CLOCKS.WAKE_EN1",
+                "RESETS.RESET",
+                "RESETS.RESET_DONE",
                 "SIO.CPUID",
                 "SYSCFG.PROC0_NMI_MASK",
                 "SYSCFG.PROC1_NMI_MASK",
+                "VREG_AND_CHIP_RESET.CHIP_RESET",
             ]
         );
     }

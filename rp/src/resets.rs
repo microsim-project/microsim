@@ -1,0 +1,182 @@
+//! The reset controller: RP2040 datasheet section 2.14.
+//!
+//! RESET has a bit for each peripheral that software can reset, and holds
+//! the peripheral in reset while the bit is set. "Every peripheral reset
+//! by the reset controller is held in reset at power-up." What that does
+//! to a peripheral is with [`Bus`](crate::bus::Bus).
+//!
+//! RESET_DONE has the bit of a peripheral set "once the peripheral is out
+//! of reset". The datasheet does not say how long that takes.
+// TODO: measure on hardware how long a peripheral takes to report that its
+// reset is done. Here it is at once.
+//!
+//! WDSEL, which picks what the watchdog resets, has no model.
+
+use microsim_core::peripheral::BusCx;
+
+use crate::Shared;
+use crate::bus::{Block, Modelled, Refused};
+
+const RESET: u32 = 0x000;
+const RESET_DONE: u32 = 0x008;
+
+/// The peripherals' bits in RESET and RESET_DONE (tables 203 and 205), by
+/// the name the reset controller has for each.
+pub(crate) const BITS: [&str; 25] = [
+    "ADC",
+    "BUSCTRL",
+    "DMA",
+    "I2C0",
+    "I2C1",
+    "IO_BANK0",
+    "IO_QSPI",
+    "JTAG",
+    "PADS_BANK0",
+    "PADS_QSPI",
+    "PIO0",
+    "PIO1",
+    "PLL_SYS",
+    "PLL_USB",
+    "PWM",
+    "RTC",
+    "SPI0",
+    "SPI1",
+    "SYSCFG",
+    "SYSINFO",
+    "TBMAN",
+    "TIMER",
+    "UART0",
+    "UART1",
+    "USBCTRL",
+];
+
+/// Every peripheral's bit.
+pub(crate) const ALL: u32 = (1 << BITS.len()) - 1;
+
+/// The bit of the peripheral called `name` in the chip's description, as a
+/// mask, if the reset controller can reset it.
+pub(crate) fn bit(name: &str) -> Option<u32> {
+    // The USB controller's registers are the one block that the address
+    // map has under another name than the reset controller.
+    let name = if name == "USBCTRL_REGS" { "USBCTRL" } else { name };
+    BITS.iter().position(|&other| other == name).map(|bit| 1 << bit)
+}
+
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "RESET", offset: RESET, reset: Some(ALL) },
+    Modelled { name: "RESET_DONE", offset: RESET_DONE, reset: Some(0) },
+];
+
+pub(crate) struct Resets;
+
+impl Block for Resets {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        let held = cx.shared::<Shared>().held;
+        match offset {
+            RESET => Ok(held),
+            RESET_DONE => Ok(!held & ALL),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        match offset {
+            RESET => {
+                cx.shared_mut::<Shared>().held = value & ALL;
+                Ok(())
+            }
+            // Read-only in table 205, which does not say what a write does.
+            RESET_DONE => Err(Refused::Unmodelled("a write to the read-only RESET_DONE")),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn reset(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_core::Fault;
+    use microsim_core::peripheral::Size;
+
+    use super::*;
+    use crate::rp2040;
+
+    const RESET: u32 = 0x4000_C000;
+    const RESET_DONE: u32 = 0x4000_C008;
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.14.1: "Every
+    /// peripheral reset by the reset controller is held in reset at
+    /// power-up." Tables 203 and 205: bits 24 to 0 of RESET reset to 1,
+    /// and those of RESET_DONE to 0.
+    #[test]
+    fn every_peripheral_is_held_in_reset_at_power_up() {
+        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF));
+        assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(0));
+    }
+
+    /// Section 2.14.2: "If the bit is cleared then the reset is
+    /// deasserted", and RESET_DONE has "a bit for each peripheral, that
+    /// gets set once the peripheral is out of reset". Tables 203 and 205:
+    /// PADS_BANK0 is bit 8 and IO_QSPI bit 6.
+    #[test]
+    fn a_peripheral_whose_reset_is_deasserted_reports_that_it_is_done() {
+        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        // As the boot ROM does it: through the alias that clears bits.
+        chip.write(RESET + 0x3000, Size::Word, 1 << 8 | 1 << 6).unwrap();
+        assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF & !(1 << 8 | 1 << 6)));
+        assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(1 << 8 | 1 << 6));
+        chip.write(RESET + 0x2000, Size::Word, 1 << 6).unwrap();
+        assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(1 << 8));
+    }
+
+    /// Table 203: bits 31 to 25 of RESET are reserved.
+    #[test]
+    fn the_reserved_bits_of_reset_stay_clear() {
+        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        chip.write(RESET, Size::Word, 0xFFFF_FFFF).unwrap();
+        assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF));
+    }
+
+    /// Table 203 gives each peripheral its bit, from ADC in bit 0 to
+    /// USBCTRL in bit 24. Table 362's SYSCFG is bit 18.
+    #[test]
+    fn each_peripheral_has_its_bit_of_the_reset_tables() {
+        assert_eq!(bit("ADC"), Some(1 << 0));
+        assert_eq!(bit("IO_QSPI"), Some(1 << 6));
+        assert_eq!(bit("PADS_BANK0"), Some(1 << 8));
+        assert_eq!(bit("PADS_QSPI"), Some(1 << 9));
+        assert_eq!(bit("SYSCFG"), Some(1 << 18));
+        assert_eq!(bit("TIMER"), Some(1 << 21));
+        assert_eq!(bit("USBCTRL_REGS"), Some(1 << 24));
+        assert_eq!(bit("SIO"), None);
+        // Each name but JTAG's, which has no registers, is a peripheral of
+        // the chip's description.
+        let chip = rp2040::description().unwrap();
+        for name in BITS {
+            let described =
+                chip.peripherals.iter().any(|peripheral| bit(&peripheral.name) == bit(name));
+            assert_eq!(described, name != "JTAG", "{name}");
+        }
+    }
+
+    /// A peripheral that is held in reset is not ready to be accessed: the
+    /// boot ROM's write to the NMI masks goes through only because it
+    /// writes what they hold.
+    #[test]
+    fn syscfg_is_not_ready_until_its_reset_is_deasserted() {
+        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        assert_eq!(chip.write(0x4000_4000, Size::Word, 0), Ok(()));
+        assert_eq!(
+            chip.read(0x4000_4000, Size::Word),
+            Err(Fault::UnmodelledIn {
+                peripheral: "SYSCFG".into(),
+                what: "a read while RESETS holds it in reset"
+            })
+        );
+        crate::tests::release(&mut chip, "SYSCFG");
+        assert_eq!(chip.read(0x4000_4000, Size::Word), Ok(0));
+    }
+}

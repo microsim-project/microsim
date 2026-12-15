@@ -4,10 +4,9 @@
 //! and only with every clock enabled, as after reset. Disabling a clock
 //! is a fault: nothing here can stop a peripheral's clock yet.
 
-use microsim_core::Fault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::BusCx;
 
-use crate::bus::{Modelled, Names};
+use crate::bus::{Block, Modelled, Refused};
 
 const WAKE_EN0: u32 = 0x0A0;
 const WAKE_EN1: u32 = 0x0A4;
@@ -25,47 +24,34 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "WAKE_EN1", offset: WAKE_EN1, reset: Some(WAKE_EN1_CLOCKS) },
 ];
 
-pub(crate) struct Clocks {
-    base: u32,
-    names: Names,
-}
+pub(crate) struct Clocks;
 
-impl Clocks {
-    pub(crate) fn new(base: u32, names: Names) -> Self {
-        Clocks { base, names }
-    }
-}
-
-impl MemoryMapped for Clocks {
-    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+impl Block for Clocks {
+    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
         // Every clock is enabled, as a write of anything else is refused.
         // The datasheet does not say what the reserved bits of WAKE_EN1
         // read. They read 0 here, as in the reset value that Raspberry
         // Pi's SVD gives.
-        match address - self.base {
+        match offset {
             WAKE_EN0 => Ok(WAKE_EN0_CLOCKS),
             WAKE_EN1 => Ok(WAKE_EN1_CLOCKS),
-            _ => Err(self.names.no_model(address)),
+            _ => Err(Refused::NoModel),
         }
     }
 
-    fn write(&mut self, address: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
-        let clocks = match address - self.base {
+    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
+        let clocks = match offset {
             WAKE_EN0 => WAKE_EN0_CLOCKS,
             WAKE_EN1 => WAKE_EN1_CLOCKS,
-            _ => return Err(self.names.no_model(address)),
+            _ => return Err(Refused::NoModel),
         };
         if value & clocks != clocks {
-            return Err(self
-                .names
-                .unmodelled("a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)"));
+            return Err(Refused::Unmodelled("a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)"));
         }
         Ok(())
     }
-}
 
-impl Peripheral for Clocks {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn reset(&mut self) {}
 }
 
 #[cfg(test)]

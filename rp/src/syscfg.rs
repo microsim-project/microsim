@@ -4,10 +4,9 @@
 //! and only with every bit clear, as after reset. Routing an interrupt to
 //! the NMI (section 2.3.2) is a fault.
 
-use microsim_core::Fault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::BusCx;
 
-use crate::bus::{Modelled, Names};
+use crate::bus::{Block, Modelled, Refused};
 
 const PROC0_NMI_MASK: u32 = 0x000;
 const PROC1_NMI_MASK: u32 = 0x004;
@@ -18,40 +17,29 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "PROC1_NMI_MASK", offset: PROC1_NMI_MASK, reset: Some(0) },
 ];
 
-pub(crate) struct Syscfg {
-    base: u32,
-    names: Names,
-}
+pub(crate) struct Syscfg;
 
-impl Syscfg {
-    pub(crate) fn new(base: u32, names: Names) -> Self {
-        Syscfg { base, names }
-    }
-}
-
-impl MemoryMapped for Syscfg {
-    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        match address - self.base {
+impl Block for Syscfg {
+    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+        match offset {
             // No interrupt is routed to the NMI, as a write of anything
             // else is refused.
             PROC0_NMI_MASK | PROC1_NMI_MASK => Ok(0),
-            _ => Err(self.names.no_model(address)),
+            _ => Err(Refused::NoModel),
         }
     }
 
-    fn write(&mut self, address: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
-        match address - self.base {
+    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
+        match offset {
             PROC0_NMI_MASK | PROC1_NMI_MASK if value == 0 => Ok(()),
             PROC0_NMI_MASK | PROC1_NMI_MASK => {
-                Err(self.names.unmodelled("an interrupt routed to the NMI (PROC0_NMI_MASK)"))
+                Err(Refused::Unmodelled("an interrupt routed to the NMI (PROC0_NMI_MASK)"))
             }
-            _ => Err(self.names.no_model(address)),
+            _ => Err(Refused::NoModel),
         }
     }
-}
 
-impl Peripheral for Syscfg {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn reset(&mut self) {}
 }
 
 #[cfg(test)]
@@ -65,8 +53,11 @@ mod tests {
     const PROC0_NMI_MASK: u32 = 0x4000_4000;
     const PROC1_NMI_MASK: u32 = 0x4000_4004;
 
+    /// A chip with SYSCFG out of reset.
     fn chip() -> Standalone {
-        rp2040::standalone(&crate::tests::rom()).unwrap()
+        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        crate::tests::release(&mut chip, "SYSCFG");
+        chip
     }
 
     /// RP2040-datasheet build 4c5ccacb2c2f tables 362 and 363: the NMI

@@ -3,7 +3,9 @@
 //! So far this is the RP2040, in [`rp2040`].
 
 mod bus;
+mod chip_reset;
 mod clocks;
+mod resets;
 pub mod rp2040;
 mod sio;
 mod syscfg;
@@ -13,8 +15,24 @@ mod syscfg;
 /// address space".
 const BLOCK: u32 = 0x1000;
 
+/// What the RP2040's peripherals share, owned by the chip.
+struct Shared {
+    /// The peripherals that RESETS holds in reset, by their bits in its
+    /// RESET register.
+    held: u32,
+}
+
 #[cfg(test)]
 mod tests {
+    use microsim_arm::mcu::Standalone;
+    use microsim_core::peripheral::Size;
+
+    /// Deassert the reset of the peripheral called `name`.
+    pub(crate) fn release(chip: &mut Standalone, name: &str) {
+        let bit = crate::resets::bit(name).expect("the reset controller has the peripheral");
+        chip.write(0x4000_C000 + 0x3000, Size::Word, bit).unwrap();
+    }
+
     /// A boot ROM image with a vector table and nothing else: the stack at
     /// the top of the SRAM and the reset vector at 0x100.
     pub(crate) fn rom() -> Vec<u8> {
