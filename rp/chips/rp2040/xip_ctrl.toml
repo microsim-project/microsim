@@ -1,0 +1,14 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From XIP_CTRL. Nothing is checked.
+
+interrupts = ["XIP_IRQ"]
+
+[register]
+CTRL = { offset = 0x00, reset = 0x0000_0003 }
+FLUSH = { offset = 0x04, reset = 0x0000_0000 }
+STAT = { offset = 0x08, reset = 0x0000_0002 }
+CTR_HIT = { offset = 0x0C, reset = 0x0000_0000 }
+CTR_ACC = { offset = 0x10, reset = 0x0000_0000 }
+STREAM_ADDR = { offset = 0x14, reset = 0x0000_0000 }
+STREAM_CTR = { offset = 0x18, reset = 0x0000_0000 }
+STREAM_FIFO = { offset = 0x1C, reset = 0x0000_0000 }

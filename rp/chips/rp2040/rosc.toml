@@ -1,0 +1,13 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From ROSC. Nothing is checked.
+
+[register]
+CTRL = { offset = 0x00, reset = 0x0000_0AA0 }
+FREQA = { offset = 0x04, reset = 0x0000_0000 }
+FREQB = { offset = 0x08, reset = 0x0000_0000 }
+DORMANT = { offset = 0x0C, reset = 0x0000_0000 }
+DIV = { offset = 0x10, reset = 0x0000_0000 }
+PHASE = { offset = 0x14, reset = 0x0000_0008 }
+STATUS = { offset = 0x18, reset = 0x0000_0000 }
+RANDOMBIT = { offset = 0x1C, reset = 0x0000_0001 }
+COUNT = { offset = 0x20, reset = 0x0000_0000 }

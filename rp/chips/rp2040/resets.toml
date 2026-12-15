@@ -1,0 +1,7 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From RESETS. Nothing is checked.
+
+[register]
+RESET = { offset = 0x00, reset = 0x01FF_FFFF }
+WDSEL = { offset = 0x04, reset = 0x0000_0000 }
+RESET_DONE = { offset = 0x08, reset = 0x0000_0000 }

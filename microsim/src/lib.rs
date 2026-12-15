@@ -14,6 +14,7 @@
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
 //! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
+//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040's description  |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `logic`   | `logic`     | digital logic parts, such as the 74HC595      |
 //!
@@ -49,6 +50,10 @@ pub use microsim_arm as arm;
 /// STM32 microcontrollers. See [`microsim_stm32`].
 #[cfg(feature = "stm32")]
 pub use microsim_stm32 as stm32;
+
+/// Raspberry Pi microcontrollers. See [`microsim_rp`].
+#[cfg(feature = "rp")]
+pub use microsim_rp as rp;
 
 /// Things that connect to a chip's pins from outside. See
 /// [`microsim_devices`].

@@ -1,0 +1,11 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From SYSCFG. Nothing is checked.
+
+[register]
+PROC0_NMI_MASK = { offset = 0x00, reset = 0x0000_0000 }
+PROC1_NMI_MASK = { offset = 0x04, reset = 0x0000_0000 }
+PROC_CONFIG = { offset = 0x08, reset = 0x1000_0000 }
+PROC_IN_SYNC_BYPASS = { offset = 0x0C, reset = 0x0000_0000 }
+PROC_IN_SYNC_BYPASS_HI = { offset = 0x10, reset = 0x0000_0000 }
+DBGFORCE = { offset = 0x14, reset = 0x0000_0066 }
+MEMPOWERDOWN = { offset = 0x18, reset = 0x0000_0000 }

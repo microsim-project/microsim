@@ -1,0 +1,17 @@
+# The RP2040. RP2040 datasheet, build 4c5ccacb2c2f.
+#
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+
+# Not from the datasheet yet. Words only is the narrowest choice.
+widths = [32]
+
+# Interrupts as the "IRQ" column of table 81 counts them, section 2.3.2.
+interrupt_base = 0
+
+# No pad is described yet. The RP2040's pads are GPIO0 to GPIO29 of one
+# bank, not bits of lettered ports.
+port = "GPIO{port}"

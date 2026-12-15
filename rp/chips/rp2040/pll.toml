@@ -1,0 +1,8 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From PLL_SYS, and PLL_USB is the same. Nothing is checked.
+
+[register]
+CS = { offset = 0x00, reset = 0x0000_0001 }
+PWR = { offset = 0x04, reset = 0x0000_002D }
+FBDIV_INT = { offset = 0x08, reset = 0x0000_0000 }
+PRIM = { offset = 0x0C, reset = 0x0007_7000 }

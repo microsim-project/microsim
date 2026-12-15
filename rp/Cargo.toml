@@ -1,0 +1,11 @@
+[package]
+name = "microsim-rp"
+description = "Raspberry Pi microcontrollers for Microsim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+microsim-chipdesc.workspace = true

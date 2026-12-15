@@ -1,0 +1,5 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From TBMAN. Nothing is checked.
+
+[register]
+PLATFORM = { offset = 0x00, reset = 0x0000_0005 }

@@ -1,0 +1,14 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From BUSCTRL. Nothing is checked.
+
+[register]
+BUS_PRIORITY = { offset = 0x00, reset = 0x0000_0000 }
+BUS_PRIORITY_ACK = { offset = 0x04, reset = 0x0000_0000 }
+PERFCTR0 = { offset = 0x08, reset = 0x0000_0000 }
+PERFSEL0 = { offset = 0x0C, reset = 0x0000_001F }
+PERFCTR1 = { offset = 0x10, reset = 0x0000_0000 }
+PERFSEL1 = { offset = 0x14, reset = 0x0000_001F }
+PERFCTR2 = { offset = 0x18, reset = 0x0000_0000 }
+PERFSEL2 = { offset = 0x1C, reset = 0x0000_001F }
+PERFCTR3 = { offset = 0x20, reset = 0x0000_0000 }
+PERFSEL3 = { offset = 0x24, reset = 0x0000_001F }

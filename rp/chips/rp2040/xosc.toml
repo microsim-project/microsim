@@ -1,0 +1,9 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From XOSC. Nothing is checked.
+
+[register]
+CTRL = { offset = 0x00, reset = 0x0000_0000 }
+STATUS = { offset = 0x04, reset = 0x0000_0000 }
+DORMANT = { offset = 0x08, reset = 0x0000_0000 }
+STARTUP = { offset = 0x0C, reset = 0x0000_0000 }
+COUNT = { offset = 0x1C, reset = 0x0000_0000 }

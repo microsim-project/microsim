@@ -1,0 +1,225 @@
+# The RP2040. RP2040 datasheet, build 4c5ccacb2c2f.
+#
+# The peripherals, their registers and their interrupts are drafted by
+# svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1, and not checked
+# unless they say so. The SVD's PPB, the core's own registers, is left out:
+# the core models those.
+
+name = "RP2040"
+
+# Table 105 gives the CPUID register's reset value field by field. Section
+# 2.4.1.2 gives "26 interrupts", "Fast multiplier (MULS 32x32 single cycle)"
+# and "Vector Table Offset Register (VTOR)". Section 2.3.2: "only the lower 26
+# IRQ signals are connected on the NVIC". ARMv6-M has "2-bit priority
+# fields", DDI0419 E section B1.5.4.
+#
+# Not checked, for two reasons. The core clock after reset is the ring
+# oscillator's, "a nominal 6.5 MHz and is guaranteed to be in the range 1.8
+# MHz to 12 MHz", section 2.17: the value here is the nominal one. And the
+# SysTick's reference is not the core clock divided, but "a 1 us pulse",
+# "generated in the watchdog block as timer_tick", section 2.4.5.1.1, which
+# this format cannot say yet. Table 92 gives a calibration value of 0.
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 26
+vtor = true
+multiply_cycles = 1
+reset_hz = 6_500_000
+
+# Sections 2.6.1 and 2.6.2: "A 16 kB read-only memory (ROM) is at address
+# 0x00000000", and "264 kB of on-chip SRAM" "mapped to system addresses
+# starting at 0x20000000". The flash is not the chip's: it is a part on the
+# board, read through the XIP peripherals.
+[memory]
+rom = { start = 0x0000_0000, size = 0x4000, checked = true }
+sram = { start = 0x2000_0000, size = 0x4_2000, checked = true }
+
+[peripheral.XIP_CTRL]
+kind = "xip_ctrl"
+base = 0x1400_0000
+size = 0x20
+interrupts = { XIP_IRQ = 6 }
+
+[peripheral.XIP_SSI]
+kind = "xip_ssi"
+base = 0x1800_0000
+size = 0x100
+
+[peripheral.SYSINFO]
+kind = "sysinfo"
+base = 0x4000_0000
+size = 0x1000
+
+[peripheral.SYSCFG]
+kind = "syscfg"
+base = 0x4000_4000
+size = 0x1000
+
+[peripheral.CLOCKS]
+kind = "clocks"
+base = 0x4000_8000
+size = 0x1000
+interrupts = { IRQ = 17 }
+
+[peripheral.RESETS]
+kind = "resets"
+base = 0x4000_C000
+size = 0x1000
+
+[peripheral.PSM]
+kind = "psm"
+base = 0x4001_0000
+size = 0x1000
+
+[peripheral.IO_BANK0]
+kind = "io_bank0"
+base = 0x4001_4000
+size = 0x1000
+interrupts = { IO_IRQ_BANK0 = 13 }
+
+[peripheral.IO_QSPI]
+kind = "io_qspi"
+base = 0x4001_8000
+size = 0x1000
+interrupts = { IO_IRQ_QSPI = 14 }
+
+[peripheral.PADS_BANK0]
+kind = "pads_bank0"
+base = 0x4001_C000
+size = 0x1000
+
+[peripheral.PADS_QSPI]
+kind = "pads_qspi"
+base = 0x4002_0000
+size = 0x1000
+
+[peripheral.XOSC]
+kind = "xosc"
+base = 0x4002_4000
+size = 0x1000
+
+[peripheral.PLL_SYS]
+kind = "pll"
+base = 0x4002_8000
+size = 0x1000
+
+[peripheral.PLL_USB]
+kind = "pll"
+base = 0x4002_C000
+size = 0x1000
+
+[peripheral.BUSCTRL]
+kind = "busctrl"
+base = 0x4003_0000
+size = 0x1000
+
+[peripheral.UART0]
+kind = "uart"
+base = 0x4003_4000
+size = 0x1000
+interrupts = { IRQ = 20 }
+
+[peripheral.UART1]
+kind = "uart"
+base = 0x4003_8000
+size = 0x1000
+interrupts = { IRQ = 21 }
+
+[peripheral.SPI0]
+kind = "spi"
+base = 0x4003_C000
+size = 0x1000
+interrupts = { IRQ = 18 }
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4004_0000
+size = 0x1000
+interrupts = { IRQ = 19 }
+
+[peripheral.I2C0]
+kind = "i2c"
+base = 0x4004_4000
+size = 0x100
+interrupts = { IRQ = 23 }
+
+[peripheral.I2C1]
+kind = "i2c"
+base = 0x4004_8000
+size = 0x100
+interrupts = { IRQ = 24 }
+
+[peripheral.ADC]
+kind = "adc"
+base = 0x4004_C000
+size = 0x1000
+interrupts = { IRQ_FIFO = 22 }
+
+[peripheral.PWM]
+kind = "pwm"
+base = 0x4005_0000
+size = 0x1000
+interrupts = { IRQ_WRAP = 4 }
+
+[peripheral.TIMER]
+kind = "timer"
+base = 0x4005_4000
+size = 0x1000
+interrupts = { IRQ_0 = 0, IRQ_1 = 1, IRQ_2 = 2, IRQ_3 = 3 }
+
+[peripheral.WATCHDOG]
+kind = "watchdog"
+base = 0x4005_8000
+size = 0x1000
+
+[peripheral.RTC]
+kind = "rtc"
+base = 0x4005_C000
+size = 0x1000
+interrupts = { IRQ = 25 }
+
+[peripheral.ROSC]
+kind = "rosc"
+base = 0x4006_0000
+size = 0x1000
+
+[peripheral.VREG_AND_CHIP_RESET]
+kind = "vreg_and_chip_reset"
+base = 0x4006_4000
+size = 0x1000
+
+[peripheral.TBMAN]
+kind = "tbman"
+base = 0x4006_C000
+size = 0x1000
+
+[peripheral.DMA]
+kind = "dma"
+base = 0x5000_0000
+size = 0x1000
+interrupts = { IRQ_0 = 11, IRQ_1 = 12 }
+
+[peripheral.USBCTRL_REGS]
+kind = "usbctrl_regs"
+base = 0x5011_0000
+size = 0x1000
+interrupts = { USBCTRL_IRQ = 5 }
+
+[peripheral.PIO0]
+kind = "pio"
+base = 0x5020_0000
+size = 0x1000
+interrupts = { IRQ_0 = 7, IRQ_1 = 8 }
+
+[peripheral.PIO1]
+kind = "pio"
+base = 0x5030_0000
+size = 0x1000
+interrupts = { IRQ_0 = 9, IRQ_1 = 10 }
+
+[peripheral.SIO]
+kind = "sio"
+base = 0xD000_0000
+size = 0x200
+interrupts = { IRQ_PROC0 = 15, IRQ_PROC1 = 16 }

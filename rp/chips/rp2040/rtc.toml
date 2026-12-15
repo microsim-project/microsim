@@ -1,0 +1,18 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From RTC. Nothing is checked.
+
+interrupts = ["IRQ"]
+
+[register]
+CLKDIV_M1 = { offset = 0x00, reset = 0x0000_0000 }
+SETUP_0 = { offset = 0x04, reset = 0x0000_0000 }
+SETUP_1 = { offset = 0x08, reset = 0x0000_0000 }
+CTRL = { offset = 0x0C, reset = 0x0000_0000 }
+IRQ_SETUP_0 = { offset = 0x10, reset = 0x0000_0000 }
+IRQ_SETUP_1 = { offset = 0x14, reset = 0x0000_0000 }
+1 = { offset = 0x18, reset = 0x0000_0000 }
+0 = { offset = 0x1C, reset = 0x0000_0000 }
+INTR = { offset = 0x20, reset = 0x0000_0000 }
+INTE = { offset = 0x24, reset = 0x0000_0000 }
+INTF = { offset = 0x28, reset = 0x0000_0000 }
+INTS = { offset = 0x2C, reset = 0x0000_0000 }

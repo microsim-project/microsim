@@ -1,0 +1,7 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From VREG_AND_CHIP_RESET. Nothing is checked.
+
+[register]
+VREG = { offset = 0x00, reset = 0x0000_00B1 }
+BOD = { offset = 0x04, reset = 0x0000_0091 }
+CHIP_RESET = { offset = 0x08, reset = 0x0000_0000 }

@@ -9,6 +9,7 @@ members = [
   "microchip/mchp",
   "arm",
   "stm32",
+  "rp",
   "svd",
   "chipdesc",
   "tools/svd2chipdesc",
@@ -37,6 +38,7 @@ microsim-avr = { path = "microchip/avr" }
 microsim-devices = { path = "devices" }
 microsim-arm = { path = "arm" }
 microsim-stm32 = { path = "stm32" }
+microsim-rp = { path = "rp" }
 microsim-svd = { path = "svd" }
 microsim-chipdesc = { path = "chipdesc" }
 microsim-logic = { path = "logic" }

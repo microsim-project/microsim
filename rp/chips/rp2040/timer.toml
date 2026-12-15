@@ -1,0 +1,23 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From TIMER. Nothing is checked.
+
+interrupts = ["IRQ_0", "IRQ_1", "IRQ_2", "IRQ_3"]
+
+[register]
+TIMEHW = { offset = 0x00, reset = 0x0000_0000 }
+TIMELW = { offset = 0x04, reset = 0x0000_0000 }
+TIMEHR = { offset = 0x08, reset = 0x0000_0000 }
+TIMELR = { offset = 0x0C, reset = 0x0000_0000 }
+ALARM0 = { offset = 0x10, reset = 0x0000_0000 }
+ALARM1 = { offset = 0x14, reset = 0x0000_0000 }
+ALARM2 = { offset = 0x18, reset = 0x0000_0000 }
+ALARM3 = { offset = 0x1C, reset = 0x0000_0000 }
+ARMED = { offset = 0x20, reset = 0x0000_0000 }
+TIMERAWH = { offset = 0x24, reset = 0x0000_0000 }
+TIMERAWL = { offset = 0x28, reset = 0x0000_0000 }
+DBGPAUSE = { offset = 0x2C, reset = 0x0000_0007 }
+PAUSE = { offset = 0x30, reset = 0x0000_0000 }
+INTR = { offset = 0x34, reset = 0x0000_0000 }
+INTE = { offset = 0x38, reset = 0x0000_0000 }
+INTF = { offset = 0x3C, reset = 0x0000_0000 }
+INTS = { offset = 0x40, reset = 0x0000_0000 }

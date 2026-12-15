@@ -1,0 +1,7 @@
+# Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
+# From SYSINFO. Nothing is checked.
+
+[register]
+CHIP_ID = { offset = 0x00, reset = 0x0000_0000 }
+PLATFORM = { offset = 0x04, reset = 0x0000_0000 }
+GITREF_RP2040 = { offset = 0x40, reset = 0x0000_0000 }
