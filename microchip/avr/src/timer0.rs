@@ -622,17 +622,18 @@ mod tests {
     /// timer that will request nothing waits for a write alone.
     #[test]
     fn the_function_waits_for_the_cycle_a_request_starts() {
-        use microsim_core::peripheral::{MemoryMapped, Peripheral};
+        use microsim_core::peripheral::{MemoryMapped, Waits};
         use microsim_core::sim::Clock;
         use microsim_core::sim::net::Nets;
 
         let mut timer = placed(Layout::as_on_the_atmega328p(), Vectors::default());
         let (nets, clock, mut effects) = (Nets::new(), Clock::new(16_000_000), Vec::new());
         let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        let mut waits = Waits::default();
         let mut wake_after = |addr: u16, value: u8| {
             timer.write(u32::from(addr), Size::Byte, u32::from(value), &mut cx).unwrap();
-            timer.poll(&mut cx);
-            cx.take_requests().0
+            waits.poll(&mut timer, &mut cx);
+            waits.next_cycle()
         };
         assert_eq!(wake_after(TCCR0B, 1), None, "counting, with no interrupt enabled");
         // The count at cycle 256 takes the counter from 0xFF to 0.

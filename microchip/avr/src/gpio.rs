@@ -223,7 +223,7 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests {
-    use microsim_core::peripheral::{MemoryMapped, Peripheral};
+    use microsim_core::peripheral::{MemoryMapped, Peripheral, Waits};
     use microsim_core::sim::Effect;
 
     use super::*;
@@ -246,8 +246,9 @@ mod tests {
         let clock = Clock::new(16_000_000);
         let mut effects = Vec::new();
         let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
-        port.poll(&mut cx);
-        assert_eq!(cx.take_requests().1, [txd]);
+        let mut waits = Waits::default();
+        waits.poll(&mut port, &mut cx);
+        assert_eq!(waits.nets(), [txd]);
     }
 
     /// The chip polls a port after every access to its registers, so a

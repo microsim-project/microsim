@@ -31,8 +31,6 @@ pub struct BusCx<'a> {
     shared: Option<&'a mut (dyn Any + Send)>,
     /// A register access borrowed what is shared to change it.
     shared_changed: bool,
-    wake: Option<u64>,
-    watch: Vec<NetId>,
     /// See [`BusCx::woken`].
     woken: Option<bool>,
     waits: Vec<WaitRequest>,
@@ -40,8 +38,8 @@ pub struct BusCx<'a> {
     halt: u64,
 }
 
-/// What a wait of an async peripheral asks its chip to arrange. The number
-/// tells the waits of one peripheral apart.
+/// What a wait of a peripheral asks its chip to arrange. The number tells
+/// the waits of one peripheral apart.
 pub enum WaitRequest {
     /// Wake the waker at a cycle.
     Until(u64, u64, Waker),
@@ -62,8 +60,6 @@ impl<'a> BusCx<'a> {
             effects,
             shared: None,
             shared_changed: false,
-            wake: None,
-            watch: Vec::new(),
             woken: None,
             waits: Vec::new(),
             frequency: None,
@@ -152,26 +148,9 @@ impl<'a> BusCx<'a> {
         });
     }
 
-    /// Ask to be polled at `cycle`. Each poll of a peripheral starts
-    /// afresh: what it asked for before no longer counts.
-    pub fn wake_at(&mut self, cycle: u64) {
-        self.wake = Some(self.wake.map_or(cycle, |earlier| earlier.min(cycle)));
-    }
-
-    /// Ask to be polled whenever `net` changes, from now on. Asking again
-    /// is harmless.
-    pub fn watch(&mut self, net: NetId) {
-        self.watch.push(net);
-    }
-
-    /// What the peripheral that was just polled asked for.
-    pub fn take_requests(&mut self) -> (Option<u64>, Vec<NetId>) {
-        (self.wake.take(), std::mem::take(&mut self.watch))
-    }
-
     /// Whether the peripheral being polled is polled because its waker was
-    /// woken. `None` when no chip keeps track: a peripheral polled by
-    /// hand, as in a test of it alone.
+    /// woken. `None` when no chip polls it: a peripheral polled by hand,
+    /// as in a test of it alone.
     pub fn woken(&self) -> Option<bool> {
         self.woken
     }
@@ -181,8 +160,11 @@ impl<'a> BusCx<'a> {
         self.woken = Some(woken);
     }
 
-    /// Ask the chip to arrange something for a wait. Only where a chip
-    /// keeps track: see [`BusCx::woken`].
+    /// Ask the chip to arrange something for a wait: to wake a waker at a
+    /// cycle or when a net changes, or to forget that. This is the one way
+    /// to wait. An `async` peripheral's waits use it, and a peripheral
+    /// that is not `async` can, with the waker from
+    /// [`Peripheral::set_waker`].
     pub fn wait(&mut self, request: WaitRequest) {
         self.waits.push(request);
     }
@@ -190,6 +172,50 @@ impl<'a> BusCx<'a> {
     /// What the waits of the peripheral that was just polled asked for.
     pub fn take_waits(&mut self) -> Vec<WaitRequest> {
         std::mem::take(&mut self.waits)
+    }
+}
+
+/// The waits of a peripheral that is polled by hand, as in a test of it
+/// alone. A chip keeps track of them itself.
+#[derive(Default)]
+pub struct Waits {
+    /// The waits for a cycle: their number and the cycle.
+    cycles: Vec<(u64, u64)>,
+    /// The waits for a net: their number, the net, and its change count
+    /// when the wait was left.
+    nets: Vec<(u64, NetId, u64)>,
+}
+
+impl Waits {
+    /// Poll the peripheral as a chip does: forget the waits that are over
+    /// at `cx.cycle`, poll, and take in what the peripheral asks for.
+    pub fn poll(&mut self, peripheral: &mut impl Peripheral, cx: &mut BusCx) {
+        self.cycles.retain(|&(_, cycle)| cycle > cx.cycle);
+        self.nets.retain(|&(_, net, seen)| cx.nets.changes(net) == seen);
+        peripheral.poll(cx);
+        for request in cx.take_waits() {
+            match request {
+                WaitRequest::Until(wait, cycle, _) => self.cycles.push((wait, cycle)),
+                WaitRequest::Changed(wait, net, _) => {
+                    self.nets.push((wait, net, cx.nets.changes(net)));
+                }
+                WaitRequest::CancelUntil(wait, _) => self.cycles.retain(|&(left, _)| left != wait),
+                WaitRequest::CancelChanged(wait, _) => {
+                    self.nets.retain(|&(left, _, _)| left != wait);
+                }
+            }
+        }
+    }
+
+    /// The earliest cycle the peripheral waits for.
+    pub fn next_cycle(&self) -> Option<u64> {
+        self.cycles.iter().map(|&(_, cycle)| cycle).min()
+    }
+
+    /// The nets the peripheral waits for a change of, in the order it
+    /// left the waits.
+    pub fn nets(&self) -> Vec<NetId> {
+        self.nets.iter().map(|&(_, net, _)| net).collect()
     }
 }
 
@@ -233,12 +259,11 @@ pub trait MemoryMapped {
 }
 
 pub trait Peripheral: MemoryMapped + Any + Send {
-    /// Do whatever is due at `cx.cycle`, and say through `cx` what to be
-    /// polled for next.
+    /// Do whatever is due at `cx.cycle`.
     ///
-    /// The chip polls a peripheral when the cycle it asked for has come,
-    /// when a net it watches has changed, and after an access to its own
-    /// registers. It polls every peripheral once at the start, after an
+    /// The chip polls a peripheral when its waker was woken, which a wait
+    /// left through [`BusCx::wait`] does at its cycle or when its net
+    /// changes, and after an access to its own registers. It polls every peripheral once at the start, after an
     /// access that changed the chip's clock or what the peripherals share
     /// ([`BusCx::shared_mut`]), and when the core enters an interrupt
     /// handler. Being polled for no reason must be harmless.
@@ -257,7 +282,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// the peripheral's state, and on `cycle` only to tell the cycle of
     /// the poll from the next: a flag raised at one edge requests its
     /// interrupt from the next. A request that changes later needs a poll
-    /// at that cycle, asked for with [`BusCx::wake_at`].
+    /// at that cycle, which a wait for the cycle brings.
     fn interrupts(&self, _cycle: u64) -> u32 {
         0
     }

@@ -60,12 +60,9 @@ enum Also {
 pub struct Io {
     pub peripherals: Peripherals,
     map: AddressMap,
-    /// For each peripheral, the cycle it asked to be polled at when it was
-    /// last polled.
-    wakes: Vec<Option<u64>>,
-    /// The earliest of them.
+    /// The earliest cycle a wait is for.
     wake: Option<u64>,
-    /// The nets that peripherals watch.
+    /// The nets that waits are for.
     watched: Vec<Watched>,
     /// Every peripheral has been polled once.
     started: bool,
@@ -81,7 +78,7 @@ pub struct Io {
     /// The peripherals to poll, a bit for each. Kept between polls to
     /// avoid allocating.
     due: Vec<u64>,
-    /// The waits for a cycle, of async peripherals.
+    /// The waits for a cycle.
     timers: Vec<Timer>,
     /// What the peripherals' wakers share with the chip.
     wakes_through: Arc<Wakes>,
@@ -91,17 +88,16 @@ pub struct Io {
     /// A peripheral that was polled said something new about its interrupt
     /// requests, so `lines` has to be worked out again.
     requests_changed: bool,
-    /// A wake or a timer has changed, so `wake` has to be worked out again.
-    wakes_changed: bool,
+    /// A wait for a cycle came or went, so `wake` has to be worked out
+    /// again.
+    timers_changed: bool,
 }
 
-/// A net that peripherals watch.
+/// A net that waits are for.
 struct Watched {
     net: NetId,
     /// The net's change count at the last poll of the chip.
     seen: u64,
-    /// Who is polled whenever it changes.
-    by: Vec<PeripheralId>,
     /// The waits for its next change, each with the waker it left.
     waits: Vec<(WaitKey, Waker)>,
 }
@@ -184,7 +180,6 @@ impl Io {
             peripherals.get_mut(peripheral).set_waker(Waker::from(Arc::new(waker)));
         }
         Io {
-            wakes: vec![None; peripherals.len()],
             wake: None,
             watched: Vec::new(),
             started: false,
@@ -197,7 +192,7 @@ impl Io {
             wakes_through,
             woken: vec![0; words],
             requests_changed: true,
-            wakes_changed: true,
+            timers_changed: true,
         }
     }
 
@@ -213,10 +208,9 @@ impl Io {
     /// names. The contract is with [`Peripheral::poll`]. `watch` collects
     /// nets the simulation has to start telling the chip about.
     ///
-    /// A peripheral is due when the cycle it asked for has come, when a
-    /// net it watches has changed, or when its waker was woken: by a wait
-    /// of its own whose cycle or net this is, or by anything else that
-    /// holds the waker. A peripheral that is woken while the chip polls is
+    /// A peripheral is due when its waker was woken: by a wait of its own
+    /// whose cycle or net this is, or by anything else that holds the
+    /// waker. A peripheral that is woken while the chip polls is
     /// polled before the chip is done.
     ///
     /// Nothing here asks every peripheral anything, unless all of them are
@@ -233,29 +227,22 @@ impl Io {
         if let Also::One(id) = also {
             mark(&mut due, id);
         }
-        // Those whose cycle has come.
+        // The waits whose cycle has come.
         if self.wake.is_some_and(|wake| wake <= cx.cycle) {
-            let wakes = self.wakes.iter().zip(self.peripherals.ids());
-            for (_, id) in wakes.filter(|(wake, _)| wake.is_some_and(|wake| wake <= cx.cycle)) {
-                mark(&mut due, id);
-            }
             let mut index = 0;
             while index < self.timers.len() {
                 if self.timers[index].cycle <= cx.cycle {
-                    self.wakes_changed = true;
+                    self.timers_changed = true;
                     self.timers.swap_remove(index).waker.wake();
                 } else {
                     index += 1;
                 }
             }
         }
-        // Those that watch a net which has changed since the last poll.
+        // The waits for a net which has changed since the last poll.
         for watched in &mut self.watched {
             let count = cx.nets.changes(watched.net);
             if std::mem::replace(&mut watched.seen, count) != count {
-                for &id in &watched.by {
-                    mark(&mut due, id);
-                }
                 for (_, waker) in watched.waits.drain(..) {
                     waker.wake();
                 }
@@ -318,9 +305,8 @@ impl Io {
             "a peripheral's interrupt requests changed without it being polled, at cycle {}",
             cx.cycle
         );
-        if std::mem::take(&mut self.wakes_changed) {
-            let wakes = self.wakes.iter().flatten().copied();
-            self.wake = wakes.chain(self.timers.iter().map(|timer| timer.cycle)).min();
+        if std::mem::take(&mut self.timers_changed) {
+            self.wake = self.timers.iter().map(|timer| timer.cycle).min();
         }
     }
 
@@ -335,25 +321,17 @@ impl Io {
         let before = self.requests[index];
         self.requests_changed |= [now, next, before.now] != [before.next; 3];
         self.requests[index] = Requests { polled: cx.cycle, now, next };
-        let (wake, nets) = cx.take_requests();
-        self.wakes_changed |= std::mem::replace(&mut self.wakes[index], wake) != wake;
-        for net in nets {
-            let watched = self.watched(net, cx, watch);
-            if !watched.by.contains(&id) {
-                watched.by.push(id);
-            }
-        }
         for request in cx.take_waits() {
             match request {
                 WaitRequest::Until(wait, cycle, waker) => {
-                    self.wakes_changed = true;
+                    self.timers_changed = true;
                     self.timers.push(Timer { cycle, wait: (id, wait), waker });
                 }
                 WaitRequest::Changed(wait, net, waker) => {
                     self.watched(net, cx, watch).waits.push(((id, wait), waker));
                 }
                 WaitRequest::CancelUntil(wait, _) => {
-                    self.wakes_changed = true;
+                    self.timers_changed = true;
                     self.timers.retain(|timer| timer.wait != (id, wait));
                 }
                 WaitRequest::CancelChanged(wait, net) => {
@@ -363,14 +341,13 @@ impl Io {
         }
     }
 
-    /// What the chip keeps for a net that a peripheral watches or waits
-    /// for. The first time, the simulation is asked to tell the chip of
+    /// What the chip keeps for a net that a wait is for. The first time, the simulation is asked to tell the chip of
     /// its changes.
     fn watched(&mut self, net: NetId, cx: &BusCx, watch: &mut Vec<NetId>) -> &mut Watched {
         let found = self.watched.iter().position(|watched| watched.net == net);
         let index = found.unwrap_or_else(|| {
             let seen = cx.nets.changes(net);
-            self.watched.push(Watched { net, seen, by: Vec::new(), waits: Vec::new() });
+            self.watched.push(Watched { net, seen, waits: Vec::new() });
             watch.push(net);
             self.watched.len() - 1
         });
@@ -931,12 +908,14 @@ mod tests {
     #[derive(Default)]
     struct Probe {
         polls: Vec<u64>,
-        /// The cycle to ask to be polled at, while it is still to come.
+        /// The cycle to wait for, while it is still to come.
         wake: Option<u64>,
+        /// The net to wait for a change of.
         watch: Option<NetId>,
         /// Requests interrupt 0 after this cycle.
         raised: Option<u64>,
         acknowledged: Vec<u32>,
+        waker: Option<Waker>,
     }
 
     const SHARE: u32 = 1;
@@ -960,14 +939,25 @@ mod tests {
     }
 
     impl Peripheral for Probe {
+        /// Leaves its waits anew at each poll, as wait 0 for the cycle and
+        /// wait 1 for the net.
         fn poll(&mut self, cx: &mut BusCx) {
             self.polls.push(cx.cycle);
-            if let Some(wake) = self.wake.filter(|&wake| wake > cx.cycle) {
-                cx.wake_at(wake);
+            let waker = || self.waker.clone().unwrap();
+            if let Some(wake) = self.wake {
+                cx.wait(WaitRequest::CancelUntil(0, wake));
+                if wake > cx.cycle {
+                    cx.wait(WaitRequest::Until(0, wake, waker()));
+                }
             }
             if let Some(net) = self.watch {
-                cx.watch(net);
+                cx.wait(WaitRequest::CancelChanged(1, net));
+                cx.wait(WaitRequest::Changed(1, net, waker()));
             }
+        }
+
+        fn set_waker(&mut self, waker: Waker) {
+            self.waker = Some(waker);
         }
 
         fn interrupts(&self, cycle: u64) -> u32 {

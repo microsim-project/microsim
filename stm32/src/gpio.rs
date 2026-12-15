@@ -417,7 +417,7 @@ mod tests {
 
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
-    use microsim_core::peripheral::{MemoryMapped, Peripheral};
+    use microsim_core::peripheral::{MemoryMapped, Waits};
     use microsim_core::sim::{Clock, Effect, Sim};
 
     use super::*;
@@ -454,6 +454,8 @@ mod tests {
         shared: Shared,
         gate: Gate,
         cycle: u64,
+        /// What the port waits for.
+        waits: Waits,
     }
 
     fn bench(letter: char) -> Bench {
@@ -482,6 +484,7 @@ mod tests {
             shared,
             gate,
             cycle: 1,
+            waits: Waits::default(),
         }
     }
 
@@ -493,7 +496,7 @@ mod tests {
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             let result = self.port.write(BASE + offset, size, value, &mut cx);
-            self.port.poll(&mut cx);
+            self.waits.poll(&mut self.port, &mut cx);
             self.apply(effects);
             self.cycle += 1;
             result
@@ -531,7 +534,7 @@ mod tests {
             let mut effects = vec![];
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
-            self.port.poll(&mut cx);
+            self.waits.poll(&mut self.port, &mut cx);
             self.apply(effects);
             self.cycle += 1;
         }
@@ -733,11 +736,8 @@ mod tests {
     fn a_port_watches_only_the_nets_of_the_routes_its_pins_are_connected_through() {
         let mut b = bench('B');
         let requests = |b: &mut Bench| {
-            let mut effects = vec![];
-            let mut cx = BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects)
-                .with_shared(&mut b.shared);
-            b.port.poll(&mut cx);
-            cx.take_requests().1
+            b.poll();
+            b.waits.nets()
         };
         assert_eq!(requests(&mut b), [], "no pin is in alternate-function mode");
         b.alternate(1, 5);
@@ -776,7 +776,7 @@ mod tests {
         let mut cx =
             BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects).with_shared(&mut b.shared);
         b.port.write(BASE + reg::BSRR, Size::Word, 1 << 3, &mut cx).unwrap();
-        b.port.poll(&mut cx);
+        b.waits.poll(&mut b.port, &mut cx);
         let time = b.clock.time_of_edge(b.cycle);
         let driver = b.drivers[3];
         assert_eq!(effects, [Effect::Drive { driver, drive: Drive::High, time }]);

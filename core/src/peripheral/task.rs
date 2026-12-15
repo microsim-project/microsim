@@ -27,9 +27,9 @@
 //! A wait that is not over leaves the waker it was polled with with its
 //! chip, or with the registers for a write, and the chip polls the
 //! peripheral when one of them is woken. So futures from elsewhere work
-//! inside the function too. Polled by hand, without a chip, a wait asks
-//! again at every poll instead, through [`BusCx::wake_at`] and
-//! [`BusCx::watch`].
+//! inside the function too. Polled by hand, without a chip, the function
+//! runs at every poll, and [`Waits`](super::Waits) keeps track of what it
+//! waits for.
 //!
 //! Like anything else in the simulation, the function sees the nets as they
 //! are at the start of the instant, and what it drives is applied when
@@ -89,8 +89,6 @@ struct Shared<R> {
     written: Vec<(u64, Waker)>,
     /// The number of the next wait, to tell them apart.
     next_wait: u64,
-    /// A chip keeps track of the waits: see [`BusCx::woken`].
-    tracked: bool,
 }
 
 impl<R> Shared<R> {
@@ -248,8 +246,7 @@ enum On {
 pub struct Wait<'a, R> {
     cx: &'a Cx<R>,
     on: On,
-    /// While the wait is pending with a chip keeping track: its number,
-    /// and the waker it left.
+    /// While the wait is pending: its number, and the waker it left.
     registered: Option<(u64, Waker)>,
 }
 
@@ -307,14 +304,10 @@ impl<R> Future for Wait<'_, R> {
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         let this = &mut *self;
-        let (done, tracked) = match this.on {
-            On::Cycle(cycle) => this.cx.with_bus(|bus| (bus.cycle >= cycle, bus.woken().is_some())),
-            On::Net(net, seen) => {
-                this.cx.with_bus(|bus| (bus.nets.changes(net) != seen, bus.woken().is_some()))
-            }
-            On::Written(seen) => {
-                this.cx.with_shared(|shared| (shared.writes != seen, shared.tracked))
-            }
+        let done = match this.on {
+            On::Cycle(cycle) => this.cx.with_bus(|bus| bus.cycle >= cycle),
+            On::Net(net, seen) => this.cx.with_bus(|bus| bus.nets.changes(net) != seen),
+            On::Written(seen) => this.cx.with_shared(|shared| shared.writes != seen),
         };
         if done {
             // The chip takes the wakers that were left with an event
@@ -322,15 +315,7 @@ impl<R> Future for Wait<'_, R> {
             this.registered = None;
             return Poll::Ready(());
         }
-        if !tracked {
-            // Polled by hand: ask again each time, as a state machine does.
-            match this.on {
-                On::Cycle(cycle) => this.cx.with_bus(|bus| bus.wake_at(cycle)),
-                On::Net(net, _) => this.cx.with_bus(|bus| bus.watch(net)),
-                On::Written(_) => {}
-            }
-        } else if !this.registered.as_ref().is_some_and(|(_, left)| left.will_wake(context.waker()))
-        {
+        if !this.registered.as_ref().is_some_and(|(_, left)| left.will_wake(context.waker())) {
             this.cancel();
             this.register(context.waker());
         }
@@ -371,7 +356,7 @@ impl<R: Registers> Async<R> {
     ) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let behaviour = Box::pin(behaviour(Cx { id, _regs: PhantomData }));
-        let shared = Shared { regs, writes: 0, written: Vec::new(), next_wait: 0, tracked: false };
+        let shared = Shared { regs, writes: 0, written: Vec::new(), next_wait: 0 };
         Async { id, shared, behaviour: Some(behaviour), waker: None, started: false }
     }
 
@@ -411,7 +396,6 @@ impl<R: Registers> Peripheral for Async<R> {
         if started && cx.woken() == Some(false) {
             return;
         }
-        self.shared.tracked = cx.woken().is_some();
         let waker = self.waker.as_ref().unwrap_or(Waker::noop());
         let (shared, bus) = ((&raw mut self.shared).cast(), std::ptr::from_mut(cx).cast());
         let poll = LoanMut::lend(&SHARED, self.id, shared, || {
@@ -442,6 +426,7 @@ impl<R: Registers> Peripheral for Async<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::peripheral::Waits;
     use crate::sim::{Effect, Time};
 
     /// A one-shot pulse generator: writing a length to its register drives
@@ -483,6 +468,7 @@ mod tests {
         nets: Nets,
         net: NetId,
         pulse: Async<Pulse>,
+        waits: Waits,
         /// The cycle the peripheral last asked to be polled at.
         wake: Option<u64>,
     }
@@ -493,7 +479,14 @@ mod tests {
             let net = nets.add("OUT");
             let out = nets.add_driver(net);
             let pulse = Async::new(Pulse { out, queued: Vec::new() }, pulses);
-            Bench { clock: Clock::new(1_000_000), nets, net, pulse, wake: None }
+            Bench {
+                clock: Clock::new(1_000_000),
+                nets,
+                net,
+                pulse,
+                waits: Waits::default(),
+                wake: None,
+            }
         }
 
         fn with_cx<T>(
@@ -505,8 +498,8 @@ mod tests {
             let result = {
                 let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
                 let result = act(&mut self.pulse, &mut cx);
-                self.pulse.poll(&mut cx);
-                self.wake = cx.take_requests().0;
+                self.waits.poll(&mut self.pulse, &mut cx);
+                self.wake = self.waits.next_cycle();
                 result
             };
             for effect in effects {
@@ -641,6 +634,33 @@ mod tests {
         });
         let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
         peripheral.poll(&mut BusCx::new(0, &nets, &clock, &mut effects));
+    }
+
+    /// Polled by hand, a peripheral leaves its waits with the `BusCx` as
+    /// it does in a chip. `Waits` keeps them, drops one that its function
+    /// gave up, and forgets one whose cycle has come or whose net has
+    /// changed.
+    #[test]
+    fn the_waits_of_a_peripheral_polled_by_hand_are_kept_track_of() {
+        let mut nets = Nets::new();
+        let (first_net, second_net) = (nets.add("A"), nets.add("B"));
+        let driver = nets.add_driver(second_net);
+        let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
+            crate::sim::first([cx.until(10), cx.changed(first_net)]).await;
+            crate::sim::first([cx.until(30), cx.changed(second_net)]).await;
+            cx.until(40).await;
+        });
+        let (clock, mut waits) = (Clock::new(1_000_000), Waits::default());
+        let mut poll = |cycle: u64, nets: &Nets| {
+            waits.poll(&mut peripheral, &mut BusCx::new(cycle, nets, &clock, &mut Vec::new()));
+            (waits.next_cycle(), waits.nets())
+        };
+        assert_eq!(poll(0, &nets), (Some(10), vec![first_net]));
+        assert_eq!(poll(5, &nets), (Some(10), vec![first_net]), "nothing has happened");
+        assert_eq!(poll(10, &nets), (Some(30), vec![second_net]), "the wait for A is given up");
+        nets.drive(driver, Drive::High, Time::from_us(12));
+        assert_eq!(poll(12, &nets), (Some(40), vec![]), "and so is the one for cycle 30");
+        assert_eq!(poll(40, &nets), (None, vec![]));
     }
 
     /// Registers that refuse every write, and count how often their
