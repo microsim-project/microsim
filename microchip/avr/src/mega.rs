@@ -13,6 +13,7 @@
 //! ask for as effects, which the simulation applies after they have run.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::cpu::{self, Cpu, flag};
 use super::device::{Device, Model, Pin};
@@ -92,10 +93,73 @@ const WAKE_UP_CYCLES: u64 = 4;
 // TODO: confirm on hardware.
 const UNSEEN: u64 = 1;
 
+/// A program for a megaAVR, built once from the segments of an ELF file:
+/// what its flash and EEPROM hold. Chips loaded from one image share its
+/// flash, so a board of thousands of chips running the same firmware keeps
+/// one copy. A chip that writes to its flash gets a copy of its own first.
+#[derive(Clone, Debug)]
+pub struct Image {
+    device: &'static Device,
+    flash: Arc<[u16]>,
+    /// The segments for the EEPROM, with addresses relative to it.
+    eeprom: Vec<Segment>,
+}
+
+impl Image {
+    /// The program the segments make up, for `device`: flash that they
+    /// leave out is erased. Segments from the address avr-gcc links the
+    /// `.eeprom` section at are for the EEPROM.
+    pub fn new(device: &'static Device, segments: &[Segment]) -> Result<Image, LoadError> {
+        // Erased flash reads as all ones.
+        let mut flash = vec![0xFFFF; device.flash_words as usize];
+        let mut eeprom = Vec::new();
+        for segment in segments {
+            match segment.addr.checked_sub(eeprom::ELF_ADDRESS) {
+                Some(offset) => eeprom.push(Segment { addr: offset, data: segment.data.clone() }),
+                None => write_flash(&mut flash, segment.addr, &segment.data)?,
+            }
+        }
+        Ok(Image { device, flash: flash.into(), eeprom })
+    }
+
+    pub fn device(&self) -> &'static Device {
+        self.device
+    }
+}
+
+/// Write bytes into flash at a byte address.
+fn write_flash(flash: &mut [u16], addr: u32, bytes: &[u8]) -> Result<(), LoadError> {
+    let end = addr as usize + bytes.len();
+    if end > flash.len() * 2 {
+        return Err(LoadError::OutOfRange { addr, len: bytes.len() });
+    }
+    for (i, &byte) in bytes.iter().enumerate() {
+        let byte_addr = addr as usize + i;
+        let mut word = flash[byte_addr / 2].to_le_bytes();
+        word[byte_addr % 2] = byte;
+        flash[byte_addr / 2] = u16::from_le_bytes(word);
+    }
+    Ok(())
+}
+
+/// Write bytes into the EEPROM at an offset.
+fn write_eeprom(io: &mut Io, offset: u32, bytes: &[u8]) -> Result<(), LoadError> {
+    let out_of_range =
+        LoadError::OutOfRange { addr: eeprom::ELF_ADDRESS + offset, len: bytes.len() };
+    let eeprom = io.peripherals.find("EEPROM").ok_or(out_of_range.clone())?;
+    let contents = io.peripherals.typed_mut::<Eeprom>(eeprom).contents_mut();
+    let start = offset as usize;
+    let target = contents.get_mut(start..start + bytes.len()).ok_or(out_of_range)?;
+    target.copy_from_slice(bytes);
+    Ok(())
+}
+
 /// Flash and SRAM.
 pub struct Memory {
     device: &'static Device,
-    flash: Vec<u16>,
+    /// Shared with other chips loaded from the same [`Image`], until a
+    /// write.
+    flash: Arc<[u16]>,
     /// Data memory by address. Below SRAM it is unused: the CPU registers
     /// are the core's, and the I/O registers belong to the peripherals.
     data: Vec<u8>,
@@ -110,7 +174,7 @@ impl Memory {
         Memory {
             device,
             // Erased flash reads as all ones.
-            flash: vec![0xFFFF; device.flash_words as usize],
+            flash: vec![0xFFFF; device.flash_words as usize].into(),
             data: vec![0; usize::from(device.ram_end) + 1],
             plain_io: None,
         }
@@ -124,18 +188,30 @@ impl Memory {
         self.plain_io = Some(vec![0; usize::from(self.device.ram_start - 0x20)]);
     }
 
-    /// Write bytes into flash at a byte address.
+    /// Write bytes into flash at a byte address. The rest of flash keeps
+    /// what it holds.
     pub fn load_flash(&mut self, addr: u32, bytes: &[u8]) -> Result<(), LoadError> {
-        let end = addr as usize + bytes.len();
-        if end > self.flash.len() * 2 {
-            return Err(LoadError::OutOfRange { addr, len: bytes.len() });
+        write_flash(Arc::make_mut(&mut self.flash), addr, bytes)
+    }
+
+    /// Whether this memory's flash is the image's, not a copy.
+    pub fn shares_flash_with(&self, image: &Image) -> bool {
+        Arc::ptr_eq(&self.flash, &image.flash)
+    }
+
+    /// Put an image's program into flash, and its EEPROM contents into the
+    /// EEPROM. Flash is the image's from then on, shared.
+    fn load_image(&mut self, image: &Image, io: &mut Io) -> Result<(), LoadError> {
+        assert!(
+            std::ptr::eq(image.device, self.device),
+            "an image for the {} cannot be loaded into the {}",
+            image.device.name,
+            self.device.name,
+        );
+        for segment in &image.eeprom {
+            write_eeprom(io, segment.addr, &segment.data)?;
         }
-        for (i, &byte) in bytes.iter().enumerate() {
-            let byte_addr = addr as usize + i;
-            let mut word = self.flash[byte_addr / 2].to_le_bytes();
-            word[byte_addr % 2] = byte;
-            self.flash[byte_addr / 2] = u16::from_le_bytes(word);
-        }
+        self.flash = image.flash.clone();
         Ok(())
     }
 
@@ -173,17 +249,10 @@ impl chip::Memory for Memory {
     /// that the segments leave out keeps what it had.
     fn load(&mut self, segments: &[Segment], io: &mut Io) -> Result<(), LoadError> {
         for segment in segments {
-            let Some(offset) = segment.addr.checked_sub(eeprom::ELF_ADDRESS) else {
-                self.load_flash(segment.addr, &segment.data)?;
-                continue;
-            };
-            let out_of_range =
-                LoadError::OutOfRange { addr: segment.addr, len: segment.data.len() };
-            let eeprom = io.peripherals.find("EEPROM").ok_or(out_of_range.clone())?;
-            let contents = io.peripherals.typed_mut::<Eeprom>(eeprom).contents_mut();
-            let start = offset as usize;
-            let bytes = contents.get_mut(start..start + segment.data.len()).ok_or(out_of_range)?;
-            bytes.copy_from_slice(&segment.data);
+            match segment.addr.checked_sub(eeprom::ELF_ADDRESS) {
+                Some(offset) => write_eeprom(io, offset, &segment.data)?,
+                None => self.load_flash(segment.addr, &segment.data)?,
+            }
         }
         Ok(())
     }
@@ -271,6 +340,12 @@ pub trait Mega {
 
     /// The EEPROM, to change what it holds. Panics if the chip has none.
     fn eeprom_mut(&mut self) -> &mut Eeprom;
+
+    /// Load a program built once for many chips, then reset the core. Unlike
+    /// [`Machine::load`], this replaces all of flash: it is the image's,
+    /// shared with every chip loaded from it. EEPROM that the image leaves
+    /// out keeps what it had. Panics if the image is for another device.
+    fn load_image(&mut self, image: &Image) -> Result<(), LoadError>;
 }
 
 impl Mega for Mcu {
@@ -283,6 +358,12 @@ impl Mega for Mcu {
         let peripherals = &mut self.chip.io.peripherals;
         let eeprom = peripherals.find("EEPROM").expect("the chip has an EEPROM");
         peripherals.typed_mut(eeprom)
+    }
+
+    fn load_image(&mut self, image: &Image) -> Result<(), LoadError> {
+        self.mem.load_image(image, &mut self.chip.io)?;
+        self.reset();
+        Ok(())
     }
 }
 

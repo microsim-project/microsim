@@ -9,8 +9,8 @@
 
 use std::fmt;
 
-use microsim_avr::atmega328p::{Config, Mcu, Stop};
-use microsim_avr::mega::Mega;
+use microsim_avr::atmega328p::{Config, Mcu, Stop, device};
+use microsim_avr::mega::{Image, Mega};
 use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Id, Sim, Time};
@@ -79,6 +79,8 @@ impl Board {
     /// cell has read its position and released BUSY.
     pub fn new(width: u8, height: u8) -> Result<Board, Error> {
         let segments = parse_elf(FIRMWARE, EM_AVR).expect("the cell firmware is an AVR ELF file");
+        // One copy of the program for all the cells.
+        let image = Image::new(device(), &segments).expect("the cell firmware fits the ATmega328P");
         let mut sim = Sim::new();
         let grid = Grid::new(width, height);
 
@@ -112,7 +114,7 @@ impl Board {
             }
             let id = Mcu::add_to(&mut sim, config);
             let chip = sim.get_mut(id);
-            chip.load(&segments).expect("the cell firmware fits the ATmega328P");
+            chip.load_image(&image).expect("the cell firmware fits the ATmega328P");
             chip.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);
             cells.push(id);
         }

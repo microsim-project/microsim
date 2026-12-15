@@ -1663,3 +1663,90 @@ fn a_board_cannot_wire_a_pin_the_chip_lacks() {
     let wire = sim.nets_mut().add("wire");
     Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PC7", wire));
 }
+
+// ---- images: one program for many chips ----
+
+/// The program, as the segments of an ELF file would hold it.
+fn segments(program: impl FnOnce(&mut Asm)) -> Vec<Segment> {
+    let mut asm = Asm::new();
+    program(&mut asm);
+    vec![Segment { addr: 0, data: asm.words.iter().flat_map(|w| w.to_le_bytes()).collect() }]
+}
+
+/// Chips loaded from one image keep one copy of its flash between them,
+/// and each runs the program.
+#[test]
+fn chips_loaded_from_one_image_share_its_flash() {
+    use super::atmega328p::device;
+    use super::mega::{Image, Mega};
+
+    let program = segments(|p| {
+        p.ldi(16, 0x2A).halt();
+    });
+    let image = Image::new(device(), &program).unwrap();
+    let mut chips: Vec<Standalone> = (0..3).map(|_| Standalone::new(16_000_000)).collect();
+    for chip in &mut chips {
+        chip.load_image(&image).unwrap();
+        assert!(chip.mem.shares_flash_with(&image));
+        run_to_halt(chip);
+        assert_eq!(chip.cpu.r[16], 0x2A);
+    }
+}
+
+/// A chip that writes to its flash gets a copy of its own first: the
+/// image, and the other chips loaded from it, keep the program.
+#[test]
+fn a_chip_that_writes_its_flash_stops_sharing_it() {
+    use super::atmega328p::device;
+    use super::mega::{Image, Mega};
+
+    let program = segments(|p| {
+        p.ldi(16, 0x2A).halt();
+    });
+    let image = Image::new(device(), &program).unwrap();
+    let mut changed = Standalone::new(16_000_000);
+    let mut other = Standalone::new(16_000_000);
+    changed.load_image(&image).unwrap();
+    other.load_image(&image).unwrap();
+    let patch = segments(|p| {
+        p.ldi(16, 0x2B);
+    });
+    changed.mem.load_flash(0, &patch[0].data).unwrap();
+
+    assert!(!changed.mem.shares_flash_with(&image));
+    assert!(other.mem.shares_flash_with(&image));
+    run_to_halt(&mut changed);
+    run_to_halt(&mut other);
+    assert_eq!((changed.cpu.r[16], other.cpu.r[16]), (0x2B, 0x2A));
+}
+
+/// An image is the whole of flash: what it leaves out is erased, whatever
+/// the chip held before. Its EEPROM segments go into the EEPROM, and the
+/// rest of the EEPROM keeps what it had.
+#[test]
+fn an_image_replaces_flash_and_fills_in_the_eeprom() {
+    use super::atmega328p::device;
+    use super::eeprom::ELF_ADDRESS;
+    use super::mega::{Image, Mega};
+
+    let mut program = segments(|p| {
+        p.halt();
+    });
+    program.push(Segment { addr: ELF_ADDRESS + 2, data: vec![0x12, 0x34] });
+    let image = Image::new(device(), &program).unwrap();
+    let mut mcu = mcu_with(&[0; 8]);
+    mcu.eeprom_mut().contents_mut()[0] = 0x77;
+    mcu.load_image(&image).unwrap();
+
+    assert_eq!(mcu.mem.flash_word(4), Some(0xFFFF), "erased");
+    assert_eq!(mcu.eeprom().contents()[..4], [0x77, 0xFF, 0x12, 0x34]);
+}
+
+#[test]
+#[should_panic(expected = "an image for the ATmega168P cannot be loaded into the ATmega328P")]
+fn an_image_is_for_one_device() {
+    use super::mega::{Image, Mega};
+
+    let image = Image::new(super::atmega168p::device(), &[]).unwrap();
+    Standalone::new(16_000_000).load_image(&image).unwrap();
+}
