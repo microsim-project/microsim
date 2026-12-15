@@ -90,9 +90,12 @@ mod tests {
         chip
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 346: the registers of
-    /// GPIO0 to GPIO29, at offsets 0x004 to 0x078, reset with IE, bit 6,
-    /// DRIVE, bits 5 and 4, at 1, PDE, bit 2, and SCHMITT, bit 1.
+    /// Each pad of the user bank resets to an input with 4 mA drive, a pull-down and the Schmitt
+    /// trigger.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 346: the registers of GPIO0 to GPIO29, at offsets
+    /// 0x004 to 0x078, reset with IE, bit 6, DRIVE, bits 5 and 4, at 1, PDE, bit 2, and SCHMITT,
+    /// bit 1.
     #[test]
     fn a_pad_resets_to_an_input_with_a_pull_down() {
         let mut chip = chip();
@@ -101,9 +104,11 @@ mod tests {
         }
     }
 
-    /// Table 346: bits 7 to 0 can be read and written, and bits 31 to 8 are
-    /// reserved. The boot ROM clears IE of the pads that the ADC shares,
-    /// through the alias that clears bits.
+    /// A pad's control register holds what is written to bits 7 to 0, also through the clear alias.
+    ///
+    /// Table 346: bits 7 to 0 can be read and written, and bits 31 to 8 are reserved. Section
+    /// 2.1.2: "Addr + 0x3000 : atomic bitmask clear on write". The boot ROM clears IE of the pads
+    /// that the ADC shares through that alias.
     #[test]
     fn a_pads_control_holds_what_is_written() {
         let mut chip = chip();
@@ -114,8 +119,10 @@ mod tests {
         assert_eq!(chip.read(GPIO0, Size::Word), Ok(0x56));
     }
 
-    /// Section 2.14.1: the pads are among what the reset controller
-    /// resets.
+    /// Putting the pads into reset and releasing them returns their registers to the reset values.
+    ///
+    /// Section 2.14.1: the reset controller resets the "IO and Pad registers". Table 203:
+    /// PADS_BANK0 is bit 8 of RESET.
     #[test]
     fn the_pads_come_back_from_reset_with_their_reset_values() {
         let mut chip = chip();
@@ -125,8 +132,10 @@ mod tests {
         assert_eq!(chip.read(GPIO26, Size::Word), Ok(0x56));
     }
 
-    /// Table 344 has VOLTAGE_SELECT before the pads, and SWCLK and SWD
-    /// after them.
+    /// VOLTAGE_SELECT and the pads of SWCLK and SWD fault, naming the register.
+    ///
+    /// Table 344 has VOLTAGE_SELECT before the pads, at 0x000, and SWCLK and SWD after them, at
+    /// 0x07c and 0x080.
     #[test]
     fn the_registers_around_the_pads_have_no_model() {
         let mut chip = chip();

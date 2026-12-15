@@ -41,8 +41,8 @@
 //! during a transfer, which the datasheet does not describe.
 // TODO: check on hardware what the SSI drives while it is idle. The model
 // drives the clock at its inactive level and the slave select high, both
-// always, and SD0 only during a transfer. The datasheet has "sclk_out is
-// held in inactive state" and "The slave select line is held high when
+// always, and SD0 only during a transfer. The datasheet has sclk_out
+// "held in an inactive state" outside a transfer, and "The slave select line is held high when
 // the DW_apb_ssi is idle or disabled", and nothing on the output enables.
 // TODO: check on hardware how long the slave select is low before the
 // first clock edge. The model has half a clock period.
@@ -738,8 +738,8 @@ pub(crate) async fn shift(cx: Cx<Xip>, outputs: [DriverId; 6]) {
     let idle = Transfer { half: 0, bits: 0, polarity: false, phase: false, delay: 0, read: None };
     let mut wires = Wires { cx: &cx, clock, select, data, transfer: idle };
     loop {
-        // Idle: "sclk_out is held in inactive state", and "The slave
-        // select line is held high" (sections 4.10.9.1 and 4.10.1).
+        // Idle: sclk_out is "held in an inactive state", and "The slave
+        // select line is held high" (sections 4.10.4 and 4.10.1).
         wires.transfer = loop {
             let (polarity, transfer, miss) =
                 cx.regs(|xip| (xip.ssi.block.polarity(), xip.ssi.block.start(), xip.miss.take()));
@@ -876,14 +876,16 @@ mod tests {
         Fault::UnmodelledIn { peripheral: "XIP_SSI".into(), what }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 4.10.8.1: "Transmit
-    /// data are popped from the transmit FIFO and sent through the txd
-    /// line to the target device, which replies with data on the rxd
-    /// line." Section 4.10.2.1 has the data bus on QSPI_SD.
+    /// In the standard format the SSI sends its frames on SD0 and receives the answer on SD1.
     ///
-    /// W25Q16JV datasheet revision H, page 21: the flash answers 9Fh with
-    /// its JEDEC ID, EFh, 40h and 15h. It samples its input on the rising
-    /// edge of the clock in SPI modes 0 and 3 (page 8).
+    /// RP2040-datasheet build 4c5ccacb2c2f section 4.10.8.1: "Transmit data are popped from the
+    /// transmit FIFO and sent through the txd line to the target device, which replies with data on
+    /// the rxd line." Section 4.10.2.1 has the data bus on QSPI_SD. Section 4.10.10.4.3: "The
+    /// rxd[1] signal will be used to sample incoming data in standard SPI mode of operation."
+    ///
+    /// W25Q16JV datasheet revision H, page 47: the flash answers 9Fh with its JEDEC ID, EFh and two
+    /// device ID bytes, which page 19 gives as 4015h. It samples its input on the rising edge of
+    /// the clock, in SPI modes 0 and 3 (page 9).
     #[test]
     fn frames_go_out_on_sd0_and_come_in_on_sd1() {
         for mode in [0, SCPOL | SCPH] {
@@ -894,11 +896,11 @@ mod tests {
         }
     }
 
-    /// Section 4.10.4: the serial clock is the system clock divided by
-    /// SCKDV, and "toggles only when an active transfer is in progress".
-    /// Section 4.10.1: the slave select "is held high when the DW_apb_ssi
-    /// is idle or disabled". Table 604: DFS_32 of n is "n+1 clocks per
-    /// frame".
+    /// A frame is a clock per bit, at the system clock divided by SCKDV, with the slave selected.
+    ///
+    /// Section 4.10.4: the serial clock is the system clock divided by SCKDV, and "toggles only
+    /// when an active transfer is in progress". Section 4.10.1: the slave select "is held high when
+    /// the DW_apb_ssi is idle or disabled". Table 604: DFS_32 of n is "n+1 clocks per frame".
     #[test]
     fn a_frame_is_a_clock_per_bit_with_the_slave_selected() {
         let mut chip = alone(0);
@@ -923,9 +925,10 @@ mod tests {
         );
     }
 
-    /// Section 4.10.10.1: "the clock polarity (SCPOL) configuration
-    /// parameter determines whether the inactive state of the serial clock
-    /// is high or low".
+    /// The serial clock idles at the level that SCPOL sets.
+    ///
+    /// Section 4.10.10.1: "the clock polarity (SCPOL) configuration parameter determines whether
+    /// the inactive state of the serial clock is high or low".
     #[test]
     fn the_clock_idles_at_the_level_of_its_polarity() {
         let mut chip = alone(SCPOL);
@@ -939,11 +942,13 @@ mod tests {
         assert_eq!(level(&chip, "QSPI_SCLK"), Level::High);
     }
 
-    /// Section 4.10.10.1: with SCPH clear, "valid data must be present on
-    /// the txd and rxd lines prior to the first serial clock edge". With
-    /// SCPH set, "Data are propagated by the master peripherals on the
-    /// leading edge of the serial clock". The most significant bit goes
-    /// first (figures 125 and 127).
+    /// SCPH decides whether the data change before the first clock edge or on it, most significant
+    /// bit first.
+    ///
+    /// Section 4.10.10.1: with SCPH clear, "valid data must be present on the txd and rxd lines
+    /// prior to the first serial clock edge". With SCPH set, "Data are propagated by the master
+    /// peripherals on the leading edge of the serial clock". The most significant bit goes first
+    /// (figures 125 and 127).
     #[test]
     fn the_phase_decides_which_clock_edge_the_data_changes_on() {
         for (mode, first_bit_at_first_edge) in [(0, false), (SCPH, true)] {
@@ -960,10 +965,12 @@ mod tests {
         }
     }
 
-    /// Section 4.10.9.1.3: "transfers are terminated by the shift control
-    /// logic when the transmit FIFO is empty", and until then frames follow
-    /// each other: "The slave select signal is held active for the
-    /// duration of the transfer" (section 4.10.10.1).
+    /// Frames in the transmit FIFO follow each other in one transfer, with the slave selected
+    /// throughout.
+    ///
+    /// Section 4.10.9.1.3: "transfers are terminated by the shift control logic when the transmit
+    /// FIFO is empty", and until then frames follow each other: "The slave select signal is held
+    /// active for the duration of the transfer" (section 4.10.10.1).
     #[test]
     fn frames_in_the_fifo_follow_each_other_with_the_slave_selected() {
         let mut chip = alone(0);
@@ -975,10 +982,11 @@ mod tests {
         assert_eq!(changes(&chip, "QSPI_SCLK", start).len(), 3 * 16);
     }
 
-    /// Section 4.10.9.1.3: "If no slaves are enabled prior to writing to
-    /// the Data Register (DR), the transfer does not begin until a slave
-    /// is enabled." Section 4.10.4: "If SCKDV is 0, then sclk_out is
-    /// disabled".
+    /// A transfer waits for a slave to be selected in SER and for a non-zero SCKDV.
+    ///
+    /// Section 4.10.9.1.3: "If no slaves are enabled prior to writing to the Data Register (DR),
+    /// the transfer does not begin until a slave is enabled." Section 4.10.4: "If SCKDV is 0, then
+    /// sclk_out is disabled".
     #[test]
     fn a_transfer_waits_for_the_slave_to_be_selected_and_for_a_clock() {
         let mut chip = alone(0);
@@ -999,14 +1007,15 @@ mod tests {
         assert_eq!(chip.read(TXFLR, Size::Word), Ok(1));
     }
 
-    /// Table 614 has BUSY, TFNF, TFE, RFNE and RFF in bits 0 to 4 of SR.
-    /// Section 4.10.9.1.2: "When actively transferring data, the busy flag
-    /// (BUSY) in the status register (SR) is set." Tables 612 and 613:
-    /// TXFLR and RXFLR are the FIFOs' levels.
+    /// SR tells whether a transfer is under way and how full the FIFOs are, and TXFLR and RXFLR
+    /// their levels.
     ///
-    /// Table 614 gives TFE and TFNF a reset value of 0. The model has them
-    /// set after reset, as the transmit FIFO is empty then, which is what
-    /// they say. Hardware has to settle it.
+    /// Table 614 has BUSY, TFNF, TFE, RFNE and RFF in bits 0 to 4 of SR. Section 4.10.9.1.2: "When
+    /// actively transferring data, the busy flag (BUSY) in the status register (SR) is set." Tables
+    /// 612 and 613: TXFLR and RXFLR are the FIFOs' levels.
+    ///
+    /// Not settled: table 614 gives TFE and TFNF a reset value of 0, and the model has them set
+    /// after reset, as the transmit FIFO is empty then, which is what they say.
     #[test]
     fn the_status_register_tells_of_the_fifos_and_of_a_transfer() {
         let mut chip = crate::tests::chip();
@@ -1022,9 +1031,12 @@ mod tests {
         assert_eq!(chip.read(RXFLR, Size::Word), Ok(2));
     }
 
-    /// Section 4.10.5: the FIFOs "are 16 entries deep". Writing to a full
-    /// transmit FIFO and reading an empty receive FIFO raise interrupts,
-    /// which have no model.
+    /// The FIFOs hold 16 frames, and a write to the full transmit FIFO or a read of the empty
+    /// receive FIFO faults.
+    ///
+    /// Section 4.10.5: the FIFOs "are 16 entries deep". A write to a full transmit FIFO raises "A
+    /// transmit FIFO overflow interrupt", and a read of an empty receive FIFO "A receive FIFO
+    /// underflow interrupt". Interrupts have no model.
     #[test]
     fn the_fifos_hold_16_frames_and_going_past_either_end_is_not_modelled() {
         let mut chip = alone(0);
@@ -1043,9 +1055,11 @@ mod tests {
         assert_eq!(chip.read(SR, Size::Word), Ok(RFF | RFNE | TFE | TFNF));
     }
 
-    /// Section 4.10.5: "A receive FIFO overrun interrupt (ssi_rxo_intr) is
-    /// generated when the receive shift logic attempts to load data into
-    /// a completely full receive FIFO." Interrupts have no model.
+    /// A frame received while the receive FIFO is full faults.
+    ///
+    /// Section 4.10.5: "A receive FIFO overrun interrupt (ssi_rxo_intr) is generated when the
+    /// receive shift logic attempts to load data into a completely full receive FIFO." Interrupts
+    /// have no model.
     #[test]
     fn a_frame_received_with_the_receive_fifo_full_is_not_modelled() {
         let mut chip = alone(0);
@@ -1061,8 +1075,10 @@ mod tests {
         );
     }
 
-    /// Section 4.10.5: "The transmit and receive FIFO buffers are cleared
-    /// when the DW_apb_ssi is disabled (SSI_EN = 0)".
+    /// Disabling the SSI empties both FIFOs.
+    ///
+    /// Section 4.10.5: "The transmit and receive FIFO buffers are cleared when the DW_apb_ssi is
+    /// disabled (SSI_EN = 0)".
     #[test]
     fn disabling_the_ssi_empties_the_fifos() {
         let mut chip = alone(0);
@@ -1077,11 +1093,12 @@ mod tests {
         assert_eq!(chip.read(SSIENR, Size::Word), Ok(0));
     }
 
-    /// Table 604: the fields of CTRLR0, and DFS in bits 3 to 0. Section
-    /// 4.10.6: "The dfs (CTRLR0[3:0]) is invalid and writing to this
-    /// register has no effect." Table 609: SCKDV is bits 15 to 0, and
-    /// section 4.10.4 has it hold "any even value". Table 622: ICR is
-    /// "Clear-on-read all active interrupts".
+    /// CTRLR0, BAUDR and SER hold the bits that have a model, and ICR reads as 0.
+    ///
+    /// Table 604: the fields of CTRLR0, and DFS in bits 3 to 0. Section 4.10.6: "The dfs
+    /// (CTRLR0[3:0]) is invalid and writing to this register has no effect." Table 609: SCKDV is
+    /// bits 15 to 0, and section 4.10.4 has it hold "any even value". Table 608: SER has one bit.
+    /// Table 622: ICR is "Clear-on-read all active interrupts".
     #[test]
     fn the_control_registers_hold_what_the_model_has() {
         let mut chip = crate::tests::chip();
@@ -1095,9 +1112,11 @@ mod tests {
         assert_eq!(chip.read(ICR, Size::Word), Ok(0));
     }
 
-    /// Table 604: SPI_FRF selects the dual and quad formats, FRF the frame
-    /// format, TMOD the transfer mode, and SSTE, SRL and SLV_OE are bits
-    /// 24, 11 and 10.
+    /// The dual, TI and Microwire formats, the transmit only and receive only modes, and SSTE, SRL
+    /// and SLV_OE fault.
+    ///
+    /// Table 604: SPI_FRF selects the dual and quad formats, FRF the frame format, TMOD the
+    /// transfer mode, and SSTE, SRL and SLV_OE are bits 24, 11 and 10.
     #[test]
     fn the_other_formats_and_transfer_modes_are_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -1116,10 +1135,12 @@ mod tests {
         assert_eq!(chip.read(CTRLR0, Size::Word), Ok(0));
     }
 
-    /// Section 4.10.5: "a serial transfer (data frame) can be 4 to 16/32
-    /// bits in length". The datasheet does not describe a change of the
-    /// set-up while the SSI is enabled, a write of data while it is
-    /// disabled, or disabling it during a transfer.
+    /// Set-ups and accesses that the datasheet does not describe fault.
+    ///
+    /// Section 4.10.5: "a serial transfer (data frame) can be 4 to 16/32 bits in length". The
+    /// datasheet does not describe a change of the set-up while the SSI is enabled, a write of data
+    /// while it is disabled, or disabling it during a transfer. Tables 612 to 614 and 622: TXFLR,
+    /// RXFLR, SR and ICR are read-only.
     #[test]
     fn what_the_datasheet_does_not_describe_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -1153,8 +1174,9 @@ mod tests {
         }
     }
 
-    /// Table 603: MWCR is at 0x00c, and DR0 at 0x060 is the "Data Register
-    /// 0 (of 36)".
+    /// MWCR and the data registers after DR0 fault.
+    ///
+    /// Table 603: MWCR is at 0x00c, and DR0 at 0x060 is the "Data Register 0 (of 36)".
     #[test]
     fn the_other_registers_have_no_model() {
         let mut chip = crate::tests::chip();
@@ -1166,9 +1188,10 @@ mod tests {
         assert_eq!(chip.read(SSI + 0x64, Size::Word), no_model(None, 0x64));
     }
 
-    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin
-    /// low". Tables 604 to 606, 608, 609, 629 and 630 give the registers
-    /// after reset.
+    /// A reset of the whole chip returns the SSI's registers to their reset values.
+    ///
+    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin low". Tables 604 to 606,
+    /// 608, 609, 629 and 630 give the registers after reset.
     #[test]
     fn a_reset_of_the_chip_returns_the_ssi_to_its_reset_state() {
         let mut chip = crate::tests::chip();
@@ -1186,12 +1209,13 @@ mod tests {
         assert_eq!(chip.read(SR, Size::Word), Ok(TFE | TFNF));
     }
 
-    /// Table 605: NDF is bits 15 to 0 of CTRLR1. Table 629: RSD is bits 7
-    /// to 0 of RX_SAMPLE_DLY. Table 630: SPI_CTRLR0 has XIP_CMD in bits 31
-    /// to 24, which is 0x03 after reset, the read data strobe and double
-    /// data rate enables in bits 18 to 16, WAIT_CYCLES in bits 15 to 11,
-    /// INST_L in bits 9 and 8, ADDR_L in bits 5 to 2 and TRANS_TYPE in
-    /// bits 1 and 0.
+    /// CTRLR1, RX_SAMPLE_DLY and SPI_CTRLR0 hold their fields, and double data rate and the read
+    /// data strobe fault.
+    ///
+    /// Table 605: NDF is bits 15 to 0 of CTRLR1. Table 629: RSD is bits 7 to 0 of RX_SAMPLE_DLY.
+    /// Table 630: SPI_CTRLR0 has XIP_CMD in bits 31 to 24, which is 0x03 after reset, the read data
+    /// strobe and double data rate enables in bits 18 to 16, WAIT_CYCLES in bits 15 to 11, INST_L
+    /// in bits 9 and 8, ADDR_L in bits 5 to 2 and TRANS_TYPE in bits 1 and 0.
     #[test]
     fn the_registers_for_reads_hold_their_fields() {
         let mut chip = crate::tests::chip();
@@ -1210,17 +1234,17 @@ mod tests {
         }
     }
 
-    /// Section 4.10.10.4.2: "A Dual, or Quad, SPI read operation can be
-    /// divided into four phases": instruction, address, wait cycles and
-    /// data. "DW_apb_ssi sends instruction and control data once and waits
-    /// until it receives NDF (CTRLR1 register) number of data frames and
-    /// then de-asserts slave select signal." Section 4.10.8.4 has the
-    /// number of frames as NDF + 1.
+    /// A read in the quad format sends the instruction and the address once and receives NDF + 1
+    /// frames.
     ///
-    /// W25Q16JV datasheet revision H, page 31: Fast Read Quad I/O takes
-    /// its code, EBh, on one line, the address and eight mode bits on
-    /// four, and after four dummy clocks sends the data on four lines,
-    /// the high four bits of each byte first.
+    /// Section 4.10.10.4.2: "A Dual, or Quad, SPI read operation can be divided into four phases":
+    /// instruction, address, wait cycles and data. "DW_apb_ssi sends instruction and control data
+    /// once and waits until it receives NDF (CTRLR1 register) number of data frames and then
+    /// de-asserts slave select signal." Section 4.10.8.4 has the number of frames as NDF + 1.
+    ///
+    /// W25Q16JV datasheet revision H, page 31: Fast Read Quad I/O takes its code, EBh, on one line,
+    /// the address and eight mode bits on four, and after four dummy clocks sends the data on four
+    /// lines, the high four bits of each byte first.
     #[test]
     fn a_quad_read_sends_instruction_and_address_and_receives_the_frames_ctrlr1_asks_for() {
         let image: Vec<u8> = (0..64).map(|byte| byte * 3 + 1).collect();
@@ -1239,12 +1263,12 @@ mod tests {
         assert_eq!(chip.read(RXFLR, Size::Word), Ok(0));
     }
 
-    /// Section 4.10.3: without an instruction, a transfer is the address
-    /// alone, and "No command prefix is issued". Table 630: an INST_L of 0
-    /// is "No instruction".
+    /// A read in the quad format with an INST_L of 0 starts with the address.
     ///
-    /// The W25Q16JV takes a read without its code after one with mode
-    /// bits of Axh (see its model).
+    /// Section 4.10.3: without an instruction, a transfer is the address alone, and "No command
+    /// prefix is issued". Table 630: an INST_L of 0 is "No instruction".
+    ///
+    /// The W25Q16JV takes a read without its code after one with mode bits of Axh (see its model).
     #[test]
     fn a_quad_read_without_an_instruction_starts_with_the_address() {
         let image: Vec<u8> = (0..64).map(|byte| byte * 3 + 1).collect();
@@ -1262,12 +1286,14 @@ mod tests {
         assert_eq!(chip.read(DR0, Size::Word), Ok(u32::from_be_bytes(bytes)));
     }
 
-    /// Section 4.10.10.4.1: "Both the instruction and address must be
-    /// programmed in the data register (DR). DW_apb_ssi will wait until
-    /// both have been programmed". Figure 155: with a TRANS_TYPE of 1 only
-    /// the output enable of txd[0] is active for the instruction, and all
-    /// of them for the address. Figure 153: none is during the wait cycles
-    /// and the data. Table 630: WAIT_CYCLES is "in SCLK cycles".
+    /// A read in the quad format waits for its instruction and address, clocks four bits at a time,
+    /// and releases the data lines after the address.
+    ///
+    /// Section 4.10.10.4.1: "Both the instruction and address must be programmed in the data
+    /// register (DR). DW_apb_ssi will wait until both have been programmed". Figure 155: with a
+    /// TRANS_TYPE of 1 only the output enable of txd[0] is active for the instruction, and all of
+    /// them for the address. Figure 153: none is during the wait cycles and the data. Table 630:
+    /// WAIT_CYCLES is "in SCLK cycles".
     #[test]
     fn a_quad_read_has_a_clock_per_four_bits_and_releases_the_lines_after_the_address() {
         let mut chip = crate::tests::chip();
@@ -1297,11 +1323,12 @@ mod tests {
         assert_eq!(chip.read(DR0, Size::Word), Ok(0));
     }
 
-    /// Table 630: a TRANS_TYPE of 0 has "Command and address both in
-    /// standard SPI frame format", and of 2 "Command and address both in
-    /// format specified by FRF". INST_L of 1 is a "4-bit instruction" and
-    /// of 2 an "8-bit instruction". Table 600: an ADDR_L of 1 is a "4-bit
-    /// Address Width".
+    /// TRANS_TYPE decides whether the instruction and the address go on one line or four.
+    ///
+    /// Table 630: a TRANS_TYPE of 0 has "Command and address both in standard SPI frame format",
+    /// and of 2 "Command and address both in format specified by FRF". INST_L of 1 is a "4-bit
+    /// instruction" and of 2 an "8-bit instruction". Table 600: an ADDR_L of 1 is a "4-bit Address
+    /// Width".
     #[test]
     fn the_transfer_type_decides_which_of_instruction_and_address_use_four_lines() {
         // What SD3 to SD0 show at each rising edge of the clock.
@@ -1325,13 +1352,15 @@ mod tests {
         assert_eq!(shown((0, 2, 1, 2), 0xA5, 3), [[h, l, h, l], [l, h, l, h], [l, h, h, l]]);
     }
 
-    /// Section 4.10.9.1.1: the sample delay moves "the sampling time of
-    /// the rxd signal equal to a number of ssi_clk cycles from the
-    /// default", and "has a resolution of one ssi_clk cycle". Table 629
-    /// has RSD "in SCLK cycles" instead. The model follows the section,
-    /// as the second stage of the Pico SDK does: with a delay of 1 and a
-    /// clock of half the system clock, "we capture it at the time that
-    /// the next SCLK posedge is launched". Hardware has to settle it.
+    /// RX_SAMPLE_DLY moves the sampling of the receive data later by cycles of the system clock.
+    ///
+    /// Section 4.10.9.1.1: the sample delay moves "the sampling time of the rxd signal equal to a
+    /// number of ssi_clk cycles from the default", and "has a resolution of one ssi_clk cycle". The
+    /// second stage of the Pico SDK agrees: with a delay of 1 and a clock of half the system clock,
+    /// "we capture it at the time that the next SCLK posedge is launched".
+    ///
+    /// Not settled: table 629 has RSD "in SCLK cycles", and the model follows the section, in
+    /// cycles of the system clock.
     #[test]
     fn the_sample_delay_moves_the_capture_by_cycles_of_the_system_clock() {
         let received = |delay: u32, high_after: Option<Time>| {
@@ -1359,12 +1388,12 @@ mod tests {
         assert_eq!(received(3, Some(first_edge)).0, 0xFF);
     }
 
-    /// Table 604: transmit only and receive only are "not for FRF == 0,
-    /// standard SPI mode", and the quad format is "half-duplex". Section
-    /// 4.10.10.4.3, case D, has a read without instruction and address,
-    /// and table 600 addresses of up to 60 bits. Table 630 has no
-    /// TRANS_TYPE of 3. None of these has a model, nor has a sample delay
-    /// that goes beyond the next clock edge.
+    /// Enabling the SSI with a set-up that has no model faults, naming what it lacks.
+    ///
+    /// Table 604: transmit only and receive only are "not for FRF == 0, standard SPI mode", and the
+    /// quad format is "half-duplex". Section 4.10.10.4.2, case D, has a read without instruction
+    /// and address, and table 600 addresses of up to 60 bits. Table 630 has no TRANS_TYPE of 3.
+    /// None of these has a model, nor has a sample delay that goes beyond the next clock edge.
     #[test]
     fn a_set_up_without_a_model_cannot_be_enabled() {
         let enabled = |ctrlr0: u32, spi: (u32, u32, u32, u32), delay: u32| {

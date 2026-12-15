@@ -92,8 +92,10 @@ mod tests {
 
     const WATCHDOG: u32 = 0x4005_8000;
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 570: SCRATCH0 to SCRATCH7,
-    /// at offsets 0x00c to 0x028, can be read and written and reset to 0.
+    /// A scratch register holds what is written to it.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 570: SCRATCH0 to SCRATCH7, at offsets 0x00c to
+    /// 0x028, can be read and written and reset to 0.
     #[test]
     fn a_scratch_register_holds_what_is_written() {
         let mut chip = crate::tests::chip();
@@ -108,18 +110,20 @@ mod tests {
         }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 571: ENABLE is bit 9 of
-    /// TICK, at offset 0x02c, and CYCLES bits 8 to 0. Section 4.7.2: with
-    /// clk_ref from a 12 MHz crystal, 12 cycles make the tick of 1 μs.
+    /// The tick generator takes the setting written to TICK.
+    ///
+    /// Table 571: ENABLE is bit 9 of TICK, at offset 0x02c, and CYCLES bits 8 to 0. Section 4.7.2:
+    /// the tick is "nominally 1 μs", so with clk_ref from a 12 MHz crystal it takes 12 cycles.
     #[test]
     fn the_tick_generator_takes_its_setting() {
         let mut chip = crate::tests::chip();
         assert_eq!(chip.write(WATCHDOG + 0x2C, Size::Word, 1 << 9 | 12), Ok(()));
     }
 
-    /// Table 571: COUNT, bits 19 to 11 of TICK, is "the remaining number
-    /// clk_tick cycles before the next tick is generated", and RUNNING is
-    /// bit 10. Their reset values are "undef". Nothing counts here.
+    /// A read of TICK is a fault, as nothing counts its ticks.
+    ///
+    /// Table 571: COUNT, bits 19 to 11 of TICK, is "the remaining number clk_tick cycles before the
+    /// next tick is generated", and RUNNING is bit 10. Their reset values are "undef".
     #[test]
     fn the_tick_generators_running_count_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -130,7 +134,9 @@ mod tests {
         );
     }
 
-    /// Table 566 has CTRL, LOAD and REASON before the scratch registers.
+    /// A read of CTRL, LOAD or REASON is a fault naming the register.
+    ///
+    /// Table 566 has CTRL, LOAD and REASON at offsets 0x000 to 0x008, before the scratch registers.
     #[test]
     fn the_watchdogs_own_registers_have_no_model() {
         let mut chip = crate::tests::chip();

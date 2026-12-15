@@ -222,13 +222,17 @@ mod tests {
         crate::tests::chip()
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 18: CPUID, at offset 0,
-    /// reads 0 "from processor core 0".
+    /// CPUID reads 0, as the only processor is core 0.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 18: CPUID, at offset 0 (table 17), reads 0 "from
+    /// processor core 0".
     #[test]
     fn cpuid_reads_0_on_the_only_core() {
         assert_eq!(chip().read(SIO, Size::Word), Ok(0));
     }
 
+    /// A write to CPUID faults as not modelled.
+    ///
     /// Table 18 has CPUID as read-only and does not say what a write does.
     #[test]
     fn a_write_to_cpuid_is_not_modelled() {
@@ -241,12 +245,13 @@ mod tests {
         );
     }
 
-    /// Section 2.3.1.3: "Read: attempt to claim the lock. Read value is
-    /// nonzero if the lock was successfully claimed, or zero if the lock
-    /// had already been claimed by a previous read", and "Write (any
-    /// value): release the lock". Table 80: "The value returned on
-    /// success is 0x1 << lock number". Table 40: SPINLOCK_ST is "A bitmap
-    /// containing the state of all 32 spinlocks (1=locked)".
+    /// A spinlock is claimed by a read, which returns its bit, and released by a write.
+    ///
+    /// Section 2.3.1.3: "Read: attempt to claim the lock. Read value is nonzero if the lock was
+    /// successfully claimed, or zero if the lock had already been claimed by a previous read", and
+    /// "Write (any value): release the lock". Table 80: "The value returned on success is 0x1 <<
+    /// lock number". Table 40: SPINLOCK_ST is "A bitmap containing the state of all 32 spinlocks
+    /// (1=locked)". Table 17 has SPINLOCK_ST at 0x05c and the spinlocks at 0x100 to 0x17c.
     #[test]
     fn a_spinlock_is_claimed_by_a_read_and_released_by_a_write() {
         let mut chip = chip();
@@ -262,8 +267,9 @@ mod tests {
         assert_eq!(chip.read(first, Size::Word), Ok(0));
     }
 
-    /// Table 40 has SPINLOCK_ST as read-only and does not say what a
-    /// write does.
+    /// A write to SPINLOCK_ST faults as not modelled.
+    ///
+    /// Table 40 has SPINLOCK_ST as read-only and does not say what a write does.
     #[test]
     fn a_write_to_the_state_of_the_spinlocks_is_not_modelled() {
         let what = "a write to the read-only SPINLOCK_ST";
@@ -273,7 +279,9 @@ mod tests {
         );
     }
 
-    /// Tables 40 and 80: the spinlocks are free after reset.
+    /// A reset of the chip releases the spinlocks.
+    ///
+    /// Tables 40 and 80: SPINLOCK_ST and the spinlocks reset to 0x00000000, so all are free.
     #[test]
     fn a_reset_of_the_chip_releases_the_spinlocks() {
         let mut chip = chip();
@@ -314,10 +322,11 @@ mod pin_tests {
         chip.sim.run_to(now + Time::from_us(2)).unwrap();
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 20: "Input value on QSPI
-    /// IO in order 0..5: SCLK, SSn, SD0, SD1, SD2, SD3". After reset SS is
-    /// pulled up and SCLK down (tables 351 and 356), and the pins that
-    /// float, with nothing connected, read as 0.
+    /// With nothing connected, GPIO_HI_IN reads only the chip select high.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 20: "Input value on QSPI IO in order 0..5: SCLK,
+    /// SSn, SD0, SD1, SD2, SD3". After reset SS is pulled up and SCLK down (tables 351 and 356).
+    /// The pins that float read as 0: with nothing connected, nothing on the board can tell.
     #[test]
     fn with_nothing_connected_only_the_chip_select_reads_high() {
         let mut chip = crate::tests::chip();
@@ -325,8 +334,10 @@ mod pin_tests {
         assert_eq!(chip.sim.findings(), []);
     }
 
-    /// Table 20, bit by bit. The boot ROM reads the chip select pin this
-    /// way, section 2.8.1: "Check if SPI CS pin is tied low".
+    /// Each pin of the QSPI bank reads in its own bit of GPIO_HI_IN.
+    ///
+    /// Table 20, bit by bit. The boot ROM reads the chip select pin this way, section 2.8.1: "Check
+    /// if SPI CS pin is tied low".
     #[test]
     fn each_pin_reads_in_its_bit() {
         for (bit, name) in rp2040::PINS.into_iter().enumerate() {
@@ -338,8 +349,9 @@ mod pin_tests {
         }
     }
 
-    /// A floating input is noise on hardware. SD0 has no pull after reset
-    /// (table 352).
+    /// Reading a floating pin that something is connected to is a finding.
+    ///
+    /// A floating input is noise on hardware. SD0 has no pull after reset (table 352).
     #[test]
     fn reading_a_floating_pin_that_something_is_connected_to_is_a_finding() {
         let (mut chip, _) = wired("QSPI_SD0");
@@ -354,8 +366,10 @@ mod pin_tests {
         );
     }
 
-    /// Tables 351 to 356: IE, bit 6, is "Input enable". What the SIO reads
-    /// of a pad without it, the datasheet does not say.
+    /// Reading a pin whose pad has its input disabled faults as not modelled.
+    ///
+    /// Tables 351 to 356: IE, bit 6, is "Input enable". What the SIO reads of a pad without it, the
+    /// datasheet does not say.
     #[test]
     fn reading_a_pin_whose_input_is_disabled_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -368,6 +382,8 @@ mod pin_tests {
         );
     }
 
+    /// A write to GPIO_HI_IN faults as not modelled.
+    ///
     /// Table 20: GPIO_HI_IN is read-only.
     #[test]
     fn a_write_to_the_input_register_is_not_modelled() {
@@ -379,10 +395,12 @@ mod pin_tests {
         );
     }
 
-    /// Tables 29 to 36: GPIO_HI_OUT and GPIO_HI_OE have bits 5 to 0, read
-    /// back "the last value written", and each has aliases at the next
-    /// three registers for "an atomic bit-set", "bit-clear" and "bitwise
-    /// XOR". Table 17 has GPIO_HI_OUT at 0x030 and GPIO_HI_OE at 0x040.
+    /// GPIO_HI_OUT and GPIO_HI_OE hold bits 5 to 0 and have aliases that set, clear and toggle
+    /// them.
+    ///
+    /// Tables 29 to 36: GPIO_HI_OUT and GPIO_HI_OE have bits 5 to 0, read back "the last value
+    /// written", and each has aliases at the next three registers for "an atomic bit-set",
+    /// "bit-clear" and "bitwise XOR". Table 17 has GPIO_HI_OUT at 0x030 and GPIO_HI_OE at 0x040.
     #[test]
     fn the_output_registers_have_aliases_that_set_clear_and_toggle_bits() {
         let mut chip = crate::tests::chip();
@@ -401,8 +419,10 @@ mod pin_tests {
         assert_eq!(chip.read(0xD000_0040, Size::Word), Ok(0b10_0001));
     }
 
-    /// Tables 30 to 32 and 34 to 36: the aliases are write-only. What a
-    /// read returns, the datasheet does not say.
+    /// A read of an alias of GPIO_HI_OUT or GPIO_HI_OE faults as not modelled.
+    ///
+    /// Tables 30 to 32 and 34 to 36: the aliases are write-only. What a read returns, the datasheet
+    /// does not say.
     #[test]
     fn a_read_of_an_alias_of_an_output_register_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -416,7 +436,8 @@ mod pin_tests {
         }
     }
 
-    /// A board cannot wire a pin the chip does not have.
+    /// Building the chip fails for a board that wires a pin the chip lacks, and the error lists the
+    /// pins it has.
     #[test]
     fn a_board_cannot_wire_a_pin_the_chip_lacks() {
         let mut sim = Sim::new();

@@ -136,8 +136,12 @@ mod tests {
         0x14,
     ];
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 156: EN and ERR_BADWRITE,
-    /// bits 0 and 1 of CTRL, reset to 1. Bits 31 to 4 and 2 are reserved.
+    /// CTRL resets with the cache enabled and bad writes faulting, and holds what is written to
+    /// those bits.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 156: EN and ERR_BADWRITE, bits 0 and 1 of CTRL,
+    /// reset to 1. Bits 31 to 4 and 2 are reserved. Section 2.1.2: "Addr + 0x2000 : atomic bitmask
+    /// set on write".
     #[test]
     fn the_cache_control_holds_its_enable_and_the_error_on_bad_writes() {
         let mut chip = chip_running(&[]);
@@ -150,6 +154,8 @@ mod tests {
         assert_eq!(chip.read(CTRL, Size::Word), Ok(1));
     }
 
+    /// Setting POWER_DOWN in CTRL faults.
+    ///
     /// Table 156: POWER_DOWN is bit 3 of CTRL.
     #[test]
     fn powering_the_cache_down_is_not_modelled() {
@@ -161,9 +167,12 @@ mod tests {
         );
     }
 
-    /// Section 2.6.3.2: a flush "takes just over 1024 clock cycles". Table
-    /// 157: "Reading will hold the bus (stall the processor) until the
-    /// flush completes."
+    /// A read of FLUSH during a flush stalls the processor until the flush is over, and not
+    /// otherwise.
+    ///
+    /// Section 2.6.3.2: a flush "takes just over 1024 clock cycles". Table 157: "Reading will hold
+    /// the bus (stall the processor) until the flush completes." Not settled: the datasheet says
+    /// just over 1024 cycles, the model takes 1024.
     #[test]
     fn a_read_of_flush_stalls_the_processor_until_the_flush_is_over() {
         let mut chip = chip_running(&FLUSHES);
@@ -181,9 +190,10 @@ mod tests {
         assert_eq!(chip.read(FLUSH, Size::Word), Ok(0));
     }
 
-    /// Section 2.6.3.2: "Cache flushes are triggered either manually by
-    /// writing 1 to FLUSH, or automatically when the XIP block is brought
-    /// out of reset."
+    /// The cache is flushed when the chip comes out of reset, so a read of FLUSH then stalls.
+    ///
+    /// Section 2.6.3.2: "Cache flushes are triggered either manually by writing 1 to FLUSH, or
+    /// automatically when the XIP block is brought out of reset."
     #[test]
     fn the_cache_is_flushed_when_the_chip_comes_out_of_reset() {
         // As `FLUSHES`, but it writes 0, which flushes nothing.

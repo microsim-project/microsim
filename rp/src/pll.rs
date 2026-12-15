@@ -182,8 +182,7 @@ mod tests {
     const CLK_SYS_CTRL: u32 = 0x4000_803C;
 
     const LOCK: u32 = 1 << 31;
-    /// PWR with only the DSM powered down, and with the post dividers
-    /// powered down too.
+    /// PWR with only the DSM powered down, and with the post dividers powered down too.
     const ON: u32 = 0x04;
     const VCO_ON: u32 = 0x0C;
 
@@ -191,18 +190,17 @@ mod tests {
         Err(Fault::UnmodelledIn { peripheral: peripheral.into(), what })
     }
 
-    /// An RP2040 with a stable crystal oscillator of 12 MHz and both PLLs
-    /// out of reset.
+    /// An RP2040 with a stable crystal oscillator of 12 MHz and both PLLs out of reset.
     fn chip() -> Standalone {
         crate::tests::chip_with_xosc()
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 276 to 279: CS, at
-    /// offset 0x000, resets with LOCK and BYPASS at 0 and REFDIV at 1,
-    /// PWR, at 0x004, with VCOPD, POSTDIVPD, DSMPD and PD at 1,
-    /// FBDIV_INT, at 0x008, to 0, and PRIM, at 0x00c, with both post
-    /// dividers at 7. Section 2.18.4 has the system PLL at 0x40028000
-    /// and the USB PLL at 0x4002c000.
+    /// Both PLLs are powered down and unlocked after reset.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 276 to 279: CS, at offset 0x000, resets with LOCK
+    /// and BYPASS at 0 and REFDIV at 1, PWR, at 0x004, with VCOPD, POSTDIVPD, DSMPD and PD at 1,
+    /// FBDIV_INT, at 0x008, to 0, and PRIM, at 0x00c, with both post dividers at 7. Section 2.18.4
+    /// has the system PLL at 0x40028000 and the USB PLL at 0x4002c000.
     #[test]
     fn both_plls_are_powered_down_after_reset() {
         let mut chip = chip();
@@ -214,10 +212,11 @@ mod tests {
         }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 276: LOCK, bit 31 of CS,
-    /// is "PLL is locked". Table 277: PD is bit 0 of PWR and VCOPD bit 5.
-    /// Section 2.18.2: with a 12 MHz crystal, "setting FBDIV to 100 would
-    /// synthesise a 1200 MHz VCO frequency".
+    /// A PLL locks once it and its VCO are both powered up, and each PLL locks on its own.
+    ///
+    /// Table 276: LOCK, bit 31 of CS, is "PLL is locked". Table 277: PD is bit 0 of PWR and VCOPD
+    /// bit 5. Section 2.18.2: with a 12 MHz crystal, "setting FBDIV to 100 would synthesise a 1200
+    /// MHz VCO frequency".
     #[test]
     fn a_pll_locks_once_it_and_its_vco_are_powered_up() {
         let mut chip = chip();
@@ -235,13 +234,13 @@ mod tests {
         assert_eq!(chip.read(PLL_SYS + CS, Size::Word), Ok(1));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.18.2: the output is
-    /// "(FREF / REFDIV) × FBDIV / (POSTDIV1 × POSTDIV2)", and with a 12
-    /// MHz crystal and an FBDIV of 100, "A POSTDIV1 value of 6 and a
-    /// POSTDIV2 value of 2 would divide this by 12 in total, producing a
-    /// clean 100 MHz". Table 279: POSTDIV1 is bits 18 to 16 of PRIM and
-    /// POSTDIV2 bits 14 to 12. Table 224: 0 in AUXSRC of CLK_SYS_CTRL is
-    /// the system PLL, and 1 in SRC selects it.
+    /// A PLL's output is its reference times the feedback divider over the two post dividers.
+    ///
+    /// Section 2.18.2: the output is "( FREF / REFDIV ) × FBDIV / ( POSTDIV1 × POSTDIV2 )", and
+    /// with a 12 MHz crystal and an FBDIV of 100, "A POSTDIV1 value of 6 and a POSTDIV2 value of 2
+    /// would divide this by 12 in total, producing a clean 100 MHz". Table 279: POSTDIV1 is bits 18
+    /// to 16 of PRIM and POSTDIV2 bits 14 to 12. Table 224: 0 in AUXSRC of CLK_SYS_CTRL is the
+    /// system PLL, and 1 in SRC selects it.
     #[test]
     fn the_output_is_the_reference_times_the_feedback_divider_over_the_post_dividers() {
         let mut chip = chip();
@@ -253,9 +252,10 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), 100_000_000);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 276: REFDIV, bits 5 to 0
-    /// of CS, "Divides the PLL input reference clock". 12 MHz / 2 * 200
-    /// is 1200 MHz, which the post dividers divide by 4 * 3.
+    /// The reference divider divides the reference before the VCO multiplies it.
+    ///
+    /// Table 276: REFDIV, bits 5 to 0 of CS, "Divides the PLL input reference clock". 12 MHz / 2 *
+    /// 200 is 1200 MHz, which the post dividers divide by 4 * 3.
     #[test]
     fn the_reference_divider_divides_the_reference() {
         let mut chip = chip();
@@ -267,12 +267,12 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), 100_000_000);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.18.2: "Minimum
-    /// reference frequency (FREF / REFDIV) is 5 MHz", "Oscillator
-    /// frequency (FOUTVCO) must be in the range 750 MHz -> 1600 MHz",
-    /// "Feedback divider (FBDIV) must be in the range 16 -> 320", and
-    /// with a 12 MHz crystal "FBDIV must remain in the range 63 -> 133".
-    /// Table 276: "Behaviour is undefined for div=0".
+    /// A PLL whose dividers break the limits of the datasheet is a fault.
+    ///
+    /// Section 2.18.2: "Minimum reference frequency ( FREF / REFDIV ) is 5 MHz", "Oscillator
+    /// frequency ( FOUTVCO ) must be in the range 750 MHz -> 1600 MHz", "Feedback divider ( FBDIV )
+    /// must be in the range 16 -> 320", and with a 12 MHz crystal "FBDIV must remain in the range
+    /// 63 -> 133". Table 276: "Behaviour is undefined for div=0".
     #[test]
     fn a_pll_outside_its_limits_is_not_modelled() {
         let cases = [
@@ -297,8 +297,9 @@ mod tests {
         }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.15.2.2: "software
-    /// must wait for the XOSC_STABLE flag to be set before starting the
+    /// Starting a PLL before the crystal oscillator is stable is a fault.
+    ///
+    /// Section 2.15.2.2: "software must wait for the XOSC_STABLE flag to be set before starting the
     /// PLLs".
     #[test]
     fn starting_a_pll_before_the_crystal_oscillator_is_stable_is_not_modelled() {
@@ -309,10 +310,11 @@ mod tests {
         assert_eq!(chip.write(PLL_SYS + PWR, Size::Word, VCO_ON), unmodelled("PLL_SYS", what));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 276: "PLL output will be
-    /// unpredictable during refdiv changes, wait for lock=1 before using
-    /// it", and with BYPASS, bit 8, "the output will glitch". The
-    /// datasheet does not say when LOCK returns.
+    /// A change of REFDIV or FBDIV while the VCO runs, and the bypass, are faults.
+    ///
+    /// Table 276: "PLL output will be unpredictable during refdiv changes, wait for lock=1 before
+    /// using it", and with BYPASS, bit 8, "the output will glitch". The datasheet does not say when
+    /// LOCK returns.
     #[test]
     fn a_change_of_a_running_plls_dividers_and_the_bypass_are_not_modelled() {
         let mut chip = chip();
@@ -327,8 +329,10 @@ mod tests {
         assert_eq!(chip.write(PLL_SYS + FBDIV_INT, Size::Word, 100), Ok(()));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.15.2.5: "the PLL
-    /// output cannot be used during changes to the reference clock
+    /// A change of the PLL that the system clock runs from is a fault, and the other PLL stays
+    /// free.
+    ///
+    /// Section 2.15.2.5: "the PLL output cannot be used during changes to the reference clock
     /// divider, the output dividers or the bypass mode".
     #[test]
     fn a_pll_that_the_system_clock_runs_from_cannot_be_changed() {
@@ -349,8 +353,11 @@ mod tests {
         assert_eq!(chip.write(PLL_USB + PWR, Size::Word, ON), Ok(()));
     }
 
-    /// A reset of the chip powers the PLLs down, and the system clock is
-    /// the ring oscillator's again.
+    /// A reset of the chip powers the PLLs down, and the system clock is the ring oscillator's
+    /// again.
+    ///
+    /// Tables 276 and 277: CS resets with REFDIV at 1, and PWR with VCOPD, POSTDIVPD, DSMPD and PD
+    /// at 1. Section 2.13.2: after reset "clk_sys is running from clk_ref".
     #[test]
     fn a_chip_reset_powers_the_plls_down() {
         let mut chip = chip();

@@ -36,7 +36,7 @@
 //! at one of the aliases for atomic access of the datasheet's section
 //! 2.1.2.
 //!
-//! A register "ignores the width" of an access (section 2.1.4): a narrow
+//! Registers "ignore the width" of an access (section 2.1.4): a narrow
 //! read picks its bytes out of the whole register, and a narrow write
 //! writes all of it.
 //!
@@ -354,9 +354,11 @@ mod tests {
         peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect()
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f sections 2.6.1 and 2.6.2: "A 16
-    /// kB read-only memory (ROM) is at address 0x00000000" and "264 kB of
-    /// on-chip SRAM", "mapped to system addresses starting at 0x20000000".
+    /// The ROM is 16 kB at address 0, and the SRAM 264 kB at 0x2000_0000.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f sections 2.6.1 and 2.6.2: "A 16 kB read-only memory
+    /// (ROM) is at address 0x00000000" and "264 kB of on-chip SRAM", "mapped to system addresses
+    /// starting at 0x20000000".
     #[test]
     fn the_rom_is_16_kb_at_zero_and_the_sram_264_kb_at_0x2000_0000() {
         let chip = description().unwrap();
@@ -368,10 +370,11 @@ mod tests {
         assert_eq!(memory("sram"), (0x2000_0000, Some(264 * 1024), true));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 105: CPUID has implementer
-    /// 0x41, variant 0, architecture 0xC, part number 0xC60 and revision 1.
-    /// Section 2.4.1.2: "26 interrupts", "Fast multiplier (MULS 32x32 single
-    /// cycle)" and "Vector Table Offset Register (VTOR)".
+    /// The core is a Cortex-M0+ with 26 interrupts, a single-cycle multiplier and VTOR.
+    ///
+    /// Table 105: CPUID has implementer 0x41, variant 0, architecture 0xC, part number 0xC60 and
+    /// revision 1. Section 2.4.1.2: "26 interrupts", "Fast multiplier (MULS 32×32 single cycle)"
+    /// and "Vector Table Offset Register (VTOR)".
     #[test]
     fn the_core_is_a_cortex_m0_plus_with_26_interrupts_and_a_fast_multiplier() {
         let Core::Arm(core) = description().unwrap().core else { panic!("not an ARM core") };
@@ -381,8 +384,9 @@ mod tests {
         assert!(core.vtor);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.2.2 lists the base
-    /// address of each peripheral.
+    /// Each peripheral is at its base in the address map, and there are no others.
+    ///
+    /// Section 2.2.2 lists the base address of each peripheral.
     #[test]
     fn the_peripherals_are_at_the_bases_of_the_address_map() {
         let chip = description().unwrap();
@@ -428,8 +432,9 @@ mod tests {
         assert_eq!(chip.peripherals.len(), bases.len());
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 81 gives each of the 26
-    /// interrupts its source.
+    /// Each of the 26 interrupts belongs to the peripheral of its source.
+    ///
+    /// Table 81 gives each of the 26 interrupts its source.
     #[test]
     fn each_interrupt_belongs_to_the_peripheral_of_the_interrupt_table() {
         let chip = description().unwrap();
@@ -467,14 +472,19 @@ mod tests {
         Fault::NoModel { peripheral: peripheral.to_owned(), register, offset }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the processors
-    /// start in the boot ROM, whose vector table is at address 0.
+    /// The core starts at the reset vector of the boot ROM.
+    ///
+    /// Section 2.8.1: on reset both processors "enter ROM at same location". The ROM is at address
+    /// 0 (section 2.6.1), and DDI 0419E section B1.5.5 has the core take the address of its reset
+    /// routine from the vector table at VTOR, which is 0 after reset.
     #[test]
     fn the_core_starts_at_the_reset_vector_of_the_boot_rom() {
         let chip = standalone(Config::new(&rom())).unwrap();
         assert_eq!(chip.cpu.pc, 0x100);
     }
 
+    /// Building the chip refuses a boot ROM image that is not 16 kB.
+    ///
     /// The ROM is 16 kB (section 2.6.1), and so is its image.
     #[test]
     fn a_boot_rom_image_of_another_size_is_refused() {
@@ -487,8 +497,9 @@ mod tests {
         );
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.6.1: "Attempting to
-    /// write to the ROM has no effect (no bus fault is generated)."
+    /// A write to the ROM has no effect and no fault.
+    ///
+    /// Section 2.6.1: "Attempting to write to the ROM has no effect (no bus fault is generated)."
     #[test]
     fn a_write_to_the_rom_has_no_effect() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -496,9 +507,11 @@ mod tests {
         assert_eq!(chip.read(0, Size::Word), Ok(0x2004_2000));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.6.2: 264 kB of SRAM
-    /// that "software may treat" "as a single 264 kB memory region",
-    /// starting at 0x20000000.
+    /// The SRAM is one region of 264 kB.
+    ///
+    /// Section 2.6.2: 264 kB of SRAM that "software may treat" "as a single 264 kB memory region",
+    /// starting at 0x20000000. An access past its end faults as a bad address. What it does on the
+    /// chip, the section does not say.
     #[test]
     fn the_sram_is_one_region_of_264_kb() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -512,6 +525,9 @@ mod tests {
         );
     }
 
+    /// Touching a register without a model faults, and the fault names the peripheral and register.
+    ///
+    /// Hardware without a model never acts as a plain register file.
     #[test]
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -526,10 +542,11 @@ mod tests {
         );
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: "Each peripheral
-    /// register block is allocated 4 kB of address space", and has
-    /// aliases at 0x1000, 0x2000 and 0x3000 for an atomic XOR, bitmask set
-    /// and bitmask clear on write.
+    /// A peripheral's block is 4 kB, with three aliases for atomic access, the SSI's too.
+    ///
+    /// Section 2.1.2: "Each peripheral register block is allocated 4 kB of address space", and has
+    /// aliases at 0x1000, 0x2000 and 0x3000 for an atomic XOR, bitmask set and bitmask clear on
+    /// write. The SSI has them through "a bus interposer".
     #[test]
     fn a_peripherals_block_is_4_kb_with_three_aliases_for_atomic_access() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -546,8 +563,9 @@ mod tests {
         }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: the SIO "does not
-    /// support atomic accesses at the bus level".
+    /// The SIO has no aliases for atomic access.
+    ///
+    /// Section 2.1.2: the SIO "does not support atomic accesses at the bus level".
     #[test]
     fn the_sio_has_no_aliases_for_atomic_access() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -558,9 +576,10 @@ mod tests {
         );
     }
 
-    /// The registers are a draft from the SVD. A model may use one only
-    /// once it is checked against the datasheet, so what is checked is what
-    /// has a model.
+    /// Only the registers that have a model are marked as checked against the datasheet.
+    ///
+    /// The registers are a draft from the SVD. A model may use one only once it is checked against
+    /// the datasheet, so what is checked is what has a model.
     #[test]
     fn only_what_has_a_model_is_checked() {
         let chip = description().unwrap();

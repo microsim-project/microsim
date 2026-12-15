@@ -125,9 +125,10 @@ mod tests {
         Level::Floating,
     ];
 
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 351 to 356: after reset
-    /// GPIO_QSPI_SCLK has PDE set, GPIO_QSPI_SS has PUE set, and
-    /// GPIO_QSPI_SD0 to SD3 have neither.
+    /// After reset the QSPI clock is pulled down, the chip select up, and the data pins not at all.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 351 to 356: after reset GPIO_QSPI_SCLK has PDE
+    /// set, GPIO_QSPI_SS has PUE set, and GPIO_QSPI_SD0 to SD3 have neither.
     #[test]
     fn after_reset_the_clock_is_pulled_down_and_the_chip_select_up() {
         let mut chip = crate::tests::chip();
@@ -140,8 +141,10 @@ mod tests {
         }
     }
 
-    /// Section 2.19.4: "A pull-up or pull-down can be enabled". Tables 351
-    /// to 356: PUE is bit 3 and PDE bit 2, and bits 31 to 8 are reserved.
+    /// A write to a pad's control register pulls its pin up, down or not at all, at once.
+    ///
+    /// Section 2.19.4: "A pull-up or pull-down can be enabled". Tables 351 to 356: PUE is bit 3 and
+    /// PDE bit 2, and bits 31 to 8 are reserved.
     #[test]
     fn a_pad_pulls_its_pin_as_its_control_says() {
         let mut chip = crate::tests::chip();
@@ -154,8 +157,10 @@ mod tests {
         assert_eq!((ss, sd0, sd1), (Level::Floating, Level::High, Level::Low));
     }
 
-    /// Section 2.19.4.1: "if you set both the GPIO0.PDE and GPIO0.PUE bits
-    /// simultaneously then you enable bus keeper mode".
+    /// Enabling both pulls of a pad, bus keeper mode, faults and leaves the register as it was.
+    ///
+    /// Section 2.19.4.1: "if you set both the GPIO0.PDE and GPIO0.PUE bits simultaneously then you
+    /// enable bus keeper mode".
     #[test]
     fn bus_keeper_mode_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -168,8 +173,11 @@ mod tests {
         assert_eq!(chip.read(SD0, Size::Word), Ok(0x52));
     }
 
-    /// Section 2.14.2: a set bit of RESET "means the peripheral is in
-    /// reset". Tables 351 and 356 give the pads' pulls after reset.
+    /// Pads put into reset pull their pins as after reset, and come out of it with the reset
+    /// values.
+    ///
+    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is in reset". Table 203:
+    /// PADS_QSPI is bit 9. Tables 351 and 356 give the pads' pulls after reset.
     #[test]
     fn pads_put_into_reset_pull_as_after_reset() {
         let mut chip = crate::tests::chip();
@@ -183,8 +191,9 @@ mod tests {
         assert_eq!(chip.read(SCLK, Size::Word), Ok(0x56));
     }
 
-    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin
-    /// low".
+    /// A reset of the whole chip returns the pads' pulls to those of reset.
+    ///
+    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin low".
     #[test]
     fn a_reset_of_the_chip_returns_the_pulls_of_reset() {
         let mut chip = crate::tests::chip();
@@ -195,8 +204,9 @@ mod tests {
         assert_eq!(levels(&chip), AFTER_RESET);
     }
 
-    /// Table 349: VOLTAGE_SELECT is at offset 0, and the last register,
-    /// GPIO_QSPI_SS, at 0x18.
+    /// VOLTAGE_SELECT and the offsets past the last pad fault.
+    ///
+    /// Table 349: VOLTAGE_SELECT is at offset 0, and the last register, GPIO_QSPI_SS, at 0x18.
     #[test]
     fn the_registers_around_the_pads_have_no_model() {
         let mut chip = crate::tests::chip();

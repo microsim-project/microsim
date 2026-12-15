@@ -343,9 +343,11 @@ mod tests {
         crate::tests::chip()
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 248 and 249: every bit of
-    /// WAKE_EN0, at offset 0x0a0, and bits 14 to 0 of WAKE_EN1, at 0x0a4,
-    /// reset to 1. Section 2.15.3.5: "by default all clocks are enabled".
+    /// Every clock is enabled in wake mode after reset.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 248 and 249: every bit of WAKE_EN0, at offset
+    /// 0x0a0, and bits 14 to 0 of WAKE_EN1, at 0x0a4, reset to 1. Section 2.15.3.5: "by default all
+    /// clocks are enabled".
     #[test]
     fn every_clock_is_enabled_in_wake_mode_after_reset() {
         let mut chip = chip();
@@ -353,8 +355,9 @@ mod tests {
         assert_eq!(chip.read(WAKE_EN1, Size::Word), Ok(0x0000_7FFF));
     }
 
-    /// The boot ROM writes all ones to both registers. Table 249 has bits
-    /// 31 to 15 of WAKE_EN1 as reserved.
+    /// Writing all ones to the wake enable registers, as the boot ROM does, changes nothing.
+    ///
+    /// Table 249 has bits 31 to 15 of WAKE_EN1 as reserved.
     #[test]
     fn enabling_every_clock_again_changes_nothing() {
         let mut chip = chip();
@@ -365,8 +368,10 @@ mod tests {
         assert_eq!(chip.read(WAKE_EN1, Size::Word), Ok(0x0000_7FFF));
     }
 
-    /// Section 2.15.3.5: the registers "enable the clocks when the system
-    /// is awake". Stopping a peripheral's clock has no model.
+    /// Disabling a clock in wake mode is a fault.
+    ///
+    /// Section 2.15.3.5: the registers "enable the clocks when the system is awake". Stopping a
+    /// peripheral's clock has no model.
     #[test]
     fn disabling_a_clock_is_not_modelled() {
         let unmodelled = Err(Fault::UnmodelledIn {
@@ -378,10 +383,13 @@ mod tests {
         assert_eq!(chip().write(WAKE_EN1, Size::Word, 0x3FFF), unmodelled);
     }
 
-    /// Section 2.13.2: "In the initial configuration clk_ref is running
-    /// from the ring oscillator with no divider. clk_sys is running from
-    /// clk_ref." Tables 221 to 226 give the registers after reset, with
-    /// both SELECTED registers at 1: the first source of each.
+    /// After reset the system clock is the ring oscillator's, through clk_ref.
+    ///
+    /// Section 2.13.2: "In the initial configuration clk_ref is running from the ring oscillator
+    /// with no divider. clk_sys is running from clk_ref." Tables 221 to 226 give the registers
+    /// after reset, with both SELECTED registers at 1: the first source of each. Table 221 has the
+    /// reset value of SRC of CLK_REF_CTRL as undef. The model reads 0, the ring oscillator, which
+    /// section 2.13.2 and CLK_REF_SELECTED agree on.
     #[test]
     fn after_reset_the_system_clock_is_the_ring_oscillators() {
         let mut chip = chip();
@@ -398,10 +406,11 @@ mod tests {
         }
     }
 
-    /// Table 222: INT, bits 9 and 8 of CLK_REF_DIV, is the "Integer
-    /// component of the divisor, 0 -> divide by 2^16". Table 225: INT of
-    /// CLK_SYS_DIV is bits 31 to 8. Section 2.15.3.3: "All dividers
-    /// support on-the-fly divisor changes".
+    /// The dividers of clk_ref and clk_sys both divide the system clock, and 0 divides by 2^16.
+    ///
+    /// Table 222: INT, bits 9 and 8 of CLK_REF_DIV, is the "Integer component of the divisor, 0 ->
+    /// divide by 2^16". Table 225: INT of CLK_SYS_DIV is bits 31 to 8. Section 2.15.3.3: "All
+    /// dividers support on-the-fly divisor changes".
     #[test]
     fn the_dividers_of_both_generators_slow_the_system_clock() {
         let mut chip = chip();
@@ -415,8 +424,12 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), ROSC_HZ / 65536);
     }
 
-    /// A cycle before the write keeps its time, and those after it have
-    /// the new length: 6.5 MHz divided by 13 is 500 kHz.
+    /// A change of the system clock's divider changes the length of the cycles after the write
+    /// only.
+    ///
+    /// Section 2.15.3.3: the divider does this "by synchronising the divisor change to the end of
+    /// the clock cycle". A cycle before the write keeps its time, and those after it have the new
+    /// length: 6.5 MHz divided by 13 is 500 kHz.
     #[test]
     fn a_change_of_the_system_clock_holds_from_the_write_on() {
         let mut chip = chip();
@@ -428,11 +441,13 @@ mod tests {
         assert_eq!(later.as_ps() - time.as_ps(), 2_000_000_000_000);
     }
 
-    /// Table 224: SRC of CLK_SYS_CTRL, bit 0, is 0 for clk_ref and 1 for
-    /// clksrc_clk_sys_aux, and AUXSRC, bits 7 to 5, is 2 for rosc_clksrc.
-    /// Table 226: CLK_SYS_SELECTED has "one decoded bit for each of the
-    /// clock sources enumerated in the CTRL SRC field". The auxiliary
-    /// source does not pass the divider of clk_ref.
+    /// The system clock runs from clk_ref or from its auxiliary source, as SRC of CLK_SYS_CTRL
+    /// selects.
+    ///
+    /// Table 224: SRC of CLK_SYS_CTRL, bit 0, is 0 for clk_ref and 1 for clksrc_clk_sys_aux, and
+    /// AUXSRC, bits 7 to 5, is 2 for rosc_clksrc. Table 226: CLK_SYS_SELECTED has "one decoded bit
+    /// for each of the clock sources enumerated in the CTRL SRC field". The auxiliary source does
+    /// not pass the divider of clk_ref.
     #[test]
     fn the_system_clock_runs_from_the_reference_clock_or_from_its_auxiliary_source() {
         let mut chip = chip();
@@ -446,10 +461,11 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), ROSC_HZ);
     }
 
-    /// Table 221: SRC of CLK_REF_CTRL, bits 1 and 0, is 2 for
-    /// xosc_clksrc. Table 223: CLK_REF_SELECTED has "one decoded bit for
-    /// each of the clock sources". Section 2.15.2.2: "software must wait
-    /// for the XOSC_STABLE flag to be set" before "changing any clock
+    /// The reference clock runs from the crystal oscillator once that is stable.
+    ///
+    /// Table 221: SRC of CLK_REF_CTRL, bits 1 and 0, is 2 for xosc_clksrc. Table 223:
+    /// CLK_REF_SELECTED has "one decoded bit for each of the clock sources". Section 2.15.2.2:
+    /// "software must wait for the XOSC_STABLE flag to be set" before "changing any clock
     /// generators to use it".
     #[test]
     fn the_reference_clock_runs_from_the_crystal_oscillator_once_that_is_stable() {
@@ -464,12 +480,13 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), 4_000_000);
     }
 
-    /// Table 224: AUXSRC of CLK_SYS_CTRL is 0 for clksrc_pll_sys, 1 for
-    /// clksrc_pll_usb and 3 for xosc_clksrc. Section 2.18.3: the system
-    /// PLL gives 125 MHz as "12MHz * 125 = 1500MHz / 6 / 2", and the USB
-    /// PLL 48 MHz as "12MHz * 100 = 1200MHz / 5 / 5". The source is
-    /// changed with the glitchless multiplexer on clk_ref, as "AUXSRC
-    /// will glitch when switching".
+    /// The system clock runs from either PLL or from the crystal oscillator as its auxiliary
+    /// source.
+    ///
+    /// Table 224: AUXSRC of CLK_SYS_CTRL is 0 for clksrc_pll_sys, 1 for clksrc_pll_usb and 3 for
+    /// xosc_clksrc. Section 2.18.3: the system PLL gives 125 MHz as "12MHz * 125 = 1500MHz / 6 /
+    /// 2", and the USB PLL 48 MHz as "12MHz * 100 = 1200MHz / 5 / 5". The source is changed with
+    /// the glitchless multiplexer on clk_ref, as AUXSRC "will glitch when switching".
     #[test]
     fn the_system_clock_runs_from_a_pll_or_from_the_crystal_oscillator() {
         let mut chip = crate::tests::chip_with_xosc();
@@ -493,9 +510,10 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), 25_000_000);
     }
 
-    /// Section 2.15.2.5: "When a PLL is started, its output cannot be
-    /// used until the PLL locks". A PLL that is powered down, as after
-    /// reset, or whose post dividers are, gives no clock.
+    /// A system clock from a PLL that gives no output is a fault.
+    ///
+    /// Section 2.15.2.5: "When a PLL is started, its output cannot be used until the PLL locks". A
+    /// PLL that is powered down, as after reset, or whose post dividers are, gives no clock.
     #[test]
     fn a_system_clock_from_a_pll_without_an_output_is_not_modelled() {
         let none = "clk_sys from a PLL that has no output";
@@ -509,10 +527,11 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), ROSC_HZ);
     }
 
-    /// Section 2.18.2: "the maximum frequencies of the chip's clock
-    /// generators (attached to FOUTPOSTDIV) must be respected. For the
-    /// system PLL this is 133 MHz". Here it gives 12 MHz * 125 / 6, which
-    /// is 250 MHz, and half of that is allowed.
+    /// A system clock above 133 MHz is a fault.
+    ///
+    /// Section 2.18.2: "the maximum frequencies of the chip's clock generators (attached to
+    /// FOUTPOSTDIV) must be respected. For the system PLL this is 133 MHz". Here it gives 12 MHz *
+    /// 125 / 6, which is 250 MHz, and half of that is allowed.
     #[test]
     fn a_system_clock_above_133_megahertz_is_not_modelled() {
         let mut chip = crate::tests::chip_with_xosc();
@@ -526,10 +545,12 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), 125_000_000);
     }
 
-    /// Tables 221 and 224 list the other sources: the auxiliary source of
-    /// clk_ref, and the clock inputs, which are 4 and 5 in AUXSRC of
-    /// CLK_SYS_CTRL. Table 224: AUXSRC "will glitch when switching".
-    /// Section 2.15.3.3: a fractional divisor "yields a jittery clock".
+    /// The other clock sources, a change of a selected auxiliary source and a fractional divisor
+    /// are faults.
+    ///
+    /// Tables 221 and 224 list the other sources: the auxiliary source of clk_ref, and the clock
+    /// inputs, which are 4 and 5 in AUXSRC of CLK_SYS_CTRL. Table 224: AUXSRC "will glitch when
+    /// switching". Section 2.15.3.3: a fractional divisor "yields a jittery clock".
     #[test]
     fn the_other_sources_and_a_fractional_divisor_are_not_modelled() {
         let mut chip = chip();
@@ -550,8 +571,11 @@ mod tests {
         assert_eq!(chip.chip.clock().hz(), ROSC_HZ);
     }
 
-    /// Table 238: TIMEOUT is bits 7 to 0 of CLK_SYS_RESUS_CTRL and resets
-    /// to 0xff. ENABLE, FRCE and CLEAR are bits 8, 12 and 16.
+    /// The resus timeout holds what is written to it, and enabling, forcing or clearing a resus is
+    /// a fault.
+    ///
+    /// Table 238: TIMEOUT is bits 7 to 0 of CLK_SYS_RESUS_CTRL and resets to 0xff. ENABLE, FRCE and
+    /// CLEAR are bits 8, 12 and 16.
     #[test]
     fn the_resus_timeout_holds_its_value_and_the_circuit_is_not_modelled() {
         let mut chip = chip();
@@ -564,8 +588,10 @@ mod tests {
         }
     }
 
-    /// Tables 223 and 226 have the SELECTED registers as read-only and do
-    /// not say what a write does.
+    /// A write to CLK_REF_SELECTED or CLK_SYS_SELECTED is a fault.
+    ///
+    /// Tables 223 and 226 have the SELECTED registers as read-only and do not say what a write
+    /// does.
     #[test]
     fn a_write_to_a_selected_register_is_not_modelled() {
         let mut chip = chip();
@@ -575,8 +601,9 @@ mod tests {
         }
     }
 
-    /// Section 2.12.5: a reset of the chip. Section 2.13.2 has the clocks
-    /// as they are after it.
+    /// A reset of the chip returns the system clock to the ring oscillator, undivided.
+    ///
+    /// Section 2.12.5: a reset of the chip. Section 2.13.2 has the clocks as they are after it.
     #[test]
     fn a_reset_of_the_chip_returns_the_system_clock_to_the_ring_oscillator() {
         let mut chip = chip();

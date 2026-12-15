@@ -358,10 +358,12 @@ mod tests {
         Fault::UnmodelledIn { peripheral: "PLAIN".into(), what }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.4: "IO registers
-    /// treat this as a 32 bit read, and the processor/DMA will pick out the
-    /// correct byte lanes based on transfer size and address LSBs". Its
-    /// example reads 0xdeadbeef back as the bytes ef, be, ad, de.
+    /// A narrow read picks its bytes out of the whole register.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.4, in the comments of its example: "IO
+    /// registers treat this as a 32 bit read", and the processor picks out the byte lanes "based
+    /// on transfer size and address LSBs". The example reads 0xdeadbeef back as the bytes ef, be,
+    /// ad, de.
     #[test]
     fn a_narrow_read_picks_its_bytes_out_of_the_register() {
         let mut chip = chip(false);
@@ -373,10 +375,11 @@ mod tests {
         assert_eq!(chip.read(BASE, Size::Word), Ok(0));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.4: "any write to an
-    /// address where the 30 address MSBs match the register address will
-    /// affect the contents of the entire register", and the core "will
-    /// always replicate narrow data across the bus".
+    /// A narrow write writes the whole register, with its data repeated across the 32 bits.
+    ///
+    /// Section 2.1.4: "any write to an address where the 30 address MSBs match the register address
+    /// will affect the contents of the entire register", and the core "will always replicate narrow
+    /// data across the bus". Its example writes the byte 0xa5 and reads 0xa5a5a5a5 back.
     #[test]
     fn a_narrow_write_writes_the_whole_register_with_its_data_repeated() {
         let mut chip = chip(false);
@@ -388,9 +391,10 @@ mod tests {
         assert_eq!(chip.read(BASE, Size::Word), Ok(0));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.2: "Addr + 0x1000 :
-    /// atomic XOR on write", "Addr + 0x2000 : atomic bitmask set on write"
-    /// and "Addr + 0x3000 : atomic bitmask clear on write".
+    /// A write at an alias for atomic access XORs, sets or clears only the bits it names.
+    ///
+    /// Section 2.1.2: "Addr + 0x1000 : atomic XOR on write", "Addr + 0x2000 : atomic bitmask set on
+    /// write" and "Addr + 0x3000 : atomic bitmask clear on write".
     #[test]
     fn a_write_at_an_alias_changes_only_the_bits_it_names() {
         let mut chip = chip(false);
@@ -404,7 +408,9 @@ mod tests {
         assert_eq!(chip.read(BASE, Size::Word), Ok(0));
     }
 
-    /// Section 2.1.2 gives the aliases for writes only.
+    /// A read at an alias for atomic access faults as not modelled.
+    ///
+    /// Section 2.1.2 gives the aliases for writes only, and does not say what a read returns.
     #[test]
     fn a_read_at_an_alias_is_not_modelled() {
         assert_eq!(
@@ -413,7 +419,7 @@ mod tests {
         );
     }
 
-    /// A register the block refuses is named, at an alias too.
+    /// A register the block refuses faults with its name, at an alias too.
     #[test]
     fn a_register_without_a_model_is_named() {
         let named = |offset: u32, register: Option<&str>| Fault::NoModel {
@@ -427,10 +433,10 @@ mod tests {
         assert_eq!(names("PLAIN", BASE).no_model(BASE + 0x2004), named(0x2004, Some("SECOND")));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 202: a bit of RESET_DONE
-    /// "indicates that the peripheral's registers are ready to be
-    /// accessed". Before that, the datasheet does not say what an access
-    /// does.
+    /// A peripheral held in reset faults on a read and on a write that changes a register.
+    ///
+    /// Table 202: a bit of RESET_DONE "indicates that the peripheral's registers are ready to be
+    /// accessed". Before that, the datasheet does not say what an access does.
     #[test]
     fn a_peripheral_held_in_reset_refuses_a_read_and_a_write_that_changes_it() {
         let mut chip = chip(true);
@@ -448,9 +454,10 @@ mod tests {
         );
     }
 
-    /// The boot ROM writes the reset value to registers of a peripheral
-    /// that is still held in reset. Whether such a write is taken or
-    /// ignored, the register holds the same afterwards.
+    /// A write of what a register holds in reset is taken while its peripheral is held in reset.
+    ///
+    /// The boot ROM writes the reset value to registers of a peripheral that is still held in
+    /// reset. Whether such a write is taken or ignored, the register holds the same afterwards.
     #[test]
     fn a_write_of_what_a_register_holds_in_reset_is_harmless() {
         let mut chip = chip(true);
@@ -460,8 +467,9 @@ mod tests {
         assert_eq!(chip.read(BASE, Size::Word), Ok(0));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 203: "If a bit is set it
-    /// means the peripheral is in reset".
+    /// A peripheral put into reset and released again comes back with its reset values.
+    ///
+    /// Table 202: RESET is "Reset control. If a bit is set it means the peripheral is in reset".
     #[test]
     fn a_peripheral_put_into_reset_comes_back_with_its_reset_values() {
         let mut chip = chip(false);

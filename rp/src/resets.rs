@@ -114,10 +114,12 @@ mod tests {
     const RESET: u32 = 0x4000_C000;
     const RESET_DONE: u32 = 0x4000_C008;
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.14.1: "Every
-    /// peripheral reset by the reset controller is held in reset at
-    /// power-up." Tables 203 and 205: bits 24 to 0 of RESET reset to 1,
-    /// and those of RESET_DONE to 0.
+    /// Every peripheral of the reset controller is held in reset at power-up, and none reports
+    /// done.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.14.1: "Every peripheral reset by the reset
+    /// controller is held in reset at power-up." Tables 203 and 205: bits 24 to 0 of RESET reset to
+    /// 1, and those of RESET_DONE to 0.
     #[test]
     fn every_peripheral_is_held_in_reset_at_power_up() {
         let mut chip = crate::tests::chip();
@@ -125,10 +127,11 @@ mod tests {
         assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(0));
     }
 
-    /// Section 2.14.2: "If the bit is cleared then the reset is
-    /// deasserted", and RESET_DONE has "a bit for each peripheral, that
-    /// gets set once the peripheral is out of reset". Tables 203 and 205:
-    /// PADS_BANK0 is bit 8 and IO_QSPI bit 6.
+    /// A peripheral whose reset is deasserted reports in RESET_DONE that it is out of reset.
+    ///
+    /// Section 2.14.2: "If the bit is cleared then the reset is deasserted", and RESET_DONE has "a
+    /// bit for each peripheral, that gets set once the peripheral is out of reset". Tables 203 and
+    /// 205: PADS_BANK0 is bit 8 and IO_QSPI bit 6.
     #[test]
     fn a_peripheral_whose_reset_is_deasserted_reports_that_it_is_done() {
         let mut chip = crate::tests::chip();
@@ -140,9 +143,11 @@ mod tests {
         assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(1 << 8));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.12.5: "The chip can
-    /// also be reset by taking its RUN pin low". Tables 203 and 346: RESET
-    /// resets to hold every peripheral, and a pad's control to 0x56.
+    /// A reset of the chip holds every peripheral in reset again, and returns their registers to
+    /// their reset values.
+    ///
+    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin low". Tables 203 and 346:
+    /// RESET resets to hold every peripheral, and a pad's control to 0x56.
     #[test]
     fn a_reset_of_the_chip_holds_every_peripheral_in_reset_again() {
         const GPIO0: u32 = 0x4001_C004;
@@ -156,6 +161,8 @@ mod tests {
         assert_eq!(chip.read(GPIO0, Size::Word), Ok(0x56));
     }
 
+    /// The reserved bits of RESET stay clear when written.
+    ///
     /// Table 203: bits 31 to 25 of RESET are reserved.
     #[test]
     fn the_reserved_bits_of_reset_stay_clear() {
@@ -164,8 +171,10 @@ mod tests {
         assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF));
     }
 
-    /// Table 203 gives each peripheral its bit, from ADC in bit 0 to
-    /// USBCTRL in bit 24. Table 362's SYSCFG is bit 18.
+    /// Each peripheral of the reset controller has its bit of RESET and RESET_DONE.
+    ///
+    /// Table 203 gives each peripheral its bit, from ADC in bit 0 to USBCTRL in bit 24, with SYSCFG
+    /// in bit 18 and TIMER in bit 21. The SIO is not one of them.
     #[test]
     fn each_peripheral_has_its_bit_of_the_reset_tables() {
         assert_eq!(bit("ADC"), Some(1 << 0));
@@ -186,9 +195,10 @@ mod tests {
         }
     }
 
-    /// A peripheral that is held in reset is not ready to be accessed: the
-    /// boot ROM's write to the NMI masks goes through only because it
-    /// writes what they hold.
+    /// A read of SYSCFG while the reset controller holds it in reset is a fault.
+    ///
+    /// Table 205: RESET_DONE "indicates that the peripheral's registers are ready to be accessed".
+    /// The boot ROM's write to the NMI masks goes through only because it writes what they hold.
     #[test]
     fn syscfg_is_not_ready_until_its_reset_is_deasserted() {
         let mut chip = crate::tests::chip();
@@ -204,10 +214,12 @@ mod tests {
         assert_eq!(chip.read(0x4000_4000, Size::Word), Ok(0));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 203: PLL_SYS is bit 12
-    /// of RESET. A PLL in reset is powered down, as its PWR resets to
-    /// (table 277), and its registers are as after reset when it comes
-    /// out. The clock that runs from it would stop.
+    /// A PLL in reset is powered down, and a reset of the PLL that the system clock runs from is a
+    /// fault.
+    ///
+    /// Table 203: PLL_SYS is bit 12 of RESET. A PLL in reset is powered down, as its PWR resets to
+    /// (table 277), and its registers are as after reset when it comes out. The clock that runs
+    /// from it would stop.
     #[test]
     fn a_pll_in_reset_is_off_and_one_that_the_system_clock_runs_from_cannot_be_reset() {
         let mut chip = crate::tests::chip_with_xosc();

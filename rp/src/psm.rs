@@ -140,11 +140,12 @@ mod tests {
         Fault::UnmodelledIn { peripheral: peripheral.into(), what }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 198, 199 and 201:
-    /// FRCE_ON, FRCE_OFF and DONE have a bit for each of 17 blocks, bits
-    /// 16 to 0, and bits 31 to 17 are reserved. DONE "Indicates the
-    /// peripheral's registers are ready to access", which after the
-    /// power-on sequence of section 2.13.2 all are.
+    /// After power-on every block is done, and no block is forced on or off.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 198, 199 and 201: FRCE_ON, FRCE_OFF and DONE have
+    /// a bit for each of 17 blocks, bits 16 to 0, and bits 31 to 17 are reserved. DONE "Indicates
+    /// the peripheral's registers are ready to access", which after the power-on sequence of
+    /// section 2.13.2 all are.
     #[test]
     fn after_power_on_every_block_is_done_and_nothing_is_forced() {
         let mut chip = chip();
@@ -155,13 +156,14 @@ mod tests {
         assert_eq!(chip.read(FRCE_ON, Size::Word), Ok(0x1_FFFF));
     }
 
-    /// Table 199: FRCE_OFF is "Force into reset (i.e. power it off)", and
-    /// table 198: FRCE_ON is "Force block out of reset". Tables 29, 33
-    /// and 40: the SIO's GPIO_HI_OUT, GPIO_HI_OE and SPINLOCK_ST reset to
-    /// 0.
+    /// Forcing the SIO off while processor 0 is forced on returns the SIO to its reset values.
     ///
-    /// That a block follows the one before it into reset unless it is
-    /// forced on is Raspberry Pi's word, see the model.
+    /// Table 199: FRCE_OFF is "Force into reset (i.e. power it off)", and table 198: FRCE_ON is
+    /// "Force block out of reset". Tables 29, 33 and 40: the SIO's GPIO_HI_OUT, GPIO_HI_OE and
+    /// SPINLOCK_ST reset to 0.
+    ///
+    /// That a block follows the one before it into reset unless it is forced on is Raspberry Pi's
+    /// word, see the model.
     #[test]
     fn forcing_the_sio_off_resets_it_while_processor_0_is_forced_on() {
         let mut chip = chip();
@@ -196,10 +198,13 @@ mod tests {
         assert_eq!(chip.nets().level(sd3), Level::Floating);
     }
 
-    /// Section 2.13.4: "every peripheral after it in the power-on
-    /// sequence will also be reset because the rst_done of the selected
-    /// peripheral will be deasserted". With the SIO off and nothing
-    /// forced on, that is the processor that runs the firmware.
+    /// Forcing off any block but the SIO and processor 1, or the SIO without processor 0 forced on,
+    /// is a fault.
+    ///
+    /// Section 2.13.4 says of a block that WDSEL selects: "every peripheral after it in the
+    /// power-on sequence will also be reset because the rst_done of the selected peripheral will be
+    /// deasserted". The model takes FRCE_OFF to act the same. With the SIO off and nothing forced
+    /// on, that is the processor that runs the firmware.
     #[test]
     fn a_reset_that_takes_more_than_the_sio_and_processor_1_is_not_modelled() {
         let what = "a reset of a block other than the SIO and PROC1";
@@ -212,7 +217,9 @@ mod tests {
         assert_eq!(chip.read(DONE, Size::Word), Ok(0xFFFF));
     }
 
-    /// Table 200 has WDSEL, and table 201 has DONE as read-only.
+    /// A read of WDSEL and a write to DONE are faults.
+    ///
+    /// Table 200 has WDSEL at offset 0x008, and table 201 has DONE as read-only.
     #[test]
     fn the_watchdog_selection_has_no_model_and_done_cannot_be_written() {
         let mut chip = chip();

@@ -374,13 +374,13 @@ mod tests {
         Fault::UnmodelledIn { peripheral: "XIP".into(), what }
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.6.3: "Bus reads to a
-    /// 16 MB memory window starting at 0x10000000 are translated into a
-    /// serial flash transfer, and the result is returned to the master
-    /// that initiated the read." Section 4.10.3: "XIP accesses are
-    /// byte-swapped, such that the least-addressed byte is in the
-    /// least-significant position", and with an instruction the SSI
-    /// "will first issue eight command bits", "then issue 24 address
+    /// A read from the XIP window reads the flash at its address through an SSI transfer.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.6.3: "Bus reads to a 16 MB memory window
+    /// starting at 0x10000000 are translated into a serial flash transfer, and the result is
+    /// returned to the master that initiated the read." Section 4.10.3: "XIP accesses are
+    /// byte-swapped, such that the least-addressed byte is in the least-significant position", and
+    /// with an instruction the SSI "will first issue eight command bits", "then issue 24 address
     /// bits, then clock in the data bits".
     #[test]
     fn a_read_from_the_window_reads_the_flash() {
@@ -391,8 +391,9 @@ mod tests {
         assert_eq!(transfers(&chip), 4);
     }
 
-    /// Section 4.10.3: the byte swap "allows mixed-size accesses by a
-    /// little-endian busmaster".
+    /// A read of a byte or a halfword from the window gives the bytes of the flash at its address.
+    ///
+    /// Section 4.10.3: the byte swap "allows mixed-size accesses by a little-endian busmaster".
     #[test]
     fn a_narrow_read_reads_its_bytes_of_the_flash() {
         let program = thumb_asm!(
@@ -415,14 +416,15 @@ mod tests {
         assert_eq!(chip.cpu.r[7], half(0x400));
     }
 
-    /// Section 2.6.3.2: "Cache flushes are triggered" "automatically when
-    /// the XIP block is brought out of reset", a flush "takes just over
-    /// 1024 clock cycles", and "any master accessing flash data while the
-    /// flush is in progress will be stalled until completion".
+    /// A read during the flush after reset waits for the flush to end and then for its transfer.
     ///
-    /// The transfer is 8 clocks for the instruction, 6 for the address, 6
-    /// wait cycles and 8 for the data, each of 6 cycles of the system
-    /// clock.
+    /// Section 2.6.3.2: "Cache flushes are triggered" "automatically when the XIP block is brought
+    /// out of reset", a flush "takes just over 1024 clock cycles", and "any master accessing flash
+    /// data while the flush is in progress will be stalled until completion". Not settled: the
+    /// datasheet says just over 1024 cycles, the model takes 1024.
+    ///
+    /// The transfer is 8 clocks for the instruction, 6 for the address, 6 wait cycles and 8 for the
+    /// data, each of 6 cycles of the system clock.
     #[test]
     fn a_read_during_a_flush_waits_for_its_end_and_then_for_the_transfer() {
         let mut chip = chip(READS, [0x1000_0000; 4]);
@@ -436,8 +438,10 @@ mod tests {
         assert_eq!(selected, [1024, 1024 + 28 * 6].map(|cycle| chip.time_of_cycle(cycle)));
     }
 
-    /// Section 2.6.3.1: the cache is "1 cycle hit", and at 0x10 the
-    /// window is "cacheable, allocating - Normal cache operation".
+    /// A second read of a word at 0x10 is answered by the cache, without a transfer.
+    ///
+    /// Section 2.6.3.1: the cache is "1 cycle hit", and at 0x10 the window is "cacheable,
+    /// allocating - Normal cache operation".
     #[test]
     fn a_second_read_of_a_word_is_answered_by_the_cache() {
         let mut chip = chip(READS, [0x1000_0040, 0x1000_0040, 0x1000_0044, 0x1000_0040]);
@@ -447,11 +451,13 @@ mod tests {
         assert_eq!(transfers(&chip), 2);
     }
 
-    /// Section 2.6.3.1: at 0x11 the window is "cacheable, non-allocating":
-    /// "Check for hit, don't update cache on miss". At 0x12 it is
-    /// "non-cacheable, allocating": "Don't check for hit, always update
-    /// cache". At 0x13 it is "non-cacheable, non-allocating": "Bypass
-    /// cache completely".
+    /// The aliases at 0x11, 0x12 and 0x13 differ from 0x10 in whether they look in the cache and
+    /// fill it.
+    ///
+    /// Section 2.6.3.1: at 0x11 the window is "cacheable, non-allocating": "Check for hit, don't
+    /// update cache on miss". At 0x12 it is "non-cacheable, allocating": "Don't check for hit,
+    /// always update cache". At 0x13 it is "non-cacheable, non-allocating": "Bypass cache
+    /// completely".
     #[test]
     fn the_aliases_of_the_window_differ_in_how_they_use_the_cache() {
         let transfers_for = |addresses: [u32; 4]| {
@@ -470,9 +476,10 @@ mod tests {
         assert_eq!(transfers_for([0x1300_0040, 0x1300_0040, 0x1000_0040, 0x1300_0040]), 4);
     }
 
-    /// Section 2.6.3.1: "If the cache is disabled, via the CTRL.EN
-    /// register bit, then all four of the XIP aliases (0x10 to 0x13) will
-    /// bypass the cache, and access the flash directly."
+    /// With the cache disabled, every read from the window is a transfer.
+    ///
+    /// Section 2.6.3.1: "If the cache is disabled, via the CTRL.EN register bit, then all four of
+    /// the XIP aliases (0x10 to 0x13) will bypass the cache, and access the flash directly."
     #[test]
     fn with_the_cache_disabled_every_read_reads_the_flash() {
         let mut chip = chip(READ_WRITE_READS, [0x1000_0040, 0, XIP_CTRL, 0x1100_0040]);
@@ -481,8 +488,9 @@ mod tests {
         assert_eq!(transfers(&chip), 3);
     }
 
-    /// Section 2.6.3.2: "The FLUSH register allows the entire cache
-    /// contents to be flushed."
+    /// A write to FLUSH empties the cache, so the next read is a transfer.
+    ///
+    /// Section 2.6.3.2: "The FLUSH register allows the entire cache contents to be flushed."
     #[test]
     fn a_flush_empties_the_cache() {
         let mut chip = chip(READ_WRITE_READS, [0x1000_0040, 1, FLUSH, 0x1000_0040]);
@@ -492,9 +500,10 @@ mod tests {
         assert_eq!(transfers(&chip), 2);
     }
 
-    /// Section 2.6.3.2: "A write to the 0x10… mirror will look up the
-    /// addressed location in the cache, and delete any matching entry
-    /// found." The lines are of "8 bytes".
+    /// A write at 0x10 removes the line of its address from the cache, and leaves other lines.
+    ///
+    /// Section 2.6.3.2: "A write to the 0x10… mirror will look up the addressed location in the
+    /// cache, and delete any matching entry found." The lines are of "8 bytes".
     #[test]
     fn a_write_to_the_window_removes_the_line_of_its_address_from_the_cache() {
         let transfers_for = |written: u32, then: u32| {
@@ -510,9 +519,11 @@ mod tests {
         assert_eq!(transfers_for(0x1000_0048, 0x1000_0040), 1);
     }
 
-    /// Section 2.6.3.1: the cache is "16 kB, two way set-associative".
-    /// With lines of 8 bytes, addresses 8 kB apart share a set, which
-    /// holds two of them.
+    /// Two lines whose addresses are 8 kB apart fit in the cache together, and a third replaces one
+    /// of them.
+    ///
+    /// Section 2.6.3.1: the cache is "16 kB, two way set-associative". With lines of 8 bytes,
+    /// addresses 8 kB apart share a set, which holds two of them.
     ///
     /// Which line a third one replaces, the datasheet does not say.
     #[test]
@@ -533,8 +544,10 @@ mod tests {
         assert_eq!(transfers_for([first, second, third, third]), 3);
     }
 
-    /// Section 2.6.3: "a processor can execute code from the external
-    /// flash without first copying the code to internal memory".
+    /// The processor runs code from the window, fetching it through the cache.
+    ///
+    /// Section 2.6.3: "a processor can execute code from the external flash without first copying
+    /// the code to internal memory".
     #[test]
     fn the_processor_runs_code_from_the_flash() {
         let in_flash = code(thumb_asm!(
@@ -563,11 +576,13 @@ mod tests {
         assert_eq!(transfers(&chip), 3);
     }
 
-    /// Section 4.10.3: "When SPI_CTRLR0_INST_L is 0, the XIP instruction
-    /// field is appended to the end of the address for XIP accesses".
-    /// "For each XIP access, the DW_apb_ssi will issue 32 "address" bits,
-    /// consisting of the 24 LSBs of the RP2040 system bus address,
-    /// followed by the 8-bit continuation code".
+    /// Without an instruction, a read sends the address and then the XIP command as continuation
+    /// bits.
+    ///
+    /// Section 4.10.3: "When SPI_CTRLR0_INST_L is 0, the XIP instruction field is appended to the
+    /// end of the address for XIP accesses". "For each XIP access, the DW_apb_ssi will issue 32
+    /// "address" bits, consisting of the 24 LSBs of the RP2040 system bus address, followed by the
+    /// 8-bit continuation code".
     #[test]
     fn without_an_instruction_the_command_follows_the_address() {
         let mut chip = crate::tests::chip_running(&code(READS));
@@ -594,10 +609,12 @@ mod tests {
         assert_eq!(chip.cpu.r[4], 0xFFFF_FFFF);
     }
 
-    /// Section 4.10.10.6: "The XIP operation is supported only in
-    /// enhanced SPI modes (Dual, Quad) of operation", with a "data frame
-    /// size" of up to 32. What the window does with an SSI that is not
-    /// ready to read, the datasheet does not say.
+    /// A read from the window while the SSI is not set up for XIP reads faults, naming what is
+    /// missing.
+    ///
+    /// Section 4.10.10.6.1: "The XIP operation is supported only in enhanced SPI modes (Dual, Quad)
+    /// of operation", with a "data frame size" of up to 32. What the window does with an SSI that
+    /// is not ready to read, the datasheet does not say.
     #[test]
     fn a_read_that_the_ssi_is_not_set_up_for_is_not_modelled() {
         let fault_after = |change: &dyn Fn(&mut Standalone)| {
@@ -638,9 +655,10 @@ mod tests {
         );
     }
 
-    /// Section 2.6.3.1: "0x15… Use XIP cache as SRAM bank". Table 156:
-    /// ERR_BADWRITE decides whether "writes to any alias other than 0"
-    /// "will produce a bus fault" or "are silently ignored".
+    /// An access to the cache as SRAM, and a write at 0x11 to 0x13, fault.
+    ///
+    /// Section 2.6.3.1: "0x15… Use XIP cache as SRAM bank". Table 156: ERR_BADWRITE decides whether
+    /// "writes to any alias other than 0x0" "will produce a bus fault" or "are silently ignored".
     #[test]
     fn the_cache_as_sram_and_writes_at_the_other_aliases_are_not_modelled() {
         let fault_for = |program: &[u8], address: u32| {
@@ -657,8 +675,10 @@ mod tests {
         assert_eq!(fault_for(write, 0x13FF_FFFC), bad_write);
     }
 
-    /// A debugger's read has no instruction that could wait for the
-    /// flash. See [`BusCx::defer`].
+    /// A read from outside the core that the cache cannot answer is refused, and one it can is
+    /// answered.
+    ///
+    /// A debugger's read has no instruction that could wait for the flash. See [`BusCx::defer`].
     #[test]
     fn a_read_from_outside_the_core_that_the_cache_cannot_answer_is_refused() {
         let mut chip = chip(READS, [0x1000_0040, SRAM, SRAM, SRAM]);

@@ -59,9 +59,10 @@ mod tests {
         chip
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 362 and 363: the NMI
-    /// masks, at offsets 0x000 and 0x004, reset to 0. The boot ROM clears
-    /// both.
+    /// No interrupt is routed to the NMI after reset, and clearing the masks again changes nothing.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 362 and 363: the NMI masks, at offsets 0x000 and
+    /// 0x004, reset to 0. The boot ROM clears both.
     #[test]
     fn no_interrupt_is_routed_to_the_nmi_after_reset() {
         let mut chip = chip();
@@ -72,9 +73,10 @@ mod tests {
         }
     }
 
-    /// Section 2.3.2: "each core's NMI is asserted if a system interrupt
-    /// is asserted and the corresponding NMI mask bit is set for that
-    /// core". That has no model.
+    /// Setting a bit of either NMI mask is a fault.
+    ///
+    /// Section 2.3.2: "each core's NMI is asserted if a system interrupt is asserted and the
+    /// corresponding NMI mask bit is set for that core". That has no model.
     #[test]
     fn routing_an_interrupt_to_the_nmi_is_not_modelled() {
         for mask in [PROC0_NMI_MASK, PROC1_NMI_MASK] {

@@ -219,11 +219,12 @@ mod tests {
         chip.chip.clock().hz()
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 266: FREQ_RANGE, bits 11
-    /// to 0 of CTRL at offset 0x000, resets to 0xaa0. The reset value of
-    /// ENABLE is not defined, and 0xfab is the value of an enabled
-    /// oscillator. Tables 267 and 268: FREQA and FREQB reset to 0. Table
-    /// 270: DIV "resets to div=16", and is "set to 0xaa0 + div".
+    /// After reset the ring oscillator is enabled, in its lowest range, and divided by 16.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 266: FREQ_RANGE, bits 11 to 0 of CTRL at offset
+    /// 0x000, resets to 0xaa0. The reset value of ENABLE is not defined, and 0xfab is the value of
+    /// an enabled oscillator. Tables 267 and 268: FREQA and FREQB reset to 0. Table 270: DIV
+    /// "resets to div=16", and is "set to 0xaa0 + div".
     #[test]
     fn the_oscillator_is_enabled_in_its_lowest_range_and_divided_by_16_after_reset() {
         let mut chip = chip();
@@ -234,9 +235,10 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 272: STABLE is bit 31 of
-    /// STATUS at offset 0x018, DIV_RUNNING bit 16 and ENABLED bit 12. A
-    /// write can only clear BADWRITE, bit 24.
+    /// STATUS reads as that of a running and stable oscillator, and a write only clears BADWRITE.
+    ///
+    /// Table 272: STABLE is bit 31 of STATUS at offset 0x018, DIV_RUNNING bit 16 and ENABLED bit
+    /// 12. A write can only clear BADWRITE, bit 24.
     #[test]
     fn the_status_is_that_of_a_running_and_stable_oscillator() {
         let mut chip = chip();
@@ -245,14 +247,15 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0x8001_1000));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.17.3: "the MEDIUM
-    /// range will be approximately 1.33 times the LOW RANGE, the HIGH
-    /// range will be 2 times the LOW range". "The default LOW range" is
-    /// that of reset. Table 266: 0xfa4 is LOW, 0xfa5 MEDIUM, 0xfa7 HIGH.
+    /// A higher range raises the frequency by four thirds for MEDIUM and two for HIGH.
     ///
-    /// The sources disagree on which range the 6.5 MHz of section 2.17.1
-    /// belong to. embassy-rp 0.10.0 takes them as those of "medium range
-    /// with divider 16". The model follows the datasheet.
+    /// Section 2.17.3: "the MEDIUM range will be approximately 1.33 times the LOW RANGE, the HIGH
+    /// range will be 2 times the LOW range". "The default LOW range" is that of reset. Table 266:
+    /// 0xfa4 is LOW, 0xfa5 MEDIUM, 0xfa7 HIGH.
+    ///
+    /// The sources disagree on which range the 6.5 MHz of section 2.17.1 belong to. embassy-rp
+    /// 0.10.0 takes them as those of "medium range with divider 16". The model follows the
+    /// datasheet.
     #[test]
     fn a_higher_range_raises_the_frequency_by_the_ratio_the_datasheet_gives() {
         let mut chip = chip();
@@ -265,8 +268,9 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ * 2);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.17.3: the output
-    /// does not glitch on the way up, "However, that is not true when
+    /// Lowering the range is a fault.
+    ///
+    /// Section 2.17.3: the output does not glitch on the way up, "However, that is not true when
     /// going back down the frequency range".
     #[test]
     fn lowering_the_range_is_not_modelled() {
@@ -279,10 +283,11 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ * 2);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.17.3: the TOOHIGH
-    /// range "should not be used because the internal logic of the ROSC
-    /// will not run at that frequency". Table 266: it is 0xfa6, and 0xd1e
-    /// in ENABLE disables the oscillator.
+    /// The TOOHIGH range and disabling the oscillator are faults.
+    ///
+    /// Section 2.17.3: the TOOHIGH range "should not be used because the internal logic of the ROSC
+    /// will not run at that frequency". Table 266: it is 0xfa6, and 0xd1e in ENABLE disables the
+    /// oscillator.
     #[test]
     fn the_range_that_is_too_high_and_disabling_the_oscillator_are_not_modelled() {
         let mut chip = chip();
@@ -298,10 +303,11 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 270: "div = 0 divides by
-    /// 32", "div = 1-31 divides by div". Section 2.17.4: the divider "can
-    /// be changed while the ROSC is running without glitching". After
-    /// reset it divides by 16.
+    /// The divider divides the ring by the value that follows its password, and 0 divides by 32.
+    ///
+    /// Table 270: "div = 0 divides by 32", "div = 1-31 divides by div". Section 2.17.4: "DIV can be
+    /// changed while the ROSC is running, the output clock will change frequency without
+    /// glitching". After reset it divides by 16.
     #[test]
     fn the_divider_divides_the_ring_by_what_follows_its_password() {
         let mut chip = chip();
@@ -315,8 +321,9 @@ mod tests {
         assert_eq!(chip.read(DIV, Size::Word), Ok(0xAA0));
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f table 270: "any other value
-    /// sets div=31". Table 272 has BADWRITE for "An invalid value has
+    /// A divider without its password is a fault.
+    ///
+    /// Table 270: "any other value sets div=31". Table 272 has BADWRITE for "An invalid value has
     /// been written to" DIV, which has no model.
     #[test]
     fn a_divider_without_its_password_is_not_modelled() {
@@ -326,10 +333,10 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 267 and 268: PASSWD,
-    /// bits 31 to 16, is "Set to 0x9696 to apply the settings". A drive
-    /// strength of 0 is the default (section 2.17.3), so the frequency
-    /// stays.
+    /// Writing the default drive strengths with the password leaves the frequency as it is.
+    ///
+    /// Tables 267 and 268: PASSWD, bits 31 to 16, is "Set to 0x9696 to apply the settings". A drive
+    /// strength of 0 is the default (section 2.17.3), so the frequency stays.
     #[test]
     fn the_default_drive_strengths_can_be_written_with_the_password() {
         let mut chip = chip();
@@ -340,10 +347,11 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ);
     }
 
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.17.3: more drive
-    /// "will not have a linear effect on frequency". The datasheet does
-    /// not say what effect it has. Tables 267 and 268: a write without
-    /// the password "will set all drive strengths to 0".
+    /// Other drive strengths, or a write without the password, are faults.
+    ///
+    /// Section 2.17.3: more drive "will not have a linear effect on frequency". The datasheet does
+    /// not say what effect it has. Tables 267 and 268: a write without the password "will set all
+    /// drive strengths to 0".
     #[test]
     fn other_drive_strengths_are_not_modelled() {
         let mut chip = chip();
@@ -359,9 +367,10 @@ mod tests {
         }
     }
 
-    /// The generators divide what the oscillator gives them: clk_sys
-    /// through clk_ref divided by 2 here (table 222, CLK_REF_DIV at
-    /// offset 0x34 of CLOCKS, INT in bits 9 to 8).
+    /// A change of the oscillator's divider reaches the system clock through the clock generators.
+    ///
+    /// The generators divide what the oscillator gives them: clk_sys through clk_ref divided by 2
+    /// here (table 222, CLK_REF_DIV at offset 0x34 of CLOCKS, INT in bits 9 to 8).
     #[test]
     fn a_change_of_the_oscillator_reaches_the_system_clock_through_the_generators() {
         let mut chip = chip();
@@ -370,7 +379,9 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ * 4 / 2);
     }
 
-    /// A reset of the chip is a reset of the oscillator.
+    /// A reset of the chip returns the oscillator to its frequency after reset.
+    ///
+    /// Tables 266 and 270: FREQ_RANGE resets to 0xaa0 and DIV to 16.
     #[test]
     fn a_chip_reset_returns_the_oscillator_to_its_frequency_after_reset() {
         let mut chip = chip();
@@ -382,7 +393,10 @@ mod tests {
         assert_eq!(chip.read(DIV, Size::Word), Ok(0xAA0 + 16));
     }
 
-    /// The dormant mode of section 2.17.7 stops the oscillator.
+    /// A write to DORMANT is a fault naming the register.
+    ///
+    /// Section 2.17.7: the dormant mode stops the oscillator. Table 269: DORMANT is at offset
+    /// 0x00c, and 1668246881 (0x636f6d61) in it selects DORMANT.
     #[test]
     fn the_dormant_mode_has_no_model() {
         let no_model = Fault::NoModel {

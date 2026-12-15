@@ -89,17 +89,17 @@ fn pico(image: &[u8]) -> Standalone {
     Standalone { sim, id }
 }
 
-/// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the boot sequence
-/// begins by checking which processor it runs on, from the SIO's CPUID.
-/// On core 0 the ROM then enables every clock, clears the NMI masks,
-/// looks for the rescue flag in CHIP_RESET, takes the pads out of reset,
-/// disables the inputs of the pads that the ADC shares, and finds no
-/// magic number in the watchdog's scratch registers. It resets the QSPI
-/// pins and the timer, finds that it is not on an FPGA, and reads the
-/// flash's chip select pin: "Check if SPI CS pin is tied low (“bootrom
-/// button”), and skip flash boot if so." The pad pulls the pin up, so the
-/// ROM goes on to the flash: "Copy 256 bytes from SPI to internal SRAM
-/// (SRAM5) and check for valid CRC32 checksum", and "Start executing the
+/// The boot ROM copies the second stage from the flash into the SRAM and runs it.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the boot sequence begins by checking which
+/// processor it runs on, from the SIO's CPUID. On core 0 the ROM looks for the rescue flag in
+/// CHIP_RESET and finds no magic number in the watchdog's scratch registers (section 2.8.1.1). In
+/// between, and beyond what the section lists, it enables every clock, clears the NMI masks,
+/// takes the pads out of reset and disables the inputs of the pads that the ADC shares. It resets
+/// the QSPI pins and the timer, finds that it is not on an FPGA, and reads the flash's chip
+/// select pin: "Check if SPI CS pin is tied low (“bootrom button”), and skip flash boot if so."
+/// The pad pulls the pin up (table 356), so the ROM goes on to the flash: "Copy 256 bytes from
+/// SPI to internal SRAM (SRAM5) and check for valid CRC32 checksum", and "Start executing the
 /// loaded code from SRAM".
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
@@ -117,12 +117,13 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
     assert_eq!(levels[levels.len() - 2..], [Level::High, Level::Low]);
 }
 
-/// Section 2.8.1: with the chip select tied low, the ROM skips the flash
-/// and turns to USB boot, which begins at the ring oscillator.
+/// The boot ROM skips the flash while the chip select is held low.
 ///
-/// The ROM writes the enable value to CTRL with a FREQ_RANGE of 0, which
-/// is none of the codes of table 266. The datasheet does not say which
-/// range that selects, so it has no model.
+/// Section 2.8.1: "Check if SPI CS pin is tied low (“bootrom button”), and skip flash boot if so."
+/// The ROM then turns to USB device boot, which begins at the ring oscillator.
+///
+/// The ROM writes the enable value to CTRL with a FREQ_RANGE of 0, which is none of the codes of
+/// table 266. The datasheet does not say which range that selects, so it has no model.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
@@ -137,16 +138,16 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     assert_eq!(chip.run(1_000_000), Err(Fault::UnmodelledIn { peripheral: "ROSC".into(), what }));
 }
 
-/// Section 2.8.1.3: "The flash second stage must configure the SSI and
-/// the external flash for the best possible execute-in-place
-/// performance", and the rest of the firmware is "executed over the XIP
-/// interface, once the second stage has run".
+/// The second stage sets up the SSI, and the chip then runs code from the flash.
 ///
-/// This second stage sets the SSI up for the W25Q16JV's Fast Read Quad
-/// I/O with its instruction on every read, a system clock divided by 4,
-/// and pull-ups on the data pins for the flash's mode bits. Then it runs
-/// the code that follows it in the flash, which drives QSPI_SD3 low and
-/// stays where it is, in the XIP cache.
+/// Section 2.8.1.3: "The flash second stage must configure the SSI and the external flash for the
+/// best possible execute-in-place performance", and the rest of the firmware is "executed over
+/// the XIP interface, once the second stage has run".
+///
+/// This second stage sets the SSI up for the W25Q16JV's Fast Read Quad I/O with its instruction
+/// on every read, a system clock divided by 4, and pull-ups on the data pins for the flash's mode
+/// bits. Then it runs the code that follows it in the flash, which drives QSPI_SD3 low and stays
+/// where it is, in the XIP cache.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
