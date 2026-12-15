@@ -19,7 +19,7 @@ use super::cpu::{self, Cpu, Snapshot, flag};
 use super::device::{Device, Model, Pin};
 use super::eeprom::{self, Eeprom};
 use super::exint;
-use super::fuses;
+use super::fuses::{self, Place};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::System;
@@ -160,6 +160,11 @@ impl Config {
         fuses::system_clock(self.device, &self.fuses, self.board)
     }
 
+    /// The word address the CPU starts from after reset, as the fuses select.
+    pub(crate) fn reset_vector(&self) -> u32 {
+        fuses::reset_vector(self.device, &self.fuses)
+    }
+
     /// Put the pin named like `PD5` on a net of the board, as a board's
     /// wiring connects it to other parts. Building the chip panics if it
     /// has no such pin.
@@ -213,23 +218,37 @@ pub struct Image {
     flash: Arc<[u16]>,
     /// The segments for the EEPROM, with addresses relative to it.
     eeprom: Vec<Segment>,
+    /// The segments for the fuses, with addresses relative to them, for each chip loaded from
+    /// the image to check against its own.
+    fuses: Vec<Segment>,
 }
 
 impl Image {
     /// The program the segments make up, for `device`: flash that they
     /// leave out is erased. Segments from the address avr-gcc links the
     /// `.eeprom` section at are for the EEPROM.
+    ///
+    /// The `.fuse`, `.lock` and `.signature` sections are checked. The
+    /// fuses have to be those of each chip the image is loaded into, as a
+    /// chip takes its fuses from its [`Config`]. The signature has to be
+    /// the device's. Lock bits are refused unless they concern only a
+    /// programmer.
     pub fn new(device: &'static Device, segments: &[Segment]) -> Result<Image, LoadError> {
         // Erased flash reads as all ones.
         let mut flash = vec![0xFFFF; device.flash_words as usize];
         let mut eeprom = Vec::new();
+        let mut fuses = Vec::new();
         for segment in segments {
-            match segment.addr.checked_sub(eeprom::ELF_ADDRESS) {
-                Some(offset) => eeprom.push(Segment { addr: offset, data: segment.data.clone() }),
-                None => write_flash(&mut flash, segment.addr, &segment.data)?,
+            let data = &segment.data;
+            match Place::of(segment.addr, data.len())? {
+                Place::Flash(addr) => write_flash(&mut flash, addr, data)?,
+                Place::Eeprom(addr) => eeprom.push(Segment { addr, data: data.clone() }),
+                Place::Fuses(addr) => fuses.push(Segment { addr, data: data.clone() }),
+                Place::Locks(offset) => fuses::check_locks(device, offset, data)?,
+                Place::Signature(offset) => fuses::check_signature(device, offset, data)?,
             }
         }
-        Ok(Image { device, flash: flash.into(), eeprom })
+        Ok(Image { device, flash: flash.into(), eeprom, fuses })
     }
 
     pub fn device(&self) -> &'static Device {
@@ -273,6 +292,8 @@ pub struct Memory {
     /// Data memory by address. Below SRAM it is unused: the CPU registers
     /// are the core's, and the I/O registers belong to the peripherals.
     data: Vec<u8>,
+    /// The fuse bytes the chip was built with, for checking those of a program.
+    fuses: Vec<u8>,
     /// Unmodelled I/O registers as plain memory, by data-space address
     /// from 0x20, for comparing against simulators that model them that
     /// way. `None`, the default, makes them faults.
@@ -280,12 +301,13 @@ pub struct Memory {
 }
 
 impl Memory {
-    fn new(device: &'static Device) -> Self {
+    fn new(device: &'static Device, fuses: Vec<u8>) -> Self {
         Memory {
             device,
             // Erased flash reads as all ones.
             flash: vec![0xFFFF; device.flash_words as usize].into(),
             data: vec![0; usize::from(device.ram_end) + 1],
+            fuses,
             plain_io: None,
         }
     }
@@ -318,6 +340,9 @@ impl Memory {
             image.device.name,
             self.device.name,
         );
+        for segment in &image.fuses {
+            fuses::check_fuses(self.device, &self.fuses, segment.addr, &segment.data)?;
+        }
         for segment in &image.eeprom {
             write_eeprom(io, segment.addr, &segment.data)?;
         }
@@ -356,12 +381,24 @@ impl Memory {
 impl chip::Memory for Memory {
     /// Program memory, and the EEPROM from the address avr-gcc links its
     /// `.eeprom` section at. Data memory starts out cleared, and EEPROM
-    /// that the segments leave out keeps what it had.
+    /// that the segments leave out keeps what it had. The `.fuse`, `.lock`
+    /// and `.signature` sections are checked, as for an [`Image`], before
+    /// anything is loaded.
     fn load(&mut self, segments: &[Segment], io: &mut Io) -> Result<(), LoadError> {
         for segment in segments {
-            match segment.addr.checked_sub(eeprom::ELF_ADDRESS) {
-                Some(offset) => write_eeprom(io, offset, &segment.data)?,
-                None => self.load_flash(segment.addr, &segment.data)?,
+            let data = &segment.data;
+            match Place::of(segment.addr, data.len())? {
+                Place::Flash(_) | Place::Eeprom(_) => {}
+                Place::Fuses(offset) => fuses::check_fuses(self.device, &self.fuses, offset, data)?,
+                Place::Locks(offset) => fuses::check_locks(self.device, offset, data)?,
+                Place::Signature(offset) => fuses::check_signature(self.device, offset, data)?,
+            }
+        }
+        for segment in segments {
+            match Place::of(segment.addr, segment.data.len())? {
+                Place::Flash(addr) => self.load_flash(addr, &segment.data)?,
+                Place::Eeprom(offset) => write_eeprom(io, offset, &segment.data)?,
+                Place::Fuses(_) | Place::Locks(_) | Place::Signature(_) => {}
             }
         }
         Ok(())
@@ -627,7 +664,8 @@ impl Core for Cpu {
         let clock = config
             .system_clock()
             .unwrap_or_else(|why| panic!("the {}'s fuses: {why}", config.device.name));
-        let Config { device, pins: mut board, .. } = config;
+        let reset_vector = config.reset_vector();
+        let Config { device, fuses, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -718,8 +756,9 @@ impl Core for Cpu {
         }
 
         let chip = Chip::new(Io::new(peripherals, map), clock.hz());
-        let config = cpu::Config { pc_mask: device.flash_words - 1, sp_reset: device.ram_end };
-        Machine::new(Cpu::new(config), Memory::new(device), chip, names)
+        let config =
+            cpu::Config { pc_mask: device.flash_words - 1, sp_reset: device.ram_end, reset_vector };
+        Machine::new(Cpu::new(config), Memory::new(device, fuses), chip, names)
     }
 
     fn now(&self) -> u64 {

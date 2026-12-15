@@ -6,6 +6,7 @@ use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
 use crate::testing::crystal;
+use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
 fn shipped() -> Config {
     Config::new(atmega328p::device())
@@ -144,7 +145,6 @@ fn programmed_fuses_that_are_not_modelled_are_refused() {
         ("CKOUT", "the clock output on PB0"),
         ("DWEN", "debugWIRE"),
         ("WDTON", "the watchdog always on"),
-        ("BOOTRST", "the reset vector in the boot section"),
     ] {
         let why = format!("{name} is programmed, and {what} is not modelled");
         assert_eq!(clock(shipped().program(name)), Err(why));
@@ -224,4 +224,195 @@ fn a_device_needs_the_fuses_the_models_read() {
     let chip = atmega48::chip(&unchecked).unwrap();
     let error = crate::device::Device::new(&chip, PART).unwrap_err();
     assert_eq!(error.to_string(), "cannot build the chip: fuse EXTENDED is not checked");
+}
+
+/// The word address a chip starts from.
+fn start(config: Config) -> u32 {
+    Standalone::new(config).cpu.pc
+}
+
+/// DS40002061B table 27-4: with BOOTRST unprogrammed, the reset vector is
+/// address 0x0000, whatever the boot size.
+#[test]
+fn bootrst_unprogrammed_starts_at_address_0() {
+    for bootsz in 0..4 {
+        assert_eq!(start(shipped().unprogram("BOOTRST").fuse("BOOTSZ", bootsz)), 0);
+    }
+}
+
+/// DS40002061B table 27-4: with BOOTRST programmed, the reset vector is the
+/// boot loader reset, the boot reset address of table 27-13 for each
+/// BOOTSZ.
+#[test]
+fn bootrst_programmed_starts_the_atmega328p_at_the_boot_reset_address() {
+    for (bootsz, address) in [(0b11, 0x3F00), (0b10, 0x3E00), (0b01, 0x3C00), (0b00, 0x3800)] {
+        assert_eq!(start(shipped().program("BOOTRST").fuse("BOOTSZ", bootsz)), address);
+    }
+}
+
+/// DS40002065A table 27-4 and table 27-10, where BOOTRST is in the
+/// extended fuse byte.
+#[test]
+fn bootrst_programmed_starts_the_atmega168p_at_the_boot_reset_address() {
+    let shipped = || Config::new(atmega168p::device());
+    for (bootsz, address) in [(0b11, 0x1F80), (0b10, 0x1F00), (0b01, 0x1E00), (0b00, 0x1C00)] {
+        assert_eq!(start(shipped().program("BOOTRST").fuse("BOOTSZ", bootsz)), address);
+    }
+}
+
+/// The boot loader runs, not the application, and starts again at a reset.
+#[test]
+fn a_chip_with_bootrst_programmed_runs_the_boot_loader_after_every_reset() {
+    let mut mcu = Standalone::new(shipped().program("BOOTRST").fuse("BOOTSZ", 0b11));
+    let application = crate::testing::flash(|p| {
+        p.ldi(16, 0xAA).halt();
+    });
+    let boot_loader = crate::testing::flash(|p| {
+        p.ldi(16, 0x55).halt();
+    });
+    let program = [segment(0, &application), segment(2 * 0x3F00, &boot_loader)];
+    mcu.load(&program).unwrap();
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[16], 0x55);
+    mcu.reset();
+    assert_eq!(mcu.cpu.pc, 0x3F00);
+}
+
+/// avr-gcc links the `.fuse`, `.lock` and `.signature` sections at
+/// 0x820000, 0x830000 and 0x840000, where avr-ld's linker scripts have
+/// their regions.
+#[test]
+fn an_elf_file_for_the_chip_as_it_is_built_loads() {
+    let elf = microsim_asm::avr_asm!(
+        "
+            .section .fuse, \"a\", @progbits
+            .byte 0x62, 0xD9, 0xFF
+            .section .lock, \"a\", @progbits
+            .byte 0xFC
+            .section .signature, \"a\", @progbits
+            .byte 0x1E, 0x95, 0x0F
+            .text
+            ldi r16, 1
+            rjmp .-2
+        "
+    );
+    let segments = parse_elf(elf, EM_AVR).unwrap();
+    let mut addresses: Vec<_> = segments.iter().map(|segment| segment.addr).collect();
+    addresses.sort();
+    assert_eq!(addresses, [0, 0x82_0000, 0x83_0000, 0x84_0000]);
+    let mut mcu = Standalone::new(shipped());
+    assert_eq!(mcu.load(&segments), Ok(()));
+    assert_eq!(mcu.mem.flash_word(0), Some(0xE001));
+}
+
+fn segment(addr: u32, data: &[u8]) -> Segment {
+    Segment { addr, data: data.to_vec() }
+}
+
+/// What loading a program with `segment` into a shipped ATmega328P gives.
+fn load(segment: Segment) -> Result<(), LoadError> {
+    Standalone::new(shipped()).load(&[segment])
+}
+
+/// The fuses of a chip come from its config. An ELF file's that differ are
+/// refused, not applied.
+#[test]
+fn an_elf_file_whose_fuses_differ_from_the_chips_is_refused() {
+    assert_eq!(load(segment(0x82_0000, &[0x62, 0xD9, 0xFF])), Ok(()));
+    assert_eq!(load(segment(0x82_0001, &[0xD9])), Ok(()));
+    assert_eq!(
+        load(segment(0x82_0000, &[0xFF, 0xD9, 0xFF])),
+        Err(LoadError::Refused(
+            "the ELF file's fuse LOW is 0xFF, but the ATmega328P's is 0x62: a chip takes its \
+             fuses from its config"
+                .into()
+        ))
+    );
+    // A chip built with other fuses takes a program with those.
+    let mut mcu = Standalone::new(shipped().fuses(&[0xFF, 0xDE, 0xFD]).crystal(16_000_000));
+    assert_eq!(mcu.load(&[segment(0x82_0000, &[0xFF, 0xDE, 0xFD])]), Ok(()));
+    assert_eq!(
+        load(segment(0x82_0002, &[0xFF, 0xFF])),
+        Err(LoadError::OutOfRange { addr: 0x82_0002, len: 2 })
+    );
+}
+
+/// A refused program loads nothing.
+#[test]
+fn a_refused_program_leaves_flash_as_it_was() {
+    let mut mcu = Standalone::new(shipped());
+    let program = [segment(0, &[0x01, 0xE0]), segment(0x82_0000, &[0xFF])];
+    assert!(mcu.load(&program).is_err());
+    assert_eq!(mcu.mem.flash_word(0), Some(0xFFFF));
+}
+
+/// The signature of DS40002061B table 28-10 is the ATmega328P's. One for
+/// another chip, here the ATmega168P's of DS40002065A table 28-8, is
+/// refused.
+#[test]
+fn an_elf_file_for_another_chip_is_refused() {
+    assert_eq!(load(segment(0x84_0000, &[0x1E, 0x95, 0x0F])), Ok(()));
+    assert_eq!(
+        load(segment(0x84_0000, &[0x1E, 0x94, 0x0B])),
+        Err(LoadError::Refused(
+            "the ELF file is for the chip with the signature 1E 94 0B at byte 0, not the \
+             ATmega328P, whose signature is 1E 95 0F"
+                .into()
+        ))
+    );
+    assert!(load(segment(0x84_0000, &[0x1E, 0x95, 0x0F, 0x00])).is_err());
+}
+
+/// DS40002061B section 27.5: the lock bits LB do "not control reading nor
+/// writing by LPM/SPM". They concern a programmer only, table 28-2.
+#[test]
+fn lock_bits_for_a_programmer_are_taken() {
+    for lb in [0b11, 0b10, 0b00] {
+        assert_eq!(load(segment(0x83_0000, &[0xFC | lb])), Ok(()));
+    }
+}
+
+/// DS40002061B tables 27-2 and 27-3: the boot lock bits restrict SPM, LPM
+/// and interrupts, which is not modelled.
+#[test]
+fn boot_lock_bits_are_refused_when_programmed() {
+    let refused = |field: &str, bits: &str| {
+        Err(LoadError::Refused(format!(
+            "the ELF file programs the lock bits {field} = {bits}, and what they restrict is \
+             not modelled"
+        )))
+    };
+    assert_eq!(load(segment(0x83_0000, &[0b1111_1011])), refused("BLB0", "10"));
+    assert_eq!(load(segment(0x83_0000, &[0b1100_1111])), refused("BLB1", "00"));
+    assert_eq!(
+        load(segment(0x83_0001, &[0xFF])),
+        Err(LoadError::OutOfRange { addr: 0x83_0001, len: 1 })
+    );
+}
+
+/// Past the signature's region, avr-ld has the user signatures, which these
+/// chips do not have.
+#[test]
+fn a_segment_past_the_signature_is_out_of_range() {
+    assert_eq!(
+        load(segment(0x85_0000, &[0])),
+        Err(LoadError::OutOfRange { addr: 0x85_0000, len: 1 })
+    );
+}
+
+/// An image checks the sections that concern the device as it is made, and
+/// each chip loaded from it checks the fuses against its own.
+#[test]
+fn an_image_checks_its_sections_as_loading_does() {
+    use crate::mega::{Image, Mega};
+    let device = atmega328p::device();
+    let image = |extra: Segment| Image::new(device, &[segment(0, &[0x01, 0xE0]), extra]);
+    assert!(matches!(image(segment(0x84_0000, &[0x1E, 0x94, 0x0B])), Err(LoadError::Refused(_))));
+    assert!(matches!(image(segment(0x83_0000, &[0xF3])), Err(LoadError::Refused(_))));
+
+    let image = image(segment(0x82_0000, &[0x62])).unwrap();
+    assert_eq!(Standalone::new(shipped()).load_image(&image), Ok(()));
+    let mut other = Standalone::new(shipped().unprogram("CKDIV8"));
+    assert!(matches!(other.load_image(&image), Err(LoadError::Refused(_))));
+    assert_eq!(other.mem.flash_word(0), Some(0xFFFF));
 }

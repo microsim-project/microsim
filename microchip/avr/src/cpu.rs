@@ -49,6 +49,8 @@ pub struct Config {
     pub pc_mask: u32,
     /// Value of the stack pointer after reset.
     pub sp_reset: u16,
+    /// The word address the program starts from after reset.
+    pub reset_vector: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -93,7 +95,7 @@ impl Cpu {
             r: [0; 32],
             sreg: 0,
             sp: config.sp_reset,
-            pc: 0,
+            pc: config.reset_vector,
             sleeping: false,
             cycles: 0,
             irq_delay: false,

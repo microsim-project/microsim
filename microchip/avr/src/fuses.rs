@@ -2,16 +2,25 @@
 //! starts. A fuse bit is programmed when it is 0.
 //!
 //! The fuses choose the system clock from the internal oscillators and what
-//! the board gives: a crystal on XTAL1 and XTAL2, or a clock on XTAL1. A
-//! fuse whose effect is not modelled is refused unless it is unprogrammed.
-//! Fuses that matter only to a programmer, or to a supply that is not
-//! modelled, are taken as they are: SPIEN, EESAVE and BODLEVEL.
+//! the board gives: a crystal on XTAL1 and XTAL2, or a clock on XTAL1. They
+//! also choose where the chip starts: BOOTRST and BOOTSZ. A fuse whose
+//! effect is not modelled is refused unless it is unprogrammed. Fuses that
+//! matter only to a programmer, or to a supply that is not modelled, are
+//! taken as they are: SPIEN, EESAVE and BODLEVEL.
+//!
+//! An ELF file may carry fuses, lock bits and the signature of the chip it
+//! was built for, in sections that a programmer writes or checks. The chip
+//! takes its fuses from its [`Config`](crate::mega::Config), so the ELF
+//! file's have to be the same. Its signature has to be the chip's. Its lock
+//! bits are taken where they concern only a programmer.
 //
 // SUT, the start-up time, and RSTDISBL, which makes the RESET pin PC6 an I/O
 // pin, belong to the chip's reset, which is not modelled yet. Until it is, a
 // run starts where the start-up time-out ends, and PC6 is an I/O pin.
 
 use crate::device::Device;
+use crate::eeprom::ELF_ADDRESS;
+use microsim_loader::LoadError;
 
 /// A fuse byte as a description gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +51,7 @@ impl FuseField {
 }
 
 /// The fuses the models need, and their widths in bits.
-pub(crate) const NEEDED: [(&str, u8); 7] = [
+pub(crate) const NEEDED: [(&str, u8); 8] = [
     ("CKSEL", 4),
     ("SUT", 2),
     ("CKDIV8", 1),
@@ -50,6 +59,7 @@ pub(crate) const NEEDED: [(&str, u8); 7] = [
     ("DWEN", 1),
     ("WDTON", 1),
     ("BOOTRST", 1),
+    ("BOOTSZ", 2),
 ];
 
 /// Where a fuse is: the index of its byte, and its field.
@@ -163,7 +173,6 @@ fn unmodelled(device: &Device, bytes: &[u8]) -> Result<(), String> {
         ("CKOUT", "the clock output on PB0"),
         ("DWEN", "debugWIRE"),
         ("WDTON", "the watchdog always on"),
-        ("BOOTRST", "the reset vector in the boot section"),
     ] {
         if value(device, bytes, name) == 0 {
             return Err(format!("{name} is programmed, and {what} is not modelled"));
@@ -174,3 +183,122 @@ fn unmodelled(device: &Device, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+
+/// The word address the CPU starts from after reset. DS40002061B table 27-4: with BOOTRST
+/// programmed, the reset vector is the boot loader reset, the start of the boot section, whose
+/// size BOOTSZ selects (table 27-13). Unprogrammed, it is address 0.
+pub(crate) fn reset_vector(device: &Device, bytes: &[u8]) -> u32 {
+    if value(device, bytes, "BOOTRST") == 1 {
+        return 0;
+    }
+    let bootsz = value(device, bytes, "BOOTSZ");
+    device.flash_words - device.boot_words[usize::from(bootsz)]
+}
+
+/// Check the fuse bytes `data` of an ELF file, from the fuse byte `offset`, against the bytes
+/// `bytes` the chip was built with.
+pub(crate) fn check_fuses(
+    device: &Device,
+    bytes: &[u8],
+    offset: u32,
+    data: &[u8],
+) -> Result<(), LoadError> {
+    let start = offset as usize;
+    let Some(ours) = bytes.get(start..start + data.len()) else {
+        return Err(LoadError::OutOfRange { addr: FUSE_ADDRESS + offset, len: data.len() });
+    };
+    for ((byte, theirs), ours) in device.fuses[start..].iter().zip(data).zip(ours) {
+        if theirs != ours {
+            return Err(LoadError::Refused(format!(
+                "the ELF file's fuse {} is {theirs:#04X}, but the {}'s is {ours:#04X}: a chip \
+                 takes its fuses from its config",
+                byte.name, device.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Check the lock bit bytes `data` of an ELF file, from the lock byte `offset`. The lock bits
+/// LB concern only a programmer, DS40002061B section 27.5: they do "not control reading nor
+/// writing by LPM/SPM". The boot lock bits restrict LPM, SPM and interrupts, tables 27-2 and
+/// 27-3, which is not modelled.
+pub(crate) fn check_locks(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
+    let start = offset as usize;
+    let Some(bytes) = device.locks.get(start..start + data.len()) else {
+        return Err(LoadError::OutOfRange { addr: LOCK_ADDRESS + offset, len: data.len() });
+    };
+    for (byte, value) in bytes.iter().zip(data) {
+        for field in byte.fields.iter().filter(|field| field.name != "LB") {
+            let bits = (value & field.mask()) >> field.bit;
+            if bits != field.mask() >> field.bit {
+                let width = usize::from(field.width);
+                return Err(LoadError::Refused(format!(
+                    "the ELF file programs the lock bits {} = {bits:0width$b}, and what they \
+                     restrict is not modelled",
+                    field.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check the signature bytes `data` of an ELF file, from the signature byte `offset`.
+pub(crate) fn check_signature(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
+    let start = offset as usize;
+    if device.signature.get(start..start + data.len()) == Some(data) {
+        return Ok(());
+    }
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+    Err(LoadError::Refused(format!(
+        "the ELF file is for the chip with the signature {} at byte {offset}, not the {}, \
+         whose signature is {}",
+        hex(data),
+        device.name,
+        hex(&device.signature)
+    )))
+}
+
+// Where avr-gcc links the sections of an ELF file that are not program memory, by the memory
+// regions of avr-ld's linker scripts, such as `avr5.xn`. The EEPROM's is
+// `eeprom::ELF_ADDRESS`.
+
+/// Where avr-gcc links the `.fuse` section.
+const FUSE_ADDRESS: u32 = 0x82_0000;
+/// Where avr-gcc links the `.lock` section.
+const LOCK_ADDRESS: u32 = 0x83_0000;
+/// Where avr-gcc links the `.signature` section.
+const SIGNATURE_ADDRESS: u32 = 0x84_0000;
+/// Where the region of the signature ends, and that of the user signatures starts, which
+/// these chips do not have.
+const SIGNATURE_END: u32 = 0x85_0000;
+
+/// Where a segment of an ELF file goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Program memory, at a byte address.
+    Flash(u32),
+    /// The EEPROM, at a byte offset.
+    Eeprom(u32),
+    /// The fuse bytes, from a byte offset.
+    Fuses(u32),
+    /// The lock bit bytes, from a byte offset.
+    Locks(u32),
+    /// The signature bytes, from a byte offset.
+    Signature(u32),
+}
+
+impl Place {
+    /// Where the segment at `addr` goes, by where avr-gcc links each section.
+    pub(crate) fn of(addr: u32, len: usize) -> Result<Place, LoadError> {
+        Ok(match addr {
+            ..ELF_ADDRESS => Place::Flash(addr),
+            ELF_ADDRESS..FUSE_ADDRESS => Place::Eeprom(addr - ELF_ADDRESS),
+            FUSE_ADDRESS..LOCK_ADDRESS => Place::Fuses(addr - FUSE_ADDRESS),
+            LOCK_ADDRESS..SIGNATURE_ADDRESS => Place::Locks(addr - LOCK_ADDRESS),
+            SIGNATURE_ADDRESS..SIGNATURE_END => Place::Signature(addr - SIGNATURE_ADDRESS),
+            _ => return Err(LoadError::OutOfRange { addr, len }),
+        })
+    }
+}

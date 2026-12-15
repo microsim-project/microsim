@@ -57,6 +57,12 @@ pub struct Device {
     io_names: Vec<Option<String>>,
     /// The fuse bytes, by their addresses from 0.
     pub fuses: Vec<FuseByte>,
+    /// The lock bit bytes, by their addresses from 0.
+    pub locks: Vec<FuseByte>,
+    /// The signature bytes, from the one at address 0.
+    pub signature: Vec<u8>,
+    /// The size of the boot loader section in words, by the value of the BOOTSZ fuses.
+    pub boot_words: Vec<u32>,
     pub(crate) ports: Vec<PlannedPort>,
     pub(crate) models: Vec<Planned>,
 }
@@ -297,14 +303,28 @@ fn check_reset(
 /// The fuse bytes, which have to be checked bytes at the addresses from 0,
 /// with the fuses the models need.
 fn fuses(chip: &Chip) -> Result<Vec<FuseByte>, Error> {
+    let bytes = fuse_bytes("fuse", &chip.fuses)?;
+    for (name, width) in fuses::NEEDED {
+        let field = bytes.iter().flat_map(|byte| &byte.fields).find(|field| field.name == name);
+        if field.is_none_or(|field| field.width != width) {
+            let bits = if width == 1 { "1 bit".to_owned() } else { format!("{width} bits") };
+            return unsupported(format!("{} has no fuse {name} of {bits}", chip.name));
+        }
+    }
+    Ok(bytes)
+}
+
+/// The bytes of fuses or lock bits, `what`, which have to be checked bytes at the addresses
+/// from 0.
+fn fuse_bytes(what: &str, described: &[chipdesc::Fuse]) -> Result<Vec<FuseByte>, Error> {
     let mut bytes = Vec::new();
-    for (address, fuse) in chip.fuses.iter().enumerate() {
+    for (address, fuse) in described.iter().enumerate() {
         let name = &fuse.name;
         if !fuse.checked {
-            return unsupported(format!("fuse {name} is not checked"));
+            return unsupported(format!("{what} {name} is not checked"));
         }
         if (fuse.address, fuse.size) != (address as u32, 8) {
-            return unsupported(format!("fuse {name} is not a byte after the others"));
+            return unsupported(format!("{what} {name} is not a byte after the others"));
         }
         let fields = fuse.fields.iter().map(|field| FuseField {
             name: field.name.clone(),
@@ -317,14 +337,23 @@ fn fuses(chip: &Chip) -> Result<Vec<FuseByte>, Error> {
             fields: fields.collect(),
         });
     }
-    for (name, width) in fuses::NEEDED {
-        let field = bytes.iter().flat_map(|byte| &byte.fields).find(|field| field.name == name);
-        if field.is_none_or(|field| field.width != width) {
-            let bits = if width == 1 { "1 bit".to_owned() } else { format!("{width} bits") };
-            return unsupported(format!("{} has no fuse {name} of {bits}", chip.name));
-        }
-    }
     Ok(bytes)
+}
+
+/// The boot loader section's sizes, one for each value of the BOOTSZ fuses, each in the flash.
+fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
+    let (_, bootsz) = fuses::NEEDED.into_iter().find(|(fuse, _)| *fuse == "BOOTSZ").unwrap();
+    let sizes = &core.boot_words;
+    if sizes.len() != 1 << bootsz {
+        return unsupported(format!(
+            "{name} has {} boot sizes, not one for each BOOTSZ",
+            sizes.len()
+        ));
+    }
+    if let Some(size) = sizes.iter().find(|&&size| size == 0 || size > flash_words) {
+        return unsupported(format!("a boot section of {size} words, in flash of {flash_words}"));
+    }
+    Ok(sizes.clone())
 }
 
 fn bytes(count: u32) -> String {
@@ -349,6 +378,9 @@ struct Planner<'a> {
     ram_end: u16,
     io_names: Vec<Option<String>>,
     fuses: Vec<FuseByte>,
+    locks: Vec<FuseByte>,
+    signature: Vec<u8>,
+    boot_words: Vec<u32>,
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
 }
@@ -357,11 +389,11 @@ impl<'a> Planner<'a> {
     /// Work out the core, the memories and the registers' names.
     fn new(chip: &'a Chip, part: &str) -> Result<Self, Error> {
         let name = &chip.name;
-        match &chip.core {
+        let core = match &chip.core {
             chipdesc::Core::Avr(core) if !core.checked => {
                 return unsupported(format!("{name}'s core is not checked"));
             }
-            chipdesc::Core::Avr(core) if core.instruction_set == INSTRUCTION_SET => {}
+            chipdesc::Core::Avr(core) if core.instruction_set == INSTRUCTION_SET => core,
             chipdesc::Core::Avr(core) => {
                 return unsupported(format!(
                     "{name} runs {}, where the CPU core runs {INSTRUCTION_SET}",
@@ -369,7 +401,7 @@ impl<'a> Planner<'a> {
                 ));
             }
             chipdesc::Core::Arm(_) => return unsupported(format!("{name} is not an AVR")),
-        }
+        };
         let Some(part) = chip.parts.iter().find(|p| p.name == part) else {
             return unsupported(format!("{name} has no part {part}"));
         };
@@ -393,6 +425,9 @@ impl<'a> Planner<'a> {
             ram_end: 0,
             io_names: Vec::new(),
             fuses: Vec::new(),
+            locks: Vec::new(),
+            signature: core.signature.clone(),
+            boot_words: Vec::new(),
             ports: Vec::new(),
             models: Vec::new(),
         };
@@ -435,6 +470,8 @@ impl<'a> Planner<'a> {
         }
         planner.io_names = io_names;
         planner.fuses = fuses(chip)?;
+        planner.locks = fuse_bytes("lock", &chip.locks)?;
+        planner.boot_words = boot_words(name, core, planner.flash_words)?;
         Ok(planner)
     }
 
@@ -642,6 +679,9 @@ impl<'a> Planner<'a> {
             ram_end: self.ram_end,
             io_names: self.io_names,
             fuses: self.fuses,
+            locks: self.locks,
+            signature: self.signature,
+            boot_words: self.boot_words,
             ports: self.ports,
             models: self.models,
         })

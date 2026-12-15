@@ -393,3 +393,29 @@ fn the_status_register_has_to_reset_as_the_cpu_core_does() {
     let text = altered("reset = { SP = 0x08FF }", "reset = { SP = 0x08FF, SREG = 0x80 }");
     assert_eq!(unsupported(&text, PART), "CPU.SREG resets to 0x80, but its model to 0x00");
 }
+
+/// The boot loader section has a size for each value of BOOTSZ, each in the
+/// flash.
+#[test]
+fn a_chip_needs_a_boot_size_in_flash_for_each_bootsz() {
+    let boot = "boot_words = [2048, 1024, 512, 256]";
+    let text = altered(boot, "boot_words = [2048, 1024, 512]");
+    assert_eq!(unsupported(&text, PART), "ATmega328P has 3 boot sizes, not one for each BOOTSZ");
+    let text = altered(boot, "boot_words = [32768, 1024, 512, 256]");
+    assert_eq!(unsupported(&text, PART), "a boot section of 32768 words, in flash of 16384");
+}
+
+#[test]
+fn a_chip_takes_only_checked_lock_bits() {
+    let lock = "LB = \"1:0\" }\nchecked = true";
+    let text = altered(lock, "LB = \"1:0\" }");
+    assert_eq!(unsupported(&text, PART), "lock LOCKBIT is not checked");
+}
+
+#[test]
+fn a_device_has_the_signature_and_boot_sizes_its_description_gives() {
+    let device = atmega328p::device();
+    assert_eq!(device.signature, [0x1E, 0x95, 0x0F]);
+    assert_eq!(device.boot_words, [2048, 1024, 512, 256]);
+    assert_eq!(device.locks.len(), 1);
+}
