@@ -56,17 +56,20 @@ const DRIVES_SD3_LOW: [u8; 16] = [
 /// An RP2040 with the real boot ROM on a board with a W25Q16JV that holds
 /// `image`, wired as on a Raspberry Pi Pico.
 ///
-/// The flash's DO, on SD1, floats while the flash is not selected or takes
-/// in an instruction. The ROM reads it then all the same, with the chip
-/// select and through the SSI, and ignores what it read. The board allows
-/// that.
+/// The flash's four data pins float while nothing drives them: the pads
+/// of SD0 to SD3 have no pulls out of reset. The ROM reads them then all
+/// the same, along with the chip select, and ignores what it read. It
+/// does the same with the flash's DO, on SD1, through the SSI while the
+/// flash takes in an instruction. The board allows that.
 fn pico(image: &[u8]) -> Standalone {
     let mut sim = Sim::new();
     let nets = rp2040::PINS.map(|name| sim.add_net(name));
     let [clk, cs, di, r#do, wp, hold] = nets;
     let pins = Pins { cs, clk, di, r#do, wp, hold };
     w25q16jv::add(&mut sim, pins, Part::Iq, Timing::MAX_3V0, image);
-    sim.allow_on(FindingKind::FloatingInput, r#do);
+    for net in [di, r#do, wp, hold] {
+        sim.allow_on(FindingKind::FloatingInput, net);
+    }
     let mut config = Config::new(&boot_rom());
     for (name, net) in rp2040::PINS.into_iter().zip(nets) {
         config = config.pin(name, net);

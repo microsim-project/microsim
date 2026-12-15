@@ -1,4 +1,5 @@
-//! The W25Q16JV: a 16 Mbit serial flash memory, read over SPI.
+//! The W25Q16JV: a 16 Mbit serial flash memory, read over SPI on one data
+//! line or four.
 //!
 //! Written from Winbond's W25Q16JV datasheet, revision H. Its sections
 //! are numbered unreliably, so the model and its tests cite the headings
@@ -17,7 +18,8 @@
 //!
 //! - Read Data (03h),
 //! - Read Status Register-1 (05h) and Register-2 (35h),
-//! - Read JEDEC ID (9Fh).
+//! - Read JEDEC ID (9Fh),
+//! - Fast Read Quad I/O (EBh), without Set Burst with Wrap.
 //!
 //! Any other instruction of the tables stops the run with
 //! [`Fault::Unmodelled`], which names it. So does a low /HOLD while the
@@ -37,6 +39,21 @@
 //! So the model takes FFh as hardware shows it: the chip ignores what
 //! follows until /CS rises.
 //!
+//! # Continuous read
+//!
+//! Fast Read Quad I/O takes eight mode bits, M7 to M0, after the address.
+//! The datasheet only says that they "should be set to Fxh". The second
+//! stage that boots a Raspberry Pi Pico from this chip, `boot2_w25q080.S`
+//! of the Pico SDK, sets them to A0h instead, and relies on what follows:
+//! "if MSBs == 0xa, the next read does not require the 0xeb instruction
+//! prefix". Picos boot, so the model does that. After mode bits of Axh,
+//! the next instruction starts at the address of a Fast Read Quad I/O, and
+//! so on until one has mode bits of Fxh.
+//!
+//! Other mode bits stop the run with [`Fault::Undefined`]. So does a /CS
+//! that rises before the mode bits of a read without its code, as nothing
+//! says which mode the chip is in after that.
+//!
 //! # Timing
 //!
 //! DO follows the falling edge of CLK by tCLQV and is released tSHQZ after
@@ -51,7 +68,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, TaskCx, Time};
 use microsim_logic::In;
 
-use crate::spi::{self, Clock, ClockLabels, Deselected, Labels, Target};
+use crate::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
 
 /// The size of the memory: 16 Mbit.
 pub const SIZE: usize = 2 * 1024 * 1024;
@@ -96,11 +113,14 @@ impl Part {
     /// Status Register-2 from the factory: only QE, S9, differs.
     fn status_2(self) -> u8 {
         match self {
-            Part::Iq => 0b10,
+            Part::Iq => QUAD_ENABLE,
             Part::Im => 0,
         }
     }
 }
+
+/// QE, S9, in Status Register-2.
+const QUAD_ENABLE: u8 = 0b10;
 
 /// The manufacturer ID of Winbond, MF7 to MF0.
 const MANUFACTURER: u8 = 0xEF;
@@ -130,7 +150,8 @@ pub struct Requirements {
     /// tCRLH and tCRLL, the same for the clocks of a Read Data (03h)
     /// instruction after its code, whose highest frequency is lower.
     pub read_clock_pulse: Time,
-    /// tDVCH, DI before CLK↑.
+    /// tDVCH, DI before CLK↑, and the same for all four of IO0 to IO3
+    /// where they are inputs.
     pub di_before_clk: Time,
     /// tSHSL1, /CS high between instructions.
     pub deselect: Time,
@@ -193,7 +214,6 @@ const UNMODELLED: &[(u8, &str)] = &[
     (0x32, "the W25Q16JV's Quad Input Page Program (32h)"),
     (0x6B, "the W25Q16JV's Fast Read Quad Output (6Bh)"),
     (0x94, "the W25Q16JV's Mftr./Device ID Quad I/O (94h)"),
-    (0xEB, "the W25Q16JV's Fast Read Quad I/O (EBh)"),
     (0x77, "the W25Q16JV's Set Burst with Wrap (77h)"),
 ];
 
@@ -205,6 +225,12 @@ const LABELS: Labels = Labels {
     clock: ClockLabels { high: "W25Q16JV CLK high", low: "W25Q16JV CLK low" },
     data_setup: "W25Q16JV DI before CLK↑",
     deselect: "W25Q16JV /CS high",
+};
+
+/// What the chip's findings name IO0 to IO3 where they are inputs.
+const QUAD_LABELS: QuadLabels = QuadLabels {
+    io: ["W25Q16JV IO0", "W25Q16JV IO1", "W25Q16JV IO2", "W25Q16JV IO3"],
+    data_setup: "W25Q16JV IO before CLK↑",
 };
 
 /// What the findings name the clock of Read Data (03h) after its code.
@@ -234,18 +260,65 @@ pub fn add(sim: &mut Sim, pins: Pins, part: Part, timing: Timing, image: &[u8]) 
             deselect: required.deselect,
         },
     };
-    let mut target = Target::new(sim, bus, spi_timing, &LABELS);
+    let mut target = Target::new(sim, bus, spi_timing, &LABELS).with_four_lines(
+        sim,
+        pins.wp,
+        pins.hold,
+        &QUAD_LABELS,
+    );
     let read_clock = clock(required.read_clock_pulse);
     sim.spawn(move |cx| async move {
+        // The last Fast Read Quad I/O left the chip in continuous read:
+        // the next instruction has no code.
+        let mut continuous = false;
         loop {
             target.select().await;
             if part == Part::Im && hold.sample() == Some(false) {
                 cx.fault(Fault::Unmodelled { what: "the W25Q16JV's /HOLD" });
             }
             let _: Result<(), Deselected> =
-                instruction(&cx, &mut target, part, read_clock, &memory).await;
+                instruction(&cx, &mut target, part, read_clock, &memory, &mut continuous).await;
         }
     });
+}
+
+/// Take the address and the mode bits of a "Fast Read Quad I/O (EBh)",
+/// page 31, from all four pins. Returns the address, and sets whether the
+/// chip is in continuous read from here on.
+async fn quad_address(
+    cx: &TaskCx,
+    spi: &mut Target,
+    continuous: &mut bool,
+) -> Result<usize, Deselected> {
+    let mut address = 0;
+    for _ in 0..3 {
+        address = address << 8 | usize::from(spi.receive_quad().await?);
+    }
+    let mode = spi.receive_quad().await?;
+    // See the module's documentation.
+    *continuous = match mode >> 4 {
+        0xF => false,
+        0xA => true,
+        _ => {
+            cx.fault(Fault::Undefined {
+                what: "what a W25Q16JV does with mode bits that are neither Fxh nor Axh",
+            });
+            false
+        }
+    };
+    Ok(address)
+}
+
+/// The rest of a Fast Read Quad I/O: four dummy clocks, and then the data
+/// on all four pins.
+async fn quad_data(spi: &mut Target, memory: &[u8], mut address: usize) -> Result<(), Deselected> {
+    spi.skip(4).await?;
+    while let Some(&byte) = memory.get(address) {
+        spi.send_quad(byte).await?;
+        address += 1;
+    }
+    // As for Read Data: nothing says that addresses wrap.
+    spi.send_quad_unknown().await
 }
 
 /// Carry out one instruction, until /CS rises.
@@ -255,9 +328,33 @@ async fn instruction(
     part: Part,
     read_clock: Clock,
     memory: &[u8],
+    continuous: &mut bool,
 ) -> Result<(), Deselected> {
+    if *continuous {
+        let address = match quad_address(cx, spi, continuous).await {
+            Ok(address) => address,
+            Err(deselected) => {
+                cx.fault(Fault::Undefined {
+                    what: "which mode a W25Q16JV in continuous read is in after /CS rises before \
+                           the mode bits",
+                });
+                return Err(deselected);
+            }
+        };
+        quad_data(spi, memory, address).await?;
+        return Err(spi.ignore().await);
+    }
     let code = spi.receive().await?;
     match code {
+        0xEB if part.status_2() & QUAD_ENABLE != 0 => {
+            let address = quad_address(cx, spi, continuous).await?;
+            quad_data(spi, memory, address).await?;
+        }
+        // Page 31: "The Quad Enable bit (QE) of Status Register-2 must be
+        // set to enable the Fast Read Quad I/O Instruction."
+        0xEB => cx.fault(Fault::Undefined {
+            what: "what a W25Q16JV does with Fast Read Quad I/O (EBh) while Quad Enable is 0",
+        }),
         // "Read Data (03h)", page 26.
         0x03 => {
             spi.retime(read_clock, &READ_CLOCK);

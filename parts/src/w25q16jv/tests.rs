@@ -1,7 +1,7 @@
 //! Tests cite Winbond's W25Q16JV datasheet, revision H, by page: its
 //! sections are numbered unreliably.
 
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
@@ -18,10 +18,20 @@ fn image_byte(address: usize) -> u8 {
     (address * 7 + 3) as u8
 }
 
-/// One W25Q16JV with a 1024-byte image, a controller in SPI mode 0, and a
-/// driver of /HOLD. The controller holds /CS high and the clock low, and
-/// /WP and /HOLD are high.
-fn bench_with_hold(sim: &mut Sim, part: Part) -> (Controller, DriverId) {
+/// A controller that can use all four data lines: IO0 to IO3, which are
+/// DI, DO, /WP and /HOLD.
+#[derive(Clone, Copy)]
+struct Wide {
+    controller: Controller,
+    /// The controller's drivers on IO0 to IO3.
+    io: [DriverId; 4],
+    nets: [NetId; 4],
+}
+
+/// One W25Q16JV with a 1024-byte image, and a controller in SPI mode 0
+/// that can use all four data lines. It holds /CS high and the clock low,
+/// /WP and /HOLD are high, and it does not drive DO.
+fn wide_bench(sim: &mut Sim, part: Part) -> Wide {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
         cs: net("CS"),
@@ -34,12 +44,89 @@ fn bench_with_hold(sim: &mut Sim, part: Part) -> (Controller, DriverId) {
     let image: Vec<u8> = (0..1024).map(image_byte).collect();
     add(sim, pins, part, Timing::MAX_3V0, &image);
     let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
-    let hold = sim.add_driver(pins.hold);
-    let wp = sim.add_driver(pins.wp);
+    let controller = Controller::on(sim, bus);
+    let [r#do, wp, hold] = [pins.r#do, pins.wp, pins.hold].map(|net| sim.add_driver(net));
     for driver in [hold, wp] {
         sim.drive(driver, Drive::High);
     }
-    (Controller::on(sim, bus), hold)
+    let nets = [pins.di, pins.r#do, pins.wp, pins.hold];
+    Wide { controller, io: [controller.di, r#do, wp, hold], nets }
+}
+
+/// One W25Q16JV as [`wide_bench`] has it, with its controller and a
+/// driver of /HOLD.
+fn bench_with_hold(sim: &mut Sim, part: Part) -> (Controller, DriverId) {
+    let wide = wide_bench(sim, part);
+    (wide.controller, wide.io[3])
+}
+
+impl Wide {
+    /// One clock cycle with four bits on IO3 to IO0, or with none of them
+    /// driven. Returns what IO0 to IO3 show at the rising edge.
+    async fn quad_clock(self, bits: Option<u8>) -> [Level; 4] {
+        let Controller { cx, clk, half, mode_3, .. } = self.controller;
+        if mode_3 {
+            cx.drive(clk, Drive::Low);
+        }
+        for (n, driver) in self.io.into_iter().enumerate() {
+            let drive = match bits {
+                Some(bits) if bits >> n & 1 != 0 => Drive::High,
+                Some(_) => Drive::Low,
+                None => Drive::HighZ,
+            };
+            cx.drive(driver, drive);
+        }
+        cx.delay(half).await;
+        cx.drive(clk, Drive::High);
+        let levels = self.nets.map(|net| cx.level(net));
+        cx.delay(half).await;
+        if !mode_3 {
+            cx.drive(clk, Drive::Low);
+        }
+        levels
+    }
+
+    /// Send bytes on IO3 to IO0, four bits per clock.
+    async fn quad_send(self, bytes: &[u8]) {
+        for byte in bytes {
+            self.quad_clock(Some(byte >> 4)).await;
+            self.quad_clock(Some(byte & 0xF)).await;
+        }
+    }
+
+    /// The next byte on IO3 to IO0, or `None` if one of them is not a
+    /// plain 0 or 1.
+    async fn quad_receive(self) -> Option<u8> {
+        let mut byte = 0;
+        for _ in 0..2 {
+            for level in self.quad_clock(None).await.into_iter().rev() {
+                byte = byte << 1 | u8::from(level.bit()?);
+            }
+        }
+        Some(byte)
+    }
+
+    /// The rest of a Fast Read Quad I/O after its code, if it has one:
+    /// the address and mode bits, the four dummy clocks and `count` bytes
+    /// of data. Returns the pins during each dummy clock, and the data.
+    async fn quad_read(
+        self,
+        address: u32,
+        mode: u8,
+        count: usize,
+    ) -> ([[Level; 4]; 4], Vec<Option<u8>>) {
+        let [_, high, middle, low] = address.to_be_bytes();
+        self.quad_send(&[high, middle, low, mode]).await;
+        let mut dummies = [[Level::Low; 4]; 4];
+        for dummy in &mut dummies {
+            *dummy = self.quad_clock(None).await;
+        }
+        let mut data = Vec::new();
+        for _ in 0..count {
+            data.push(self.quad_receive().await);
+        }
+        (dummies, data)
+    }
 }
 
 /// One W25Q16JV as [`bench_with_hold`] has it, and its controller.
@@ -246,17 +333,17 @@ fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
 #[test]
 fn an_instruction_without_a_model_stops_the_run_and_is_named() {
     assert_eq!(
-        fault_of(Part::Iq, &[0xEB]),
-        Fault::Unmodelled { what: "the W25Q16JV's Fast Read Quad I/O (EBh)" }
+        fault_of(Part::Iq, &[0x6B]),
+        Fault::Unmodelled { what: "the W25Q16JV's Fast Read Quad Output (6Bh)" }
     );
     for &(code, what) in UNMODELLED {
-        assert!(![0x03, 0x05, 0x35, 0x9F, 0xFF].contains(&code), "{code:#x} has a model");
+        assert!(![0x03, 0x05, 0x35, 0x9F, 0xEB, 0xFF].contains(&code), "{code:#x} has a model");
         assert!(what.contains(&format!("({code:02X}h)")), "{what} is not {code:#x}");
         let bytes: &'static [u8] = vec![code].leak();
         assert_eq!(fault_of(Part::Iq, bytes), Fault::Unmodelled { what });
     }
-    // The tables have 43 codes, and four of them have a model.
-    assert_eq!(UNMODELLED.len(), 43 - 4);
+    // The tables have 43 codes, and five of them have a model.
+    assert_eq!(UNMODELLED.len(), 43 - 5);
 }
 
 /// A code that pages 20 and 21 do not list is not an instruction, and the
@@ -431,4 +518,218 @@ fn cs_high_for_less_than_10_ns_between_instructions_is_a_finding() {
         deselected(ns(9)),
         Some((FindingKind::PulseDuration, "CS".into(), "W25Q16JV /CS high"))
     );
+}
+
+/// The bytes of the image from `address` on.
+fn image(address: usize, count: usize) -> Vec<Option<u8>> {
+    (address..address + count).map(|address| Some(image_byte(address))).collect()
+}
+
+/// Page 31, "Fast Read Quad I/O (EBh)", and figure 24a: the code on DI,
+/// then the address and M7-0 on all four pins, four dummy clocks, and the
+/// data on all four pins. Page 21, notes 8 and 9: IO3 has the highest of
+/// the four bits of each clock, and the high four bits come first.
+#[test]
+fn fast_read_quad_io_shifts_the_address_in_and_the_data_out_four_bits_per_clock() {
+    for mode_3 in [false, true] {
+        let mut sim = Sim::new();
+        let mut wide = wide_bench(&mut sim, Part::Iq);
+        if mode_3 {
+            wide.controller = wide.controller.in_mode_3(&mut sim);
+        }
+        let task = sim.spawn(move |_| async move {
+            wide.controller.select().await;
+            wide.controller.send(&[0xEB]).await;
+            let (_, data) = wide.quad_read(0x000123, 0xF0, 4).await;
+            wide.controller.deselect().await;
+            data
+        });
+        assert_eq!(finish(&mut sim, &task), image(0x123, 4));
+    }
+}
+
+/// Figure 24a on page 31: the "IOs switch from Input to Output" after the
+/// last of the four dummy clocks. Page 61: tCLQV is 6 ns at most, and
+/// tSHQZ 7 ns.
+#[test]
+fn the_ios_are_released_through_the_dummy_clocks_and_after_deselect() {
+    let mut sim = Sim::new();
+    let wide = wide_bench(&mut sim, Part::Iq);
+    // The byte at address 0x53 is 0x48, so IO2 is high for the first clock
+    // of data and IO3 for the second. The next byte is 0x4F.
+    assert_eq!((image_byte(0x53), image_byte(0x54)), (0x48, 0x4F));
+    let task = sim.spawn(move |cx| async move {
+        wide.controller.select().await;
+        wide.controller.send(&[0xEB]).await;
+        let (dummies, _) = wide.quad_read(0x000053, 0xF0, 0).await;
+        let data = cx.now();
+        wide.quad_receive().await;
+        cx.delay(HALF).await;
+        cx.drive(wide.controller.cs, Drive::High);
+        (dummies, data, cx.now())
+    });
+    let (dummies, data, deselected) = finish(&mut sim, &task);
+    assert_eq!(dummies, [[Level::Floating; 4]; 4]);
+    let cycle = HALF * 2;
+    let driven = |net| {
+        let history = sim.nets().history(net);
+        let from = history.iter().position(|&(at, _)| at > data).expect("it is driven");
+        history[from..].to_vec()
+    };
+    assert_eq!(
+        driven(wide.nets[2]),
+        [
+            (data + ns(6), Level::High),
+            (data + cycle + ns(6), Level::Low),
+            (data + cycle + cycle + ns(6), Level::High),
+            (deselected + ns(7), Level::Floating)
+        ]
+    );
+    assert_eq!(
+        driven(wide.nets[3]),
+        [
+            (data + ns(6), Level::Low),
+            (data + cycle + ns(6), Level::High),
+            (data + cycle + cycle + ns(6), Level::Low),
+            (deselected + ns(7), Level::Floating)
+        ]
+    );
+}
+
+/// Page 31: "The Quad Enable bit (QE) of Status Register-2 must be set to
+/// enable the Fast Read Quad I/O Instruction." Nothing says what the chip
+/// does without it.
+#[test]
+fn fast_read_quad_io_without_quad_enable_is_undefined() {
+    assert_eq!(
+        fault_of(Part::Im, &[0xEB]),
+        Fault::Undefined {
+            what: "what a W25Q16JV does with Fast Read Quad I/O (EBh) while Quad Enable is 0"
+        }
+    );
+}
+
+/// The datasheet has no continuous read. `boot2_w25q080.S` of the Pico
+/// SDK, which Picos with this chip boot from, sends mode bits of A0h and
+/// says: "On W25Q080, the four LSBs are don't care, and if MSBs == 0xa,
+/// the next read does not require the 0xeb instruction prefix."
+#[test]
+fn after_mode_bits_of_axh_the_next_read_has_no_code_until_mode_bits_of_fxh() {
+    let mut sim = Sim::new();
+    let wide = wide_bench(&mut sim, Part::Iq);
+    let task = sim.spawn(move |_| async move {
+        let mut answers = Vec::new();
+        wide.controller.select().await;
+        wide.controller.send(&[0xEB]).await;
+        answers.push(wide.quad_read(0x000010, 0xA0, 2).await.1);
+        wide.controller.deselect().await;
+        for (address, mode) in [(0x000020, 0xA5), (0x000030, 0xFF)] {
+            wide.controller.select().await;
+            answers.push(wide.quad_read(address, mode, 2).await.1);
+            wide.controller.deselect().await;
+        }
+        let [_, r#do, wp, hold] = wide.io;
+        wide.controller.cx.drive(r#do, Drive::HighZ);
+        wide.controller.cx.drive(wp, Drive::High);
+        wide.controller.cx.drive(hold, Drive::High);
+        answers.push(wide.controller.ask(&[0x9F], 1).await);
+        answers
+    });
+    assert_eq!(
+        finish(&mut sim, &task),
+        [image(0x10, 2), image(0x20, 2), image(0x30, 2), vec![Some(0xEF)]]
+    );
+}
+
+/// Page 21, note 11: M7-M0 "should be set to Fxh". Nothing says what
+/// other values do, except Axh, which hardware shows.
+#[test]
+fn mode_bits_other_than_fxh_and_axh_are_undefined() {
+    let mut sim = Sim::new();
+    let wide = wide_bench(&mut sim, Part::Iq);
+    sim.spawn(move |_| async move {
+        wide.controller.select().await;
+        wide.controller.send(&[0xEB]).await;
+        wide.quad_read(0x000000, 0x20, 1).await;
+    });
+    assert_eq!(
+        sim.run_until(Time::from_ms(1)),
+        Err(Fault::Undefined {
+            what: "what a W25Q16JV does with mode bits that are neither Fxh nor Axh"
+        })
+    );
+}
+
+/// Nothing says which mode the chip is in after a read without its code
+/// that ends before its mode bits.
+#[test]
+fn a_continuous_read_that_ends_before_its_mode_bits_is_undefined() {
+    let mut sim = Sim::new();
+    let wide = wide_bench(&mut sim, Part::Iq);
+    sim.spawn(move |_| async move {
+        wide.controller.select().await;
+        wide.controller.send(&[0xEB]).await;
+        wide.quad_read(0x000000, 0xA0, 1).await;
+        wide.controller.deselect().await;
+        wide.controller.select().await;
+        wide.quad_send(&[0x00, 0x00, 0x00]).await;
+        wide.controller.deselect().await;
+    });
+    assert_eq!(
+        sim.run_until(Time::from_ms(1)),
+        Err(Fault::Undefined {
+            what: "which mode a W25Q16JV in continuous read is in after /CS rises before the \
+                   mode bits"
+        })
+    );
+}
+
+/// As for Read Data: the datasheet has no address above the memory's
+/// last, and does not say that addresses wrap.
+#[test]
+fn nobody_knows_what_a_quad_read_gives_beyond_the_memory() {
+    let mut sim = Sim::new();
+    let wide = wide_bench(&mut sim, Part::Iq);
+    let task = sim.spawn(move |_| async move {
+        wide.controller.select().await;
+        wide.controller.send(&[0xEB]).await;
+        let (_, data) = wide.quad_read(SIZE as u32 - 1, 0xF0, 1).await;
+        let beyond = wide.quad_clock(None).await;
+        wide.controller.deselect().await;
+        (data, beyond)
+    });
+    assert_eq!(finish(&mut sim, &task), (vec![Some(0xFF)], [Level::Unknown; 4]));
+}
+
+/// Page 61: tDVCH, the data in set-up time, is 1 ns. It holds for each
+/// pin that is an input.
+#[test]
+fn an_io_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
+    let changed = |before: Time| {
+        let mut sim = Sim::new();
+        let wide = wide_bench(&mut sim, Part::Iq);
+        let Controller { cx, clk, .. } = wide.controller;
+        let [_, io1, _, io3] = wide.io;
+        sim.spawn(move |_| async move {
+            wide.controller.select().await;
+            wide.controller.send(&[0xEB]).await;
+            cx.drive(io1, Drive::Low);
+            cx.delay(HALF - before).await;
+            cx.drive(io3, Drive::Low);
+            cx.delay(before).await;
+            cx.drive(clk, Drive::High);
+            cx.delay(HALF).await;
+        });
+        sim.run_until(Time::from_ms(1))
+    };
+    assert_eq!(changed(ns(1)), Ok(Stop::Deadline));
+    assert!(matches!(
+        changed(Time::from_ps(999)),
+        Err(Fault::Finding {
+            kind: FindingKind::SetupTime,
+            net: Some(net),
+            by: "W25Q16JV IO before CLK↑",
+            ..
+        }) if net == "HOLD"
+    ));
 }
