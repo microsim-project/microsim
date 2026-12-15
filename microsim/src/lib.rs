@@ -50,8 +50,8 @@ pub use microsim_avr as avr;
 #[cfg(feature = "arm")]
 pub use microsim_arm as arm;
 
-/// RISC-V: the RP2350's Hazard3 core, RV32IMAC so far, and a bare machine
-/// with only flash and RAM. See [`microsim_riscv`].
+/// RISC-V: the RP2350's Hazard3 core, RV32IMAC with bit manipulation so far,
+/// and a bare machine with only flash and RAM. See [`microsim_riscv`].
 #[cfg(feature = "riscv")]
 pub use microsim_riscv as riscv;
 

@@ -774,6 +774,314 @@ fn a_loop_of_one_misaligned_16_bit_instruction_is_predicted() {
     assert_eq!(iterations, [3, 2, 2, 3]);
 }
 
+// ---- bit manipulation ----
+
+/// sh1add, sh2add and sh3add add rs2 to rs1 shifted left by 1, 2 or 3.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.15.
+#[test]
+fn zba_adds_a_shifted_operand() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zba",
+        "
+        li a1, 0x80000010
+        li a2, 3
+        sh1add a3, a1, a2
+        sh2add a4, a1, a2
+        sh3add a5, a1, a2
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A3), 0x23);
+    assert_eq!(machine.cpu.x(A4), 0x43);
+    assert_eq!(machine.cpu.x(A5), 0x83);
+}
+
+/// andn, orn and xnor invert their second operand.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.16.
+#[test]
+fn zbb_logic_inverts_the_second_operand() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zbb",
+        "
+        li a1, 0x0F0F00FF
+        li a2, 0x00FF0F0F
+        andn a3, a1, a2
+        orn a4, a1, a2
+        xnor a5, a1, a2
+        j .
+        "
+    ));
+    let (a, b) = (0x0F0F_00FFu32, 0x00FF_0F0Fu32);
+    assert_eq!(machine.cpu.x(A3), a & !b);
+    assert_eq!(machine.cpu.x(A4), a | !b);
+    assert_eq!(machine.cpu.x(A5), a ^ !b);
+}
+
+/// clz, ctz and cpop count bits, and give 32, 32 and 0 for zero.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.16.
+#[test]
+fn zbb_counts_bits() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zbb",
+        "
+        li a1, 0x00108000
+        clz a2, a1
+        ctz a3, a1
+        cpop a4, a1
+        clz a5, zero
+        ctz a6, zero
+        cpop a7, zero
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 11);
+    assert_eq!(machine.cpu.x(A3), 15);
+    assert_eq!(machine.cpu.x(A4), 2);
+    assert_eq!(machine.cpu.x(A5), 32);
+    assert_eq!(machine.cpu.x(A6), 32);
+    assert_eq!(machine.cpu.x(A7), 0);
+}
+
+/// min and max compare as signed, minu and maxu as unsigned.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.16.
+#[test]
+fn zbb_min_and_max_compare_as_signed_or_unsigned() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zbb",
+        "
+        li a1, -1
+        li a2, 1
+        min a3, a1, a2
+        minu a4, a1, a2
+        max a5, a1, a2
+        maxu a6, a1, a2
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A3), u32::MAX);
+    assert_eq!(machine.cpu.x(A4), 1);
+    assert_eq!(machine.cpu.x(A5), 1);
+    assert_eq!(machine.cpu.x(A6), u32::MAX);
+}
+
+/// rol and ror rotate by the low five bits of rs2, and rori by its
+/// immediate.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.16.
+#[test]
+fn zbb_rotates() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zbb",
+        "
+        li a1, 0x12345678
+        li a2, 36
+        rol a3, a1, a2
+        ror a4, a1, a2
+        rori a5, a1, 8
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A3), 0x2345_6781);
+    assert_eq!(machine.cpu.x(A4), 0x8123_4567);
+    assert_eq!(machine.cpu.x(A5), 0x7812_3456);
+}
+
+/// orc.b marks the nonzero bytes, rev8 reverses the bytes, and sext.b,
+/// sext.h and zext.h extend the low byte or halfword.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.16.
+#[test]
+fn zbb_rearranges_bytes_and_extends() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zbb",
+        "
+        li a1, 0x01008000
+        orc.b a2, a1
+        li a1, 0x12345678
+        rev8 a3, a1
+        li a1, 0x12348780
+        sext.b a4, a1
+        sext.h a5, a1
+        zext.h a6, a1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 0xFF00_FF00);
+    assert_eq!(machine.cpu.x(A3), 0x7856_3412);
+    assert_eq!(machine.cpu.x(A4), 0xFFFF_FF80);
+    assert_eq!(machine.cpu.x(A5), 0xFFFF_8780);
+    assert_eq!(machine.cpu.x(A6), 0x8780);
+}
+
+/// bclr, bset, binv and bext clear, set, invert and extract the bit that
+/// the low five bits of rs2 or the immediate name.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.17.
+#[test]
+fn zbs_manipulates_single_bits() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zbs",
+        "
+        li a1, 0xF0
+        li a2, 36
+        bclr t0, a1, a2
+        bset t1, a1, zero
+        binv t2, a1, a2
+        bext t3, a1, a2
+        bclri t4, a1, 7
+        bseti t5, a1, 31
+        binvi t6, a1, 0
+        bexti a3, a1, 3
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(T0), 0xE0);
+    assert_eq!(machine.cpu.x(T1), 0xF1);
+    assert_eq!(machine.cpu.x(T2), 0xE0);
+    assert_eq!(machine.cpu.x(T3), 1);
+    assert_eq!(machine.cpu.x(T4), 0x70);
+    assert_eq!(machine.cpu.x(T5), 0x8000_00F0);
+    assert_eq!(machine.cpu.x(T6), 0xF1);
+    assert_eq!(machine.cpu.x(A3), 0);
+}
+
+/// pack and packh join the low halfwords or bytes of rs1 and rs2, brev8
+/// reverses the bits of each byte, and zip and unzip interleave and
+/// deinterleave the halves.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.18.
+#[test]
+fn zbkb_packs_and_permutes_bits() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zbkb",
+        "
+        li a1, 0x111122AB
+        li a2, 0x333344CD
+        pack t0, a1, a2
+        packh t1, a1, a2
+        li a1, 0x010280F0
+        brev8 t2, a1
+        li a1, 0x0000FFFF
+        zip t3, a1
+        li a1, 0xFFFF0000
+        zip t4, a1
+        li a1, 0x55555555
+        unzip t5, a1
+        li a1, 0x00000003
+        zip t6, a1
+        unzip a3, t6
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(T0), 0x44CD_22AB);
+    assert_eq!(machine.cpu.x(T1), 0xCDAB);
+    assert_eq!(machine.cpu.x(T2), 0x8040_010F);
+    assert_eq!(machine.cpu.x(T3), 0x5555_5555);
+    assert_eq!(machine.cpu.x(T4), 0xAAAA_AAAA);
+    assert_eq!(machine.cpu.x(T5), 0x0000_FFFF);
+    assert_eq!(machine.cpu.x(T6), 0b101);
+    assert_eq!(machine.cpu.x(A3), 3);
+}
+
+/// h3.bextm and h3.bextmi shift right by rs2 or the immediate, and keep 1
+/// to 8 low bits.
+///
+/// The size field holds the number of bits less one. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.6.4.
+#[test]
+fn xh3bextm_extracts_bit_fields() {
+    let machine = run(riscv_asm!(
+        march = "rv32im",
+        "
+        li a1, 0x8000ABCD
+        li a2, 36
+        .insn r CUSTOM_0, 0, (8 - 1) << 1, a3, a1, a2
+        .insn r CUSTOM_0, 0, (1 - 1) << 1, a4, a1, zero
+        .insn i CUSTOM_0, 4, a5, a1, 12 | (4 - 1) << 6
+        .insn i CUSTOM_0, 4, a6, a1, 31 | (8 - 1) << 6
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A3), 0xBC);
+    assert_eq!(machine.cpu.x(A4), 1);
+    assert_eq!(machine.cpu.x(A5), 0xA);
+    assert_eq!(machine.cpu.x(A6), 1);
+}
+
+/// Encodings near the bit-manipulation instructions that are none are no
+/// instructions: Zbc's clmul, which Hazard3 does not have, a unary code
+/// that is not assigned, and Xh3bextm with a reserved bit set.
+///
+/// RP2350 datasheet f6dffdf503a8, table 372 and section 3.8.6.4, and
+/// Hazard3's hdl/rv_opcodes.vh at commit 86fc4e3.
+#[test]
+fn reserved_bit_manipulation_encodings_are_no_instructions() {
+    let cases: [(&[u8], u32); 6] = [
+        // clmul a0, a1, a2.
+        (riscv_asm!(march = "rv32i", ".insn r OP, 1, 5, a0, a1, a2"), 0x0AC5_9533),
+        // The code after sext.h among the unary instructions.
+        (riscv_asm!(march = "rv32i", ".insn i OP_IMM, 1, a0, a1, 0x606"), 0x6065_9513),
+        // h3.bextm with bit 25 or bit 29 set, and funct3 1.
+        (riscv_asm!(march = "rv32i", ".insn r CUSTOM_0, 0, 1, a0, a1, a2"), 0x02C5_850B),
+        (riscv_asm!(march = "rv32i", ".insn r CUSTOM_0, 0, 0x10, a0, a1, a2"), 0x20C5_850B),
+        (riscv_asm!(march = "rv32i", ".insn r CUSTOM_0, 1, 0, a0, a1, a2"), 0x00C5_950B),
+        // h3.bextmi with bit 25 set.
+        (riscv_asm!(march = "rv32i", ".insn i CUSTOM_0, 4, a0, a1, 0x20"), 0x0205_C50B),
+    ];
+    for (elf, opcode) in cases {
+        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+    }
+}
+
+/// The bit-manipulation instructions take one cycle.
+///
+/// RP2350 datasheet f6dffdf503a8, table 385. It does not list Xh3bextm's,
+/// which take one here too. The differential tests against Hazard3 check
+/// them.
+#[test]
+fn bit_manipulation_instructions_take_one_cycle() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32im_zba_zbb_zbs_zbkb",
+        "
+        sh3add a0, a1, a2
+        clz a0, a1
+        ror a0, a1, a2
+        bseti a0, a1, 3
+        zip a0, a1
+        .insn r CUSTOM_0, 0, 0, a0, a1, a2
+        .insn i CUSTOM_0, 4, a0, a1, 0
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1; 7]);
+}
+
+/// h3.bextm and h3.bextmi wait a cycle for a load of their operand just
+/// before them, as any instruction does that reads it in stage 2.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2.
+#[test]
+fn xh3bextm_waits_for_a_load_of_its_operand() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32im",
+        "
+        lui a4, 0x20000
+        lw a1, 0(a4)
+        .insn r CUSTOM_0, 0, 0, a0, a1, a2
+        lw a2, 0(a4)
+        .insn r CUSTOM_0, 0, 0, a0, a1, a2
+        lw a1, 0(a4)
+        .insn i CUSTOM_0, 4, a0, a1, 0
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 2, 1, 2, 1, 2]);
+}
+
 // ---- the A extension ----
 
 /// A bare machine whose global monitor answers the first exclusive writes
@@ -1502,21 +1810,13 @@ fn a_store_of_a_value_just_loaded_does_not_wait() {
 /// Instructions the core does not model yet stop the run, named.
 #[test]
 fn instructions_outside_rv32imac_stop_the_run() {
-    let cases: [(&[u8], &str); 17] = [
+    let cases: [(&[u8], &str); 14] = [
         (riscv_asm!("c.lbu a0, 0(a1)"), "a load or store of Zcb"),
         (riscv_asm!("c.sh a0, 2(a1)"), "a load or store of Zcb"),
         (riscv_asm!("c.mul a0, a1"), "an arithmetic instruction of Zcb"),
         (riscv_asm!("c.not a0"), "an arithmetic instruction of Zcb"),
         (riscv_asm!("cm.push {ra, s0}, -16"), "cm.push, cm.pop, cm.popret or cm.popretz (Zcmp)"),
         (riscv_asm!("cm.mvsa01 s0, s1"), "cm.mvsa01 or cm.mva01s (Zcmp)"),
-        (
-            riscv_asm!(march = "rv32i_zbb", "andn a0, a1, a2"),
-            "an instruction outside RV32IM, such as one from Zba, Zbb, Zbs or Zbkb,",
-        ),
-        (
-            riscv_asm!(march = "rv32i_zbs", "bseti a0, a1, 3"),
-            "an instruction outside RV32IM, such as one from Zba, Zbb, Zbs or Zbkb,",
-        ),
         (riscv_asm!(march = "rv32i_zifencei", "fence.i"), "FENCE.I (Zifencei)"),
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mstatus"), "a CSR instruction (Zicsr)"),
         (riscv_asm!(march = "rv32i", "ecall"), "ECALL"),
@@ -1524,10 +1824,6 @@ fn instructions_outside_rv32imac_stop_the_run() {
         (riscv_asm!("c.ebreak"), "EBREAK"),
         (riscv_asm!(march = "rv32i", "mret"), "MRET"),
         (riscv_asm!(march = "rv32i", "wfi"), "WFI"),
-        (
-            riscv_asm!(march = "rv32i", ".insn r CUSTOM_0, 0, 0, a0, a1, a2"),
-            "h3.bextm or h3.bextmi (Xh3bextm)",
-        ),
         (riscv_asm!(march = "rv32i", "sfence.vma"), "a privileged instruction"),
     ];
     for (elf, what) in cases {

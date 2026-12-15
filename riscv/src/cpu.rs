@@ -1,4 +1,5 @@
-//! The Hazard3 core as the RP2350 has it: RV32IMAC so far.
+//! The Hazard3 core as the RP2350 has it: RV32IMAC with Zba, Zbb, Zbs,
+//! Zbkb and Xh3bextm so far.
 //!
 //! Instruction semantics follow the RISC-V unprivileged ISA, version
 //! 20191213. Cycle counts follow the RP2350 datasheet f6dffdf503a8, section
@@ -15,6 +16,7 @@ use std::convert::Infallible;
 
 use microsim_core::Fault;
 
+use crate::bitmanip;
 use crate::compressed::{self, NoExpansion};
 use crate::{Answer, Bus, Exclusive, Size};
 
@@ -123,15 +125,15 @@ fn rs1(op: u32) -> usize {
     (op >> 15 & 0x1F) as usize
 }
 
-fn rs2(op: u32) -> usize {
+pub(crate) fn rs2(op: u32) -> usize {
     (op >> 20 & 0x1F) as usize
 }
 
-fn funct3(op: u32) -> u32 {
+pub(crate) fn funct3(op: u32) -> u32 {
     op >> 12 & 7
 }
 
-fn funct7(op: u32) -> u32 {
+pub(crate) fn funct7(op: u32) -> u32 {
     op >> 25
 }
 
@@ -170,9 +172,13 @@ fn imm_j(op: u32) -> u32 {
 fn read_in_stage_2(op: u32) -> [Option<usize>; 2] {
     match op & 0x7F {
         opcode::OP | opcode::BRANCH => [Some(rs1(op)), Some(rs2(op))],
-        opcode::OP_IMM | opcode::LOAD | opcode::STORE | opcode::JALR | opcode::AMO => {
-            [Some(rs1(op)), None]
-        }
+        opcode::CUSTOM_0 if funct3(op) == 0b000 => [Some(rs1(op)), Some(rs2(op))],
+        opcode::OP_IMM
+        | opcode::LOAD
+        | opcode::STORE
+        | opcode::JALR
+        | opcode::AMO
+        | opcode::CUSTOM_0 => [Some(rs1(op)), None],
         _ => [None, None],
     }
 }
@@ -428,18 +434,16 @@ impl Cpu {
             }
             opcode::OP_IMM => {
                 let imm = imm_i(op);
-                let shamt = imm & 0x1F;
-                let result = match (funct3(op), funct7(op)) {
-                    (0b000, _) => rs1.wrapping_add(imm),
-                    (0b010, _) => u32::from((rs1 as i32) < (imm as i32)),
-                    (0b011, _) => u32::from(rs1 < imm),
-                    (0b100, _) => rs1 ^ imm,
-                    (0b110, _) => rs1 | imm,
-                    (0b111, _) => rs1 & imm,
-                    (0b001, 0b000_0000) => rs1 << shamt,
-                    (0b101, 0b000_0000) => rs1 >> shamt,
-                    (0b101, 0b010_0000) => ((rs1 as i32) >> shamt) as u32,
-                    _ => return Err(self.outside_rv32i()),
+                let result = match funct3(op) {
+                    0b000 => rs1.wrapping_add(imm),
+                    0b010 => u32::from((rs1 as i32) < (imm as i32)),
+                    0b011 => u32::from(rs1 < imm),
+                    0b100 => rs1 ^ imm,
+                    0b110 => rs1 | imm,
+                    0b111 => rs1 & imm,
+                    // The shifts, and the instructions of the bit-manipulation
+                    // extensions in their encodings.
+                    _ => bitmanip::op_imm(op, rs1).ok_or_else(|| self.invalid(op))?,
                 };
                 self.set_x(rd, result);
             }
@@ -466,7 +470,7 @@ impl Cpu {
                         cycles += Self::muldiv_cycles(funct3, rs1);
                         Self::muldiv(funct3, rs1, rs2)
                     }
-                    _ => return Err(self.outside_rv32i()),
+                    _ => bitmanip::op(op, rs1, rs2).ok_or_else(|| self.invalid(op))?,
                 };
                 self.set_x(rd, result);
             }
@@ -491,7 +495,10 @@ impl Cpu {
                 }));
             }
             opcode::AMO => return self.atomic(bus, op, cycles),
-            opcode::CUSTOM_0 => return Err(self.unsupported("h3.bextm or h3.bextmi (Xh3bextm)")),
+            opcode::CUSTOM_0 => {
+                let result = bitmanip::custom_0(op, rs1, rs2).ok_or_else(|| self.invalid(op))?;
+                self.set_x(rd, result);
+            }
             _ => return Err(self.invalid(op)),
         }
         Ok(Progress::Done(cycles))
@@ -639,12 +646,6 @@ impl Cpu {
                 return Ok(Progress::Done(cycles - 1 + start));
             }
         }
-    }
-
-    /// An instruction in the encodings of RV32IM's register-register and
-    /// register-immediate instructions that is not one of them.
-    fn outside_rv32i(&self) -> Trap {
-        self.unsupported("an instruction outside RV32IM, such as one from Zba, Zbb, Zbs or Zbkb,")
     }
 
     /// Continue at `target`, fetched from there.
