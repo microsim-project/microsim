@@ -84,6 +84,14 @@ fn send(mcu: &mut Standalone, sender: DriverId, start: Time, bit: Time, byte: u8
 
 // ---- transmitter ----
 
+/// A frame goes out on the ticks of the bit clock, least significant bit
+/// first, and TXC0 is set once it has.
+///
+/// DS40002061B section 20.3.1: the baud rate generator is reloaded "when the
+/// UBRRnL Register is written", and the transmitter divides its clock by 16.
+/// Section 20.4: "A frame starts with the start bit followed by the least
+/// significant data bit". Section 20.6.3: TXCn is set "when the entire frame
+/// in the Transmit Shift Register has been shifted out".
 #[test]
 fn a_frame_goes_out_on_the_bit_clock() {
     let mut mcu = load_elf(avr_asm!(
@@ -131,6 +139,10 @@ fn a_frame_goes_out_on_the_bit_clock() {
     assert_eq!(mcu.cycles(), 356 + 2 + 2);
 }
 
+/// U2X0 halves the bit time.
+///
+/// DS40002061B section 20.3.2: U2Xn reduces "the divisor of the baud rate
+/// divider from 16 to 8".
 #[test]
 fn double_speed_halves_the_bit_time() {
     let mut mcu = load_elf(avr_asm!(
@@ -156,6 +168,12 @@ fn double_speed_halves_the_bit_time() {
     assert_eq!(decode(&mcu, txd, cycle(64)), [(cycle(70), 0xC3)]);
 }
 
+/// The transmitter drives TXD while it is enabled, and gives the pin back to
+/// the port when it is disabled.
+///
+/// DS40002061B section 20.11.3: "The Transmitter will override normal port
+/// operation for the TxDn pin when enabled." Section 20.6.5: "When disabled,
+/// the Transmitter will no longer override the TxDn pin."
 #[test]
 fn the_transmitter_takes_its_pin_from_the_port() {
     let mut mcu = load_elf(avr_asm!(
@@ -217,6 +235,12 @@ fn the_receiver_makes_its_pin_an_input() {
     );
 }
 
+/// Bytes written from the data register empty interrupt go out with no gap
+/// between their frames.
+///
+/// DS40002061B section 20.6.1: the shift register is loaded "immediately
+/// after the last stop bit of the previous frame". Section 20.6.3: the
+/// interrupt "will be executed as long as UDREn is set".
 #[test]
 fn interrupt_driven_bytes_go_out_back_to_back() {
     let mut mcu = load_elf(avr_asm!(
@@ -282,6 +306,12 @@ fn receive_one() -> Standalone {
 /// it does not line up with a sample.
 const START: Time = Time::from_ps(100 * CYCLE_PS + CYCLE_PS / 2);
 
+/// A frame is received, and delivered at the last sample of its stop bit.
+///
+/// DS40002061B section 20.8.1: sample 1 is the first low sample of the start
+/// bit. Section 20.8.2 and figure 20-7: each bit is decided by samples 8, 9
+/// and 10. Section 20.7.1: the frame moves to the receive buffer "When the
+/// first stop bit is received".
 #[test]
 fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
     let mut mcu = receive_one();
@@ -299,8 +329,9 @@ fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
     assert_eq!(mcu.cycles(), 408 + 2 + 2 + 2 + 2);
 }
 
-/// A sender that lets go of the line in the middle of a frame leaves it
-/// floating: the receiver samples noise on hardware, so it is a finding.
+/// A sender that lets go of the line in the middle of a frame is a finding.
+///
+/// The line floats, and the receiver samples noise on hardware.
 #[test]
 fn a_line_released_mid_frame_is_a_finding() {
     let mut mcu = receive_one();
@@ -314,6 +345,12 @@ fn a_line_released_mid_frame_is_a_finding() {
     );
 }
 
+/// A low glitch that is gone by the start bit's voting samples is not a
+/// start bit.
+///
+/// DS40002061B section 20.8.1: "If two or more of these three samples have
+/// logical high levels (the majority wins), the start bit is rejected as a
+/// noise spike".
 #[test]
 fn a_short_glitch_is_not_a_start_bit() {
     let mut mcu = receive_one();
@@ -329,6 +366,10 @@ fn a_short_glitch_is_not_a_start_bit() {
     assert_eq!(mcu.cycles(), 416);
 }
 
+/// A sender 15% slow does not get its frame through, and one 2% slow does.
+///
+/// DS40002061B section 20.8.3, table 20-2: for 8 data bits the receiver
+/// takes from 95.36% to 104.58% of its baud rate.
 #[test]
 fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
     // 15% slow: by the last bits the receiver samples the wrong bit.
@@ -349,6 +390,11 @@ fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[17]), (0xA7, RXC | UDRE));
 }
 
+/// A frame whose stop bit is low has FE0 set, which goes with the byte.
+///
+/// DS40002061B section 20.7.4: FEn "will be one when the stop bit was
+/// incorrect (zero)", and the error flags "are located in the receive buffer
+/// together with the frame for which they indicate the error status".
 #[test]
 fn a_missing_stop_bit_sets_the_frame_error_flag() {
     let mut mcu = receive_one();
@@ -360,6 +406,11 @@ fn a_missing_stop_bit_sets_the_frame_error_flag() {
     assert_eq!(mcu.cpu.r[21], UDRE, "the flag belongs to the byte and goes with it");
 }
 
+/// A third frame while two are unread is lost, and DOR0 is set.
+///
+/// DS40002061B section 20.7.4: "A Data OverRun occurs when the receive buffer
+/// is full (two characters), it is a new character waiting in the Receive
+/// Shift Register, and a new start bit is detected."
 #[test]
 fn a_third_unread_byte_is_dropped_and_flagged() {
     let mut mcu = load_elf(avr_asm!(
@@ -428,6 +479,11 @@ fn run_echo() -> Standalone {
     mcu
 }
 
+/// Firmware that answers each byte from the receive complete interrupt sends
+/// each answer after its byte has arrived.
+///
+/// DS40002061B section 20.7.3: the receive complete interrupt "will be
+/// executed as long as the RXCn Flag is set".
 #[test]
 fn an_echo_answers_each_byte() {
     let mcu = run_echo();
@@ -446,6 +502,11 @@ fn an_echo_answers_each_byte() {
     }
 }
 
+/// The transmit complete interrupt wakes a CPU asleep in idle mode.
+///
+/// DS40002061B section 20.6.3: the interrupt "will be executed when the TXCn
+/// Flag becomes set". Section 7.7.1: it takes "four clock cycles minimum",
+/// and four more to wake from sleep.
 #[test]
 fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
     // Nothing else happens after the frame: the interrupt request becoming
@@ -485,6 +546,11 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
     assert_eq!(mcu.cycles(), 358 + 4 + 4 + 3 + 2 + 2);
 }
 
+/// A frame keeps its bit clock in cycles when the clock prescaler slows the
+/// system clock in the middle of it.
+///
+/// DS40002061B section 20.3.1: the baud rate generator runs "at system clock
+/// (fosc)", so its bits take longer once the clock is divided.
 #[test]
 fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
     let mut mcu = load_elf(avr_asm!(
@@ -536,6 +602,11 @@ fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
 
 // ---- things that are not modelled ----
 
+/// Frame formats other than 8N1, and the cases the model does not cover,
+/// are faults.
+///
+/// DS40002061B section 20.4 gives the 30 frame formats the USART takes. Only
+/// 8N1, the reset value of UCSR0C, is modelled.
 #[test]
 fn unmodelled_settings_are_faults() {
     let fault = |elf| load_elf(elf).run(10_000);

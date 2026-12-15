@@ -448,6 +448,13 @@ mod tests {
         (counter.tcnt, flags)
     }
 
+    /// Without prescaling the timer counts every cycle, and overflows as it
+    /// wraps to 0.
+    ///
+    /// DS40002061B table 15-9: CS0 = 1 is clkI/O with no prescaling. Section
+    /// 15.7.1: TOV0 is set "in the same timer clock cycle as the TCNT0 becomes
+    /// zero" (figure 15-8). That reset blocks the first compare match is
+    /// Microchip's simulator core's, see the module doc.
     #[test]
     fn counts_every_cycle_without_prescaling() {
         let mut timer = running(1);
@@ -463,6 +470,12 @@ mod tests {
         assert_eq!(timer.raised_at, [256, 257, 257]);
     }
 
+    /// The prescaler runs from reset, so the timer counts at multiples of its
+    /// division, whenever it was started.
+    ///
+    /// DS40002061B section 17.2: the prescaler "is free running", and the first
+    /// count comes "from 1 to N+1 system clock cycles" after the timer is
+    /// enabled. Table 15-9 gives the divisions.
     #[test]
     fn prescaler_counts_at_multiples_of_the_division_since_reset() {
         // Enabled at cycle 1000 with clk/64: the first count is at 1024, not
@@ -480,6 +493,9 @@ mod tests {
         }
     }
 
+    /// A timer with no clock source keeps its count until it is started again.
+    ///
+    /// DS40002061B section 15.4: with CS02:0 = 0 "the timer is stopped".
     #[test]
     fn a_stopped_timer_keeps_its_count() {
         let mut timer = running(1);
@@ -489,6 +505,12 @@ mod tests {
         assert_eq!(timer.read(TCNT0, 6005), 105);
     }
 
+    /// In CTC mode the count after a match with OCR0A clears the counter and
+    /// raises OCF0A, so the counter never overflows.
+    ///
+    /// DS40002061B section 15.7.2: "the counter is cleared to zero when the
+    /// counter value (TCNT0) matches the OCR0A". Figure 15-11 has the flag set at
+    /// the count that clears it.
     #[test]
     fn ctc_mode_clears_on_compare_and_never_overflows() {
         let mut timer = Timer0::new();
@@ -506,6 +528,13 @@ mod tests {
         assert_eq!(timer.raised_at[1], 10);
     }
 
+    /// A write to TCNT0 blocks a compare match at the next count, and in CTC
+    /// mode the counter then runs on to 0xFF.
+    ///
+    /// DS40002061B section 15.5.2: a write blocks "any compare match that occur
+    /// in the next timer clock cycle". Section 15.7.2: a counter that misses the
+    /// match has "to count to its maximum value (0xFF) and wrap around starting
+    /// at 0x00".
     #[test]
     fn writing_the_counter_blocks_the_next_compare_match() {
         let mut timer = Timer0::new();
@@ -527,6 +556,12 @@ mod tests {
         assert_eq!(timer.read(TIFR0, 5 + 247 + 10), TOV | OCFB | OCFA);
     }
 
+    /// A flag clears when a one is written to it, or when its vector is taken.
+    ///
+    /// DS40002061B section 15.9.7: each flag "is cleared by hardware when
+    /// executing the corresponding interrupt handling vector. Alternatively, ...
+    /// by writing a logic one to the flag." Section 8.5: SBI and CBI "will only
+    /// operate on the specified bit".
     #[test]
     fn flags_clear_by_writing_one_and_by_acknowledge() {
         let mut timer = running(1);
@@ -541,6 +576,12 @@ mod tests {
         assert_eq!(timer.read(TIFR0, 300), 0);
     }
 
+    /// A flag requests its interrupt from the cycle after the one that raises
+    /// it.
+    ///
+    /// That cycle is the first of the response's "four clock cycles minimum"
+    /// (DS40002061B section 7.7.1). Microchip's simulator core agrees, see
+    /// `UNSEEN` in `mega.rs`.
     #[test]
     fn interrupts_become_visible_one_cycle_after_the_flag() {
         let mut timer = running(1);
@@ -561,6 +602,8 @@ mod tests {
         assert_eq!(timer.next_wake(257), Some(513));
     }
 
+    /// The timer says when it next requests an interrupt: never while stopped,
+    /// or when no request can come.
     #[test]
     fn next_wake_covers_compare_interrupts_and_stopped_timers() {
         let mut timer = Timer0::new();
@@ -583,6 +626,7 @@ mod tests {
         assert_eq!(timer.next_wake(0), None);
     }
 
+    /// Counting many ticks at once gives what counting them one by one does.
     #[test]
     fn skipping_ahead_matches_counting_tick_by_tick() {
         let mut seed = 0x2545_F491_4F6C_DD1Du64;
@@ -641,6 +685,10 @@ mod tests {
         assert_eq!(wake_after(TCCR0B, 0), None, "stopped");
     }
 
+    /// Selecting a mode or clock the model does not have is a fault.
+    ///
+    /// The PWM modes, the output-compare pins and the external clock on T0
+    /// (DS40002061B tables 15-2, 15-8 and 15-9) are not modelled.
     #[test]
     fn unmodelled_configurations_are_faults() {
         let mut timer = Timer0::new();

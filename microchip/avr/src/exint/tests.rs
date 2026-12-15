@@ -29,9 +29,12 @@ fn first_with(mcu: &Standalone, bits: u8) -> Option<usize> {
     mcu.cpu.r[..16].iter().position(|&value| value & bits != 0)
 }
 
-/// Figure 13-1 of section 13.1: a pin change raises PCIFx two edges after
-/// the synchroniser has the new level. INTFn comes one edge earlier, as in
-/// Microchip's core, which the datasheet does not give.
+/// INTF0 is set one edge after the synchroniser has a new level, and PCIF2
+/// two edges after.
+///
+/// DS40002061B section 13.1, figure 13-1, has PCIFx set two edges after the
+/// synchroniser. INTFn comes one edge earlier in Microchip's simulator core.
+/// The datasheet does not give it.
 #[test]
 fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
     let mut seen = Vec::new();
@@ -101,7 +104,9 @@ fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
     assert_eq!(seen, [Some(3), Some(4), Some(5)], "PIND, then EIFR, then PCIFR");
 }
 
-/// Table 13-2: which edges each sense mode reacts to.
+/// Each sense mode sets INTF0 on its own edges.
+///
+/// DS40002061B section 13.2.1, table 13-2.
 #[test]
 fn each_sense_mode_sets_intf0_on_its_edges() {
     let modes = [
@@ -195,9 +200,12 @@ fn each_sense_mode_sets_intf0_on_its_edges() {
     }
 }
 
-/// Section 13.2.5: a change on a pin that PCMSKx enables raises PCIFx, a
-/// change on another does not. In Microchip's core the flag does not need
-/// PCICR, only the interrupt does.
+/// A change on a pin that PCMSKx enables sets PCIFx, and a change on another
+/// pin does not.
+///
+/// DS40002061B section 13.2.5: PCIFx is set when "a logic change on any
+/// PCINT ... pin triggers an interrupt request". In Microchip's simulator
+/// core the flag does not need PCICR, only the interrupt does.
 #[test]
 fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
     let mut mcu = load_elf(avr_asm!(
@@ -228,8 +236,12 @@ fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x00, 0x01));
 }
 
-/// Section 13: "the interrupt will trigger as long as the pin is held low".
-/// INTF0 reads as 0 in low-level mode (section 13.2.3).
+/// A low level on INT0 requests the interrupt while it lasts, and INTF0
+/// reads as zero.
+///
+/// DS40002061B section 13: "the interrupt will trigger as long as the pin is
+/// held low". Section 13.2.3: INTF0 "is always cleared when INT0 is
+/// configured as a level interrupt".
 #[test]
 fn a_low_level_requests_the_interrupt_while_it_lasts() {
     let mut mcu = load_elf(avr_asm!(
@@ -266,8 +278,11 @@ fn a_low_level_requests_the_interrupt_while_it_lasts() {
     assert_eq!(mcu.cpu.r[21], 0);
 }
 
-/// Section 13.2.3: a flag is cleared by writing 1 to it. SBI on EIFR
-/// writes only that bit, so the other flag stays.
+/// SBI on EIFR clears its own flag and leaves the other.
+///
+/// DS40002061B section 13.2.3: a flag "can be cleared by writing a logical
+/// one to it". Section 8.5: SBI and CBI "will only operate on the specified
+/// bit".
 #[test]
 fn sbi_clears_only_its_own_flag() {
     let mut mcu = load_elf(avr_asm!(
@@ -294,10 +309,11 @@ fn sbi_clears_only_its_own_flag() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x03, 0x02));
 }
 
-/// In Microchip's core INTFn shows a record of rises and falls that every
-/// mode keeps, as the mode selects. A change of mode can show an edge from
-/// before it, and writing 1 to INTF0 clears the record whether it shows or
-/// not.
+/// A change of sense mode can show in INTF0 an edge from before it.
+///
+/// DS40002061B does not say. In Microchip's simulator core INTFn shows a
+/// record of rises and falls that every mode keeps, as the mode selects.
+/// Writing a one to INTF0 clears the record whether it shows or not.
 #[test]
 fn a_change_of_sense_mode_shows_an_earlier_edge() {
     let mut mcu = load_elf(avr_asm!(
@@ -341,8 +357,12 @@ fn a_change_of_sense_mode_shows_an_earlier_edge() {
     assert_eq!(mcu.cpu.r[20..25], [1, 0, 1, 0, 0]);
 }
 
-/// Section 13.2.4 and 13.2.5: PCI2 wakes the CPU from idle sleep, and
-/// entering the handler clears PCIF2.
+/// A pin change wakes the CPU from idle sleep, and entering the handler
+/// clears PCIF2.
+///
+/// DS40002061B section 10.1, table 10-1: a pin change is a wake-up source in
+/// idle mode. Section 13.2.5: PCIF2 "is cleared when the interrupt routine
+/// is executed".
 #[test]
 fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
     let elf = avr_asm!(
@@ -382,9 +402,10 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0));
 }
 
-/// Section 13: "the interrupts will trigger even if the INT0 and INT1 or
-/// PCINT23...0 pins are configured as outputs", a way to make a software
-/// interrupt.
+/// The chip can interrupt itself by driving an output pin.
+///
+/// DS40002061B section 13: "the interrupts will trigger even if the INT0 and
+/// INT1 or PCINT23...0 pins are configured as outputs".
 #[test]
 fn the_chip_can_interrupt_itself_through_an_output_pin() {
     let mut mcu = load_elf(avr_asm!(
@@ -419,10 +440,13 @@ fn the_chip_can_interrupt_itself_through_an_output_pin() {
     assert_eq!(mcu.cpu.r[20], 2);
 }
 
-/// Sections 13.2.1: "pulses that last longer than one clock period will
-/// generate an interrupt. Shorter pulses are not ensured to". The model
-/// sees a pin as the synchroniser samples it, half a clock period before
-/// each edge, so a shorter pulse that falls between two samples is lost.
+/// A pulse shorter than a clock period that falls between two samples is
+/// missed.
+///
+/// DS40002061B section 13.2.1: "pulses that last longer than one clock
+/// period will generate an interrupt. Shorter pulses are not ensured to".
+/// The model sees a pin as the synchroniser samples it, half a clock period
+/// before each edge.
 #[test]
 fn a_pulse_between_two_samples_is_missed() {
     let program = avr_asm!(
@@ -455,7 +479,9 @@ fn a_pulse_between_two_samples_is_missed() {
     }
 }
 
-/// A floating pin whose interrupt is enabled reads as noise on hardware.
+/// A floating pin whose interrupt is enabled is a finding.
+///
+/// It reads as noise on hardware.
 #[test]
 fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
     let mut mcu = load_elf(avr_asm!(
@@ -483,9 +509,11 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
     );
 }
 
+/// An edge from before its interrupt is enabled is served once it is.
+///
 /// The flags do not need their interrupt to be enabled, as in Microchip's
-/// core. So an edge from before the interrupt is enabled is served once
-/// it is: the pin is not watched until then, and its edge is not lost.
+/// simulator core. The pin is not watched until then, and its edge is not
+/// lost.
 #[test]
 fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
     let programs = [
@@ -564,9 +592,10 @@ fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
     }
 }
 
-/// Only a pin whose interrupt is enabled can change a request, so only
-/// those are watched: INTn with its bit in EIMSK, and a pin with its bit
-/// in PCMSKx once PCICR enables the group.
+/// Only the pins whose interrupt is enabled are watched.
+///
+/// Only those can change a request: INTn with its bit in EIMSK, and a pin
+/// with its bit in PCMSKx once PCICR enables the group.
 #[test]
 fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     let mut nets = Nets::new();

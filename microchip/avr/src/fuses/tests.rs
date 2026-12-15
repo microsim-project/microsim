@@ -141,15 +141,19 @@ fn the_low_frequency_crystal_oscillator_takes_a_watch_crystal() {
     assert!(low_frequency(0b0101, 1_000_000).is_err());
 }
 
-/// The board's clocks are only used if the fuses select them: a crystal on
-/// a shipped chip leaves it on the internal RC oscillator.
+/// A crystal on the board is used only if the fuses select it.
+///
+/// DS40002061B table 9-1: CKSEL selects the clock source. A shipped chip
+/// runs on the internal RC oscillator (section 9.2.1).
 #[test]
 fn a_crystal_the_fuses_do_not_select_is_not_used() {
     assert_eq!(clock(shipped().crystal(16_000_000)), Ok(1_000_000));
     assert_eq!(clock(crystal(16_000_000)), Ok(16_000_000));
 }
 
-/// Fuses whose effect is not modelled are refused when programmed.
+/// A programmed fuse whose effect is not modelled is refused.
+///
+/// CKOUT, DWEN and WDTON are in DS40002061B tables 28-8 and 28-9.
 #[test]
 fn programmed_fuses_that_are_not_modelled_are_refused() {
     for (name, what) in [
@@ -162,8 +166,12 @@ fn programmed_fuses_that_are_not_modelled_are_refused() {
     }
 }
 
-/// SPIEN, EESAVE and BODLEVEL change nothing the chip does while it runs
-/// here: they concern a programmer and the supply.
+/// SPIEN, EESAVE and BODLEVEL are taken as they are, as they change nothing
+/// the chip does while it runs here.
+///
+/// DS40002061B tables 28-6 and 28-8: SPIEN enables serial programming,
+/// EESAVE keeps the EEPROM through a chip erase, and BODLEVEL sets the
+/// brown-out level, which concerns the supply.
 #[test]
 fn fuses_for_a_programmer_or_the_supply_are_taken_as_they_are() {
     let config = shipped().unprogram("SPIEN").program("EESAVE").fuse("BODLEVEL", 0b100);
@@ -368,7 +376,11 @@ fn bootrst_programmed_starts_the_atmega168p_at_the_boot_reset_address() {
     }
 }
 
-/// The boot loader runs, not the application, and starts again at a reset.
+/// With BOOTRST programmed, the boot loader runs after every reset, not the
+/// application.
+///
+/// DS40002061B section 12.4, table 12-7: with BOOTRST programmed the reset
+/// address is the boot reset address.
 #[test]
 fn a_chip_with_bootrst_programmed_runs_the_boot_loader_after_every_reset() {
     let mut mcu = Standalone::new(shipped().program("BOOTRST").fuse("BOOTSZ", 0b11)).unwrap();

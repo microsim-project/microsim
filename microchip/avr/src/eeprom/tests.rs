@@ -11,9 +11,12 @@ use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
-/// Section 8.6.3: "The EEPROM read access takes one instruction, and the
-/// requested data is available immediately. When the EEPROM is read, the
-/// CPU is halted for four cycles before the next instruction is executed."
+/// A read fills EEDR at once and halts the CPU for four cycles.
+///
+/// DS40002061B section 8.6.3: "The EEPROM read access takes one instruction,
+/// and the requested data is available immediately. When the EEPROM is read,
+/// the CPU is halted for four cycles before the next instruction is
+/// executed."
 #[test]
 fn a_read_fills_eedr_at_once_and_halts_the_cpu_for_four_cycles() {
     let mut mcu = load_elf(avr_asm!(
@@ -48,7 +51,10 @@ fn a_read_fills_eedr_at_once_and_halts_the_cpu_for_four_cycles() {
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x5A, 0x5A));
 }
 
-/// Erased EEPROM holds 0xFF, as in Microchip's core.
+/// Erased EEPROM reads as 0xFF.
+///
+/// DS40002061B does not say what an erased EEPROM holds. Microchip's
+/// simulator core has 0xFF.
 #[test]
 fn erased_eeprom_reads_as_all_ones() {
     let mut mcu = load_elf(avr_asm!(
@@ -67,9 +73,11 @@ fn erased_eeprom_reads_as_all_ones() {
     assert_eq!(mcu.cpu.r[2], 0xFF);
 }
 
-/// Section 8.6.1: EEAR has the bits that address the EEPROM, 1 KiB on the
-/// ATmega328P. On the ATmega168P, with 512 bytes, Microchip's core keeps
-/// EEAR8 and drops EEAR9.
+/// EEAR keeps the bits that address the EEPROM.
+///
+/// DS40002061B section 8.6.1: EEAR addresses 1 KiB on the ATmega328P. On the
+/// ATmega168P, with 512 bytes, Microchip's simulator core keeps EEAR8 and
+/// drops EEAR9.
 #[test]
 fn eear_keeps_the_bits_that_address_the_eeprom() {
     let program = avr_asm!(
@@ -93,9 +101,11 @@ fn eear_keeps_the_bits_that_address_the_eeprom() {
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x01, 0xFF));
 }
 
-/// Section 8.6.3: EEPM and EERIE read back. EERE is a strobe, and setting
-/// EEPE without EEMPE "will have no effect". Microchip's core reads EERE
-/// and EEPE as zero after either.
+/// EECR keeps EEPM and EERIE. EERE and EEPE read as zero.
+///
+/// DS40002061B section 8.6.3: EERE is a strobe, and setting EEPE without
+/// EEMPE "will have no effect". Microchip's simulator core reads EERE and
+/// EEPE as zero after either.
 #[test]
 fn eecr_keeps_the_mode_and_the_interrupt_enable_only() {
     let mut mcu = load_elf(avr_asm!(
@@ -118,8 +128,9 @@ fn eecr_keeps_the_mode_and_the_interrupt_enable_only() {
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x30, 0x00));
 }
 
-/// Section 8.6.2: EEDR holds what software writes until a read replaces
-/// it.
+/// EEDR holds what software writes until a read replaces it.
+///
+/// DS40002061B section 8.6.2.
 #[test]
 fn a_read_replaces_what_was_written_to_eedr() {
     let mut mcu = load_elf(avr_asm!(
@@ -142,9 +153,11 @@ fn a_read_replaces_what_was_written_to_eedr() {
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x07, 0x42));
 }
 
-/// Section 8.6.1: "The initial value of EEAR is undefined. A proper value
-/// must be written before the EEPROM may be accessed." Microchip's core
-/// starts it at 0. Here a read before then stops.
+/// A read before EEAR is written stops the run.
+///
+/// DS40002061B section 8.6.1: "The initial value of EEAR is undefined. A
+/// proper value must be written before the EEPROM may be accessed."
+/// Microchip's simulator core starts it at 0.
 #[test]
 fn eear_is_undefined_until_written() {
     let read = Fault::Undefined { what: "an EEPROM read before EEARL and EEARH were written" };
@@ -195,7 +208,9 @@ fn eear_is_undefined_until_written() {
     );
 }
 
-/// Writes are not modelled yet. Section 8.6.3: a write starts with EEMPE.
+/// A write to the EEPROM is a fault, as writes are not modelled.
+///
+/// DS40002061B section 8.6.3: a write starts with EEMPE.
 #[test]
 fn a_write_faults() {
     let mut mcu = load_elf(avr_asm!(
@@ -215,9 +230,12 @@ fn a_write_faults() {
     assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "writing the EEPROM" }));
 }
 
-/// Section 8.6.3: "The EEPROM Ready interrupt generates a constant
-/// interrupt when EEPE is cleared." With no write in progress, the handler
-/// runs again after every instruction outside it, as in Microchip's core.
+/// The EEPROM ready interrupt is requested for as long as it is enabled and
+/// no write is in progress.
+///
+/// DS40002061B section 8.6.3: "The EEPROM Ready interrupt generates a
+/// constant interrupt when EEPE is cleared." The handler runs again after
+/// every instruction outside it, as in Microchip's simulator core.
 #[test]
 fn the_ready_interrupt_is_requested_while_it_is_enabled() {
     let mut mcu = load_elf(avr_asm!(
@@ -246,8 +264,10 @@ fn the_ready_interrupt_is_requested_while_it_is_enabled() {
     assert_eq!(mcu.cpu.r[20], 7);
 }
 
-/// avr-gcc links the `.eeprom` section at 0x810000, and the contents go
-/// into the EEPROM. The rest of it keeps what it had.
+/// Firmware's `.eeprom` section goes into the EEPROM, and the rest of the
+/// EEPROM keeps what it had.
+///
+/// avr-gcc links the section at 0x810000.
 #[test]
 fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
     let elf = avr_asm!(
@@ -267,9 +287,11 @@ fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
     assert_eq!(mcu.load(&[past]), Err(LoadError::OutOfRange { addr: 0x81_03FF, len: 2 }));
 }
 
-/// DS40002061B section 11.1: a reset sets the I/O registers to their
-/// initial values, which leaves EEAR undefined again (section 8.6.1). The
-/// EEPROM keeps what it holds: it is non-volatile.
+/// A reset keeps the EEPROM's contents and leaves EEAR undefined again.
+///
+/// DS40002061B section 11.1: "During reset, all I/O Registers are set to
+/// their initial values", and EEAR's is undefined (section 8.6.1). The
+/// EEPROM is non-volatile.
 #[test]
 fn a_reset_keeps_the_contents_and_leaves_eear_undefined() {
     let mut mcu = load_elf(avr_asm!(

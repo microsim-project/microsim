@@ -158,11 +158,14 @@ fn a_shipped_chip_stays_in_reset_for_65_ms_after_reset_rises() {
     assert_eq!(since(&mcu, pb5, us(10)), [(us(20), Level::Floating), low, high]);
 }
 
-/// A low level during the start-up time holds the chip in reset again, and
-/// the start-up time starts over when it rises.
+/// A low level on RESET during the start-up time holds the chip in reset
+/// again, and the start-up time starts over when it rises.
+///
+/// DS40002061B section 11.4: when RESET rises, "the delay counter starts the
+/// MCU after the Time-out period – tTOUT – has expired" (figure 11-4).
 #[test]
 fn reset_low_again_during_the_start_up_time_starts_it_over() {
-    // 14 CK and 4.1 ms, table 9-12.
+    // 14 CK and 4.1 ms, DS40002061B table 9-12.
     let config = Config::new(atmega328p::device()).fuse("SUT", 0b01).start_up(StartUp::Skip);
     let (mut mcu, pb5, button, start) = chip(config);
     press(&mut mcu, button, us(20), us(40));
@@ -194,11 +197,15 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
 }
 
-/// A pulse that comes and goes between two cycles of the chip still resets
-/// it, once, and is a finding once.
+/// A pulse that comes and goes between two cycles of the chip resets it
+/// once, and is a finding once.
+///
+/// DS40002061B section 11.4: pulses longer than tRST "will generate a reset,
+/// even if the clock is not running". This one is shorter than tRST, so it
+/// is a finding as well.
 #[test]
 fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
-    // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: table 9-12.
+    // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: DS40002061B table 9-12.
     let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).start_up(StartUp::Skip);
     let (mut mcu, pb5, button, start) = chip(config);
     mcu.sim.allow(FindingKind::PulseDuration);
@@ -226,8 +233,9 @@ fn a_later_reset_is_not_taken_for_one_of_the_reset_pin() {
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
 }
 
-/// A RESET pin driven to a level nobody knows may or may not reset the
-/// chip.
+/// A RESET pin at a level nobody knows is a finding.
+///
+/// It may or may not reset the chip.
 #[test]
 fn reset_at_a_level_nobody_knows_is_a_finding() {
     let (mut mcu, _, button, _) = chip(quick());
@@ -241,10 +249,12 @@ fn reset_at_a_level_nobody_knows_is_a_finding() {
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 }
 
-/// A pulse long enough to reset the chip, and with its start-up time over,
-/// between two slow cycles of the chip, still resets it for a cycle: here
-/// the prescaler divides 16 MHz by 256, so a cycle is 16 µs, and the pulse
-/// and the 875 ns after it fit in one.
+/// A pulse between two slow cycles of the chip still resets it for a cycle.
+///
+/// DS40002061B section 11.4: pulses longer than tRST "will generate a reset,
+/// even if the clock is not running". Here the prescaler divides 16 MHz by
+/// 256, so a cycle is 16 µs, and the pulse and the 875 ns after it fit in
+/// one.
 #[test]
 fn a_pulse_between_two_slow_cycles_resets_the_chip() {
     let program = avr_asm!(

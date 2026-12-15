@@ -17,15 +17,18 @@ fn write_mcusr(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
     mcu.write(u32::from(MCUSR), Size::Byte, value)
 }
 
-/// A chip starts with a power-on reset: PORF "is set if a Power-on Reset
-/// occurs".
+/// A chip starts with a power-on reset, so PORF is set.
+///
+/// DS40002061B section 11.9.1: PORF "is set if a Power-on Reset occurs".
 #[test]
 fn a_chip_starts_with_porf_set() {
     assert_eq!(mcusr(&mut chip()), 0b0001);
 }
 
-/// EXTRF "is set if an External Reset occurs". The other flags stay: PORF
-/// "is reset only by writing a logic zero to the flag".
+/// An external reset sets EXTRF and keeps the other flags.
+///
+/// DS40002061B section 11.9.1: EXTRF "is set if an External Reset occurs",
+/// and PORF "is reset only by writing a logic zero to the flag".
 #[test]
 fn an_external_reset_sets_extrf_and_keeps_the_other_flags() {
     let mut mcu = chip();
@@ -36,7 +39,10 @@ fn an_external_reset_sets_extrf_and_keeps_the_other_flags() {
     assert_eq!(mcusr(&mut mcu), 0b0010);
 }
 
-/// EXTRF, BORF and WDRF are each "reset by a Power-on Reset", and PORF set.
+/// A power-on reset sets PORF and clears the other flags.
+///
+/// DS40002061B section 11.9.1: EXTRF, BORF and WDRF are each "reset by a
+/// Power-on Reset".
 #[test]
 fn a_power_on_reset_sets_porf_and_clears_the_other_flags() {
     let mut mcu = chip();
@@ -46,9 +52,11 @@ fn a_power_on_reset_sets_porf_and_clears_the_other_flags() {
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }
 
-/// Each flag is cleared by writing a zero to it. Writing a one to a flag
-/// that is set keeps it, as clearing one flag by reading, changing and
-/// writing MCUSR does.
+/// A flag is cleared by writing a zero to it, and kept by writing a one.
+///
+/// DS40002061B section 11.9.1: each flag is reset "by writing a logic zero
+/// to the flag". Writing a one to a flag that is set keeps it, as clearing
+/// one flag by reading, changing and writing MCUSR does.
 #[test]
 fn a_flag_is_cleared_by_writing_a_zero() {
     let mut mcu = chip();
@@ -59,8 +67,10 @@ fn a_flag_is_cleared_by_writing_a_zero() {
     assert_eq!(mcusr(&mut mcu), 0);
 }
 
-/// The datasheet says how a flag is cleared, not what writing a one to a
-/// clear flag does.
+/// Writing a one to a clear flag is undefined.
+///
+/// DS40002061B section 11.9.1 says how a flag is cleared, not what writing a
+/// one to a clear flag does.
 #[test]
 fn writing_a_one_to_a_clear_flag_is_undefined() {
     let mut mcu = chip();
@@ -69,7 +79,9 @@ fn writing_a_one_to_a_clear_flag_is_undefined() {
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }
 
-/// "Bit 7:4: Reserved ... will always read as zero."
+/// The reserved bits read as zero, whatever is written to them.
+///
+/// DS40002061B section 11.9.1: bits 7:4 "will always read as zero".
 #[test]
 fn the_reserved_bits_read_as_zero() {
     let mut mcu = chip();
