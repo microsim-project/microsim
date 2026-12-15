@@ -1,7 +1,7 @@
 //! Draft Microsim chip descriptions from a vendor's SVD.
 //!
 //! ```sh
-//! svd2chipdesc SVD SOURCE DIRECTORY
+//! svd2chipdesc [--reset-mask MASK] SVD SOURCE DIRECTORY
 //! ```
 //!
 //! Reads the SVD, and writes the family, kind and chip files into the
@@ -9,17 +9,35 @@
 //! STM32C031.svd, pack 1.2.0". An existing file is never overwritten, so that
 //! a draft cannot replace checked work. What the reader of the draft should
 //! know goes to standard error.
+//!
+//! `--reset-mask` gives the reset mask of the registers for which the SVD
+//! has none at any level, as in Raspberry Pi's files. Without it such a
+//! file is refused, as the specification asks for the mask.
 
 use std::path::Path;
 use std::process::ExitCode;
 
+use microsim_svd::Defaults;
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [svd, source, directory] = &args[..] else {
-        eprintln!("usage: svd2chipdesc SVD SOURCE DIRECTORY");
-        return ExitCode::FAILURE;
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let usage = || {
+        eprintln!("usage: svd2chipdesc [--reset-mask MASK] SVD SOURCE DIRECTORY");
+        ExitCode::FAILURE
     };
-    match run(Path::new(svd), source, Path::new(directory)) {
+    let mut defaults = Defaults::default();
+    if args.first().is_some_and(|arg| arg == "--reset-mask") {
+        let mask = args.get(1).and_then(|mask| mask.strip_prefix("0x"));
+        let Some(mask) = mask.and_then(|mask| u32::from_str_radix(mask, 16).ok()) else {
+            return usage();
+        };
+        defaults.reset_mask = Some(mask);
+        args.drain(..2);
+    }
+    let [svd, source, directory] = &args[..] else {
+        return usage();
+    };
+    match run(Path::new(svd), defaults, source, Path::new(directory)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("svd2chipdesc: {error}");
@@ -28,9 +46,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(svd: &Path, source: &str, directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn run(
+    svd: &Path,
+    defaults: Defaults,
+    source: &str,
+    directory: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     let xml = std::fs::read_to_string(svd).map_err(|e| format!("{}: {e}", svd.display()))?;
-    let device = microsim_svd::parse(&xml).map_err(|e| format!("{}: {e}", svd.display()))?;
+    let device =
+        microsim_svd::parse_with(&xml, defaults).map_err(|e| format!("{}: {e}", svd.display()))?;
     let draft = svd2chipdesc::draft(&device, source)?;
     for (name, _) in &draft.files {
         let path = directory.join(name);

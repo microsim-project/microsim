@@ -12,7 +12,9 @@
 //! - A register's size, reset value and reset mask come from the register,
 //!   else its peripheral, else the device. "Elements not defined on a more
 //!   general level, must be defined at `<register>` level at the latest." A
-//!   value missing at every level is an error.
+//!   value missing at every level is an error. Some vendors' files leave
+//!   the reset mask out all the same, and [`parse_with`] reads those with a
+//!   mask the caller gives.
 //! - A peripheral with `derivedFrom` takes from its source every element it
 //!   does not give itself, except its interrupts. The specification does not
 //!   say whether interrupts are inherited. They are not, because a derived
@@ -203,8 +205,23 @@ impl Peripheral {
     }
 }
 
+/// What to read a file with that leaves a register property out at every
+/// level, which the specification does not allow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Defaults {
+    /// The reset mask of a register that has none, such as `0xFFFF_FFFF`
+    /// where the vendor's documents give every bit a reset value.
+    pub reset_mask: Option<u32>,
+}
+
 /// Read an SVD file.
 pub fn parse(xml: &str) -> Result<Device, Error> {
+    parse_with(xml, Defaults::default())
+}
+
+/// Read an SVD file that leaves out what `defaults` gives. What the file
+/// gives itself, at any level, counts first.
+pub fn parse_with(xml: &str, defaults: Defaults) -> Result<Device, Error> {
     let document = Document::parse(xml).map_err(|error| Error::Xml(error.to_string()))?;
     let cx = Cx { document: &document };
     let device = document.root_element();
@@ -212,7 +229,8 @@ pub fn parse(xml: &str) -> Result<Device, Error> {
         return Err(Error::Missing { what: "<device>".into(), line: cx.line(device) });
     }
 
-    let defaults = cx.properties(device, Properties::default())?;
+    let above = Properties { reset_mask: defaults.reset_mask, ..Properties::default() };
+    let defaults = cx.properties(device, above)?;
     let nodes: Vec<_> = match cx.optional_child(device, "peripherals") {
         Some(peripherals) => elements(peripherals, "peripheral").collect(),
         None => Vec::new(),

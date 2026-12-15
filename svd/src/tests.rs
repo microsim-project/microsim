@@ -228,6 +228,20 @@ fn a_register_property_missing_at_every_level_is_an_error() {
     );
 }
 
+/// Raspberry Pi's rp2040.svd, version 0.1, has no `<resetMask>` anywhere.
+/// A mask given by the caller stands in where the file gives none, and
+/// nowhere else.
+#[test]
+fn a_reset_mask_the_file_leaves_out_can_be_given() {
+    let xml =
+        with(SAMPLE, "  <resetMask>0xFFFFFFFF</resetMask>\n  <peripherals>", "  <peripherals>");
+    let device = parse_with(&xml, Defaults { reset_mask: Some(0x0000_FFFF) }).unwrap();
+    let moder = device.peripheral("GPIOA").unwrap().register("GPIOA_MODER").unwrap();
+    assert_eq!(moder.reset_mask, 0x0000_FFFF);
+    let given = parse_with(SAMPLE, Defaults { reset_mask: Some(0) }).unwrap();
+    assert_eq!(given, sample(), "the file's own masks count first");
+}
+
 #[test]
 fn alternate_registers_and_groups_are_kept() {
     let device = sample();
