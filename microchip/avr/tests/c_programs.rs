@@ -5,7 +5,7 @@
 //! firmware with `tests/firmware/build.sh`, the expected results with
 //! `firmware/build.sh` in the repository root.
 
-use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
+use microsim_avr::atmega328p::{Config, Standalone, StartUp, Stop, device};
 use microsim_loader::{EM_AVR, parse_elf};
 
 /// Address of the result buffer in `arith.c`.
@@ -167,5 +167,5 @@ fn crystal_16mhz() -> Config {
         .crystal(16_000_000)
         .fuse("CKSEL", 0b0111)
         .unprogram("CKDIV8")
-        .skip_start_up()
+        .start_up(StartUp::Skip)
 }

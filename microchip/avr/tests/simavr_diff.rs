@@ -10,7 +10,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use microsim_avr::atmega328p::{Config, Standalone, device};
+use microsim_avr::atmega328p::{Config, Standalone, StartUp, device};
 use microsim_loader::{EM_AVR, parse_elf};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -284,5 +284,5 @@ fn crystal_16mhz() -> Config {
         .crystal(16_000_000)
         .fuse("CKSEL", 0b0111)
         .unprogram("CKDIV8")
-        .skip_start_up()
+        .start_up(StartUp::Skip)
 }

@@ -167,11 +167,11 @@ pub(crate) fn system_clock(
     Ok(SystemClock { source_hz, clkps })
 }
 
-/// How long a chip stays in reset after an external reset, as SUT and CKSEL
-/// select it: a number of cycles of the clock source, CK, and then the
-/// time-out tTOUT, a number of cycles of the watchdog oscillator.
+/// How long a chip stays in reset after a reset, as SUT and CKSEL select
+/// it: a number of cycles of the clock source, CK, and then the time-out
+/// tTOUT, a number of cycles of the watchdog oscillator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StartUp {
+pub(crate) struct Delay {
     /// Cycles of the clock source.
     pub ck: u64,
     /// The frequency of the clock source.
@@ -180,16 +180,23 @@ pub(crate) struct StartUp {
     pub time_out: u64,
 }
 
-impl StartUp {
-    /// The time it takes. The watchdog oscillator runs at its nominal
-    /// 128 kHz, so tTOUT is 4 ms or 64 ms, which DS40002061B table 9-14
-    /// gives. Table 9-2 gives 4.1 ms and 65 ms as typical at 5 V.
+impl Delay {
+    /// The time it takes, with tTOUT as DS40002061B table 9-2 gives it
+    /// typically at VCC = 5.0 V: 4.1 ms for 512 cycles of the watchdog
+    /// oscillator and 65 ms for 8K. Its frequency depends on VCC (section
+    /// 9.2.2), which is not modelled.
     ///
-    /// Each part is rounded down to the picosecond, as a clock's edge times
-    /// are, so that n cycles of the clock source end at its nth edge.
+    /// The cycles of the clock source are rounded down to the picosecond,
+    /// as a clock's edge times are, so that n of them end at its nth edge.
     pub fn time(&self) -> Time {
-        let ps = |cycles: u64, hz: u64| cycles * 1_000_000_000_000 / hz;
-        Time::from_ps(ps(self.ck, self.source_hz) + ps(self.time_out, RC_128K_HZ))
+        let ck = Time::from_ps(self.ck * 1_000_000_000_000 / self.source_hz);
+        let time_out = match self.time_out {
+            NO_TIME_OUT => Time::ZERO,
+            SHORT_TIME_OUT => Time::from_us(4_100),
+            LONG_TIME_OUT => Time::from_ms(65),
+            cycles => unreachable!("table 9-2 has no time-out of {cycles} cycles"),
+        };
+        ck + time_out
     }
 }
 
@@ -201,7 +208,7 @@ const LONG_TIME_OUT: u64 = 8 * 1024;
 
 /// The start-up time after a reset that `bytes` select, for a clock source
 /// of `source_hz`, or why SUT does not select one.
-pub(crate) fn start_up(device: &Device, bytes: &[u8], source_hz: u64) -> Result<StartUp, String> {
+pub(crate) fn delay(device: &Device, bytes: &[u8], source_hz: u64) -> Result<Delay, String> {
     let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
     let reserved = || Err(format!("SUT = {sut:02b} is reserved for CKSEL = {cksel:04b}"));
     let (ck, time_out) = match cksel {
@@ -238,7 +245,7 @@ pub(crate) fn start_up(device: &Device, bytes: &[u8], source_hz: u64) -> Result<
     } else {
         time_out
     };
-    Ok(StartUp { ck, source_hz, time_out })
+    Ok(Delay { ck, source_hz, time_out })
 }
 
 /// Refuse programmed fuses whose effect is not modelled.

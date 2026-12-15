@@ -5,7 +5,7 @@
 //! It sets UBRR0 = 25, so a bit is 16 * 26 = 416 CPU cycles, or exactly
 //! 26 us at 16 MHz: 38461.5 Bd, where the port on the bench uses 38400 Bd.
 
-use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
+use microsim_avr::atmega328p::{Config, Standalone, StartUp, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_devices::serial::{Frame, SerialPort};
@@ -125,5 +125,5 @@ fn crystal_16mhz() -> Config {
         .crystal(16_000_000)
         .fuse("CKSEL", 0b0111)
         .unprogram("CKDIV8")
-        .skip_start_up()
+        .start_up(StartUp::Skip)
 }

@@ -6,14 +6,18 @@ use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 use crate::asm::Asm;
 use crate::atmega328p;
 use crate::device::Device;
-use crate::mega::{Config, Standalone, Stop};
+use crate::mega::{Config, Standalone, StartUp, Stop};
 
 /// A `device` on a crystal of `hz`, with the fuses set to run from it
 /// undivided: the full swing crystal oscillator (DS40002061B table 9-5)
 /// and CKDIV8 unprogrammed. It runs its first instruction at power-on, so
 /// that tests count cycles from there.
 pub fn crystal_for(device: &'static Device, hz: u64) -> Config {
-    Config::new(device).crystal(hz).fuse("CKSEL", 0b0111).unprogram("CKDIV8").skip_start_up()
+    Config::new(device)
+        .crystal(hz)
+        .fuse("CKSEL", 0b0111)
+        .unprogram("CKDIV8")
+        .start_up(StartUp::Skip)
 }
 
 /// An ATmega328P on a crystal of `hz`, as [`crystal_for`] sets it up.

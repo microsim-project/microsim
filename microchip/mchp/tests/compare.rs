@@ -11,7 +11,7 @@ use std::path::Path;
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
-use microsim_avr::mega::{Config, Mega, Standalone};
+use microsim_avr::mega::{Config, Mega, Standalone, StartUp};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_loader::{EM_AVR, Segment, elf_symbol, parse_elf};
@@ -129,7 +129,7 @@ impl Pair {
             .crystal(16_000_000)
             .fuse("CKSEL", 0b0111)
             .unprogram("CKDIV8")
-            .skip_start_up();
+            .start_up(StartUp::Skip);
         let mut ours = Standalone::new(config).unwrap();
         let mut theirs = Model::atmega168p().unwrap();
         load(&mut ours, &mut theirs);

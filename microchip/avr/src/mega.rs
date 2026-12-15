@@ -28,6 +28,7 @@ use super::system::System;
 use super::{Bus, Cycles, Fault};
 use super::{reset, timer0, usart};
 use microsim_core::FindingKind;
+pub use microsim_core::chip::StartUp;
 use microsim_core::chip::{
     self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, Step,
 };
@@ -74,9 +75,8 @@ pub struct Config {
     /// Pins on nets of the board, by pin name. The other pins get nets of
     /// their own.
     pins: BTreeMap<String, NetId>,
-    /// Whether the chip stays in reset for its start-up time after
-    /// power-on.
-    start_up: bool,
+    /// How long the chip stays in reset after power-on.
+    start_up: StartUp,
 }
 
 impl Config {
@@ -87,16 +87,18 @@ impl Config {
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             board: fuses::Board::default(),
             pins: BTreeMap::new(),
-            start_up: true,
+            start_up: StartUp::Typical,
         }
     }
 
-    /// Run the first instruction at power-on, without waiting the start-up
-    /// time that the fuses select (DS40002061B section 11.3). Hardware
-    /// always waits. This is for tests that count cycles from power-on, and
-    /// for comparisons with simulators that start at once.
-    pub fn skip_start_up(mut self) -> Self {
-        self.start_up = false;
+    /// How long the chip stays in reset after power-on: the start-up time
+    /// that the fuses select (DS40002061B section 11.3), with its time-out
+    /// as table 9-2 gives it typically at 5 V, unless skipped. The datasheet
+    /// gives no maximum, and the time-out follows the supply voltage, which
+    /// is not modelled, so a chip is not built with [`StartUp::Maximum`] or
+    /// [`StartUp::Exactly`].
+    pub fn start_up(mut self, start_up: StartUp) -> Self {
+        self.start_up = start_up;
         self
     }
 
@@ -180,8 +182,24 @@ impl Config {
 
     /// How long the chip stays in reset after a reset, as the fuses select
     /// for a clock source of `source_hz`.
-    pub(crate) fn start_up(&self, source_hz: u64) -> Result<fuses::StartUp, String> {
-        fuses::start_up(self.device, &self.fuses, source_hz)
+    pub(crate) fn delay(&self, source_hz: u64) -> Result<fuses::Delay, String> {
+        fuses::delay(self.device, &self.fuses, source_hz)
+    }
+
+    /// Whether the chip stays in reset for its start-up time after
+    /// power-on, or why it cannot.
+    fn power_on(&self) -> Result<bool, String> {
+        match self.start_up {
+            StartUp::Skip => Ok(false),
+            StartUp::Typical => Ok(true),
+            StartUp::Maximum => {
+                Err("DS40002061B gives no maximum for the start-up time-out tTOUT".into())
+            }
+            StartUp::Exactly(_) => {
+                Err("the start-up time-out tTOUT follows the supply voltage, which is not modelled"
+                    .into())
+            }
+        }
     }
 
     /// The word address the CPU starts from after reset, as the fuses select.
@@ -703,13 +721,13 @@ impl Core for Cpu {
     fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let clock = config.system_clock().map_err(refused)?;
-        let start_up = config.start_up(clock.source_hz).map_err(refused)?;
+        let delay = config.delay(clock.source_hz).map_err(refused)?;
+        let power_on = config.power_on().map_err(refused)?;
         let reset_vector = config.reset_vector();
         let reset_pin = config
             .device
             .reset_pin
             .filter(|_| fuses::value(config.device, &config.fuses, "RSTDISBL") == 1);
-        let power_on = config.start_up;
         let Config { device, fuses, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
@@ -809,7 +827,7 @@ impl Core for Cpu {
 
         let reset_net = reset_pin.map(|pin| pin_nets[&pin.port][usize::from(pin.bit)]);
         if reset_net.is_some() || power_on {
-            peripherals.push("RESET", reset::logic(reset_net, start_up, power_on));
+            peripherals.push("RESET", reset::logic(reset_net, delay, power_on));
         }
         let pull_up = reset_net.map(|net| nets.add_driver(net));
 

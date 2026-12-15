@@ -3,7 +3,7 @@ use crate::asm::Asm;
 use crate::atmega48;
 use crate::atmega168p;
 use crate::atmega328p::{self, PART};
-use crate::mega::{Config, Standalone, Stop};
+use crate::mega::{Config, Standalone, StartUp, Stop};
 use crate::system::CLKPR;
 use crate::testing::crystal;
 use microsim_core::peripheral::{Reset, Size};
@@ -12,7 +12,7 @@ use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 /// A chip with the fuses it is shipped with, which runs its first
 /// instruction at power-on.
 fn shipped() -> Config {
-    Config::new(atmega328p::device()).skip_start_up()
+    Config::new(atmega328p::device()).start_up(StartUp::Skip)
 }
 
 fn clock(config: Config) -> Result<u64, String> {
@@ -243,7 +243,7 @@ fn a_device_needs_the_fuses_the_models_read() {
 /// select: cycles of the clock source, and of the watchdog oscillator.
 fn start_up(config: Config) -> Result<(u64, u64), String> {
     let source_hz = config.system_clock()?.source_hz;
-    config.start_up(source_hz).map(|start_up| (start_up.ck, start_up.time_out))
+    config.delay(source_hz).map(|delay| (delay.ck, delay.time_out))
 }
 
 /// The start-up times that SUT selects, from 00 to 11, for a clock source
@@ -253,8 +253,8 @@ fn start_ups(config: impl Fn() -> Config) -> Vec<Result<(u64, u64), String>> {
 }
 
 /// tTOUT, DS40002061B table 9-2, in cycles of the watchdog oscillator.
-const T_4MS: u64 = 512;
-const T_64MS: u64 = 8_192;
+const SHORT: u64 = 512;
+const LONG: u64 = 8_192;
 
 fn reserved(cksel: &str) -> Result<(u64, u64), String> {
     Err(format!("SUT = 11 is reserved for CKSEL = {cksel}"))
@@ -264,7 +264,7 @@ fn reserved(cksel: &str) -> Result<(u64, u64), String> {
 /// reset, with SUT adding 4.1 ms or 65 ms. SUT = 11 is reserved.
 #[test]
 fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator() {
-    let expected = [Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS)), reserved("0010")];
+    let expected = [Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG)), reserved("0010")];
     assert_eq!(start_ups(shipped), expected);
 }
 
@@ -272,7 +272,7 @@ fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator() {
 /// adding 4 ms or 64 ms. SUT = 11 is reserved.
 #[test]
 fn sut_selects_the_start_up_time_of_the_128_khz_oscillator() {
-    let expected = [Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS)), reserved("0011")];
+    let expected = [Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG)), reserved("0011")];
     assert_eq!(start_ups(|| shipped().fuse("CKSEL", 0b0011)), expected);
 }
 
@@ -281,7 +281,7 @@ fn sut_selects_the_start_up_time_of_the_128_khz_oscillator() {
 #[test]
 fn sut_selects_the_start_up_time_of_an_external_clock() {
     let config = || shipped().external_clock(8_000_000).fuse("CKSEL", 0b0000);
-    let expected = [Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS)), reserved("0000")];
+    let expected = [Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG)), reserved("0000")];
     assert_eq!(start_ups(config), expected);
 }
 
@@ -292,7 +292,7 @@ fn sut_selects_the_start_up_time_of_the_low_frequency_crystal_oscillator() {
     for cksel in [0b0100, 0b0101] {
         let config = || shipped().crystal(WATCH_CRYSTAL_HZ).fuse("CKSEL", cksel);
         let expected =
-            [Ok((4, 0)), Ok((4, T_4MS)), Ok((4, T_64MS)), reserved(&format!("{cksel:04b}"))];
+            [Ok((4, 0)), Ok((4, SHORT)), Ok((4, LONG)), reserved(&format!("{cksel:04b}"))];
         assert_eq!(start_ups(config), expected, "CKSEL = {cksel:04b}");
     }
 }
@@ -306,22 +306,21 @@ fn cksel0_and_sut_select_the_start_up_time_of_the_crystal_oscillators() {
     // for 8 to 16 MHz, table 9-4.
     for (cksel0, cksel1) in [(0b0110, 0b0111), (0b1110, 0b1111)] {
         let config = |cksel| move || shipped().crystal(16_000_000).fuse("CKSEL", cksel);
-        let with_0 = [Ok((14, T_4MS)), Ok((14, T_64MS)), Ok((14, 0)), Ok((14, T_4MS))];
-        let with_1 = [Ok((14, T_64MS)), Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS))];
+        let with_0 = [Ok((14, SHORT)), Ok((14, LONG)), Ok((14, 0)), Ok((14, SHORT))];
+        let with_1 = [Ok((14, LONG)), Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG))];
         assert_eq!(start_ups(config(cksel0)), with_0, "CKSEL = {cksel0:04b}");
         assert_eq!(start_ups(config(cksel1)), with_1, "CKSEL = {cksel1:04b}");
     }
 }
 
-/// The watchdog oscillator runs at its nominal 128 kHz, so tTOUT is 4 ms or
-/// 64 ms, as DS40002061B table 9-14 gives them. Table 9-2 gives 4.1 ms and
-/// 65 ms as typical at 5 V.
+/// DS40002061B table 9-2: 512 cycles of the watchdog oscillator take 4.1 ms
+/// typically at VCC = 5.0 V, and 8K take 65 ms.
 #[test]
-fn the_start_up_time_counts_the_clock_source_and_the_watchdog_oscillator() {
-    let start_up = |ck, time_out| StartUp { ck, source_hz: 8_000_000, time_out }.time();
-    assert_eq!(start_up(14, 0), Time::from_ns(1_750));
-    assert_eq!(start_up(14, T_4MS), Time::from_ns(4_001_750));
-    assert_eq!(start_up(14, T_64MS), Time::from_ns(64_001_750));
+fn the_start_up_time_counts_the_clock_source_and_the_typical_time_out() {
+    let delay = |ck, time_out| Delay { ck, source_hz: 8_000_000, time_out }.time();
+    assert_eq!(delay(14, 0), Time::from_ns(1_750));
+    assert_eq!(delay(14, SHORT), Time::from_ns(4_101_750));
+    assert_eq!(delay(14, LONG), Time::from_ns(65_001_750));
 }
 
 #[test]
@@ -363,7 +362,7 @@ fn bootrst_programmed_starts_the_atmega328p_at_the_boot_reset_address() {
 /// extended fuse byte.
 #[test]
 fn bootrst_programmed_starts_the_atmega168p_at_the_boot_reset_address() {
-    let shipped = || Config::new(atmega168p::device()).skip_start_up();
+    let shipped = || Config::new(atmega168p::device()).start_up(StartUp::Skip);
     for (bootsz, address) in [(0b11, 0x1F80), (0b10, 0x1F00), (0b01, 0x1E00), (0b00, 0x1C00)] {
         assert_eq!(start(shipped().program("BOOTRST").fuse("BOOTSZ", bootsz)), address);
     }
