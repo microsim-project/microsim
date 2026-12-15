@@ -13,6 +13,7 @@ const CPUID: u32 = 0x000;
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[Modelled { name: "CPUID", offset: CPUID, reset: None }];
 
+#[derive(Default)]
 pub(crate) struct Sio;
 
 impl Block for Sio {

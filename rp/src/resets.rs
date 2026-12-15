@@ -68,6 +68,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "RESET_DONE", offset: RESET_DONE, reset: Some(0) },
 ];
 
+#[derive(Default)]
 pub(crate) struct Resets;
 
 impl Block for Resets {

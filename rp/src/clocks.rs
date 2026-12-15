@@ -24,6 +24,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "WAKE_EN1", offset: WAKE_EN1, reset: Some(WAKE_EN1_CLOCKS) },
 ];
 
+#[derive(Default)]
 pub(crate) struct Clocks;
 
 impl Block for Clocks {

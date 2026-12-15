@@ -91,10 +91,12 @@ base = 0x4001_8000
 size = 0x1000
 interrupts = { IO_IRQ_QSPI = 14 }
 
+# Section 2.2.2 gives PADS_BANK0_BASE, and section 2.1.2 the 4 kB.
 [peripheral.PADS_BANK0]
 kind = "pads_bank0"
 base = 0x4001_C000
 size = 0x1000
+checked = true
 
 [peripheral.PADS_QSPI]
 kind = "pads_qspi"
@@ -175,10 +177,12 @@ base = 0x4005_4000
 size = 0x1000
 interrupts = { IRQ_0 = 0, IRQ_1 = 1, IRQ_2 = 2, IRQ_3 = 3 }
 
+# Section 2.2.2 gives WATCHDOG_BASE, and section 2.1.2 the 4 kB.
 [peripheral.WATCHDOG]
 kind = "watchdog"
 base = 0x4005_8000
 size = 0x1000
+checked = true
 
 [peripheral.RTC]
 kind = "rtc"

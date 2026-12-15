@@ -17,6 +17,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "PROC1_NMI_MASK", offset: PROC1_NMI_MASK, reset: Some(0) },
 ];
 
+#[derive(Default)]
 pub(crate) struct Syscfg;
 
 impl Block for Syscfg {

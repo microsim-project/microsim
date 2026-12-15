@@ -5,10 +5,12 @@
 mod bus;
 mod chip_reset;
 mod clocks;
+mod pads_bank0;
 mod resets;
 pub mod rp2040;
 mod sio;
 mod syscfg;
+mod watchdog;
 
 /// The address space each peripheral's registers have (RP2040 datasheet
 /// section 2.1.2): "Each peripheral register block is allocated 4 kB of

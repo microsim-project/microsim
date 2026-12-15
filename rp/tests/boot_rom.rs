@@ -20,15 +20,17 @@ fn boot_rom() -> Vec<u8> {
 /// begins by checking which processor it runs on, from the SIO's CPUID.
 /// On core 0 the ROM then enables every clock, clears the NMI masks,
 /// looks for the rescue flag in CHIP_RESET, takes the pads out of reset,
-/// and disables the inputs of the pads that the ADC shares, GPIO26 first,
-/// through the alias that clears bits.
+/// disables the inputs of the pads that the ADC shares, and finds no
+/// magic number in the watchdog's scratch registers. It resets the QSPI
+/// pins and the timer, and asks the testbench manager whether it runs on
+/// an FPGA.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
-fn the_boot_rom_runs_until_it_disables_the_adc_pads_inputs() {
+fn the_boot_rom_runs_until_it_asks_for_the_platform() {
     let mut chip = rp2040::standalone(&boot_rom()).unwrap();
-    let register = Some("GPIO26".into());
+    let register = Some("PLATFORM".into());
     assert_eq!(
         chip.run(1_000_000),
-        Err(Fault::NoModel { peripheral: "PADS_BANK0".into(), register, offset: 0x306C })
+        Err(Fault::NoModel { peripheral: "TBMAN".into(), register, offset: 0 })
     );
 }

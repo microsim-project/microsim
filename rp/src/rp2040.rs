@@ -16,11 +16,12 @@
 //!
 //! The core, the memories, and of the peripherals what the boot ROM's
 //! first instructions touch: the SIO's CPUID, the cause of the last reset,
-//! the reset controller, and the clocks' wake enables and the NMI masks,
-//! both only as they are after reset. The
-//! other registers are on the bus without a model: touching one stops the
-//! run with a fault that names the register, at its plain address or at
-//! one of the aliases for atomic access of the datasheet's section 2.1.2.
+//! the reset controller, the user bank's pad controls, the watchdog's
+//! scratch registers, and the clocks' wake enables and the NMI masks,
+//! both only as they are after reset. The other registers are on the bus
+//! without a model: touching one stops the run with a fault that names
+//! the register, at its plain address or at one of the aliases for atomic
+//! access of the datasheet's section 2.1.2.
 //!
 //! A register "ignores the width" of an access (section 2.1.4): a narrow
 //! read picks its bytes out of the whole register, and a narrow write
@@ -39,9 +40,11 @@ use microsim_core::sim::{Id, Sim};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
+use crate::pads_bank0::{self, PadsBank0};
 use crate::resets::{self, Resets};
 use crate::sio::{self, Sio};
 use crate::syscfg::{self, Syscfg};
+use crate::watchdog::{self, Watchdog};
 use crate::{BLOCK, Shared};
 
 /// The family file.
@@ -136,29 +139,23 @@ struct Model {
     add: fn(&mut Builder, &str, (u32, u32), Rules),
 }
 
-/// Add `block` to the chip as a peripheral.
-fn add(builder: &mut Builder, name: &str, range: (u32, u32), rules: Rules, block: impl Block) {
+/// Add a peripheral with the registers `B`, as they are after reset.
+fn add<B: Block + Default>(builder: &mut Builder, name: &str, range: (u32, u32), rules: Rules) {
     let Rules { names, reset } = rules;
-    builder.peripheral(name, range.0, range.1, Bus { block, names, reset });
+    builder.peripheral(name, range.0, range.1, Bus { block: B::default(), names, reset });
 }
 
 /// The model for a kind of peripheral, if there is one.
 fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
-        "clocks" => {
-            model(clocks::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Clocks))
-        }
-        "resets" => {
-            model(resets::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Resets))
-        }
-        "sio" => model(sio::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Sio)),
-        "syscfg" => {
-            model(syscfg::REGISTERS, |b, name, range, rules| add(b, name, range, rules, Syscfg))
-        }
-        "vreg_and_chip_reset" => model(chip_reset::REGISTERS, |b, name, range, rules| {
-            add(b, name, range, rules, ChipReset)
-        }),
+        "clocks" => model(clocks::REGISTERS, add::<Clocks>),
+        "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
+        "resets" => model(resets::REGISTERS, add::<Resets>),
+        "sio" => model(sio::REGISTERS, add::<Sio>),
+        "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
+        "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
+        "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
         _ => None,
     }
 }
@@ -440,24 +437,20 @@ mod tests {
     #[test]
     fn only_what_has_a_model_is_checked() {
         let chip = description().unwrap();
-        let mut checked = Vec::new();
-        for peripheral in chip.peripherals.iter().filter(|peripheral| peripheral.checked) {
-            let registers = peripheral.registers.iter().filter(|register| register.checked);
-            checked
-                .extend(registers.map(|register| format!("{}.{}", peripheral.name, register.name)));
+        for peripheral in &chip.peripherals {
+            let checked: Vec<_> = peripheral
+                .registers
+                .iter()
+                .filter(|register| peripheral.checked && register.checked)
+                .map(|register| register.name.as_str())
+                .collect();
+            let modelled: Vec<_> = model(&peripheral.kind)
+                .map_or(&[][..], |model| model.registers)
+                .iter()
+                .map(|register| register.name)
+                .collect();
+            assert_eq!(checked, modelled, "{}", peripheral.name);
+            assert_eq!(peripheral.checked, !modelled.is_empty(), "{}", peripheral.name);
         }
-        assert_eq!(
-            checked,
-            [
-                "CLOCKS.WAKE_EN0",
-                "CLOCKS.WAKE_EN1",
-                "RESETS.RESET",
-                "RESETS.RESET_DONE",
-                "SIO.CPUID",
-                "SYSCFG.PROC0_NMI_MASK",
-                "SYSCFG.PROC1_NMI_MASK",
-                "VREG_AND_CHIP_RESET.CHIP_RESET",
-            ]
-        );
     }
 }

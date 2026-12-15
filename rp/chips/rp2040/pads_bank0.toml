@@ -1,37 +1,39 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From PADS_BANK0. Nothing is checked.
+# From PADS_BANK0. GPIO0 to GPIO29 are checked against the RP2040 datasheet,
+# build 4c5ccacb2c2f, tables 344 and 346. Their bits 31 to 8 are reserved,
+# without a reset value.
 
 [register]
 VOLTAGE_SELECT = { offset = 0x00, reset = 0x0000_0000 }
-GPIO0 = { offset = 0x04, reset = 0x0000_0056 }
-GPIO1 = { offset = 0x08, reset = 0x0000_0056 }
-GPIO2 = { offset = 0x0C, reset = 0x0000_0056 }
-GPIO3 = { offset = 0x10, reset = 0x0000_0056 }
-GPIO4 = { offset = 0x14, reset = 0x0000_0056 }
-GPIO5 = { offset = 0x18, reset = 0x0000_0056 }
-GPIO6 = { offset = 0x1C, reset = 0x0000_0056 }
-GPIO7 = { offset = 0x20, reset = 0x0000_0056 }
-GPIO8 = { offset = 0x24, reset = 0x0000_0056 }
-GPIO9 = { offset = 0x28, reset = 0x0000_0056 }
-GPIO10 = { offset = 0x2C, reset = 0x0000_0056 }
-GPIO11 = { offset = 0x30, reset = 0x0000_0056 }
-GPIO12 = { offset = 0x34, reset = 0x0000_0056 }
-GPIO13 = { offset = 0x38, reset = 0x0000_0056 }
-GPIO14 = { offset = 0x3C, reset = 0x0000_0056 }
-GPIO15 = { offset = 0x40, reset = 0x0000_0056 }
-GPIO16 = { offset = 0x44, reset = 0x0000_0056 }
-GPIO17 = { offset = 0x48, reset = 0x0000_0056 }
-GPIO18 = { offset = 0x4C, reset = 0x0000_0056 }
-GPIO19 = { offset = 0x50, reset = 0x0000_0056 }
-GPIO20 = { offset = 0x54, reset = 0x0000_0056 }
-GPIO21 = { offset = 0x58, reset = 0x0000_0056 }
-GPIO22 = { offset = 0x5C, reset = 0x0000_0056 }
-GPIO23 = { offset = 0x60, reset = 0x0000_0056 }
-GPIO24 = { offset = 0x64, reset = 0x0000_0056 }
-GPIO25 = { offset = 0x68, reset = 0x0000_0056 }
-GPIO26 = { offset = 0x6C, reset = 0x0000_0056 }
-GPIO27 = { offset = 0x70, reset = 0x0000_0056 }
-GPIO28 = { offset = 0x74, reset = 0x0000_0056 }
-GPIO29 = { offset = 0x78, reset = 0x0000_0056 }
+GPIO0 = { offset = 0x04, reset = "0xXXXX_XX56", checked = true }
+GPIO1 = { offset = 0x08, reset = "0xXXXX_XX56", checked = true }
+GPIO2 = { offset = 0x0C, reset = "0xXXXX_XX56", checked = true }
+GPIO3 = { offset = 0x10, reset = "0xXXXX_XX56", checked = true }
+GPIO4 = { offset = 0x14, reset = "0xXXXX_XX56", checked = true }
+GPIO5 = { offset = 0x18, reset = "0xXXXX_XX56", checked = true }
+GPIO6 = { offset = 0x1C, reset = "0xXXXX_XX56", checked = true }
+GPIO7 = { offset = 0x20, reset = "0xXXXX_XX56", checked = true }
+GPIO8 = { offset = 0x24, reset = "0xXXXX_XX56", checked = true }
+GPIO9 = { offset = 0x28, reset = "0xXXXX_XX56", checked = true }
+GPIO10 = { offset = 0x2C, reset = "0xXXXX_XX56", checked = true }
+GPIO11 = { offset = 0x30, reset = "0xXXXX_XX56", checked = true }
+GPIO12 = { offset = 0x34, reset = "0xXXXX_XX56", checked = true }
+GPIO13 = { offset = 0x38, reset = "0xXXXX_XX56", checked = true }
+GPIO14 = { offset = 0x3C, reset = "0xXXXX_XX56", checked = true }
+GPIO15 = { offset = 0x40, reset = "0xXXXX_XX56", checked = true }
+GPIO16 = { offset = 0x44, reset = "0xXXXX_XX56", checked = true }
+GPIO17 = { offset = 0x48, reset = "0xXXXX_XX56", checked = true }
+GPIO18 = { offset = 0x4C, reset = "0xXXXX_XX56", checked = true }
+GPIO19 = { offset = 0x50, reset = "0xXXXX_XX56", checked = true }
+GPIO20 = { offset = 0x54, reset = "0xXXXX_XX56", checked = true }
+GPIO21 = { offset = 0x58, reset = "0xXXXX_XX56", checked = true }
+GPIO22 = { offset = 0x5C, reset = "0xXXXX_XX56", checked = true }
+GPIO23 = { offset = 0x60, reset = "0xXXXX_XX56", checked = true }
+GPIO24 = { offset = 0x64, reset = "0xXXXX_XX56", checked = true }
+GPIO25 = { offset = 0x68, reset = "0xXXXX_XX56", checked = true }
+GPIO26 = { offset = 0x6C, reset = "0xXXXX_XX56", checked = true }
+GPIO27 = { offset = 0x70, reset = "0xXXXX_XX56", checked = true }
+GPIO28 = { offset = 0x74, reset = "0xXXXX_XX56", checked = true }
+GPIO29 = { offset = 0x78, reset = "0xXXXX_XX56", checked = true }
 SWCLK = { offset = 0x7C, reset = 0x0000_00DA }
 SWD = { offset = 0x80, reset = 0x0000_005A }

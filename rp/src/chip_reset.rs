@@ -20,6 +20,7 @@ const HAD_POR: u32 = 1 << 8;
 pub(crate) const REGISTERS: &[Modelled] =
     &[Modelled { name: "CHIP_RESET", offset: CHIP_RESET, reset: Some(HAD_POR) }];
 
+#[derive(Default)]
 pub(crate) struct ChipReset;
 
 impl Block for ChipReset {
