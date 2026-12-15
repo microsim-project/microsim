@@ -63,9 +63,9 @@ impl Bus for Memory {
     /// Everything is memory on a bare machine.
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, Fault> {
         self.peek(addr, Size::Half)
-            .map(|half| half as u16)
+            .map(|half| Answer::Now(half as u16))
             .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 

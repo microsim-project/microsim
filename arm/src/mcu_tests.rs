@@ -20,6 +20,8 @@ const LED: u32 = 0x4000_0000;
 const TIMER: u32 = 0x4000_1000;
 const CLOCK: u32 = 0x4000_2000;
 const SLOW: u32 = 0x4000_3000;
+const CODE: u32 = 0x1000_0000;
+const SLOW_CODE: u32 = 0x1100_0000;
 
 /// A program that spins in `B .`.
 const B_SELF: &[u8] = thumb_asm!(
@@ -131,6 +133,53 @@ async fn answer_slowly(cx: Cx<SlowRegs>) {
     }
 }
 
+/// A program outside memory, which the core fetches through the bus:
+///
+/// ```text
+/// 0:  bl 4        F000 F800
+/// 4:  str r1, [r3]     6019
+/// 6:  b .              E7FE
+/// ```
+///
+/// Reading after the program is a fault. If `slow`, a fetch is answered
+/// 25 cycles later.
+#[derive(Clone)]
+struct Code {
+    slow: bool,
+}
+
+impl Code {
+    const HALVES: [u16; 4] = [0xF000, 0xF800, 0x6019, 0xE7FE];
+
+    fn half(addr: u32) -> Result<u32, Fault> {
+        let half = Self::HALVES.get((addr & 0xF) as usize / 2);
+        half.map(|&half| half.into()).ok_or(Fault::Unmodelled { what: "code after the program" })
+    }
+}
+
+impl Registers for Code {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        assert_eq!(size, Size::Half, "a fetch reads a halfword");
+        if self.slow {
+            cx.defer()?;
+        }
+        Self::half(addr)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(Fault::Unmodelled { what: "a write to the code" })
+    }
+}
+
+async fn answer_fetches_slowly(cx: Cx<Code>) {
+    loop {
+        let access = cx.deferred().await;
+        cx.clocks(25).await;
+        let half = Code::half(access.addr);
+        cx.answer(access, half);
+    }
+}
+
 /// Writing 1 starts a count of 100 cycles, after which it requests IRQ 0
 /// until 0 is written.
 #[derive(Clone, Default)]
@@ -185,6 +234,9 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
     builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
     builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
     builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+    for (name, base, slow) in [("CODE", CODE, false), ("SLOW_CODE", SLOW_CODE, true)] {
+        builder.peripheral(name, base, base + 15, Async::new(Code { slow }, answer_fetches_slowly));
+    }
     builder.pin("LED", net);
     builder.shared(0u32);
     let id = builder.add_to(&mut sim).unwrap();
@@ -354,6 +406,57 @@ fn only_the_core_can_wait_for_an_answer() {
     assert_eq!(mcu.write(SLOW, Size::Word, 1), refused.map(|_| ()));
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[2], 26);
+}
+
+/// Jumps to the address in `r4`.
+const BX_R4: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        bx r4
+    "
+);
+
+#[test]
+fn the_core_runs_code_that_a_peripheral_holds() {
+    let (mut mcu, led) = chip(BX_R4);
+    (mcu.cpu.r[1], mcu.cpu.r[3], mcu.cpu.r[4]) = (1, LED, CODE | 1);
+    assert_eq!(mcu.run_until(us(100)), Ok(Stop::Deadline));
+    // Both halves of the BL were fetched: it links and goes on at 4.
+    assert_eq!(mcu.cpu.lr, CODE + 5);
+    assert_eq!(mcu.cpu.pc, CODE + 6);
+    // BX takes 2 cycles and BL 3, per DDI 0484C table 3-1. The STR
+    // starts at cycle 5, and its write takes effect at the end of its
+    // second cycle.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(7), Level::High)));
+}
+
+#[test]
+fn an_instruction_waits_for_a_fetch_that_is_answered_later() {
+    let (mut mcu, led) = chip(BX_R4);
+    (mcu.cpu.r[1], mcu.cpu.r[3], mcu.cpu.r[4]) = (1, LED, SLOW_CODE | 1);
+    assert_eq!(mcu.run_until(us(200)), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.lr, SLOW_CODE + 5);
+    // As from the code that answers at once, with 25 cycles more for
+    // each halfword: two for the BL and one for the STR.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(7 + 3 * 25), Level::High)));
+    // The loop at the end still waits for each of its fetches.
+    assert_eq!(mcu.cpu.pc, SLOW_CODE + 6);
+}
+
+#[test]
+fn a_fetch_from_an_address_that_nothing_has_is_a_bad_program_address() {
+    let (mut mcu, _) = chip(BX_R4);
+    mcu.cpu.r[4] = 0x6000_0001;
+    assert_eq!(mcu.run(1_000), Err(Fault::BadProgramAddress { word_addr: 0x6000_0000 }));
+}
+
+#[test]
+fn a_fault_of_the_peripheral_that_holds_the_code_is_reported_as_it_is() {
+    let (mut mcu, _) = chip(BX_R4);
+    mcu.cpu.r[4] = (CODE + 8) | 1;
+    assert_eq!(mcu.run(1_000), Err(Fault::Unmodelled { what: "code after the program" }));
 }
 
 #[test]

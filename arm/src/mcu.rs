@@ -145,7 +145,8 @@ type IoRequest = (u64, IoAccess);
 
 /// What an instruction reaches: the chip's memory at once, and its
 /// peripherals through requests, which the chip performs while the
-/// instruction waits.
+/// instruction waits. Code that is not in memory is fetched through
+/// requests too.
 struct InstructionBus<'a> {
     mem: &'a mut Memory,
     /// The cycle the instruction started at.
@@ -155,11 +156,12 @@ struct InstructionBus<'a> {
 impl Bus for InstructionBus<'_> {
     type Io = IoRequest;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
-        self.mem
-            .peek(addr, Size::Half)
-            .map(|half| half as u16)
-            .ok_or(Fault::BadProgramAddress { word_addr: addr })
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, IoRequest>, Fault> {
+        if let Some(half) = self.mem.peek(addr, Size::Half) {
+            return Ok(Answer::Now(half as u16));
+        }
+        // The fetch comes before the instruction's first cycle is over.
+        Ok(Answer::Io((self.start, IoAccess::Read(addr, Size::Half))))
     }
 
     fn read(
@@ -196,10 +198,10 @@ struct MemoryBus<'a>(&'a mut Memory);
 impl Bus for MemoryBus<'_> {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, Fault> {
         self.0
             .peek(addr, Size::Half)
-            .map(|half| half as u16)
+            .map(|half| Answer::Now(half as u16))
             .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 

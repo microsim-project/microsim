@@ -226,6 +226,11 @@ pub(crate) enum Slowly<Io> {
     Waiting(Io),
 }
 
+/// Whether `op` is the first halfword of a 32-bit instruction.
+fn wide(op: u16) -> bool {
+    op >> 11 >= 0b11101
+}
+
 /// The ids of cores.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -270,6 +275,9 @@ enum Then {
 enum Slow {
     /// Take this exception.
     Exception(u32),
+    /// The bus left the instruction's fetch to whoever runs the core:
+    /// fetch it and run it.
+    Fetch,
     /// The instruction ran, with this result: do its access, if it left
     /// one, and deal with its outcome.
     Finish(Exec),
@@ -379,17 +387,53 @@ impl<Io> Cx<Io> {
                 self.take_exception(number, pc).await?;
                 ENTRY_CYCLES
             }
-            Slow::Finish(result) => {
-                let access = self.with(|cpu, _| cpu.access.take());
-                let result = match (result, access) {
-                    (Ok(cycles), Some(access)) => self.perform(access).await.map(|()| cycles),
-                    (result, _) => result,
-                };
-                self.outcome(result).await?
+            Slow::Fetch => {
+                let result = self.fetched().await;
+                self.complete(result).await?
             }
+            Slow::Finish(result) => self.complete(result).await?,
         };
         self.with(|cpu, _| cpu.now += u64::from(cycles));
         Ok(cycles)
+    }
+
+    /// Do the access that an instruction left, if it left one, and deal
+    /// with its outcome.
+    async fn complete(&self, result: Exec) -> Result<Cycles, Fault> {
+        let access = self.with(|cpu, _| cpu.access.take());
+        let result = match (result, access) {
+            (Ok(cycles), Some(access)) => self.perform(access).await.map(|()| cycles),
+            (result, _) => result,
+        };
+        self.outcome(result).await
+    }
+
+    /// Fetch the instruction, waiting where the bus leaves a halfword to
+    /// whoever runs the core, and run it.
+    async fn fetched(&self) -> Exec {
+        let at = self.with(|cpu, _| cpu.at);
+        let op = self.fetch(at).await?;
+        let op2 = match wide(op) {
+            true => Some(self.fetch(at.wrapping_add(2)).await?),
+            false => None,
+        };
+        self.with(|cpu, bus| cpu.execute(bus, op, op2))
+    }
+
+    /// Fetch one halfword of an instruction.
+    async fn fetch(&self, addr: u32) -> Result<u16, Fault> {
+        let io = match self.with(|_, bus| bus.fetch(addr))? {
+            Answer::Now(half) => return Ok(half),
+            Answer::Io(io) => io,
+        };
+        match self.ask(io).await {
+            Ok(half) => Ok(half as u16),
+            // Nothing is at the address: say that it was a fetch.
+            Err(Fault::BadDataAddress { addr: bad }) if bad == addr => {
+                Err(Fault::BadProgramAddress { word_addr: addr })
+            }
+            Err(fault) => Err(fault),
+        }
     }
 
     /// Do what is left of an instruction's memory access, waiting where
@@ -1043,7 +1087,8 @@ impl Cpu {
 
     /// The part of a step that cannot suspend. Most steps finish here,
     /// and return their cycles. `None` if the rest is for [`Cpu::finish`]:
-    /// an access the bus could not do at once, an exception, or a fault.
+    /// a fetch or an access the bus could not do at once, an exception,
+    /// or a fault.
     pub(crate) fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
         self.scs.sync(self.now);
         self.event |= self.scs.latch().event;
@@ -1059,7 +1104,13 @@ impl Cpu {
         }
         self.at = self.pc;
         let result = if self.thumb {
-            self.decode(bus)
+            match self.decode(bus) {
+                Some(result) => result,
+                None => {
+                    self.slow = Some(Slow::Fetch);
+                    return None;
+                }
+            }
         } else {
             Err(Trap::HardFault("execution without the Thumb bit"))
         };
@@ -1163,15 +1214,41 @@ impl Cpu {
         }
     }
 
-    fn decode(&mut self, bus: &mut impl Bus) -> Exec {
-        let op = bus.fetch(self.at)?;
-        if op >> 11 >= 0b11101 {
-            let op2 = bus.fetch(self.at.wrapping_add(2))?;
-            self.pc = self.at.wrapping_add(4);
-            self.execute32(op, op2)
-        } else {
-            self.pc = self.at.wrapping_add(2);
-            self.execute16(bus, op)
+    /// Fetch the instruction and run it.
+    ///
+    /// `None` if the bus leaves a halfword of it to whoever runs the
+    /// core. Nothing has happened then.
+    fn decode(&mut self, bus: &mut impl Bus) -> Option<Exec> {
+        let fetch = |bus: &mut _, addr| match Bus::fetch(bus, addr) {
+            Ok(Answer::Now(half)) => Some(Ok(half)),
+            Ok(Answer::Io(_)) => None,
+            Err(fault) => Some(Err(fault)),
+        };
+        let op = match fetch(bus, self.at)? {
+            Ok(op) => op,
+            Err(fault) => return Some(Err(fault.into())),
+        };
+        let op2 = match wide(op) {
+            true => match fetch(bus, self.at.wrapping_add(2))? {
+                Ok(op2) => Some(op2),
+                Err(fault) => return Some(Err(fault.into())),
+            },
+            false => None,
+        };
+        Some(self.execute(bus, op, op2))
+    }
+
+    /// Run the instruction `op`, with its second halfword if it has one.
+    fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
+        match op2 {
+            Some(op2) => {
+                self.pc = self.at.wrapping_add(4);
+                self.execute32(op, op2)
+            }
+            None => {
+                self.pc = self.at.wrapping_add(2);
+                self.execute16(bus, op)
+            }
         }
     }
 
@@ -1183,12 +1260,12 @@ impl Cpu {
     /// Do an instruction's memory access as far as the bus can at once,
     /// and leave the rest to [`Cpu::finish`]. The instruction takes
     /// `cycles`.
-    fn leave(&mut self, bus: &mut impl Bus, access: Access, cycles: Cycles) -> Exec {
+    fn leave(&mut self, bus: &mut (impl Bus + ?Sized), access: Access, cycles: Cycles) -> Exec {
         self.access = self.proceed(bus, access)?;
         Ok(cycles)
     }
 
-    fn execute16(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
+    fn execute16(&mut self, bus: &mut (impl Bus + ?Sized), op: u16) -> Exec {
         let op = u32::from(op);
         let low = |shift: u32| (op >> shift & 7) as usize;
         let (rd, rn) = (low(0), low(3));
@@ -1492,7 +1569,7 @@ impl Cpu {
         }
     }
 
-    fn miscellaneous(&mut self, bus: &mut impl Bus, op: u32) -> Exec {
+    fn miscellaneous(&mut self, bus: &mut (impl Bus + ?Sized), op: u32) -> Exec {
         let (d, m) = ((op & 7) as usize, (op >> 3 & 7) as usize);
         match op >> 8 & 0xF {
             // ADD SP, SP, #imm and SUB SP, SP, #imm.

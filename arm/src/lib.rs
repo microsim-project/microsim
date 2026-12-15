@@ -27,18 +27,23 @@ pub use cpu::{Config, Cpu, Cycles};
 /// One 32-bit address space for code and data. Accesses are aligned: the
 /// core checks alignment before it asks the bus.
 ///
-/// The bus answers a data access at once when it can, as plain memory
-/// such as flash or RAM does. When something outside the core has to
-/// perform it, such as a peripheral, the bus answers with an
-/// [`Answer::Io`] instead. The instruction then waits, and whoever runs
-/// the core performs the access and hands it the result. Fetches never
-/// wait.
+/// The bus answers an access at once when it can, as plain memory such
+/// as flash or RAM does. When something outside the core has to perform
+/// it, such as a peripheral, the bus answers with an [`Answer::Io`]
+/// instead. The instruction then waits, and whoever runs the core
+/// performs the access and hands it the result. That holds for fetches
+/// too: code can be in a peripheral, such as a window onto an external
+/// flash.
 pub trait Bus {
-    /// A data access the bus leaves to whoever runs the core.
+    /// An access the bus leaves to whoever runs the core.
     type Io;
 
     /// Read one halfword of an instruction.
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault>;
+    ///
+    /// A fetch that is left to whoever runs the core is a read of a
+    /// halfword. If it ends with [`Fault::BadDataAddress`] for its
+    /// address, the core reports [`Fault::BadProgramAddress`].
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, Fault>;
 
     /// Read data, zero-extended to 32 bits.
     ///
@@ -61,7 +66,7 @@ pub trait Bus {
     ) -> Result<Answer<(), Self::Io>, Fault>;
 }
 
-/// How a [`Bus`] answers a data access.
+/// How a [`Bus`] answers an access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer<T, Io> {
     /// Done, with this result.
