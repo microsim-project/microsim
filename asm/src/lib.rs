@@ -1,7 +1,9 @@
 //! Assembly in tests, assembled by the platform's own toolchain.
 //!
 //! [`avr_asm!`] takes AVR assembly and gives the ELF file avr-gcc makes of
-//! it, and [`thumb_asm!`] does the same for Thumb with arm-none-eabi-gcc:
+//! it, and [`thumb_asm!`] does the same for Thumb with arm-none-eabi-gcc.
+//! [`w65c02_asm!`] takes W65C02S assembly and gives Intel HEX, made with
+//! cc65's ca65 and ld65:
 //!
 //! ```ignore
 //! let elf: &[u8] = avr_asm!("
@@ -15,8 +17,8 @@
 //! # The cache
 //!
 //! Tests must build without the toolchain, so each crate keeps what the
-//! macros assembled for it in `tests/asm`, one ELF file per program. A file
-//! is named by a hash of the macro, its options and the assembly. The
+//! macros assembled for it in `tests/asm`, one file per program: an ELF
+//! file, or Intel HEX for [`w65c02_asm!`]. A file is named by a hash of the macro, its options and the assembly. The
 //! toolchain's version is not part of the hash, so a cached file stays in
 //! use when the toolchain changes.
 //!
@@ -71,6 +73,7 @@ pub fn avr_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             gcc: "avr-gcc",
             flags: vec![format!("-mmcu={mcu}")],
             prelude: "#define __SFR_OFFSET 0\n#include <avr/io.h>\n",
+            link: Link::Gcc,
         };
         expand(&toolchain, &input.source)
     });
@@ -122,10 +125,132 @@ pub fn thumb_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                 format!("-Wl,-e,{THUMB_BASE:#x}"),
             ],
             prelude: ".syntax unified\n.thumb\n",
+            link: Link::Gcc,
         };
         expand(&toolchain, &input.source)
     });
     result.unwrap_or_else(Error::into_compile_error).into()
+}
+
+/// Where [`w65c02_asm!`] puts the vectors: NMIB, RESB and BRK/IRQB.
+/// W65C02S datasheet of 2022-04-08, table 3-1.
+const W65C02_VECTORS: u16 = 0xFFFA;
+
+/// W65C02S assembly, assembled by cc65's ca65 and ld65 into Intel HEX.
+///
+/// Takes the assembly as a string, after an optional `base = "..."` that
+/// says where the program starts, `0x8000` by default. Gives Intel HEX as
+/// `&'static str`, a record for each 16 bytes, which
+/// `microsim_loader::parse_ihex` reads.
+///
+/// The assembly is in ca65's syntax, with `--cpu 65C02`, which takes every
+/// instruction of the W65C02S, WAI, STP and the bit instructions included.
+/// The code and the read-only data, segments `CODE` and `RODATA`, go from
+/// the base up. The segment `VECTORS` goes at 0xFFFA, for the vectors of
+/// NMIB, RESB and BRK/IRQB in that order:
+///
+/// ```ignore
+/// let hex = w65c02_asm!("
+/// reset:
+///     lda #$2A
+///     stp
+/// .segment \"VECTORS\"
+///     .word reset, reset, reset
+/// ");
+/// ```
+///
+/// ca65 takes an operand under 0x100 as a zero page address, even when
+/// written with four digits: `lda $0012` is `A5 12`. `lda a:$12` is the
+/// absolute form, `AD 12 00`. Only what the program puts somewhere is in
+/// the output: memory it leaves alone has no record.
+///
+/// Assembler and linker warnings are errors.
+#[proc_macro]
+pub fn w65c02_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(input as Input);
+    let result = input.options("w65c02_asm", &[("base", "0x8000")]).and_then(|options| {
+        let [base] = options;
+        let parsed = base.strip_prefix("0x").and_then(|hex| u16::from_str_radix(hex, 16).ok());
+        let Some(base) = parsed.filter(|&base| base < W65C02_VECTORS) else {
+            let message = format!(
+                "w65c02_asm! takes a base in hexadecimal, such as \"0x8000\", below \
+                 {W65C02_VECTORS:#06x}, not \"{base}\""
+            );
+            return Err(Error::new(input.source.span(), message));
+        };
+        let toolchain = Toolchain {
+            name: "w65c02_asm",
+            gcc: "ca65",
+            flags: vec!["--cpu".into(), "65C02".into()],
+            prelude: "",
+            link: Link::Ld65 { config: ld65_config(base) },
+        };
+        expand(&toolchain, &input.source)
+    });
+    result.unwrap_or_else(Error::into_compile_error).into()
+}
+
+/// The configuration ld65 links a [`w65c02_asm!`] program with: the code
+/// from `base` up to the vectors, and the vectors, in the "atari" format,
+/// which gives each block its addresses.
+fn ld65_config(base: u16) -> String {
+    let vectors = W65C02_VECTORS;
+    let size = vectors - base;
+    format!(
+        "MEMORY {{
+    MAIN: start = ${base:04X}, size = ${size:04X}, file = %O;
+    VECTORS: start = ${vectors:04X}, size = 6, file = %O;
+}}
+FILES {{ %O: format = atari; }}
+SEGMENTS {{
+    CODE: load = MAIN, type = ro, optional = yes;
+    RODATA: load = MAIN, type = ro, optional = yes;
+    VECTORS: load = VECTORS, type = ro, optional = yes;
+}}
+"
+    )
+}
+
+/// Intel HEX of a file in the "atari" format ld65 writes: 0xFFFF, then
+/// blocks, each its first and last address, little-endian, and its bytes.
+/// A block may start with 0xFFFF again.
+fn atari_to_ihex(bytes: &[u8]) -> Result<String, String> {
+    let malformed = || "ld65 wrote a file this macro cannot read".to_string();
+    let word = |at: usize| -> Result<u16, String> {
+        let pair = bytes.get(at..at + 2).ok_or_else(malformed)?;
+        Ok(u16::from_le_bytes([pair[0], pair[1]]))
+    };
+    if word(0)? != 0xFFFF {
+        return Err(malformed());
+    }
+    let mut text = String::new();
+    let mut at = 2;
+    while at < bytes.len() {
+        if word(at)? == 0xFFFF {
+            at += 2;
+        }
+        let (first, last) = (word(at)?, word(at + 2)?);
+        let len = usize::from(last.checked_sub(first).ok_or_else(malformed)?) + 1;
+        let data = bytes.get(at + 4..at + 4 + len).ok_or_else(malformed)?;
+        for (n, chunk) in data.chunks(16).enumerate() {
+            let addr = first as usize + n * 16;
+            text += &ihex_record(addr as u16, 0, chunk);
+        }
+        at += 4 + len;
+    }
+    text += &ihex_record(0, 1, &[]);
+    Ok(text)
+}
+
+/// One record of Intel HEX, with its line ending.
+fn ihex_record(addr: u16, kind: u8, data: &[u8]) -> String {
+    let [high, low] = addr.to_be_bytes();
+    let mut bytes = vec![data.len() as u8, high, low, kind];
+    bytes.extend(data);
+    let sum = bytes.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte));
+    bytes.push(sum.wrapping_neg());
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+    format!(":{hex}\n")
 }
 
 /// A macro's input: options as `name = "value",`, then the assembly.
@@ -171,13 +296,23 @@ impl Input {
     }
 }
 
-/// How a macro assembles: the compiler driver, its options, and the text
-/// put before the assembly.
+/// How a macro assembles: the assembler or compiler driver, its options,
+/// the text put before the assembly, and how the result is linked.
 struct Toolchain {
     name: &'static str,
+    /// The program that assembles: gcc, or ca65 for [`Link::Ld65`].
     gcc: &'static str,
     flags: Vec<String>,
     prelude: &'static str,
+    link: Link,
+}
+
+/// How a program is linked, which also decides what a macro gives.
+enum Link {
+    /// By the same gcc, into an ELF file.
+    Gcc,
+    /// By ld65 with this configuration, into Intel HEX.
+    Ld65 { config: String },
 }
 
 impl Toolchain {
@@ -185,6 +320,9 @@ impl Toolchain {
     fn key(&self, source: &str) -> String {
         let mut parts = vec![self.name, self.gcc, self.prelude, source];
         parts.extend(self.flags.iter().map(String::as_str));
+        if let Link::Ld65 { config } = &self.link {
+            parts.push(config);
+        }
         let mut bytes = Vec::new();
         for part in parts {
             bytes.extend(part.as_bytes());
@@ -193,7 +331,16 @@ impl Toolchain {
         format!("{:032x}", fnv1a_128(&bytes))
     }
 
-    /// Assemble and link `source`, and return the ELF file.
+    /// The extension of its cache files.
+    fn extension(&self) -> &'static str {
+        match self.link {
+            Link::Gcc => "elf",
+            Link::Ld65 { .. } => "hex",
+        }
+    }
+
+    /// Assemble and link `source`, and return the ELF file or the Intel
+    /// HEX.
     ///
     /// The object file has a fixed name. gcc would otherwise pick a
     /// temporary one, which the ELF file keeps as a symbol, and the result
@@ -210,31 +357,56 @@ impl Toolchain {
     }
 
     fn assemble_in(&self, dir: &Path, source: &str) -> Result<Vec<u8>, String> {
+        match &self.link {
+            Link::Gcc => self.assemble_with_gcc(dir, source),
+            Link::Ld65 { config } => self.assemble_with_cc65(dir, source, config),
+        }
+    }
+
+    fn assemble_with_gcc(&self, dir: &Path, source: &str) -> Result<Vec<u8>, String> {
         let text = format!("{}#line 1 \"{}\"\n{source}\n", self.prelude, self.name);
         fs::write(dir.join("prog.S"), text).map_err(|e| e.to_string())?;
-        let gcc = |args: &[&str]| -> Result<(), String> {
-            let output = Command::new(self.gcc)
-                .args(&self.flags)
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .map_err(|e| match e.kind() {
-                    ErrorKind::NotFound => format!(
-                        "the cache has no entry for this assembly, and {} is not installed to \
-                         assemble it",
-                        self.gcc
-                    ),
-                    _ => format!("cannot run {}: {e}", self.gcc),
-                })?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).trim_end().to_string());
-            }
-            Ok(())
-        };
+        let gcc = |args: &[&str]| run(dir, self.gcc, &self.flags, args).map(drop);
         gcc(&["-x", "assembler-with-cpp", "-Wa,--fatal-warnings", "-c", "-o", "prog.o", "prog.S"])?;
         gcc(&["-nostartfiles", "-nostdlib", "-o", "prog.elf", "prog.o"])?;
         fs::read(dir.join("prog.elf")).map_err(|e| e.to_string())
     }
+
+    /// ca65 has no option that makes warnings errors, so a warning in its
+    /// output, or in ld65's, fails the macro.
+    fn assemble_with_cc65(
+        &self,
+        dir: &Path,
+        source: &str,
+        config: &str,
+    ) -> Result<Vec<u8>, String> {
+        let file = format!("{}.s", self.name);
+        fs::write(dir.join(&file), format!("{}{source}\n", self.prelude))
+            .and_then(|()| fs::write(dir.join("prog.cfg"), config))
+            .map_err(|e| e.to_string())?;
+        let warned =
+            |stderr: String| if stderr.contains("Warning:") { Err(stderr) } else { Ok(()) };
+        warned(run(dir, self.gcc, &self.flags, &["-o", "prog.o", &file])?)?;
+        warned(run(dir, "ld65", &[], &["-C", "prog.cfg", "-o", "prog.xex", "prog.o"])?)?;
+        let xex = fs::read(dir.join("prog.xex")).map_err(|e| e.to_string())?;
+        atari_to_ihex(&xex).map(String::into_bytes)
+    }
+}
+
+/// Run a program of a toolchain in `dir`, and return what it wrote to
+/// stderr. A program that fails gives that as the error.
+fn run(dir: &Path, program: &str, flags: &[String], args: &[&str]) -> Result<String, String> {
+    let output = Command::new(program).args(flags).args(args).current_dir(dir).output().map_err(
+        |e| match e.kind() {
+            ErrorKind::NotFound => format!(
+                "the cache has no entry for this assembly, and {program} is not installed to \
+                     assemble it"
+            ),
+            _ => format!("cannot run {program}: {e}"),
+        },
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr).trim_end().to_string();
+    if output.status.success() { Ok(stderr) } else { Err(stderr) }
 }
 
 /// What a macro does on a cache miss, from `MICROSIM_ASM`.
@@ -267,12 +439,17 @@ fn expand(toolchain: &Toolchain, source: &LitStr) -> syn::Result<TokenStream> {
     let text = source.value();
     let key = toolchain.key(&text);
     let dir = cache_dir().map_err(error)?;
-    let path = dir.join(format!("{key}.elf"));
+    let path = dir.join(format!("{key}.{}", toolchain.extension()));
+    let text_output = matches!(toolchain.link, Link::Ld65 { .. });
     let mode = mode().map_err(error)?;
 
     let include = |path: &Path| {
         let path = path.to_str().expect("the cache's path is UTF-8");
-        quote!(::core::include_bytes!(#path))
+        if text_output {
+            quote!(::core::include_str!(#path))
+        } else {
+            quote!(::core::include_bytes!(#path))
+        }
     };
     let elf = if path.exists() {
         include(&path)
@@ -283,23 +460,27 @@ fn expand(toolchain: &Toolchain, source: &LitStr) -> syn::Result<TokenStream> {
             path.display()
         )));
     } else {
-        let elf = toolchain.assemble(&text, &key).map_err(error)?;
+        let output = toolchain.assemble(&text, &key).map_err(error)?;
         if mode == Mode::Update {
             fs::create_dir_all(&dir)
-                .and_then(|()| fs::write(&path, &elf))
+                .and_then(|()| fs::write(&path, &output))
                 .map_err(|e| error(format!("cannot write {}: {e}", path.display())))?;
             include(&path)
+        } else if text_output {
+            let text = Literal::string(std::str::from_utf8(&output).expect("Intel HEX is ASCII"));
+            quote!(#text)
         } else {
-            let bytes = Literal::byte_string(&elf);
+            let bytes = Literal::byte_string(&output);
             quote!(#bytes)
         }
     };
+    let ty = if text_output { quote!(&str) } else { quote!(&[u8]) };
     Ok(quote! {{
         // Expand again when MICROSIM_ASM changes: rustc tracks the
         // variables `option_env!` reads.
         const _: ::core::option::Option<&str> = ::core::option_env!("MICROSIM_ASM");
-        const ELF: &[u8] = #elf;
-        ELF
+        const OUTPUT: #ty = #elf;
+        OUTPUT
     }})
 }
 
@@ -318,7 +499,13 @@ mod tests {
     use super::*;
 
     fn toolchain() -> Toolchain {
-        Toolchain { name: "test_asm", gcc: "gcc", flags: vec!["-a".into()], prelude: "" }
+        Toolchain {
+            name: "test_asm",
+            gcc: "gcc",
+            flags: vec!["-a".into()],
+            prelude: "",
+            link: Link::Gcc,
+        }
     }
 
     /// The hash of nothing is the offset basis, and the hash of "a" is the
@@ -354,5 +541,36 @@ mod tests {
     fn the_key_tells_where_one_part_ends() {
         let split = |prelude, source| Toolchain { prelude, ..toolchain() }.key(source);
         assert_ne!(split("ab", "c"), split("a", "bc"));
+    }
+
+    #[test]
+    fn the_key_changes_with_the_linker_configuration() {
+        let ld65 =
+            |config: &str| Toolchain { link: Link::Ld65 { config: config.into() }, ..toolchain() };
+        assert_ne!(ld65("a").key("nop"), ld65("b").key("nop"));
+        assert_ne!(ld65("").key("nop"), toolchain().key("nop"));
+    }
+
+    /// Each block becomes records of up to 16 bytes at its addresses, and
+    /// the file ends with an end-of-file record. A checksum makes the bytes
+    /// of a record add up to zero.
+    #[test]
+    fn atari_blocks_become_intel_hex_records() {
+        let mut xex = vec![0xFF, 0xFF, 0x00, 0x80, 0x10, 0x80];
+        xex.extend(0..17);
+        xex.extend([0xFF, 0xFF, 0xFA, 0xFF, 0xFB, 0xFF, 0x34, 0x12]);
+        assert_eq!(
+            atari_to_ihex(&xex).unwrap(),
+            ":10800000000102030405060708090A0B0C0D0E0FF8\n\
+             :01801000105F\n\
+             :02FFFA003412BF\n\
+             :00000001FF\n"
+        );
+    }
+
+    #[test]
+    fn a_truncated_atari_file_is_an_error() {
+        assert!(atari_to_ihex(&[0xFF, 0xFF, 0x00, 0x80, 0x01, 0x80, 0xEA]).is_err());
+        assert!(atari_to_ihex(&[0x00, 0x80]).is_err());
     }
 }

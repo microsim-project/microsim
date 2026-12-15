@@ -121,10 +121,11 @@
               pkgs.taplo
               pkgs.cargo-deny
 
-              # Test firmware: avr-gcc with avr-libc, and arm-none-eabi-gcc
-              # with newlib.
+              # Test firmware: avr-gcc with avr-libc, arm-none-eabi-gcc
+              # with newlib, and cc65 for the W65C02S.
               pkgs.pkgsCross.avr.buildPackages.gcc
               pkgs.gcc-arm-embedded
+              pkgs.cc65
 
               # The differential tests' reference tracers, and what it
               # takes to rebuild them with the Makefiles in tools/.
