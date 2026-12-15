@@ -7,7 +7,7 @@
 use super::Fault;
 use crate::fuses::SystemClock;
 use crate::layout::{Layout, ModelledRegister};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -36,6 +36,8 @@ const CLKPR_CLKPS: u8 = 0b1111;
 const CLKPCE_CYCLES: u64 = 4;
 
 pub struct System {
+    /// The clock the fuses select, which a reset returns to.
+    clock: SystemClock,
     smcr: u8,
     mcucr: u8,
     /// Frequency of the clock source, before the prescaler.
@@ -58,7 +60,7 @@ impl System {
     /// select.
     pub(crate) fn placed(clock: SystemClock, layout: Layout) -> Self {
         let SystemClock { source_hz, clkps } = clock;
-        System { smcr: 0, mcucr: 0, source_hz, clkps, clkpce_until: None, layout }
+        System { clock, smcr: 0, mcucr: 0, source_hz, clkps, clkpce_until: None, layout }
     }
 
     /// The registers the model implements. CLKPR starts as the CKDIV8 fuse
@@ -146,4 +148,12 @@ impl MemoryMapped for System {
 /// the cycle when it is read.
 impl Peripheral for System {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// The registers as built. DS40002061B section 9.12.2: "The CKDIV8
+    /// Fuse determines the initial value of the CLKPS bits." The chip puts
+    /// its clock back to match.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        *self = System::placed(self.clock, self.layout.clone());
+        Ok(())
+    }
 }

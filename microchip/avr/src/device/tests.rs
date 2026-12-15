@@ -5,6 +5,8 @@ use crate::mega::Stop;
 use crate::testing::{crystal, crystal_for, load_elf_for};
 use crate::{Fault, atmega168p};
 use microsim_asm::avr_asm;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::net::Level;
 
 /// The ATmega328P's chip file with one piece of text replaced.
 fn altered(from: &str, to: &str) -> String {
@@ -320,7 +322,14 @@ fn two_models_cannot_claim_one_register() {
 /// Check that each byte of a register a model has reads right after reset
 /// as the description says, in the bits it defines, or faults where some
 /// of them are undefined. X points at the byte.
-fn reads_as_described_after_reset(chip: &Chip, device: &'static Device) {
+/// Check that every modelled register reads through the CPU as the
+/// description says it resets, on a chip that `prepare` has had its way
+/// with first.
+fn reads_as_described_after_reset(
+    chip: &Chip,
+    device: &'static Device,
+    prepare: impl Fn(&mut Standalone),
+) {
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
     let core = CORE_REGISTERS.iter().flat_map(|register| register.bytes.iter().copied());
@@ -345,6 +354,7 @@ fn reads_as_described_after_reset(chip: &Chip, device: &'static Device) {
         let defined = (register.reset.defined >> shift) as u8;
         let expected = (register.reset.value >> shift) as u8 & defined;
         let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
+        prepare(&mut mcu);
         [mcu.cpu.r[26], mcu.cpu.r[27]] = address.to_le_bytes();
         let name = format!("{}.{} at {address:#x}", peripheral.name, register.name);
         match mcu.run(100) {
@@ -361,8 +371,46 @@ fn reads_as_described_after_reset(chip: &Chip, device: &'static Device) {
 /// datasheets, DS40002061B and DS40002065A, in the sections its kinds cite.
 #[test]
 fn every_modelled_register_reads_as_the_datasheet_resets_it() {
-    reads_as_described_after_reset(&atmega48::atmega328p().unwrap(), atmega328p::device());
-    reads_as_described_after_reset(&atmega48::atmega168p().unwrap(), atmega168p::device());
+    reads_as_described_after_reset(&atmega48::atmega328p().unwrap(), atmega328p::device(), |_| {});
+    reads_as_described_after_reset(&atmega48::atmega168p().unwrap(), atmega168p::device(), |_| {});
+}
+
+/// Change every modelled register that takes a write, the first of a few
+/// values that it takes, and let the chip run with them.
+fn change_every_register(mcu: &mut Standalone, device: &Device) {
+    let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
+    let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
+    for address in ports.chain(models) {
+        for value in [0xFF, 0x0F, 0x01] {
+            if mcu.write(u32::from(address), Size::Byte, value).is_ok() {
+                break;
+            }
+        }
+    }
+    mcu.run(1_000).unwrap();
+}
+
+/// DS40002061B section 11.1: "During reset, all I/O Registers are set to
+/// their initial values". So is the stack pointer, and every port pin is
+/// let go, as the ports' registers say.
+#[test]
+fn every_modelled_register_reads_as_the_datasheet_resets_it_after_a_reset() {
+    for (chip, device) in [
+        (atmega48::atmega328p().unwrap(), atmega328p::device()),
+        (atmega48::atmega168p().unwrap(), atmega168p::device()),
+    ] {
+        reads_as_described_after_reset(&chip, device, |mcu| {
+            change_every_register(mcu, device);
+            assert_eq!(mcu.reset(Reset::External), Ok(()));
+        });
+        let mut mcu = load_elf_for(crystal_for(device, 16_000_000), avr_asm!("rjmp .-2"));
+        change_every_register(&mut mcu, device);
+        assert_eq!(mcu.reset(Reset::External), Ok(()));
+        let pins: Vec<_> = mcu.pins().map(|(name, net)| (name.to_owned(), net)).collect();
+        for (name, net) in pins {
+            assert_eq!(mcu.nets().level(net), Level::Floating, "{} {name}", device.name);
+        }
+    }
 }
 
 #[test]

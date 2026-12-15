@@ -8,6 +8,7 @@ use crate::atmega168p;
 use crate::mega::{Mega, Standalone, Stop};
 use crate::testing::{crystal, crystal_for, load_elf, load_elf_for};
 use microsim_asm::avr_asm;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
 /// Section 8.6.3: "The EEPROM read access takes one instruction, and the
@@ -264,4 +265,28 @@ fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
 
     let past = Segment { addr: 0x81_03FF, data: vec![1, 2] };
     assert_eq!(mcu.load(&[past]), Err(LoadError::OutOfRange { addr: 0x81_03FF, len: 2 }));
+}
+
+/// DS40002061B section 11.1: a reset sets the I/O registers to their
+/// initial values, which leaves EEAR undefined again (section 8.6.1). The
+/// EEPROM keeps what it holds: it is non-volatile.
+#[test]
+fn a_reset_keeps_the_contents_and_leaves_eear_undefined() {
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, hi8(0x305)
+            out EEARH, r16
+            ldi r16, lo8(0x305)
+            out EEARL, r16
+        done:
+            rjmp done
+        "
+    ));
+    mcu.eeprom_mut().contents_mut()[0x305] = 0x5A;
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.read(u32::from(EEARL), Size::Byte), Ok(0x05));
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    let undefined = Fault::Undefined { what: "a read of EEARL before it was written" };
+    assert_eq!(mcu.read(u32::from(EEARL), Size::Byte), Err(undefined));
+    assert_eq!(mcu.eeprom().contents()[0x305], 0x5A);
 }

@@ -5,7 +5,7 @@
 
 use super::Fault;
 use crate::layout::{Layout, ModelledRegister};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 const GPIOR0: u16 = 0x3E;
 const GPIOR1: u16 = 0x4A;
@@ -56,4 +56,10 @@ impl MemoryMapped for Gpior {
 
 impl Peripheral for Gpior {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// DS40002061B sections 8.6.4 to 8.6.6: each initial value is 0.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        self.regs = [0; 3];
+        Ok(())
+    }
 }

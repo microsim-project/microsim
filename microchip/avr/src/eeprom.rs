@@ -22,7 +22,7 @@
 
 use super::Fault;
 use crate::layout::{Layout, ModelledRegister};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 const EECR: u16 = 0x3F;
 const EEDR: u16 = 0x40;
@@ -174,6 +174,15 @@ impl Peripheral for Eeprom {
     /// EEPROM Ready, while EERIE is set: no write is ever in progress.
     fn interrupts(&self, cycle: u64) -> u32 {
         if self.eerie(cycle) { 1 << self.vector } else { 0 }
+    }
+
+    /// The registers as built, EEAR undefined again. The EEPROM keeps what
+    /// it holds: it is non-volatile.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        let contents = std::mem::take(&mut self.contents);
+        *self = Eeprom::placed(contents.len(), self.layout.clone(), self.vector);
+        self.contents = contents;
+        Ok(())
     }
 }
 

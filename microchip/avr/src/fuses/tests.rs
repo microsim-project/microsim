@@ -6,6 +6,7 @@ use crate::atmega328p::{self, PART};
 use crate::mega::{Config, Standalone, Stop};
 use crate::system::CLKPR;
 use crate::testing::crystal;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
 fn shipped() -> Config {
@@ -284,7 +285,7 @@ fn a_chip_with_bootrst_programmed_runs_the_boot_loader_after_every_reset() {
     mcu.load(&program).unwrap();
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[16], 0x55);
-    mcu.reset_core();
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
     assert_eq!(mcu.cpu.pc, 0x3F00);
 }
 
@@ -426,4 +427,21 @@ fn an_image_checks_its_sections_as_loading_does() {
     let mut other = Standalone::new(shipped().unprogram("CKDIV8")).unwrap();
     assert!(matches!(other.load_image(&image), Err(LoadError::Refused(_))));
     assert_eq!(other.mem.flash_word(0), Some(0xFFFF));
+}
+
+/// DS40002061B section 9.12.2: "The CKDIV8 Fuse determines the initial
+/// value of the CLKPS bits." After a reset, the prescaler and the clock are
+/// back to what the fuse says, whatever the firmware set.
+#[test]
+fn a_reset_sets_the_prescaler_as_ckdiv8_says() {
+    let mut mcu = Standalone::new(shipped()).unwrap();
+    let program = |p: &mut Asm| {
+        p.ldi(16, 0x80).sts(CLKPR, 16).ldi(16, 0).sts(CLKPR, 16).halt();
+    };
+    mcu.mem.load_flash(0, &crate::testing::flash(program)).unwrap();
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.chip.clock().hz(), 8_000_000);
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(mcu.chip.clock().hz(), 1_000_000);
+    assert_eq!(mcu.read(u32::from(CLKPR), Size::Byte), Ok(0b0011));
 }
