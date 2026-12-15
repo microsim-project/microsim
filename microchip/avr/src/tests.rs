@@ -1617,3 +1617,49 @@ fn loading_firmware_resets_the_core() {
     mcu.load(&[microsim_loader::Segment { addr: 0, data: vec![0; 4] }]).unwrap();
     assert_eq!(mcu.cpu.pc, 0);
 }
+
+// ---- chips on a board ----
+
+/// Two chips whose pins are on one net of the board, as a board's wiring
+/// connects them: one drives PD5 high, the other reads it on its PC0.
+#[test]
+fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
+    use super::mega::Config;
+    use microsim_core::sim::{Sim, Time};
+
+    let mut sim = Sim::new();
+    let wire = sim.nets_mut().add("wire");
+    let driver = Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PD5", wire));
+    let reader = Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PC0", wire));
+    let mut load = |id: microsim_core::sim::Id<Mcu>, program: fn(&mut Asm)| {
+        let mut asm = Asm::new();
+        program(&mut asm);
+        let bytes: Vec<u8> = asm.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        sim.get_mut(id).mem.load_flash(0, &bytes).unwrap();
+    };
+    load(driver, |p| {
+        p.sbi(0x0A, 5).sbi(0x0B, 5).halt(); // DDRD5, PORTD5
+    });
+    load(reader, |p| {
+        for _ in 0..10 {
+            p.nop();
+        }
+        p.input(20, 0x06).halt(); // PINC
+    });
+
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
+    assert_eq!(sim.get(driver).pin("PD5"), Some(wire));
+    assert_eq!(sim.get(reader).pin("PC0"), Some(wire));
+    assert_eq!(sim.get(reader).cpu.r[20] & 1, 1, "the reader sees the driver's pin");
+}
+
+/// A board can only wire the pins the chip has. Port C has no PC7.
+#[test]
+#[should_panic(expected = "the ATmega328P has no pin PC7 to put on a net of the board")]
+fn a_board_cannot_wire_a_pin_the_chip_lacks() {
+    use super::mega::Config;
+
+    let mut sim = microsim_core::sim::Sim::new();
+    let wire = sim.nets_mut().add("wire");
+    Mcu::add_to(&mut sim, Config::from(16_000_000).with_pin("PC7", wire));
+}

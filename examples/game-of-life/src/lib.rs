@@ -1,10 +1,14 @@
 //! Conway's Game of Life on a grid of ATmega328Ps, one cell each: the
-//! reference the simulated grid is checked against, and how a cell's
-//! firmware (`firmware/cell.c`) is wired.
+//! reference the simulated grid is checked against, how a cell's firmware
+//! (`firmware/cell.c`) is wired, and a [`Board`] of simulated cells.
 //!
 //! The grid does not wrap around. A neighbour outside it is dead.
 //!
 //! Positions are `(x, y)`, x to the east and y to the south, both from 0.
+
+mod board;
+
+pub use board::{Board, Error};
 
 /// splitmix32's output function: one step of its state, then a mix. The
 /// firmware has the same.

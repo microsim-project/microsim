@@ -2,9 +2,9 @@
 //! its neighbour inputs and its STEP, INIT and RESET lines, and watching
 //! LIVE and BUSY. Each result is checked against the Rust reference.
 //!
-//! A cell has no way to tell the order of its neighbour inputs apart by
-//! counting them. The grid test checks that the order matches the
-//! reference's.
+//! The cell only counts its live neighbours, so the order of its inputs
+//! does not matter. That each goes to a different neighbour is the
+//! board's wiring, which the grid test checks.
 
 use microsim_avr::atmega328p::{Standalone, Stop};
 use microsim_avr::mega::Mega;

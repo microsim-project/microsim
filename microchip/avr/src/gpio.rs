@@ -46,12 +46,11 @@ pub struct Port {
 }
 
 impl Port {
-    /// Create a port and one net per pin, named like `PB5`.
+    /// Create a port whose pins are on `pin_nets`, with a driver on each.
     ///
-    /// Bits outside `mask` get a net too, to keep indexing simple, but the
+    /// Bits outside `mask` have a net too, to keep indexing simple, but the
     /// port never drives or reads it.
-    pub fn new(nets: &mut Nets, letter: char, base: u16, mask: u8) -> Port {
-        let pin_nets: [NetId; 8] = std::array::from_fn(|bit| nets.add(format!("P{letter}{bit}")));
+    pub fn new(nets: &mut Nets, pin_nets: [NetId; 8], base: u16, mask: u8) -> Port {
         let drivers = pin_nets.map(|net| nets.add_driver(net));
         Port {
             base,

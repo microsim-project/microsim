@@ -27,6 +27,7 @@ use super::{Bus, Cycles, Fault};
 use microsim_core::chip::{self, Chip, Core, CoreBus, Io, IoAccess, Machine, Step};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Sim;
+use microsim_core::sim::net::NetId;
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
@@ -37,19 +38,37 @@ pub type Mcu = Machine<Cpu>;
 /// A simulation with a single megaAVR chip in it.
 pub type Standalone = chip::Standalone<Cpu>;
 
-/// What a chip is built from: the device, and the frequency of its clock
-/// source.
-#[derive(Clone, Copy, Debug)]
+/// What a chip is built from: the device, the frequency of its clock
+/// source, and the nets of a board that its pins are on.
+#[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Device,
     pub source_hz: u64,
+    /// Pins on nets of the board, by pin name. The other pins get nets of
+    /// their own.
+    pins: BTreeMap<String, NetId>,
+}
+
+impl Config {
+    /// A chip whose pins are on nets of its own.
+    pub fn new(device: &'static Device, source_hz: u64) -> Self {
+        Config { device, source_hz, pins: BTreeMap::new() }
+    }
+
+    /// Put the pin named like `PD5` on a net of the board, as a board's
+    /// wiring connects it to other parts. Building the chip panics if it
+    /// has no such pin.
+    pub fn with_pin(mut self, name: impl Into<String>, net: NetId) -> Self {
+        self.pins.insert(name.into(), net);
+        self
+    }
 }
 
 /// A frequency alone makes an ATmega328P, the chip this crate started
 /// with.
 impl From<u64> for Config {
     fn from(source_hz: u64) -> Self {
-        Config { device: super::atmega328p::device(), source_hz }
+        Config::new(super::atmega328p::device(), source_hz)
     }
 }
 
@@ -271,13 +290,14 @@ impl Core for Cpu {
     type Memory = Memory;
     type Config = Config;
 
-    /// A chip as its device describes it, with one net per port pin, named
-    /// like `PB5`.
+    /// A chip as its device describes it. Each port pin is on the board's
+    /// net that the config gives for it, or else on a net of its own,
+    /// named like `PB5`.
     ///
     /// The clock prescaler starts at a division by 1, as it does when the
     /// CKDIV8 fuse is not programmed.
     fn build(sim: &mut Sim, config: Config) -> Mcu {
-        let Config { device, source_hz } = config;
+        let Config { device, source_hz, pins: mut board } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -290,13 +310,23 @@ impl Core for Cpu {
         let mut names = BTreeMap::new();
         let mut ports = BTreeMap::new();
         for planned in &device.ports {
-            let port = Port::new(nets, planned.letter, planned.pinx, planned.pins);
+            let letter = planned.letter;
+            let pin_nets = std::array::from_fn(|bit| {
+                let name = format!("P{letter}{bit}");
+                let on_board =
+                    if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
+                on_board.unwrap_or_else(|| nets.add(name))
+            });
+            let port = Port::new(nets, pin_nets, planned.pinx, planned.pins);
             for bit in (0..8).filter(|&bit| port.has_pin(bit)) {
                 names.insert(format!("P{}{bit}", planned.letter), port.net(bit));
             }
             let id = peripherals.push(&planned.name[..], port);
             claim(&mut (planned.pinx..planned.pinx + 3), id);
             ports.insert(planned.letter, id);
+        }
+        if let Some(name) = board.keys().next() {
+            panic!("the {} has no pin {name} to put on a net of the board", device.name);
         }
 
         for planned in &device.models {

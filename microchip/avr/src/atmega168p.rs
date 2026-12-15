@@ -17,5 +17,5 @@ pub fn device() -> &'static Device {
 
 /// An ATmega168P with a clock source of `source_hz`.
 pub fn config(source_hz: u64) -> Config {
-    Config { device: device(), source_hz }
+    Config::new(device(), source_hz)
 }

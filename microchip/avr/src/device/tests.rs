@@ -22,7 +22,7 @@ fn unsupported(xml: &str) -> String {
 fn build(device: &'static Device, program: impl FnOnce(&mut Asm)) -> Standalone {
     let mut asm = Asm::new();
     program(&mut asm);
-    let mut mcu = Standalone::new(Config { device, source_hz: 16_000_000 });
+    let mut mcu = Standalone::new(Config::new(device, 16_000_000));
     let bytes: Vec<u8> = asm.words.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.mem.load_flash(0, &bytes).unwrap();
     mcu

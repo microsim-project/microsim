@@ -86,7 +86,7 @@ fn eear_keeps_the_bits_that_address_the_eeprom() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x03, 0xFF));
 
-    let atmega168p = Config { device: atmega168p::device(), source_hz: 16_000_000 };
+    let atmega168p = atmega168p::config(16_000_000);
     let mut mcu = build_for(atmega168p, program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x01, 0xFF));
