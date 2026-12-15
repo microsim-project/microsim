@@ -3,9 +3,12 @@
 //! The futures of tasks are stored away between runs and outlive every
 //! borrow of the simulation, so they cannot keep a `&Nets`. Whoever runs
 //! them lends it through a [`Loan`] instead, for the duration of the run.
+//! A [`LoanMut`] does the same for a mutable reference, as the futures of
+//! async peripherals and of CPU cores need.
 
 use std::cell::Cell;
 use std::ptr;
+use std::thread::LocalKey;
 
 pub struct Loan<T: 'static> {
     /// What is lent for the duration of [`Loan::lend`]; null otherwise.
@@ -49,6 +52,96 @@ impl<T: 'static> Loan<T> {
     }
 }
 
+/// What a [`LoanMut`] lends: whose it is, and the pointer.
+type Lent = Option<(u64, *mut ())>;
+
+/// A mutable reference lent through a thread-local, for code that cannot
+/// hold one.
+///
+/// The pointer's type is erased, so the code that lends it and the code
+/// that uses it must agree on it. An owner id says whose it is: code that
+/// uses it names the owner it expects, which catches a mix-up between
+/// owners of different types. A use takes the pointer out of the loan for
+/// as long as it lasts, so a second use cannot alias it.
+pub struct LoanMut {
+    lent: Cell<Lent>,
+}
+
+impl Default for LoanMut {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Puts back what was lent before when it drops, also when the code in
+/// between panics. [`LoanMut::take`] returns one for what it took.
+pub struct Taken {
+    loan: &'static LocalKey<LoanMut>,
+    lent: Lent,
+}
+
+impl Drop for Taken {
+    #[inline]
+    fn drop(&mut self) {
+        self.loan.with(|loan| loan.lent.set(self.lent));
+    }
+}
+
+impl LoanMut {
+    pub const fn new() -> Self {
+        LoanMut { lent: Cell::new(None) }
+    }
+
+    /// Lend `pointer`, as `owner`'s, while `run` executes. Whatever was
+    /// lent before is lent again afterwards, also when `run` panics.
+    ///
+    /// The pointer must stay valid for the call, and nothing else may use
+    /// what it points to while `run` executes.
+    #[inline]
+    pub fn lend<R>(
+        loan: &'static LocalKey<LoanMut>,
+        owner: u64,
+        pointer: *mut (),
+        run: impl FnOnce() -> R,
+    ) -> R {
+        let lent = loan.with(|loan| loan.lent.replace(Some((owner, pointer))));
+        let _restore = Taken { loan, lent };
+        run()
+    }
+
+    /// Take what `owner` lent out of the loan, until the returned guard
+    /// drops. Panics with `outside` if nothing is lent, or it is already
+    /// taken, and with `elsewhere` if another owner lent it.
+    ///
+    /// Turning the pointer into a reference is up to the caller, who
+    /// knows its type. The reference must not outlive the guard.
+    #[inline]
+    pub fn take(
+        loan: &'static LocalKey<LoanMut>,
+        owner: u64,
+        outside: &str,
+        elsewhere: &str,
+    ) -> (*mut (), Taken) {
+        let lent = loan.with(|loan| loan.lent.take());
+        let taken = Taken { loan, lent };
+        match lent {
+            Some((lender, pointer)) if lender == owner => (pointer, taken),
+            _ => refuse(lent, outside, elsewhere),
+        }
+    }
+}
+
+/// Why [`LoanMut::take`] cannot take what is lent. Apart from it, so that
+/// a take stays small.
+#[cold]
+#[inline(never)]
+fn refuse(lent: Lent, outside: &str, elsewhere: &str) -> ! {
+    match lent {
+        None => panic!("{outside}"),
+        Some(_) => panic!("{elsewhere}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +173,51 @@ mod tests {
         assert!(after.is_err());
         // And it can be lent again.
         assert_eq!(loan.lend(&value, || loan.with("not lent", |lent| lent.len())), 4);
+    }
+
+    thread_local! {
+        static LOAN: LoanMut = const { LoanMut::new() };
+    }
+
+    fn add_one(owner: u64) {
+        let (pointer, _restore) = LoanMut::take(&LOAN, owner, "not lent", "not mine");
+        // SAFETY: the tests lend a `u32`, and the guard lives longer.
+        unsafe { *pointer.cast::<u32>() += 1 };
+    }
+
+    #[test]
+    fn a_mutable_loan_lasts_for_the_call_and_no_longer() {
+        let mut value = 1u32;
+        LoanMut::lend(&LOAN, 7, (&raw mut value).cast(), || add_one(7));
+        assert_eq!(value, 2);
+        let after = std::panic::catch_unwind(|| add_one(7));
+        assert!(after.is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "not mine")]
+    fn only_the_owner_can_take_a_mutable_loan() {
+        let mut value = 1u32;
+        LoanMut::lend(&LOAN, 7, (&raw mut value).cast(), || add_one(8));
+    }
+
+    #[test]
+    #[should_panic(expected = "not lent")]
+    fn a_mutable_loan_cannot_be_taken_twice() {
+        let mut value = 1u32;
+        LoanMut::lend(&LOAN, 7, (&raw mut value).cast(), || {
+            let (_, _taken) = LoanMut::take(&LOAN, 7, "not lent", "not mine");
+            add_one(7);
+        });
+    }
+
+    #[test]
+    fn lending_again_inside_a_loan_restores_the_first() {
+        let (mut outer, mut inner) = (1u32, 10u32);
+        LoanMut::lend(&LOAN, 1, (&raw mut outer).cast(), || {
+            LoanMut::lend(&LOAN, 2, (&raw mut inner).cast(), || add_one(2));
+            add_one(1);
+        });
+        assert_eq!((outer, inner), (2, 11));
     }
 }

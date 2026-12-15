@@ -82,10 +82,6 @@ impl Bus for Memory {
     ) -> Result<Answer<(), Infallible>, Fault> {
         self.store(addr, size, value).map(Answer::Now)
     }
-
-    async fn perform(&mut self, io: Infallible) -> Result<u32, Fault> {
-        match io {}
-    }
 }
 
 impl Memory {

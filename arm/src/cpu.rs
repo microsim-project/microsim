@@ -22,6 +22,15 @@
 // same handlers in the same order, but one more stack frame and more
 // cycles.
 
+use std::any::TypeId;
+use std::convert::Infallible;
+use std::marker::PhantomData;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use microsim_core::sim::LoanMut;
+
 use super::{Answer, Bus, Fault, Size};
 use crate::scs::{self, Scs, exception};
 
@@ -144,7 +153,7 @@ enum Sleep {
     Event,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Cpu {
     /// r0 to r12.
     pub r: [u32; 13],
@@ -181,9 +190,38 @@ pub struct Cpu {
     /// executed, starting with one the bus could not do at once: the only
     /// part of an instruction that may suspend.
     access: Option<Access>,
-    /// What [`Cpu::finish`] has to do, when [`Cpu::begin`] could not.
+    /// What the slow part of a step has to do, when [`Cpu::begin`] could
+    /// not finish it.
     slow: Option<Slow>,
+    /// The slow part of a step, while it waits for an access.
+    waiting: Option<Waiting>,
+    /// Tells the slow parts of different cores' steps apart. See [`Cx`].
+    id: u64,
 }
+
+/// The slow part of a step that waits for an access, and the type of the
+/// bus's requests it was started with.
+struct Waiting {
+    future: Pin<Box<dyn Future<Output = Result<Cycles, Fault>> + Send>>,
+    io: TypeId,
+}
+
+impl std::fmt::Debug for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Waiting")
+    }
+}
+
+/// How the slow part of a step went.
+pub(crate) enum Slowly<Io> {
+    Done(Result<Cycles, Fault>),
+    /// It waits for this access, which the bus left to whoever runs the
+    /// core. [`Cpu::resume`] carries on with the result.
+    Waiting(Io),
+}
+
+/// The ids of cores.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The memory access of an instruction, or what is left of it.
 #[derive(Clone, Copy, Debug)]
@@ -231,25 +269,218 @@ enum Slow {
     Finish(Exec),
 }
 
-/// Read through `bus`, waiting for it if it has to.
-async fn read<B: Bus>(bus: &mut B, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Fault> {
-    match bus.read(addr, size, cycle)? {
-        Answer::Now(value) => Ok(value),
-        Answer::Io(io) => bus.perform(io).await,
+/// What an exception return does after it leaves the handler.
+enum Return {
+    /// Go straight to the handler of this exception.
+    Chain(u32),
+    /// Unstack the registers from `frame`.
+    Unstack { frame: u32, to_handler: bool, use_psp: bool },
+}
+
+/// Between the slow part of a step and whoever runs it: the access it
+/// waits for, then what that came to.
+enum Exchange<Io> {
+    Idle,
+    Asked(Io),
+    Answered(Result<u32, Fault>),
+}
+
+/// What the slow part of a step is lent while it runs.
+struct Parts<'a, Io> {
+    cpu: &'a mut Cpu,
+    bus: &'a mut dyn Bus<Io = Io>,
+    exchange: &'a mut Exchange<Io>,
+}
+
+thread_local! {
+    /// The [`Parts`] of the step being polled, with its core's id.
+    static PARTS: LoanMut = const { LoanMut::new() };
+}
+
+const OUTSIDE: &str = "a step's context only works while the step runs, \
+                       and not while it is already in use";
+const ELSEWHERE: &str = "a step's context only works for its own core";
+
+/// The slow part of a step's handle to its core and its bus.
+///
+/// The slow part of a step is a future that may wait for an access while
+/// the rest of the simulation runs, so it cannot hold a borrow of the core
+/// or the bus. It holds this instead, which reaches them only while it is
+/// polled, and only within a call that cannot `await`.
+struct Cx<Io> {
+    /// The core's id.
+    owner: u64,
+    _io: PhantomData<fn() -> Io>,
+}
+
+impl<Io> Cx<Io> {
+    fn new(owner: u64) -> Self {
+        Cx { owner, _io: PhantomData }
+    }
+
+    /// Use what is lent. Panics outside a poll, inside another use, and
+    /// for another core's step.
+    fn parts<R>(&self, use_them: impl FnOnce(&mut Parts<'_, Io>) -> R) -> R {
+        let (pointer, _taken) = LoanMut::take(&PARTS, self.owner, OUTSIDE, ELSEWHERE);
+        // SAFETY: `Cpu::poll_slow` lends a pointer to its `Parts<'_, Io>`
+        // for the duration of the poll, with the core's id. The core's
+        // step was made with the same `Io` as the bus it is polled with,
+        // as `Cpu::carry_on` checks. The pointer is out of the loan until
+        // `_taken` drops, so this is the only reference to it. The closure
+        // must accept references of any lifetime, so it cannot keep them,
+        // and its result's type is chosen before those lifetimes exist.
+        use_them(unsafe { &mut *pointer.cast::<Parts<'_, Io>>() })
+    }
+
+    /// Use the core and the bus.
+    fn with<R>(&self, use_them: impl FnOnce(&mut Cpu, &mut dyn Bus<Io = Io>) -> R) -> R {
+        self.parts(|parts| use_them(parts.cpu, parts.bus))
+    }
+
+    /// Wait for whoever runs the core to perform `io`, and take its result.
+    async fn ask(&self, io: Io) -> Result<u32, Fault> {
+        self.parts(|parts| *parts.exchange = Exchange::Asked(io));
+        Suspend(false).await;
+        self.parts(|parts| match std::mem::replace(parts.exchange, Exchange::Idle) {
+            Exchange::Answered(answer) => answer,
+            _ => unreachable!("a step carried on without the result of its access"),
+        })
+    }
+
+    async fn read(&self, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Fault> {
+        match self.with(|_, bus| bus.read(addr, size, cycle))? {
+            Answer::Now(value) => Ok(value),
+            Answer::Io(io) => self.ask(io).await,
+        }
+    }
+
+    async fn write(&self, addr: u32, size: Size, value: u32, cycle: Cycles) -> Result<(), Fault> {
+        match self.with(|_, bus| bus.write(addr, size, value, cycle))? {
+            Answer::Now(()) => Ok(()),
+            Answer::Io(io) => self.ask(io).await.map(|_| ()),
+        }
+    }
+
+    /// The slow part of a step: what [`Cpu::begin`] left.
+    async fn finish(self) -> Result<Cycles, Fault> {
+        let slow = self.with(|cpu, _| cpu.slow.take().expect("begin left something to finish"));
+        let cycles = match slow {
+            Slow::Exception(number) => {
+                let pc = self.with(|cpu, _| {
+                    cpu.at = cpu.pc;
+                    cpu.pc
+                });
+                self.take_exception(number, pc).await?;
+                ENTRY_CYCLES
+            }
+            Slow::Finish(result) => {
+                let access = self.with(|cpu, _| cpu.access.take());
+                let result = match (result, access) {
+                    (Ok(cycles), Some(access)) => self.perform(access).await.map(|()| cycles),
+                    (result, _) => result,
+                };
+                self.outcome(result).await?
+            }
+        };
+        self.with(|cpu, _| cpu.now += u64::from(cycles));
+        Ok(cycles)
+    }
+
+    /// Do what is left of an instruction's memory access, waiting where
+    /// the bus leaves a word to whoever runs the core.
+    async fn perform(&self, mut access: Access) -> Result<(), Trap> {
+        loop {
+            let value = match self.with(|cpu, bus| cpu.attempt(bus, &access))? {
+                Answer::Now(value) => value,
+                Answer::Io(io) => self.ask(io).await?,
+            };
+            match self.with(|cpu, _| cpu.completed(access, value)) {
+                Some(rest) => access = rest,
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// What an instruction's result comes to: an exception return, a
+    /// HardFault, an SVC, or just its cycles.
+    async fn outcome(&self, result: Exec) -> Result<Cycles, Fault> {
+        match result {
+            Ok(cycles) => match self.with(|cpu, _| cpu.exc_return.take()) {
+                Some(exc_return) => self.exception_return(exc_return).await,
+                None => Ok(cycles),
+            },
+            Err(Trap::Fault(fault)) => Err(fault),
+            Err(Trap::HardFault(why)) => self.hard_fault(why).await,
+            Err(Trap::Svc) => {
+                // SVC must preempt at once; if it cannot, it escalates.
+                // TODO: check which return address an escalated SVC
+                // stacks. The model uses the SVC's own address, as for
+                // other faults.
+                let (preempts, pc) = self.with(|cpu, _| (cpu.svc_preempts(), cpu.pc));
+                if preempts {
+                    self.take_exception(exception::SVCALL, pc).await?;
+                    Ok(ENTRY_CYCLES)
+                } else {
+                    self.hard_fault("SVC where its priority cannot preempt").await
+                }
+            }
+        }
+    }
+
+    /// Stack the registers, and enter the handler for exception `number`.
+    /// `return_address` is where the interrupted code carries on.
+    async fn take_exception(&self, number: u32, return_address: u32) -> Result<(), Fault> {
+        let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address));
+        for (i, word) in words.into_iter().enumerate() {
+            self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
+        }
+        self.with(|cpu, _| cpu.stacked(frame));
+        self.enter_handler(number).await
+    }
+
+    /// Switch to Handler mode and branch to the vector. The registers are
+    /// already stacked.
+    async fn enter_handler(&self, number: u32) -> Result<(), Fault> {
+        let vector = self.with(|cpu, _| cpu.activate(number));
+        let vector = self.read(vector, Size::Word, 9).await?;
+        self.with(|cpu, _| cpu.vectored(vector));
+        Ok(())
+    }
+
+    /// Return from the handler being run to what it interrupted, or go
+    /// straight to the next handler if one is waiting.
+    async fn exception_return(&self, exc_return: u32) -> Result<Cycles, Fault> {
+        match self.with(|cpu, _| cpu.leave_handler(exc_return))? {
+            Return::Chain(next) => {
+                self.enter_handler(next).await?;
+                Ok(TAIL_CHAIN_CYCLES)
+            }
+            Return::Unstack { frame, to_handler, use_psp } => {
+                let mut words = [0; 8];
+                for (i, word) in words.iter_mut().enumerate() {
+                    *word = self.read(frame + 4 * i as u32, Size::Word, 1 + i as Cycles).await?;
+                }
+                self.with(|cpu, _| cpu.unstacked(words, frame, to_handler, use_psp))
+            }
+        }
+    }
+
+    /// Raise a HardFault for the instruction at `self.at`, or stop.
+    async fn hard_fault(&self, why: &'static str) -> Result<Cycles, Fault> {
+        let at = self.with(|cpu, _| cpu.can_take_hard_fault(why).map(|()| cpu.at))?;
+        self.take_exception(exception::HARD_FAULT, at).await?;
+        Ok(ENTRY_CYCLES)
     }
 }
 
-/// Write through `bus`, waiting for it if it has to.
-async fn write<B: Bus>(
-    bus: &mut B,
-    addr: u32,
-    size: Size,
-    value: u32,
-    cycle: Cycles,
-) -> Result<(), Fault> {
-    match bus.write(addr, size, value, cycle)? {
-        Answer::Now(()) => Ok(()),
-        Answer::Io(io) => bus.perform(io).await.map(|_| ()),
+/// Suspends once.
+struct Suspend(bool);
+
+impl Future for Suspend {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if std::mem::replace(&mut self.0, true) { Poll::Ready(()) } else { Poll::Pending }
     }
 }
 
@@ -291,22 +522,24 @@ impl Cpu {
             exc_return: None,
             access: None,
             slow: None,
+            waiting: None,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     /// Reset: take the main stack pointer and the entry point from the
     /// vector table at address 0.
-    pub fn reset(&mut self, bus: &mut impl Bus) -> Result<(), Fault> {
-        crate::at_once(std::pin::pin!(self.reset_from(bus)))
-    }
-
-    async fn reset_from(&mut self, bus: &mut impl Bus) -> Result<(), Fault> {
-        let now = self.now;
-        *self = Cpu { now, ..Cpu::new(self.config) };
+    pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), Fault> {
+        let (now, id) = (self.now, self.id);
+        *self = Cpu { now, id, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
-        self.msp = read(bus, 0, Size::Word, 0).await? & !3;
-        let entry = read(bus, 4, Size::Word, 0).await?;
+        let read = |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, 0)? {
+            Answer::Now(value) => Ok(value),
+            Answer::Io(never) => match never {},
+        };
+        self.msp = read(bus, 0)? & !3;
+        let entry = read(bus, 4)?;
         // Without bit 0, the first instruction raises a HardFault.
         self.thumb = entry & 1 != 0;
         self.pc = entry & !1;
@@ -468,7 +701,7 @@ impl Cpu {
 
     /// A data read by an instruction: from the core's own registers, or
     /// through the bus.
-    fn load<B: Bus>(
+    fn load<B: Bus + ?Sized>(
         &mut self,
         bus: &mut B,
         addr: u32,
@@ -486,7 +719,7 @@ impl Cpu {
 
     /// A data write by an instruction: to the core's own registers, or
     /// through the bus.
-    fn store<B: Bus>(
+    fn store<B: Bus + ?Sized>(
         &mut self,
         bus: &mut B,
         addr: u32,
@@ -512,15 +745,10 @@ impl Cpu {
 
     // ---- exceptions ----
 
-    /// Stack the registers, and enter the handler for exception `number`.
-    /// `return_address` is where the interrupted code carries on.
+    /// Where exception entry stacks the registers, and the words it
+    /// stacks. `return_address` is where the interrupted code carries on.
     /// ARMv6-M ARM B1.5.6, "Exception entry behavior".
-    async fn take_exception(
-        &mut self,
-        bus: &mut impl Bus,
-        number: u32,
-        return_address: u32,
-    ) -> Result<(), Fault> {
+    fn exception_frame(&self, return_address: u32) -> (u32, [u32; 8]) {
         // The frame is 8-byte aligned; bit 9 of the stacked xPSR says
         // whether a padding word was added. B1.5.7.
         let sp = self.sp();
@@ -529,53 +757,57 @@ impl Cpu {
         let xpsr = self.xpsr() | u32::from(padded) << 9;
         let words =
             [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
-        for (i, word) in words.into_iter().enumerate() {
-            write(bus, frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
-        }
+        (frame, words)
+    }
+
+    /// The registers are stacked at `frame`: point SP at them, and set LR
+    /// to the EXC_RETURN value that returns to the interrupted code.
+    fn stacked(&mut self, frame: u32) {
         self.set_sp(frame);
         self.lr = match (self.ipsr != 0, self.spsel) {
             (true, _) => 0xFFFF_FFF1,
             (false, false) => 0xFFFF_FFF9,
             (false, true) => 0xFFFF_FFFD,
         };
-        self.enter_handler(bus, number).await
     }
 
-    /// Switch to Handler mode and branch to the vector. The registers are
-    /// already stacked.
-    async fn enter_handler(&mut self, bus: &mut impl Bus, number: u32) -> Result<(), Fault> {
+    /// Switch to Handler mode for exception `number`. Returns the address
+    /// of its vector, to branch to with [`Cpu::vectored`].
+    fn activate(&mut self, number: u32) -> u32 {
         self.ipsr = number;
         self.spsel = false;
         self.scs.activate(number);
         self.event = true;
         self.sleep = None;
-        let vector = read(bus, self.scs.vtor.wrapping_add(4 * number), Size::Word, 9).await?;
+        self.scs.vtor.wrapping_add(4 * number)
+    }
+
+    /// Branch to the handler at `vector`.
+    fn vectored(&mut self, vector: u32) {
         // A vector without bit 0 makes the handler's first instruction
         // raise a HardFault.
         self.thumb = vector & 1 != 0;
         self.branch_to(vector);
-        Ok(())
     }
 
-    /// Return from the handler being run to what it interrupted, or go
-    /// straight to the next handler if one is waiting.
-    /// ARMv6-M ARM B1.5.8, "Exception return behavior".
-    async fn exception_return(
-        &mut self,
-        bus: &mut impl Bus,
-        exc_return: u32,
-    ) -> Result<Cycles, Fault> {
-        let unpredictable = |what| Fault::Unpredictable { pc: self.at, what };
+    /// The first part of an exception return: check EXC_RETURN, and leave
+    /// the handler. Then the next handler runs at once, or the frame is
+    /// unstacked. ARMv6-M ARM B1.5.8, "Exception return behavior".
+    fn leave_handler(&mut self, exc_return: u32) -> Result<Return, Fault> {
         let (to_handler, use_psp) = match exc_return {
             0xFFFF_FFF1 => (true, false),
             0xFFFF_FFF9 => (false, false),
             0xFFFF_FFFD => (false, true),
-            _ => return Err(unpredictable("an exception return with an invalid EXC_RETURN")),
+            _ => {
+                return Err(
+                    self.unpredictable_return("an exception return with an invalid EXC_RETURN")
+                );
+            }
         };
         let returning = self.ipsr;
         let last = self.scs.active_count() == 1;
         if to_handler == last {
-            return Err(unpredictable(
+            return Err(self.unpredictable_return(
                 "an exception return whose EXC_RETURN does not match the active exceptions",
             ));
         }
@@ -588,22 +820,28 @@ impl Cpu {
         // Tail-chaining: the frame stays on the stack for the next handler.
         if let Some(next) = self.scs.to_take(self.primask) {
             self.lr = exc_return;
-            self.enter_handler(bus, next).await?;
-            return Ok(TAIL_CHAIN_CYCLES);
+            return Ok(Return::Chain(next));
         }
-
         let frame = if use_psp { self.psp } else { self.msp };
-        let mut words = [0; 8];
-        for (i, word) in words.iter_mut().enumerate() {
-            *word = read(bus, frame + 4 * i as u32, Size::Word, 1 + i as Cycles).await?;
-        }
+        Ok(Return::Unstack { frame, to_handler, use_psp })
+    }
+
+    /// The last part of an exception return: carry on with the registers
+    /// unstacked from `frame`.
+    fn unstacked(
+        &mut self,
+        words: [u32; 8],
+        frame: u32,
+        to_handler: bool,
+        use_psp: bool,
+    ) -> Result<Cycles, Fault> {
         let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
         if pc & 1 != 0 {
-            return Err(unpredictable("an exception return to an odd address"));
+            return Err(self.unpredictable_return("an exception return to an odd address"));
         }
         let ipsr = xpsr & 0x3F;
         if to_handler != (ipsr != 0) {
-            return Err(unpredictable(
+            return Err(self.unpredictable_return(
                 "an exception return whose stacked IPSR does not match EXC_RETURN",
             ));
         }
@@ -628,8 +866,13 @@ impl Cpu {
         Ok(RETURN_CYCLES)
     }
 
-    /// Raise a HardFault for the instruction at `self.at`, or stop.
-    async fn hard_fault(&mut self, bus: &mut impl Bus, why: &'static str) -> Result<Cycles, Fault> {
+    fn unpredictable_return(&self, what: &'static str) -> Fault {
+        Fault::Unpredictable { pc: self.at, what }
+    }
+
+    /// Whether a HardFault for the instruction at `self.at` can be taken.
+    /// If not, the run stops.
+    fn can_take_hard_fault(&self, why: &'static str) -> Result<(), Fault> {
         if self.config.stop_on_hard_fault {
             return Err(Fault::HardFault { pc: self.at, why });
         }
@@ -637,8 +880,12 @@ impl Cpu {
         if self.scs.execution_priority(self.primask) <= self.scs.priority(exception::HARD_FAULT) {
             return Err(Fault::Lockup { pc: self.at, why });
         }
-        self.take_exception(bus, exception::HARD_FAULT, self.at).await?;
-        Ok(ENTRY_CYCLES)
+        Ok(())
+    }
+
+    /// Whether an SVC can preempt what runs now. If not, it escalates.
+    fn svc_preempts(&self) -> bool {
+        self.scs.priority(exception::SVCALL) < self.scs.execution_priority(self.primask)
     }
 
     // ---- interrupts and sleep ----
@@ -700,19 +947,82 @@ impl Cpu {
     /// execute one instruction. Returns the cycles that took, or 0 if the
     /// core is asleep and nothing wakes it: then let time pass with
     /// [`Cpu::skip_until`].
-    pub fn step(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
+    pub fn step(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, Fault> {
         match self.begin(bus) {
             Some(cycles) => Ok(cycles),
             None => self.finish_at_once(bus),
         }
     }
 
-    /// [`Cpu::finish`] on a bus that never suspends. Apart from
-    /// [`Cpu::step`], so that its future does not weigh on every step.
+    /// The slow part of a step, on a bus that never leaves an access to
+    /// anyone else. Apart from [`Cpu::step`], so that its future does not
+    /// weigh on every step.
     #[cold]
     #[inline(never)]
-    fn finish_at_once(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
-        crate::at_once(std::pin::pin!(self.finish(bus)))
+    fn finish_at_once(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, Fault> {
+        let future = pin!(Cx::<Infallible>::new(self.id).finish());
+        match self.poll_slow(future, bus, &mut Exchange::Idle) {
+            Poll::Ready(result) => result,
+            Poll::Pending => unreachable!("a step waited on a bus that never leaves an access"),
+        }
+    }
+
+    /// The slow part of a step that [`Cpu::begin`] could not finish. It
+    /// may wait for an access that the bus leaves to whoever runs the
+    /// core: then it keeps the step until [`Cpu::resume`].
+    pub(crate) fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
+    where
+        B::Io: Send + 'static,
+    {
+        let future = Box::pin(Cx::<B::Io>::new(self.id).finish());
+        self.waiting = Some(Waiting { future, io: TypeId::of::<B::Io>() });
+        self.carry_on(bus, Exchange::Idle)
+    }
+
+    /// Carry on with the step that waits, now that its access came to
+    /// `answer`.
+    pub(crate) fn resume<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        answer: Result<u32, Fault>,
+    ) -> Slowly<B::Io>
+    where
+        B::Io: 'static,
+    {
+        self.carry_on(bus, Exchange::Answered(answer))
+    }
+
+    fn carry_on<B: Bus>(&mut self, bus: &mut B, mut exchange: Exchange<B::Io>) -> Slowly<B::Io>
+    where
+        B::Io: 'static,
+    {
+        let mut waiting = self.waiting.take().expect("a step waits");
+        assert_eq!(waiting.io, TypeId::of::<B::Io>(), "a step resumed on another kind of bus");
+        match self.poll_slow(waiting.future.as_mut(), bus, &mut exchange) {
+            Poll::Ready(result) => Slowly::Done(result),
+            Poll::Pending => {
+                self.waiting = Some(waiting);
+                match exchange {
+                    Exchange::Asked(io) => Slowly::Waiting(io),
+                    _ => unreachable!("a step waited for nothing"),
+                }
+            }
+        }
+    }
+
+    /// Poll the slow part of a step, with the core, `bus` and `exchange`
+    /// lent to it.
+    fn poll_slow<F: Future + ?Sized, Io>(
+        &mut self,
+        future: Pin<&mut F>,
+        bus: &mut dyn Bus<Io = Io>,
+        exchange: &mut Exchange<Io>,
+    ) -> Poll<F::Output> {
+        let owner = self.id;
+        let mut parts = Parts { cpu: self, bus, exchange };
+        LoanMut::lend(&PARTS, owner, (&raw mut parts).cast(), || {
+            future.poll(&mut Context::from_waker(Waker::noop()))
+        })
     }
 
     /// The part of a step that cannot suspend. Most steps finish here,
@@ -749,30 +1059,9 @@ impl Cpu {
         }
     }
 
-    /// The rest of a step that [`Cpu::begin`] left: the part that may
-    /// suspend at a memory access.
-    pub(crate) async fn finish(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
-        let cycles = match self.slow.take().expect("begin left something to finish") {
-            Slow::Exception(number) => {
-                self.at = self.pc;
-                self.take_exception(bus, number, self.pc).await?;
-                ENTRY_CYCLES
-            }
-            Slow::Finish(result) => {
-                let result = match (result, self.access.take()) {
-                    (Ok(cycles), Some(access)) => self.perform(bus, access).await.map(|()| cycles),
-                    (result, _) => result,
-                };
-                self.outcome(bus, result).await?
-            }
-        };
-        self.now += u64::from(cycles);
-        Ok(cycles)
-    }
-
     /// Start `access`, or its next word: the value read, 0 for a write, or
     /// the bus's request for [`Bus::perform`].
-    fn attempt<B: Bus>(
+    fn attempt<B: Bus + ?Sized>(
         &mut self,
         bus: &mut B,
         access: &Access,
@@ -830,7 +1119,11 @@ impl Cpu {
 
     /// Do as much of `access` as the bus can at once. Returns what is left,
     /// starting with a word for [`Bus::perform`].
-    fn proceed(&mut self, bus: &mut impl Bus, mut access: Access) -> Result<Option<Access>, Trap> {
+    fn proceed(
+        &mut self,
+        bus: &mut (impl Bus + ?Sized),
+        mut access: Access,
+    ) -> Result<Option<Access>, Trap> {
         loop {
             match self.attempt(bus, &access)? {
                 Answer::Now(value) => match self.completed(access, value) {
@@ -851,47 +1144,6 @@ impl Cpu {
         }
         if let Some(target) = new_pc {
             self.bx_write_pc(target);
-        }
-    }
-
-    /// Do what is left of an instruction's memory access, waiting for the
-    /// bus where it has to.
-    async fn perform(&mut self, bus: &mut impl Bus, mut access: Access) -> Result<(), Trap> {
-        loop {
-            let value = match self.attempt(bus, &access)? {
-                Answer::Now(value) => value,
-                Answer::Io(io) => bus.perform(io).await?,
-            };
-            match self.completed(access, value) {
-                Some(rest) => access = rest,
-                None => return Ok(()),
-            }
-        }
-    }
-
-    /// What an instruction's result comes to: an exception return, a
-    /// HardFault, an SVC, or just its cycles.
-    async fn outcome(&mut self, bus: &mut impl Bus, result: Exec) -> Result<Cycles, Fault> {
-        match result {
-            Ok(cycles) => match self.exc_return.take() {
-                Some(exc_return) => self.exception_return(bus, exc_return).await,
-                None => Ok(cycles),
-            },
-            Err(Trap::Fault(fault)) => Err(fault),
-            Err(Trap::HardFault(why)) => self.hard_fault(bus, why).await,
-            Err(Trap::Svc) => {
-                // SVC must preempt at once; if it cannot, it escalates.
-                // TODO: check which return address an escalated SVC
-                // stacks. The model uses the SVC's own address, as for
-                // other faults.
-                if self.scs.priority(exception::SVCALL) < self.scs.execution_priority(self.primask)
-                {
-                    self.take_exception(bus, exception::SVCALL, self.pc).await?;
-                    Ok(ENTRY_CYCLES)
-                } else {
-                    self.hard_fault(bus, "SVC where its priority cannot preempt").await
-                }
-            }
         }
     }
 

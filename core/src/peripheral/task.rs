@@ -28,18 +28,18 @@
 //! are at the start of the instant, and what it drives is applied when
 //! everything at that instant has run.
 
-use std::cell::Cell;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
+use std::thread::LocalKey;
 
 use super::{BusCx, MemoryMapped, Peripheral, Size};
 use crate::fault::Fault;
 use crate::finding::Finding;
-use crate::sim::Clock;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use crate::sim::{Clock, LoanMut, Taken};
 
 /// The register side of an async peripheral.
 pub trait Registers: Send + 'static {
@@ -67,32 +67,20 @@ struct Shared<R> {
     writes: u64,
 }
 
-/// What a peripheral lends its function while it runs: its [`Shared`],
-/// and the [`BusCx`] of the poll, each with the peripheral's id.
-///
-/// The function's future is stored away between polls and outlives every
-/// borrow, so it cannot hold these. Its [`Cx`] holds only the id, and finds
-/// them here, the way a [`crate::sim::Loan`] lends a reference. A use that
-/// hands out a mutable reference takes its part out while it lasts, so a
-/// second one cannot alias it.
-type Lent = Cell<Option<(u64, *mut ())>>;
-
+// What a peripheral lends its function while it runs: its `Shared`, and
+// the `BusCx` of the poll, each with the peripheral's id.
+//
+// The function's future is stored away between polls and outlives every
+// borrow, so it cannot hold these. Its `Cx` holds only the id, and finds
+// them here.
 thread_local! {
-    static SHARED: Lent = const { Cell::new(None) };
-    static BUS: Lent = const { Cell::new(None) };
-}
-
-/// Puts back what was lent before, also when the code in between panics.
-struct Restore(&'static std::thread::LocalKey<Lent>, Option<(u64, *mut ())>);
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        self.0.set(self.1);
-    }
+    static SHARED: LoanMut = const { LoanMut::new() };
+    static BUS: LoanMut = const { LoanMut::new() };
 }
 
 const OUTSIDE: &str = "a peripheral's context only works while its function runs, \
                        and not while it is already in use";
+const ELSEWHERE: &str = "a peripheral's context only works in its own function";
 
 /// An async peripheral's handle to its registers, its chip and the nets.
 pub struct Cx<R> {
@@ -105,12 +93,8 @@ impl<R> Cx<R> {
     /// The pointer lent in `part`, taken out of it until the returned
     /// guard drops. Panics outside a poll, inside another use, and for
     /// another peripheral's.
-    fn take(&self, part: &'static std::thread::LocalKey<Lent>) -> (*mut (), Restore) {
-        let lent = part.take();
-        let restore = Restore(part, lent);
-        let (id, pointer) = lent.expect(OUTSIDE);
-        assert_eq!(id, self.id, "a peripheral's context only works in its own function");
-        (pointer, restore)
+    fn take(&self, part: &'static LocalKey<LoanMut>) -> (*mut (), Taken) {
+        LoanMut::take(part, self.id, OUTSIDE, ELSEWHERE)
     }
 
     // SAFETY, for the three functions below: `Async::poll` lends the
@@ -291,12 +275,12 @@ impl<R: Registers> MemoryMapped for Async<R> {
 impl<R: Registers> Peripheral for Async<R> {
     fn poll(&mut self, cx: &mut BusCx) {
         let Some(behaviour) = self.behaviour.as_mut() else { return };
-        let shared = (self.id, (&raw mut self.shared).cast());
-        let bus = (self.id, std::ptr::from_mut(cx).cast());
-        let restore =
-            [Restore(&SHARED, SHARED.replace(Some(shared))), Restore(&BUS, BUS.replace(Some(bus)))];
-        let poll = behaviour.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        drop(restore);
+        let (shared, bus) = ((&raw mut self.shared).cast(), std::ptr::from_mut(cx).cast());
+        let poll = LoanMut::lend(&SHARED, self.id, shared, || {
+            LoanMut::lend(&BUS, self.id, bus, || {
+                behaviour.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            })
+        });
         if poll.is_ready() {
             self.behaviour = None;
         }

@@ -20,6 +20,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
 use microsim_loader::{LoadError, Segment};
 
+use crate::cpu::Slowly;
 use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
 
 pub use microsim_core::chip::{Chip, Io};
@@ -122,9 +123,20 @@ impl chip::Memory for Memory {
     }
 }
 
-impl Bus for CoreBus<'_, Memory> {
-    /// A peripheral access, and the clock edge it happens at.
-    type Io = (u64, IoAccess);
+/// A peripheral access, and the clock edge it happens at.
+type Request = (u64, IoAccess);
+
+/// What an instruction reaches: the chip's memory at once, and its
+/// peripherals through requests, which the chip performs while the
+/// instruction waits.
+struct InstructionBus<'a> {
+    mem: &'a mut Memory,
+    /// The cycle the instruction started at.
+    start: u64,
+}
+
+impl Bus for InstructionBus<'_> {
+    type Io = Request;
 
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
         self.mem
@@ -138,12 +150,11 @@ impl Bus for CoreBus<'_, Memory> {
         addr: u32,
         size: Size,
         cycle: Cycles,
-    ) -> Result<Answer<u32, Self::Io>, Fault> {
+    ) -> Result<Answer<u32, Request>, Fault> {
         if let Some(value) = self.mem.peek(addr, size) {
             return Ok(Answer::Now(value));
         }
-        let cycle = self.instruction_start() + u64::from(cycle);
-        Ok(Answer::Io((cycle, IoAccess::Read(addr, size))))
+        Ok(Answer::Io((self.start + u64::from(cycle), IoAccess::Read(addr, size))))
     }
 
     fn write(
@@ -152,17 +163,13 @@ impl Bus for CoreBus<'_, Memory> {
         size: Size,
         value: u32,
         cycle: Cycles,
-    ) -> Result<Answer<(), Self::Io>, Fault> {
+    ) -> Result<Answer<(), Request>, Fault> {
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
         // The write takes effect at the edge that ends its cycle.
-        let edge = self.instruction_start() + u64::from(cycle) + 1;
+        let edge = self.start + u64::from(cycle) + 1;
         Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
-    }
-
-    async fn perform(&mut self, (cycle, access): Self::Io) -> Result<u32, Fault> {
-        self.io(cycle, access)
     }
 }
 
@@ -191,10 +198,6 @@ impl Bus for MemoryBus<'_> {
         _: Cycles,
     ) -> Result<Answer<(), Infallible>, Fault> {
         Err(Fault::BadDataAddress { addr })
-    }
-
-    async fn perform(&mut self, io: Infallible) -> Result<u32, Fault> {
-        match io {}
     }
 }
 
@@ -319,8 +322,14 @@ impl Core for Cpu {
     fn advance(&mut self, lines: u32, bus: &mut CoreBus<'_, Memory>) -> Result<Step, Fault> {
         self.set_irq_lines(lines);
         let (pc, sp, ipsr, start) = (self.pc, self.sp(), self.ipsr, Cpu::now(self));
-        bus.start_instruction(start);
-        let cycles = self.step(bus)?;
+        let mut bus = InstructionBus { mem: bus.mem, start };
+        let cycles = match self.begin(&mut bus) {
+            Some(cycles) => cycles,
+            None => match self.finish(&mut bus) {
+                Slowly::Done(result) => result?,
+                Slowly::Waiting((cycle, access)) => return Ok(Step::Waiting(cycle, access)),
+            },
+        };
         if cycles == 0 {
             return Ok(Step::Idle(1));
         }
@@ -331,6 +340,16 @@ impl Core for Cpu {
             return Ok(Step::Idle(Cpu::now(self) - start));
         }
         Ok(Step::Running)
+    }
+
+    /// An instruction that waited for a peripheral never branches to
+    /// itself unchanged, so it is never idle.
+    fn resume(&mut self, answer: Result<u32, Fault>, mem: &mut Memory) -> Result<Step, Fault> {
+        let mut bus = InstructionBus { mem, start: Cpu::now(self) };
+        match Cpu::resume(self, &mut bus, answer) {
+            Slowly::Done(result) => result.map(|_| Step::Running),
+            Slowly::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, access)),
+        }
     }
 
     fn has_work(&mut self, lines: u32) -> bool {

@@ -100,7 +100,23 @@ pub struct DeviceCx<'a> {
     watch: &'a mut Vec<NetId>,
 }
 
-impl DeviceCx<'_> {
+impl<'a> DeviceCx<'a> {
+    /// A context for a device that acts at `time`, outside a round of the
+    /// simulation's. Whoever makes it applies what the device asked for.
+    pub(crate) fn new(
+        time: Time,
+        nets: &'a Nets,
+        effects: &'a mut Vec<Effect>,
+        watch: &'a mut Vec<NetId>,
+    ) -> Self {
+        DeviceCx { time, nets, effects, wake: None, watch }
+    }
+
+    /// The time the device asked to be polled at, if any.
+    pub(crate) fn wake(&self) -> Option<Time> {
+        self.wake
+    }
+
     /// Change a driver at this instant.
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         self.effects.push(Effect::Drive { driver, drive, time: self.time });
@@ -135,8 +151,15 @@ pub trait Pollable {
 pub enum Activity {
     Running,
     /// Nothing to execute until an event arrives: asleep, or in a loop that
-    /// jumps to itself.
-    Blocked,
+    /// jumps to itself. Poll the device at `wake`, if it is given, or when
+    /// a net it watches changes.
+    Blocked {
+        wake: Option<Time>,
+    },
+    /// The instruction being executed waits for an access to a peripheral,
+    /// due at this time. Once everything up to then has happened,
+    /// [`Device::resume`] performs it and carries on.
+    Waiting(Time),
 }
 
 /// Something in the simulation that acts on its own: a chip, or a model of
@@ -161,6 +184,14 @@ pub trait Device: Pollable + Any + Send {
     /// changed something the root must look at.
     fn execute(&mut self, _sim: &mut Sim, _me: DeviceId, _limit: Time) -> Result<Activity, Fault> {
         unreachable!("only active devices are executed")
+    }
+
+    /// Perform the access the device waits for, at `cx.time`, and carry on
+    /// with the instruction that waits for it. Like a poll, the device puts
+    /// what it changes into `cx`. Called only after the device reported
+    /// [`Activity::Waiting`].
+    fn resume(&mut self, _cx: &mut DeviceCx) -> Result<Activity, Fault> {
+        unreachable!("only a device that waits is resumed")
     }
 
     /// Let time pass while blocked, to at least `until`. Called before the
@@ -281,6 +312,9 @@ pub struct Sim {
     /// CPUs that were blocked and have been polled since, so that the run
     /// takes them up again.
     unblocked: Vec<DeviceId>,
+    /// For each device, whether it is a CPU whose instruction waits for an
+    /// access. A run does not end while one does.
+    waiting: Vec<bool>,
     /// Kept between uses to avoid allocating.
     scratch: Vec<Effect>,
     batch: Batch,
@@ -320,6 +354,7 @@ impl Sim {
             now: Time::ZERO,
             blocked: Vec::new(),
             unblocked: Vec::new(),
+            waiting: Vec::new(),
             scratch: Vec::new(),
             batch: Batch::default(),
             next_wakes: Vec::new(),
@@ -370,6 +405,7 @@ impl Sim {
         self.devices.push(None);
         self.wakes.push(None);
         self.blocked.push(false);
+        self.waiting.push(false);
         let device = build(self, id);
         self.devices[index] = Some(Box::new(device));
         self.ready.push(id);
@@ -495,23 +531,6 @@ impl Sim {
         let device: &mut dyn Any =
             self.devices[id.device.0 as usize].as_deref_mut().expect("device is executing");
         device.downcast_mut().expect("device has the type of its id")
-    }
-
-    /// Lend a device out together with the simulation, for something that
-    /// needs both, such as a debugger's access to a chip's bus. While it is
-    /// out, the simulation does not know it: pass it to [`Sim::settle`] as
-    /// the running device.
-    pub fn with_device<T: Device, R>(
-        &mut self,
-        id: Id<T>,
-        act: impl FnOnce(&mut T, &mut Sim) -> R,
-    ) -> R {
-        let index = id.device.0 as usize;
-        let mut taken = self.devices[index].take().expect("device is in its slot");
-        let device: &mut dyn Any = taken.as_mut();
-        let result = act(device.downcast_mut().expect("device has the type of its id"), self);
-        self.devices[index] = Some(taken);
-        result
     }
 
     // ---- stimuli from outside ----
@@ -742,6 +761,7 @@ impl Sim {
         let mut ready = BTreeSet::new();
         self.blocked.fill(false);
         self.unblocked.clear();
+        debug_assert!(!self.waiting.contains(&true), "a run ended with an instruction waiting");
         for index in 0..self.devices.len() {
             if let Some(time) = self.local_time(index) {
                 ready.insert((time, index));
@@ -751,6 +771,7 @@ impl Sim {
         self.scope.stop.set(false);
         loop {
             if self.scope.stop.replace(false) {
+                self.finish_waiting(&mut ready)?;
                 self.stop_at(self.now)?;
                 return Ok(Stop::Requested);
             }
@@ -790,8 +811,16 @@ impl Sim {
                 ready.insert((time, index));
                 continue;
             }
+            // An instruction that waits for an access finishes, even past
+            // the deadline.
+            if std::mem::take(&mut self.waiting[index]) {
+                let activity = self.resume(DeviceId(index as u32), time)?;
+                self.carry_on(index, activity, &mut ready);
+                continue;
+            }
             if time >= deadline {
                 ready.insert((time, index));
+                self.finish_waiting(&mut ready)?;
                 self.stop_at(deadline)?;
                 return Ok(Stop::Deadline);
             }
@@ -801,15 +830,92 @@ impl Sim {
                 .min(other.unwrap_or(deadline));
             let mut device = self.devices[index].take().expect("device is in its slot");
             let activity = device.execute(self, DeviceId(index as u32), limit);
-            let time = device.local_time().expect("a device that executes has a local time");
             self.devices[index] = Some(device);
-            if activity? == Activity::Blocked {
-                self.blocked[index] = true;
-            } else {
-                ready.insert((time, index));
-            }
+            self.carry_on(index, activity?, &mut ready);
             self.take_up_unblocked(&mut ready);
         }
+    }
+
+    /// What follows from what a CPU did when it executed or resumed: it
+    /// runs on, waits for an access, or is blocked until it is polled.
+    fn carry_on(&mut self, index: usize, activity: Activity, ready: &mut BTreeSet<(Time, usize)>) {
+        match activity {
+            Activity::Running => {
+                ready.insert((self.local_time(index).expect("a CPU has a local time"), index));
+            }
+            Activity::Waiting(at) => {
+                self.waiting[index] = true;
+                ready.insert((at, index));
+            }
+            Activity::Blocked { wake } => {
+                self.blocked[index] = true;
+                self.set_wake(DeviceId(index as u32), wake);
+            }
+        }
+    }
+
+    /// Before a run ends: let every instruction that waits for an access
+    /// finish, so that no CPU is left in the middle of one.
+    fn finish_waiting(&mut self, ready: &mut BTreeSet<(Time, usize)>) -> Result<(), Fault> {
+        while let Some(&(time, index)) = ready.iter().find(|&&(_, index)| self.waiting[index]) {
+            ready.remove(&(time, index));
+            self.waiting[index] = false;
+            self.settle(time, None)?;
+            let activity = self.resume(DeviceId(index as u32), time)?;
+            self.carry_on(index, activity, ready);
+        }
+        Ok(())
+    }
+
+    /// Have a CPU perform the access its instruction waits for, at `time`,
+    /// in a round of its own. Everything up to `time` has happened.
+    fn resume(&mut self, device: DeviceId, time: Time) -> Result<Activity, Fault> {
+        self.round(device, time, |device, cx| device.resume(cx))
+    }
+
+    /// One round at `time` in which only `device` acts: on its own, not
+    /// because it was polled. What it asks for is applied at the end, as
+    /// for a poll.
+    fn round<R>(
+        &mut self,
+        device: DeviceId,
+        time: Time,
+        act: impl FnOnce(&mut dyn Device, &mut DeviceCx) -> R,
+    ) -> R {
+        let mut effects = std::mem::take(&mut self.scratch);
+        let mut watch = std::mem::take(&mut self.new_watches);
+        let target = self.devices[device.0 as usize].as_deref_mut().expect("device is in its slot");
+        let mut cx = DeviceCx {
+            time,
+            nets: &self.nets,
+            effects: &mut effects,
+            wake: None,
+            watch: &mut watch,
+        };
+        let result = act(target, &mut cx);
+        let wake = cx.wake;
+        for net in watch.drain(..) {
+            self.add_watcher(net, Watcher::Device(device));
+        }
+        self.apply(&mut effects);
+        self.scratch = effects;
+        self.new_watches = watch;
+        self.set_wake(device, wake);
+        result
+    }
+
+    /// A round at `time` in which only the device `id` acts: see
+    /// [`Sim::round`]. Everything up to `time` should have happened.
+    pub(crate) fn round_of<T: Device, R>(
+        &mut self,
+        id: Id<T>,
+        time: Time,
+        act: impl FnOnce(&mut T, &mut DeviceCx) -> R,
+    ) -> R {
+        self.round(id.device, time, |device, cx| {
+            let device: &mut dyn Any = device;
+            act(device.downcast_mut().expect("device has the type of its id"), cx)
+        })
     }
 
     /// Put the CPUs that were blocked and have been polled since back
@@ -867,14 +973,20 @@ impl Sim {
         self.settle(local(self), None)?;
         let mut taken = self.devices[index].take().expect("device is in its slot");
         let activity = taken.step(self, device);
-        if let Ok(Activity::Blocked) = activity
-            && !self.has_work_now()
-            && let Some(event) = self.queue.next_time()
-        {
-            taken.idle_until(event);
-        }
         self.devices[index] = Some(taken);
-        activity?;
+        let mut activity = activity?;
+        while let Activity::Waiting(at) = activity {
+            self.settle(at, None)?;
+            activity = self.resume(device, at)?;
+        }
+        if let Activity::Blocked { wake } = activity {
+            self.set_wake(device, wake);
+            if !self.has_work_now()
+                && let Some(event) = self.queue.next_time()
+            {
+                self.devices[index].as_mut().expect("device is in its slot").idle_until(event);
+            }
+        }
         self.settle(local(self), None)
     }
 }
@@ -1083,7 +1195,7 @@ mod tests {
         fn execute(&mut self, _: &mut Sim, _: DeviceId, _: Time) -> Result<Activity, Fault> {
             self.log.lock().unwrap().push((self.name, self.time));
             self.time += Time::from_us(1);
-            Ok(Activity::Blocked)
+            Ok(Activity::Blocked { wake: None })
         }
 
         fn idle_until(&mut self, until: Time) {
