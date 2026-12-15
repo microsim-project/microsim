@@ -4,6 +4,7 @@
 # reserved, without a reset value.
 #
 # The registers of clk_ref and clk_sys are checked against tables 221 to 226,
+# those of clk_peri, clk_usb, clk_adc and clk_rtc against tables 227 to 237,
 # and CLK_SYS_RESUS_CTRL against table 238. Reserved bits have no reset value,
 # and SRC of CLK_REF_CTRL, bits 1 and 0, resets to "undef".
 
@@ -28,17 +29,17 @@ CLK_REF_SELECTED = { offset = 0x38, reset = 0x0000_0001, checked = true }
 CLK_SYS_CTRL = { offset = 0x3C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_000X_XXX0", checked = true }
 CLK_SYS_DIV = { offset = 0x40, reset = 0x0000_0100, checked = true }
 CLK_SYS_SELECTED = { offset = 0x44, reset = 0x0000_0001, checked = true }
-CLK_PERI_CTRL = { offset = 0x48, reset = 0x0000_0000 }
-CLK_PERI_SELECTED = { offset = 0x50, reset = 0x0000_0001 }
-CLK_USB_CTRL = { offset = 0x54, reset = 0x0000_0000 }
-CLK_USB_DIV = { offset = 0x58, reset = 0x0000_0100 }
-CLK_USB_SELECTED = { offset = 0x5C, reset = 0x0000_0001 }
-CLK_ADC_CTRL = { offset = 0x60, reset = 0x0000_0000 }
-CLK_ADC_DIV = { offset = 0x64, reset = 0x0000_0100 }
-CLK_ADC_SELECTED = { offset = 0x68, reset = 0x0000_0001 }
-CLK_RTC_CTRL = { offset = 0x6C, reset = 0x0000_0000 }
-CLK_RTC_DIV = { offset = 0x70, reset = 0x0000_0100 }
-CLK_RTC_SELECTED = { offset = 0x74, reset = 0x0000_0001 }
+CLK_PERI_CTRL = { offset = 0x48, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_00XX_000X_XXXX", checked = true }
+CLK_PERI_SELECTED = { offset = 0x50, reset = 0x0000_0001, checked = true }
+CLK_USB_CTRL = { offset = 0x54, reset = "0bXXXX_XXXX_XXX0_XX00_XXXX_00XX_000X_XXXX", checked = true }
+CLK_USB_DIV = { offset = 0x58, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX01_XXXX_XXXX", checked = true }
+CLK_USB_SELECTED = { offset = 0x5C, reset = 0x0000_0001, checked = true }
+CLK_ADC_CTRL = { offset = 0x60, reset = "0bXXXX_XXXX_XXX0_XX00_XXXX_00XX_000X_XXXX", checked = true }
+CLK_ADC_DIV = { offset = 0x64, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX01_XXXX_XXXX", checked = true }
+CLK_ADC_SELECTED = { offset = 0x68, reset = 0x0000_0001, checked = true }
+CLK_RTC_CTRL = { offset = 0x6C, reset = "0bXXXX_XXXX_XXX0_XX00_XXXX_00XX_000X_XXXX", checked = true }
+CLK_RTC_DIV = { offset = 0x70, reset = 0x0000_0100, checked = true }
+CLK_RTC_SELECTED = { offset = 0x74, reset = 0x0000_0001, checked = true }
 CLK_SYS_RESUS_CTRL = { offset = 0x78, reset = "0bXXXX_XXXX_XXXX_XXX0_XXX0_XXX0_1111_1111", checked = true }
 CLK_SYS_RESUS_STATUS = { offset = 0x7C, reset = 0x0000_0000 }
 FC0_REF_KHZ = { offset = 0x80, reset = 0x0000_0000 }

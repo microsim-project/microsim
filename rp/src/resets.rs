@@ -228,7 +228,7 @@ mod tests {
         chip.write(0x4002_800C, Size::Word, 6 << 16 | 2 << 12).unwrap();
         chip.write(0x4002_8004, Size::Word, 0x04).unwrap();
         chip.write(0x4000_803C, Size::Word, 1).unwrap();
-        let what = "clk_sys from a PLL that has no output";
+        let what = "a clock from a PLL that has no output";
         assert_eq!(
             chip.write(RESET + 0x2000, Size::Word, 1 << 12),
             Err(Fault::UnmodelledIn { peripheral: "RESETS".into(), what })
