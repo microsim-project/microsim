@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+  "asm",
   "core",
   "loader",
   "microchip/atdf",
@@ -25,6 +26,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 microsim = { path = "microsim" }
+microsim-asm = { path = "asm" }
 microsim-core = { path = "core" }
 microsim-loader = { path = "loader" }
 microsim-atdf = { path = "microchip/atdf" }

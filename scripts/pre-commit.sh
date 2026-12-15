@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euxo pipefail
 
+# assemble nothing: the tests must build from the cache, as in CI
+export MICROSIM_ASM=offline
+
 # check toml file formatting
 taplo fmt --check $(git ls-files '*.toml')
 

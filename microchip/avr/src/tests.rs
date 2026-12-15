@@ -4,19 +4,27 @@
 //! datasheet, against a reference written with plain wide arithmetic.
 
 use super::Fault;
-use super::asm::{self, Asm};
+use super::asm::Asm;
 use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::timer0::Timer0;
+use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Clock;
-use microsim_loader::Segment;
+use microsim_loader::{EM_AVR, Segment, parse_elf};
 
 fn mcu_with(words: &[u16]) -> Standalone {
     let mut mcu = Standalone::new(16_000_000);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     mcu.mem.load_flash(0, &bytes).unwrap();
+    mcu
+}
+
+/// A chip with the program of an ELF file in its flash.
+fn load_elf(elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(16_000_000);
+    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     mcu
 }
 
@@ -35,51 +43,82 @@ fn run_to_halt(mcu: &mut Standalone) -> u64 {
 
 // ---- the assembler itself ----
 
-/// Encodings taken from avr-gcc/avr-objdump listings, so that the assembler
-/// and the decoder are not only checked against each other.
+/// The assembler gives the encodings avr-gcc gives, so that it and the
+/// decoder are not only checked against each other.
 #[test]
 fn assembler_matches_toolchain_encodings() {
     let mut a = Asm::new();
-    a.eor(1, 1) // 2411
-        .out(0x3F, 1) // be1f
-        .ldi(28, 0xFF) // efcf
-        .ldi(29, 0x08) // e0d8
-        .out(0x3E, 29) // bfde
-        .out(0x3D, 28) // bfcd
-        .call(0x0040) // 940e 0040
-        .jmp(0x0044) // 940c 0044
-        .sbi(0x04, 5) // 9a25
-        .sbi(0x05, 5) // 9a2d
-        .cbi(0x05, 5) // 982d
-        .ldi(18, 0xFF) // ef2f
-        .subi(18, 1) // 5021
-        .sbci(24, 0) // 4080
-        .sbci(25, 0) // 4090
-        .push(28) // 93cf
-        .pop(28) // 91cf
-        .input(28, 0x3D) // b7cd
-        .input(29, 0x3E) // b7de
-        .sbiw(24, 1) // 9701
-        .adiw(24, 1) // 9601
-        .movw(24, 28) // 01ce
-        .lds(24, 0x0100) // 9180 0100
-        .sts(0x0100, 24) // 9380 0100
-        .ret() // 9508
-        .reti() // 9518
-        .sei() // 9478
-        .cli(); // 94f8
+    a.eor(1, 1)
+        .out(0x3F, 1)
+        .ldi(28, 0xFF)
+        .ldi(29, 0x08)
+        .out(0x3E, 29)
+        .out(0x3D, 28)
+        .call(0x0040)
+        .jmp(0x0044)
+        .sbi(0x04, 5)
+        .sbi(0x05, 5)
+        .cbi(0x05, 5)
+        .ldi(18, 0xFF)
+        .subi(18, 1)
+        .sbci(24, 0)
+        .sbci(25, 0)
+        .push(28)
+        .pop(28)
+        .input(28, 0x3D)
+        .input(29, 0x3E)
+        .sbiw(24, 1)
+        .adiw(24, 1)
+        .movw(24, 28)
+        .lds(24, 0x0100)
+        .sts(0x0100, 24)
+        .ret()
+        .reti()
+        .sei()
+        .cli();
     let here = a.here();
-    a.brne(here - 3); // f7e1
-    a.halt(); // cfff
-    assert_eq!(
-        a.words,
-        [
-            0x2411, 0xBE1F, 0xEFCF, 0xE0D8, 0xBFDE, 0xBFCD, 0x940E, 0x0040, 0x940C, 0x0044, 0x9A25,
-            0x9A2D, 0x982D, 0xEF2F, 0x5021, 0x4080, 0x4090, 0x93CF, 0x91CF, 0xB7CD, 0xB7DE, 0x9701,
-            0x9601, 0x01CE, 0x9180, 0x0100, 0x9380, 0x0100, 0x9508, 0x9518, 0x9478, 0x94F8, 0xF7E1,
-            0xCFFF,
-        ]
+    a.brne(here - 3);
+    a.halt();
+
+    let elf = avr_asm!(
+        "
+            eor r1, r1
+            out SREG, r1
+            ldi r28, 0xFF
+            ldi r29, 0x08
+            out SPH, r29
+            out SPL, r28
+            call 0x80
+            jmp 0x88
+            sbi DDRB, 5
+            sbi PORTB, 5
+            cbi PORTB, 5
+            ldi r18, 0xFF
+            subi r18, 1
+            sbci r24, 0
+            sbci r25, 0
+            push r28
+            pop r28
+            in r28, SPL
+            in r29, SPH
+            sbiw r24, 1
+            adiw r24, 1
+            movw r24, r28
+            lds r24, 0x0100
+            sts 0x0100, r24
+            ret
+        back:
+            reti
+            sei
+            cli
+            brne back
+        done:
+            rjmp done
+        "
     );
+    let flash = &parse_elf(elf, EM_AVR).unwrap()[0];
+    let words: Vec<u16> = flash.data.chunks(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect();
+    assert_eq!(a.words, words);
 }
 
 // ---- flags, exhaustively ----
@@ -636,12 +675,23 @@ fn multiply_family() {
 
 #[test]
 fn sums_one_to_hundred_into_ram() {
-    let mut mcu = build(|p| {
-        p.ldi(24, 0).ldi(25, 0).ldi(16, 100).ldi(17, 0);
-        let top = p.here();
-        p.add(24, 16).adc(25, 17).dec(16).brne(top);
-        p.sts(0x0100, 24).sts(0x0101, 25).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r24, 0
+            ldi r25, 0
+            ldi r16, 100
+            ldi r17, 0
+        top:
+            add r24, r16
+            adc r25, r17
+            dec r16
+            brne top
+            sts 0x0100, r24
+            sts 0x0101, r25
+        done:
+            rjmp done
+        "
+    ));
     let cycles = run_to_halt(&mut mcu);
     assert_eq!(mcu.mem.peek(0x0100), Some(0xBA)); // 5050 = 0x13BA
     assert_eq!(mcu.mem.peek(0x0101), Some(0x13));
@@ -650,17 +700,25 @@ fn sums_one_to_hundred_into_ram() {
     assert_eq!(cycles, 4 + (100 * 5 - 1) + 4 + 2);
 }
 
-/// The delay loop avr-libc generates for `_delay_ms(1000)` at 16 MHz. It must
-/// take exactly 16 000 000 cycles.
+/// The delay loop avr-libc generates for `_delay_ms(1000)` at 16 MHz, as
+/// avr-gcc's listing has it. It must take exactly 16 000 000 cycles.
 #[test]
 fn avr_libc_one_second_delay_takes_sixteen_million_cycles() {
-    let mut mcu = build(|p| {
-        p.ldi(18, 0xFF).ldi(24, 0xD3).ldi(25, 0x30);
-        let top = p.here();
-        p.subi(18, 1).sbci(24, 0).sbci(25, 0).brne(top);
-        let next = p.here() + 1;
-        p.rjmp(next).nop().halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r18, 0xFF
+            ldi r24, 0xD3
+            ldi r25, 0x30
+        1:  subi r18, 1
+            sbci r24, 0
+            sbci r25, 0
+            brne 1b
+            rjmp .
+            nop
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(run_to_halt(&mut mcu) - 2, 16_000_000);
 }
 
@@ -848,23 +906,42 @@ fn branches_take_two_cycles_when_taken() {
 
 #[test]
 fn pointer_addressing_modes_copy_and_reverse_a_block() {
-    let mut mcu = build(|p| {
-        // Write 1..=4 to 0x0100 through X with post-increment.
-        p.ldi(26, 0x00).ldi(27, 0x01).ldi(16, 1);
-        let fill = p.here();
-        p.st(asm::X_INC, 16).inc(16).cpi(16, 5).brne(fill);
-        // Copy it reversed to 0x0200: read with -X, write with Y+.
-        p.ldi(28, 0x00).ldi(29, 0x02).ldi(17, 4);
-        let copy = p.here();
-        p.ld(0, asm::X_DEC).st(asm::Y_INC, 0).dec(17).brne(copy);
-        // Displacement and the remaining modes.
-        p.ldi(30, 0x00).ldi(31, 0x02);
-        p.ldd_z(1, 3).std_z(8, 1); // [0x0208] = [0x0203]
-        p.ldd_y(2, 0).std_y(63, 2); // Y is 0x0204: [0x0243] = [0x0204]
-        p.ld(3, asm::Z_INC).ld(4, asm::Z_INC).st(asm::Z_DEC, 3); // swaps via Z
-        p.ld(5, asm::X).st(asm::Y_DEC, 5);
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ; Write 1..=4 to 0x0100 through X with post-increment.
+            ldi r26, 0x00
+            ldi r27, 0x01
+            ldi r16, 1
+        fill:
+            st X+, r16
+            inc r16
+            cpi r16, 5
+            brne fill
+            ; Copy it reversed to 0x0200: read with -X, write with Y+.
+            ldi r28, 0x00
+            ldi r29, 0x02
+            ldi r17, 4
+        copy:
+            ld r0, -X
+            st Y+, r0
+            dec r17
+            brne copy
+            ; Displacement and the remaining modes.
+            ldi r30, 0x00
+            ldi r31, 0x02
+            ldd r1, Z+3
+            std Z+8, r1     ; [0x0208] = [0x0203]
+            ldd r2, Y+0
+            std Y+63, r2    ; Y is 0x0204: [0x0243] = [0x0204]
+            ld r3, Z+
+            ld r4, Z+
+            st -Z, r3       ; swaps via Z
+            ld r5, X
+            st -Y, r5
+        done:
+            rjmp done
+        "
+    ));
     run_to_halt(&mut mcu);
     let ram = |addr| mcu.mem.peek(addr).unwrap();
     assert_eq!([ram(0x100), ram(0x101), ram(0x102), ram(0x103)], [1, 2, 3, 4]);
@@ -882,12 +959,21 @@ fn pointer_addressing_modes_copy_and_reverse_a_block() {
 
 #[test]
 fn lpm_reads_bytes_from_flash() {
-    let mut mcu = build(|p| {
-        p.ldi(30, 16).ldi(31, 0); // byte address 16 = word 8
-        p.lpm_r0().lpm(1).lpm_inc(2).lpm_inc(3).lpm(4);
-        p.halt();
-        p.word(0xBEEF).word(0x1234); // words 8 and 9
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r30, lo8(data)  ; byte address 16, word 8
+            ldi r31, hi8(data)
+            lpm
+            lpm r1, Z
+            lpm r2, Z+
+            lpm r3, Z+
+            lpm r4, Z
+        done:
+            rjmp done
+        data:
+            .word 0xBEEF, 0x1234
+        "
+    ));
     assert_eq!(mcu.cpu.pc, 0);
     let cycles = run_to_halt(&mut mcu);
     assert_eq!(&mcu.cpu.r[0..5], &[0xEF, 0xEF, 0xEF, 0xBE, 0x34]);
@@ -898,15 +984,26 @@ fn lpm_reads_bytes_from_flash() {
 #[test]
 fn stack_pointer_and_status_register_are_reachable_as_io() {
     // The start-up sequence of every avr-gcc program.
-    let mut mcu = build(|p| {
-        p.eor(1, 1).out(0x3F, 1);
-        p.ldi(28, 0xFF).ldi(29, 0x04).out(0x3E, 29).out(0x3D, 28);
-        p.sei().input(16, 0x3F).input(17, 0x3D).input(18, 0x3E);
-        p.push(16).pop(19);
-        p.lds(20, 0x005F); // SREG through its data address
-        p.sts(0x001F, 20); // r31 through its data address
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            eor r1, r1
+            out SREG, r1
+            ldi r28, 0xFF
+            ldi r29, 0x04
+            out SPH, r29
+            out SPL, r28
+            sei
+            in r16, SREG
+            in r17, SPL
+            in r18, SPH
+            push r16
+            pop r19
+            lds r20, 0x005F     ; SREG through its data address
+            sts 0x001F, r20     ; r31 through its data address
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.cpu.sp, RAM_END, "SP resets to the end of RAM");
     run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.sp, 0x04FF);

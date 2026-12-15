@@ -1,0 +1,19 @@
+[package]
+name = "microsim-asm"
+description = "Assembly in tests, assembled by the platform's own toolchain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "3"
+
+[dev-dependencies]
+microsim-loader.workspace = true

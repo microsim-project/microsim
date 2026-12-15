@@ -1,15 +1,8 @@
-//! A minimal AVR assembler for writing test programs without a toolchain.
+//! A minimal AVR assembler for test programs that are generated, such as
+//! one per setting of a register. Fixed programs use `microsim_asm::avr_asm!`.
 //!
 //! Jump and branch methods take absolute word addresses, usually obtained
 //! from [`Asm::here`].
-
-pub const X: u16 = 0xC;
-pub const X_INC: u16 = 0xD;
-pub const X_DEC: u16 = 0xE;
-pub const Y_INC: u16 = 0x9;
-pub const Y_DEC: u16 = 0xA;
-pub const Z_INC: u16 = 0x1;
-pub const Z_DEC: u16 = 0x2;
 
 #[derive(Default)]
 pub struct Asm {
@@ -30,11 +23,6 @@ fn reg_imm(base: u16, d: u16, k: u8) -> u16 {
 fn one_reg(base: u16, d: u16) -> u16 {
     assert!(d < 32);
     base | (d << 4)
-}
-
-fn displacement(base: u16, d: u16, q: u16) -> u16 {
-    assert!(d < 32 && q < 64);
-    base | ((q & 0x20) << 8) | ((q & 0x18) << 7) | (q & 0x07) | (d << 4)
 }
 
 impl Asm {
@@ -168,25 +156,6 @@ impl Asm {
         self.word(one_reg(0x900F, d))
     }
 
-    /// LD through X, Y or Z with post-increment or pre-decrement.
-    pub fn ld(&mut self, d: u16, mode: u16) -> &mut Self {
-        self.word(one_reg(0x9000 | mode, d))
-    }
-    pub fn st(&mut self, mode: u16, r: u16) -> &mut Self {
-        self.word(one_reg(0x9200 | mode, r))
-    }
-    pub fn ldd_y(&mut self, d: u16, q: u16) -> &mut Self {
-        self.word(displacement(0x8008, d, q))
-    }
-    pub fn ldd_z(&mut self, d: u16, q: u16) -> &mut Self {
-        self.word(displacement(0x8000, d, q))
-    }
-    pub fn std_y(&mut self, q: u16, r: u16) -> &mut Self {
-        self.word(displacement(0x8208, r, q))
-    }
-    pub fn std_z(&mut self, q: u16, r: u16) -> &mut Self {
-        self.word(displacement(0x8200, r, q))
-    }
     pub fn lds(&mut self, d: u16, addr: u16) -> &mut Self {
         self.word(one_reg(0x9000, d)).word(addr)
     }
@@ -195,12 +164,6 @@ impl Asm {
     }
     pub fn lpm_r0(&mut self) -> &mut Self {
         self.word(0x95C8)
-    }
-    pub fn lpm(&mut self, d: u16) -> &mut Self {
-        self.word(one_reg(0x9004, d))
-    }
-    pub fn lpm_inc(&mut self, d: u16) -> &mut Self {
-        self.word(one_reg(0x9005, d))
     }
 
     pub fn adiw(&mut self, d: u16, k: u16) -> &mut Self {

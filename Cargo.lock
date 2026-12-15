@@ -138,6 +138,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "microsim-asm"
+version = "0.1.0"
+dependencies = [
+ "microsim-loader",
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
 name = "microsim-atdf"
 version = "0.1.0"
 dependencies = [
@@ -148,6 +158,7 @@ dependencies = [
 name = "microsim-avr"
 version = "0.1.0"
 dependencies = [
+ "microsim-asm",
  "microsim-atdf",
  "microsim-core",
  "microsim-devices",

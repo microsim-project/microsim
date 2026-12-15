@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Rebuild every crate's cache of assembled test programs from scratch,
+# which also removes the programs no test uses any more. Needs the
+# toolchains the macros run: avr-gcc with avr-libc.
+set -euxo pipefail
+cd "$(dirname "$0")/.."
+
+find . -name target -prune -o -name resources -prune -o \
+    -type f -path '*/tests/asm/*.elf' -print0 | xargs -0 rm -f --
+MICROSIM_ASM=update cargo test --workspace --all-targets --all-features --no-run

@@ -17,6 +17,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The test programs come from the cache in each crate's tests/asm. A
+  # program missing from it fails the build.
+  MICROSIM_ASM: offline
 
 jobs:
   format:
