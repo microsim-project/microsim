@@ -19,6 +19,7 @@ const RAM: u32 = 0x2000_0000;
 const LED: u32 = 0x4000_0000;
 const TIMER: u32 = 0x4000_1000;
 const CLOCK: u32 = 0x4000_2000;
+const SLOW: u32 = 0x4000_3000;
 
 /// A program that spins in `B .`.
 const B_SELF: &[u8] = thumb_asm!(
@@ -106,6 +107,30 @@ impl Peripheral for ClockControl {
     }
 }
 
+/// A register that takes 25 cycles to answer: it defers every access,
+/// and its function answers. A read reads the cycle of the answer.
+#[derive(Clone, Default)]
+struct SlowRegs;
+
+impl Registers for SlowRegs {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        cx.defer()?;
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        cx.defer()
+    }
+}
+
+async fn answer_slowly(cx: Cx<SlowRegs>) {
+    loop {
+        let access = cx.deferred().await;
+        cx.clocks(25).await;
+        cx.answer(access, Ok(cx.now() as u32));
+    }
+}
+
 /// Writing 1 starts a count of 100 cycles, after which it requests IRQ 0
 /// until 0 is written.
 #[derive(Clone, Default)]
@@ -159,6 +184,7 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
     builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
     builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
     builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
+    builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
     builder.pin("LED", net);
     builder.shared(0u32);
     let id = builder.add_to(&mut sim).unwrap();
@@ -188,6 +214,146 @@ fn a_peripheral_write_takes_effect_at_the_end_of_its_cycle() {
     // STR takes cycles 0 and 1; its access is in cycle 1 and takes effect
     // at the edge that ends it.
     assert_eq!(mcu.nets().history(led).last(), Some(&(us(2), Level::High)));
+}
+
+#[test]
+fn an_instruction_waits_for_a_peripheral_that_answers_later() {
+    let (mut mcu, led) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r2, [r0]
+            str r1, [r3]
+            b .
+        "
+    ));
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[3]) = (SLOW, 1, LED);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    // LDR takes cycles 0 and 1, and its access is in cycle 1. The answer
+    // comes 25 cycles later, and the instruction ends a cycle after that.
+    assert_eq!(mcu.cpu.r[2], 26);
+    // What follows is that much later too: the STR starts at cycle 27,
+    // and its write takes effect at the end of its second cycle.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(29), Level::High)));
+}
+
+#[test]
+fn a_run_can_end_while_an_instruction_waits_for_its_answer() {
+    let (mut mcu, _) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r2, [r0]
+            b .
+        "
+    ));
+    mcu.cpu.r[0] = SLOW;
+    assert_eq!(mcu.run_until(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.now(), us(10));
+    assert_eq!(mcu.cpu.r[2], 0);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[2], 26);
+}
+
+#[test]
+fn a_write_can_be_answered_later_too() {
+    let (mut mcu, led) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            str r1, [r0]
+            str r1, [r3]
+            b .
+        "
+    ));
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[3]) = (SLOW, 1, LED);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    // The first STR's write is at the end of cycle 1 and answered 25
+    // cycles later, so the second starts at cycle 27.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(29), Level::High)));
+}
+
+/// The core's own timer does not end the wait: its interrupt is taken
+/// once the instruction is over.
+#[test]
+fn an_interrupt_that_falls_due_during_the_wait_is_taken_after_the_instruction() {
+    let (mut mcu, led) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .org 4 * 15 // SysTick
+            .word tick
+            .org 0x100
+            .thumb_func
+        main:
+            str r3, [r2]
+            str r1, [r0]
+            ldr r6, [r5]
+            b .
+            .thumb_func
+        tick:
+            str r1, [r4]
+            bx lr
+        "
+    ));
+    // SysTick every 10 cycles.
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (0xE000_E010, 0b111, 0xE000_E014, 9);
+    (mcu.cpu.r[4], mcu.cpu.r[5]) = (LED, SLOW);
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
+    // The LDR starts at cycle 4, and its access in cycle 5 is answered at
+    // cycle 30. It ends a cycle later.
+    assert_eq!(mcu.cpu.r[6], 30);
+    let lit = mcu.nets().history(led).iter().find(|&&(_, level)| level == Level::High).unwrap().0;
+    // Entry takes 15 cycles, and the handler's STR ends 2 cycles later.
+    assert_eq!(lit, us(31 + 15 + 2));
+}
+
+#[test]
+fn a_reset_ends_the_wait_for_an_answer() {
+    let (mut mcu, _) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r2, [r0]
+            b .
+        "
+    ));
+    mcu.cpu.r[0] = SLOW;
+    assert_eq!(mcu.run_until(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(mcu.cycles(), 10);
+    mcu.cpu.r[0] = SLOW;
+    // The program starts again, and its read is answered 25 cycles after
+    // it asks, in cycle 11.
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[2], 36);
+}
+
+/// Refused before anything happens: the peripheral's function hears
+/// nothing of it, and a wait of the core's goes on.
+#[test]
+fn only_the_core_can_wait_for_an_answer() {
+    let (mut mcu, _) = chip(thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r2, [r0]
+            b .
+        "
+    ));
+    mcu.cpu.r[0] = SLOW;
+    let refused =
+        Err(Fault::Unmodelled { what: "an access from outside the core that is answered later" });
+    assert_eq!(mcu.read(SLOW, Size::Word), refused);
+    assert_eq!(mcu.run_until(us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(SLOW, Size::Word), refused);
+    assert_eq!(mcu.write(SLOW, Size::Word, 1), refused.map(|_| ()));
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[2], 26);
 }
 
 #[test]

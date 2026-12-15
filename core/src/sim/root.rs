@@ -137,9 +137,10 @@ impl DeviceCx<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Running,
-    /// Nothing to execute until an event arrives: asleep, or in a loop that
-    /// jumps to itself. Poll the device at `wake`, if it is given, or when
-    /// a net it watches changes.
+    /// Nothing to execute until an event arrives: asleep, in a loop that
+    /// jumps to itself, or in an instruction that waits for a peripheral
+    /// to answer. Poll the device at `wake`, if it is given, or when a net
+    /// it watches changes.
     Blocked {
         wake: Option<Time>,
     },
@@ -883,8 +884,9 @@ impl Sim {
         }
     }
 
-    /// Before a run ends: let every instruction that waits for an access
-    /// finish, so that no CPU is left in the middle of one.
+    /// Before a run ends: let every instruction that waits for the time
+    /// of an access finish. One that waits for a peripheral to answer is
+    /// blocked instead, and stays in the middle of its instruction.
     fn finish_waiting(&mut self, ready: &mut BTreeSet<(Time, usize)>) -> Result<(), Fault> {
         while let Some(&(time, index)) = ready.iter().find(|&&(_, index)| self.waiting[index]) {
             ready.remove(&(time, index));

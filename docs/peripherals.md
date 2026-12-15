@@ -16,6 +16,7 @@ which it reaches the registers and waits:
 - `cx.written()` for a write to the registers
 - `cx.clocks(n)` and `cx.until(cycle)` for cycles of the chip's clock
 - `cx.changed(net)` for a change on a net
+- `cx.deferred()` for an access that the registers left for it to answer
 
 It drives its pins with `cx.drive`. A USART's transmitter, in outline:
 
@@ -35,6 +36,23 @@ async fn transmit(cx: &Cx<Regs>) {
 `Async` puts the two together into a `Peripheral`, which the chip polls when
 something the function waits for has happened. Parts that run side by side,
 such as a transmitter and a receiver, are joined with `sim::join`.
+
+A register that cannot answer within the access defers it, with
+`cx.defer()?` in its read or write. The instruction that made the access
+waits, as on a bus that stalls, until the function answers:
+
+```rust
+async fn serve(cx: Cx<Regs>) {
+    loop {
+        let access = cx.deferred().await;
+        cx.clocks(25).await;
+        cx.answer(access, Ok(0x1234));
+    }
+}
+```
+
+Only the core can wait. A deferred access from outside it, such as a test's
+`read`, is a fault. A function that never answers leaves the core blocked.
 
 A wait is for an event, never for every cycle. A loop of `cx.clocks(1)` is a
 simulation that steps every cycle, in disguise.

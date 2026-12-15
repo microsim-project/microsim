@@ -36,6 +36,10 @@ pub struct BusCx<'a> {
     waits: Vec<WaitRequest>,
     frequency: Option<(u64, u64)>,
     halt: u64,
+    deferred: bool,
+    answer: Option<Result<u32, Fault>>,
+    /// The access is not the core's: see [`BusCx::from_outside`].
+    outside: bool,
     reset: Option<ResetRequest>,
 }
 
@@ -74,11 +78,22 @@ impl<'a> BusCx<'a> {
             waits: Vec::new(),
             frequency: None,
             halt: 0,
+            deferred: false,
+            answer: None,
+            outside: false,
             reset: None,
         }
     }
 
     /// Lend the peripherals what they share.
+    /// For an access that does not come from the core, such as a
+    /// debugger's: nothing waits for its answer, so it cannot be
+    /// deferred.
+    pub fn from_outside(mut self) -> Self {
+        self.outside = true;
+        self
+    }
+
     pub fn with_shared(mut self, shared: &'a mut (dyn Any + Send)) -> Self {
         self.shared = Some(shared);
         self
@@ -138,6 +153,45 @@ impl<'a> BusCx<'a> {
     /// The cycles for which a register access asked to halt the core.
     pub fn take_halt(&mut self) -> u64 {
         std::mem::take(&mut self.halt)
+    }
+
+    /// Leave this access unanswered for now, as a peripheral that stalls
+    /// the bus does. What the access returns is ignored, unless it is a
+    /// fault. The instruction that made it waits until the peripheral
+    /// gives the answer with [`BusCx::answer`], from a later poll.
+    ///
+    /// Only an access by the core can wait. For any other this is a
+    /// fault, so ask before the access changes anything: `cx.defer()?`.
+    pub fn defer(&mut self) -> Result<(), Fault> {
+        if self.outside {
+            return Err(Fault::Unmodelled {
+                what: "an access from outside the core that is answered later",
+            });
+        }
+        self.deferred = true;
+        Ok(())
+    }
+
+    /// Whether the register access under way was deferred.
+    pub fn deferred(&self) -> bool {
+        self.deferred
+    }
+
+    /// Whether a register access was deferred, once.
+    pub fn take_deferred(&mut self) -> bool {
+        std::mem::take(&mut self.deferred)
+    }
+
+    /// Answer the access that was left with [`BusCx::defer`], at
+    /// `cx.cycle`: what a read reads, or anything for a write. The
+    /// instruction that waits for it carries on from this cycle.
+    pub fn answer(&mut self, answer: Result<u32, Fault>) {
+        self.answer = Some(answer);
+    }
+
+    /// The answer a peripheral gave to a deferred access.
+    pub fn take_answer(&mut self) -> Option<Result<u32, Fault>> {
+        self.answer.take()
     }
 
     /// Reset the chip at this cycle after `cause`, and hold it in reset

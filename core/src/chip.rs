@@ -370,7 +370,9 @@ impl Io {
     /// concerns: `act` says which besides those that are due. All of them
     /// are polled if it changed the clock or what they share. Returns what
     /// `act` did, the change of the clock it asked for, the cycles to halt
-    /// the core for, and what a peripheral asked of the chip's reset.
+    /// the core for, whether it deferred its answer, an answer to an
+    /// access deferred before, and what a peripheral asked of the chip's
+    /// reset.
     fn perform<R>(
         &mut self,
         cx: &mut BusCx,
@@ -383,6 +385,7 @@ impl Io {
         let (result, also) = act(self, cx);
         let frequency = cx.take_frequency();
         let halt = cx.take_halt();
+        let deferred = cx.take_deferred();
         let changed = cx.take_shared_changed() || frequency.is_some();
         self.poll(cx, if changed { Also::All } else { also }, watch);
         self.wakes_through.busy.store(false, Ordering::Release);
@@ -395,11 +398,13 @@ impl Io {
         }
         assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
         assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
+        assert!(!cx.take_deferred(), "only a register access is deferred");
         assert!(
             !cx.take_shared_changed(),
             "only a register access changes what the peripherals share"
         );
-        Performed { result, frequency, halt, reset: cx.take_reset() }
+        let answer = cx.take_answer();
+        Performed { result, frequency, halt, deferred, answer, reset: cx.take_reset() }
     }
 
     /// The interrupt requests visible at `cycle`, one bit per line.
@@ -502,6 +507,8 @@ struct Performed<R> {
     result: R,
     frequency: Option<(u64, u64)>,
     halt: u64,
+    deferred: bool,
+    answer: Option<Result<u32, Fault>>,
     reset: Option<ResetRequest>,
 }
 
@@ -517,6 +524,12 @@ pub struct Chip {
     /// Cycles for which the instruction being executed asked to halt the
     /// core after it. See [`BusCx::halt_core`].
     halt: u64,
+    /// A peripheral has yet to answer an access. See [`BusCx::defer`].
+    deferred: bool,
+    /// The answer to the deferred access, and the cycle it came at.
+    answer: Option<(u64, Result<u32, Fault>)>,
+    /// The access being made is not the core's.
+    outside: bool,
     /// Kept between uses to avoid allocating.
     watch: Vec<NetId>,
     /// A peripheral holds the chip in reset: the core does not run.
@@ -540,6 +553,9 @@ impl Chip {
             hz,
             shared,
             halt: 0,
+            deferred: false,
+            answer: None,
+            outside: false,
             watch: Vec::new(),
             held: false,
             core_reset: false,
@@ -584,9 +600,18 @@ impl Chip {
         self.io.wake_through(cx.waker());
         let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
             .with_shared(&mut *self.shared.value);
-        let Performed { result, frequency, halt, reset } =
+        if self.outside {
+            bus = bus.from_outside();
+        }
+        let Performed { result, frequency, halt, deferred, answer, reset } =
             self.io.perform(&mut bus, &mut watch, act);
         self.halt += halt;
+        self.deferred |= deferred;
+        if let Some(answer) = answer {
+            assert!(self.deferred, "a peripheral answered, and no access waits for it");
+            self.deferred = false;
+            self.answer = Some((cycle, answer));
+        }
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
         if let Some((from_edge, hz)) = frequency {
@@ -621,6 +646,8 @@ impl Chip {
     /// the peripherals share go back to what they were at power-on.
     fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
         self.halt = 0;
+        self.deferred = false;
+        self.answer = None;
         self.core_reset = true;
         if self.clock.hz() != self.hz {
             self.clock.set_frequency(cycle, self.hz);
@@ -634,6 +661,15 @@ impl Chip {
         let cycle = self.clock.edge_at_or_after(cx.time);
         self.perform(cx, cycle, |_, _| ((), Also::Nothing));
     }
+}
+
+/// An instruction that waits for a peripheral to answer its access.
+#[derive(Clone, Copy)]
+struct Parked {
+    /// The cycle of the access.
+    asked: u64,
+    /// The cycle the wait has reached, as the simulation let time pass.
+    reached: u64,
 }
 
 /// What the next step of a core did.
@@ -704,7 +740,8 @@ pub trait Core: Sized + Send + 'static {
         None
     }
 
-    /// Let time pass while idle, to `cycle`.
+    /// Let time pass to `cycle`: while idle, or in the middle of an
+    /// instruction that waits for a peripheral to answer its access.
     fn skip_until(&mut self, cycle: u64);
 }
 
@@ -786,6 +823,9 @@ pub struct Machine<C: Core> {
     idle_period: u64,
     /// What the instruction being executed waits for, and its cycle.
     waiting: Option<(u64, Request)>,
+    /// The instruction in progress waits for a peripheral to answer its
+    /// access. See [`BusCx::defer`].
+    parked: Option<Parked>,
     pins: BTreeMap<String, NetId>,
 }
 
@@ -799,7 +839,16 @@ impl<C: Core> Machine<C> {
         chip: Chip,
         pins: BTreeMap<String, NetId>,
     ) -> Self {
-        Machine { name: name.into(), cpu, mem, chip, idle_period: 1, waiting: None, pins }
+        Machine {
+            name: name.into(),
+            cpu,
+            mem,
+            chip,
+            idle_period: 1,
+            waiting: None,
+            parked: None,
+            pins,
+        }
     }
 
     /// Build a chip and add it to a simulation. It starts at the
@@ -834,7 +883,7 @@ impl<C: Core> Machine<C> {
     /// keeps what it holds. Faults if a peripheral cannot reset.
     pub fn reset_in(sim: &mut Sim, id: Id<Self>, cause: Reset) -> Result<(), Fault> {
         let machine = sim.get(id);
-        let cycle = machine.cpu.now();
+        let cycle = machine.cycles();
         let time = machine.chip.clock.time_of_edge(cycle);
         sim.settle(time)?;
         sim.round_of(id, time, |machine, cx| {
@@ -860,6 +909,10 @@ impl<C: Core> Machine<C> {
             return false;
         }
         self.waiting = None;
+        // The core's clock catches up with the wait that the reset ends.
+        if let Some(parked) = self.parked.take() {
+            self.cpu.skip_until(parked.reached);
+        }
         self.idle_period = 1;
         self.cpu.reset(&mut self.mem);
         true
@@ -881,7 +934,7 @@ impl<C: Core> Machine<C> {
 
     /// Core clock cycles since power-on.
     pub fn cycles(&self) -> u64 {
-        self.cpu.now()
+        self.parked.map_or(self.cpu.now(), |parked| parked.reached)
     }
 
     /// The next cycle at which something wakes the chip: a peripheral, or
@@ -901,8 +954,30 @@ impl<C: Core> Machine<C> {
         if self.chip.held {
             return Ok(Activity::Blocked { wake: self.wake_time() });
         }
+        if self.parked.is_some() {
+            return self.carry_on_parked();
+        }
         let lines = self.chip.io.interrupts(self.cpu.now());
         let step = self.cpu.advance(lines, &mut self.mem, &self.chip.io)?;
+        Ok(self.activity(step))
+    }
+
+    /// The instruction in progress waits for a peripheral's answer to its
+    /// access: carry on with the answer if it has come. Until then the
+    /// core is blocked, and a poll of the chip may bring the answer.
+    fn carry_on_parked(&mut self) -> Result<Activity, Fault> {
+        let Some((cycle, answer)) = self.chip.answer.take() else {
+            // Only a peripheral ends the wait. The core's own events,
+            // such as its timer's, wait with the instruction.
+            let wake = self.chip.io.wake().map(|cycle| self.chip.clock.time_of_edge(cycle));
+            return Ok(Activity::Blocked { wake });
+        };
+        // The access took that much longer, and so does the instruction.
+        // The core carries on where the simulation has let the wait get
+        // to, if that is later than the answer.
+        let Parked { asked, reached } = self.parked.take().expect("the instruction waits");
+        self.cpu.skip_until(self.cpu.now() + (cycle.max(reached) - asked));
+        let step = self.cpu.resume(answer, &mut self.mem, &self.chip.io)?;
         Ok(self.activity(step))
     }
 
@@ -954,7 +1029,7 @@ impl<C: Core> Device for Machine<C> {
     }
 
     fn local_time(&self) -> Option<Time> {
-        Some(self.chip.clock.time_of_edge(self.cpu.now()))
+        Some(self.chip.clock.time_of_edge(self.cycles()))
     }
 
     fn step(&mut self) -> Result<Activity, Fault> {
@@ -991,13 +1066,25 @@ impl<C: Core> Device for Machine<C> {
         if self.follow_chip_reset() {
             return self.advance();
         }
+        // The peripheral answers later: the instruction waits for that.
+        if answer.is_ok() && (self.chip.deferred || self.chip.answer.is_some()) {
+            self.parked = Some(Parked { asked: cycle, reached: cycle });
+            return self.carry_on_parked();
+        }
+        self.chip.deferred = false;
         let step = self.cpu.resume(answer, &mut self.mem, &self.chip.io)?;
         Ok(self.activity(step))
     }
 
     fn idle_until(&mut self, until: Time) {
-        let now = self.cpu.now();
         let target = self.chip.clock.edge_at_or_after(until);
+        // The core's own clock stays where its instruction began, until
+        // the answer says how long the instruction took.
+        if let Some(parked) = &mut self.parked {
+            parked.reached = parked.reached.max(target);
+            return;
+        }
+        let now = self.cpu.now();
         if target > now {
             self.cpu.skip_until(now + (target - now).div_ceil(self.idle_period) * self.idle_period);
         }
@@ -1058,6 +1145,9 @@ impl<C: Core> Standalone<C> {
 
     /// Do the next thing: take an interrupt, or execute one instruction. A
     /// core with nothing to do skips to the next event, if there is one.
+    /// So does an instruction that waits for a peripheral to answer its
+    /// access: it is left where it waits, and a later step carries on
+    /// with it.
     pub fn step(&mut self) -> Result<(), Fault> {
         self.sim.step(self.id.device())
     }
@@ -1107,14 +1197,18 @@ impl<C: Core> Standalone<C> {
             }
             IoAccess::WriteBit(..) => {}
         }
-        let cycle = machine.cpu.now();
+        let cycle = machine.cycles();
         let time = machine.chip.clock.time_of_edge(cycle);
         self.sim.settle(time)?;
         let value = self.sim.round_of(self.id, time, |machine, cx| {
             // The core may have something to do now: polling it lets it
             // look.
             cx.wake_at(time);
-            machine.access(cx, cycle, access)
+            // Only the core can wait for an answer.
+            machine.chip.outside = true;
+            let value = machine.access(cx, cycle, access);
+            machine.chip.outside = false;
+            value
         })?;
         // A pin the chip just changed may be one a peripheral watches.
         self.sim.settle(time)?;

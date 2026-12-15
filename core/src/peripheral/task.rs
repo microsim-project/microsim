@@ -85,6 +85,9 @@ struct Shared<R> {
     regs: R,
     /// How often a register has been written.
     writes: u64,
+    /// The access that the registers deferred, until the function takes
+    /// it.
+    deferred: Option<Deferred>,
     /// The waits for the next write, each with the waker it left.
     written: Vec<(u64, Waker)>,
     /// The number of the next wait, to tell them apart.
@@ -99,6 +102,16 @@ impl<R> Shared<R> {
             waker.wake();
         }
     }
+}
+
+/// An access that the registers left for the function to answer, with
+/// [`BusCx::defer`]. [`Cx::answer`] takes it back.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Deferred {
+    pub addr: u32,
+    pub size: Size,
+    /// The value, if the access is a write.
+    pub write: Option<u32>,
 }
 
 // What a peripheral lends its function while it runs: its `Shared`, and
@@ -224,10 +237,29 @@ impl<R> Cx<R> {
         self.wait(On::Net(net, self.nets(|nets, _| nets.changes(net))))
     }
 
+    /// Answer the access that the registers deferred with
+    /// [`BusCx::defer`], at this cycle: what a read reads, or anything
+    /// for a write. The instruction that waits for it carries on.
+    pub fn answer(&self, _: Deferred, answer: Result<u32, Fault>) {
+        self.access(|_, bus| bus.answer(answer));
+    }
+
+    /// Wait for the registers to defer an access, and take it. One that
+    /// they deferred before this call counts.
+    pub async fn deferred(&self) -> Deferred {
+        loop {
+            if let Some(deferred) = self.with_shared(|shared| shared.deferred.take()) {
+                return deferred;
+            }
+            self.written().await;
+        }
+    }
+
     /// Wait for a register of this peripheral to be written, counting from
     /// this call. Which one and what value is for the registers to
     /// remember. A handler entry that changes a register counts as a
-    /// write: see [`Registers::acknowledge`].
+    /// write: see [`Registers::acknowledge`]. So does an access that the
+    /// registers deferred.
     pub fn written(&self) -> Wait<'_, R> {
         self.wait(On::Written(self.with_shared(|shared| shared.writes)))
     }
@@ -372,7 +404,13 @@ impl<R: Registers + Clone> Async<R> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let start: Box<dyn Fn(Cx<R>) -> Behaviour + Send> =
             Box::new(move |cx| Box::pin(behaviour(cx)));
-        let shared = Shared { regs: regs.clone(), writes: 0, written: Vec::new(), next_wait: 0 };
+        let shared = Shared {
+            regs: regs.clone(),
+            writes: 0,
+            deferred: None,
+            written: Vec::new(),
+            next_wait: 0,
+        };
         Async {
             id,
             shared,
@@ -414,13 +452,23 @@ impl<R: Registers> Async<R> {
 
 impl<R: Registers> MemoryMapped for Async<R> {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.noting(cx, |this, cx| this.shared.regs.read(addr, size, cx))
+        self.noting(cx, |this, cx| {
+            let value = this.shared.regs.read(addr, size, cx)?;
+            if cx.deferred() {
+                this.shared.deferred = Some(Deferred { addr, size, write: None });
+                this.shared.wrote();
+            }
+            Ok(value)
+        })
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.noting(cx, |this, cx| {
             // A refused write is no write: `written()` waiters stay asleep.
             this.shared.regs.write(addr, size, value, cx)?;
+            if cx.deferred() {
+                this.shared.deferred = Some(Deferred { addr, size, write: Some(value) });
+            }
             this.shared.wrote();
             Ok(())
         })
@@ -429,6 +477,9 @@ impl<R: Registers> MemoryMapped for Async<R> {
     fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
         self.noting(cx, |this, cx| {
             this.shared.regs.write_bit(addr, bit, value, cx)?;
+            if cx.take_deferred() {
+                return Err(Fault::Unmodelled { what: "a write of a bit that is answered later" });
+            }
             this.shared.wrote();
             Ok(())
         })
@@ -470,7 +521,7 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         }
         let next_wait = self.shared.next_wait;
         let regs = self.initial.clone();
-        self.shared = Shared { regs, writes: 0, written: Vec::new(), next_wait };
+        self.shared = Shared { regs, writes: 0, deferred: None, written: Vec::new(), next_wait };
         self.behaviour = Some((self.start)(Cx { id: self.id, _regs: PhantomData }));
         self.started = false;
         Ok(())
