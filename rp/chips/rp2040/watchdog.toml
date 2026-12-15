@@ -1,6 +1,7 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From WATCHDOG. SCRATCH0 to SCRATCH7 are checked against the RP2040
-# datasheet, build 4c5ccacb2c2f, tables 566 and 570.
+# From WATCHDOG. SCRATCH0 to SCRATCH7 and TICK are checked against the RP2040
+# datasheet, build 4c5ccacb2c2f, tables 566, 570 and 571. Reserved bits have no
+# reset value, and COUNT and RUNNING of TICK reset to "undef".
 
 [register]
 CTRL = { offset = 0x00, reset = 0x0700_0000 }
@@ -14,4 +15,4 @@ SCRATCH4 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
 SCRATCH5 = { offset = 0x20, reset = 0x0000_0000, checked = true }
 SCRATCH6 = { offset = 0x24, reset = 0x0000_0000, checked = true }
 SCRATCH7 = { offset = 0x28, reset = 0x0000_0000, checked = true }
-TICK = { offset = 0x2C, reset = 0x0000_0200 }
+TICK = { offset = 0x2C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX10_0000_0000", checked = true }
