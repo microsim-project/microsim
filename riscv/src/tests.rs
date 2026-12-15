@@ -11,12 +11,16 @@ use microsim_loader::{EM_RISCV, parse_elf};
 
 use crate::bare::{Machine, RAM_BASE, Stop};
 use crate::compressed::expand;
-use crate::{Answer, Bus, Config, Cpu, Cycles, Progress, Size};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
 
 const RA: usize = 1;
 const T0: usize = 5;
 const T1: usize = 6;
 const T2: usize = 7;
+const T3: usize = 28;
+const T4: usize = 29;
+const T5: usize = 30;
+const T6: usize = 31;
 const A0: usize = 10;
 const A1: usize = 11;
 const A2: usize = 12;
@@ -770,6 +774,435 @@ fn a_loop_of_one_misaligned_16_bit_instruction_is_predicted() {
     assert_eq!(iterations, [3, 2, 2, 3]);
 }
 
+// ---- the A extension ----
+
+/// A bare machine whose global monitor answers the first exclusive writes
+/// as it is told, as it would with other cores around.
+struct Rigged {
+    mem: crate::bare::Memory,
+    /// The answers to give, last first.
+    answers: Vec<Exclusive>,
+}
+
+impl Rigged {
+    /// The bare machine with the program, after it ran `steps` instructions.
+    fn after(elf: &[u8], steps: usize, mut answers: Vec<Exclusive>) -> (Cpu, Rigged) {
+        let mut machine = machine(elf);
+        for _ in 0..steps {
+            machine.step().unwrap();
+        }
+        answers.reverse();
+        (machine.cpu, Rigged { mem: machine.mem, answers })
+    }
+}
+
+impl Bus for Rigged {
+    type Io = std::convert::Infallible;
+
+    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+        self.mem.fetch(addr)
+    }
+
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cycle: Cycles,
+    ) -> Result<Answer<u32, Self::Io>, Fault> {
+        self.mem.read(addr, size, cycle)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cycle: Cycles,
+    ) -> Result<Answer<(), Self::Io>, Fault> {
+        self.mem.write(addr, size, value, cycle)
+    }
+
+    fn reserve(&mut self, addr: u32) -> bool {
+        self.mem.reserve(addr)
+    }
+
+    fn exclusive_write(&mut self, addr: u32) -> Exclusive {
+        let exclusive = self.mem.exclusive_write(addr);
+        self.answers.pop().unwrap_or(exclusive)
+    }
+}
+
+/// LR.W loads and reserves a word, and SC.W then stores to it and sets rd
+/// to 0 for success.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
+#[test]
+fn lr_and_sc_store_while_the_reservation_holds() {
+    let machine = run(riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, 5
+        sw a1, 0(a4)
+        lr.w a0, (a4)
+        addi a0, a0, 1
+        sc.w a2, a0, (a4)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 6);
+    assert_eq!(machine.cpu.x(A2), 0, "success");
+    assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(6));
+}
+
+/// SC.W without a reservation stores nothing and sets rd to 1 for failure.
+/// Every SC.W ends the reservation, so a second one after a success fails.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
+#[test]
+fn sc_without_a_reservation_fails_and_stores_nothing() {
+    let machine = run(riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, 5
+        sc.w a2, a1, (a4)
+        lr.w a0, (a4)
+        addi a5, a4, 4
+        sc.w a3, a1, (a5)
+        sc.w a5, a1, (a4)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 1, "no reservation");
+    assert_eq!(machine.cpu.x(A3), 0, "the reservation holds");
+    assert_eq!(machine.cpu.x(A5), 1, "the first SC.W ended the reservation");
+    assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(0));
+    assert_eq!(machine.mem.peek(RAM_BASE + 4, Size::Word), Some(5));
+}
+
+/// An LR.W reserves the 16-byte granule its word is in: SC.W succeeds
+/// anywhere in it, and fails outside it.
+///
+/// RP2350 datasheet f6dffdf503a8, section 2.1.6.1.
+#[test]
+fn sc_succeeds_within_the_reserved_granule_only() {
+    let machine = run(riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, 5
+        addi a5, a4, 4
+        lr.w a0, (a5)
+        addi a5, a4, 12
+        sc.w a2, a1, (a5)
+        lr.w a0, (a5)
+        addi a5, a4, 16
+        sc.w a3, a1, (a5)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 0, "the same granule");
+    assert_eq!(machine.cpu.x(A3), 1, "the next granule");
+    assert_eq!(machine.mem.peek(RAM_BASE + 12, Size::Word), Some(5));
+    assert_eq!(machine.mem.peek(RAM_BASE + 16, Size::Word), Some(0));
+}
+
+/// An ordinary store by the core itself keeps its reservation, even to the
+/// reserved word.
+///
+/// RP2350 datasheet f6dffdf503a8, section 2.1.6.1.
+#[test]
+fn an_ordinary_store_keeps_the_reservation() {
+    let machine = run(riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, 5
+        lr.w a0, (a4)
+        sw a1, 0(a4)
+        sc.w a2, a1, (a4)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 0);
+}
+
+/// An AMO between LR.W and SC.W ends the local monitor's reservation, so
+/// the SC.W fails even where the global monitor would let it succeed.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
+#[test]
+fn an_amo_between_lr_and_sc_makes_sc_fail() {
+    let elf = riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, 5
+        lr.w a0, (a4)
+        addi a5, a4, 32
+        amoadd.w a3, a1, (a5)
+        sc.w a2, a1, (a4)
+        "
+    );
+    let (mut cpu, mut bus) = Rigged::after(elf, 3, vec![Exclusive::Succeeds; 2]);
+    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.x(A2), 1);
+    assert_eq!(bus.mem.peek(RAM_BASE, Size::Word), Some(0));
+}
+
+/// LR.W outside memory with exclusive support loads the word but reserves
+/// nothing, so the SC.W after it fails without storing.
+///
+/// On the bare machine, flash has no exclusive support. RP2350 datasheet
+/// f6dffdf503a8, section 2.1.6.2.
+#[test]
+fn lr_without_exclusive_support_reserves_nothing() {
+    let machine = run(riscv_asm!(
+        "
+        lr.w a0, (zero)
+        sc.w a2, a0, (zero)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), machine.mem.peek(0, Size::Word).unwrap());
+    assert_eq!(machine.cpu.x(A2), 1);
+}
+
+/// An SC.W to memory without exclusive support stores even though it
+/// fails. On the bare machine, the store to flash stops the run.
+///
+/// The reservation comes from an LR.W of RAM. RP2350 datasheet
+/// f6dffdf503a8, section 2.1.6.2.
+#[test]
+fn sc_without_exclusive_support_stores_regardless() {
+    let fault = fault(riscv_asm!(
+        "
+        lui a4, 0x20000
+        lr.w a0, (a4)
+        sc.w a2, a0, (zero)
+        "
+    ));
+    assert_eq!(fault, Fault::ReadOnly { addr: 0 });
+}
+
+/// The AMOs store the result of their operation on the word and rs2, and
+/// load the word as it was.
+///
+/// MIN and MAX compare as signed, MINU and MAXU as unsigned. RISC-V
+/// unprivileged ISA 20191213, section 8.4, and RP2350 datasheet
+/// f6dffdf503a8, section 3.8.1.13.
+#[test]
+fn amos_load_the_old_word_and_store_the_result() {
+    let machine = run(riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, -16
+        li a2, 5
+        sw a1, 0(a4)
+        sw a1, 4(a4)
+        sw a1, 8(a4)
+        sw a1, 12(a4)
+        sw a1, 16(a4)
+        sw a1, 20(a4)
+        sw a1, 24(a4)
+        sw a1, 28(a4)
+        sw a1, 32(a4)
+        amoswap.w t0, a2, (a4)
+        addi a4, a4, 4
+        amoadd.w t1, a2, (a4)
+        addi a4, a4, 4
+        amoxor.w t2, a2, (a4)
+        addi a4, a4, 4
+        amoand.w t3, a2, (a4)
+        addi a4, a4, 4
+        amoor.w t4, a2, (a4)
+        addi a4, a4, 4
+        amomin.w t5, a2, (a4)
+        addi a4, a4, 4
+        amomax.w t6, a2, (a4)
+        addi a4, a4, 4
+        amominu.w a6, a2, (a4)
+        addi a4, a4, 4
+        amomaxu.w a7, a2, (a4)
+        j .
+        "
+    ));
+    let old = (-16i32) as u32;
+    let results = [5, old.wrapping_add(5), old ^ 5, old & 5, old | 5, old, 5, 5, old];
+    for (i, (reg, result)) in
+        [T0, T1, T2, T3, T4, T5, T6, A6, A7].into_iter().zip(results).enumerate()
+    {
+        assert_eq!(machine.cpu.x(reg), old, "AMO {i} loads the old word");
+        assert_eq!(machine.mem.peek(RAM_BASE + 4 * i as u32, Size::Word), Some(result), "AMO {i}");
+    }
+}
+
+/// An AMO whose rd is its rs2 stores the result of rs2 as it was.
+///
+/// RISC-V unprivileged ISA 20191213, section 8.4.
+#[test]
+fn an_amo_reads_rs2_before_writing_rd() {
+    let machine = run(riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, 7
+        sw a1, 0(a4)
+        li a0, 5
+        amoadd.w a0, a0, (a4)
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 7);
+    assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(12));
+}
+
+/// A misaligned LR.W raises the load-alignment exception, and a misaligned
+/// SC.W or AMO the store/AMO-alignment exception.
+///
+/// They stop the run until the core takes traps. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.1.13.
+#[test]
+fn misaligned_atomics_raise_alignment_exceptions() {
+    let cases: [(&[u8], &str); 3] = [
+        (riscv_asm!("li a4, 0x20000002\nlr.w a0, (a4)"), "the load-alignment exception"),
+        (riscv_asm!("li a4, 0x20000002\nsc.w a0, a1, (a4)"), "the store/AMO-alignment exception"),
+        (
+            riscv_asm!("li a4, 0x20000002\namoor.w a0, a1, (a4)"),
+            "the store/AMO-alignment exception",
+        ),
+    ];
+    for (elf, what) in cases {
+        assert_eq!(fault(elf), Fault::Unsupported { pc: 6, what });
+    }
+}
+
+/// An AMO on memory without exclusive support raises the store/AMO-fault
+/// exception, as its write could never succeed.
+///
+/// It stops the run until the core takes traps. On the bare machine, flash
+/// has no exclusive support. RP2350 datasheet f6dffdf503a8, sections
+/// 2.1.6.2 and 3.8.1.13.
+#[test]
+fn an_amo_without_exclusive_support_raises_the_store_amo_fault_exception() {
+    let fault = fault(riscv_asm!("amoadd.w a0, a1, (zero)"));
+    assert_eq!(fault, Fault::Unsupported { pc: 0, what: "the store/AMO-fault exception" });
+}
+
+/// Encodings in the AMO opcode that are no RV32A instruction stop the run
+/// with their opcode: LR.W with an rs2, an unassigned funct5, and the RV64
+/// doubleword AMOs.
+///
+/// RISC-V unprivileged ISA 20191213, chapter 24.
+#[test]
+fn reserved_atomic_encodings_are_no_instructions() {
+    let cases: [(&[u8], u32); 3] = [
+        (riscv_asm!(".word 0x1015a52f"), 0x1015_A52F),
+        (riscv_asm!(".word 0x28c5a52f"), 0x28C5_A52F),
+        (riscv_asm!(".word 0x00c5b52f"), 0x00C5_B52F),
+    ];
+    for (elf, opcode) in cases {
+        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+    }
+}
+
+/// LR.W and SC.W take one cycle.
+///
+/// RP2350 datasheet f6dffdf503a8, table 383.
+#[test]
+fn lr_and_sc_take_one_cycle() {
+    let cycles = cycles(riscv_asm!(
+        "
+        lui a4, 0x20000
+        lr.w a0, (a4)
+        addi a1, a1, 1
+        sc.w a2, a1, (a4)
+        addi a3, a3, 1
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 1, 1, 1]);
+}
+
+/// An instruction that reads the result of LR.W or SC.W in stage 2 right
+/// after it waits a cycle, as after a load. SC.W's data is not read in
+/// stage 2.
+///
+/// RP2350 datasheet f6dffdf503a8, table 383 and section 3.8.7.9, footnote
+/// 2, which names `sc.w -> beqz`.
+#[test]
+fn an_instruction_using_the_result_of_lr_or_sc_waits_a_cycle() {
+    let cycles = cycles(riscv_asm!(
+        "
+        lui a4, 0x20000
+        lr.w a0, (a4)
+        addi a0, a0, 1
+        sc.w a1, a0, (a4)
+        beqz a1, 1f
+        nop
+    1:  j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 2, 1, 3]);
+}
+
+/// LR.W, SC.W or an AMO right after LR.W or SC.W waits a cycle, as the bus
+/// does not pipeline exclusive accesses.
+///
+/// RP2350 datasheet f6dffdf503a8, table 383 and section 3.8.7.9, footnote
+/// 4.
+#[test]
+fn an_exclusive_access_right_after_lr_or_sc_waits_a_cycle() {
+    let cycles = cycles(riscv_asm!(
+        "
+        lui a4, 0x20000
+        lr.w a0, (a4)
+        sc.w a1, a2, (a4)
+        lr.w a3, (a4)
+        amoadd.w a5, a2, (a4)
+        lr.w a3, (a4)
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 2, 2, 5, 1]);
+}
+
+/// An AMO takes four cycles, two for each of its accesses. Its result is
+/// ready for the next instruction.
+///
+/// RP2350 datasheet f6dffdf503a8, table 383 and section 3.8.7.9, footnote
+/// 3. The table notes a dependent instruction's bubble for LR.W and SC.W
+/// but not for the AMOs. The differential tests against Hazard3 check it.
+#[test]
+fn an_amo_takes_four_cycles() {
+    let cycles = cycles(riscv_asm!(
+        "
+        lui a4, 0x20000
+        amoadd.w a0, a1, (a4)
+        addi a0, a0, 1
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 4, 1]);
+}
+
+/// An AMO whose write the monitor shoots down tries again, four cycles a
+/// try, until the write succeeds.
+///
+/// RP2350 datasheet f6dffdf503a8, table 383 and section 3.8.7.9, footnote
+/// 3.
+#[test]
+fn an_amo_tries_again_while_the_monitor_shoots_its_write_down() {
+    let elf = riscv_asm!(
+        "
+        lui a4, 0x20000
+        li a1, 5
+        amoadd.w a0, a1, (a4)
+        "
+    );
+    let (mut cpu, mut bus) = Rigged::after(elf, 2, vec![Exclusive::ShotDown; 2]);
+    assert_eq!(cpu.step(&mut bus), Ok(12));
+    assert_eq!(cpu.x(A0), 0);
+    assert_eq!(bus.mem.peek(RAM_BASE, Size::Word), Some(5), "added once");
+}
+
 // ---- timing ----
 
 /// Register-register, register-immediate and large-immediate instructions
@@ -1068,15 +1501,14 @@ fn a_store_of_a_value_just_loaded_does_not_wait() {
 
 /// Instructions the core does not model yet stop the run, named.
 #[test]
-fn instructions_outside_rv32imc_stop_the_run() {
-    let cases: [(&[u8], &str); 18] = [
+fn instructions_outside_rv32imac_stop_the_run() {
+    let cases: [(&[u8], &str); 17] = [
         (riscv_asm!("c.lbu a0, 0(a1)"), "a load or store of Zcb"),
         (riscv_asm!("c.sh a0, 2(a1)"), "a load or store of Zcb"),
         (riscv_asm!("c.mul a0, a1"), "an arithmetic instruction of Zcb"),
         (riscv_asm!("c.not a0"), "an arithmetic instruction of Zcb"),
         (riscv_asm!("cm.push {ra, s0}, -16"), "cm.push, cm.pop, cm.popret or cm.popretz (Zcmp)"),
         (riscv_asm!("cm.mvsa01 s0, s1"), "cm.mvsa01 or cm.mva01s (Zcmp)"),
-        (riscv_asm!(march = "rv32ia", "amoadd.w a0, a1, (a2)"), "the A extension"),
         (
             riscv_asm!(march = "rv32i_zbb", "andn a0, a1, a2"),
             "an instruction outside RV32IM, such as one from Zba, Zbb, Zbs or Zbkb,",
@@ -1164,6 +1596,15 @@ impl Bus for Deferred {
     ) -> Result<Answer<(), Self::Io>, Fault> {
         Ok(Answer::Io((addr, size, Some(value))))
     }
+
+    /// Every reservation holds.
+    fn reserve(&mut self, _: u32) -> bool {
+        true
+    }
+
+    fn exclusive_write(&mut self, _: u32) -> Exclusive {
+        Exclusive::Succeeds
+    }
 }
 
 fn deferred(elf: &[u8]) -> Deferred {
@@ -1203,6 +1644,37 @@ fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((12, Size::Word, Some(0)))));
     let fault = Fault::BadDataAddress { addr: 12 };
     assert_eq!(cpu.resume(Err(fault.clone())), Err(fault));
+}
+
+/// LR.W and SC.W wait for accesses the bus leaves to whoever runs the
+/// core, as a load and a store do. SC.W sets rd before it waits.
+#[test]
+fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
+    let mut bus = deferred(riscv_asm!(
+        "
+        lr.w a0, (a4)
+        sc.w a1, a2, (a4)
+        "
+    ));
+    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    cpu.set_x(A1, 7);
+    cpu.set_x(A2, 9);
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, None))));
+    assert_eq!(cpu.resume(Ok(3)), Ok(1));
+    assert_eq!(cpu.x(A0), 3);
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, Some(9)))));
+    assert_eq!(cpu.x(A1), 0, "success");
+    assert_eq!(cpu.resume(Ok(0)), Ok(2), "after LR.W");
+}
+
+/// An AMO does not wait for an access: one the bus leaves to whoever runs
+/// the core stops the run.
+#[test]
+fn an_amo_the_bus_does_not_answer_at_once_stops_the_run() {
+    let mut bus = deferred(riscv_asm!("amoswap.w a0, a1, (a4)"));
+    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    let what = "an AMO the bus does not answer at once";
+    assert_eq!(cpu.begin(&mut bus), Err(Fault::Unsupported { pc: 0, what }));
 }
 
 // ---- the bare machine ----

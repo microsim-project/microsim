@@ -4,6 +4,9 @@
 //! where `riscv_asm!` links programs, and 64 KiB of RAM at 0x2000_0000,
 //! where the RP2350's SRAM starts.
 //!
+//! Its global exclusive monitor follows the RP2350's, for one core and no
+//! DMA: RAM has exclusive support and flash has none.
+//!
 //! For running programs and comparing the core against Hazard3 itself.
 
 use std::convert::Infallible;
@@ -11,23 +14,40 @@ use std::convert::Infallible;
 use microsim_core::Fault;
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Size};
 
 pub const FLASH_BASE: u32 = 0x0000_0000;
 pub const FLASH_SIZE: u32 = 64 * 1024;
 pub const RAM_BASE: u32 = 0x2000_0000;
 pub const RAM_SIZE: u32 = 64 * 1024;
 
+/// The size of a reservation granule, which an exclusive read reserves.
+///
+/// RP2350 datasheet f6dffdf503a8, section 2.1.6.1.
+const GRANULE: u32 = 16;
+
 /// The flash and RAM of a bare machine.
 pub struct Memory {
     flash: Vec<u8>,
     ram: Vec<u8>,
+    /// The granule the core holds a reservation for, if any.
+    reservation: Option<u32>,
 }
 
 impl Memory {
     fn new() -> Self {
-        // Erased flash reads as all ones.
-        Memory { flash: vec![0xFF; FLASH_SIZE as usize], ram: vec![0; RAM_SIZE as usize] }
+        Memory {
+            // Erased flash reads as all ones.
+            flash: vec![0xFF; FLASH_SIZE as usize],
+            ram: vec![0; RAM_SIZE as usize],
+            reservation: None,
+        }
+    }
+
+    /// Whether the word at `addr` is in RAM, where exclusive accesses
+    /// are supported.
+    fn exclusive_support(&self, addr: u32) -> bool {
+        matches!(self.locate(addr, Size::Word), Some((false, _)))
     }
 
     /// Where an access of `size` at `addr` lands: flash or RAM, and the
@@ -97,6 +117,31 @@ impl Bus for Memory {
         _: Cycles,
     ) -> Result<Answer<(), Infallible>, Fault> {
         self.store(addr, size, value).map(Answer::Now)
+    }
+
+    /// An exclusive read of RAM reserves its granule. One elsewhere
+    /// reserves nothing, and ends the reservation the core held.
+    ///
+    /// RP2350 datasheet f6dffdf503a8, section 2.1.6.1.
+    fn reserve(&mut self, addr: u32) -> bool {
+        let granted = self.exclusive_support(addr);
+        self.reservation = granted.then_some(addr & !(GRANULE - 1));
+        granted
+    }
+
+    /// An exclusive write succeeds if the core reserved its granule, as
+    /// nothing else writes to RAM. Outside RAM it goes ahead but fails.
+    ///
+    /// Any exclusive write ends the reservation. The monitor ignores the
+    /// core's ordinary writes, which do not end it. RP2350 datasheet
+    /// f6dffdf503a8, sections 2.1.6.1 and 2.1.6.2.
+    fn exclusive_write(&mut self, addr: u32) -> Exclusive {
+        let reserved = self.reservation.take() == Some(addr & !(GRANULE - 1));
+        match (self.exclusive_support(addr), reserved) {
+            (true, true) => Exclusive::Succeeds,
+            (true, false) => Exclusive::ShotDown,
+            (false, _) => Exclusive::Unsupported,
+        }
     }
 }
 

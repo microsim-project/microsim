@@ -1,4 +1,4 @@
-//! The Hazard3 core as the RP2350 has it: RV32IMC so far.
+//! The Hazard3 core as the RP2350 has it: RV32IMAC so far.
 //!
 //! Instruction semantics follow the RISC-V unprivileged ISA, version
 //! 20191213. Cycle counts follow the RP2350 datasheet f6dffdf503a8, section
@@ -16,7 +16,7 @@ use std::convert::Infallible;
 use microsim_core::Fault;
 
 use crate::compressed::{self, NoExpansion};
-use crate::{Answer, Bus, Size};
+use crate::{Answer, Bus, Exclusive, Size};
 
 /// CPU cycles taken by an instruction.
 pub type Cycles = u32;
@@ -38,15 +38,18 @@ pub enum Progress<Io> {
     Waiting(Io),
 }
 
-/// An exception that an RV32IMC instruction raises.
+/// An exception that an RV32IMAC instruction raises.
 ///
 /// The causes are those of RP2350 datasheet f6dffdf503a8, table 378.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exception {
     /// Cause 4: a load from an address that is not a multiple of its size.
     LoadAlignment,
-    /// Cause 6: a store to an address that is not a multiple of its size.
+    /// Cause 6: a store or AMO at an address that is not a multiple of its
+    /// size.
     StoreAlignment,
+    /// Cause 7: a store or AMO that the bus refuses.
+    StoreFault,
 }
 
 impl Exception {
@@ -54,6 +57,7 @@ impl Exception {
         match self {
             Exception::LoadAlignment => "the load-alignment exception",
             Exception::StoreAlignment => "the store/AMO-alignment exception",
+            Exception::StoreFault => "the store/AMO-fault exception",
         }
     }
 }
@@ -166,7 +170,9 @@ fn imm_j(op: u32) -> u32 {
 fn read_in_stage_2(op: u32) -> [Option<usize>; 2] {
     match op & 0x7F {
         opcode::OP | opcode::BRANCH => [Some(rs1(op)), Some(rs2(op))],
-        opcode::OP_IMM | opcode::LOAD | opcode::STORE | opcode::JALR => [Some(rs1(op)), None],
+        opcode::OP_IMM | opcode::LOAD | opcode::STORE | opcode::JALR | opcode::AMO => {
+            [Some(rs1(op)), None]
+        }
         _ => [None, None],
     }
 }
@@ -188,9 +194,13 @@ pub struct Cpu {
     now: u64,
     /// The address of the instruction being executed.
     at: u32,
-    /// The register the last instruction loaded, if it was a load. The
-    /// next instruction waits a cycle if it reads it in stage 2.
+    /// The register the last instruction loaded, if it was a load, LR.W or
+    /// SC.W. The next instruction waits a cycle if it reads it in stage 2.
     loaded: Option<usize>,
+    /// The last instruction was LR.W or SC.W.
+    exclusive: bool,
+    /// The local monitor: the core holds a reservation from an LR.W.
+    reserved: bool,
     /// The branch target buffer: the address of the last taken backward
     /// branch, which is predicted taken when it comes again.
     btb: Option<u32>,
@@ -213,6 +223,8 @@ impl Cpu {
             now: 0,
             at: 0,
             loaded: None,
+            exclusive: false,
+            reserved: false,
             btb: None,
             jumped: false,
             pending: None,
@@ -326,12 +338,17 @@ impl Cpu {
             cycles += 1;
         }
         // An instruction that reads in stage 2 what a load just before it
-        // loads waits a cycle for it.
+        // loads waits a cycle for it. So does one with an exclusive access
+        // just after LR.W or SC.W, as the bus does not pipeline them.
         //
-        // RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2.
-        if let Some(reg) = self.loaded.take()
-            && read_in_stage_2(op).contains(&Some(reg))
-        {
+        // RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnotes 2 and 4.
+        // Table 383 points to footnote 3 for the latter, which is the one on
+        // AMOs.
+        let dependent =
+            self.loaded.take().is_some_and(|reg| read_in_stage_2(op).contains(&Some(reg)));
+        let exclusive_after_exclusive =
+            std::mem::take(&mut self.exclusive) && op & 0x7F == opcode::AMO;
+        if dependent || exclusive_after_exclusive {
             cycles += 1;
         }
 
@@ -473,11 +490,155 @@ impl Cpu {
                     _ => "a CSR instruction (Zicsr)",
                 }));
             }
-            opcode::AMO => return Err(self.unsupported("the A extension")),
+            opcode::AMO => return self.atomic(bus, op, cycles),
             opcode::CUSTOM_0 => return Err(self.unsupported("h3.bextm or h3.bextmi (Xh3bextm)")),
             _ => return Err(self.invalid(op)),
         }
         Ok(Progress::Done(cycles))
+    }
+
+    /// Execute LR.W, SC.W or an AMO, which has taken `cycles` so far.
+    ///
+    /// RP2350 datasheet f6dffdf503a8, section 3.8.1.13. The aq and rl bits
+    /// make no difference, as Hazard3 is sequentially consistent (section
+    /// 3.8.1.21).
+    fn atomic<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        op: u32,
+        cycles: Cycles,
+    ) -> Result<Progress<B::Io>, Trap> {
+        let (rd, addr, value) = (rd(op), self.x[rs1(op)], self.x[rs2(op)]);
+        let funct5 = op >> 27;
+        if funct3(op) != 0b010 || funct5 == 0b0_0010 && rs2(op) != 0 {
+            return Err(self.invalid(op));
+        }
+        let operation: fn(u32, u32) -> u32 = match funct5 {
+            0b0_0010 => return self.load_reserved(bus, rd, addr, cycles),
+            0b0_0011 => return self.store_conditional(bus, rd, addr, value, cycles),
+            0b0_0001 => |_, b| b,
+            0b0_0000 => u32::wrapping_add,
+            0b0_0100 => |a, b| a ^ b,
+            0b0_1100 => |a, b| a & b,
+            0b0_1000 => |a, b| a | b,
+            0b1_0000 => |a, b| (a as i32).min(b as i32) as u32,
+            0b1_0100 => |a, b| (a as i32).max(b as i32) as u32,
+            0b1_1000 => u32::min,
+            0b1_1100 => u32::max,
+            _ => return Err(self.invalid(op)),
+        };
+        self.amo(bus, rd, addr, value, operation, cycles)
+    }
+
+    /// LR.W: reserve the word at `addr` with the global monitor, and load
+    /// it.
+    ///
+    /// The local monitor holds a reservation if the global one granted it.
+    /// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
+    fn load_reserved<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        rd: usize,
+        addr: u32,
+        cycles: Cycles,
+    ) -> Result<Progress<B::Io>, Trap> {
+        if !addr.is_multiple_of(4) {
+            return Err(Trap::Exception(Exception::LoadAlignment));
+        }
+        self.reserved = bus.reserve(addr);
+        self.exclusive = true;
+        self.loaded = (rd != 0).then_some(rd);
+        match bus.read(addr, Size::Word, 0)? {
+            Answer::Now(value) => self.set_x(rd, value),
+            Answer::Io(io) => {
+                self.pending = Some(Pending::Load { rd, size: Size::Word, signed: false, cycles });
+                return Ok(Progress::Waiting(io));
+            }
+        }
+        Ok(Progress::Done(cycles))
+    }
+
+    /// SC.W: store `value` to the word at `addr` if the local and global
+    /// monitors let it, and set rd to 0 if it succeeded and 1 if not.
+    ///
+    /// Either way, the local monitor no longer holds a reservation. Without
+    /// one, the core does not ask the bus. RP2350 datasheet f6dffdf503a8,
+    /// section 3.8.1.13.
+    fn store_conditional<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        rd: usize,
+        addr: u32,
+        value: u32,
+        cycles: Cycles,
+    ) -> Result<Progress<B::Io>, Trap> {
+        if !addr.is_multiple_of(4) {
+            return Err(Trap::Exception(Exception::StoreAlignment));
+        }
+        self.exclusive = true;
+        self.loaded = (rd != 0).then_some(rd);
+        let (writes, succeeds) =
+            match std::mem::take(&mut self.reserved).then(|| bus.exclusive_write(addr)) {
+                Some(Exclusive::Succeeds) => (true, true),
+                Some(Exclusive::Unsupported) => (true, false),
+                Some(Exclusive::ShotDown) | None => (false, false),
+            };
+        self.set_x(rd, u32::from(!succeeds));
+        if writes && let Answer::Io(io) = bus.write(addr, Size::Word, value, 0)? {
+            self.pending = Some(Pending::Store { cycles });
+            return Ok(Progress::Waiting(io));
+        }
+        Ok(Progress::Done(cycles))
+    }
+
+    /// An AMO: replace the word at `addr` with `operation` of it and
+    /// `value`, and load what it was.
+    ///
+    /// Hazard3 does this as an exclusive read and an exclusive write, and
+    /// tries again while the global monitor shoots the write down. A read
+    /// the monitor grants no reservation raises the store/AMO-fault
+    /// exception instead, as the write could never succeed. Each try takes
+    /// four cycles: two for each access. The local monitor no longer holds
+    /// a reservation after it. RP2350 datasheet f6dffdf503a8, section
+    /// 3.8.1.13, and section 3.8.7.9, footnote 3.
+    ///
+    /// The exception comes before the read here. The read has no effect on
+    /// a bare machine, and the run stops at the exception until the core
+    /// takes traps.
+    fn amo<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        rd: usize,
+        addr: u32,
+        value: u32,
+        operation: fn(u32, u32) -> u32,
+        cycles: Cycles,
+    ) -> Result<Progress<B::Io>, Trap> {
+        self.reserved = false;
+        if !addr.is_multiple_of(4) {
+            return Err(Trap::Exception(Exception::StoreAlignment));
+        }
+        let mut start = 0;
+        loop {
+            if !bus.reserve(addr) {
+                return Err(Trap::Exception(Exception::StoreFault));
+            }
+            let Answer::Now(old) = bus.read(addr, Size::Word, start)? else {
+                return Err(self.unsupported("an AMO the bus does not answer at once"));
+            };
+            let exclusive = bus.exclusive_write(addr);
+            if exclusive != Exclusive::ShotDown {
+                let new = operation(old, value);
+                if let Answer::Io(_) = bus.write(addr, Size::Word, new, start + 2)? {
+                    return Err(self.unsupported("an AMO the bus does not answer at once"));
+                }
+            }
+            start += 4;
+            if exclusive == Exclusive::Succeeds {
+                self.set_x(rd, old);
+                return Ok(Progress::Done(cycles - 1 + start));
+            }
+        }
     }
 
     /// An instruction in the encodings of RV32IM's register-register and

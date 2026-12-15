@@ -2,7 +2,7 @@
 //! a bare machine with only flash and RAM for running programs without a
 //! chip around them.
 //!
-//! The core runs RV32IMC so far. See [`cpu`] for what it does with the rest.
+//! The core runs RV32IMAC so far. See [`cpu`] for what it does with the rest.
 
 pub use microsim_core::peripheral::Size;
 
@@ -28,6 +28,11 @@ use microsim_core::Fault;
 /// [`Answer::Io`] instead. The instruction then waits, and whoever runs
 /// the core performs the access and hands it the result with
 /// [`Cpu::resume`]. Fetches never wait.
+///
+/// The bus also has the global exclusive monitor, which LR.W, SC.W and the
+/// AMOs use. The core asks it about each exclusive access and then makes
+/// the access as an ordinary read or write. An AMO does not wait: the bus
+/// answers its accesses at once, or the run stops.
 pub trait Bus {
     /// A data access the bus leaves to whoever runs the core.
     type Io;
@@ -54,6 +59,35 @@ pub trait Bus {
         value: u32,
         cycle: Cycles,
     ) -> Result<Answer<(), Self::Io>, Fault>;
+
+    /// Reserve the word at `addr` for an exclusive read, and say whether
+    /// the global monitor granted the reservation.
+    ///
+    /// The core asks just before the read. Where the bus has no exclusive
+    /// support, the monitor grants none, and the read goes ahead as an
+    /// ordinary one.
+    fn reserve(&mut self, addr: u32) -> bool;
+
+    /// Ask the global monitor about an exclusive write of the word at
+    /// `addr`, which ends this core's reservation.
+    ///
+    /// The core asks just before the write, and only while its own local
+    /// monitor holds a reservation.
+    fn exclusive_write(&mut self, addr: u32) -> Exclusive;
+}
+
+/// What the global monitor makes of an exclusive write.
+///
+/// RP2350 datasheet f6dffdf503a8, section 2.1.6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exclusive {
+    /// The reservation holds: the write goes ahead and succeeds.
+    Succeeds,
+    /// The reservation is lost: the monitor shoots the write down.
+    ShotDown,
+    /// The address has no exclusive support: the write goes ahead, but
+    /// reports failure.
+    Unsupported,
 }
 
 /// How a [`Bus`] answers a data access.
