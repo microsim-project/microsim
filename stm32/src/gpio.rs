@@ -76,6 +76,8 @@ pub struct Port {
     /// What each pin's driver was last asked to do.
     driven: [Drive; 16],
     routes: Vec<PinRoute>,
+    /// The nets of the routes are watched.
+    watching: bool,
 }
 
 /// Add a port, with a net per pin named like `PA5`.
@@ -124,6 +126,7 @@ impl Port {
             drivers,
             driven: [Drive::HighZ; 16],
             routes,
+            watching: false,
         };
         // The pulls are there from reset.
         for pin in 0..16 {
@@ -337,8 +340,10 @@ impl MemoryMapped for Port {
 /// signals through when they change.
 impl Peripheral for Port {
     fn poll(&mut self, cx: &mut BusCx) {
-        for route in &self.routes {
-            cx.watch(if route.input.is_some() { self.nets[route.pin] } else { route.signal });
+        if !std::mem::replace(&mut self.watching, true) {
+            for route in &self.routes {
+                cx.watch(if route.input.is_some() { self.nets[route.pin] } else { route.signal });
+            }
         }
         self.drive_pins(cx);
     }
@@ -617,6 +622,24 @@ mod tests {
         assert_eq!(b.sim.nets().level(signal), Level::High);
         b.output(2);
         assert_eq!(b.sim.nets().level(signal), Level::Floating, "output mode: not connected");
+    }
+
+    /// A watch lasts, so the port asks once: for the pin of its input
+    /// route and the signal of its output route.
+    #[test]
+    fn a_port_asks_to_watch_the_nets_of_its_routes_once() {
+        let mut b = bench('B');
+        let mut requests = || {
+            let mut effects = vec![];
+            let mut cx = BusCx::new(b.cycle, b.sim.nets(), &b.clock, &mut effects)
+                .with_shared(&mut b.shared);
+            b.port.poll(&mut cx);
+            cx.take_requests().1
+        };
+        let first = requests();
+        let again = requests();
+        assert_eq!(first, [b.net("TEST_OUT"), b.net("PB2")]);
+        assert_eq!(again, []);
     }
 
     #[test]

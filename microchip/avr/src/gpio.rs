@@ -43,6 +43,8 @@ pub struct Port {
     drivers: [DriverId; 8],
     /// What each pin's driver was last asked to do.
     driven: [Drive; 8],
+    /// The nets of the takeovers are watched.
+    watching: bool,
 }
 
 impl Port {
@@ -61,12 +63,14 @@ impl Port {
             nets: pin_nets,
             drivers,
             driven: [Drive::HighZ; 8],
+            watching: false,
         }
     }
 
     /// Let a peripheral take over a pin.
     pub fn take_over(&mut self, bit: u8, takeover: Takeover) {
         self.takeovers[usize::from(bit)] = Some(takeover);
+        self.watching = false;
     }
 
     /// The net a pin is connected to.
@@ -203,10 +207,43 @@ impl MemoryMapped for Port {
 /// over or lets go of it.
 impl Peripheral for Port {
     fn poll(&mut self, cx: &mut Cx) {
-        for takeover in self.takeovers.into_iter().flatten() {
-            let (Takeover::Output(net) | Takeover::Input(net)) = takeover;
-            cx.watch(net);
+        if !std::mem::replace(&mut self.watching, true) {
+            for takeover in self.takeovers.into_iter().flatten() {
+                let (Takeover::Output(net) | Takeover::Input(net)) = takeover;
+                cx.watch(net);
+            }
         }
         self.drive_pins(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The nets a port asks to watch when it is polled.
+    fn asked(port: &mut Port, nets: &Nets) -> Vec<NetId> {
+        let clock = Clock::new(16_000_000);
+        let mut effects = Vec::new();
+        let mut cx = Cx::new(0, nets, &clock, &mut effects);
+        port.poll(&mut cx);
+        cx.take_requests().1
+    }
+
+    /// A watch lasts, so the port asks once for each takeover, and again
+    /// only when a peripheral takes another pin over.
+    #[test]
+    fn a_port_asks_to_watch_the_nets_of_its_takeovers_once() {
+        let mut nets = Nets::new();
+        let pins = std::array::from_fn(|bit| nets.add(format!("PD{bit}")));
+        let (txd, rxen) = (nets.add("TXD"), nets.add("RXEN"));
+        let mut port = Port::new(&mut nets, pins, 0x29, 0xFF);
+        port.take_over(1, Takeover::Output(txd));
+        assert_eq!(asked(&mut port, &nets), [txd]);
+        assert_eq!(asked(&mut port, &nets), []);
+
+        port.take_over(0, Takeover::Input(rxen));
+        assert_eq!(asked(&mut port, &nets), [rxen, txd]);
+        assert_eq!(asked(&mut port, &nets), []);
     }
 }
