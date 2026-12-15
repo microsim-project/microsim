@@ -1,7 +1,10 @@
 //! Firmware image loading: Intel HEX and ELF.
 //!
 //! Both parsers return segments addressed by load address. Deciding which
-//! memory a segment belongs to is up to the chip.
+//! memory a segment belongs to is up to the chip. An ELF file's symbols are
+//! read on their own, for tests that find their programs' labels.
+//!
+//! The ELF layouts are those of the TIS ELF specification, version 1.2.
 
 use std::fmt;
 
@@ -103,47 +106,125 @@ pub fn parse_ihex(text: &str) -> Result<Vec<Segment>, LoadError> {
 pub fn parse_elf(bytes: &[u8], machine: u16) -> Result<Vec<Segment>, LoadError> {
     const PT_LOAD: u32 = 1;
 
-    let u16_at = |offset: usize| -> Result<u16, LoadError> {
-        let b = bytes.get(offset..offset + 2).ok_or(LoadError::Elf("truncated file"))?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
-    };
-    let u32_at = |offset: usize| -> Result<u32, LoadError> {
-        let b = bytes.get(offset..offset + 4).ok_or(LoadError::Elf("truncated file"))?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
+    let elf = Elf::new(bytes, machine)?;
 
-    if bytes.get(..4) != Some(b"\x7fELF") {
-        return Err(LoadError::Elf("not an ELF file"));
-    }
-    if bytes.get(4) != Some(&1) || bytes.get(5) != Some(&1) {
-        return Err(LoadError::Elf("only 32-bit little-endian ELF is supported"));
-    }
-    if u16_at(18)? != machine {
-        return Err(LoadError::Elf("ELF is for a different CPU architecture"));
-    }
-
-    let ph_offset = u32_at(28)? as usize;
-    let ph_entry_size = usize::from(u16_at(42)?);
-    let ph_count = usize::from(u16_at(44)?);
+    let ph_offset = elf.u32_at(28)? as usize;
+    let ph_entry_size = usize::from(elf.u16_at(42)?);
+    let ph_count = usize::from(elf.u16_at(44)?);
 
     let mut segments = Vec::new();
     for i in 0..ph_count {
         let ph = ph_offset + i * ph_entry_size;
-        let file_size = u32_at(ph + 16)? as usize;
-        if u32_at(ph)? != PT_LOAD || file_size == 0 {
+        let file_size = elf.u32_at(ph + 16)? as usize;
+        if elf.u32_at(ph)? != PT_LOAD || file_size == 0 {
             continue;
         }
-        let offset = u32_at(ph + 4)? as usize;
+        let offset = elf.u32_at(ph + 4)? as usize;
         let data = bytes
             .get(offset..offset.saturating_add(file_size))
             .ok_or(LoadError::Elf("segment extends past end of file"))?;
-        let addr = u32_at(ph + 12)?;
+        let addr = elf.u32_at(ph + 12)?;
         if !fits(addr, data.len()) {
             return Err(LoadError::Elf("segment runs past the end of the 32-bit address space"));
         }
         segments.push(Segment { addr, data: data.to_vec() });
     }
     Ok(segments)
+}
+
+/// A named symbol of an ELF file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    /// What the symbol stands for, usually an address.
+    pub value: u32,
+}
+
+/// Parse the symbol table of a 32-bit little-endian ELF file, and return
+/// its defined symbols that have a name, in the table's order.
+///
+/// A file without a symbol table, such as a stripped one, has none.
+/// `machine` is the expected `e_machine` value, as for [`parse_elf`].
+pub fn parse_elf_symbols(bytes: &[u8], machine: u16) -> Result<Vec<Symbol>, LoadError> {
+    const SHT_SYMTAB: u32 = 2;
+    const SECTION_HEADER_SIZE: usize = 40;
+    const SYMBOL_SIZE: usize = 16;
+    const SHN_UNDEF: u16 = 0;
+
+    let elf = Elf::new(bytes, machine)?;
+    // Zero when there is no section header table, Book I figure 1-3.
+    let sh_offset = elf.u32_at(32)? as usize;
+    if sh_offset == 0 {
+        return Ok(Vec::new());
+    }
+    let sh_count = usize::from(elf.u16_at(48)?);
+    let section = |index: usize| sh_offset + index * SECTION_HEADER_SIZE;
+
+    let mut symbols = Vec::new();
+    for index in 0..sh_count {
+        let header = section(index);
+        if elf.u32_at(header + 4)? != SHT_SYMTAB {
+            continue;
+        }
+        let offset = elf.u32_at(header + 16)? as usize;
+        let size = elf.u32_at(header + 20)? as usize;
+        // The symbol table's string table, Book III figure 1-1.
+        let strings = section(elf.u32_at(header + 24)? as usize);
+        if strings >= sh_offset + sh_count * SECTION_HEADER_SIZE {
+            return Err(LoadError::Elf("symbol table links to a missing string table"));
+        }
+        let strings = (elf.u32_at(strings + 16)? as usize, elf.u32_at(strings + 20)? as usize);
+        for entry in (offset..offset + size).step_by(SYMBOL_SIZE) {
+            let name = elf.string(strings, elf.u32_at(entry)? as usize)?;
+            if name.is_empty() || elf.u16_at(entry + 14)? == SHN_UNDEF {
+                continue;
+            }
+            symbols.push(Symbol { name, value: elf.u32_at(entry + 4)? });
+        }
+    }
+    Ok(symbols)
+}
+
+/// The bytes of a 32-bit little-endian ELF file whose header was checked.
+struct Elf<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Elf<'a> {
+    fn new(bytes: &'a [u8], machine: u16) -> Result<Self, LoadError> {
+        if bytes.get(..4) != Some(b"\x7fELF") {
+            return Err(LoadError::Elf("not an ELF file"));
+        }
+        if bytes.get(4) != Some(&1) || bytes.get(5) != Some(&1) {
+            return Err(LoadError::Elf("only 32-bit little-endian ELF is supported"));
+        }
+        let elf = Elf { bytes };
+        if elf.u16_at(18)? != machine {
+            return Err(LoadError::Elf("ELF is for a different CPU architecture"));
+        }
+        Ok(elf)
+    }
+
+    fn u16_at(&self, offset: usize) -> Result<u16, LoadError> {
+        let b = self.bytes.get(offset..offset + 2).ok_or(LoadError::Elf("truncated file"))?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32_at(&self, offset: usize) -> Result<u32, LoadError> {
+        let b = self.bytes.get(offset..offset + 4).ok_or(LoadError::Elf("truncated file"))?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// The string at `index` in the string table at `(offset, size)`.
+    fn string(&self, (offset, size): (usize, usize), index: usize) -> Result<String, LoadError> {
+        let table = self
+            .bytes
+            .get(offset..offset.saturating_add(size))
+            .ok_or(LoadError::Elf("string table extends past end of file"))?;
+        let text = table.get(index..).ok_or(LoadError::Elf("name outside its string table"))?;
+        let end = text.iter().position(|&b| b == 0).ok_or(LoadError::Elf("unterminated name"))?;
+        String::from_utf8(text[..end].to_vec()).map_err(|_| LoadError::Elf("name is not UTF-8"))
+    }
 }
 
 /// Whether `len` bytes from `addr` stay inside the 32-bit address space.
@@ -263,5 +344,45 @@ mod tests {
         let elf = tiny_elf(EM_AVR, 0, &[1, 2, 3]);
         assert!(parse_elf(&elf[..elf.len() - 1], EM_AVR).is_err());
         assert!(parse_elf(b"hello", EM_AVR).is_err());
+    }
+
+    fn value(symbols: &[Symbol], name: &str) -> Option<u32> {
+        symbols.iter().find(|symbol| symbol.name == name).map(|symbol| symbol.value)
+    }
+
+    /// Labels are symbols whose value is their address, Book I figure 1-15.
+    #[test]
+    fn elf_symbols_give_each_label_its_address() {
+        let elf = microsim_asm::avr_asm!(
+            "
+            start:
+                nop
+            middle:
+                nop
+                nop
+            end:
+            "
+        );
+        let symbols = parse_elf_symbols(elf, EM_AVR).unwrap();
+        assert_eq!(value(&symbols, "start"), Some(0));
+        assert_eq!(value(&symbols, "middle"), Some(2));
+        assert_eq!(value(&symbols, "end"), Some(6));
+        assert!(symbols.iter().all(|symbol| !symbol.name.is_empty()));
+    }
+
+    /// Book I figure 1-3: without a section header table, `e_shoff` is
+    /// zero, and there is no symbol table.
+    #[test]
+    fn an_elf_file_without_sections_has_no_symbols() {
+        let elf = tiny_elf(EM_AVR, 0, &[1, 2, 3]);
+        assert_eq!(parse_elf_symbols(&elf, EM_AVR), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn elf_symbols_reject_wrong_architecture_and_truncation() {
+        let elf = microsim_asm::avr_asm!("start: nop");
+        assert!(parse_elf_symbols(elf, EM_ARM).is_err());
+        // Cut short in the section headers, which are at the end.
+        assert!(parse_elf_symbols(&elf[..elf.len() - 100], EM_AVR).is_err());
     }
 }

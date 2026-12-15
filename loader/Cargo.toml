@@ -8,3 +8,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+microsim-asm.workspace = true

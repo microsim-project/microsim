@@ -262,6 +262,9 @@ dependencies = [
 [[package]]
 name = "microsim-loader"
 version = "0.1.0"
+dependencies = [
+ "microsim-asm",
+]
 
 [[package]]
 name = "microsim-logic"

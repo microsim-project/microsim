@@ -7,7 +7,7 @@ use super::Fault;
 use super::asm::Asm;
 use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
-use super::testing::{build, build_for, flash, load_elf, mcu_with, run_to_halt, step_to};
+use super::testing::{build, build_for, flash, label, load_elf, mcu_with, run_to_halt, step_to};
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
@@ -698,20 +698,30 @@ fn avr_libc_one_second_delay_takes_sixteen_million_cycles() {
 
 #[test]
 fn calls_push_the_return_address_and_cost_the_documented_cycles() {
-    let mut mcu = build(|p| {
-        p.call(8); // 0: 4 cycles
-        p.rcall(8); // 2: 3 cycles
-        p.ldi(30, 8).ldi(31, 0); // 3, 4
-        p.icall(); // 5: 3 cycles
-        p.halt(); // 6
-        p.nop(); // 7
-        p.inc(20).ret(); // 8: subroutine, 1 + 4 cycles
-    });
+    let elf = avr_asm!(
+        "
+            call sub                ; 4 cycles
+        after_call:
+            rcall sub               ; 3 cycles
+            ldi r30, pm_lo8(sub)
+            ldi r31, pm_hi8(sub)
+            icall                   ; 3 cycles
+        done:
+            rjmp done
+            nop
+        sub:
+            inc r20                 ; 1 + 4 cycles
+            ret
+        "
+    );
+    let mut mcu = load_elf(elf);
     mcu.step().unwrap();
-    assert_eq!((mcu.cpu.pc, mcu.cycles(), mcu.cpu.sp), (8, 4, RAM_END - 2));
-    // Return address 0x0002: low byte pushed first, so it sits at the top.
-    assert_eq!(mcu.mem.peek(RAM_END), Some(0x02));
-    assert_eq!(mcu.mem.peek(RAM_END - 1), Some(0x00));
+    let sub = u32::from(label(elf, "sub"));
+    assert_eq!((mcu.cpu.pc, mcu.cycles(), mcu.cpu.sp), (sub, 4, RAM_END - 2));
+    // The return address, low byte pushed first, so it sits at the top.
+    let [low, high] = label(elf, "after_call").to_le_bytes();
+    assert_eq!(mcu.mem.peek(RAM_END), Some(low));
+    assert_eq!(mcu.mem.peek(RAM_END - 1), Some(high));
 
     let cycles = run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[20], 3);
@@ -725,33 +735,57 @@ fn calls_push_the_return_address_and_cost_the_documented_cycles() {
 /// so firmware should never do this, but the core must not get it wrong.
 #[test]
 fn a_call_and_a_return_reach_a_stack_in_io_registers_byte_by_byte() {
-    let mut mcu = build(|p| {
-        p.ldi(16, 0x4B).out(0x3D, 16).ldi(16, 0).out(0x3E, 16); // 0..3: SP at GPIOR2
-        p.ldi(16, 0xFF).out(0x2A, 16); // 4, 5: GPIOR1
-        p.call(9); // 6: 4 cycles
-        p.halt(); // 8
-        p.input(17, 0x2A).input(18, 0x2B).ret(); // 9..11: 1 + 1 + 4 cycles
-    });
+    let elf = avr_asm!(
+        "
+            ldi r16, lo8(GPIOR2 + 0x20)     ; SP at GPIOR2's data address
+            out SPL, r16
+            ldi r16, hi8(GPIOR2 + 0x20)
+            out SPH, r16
+            ldi r16, 0xFF
+            out GPIOR1, r16
+            call sub                        ; 4 cycles
+        done:
+            rjmp done
+        sub:
+            in r17, GPIOR1
+            in r18, GPIOR2
+            ret                             ; 1 + 1 + 4 cycles
+        "
+    );
+    let mut mcu = load_elf(elf);
     let cycles = run_to_halt(&mut mcu);
-    // Return address 0x0008: low byte pushed first, to GPIOR2.
-    assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0x00, 0x08));
-    assert_eq!((mcu.cpu.pc, mcu.cpu.sp), (8, 0x4B));
+    // The return address, low byte pushed first, to GPIOR2.
+    let done = label(elf, "done");
+    assert_eq!((mcu.cpu.r[18], mcu.cpu.r[17]), (done as u8, (done >> 8) as u8));
+    assert_eq!((mcu.cpu.pc, mcu.cpu.sp), (u32::from(done), 0x4B));
     assert_eq!(cycles, 6 + 4 + 6 + 2);
 }
 
 #[test]
 fn jumps_and_reti() {
-    let mut mcu = build(|p| {
-        p.jmp(4); // 0: 3 cycles
-        p.halt(); // 2
-        p.nop(); // 3
-        p.ldi(30, 9).ldi(31, 0).ijmp(); // 4..6: 1 + 1 + 2
-        p.nop().nop(); // 7, 8
-        p.ldi(16, 2).push(16).ldi(16, 0).push(16); // 9..12: return address 2, low byte first
-        p.reti(); // 13: 4 cycles
-    });
+    let elf = avr_asm!(
+        "
+            jmp target              ; 3 cycles
+        done:
+            rjmp done
+            nop
+        target:
+            ldi r30, pm_lo8(pushes)
+            ldi r31, pm_hi8(pushes)
+            ijmp                    ; 2 cycles
+            nop
+            nop
+        pushes:
+            ldi r16, pm_lo8(done)   ; the return address, low byte first
+            push r16
+            ldi r16, pm_hi8(done)
+            push r16
+            reti                    ; 4 cycles
+        "
+    );
+    let mut mcu = load_elf(elf);
     let cycles = run_to_halt(&mut mcu);
-    assert_eq!(mcu.cpu.pc, 2);
+    assert_eq!(mcu.cpu.pc, u32::from(label(elf, "done")));
     assert!(mcu.cpu.flag(I), "RETI sets the interrupt flag");
     assert_eq!(cycles, 3 + 4 + (1 + 2 + 1 + 2) + 4 + 2);
 }

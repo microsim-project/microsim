@@ -226,10 +226,6 @@ impl Asm {
         let k = self.offset(target, 12);
         self.word(0xC000 | k)
     }
-    pub fn rcall(&mut self, target: u16) -> &mut Self {
-        let k = self.offset(target, 12);
-        self.word(0xD000 | k)
-    }
     /// Branch if the given SREG bit is set.
     pub fn brbs(&mut self, flag_bit: u16, target: u16) -> &mut Self {
         let k = self.offset(target, 7);
@@ -251,12 +247,6 @@ impl Asm {
     }
     pub fn call(&mut self, target: u16) -> &mut Self {
         self.word(0x940E).word(target)
-    }
-    pub fn ijmp(&mut self) -> &mut Self {
-        self.word(0x9409)
-    }
-    pub fn icall(&mut self) -> &mut Self {
-        self.word(0x9509)
     }
     pub fn ret(&mut self) -> &mut Self {
         self.word(0x9508)
