@@ -9,6 +9,8 @@
 //! is a write to a read-only one. One for hardware the core does not model
 //! yet, such as the PMP, stops the run instead.
 
+use crate::irq::{self, CONTEXT_CLEARTS, Xh3irq};
+
 /// CSR addresses.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 388.
@@ -82,6 +84,17 @@ const COUNT_IR: u32 = 1 << 2;
 /// RP2350 datasheet f6dffdf503a8, table 390.
 const MISA_VALUE: u32 = 1 << 30 | 1 << 23 | 1 << 20 | 1 << 12 | 1 << 8 | 1 << 2 | 1;
 
+// mie's and mip's fields. RP2350 datasheet f6dffdf503a8, tables 393 and
+// 405.
+pub(crate) const MIP_MSIP: u32 = 1 << 3;
+pub(crate) const MIP_MTIP: u32 = 1 << 7;
+pub(crate) const MIP_MEIP: u32 = 1 << 11;
+
+// msleep's fields. RP2350 datasheet f6dffdf503a8, table 433.
+pub(crate) const MSLEEP_DEEPSLEEP: u32 = 1 << 0;
+pub(crate) const MSLEEP_POWERDOWN: u32 = 1 << 1;
+const MSLEEP_SLEEPONBLOCK: u32 = 1 << 2;
+
 /// The bits of mtvec that software can write: all but bit 1, so that
 /// MODE is direct or vectored.
 ///
@@ -98,6 +111,14 @@ pub(crate) struct Csrs {
     pub mepc: u32,
     /// mcause: the interrupt bit and a 4-bit code.
     pub mcause: u32,
+    /// mie: MEIE, MTIE and MSIE.
+    mie: u32,
+    /// The timer and software interrupt lines, which mip.MTIP and mip.MSIP
+    /// show.
+    pub mtip: bool,
+    pub msip: bool,
+    pub irq: Xh3irq,
+    pub msleep: u32,
     mcounteren: u32,
     mcountinhibit: u32,
     /// The mcountinhibit that applies to the instruction running: a write
@@ -113,17 +134,24 @@ pub(crate) struct Csrs {
 }
 
 impl Csrs {
-    /// The CSRs after reset, with mtvec at `mtvec` and this hart's ID.
+    /// The CSRs after reset, with mtvec at `mtvec`, this hart's ID and
+    /// `irqs` external interrupts.
     ///
-    /// MPP resets to M-mode, and both counters are inhibited. RP2350
-    /// datasheet f6dffdf503a8, tables 389 and 399.
-    pub fn new(mtvec: u32, hart_id: u32) -> Csrs {
+    /// MPP resets to M-mode, both counters are inhibited, and every
+    /// interrupt is disabled. RP2350 datasheet f6dffdf503a8, tables 389,
+    /// 393, 399 and 433.
+    pub fn new(mtvec: u32, hart_id: u32, irqs: u32) -> Csrs {
         Csrs {
             mstatus: MSTATUS_MPP,
             mtvec,
             mscratch: 0,
             mepc: 0,
             mcause: 0,
+            mie: 0,
+            mtip: false,
+            msip: false,
+            irq: Xh3irq::new(irqs),
+            msleep: 0,
             mcounteren: 0,
             mcountinhibit: COUNT_CY | COUNT_IR,
             inhibit_in_effect: COUNT_CY | COUNT_IR,
@@ -154,23 +182,69 @@ impl Csrs {
         }
     }
 
+    /// mip: MEIP from Xh3irq, and MTIP and MSIP from their lines.
+    ///
+    /// RP2350 datasheet f6dffdf503a8, table 405.
+    pub fn mip(&self) -> u32 {
+        (if self.irq.meip() { MIP_MEIP } else { 0 })
+            | if self.mtip { MIP_MTIP } else { 0 }
+            | if self.msip { MIP_MSIP } else { 0 }
+    }
+
+    /// The interrupts that are both pending and enabled in mie, whatever
+    /// mstatus.MIE says.
+    pub fn ready(&self) -> u32 {
+        self.mip() & self.mie
+    }
+
+    /// Count `cycles` in which no instruction ran, as while the core sleeps.
+    pub fn count_idle(&mut self, cycles: u64) {
+        if self.mcountinhibit & COUNT_CY == 0 {
+            self.mcycle = self.mcycle.wrapping_add(cycles);
+        }
+    }
+
     /// Access CSR `addr`: read it, update it, and return what it read.
     ///
-    /// The access is checked before anything changes, so that one that is
-    /// refused has no effect.
-    pub fn access(&mut self, addr: u16, update: Update) -> Result<u32, Refused> {
-        let old = self.read(addr)?;
+    /// `reads` is whether the instruction reads the CSR: CSRRW and CSRRWI
+    /// with rd x0 do not, nor have a read's side effects. RISC-V
+    /// unprivileged ISA 20191213, section 9.1. The access is checked before
+    /// anything changes, so that one that is refused has no effect.
+    pub fn access(&mut self, addr: u16, update: Update, reads: bool) -> Result<u32, Refused> {
+        // What the instruction gives, before any set or clear: Xh3irq's
+        // arrays take their window's index from it.
+        let raw = match update {
+            Update::None => 0,
+            Update::Write(value) | Update::Set(value) | Update::Clear(value) => value,
+        };
+        // MEICONTEXT.CLEARTS acts on a write that does not clear bits.
+        // Hazard3's hdl/hazard3_irq_ctrl.v at commit 86fc4e3.
+        let clearts = addr == irq::addr::MEICONTEXT
+            && matches!(update, Update::Write(_) | Update::Set(_))
+            && raw & CONTEXT_CLEARTS != 0;
+        let old = self.read(addr, raw, clearts)?;
         let new = match update {
-            Update::None => return Ok(old),
+            Update::None => old,
             Update::Write(value) => value,
             Update::Set(bits) => old | bits,
             Update::Clear(bits) => old & !bits,
         };
-        self.write(addr, new)?;
+        if update != Update::None {
+            self.write(addr, raw, new, clearts)?;
+        }
+        // Reading MEINEXT clears the force bit of the interrupt it showed,
+        // in the same cycle as the write: both see the state before.
+        if reads && addr == irq::addr::MEINEXT {
+            self.irq.clear_forced(old);
+        }
         Ok(old)
     }
 
-    fn read(&self, addr: u16) -> Result<u32, Refused> {
+    fn read(&self, addr: u16, raw: u32, clearts: bool) -> Result<u32, Refused> {
+        let mie = (self.mie & MIP_MTIP != 0, self.mie & MIP_MSIP != 0);
+        if let Some(value) = self.irq.read(addr, raw, clearts, mie) {
+            return Ok(value);
+        }
         Ok(match addr {
             MSTATUS => self.mstatus,
             MISA => MISA_VALUE,
@@ -180,6 +254,9 @@ impl Csrs {
             MSCRATCH => self.mscratch,
             MEPC => self.mepc,
             MCAUSE => self.mcause,
+            MIE => self.mie,
+            MIP => self.mip(),
+            MSLEEP => self.msleep,
             MCYCLE | CYCLE => self.mcycle as u32,
             MCYCLEH | CYCLEH => (self.mcycle >> 32) as u32,
             MINSTRET | INSTRET => self.minstret as u32,
@@ -199,7 +276,7 @@ impl Csrs {
         })
     }
 
-    fn write(&mut self, addr: u16, value: u32) -> Result<(), Refused> {
+    fn write(&mut self, addr: u16, raw: u32, value: u32, clearts: bool) -> Result<(), Refused> {
         match addr {
             // Only the high bit of MPP exists: it reads as M or U-mode.
             MSTATUS => {
@@ -224,6 +301,30 @@ impl Csrs {
             // reserved. No test on hardware settles it yet.
             MEPC => self.mepc = value & !1,
             MCAUSE => self.mcause = value & (1 << 31 | 0xF),
+            MIE => self.mie = value & (MIP_MEIP | MIP_MTIP | MIP_MSIP),
+            // MTIP and MSIP follow their lines, and writes are ignored.
+            //
+            // Hazard3's hdl/hazard3_csr.v at commit 86fc4e3 ignores them.
+            // RP2350 datasheet f6dffdf503a8, table 405, calls MTIP and MSIP
+            // RW. No test on hardware settles it yet.
+            MIP => {}
+            MSLEEP => {
+                self.msleep = value & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN | MSLEEP_SLEEPONBLOCK)
+            }
+            // A MEICONTEXT write sets mie.MTIE and mie.MSIE from MTIESAVE
+            // and MSIESAVE, or clears them with CLEARTS, which wins. RP2350
+            // datasheet f6dffdf503a8, table 432.
+            irq::addr::MEICONTEXT => {
+                for (save, enable) in [(1 << 3, MIP_MTIP), (1 << 2, MIP_MSIP)] {
+                    if clearts {
+                        self.mie &= !enable;
+                    } else if value & save != 0 {
+                        self.mie |= enable;
+                    }
+                }
+                self.irq.write(addr, raw, value);
+            }
+            irq::addr::MEIEA..=irq::addr::MEINEXT => self.irq.write(addr, raw, value),
             MCYCLE => {
                 self.mcycle = self.mcycle & !0xFFFF_FFFF | u64::from(value);
                 self.wrote_mcycle = true;
@@ -252,11 +353,8 @@ impl Csrs {
     /// Why the core does not access CSR `addr`, which it does not hold.
     fn not_modelled(addr: u16) -> Refused {
         match addr {
-            MIE | MIP => Refused::Unsupported("mie or mip (interrupts)"),
             0x3A0..=0x3A3 | 0x3B0..=0x3BF | 0xBD0 => Refused::Unsupported("a PMP CSR"),
             0x7A0..=0x7A5 => Refused::Unsupported("a trigger CSR (debug)"),
-            0xBE0..=0xBE5 => Refused::Unsupported("an Xh3irq CSR"),
-            MSLEEP => Refused::Unsupported("msleep (Xh3power)"),
             // Everything else, including medeleg and mideleg, which Hazard3
             // does not decode, and the debug CSRs outside Debug Mode.
             // Tables 388, 391 and 392, and Hazard3's hdl/hazard3_csr.v at

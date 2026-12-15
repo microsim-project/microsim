@@ -7,10 +7,10 @@
 //! datasheet leaves them open, they follow Hazard3's source at commit
 //! 86fc4e3, which the datasheet's section 3.8.1.1 points to.
 //!
-//! The core runs in machine mode and takes exceptions as traps, as section
-//! 3.8.4 says. It does not take interrupts yet. An illegal instruction traps
-//! too, but the core reports it, as firmware that runs one has almost
-//! always gone astray. An instruction or CSR for hardware the core does not
+//! The core runs in machine mode and takes exceptions and interrupts as
+//! traps, as section 3.8.4 says, with Xh3irq for the external interrupts.
+//! An illegal instruction traps too, but the core reports it, as firmware
+//! that runs one has almost always gone astray. An instruction or CSR for hardware the core does not
 //! model stops the run with a [`Fault`] that names it. So does an access
 //! the bus fails, which would raise a fault exception.
 
@@ -20,7 +20,10 @@ use microsim_core::Fault;
 
 use crate::bitmanip;
 use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
-use crate::csr::{Csrs, MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, Refused, Update};
+use crate::csr::{
+    Csrs, MIP_MEIP, MIP_MSIP, MIP_MTIP, MSLEEP_DEEPSLEEP, MSLEEP_POWERDOWN, MSTATUS_MIE,
+    MSTATUS_MPIE, MSTATUS_MPP, Refused, Update,
+};
 use crate::{Answer, Bus, Exclusive, Size};
 
 /// CPU cycles taken by an instruction.
@@ -35,6 +38,8 @@ pub struct Config {
     pub mtvec_reset: u32,
     /// The hart's ID, which mhartid reads.
     pub hart_id: u32,
+    /// The number of external interrupts, which Xh3irq takes: 64 at most.
+    pub irqs: u32,
 }
 
 /// How far an instruction got.
@@ -50,6 +55,9 @@ pub enum Progress<Io> {
     /// Waiting for this access, which the bus left to whoever runs the
     /// core. [`Cpu::resume`] finishes the instruction with its result.
     Waiting(Io),
+    /// Asleep in WFI, with nothing to wake the core. Time passes with
+    /// [`Cpu::skip_until`].
+    Asleep,
 }
 
 /// An exception that an instruction raises, other than the
@@ -95,6 +103,9 @@ const ILLEGAL_INSTRUCTION: u32 = 2;
 /// EBREAK. The other exceptions take them too here, which the differential
 /// tests against Hazard3 check.
 const TRAP_CYCLES: Cycles = 3;
+
+/// The bit of mcause that marks an interrupt.
+const INTERRUPT: u32 = 1 << 31;
 
 /// Why an instruction did not finish.
 enum Trap {
@@ -263,6 +274,8 @@ pub struct Cpu {
     jumped: bool,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
+    /// WFI put the core to sleep.
+    asleep: bool,
     csrs: Csrs,
 }
 
@@ -283,7 +296,8 @@ impl Cpu {
             btb: None,
             jumped: false,
             pending: None,
-            csrs: Csrs::new(config.mtvec_reset, config.hart_id),
+            asleep: false,
+            csrs: Csrs::new(config.mtvec_reset, config.hart_id, config.irqs),
         }
     }
 
@@ -309,6 +323,57 @@ impl Cpu {
         }
     }
 
+    // ---- interrupts and sleep ----
+
+    /// Set the external interrupt lines, bit n for IRQ n. An interrupt is
+    /// pending while its line is high.
+    pub fn set_irq_lines(&mut self, lines: u64) {
+        self.csrs.irq.set_lines(lines);
+    }
+
+    /// Set the timer interrupt line, which mip.MTIP shows.
+    pub fn set_timer_interrupt(&mut self, high: bool) {
+        self.csrs.mtip = high;
+    }
+
+    /// Set the software interrupt line, which mip.MSIP shows.
+    pub fn set_software_interrupt(&mut self, high: bool) {
+        self.csrs.msip = high;
+    }
+
+    /// Whether WFI put the core to sleep.
+    pub fn sleeping(&self) -> bool {
+        self.asleep
+    }
+
+    /// Let time pass until cycle `cycle` without executing anything, as
+    /// while the core sleeps.
+    ///
+    /// mcycle counts on: a WFI stalls the pipeline, and the clock runs.
+    /// RP2350 datasheet f6dffdf503a8, section 3.8.6.3.
+    pub fn skip_until(&mut self, cycle: u64) {
+        if let Some(cycles) = cycle.checked_sub(self.now).filter(|&cycles| cycles > 0) {
+            self.now = cycle;
+            self.csrs.count_idle(cycles);
+        }
+    }
+
+    /// The interrupt the core takes now, if any: its cause.
+    ///
+    /// One is taken when it is pending in mip, enabled in mie and
+    /// mstatus.MIE is set. External interrupts go first, then software, then
+    /// timer. RP2350 datasheet f6dffdf503a8, section 3.8.4.2.
+    fn interrupt(&self) -> Option<u32> {
+        if self.csrs.mstatus & MSTATUS_MIE == 0 {
+            return None;
+        }
+        let ready = self.csrs.ready();
+        [(MIP_MEIP, 11), (MIP_MSIP, 3), (MIP_MTIP, 7)]
+            .into_iter()
+            .find(|&(bit, _)| ready & bit != 0)
+            .map(|(_, code)| INTERRUPT | code)
+    }
+
     // ---- execution ----
 
     /// Execute one instruction on a bus that does every access at once.
@@ -327,6 +392,20 @@ impl Cpu {
     pub fn begin<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Fault> {
         assert!(self.pending.is_none(), "an instruction waits for its access");
         self.at = self.pc;
+        // WFI sleeps until an interrupt is pending and enabled in mie,
+        // whatever mstatus.MIE says. RP2350 datasheet f6dffdf503a8, section
+        // 3.8.1.23.
+        if self.asleep {
+            if self.csrs.ready() == 0 {
+                return Ok(Progress::Asleep);
+            }
+            self.asleep = false;
+        }
+        // An interrupt is taken between instructions: mepc is the next one.
+        if let Some(cause) = self.interrupt() {
+            self.take_trap(cause);
+            return Ok(Progress::Done(self.finish(TRAP_CYCLES, false)));
+        }
         match self.execute(bus) {
             Ok(Progress::Done(cycles)) => Ok(Progress::Done(self.finish(cycles, true))),
             Ok(progress) => Ok(progress),
@@ -359,16 +438,25 @@ impl Cpu {
     /// disable interrupts, and go to mtvec.
     ///
     /// The core is always in machine mode, which mstatus.MPP saves.
-    /// Exceptions go to mtvec's base even when it is vectored. The trap
-    /// ends the local monitor's reservation. RP2350 datasheet f6dffdf503a8,
-    /// sections 3.8.1.13 and 3.8.4.
+    /// Exceptions go to mtvec's base even when it is vectored, and
+    /// interrupts to 4 times their cause past it. The trap ends the local
+    /// monitor's reservation. Xh3irq saves its priority stack on the
+    /// external interrupt. RP2350 datasheet f6dffdf503a8, sections 3.8.1.13,
+    /// 3.8.4 and 3.8.6.1.5.
+    ///
+    /// The vector is ORed into the base, as in Hazard3's hdl/hazard3_csr.v
+    /// at commit 86fc4e3. Section 3.8.4.2 adds it, which is the same for
+    /// the 64-byte-aligned base it asks for.
     fn take_trap(&mut self, cause: u32) {
         let csrs = &mut self.csrs;
         csrs.mepc = self.at;
         csrs.mcause = cause;
         let mpie = if csrs.mstatus & MSTATUS_MIE != 0 { MSTATUS_MPIE } else { 0 };
         csrs.mstatus = csrs.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE) | mpie | MSTATUS_MPP;
-        let target = csrs.mtvec & !3;
+        csrs.irq.enter_trap(cause == INTERRUPT | 11);
+        let vectored = cause & INTERRUPT != 0 && csrs.mtvec & 1 != 0;
+        let vector = if vectored { (cause & 0xF) << 2 } else { 0 };
+        let target = csrs.mtvec & !3 | vector;
         self.jump(target);
         self.reserved = false;
         self.exclusive = false;
@@ -378,9 +466,10 @@ impl Cpu {
     /// MRET: return from a trap to mepc, with the interrupt enable from
     /// mstatus.MPIE.
     ///
-    /// MPIE becomes 1, and MPP U-mode. A return to U-mode, which the core
+    /// MPIE becomes 1, and MPP U-mode. Xh3irq restores its priority stack
+    /// if MEICONTEXT.MRETEIRQ says to. A return to U-mode, which the core
     /// does not model yet, stops the run. RP2350 datasheet f6dffdf503a8,
-    /// section 3.8.4.
+    /// sections 3.8.4 and 3.8.6.1.5.
     fn mret(&mut self) -> Result<(), Trap> {
         let mstatus = self.csrs.mstatus;
         if mstatus & MSTATUS_MPP == 0 {
@@ -388,7 +477,23 @@ impl Cpu {
         }
         let mie = if mstatus & MSTATUS_MPIE != 0 { MSTATUS_MIE } else { 0 };
         self.csrs.mstatus = mstatus & !(MSTATUS_MIE | MSTATUS_MPP) | MSTATUS_MPIE | mie;
+        self.csrs.irq.mret();
         self.jump(self.csrs.mepc);
+        Ok(())
+    }
+
+    /// WFI: sleep until an interrupt is pending and enabled in mie, or fall
+    /// through at once if one is.
+    ///
+    /// It takes two cycles, the second a stall, and the sleep adds more.
+    /// msleep's deeper sleep states, which gate the clock or power down,
+    /// are not modelled, and stop the run. RP2350 datasheet f6dffdf503a8,
+    /// sections 3.8.1.23 and 3.8.6.3, and table 384.
+    fn wfi(&mut self) -> Result<(), Trap> {
+        if self.csrs.msleep & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN) != 0 {
+            return Err(self.unsupported("WFI with msleep.DEEPSLEEP or msleep.POWERDOWN"));
+        }
+        self.asleep = self.csrs.ready() == 0;
         Ok(())
     }
 
@@ -407,10 +512,14 @@ impl Cpu {
             (0b10, _) => Update::Set(operand),
             _ => Update::Clear(operand),
         };
-        let old = self.csrs.access((op >> 20) as u16, update).map_err(|refused| match refused {
-            Refused::Illegal => self.invalid(op),
-            Refused::Unsupported(what) => self.unsupported(what),
-        })?;
+        let reads = !(funct3(op) & 3 == 0b01 && rd(op) == 0);
+        let old =
+            self.csrs.access((op >> 20) as u16, update, reads).map_err(
+                |refused| match refused {
+                    Refused::Illegal => self.invalid(op),
+                    Refused::Unsupported(what) => self.unsupported(what),
+                },
+            )?;
         self.set_x(rd(op), old);
         Ok(())
     }
@@ -634,7 +743,10 @@ impl Cpu {
                     self.mret()?;
                     cycles += 1;
                 }
-                (0x1050_0073, _) => return Err(self.unsupported("WFI")),
+                (0x1050_0073, _) => {
+                    self.wfi()?;
+                    cycles += 1;
+                }
                 (_, 0b000 | 0b100) => return Err(self.invalid(op)),
                 _ => self.csr_instruction(op)?,
             },

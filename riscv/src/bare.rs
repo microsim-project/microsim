@@ -152,6 +152,9 @@ pub enum Stop {
     Halted,
     /// The instruction limit was reached first.
     Limit,
+    /// The core sleeps in WFI, and nothing on a bare machine wakes it but
+    /// the interrupt lines that whoever runs it sets.
+    Asleep,
 }
 
 /// A Hazard3 with flash and RAM.
@@ -168,12 +171,12 @@ pub struct Machine {
 
 impl Machine {
     /// A machine whose core starts at the start of flash, with core 0's
-    /// mtvec and hart ID.
+    /// mtvec and hart ID, and the RP2350's 52 external interrupts.
     ///
     /// mtvec resets to 0x7ffc, a BASE of 0x1fff. RP2350 datasheet
-    /// f6dffdf503a8, tables 394 and 442.
+    /// f6dffdf503a8, tables 387, 394 and 442.
     pub fn new() -> Self {
-        let config = Config { reset_vector: FLASH_BASE, mtvec_reset: 0x7FFC, hart_id: 0 };
+        let config = Config { reset_vector: FLASH_BASE, mtvec_reset: 0x7FFC, hart_id: 0, irqs: 52 };
         Machine { cpu: Cpu::new(config), mem: Memory::new(), allow_illegal: false }
     }
 
@@ -204,21 +207,27 @@ impl Machine {
         self.cpu.reset();
     }
 
-    /// Execute one instruction. Returns the cycles it took.
+    /// Execute one instruction or take an interrupt. Returns the cycles it
+    /// took: 0 if the core is asleep.
     pub fn step(&mut self) -> Result<Cycles, Fault> {
         match self.cpu.step(&mut self.mem)? {
             Progress::Done(cycles) => Ok(cycles),
+            Progress::Asleep => Ok(0),
             Progress::Illegal { cycles, .. } if self.allow_illegal => Ok(cycles),
             Progress::Illegal { pc, opcode, .. } => Err(Fault::InvalidOpcode { pc, opcode }),
             Progress::Waiting(never) => match never {},
         }
     }
 
-    /// Run until the program halts or `max_steps` instructions have run.
+    /// Run until the program halts, the core falls asleep, or `max_steps`
+    /// instructions and interrupts have run.
     pub fn run(&mut self, max_steps: u64) -> Result<Stop, Fault> {
         for _ in 0..max_steps {
             let at = self.cpu.pc;
             self.step()?;
+            if self.cpu.sleeping() {
+                return Ok(Stop::Asleep);
+            }
             if self.cpu.pc == at {
                 return Ok(Stop::Halted);
             }

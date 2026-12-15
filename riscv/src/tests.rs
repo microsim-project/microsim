@@ -35,7 +35,7 @@ const HALT: u32 = 0x0000_006F;
 
 /// A core that starts at 0, with mtvec at 0x7ffc as after reset on the
 /// RP2350.
-const CONFIG: Config = Config { reset_vector: 0, mtvec_reset: 0x7FFC, hart_id: 0 };
+const CONFIG: Config = Config { reset_vector: 0, mtvec_reset: 0x7FFC, hart_id: 0, irqs: 52 };
 
 /// `j .` as gas compresses it, `c.j .`.
 const HALT_COMPRESSED: u16 = 0xA001;
@@ -2599,21 +2599,515 @@ fn csr_instructions_traps_and_mret_take_their_cycles() {
     assert_eq!(cycles[2..], [1, 3, 1, 1, 1, 2, 3, 1, 1, 1, 2]);
 }
 
+// ---- interrupts ----
+
+/// The interrupt CSRs reset with every interrupt disabled and none
+/// pending, and MEICONTEXT.NOIRQ set.
+///
+/// RP2350 datasheet f6dffdf503a8, tables 393, 405, 427, 429, 430, 432 and
+/// 433.
+#[test]
+fn the_interrupt_csrs_reset_disabled() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        csrr a0, mie
+        csrr a1, mip
+        csrr a2, 0xbe0
+        csrr a3, 0xbe2
+        csrr a4, 0xbe3
+        csrr a5, 0xbe5
+        csrr a6, 0xbf0
+        csrr a7, 0xbe4
+        j .
+        "
+    ));
+    for reg in [A0, A1, A2, A3, A4, A6] {
+        assert_eq!(machine.cpu.x(reg), 0);
+    }
+    assert_eq!(machine.cpu.x(A5), 0x8000, "MEICONTEXT.NOIRQ");
+    assert_eq!(machine.cpu.x(A7), 0x8000_0000, "MEINEXT.NOIRQ");
+}
+
+/// mie keeps MEIE, MTIE and MSIE. mip follows the interrupts, and writes
+/// to it are ignored. msleep keeps its three bits.
+///
+/// RP2350 datasheet f6dffdf503a8, tables 393, 405 and 433. Table 405 calls
+/// mip.MTIP and mip.MSIP RW, but Hazard3's hdl/hazard3_csr.v at commit
+/// 86fc4e3 ignores writes to mip, and drives both from their lines. No test
+/// on hardware settles it yet.
+#[test]
+fn mie_mip_and_msleep_keep_their_bits() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, -1
+        csrw mie, t1
+        csrr a0, mie
+        csrw mip, t1
+        csrr a1, mip
+        csrw 0xbf0, t1
+        csrr a2, 0xbf0
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x888);
+    assert_eq!(machine.cpu.x(A1), 0);
+    assert_eq!(machine.cpu.x(A2), 0b111);
+}
+
+/// An external interrupt is taken only once it is enabled in MEIEA, in
+/// mie.MEIE and in mstatus.MIE. MEIPA shows it pending all along, and mip.MEIP
+/// once MEIEA enables it.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.4.2 and 3.8.6.1.2.
+#[test]
+fn an_external_interrupt_needs_all_three_enables() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrr a0, mip
+        csrrsi a1, 0xbe1, 0
+        li t1, 1 << 21
+        csrs 0xbe0, t1
+        csrr a2, mip
+        csrsi mstatus, 8
+        li t1, 0x800
+        csrs mie, t1
+        li a3, 1
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    machine.cpu.set_irq_lines(1 << 5);
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    assert_eq!(machine.cpu.x(A0), 0, "not enabled in MEIEA");
+    assert_eq!(machine.cpu.x(A1), 1 << 21, "pending in MEIPA");
+    assert_eq!(machine.cpu.x(A2), 0x800, "MEIP");
+    assert_eq!(machine.cpu.x(A3), 0, "taken before the li");
+    assert_eq!(machine.cpu.x(T5), 0x8000_000B);
+    assert_eq!(machine.cpu.x(T6), 48, "the li's address");
+}
+
+/// An interrupt is taken between instructions, with mepc at the next one.
+/// Its entry takes three cycles and retires nothing.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.4. Table 384 gives three
+/// cycles for ECALL and EBREAK, up to the jump to mtvec. Interrupt entry
+/// takes the same here, which the differential tests against Hazard3
+/// check.
+#[test]
+fn an_interrupt_is_taken_between_instructions() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        li t1, 0x80
+        csrs mie, t1
+        csrsi mstatus, 8
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        csrr a0, minstret
+        j .
+        "
+    ));
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    let wait = machine.cpu.pc;
+    let retired = machine.cpu.x(A0);
+    machine.cpu.set_timer_interrupt(true);
+    assert_eq!(machine.step(), Ok(3));
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (0x8000_0007, wait));
+    // The csrr of minstret counts the csrws, the csrs, the csrsi, the li,
+    // one j and two csrrs: the entry does not retire.
+    assert_eq!(machine.cpu.x(A0), retired + 6);
+}
+
+/// With mtvec vectored, an interrupt goes to 4 times its cause past the
+/// base. When several are ready, the external one goes first, then the
+/// software one, then the timer.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.4.2.
+#[test]
+fn vectored_interrupts_go_to_their_entry_in_priority_order() {
+    let elf = riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, vectors
+        ori t0, t0, 1
+        csrw mtvec, t0
+        li t1, 1 << 16
+        csrs 0xbe0, t1
+        li t1, 0x888
+        csrs mie, t1
+        csrsi mstatus, 8
+        j .
+        .p2align 6
+    vectors:
+        j .
+        .org vectors + 12
+        li a3, 3
+        j .
+        .org vectors + 28
+        li a3, 7
+        j .
+        .org vectors + 44
+        li a3, 11
+        j .
+        "
+    );
+    let taken = |timer, software, external| {
+        let mut machine = machine(elf);
+        machine.cpu.set_timer_interrupt(timer);
+        machine.cpu.set_software_interrupt(software);
+        machine.cpu.set_irq_lines(u64::from(external));
+        assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+        machine.cpu.x(A3)
+    };
+    assert_eq!(taken(true, false, false), 7);
+    assert_eq!(taken(false, true, false), 3);
+    assert_eq!(taken(true, true, false), 3);
+    assert_eq!(taken(true, true, true), 11);
+}
+
+/// MEINEXT shows the highest-priority interrupt that is pending and
+/// enabled, the lowest-numbered on a tie, shifted left by two. Writing
+/// MEINEXT.UPDATE loads MEICONTEXT from it, with PREEMPT one above its
+/// priority, after which mip.MEIP ignores interrupts below that.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.6.1.3 to 3.8.6.1.5.
+#[test]
+fn meinext_shows_the_highest_priority_interrupt() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0b1110 << 16
+        csrs 0xbe0, t1
+        li t1, 2 << 20 | 5 << 24 | 5 << 28
+        csrw 0xbe3, t1
+        csrr a0, 0xbe4
+        csrr a1, mip
+        csrrsi a2, 0xbe4, 1
+        csrr a3, 0xbe5
+        csrr a4, mip
+        j .
+        "
+    ));
+    machine.cpu.set_irq_lines(0b1110);
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    assert_eq!(machine.cpu.x(A0), 2 << 2, "IRQ 2 and 3 tie at priority 5");
+    assert_eq!(machine.cpu.x(A1), 0x800);
+    assert_eq!(machine.cpu.x(A2), 2 << 2);
+    assert_eq!(machine.cpu.x(A3), 6 << 16 | 2 << 4, "PREEMPT 6, IRQ 2");
+    assert_eq!(machine.cpu.x(A4), 0, "nothing reaches priority 6");
+}
+
+/// A force bit in MEIFA makes its interrupt pending, until a read of
+/// MEINEXT shows that interrupt. A CSRRW with rd x0 does not read, so it
+/// leaves the bit. An update from MEINEXT with no interrupt to show sets
+/// MEICONTEXT.PREEMPT to 0x10, which no interrupt reaches.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.2 and table 429, and
+/// RISC-V unprivileged ISA 20191213, section 9.1.
+#[test]
+fn reading_meinext_clears_the_force_bit_it_shows() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 1 << 30 | 2
+        csrs 0xbe0, t1
+        csrs 0xbe2, t1
+        csrrsi a0, 0xbe1, 2
+        csrw 0xbe4, zero
+        csrrsi a1, 0xbe2, 2
+        csrr a2, 0xbe4
+        csrrsi a3, 0xbe2, 2
+        csrr a4, 0xbe4
+        csrrsi zero, 0xbe4, 1
+        csrr a5, 0xbe5
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 1 << 30, "IRQ 46 pending");
+    assert_eq!(machine.cpu.x(A1), 1 << 30, "still forced");
+    assert_eq!(machine.cpu.x(A2), 46 << 2);
+    assert_eq!(machine.cpu.x(A3), 0);
+    assert_eq!(machine.cpu.x(A4), 0x8000_0000);
+    assert_eq!(machine.cpu.x(A5), 0x10 << 16 | 0x8000, "no interrupt: no preemption");
+}
+
+/// The array CSRs cover the RP2350's 52 interrupts: bits for interrupts
+/// past them do not stick, and their windows read as zero.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.2 and tables 387 and
+/// 427.
+#[test]
+fn the_interrupt_arrays_end_at_the_last_interrupt() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0xFFFF0003
+        csrw 0xbe0, t1
+        csrrsi a0, 0xbe0, 3
+        csrrsi a1, 0xbe1, 3
+        li t1, 0xFFFF000D
+        csrw 0xbe3, t1
+        csrrsi a2, 0xbe3, 13
+        csrrsi a3, 0xbe0, 4
+        j .
+        "
+    ));
+    machine.cpu.set_irq_lines(u64::MAX);
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    assert_eq!(machine.cpu.x(A0), 0xF << 16, "IRQ 48 to 51");
+    assert_eq!(machine.cpu.x(A1), 0xF << 16);
+    assert_eq!(machine.cpu.x(A2), 0, "IRQ 52 to 55");
+    assert_eq!(machine.cpu.x(A3), 0);
+}
+
+/// MEIPRA's window index has seven bits, so index 32 is not index 0.
+///
+/// RP2350 datasheet f6dffdf503a8, table 430, gives MEIPRA.INDEX five bits,
+/// as for the other arrays. Hazard3's hdl/hazard3_irq_ctrl.v at commit
+/// 86fc4e3 uses seven, for 128 windows of four priorities. No test on
+/// hardware settles it yet.
+#[test]
+fn meipra_takes_a_seven_bit_index() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0xFFFF0020
+        csrw 0xbe3, t1
+        csrr a0, 0xbe3
+        li t1, 0xFFFF0000
+        csrw 0xbe3, t1
+        csrr a1, 0xbe3
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0);
+    assert_eq!(machine.cpu.x(A1), 0xFFFF_0000);
+}
+
+/// Entry to the external interrupt vector pushes MEICONTEXT's priority
+/// stack, with PREEMPT one above the interrupt's priority, and sets
+/// MRETEIRQ. MRET then pops it.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.5.
+#[test]
+fn an_external_interrupt_pushes_the_priority_stack() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t1, 1 << 19
+        csrs 0xbe0, t1
+        li t1, 7 << 28
+        csrw 0xbe3, t1
+        li t1, 0x800
+        csrs mie, t1
+        csrsi mstatus, 8
+        li t1, 1 << 19
+        csrs 0xbe2, t1
+        csrr a1, 0xbe5
+        j .
+        .p2align 2
+    trap:
+        csrr a0, 0xbe5
+        csrr t4, 0xbe4
+        mret
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 8 << 16 | 0x8000 | 1, "PREEMPT 8, MRETEIRQ");
+    assert_eq!(machine.cpu.x(T4), 3 << 2);
+    assert_eq!(machine.cpu.x(A1), 0x8000, "popped");
+}
+
+/// MRET pops the priority stack only with MRETEIRQ set, which any trap
+/// other than the external interrupt clears.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.5 and table 432.
+#[test]
+fn mret_pops_the_priority_stack_only_after_an_external_interrupt() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t1, 0x25030001
+        csrw 0xbe5, t1
+        ecall
+        csrr a1, 0xbe5
+        li t1, 0x25030001
+        csrw 0xbe5, t1
+        la t0, popped
+        csrw mepc, t0
+        li t1, 0x1800
+        csrs mstatus, t1
+        mret
+    popped:
+        csrr a2, 0xbe5
+        j .
+        .p2align 2
+    trap:
+        csrr a0, 0xbe5
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x2503_0000, "ECALL cleared MRETEIRQ");
+    assert_eq!(machine.cpu.x(A1), 0x2503_0000, "nothing popped");
+    assert_eq!(machine.cpu.x(A2), 0x0205_0000, "popped");
+}
+
+/// MEICONTEXT.CLEARTS clears mie.MTIE and mie.MSIE and reads them in
+/// MTIESAVE and MSIESAVE. Writing those back sets them again. A CSRRC
+/// does not act on CLEARTS.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.5 and table 432, and
+/// Hazard3's hdl/hazard3_irq_ctrl.v at commit 86fc4e3 for the CSRRC.
+#[test]
+fn meicontext_saves_and_restores_the_timer_and_software_enables() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0x88
+        csrs mie, t1
+        csrrsi a0, 0xbe5, 2
+        csrr a1, mie
+        csrw 0xbe5, a0
+        csrr a2, mie
+        csrrci a3, 0xbe5, 2
+        csrr a4, mie
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x8000 | 0b1100);
+    assert_eq!(machine.cpu.x(A1), 0);
+    assert_eq!(machine.cpu.x(A2), 0x88);
+    assert_eq!(machine.cpu.x(A3), 0x8000);
+    assert_eq!(machine.cpu.x(A4), 0x88);
+}
+
+/// WFI sleeps until an interrupt is pending and enabled in mie, even with
+/// mstatus.MIE clear. Then it carries on without taking it. mcycle counts
+/// while the core sleeps.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.1.23 and 3.8.6.3.
+#[test]
+fn wfi_sleeps_until_an_enabled_interrupt_is_pending() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        csrw mcountinhibit, zero
+        li t1, 0x80
+        csrs mie, t1
+        wfi
+        csrr a0, mcycle
+        j .
+        "
+    ));
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
+    assert_eq!(machine.step(), Ok(0));
+    machine.cpu.set_software_interrupt(true);
+    assert_eq!(machine.step(), Ok(0), "MSIE is clear");
+    let now = machine.cycles();
+    machine.cpu.skip_until(now + 100);
+    machine.cpu.set_timer_interrupt(true);
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    // The li, the csrs and the WFI's two cycles, then the sleep.
+    assert_eq!(machine.cpu.x(A0), 1 + 1 + 2 + 100);
+}
+
+/// An interrupt that wakes WFI with mstatus.MIE set is taken, with mepc at
+/// the instruction after the WFI.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.23.
+#[test]
+fn an_interrupt_that_wakes_wfi_returns_after_it() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t1, 0x8
+        csrs mie, t1
+        csrsi mstatus, 8
+        wfi
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        j .
+        "
+    ));
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
+    machine.cpu.set_software_interrupt(true);
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    assert_eq!(machine.cpu.x(T6), 28);
+}
+
+/// WFI with an interrupt already pending and enabled falls through at
+/// once, in two cycles.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.23 and table 384.
+#[test]
+fn wfi_with_an_interrupt_ready_falls_through_in_two_cycles() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0x80
+        csrs mie, t1
+        wfi
+        j .
+        "
+    ));
+    machine.cpu.set_timer_interrupt(true);
+    let cycles = [machine.step(), machine.step(), machine.step()];
+    assert_eq!(cycles, [Ok(1), Ok(1), Ok(2)]);
+    assert!(!machine.cpu.sleeping());
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+}
+
+/// WFI with msleep set to gate the clock or power down stops the run,
+/// until the core models those sleep states.
+///
+/// RP2350 datasheet f6dffdf503a8, table 433.
+#[test]
+fn wfi_into_a_deep_sleep_state_stops_the_run() {
+    for elf in [
+        riscv_asm!(march = "rv32i_zicsr", "csrwi 0xbf0, 1\nwfi"),
+        riscv_asm!(march = "rv32i_zicsr", "csrwi 0xbf0, 2\nwfi"),
+    ] {
+        let what = "WFI with msleep.DEEPSLEEP or msleep.POWERDOWN";
+        assert_eq!(fault(elf), Fault::Unsupported { pc: 4, what });
+    }
+}
+
 // ---- what stops the run ----
 
 /// Instructions and CSRs for hardware the core does not model yet stop the
 /// run, named.
 #[test]
 fn instructions_outside_rv32imac_stop_the_run() {
-    let cases: [(&[u8], &str); 8] = [
-        (riscv_asm!(march = "rv32i", "wfi"), "WFI"),
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mie"), "mie or mip (interrupts)"),
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mip"), "mie or mip (interrupts)"),
+    let cases: [(&[u8], &str); 3] = [
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, pmpcfg0"), "a PMP CSR"),
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, 0xbd0"), "a PMP CSR"),
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, tselect"), "a trigger CSR (debug)"),
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, 0xbe0"), "an Xh3irq CSR"),
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, 0xbf0"), "msleep (Xh3power)"),
     ];
     for (elf, what) in cases {
         assert_eq!(fault(elf), Fault::Unsupported { pc: 0, what });
