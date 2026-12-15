@@ -143,6 +143,12 @@ impl From<Fault> for Trap {
 
 type Exec = Result<Cycles, Trap>;
 
+/// SCR.SLEEPDEEP selects deep sleep, which the architecture leaves to the
+/// chip (ARMv6-M ARM B3.2.7). On the STM32C0 it is Stop or Standby mode,
+/// with the clocks stopped (RM0490 rev 6 section 5.3.2), which is not
+/// modelled.
+const DEEP_SLEEP: Fault = Fault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" };
+
 /// How the core sleeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sleep {
@@ -861,9 +867,19 @@ impl Cpu {
         self.spsel = use_psp;
         self.event = true;
         if !to_handler && self.scs.sleep_on_exit {
-            self.sleep = Some(Sleep::Interrupt);
+            self.go_to_sleep(Sleep::Interrupt)?;
         }
         Ok(RETURN_CYCLES)
+    }
+
+    /// Sleep, unless SCR.SLEEPDEEP selects deep sleep, which is not
+    /// modelled. WFI, WFE and sleep-on-exit all come here.
+    fn go_to_sleep(&mut self, sleep: Sleep) -> Result<(), Fault> {
+        if self.scs.sleep_deep {
+            return Err(DEEP_SLEEP);
+        }
+        self.sleep = Some(sleep);
+        Ok(())
     }
 
     fn unpredictable_return(&self, what: &'static str) -> Fault {
@@ -1553,12 +1569,12 @@ impl Cpu {
                 2 => {
                     // WFE: sleep unless an event is pending.
                     if !std::mem::take(&mut self.event) {
-                        self.sleep = Some(Sleep::Event);
+                        self.go_to_sleep(Sleep::Event)?;
                     }
                     Ok(2)
                 }
                 3 => {
-                    self.sleep = Some(Sleep::Interrupt);
+                    self.go_to_sleep(Sleep::Interrupt)?;
                     Ok(2)
                 }
                 4 => {

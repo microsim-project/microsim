@@ -413,6 +413,67 @@ fn sleep_on_exit_sleeps_after_the_handler() {
     assert_eq!(step(&mut m), 0);
 }
 
+/// B3.2.7 "System Control Register, SCR" and B1.5.17 "Power management":
+/// SLEEPDEEP selects deep sleep for WFI, WFE and sleep-on-exit, and the
+/// chip decides what that is. On the STM32C0 it is Stop or Standby mode
+/// (RM0490 rev 6 section 5.3.2, table 28), which is not modelled, so each
+/// way into it is a fault.
+#[test]
+fn deep_sleep_is_not_modelled() {
+    let wfi = thumb_asm!(
+        "
+            .word 0x20003000, main
+            .org 4 * 48
+            .thumb_func
+        main:
+            str r1, [r0]
+            wfi
+        "
+    );
+    let wfe = thumb_asm!(
+        "
+            .word 0x20003000, main
+            .org 4 * 48
+            .thumb_func
+        main:
+            str r1, [r0]
+            wfe
+        "
+    );
+    let on_exit = thumb_asm!(
+        "
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 48
+            .thumb_func
+        main:
+            str r1, [r0]
+            svc #0
+            b .
+            .thumb_func
+        svc:
+            bx lr
+        "
+    );
+    const SLEEPONEXIT: u32 = 1 << 1;
+    const SLEEPDEEP: u32 = 1 << 2;
+    let deep_sleep = Err(Fault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" });
+    for (name, elf, scr, steps) in [
+        ("WFI", wfi, SLEEPDEEP, 2),
+        ("WFE", wfe, SLEEPDEEP, 2),
+        ("sleep-on-exit", on_exit, SLEEPONEXIT | SLEEPDEEP, 3),
+    ] {
+        let mut m = machine(elf);
+        (m.cpu.r[0], m.cpu.r[1]) = (SCR, scr);
+        for _ in 1..steps {
+            step(&mut m);
+        }
+        assert_eq!(m.step(), deep_sleep, "{name}");
+        assert!(!m.cpu.sleeping(), "{name}");
+    }
+}
+
 /// B1.5.4, "Priority escalation": SVC that cannot preempt (here because
 /// PRIMASK is set) escalates to HardFault.
 #[test]
