@@ -52,6 +52,21 @@ only on Linux on x86-64.
 A test drives a chip's pins and watches them, as a test bench would. Firmware
 symbols are not the default, as production firmware has none.
 
+## Physical quantities
+
+A sensor measures something, such as a temperature. The test gives it as a
+`Quantity`: a value from the start of the run, and the values it steps to at
+later simulated times. The value is what the sensor measures, its errors
+included, so the test decides how far it is from the truth.
+
+A part reads the quantity as of when it measures, and keeps to its
+datasheet's resolution and conversion time. Where the datasheet leaves open
+when a measurement is made, the part reads the quantity over every time it
+could have been, and the bits in which the results differ are unknown.
+
+The past is fixed: a test sets a quantity only for times still to come, so a
+run stays deterministic.
+
 ## Test programs
 
 Small programs are written in the test itself, in assembly, with

@@ -8,11 +8,13 @@ use std::str::FromStr;
 
 mod loan;
 pub mod net;
+mod quantity;
 pub mod root;
 mod scheduler;
 pub mod task;
 
 pub use loan::{Loan, LoanMut, Taken};
+pub use quantity::Quantity;
 pub use root::{Activity, Device, DeviceCx, DeviceId, Effect, Id, Sim, Stop};
 pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};

@@ -2,7 +2,7 @@
 //! headings.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Task, Time};
+use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{DateTime, Pins, Rtc, Timing, add};
@@ -38,6 +38,8 @@ struct Bench {
     controller: Controller,
     pins: Pins,
     rtc: Rtc,
+    /// What the chip measures, at 25 °C from the start.
+    temperature: Quantity<f64>,
     /// The bench's driver on RST, not driving.
     button: DriverId,
 }
@@ -51,14 +53,15 @@ fn bench(sim: &mut Sim, time: DateTime) -> Bench {
         out_32khz: sim.add_net("32kHz"),
         rst: sim.add_net("RST"),
     };
-    let rtc = add(sim, pins, Timing::FAST_MODE, time);
+    let temperature = Quantity::new(sim, 25.0);
+    let rtc = add(sim, pins, Timing::FAST_MODE, time, temperature.clone());
     let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
     for net in [pins.int_sqw, pins.out_32khz] {
         let pull_up = sim.add_driver(net);
         sim.drive(pull_up, Drive::PullUp);
     }
     let button = sim.add_driver(pins.rst);
-    Bench { controller, pins, rtc, button }
+    Bench { controller, pins, rtc, temperature, button }
 }
 
 /// Write `data` from register `address` (figure 3).
@@ -648,24 +651,155 @@ fn a_1_written_to_a_clear_osf_is_undefined() {
     assert_eq!(fault(&mut sim), Fault::Undefined { what });
 }
 
-/// Temperature Registers: the temperature is not modelled, so reading it
-/// stops the run.
-#[test]
-fn reading_the_temperature_is_unmodelled() {
-    let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    sim.spawn(move |_| read(controller, TEMPERATURE, 2));
-    assert_eq!(fault(&mut sim), Fault::Unmodelled { what: "the DS3231's temperature" });
+/// Read the temperature registers 11h and 12h as levels, at `at`.
+async fn temperature(controller: Controller, at: Time) -> [Level; 16] {
+    controller.cx.until(at).await;
+    set_pointer(controller, TEMPERATURE).await;
+    let high = controller.receive_levels(true).await;
+    let low = controller.receive_levels(false).await;
+    controller.stop().await;
+    let mut levels = [Level::Low; 16];
+    levels[..8].copy_from_slice(&high);
+    levels[8..].copy_from_slice(&low);
+    levels
 }
 
-/// Control Register: CONV starts a temperature conversion, which is not
-/// modelled.
+/// The levels of the 16 bits of `value`, with those in `unknown` unknown.
+fn levels(value: u16, unknown: u16) -> [Level; 16] {
+    std::array::from_fn(|index| {
+        let bit = 15 - index;
+        match (unknown >> bit & 1, value >> bit & 1) {
+            (1, _) => Level::Unknown,
+            (_, 1) => Level::High,
+            _ => Level::Low,
+        }
+    })
+}
+
+/// Runs a bench that reads the temperature registers at `at`.
+fn read_temperature(sim: &mut Sim, bench: Bench, at: Time) -> [Level; 16] {
+    let controller = bench.controller;
+    let task = sim.spawn(move |_| async move {
+        quiet(controller).await;
+        temperature(controller, at).await
+    });
+    finish(sim, &task, at + Time::from_ms(1))
+}
+
+/// Temperature Registers: a 10-bit code in quarters of a degree, in two's
+/// complement, the integer part in 11h and the fraction in the top of 12h.
+/// "For example, 00011001 01b = +25.25°C."
 #[test]
-fn starting_a_temperature_conversion_is_unmodelled() {
+fn the_temperature_reads_in_quarters_of_a_degree_in_twos_complement() {
+    for (celsius, registers) in [(25.25, 0x1940), (-10.5, 0xF580), (0.0, 0x0000)] {
+        let mut sim = Sim::new();
+        let bench = bench(&mut sim, TIME);
+        bench.temperature.set(&mut sim, Time::from_ns(1), celsius);
+        let read = read_temperature(&mut sim, bench, Time::from_secs(66));
+        assert_eq!(read, levels(registers, 0), "{celsius} °C");
+    }
+}
+
+/// Temperature Registers: the resolution is 0.25 °C. Which way the sensor
+/// rounds a temperature between quarters, the data sheet does not say.
+#[test]
+fn a_temperature_between_quarters_reads_with_the_bits_that_differ_unknown() {
+    let mut sim = Sim::new();
+    let bench = bench(&mut sim, TIME);
+    bench.temperature.set(&mut sim, Time::from_ns(1), 25.1);
+    let read = read_temperature(&mut sim, bench, Time::from_secs(66));
+    assert_eq!(read, levels(0x1900, 0x0040));
+}
+
+/// 32kHz TCXO: "Temperature conversion occurs on initial application of
+/// VCC and once every 64 seconds afterwards", from a time the data sheet
+/// does not give. The registers may hold any temperature from the last
+/// 64 seconds and tCONV of up to 200 ms.
+#[test]
+fn the_registers_hold_a_temperature_from_the_last_64_seconds() {
+    // 25 °C is 0x1900 and 30 °C 0x1E00.
+    for (read_at, registers, unknown) in [(2_000, 0x1900, 0x0700), (65_300, 0x1E00, 0)] {
+        let mut sim = Sim::new();
+        let bench = bench(&mut sim, TIME);
+        bench.temperature.set(&mut sim, Time::from_secs(1), 30.0);
+        let read = read_temperature(&mut sim, bench, Time::from_ms(read_at));
+        assert_eq!(read, levels(registers, unknown), "at {read_at} ms");
+    }
+}
+
+/// Control Register: CONV starts a conversion and "remains at a 1 from the
+/// time it is written until the conversion is finished". AC Electrical
+/// Characteristics: tCONV is 125 ms typical and 200 ms at most. The
+/// temperature registers "are updated after each user-initiated
+/// conversion".
+#[test]
+fn conv_reads_1_until_its_conversion_is_over_and_the_registers_follow() {
+    let mut sim = Sim::new();
+    let Bench { controller, temperature: celsius, .. } = bench(&mut sim, TIME);
+    celsius.set(&mut sim, Time::from_secs(1), 30.0);
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        cx.until(Time::from_secs(2)).await;
+        write(controller, CONTROL, &[0x3C]).await;
+        let mut conv = Vec::new();
+        for at in [100, 150, 210] {
+            cx.until(Time::from_ms(2000 + at)).await;
+            conv.push(read_levels(controller, CONTROL).await[2]);
+        }
+        (conv, temperature(controller, Time::from_ms(2220)).await)
+    });
+    let (conv, read) = finish(&mut sim, &task, Time::from_ms(2300));
+    assert_eq!(conv, [Level::High, Level::Unknown, Level::Low]);
+    assert_eq!(read, levels(0x1E00, 0));
+}
+
+/// Control Register: a conversion "can only happen when a conversion is
+/// not already in progress".
+#[test]
+fn setting_conv_while_its_conversion_may_still_run_is_undefined() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim, TIME).controller;
-    sim.spawn(move |_| write(controller, CONTROL, &[0x3C]));
-    assert_eq!(fault(&mut sim), Fault::Unmodelled { what: "the DS3231's temperature" });
+    sim.spawn(move |cx| async move {
+        write(controller, CONTROL, &[0x3C]).await;
+        cx.delay(Time::from_ms(150)).await;
+        write(controller, CONTROL, &[0x3C]).await;
+    });
+    let what = "CONV set while a DS3231 conversion may still run";
+    assert_eq!(sim.run_until(Time::from_ms(300)), Err(Fault::Undefined { what }));
+}
+
+/// Absolute Maximum Ratings: the DS3231SN operates from -40 °C to +85 °C.
+#[test]
+fn a_temperature_outside_the_operating_range_is_undefined() {
+    let mut sim = Sim::new();
+    let Bench { controller, temperature: celsius, .. } = bench(&mut sim, TIME);
+    celsius.set(&mut sim, Time::from_ms(1), 90.0);
+    sim.spawn(move |_| temperature(controller, Time::from_ms(2)));
+    let what = "a DS3231 temperature outside its operating range";
+    assert_eq!(fault(&mut sim), Fault::Undefined { what });
+}
+
+/// Clock and Calendar: "the user buffers are synchronized to the internal
+/// registers on any START and when the register pointer rolls over to
+/// zero".
+#[test]
+fn a_read_that_rolls_over_from_12h_gives_the_time_at_the_rollover() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 59))).controller;
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        // The repeated START comes 100 µs before the update, and 12h is
+        // over 80 µs after it.
+        cx.until(Time::from_ms(999)).await;
+        controller.start().await;
+        controller.send(WRITE).await;
+        controller.send(0x12).await;
+        cx.until(Time::from_us(999_900)).await;
+        controller.start().await;
+        controller.send(READ).await;
+        controller.receive_all(3).await
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(1010)), [0x00, 0x00, 0x31]);
 }
 
 /// Power-Switch Timing and Pushbutton Reset Function: RST is held low for

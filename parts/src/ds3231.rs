@@ -24,9 +24,8 @@
 //! The clock counts in the registers' BCD, in 12-hour or 24-hour mode, and
 //! takes every year whose last two digits divide by 4 as a leap year
 //! (Clock and Calendar). The century bit toggles when the year overflows.
-//! Reads of 00h to 06h come from the user buffer, which a START fills. The
-//! data sheet fills it too when the pointer rolls over to 00h, which a
-//! read cannot reach here, as reading 12h stops the run.
+//! Reads of 00h to 06h come from the user buffer, which a START fills, and
+//! a read that rolls over from 12h to 00h (Address Map).
 //!
 //! A write to the seconds restarts the countdown chain. The data sheet
 //! makes a write take effect on the acknowledge. The model writes at the
@@ -42,6 +41,24 @@
 //! 32kHz output is low for the first half of each period of the
 //! oscillator, whose periods start at time zero.
 //!
+//! # The temperature
+//!
+//! The test gives the temperature the sensor measures, its error included,
+//! as a [`Quantity`] in °C. The registers hold it in quarters of a degree
+//! (Temperature Registers). Which way the sensor rounds, the data sheet
+//! does not say: the bits in which the two nearest quarters differ read as
+//! unknown.
+//!
+//! The chip converts every 64 seconds, from a time the data sheet does not
+//! give, and when CONV is set, taking tCONV of 125 ms to 200 ms (AC
+//! Electrical Characteristics). The registers hold a temperature from any
+//! time a conversion could have measured it: the last 64 seconds and the
+//! longest tCONV, or since the last conversion that CONV started and that
+//! is surely over. Bits in which those temperatures differ read as unknown.
+//! So does CONV, between the shortest and the longest tCONV. A conversion
+//! that CONV starts while one of the 64-second conversions runs is taken
+//! to start all the same.
+//!
 //! RST is held low for tREC from time zero. After that, a press of a
 //! pushbutton on it is debounced as Pushbutton Reset Function describes.
 //!
@@ -56,9 +73,13 @@
 //!   undefined operation" (Clock and Calendar);
 //! - a 1 written to a bit that figure 1 gives as 0;
 //! - a 1 written to OSF while it is clear, which the data sheet does not
-//!   describe.
+//!   describe;
+//! - CONV set while a conversion it started may still run, which the data
+//!   sheet says to avoid;
+//! - a temperature outside the operating range of -40 °C to +85 °C.
 //!
-//! These read as bits nobody knows, and make INT unknown while enabled:
+//! These read as bits nobody knows. An unknown A1F or A2F makes INT/SQW
+//! unknown while its interrupt is enabled.
 //!
 //! - the alarm registers until they are written, as "the registers' state
 //!   is not defined when power is first applied" (figure 1);
@@ -69,13 +90,10 @@
 //!   other of 12-hour and 24-hour mode from the clock's;
 //! - BSY, as temperature conversions run every 64 seconds from a time the
 //!   data sheet does not give.
-//!
-//! The temperature is not modelled: reading 11h or 12h, or setting CONV,
-//! stops the run with [`Fault::Unmodelled`].
 
 use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, NetId};
-use microsim_core::sim::{Signal, Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Quantity, Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::{In, Out};
 
 use crate::i2c::registers::{self, Byte, RegisterMap};
@@ -292,6 +310,11 @@ const STATUS_ZERO: u8 = 0x70;
 const MASK: u8 = 1 << 7;
 const DAY: u8 = 1 << 6;
 
+/// tCONV, at its shortest and longest.
+const CONVERSION: [Time; 2] = [Time::from_ms(125), Time::from_ms(200)];
+/// How often the chip converts by itself (32kHz TCXO).
+const CONVERSION_PERIOD: Time = Time::from_secs(64);
+
 const SECOND: Time = Time::from_secs(1);
 const PS_PER_SECOND: u64 = 1_000_000_000_000;
 
@@ -310,6 +333,8 @@ struct Registers {
     /// A1F and A2F, where known.
     flags: [Option<bool>; 2],
     aging: u8,
+    /// When CONV last started a conversion.
+    conversion: Option<Time>,
     /// When the second the time registers hold began.
     second_began: Time,
     pointer: Option<u8>,
@@ -462,12 +487,18 @@ impl Rtc {
 }
 
 /// Put a DS3231 on the board that holds `time`, in 24-hour mode, at time
-/// zero.
+/// zero, and measures `temperature`, in °C.
 ///
 /// # Panics
 ///
 /// If `time` is illogical, such as 30 February.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, time: DateTime) -> Rtc {
+pub fn add(
+    sim: &mut Sim,
+    pins: Pins,
+    timing: Timing,
+    time: DateTime,
+    temperature: Quantity<f64>,
+) -> Rtc {
     let registers = time.encode(false);
     assert_eq!(DateTime::decode(&registers), Some((time, false)), "{time:?} is illogical");
     let registers = sim.state(Registers {
@@ -479,11 +510,12 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, time: DateTime) -> Rtc {
         en32khz: true,
         flags: [None; 2],
         aging: 0,
+        conversion: None,
         second_began: Time::ZERO,
         pointer: None,
     });
     let wake = sim.signal();
-    let mut chip = Chip { cx: sim.cx(), registers: registers.clone(), wake };
+    let mut chip = Chip { cx: sim.cx(), registers: registers.clone(), wake, temperature };
     let mut bus = Target::new(sim, i2c::Pins { scl: pins.scl, sda: pins.sda }, timing.bus, &LABELS);
     sim.spawn(move |cx| async move { registers::serve(cx, &mut bus, &mut chip).await });
     let int_sqw = Out::new(sim, pins.int_sqw);
@@ -553,11 +585,57 @@ struct Chip {
     registers: State<Registers>,
     /// Tells the clock and the oscillator that a register changed.
     wake: Signal,
+    temperature: Quantity<f64>,
+}
+
+impl Chip {
+    /// What CONV reads: set from when it is written until the conversion
+    /// is over (Control Register).
+    fn converting(&self) -> Byte {
+        let now = self.cx.now();
+        match self.registers.get(|r| r.conversion) {
+            Some(began) if now < began + CONVERSION[0] => CONV.into(),
+            Some(began) if now < began + CONVERSION[1] => Byte { value: 0, unknown: CONV },
+            _ => 0.into(),
+        }
+    }
+
+    /// The temperature registers 11h and 12h: the temperature in quarters
+    /// of a degree, from any time a conversion could have measured it.
+    fn temperature(&self) -> Result<[Byte; 2], Fault> {
+        let now = self.cx.now();
+        let span = CONVERSION_PERIOD + CONVERSION[1];
+        let mut from = if now > span { now - span } else { Time::ZERO };
+        if let Some(began) = self.registers.get(|r| r.conversion)
+            && now >= began + CONVERSION[1]
+        {
+            from = from.max(began);
+        }
+        let mut codes = Vec::new();
+        for celsius in self.temperature.during(from, now) {
+            if !(-40.0..=85.0).contains(&celsius) {
+                return Err(Fault::Undefined {
+                    what: "a DS3231 temperature outside its operating range",
+                });
+            }
+            let quarters = celsius * 4.0;
+            // Within the operating range, so the casts are exact.
+            codes.extend([quarters.floor() as i16, quarters.ceil() as i16]);
+        }
+        // The ten bits of the code, from the top of 11h.
+        let bytes = |code: i16| (code << 6).to_be_bytes();
+        let first = bytes(codes[0]);
+        let mut unknown = [0; 2];
+        for &code in &codes[1..] {
+            for (index, byte) in bytes(code).into_iter().enumerate() {
+                unknown[index] |= byte ^ first[index];
+            }
+        }
+        Ok([0, 1].map(|index| Byte { value: first[index], unknown: unknown[index] }))
+    }
 }
 
 const PAST_12H: Fault = Fault::Undefined { what: "a DS3231 register address past 12h" };
-
-const TEMPERATURE: Fault = Fault::Unmodelled { what: "the DS3231's temperature" };
 
 impl RegisterMap for Chip {
     const UNSET_POINTER: Fault =
@@ -602,8 +680,17 @@ impl RegisterMap for Chip {
                     }
                 }
                 0x07..=0x0D => r.alarms[usize::from(register - 0x07)] = Some(value),
-                0x0E if value & CONV != 0 => return Err(TEMPERATURE),
-                0x0E => r.control = value,
+                0x0E => {
+                    if value & CONV != 0 {
+                        if r.conversion.is_some_and(|began| now < began + CONVERSION[1]) {
+                            return Err(Fault::Undefined {
+                                what: "CONV set while a DS3231 conversion may still run",
+                            });
+                        }
+                        r.conversion = Some(now);
+                    }
+                    r.control = value & !CONV;
+                }
                 0x0F => r.set_status(value)?,
                 0x10 => r.aging = value,
                 // Read only.
@@ -617,18 +704,35 @@ impl RegisterMap for Chip {
     }
 
     fn read(&mut self, register: u8) -> Result<Byte, Fault> {
+        match register {
+            0x0E => {
+                let conv = self.converting();
+                let control = self.registers.get(|r| r.control);
+                return Ok(Byte { value: control | conv.value, unknown: conv.unknown });
+            }
+            0x11 => return Ok(self.temperature()?[0]),
+            0x12 => return Ok(self.temperature()?[1]),
+            _ => {}
+        }
         self.registers.get(|r| match register {
             0x00..=0x06 => Ok(r.user[usize::from(register)].into()),
             0x07..=0x0D => Ok(match r.alarms[usize::from(register - 0x07)] {
                 Some(value) => value.into(),
                 None => Byte { value: 0, unknown: 0xFF },
             }),
-            0x0E => Ok(r.control.into()),
             0x0F => Ok(r.status()),
             0x10 => Ok(r.aging.into()),
-            0x11 | 0x12 => Err(TEMPERATURE),
             _ => Err(PAST_12H),
         })
+    }
+
+    /// Address Map: the user buffers are synchronized "when the register
+    /// pointer rolls over to zero".
+    fn read_over(&mut self, register: u8) -> Result<(), Fault> {
+        if register == 0x12 {
+            self.started();
+        }
+        Ok(())
     }
 }
 
