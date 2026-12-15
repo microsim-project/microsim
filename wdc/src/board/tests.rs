@@ -94,36 +94,6 @@ fn an_address_that_nothing_decodes_faults() {
     assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x5FFF }));
 }
 
-/// The W65C22 sees A0 to A3, so its registers repeat through its block.
-/// Until it is modelled, touching it faults, naming the register. Its
-/// IFR is register 13, W65C22 datasheet of 2010-09-13, table 2-1.
-#[test]
-fn the_w65c22_faults_naming_the_register_in_every_copy() {
-    let fault = Fault::NoModel {
-        peripheral: "VIA".to_owned(),
-        register: Some("IFR".to_owned()),
-        offset: 0xD,
-    };
-    let mut mcu = board(w65c02_asm!(
-        r#"
-        reset:
-            lda $600D
-        .segment "VECTORS"
-            .word reset, reset, reset
-        "#
-    ));
-    assert_eq!(mcu.run(100), Err(fault.clone()));
-    let mut mcu = board(w65c02_asm!(
-        r#"
-        reset:
-            lda $7FFD
-        .segment "VECTORS"
-            .word reset, reset, reset
-        "#
-    ));
-    assert_eq!(mcu.run(100), Err(fault));
-}
-
 #[test]
 fn firmware_outside_ram_and_rom_does_not_load() {
     let mut mcu = Standalone::<Processor>::new(Config::new(sbc::sbc().unwrap(), HZ)).unwrap();
@@ -153,10 +123,8 @@ fn a_pin_the_board_lacks_is_refused() {
     let Err(BuildError::NoSuchPin(error)) = Board::add_to(&mut sim, config) else {
         panic!("the board was built")
     };
-    assert_eq!(
-        (&error.pin[..], &error.pins[..]),
-        ("PA0", &["IRQB".to_owned(), "NMIB".to_owned()][..])
-    );
+    assert_eq!(error.pin, "PA0");
+    assert!(error.pins.contains(&"IRQB".to_owned()) && error.pins.contains(&"VIA.PA0".to_owned()));
 }
 
 #[test]

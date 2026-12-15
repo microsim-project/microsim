@@ -8,14 +8,19 @@
 //! registers. An address that nothing decodes faults when it is read or
 //! written, as does a write to ROM.
 //!
-//! The core's IRQB and NMIB are pins of the board. The board pulls each of
-//! them up, as the W65C02S datasheet of 2022-04-08 asks of inputs that
+//! The board's pins are named for what they belong to: `VIA.PB0` is PB0 of
+//! the peripheral VIA. The core's IRQB and NMIB are pins of the board. A
+//! W65C22's IRQB reaches the core's through a diode, so that the line can
+//! be shared, as the W65C22 datasheet of 2010-09-13 suggests in section
+//! 3.5.
+//!
+//! The board pulls the core's IRQB and NMIB up, as the W65C02S datasheet of 2022-04-08 asks of inputs that
 //! nothing drives (table 7-1, "Unused input-only pins ... Must be tied to
 //! VDD"), so that a device on the board's net only has to pull it low.
 
 use std::collections::BTreeMap;
 
-use microsim_chipdesc::{Chip as Description, Peripheral as PeripheralDescription};
+use microsim_chipdesc::Chip as Description;
 use microsim_core::Fault;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
@@ -23,14 +28,13 @@ use microsim_core::chip::{
 };
 use microsim_core::finding::{Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{
-    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size,
-};
-use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::peripheral::{AddressMap, BusCx, Peripherals, Size};
+use microsim_core::sim::net::{Drive, Level, NetId, Nets};
 use microsim_core::sim::{Sim, join};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
+use crate::w65c22;
 
 /// What the core reports itself as, in findings.
 const BY: &str = "a W65C02S";
@@ -260,8 +264,7 @@ impl Core for Processor {
     type Config = Config;
 
     /// A board as its description gives it, every entry of which is
-    /// checked. Peripherals without a model fault when touched, naming the
-    /// register.
+    /// checked.
     fn build(sim: &mut Sim, config: Config) -> Result<Board, BuildError> {
         let Config { description, hz, pins: mut board } = config;
         let name = description.name.clone();
@@ -277,35 +280,53 @@ impl Core for Processor {
         let now = sim.now();
         let nets = sim.nets_mut();
         let mut pins = BTreeMap::new();
-        for pin in ["IRQB", "NMIB"] {
-            let net = board.remove(pin).unwrap_or_else(|| nets.add(pin));
+        let mut pin = |name: String, nets: &mut Nets| {
+            let net = board.remove(&name).unwrap_or_else(|| nets.add(&name));
+            pins.insert(name, net);
+            net
+        };
+        let (irqb, nmib) = (pin("IRQB".to_owned(), nets), pin("NMIB".to_owned(), nets));
+        for net in [irqb, nmib] {
             let pull_up = nets.add_driver(net);
             nets.drive(pull_up, Drive::PullUp, now);
-            pins.insert(pin.to_owned(), net);
-        }
-        if let Some(pin) = board.keys().next() {
-            return Err(BuildError::NoSuchPin(NoSuchPin {
-                chip: name.clone(),
-                pin: pin.clone(),
-                pins: pins.keys().cloned().collect(),
-            }));
         }
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
-        peripherals.push("W65C02S", interrupt_pins(pins["IRQB"], pins["NMIB"]));
+        peripherals.push("W65C02S", interrupt_pins(irqb, nmib));
         for peripheral in &description.peripherals {
+            let name = &peripheral.name;
             let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
-                return Err(refuse(format!("{} has no block", peripheral.name)));
+                return Err(refuse(format!("{name} has no block")));
             };
             if u64::from(base) + u64::from(size) > 0x10000 {
-                return Err(refuse(format!("{} is past 64 KiB", peripheral.name)));
+                return Err(refuse(format!("{name} is past 64 KiB")));
             }
             if (base..base + size).any(|addr| memory.decode[addr as usize] != Decode::Io) {
-                return Err(refuse(format!("{} overlaps memory", peripheral.name)));
+                return Err(refuse(format!("{name} overlaps memory")));
             }
-            let id = peripherals.push(&peripheral.name, Unmodelled::new(peripheral));
+            let id = match &peripheral.kind[..] {
+                "w65c22" => {
+                    let mut signal = |signal: &str| pin(format!("{name}.{signal}"), nets);
+                    let via_pins = w65c22::Pins {
+                        pa: std::array::from_fn(|bit| signal(&format!("PA{bit}"))),
+                        pb: std::array::from_fn(|bit| signal(&format!("PB{bit}"))),
+                        control: ["CA1", "CA2", "CB1", "CB2"].map(&mut signal),
+                        irqb,
+                    };
+                    let via = w65c22::new(peripheral, via_pins, nets).map_err(refuse)?;
+                    peripherals.push(name, via)
+                }
+                kind => return Err(refuse(format!("{name} is a {kind}, which has no model"))),
+            };
             map.claim(base, base + size - 1, id);
+        }
+        if let Some(pin) = board.keys().next() {
+            return Err(BuildError::NoSuchPin(NoSuchPin {
+                chip: description.name.clone(),
+                pin: pin.clone(),
+                pins: pins.keys().cloned().collect(),
+            }));
         }
 
         let chip = Chip::new(Io::new(peripherals, map), hz);
@@ -412,63 +433,6 @@ impl Registers for Lines {
 
     fn interrupts(&self, cycle: u64) -> u32 {
         if cycle > self.changed { self.lines } else { self.before }
-    }
-}
-
-/// A peripheral without a model: touching it stops the run, naming the
-/// register.
-struct Unmodelled {
-    name: String,
-    base: u32,
-    repeat: u32,
-    /// The offset, size in bytes and name of each register.
-    registers: Vec<(u32, u32, String)>,
-}
-
-impl Unmodelled {
-    fn new(description: &PeripheralDescription) -> Unmodelled {
-        let base = description.base.expect("the board checks that a peripheral has a base");
-        let size = description.size.expect("the board checks that a peripheral has a size");
-        let registers = description
-            .registers
-            .iter()
-            .map(|register| (register.address - base, register.size / 8, register.name.clone()))
-            .collect();
-        Unmodelled {
-            name: description.name.clone(),
-            base,
-            repeat: description.repeat.unwrap_or(size),
-            registers,
-        }
-    }
-
-    fn fault(&self, addr: u32) -> Fault {
-        let offset = (addr - self.base) % self.repeat;
-        let register = self
-            .registers
-            .iter()
-            .find(|(start, size, _)| (*start..start + size).contains(&offset))
-            .map(|(_, _, name)| name.clone());
-        Fault::NoModel { peripheral: self.name.clone(), register, offset }
-    }
-}
-
-impl MemoryMapped for Unmodelled {
-    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        Err(self.fault(addr))
-    }
-
-    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        Err(self.fault(addr))
-    }
-}
-
-impl Peripheral for Unmodelled {
-    fn poll(&mut self, _: &mut BusCx) {}
-
-    /// It has no state to reset.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
-        Ok(())
     }
 }
 
