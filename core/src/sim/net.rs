@@ -90,6 +90,11 @@ pub struct DriverId(u32);
 struct Net {
     name: String,
     drives: Vec<Drive>,
+    /// How many drivers drive each [`Drive`], by its index: a net may have
+    /// thousands of drivers, and is resolved on every change of one.
+    counts: Counts,
+    /// Driven in the batch being applied: it is in [`Nets::touched`].
+    touched: bool,
     /// Someone wants to be told when this net changes.
     watched: bool,
     /// Every level the net has had, with the time it started. Never empty.
@@ -103,8 +108,26 @@ struct Net {
     changes: u64,
 }
 
-fn resolve(drives: &[Drive]) -> Level {
-    let has = |wanted| drives.contains(&wanted);
+/// How many drivers drive each [`Drive`], by its index.
+#[derive(Clone, Copy, Default)]
+struct Counts([u32; 6]);
+
+impl Counts {
+    fn add(&mut self, drive: Drive) {
+        self.0[drive as usize] += 1;
+    }
+
+    fn remove(&mut self, drive: Drive) {
+        self.0[drive as usize] -= 1;
+    }
+
+    fn has(&self, drive: Drive) -> bool {
+        self.0[drive as usize] > 0
+    }
+}
+
+fn resolve(counts: &Counts) -> Level {
+    let has = |wanted| counts.has(wanted);
     match (has(Drive::Low), has(Drive::High)) {
         (true, true) => Level::Conflict,
         _ if has(Drive::Unknown) => Level::Unknown,
@@ -143,6 +166,8 @@ impl Nets {
         self.nets.push(Net {
             name: name.into(),
             drives: Vec::new(),
+            counts: Counts::default(),
+            touched: false,
             watched: false,
             history: vec![(Time::ZERO, Level::Floating)],
             changes: 0,
@@ -152,9 +177,10 @@ impl Nets {
 
     /// Attach a new driver to a net. It starts out not driving.
     pub fn add_driver(&mut self, net: NetId) -> DriverId {
-        let drives = &mut self.nets[net.0 as usize].drives;
-        drives.push(Drive::HighZ);
-        self.drivers.push((net, drives.len() - 1));
+        let state = &mut self.nets[net.0 as usize];
+        state.drives.push(Drive::HighZ);
+        state.counts.add(Drive::HighZ);
+        self.drivers.push((net, state.drives.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
     }
 
@@ -189,6 +215,7 @@ impl Nets {
     fn commit(&mut self) {
         for (net_id, before) in self.touched.drain(..) {
             let net = &mut self.nets[net_id.0 as usize];
+            net.touched = false;
             let &(time, level) = net.history.last().unwrap();
             if level != before {
                 if level == Level::Conflict {
@@ -212,11 +239,12 @@ impl Nets {
             "net {} driven at {time}, before its last change at {last_time}",
             net.name
         );
-        if !self.touched.iter().any(|&(touched, _)| touched == net_id) {
+        if !std::mem::replace(&mut net.touched, true) {
             self.touched.push((net_id, last_level));
         }
-        net.drives[index] = drive;
-        let level = resolve(&net.drives);
+        net.counts.remove(std::mem::replace(&mut net.drives[index], drive));
+        net.counts.add(drive);
+        let level = resolve(&net.counts);
         if level == last_level {
             return;
         }
@@ -300,6 +328,15 @@ impl Nets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The level of a net with drivers driving these.
+    fn resolve(drives: &[Drive]) -> Level {
+        let mut counts = Counts::default();
+        for &drive in drives {
+            counts.add(drive);
+        }
+        super::resolve(&counts)
+    }
 
     #[test]
     fn strong_beats_weak_and_opposing_strong_drivers_conflict() {

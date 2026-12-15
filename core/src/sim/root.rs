@@ -40,7 +40,7 @@
 // TODO: bound or remove that overshoot before two CPUs talk to each other.
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -218,6 +218,41 @@ pub type Running<'a> = Option<(DeviceId, &'a mut dyn Pollable)>;
 struct Batch {
     devices: Vec<DeviceId>,
     tasks: Vec<TaskId>,
+    /// By index: whether a device, or a task, is in the batch. Thousands
+    /// of devices may watch one net.
+    has_device: Vec<bool>,
+    has_task: Vec<bool>,
+}
+
+impl Batch {
+    fn add_device(&mut self, device: DeviceId) {
+        if !mark(&mut self.has_device, device.0 as usize) {
+            self.devices.push(device);
+        }
+    }
+
+    fn add_task(&mut self, task: TaskId) {
+        if !mark(&mut self.has_task, task.0 as usize) {
+            self.tasks.push(task);
+        }
+    }
+
+    fn clear(&mut self) {
+        for device in self.devices.drain(..) {
+            self.has_device[device.0 as usize] = false;
+        }
+        for task in self.tasks.drain(..) {
+            self.has_task[task.0 as usize] = false;
+        }
+    }
+}
+
+/// Set a mark, growing the list as needed. Whether it was set already.
+fn mark(marks: &mut Vec<bool>, index: usize) -> bool {
+    if marks.len() <= index {
+        marks.resize(index + 1, false);
+    }
+    std::mem::replace(&mut marks[index], true)
 }
 
 pub struct Sim {
@@ -232,6 +267,9 @@ pub struct Sim {
     scope: Scope,
     /// For each net, by index, who is told when it changes.
     watchers: Vec<Vec<Watcher>>,
+    /// Which devices watch which nets. A device asks again each time it is
+    /// polled, and a net may have thousands of watchers to look through.
+    device_watches: HashSet<(NetId, DeviceId)>,
     /// Devices to poll at the current instant without an event: new ones.
     ready: Vec<DeviceId>,
     /// The time up to which everything has been processed.
@@ -277,6 +315,7 @@ impl Sim {
             tasks: Vec::new(),
             scope: Scope::new(),
             watchers: Vec::new(),
+            device_watches: HashSet::new(),
             ready: Vec::new(),
             now: Time::ZERO,
             blocked: Vec::new(),
@@ -350,7 +389,15 @@ impl Sim {
         if self.watchers.len() <= net.index() {
             self.watchers.resize_with(net.index() + 1, Vec::new);
         }
-        push_unique(&mut self.watchers[net.index()], watcher);
+        match watcher {
+            Watcher::Device(device) => {
+                if self.device_watches.insert((net, device)) {
+                    self.watchers[net.index()].push(watcher);
+                }
+            }
+            // A task watches until it is polled again, and there are few.
+            Watcher::Task(_) => push_unique(&mut self.watchers[net.index()], watcher),
+        }
     }
 
     /// Poll `device` whenever `net` changes.
@@ -501,24 +548,23 @@ impl Sim {
         let mut batch = std::mem::take(&mut self.batch);
         loop {
             self.check()?;
-            batch.devices.clear();
-            batch.tasks.clear();
+            batch.clear();
             let round_at;
             if self.has_work_now() {
                 round_at = self.now;
                 while let Some(net) = self.nets.take_change() {
                     for &watcher in self.watchers.get(net.index()).into_iter().flatten() {
                         match watcher {
-                            Watcher::Device(device) => push_unique(&mut batch.devices, device),
-                            Watcher::Task(task) => push_unique(&mut batch.tasks, task),
+                            Watcher::Device(device) => batch.add_device(device),
+                            Watcher::Task(task) => batch.add_task(task),
                         }
                     }
                 }
                 for device in self.ready.drain(..) {
-                    push_unique(&mut batch.devices, device);
+                    batch.add_device(device);
                 }
                 for task in self.scope.ready.borrow_mut().drain(..) {
-                    push_unique(&mut batch.tasks, task);
+                    batch.add_task(task);
                 }
             } else if let Some(at) = self.queue.next_time().filter(|&at| at <= time) {
                 round_at = at;
@@ -533,9 +579,9 @@ impl Sim {
                         Event::Drive { driver, drive } => stimuli.push((driver, drive, at)),
                         Event::Poll(device) => {
                             self.wakes[device.0 as usize] = None;
-                            push_unique(&mut batch.devices, device);
+                            batch.add_device(device);
                         }
-                        Event::Task(task) => push_unique(&mut batch.tasks, task),
+                        Event::Task(task) => batch.add_task(task),
                     }
                 }
                 self.nets.drive_together(stimuli);

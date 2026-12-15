@@ -1,50 +1,28 @@
-use std::cmp::Ordering;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::BTreeMap;
 
 use super::Time;
 
-/// Handle to a scheduled event, for cancelling it.
+/// Handle to a scheduled event, for cancelling it: where it is in the
+/// queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct EventId(u64);
+pub struct EventId(Key);
 
-struct Entry<E> {
-    time: Time,
-    id: u64,
-    event: E,
-}
-
-// Ordered so that the earliest time is the heap maximum, and events at the
-// same time come out in the order they were scheduled.
-impl<E> Ord for Entry<E> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (other.time, other.id).cmp(&(self.time, self.id))
-    }
-}
-impl<E> PartialOrd for Entry<E> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl<E> PartialEq for Entry<E> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-impl<E> Eq for Entry<E> {}
+/// Events come out in time order, and at one time in the order they were
+/// scheduled.
+type Key = (Time, u64);
 
 /// The event queue of one simulation.
 ///
 /// Events come out in time order. Events at the same time come out in the
 /// order they were scheduled, so a run is deterministic.
 pub struct Scheduler<E> {
-    queue: BinaryHeap<Entry<E>>,
-    cancelled: BTreeSet<u64>,
+    queue: BTreeMap<Key, E>,
     next_id: u64,
 }
 
 impl<E> Default for Scheduler<E> {
     fn default() -> Self {
-        Scheduler { queue: BinaryHeap::new(), cancelled: BTreeSet::new(), next_id: 0 }
+        Scheduler { queue: BTreeMap::new(), next_id: 0 }
     }
 }
 
@@ -54,40 +32,30 @@ impl<E> Scheduler<E> {
     }
 
     pub fn schedule(&mut self, time: Time, event: E) -> EventId {
-        let id = self.next_id;
+        let key = (time, self.next_id);
         self.next_id += 1;
-        self.queue.push(Entry { time, id, event });
-        EventId(id)
+        self.queue.insert(key, event);
+        EventId(key)
     }
 
     /// Cancel an event. Cancelling one that has already fired does nothing.
     pub fn cancel(&mut self, id: EventId) {
-        if self.queue.iter().any(|entry| entry.id == id.0) {
-            self.cancelled.insert(id.0);
-        }
-    }
-
-    fn drop_cancelled(&mut self) {
-        while let Some(entry) = self.queue.peek() {
-            if !self.cancelled.remove(&entry.id) {
-                break;
-            }
-            self.queue.pop();
-        }
+        self.queue.remove(&id.0);
     }
 
     /// Time of the earliest pending event.
-    pub fn next_time(&mut self) -> Option<Time> {
-        self.drop_cancelled();
-        self.queue.peek().map(|entry| entry.time)
+    pub fn next_time(&self) -> Option<Time> {
+        self.queue.first_key_value().map(|(&(time, _), _)| time)
     }
 
     /// Remove and return the earliest event if it is due at `now`.
     pub fn pop_due(&mut self, now: Time) -> Option<(Time, E)> {
-        if self.next_time()? > now {
+        let entry = self.queue.first_entry()?;
+        if entry.key().0 > now {
             return None;
         }
-        self.queue.pop().map(|entry| (entry.time, entry.event))
+        let ((time, _), event) = entry.remove_entry();
+        Some((time, event))
     }
 }
 
