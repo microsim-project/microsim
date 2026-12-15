@@ -40,6 +40,7 @@
 // TODO: bound or remove that overshoot before two CPUs talk to each other.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -235,9 +236,13 @@ pub struct Sim {
     ready: Vec<DeviceId>,
     /// The time up to which everything has been processed.
     now: Time,
-    /// Counts the rounds `settle` has run. A blocked device stays blocked
-    /// for as long as this does not change.
-    epoch: u64,
+    /// For each device, whether it is a CPU that reported being blocked
+    /// during the current run. It stays blocked until it is polled: only
+    /// then can it have something new to do.
+    blocked: Vec<bool>,
+    /// CPUs that were blocked and have been polled since, so that the run
+    /// takes them up again.
+    unblocked: Vec<DeviceId>,
     /// Kept between uses to avoid allocating.
     scratch: Vec<Effect>,
     batch: Batch,
@@ -274,7 +279,8 @@ impl Sim {
             watchers: Vec::new(),
             ready: Vec::new(),
             now: Time::ZERO,
-            epoch: 0,
+            blocked: Vec::new(),
+            unblocked: Vec::new(),
             scratch: Vec::new(),
             batch: Batch::default(),
             next_wakes: Vec::new(),
@@ -324,6 +330,7 @@ impl Sim {
         let id = DeviceId(index as u32);
         self.devices.push(None);
         self.wakes.push(None);
+        self.blocked.push(false);
         let device = build(self, id);
         self.devices[index] = Some(Box::new(device));
         self.ready.push(id);
@@ -536,7 +543,6 @@ impl Sim {
                 break;
             }
             self.evaluate(&batch, round_at, &mut running);
-            self.epoch += 1;
 
             if self.now > round_time {
                 round_time = self.now;
@@ -575,6 +581,9 @@ impl Sim {
                 watch: &mut new_watches,
             };
             target.poll(&mut cx);
+            if std::mem::take(&mut self.blocked[device.0 as usize]) {
+                self.unblocked.push(device);
+            }
             next_wakes.push((device, cx.wake));
             device_watches.extend(new_watches.drain(..).map(|net| (net, Watcher::Device(device))));
         }
@@ -683,80 +692,61 @@ impl Sim {
     /// task asks to stop. A CPU's last instruction may end slightly past
     /// the deadline.
     pub fn run_until(&mut self, deadline: Time) -> Result<Stop, Fault> {
-        // For each device that reported being blocked, the epoch at which
-        // it did. It cannot do anything until the epoch moves on.
-        let mut blocked: Vec<Option<u64>> = vec![None; self.devices.len()];
+        // The CPUs that are not blocked, by where they are on the timeline.
+        let mut ready = BTreeSet::new();
+        self.blocked.fill(false);
+        self.unblocked.clear();
+        for index in 0..self.devices.len() {
+            if let Some(time) = self.local_time(index) {
+                ready.insert((time, index));
+            }
+        }
+        let cpus = !ready.is_empty();
         self.scope.stop.set(false);
         loop {
             if self.scope.stop.replace(false) {
-                self.stop_at(self.now, &blocked)?;
+                self.stop_at(self.now)?;
                 return Ok(Stop::Requested);
             }
 
             // The CPU that is furthest behind runs next, up to the time of
             // the one after it.
-            let mut pick: Option<(Time, usize)> = None;
-            let mut other: Option<Time> = None;
-            let mut cpus = false;
-            for (index, state) in blocked.iter().enumerate() {
-                let Some(time) = self.local_time(index) else { continue };
-                cpus = true;
-                if *state == Some(self.epoch) {
-                    continue;
-                }
-                let later = match pick {
-                    Some((best, _)) if time >= best => time,
-                    Some((best, _)) => {
-                        pick = Some((time, index));
-                        best
-                    }
-                    None => {
-                        pick = Some((time, index));
-                        continue;
-                    }
-                };
-                other = Some(other.map_or(later, |other| other.min(later)));
-            }
-
-            let Some((time, index)) = pick else {
+            let Some((time, index)) = ready.pop_first() else {
                 // Every CPU is blocked: only an event can change that.
                 let next =
                     if self.has_work_now() { Some(self.now) } else { self.queue.next_time() };
                 match next {
-                    Some(next) if next <= deadline => self.settle(next, None)?,
+                    Some(next) if next <= deadline => {
+                        self.settle(next, None)?;
+                        self.take_up_unblocked(&mut ready);
+                    }
                     None if cpus => {
                         // Nothing is pending, so this only moves the clock.
-                        let end =
-                            (0..blocked.len()).filter_map(|index| self.local_time(index)).max();
+                        let end = (0..self.devices.len())
+                            .filter_map(|index| self.local_time(index))
+                            .max();
                         self.settle(end.unwrap_or(self.now), None)?;
                         return Ok(Stop::Halted);
                     }
                     _ => {
-                        self.stop_at(deadline, &blocked)?;
+                        self.stop_at(deadline)?;
                         return Ok(Stop::Deadline);
                     }
                 }
                 continue;
             };
+            let other = ready.first().map(|&(time, _)| time);
 
-            if blocked[index].take().is_some() {
-                // Something has happened since it blocked. It slept through
-                // the time until then.
-                let device = self.devices[index].as_mut().expect("device is in its slot");
-                device.idle_until(self.now);
-                continue;
-            }
-
-            let epoch = self.epoch;
             self.settle(time, None)?;
-            if self.epoch != epoch && (self.scope.stop.get() || blocked.iter().any(Option::is_some))
-            {
-                // A task asked to stop, or a blocked CPU may have been
-                // woken, and it is behind.
+            if self.take_up_unblocked(&mut ready) || self.scope.stop.get() {
+                // A task asked to stop, or a blocked CPU has been woken,
+                // and it is behind.
+                ready.insert((time, index));
                 continue;
             }
             if time >= deadline {
-                self.stop_at(deadline, &blocked)?;
+                ready.insert((time, index));
+                self.stop_at(deadline)?;
                 return Ok(Stop::Deadline);
             }
 
@@ -765,11 +755,29 @@ impl Sim {
                 .min(other.unwrap_or(deadline));
             let mut device = self.devices[index].take().expect("device is in its slot");
             let activity = device.execute(self, DeviceId(index as u32), limit);
+            let time = device.local_time().expect("a device that executes has a local time");
             self.devices[index] = Some(device);
             if activity? == Activity::Blocked {
-                blocked[index] = Some(self.epoch);
+                self.blocked[index] = true;
+            } else {
+                ready.insert((time, index));
             }
+            self.take_up_unblocked(&mut ready);
         }
+    }
+
+    /// Put the CPUs that were blocked and have been polled since back
+    /// among those ready to run. They slept through the time until now.
+    /// Whether there were any.
+    fn take_up_unblocked(&mut self, ready: &mut BTreeSet<(Time, usize)>) -> bool {
+        let any = !self.unblocked.is_empty();
+        for device in self.unblocked.drain(..) {
+            let index = device.0 as usize;
+            let device = self.devices[index].as_mut().expect("device is in its slot");
+            device.idle_until(self.now);
+            ready.insert((device.local_time().expect("a blocked device is a CPU"), index));
+        }
+        any
     }
 
     /// Run until the given time, even if nothing happens on the way: CPUs
@@ -781,18 +789,23 @@ impl Sim {
             return Ok(stop);
         }
         // Everything is blocked and nothing is pending.
-        let blocked: Vec<Option<u64>> = (0..self.devices.len())
-            .map(|index| self.local_time(index).map(|_| self.epoch))
-            .collect();
-        self.stop_at(deadline, &blocked)?;
+        for index in 0..self.devices.len() {
+            self.blocked[index] = self.local_time(index).is_some();
+        }
+        self.stop_at(deadline)?;
         Ok(Stop::Deadline)
     }
 
     /// The run ends at `time`: blocked CPUs slept until then.
-    fn stop_at(&mut self, time: Time, blocked: &[Option<u64>]) -> Result<(), Fault> {
+    fn stop_at(&mut self, time: Time) -> Result<(), Fault> {
         self.settle(time, None)?;
-        for (index, state) in blocked.iter().enumerate() {
-            if state.is_some() {
+        // Those polled on the way there are no longer blocked, but they
+        // slept as well.
+        for device in self.unblocked.drain(..) {
+            self.blocked[device.0 as usize] = true;
+        }
+        for (index, blocked) in self.blocked.iter_mut().enumerate() {
+            if std::mem::take(blocked) {
                 let device = self.devices[index].as_mut().expect("device is in its slot");
                 device.idle_until(time);
             }
@@ -1003,6 +1016,59 @@ mod tests {
         let mut log = log.lock().unwrap().clone();
         log.sort_by_key(|&(time, me, level)| (time, level == Level::High, me));
         log
+    }
+
+    /// A CPU that does one thing each time it runs, then sleeps.
+    struct Sleeper {
+        name: char,
+        time: Time,
+        log: Log<(char, Time)>,
+    }
+
+    impl Pollable for Sleeper {
+        fn poll(&mut self, _: &mut DeviceCx) {}
+    }
+
+    impl Device for Sleeper {
+        fn local_time(&self) -> Option<Time> {
+            Some(self.time)
+        }
+
+        fn execute(&mut self, _: &mut Sim, _: DeviceId, _: Time) -> Result<Activity, Fault> {
+            self.log.lock().unwrap().push((self.name, self.time));
+            self.time += Time::from_us(1);
+            Ok(Activity::Blocked)
+        }
+
+        fn idle_until(&mut self, until: Time) {
+            self.time = self.time.max(until);
+        }
+    }
+
+    /// Something happening elsewhere gives a blocked CPU nothing to do, so
+    /// it is not run again. Polling it is what wakes it.
+    #[test]
+    fn a_blocked_cpu_runs_again_only_once_it_is_polled() {
+        let mut sim = Sim::new();
+        let log = Log::default();
+        let sleeper = |name, sim: &mut Sim| {
+            let net = sim.add_net(format!("WAKE_{name}"));
+            let id = sim.add(Sleeper { name, time: Time::ZERO, log: log.clone() });
+            sim.watch(net, id.device());
+            (id, sim.add_driver(net))
+        };
+        let (a, wake_a) = sleeper('A', &mut sim);
+        let (b, _) = sleeper('B', &mut sim);
+        sim.schedule_drive(wake_a, Drive::High, Time::from_us(10));
+
+        assert_eq!(sim.run_to(Time::from_us(20)), Ok(Stop::Deadline));
+        assert_eq!(
+            *log.lock().unwrap(),
+            [('A', Time::ZERO), ('B', Time::ZERO), ('A', Time::from_us(10))]
+        );
+        // Both slept until the end of the run.
+        assert_eq!(sim.get(a).time, Time::from_us(20));
+        assert_eq!(sim.get(b).time, Time::from_us(20));
     }
 
     #[test]
