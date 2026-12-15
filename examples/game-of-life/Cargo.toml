@@ -7,9 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-microsim-avr.workspace = true
-microsim-core.workspace = true
-microsim-loader.workspace = true
+microsim = { workspace = true, features = ["avr"] }
 
 [[bench]]
 name = "board"

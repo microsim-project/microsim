@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 microsim-core.workspace = true
 microsim-loader.workspace = true
-microsim-arm = { path = "../arm" }
+microsim-arm.workspace = true
 
 [dev-dependencies]
 microsim-devices.workspace = true

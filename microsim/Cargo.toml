@@ -1,0 +1,27 @@
+[package]
+name = "microsim"
+description = "Microsim, a simulator that runs unmodified microcontroller firmware: one crate for all of it"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["devices", "logic"]
+# Every architecture, chip family and part library.
+full = ["avr", "arm", "stm32", "devices", "logic"]
+avr = ["dep:microsim-avr"]
+arm = ["dep:microsim-arm"]
+# STM32 chips are built from ARM cores, so this brings `arm` along.
+stm32 = ["arm", "dep:microsim-stm32"]
+devices = ["dep:microsim-devices"]
+logic = ["dep:microsim-logic"]
+
+[dependencies]
+microsim-core.workspace = true
+microsim-loader.workspace = true
+microsim-avr = { workspace = true, optional = true }
+microsim-arm = { workspace = true, optional = true }
+microsim-stm32 = { workspace = true, optional = true }
+microsim-devices = { workspace = true, optional = true }
+microsim-logic = { workspace = true, optional = true }

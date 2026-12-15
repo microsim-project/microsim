@@ -10,7 +10,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use microsim_core::sim::Time;
+use microsim::sim::Time;
 use microsim_life::{Board, Grid};
 
 const USAGE: &str = "\

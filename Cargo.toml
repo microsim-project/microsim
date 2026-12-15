@@ -11,6 +11,7 @@ members = [
   "devices",
   "examples/game-of-life",
   "logic",
+  "microsim",
 ]
 
 [workspace.package]
@@ -20,11 +21,15 @@ publish = false
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+microsim = { path = "microsim" }
 microsim-core = { path = "core" }
 microsim-loader = { path = "loader" }
 microsim-atdf = { path = "microchip/atdf" }
 microsim-avr = { path = "microchip/avr" }
 microsim-devices = { path = "devices" }
+microsim-arm = { path = "arm" }
+microsim-stm32 = { path = "stm32" }
+microsim-logic = { path = "logic" }
 roxmltree = "0.21"
 
 [profile.test]

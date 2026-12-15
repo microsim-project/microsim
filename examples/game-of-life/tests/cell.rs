@@ -6,13 +6,13 @@
 //! does not matter. That each goes to a different neighbour is the
 //! board's wiring, which the grid test checks.
 
-use microsim_avr::atmega328p::{Standalone, Stop};
-use microsim_avr::mega::Mega;
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::task::TaskCx;
+use microsim::avr::atmega328p::{Standalone, Stop};
+use microsim::avr::mega::Mega;
+use microsim::loader::{EM_AVR, parse_elf};
+use microsim::sim::Time;
+use microsim::sim::net::{Drive, DriverId, Level, NetId};
+use microsim::sim::task::TaskCx;
 use microsim_life::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, pins, seeded};
-use microsim_loader::{EM_AVR, parse_elf};
 
 /// Longer than the firmware takes to deal with any edge, which is a few
 /// hundred cycles at most: 62.5 ns each at 16 MHz.

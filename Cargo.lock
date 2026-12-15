@@ -9,6 +9,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "microsim"
+version = "0.1.0"
+dependencies = [
+ "microsim-arm",
+ "microsim-avr",
+ "microsim-core",
+ "microsim-devices",
+ "microsim-loader",
+ "microsim-logic",
+ "microsim-stm32",
+]
+
+[[package]]
 name = "microsim-arm"
 version = "0.1.0"
 dependencies = [
@@ -51,9 +64,7 @@ dependencies = [
 name = "microsim-life"
 version = "0.1.0"
 dependencies = [
- "microsim-avr",
- "microsim-core",
- "microsim-loader",
+ "microsim",
 ]
 
 [[package]]

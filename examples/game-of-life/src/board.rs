@@ -9,12 +9,12 @@
 
 use std::fmt;
 
-use microsim_avr::atmega328p::{Config, Mcu, Stop, device};
-use microsim_avr::mega::{Image, Mega};
-use microsim_core::Fault;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Id, Sim, Time};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim::Fault;
+use microsim::avr::atmega328p::{Config, Mcu, Stop, device};
+use microsim::avr::mega::{Image, Mega};
+use microsim::loader::{EM_AVR, parse_elf};
+use microsim::sim::net::{Drive, DriverId, Level, NetId};
+use microsim::sim::{Id, Sim, Time};
 
 use crate::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, pins};
 

@@ -1,0 +1,56 @@
+//! Microsim runs unmodified firmware on an emulated microcontroller, with
+//! the hardware around it simulated too.
+//!
+//! This crate is the one to depend on. It re-exports the others:
+//!
+//! - The core is at the root: simulation time and nets in [`sim`],
+//!   [`Fault`], [`Finding`], waveform output in [`vcd`], and so on.
+//! - Firmware loading is in [`loader`].
+//! - Each architecture, chip family and part library is a module behind a
+//!   feature of the same name.
+//!
+//! | Feature   | Module      | What it has                                   |
+//! |-----------|-------------|-----------------------------------------------|
+//! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
+//! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
+//! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
+//! | `devices` | `devices`   | things on the test bench, such as a serial port |
+//! | `logic`   | `logic`     | digital logic parts, such as the 74HC595      |
+//!
+//! `devices` and `logic` are on by default. The architectures are not, so
+//! a build compiles only the chips it needs. `full` turns everything on.
+
+pub use microsim_core::*;
+pub use microsim_loader as loader;
+
+/// AVR: the CPU core, and chips built from Microchip's ATDF device
+/// descriptions. See [`microsim_avr`].
+///
+/// ```
+/// use microsim::avr::*;
+///
+/// // An ATmega328P on its own, clocked at 16 MHz.
+/// let mcu = atmega328p::Standalone::new(16_000_000);
+/// assert!(mcu.pin("PB5").is_some());
+/// ```
+#[cfg(feature = "avr")]
+pub use microsim_avr as avr;
+
+/// ARM Cortex-M0+: the CPU core and a bare machine with only flash and
+/// RAM. See [`microsim_arm`].
+#[cfg(feature = "arm")]
+pub use microsim_arm as arm;
+
+/// STM32 microcontrollers. See [`microsim_stm32`].
+#[cfg(feature = "stm32")]
+pub use microsim_stm32 as stm32;
+
+/// Things that connect to a chip's pins from outside. See
+/// [`microsim_devices`].
+#[cfg(feature = "devices")]
+pub use microsim_devices as devices;
+
+/// Digital logic, written as `async` processes on pins. See
+/// [`microsim_logic`].
+#[cfg(feature = "logic")]
+pub use microsim_logic as logic;

@@ -60,4 +60,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The differential tests against simavr and Unicorn are #[ignore]d.
       # They need the reference tracers built and do not run here.
-      - run: cargo test --workspace --locked --no-fail-fast
+      # Only the microsim façade has features. Turning them all on compiles
+      # every architecture through it and runs its doctests.
+      - run: cargo test --workspace --locked --no-fail-fast --all-features
+      - run: cargo check -p microsim --locked --no-default-features
