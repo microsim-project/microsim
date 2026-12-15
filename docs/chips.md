@@ -82,5 +82,5 @@ firmware look like it works. A fault shows what to model next.
 A finding is softer than a fault: something that works by luck on hardware,
 if at all, such as reading an input that nothing drives, or a setup time
 violated at a flip-flop. A finding stops the run as a fault does, unless the
-simulation was told to allow that kind of finding. Allowed findings are still
-recorded. `core/src/finding.rs` lists the kinds.
+simulation was told to allow that kind of finding, everywhere or on the net it
+is about. Allowed findings are still recorded. `core/src/finding.rs` lists the kinds.

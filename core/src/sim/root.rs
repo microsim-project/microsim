@@ -327,6 +327,8 @@ pub struct Sim {
     /// Every finding so far, allowed or not.
     findings: Vec<Finding>,
     allowed: Vec<FindingKind>,
+    /// The kinds of finding that are allowed on one net only.
+    allowed_on: Vec<(FindingKind, NetId)>,
     /// A finding that was not allowed, to stop the run with.
     disallowed: Option<Finding>,
 }
@@ -368,6 +370,7 @@ impl Sim {
             new_watches: Vec::new(),
             findings: Vec::new(),
             allowed: Vec::new(),
+            allowed_on: Vec::new(),
             disallowed: None,
         }
     }
@@ -378,6 +381,13 @@ impl Sim {
     /// stop the run.
     pub fn allow(&mut self, kind: FindingKind) {
         push_unique(&mut self.allowed, kind);
+    }
+
+    /// Let findings of this kind on `net` pass, as [`Sim::allow`] does for
+    /// every net: for a net where the board has it so, such as a data line
+    /// that floats while its bus is idle.
+    pub fn allow_on(&mut self, kind: FindingKind, net: NetId) {
+        push_unique(&mut self.allowed_on, (kind, net));
     }
 
     /// Every finding so far, oldest first, including allowed ones.
@@ -741,7 +751,9 @@ impl Sim {
                 Effect::Finding(finding) if self.findings.last() == Some(&finding) => {}
                 Effect::Finding(finding) => {
                     self.findings.push(finding);
-                    if !self.allowed.contains(&finding.kind) {
+                    let allowed = self.allowed.contains(&finding.kind)
+                        || self.allowed_on.contains(&(finding.kind, finding.net));
+                    if !allowed {
                         self.disallowed.get_or_insert(finding);
                     }
                 }
@@ -1171,6 +1183,24 @@ mod tests {
         sim.allow(FindingKind::FloatingInput);
         assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
         assert_eq!(sim.findings(), [finding]);
+    }
+
+    #[test]
+    fn a_finding_allowed_on_one_net_still_stops_the_run_on_another() {
+        let mut sim = Sim::new();
+        let net = reads_floating_input(&mut sim);
+        sim.allow_on(FindingKind::FloatingInput, net);
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        assert_eq!(sim.findings(), [Finding::floating_input(net, Time::from_us(2), "a probe")]);
+
+        let mut sim = Sim::new();
+        reads_floating_input(&mut sim);
+        let other = sim.add_net("OTHER");
+        sim.allow_on(FindingKind::FloatingInput, other);
+        assert!(matches!(
+            sim.run_until(Time::from_us(10)),
+            Err(Fault::Finding { kind: FindingKind::FloatingInput, .. })
+        ));
     }
 
     #[test]
