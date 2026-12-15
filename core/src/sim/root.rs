@@ -1142,7 +1142,7 @@ mod tests {
         );
         assert_eq!(
             fault.to_string(),
-            "a probe read a floating input on BUTTON at 0.000002000000 s \
+            "a probe read a floating input on BUTTON at 2 µs \
              (allow FloatingInput findings if intended)"
         );
 

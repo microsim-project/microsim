@@ -306,7 +306,7 @@ fn a_line_released_mid_frame_is_a_finding() {
     let mut mcu = receive_one();
     let sender = attach_sender(&mut mcu);
     mcu.schedule_drive(sender, Drive::Low, START);
-    mcu.schedule_drive(sender, Drive::HighZ, START + BIT + BIT);
+    mcu.schedule_drive(sender, Drive::HighZ, START + BIT * 2);
     let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100_000) else { panic!("no finding") };
     assert_eq!((kind, net.as_str(), by), (FindingKind::FloatingInput, "PD0", "a USART receiver"));
 }

@@ -196,7 +196,7 @@ fn the_output_follows_the_falling_clock_and_is_released_after_deselect() {
         (data, cx.now())
     });
     let (data, deselected) = finish(&mut sim, &task);
-    let cycle = HALF + HALF;
+    let cycle = HALF * 2;
     assert_eq!(
         sim.nets().history(master.pins.r#do),
         [

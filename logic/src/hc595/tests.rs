@@ -146,7 +146,7 @@ fn the_serial_output_is_stage_h() {
     });
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
     let last_of_first = sim.take_result(&task).unwrap();
-    let first_of_second = last_of_first + HALF + HALF + HALF;
+    let first_of_second = last_of_first + HALF * 3;
     assert_eq!(
         sim.nets().history(pins.qh_serial),
         [
@@ -329,7 +329,7 @@ fn clock_pulses_must_last() {
     assert_eq!(srclk(ns(16), ns(16)), OK);
     let (kind, at) = (FindingKind::PulseDuration, HALF + ns(15));
     assert_eq!(srclk(ns(15), HALF), found(kind, "SRCLK", at, "74HC595 SRCLK high"));
-    let at = HALF + HALF + ns(15);
+    let at = HALF * 2 + ns(15);
     assert_eq!(srclk(HALF, ns(15)), found(kind, "SRCLK", at, "74HC595 SRCLK low"));
 
     let rclk_high = |high| {
@@ -402,7 +402,7 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
 
     assert_eq!(clear(HALF, Then::Srclk, ns(10)), OK);
     let by = "74HC595 SRCLR high before SRCLK↑";
-    let at = HALF + HALF + ns(9);
+    let at = HALF * 2 + ns(9);
     assert_eq!(clear(HALF, Then::Srclk, ns(9)), found(kind, "SRCLR", at, by));
 
     assert_eq!(clear(ns(16), Then::Srclk, HALF), OK);

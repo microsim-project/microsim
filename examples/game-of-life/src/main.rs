@@ -10,7 +10,6 @@ use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use microsim::sim::Time;
 use microsim_life::{Board, Grid};
 
 const USAGE: &str = "\
@@ -90,16 +89,6 @@ fn draw(grid: &Grid) -> String {
     text
 }
 
-/// A span of simulated time in the unit that suits it.
-fn span(time: Time) -> String {
-    let ps = time.as_ps() as f64;
-    match ps {
-        ..1e9 => format!("{:.1} µs", ps / 1e6),
-        ..1e12 => format!("{:.1} ms", ps / 1e9),
-        _ => format!("{:.2} s", ps / 1e12),
-    }
-}
-
 fn live_cells(grid: &Grid) -> usize {
     grid.positions().filter(|&(x, y)| grid.alive(x, y)).count()
 }
@@ -117,9 +106,9 @@ fn frame(grid: &Grid, generation: u64, board: &Board, simulating: Duration) -> S
     let _ = writeln!(text, "└{bar}┘");
     let _ = write!(
         text,
-        "generation {generation}, {} alive, {} simulated in {:.2} s, {:.1} M MCU cycles/s",
+        "generation {generation}, {} alive, {:.1} simulated in {:.2} s, {:.1} M MCU cycles/s",
         live_cells(grid),
-        span(board.now()),
+        board.now(),
         simulating.as_secs_f64(),
         cycles_per_second / 1e6,
     );
@@ -214,13 +203,6 @@ mod tests {
             Err("--delay needs a number, not \"soon\"".to_owned())
         );
         assert_eq!(parse(args("--colour")), Err("unknown option --colour".to_owned()));
-    }
-
-    #[test]
-    fn simulated_time_is_shown_in_a_unit_that_suits_it() {
-        assert_eq!(span(Time::from_ns(172_375)), "172.4 µs");
-        assert_eq!(span(Time::from_us(2_500)), "2.5 ms");
-        assert_eq!(span(Time::from_ms(61_250)), "61.25 s");
     }
 
     /// Two rows to a line: the upper cell is the upper half of the

@@ -3,7 +3,8 @@
 //! Nothing in here knows about any particular CPU or chip.
 
 use std::fmt;
-use std::ops::{Add, AddAssign, Sub};
+use std::ops::{Add, AddAssign, Mul, Sub};
+use std::str::FromStr;
 
 mod loan;
 pub mod net;
@@ -20,7 +21,20 @@ const PS_PER_SECOND: u128 = 1_000_000_000_000;
 
 /// A point on the global timeline, or a span of it, in picoseconds.
 ///
-/// A `u64` of picoseconds covers about 213 days.
+/// A `u64` of picoseconds covers about 213 days. Arithmetic that leaves
+/// that range panics.
+///
+/// A time shows in the unit that suits it, exactly, or rounded to a
+/// precision. It parses from a number and a unit, as it shows:
+///
+/// ```
+/// # use microsim_core::sim::Time;
+/// let time = Time::from_ns(172_375);
+/// assert_eq!(time.to_string(), "172.375 µs");
+/// assert_eq!(format!("{time:.1}"), "172.4 µs");
+/// assert_eq!("172.375us".parse(), Ok(time));
+/// assert_eq!(Time::from_ms(1) * 3, Time::from_ms(3));
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Time(u64);
 
@@ -78,10 +92,136 @@ impl Sub for Time {
     }
 }
 
+impl Mul<u64> for Time {
+    type Output = Time;
+    fn mul(self, rhs: u64) -> Time {
+        Time::checked(self.0.checked_mul(rhs))
+    }
+}
+
+/// The units a time shows and parses in, with the picoseconds in each and
+/// the decimal places of a picosecond.
+const UNITS: [(&str, u64, usize); 5] = [
+    ("ps", 1, 0),
+    ("ns", 1_000, 3),
+    ("µs", 1_000_000, 6),
+    ("ms", 1_000_000_000, 9),
+    ("s", 1_000_000_000_000, 12),
+];
+
+/// In the largest unit of which it is at least one, or in seconds if it is
+/// zero. Without a precision it is exact, with no trailing zeros. With one
+/// it is rounded to that many decimal places, halves up.
 impl fmt::Display for Time {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ps = self.0;
-        write!(f, "{}.{:012} s", ps / 1_000_000_000_000, ps % 1_000_000_000_000)
+        let (unit, per_unit, places) = match ps {
+            0 => UNITS[4],
+            _ => *UNITS.iter().rev().find(|&&(_, per_unit, _)| ps >= per_unit).unwrap(),
+        };
+        let (whole, fraction) = match f.precision() {
+            None => {
+                let fraction = format!("{:0places$}", ps % per_unit);
+                (ps / per_unit, fraction.trim_end_matches('0').to_owned())
+            }
+            Some(precision) if precision >= places => {
+                let digits = match places {
+                    0 => String::new(),
+                    _ => format!("{:0places$}", ps % per_unit),
+                };
+                (ps / per_unit, digits + &"0".repeat(precision - places))
+            }
+            Some(precision) => {
+                // In steps of the last place shown, halves rounded up.
+                let step = 10u128.pow((places - precision) as u32);
+                let steps = (u128::from(ps) + step / 2) / step;
+                let per_unit = 10u128.pow(precision as u32);
+                let whole = u64::try_from(steps / per_unit).expect("no larger than the time");
+                let fraction = match precision {
+                    0 => String::new(),
+                    _ => format!("{:0precision$}", steps % per_unit),
+                };
+                (whole, fraction)
+            }
+        };
+        match fraction.is_empty() {
+            true => write!(f, "{whole} {unit}"),
+            false => write!(f, "{whole}.{fraction} {unit}"),
+        }
+    }
+}
+
+/// Why text is not a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParseTimeError {
+    /// It does not start with a number.
+    NoNumber(String),
+    /// It has a number and no unit.
+    NoUnit(String),
+    /// Its unit is not one of ps, ns, us or µs, ms and s.
+    Unit(String),
+    /// It has a part of a picosecond.
+    TooFine(String),
+    /// It is longer than [`Time::MAX`].
+    TooLong(String),
+}
+
+impl fmt::Display for ParseTimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseTimeError::NoNumber(text) => {
+                write!(f, "{text:?} is not a time such as 500ms: it needs a number first")
+            }
+            ParseTimeError::NoUnit(text) => write!(f, "{text:?} needs a unit: ps, ns, us, ms or s"),
+            ParseTimeError::Unit(unit) => {
+                write!(f, "{unit:?} is not a unit of time: use ps, ns, us, ms or s")
+            }
+            ParseTimeError::TooFine(text) => write!(f, "{text:?} has a part of a picosecond"),
+            ParseTimeError::TooLong(text) => write!(f, "{text:?} is too long"),
+        }
+    }
+}
+
+impl std::error::Error for ParseTimeError {}
+
+/// A number and a unit, such as `500ms`, `1.5 us` or `2 µs`: ps, ns, us or
+/// µs, ms, or s. A space between them is allowed.
+impl FromStr for Time {
+    type Err = ParseTimeError;
+
+    fn from_str(text: &str) -> Result<Time, ParseTimeError> {
+        let end = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
+        let (number, unit) = text.split_at(end);
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+        if whole.is_empty() || fraction.contains('.') {
+            return Err(ParseTimeError::NoNumber(text.into()));
+        }
+        let unit = unit.strip_prefix(' ').unwrap_or(unit);
+        let unit = if unit == "us" { "µs" } else { unit };
+        let &(_, per_unit, places) = match unit {
+            "" => return Err(ParseTimeError::NoUnit(text.into())),
+            _ => UNITS
+                .iter()
+                .find(|&&(name, ..)| name == unit)
+                .ok_or_else(|| ParseTimeError::Unit(unit.into()))?,
+        };
+        let fraction = fraction.trim_end_matches('0');
+        if fraction.len() > places {
+            return Err(ParseTimeError::TooFine(text.into()));
+        }
+        let too_long = || ParseTimeError::TooLong(text.into());
+        let whole: u64 = whole.parse().map_err(|_| too_long())?;
+        let fraction: u64 = match fraction {
+            "" => 0,
+            digits => {
+                digits.parse::<u64>().expect("digits") * 10u64.pow((places - digits.len()) as u32)
+            }
+        };
+        whole
+            .checked_mul(per_unit)
+            .and_then(|ps| ps.checked_add(fraction))
+            .map(Time)
+            .ok_or_else(too_long)
     }
 }
 
@@ -174,6 +314,77 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_shows_exactly_in_the_largest_unit_it_has_one_of() {
+        assert_eq!(Time::ZERO.to_string(), "0 s");
+        assert_eq!(Time::from_ps(7).to_string(), "7 ps");
+        assert_eq!(Time::from_ps(62_500).to_string(), "62.5 ns");
+        assert_eq!(Time::from_ns(172_375).to_string(), "172.375 µs");
+        assert_eq!(Time::from_us(2).to_string(), "2 µs");
+        assert_eq!(Time::from_ms(61_250).to_string(), "61.25 s");
+        assert_eq!(Time::from_ps(1_000_000_000_001).to_string(), "1.000000000001 s");
+    }
+
+    #[test]
+    fn a_time_with_a_precision_is_rounded_to_it() {
+        assert_eq!(format!("{:.1}", Time::from_ns(172_375)), "172.4 µs");
+        assert_eq!(format!("{:.1}", Time::from_ns(172_349)), "172.3 µs");
+        assert_eq!(format!("{:.1}", Time::from_ns(172_350)), "172.4 µs");
+        assert_eq!(format!("{:.0}", Time::from_ns(172_500)), "173 µs");
+        assert_eq!(format!("{:.1}", Time::from_ms(20)), "20.0 ms");
+        assert_eq!(format!("{:.3}", Time::from_secs(2)), "2.000 s");
+        assert_eq!(format!("{:.4}", Time::from_ns(1)), "1.0000 ns");
+        assert_eq!(format!("{:.1}", Time::from_ps(7)), "7.0 ps");
+        assert_eq!(format!("{:.1}", Time::MAX), "18446744.1 s");
+    }
+
+    #[test]
+    fn a_time_parses_from_a_number_and_a_unit() {
+        let parse = |text: &str| text.parse::<Time>();
+        assert_eq!(parse("250us"), Ok(Time::from_us(250)));
+        assert_eq!(parse("250µs"), Ok(Time::from_us(250)));
+        assert_eq!(parse("2s"), Ok(Time::from_secs(2)));
+        assert_eq!(parse("7ps"), Ok(Time::from_ps(7)));
+        assert_eq!(parse("1.5ms"), Ok(Time::from_us(1_500)));
+        assert_eq!(parse("10 ms"), Ok(Time::from_ms(10)));
+        assert_eq!(parse("62.500ns"), Ok(Time::from_ps(62_500)));
+    }
+
+    #[test]
+    fn a_time_parses_back_from_how_it_shows() {
+        for time in [Time::ZERO, Time::from_ps(7), Time::from_ns(172_375), Time::from_ms(61_250)] {
+            assert_eq!(time.to_string().parse(), Ok(time));
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_a_time_says_what_is_wrong() {
+        let error = |text: &str| text.parse::<Time>().unwrap_err().to_string();
+        assert_eq!(error("ms"), r#""ms" is not a time such as 500ms: it needs a number first"#);
+        assert_eq!(error(".5ms"), r#"".5ms" is not a time such as 500ms: it needs a number first"#);
+        assert_eq!(
+            error("1.2.3ms"),
+            r#""1.2.3ms" is not a time such as 500ms: it needs a number first"#
+        );
+        assert_eq!(error("10"), r#""10" needs a unit: ps, ns, us, ms or s"#);
+        assert_eq!(error("10 min"), r#""min" is not a unit of time: use ps, ns, us, ms or s"#);
+        assert_eq!(error("1.5ps"), r#""1.5ps" has a part of a picosecond"#);
+        assert_eq!(error("99999999s"), r#""99999999s" is too long"#);
+        assert_eq!(error("99999999999999999999ps"), r#""99999999999999999999ps" is too long"#);
+    }
+
+    #[test]
+    fn a_time_multiplies_by_a_count() {
+        assert_eq!(Time::from_ms(1) * 2, Time::from_ms(2));
+        assert_eq!(Time::from_ns(62) * 3, Time::from_ns(186));
+    }
+
+    #[test]
+    #[should_panic(expected = "simulation time overflowed")]
+    fn a_product_past_the_longest_time_panics() {
+        let _ = Time::MAX * 2;
+    }
 
     #[test]
     fn edges_of_a_16_mhz_clock_are_62500_ps_apart() {

@@ -22,7 +22,7 @@ pub struct Args {
     firmware: PathBuf,
 
     /// Simulated time to run for at most, such as `500ms` or `2s`.
-    #[arg(long = "for", value_name = "TIME", default_value = "1s", value_parser = parse_time)]
+    #[arg(long = "for", value_name = "TIME", default_value = "1s")]
     duration: Time,
 
     /// Attach a serial port at this baud rate to the chip's serial pins,
@@ -181,7 +181,7 @@ fn simulate<C: Core>(
         );
     }
 
-    let when = format!("after {} ({} cycles)", span(mcu.now()), mcu.cycles());
+    let when = format!("after {:.1} ({} cycles)", mcu.now(), mcu.cycles());
     match stopped {
         Ok(Stop::Halted) => eprintln!("halted {when}: nothing more can happen"),
         Ok(Stop::Deadline) => eprintln!("stopped at the time limit, {when}"),
@@ -202,60 +202,4 @@ fn traced_pins<C: Core>(mcu: &Standalone<C>, names: &[String]) -> Result<Vec<Net
         return Ok(mcu.pins().map(|(_, net)| net).collect());
     }
     names.iter().map(|name| pin(mcu, name)).collect()
-}
-
-/// A time such as `250us`: a whole number and a unit, `ps`, `ns`, `us`,
-/// `ms` or `s`.
-fn parse_time(text: &str) -> Result<Time, String> {
-    let digits = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
-    let (number, unit) = text.split_at(digits);
-    let number: u64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is not a time such as 500ms: it needs a number first"))?;
-    let ps_per_unit: u64 = match unit {
-        "ps" => 1,
-        "ns" => 1_000,
-        "us" | "µs" => 1_000_000,
-        "ms" => 1_000_000_000,
-        "s" => 1_000_000_000_000,
-        "" => return Err(format!("{text:?} needs a unit: ps, ns, us, ms or s")),
-        _ => return Err(format!("{unit:?} is not a unit of time: use ps, ns, us, ms or s")),
-    };
-    number.checked_mul(ps_per_unit).map(Time::from_ps).ok_or_else(|| format!("{text} is too long"))
-}
-
-/// A span of simulated time in the unit that suits it.
-fn span(time: Time) -> String {
-    let ps = time.as_ps() as f64;
-    match ps {
-        ..1e6 => format!("{:.1} ns", ps / 1e3),
-        ..1e9 => format!("{:.1} µs", ps / 1e6),
-        ..1e12 => format!("{:.1} ms", ps / 1e9),
-        _ => format!("{:.3} s", ps / 1e12),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times_have_a_number_and_a_unit() {
-        assert_eq!(parse_time("250us"), Ok(Time::from_us(250)));
-        assert_eq!(parse_time("250µs"), Ok(Time::from_us(250)));
-        assert_eq!(parse_time("2s"), Ok(Time::from_secs(2)));
-        assert_eq!(parse_time("7ps"), Ok(Time::from_ps(7)));
-        assert!(parse_time("ms").unwrap_err().contains("number"));
-        assert!(parse_time("10").unwrap_err().contains("needs a unit"));
-        assert!(parse_time("10 ms").unwrap_err().contains("not a unit"));
-        assert!(parse_time("1.5ms").unwrap_err().contains("not a unit"));
-        assert!(parse_time("99999999s").unwrap_err().contains("too long"));
-    }
-
-    #[test]
-    fn spans_are_in_the_unit_that_suits_them() {
-        assert_eq!(span(Time::from_ns(250)), "250.0 ns");
-        assert_eq!(span(Time::from_us(1500)), "1.5 ms");
-        assert_eq!(span(Time::from_secs(2)), "2.000 s");
-    }
 }

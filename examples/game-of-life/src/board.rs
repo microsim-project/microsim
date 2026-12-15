@@ -200,7 +200,7 @@ impl Board {
             cx.stop();
             done
         });
-        let stop = self.sim.run_until(self.sim.now() + DEALT_WITH + DEALT_WITH)?;
+        let stop = self.sim.run_until(self.sim.now() + DEALT_WITH * 2)?;
         match (stop, self.sim.take_result(&task)) {
             (Stop::Requested, Some(true)) => Ok(()),
             _ => Err(Error::NotDone { after }),
