@@ -5,23 +5,12 @@
 use std::path::Path;
 
 use microsim_chipdesc::{Chip, Reset};
+use microsim_stm32::Family;
+use microsim_stm32::c0::STM32C031;
 
 /// The C031's description, as the crate's files give it.
 fn description() -> Chip {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("chips/c0");
-    let read = |name: &str| std::fs::read_to_string(directory.join(name)).unwrap();
-    let mut kinds = Vec::new();
-    for entry in std::fs::read_dir(&directory).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        if name != "family.toml" && name != "stm32c031.toml" {
-            let kind = name.strip_suffix(".toml").unwrap().to_owned();
-            kinds.push((kind, read(&name)));
-        }
-    }
-    kinds.sort();
-    let kinds: Vec<(&str, &str)> = kinds.iter().map(|(n, t)| (&n[..], &t[..])).collect();
-    microsim_chipdesc::load(&read("family.toml"), &kinds, &read("stm32c031.toml"))
-        .unwrap_or_else(|error| panic!("{error}"))
+    microsim_stm32::c0::stm32c031().unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// ST's SVD of the C031. Panics, saying how to fetch it, if the submodule is
@@ -167,10 +156,11 @@ fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
 /// to hardware, or not modelled.
 #[test]
 fn what_is_unchecked_is_known() {
-    let unchecked: Vec<_> = description()
+    let chip = description();
+    let unchecked: Vec<_> = chip
         .unchecked()
         .into_iter()
-        .filter(|entry| !entry.starts_with("register ") || modelled(entry))
+        .filter(|entry| !entry.starts_with("register ") || modelled(&chip, entry))
         .collect();
     assert_eq!(
         unchecked,
@@ -196,35 +186,44 @@ fn what_is_unchecked_is_known() {
 
 /// Whether an unchecked register belongs to a peripheral that Microsim
 /// models. Others' registers only name the register in a fault.
-fn modelled(entry: &str) -> bool {
-    ["GPIO", "RCC.", "FLASH.", "USART"]
-        .iter()
-        .any(|prefix| entry["register ".len()..].starts_with(prefix))
+fn modelled(chip: &Chip, entry: &str) -> bool {
+    let (name, _) = entry["register ".len()..].split_once('.').unwrap();
+    let peripheral = chip.peripherals.iter().find(|peripheral| peripheral.name == name).unwrap();
+    microsim_stm32::model(Family::C0, &peripheral.kind).is_some()
 }
 
-/// The pads carry every route of the hand-written description, with the
-/// same alternate function and direction.
+/// The pads route only the signals that models use: USART TX and RX, which
+/// DS13867 rev 4 tables 13 to 20 give these pads.
 #[test]
-fn the_pads_carry_every_route_of_the_hand_written_description() {
-    let chip = description();
-    for route in microsim_stm32::c0::STM32C031.routes {
-        let (peripheral, signal) = route.signal.split_once('_').unwrap();
-        let direction = match route.direction {
-            microsim_stm32::Direction::In => microsim_chipdesc::Direction::In,
-            microsim_stm32::Direction::Out => microsim_chipdesc::Direction::Out,
-        };
-        let pad = chip.pad(route.pin).unwrap();
-        assert!(
-            pad.functions.iter().any(|function| function.af == Some(route.af)
-                && function.peripheral.as_deref() == Some(peripheral)
-                && function.signal == signal
-                && function.direction == Some(direction)),
-            "{} AF{} {}",
-            route.pin,
-            route.af,
-            route.signal
-        );
-    }
+fn the_chip_routes_the_signals_that_models_use() {
+    let mut routes: Vec<_> = STM32C031
+        .routes
+        .iter()
+        .map(|route| format!("{} AF{} {} {:?}", route.pin, route.af, route.signal, route.direction))
+        .collect();
+    routes.sort();
+    let mut expected = [
+        "PA0 AF4 USART1_TX Out",
+        "PA9 AF1 USART1_TX Out",
+        "PB6 AF0 USART1_TX Out",
+        "PC14 AF0 USART1_TX Out",
+        "PA1 AF4 USART1_RX In",
+        "PA8 AF14 USART1_RX In",
+        "PA10 AF1 USART1_RX In",
+        "PB2 AF0 USART1_RX In",
+        "PB7 AF0 USART1_RX In",
+        "PA2 AF1 USART2_TX Out",
+        "PA4 AF1 USART2_TX Out",
+        "PA8 AF1 USART2_TX Out",
+        "PA14 AF1 USART2_TX Out",
+        "PA3 AF1 USART2_RX In",
+        "PA5 AF1 USART2_RX In",
+        "PA13 AF4 USART2_RX In",
+        "PA14 AF9 USART2_RX In",
+        "PA15 AF1 USART2_RX In",
+    ];
+    expected.sort();
+    assert_eq!(routes, expected);
 }
 
 /// DS13867 rev 4 tables 13 to 20 give 45 pads: PA0 to PA15, PB0 to PB15, PC6,

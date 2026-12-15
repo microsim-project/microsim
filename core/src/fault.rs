@@ -24,6 +24,9 @@ pub enum Fault {
     /// Firmware asked a peripheral for something the emulator does not model
     /// yet. Stopping is better than carrying on with wrong behaviour.
     Unmodelled { what: &'static str },
+    /// Firmware touched a peripheral that has no model, at one of its
+    /// registers, or at an offset where `register` is None and it has none.
+    NoModel { peripheral: String, register: Option<String>, offset: u32 },
     /// Firmware used a value the datasheet leaves undefined, such as a
     /// register's before it was first written. On hardware it could be
     /// anything.
@@ -58,6 +61,15 @@ impl fmt::Display for Fault {
             Fault::HardFault { pc, why } => write!(f, "HardFault at {pc:#06x}: {why}"),
             Fault::Lockup { pc, why } => write!(f, "lockup at {pc:#06x}: {why}"),
             Fault::Unmodelled { what } => write!(f, "{what} is not modelled yet"),
+            Fault::NoModel { ref peripheral, register: Some(ref register), .. } => {
+                write!(f, "{peripheral}.{register} is not modelled yet")
+            }
+            Fault::NoModel { ref peripheral, register: None, offset } => {
+                write!(
+                    f,
+                    "{peripheral} at offset {offset:#x}, where it has no register, is not modelled yet"
+                )
+            }
             Fault::Undefined { what } => write!(f, "{what}, which the datasheet leaves undefined"),
             Fault::BadDataAddress { addr } => {
                 write!(f, "data access outside memory at {addr:#06x}")

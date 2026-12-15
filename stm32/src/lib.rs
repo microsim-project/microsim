@@ -4,19 +4,20 @@
 //! configuration, and its peripherals, each with a name, a kind and an
 //! address range. Each kind of peripheral has a model, registered in
 //! [`model`]; a peripheral whose kind has none is still on the bus, and
-//! touching it stops the run with a fault naming it.
+//! touching it stops the run with a fault naming the register.
 //!
-//! Descriptions are written by hand for now ([`c0::STM32C031`]). The plan
-//! is to read them from SVD files, so that every variant of a family works
-//! once its peripherals' kinds have models.
+//! A description is built from a chip's description files, in the format of
+//! [`microsim_chipdesc`]. [`c0`] has the STM32C0 series'.
 //!
 //! Sources: the reference manual RM0490 (STM32C0 series, revision 6) and
 //! the STM32C031 datasheet DS13867 (revision 4).
 
 use std::collections::HashMap;
+use std::fmt;
 
 use microsim_arm::Config;
 use microsim_arm::mcu::{Builder, Mcu, Standalone};
+use microsim_chipdesc::{Chip, Core, Register};
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::net::NetId;
@@ -50,44 +51,47 @@ impl Shared {
 }
 
 /// A chip: what a model of it is built from.
+#[derive(Clone, Debug)]
 pub struct Description {
-    pub name: &'static str,
+    /// The part, such as `"STM32C031C6T"`.
+    pub name: String,
+    pub family: Family,
     pub core: Config,
     /// The core clock after reset.
     pub reset_hz: u64,
     pub flash: (u32, u32),
     pub ram: (u32, u32),
-    pub peripherals: &'static [PeripheralDescription],
+    pub peripherals: Vec<PeripheralDescription>,
     /// Every clock enable bit in RCC, whether or not its peripheral has a
     /// model.
-    pub gates: &'static [GateDescription],
+    pub gates: Vec<GateDescription>,
     /// Which pins can carry which peripheral signals. Only signals that a
     /// model uses are listed.
-    pub routes: &'static [Route],
+    pub routes: Vec<Route>,
 }
 
 /// An RCC clock enable bit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct GateDescription {
     /// The offset of the enable register in RCC.
     pub register: u32,
     pub bit: u8,
     /// The peripheral it clocks.
-    pub peripheral: &'static str,
+    pub peripheral: String,
     /// Whether the clock is on after reset.
     pub reset: bool,
 }
 
 /// A peripheral signal that a pin can carry, from the datasheet's
 /// alternate-function tables.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     /// Such as `"PA2"`.
-    pub pin: &'static str,
+    pub pin: String,
     /// The alternate function number that selects it, 0 to 15.
     pub af: u8,
     /// Such as `"USART2_TX"`.
-    pub signal: &'static str,
+    pub signal: String,
     pub direction: Direction,
 }
 
@@ -100,28 +104,174 @@ pub enum Direction {
 }
 
 /// One peripheral of a chip.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PeripheralDescription {
-    pub name: &'static str,
-    /// Which model fits: the family and the kind of block, such as
-    /// `"GPIO"`. ST reuses names across incompatible versions of a block,
-    /// so the family is part of the key.
-    pub kind: Kind,
+    pub name: String,
+    /// The name of its kind in the family's description, such as `"usart"`.
+    pub kind: String,
+    /// Which of its kind's variants it is, such as `"basic"`.
+    pub variant: Option<String>,
     pub base: u32,
     pub size: u32,
-    /// Its interrupt numbers in the NVIC.
-    pub interrupts: &'static [u32],
+    /// Its interrupt numbers in the NVIC, in the order its kind names them.
+    pub interrupts: Vec<u32>,
+    /// In the order of their addresses.
+    pub registers: Vec<Register>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Kind {
-    pub family: Family,
-    pub block: &'static str,
+impl PeripheralDescription {
+    /// The register named `name`, such as `"MODER"`.
+    pub fn register(&self, name: &str) -> Option<&Register> {
+        self.registers.iter().find(|register| register.name == name)
+    }
 }
 
+/// A family of chips, whose kinds of peripheral share their models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     C0,
+}
+
+/// Why a description cannot be built into a chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub message: String,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<microsim_chipdesc::Error> for Error {
+    fn from(error: microsim_chipdesc::Error) -> Error {
+        Error { message: error.to_string() }
+    }
+}
+
+fn error<T>(message: impl Into<String>) -> Result<T, Error> {
+    Err(Error { message: message.into() })
+}
+
+impl Description {
+    /// The description of `part`, one of `chip`'s, in `family`.
+    pub fn new(family: Family, chip: &Chip, part: &str) -> Result<Description, Error> {
+        let Core::Arm(core) = &chip.core else {
+            return error(format!("{} does not have an Arm core", chip.name));
+        };
+        let Some(part) = chip.parts.iter().find(|candidate| candidate.name == part) else {
+            return error(format!("{} has no part {part}", chip.name));
+        };
+        let memory = |name: &str| -> Result<(u32, u32), Error> {
+            let Some(memory) = chip.memories.iter().find(|memory| memory.name == name) else {
+                return error(format!("{} has no memory {name}", chip.name));
+            };
+            match part.memory.get(name).copied().or(memory.size) {
+                Some(size) => Ok((memory.start, size)),
+                None => error(format!("{} gives no size for its {name}", part.name)),
+            }
+        };
+        let config = Config {
+            multiply_cycles: core.multiply_cycles,
+            irq_count: core.interrupts,
+            priority_bits: core.priority_bits,
+            vtor: core.vtor,
+            cpuid: core.cpuid,
+            systick_divider: core.systick.map(|systick| systick.divider),
+            systick_calib: core.systick.map_or(0, |systick| systick.calibration),
+            stop_on_hard_fault: false,
+        };
+        let mut peripherals = Vec::new();
+        for peripheral in &chip.peripherals {
+            let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
+                return error(format!("{} has no block of registers", peripheral.name));
+            };
+            peripherals.push(PeripheralDescription {
+                name: peripheral.name.clone(),
+                kind: peripheral.kind.clone(),
+                variant: peripheral.variant.clone(),
+                base,
+                size,
+                interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
+                registers: peripheral.registers.clone(),
+            });
+        }
+        Ok(Description {
+            name: part.name.clone(),
+            family,
+            core: config,
+            reset_hz: core.reset_hz,
+            flash: memory("flash")?,
+            ram: memory("sram")?,
+            gates: gates(chip, &peripherals)?,
+            routes: routes(family, chip)?,
+            peripherals,
+        })
+    }
+
+    /// The peripheral named `name`.
+    pub fn peripheral(&self, name: &str) -> Option<&PeripheralDescription> {
+        self.peripherals.iter().find(|peripheral| peripheral.name == name)
+    }
+}
+
+/// The clock enable bits of `chip`'s peripherals, which are all in RCC.
+fn gates(
+    chip: &Chip,
+    peripherals: &[PeripheralDescription],
+) -> Result<Vec<GateDescription>, Error> {
+    let mut gates = Vec::new();
+    for peripheral in &chip.peripherals {
+        let Some(gate) = &peripheral.gate else { continue };
+        let rcc = peripherals.iter().find(|rcc| rcc.name == gate.peripheral);
+        let register = rcc.and_then(|rcc| Some((rcc, rcc.register(&gate.register)?)));
+        let (Some((rcc, register)), "RCC", true) =
+            (register, gate.peripheral.as_str(), gate.on_when_set)
+        else {
+            return error(format!(
+                "{}'s clock is gated other than by a bit of RCC that enables it",
+                peripheral.name
+            ));
+        };
+        gates.push(GateDescription {
+            register: register.address - rcc.base,
+            bit: gate.bit.try_into().expect("the format checks that a bit is in its register"),
+            peripheral: peripheral.name.clone(),
+            reset: gate.on_at_reset,
+        });
+    }
+    Ok(gates)
+}
+
+/// The signals `chip`'s pads can carry that a model uses.
+fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
+    let mut routes = Vec::new();
+    for pad in &chip.pads {
+        for function in &pad.functions {
+            let (Some(af), Some(name)) = (function.af, &function.peripheral) else { continue };
+            let peripheral = chip.peripherals.iter().find(|peripheral| &peripheral.name == name);
+            let model = peripheral.and_then(|peripheral| model(family, &peripheral.kind));
+            if !model.is_some_and(|model| model.signals.contains(&function.signal.as_str())) {
+                continue;
+            }
+            let direction = match function.direction {
+                Some(microsim_chipdesc::Direction::In) => Direction::In,
+                Some(microsim_chipdesc::Direction::Out) => Direction::Out,
+                _ => {
+                    return error(format!(
+                        "{name}.{} goes both ways, which a port cannot route yet",
+                        function.signal
+                    ));
+                }
+            };
+            let signal = format!("{name}_{}", function.signal);
+            routes.push(Route { pin: pad.name.clone(), af, signal, direction });
+        }
+    }
+    Ok(routes)
 }
 
 /// What a model's constructor gets: the simulation, for nets, the chip
@@ -132,8 +282,8 @@ pub struct Context<'a> {
     pub builder: &'a mut Builder,
     /// What the chip's peripherals will share, as after reset.
     pub shared: Shared,
-    gates: HashMap<&'static str, Gate>,
-    signals: HashMap<&'static str, NetId>,
+    gates: HashMap<String, Gate>,
+    signals: HashMap<String, NetId>,
 }
 
 impl<'a> Context<'a> {
@@ -141,8 +291,10 @@ impl<'a> Context<'a> {
     /// the clock tree as after reset, with HCLK at the builder's frequency.
     pub fn new(sim: &'a mut Sim, builder: &'a mut Builder, gates: &[GateDescription]) -> Self {
         let mut shared = Shared::new(builder.hz());
-        let gates =
-            gates.iter().map(|gate| (gate.peripheral, shared.gates.add(gate.reset))).collect();
+        let gates = gates
+            .iter()
+            .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
+            .collect();
         Context { sim, builder, shared, gates, signals: HashMap::new() }
     }
 
@@ -155,23 +307,38 @@ impl<'a> Context<'a> {
     /// The net of a peripheral signal, such as `"USART2_TX"`, between the
     /// peripheral and the GPIO ports that route it to pins. Made on first
     /// use, by whichever side comes first.
-    pub fn signal(&mut self, name: &'static str) -> NetId {
-        *self.signals.entry(name).or_insert_with(|| self.sim.add_net(name))
+    pub fn signal(&mut self, name: &str) -> NetId {
+        if let Some(&net) = self.signals.get(name) {
+            return net;
+        }
+        let net = self.sim.add_net(name);
+        self.signals.insert(name.into(), net);
+        net
     }
 }
 
 /// Adds one peripheral to the chip being built.
 pub type Constructor = fn(&PeripheralDescription, &Description, &mut Context);
 
+/// The model of a kind of peripheral.
+#[derive(Clone, Copy, Debug)]
+pub struct Model {
+    pub add: Constructor,
+    /// The signals of the kind that the model drives or reads. Ports route
+    /// only these to pins.
+    pub signals: &'static [&'static str],
+}
+
 /// The model for a kind of peripheral, if there is one.
-pub fn model(kind: Kind) -> Option<Constructor> {
-    match (kind.family, kind.block) {
-        (Family::C0, "FLASH") => Some(flash::add),
-        (Family::C0, "GPIO") => Some(gpio::add),
-        (Family::C0, "RCC") => Some(rcc::add),
-        (Family::C0, "USART" | "USART basic") => Some(usart::add),
-        _ => None,
-    }
+pub fn model(family: Family, kind: &str) -> Option<Model> {
+    let (add, signals): (Constructor, &[&str]) = match (family, kind) {
+        (Family::C0, "flash") => (flash::add, &[]),
+        (Family::C0, "gpio") => (gpio::add, &[]),
+        (Family::C0, "rcc") => (rcc::add, &[]),
+        (Family::C0, "usart") => (usart::add, &["TX", "RX"]),
+        _ => return None,
+    };
+    Some(Model { add, signals })
 }
 
 /// Add a chip to a simulation.
@@ -197,18 +364,14 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
         .memory("flash", flash, flash_size, false, 0xFF)
         .alias(0, "flash")
         .memory("ram", ram, ram_size, true, 0);
-    let mut cx = Context::new(sim, &mut builder, chip.gates);
-    for peripheral in chip.peripherals {
-        match model(peripheral.kind) {
-            Some(add) => add(peripheral, chip, &mut cx),
+    let mut cx = Context::new(sim, &mut builder, &chip.gates);
+    for peripheral in &chip.peripherals {
+        match model(chip.family, &peripheral.kind) {
+            Some(model) => (model.add)(peripheral, chip, &mut cx),
             None => {
                 let last = peripheral.base + peripheral.size - 1;
-                cx.builder.peripheral(
-                    peripheral.name,
-                    peripheral.base,
-                    last,
-                    Unmodelled { name: peripheral.name },
-                );
+                let unmodelled = Unmodelled::new(peripheral);
+                cx.builder.peripheral(&peripheral.name, peripheral.base, last, unmodelled);
             }
         }
     }
@@ -217,18 +380,45 @@ fn describe(sim: &mut Sim, chip: &Description) -> Builder {
     builder
 }
 
-/// A peripheral without a model: touching it stops the run.
+/// A peripheral without a model: touching it stops the run, naming the
+/// register.
 struct Unmodelled {
-    name: &'static str,
+    name: String,
+    base: u32,
+    /// The offset, size in bytes and name of each register.
+    registers: Vec<(u32, u32, String)>,
+}
+
+impl Unmodelled {
+    fn new(description: &PeripheralDescription) -> Self {
+        let registers = description
+            .registers
+            .iter()
+            .map(|register| {
+                (register.address - description.base, register.size / 8, register.name.clone())
+            })
+            .collect();
+        Unmodelled { name: description.name.clone(), base: description.base, registers }
+    }
+
+    fn fault(&self, address: u32) -> Fault {
+        let offset = address - self.base;
+        let register = self
+            .registers
+            .iter()
+            .find(|(start, size, _)| (*start..start + size).contains(&offset))
+            .map(|(_, _, name)| name.clone());
+        Fault::NoModel { peripheral: self.name.clone(), register, offset }
+    }
 }
 
 impl MemoryMapped for Unmodelled {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        Err(Fault::Unmodelled { what: self.name })
+    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(self.fault(address))
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        Err(Fault::Unmodelled { what: self.name })
+    fn write(&mut self, address: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(self.fault(address))
     }
 }
 
@@ -254,6 +444,160 @@ mod tests {
         mcu.step()
     }
 
+    const FAMILY: &str = r#"
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+widths = [32]
+interrupt_base = 0
+port = "GPIO{port}"
+"#;
+
+    const RCC: &str = r#"
+[register]
+APBENR2 = { offset = 0x40, reset = 0 }
+"#;
+
+    const GPIO: &str = r#"
+[register]
+MODER = { offset = 0x00, reset = 0xFFFF_FFFF }
+"#;
+
+    const USART: &str = r#"
+variants = ["full", "basic"]
+interrupts = ["global"]
+signals = { TX = "out", RX = "in", CK = "inout" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0 }
+"#;
+
+    const CHIP: &str = r#"
+name = "SAMPLE32"
+signals = ["EVENTOUT"]
+
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 32
+vtor = true
+multiply_cycles = 1
+systick = { divider = 8, calibration = 1000 }
+reset_hz = 12_000_000
+
+[memory]
+flash = { start = 0x0800_0000 }
+sram = { start = 0x2000_0000, size = 0x3000 }
+
+[part]
+SAMPLE32F6 = { package = "TSSOP20", memory = { flash = 0x8000 } }
+
+[peripheral.RCC]
+kind = "rcc"
+base = 0x4002_1000
+size = 0x400
+
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x5000_0000
+size = 0x400
+
+[peripheral.USART1]
+kind = "usart"
+variant = "full"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 27 }
+gate = { register = "RCC.APBENR2", bit = 14 }
+
+[pad]
+PA2 = { af = { 1 = "USART1.TX", 2 = "USART1.CK", 7 = "EVENTOUT" } }
+
+[package]
+TSSOP20 = { pins = {} }
+"#;
+
+    /// The sample chip, with `edit` applied to its files.
+    fn sample(edit: impl Fn(&str) -> String) -> Result<Description, Error> {
+        let kinds = [("gpio", &edit(GPIO)[..]), ("rcc", &edit(RCC)), ("usart", &edit(USART))];
+        let chip = microsim_chipdesc::load(FAMILY, &kinds, &edit(CHIP))?;
+        Description::new(Family::C0, &chip, "SAMPLE32F6")
+    }
+
+    fn unchanged(text: &str) -> String {
+        text.into()
+    }
+
+    #[test]
+    fn a_description_takes_the_core_and_memories_from_the_chip_and_part() {
+        let chip = sample(unchanged).unwrap();
+        assert_eq!(chip.name, "SAMPLE32F6");
+        assert_eq!((chip.flash, chip.ram), ((0x0800_0000, 0x8000), (0x2000_0000, 0x3000)));
+        assert_eq!(chip.core.cpuid, 0x410C_C601);
+        assert_eq!(chip.core.systick_divider, Some(8));
+        assert_eq!(chip.core.systick_calib, 1000);
+        assert_eq!(chip.reset_hz, 12_000_000);
+        let usart = chip.peripheral("USART1").unwrap();
+        assert_eq!(
+            (usart.base, usart.size, &usart.interrupts[..]),
+            (0x4001_3800, 0x400, &[27][..])
+        );
+    }
+
+    #[test]
+    fn a_gate_is_an_offset_and_bit_in_rcc() {
+        let chip = sample(unchanged).unwrap();
+        let [gate] = &chip.gates[..] else { panic!("{:?}", chip.gates) };
+        assert_eq!((gate.register, gate.bit, &gate.peripheral[..]), (0x40, 14, "USART1"));
+        assert!(!gate.reset);
+    }
+
+    #[test]
+    fn a_chip_without_an_arm_core_is_refused() {
+        let chip = sample(|text| match (text.find("[core.arm]"), text.find("[memory]")) {
+            (Some(arm), Some(end)) => {
+                format!(
+                    "{}[core.avr]\ninstruction_set = \"AVRe+\"\n\n{}",
+                    &text[..arm],
+                    &text[end..]
+                )
+            }
+            _ => text.into(),
+        });
+        assert_eq!(chip.unwrap_err().message, "SAMPLE32 does not have an Arm core");
+    }
+
+    #[test]
+    fn a_part_the_chip_does_not_have_is_refused() {
+        let chip = sample(|text| text.replace("SAMPLE32F6", "SAMPLE32F4"));
+        assert_eq!(chip.unwrap_err().message, "SAMPLE32 has no part SAMPLE32F6");
+    }
+
+    #[test]
+    fn a_gate_that_stops_the_clock_when_set_is_refused() {
+        let chip = sample(|text| text.replace("bit = 14 }", "bit = 14, off_when = 1 }"));
+        assert!(chip.unwrap_err().message.starts_with("USART1's clock is gated other than"));
+    }
+
+    #[test]
+    fn only_the_signals_that_models_use_are_routed() {
+        let chip = sample(unchanged).unwrap();
+        let route = Route {
+            pin: "PA2".into(),
+            af: 1,
+            signal: "USART1_TX".into(),
+            direction: Direction::Out,
+        };
+        assert_eq!(chip.routes, [route]);
+    }
+
+    #[test]
+    fn a_routed_signal_that_goes_both_ways_is_refused() {
+        let chip = sample(|text| text.replace(r#"TX = "out""#, r#"TX = "inout""#));
+        let message = chip.unwrap_err().message;
+        assert_eq!(message, "USART1.TX goes both ways, which a port cannot route yet");
+    }
+
     /// A chip can move to another thread. This test fails to compile if
     /// not.
     #[test]
@@ -263,9 +607,20 @@ mod tests {
     }
 
     #[test]
-    fn a_peripheral_without_a_model_names_itself() {
+    fn a_peripheral_without_a_model_names_the_register() {
         let mut mcu = standalone(&c0::STM32C031);
-        assert_eq!(load_from(&mut mcu, 0x4001_2C00), Err(Fault::Unmodelled { what: "TIM1" }));
+        let fault = load_from(&mut mcu, 0x4001_2C04).unwrap_err();
+        let register = Some("CR2".into());
+        assert_eq!(fault, Fault::NoModel { peripheral: "TIM1".into(), register, offset: 4 });
+        assert_eq!(fault.to_string(), "TIM1.CR2 is not modelled yet");
+    }
+
+    #[test]
+    fn a_peripheral_without_a_model_names_an_offset_without_a_register() {
+        let mut mcu = standalone(&c0::STM32C031);
+        let fault = load_from(&mut mcu, 0x4001_2FFC).unwrap_err();
+        let peripheral = "TIM1".into();
+        assert_eq!(fault, Fault::NoModel { peripheral, register: None, offset: 0x3FC });
     }
 
     #[test]

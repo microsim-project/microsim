@@ -109,7 +109,7 @@ struct Enable {
     value: u32,
     /// The bits that exist on this chip.
     mask: u32,
-    gates: Vec<(u8, &'static str, Gate)>,
+    gates: Vec<(u8, String, Gate)>,
 }
 
 pub struct Rcc {
@@ -125,14 +125,14 @@ pub struct Rcc {
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let rcc = Rcc::new(description.base, cx.shared.clocks.hclk(), enables(chip, cx));
     let last = description.base + description.size - 1;
-    cx.builder.peripheral(description.name, description.base, last, rcc);
+    cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
 
 /// The enable registers of `chip`, in their reset state, with the gates
 /// from `cx`.
 fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
     let mut enables: Vec<Enable> = vec![];
-    for gate in chip.gates {
+    for gate in &chip.gates {
         let index = match enables.iter().position(|enable| enable.offset == gate.register) {
             Some(index) => index,
             None => {
@@ -145,7 +145,7 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
         if gate.reset {
             enable.value |= 1 << gate.bit;
         }
-        enable.gates.push((gate.bit, gate.peripheral, cx.gate(gate.peripheral)));
+        enable.gates.push((gate.bit, gate.peripheral.clone(), cx.gate(&gate.peripheral)));
     }
     enables
 }
@@ -354,7 +354,7 @@ mod tests {
     fn bench() -> Bench {
         let mut sim = Sim::new();
         let mut builder = Builder::new(Config::cortex_m0plus(), 12_000_000);
-        let cx = Context::new(&mut sim, &mut builder, STM32C031.gates);
+        let cx = Context::new(&mut sim, &mut builder, &STM32C031.gates);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
         let rcc = Rcc::new(0x4002_1000, 12_000_000, enables(&STM32C031, &cx));
@@ -440,7 +440,7 @@ mod tests {
         assert!(b.write(0x38, Size::Word, 1 << 0).is_err(), "DMA1EN, but FLASHEN cleared");
         let ahbenr = b.rcc.enables.iter().find(|enable| enable.offset == 0x38).unwrap();
         let on = |gate| b.shared.gates.is_on(gate);
-        assert!(ahbenr.gates.iter().all(|&(_, name, gate)| on(gate) == (name == "FLASH")));
+        assert!(ahbenr.gates.iter().all(|(_, name, gate)| on(*gate) == (name == "FLASH")));
         assert_eq!(b.read(0x38, Size::Word), Ok(0x0000_0100));
     }
 

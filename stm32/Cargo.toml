@@ -8,12 +8,12 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+microsim-chipdesc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-arm.workspace = true
 
 [dev-dependencies]
-microsim-chipdesc.workspace = true
 microsim-devices.workspace = true
 microsim-svd.workspace = true
 

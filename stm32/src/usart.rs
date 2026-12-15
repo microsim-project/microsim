@@ -157,24 +157,19 @@ pub type Usart = Async<Regs>;
 
 /// Add a USART, with its TX and RX signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let name = description.name;
-    let full = match description.kind.block {
-        "USART" => true,
-        "USART basic" => false,
-        other => panic!("not a USART: {other}"),
+    let name = &description.name;
+    let full = match description.variant.as_deref() {
+        Some("full") => true,
+        Some("basic") => false,
+        other => panic!("{name} is neither a full nor a basic USART: {other:?}"),
     };
-    let tx_signal = cx.signal(leak(format!("{name}_TX")));
+    let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.add_driver(tx_signal);
-    let rx = cx.signal(leak(format!("{name}_RX")));
-    let &[irq] = description.interrupts else { panic!("a USART has one interrupt") };
+    let rx = cx.signal(&format!("{name}_RX"));
+    let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let regs = Regs::new(description.base, full, cx.gate(name), irq, tx, rx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
-}
-
-/// Signal names live as long as the chip description they come from.
-fn leak(name: String) -> &'static str {
-    Box::leak(name.into_boxed_str())
 }
 
 async fn behaviour(cx: Cx<Regs>) {

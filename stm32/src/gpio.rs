@@ -14,9 +14,10 @@
 //! signal's level drives the pin, push-pull or open-drain as OTYPER says,
 //! and falls back to the pull while the peripheral leaves its signal
 //! undriven; an input signal follows the pin. A function that is not in
-//! the routes leaves only the pull. Its peripheral has no model, so
-//! touching it is a fault anyway, or it is not a peripheral signal (the
-//! debug port on PA13 and PA14).
+//! the routes leaves only the pull. Either its peripheral has no model, or
+//! the model does not use the signal, so setting up the peripheral to use it
+//! is a fault anyway, or it is not a peripheral signal (the debug port on
+//! PA13 and PA14).
 //!
 //! Not modelled: output speed, and locking the configuration (LCKR, a
 //! fault).
@@ -101,9 +102,9 @@ pub type Port = Async<Regs>;
 
 /// Add a port, with a net per pin named like `PA5`.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let (regs, pins) = parts(description, chip.routes, cx);
+    let (regs, pins) = parts(description, &chip.routes, cx);
     let last = description.base + description.size - 1;
-    cx.builder.peripheral(description.name, description.base, last, port(regs, pins));
+    cx.builder.peripheral(&description.name, description.base, last, port(regs, pins));
 }
 
 fn port(regs: Regs, pins: Pins) -> Port {
@@ -114,12 +115,11 @@ fn port(regs: Regs, pins: Pins) -> Port {
 /// on its nets.
 fn parts(description: &PeripheralDescription, routes: &[Route], cx: &mut Context) -> (Regs, Pins) {
     let letter = description.name.chars().last().expect("a port name ends in its letter");
-    // Reset values, RM0490: port A has the debug pins, PA13 (SWDIO) and
-    // PA14 (SWCLK), in alternate-function mode with pulls.
-    let (moder, ospeedr, pupdr) = match letter {
-        'A' => (0xEBFF_FFFF, 0x0C00_0000, 0x2400_0000),
-        _ => (0xFFFF_FFFF, 0, 0),
-    };
+    // Port A's differ on the C0, as the debug port's PA13 and PA14 are in
+    // alternate-function mode with pulls.
+    let moder = reset(description, "MODER");
+    let ospeedr = reset(description, "OSPEEDR");
+    let pupdr = reset(description, "PUPDR");
     let nets: [NetId; 16] = std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
     let drivers = nets.map(|net| cx.sim.add_driver(net));
     for (pin, &net) in nets.iter().enumerate() {
@@ -131,7 +131,7 @@ fn parts(description: &PeripheralDescription, routes: &[Route], cx: &mut Context
         .filter_map(|route| {
             let pin: usize = route.pin.strip_prefix(prefix.as_str())?.parse().ok()?;
             assert!(pin < 16 && route.af < 16, "bad route {route:?}");
-            let signal = cx.signal(route.signal);
+            let signal = cx.signal(&route.signal);
             let input = (route.direction == Direction::In).then(|| cx.sim.add_driver(signal));
             Some(PinRoute { pin, af: u32::from(route.af), signal, input, driven: Drive::HighZ })
         })
@@ -147,8 +147,19 @@ fn parts(description: &PeripheralDescription, routes: &[Route], cx: &mut Context
         }
     }
     let regs =
-        Regs { base: description.base, gate: cx.gate(description.name), setup, ospeedr, nets };
+        Regs { base: description.base, gate: cx.gate(&description.name), setup, ospeedr, nets };
     (regs, pins)
+}
+
+/// The value of a register of the port's after reset, which the
+/// description has to define in full.
+fn reset(description: &PeripheralDescription, name: &str) -> u32 {
+    let port = &description.name;
+    let Some(register) = description.register(name) else {
+        panic!("{port} has no {name}");
+    };
+    assert_eq!(register.reset.defined, u32::MAX, "{port}.{name}'s reset value is not defined");
+    register.reset.value
 }
 
 /// Drive the pins as the registers say, and again whenever that can have
@@ -381,23 +392,32 @@ mod tests {
     use microsim_core::sim::{Clock, Effect, Sim};
 
     use super::*;
-    use crate::{Family, GateDescription, Kind, Shared};
+    use crate::c0::STM32C031;
+    use crate::{GateDescription, Shared};
 
     const BASE: u32 = 0x5000_0000;
 
-    /// Two made-up routes on port B, both on AF5.
-    const ROUTES: &[Route] = &[
-        Route { pin: "PB1", af: 5, signal: "TEST_OUT", direction: Direction::Out },
-        Route { pin: "PB2", af: 5, signal: "TEST_IN", direction: Direction::In },
-        Route { pin: "PA1", af: 5, signal: "OTHER_PORT", direction: Direction::Out },
-    ];
+    /// Two made-up routes on port B, both on AF5, and one on port A.
+    fn routes() -> Vec<Route> {
+        let route = |pin: &str, signal: &str, direction| Route {
+            pin: pin.into(),
+            af: 5,
+            signal: signal.into(),
+            direction,
+        };
+        vec![
+            route("PB1", "TEST_OUT", Direction::Out),
+            route("PB2", "TEST_IN", Direction::In),
+            route("PA1", "OTHER_PORT", Direction::Out),
+        ]
+    }
 
     struct Bench {
         sim: Sim,
         port: Port,
         nets: [NetId; 16],
         drivers: [DriverId; 16],
-        /// How many of [`ROUTES`] the port took.
+        /// How many of [`routes`] the port took.
         routes: usize,
         /// What the port last asked each of its drivers to do.
         driven: HashMap<DriverId, Drive>,
@@ -408,16 +428,18 @@ mod tests {
     }
 
     fn bench(letter: char) -> Bench {
-        let name: &'static str = if letter == 'A' { "GPIOA" } else { "GPIOB" };
-        let kind = Kind { family: Family::C0, block: "GPIO" };
-        let description =
-            PeripheralDescription { name, kind, base: BASE, size: 0x400, interrupts: &[] };
+        let name = if letter == 'A' { "GPIOA" } else { "GPIOB" };
+        // The C031's port, moved to BASE so that the tests address either
+        // alike.
+        let mut description = STM32C031.peripheral(name).unwrap().clone();
+        description.base = BASE;
         let mut sim = Sim::new();
         let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
-        let gates = [GateDescription { register: 0x34, bit: 0, peripheral: name, reset: true }];
+        let gates =
+            [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
         let mut cx = Context::new(&mut sim, &mut builder, &gates);
         let gate = cx.gate(name);
-        let (regs, pins) = parts(&description, ROUTES, &mut cx);
+        let (regs, pins) = parts(&description, &routes(), &mut cx);
         let shared = cx.shared;
         let driven = pins.drivers.into_iter().zip(pins.driven).collect();
         Bench {

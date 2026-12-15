@@ -46,9 +46,9 @@ pub struct Flash {
 }
 
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let flash = Flash::new(description.base, cx.gate(description.name));
+    let flash = Flash::new(description.base, cx.gate(&description.name));
     let last = description.base + description.size - 1;
-    cx.builder.peripheral(description.name, description.base, last, flash);
+    cx.builder.peripheral(&description.name, description.base, last, flash);
 }
 
 impl Flash {
