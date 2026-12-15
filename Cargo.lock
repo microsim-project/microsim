@@ -187,6 +187,7 @@ dependencies = [
 name = "microsim-arm"
 version = "0.1.0"
 dependencies = [
+ "microsim-asm",
  "microsim-core",
  "microsim-loader",
 ]

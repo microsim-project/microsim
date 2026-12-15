@@ -48,10 +48,10 @@ Only what the names do not say:
 - Test firmware is checked in as ELF files, next to its source and a
   `build.sh` that rebuilds it. Change the source, rerun `build.sh` and commit
   both.
-- Small test programs are written inline with `microsim_asm::avr_asm!`, which
-  assembles them with the platform's toolchain. Each crate keeps the results in
-  `tests/asm`, so that the tests build without it. After changing one, run
-  `scripts/asm-cache.sh` and commit the cache.
+- Small test programs are written inline with `microsim_asm::avr_asm!` or
+  `thumb_asm!`, which assemble them with the platform's toolchain. Each crate
+  keeps the results in `tests/asm`, so that the tests build without it. After
+  changing one, run `scripts/asm-cache.sh` and commit the cache.
 - `tools` has the reference tracers for the differential tests.
 
 ## Datasheets

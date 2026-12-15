@@ -1,7 +1,7 @@
 //! Assembly in tests, assembled by the platform's own toolchain.
 //!
 //! [`avr_asm!`] takes AVR assembly and gives the ELF file avr-gcc makes of
-//! it:
+//! it, and [`thumb_asm!`] does the same for Thumb with arm-none-eabi-gcc:
 //!
 //! ```ignore
 //! let elf: &[u8] = avr_asm!("
@@ -64,24 +64,68 @@ use syn::{Error, Ident, LitStr, Token};
 #[proc_macro]
 pub fn avr_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = syn::parse_macro_input!(input as Input);
-    let mut mcu = String::from("atmega328p");
-    for (name, value) in &input.options {
-        match name.to_string().as_str() {
-            "mcu" => mcu = value.value(),
-            _ => {
-                return Error::new(name.span(), format!("avr_asm! has no option `{name}`"))
-                    .into_compile_error()
-                    .into();
-            }
-        }
-    }
-    let toolchain = Toolchain {
-        name: "avr_asm",
-        gcc: "avr-gcc",
-        flags: vec![format!("-mmcu={mcu}")],
-        prelude: "#define __SFR_OFFSET 0\n#include <avr/io.h>\n",
-    };
-    expand(&toolchain, &input.source).unwrap_or_else(Error::into_compile_error).into()
+    let result = input.options("avr_asm", &[("mcu", "atmega328p")]).and_then(|options| {
+        let [mcu] = options;
+        let toolchain = Toolchain {
+            name: "avr_asm",
+            gcc: "avr-gcc",
+            flags: vec![format!("-mmcu={mcu}")],
+            prelude: "#define __SFR_OFFSET 0\n#include <avr/io.h>\n",
+        };
+        expand(&toolchain, &input.source)
+    });
+    result.unwrap_or_else(Error::into_compile_error).into()
+}
+
+/// Where [`thumb_asm!`] links a program: the start of flash on the STM32
+/// and on the bare Cortex-M machine.
+const THUMB_BASE: u32 = 0x0800_0000;
+
+/// Thumb assembly, assembled by arm-none-eabi-gcc into an ELF file.
+///
+/// Takes the assembly as a string, after an optional `cpu = "..."` that
+/// names the core, `cortex-m0plus` by default. Gives the ELF file as
+/// `&'static [u8]`, linked at 0x0800_0000 without start files or
+/// libraries.
+///
+/// The assembly is in the unified syntax and goes through the C
+/// preprocessor. In an operand, `.` is the address of the instruction:
+/// `b .` branches to itself. A label in data, such as a vector table's
+/// `.word reset`, has bit 0 set for Thumb code only if `.thumb_func` comes
+/// before it.
+///
+/// A PC-relative load needs `.p2align 2`, or gas warns that the section may
+/// not be aligned enough for it. gas then pads the program to a whole word
+/// with `mov r8, r8`.
+///
+/// For ARMv6-M, gas assembles `nop` as `mov r8, r8`, 0x46C0, not as the NOP
+/// hint 0xBF00 of DDI 0419E section A6.7.47. `.inst.n 0xbf00` gives the
+/// hint.
+///
+/// Assembler and linker warnings are errors.
+#[proc_macro]
+pub fn thumb_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(input as Input);
+    let result = input.options("thumb_asm", &[("cpu", "cortex-m0plus")]).and_then(|options| {
+        let [cpu] = options;
+        let toolchain = Toolchain {
+            name: "thumb_asm",
+            gcc: "arm-none-eabi-gcc",
+            flags: vec![
+                format!("-mcpu={cpu}"),
+                "-mthumb".into(),
+                // For the link only. gcc ignores them when it assembles.
+                "-Wl,--fatal-warnings".into(),
+                // Without page alignment, which would pad the file to 4 KiB.
+                "-Wl,--nmagic".into(),
+                format!("-Wl,-Ttext={THUMB_BASE:#x}"),
+                format!("-Wl,-e,{THUMB_BASE:#x}"),
+            ],
+            prelude: ".syntax unified\n.thumb\n",
+        };
+        expand(&toolchain, &input.source)
+    });
+    result.unwrap_or_else(Error::into_compile_error).into()
 }
 
 /// A macro's input: options as `name = "value",`, then the assembly.
@@ -104,6 +148,26 @@ impl Parse for Input {
             input.parse::<Token![,]>()?;
         }
         Ok(Input { options, source })
+    }
+}
+
+impl Input {
+    /// The value of each option in `known`, given as its name and default.
+    /// An option not in `known` is an error.
+    fn options<const N: usize>(
+        &self,
+        macro_name: &str,
+        known: &[(&str, &str); N],
+    ) -> syn::Result<[String; N]> {
+        let mut values = known.map(|(_, default)| default.to_string());
+        for (name, value) in &self.options {
+            let Some(index) = known.iter().position(|(known, _)| name == known) else {
+                let message = format!("{macro_name}! has no option `{name}`");
+                return Err(Error::new(name.span(), message));
+            };
+            values[index] = value.value();
+        }
+        Ok(values)
     }
 }
 

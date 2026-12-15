@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rebuild every crate's cache of assembled test programs from scratch,
 # which also removes the programs no test uses any more. Needs the
-# toolchains the macros run: avr-gcc with avr-libc.
+# toolchains the macros run: avr-gcc with avr-libc, and arm-none-eabi-gcc.
 set -euxo pipefail
 cd "$(dirname "$0")/.."
 
