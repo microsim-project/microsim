@@ -72,6 +72,7 @@ pub fn avr_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let toolchain = Toolchain {
             name: "avr_asm",
             gcc: "avr-gcc",
+            also: &[],
             flags: vec![format!("-mmcu={mcu}")],
             prelude: "#define __SFR_OFFSET 0\n#include <avr/io.h>\n",
             link: Link::Gcc,
@@ -115,6 +116,7 @@ pub fn thumb_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let toolchain = Toolchain {
             name: "thumb_asm",
             gcc: "arm-none-eabi-gcc",
+            also: &[],
             flags: vec![
                 format!("-mcpu={cpu}"),
                 "-mthumb".into(),
@@ -145,6 +147,9 @@ const RP2350_MARCH: &str = "rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp
 
 /// RISC-V assembly, assembled by riscv32-none-elf-gcc into an ELF file.
 ///
+/// Where riscv32-none-elf-gcc is not installed, Fedora's
+/// riscv32-linux-gnu-gcc does the same.
+///
 /// Takes the assembly as a string, after an optional `march = "..."` that
 /// names the extensions, those of the RP2350's Hazard3 by default:
 /// `rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp`. The ABI is
@@ -170,6 +175,8 @@ pub fn riscv_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let toolchain = Toolchain {
             name: "riscv_asm",
             gcc: "riscv32-none-elf-gcc",
+            // Fedora's toolchain, which gives the same files.
+            also: &["riscv32-linux-gnu-gcc"],
             flags: vec![
                 format!("-march={march}"),
                 "-mabi=ilp32".into(),
@@ -178,6 +185,8 @@ pub fn riscv_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                 "-Wl,--fatal-warnings".into(),
                 // Without page alignment, which would pad the file to 4 KiB.
                 "-Wl,--nmagic".into(),
+                // Linux toolchains add a build ID, in a segment of its own.
+                "-Wl,--build-id=none".into(),
                 format!("-Wl,-Ttext={RISCV_BASE:#x}"),
                 format!("-Wl,-e,{RISCV_BASE:#x}"),
             ],
@@ -238,6 +247,7 @@ pub fn w65c02_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let toolchain = Toolchain {
             name: "w65c02_asm",
             gcc: "ca65",
+            also: &[],
             flags: vec!["--cpu".into(), "65C02".into()],
             prelude: "",
             link: Link::Ld65 { config: ld65_config(base) },
@@ -359,6 +369,12 @@ struct Toolchain {
     name: &'static str,
     /// The program that assembles: gcc, or ca65 for [`Link::Ld65`].
     gcc: &'static str,
+    /// Other names of a program that does the same as `gcc`, tried in turn
+    /// when it is not installed.
+    ///
+    /// The key names only `gcc`, so the cache does not depend on which one
+    /// ran.
+    also: &'static [&'static str],
     flags: Vec<String>,
     prelude: &'static str,
     link: Link,
@@ -413,6 +429,12 @@ impl Toolchain {
         result
     }
 
+    /// The names of the program that assembles, in the order they are
+    /// tried.
+    fn programs(&self) -> Vec<&'static str> {
+        [self.gcc].into_iter().chain(self.also.iter().copied()).collect()
+    }
+
     fn assemble_in(&self, dir: &Path, source: &str) -> Result<Vec<u8>, String> {
         match &self.link {
             Link::Gcc => self.assemble_with_gcc(dir, source),
@@ -423,7 +445,7 @@ impl Toolchain {
     fn assemble_with_gcc(&self, dir: &Path, source: &str) -> Result<Vec<u8>, String> {
         let text = format!("{}#line 1 \"{}\"\n{source}\n", self.prelude, self.name);
         fs::write(dir.join("prog.S"), text).map_err(|e| e.to_string())?;
-        let gcc = |args: &[&str]| run(dir, self.gcc, &self.flags, args).map(drop);
+        let gcc = |args: &[&str]| run(dir, &self.programs(), &self.flags, args).map(drop);
         gcc(&["-x", "assembler-with-cpp", "-Wa,--fatal-warnings", "-c", "-o", "prog.o", "prog.S"])?;
         gcc(&["-nostartfiles", "-nostdlib", "-o", "prog.elf", "prog.o"])?;
         fs::read(dir.join("prog.elf")).map_err(|e| e.to_string())
@@ -443,27 +465,32 @@ impl Toolchain {
             .map_err(|e| e.to_string())?;
         let warned =
             |stderr: String| if stderr.contains("Warning:") { Err(stderr) } else { Ok(()) };
-        warned(run(dir, self.gcc, &self.flags, &["-o", "prog.o", &file])?)?;
-        warned(run(dir, "ld65", &[], &["-C", "prog.cfg", "-o", "prog.xex", "prog.o"])?)?;
+        warned(run(dir, &self.programs(), &self.flags, &["-o", "prog.o", &file])?)?;
+        warned(run(dir, &["ld65"], &[], &["-C", "prog.cfg", "-o", "prog.xex", "prog.o"])?)?;
         let xex = fs::read(dir.join("prog.xex")).map_err(|e| e.to_string())?;
         atari_to_ihex(&xex).map(String::into_bytes)
     }
 }
 
 /// Run a program of a toolchain in `dir`, and return what it wrote to
-/// stderr. A program that fails gives that as the error.
-fn run(dir: &Path, program: &str, flags: &[String], args: &[&str]) -> Result<String, String> {
-    let output = Command::new(program).args(flags).args(args).current_dir(dir).output().map_err(
-        |e| match e.kind() {
-            ErrorKind::NotFound => format!(
-                "the cache has no entry for this assembly, and {program} is not installed to \
-                     assemble it"
-            ),
-            _ => format!("cannot run {program}: {e}"),
-        },
-    )?;
-    let stderr = String::from_utf8_lossy(&output.stderr).trim_end().to_string();
-    if output.status.success() { Ok(stderr) } else { Err(stderr) }
+/// stderr.
+///
+/// `programs` are the names the program may have, tried in turn until one
+/// is installed. A program that fails gives what it wrote as the error.
+fn run(dir: &Path, programs: &[&str], flags: &[String], args: &[&str]) -> Result<String, String> {
+    for program in programs {
+        let output = match Command::new(program).args(flags).args(args).current_dir(dir).output() {
+            Ok(output) => output,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot run {program}: {e}")),
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr).trim_end().to_string();
+        return if output.status.success() { Ok(stderr) } else { Err(stderr) };
+    }
+    Err(format!(
+        "the cache has no entry for this assembly, and {} is not installed to assemble it",
+        programs.join(" or ")
+    ))
 }
 
 /// What a macro does on a cache miss, from `MICROSIM_ASM`.
@@ -559,6 +586,7 @@ mod tests {
         Toolchain {
             name: "test_asm",
             gcc: "gcc",
+            also: &[],
             flags: vec!["-a".into()],
             prelude: "",
             link: Link::Gcc,
@@ -598,6 +626,14 @@ mod tests {
     fn the_key_tells_where_one_part_ends() {
         let split = |prelude, source| Toolchain { prelude, ..toolchain() }.key(source);
         assert_ne!(split("ab", "c"), split("a", "bc"));
+    }
+
+    /// Every name of the driver gives the same files, so the cache is the
+    /// same whichever one is installed.
+    #[test]
+    fn the_key_does_not_depend_on_the_other_names_of_the_driver() {
+        let also = Toolchain { also: &["other-gcc"], ..toolchain() };
+        assert_eq!(also.key("nop"), toolchain().key("nop"));
     }
 
     #[test]
