@@ -33,8 +33,8 @@ use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use microsim_core::sim::{Time, first};
 use microsim_core::{Fault, Finding};
 
 use crate::gate::Gate;
@@ -177,7 +177,8 @@ fn parts(
         let drive = pins.drive_of(pin, setup, cx.sim.nets());
         if drive != Drive::HighZ {
             pins.driven[pin] = drive;
-            cx.sim.nets_mut().drive(drivers[pin], drive, Time::ZERO);
+            let now = cx.sim.now();
+            cx.sim.nets_mut().drive(drivers[pin], drive, now);
         }
     }
     let regs = Regs {
@@ -449,7 +450,7 @@ mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
     use microsim_core::peripheral::{MemoryMapped, Waits};
-    use microsim_core::sim::{Clock, Effect, Sim};
+    use microsim_core::sim::{Clock, Effect, Sim, Time};
 
     use super::*;
     use crate::stm32c031::device;

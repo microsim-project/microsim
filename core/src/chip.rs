@@ -536,6 +536,12 @@ impl Chip {
         &self.clock
     }
 
+    /// Start the clock at `time`, before anything has counted it.
+    fn start_at(&mut self, time: Time) {
+        assert_eq!(self.clock.changes(), 0, "the clock has not been changed yet");
+        self.clock = Clock::starting(self.clock.hz(), time);
+    }
+
     /// Do something to the peripherals at `cycle`, then poll those it
     /// concerns. What they ask for goes into `cx`, as when the chip is
     /// polled.
@@ -746,9 +752,11 @@ impl<C: Core> Machine<C> {
         Machine { name: name.into(), cpu, mem, chip, idle_period: 1, waiting: None, pins }
     }
 
-    /// Build a chip and add it to a simulation.
+    /// Build a chip and add it to a simulation. It starts at the
+    /// simulation's time: its clock's edge 0 is then.
     pub fn add_to(sim: &mut Sim, config: impl Into<C::Config>) -> Result<Id<Self>, BuildError> {
-        let machine = C::build(sim, config.into())?;
+        let mut machine = C::build(sim, config.into())?;
+        machine.chip.start_at(sim.now());
         Ok(sim.add(machine))
     }
 

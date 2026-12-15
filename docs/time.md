@@ -52,6 +52,8 @@ The `Sim` knows only time. A clock belongs to the chip it drives, which counts
 its edges and turns "at edge n" into a time. When firmware changes the
 frequency, the clock records from which edge, and every wait for a later edge
 moves with it. The chip's peripherals and its core all count its cycles.
+Its edge 0 is when the chip is added to the simulation, which may be after
+the simulation has run.
 
 A clock that several chips share would be a device of its own that drives a
 net.

@@ -1485,6 +1485,39 @@ fn loading_firmware_resets_the_core() {
 
 // ---- chips on a board ----
 
+/// A chip added to a board that has already run starts then: its first
+/// cycle is at the time it is added, and what it drives comes after.
+#[test]
+fn a_chip_added_later_starts_then() {
+    use microsim_core::sim::net::{Drive, Level};
+    use microsim_core::sim::{Sim, Time};
+
+    let mut sim = Sim::new();
+    let wire = sim.nets_mut().add("wire");
+    let other = sim.nets_mut().add_driver(wire);
+    sim.schedule_drive(other, Drive::High, Time::from_us(1));
+    sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
+    sim.run_to(Time::from_us(3)).unwrap();
+
+    let id = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PD5", wire)).unwrap();
+    let elf = avr_asm!(
+        "
+        sbi DDRD, DDD5
+    done:
+        rjmp done
+    "
+    );
+    sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
+    assert_eq!(sim.get(id).cycles(), 0);
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
+    // SBI takes two cycles and its write takes effect at the edge that
+    // ends it: 125 ns at 16 MHz.
+    assert_eq!(
+        sim.nets().history(wire)[2..],
+        [(Time::from_us(2), Level::Floating), (Time::from_ns(3_125), Level::Low)]
+    );
+}
+
 /// Two chips whose pins are on one net of the board, as a board's wiring
 /// connects them: one drives PD5 high, the other reads it on its PC0.
 #[test]

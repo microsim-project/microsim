@@ -263,8 +263,14 @@ impl Segment {
 impl Clock {
     /// A clock whose edge 0 is at time zero.
     pub fn new(hz: u64) -> Clock {
+        Clock::starting(hz, Time::ZERO)
+    }
+
+    /// A clock whose edge 0 is at `time`, such as that of a chip added to
+    /// a simulation that has already run.
+    pub fn starting(hz: u64, time: Time) -> Clock {
         Self::check(hz);
-        Clock { segments: vec![Segment { hz, base_edge: 0, base_time: Time::ZERO }] }
+        Clock { segments: vec![Segment { hz, base_edge: 0, base_time: time }] }
     }
 
     fn check(hz: u64) {
@@ -288,10 +294,11 @@ impl Clock {
         segment.expect("the first segment starts at edge 0").time_of_edge(edge)
     }
 
-    /// The first edge at or after the given time.
+    /// The first edge at or after the given time: edge 0 for a time
+    /// before the clock starts.
     pub fn edge_at_or_after(&self, time: Time) -> u64 {
         let segment = self.segments.iter().rev().find(|segment| segment.base_time <= time);
-        let segment = segment.expect("the first segment starts at time zero");
+        let Some(segment) = segment else { return 0 };
         let ps = u128::from(time.0 - segment.base_time.0);
         let edges = (ps * u128::from(segment.hz)).div_ceil(PS_PER_SECOND);
         segment.base_edge.saturating_add(u64::try_from(edges).unwrap_or(u64::MAX))
@@ -384,6 +391,15 @@ mod tests {
     #[should_panic(expected = "simulation time overflowed")]
     fn a_product_past_the_longest_time_panics() {
         let _ = Time::MAX * 2;
+    }
+
+    #[test]
+    fn a_clock_that_starts_later_counts_its_edges_from_then() {
+        let clock = Clock::starting(16_000_000, Time::from_us(3));
+        assert_eq!(clock.time_of_edge(0), Time::from_us(3));
+        assert_eq!(clock.time_of_edge(2), Time::from_ps(3_125_000));
+        assert_eq!(clock.edge_at_or_after(Time::from_ps(3_062_500)), 1);
+        assert_eq!(clock.edge_at_or_after(Time::ZERO), 0, "before it starts");
     }
 
     #[test]

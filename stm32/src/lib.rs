@@ -921,6 +921,35 @@ TSSOP20 = { pins = {} }
         }
     }
 
+    /// A chip added to a board that has already run puts its reset pulls
+    /// on the board's nets then, not at the start of the run. On the C0,
+    /// PA14 is pulled down from reset: GPIOA_PUPDR resets to 0x2400_0000,
+    /// RM0490 rev 6 section 8.5.4.
+    #[test]
+    fn a_chip_added_later_pulls_its_pins_from_then_on() {
+        use microsim_core::sim::Time;
+        use microsim_core::sim::net::{Drive, Level};
+
+        let mut sim = Sim::new();
+        let wire = sim.add_net("WIRE");
+        let other = sim.add_driver(wire);
+        sim.schedule_drive(other, Drive::High, Time::from_us(1));
+        sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
+        sim.run_to(Time::from_us(3)).unwrap();
+
+        let config = Config::new(stm32c031::device()).pin("PA14", wire);
+        Mcu::add_to(&mut sim, config).unwrap();
+        assert_eq!(
+            sim.nets().history(wire),
+            [
+                (Time::ZERO, Level::Floating),
+                (Time::from_us(1), Level::High),
+                (Time::from_us(2), Level::Floating),
+                (Time::from_us(3), Level::Low),
+            ]
+        );
+    }
+
     /// DS13867 rev 4 table 12: no package has PC0, so no board can wire it.
     #[test]
     fn a_board_cannot_wire_a_pin_the_package_lacks() {
