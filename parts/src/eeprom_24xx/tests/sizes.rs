@@ -162,7 +162,7 @@ fn every_size_has_the_same_timing_at_2_5_v_and_above() {
                 bus_free: ns(1300),
             },
         },
-        wp_setup: ns(600),
+        wp_setup: Some(ns(600)),
         write_cycle: Time::from_ms(5),
     };
     assert_eq!(Timing::VCC_2V5, expected);

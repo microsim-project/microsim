@@ -30,6 +30,7 @@ struct Bench {
 }
 
 mod sizes;
+mod small;
 
 const PAGE: usize = Size::Kbit256.page();
 
