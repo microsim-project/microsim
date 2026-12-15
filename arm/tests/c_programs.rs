@@ -54,22 +54,22 @@ fn run_arith(name: &str) -> u64 {
 }
 
 #[test]
-fn arith_unoptimised() {
+fn the_unoptimised_arithmetic_program_computes_what_the_host_does() {
     run_arith("arith-O0.elf");
 }
 
 #[test]
-fn arith_optimised_for_size() {
+fn the_arithmetic_program_optimised_for_size_computes_what_the_host_does() {
     run_arith("arith-Os.elf");
 }
 
 #[test]
-fn arith_optimised_for_speed() {
+fn the_arithmetic_program_optimised_for_speed_computes_what_the_host_does() {
     run_arith("arith-O2.elf");
 }
 
 #[test]
-fn directed_instruction_test_runs_to_the_end() {
+fn the_directed_instruction_test_runs_to_the_end() {
     let elf =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/instr.elf")).unwrap();
     let mut machine = Machine::new();
@@ -78,9 +78,12 @@ fn directed_instruction_test_runs_to_the_end() {
     assert_eq!(machine.run(10_000).unwrap(), Stop::Halted);
 }
 
-/// SVC, SysTick waking WFI ten times, and PendSV pended in the third
-/// SysTick handler: PendSV is less urgent, so it runs right after that
-/// handler returns, before the fourth tick.
+/// SVC runs its handler, SysTick wakes WFI ten times, and PendSV pended in the
+/// third SysTick handler runs right after that handler returns, before the
+/// fourth tick.
+///
+/// PendSV is less urgent, so it waits for the SysTick handler. DDI 0419E
+/// sections B1.5.4 and B1.5.12.
 #[test]
 fn exceptions_run_their_handlers() {
     use microsim_arm::Config;

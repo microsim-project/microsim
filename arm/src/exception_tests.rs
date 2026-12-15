@@ -62,10 +62,11 @@ fn frame(m: &Machine, addr: u32) -> [u32; 8] {
     std::array::from_fn(|i| word(m, addr + 4 * i as u32))
 }
 
-/// B1.5.6 "Exception entry behavior" and B1.5.8 "Exception return
-/// behavior": SVC stacks r0-r3, r12, LR, the return address and xPSR, runs
-/// the handler in Handler mode with EXC_RETURN in LR, and BX LR restores
-/// everything.
+/// SVC stacks r0-r3, r12, LR, the return address and xPSR, runs the handler in
+/// Handler mode with EXC_RETURN in LR, and BX LR restores everything.
+///
+/// DDI 0419E sections B1.5.6, "Exception entry behavior", and B1.5.8,
+/// "Exception return behavior".
 #[test]
 fn svc_stacks_the_registers_and_returns() {
     let elf = thumb_asm!(
@@ -109,8 +110,10 @@ fn svc_stacks_the_registers_and_returns() {
     assert_eq!(m.cpu.r[1], 2);
 }
 
-/// B1.5.7 "Stack alignment on exception entry": the frame is 8-byte
-/// aligned, and bit [9] of the stacked xPSR records the padding word.
+/// The frame is 8-byte aligned, and bit [9] of the stacked xPSR records the
+/// padding word, which the return takes off again.
+///
+/// DDI 0419E section B1.5.7, "Stack alignment on exception entry".
 #[test]
 fn the_frame_is_8_byte_aligned_and_return_undoes_the_padding() {
     let mut m = machine(thumb_asm!(
@@ -136,9 +139,11 @@ fn the_frame_is_8_byte_aligned_and_return_undoes_the_padding() {
     assert_eq!(m.cpu.sp(), TOP - 4);
 }
 
-/// B1.5.6: with CONTROL.SPSEL set, Thread mode's frame goes on the process
-/// stack and EXC_RETURN says so; the handler runs on the main stack with
-/// SPSEL clear, and the return restores it.
+/// With CONTROL.SPSEL set, Thread mode's frame goes on the process stack and
+/// EXC_RETURN says so.
+///
+/// The handler runs on the main stack with SPSEL clear, and the return restores
+/// it. DDI 0419E section B1.5.6.
 #[test]
 fn thread_mode_on_the_process_stack_stacks_there() {
     let psp = RAM_BASE + 0x800;
@@ -175,10 +180,11 @@ fn thread_mode_on_the_process_stack_stacks_there() {
     assert_eq!((m.cpu.control(), m.cpu.sp()), (2, psp));
 }
 
-/// B1.5.4 "Exception priorities and preemption": PendSV set inside the SVC
-/// handler, at the same priority, waits. B1.5.12 "Exceptions on exception
-/// return, and tail-chaining exceptions": when the SVC handler returns, the
-/// core goes straight to PendSV with the same frame.
+/// PendSV set inside the SVC handler, at the same priority, waits, and the
+/// core goes straight to it from the SVC handler's return, with the same frame.
+///
+/// DDI 0419E sections B1.5.4, "Exception priorities and preemption", and
+/// B1.5.12, "Exceptions on exception return, and tail-chaining exceptions".
 #[test]
 fn a_waiting_exception_is_tail_chained() {
     let elf = thumb_asm!(
@@ -220,9 +226,11 @@ fn a_waiting_exception_is_tail_chained() {
     assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.r[4]), (0, label(elf, "after_svc"), 5));
 }
 
-/// B3.4.1 "NVIC operation": an interrupt is taken only when enabled; a
-/// level-sensitive interrupt "still asserted on return from the ISR"
-/// becomes pending again.
+/// An interrupt is taken only when enabled, and one whose line is still high
+/// when its handler returns is taken again.
+///
+/// DDI 0419E section B3.4.1, "NVIC operation": a level-sensitive interrupt
+/// "still asserted on return from the ISR" becomes pending again.
 #[test]
 fn interrupt_lines_are_level_sensitive() {
     let elf = thumb_asm!(
@@ -265,8 +273,11 @@ fn interrupt_lines_are_level_sensitive() {
     assert!(!m.cpu.scs.is_pending(IRQ0));
 }
 
-/// B1.5.4: "only an exception with a higher priority can preempt" an active
-/// one. Ties between pending exceptions go to the lowest exception number.
+/// Only a more urgent interrupt preempts an active one, and ties between
+/// pending ones go to the lowest exception number.
+///
+/// DDI 0419E section B1.5.4: "only an exception with a higher priority can
+/// preempt" an active one.
 #[test]
 fn only_more_urgent_interrupts_preempt() {
     let elf = thumb_asm!(
@@ -309,9 +320,10 @@ fn only_more_urgent_interrupts_preempt() {
     assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.lr), (IRQ0 + 2, label(elf, "irq2"), 0xFFFF_FFF1));
 }
 
-/// B1.5.19 "Wait For Interrupt": a pending interrupt wakes WFI even with
-/// PRIMASK set; the core carries on after WFI without taking it, and takes
-/// it once PRIMASK is cleared.
+/// A pending interrupt wakes WFI even with PRIMASK set, and the core carries
+/// on after WFI without taking it until PRIMASK is cleared.
+///
+/// DDI 0419E section B1.5.19, "Wait For Interrupt".
 #[test]
 fn wfi_wakes_on_an_interrupt_masked_by_primask() {
     let elf = thumb_asm!(
@@ -349,9 +361,11 @@ fn wfi_wakes_on_an_interrupt_masked_by_primask() {
     assert_eq!(word(&m, TOP - 0x20 + 0x18), label(elf, "after_cpsie"));
 }
 
-/// B1.5.18 "Wait For Event and Send Event" and B3.2.7 "System Control
-/// Register, SCR": with SEVONPEND, an interrupt becoming pending wakes WFE
-/// even while disabled, and is not taken.
+/// With SEVONPEND, an interrupt becoming pending wakes WFE even while it is
+/// disabled, and is not taken.
+///
+/// DDI 0419E sections B1.5.18, "Wait For Event and Send Event", and B3.2.7,
+/// "System Control Register, SCR".
 #[test]
 fn sevonpend_wakes_wfe_on_a_disabled_interrupt() {
     for sevonpend in [false, true] {
@@ -379,8 +393,10 @@ fn sevonpend_wakes_wfe_on_a_disabled_interrupt() {
     }
 }
 
-/// B3.2.7 "System Control Register, SCR" and B1.5.17 "Power management":
-/// with SLEEPONEXIT, returning to Thread mode puts the core to sleep.
+/// With SLEEPONEXIT, returning to Thread mode puts the core to sleep.
+///
+/// DDI 0419E sections B3.2.7, "System Control Register, SCR", and B1.5.17,
+/// "Power management".
 #[test]
 fn sleep_on_exit_sleeps_after_the_handler() {
     let elf = thumb_asm!(
@@ -409,11 +425,13 @@ fn sleep_on_exit_sleeps_after_the_handler() {
     assert_eq!(step(&mut m), 0);
 }
 
-/// B3.2.7 "System Control Register, SCR" and B1.5.17 "Power management":
-/// SLEEPDEEP selects deep sleep for WFI, WFE and sleep-on-exit, and the
-/// chip decides what that is. On the STM32C0 it is Stop or Standby mode
-/// (RM0490 rev 6 section 5.3.2, table 28), which is not modelled, so each
-/// way into it is a fault.
+/// Each way into deep sleep is a fault, as the chips' deep sleep modes are not
+/// modelled.
+///
+/// DDI 0419E sections B3.2.7, "System Control Register, SCR", and B1.5.17,
+/// "Power management": SLEEPDEEP selects deep sleep for WFI, WFE and
+/// sleep-on-exit, and the chip decides what that is. On the STM32C0 it is Stop
+/// or Standby mode (RM0490 rev 6 section 5.3.2, table 28).
 #[test]
 fn deep_sleep_is_not_modelled() {
     let wfi = thumb_asm!(
@@ -470,8 +488,10 @@ fn deep_sleep_is_not_modelled() {
     }
 }
 
-/// B1.5.4, "Priority escalation": SVC that cannot preempt (here because
-/// PRIMASK is set) escalates to HardFault.
+/// SVC that cannot preempt, here because PRIMASK is set, escalates to
+/// HardFault.
+///
+/// DDI 0419E section B1.5.4, "Priority escalation".
 #[test]
 fn svc_with_primask_set_escalates_to_hard_fault() {
     let mut m = machine(thumb_asm!(
@@ -494,8 +514,10 @@ fn svc_with_primask_set_escalates_to_hard_fault() {
     assert_eq!(m.cpu.ipsr, HARD_FAULT);
 }
 
-/// B1.5.15 "Unrecoverable exception cases": a fault in the HardFault
-/// handler has nowhere to go, and the core enters Lockup.
+/// A fault in the HardFault handler has nowhere to go, and the core enters
+/// Lockup.
+///
+/// DDI 0419E section B1.5.15, "Unrecoverable exception cases".
 #[test]
 fn a_fault_in_the_hard_fault_handler_locks_up() {
     let elf = thumb_asm!(
@@ -524,8 +546,11 @@ fn a_fault_in_the_hard_fault_handler_locks_up() {
     assert_eq!(m.step(), Err(Fault::Lockup { pc, why: "an undefined instruction" }));
 }
 
-/// A3.2.1 "Alignment behavior": a "non word-aligned LDR" always faults,
-/// and the HardFault stacks the faulting instruction's address.
+/// An unaligned LDR runs the HardFault handler, which finds the faulting
+/// instruction's address stacked.
+///
+/// DDI 0419E section A3.2.1, "Alignment behavior": "Non word-aligned LDR and
+/// STR" always generate an alignment fault.
 #[test]
 fn an_unaligned_access_runs_the_hard_fault_handler() {
     let elf = thumb_asm!(
@@ -551,9 +576,10 @@ fn an_unaligned_access_runs_the_hard_fault_handler() {
     assert_eq!(word(&m, TOP - 0x20 + 0x18), label(elf, "load"));
 }
 
-/// B1.5.3 "The vector table" and A3.2.1: a vector without bit [0] leaves
-/// EPSR.T clear, so the handler's first instruction raises a HardFault,
-/// which stacks the handler address.
+/// A vector without bit [0] leaves EPSR.T clear, so the handler's first
+/// instruction raises a HardFault, which stacks the handler's address.
+///
+/// DDI 0419E sections B1.5.3, "The vector table", and A3.2.1.
 #[test]
 fn a_vector_without_the_thumb_bit_faults_in_the_handler() {
     // svc is not a .thumb_func, so its vector lacks bit 0.
@@ -584,8 +610,9 @@ fn a_vector_without_the_thumb_bit_faults_in_the_handler() {
     assert_eq!(word(&m, TOP - 0x40 + 0x18), svc);
 }
 
-/// B3.2.5 "Vector Table Offset Register, VTOR": the vector table can move
-/// to RAM.
+/// VTOR moves the vector table, here to RAM.
+///
+/// DDI 0419E section B3.2.5, "Vector Table Offset Register, VTOR".
 #[test]
 fn vtor_moves_the_vector_table() {
     let elf = thumb_asm!(
@@ -615,8 +642,10 @@ fn vtor_moves_the_vector_table() {
     assert_eq!(m.cpu.pc, label(elf, "moved"));
 }
 
-/// B3.1.1 "General rules for PPB register accesses": "Unprivileged
-/// accesses to the PPB generate a HardFault error".
+/// Unprivileged accesses to the SCS raise a HardFault.
+///
+/// DDI 0419E section B3.1.1, "General rules for PPB register accesses":
+/// "Unprivileged accesses to the PPB generate a HardFault error".
 #[test]
 fn unprivileged_access_to_the_scs_raises_a_hard_fault() {
     let mut m = machine(thumb_asm!(
@@ -639,8 +668,10 @@ fn unprivileged_access_to_the_scs_raises_a_hard_fault() {
     assert_eq!(m.cpu.ipsr, HARD_FAULT);
 }
 
-/// B3.1.1: the PPB "only supports aligned word accesses. Byte and halfword
-/// access is UNPREDICTABLE."
+/// Byte accesses to the SCS stop the run.
+///
+/// DDI 0419E section B3.1.1: the PPB "only supports aligned word accesses. Byte
+/// and halfword access is UNPREDICTABLE."
 #[test]
 fn byte_accesses_to_the_scs_are_refused() {
     let mut m = machine(thumb_asm!(
@@ -656,8 +687,10 @@ fn byte_accesses_to_the_scs_are_refused() {
     assert!(matches!(m.step(), Err(Fault::Unpredictable { .. })));
 }
 
-/// B1.5.8 "Exception return behavior": EXC_RETURN values other than the
-/// three in Table B1-5 are UNPREDICTABLE.
+/// An EXC_RETURN other than the three the architecture defines stops the run.
+///
+/// DDI 0419E section B1.5.8, "Exception return behavior": the values not in
+/// table B1-5 are UNPREDICTABLE.
 #[test]
 fn an_invalid_exc_return_is_refused() {
     let mut m = machine(thumb_asm!(
@@ -679,10 +712,11 @@ fn an_invalid_exc_return_is_refused() {
     assert!(matches!(m.step(), Err(Fault::Unpredictable { .. })));
 }
 
-/// B3.3.1 "SysTick operation" and B3.3.3 "SysTick Control and Status
-/// Register, SYST_CSR": with the reload at 99, the counter
-/// reaches zero every 100 cycles, and the exception is taken at the next
-/// instruction boundary. Reading CSR reports COUNTFLAG once.
+/// With the reload at 99, SysTick reaches zero every 100 cycles, and its
+/// exception is taken at the next instruction boundary.
+///
+/// Reading CSR reports COUNTFLAG once. DDI 0419E sections B3.3.1, "SysTick
+/// operation", and B3.3.3, "SysTick Control and Status Register, SYST_CSR".
 #[test]
 fn systick_interrupts_every_reload_plus_one_cycles() {
     let mut m = machine(thumb_asm!(

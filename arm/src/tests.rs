@@ -64,6 +64,11 @@ fn fault(code: &[u16], setup: impl FnOnce(&mut Machine)) -> Fault {
     }
 }
 
+/// Reset takes the main stack pointer from word 0 of the vector table and the
+/// entry point from word 1.
+///
+/// DDI 0419E section B1.5.5, TakeReset(): SP_main is read from the vector table
+/// at VTOR, which reset sets to 0, and the current stack is Main.
 #[test]
 fn reset_takes_the_stack_pointer_and_entry_from_the_vector_table() {
     let machine = machine(&[]);
@@ -72,6 +77,9 @@ fn reset_takes_the_stack_pointer_and_entry_from_the_vector_table() {
     assert_eq!(machine.cpu.pc, CODE);
 }
 
+/// Data processing, ADR, ADD SP, NOP and CPS take one cycle each.
+///
+/// DDI 0484C table 3-1.
 #[test]
 fn data_processing_takes_one_cycle() {
     let code = code(thumb_asm!(
@@ -95,6 +103,9 @@ fn data_processing_takes_one_cycle() {
     assert_eq!(cycles(&code, |_| {}), [1; 14]);
 }
 
+/// MULS takes one cycle, or 32 with the small multiplier.
+///
+/// DDI 0484C table 3-1: "1 or 32", which "Depends on multiplier implementation".
 #[test]
 fn multiply_takes_the_configured_cycles() {
     let muls = code(thumb_asm!("muls r0, r1, r0"));
@@ -107,6 +118,10 @@ fn multiply_takes_the_configured_cycles() {
     assert_eq!(slow.cycles(), 32);
 }
 
+/// Loads and stores take two cycles.
+///
+/// DDI 0484C table 3-1: "2 if to AHB interface or SCS, 1 if to single-cycle I/O
+/// port". The model has no single-cycle I/O port.
 #[test]
 fn loads_and_stores_take_two_cycles() {
     let code = code(thumb_asm!(
@@ -129,6 +144,9 @@ fn loads_and_stores_take_two_cycles() {
     assert_eq!(cycles(&code, setup), [2; 8]);
 }
 
+/// LDM, STM, PUSH and POP take one cycle plus one per register.
+///
+/// DDI 0484C table 3-1: 1+N, where N counts LR in PUSH.
 #[test]
 fn multiple_transfers_take_one_cycle_plus_one_per_register() {
     let code = code(thumb_asm!(
@@ -144,6 +162,10 @@ fn multiple_transfers_take_one_cycle_plus_one_per_register() {
     assert_eq!(cycles(&code, setup), [5, 4, 2, 3, 4]);
 }
 
+/// Taken branches and BX take two cycles, BL three, and a branch not taken one.
+///
+/// DDI 0484C table 3-1. DDI 0419E section A6.7.13: BL sets LR to the next
+/// instruction's address with bit 0 set.
 #[test]
 fn branches_take_two_cycles_and_three_for_calls() {
     let code = code(thumb_asm!(
@@ -170,6 +192,10 @@ fn branches_take_two_cycles_and_three_for_calls() {
     assert_eq!(m.cpu.lr, (CODE + 10) | 1);
 }
 
+/// MOV PC takes two cycles, and POP into PC four plus one per other register.
+///
+/// DDI 0484C table 3-1: MOV PC, Rm takes 2, and POP {<loreglist>, PC} 3+N with
+/// PC counted in N.
 #[test]
 fn writing_pc_takes_two_cycles_and_pop_into_pc_four_plus_registers() {
     let mut m = machine(&code(thumb_asm!(
@@ -191,6 +217,9 @@ fn writing_pc_takes_two_cycles_and_pop_into_pc_four_plus_registers() {
     assert_eq!((m.cycles() - before, m.cpu.pc), (4, CODE + 8));
 }
 
+/// MRS, MSR and the barriers take three cycles.
+///
+/// DDI 0484C table 3-1.
 #[test]
 fn system_instructions_take_three_cycles() {
     let code = code(thumb_asm!(
@@ -205,6 +234,10 @@ fn system_instructions_take_three_cycles() {
     assert_eq!(cycles(&code, |_| {}), [3; 5]);
 }
 
+/// WFI sleeps, and WFE sleeps unless SEV has left an event to consume.
+///
+/// DDI 0419E sections B1.5.18 and B1.5.19. DDI 0484C table 3-1: both take two
+/// cycles, which "Excludes time spent waiting for an interrupt or event".
 #[test]
 fn wfi_sleeps_and_wfe_sleeps_unless_an_event_is_pending() {
     let mut m = machine(&code(thumb_asm!("wfi")));
@@ -242,6 +275,9 @@ fn the_bare_machine_reports_sleep() {
     assert_eq!(m.run(10).unwrap(), crate::bare::Stop::Asleep);
 }
 
+/// A shift by a register shifts by its bottom byte.
+///
+/// DDI 0419E section A6.7.36: shift_n = UInt(R[m]<7:0>).
 #[test]
 fn shifts_by_registers_use_the_bottom_byte() {
     // r1 = 0x101: a shift by 1, not by 257.
@@ -253,6 +289,10 @@ fn shifts_by_registers_use_the_bottom_byte() {
     assert!(m.cpu.flag(flag::C));
 }
 
+/// A write to SP clears its bottom two bits.
+///
+/// DDI 0419E section B1.4.7: the assignment form of R[] writes SP as
+/// value<31:2>:'00'.
 #[test]
 fn writes_to_sp_keep_it_word_aligned() {
     let mut m = machine(&code(thumb_asm!("mov sp, r0")));
@@ -261,6 +301,11 @@ fn writes_to_sp_keep_it_word_aligned() {
     assert_eq!(m.cpu.sp(), RAM_BASE + 0x100);
 }
 
+/// Setting CONTROL.SPSEL in Thread mode makes the process stack the current
+/// one.
+///
+/// DDI 0419E section B1.4.4: SPSEL = 1 "In Thread mode, use SP_process as the
+/// current stack".
 #[test]
 fn thread_mode_can_switch_to_the_process_stack() {
     let mut m = machine(&code(thumb_asm!(
@@ -279,6 +324,13 @@ fn thread_mode_can_switch_to_the_process_stack() {
     assert_eq!(m.cpu.control(), 2);
 }
 
+/// Unprivileged Thread mode cannot write CONTROL, PRIMASK or the stack
+/// pointers, by MSR or CPS.
+///
+/// DDI 0419E section B4.2.3: "the processor ignores writes from unprivileged
+/// Thread mode to any stack pointer, the EPSR, the IPSR, the masks, or
+/// CONTROL". Section B4.2.1: "Any unprivileged code attempt to write the masks
+/// is ignored."
 #[test]
 fn unprivileged_code_cannot_change_privileged_state() {
     let mut m = machine(&code(thumb_asm!(
@@ -300,6 +352,11 @@ fn unprivileged_code_cannot_change_privileged_state() {
     assert_eq!(m.cpu.msp(), STACK_TOP);
 }
 
+/// MSR to the APSR writes only N, Z, C and V.
+///
+/// DDI 0419E section B1.4.2, figure B1-1, gives the APSR only those four, and
+/// section B1.4.5 makes reserved bits RAZ/WI. The pseudocode in section B4.2.3
+/// writes APSR<31:27>, as on ARMv7-M, where bit 27 is Q.
 #[test]
 fn msr_writes_only_the_condition_flags() {
     let mut m = machine(&code(thumb_asm!("msr apsr, r0")));
@@ -308,6 +365,11 @@ fn msr_writes_only_the_condition_flags() {
     assert_eq!(m.cpu.apsr, 0xF000_0000);
 }
 
+/// Word and halfword accesses that are not naturally aligned raise a HardFault,
+/// and byte accesses are fine.
+///
+/// DDI 0419E section A3.2.1: "Non word-aligned LDR and STR" and "Non
+/// halfword-aligned LDR{S}H and STRH" always generate an alignment fault.
 #[test]
 fn unaligned_accesses_fault() {
     let setup = |m: &mut Machine| m.cpu.r[1] = RAM_BASE + 1;
@@ -329,6 +391,12 @@ fn unaligned_accesses_fault() {
     m.step().unwrap();
 }
 
+/// BX to an address without bit 0 set faults at the target, and MOV PC ignores
+/// bit 0.
+///
+/// DDI 0419E section A2.3.1: BXWritePC() sets EPSR.T from bit 0, "if EPSR.T ==
+/// 0, a HardFault is taken on the next instruction". ALUWritePC() is
+/// BranchWritePC(), which clears bit 0.
 #[test]
 fn branching_without_the_thumb_bit_faults() {
     let setup = |m: &mut Machine| m.cpu.r[0] = CODE + 4;
@@ -360,6 +428,11 @@ fn branching_without_the_thumb_bit_faults() {
     assert_eq!(m.cpu.pc, CODE + 4);
 }
 
+/// BKPT without a debugger and UDF raise a HardFault.
+///
+/// DDI 0419E section A6.7.12: BKPT "causes a HardFault exception or a debug
+/// halt". Section A6.7.72: UDF "generates an Undefined Instruction exception",
+/// which section B1.5.14 reports as a HardFault.
 #[test]
 fn bkpt_and_udf_raise_a_hard_fault() {
     assert_eq!(
@@ -372,6 +445,10 @@ fn bkpt_and_udf_raise_a_hard_fault() {
     );
 }
 
+/// CBZ, IT and the 32-bit Thumb-2 instructions are undefined.
+///
+/// DDI 0419E section A5.1.1: "Unless otherwise specified, Thumb instructions
+/// present in other architecture variants are UNDEFINED in ARMv6-M."
 #[test]
 fn undefined_encodings_are_invalid() {
     // CBZ, IT and a 32-bit Thumb-2 instruction do not exist on ARMv6-M.
@@ -384,6 +461,10 @@ fn undefined_encodings_are_invalid() {
     }
 }
 
+/// UNPREDICTABLE encodings stop the run instead of guessing.
+///
+/// DDI 0419E section A5.1.1, and each instruction's description in section A6.7
+/// or B4.2.
 #[test]
 fn unpredictable_encodings_are_refused() {
     let unsupported = |code: &[u16]| {
@@ -400,11 +481,20 @@ fn unpredictable_encodings_are_refused() {
     assert!(unsupported(&[0xF3EF, 0x8004]), "MRS from an unknown register");
 }
 
+/// Unallocated hints stop the run.
+///
+/// DDI 0419E section A5.2.5: they "execute as NOPs, but software must not use
+/// them".
 #[test]
 fn unallocated_hints_are_refused() {
     assert!(matches!(fault(&[0xBF50], |_| {}), Fault::Unsupported { .. }));
 }
 
+/// STM with write-back stores its base register's original value when it is
+/// the lowest in the list.
+///
+/// DDI 0419E section A6.7.58: only a base register that is "not the
+/// lowest-numbered register in the list" stores an UNKNOWN value.
 #[test]
 fn stm_may_store_its_base_register_as_the_lowest() {
     // Stores the original r0.

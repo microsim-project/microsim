@@ -158,25 +158,25 @@ fn flash_image(name: &str) -> Vec<u8> {
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
-fn directed_instruction_forms() {
+fn every_instruction_form_runs_as_on_unicorn() {
     assert!(compare("instr", &flash_image("instr.elf")) > 300);
 }
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
-fn arith_unoptimised() {
+fn the_unoptimised_arithmetic_program_runs_as_on_unicorn() {
     assert!(compare("arith-O0", &flash_image("arith-O0.elf")) > 1_000_000);
 }
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
-fn arith_optimised_for_size() {
+fn the_arithmetic_program_optimised_for_size_runs_as_on_unicorn() {
     assert!(compare("arith-Os", &flash_image("arith-Os.elf")) > 500_000);
 }
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
-fn arith_optimised_for_speed() {
+fn the_arithmetic_program_optimised_for_speed_runs_as_on_unicorn() {
     assert!(compare("arith-O2", &flash_image("arith-O2.elf")) > 1_000_000);
 }
 
@@ -408,7 +408,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
-fn random_instruction_streams() {
+fn random_instruction_streams_run_as_on_unicorn() {
     let mut total = 0;
     for seed in 1..=40u64 {
         let image = random_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
