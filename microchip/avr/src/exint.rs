@@ -35,11 +35,15 @@
 //! is not.
 // TODO: confirm the timing and the records on hardware.
 
+use std::iter;
+
 use super::Fault;
 use crate::gpio::sample_time;
 use crate::layout::Layout;
 use microsim_core::Finding;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
 
 // Data-space addresses on the ATmega328P.
@@ -122,8 +126,6 @@ pub struct Exint {
     /// The nets of the pins, each once: INT0 and INT1 are also PCINT18
     /// and PCINT19.
     nets: Vec<NetId>,
-    /// The nets that are watched: asking again does nothing.
-    watching: Vec<NetId>,
     /// Kept between uses to avoid allocating.
     edges: Vec<u64>,
     eicra: u8,
@@ -180,7 +182,6 @@ impl Exint {
         Exint {
             pins,
             nets,
-            watching: Vec::new(),
             edges: Vec::new(),
             eicra: 0,
             eicra_before: 0,
@@ -464,7 +465,50 @@ impl Exint {
     }
 }
 
-impl MemoryMapped for Exint {
+/// The external interrupts with their registers and vectors where a device
+/// has them.
+pub fn placed(pins: Pins, layout: Layout, vectors: Vectors) -> Async<Exint> {
+    Async::new(Exint::placed(pins, layout, vectors), behaviour)
+}
+
+/// Catch up, and again whenever an interrupt request can change: when a
+/// flag on its way is raised, when the synchroniser has a change still to
+/// take in, after a write, and when a pin whose interrupt is enabled
+/// changes.
+///
+/// The logic itself is in [`Exint::catch_up`], which the registers also run
+/// before each access, as an access comes before this runs. So the other
+/// pins need no wait: they set flags too, but those only show when a
+/// register is read. Waiting for every pin was 11% of the Game of Life
+/// benchmark's instructions.
+async fn behaviour(cx: Cx<Exint>) {
+    loop {
+        // The pins that matter change only with a write, and a pin change
+        // is followed by the edges that raise its flags. So the waits stay
+        // in place until a write, and only one that is over is replaced,
+        // which saves 3% of the Game of Life benchmark's instructions
+        // over waiting for everything anew each time.
+        let enabled = cx.regs(|exint| exint.enabled().collect::<Vec<_>>());
+        let mut written = cx.written();
+        let mut pins: Vec<_> = enabled.iter().map(|&net| cx.changed(net)).collect();
+        loop {
+            let wake = cx.access(|exint, bus| {
+                let cycle = bus.cycle.max(exint.done);
+                exint.catch_up(cycle, bus);
+                exint.next_wake(cycle, bus)
+            });
+            let mut edge = wake.map(|cycle| cx.until(cycle));
+            let waits = iter::once(&mut written).chain(&mut pins).chain(&mut edge);
+            match first(waits).await.0 {
+                0 => break,
+                pin if pin <= enabled.len() => pins[pin - 1] = cx.changed(enabled[pin - 1]),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Registers for Exint {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(Exint::read(self, addr as u16, cx)))
@@ -480,39 +524,15 @@ impl MemoryMapped for Exint {
         Exint::write_bit(self, addr as u16, bit, value, cx);
         Ok(())
     }
-}
-
-/// The logic runs edge by edge, but only the edges where a pin changes need
-/// running, so it catches up whenever it is looked at, as Timer0 does.
-/// It watches the pins whose interrupt is enabled, and asks to be polled
-/// when a flag on its way is raised or the synchroniser has a change still
-/// to take in.
-impl Peripheral for Exint {
-    fn poll(&mut self, cx: &mut BusCx) {
-        let cycle = cx.cycle.max(self.done);
-        self.catch_up(cycle, cx);
-        // The other pins set flags too, but those only show when a register
-        // is read, and that catches up first. Watching them all was 11% of
-        // the Game of Life benchmark's instructions.
-        let mut watching = std::mem::take(&mut self.watching);
-        for net in self.enabled() {
-            if !watching.contains(&net) {
-                watching.push(net);
-                cx.watch(net);
-            }
-        }
-        self.watching = watching;
-        if let Some(wake) = self.next_wake(cycle, cx) {
-            cx.wake_at(wake);
-        }
-    }
 
     fn interrupts(&self, cycle: u64) -> u32 {
         Exint::interrupts(self, cycle)
     }
 
-    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> bool {
+        let before = (self.records, self.pcifr);
         Exint::acknowledge(self, vector, cx);
+        (self.records, self.pcifr) != before
     }
 }
 

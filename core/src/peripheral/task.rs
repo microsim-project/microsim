@@ -165,6 +165,13 @@ impl<R> Cx<R> {
         self.with_shared(|shared| access(&mut shared.regs))
     }
 
+    /// Use the registers with what a register access gets, for what the
+    /// function shares with the accesses, such as catching up to the cycle
+    /// being processed. Do not use this `Cx` inside the closure.
+    pub fn access<T>(&self, access: impl for<'b> FnOnce(&mut R, &mut BusCx<'b>) -> T) -> T {
+        self.with_shared(|shared| self.with_bus(|bus| access(&mut shared.regs, bus)))
+    }
+
     /// The cycle of the chip's clock being processed.
     pub fn now(&self) -> u64 {
         self.with_bus(|bus| bus.cycle)
@@ -610,6 +617,18 @@ mod tests {
         peripheral.poll(&mut BusCx::new(0, &nets, &clock, &mut effects));
         assert_eq!(peripheral.regs(|regs| *regs), 1);
         assert_eq!(effects, [Effect::Drive { driver: out, drive: Drive::High, time: Time::ZERO }]);
+    }
+
+    /// What a register access does with the registers and its `BusCx`,
+    /// the function can do too.
+    #[test]
+    fn the_function_can_use_the_registers_as_an_access_does() {
+        let mut peripheral = Async::new(0u8, |cx: Cx<u8>| async move {
+            cx.access(|regs, bus| *regs = bus.cycle as u8);
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        peripheral.poll(&mut BusCx::new(7, &nets, &clock, &mut effects));
+        assert_eq!(peripheral.regs(|regs| *regs), 7);
     }
 
     /// Using the registers inside a use of them would borrow them mutably

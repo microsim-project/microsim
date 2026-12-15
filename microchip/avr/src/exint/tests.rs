@@ -7,6 +7,7 @@ use super::*;
 use crate::asm::Asm;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{self, step_to};
+use microsim_core::peripheral::{MemoryMapped, Peripheral};
 use microsim_core::sim::Clock;
 use microsim_core::sim::net::{Drive, DriverId, Nets};
 use microsim_core::{Fault, FindingKind};
@@ -355,17 +356,18 @@ fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     let mut pcint = [[None; 8]; GROUPS];
     (pcint[0][0], pcint[0][1]) = (Some(pb0), Some(pb1));
     (pcint[2][2], pcint[2][3]) = (Some(pd2), Some(pd3));
-    let mut exint = Exint::new(Pins { int: [pd2, pd3], pcint });
+    let pins = Pins { int: [pd2, pd3], pcint };
+    let mut exint = placed(pins, Layout::as_on_the_atmega328p(), Vectors::default());
     let clock = Clock::new(16_000_000);
     let mut effects = Vec::new();
     let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
-    let mut watched = |exint: &mut Exint, addr: u16, value: u8| {
-        exint.write(addr, value, &mut cx);
-        Peripheral::poll(exint, &mut cx);
+    let mut watched = |addr: u16, value: u8| {
+        exint.write(u32::from(addr), Size::Byte, u32::from(value), &mut cx).unwrap();
+        exint.poll(&mut cx);
         cx.take_requests().1
     };
-    assert_eq!(watched(&mut exint, PCMSK0, 0x02), [], "PCICR does not enable the group");
-    assert_eq!(watched(&mut exint, PCICR, 0x01), [pb1]);
-    assert_eq!(watched(&mut exint, EIMSK, 0x02), [pd3]);
-    assert_eq!(watched(&mut exint, PCMSK0, 0x03), [pb0], "the others are watched already");
+    assert_eq!(watched(PCMSK0, 0x02), [], "PCICR does not enable the group");
+    assert_eq!(watched(PCICR, 0x01), [pb1]);
+    assert_eq!(watched(EIMSK, 0x02), [pd3, pb1]);
+    assert_eq!(watched(PCMSK0, 0x01), [pd3, pb0], "PB1 is no longer watched");
 }

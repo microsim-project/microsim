@@ -18,7 +18,7 @@ use std::sync::Arc;
 use super::cpu::{self, Cpu, Snapshot, flag};
 use super::device::{Device, Model, Pin};
 use super::eeprom::{self, Eeprom};
-use super::exint::{self, Exint};
+use super::exint;
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::System;
@@ -600,7 +600,7 @@ impl Core for Cpu {
                     for (index, pin) in pcint {
                         pins.pcint[*index as usize / 8][*index as usize % 8] = Some(net(pin));
                     }
-                    peripherals.push(name, Exint::placed(pins, layout.clone(), *vectors))
+                    peripherals.push(name, exint::placed(pins, layout.clone(), *vectors))
                 }
             };
             claim(&mut planned.addresses.iter().copied(), id);
