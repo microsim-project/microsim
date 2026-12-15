@@ -69,6 +69,20 @@ firmware) sooner.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
 
+## Using it
+
+With Nix, run the command line tool straight from the repository:
+
+```
+nix run .# -- run --chip atmega328p firmware.elf --uart 38400
+```
+
+`nix develop` opens a shell with everything for working on Microsim: the
+Rust toolchain of `rust-toolchain.toml`, avr-gcc and arm-none-eabi-gcc for
+the test firmware, taplo and cargo-deny for `scripts/pre-commit.sh`, and
+the reference tracers of the differential tests. In it,
+`cargo test -- --ignored` runs those tests too.
+
 ## Prior art and references
 
 - **Renode** (Antmicro). Full-system emulation framework with STM32 support and

@@ -10,10 +10,14 @@
 //
 // The run ends at an instruction that jumps to itself, or after
 // max-instructions.
+//
+// Anything simavr itself prints goes to stderr. Release 1.7 prints what it
+// loads on stdout, which would corrupt the trace.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "sim_avr.h"
 #include "sim_core.h"
@@ -22,6 +26,14 @@
 static void put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 
 int main(int argc, char **argv) {
+    // The trace goes to the original stdout. Everything else written to
+    // stdout from here on lands on stderr.
+    FILE *trace = fdopen(dup(STDOUT_FILENO), "wb");
+    if (!trace || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
+        perror("simavr-trace: stdout");
+        return 1;
+    }
+
     if (argc < 2) {
         fprintf(stderr, "usage: %s <firmware.elf | flash.bin> [max-instructions]\n", argv[0]);
         return 2;
@@ -60,7 +72,7 @@ int main(int argc, char **argv) {
     avr->pc = 0;
 
     static char buffer[1 << 20];
-    setvbuf(stdout, buffer, _IOFBF, sizeof buffer);
+    setvbuf(trace, buffer, _IOFBF, sizeof buffer);
 
     for (uint64_t step = 0; step < max_steps; step++) {
         avr_flashaddr_t before = avr->pc;
@@ -75,12 +87,12 @@ int main(int argc, char **argv) {
         record[5] = sreg;
         for (int i = 0; i < 8; i++) record[6 + i] = avr->cycle >> (8 * i);
         memcpy(record + 14, avr->data, 32);
-        fwrite(record, 1, sizeof record, stdout);
+        fwrite(record, 1, sizeof record, trace);
 
         if (avr->pc == before) break;
     }
 
-    fputc(2, stdout);
-    fwrite(avr->data + 0x100, 1, 0x800, stdout);
-    return fflush(stdout) == 0 ? 0 : 1;
+    fputc(2, trace);
+    fwrite(avr->data + 0x100, 1, 0x800, trace);
+    return fflush(trace) == 0 ? 0 : 1;
 }

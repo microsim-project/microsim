@@ -1,0 +1,152 @@
+{
+  description = "Microsim: run unmodified microcontroller firmware on simulated hardware";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The toolchain of rust-toolchain.toml, for the development shell.
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system:
+          f (
+            import nixpkgs {
+              inherit system;
+              overlays = [ rust-overlay.overlays.default ];
+            }
+          )
+        );
+    in
+    {
+      packages = forAllSystems (
+        pkgs:
+        let
+          inherit (pkgs) lib;
+          cargo = lib.importTOML ./Cargo.toml;
+        in
+        {
+          # The `microsim` command.
+          microsim = pkgs.rustPlatform.buildRustPackage {
+            pname = "microsim";
+            inherit (cargo.workspace.package) version;
+            # Only what the workspace needs to build, so that changes to
+            # anything else do not rebuild it.
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./arm
+                ./cli
+                ./core
+                ./devices
+                ./examples
+                ./firmware
+                ./loader
+                ./logic
+                ./microchip
+                ./microsim
+                ./stm32
+              ];
+            };
+            cargoLock.lockFile = ./Cargo.lock;
+            cargoBuildFlags = [
+              "--package"
+              "microsim-cli"
+            ];
+            # The CLI's own tests. The others need the resources submodule.
+            cargoTestFlags = [
+              "--package"
+              "microsim-cli"
+            ];
+            meta = {
+              description = "Run firmware on a simulated microcontroller";
+              license = with lib.licenses; [
+                mit
+                asl20
+              ];
+              mainProgram = "microsim";
+            };
+          };
+          default = self.packages.${pkgs.stdenv.hostPlatform.system}.microsim;
+
+          # The reference tracers of the differential tests, which are
+          # #[ignore]d: `cargo test -- --ignored`.
+          simavr-trace = pkgs.stdenv.mkDerivation {
+            name = "simavr-trace";
+            src = ./tools/simavr-trace;
+            buildInputs = [
+              pkgs.simavr
+              pkgs.libelf
+            ];
+            buildPhase = ''
+              $CC -O2 -Wall -Wextra -I${pkgs.simavr}/include/simavr \
+                -o simavr-trace trace.c -lsimavr -lelf -lm
+            '';
+            installPhase = "install -Dm755 simavr-trace $out/bin/simavr-trace";
+          };
+          unicorn-trace = pkgs.stdenv.mkDerivation {
+            name = "unicorn-trace";
+            src = ./tools/unicorn-trace;
+            buildInputs = [ pkgs.unicorn ];
+            buildPhase = ''
+              $CC -O2 -Wall -Wextra -o unicorn-trace trace.c -lunicorn -lm -lpthread
+            '';
+            installPhase = "install -Dm755 unicorn-trace $out/bin/unicorn-trace";
+          };
+        }
+      );
+
+      devShells = forAllSystems (
+        pkgs:
+        let
+          tools = self.packages.${pkgs.stdenv.hostPlatform.system};
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+              pkgs.taplo
+              pkgs.cargo-deny
+
+              # Test firmware: avr-gcc with avr-libc, and arm-none-eabi-gcc
+              # with newlib.
+              pkgs.pkgsCross.avr.buildPackages.gcc
+              pkgs.gcc-arm-embedded
+
+              # The differential tests' reference tracers, and what it
+              # takes to rebuild them with the Makefiles in tools/.
+              tools.simavr-trace
+              tools.unicorn-trace
+              pkgs.gnumake
+
+              # Text from the datasheets: pdftotext.
+              pkgs.poppler-utils
+            ];
+            SIMAVR_TRACE = "${tools.simavr-trace}/bin/simavr-trace";
+            UNICORN_TRACE = "${tools.unicorn-trace}/bin/unicorn-trace";
+          };
+        }
+      );
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
+    };
+}
