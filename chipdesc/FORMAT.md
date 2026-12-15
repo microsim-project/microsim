@@ -175,7 +175,7 @@ GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
 # signal of the chip's own list. Where the manual gives one function two
 # names, the number has a list.
 [pad]
-PA2 = { af = { 0 = ["SPI1.MOSI", "I2S1.SD"], 1 = "USART2.TX" }, checked = true }
+PA2 = { af = { 0 = ["SPI1.MOSI", "SPI1.I2S_SD"], 1 = "USART2.TX" }, checked = true }
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
 
 # The packages: which pads each pin carries. Pins that carry no pad, such as

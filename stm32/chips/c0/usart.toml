@@ -8,6 +8,10 @@ widths = [32]
 
 interrupts = ["global"]
 
+# Table 126. DS13867 names the pin that RTS, DE and CK share RTS_DE_CK. As CK it
+# is an input in synchronous slave mode.
+signals = { TX = "out", RX = "in", CTS = "in", RTS_DE_CK = "inout" }
+
 [register]
 # 26.8.1 with the FIFO on, 26.8.2 with it off.
 CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }

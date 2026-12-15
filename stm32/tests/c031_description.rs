@@ -201,3 +201,63 @@ fn modelled(entry: &str) -> bool {
         .iter()
         .any(|prefix| entry["register ".len()..].starts_with(prefix))
 }
+
+/// The pads carry every route of the hand-written description, with the
+/// same alternate function and direction.
+#[test]
+fn the_pads_carry_every_route_of_the_hand_written_description() {
+    let chip = description();
+    for route in microsim_stm32::c0::STM32C031.routes {
+        let (peripheral, signal) = route.signal.split_once('_').unwrap();
+        let direction = match route.direction {
+            microsim_stm32::Direction::In => microsim_chipdesc::Direction::In,
+            microsim_stm32::Direction::Out => microsim_chipdesc::Direction::Out,
+        };
+        let pad = chip.pad(route.pin).unwrap();
+        assert!(
+            pad.functions.iter().any(|function| function.af == Some(route.af)
+                && function.peripheral.as_deref() == Some(peripheral)
+                && function.signal == signal
+                && function.direction == Some(direction)),
+            "{} AF{} {}",
+            route.pin,
+            route.af,
+            route.signal
+        );
+    }
+}
+
+/// DS13867 rev 4 tables 13 to 20 give 45 pads: PA0 to PA15, PB0 to PB15, PC6,
+/// PC7, PC13 to PC15, PD0 to PD3 and PF0 to PF3.
+#[test]
+fn the_chip_has_the_pads_of_the_alternate_function_tables() {
+    let chip = description();
+    let mut pads: Vec<_> = (0..16).map(|bit| format!("PA{bit}")).collect();
+    pads.extend((0..16).map(|bit| format!("PB{bit}")));
+    pads.extend([6, 7, 13, 14, 15].map(|bit| format!("PC{bit}")));
+    pads.extend((0..4).map(|bit| format!("PD{bit}")));
+    pads.extend((0..4).map(|bit| format!("PF{bit}")));
+    let mut names: Vec<_> = chip.pads.iter().map(|pad| pad.name.clone()).collect();
+    names.sort_by_key(|name| (name[1..2].to_string(), name[2..].parse::<u32>().unwrap()));
+    assert_eq!(names, pads);
+}
+
+/// DS13867 rev 4 table 16: PB6's AF8 carries two names, and table 18 gives
+/// PC14 EVENTOUT, a signal of no peripheral, at AF15.
+#[test]
+fn pads_carry_functions_by_alternate_function_number() {
+    let chip = description();
+    let pb6 = chip.pad("PB6").unwrap();
+    let af8: Vec<_> = pb6
+        .functions
+        .iter()
+        .filter(|function| function.af == Some(8))
+        .map(|function| format!("{}.{}", function.peripheral.as_deref().unwrap(), function.signal))
+        .collect();
+    assert_eq!(af8, ["SPI1.MOSI", "SPI1.I2S_SD"]);
+    let pc14 = chip.pad("PC14").unwrap();
+    let af15: Vec<_> = pc14.functions.iter().filter(|function| function.af == Some(15)).collect();
+    assert_eq!(af15.len(), 1);
+    assert_eq!(af15[0].peripheral, None);
+    assert_eq!(af15[0].signal, "EVENTOUT");
+}

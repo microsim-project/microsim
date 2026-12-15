@@ -3,6 +3,19 @@
 
 interrupts = ["BRK_UP_TRG_COM", "CC"]
 
+# Figure 57, and section 17.3.17 for the bidirectional break inputs.
+[signals]
+CH1 = "inout"
+CH2 = "inout"
+CH3 = "inout"
+CH4 = "inout"
+CH1N = "out"
+CH2N = "out"
+CH3N = "out"
+ETR = "in"
+BKIN = "inout"
+BKIN2 = "inout"
+
 [register]
 CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
 CR2 = { offset = 0x04, reset = 0x0000_0000 }

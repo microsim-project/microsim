@@ -3,6 +3,18 @@
 
 interrupts = ["global"]
 
+# Sections 27.5.1 and 27.7.1. The I2S pins are the SPI's, but for MCK, and
+# DS13867 names them I2S1_CK, I2S1_SD, I2S1_WS and I2S1_MCK.
+[signals]
+SCK = "inout"
+MISO = "inout"
+MOSI = "inout"
+NSS = "inout"
+I2S_CK = "inout"
+I2S_SD = "inout"
+I2S_WS = "inout"
+I2S_MCK = "out"
+
 [register]
 CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
 CR2 = { offset = 0x04, size = 16, widths = [16], reset = 0x0700 }

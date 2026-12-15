@@ -9,6 +9,9 @@ widths = [8, 16, 32]
 # Table 56: RCC/CRS, with the CRS only on chips that have one.
 interrupts = ["global"]
 
+# Section 6.2 gives I2S_CKIN, 6.2.1 OSC_EN, and 6.2.13 MCO and MCO2.
+signals = { MCO = "out", MCO2 = "out", OSC_EN = "out", I2S_CKIN = "in" }
+
 [register]
 # 6.4.1. The power-on reset value. Other resets keep HSEBYP. "This register
 # only supports word and half-word access."

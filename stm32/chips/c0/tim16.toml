@@ -3,6 +3,9 @@
 
 interrupts = ["global"]
 
+# Figure 183.
+signals = { CH1 = "inout", CH1N = "out", BKIN = "in" }
+
 [register]
 CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
 CR2 = { offset = 0x04, size = 16, widths = [16], reset = 0x0000 }

@@ -3,6 +3,9 @@
 
 interrupts = ["global"]
 
+# Figure 167.
+signals = { CH1 = "inout" }
+
 [register]
 CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
 DIER = { offset = 0x0C, size = 16, widths = [16], reset = 0x0000 }
