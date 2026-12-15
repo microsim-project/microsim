@@ -6,7 +6,7 @@ use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, output_delay, settled};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 /// A 74HC154 with its inputs in the order of the truth table: E1, E2, A3,
 /// A2, A1 and A0.
@@ -79,4 +79,11 @@ fn outputs_follow_their_inputs_after_tpd() {
             assert_eq!(output_delay(&chip, disabled, enabled, 0), tpd);
         }
     }
+}
+
+/// The outputs are push-pull: another driver on one is a contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders = contenders(chip(Timing::MAX_25C_4V5), [L; 6]);
+    assert_eq!(contenders, std::array::from_fn(|y| format!("74HC154 Y{y}")));
 }

@@ -7,6 +7,7 @@ use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Pins, Timing, add};
+use crate::testing::contender;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -408,4 +409,18 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
     assert_eq!(clear(ns(16), Then::Srclk, HALF), OK);
     let (kind, at) = (FindingKind::PulseDuration, HALF + ns(15));
     assert_eq!(clear(ns(15), Then::Srclk, HALF), found(kind, "SRCLR", at, "74HC595 SRCLR low"));
+}
+
+/// The outputs are push-pull: while OE is low, another driver on one is a
+/// contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders: [_; 9] = std::array::from_fn(|output| {
+        let mut sim = Sim::new();
+        let (_, pins) = bench(&mut sim, false);
+        let net = if output < 8 { pins.q[output] } else { pins.qh_serial };
+        contender(sim, net)
+    });
+    let names = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH", "QH′"];
+    assert_eq!(contenders, names.map(|name| format!("74HC595 {name}")));
 }

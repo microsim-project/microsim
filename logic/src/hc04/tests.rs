@@ -4,7 +4,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
 use super::{Timing, add};
-use crate::testing::{inverter_delay, inverter_table};
+use crate::testing::{inverter_contenders, inverter_delay, inverter_table};
 
 /// Table 8-1: Y is high while A is low, and low while A is high.
 #[test]
@@ -21,4 +21,14 @@ fn y_follows_a_after_tpd() {
         let delay = inverter_delay(|sim, inverters| add(sim, inverters, timing));
         assert_eq!(delay, Time::from_ns(tpd));
     }
+}
+
+/// The outputs are push-pull: another driver on one is a contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders = inverter_contenders(|sim, inverters| add(sim, inverters, Timing::TYPICAL_4V5));
+    assert_eq!(
+        contenders,
+        ["74HC04 1Y", "74HC04 2Y", "74HC04 3Y", "74HC04 4Y", "74HC04 5Y", "74HC04 6Y"]
+    );
 }

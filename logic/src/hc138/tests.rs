@@ -6,7 +6,7 @@ use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, output_delay, settled};
+use crate::testing::{check_function_table, contenders, output_delay, settled};
 
 /// A 74HC138 with its inputs in the order of table 8-1: G1, G2A, G2B, C, B
 /// and A.
@@ -82,4 +82,11 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
     let y1 = [true, false, false, false, false, true];
     let delay = output_delay(chip(Timing::MAX_SN74_4V5), disabled, y1, 1);
     assert_eq!(delay, Time::from_ns(45));
+}
+
+/// The outputs are push-pull: another driver on one is a contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders = contenders(chip(Timing::TYPICAL_4V5), [H, L, L, L, L, L]);
+    assert_eq!(contenders, std::array::from_fn(|y| format!("74HC138 Y{y}")));
 }

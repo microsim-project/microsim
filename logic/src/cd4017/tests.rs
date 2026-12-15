@@ -8,6 +8,7 @@ use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Pins, Timing, add};
+use crate::testing::contender;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -393,4 +394,20 @@ fn reset_must_be_removed_before_the_clock() {
     let at = START + HALF + ns(399);
     let by = "CD4017B RESET removal before CLOCK↑";
     assert_eq!(removal(ns(399)), found(FindingKind::SetupTime, "RESET", at, by));
+}
+
+/// The outputs are push-pull: another driver on one is a contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders: [_; 11] = std::array::from_fn(|output| {
+        let mut sim = Sim::new();
+        let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V);
+        let net = if output < 10 { pins.outputs[output] } else { pins.carry_out };
+        contender(sim, net)
+    });
+    let names: [_; 11] = std::array::from_fn(|output| match output {
+        10 => "CD4017B CARRY OUT".to_string(),
+        decoded => format!("CD4017B {decoded}"),
+    });
+    assert_eq!(contenders, names);
 }

@@ -53,12 +53,28 @@ impl Timing {
         Timing { select_to_y: Time::from_ns(45), enable_to_y: Time::from_ns(39) };
 }
 
+/// What contention findings name the outputs by.
+const Y: [&str; 8] = [
+    "74HC138 Y0",
+    "74HC138 Y1",
+    "74HC138 Y2",
+    "74HC138 Y3",
+    "74HC138 Y4",
+    "74HC138 Y5",
+    "74HC138 Y6",
+    "74HC138 Y7",
+];
+
 /// Put a 74HC138 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let select = pins.select.map(|net| In::new(sim, net));
     let enable = |net, active| Enable { input: In::new(sim, net), active };
     let enables = [enable(pins.g1, true), enable(pins.g2a, false), enable(pins.g2b, false)];
-    let outputs = pins.y.map(|net| Out::delayed(sim, net, timing.select_to_y));
+    let mut names = Y.into_iter();
+    let outputs = pins.y.map(|net| {
+        let name = names.next().expect("a name for each output");
+        Out::delayed(sim, net, timing.select_to_y).push_pull(sim, name)
+    });
     let delays = Delays { select: timing.select_to_y, enable: timing.enable_to_y };
     decoder(sim, select, enables, outputs, delays);
 }

@@ -123,13 +123,32 @@ fn outputs(count: Option<u8>) -> ([Drive; 10], Drive) {
     }
 }
 
+/// What contention findings name the decoded outputs by.
+const OUTPUTS: [&str; 10] = [
+    "CD4017B 0",
+    "CD4017B 1",
+    "CD4017B 2",
+    "CD4017B 3",
+    "CD4017B 4",
+    "CD4017B 5",
+    "CD4017B 6",
+    "CD4017B 7",
+    "CD4017B 8",
+    "CD4017B 9",
+];
+
 /// Put a CD4017B on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let clock = In::new(sim, pins.clock).named("CD4017B CLOCK");
     let inhibit = In::new(sim, pins.clock_inhibit).named("CD4017B CLOCK INHIBIT");
     let reset = In::new(sim, pins.reset).named("CD4017B RESET");
-    let mut decoded = pins.outputs.map(|net| Out::delayed(sim, net, timing.clock_to_output));
-    let mut carry = Out::delayed(sim, pins.carry_out, timing.clock_to_carry);
+    let mut names = OUTPUTS.into_iter();
+    let mut decoded = pins.outputs.map(|net| {
+        let name = names.next().expect("a name for each output");
+        Out::delayed(sim, net, timing.clock_to_output).push_pull(sim, name)
+    });
+    let mut carry = Out::delayed(sim, pins.carry_out, timing.clock_to_carry)
+        .push_pull(sim, "CD4017B CARRY OUT");
 
     let required = timing.requirements;
     sim.spawn(move |cx| async move {

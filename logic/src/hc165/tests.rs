@@ -7,6 +7,7 @@ use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Pins, Timing, add};
+use crate::testing::contender;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -628,4 +629,15 @@ fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
         |gap| run(vec![(EDGE - gap, c, high), (EDGE, sh_ld, low), (EDGE + HALF, sh_ld, high)]);
     assert_eq!(data_before(ns(25)), OK);
     assert_eq!(data_before(ns(24)), found(setup, "C", EDGE, "74HC165 C before SH/LD↓"));
+}
+
+/// The outputs are push-pull: another driver on one is a contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders = [|p: &Pins| p.qh, |p: &Pins| p.qh_bar].map(|output| {
+        let mut sim = Sim::new();
+        let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+        contender(sim, output(&pins))
+    });
+    assert_eq!(contenders, ["74HC165 QH", "74HC165 QH̄"]);
 }

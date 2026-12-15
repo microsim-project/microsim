@@ -7,6 +7,7 @@ use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Pins, Timing, add};
+use crate::testing::contender;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -560,4 +561,19 @@ fn over_its_temperature_range_the_sn74hc74_asks_for_more() {
     assert_eq!(run(CLK - ns(6), HALF, ns(20)), OK);
     let by = "74HC74 1PRE inactive before 1CLK↑";
     assert_eq!(run(CLK - ns(5), HALF, ns(20)), found(setup, "1PRE", CLK, by));
+}
+
+/// The outputs are push-pull: another driver on one is a contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let outputs = [|p: &Pins| p.q, |p: &Pins| p.q_bar];
+    let mut contenders = Vec::new();
+    for flip_flop in 0..2 {
+        for output in outputs {
+            let mut sim = Sim::new();
+            let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+            contenders.push(contender(sim, output(&pins[flip_flop])));
+        }
+    }
+    assert_eq!(contenders, ["74HC74 1Q", "74HC74 1Q̄", "74HC74 2Q", "74HC74 2Q̄"]);
 }

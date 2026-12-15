@@ -184,8 +184,9 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     for ((input, &net), [name, ..]) in data.iter_mut().zip(&pins.data).zip(DATA) {
         *input = In::new(sim, net).named(name);
     }
-    let mut qh = Out::delayed(sim, pins.qh, timing.clock_to_qh);
-    let mut qh_bar = Out::delayed(sim, pins.qh_bar, timing.clock_to_qh);
+    let mut qh = Out::delayed(sim, pins.qh, timing.clock_to_qh).push_pull(sim, "74HC165 QH");
+    let mut qh_bar =
+        Out::delayed(sim, pins.qh_bar, timing.clock_to_qh).push_pull(sim, "74HC165 QH̄");
 
     let required = timing.requirements;
     sim.spawn(move |cx| async move {

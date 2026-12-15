@@ -2,6 +2,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::{Fault, FindingKind};
 
 use crate::{OneInput, TwoInputs};
 
@@ -20,6 +21,56 @@ fn four_gates(sim: &mut Sim) -> [TwoInputs; 4] {
         a: sim.add_net(format!("{}A", gate + 1)),
         b: sim.add_net(format!("{}B", gate + 1)),
         y: sim.add_net(format!("{}Y", gate + 1)),
+    })
+}
+
+/// The six inverters of a chip, each on nets of its own.
+fn six_inverters(sim: &mut Sim) -> [OneInput; 6] {
+    std::array::from_fn(|index| OneInput {
+        a: sim.add_net(format!("{}A", index + 1)),
+        y: sim.add_net(format!("{}Y", index + 1)),
+    })
+}
+
+/// What the contention names when another driver forces `net` to the
+/// level the chip drives it to, a while after power-up.
+///
+/// The same level isolates the contention: opposite levels would be a
+/// short circuit as well. It panics unless the chip drives `net`
+/// push-pull.
+pub(crate) fn contender(mut sim: Sim, net: NetId) -> &'static str {
+    assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
+    let same = match sim.nets().level_at(net, SETTLE) {
+        Level::Low => Drive::Low,
+        Level::High => Drive::High,
+        Level::Unknown => Drive::Unknown,
+        level => panic!("the chip drives the output {level:?}"),
+    };
+    let other = sim.add_driver(net);
+    sim.drive(other, same);
+    match sim.run_until(SETTLE * 2) {
+        Err(Fault::Finding { kind: FindingKind::Contention, time, by, .. }) if time == SETTLE => by,
+        result => panic!("no contention on the output: {result:?}"),
+    }
+}
+
+/// What contentions on each Y of a chip's four gates name.
+pub(crate) fn two_input_contenders(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [&'static str; 4] {
+    std::array::from_fn(|gate| {
+        let mut sim = Sim::new();
+        let gates = four_gates(&mut sim);
+        add(&mut sim, gates);
+        contender(sim, gates[gate].y)
+    })
+}
+
+/// What contentions on each Y of a chip's six inverters name.
+pub(crate) fn inverter_contenders(add: impl Fn(&mut Sim, [OneInput; 6])) -> [&'static str; 6] {
+    std::array::from_fn(|inverter| {
+        let mut sim = Sim::new();
+        let inverters = six_inverters(&mut sim);
+        add(&mut sim, inverters);
+        contender(sim, inverters[inverter].y)
     })
 }
 
@@ -49,10 +100,7 @@ pub(crate) fn inverter_table(add: impl Fn(&mut Sim, [OneInput; 6])) -> [[Level; 
     std::array::from_fn(|inverter| {
         std::array::from_fn(|row| {
             let mut sim = Sim::new();
-            let inverters: [OneInput; 6] = std::array::from_fn(|index| OneInput {
-                a: sim.add_net(format!("{}A", index + 1)),
-                y: sim.add_net(format!("{}Y", index + 1)),
-            });
+            let inverters = six_inverters(&mut sim);
             add(&mut sim, inverters);
             for (other, pins) in inverters.iter().enumerate() {
                 drive(&mut sim, pins.a, other == inverter && row == 1);
@@ -88,10 +136,7 @@ pub(crate) fn two_input_delay(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool) -
 /// How long after A of a chip's first inverter rises Y falls.
 pub(crate) fn inverter_delay(add: impl Fn(&mut Sim, [OneInput; 6])) -> Time {
     let mut sim = Sim::new();
-    let inverters: [OneInput; 6] = std::array::from_fn(|index| OneInput {
-        a: sim.add_net(format!("{}A", index + 1)),
-        y: sim.add_net(format!("{}Y", index + 1)),
-    });
+    let inverters = six_inverters(&mut sim);
     add(&mut sim, inverters);
     let a = sim.add_driver(inverters[0].a);
     sim.drive(a, Drive::Low);
@@ -223,4 +268,22 @@ pub(crate) fn output_delay<const I: usize, const O: usize>(
     assert_eq!(sim.run_until(SETTLE * 2), Ok(Stop::Deadline));
     let (changed, _) = *sim.nets().history(outputs[output]).last().expect("output changed");
     changed - SETTLE
+}
+
+/// What contentions on each of a chip's outputs name, with its inputs
+/// driven to `drives`.
+pub(crate) fn contenders<const I: usize, const O: usize>(
+    add: impl Chip<I, O>,
+    drives: [Drive; I],
+) -> [&'static str; O] {
+    std::array::from_fn(|output| {
+        let mut sim = Sim::new();
+        let (inputs, outputs) = nets(&mut sim);
+        add(&mut sim, inputs, outputs);
+        for (net, drive) in inputs.into_iter().zip(drives) {
+            let driver = sim.add_driver(net);
+            sim.drive(driver, drive);
+        }
+        contender(sim, outputs[output])
+    })
 }

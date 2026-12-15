@@ -138,6 +138,18 @@ impl Timing {
     };
 }
 
+/// What contention findings name QA to QH by.
+const Q: [&str; 8] = [
+    "74HC595 QA",
+    "74HC595 QB",
+    "74HC595 QC",
+    "74HC595 QD",
+    "74HC595 QE",
+    "74HC595 QF",
+    "74HC595 QG",
+    "74HC595 QH",
+];
+
 /// Put a 74HC595 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let ser = In::new(sim, pins.ser).named("74HC595 SER");
@@ -145,8 +157,13 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let srclr = In::new(sim, pins.srclr).named("74HC595 SRCLR");
     let rclk = In::new(sim, pins.rclk).named("74HC595 RCLK");
     let oe = In::new(sim, pins.oe).named("74HC595 OE");
-    let mut q = pins.q.map(|net| Out::delayed(sim, net, timing.rclk_to_q));
-    let mut qh_serial = Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial);
+    let mut names = Q.into_iter();
+    let mut q = pins.q.map(|net| {
+        let name = names.next().expect("a name for each output");
+        Out::delayed(sim, net, timing.rclk_to_q).push_pull(sim, name)
+    });
+    let mut qh_serial =
+        Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial).push_pull(sim, "74HC595 QH′");
 
     let required = timing.requirements;
     sim.spawn(move |cx| async move {

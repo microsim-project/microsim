@@ -26,11 +26,14 @@ impl Timing {
     pub const MAX_SN74_4V5: Timing = Timing { propagation: Time::from_ns(24) };
 }
 
+/// What contention findings name the outputs by.
+const Y: [&str; 6] = ["74HC04 1Y", "74HC04 2Y", "74HC04 3Y", "74HC04 4Y", "74HC04 5Y", "74HC04 6Y"];
+
 /// Put a 74HC04 on the board, with its 6 inverters on `inverters`.
 pub fn add(sim: &mut Sim, inverters: [OneInput; 6], timing: Timing) {
-    for pins in inverters {
+    for (pins, name) in inverters.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a)];
-        let output = Out::delayed(sim, pins.y, timing.propagation);
+        let output = Out::delayed(sim, pins.y, timing.propagation).push_pull(sim, name);
         gate(sim, inputs, output, |[a]| !a);
     }
 }

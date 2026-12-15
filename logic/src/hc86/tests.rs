@@ -4,7 +4,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
 use super::{Timing, add};
-use crate::testing::{two_input_delay, two_input_table};
+use crate::testing::{two_input_contenders, two_input_delay, two_input_table};
 
 /// Table 8-1: Y is high while A and B differ.
 #[test]
@@ -21,4 +21,11 @@ fn y_follows_its_inputs_after_tpd() {
         let delay = two_input_delay(|sim, gates| add(sim, gates, timing), false);
         assert_eq!(delay, Time::from_ns(tpd));
     }
+}
+
+/// The outputs are push-pull: another driver on one is a contention.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders = two_input_contenders(|sim, gates| add(sim, gates, Timing::TYPICAL_4V5));
+    assert_eq!(contenders, ["74HC86 1Y", "74HC86 2Y", "74HC86 3Y", "74HC86 4Y"]);
 }

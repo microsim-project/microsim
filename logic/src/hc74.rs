@@ -115,7 +115,7 @@ impl Timing {
     };
 }
 
-/// What findings name each flip-flop's inputs by.
+/// What findings name each flip-flop's pins by.
 struct Names {
     d: &'static str,
     clk: &'static str,
@@ -128,6 +128,8 @@ struct Names {
     d_before_clk: &'static str,
     pre_before_clk: &'static str,
     clr_before_clk: &'static str,
+    q: &'static str,
+    q_bar: &'static str,
 }
 
 const NAMES: [Names; 2] = [
@@ -143,6 +145,8 @@ const NAMES: [Names; 2] = [
         d_before_clk: "74HC74 1D before 1CLK↑",
         pre_before_clk: "74HC74 1PRE inactive before 1CLK↑",
         clr_before_clk: "74HC74 1CLR inactive before 1CLK↑",
+        q: "74HC74 1Q",
+        q_bar: "74HC74 1Q̄",
     },
     Names {
         d: "74HC74 2D",
@@ -156,6 +160,8 @@ const NAMES: [Names; 2] = [
         d_before_clk: "74HC74 2D before 2CLK↑",
         pre_before_clk: "74HC74 2PRE inactive before 2CLK↑",
         clr_before_clk: "74HC74 2CLR inactive before 2CLK↑",
+        q: "74HC74 2Q",
+        q_bar: "74HC74 2Q̄",
     },
 ];
 
@@ -192,8 +198,8 @@ fn add_flip_flop(sim: &mut Sim, pins: Pins, names: &'static Names, timing: Timin
     let clk = In::new(sim, pins.clk).named(names.clk);
     let pre = In::new(sim, pins.pre).named(names.pre);
     let clr = In::new(sim, pins.clr).named(names.clr);
-    let mut q = Out::delayed(sim, pins.q, timing.clock_to_q);
-    let mut q_bar = Out::delayed(sim, pins.q_bar, timing.clock_to_q);
+    let mut q = Out::delayed(sim, pins.q, timing.clock_to_q).push_pull(sim, names.q);
+    let mut q_bar = Out::delayed(sim, pins.q_bar, timing.clock_to_q).push_pull(sim, names.q_bar);
 
     let required = timing.requirements;
     sim.spawn(move |cx| async move {
