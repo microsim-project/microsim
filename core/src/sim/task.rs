@@ -23,6 +23,18 @@
 //! waking a task for no reason is harmless, and waits can be combined, as
 //! [`TaskCx::within`] does.
 //!
+//! # Waking
+//!
+//! A task is polled with a waker of its own, and runs again when that is
+//! woken. A wait that is not over yet leaves the waker it was polled with
+//! where its event will find it: with the timers, with the watchers of a
+//! net, or with the waiters of a signal. It takes it back when it is over
+//! or dropped. So futures from elsewhere work too, including those that
+//! poll only the parts of them that were woken.
+//!
+//! Tasks that are woken for the same instant run in the order they were
+//! spawned, whatever the order of the wakes.
+//!
 //! # Handles
 //!
 //! The simulation owns everything its tasks share: the nets, signals,
@@ -45,14 +57,15 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 
 use super::loan::Loan;
 use super::net::{Drive, DriverId, Level, NetId, Nets};
 use super::{Effect, Time};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TaskId(pub(super) u32);
 
 /// Tells simulations apart, so that a handle used in the wrong one is
@@ -67,16 +80,77 @@ impl SimId {
     }
 }
 
-/// Something a task waits for that the simulation has to arrange.
+/// The tasks that have been woken and not run since.
+///
+/// Wakers hold it, and a waker may be used from any thread, so it is
+/// shared and locked.
+#[derive(Default)]
+pub(super) struct Woken {
+    tasks: Mutex<Vec<TaskId>>,
+    /// Whether there are any. The simulation asks far more often than a
+    /// task is woken, and this answers without taking the lock.
+    any: AtomicBool,
+}
+
+impl Woken {
+    pub(super) fn add(&self, task: TaskId) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks.push(task);
+        self.any.store(true, Ordering::Release);
+    }
+
+    pub(super) fn any(&self) -> bool {
+        self.any.load(Ordering::Acquire)
+    }
+
+    /// Hand each woken task to `take`, and forget them.
+    pub(super) fn drain(&self, mut take: impl FnMut(TaskId)) {
+        if !self.any() {
+            return;
+        }
+        let mut tasks = self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.any.store(false, Ordering::Release);
+        tasks.drain(..).for_each(&mut take);
+    }
+}
+
+/// What a task is polled with. Waking it has the simulation run the task
+/// at the instant it is processing, the next time it looks for work.
+struct TaskWaker {
+    task: TaskId,
+    woken: Arc<Woken>,
+}
+
+impl Wake for TaskWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.woken.add(self.task);
+    }
+}
+
+/// Tells one wait's place among the timers or a net's watchers from
+/// another's.
+pub(super) type WaitId = u64;
+
+/// Something a wait asks the simulation to arrange.
 pub(super) enum Request {
-    Time(Time),
-    Net(NetId),
+    /// Wake at a time.
+    Time(WaitId, Time, Waker),
+    /// Wake at the next change of a net.
+    Net(WaitId, NetId, Waker),
+    /// The wait for a time is gone before its time came.
+    CancelTime(WaitId, Time),
+    /// The wait for a net is gone before the net changed.
+    CancelNet(WaitId, NetId),
 }
 
 struct SignalSlot {
     /// How often the signal has been raised.
     count: u64,
-    waiters: Vec<TaskId>,
+    waiters: Vec<(WaitId, Waker)>,
 }
 
 /// What the simulation and its tasks share, apart from the nets. The
@@ -85,14 +159,12 @@ pub(super) struct Scope {
     pub(super) sim: SimId,
     /// The instant being processed.
     pub(super) time: Cell<Time>,
-    /// The task being run.
-    pub(super) current: Cell<Option<TaskId>>,
     /// What tasks asked for in the current round.
     pub(super) effects: RefCell<Vec<Effect>>,
-    pub(super) requests: RefCell<Vec<(TaskId, Request)>>,
-    /// Tasks to run at the current instant: new ones, and those waiting
-    /// for a signal that was raised.
-    pub(super) ready: RefCell<Vec<TaskId>>,
+    pub(super) requests: RefCell<Vec<Request>>,
+    /// Tasks to run at the current instant.
+    pub(super) woken: Arc<Woken>,
+    next_wait: Cell<WaitId>,
     /// A task asked for the run to end.
     pub(super) stop: Cell<bool>,
     signals: RefCell<Vec<SignalSlot>>,
@@ -112,6 +184,20 @@ const ELSEWHERE: &str = "a handle can only be used in the simulation it came fro
 /// Make `scope` and `nets` available to tasks while `run` executes.
 pub(super) fn lend<R>(scope: &Scope, nets: &Nets, run: impl FnOnce() -> R) -> R {
     SCOPE.with(|lent| lent.lend(scope, || NETS.with(|lent| lent.lend(nets, run))))
+}
+
+/// Use the scope if `sim`'s is lent: a wait may be dropped at any time,
+/// also with its simulation.
+fn if_scope(sim: SimId, use_it: impl FnOnce(&Scope)) {
+    SCOPE.with(|lent| {
+        if lent.is_lent() {
+            lent.with(OUTSIDE, |scope| {
+                if scope.sim == sim {
+                    use_it(scope);
+                }
+            });
+        }
+    });
 }
 
 /// Use the scope lent to the running task, which must be `sim`'s.
@@ -134,10 +220,10 @@ impl Scope {
         Scope {
             sim: SimId::new(),
             time: Cell::default(),
-            current: Cell::default(),
             effects: RefCell::default(),
             requests: RefCell::default(),
-            ready: RefCell::default(),
+            woken: Arc::default(),
+            next_wait: Cell::default(),
             stop: Cell::default(),
             signals: RefCell::default(),
             states: RefCell::default(),
@@ -158,7 +244,55 @@ impl Scope {
         self.check(signal.sim);
         let slot = &mut self.signals.borrow_mut()[signal.index as usize];
         slot.count += 1;
-        self.ready.borrow_mut().append(&mut slot.waiters);
+        let waiters = std::mem::take(&mut slot.waiters);
+        for (_, waker) in waiters {
+            waker.wake();
+        }
+    }
+
+    /// The waker to poll `task` with.
+    pub(super) fn waker(&self, task: TaskId) -> Waker {
+        Waker::from(Arc::new(TaskWaker { task, woken: self.woken.clone() }))
+    }
+
+    /// Whether what a wait waits for has happened.
+    fn happened(&self, on: On) -> bool {
+        match on {
+            On::Time(time) => self.time.get() >= time,
+            On::Net(net, seen) => with_nets(|nets| nets.changes(net) != seen),
+            On::Signal(index, seen) => self.signals.borrow()[index as usize].count != seen,
+        }
+    }
+
+    /// Leave `waker` where the event of `on` will find it.
+    fn register(&self, on: On, waker: Waker) -> WaitId {
+        let id = self.next_wait.get();
+        self.next_wait.set(id + 1);
+        match on {
+            On::Time(time) => self.requests.borrow_mut().push(Request::Time(id, time, waker)),
+            On::Net(net, _) => self.requests.borrow_mut().push(Request::Net(id, net, waker)),
+            On::Signal(index, _) => {
+                self.signals.borrow_mut()[index as usize].waiters.push((id, waker));
+            }
+        }
+        id
+    }
+
+    /// Take back what [`Scope::register`] left. Harmless once the event
+    /// has come.
+    fn cancel(&self, on: On, id: WaitId) {
+        match on {
+            On::Time(time) => self.requests.borrow_mut().push(Request::CancelTime(id, time)),
+            On::Net(net, _) => self.requests.borrow_mut().push(Request::CancelNet(id, net)),
+            On::Signal(index, _) => {
+                // The waker is dropped after the borrow ends: dropping it
+                // may run code of its own.
+                let waiters = &mut self.signals.borrow_mut()[index as usize].waiters;
+                let found = waiters.iter().position(|&(waiter, _)| waiter == id);
+                let waker = found.map(|position| waiters.swap_remove(position));
+                drop(waker);
+            }
+        }
     }
 
     pub(super) fn state<R: Send + 'static>(&self, value: R) -> State<R> {
@@ -246,7 +380,7 @@ impl TaskCx {
     }
 
     fn wait(&self, on: On) -> Wait {
-        Wait { sim: self.sim, on }
+        Wait { sim: self.sim, on, registered: None }
     }
 
     /// Wait until the given time. Returns at once if it has passed.
@@ -286,37 +420,47 @@ enum On {
 pub struct Wait {
     sim: SimId,
     on: On,
+    /// While the wait is pending: where its waker is, and which waker.
+    registered: Option<(WaitId, Waker)>,
+}
+
+impl Wait {
+    /// Take the waker back from where it was left, before the event has
+    /// come.
+    fn cancel(&mut self, scope: &Scope) {
+        if let Some((id, _)) = self.registered.take() {
+            scope.cancel(self.on, id);
+        }
+    }
 }
 
 impl Future for Wait {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        let on = self.on;
-        with_scope(self.sim, |scope| {
-            let done = match on {
-                On::Time(time) => scope.time.get() >= time,
-                On::Net(net, seen) => with_nets(|nets| nets.changes(net) != seen),
-                On::Signal(index, seen) => scope.signals.borrow()[index as usize].count != seen,
-            };
-            if done {
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let this = &mut *self;
+        with_scope(this.sim, |scope| {
+            if scope.happened(this.on) {
+                // An event takes the wakers that were left with it before
+                // any task runs, so there is nothing to take back.
+                this.registered = None;
                 return Poll::Ready(());
             }
-            let task = scope.current.get().expect("waits can only be awaited inside a task");
-            let request = match on {
-                On::Time(time) => Request::Time(time),
-                On::Net(net, _) => Request::Net(net),
-                On::Signal(index, _) => {
-                    let waiters = &mut scope.signals.borrow_mut()[index as usize].waiters;
-                    if !waiters.contains(&task) {
-                        waiters.push(task);
-                    }
-                    return Poll::Pending;
-                }
-            };
-            scope.requests.borrow_mut().push((task, request));
+            let waker = context.waker();
+            if !this.registered.as_ref().is_some_and(|(_, left)| left.will_wake(waker)) {
+                this.cancel(scope);
+                this.registered = Some((scope.register(this.on, waker.clone()), waker.clone()));
+            }
             Poll::Pending
         })
+    }
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        if self.registered.is_some() {
+            if_scope(self.sim, |scope| self.cancel(scope));
+        }
     }
 }
 
@@ -429,7 +573,7 @@ impl Signal {
     /// Wait for the signal to be raised, counting from this call.
     pub fn wait(&self) -> Wait {
         let seen = with_scope(self.sim, |scope| scope.signals.borrow()[self.index as usize].count);
-        Wait { sim: self.sim, on: On::Signal(self.index, seen) }
+        Wait { sim: self.sim, on: On::Signal(self.index, seen), registered: None }
     }
 }
 

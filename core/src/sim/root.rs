@@ -48,7 +48,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use super::net::{Drive, DriverId, NetId, Nets};
-use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId};
+use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId, WaitId};
 use super::{EventId, Scheduler, Time};
 use crate::fault::Fault;
 use crate::finding::{Finding, FindingKind};
@@ -193,22 +193,15 @@ pub enum Stop {
     Requested,
 }
 
-#[derive(Clone, Copy)]
 enum Event {
     Poll(DeviceId),
-    Task(TaskId),
+    /// A wait for this time, and the waker it left.
+    Wake(WaitId, Waker),
     /// A stimulus scheduled from outside the simulation.
     Drive {
         driver: DriverId,
         drive: Drive,
     },
-}
-
-/// Who is told when a net changes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Watcher {
-    Device(DeviceId),
-    Task(TaskId),
 }
 
 type TaskFuture = Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>;
@@ -218,8 +211,8 @@ struct TaskSlot {
     future: Option<TaskFuture>,
     /// What the task returned, until it is taken.
     result: Option<Box<dyn Any + Send>>,
-    /// The events on the queue that will run this task.
-    timers: Vec<EventId>,
+    /// What the task is polled with.
+    waker: Waker,
 }
 
 /// What runs in one round.
@@ -274,8 +267,11 @@ pub struct Sim {
     wakes: Vec<Option<(Time, EventId)>>,
     tasks: Vec<TaskSlot>,
     scope: Scope,
-    /// For each net, by index, who is told when it changes.
-    watchers: Vec<Vec<Watcher>>,
+    /// For each net, by index, the devices that are polled when it
+    /// changes.
+    watchers: Vec<Vec<DeviceId>>,
+    /// For each net, by index, the waits for its next change.
+    net_waits: Vec<Vec<(WaitId, Waker)>>,
     /// Which devices watch which nets. A device asks again each time it is
     /// polled, and a net may have thousands of watchers to look through.
     device_watches: HashSet<(NetId, DeviceId)>,
@@ -327,6 +323,7 @@ impl Sim {
             tasks: Vec::new(),
             scope: Scope::new(),
             watchers: Vec::new(),
+            net_waits: Vec::new(),
             device_watches: HashSet::new(),
             ready: Vec::new(),
             now: Time::ZERO,
@@ -398,25 +395,38 @@ impl Sim {
         self.nets.add_driver(net)
     }
 
-    fn add_watcher(&mut self, net: NetId, watcher: Watcher) {
+    /// Poll `device` whenever `net` changes.
+    pub fn watch(&mut self, net: NetId, device: DeviceId) {
         self.nets.watch(net);
         if self.watchers.len() <= net.index() {
             self.watchers.resize_with(net.index() + 1, Vec::new);
         }
-        match watcher {
-            Watcher::Device(device) => {
-                if self.device_watches.insert((net, device)) {
-                    self.watchers[net.index()].push(watcher);
-                }
-            }
-            // A task watches until it is polled again, and there are few.
-            Watcher::Task(_) => push_unique(&mut self.watchers[net.index()], watcher),
+        if self.device_watches.insert((net, device)) {
+            self.watchers[net.index()].push(device);
         }
     }
 
-    /// Poll `device` whenever `net` changes.
-    pub fn watch(&mut self, net: NetId, device: DeviceId) {
-        self.add_watcher(net, Watcher::Device(device));
+    /// Arrange what a wait asked for.
+    fn arrange(&mut self, request: Request) {
+        match request {
+            Request::Time(id, time, waker) => {
+                self.queue.schedule(time, Event::Wake(id, waker));
+            }
+            Request::Net(id, net, waker) => {
+                self.nets.watch(net);
+                if self.net_waits.len() <= net.index() {
+                    self.net_waits.resize_with(net.index() + 1, Vec::new);
+                }
+                self.net_waits[net.index()].push((id, waker));
+            }
+            Request::CancelTime(id, time) => {
+                let is_it = |event: &Event| matches!(event, Event::Wake(wait, _) if *wait == id);
+                self.queue.cancel_at(time, is_it);
+            }
+            Request::CancelNet(id, net) => {
+                self.net_waits[net.index()].retain(|&(wait, _)| wait != id);
+            }
+        }
     }
 
     /// Start a task. It first runs at the current instant, the next time
@@ -430,8 +440,12 @@ impl Sim {
         let future = task(self.cx());
         let future: TaskFuture =
             Box::pin(async move { Box::new(future.await) as Box<dyn Any + Send> });
-        self.tasks.push(TaskSlot { future: Some(future), result: None, timers: Vec::new() });
-        self.scope.ready.borrow_mut().push(id);
+        self.tasks.push(TaskSlot {
+            future: Some(future),
+            result: None,
+            waker: self.scope.waker(id),
+        });
+        self.scope.woken.add(id);
         Task { id, sim: self.scope.sim, marker: PhantomData }
     }
 
@@ -529,7 +543,7 @@ impl Sim {
 
     /// Whether something is waiting to run at the current instant.
     fn has_work_now(&self) -> bool {
-        self.nets.has_changes() || !self.ready.is_empty() || !self.scope.ready.borrow().is_empty()
+        self.nets.has_changes() || !self.ready.is_empty() || self.scope.woken.any()
     }
 
     /// Process everything due at or before `time`, in time order, until
@@ -550,18 +564,17 @@ impl Sim {
             if self.has_work_now() {
                 round_at = self.now;
                 while let Some(net) = self.nets.take_change() {
-                    for &watcher in self.watchers.get(net.index()).into_iter().flatten() {
-                        match watcher {
-                            Watcher::Device(device) => batch.add_device(device),
-                            Watcher::Task(task) => batch.add_task(task),
+                    for &device in self.watchers.get(net.index()).into_iter().flatten() {
+                        batch.add_device(device);
+                    }
+                    if let Some(waits) = self.net_waits.get_mut(net.index()) {
+                        for (_, waker) in waits.drain(..) {
+                            waker.wake();
                         }
                     }
                 }
                 for device in self.ready.drain(..) {
                     batch.add_device(device);
-                }
-                for task in self.scope.ready.borrow_mut().drain(..) {
-                    batch.add_task(task);
                 }
             } else if let Some(at) = self.queue.next_time().filter(|&at| at <= time) {
                 round_at = at;
@@ -578,13 +591,17 @@ impl Sim {
                             self.wakes[device.0 as usize] = None;
                             batch.add_device(device);
                         }
-                        Event::Task(task) => batch.add_task(task),
+                        Event::Wake(_, waker) => waker.wake(),
                     }
                 }
                 self.nets.drive_together(stimuli);
             } else {
                 break;
             }
+            // The tasks woken for this round, in the order they were
+            // spawned.
+            self.scope.woken.drain(|task| batch.add_task(task));
+            batch.tasks.sort_unstable();
             self.evaluate(&batch, round_at);
 
             if self.now > round_time {
@@ -624,29 +641,17 @@ impl Sim {
                 self.unblocked.push(device);
             }
             next_wakes.push((device, cx.wake));
-            device_watches.extend(new_watches.drain(..).map(|net| (net, Watcher::Device(device))));
+            device_watches.extend(new_watches.drain(..).map(|net| (net, device)));
         }
 
         if !batch.tasks.is_empty() {
-            let (tasks, queue, watchers, scope) =
-                (&mut self.tasks, &mut self.queue, &mut self.watchers, &self.scope);
+            let (tasks, scope) = (&mut self.tasks, &self.scope);
             scope.time.set(time);
             task::lend(scope, &self.nets, || {
                 for &id in &batch.tasks {
                     let task = &mut tasks[id.0 as usize];
                     let Some(future) = task.future.as_mut() else { continue };
-                    // Whatever it was waiting for, it will say again what
-                    // it waits for now.
-                    for timer in task.timers.drain(..) {
-                        queue.cancel(timer);
-                    }
-                    for watching in watchers.iter_mut() {
-                        watching.retain(|&watcher| watcher != Watcher::Task(id));
-                    }
-
-                    scope.current.set(Some(id));
-                    let poll = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-                    scope.current.set(None);
+                    let poll = future.as_mut().poll(&mut Context::from_waker(&task.waker));
                     if let Poll::Ready(result) = poll {
                         task.future = None;
                         task.result = Some(result);
@@ -658,20 +663,11 @@ impl Sim {
         // Whoever now waits for a net must hear of changes made by this
         // very round, so the nets are watched before anything is applied.
         let mut requests = std::mem::take(&mut *self.scope.requests.borrow_mut());
-        for (net, watcher) in device_watches {
-            self.add_watcher(net, watcher);
+        for (net, device) in device_watches {
+            self.watch(net, device);
         }
-        for (id, request) in requests.drain(..) {
-            if self.tasks[id.0 as usize].future.is_none() {
-                continue;
-            }
-            match request {
-                Request::Net(net) => self.add_watcher(net, Watcher::Task(id)),
-                Request::Time(time) => {
-                    let event = self.queue.schedule(time, Event::Task(id));
-                    self.tasks[id.0 as usize].timers.push(event);
-                }
-            }
+        for request in requests.drain(..) {
+            self.arrange(request);
         }
         *self.scope.requests.borrow_mut() = requests;
 
@@ -868,7 +864,7 @@ impl Sim {
         let result = act(target, &mut cx);
         let wake = cx.wake;
         for net in watch.drain(..) {
-            self.add_watcher(net, Watcher::Device(device));
+            self.watch(net, device);
         }
         self.apply(&mut effects);
         self.scratch = effects;
@@ -1590,6 +1586,140 @@ mod tests {
         let at = Time::from_us;
         assert_eq!(sim.take_result(&task), Some(vec![(1, at(1)), (2, at(2)), (3, at(3))]));
         assert_eq!(sim.with_state(&queue, |queue| queue.len()), 0);
+    }
+
+    /// `FuturesUnordered` polls only those of its futures whose own waker
+    /// was woken. So each wait has to wake the waker it was polled with:
+    /// polling the task as a whole would leave them all pending for ever.
+    #[test]
+    fn a_future_that_polls_only_what_was_woken_runs_to_its_end() {
+        use futures_util::StreamExt;
+        use futures_util::stream::FuturesUnordered;
+
+        let mut sim = Sim::new();
+        let net = sim.add_net("IN");
+        let stimulus = sim.add_driver(net);
+        sim.schedule_drive(stimulus, Drive::High, Time::from_us(2));
+        let signal = sim.signal();
+        let task = sim.spawn(move |cx| async move {
+            let mut waits = FuturesUnordered::new();
+            let wait = |name, wait: task::Wait| async move {
+                wait.await;
+                (name, cx.now())
+            };
+            waits.push(wait("3 us", cx.delay(Time::from_us(3))));
+            waits.push(wait("net", cx.changed(net)));
+            waits.push(wait("signal", signal.wait()));
+            waits.push(wait("1 us", cx.delay(Time::from_us(1))));
+            let mut order = Vec::new();
+            while let Some(done) = waits.next().await {
+                order.push(done);
+            }
+            order
+        });
+        sim.spawn(move |cx| async move {
+            cx.delay(Time::from_us(4)).await;
+            signal.raise();
+        });
+        sim.run_until(Time::from_ms(1)).unwrap();
+        let at = Time::from_us;
+        assert_eq!(
+            sim.take_result(&task),
+            Some(vec![("1 us", at(1)), ("net", at(2)), ("3 us", at(3)), ("signal", at(4))])
+        );
+    }
+
+    /// A wait that loses, in `first` or to the time limit of `within`,
+    /// takes its timer and its place among a net's watchers with it. A
+    /// timer left behind would keep the simulation from seeing that
+    /// nothing is pending.
+    #[test]
+    fn a_wait_that_is_dropped_leaves_nothing_behind() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("IN");
+        let stimulus = sim.add_driver(net);
+        sim.schedule_drive(stimulus, Drive::High, Time::from_us(5));
+        let signal = sim.signal();
+        let task = sim.spawn(move |cx| async move {
+            // The net wins: the timer goes.
+            crate::sim::first([cx.changed(net), cx.delay(Time::from_ms(1))]).await;
+            // The time limit wins: the waits for the net and the signal go.
+            cx.within(Time::from_us(1), crate::sim::first([cx.changed(net), signal.wait()])).await;
+            cx.now()
+        });
+        sim.run_until(Time::from_us(100)).unwrap();
+        assert_eq!(sim.take_result(&task), Some(Time::from_us(6)));
+        assert_eq!(sim.queue.next_time(), None);
+        assert!(sim.net_waits.iter().all(Vec::is_empty));
+        // Nobody waits for the signal, so raising it runs nothing.
+        sim.raise(signal);
+        assert!(!sim.has_work_now());
+    }
+
+    /// The order of the wakes does not decide the order of the run.
+    #[test]
+    fn tasks_woken_for_the_same_instant_run_in_the_order_they_were_spawned() {
+        let mut sim = Sim::new();
+        let signals = [sim.signal(), sim.signal(), sim.signal()];
+        let log: Log<usize> = Log::default();
+        for (index, signal) in signals.into_iter().enumerate() {
+            let log = log.clone();
+            sim.spawn(move |_| async move {
+                signal.wait().await;
+                log.lock().unwrap().push(index);
+            });
+        }
+        sim.run_until(Time::from_us(1)).unwrap();
+        for index in [2, 0, 1] {
+            sim.raise(signals[index]);
+        }
+        sim.run_until(Time::from_us(2)).unwrap();
+        assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+    }
+
+    /// A future of somebody else's keeps the waker and wakes it when it
+    /// likes, here from another thread. The task runs at the instant the
+    /// simulation is at when it next looks for work.
+    #[test]
+    fn a_waker_wakes_its_task_from_anywhere() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::task::Waker;
+
+        #[derive(Clone, Default)]
+        struct Gate {
+            open: Arc<AtomicBool>,
+            waker: Arc<Mutex<Option<Waker>>>,
+        }
+
+        impl Future for Gate {
+            type Output = ();
+
+            fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+                *self.waker.lock().unwrap() = Some(context.waker().clone());
+                if self.open.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
+            }
+        }
+
+        let mut sim = Sim::new();
+        let gate = Gate::default();
+        let task = sim.spawn({
+            let gate = gate.clone();
+            move |cx| async move {
+                gate.await;
+                cx.now()
+            }
+        });
+        assert_eq!(sim.run_until(Time::from_us(3)), Ok(Stop::Deadline));
+        assert!(!sim.is_finished(&task));
+        std::thread::spawn(move || {
+            gate.open.store(true, Ordering::SeqCst);
+            gate.waker.lock().unwrap().take().expect("the task was polled").wake();
+        })
+        .join()
+        .unwrap();
+        sim.run_until(Time::from_us(5)).unwrap();
+        assert_eq!(sim.take_result(&task), Some(Time::from_us(3)));
     }
 
     #[test]

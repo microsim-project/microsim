@@ -38,10 +38,15 @@ impl<T: 'static> Loan<T> {
         run()
     }
 
+    /// Whether something is lent right now.
+    pub fn is_lent(&self) -> bool {
+        !self.lent.get().is_null()
+    }
+
     /// Use what is lent. Panics with `otherwise` when nothing is.
     pub fn with<R>(&self, otherwise: &str, read: impl FnOnce(&T) -> R) -> R {
+        assert!(self.is_lent(), "{otherwise}");
         let lent = self.lent.get();
-        assert!(!lent.is_null(), "{otherwise}");
         // SAFETY: the pointer is non-null only during `lend`, which holds a
         // shared borrow of the value for all of that time and clears the
         // pointer before it returns or unwinds. `read` must accept a

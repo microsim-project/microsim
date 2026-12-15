@@ -43,6 +43,15 @@ impl<E> Scheduler<E> {
         self.queue.remove(&id.0);
     }
 
+    /// Cancel the event at `time` that `is_it` picks, for whoever kept no
+    /// [`EventId`]. Looks through the events at that time only.
+    pub fn cancel_at(&mut self, time: Time, is_it: impl Fn(&E) -> bool) {
+        let mut at = self.queue.range((time, 0)..=(time, u64::MAX));
+        if let Some(&key) = at.find(|&(_, event)| is_it(event)).map(|(key, _)| key) {
+            self.queue.remove(&key);
+        }
+    }
+
     /// Time of the earliest pending event.
     pub fn next_time(&self) -> Option<Time> {
         self.queue.first_key_value().map(|(&(time, _), _)| time)
@@ -78,6 +87,25 @@ mod tests {
         }
         assert_eq!(order, ["a", "b", "c", "d"]);
         assert_eq!(scheduler.next_time(), None);
+    }
+
+    #[test]
+    fn an_event_can_be_cancelled_by_its_time_and_what_it_is() {
+        let mut scheduler = Scheduler::new();
+        for (ns, event) in [(1, "a"), (2, "b"), (2, "c"), (3, "c")] {
+            scheduler.schedule(Time::from_ns(ns), event);
+        }
+        scheduler.cancel_at(Time::from_ns(2), |&event| event == "c");
+        scheduler.cancel_at(Time::from_ns(2), |&event| event == "x");
+        scheduler.cancel_at(Time::from_ns(1), |&event| event == "b");
+        let mut left = Vec::new();
+        while let Some(event) = scheduler.pop_due(Time::MAX) {
+            left.push(event);
+        }
+        assert_eq!(
+            left,
+            [(Time::from_ns(1), "a"), (Time::from_ns(2), "b"), (Time::from_ns(3), "c")]
+        );
     }
 
     #[test]
