@@ -66,7 +66,8 @@ instant has run, as with everything else in the simulation (see
 
 Off the chip, parts are written the same way. `logic` has gates and the
 74HC595 as `async` tasks that wait for edges on their input pins and
-drive their outputs, as a VHDL process does. `devices` has what a test bench
+drive their outputs, as a VHDL process does. `parts` has other parts, such
+as the W25Q16JV flash, written the same way. `devices` has what a test bench
 has, such as a serial port.
 
 ## Cores

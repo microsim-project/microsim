@@ -180,6 +180,7 @@ dependencies = [
  "microsim-devices",
  "microsim-loader",
  "microsim-logic",
+ "microsim-parts",
  "microsim-rp",
  "microsim-stm32",
 ]
@@ -284,6 +285,14 @@ dependencies = [
  "microsim-avr",
  "microsim-core",
  "microsim-loader",
+]
+
+[[package]]
+name = "microsim-parts"
+version = "0.1.0"
+dependencies = [
+ "microsim-core",
+ "microsim-logic",
 ]
 
 [[package]]

@@ -8,9 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["devices", "logic"]
+default = ["devices", "logic", "parts"]
 # Every architecture, chip family and part library.
-full = ["avr", "arm", "stm32", "rp", "devices", "logic"]
+full = ["avr", "arm", "stm32", "rp", "devices", "logic", "parts"]
 avr = ["dep:microsim-avr"]
 arm = ["dep:microsim-arm"]
 # STM32 chips are built from ARM cores, so this brings `arm` along.
@@ -19,6 +19,7 @@ stm32 = ["arm", "dep:microsim-stm32"]
 rp = ["arm", "dep:microsim-rp"]
 devices = ["dep:microsim-devices"]
 logic = ["dep:microsim-logic"]
+parts = ["dep:microsim-parts"]
 
 [dependencies]
 microsim-core.workspace = true
@@ -29,3 +30,4 @@ microsim-stm32 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
 microsim-devices = { workspace = true, optional = true }
 microsim-logic = { workspace = true, optional = true }
+microsim-parts = { workspace = true, optional = true }

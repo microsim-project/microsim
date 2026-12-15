@@ -1,4 +1,5 @@
-//! Digital logic, written as `async` processes on pins.
+//! Digital logic, written as `async` processes on pins: the pins and gates
+//! that parts are made of, and the 74-series logic chips.
 //!
 //! A part is a task that waits for edges on its input pins and drives its
 //! output pins, much as a process in VHDL or an `always` block in Verilog
@@ -49,15 +50,15 @@
 //! found where a value is used, not every time one passes through a gate
 //! while the board settles.
 //!
-//! # Parts
+//! # Logic chips
 //!
-//! Models of real parts are written from their datasheets, which the
-//! documentation and tests of each cite: [`hc595`] and [`w25q16jv`].
+//! The 74-series chips are written from their datasheets, which the
+//! documentation and tests of each cite: [`hc595`]. Other parts, such as
+//! memories and sensors, are in `microsim-parts`.
 
 mod gate;
 pub mod hc595;
 mod pin;
-pub mod w25q16jv;
 
 pub use gate::gate;
 pub use pin::{Edge, In, Out};

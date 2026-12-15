@@ -50,7 +50,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 
-use crate::{In, Out};
+use microsim_logic::{In, Out};
 
 /// The size of the memory: 16 Mbit.
 pub const SIZE: usize = 2 * 1024 * 1024;

@@ -26,6 +26,7 @@ crate's documentation, which these pages point to rather than repeat.
 │ microchip/avr: ATmega  │ microchip/avr: AVR  │   port            │
 │                        │                     │ logic: gates,     │
 │                        │                     │   74HC595         │
+│                        │                     │ parts: W25Q16JV   │
 ├────────────────────────┴─────────────────────┴───────────────────┤
 │ Descriptions: chipdesc, with drafts from svd and microchip/atdf  │
 ├──────────────────────────────────────────────────────────────────┤
@@ -45,7 +46,12 @@ crate's documentation, which these pages point to rather than repeat.
 - `chipdesc` reads chip descriptions. `svd` and `microchip/atdf` read the
   vendors' own, and `tools/svd2chipdesc` and `tools/atdf2chipdesc` draft
   descriptions from them.
-- `devices` and `logic` are what sits on the board around a chip.
+- `logic`, `parts` and `devices` are what sits on the board around a chip.
+  `logic` has the pins and gates parts are written with, and the 74-series
+  logic chips. `parts` has models of other real parts, such as memories,
+  held to their datasheets: what firmware does against the datasheet is a
+  finding. `devices` has test equipment, such as a serial port, which is
+  idealised and is how a test drives the board and reads it.
 - `microsim` re-exports the others behind features. The CLI and any other
   frontend use it, and add no simulation logic of their own.
 - `microchip/mchp`, `tools/simavr-trace` and `tools/unicorn-trace` run other

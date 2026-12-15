@@ -1,0 +1,17 @@
+[package]
+name = "microsim-parts"
+description = "Models of real parts for Microsim, written from their datasheets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["memory"]
+# Memories, such as serial flash.
+memory = []
+
+[dependencies]
+microsim-core.workspace = true
+microsim-logic.workspace = true

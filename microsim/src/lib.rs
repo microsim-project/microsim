@@ -16,9 +16,10 @@
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
-//! | `logic`   | `logic`     | digital logic parts, such as the 74HC595      |
+//! | `logic`   | `logic`     | pins, gates and logic chips, such as the 74HC595 |
+//! | `parts`   | `parts`     | other parts, such as the W25Q16JV flash       |
 //!
-//! `devices` and `logic` are on by default. The architectures are not, so
+//! `devices`, `logic` and `parts` are on by default. The architectures are not, so
 //! a build compiles only the chips it needs. `full` turns everything on.
 
 pub use microsim_core::*;
@@ -72,3 +73,8 @@ pub use microsim_devices as devices;
 /// [`microsim_logic`].
 #[cfg(feature = "logic")]
 pub use microsim_logic as logic;
+
+/// Models of real parts, written from their datasheets. See
+/// [`microsim_parts`].
+#[cfg(feature = "parts")]
+pub use microsim_parts as parts;
