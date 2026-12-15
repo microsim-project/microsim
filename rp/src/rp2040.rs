@@ -21,8 +21,10 @@
 //! enables and the NMI masks, both only as they are after reset. The pins
 //! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
 //! reads them. With the XIP function they are the SSI's, which reads a
-//! flash chip on the board in standard SPI. The pins of the user bank have
-//! no model.
+//! flash chip on the board in standard SPI. That is as far as the boot
+//! ROM needs to load the second stage of the boot loader from the flash
+//! and run it. The flash cannot be read through the XIP address window
+//! yet, and the pins of the user bank have no model.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -59,6 +61,7 @@ use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
 use crate::tbman::{self, Tbman};
 use crate::watchdog::{self, Watchdog};
+use crate::xip_ctrl::{self, XipCtrl};
 use crate::{BLOCK, Shared};
 
 /// The family file.
@@ -223,6 +226,7 @@ fn model(kind: &str) -> Option<Model> {
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
+        "xip_ctrl" => model(xip_ctrl::REGISTERS, add::<XipCtrl>),
         "xip_ssi" => model(ssi::REGISTERS, add_ssi),
         _ => None,
     }

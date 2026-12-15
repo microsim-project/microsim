@@ -7,8 +7,8 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::Sim;
-use microsim_core::sim::net::Drive;
+use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::{Sim, Stop};
 use microsim_core::{Fault, FindingKind};
 use microsim_parts::w25q16jv::{self, Part, Pins, Timing};
 use microsim_rp::rp2040::{self, Config};
@@ -41,8 +41,17 @@ fn second_stage(code: &[u8]) -> Vec<u8> {
     image
 }
 
-/// A second stage that does nothing: `b .`.
-const WAITS: [u8; 2] = [0xFE, 0xE7];
+/// A second stage that drives QSPI_SD3 low, and then does nothing more:
+///
+/// ```text
+///     ldr r0, =0x4001802c     @ IO_QSPI's GPIO_QSPI_SD3_CTRL
+///     ldr r1, =0x3200         @ OEOVER enable, OUTOVER low
+///     str r1, [r0]
+///     b .
+/// ```
+const DRIVES_SD3_LOW: [u8; 16] = [
+    0x01, 0x48, 0x02, 0x49, 0x01, 0x60, 0xFE, 0xE7, 0x2C, 0x80, 0x01, 0x40, 0x00, 0x32, 0x00, 0x00,
+];
 
 /// An RP2040 with the real boot ROM on a board with a W25Q16JV that holds
 /// `image`, wired as on a Raspberry Pi Pico.
@@ -76,23 +85,22 @@ fn pico(image: &[u8]) -> Standalone {
 /// flash's chip select pin: "Check if SPI CS pin is tied low (“bootrom
 /// button”), and skip flash boot if so." The pad pulls the pin up, so the
 /// ROM goes on to the flash: "Copy 256 bytes from SPI to internal SRAM
-/// (SRAM5) and check for valid CRC32 checksum". With the checksum right it
-/// flushes the XIP cache, which has no model yet, before it would run
-/// what it loaded.
+/// (SRAM5) and check for valid CRC32 checksum", and "Start executing the
+/// loaded code from SRAM".
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
-fn the_boot_rom_loads_the_second_stage_from_the_flash() {
-    let image = second_stage(&WAITS);
+fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
+    let image = second_stage(&DRIVES_SD3_LOW);
     let mut chip = pico(&image);
-    let register = Some("FLUSH".into());
-    assert_eq!(
-        chip.run(200_000),
-        Err(Fault::NoModel { peripheral: "XIP_CTRL".into(), register, offset: 4 })
-    );
+    let sd3 = chip.pin("QSPI_SD3").unwrap();
+    assert_eq!(chip.run(200_000), Ok(Stop::Halted));
     // The last 256 bytes of the SRAM.
     let loaded: Vec<u8> =
         (0..256).map(|byte| chip.read(0x2004_1F00 + byte, Size::Byte).unwrap() as u8).collect();
     assert_eq!(loaded, image);
+    // The ROM had pulled the pin up, for a flash that has /HOLD there.
+    let levels: Vec<Level> = chip.nets().history(sd3).iter().map(|&(_, level)| level).collect();
+    assert_eq!(levels[levels.len() - 2..], [Level::High, Level::Low]);
 }
 
 /// Section 2.8.1: with the chip select tied low, the ROM skips the flash

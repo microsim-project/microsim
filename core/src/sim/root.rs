@@ -752,7 +752,9 @@ impl Sim {
                 Effect::Finding(finding) => {
                     self.findings.push(finding);
                     let allowed = self.allowed.contains(&finding.kind)
-                        || self.allowed_on.contains(&(finding.kind, finding.net));
+                        || finding
+                            .net
+                            .is_some_and(|net| self.allowed_on.contains(&(finding.kind, net)));
                     if !allowed {
                         self.disallowed.get_or_insert(finding);
                     }

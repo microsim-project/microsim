@@ -35,11 +35,14 @@ reset_hz = 6_500_000
 rom = { start = 0x0000_0000, size = 0x4000, checked = true }
 sram = { start = 0x2000_0000, size = 0x4_2000, checked = true }
 
+# Section 2.2.2 gives XIP_CTRL_BASE, table 81 XIP_IRQ, and table 155 registers
+# up to 0x01C.
 [peripheral.XIP_CTRL]
 kind = "xip_ctrl"
 base = 0x1400_0000
 size = 0x20
 interrupts = { XIP_IRQ = 6 }
+checked = true
 
 # Section 2.2.2 gives XIP_SSI_BASE. The registers of table 603 end at 0xFC.
 [peripheral.XIP_SSI]

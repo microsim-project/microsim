@@ -1,11 +1,13 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From XIP_CTRL. Nothing is checked.
+# From XIP_CTRL. CTRL and FLUSH are checked against the RP2040 datasheet, build
+# 4c5ccacb2c2f: table 155 has their offsets, and tables 156 and 157 their
+# fields and reset values.
 
 interrupts = ["XIP_IRQ"]
 
 [register]
-CTRL = { offset = 0x00, reset = 0x0000_0003 }
-FLUSH = { offset = 0x04, reset = 0x0000_0000 }
+CTRL = { offset = 0x00, reset = 0x0000_0003, checked = true }
+FLUSH = { offset = 0x04, reset = 0x0000_0000, checked = true }
 STAT = { offset = 0x08, reset = 0x0000_0002 }
 CTR_HIT = { offset = 0x0C, reset = 0x0000_0000 }
 CTR_ACC = { offset = 0x10, reset = 0x0000_0000 }

@@ -16,6 +16,7 @@ mod ssi;
 mod syscfg;
 mod tbman;
 mod watchdog;
+mod xip_ctrl;
 
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
@@ -116,5 +117,13 @@ mod tests {
         rom[..4].copy_from_slice(&0x2004_2000u32.to_le_bytes());
         rom[4..8].copy_from_slice(&0x0000_0101u32.to_le_bytes());
         rom
+    }
+
+    /// An RP2040 whose boot ROM is [`rom`] with `program` at the reset
+    /// vector.
+    pub(crate) fn chip_running(program: &[u8]) -> Standalone {
+        let mut rom = rom();
+        rom[0x100..0x100 + program.len()].copy_from_slice(program);
+        crate::rp2040::standalone(crate::rp2040::Config::new(&rom)).unwrap()
     }
 }
