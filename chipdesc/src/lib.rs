@@ -21,6 +21,9 @@ pub struct Chip {
     pub packages: Vec<Package>,
     /// In the order of their addresses.
     pub fuses: Vec<Fuse>,
+    /// The lock bit bytes, in the order of their addresses. They are
+    /// described as fuses are.
+    pub locks: Vec<Fuse>,
 }
 
 /// The processor of a chip.
@@ -62,6 +65,12 @@ pub struct Systick {
 pub struct AvrCore {
     /// Such as `"AVRe+"`.
     pub instruction_set: String,
+    /// The signature bytes, which name the chip to a programmer and to
+    /// avr-gcc's `.signature` section.
+    pub signature: Vec<u8>,
+    /// The boot loader section's size in words, for each value of the
+    /// BOOTSZ fuse from 0. Empty for a chip without one.
+    pub boot_words: Vec<u32>,
     pub checked: bool,
 }
 
@@ -327,6 +336,9 @@ impl Chip {
         for fuse in self.fuses.iter().filter(|fuse| !fuse.checked) {
             unchecked.push(format!("fuse {}", fuse.name));
         }
+        for lock in self.locks.iter().filter(|lock| !lock.checked) {
+            unchecked.push(format!("lock {}", lock.name));
+        }
         unchecked
     }
 }
@@ -486,8 +498,15 @@ fn reset(file: &str, register: &str, reset: &file::Reset, size: u32) -> Result<R
 }
 
 /// Whether `name` is `pattern` with a number in the place of `{i}`.
-/// A fuse's field from its bits: one bit's number, or `"high:low"`.
-fn bits_of(fuse: &str, name: &str, bits: &file::Bits, size: u32) -> Result<Field, Error> {
+/// A fuse's field from its bits: one bit's number, or `"high:low"`. `what`
+/// says whether it is a fuse or a lock.
+fn bits_of(
+    what: &str,
+    fuse: &str,
+    name: &str,
+    bits: &file::Bits,
+    size: u32,
+) -> Result<Field, Error> {
     let (high, low) = match bits {
         file::Bits::One(bit) => (*bit, *bit),
         file::Bits::Range(range) => {
@@ -499,14 +518,14 @@ fn bits_of(fuse: &str, name: &str, bits: &file::Bits, size: u32) -> Result<Field
                 _ => {
                     return invalid(
                         CHIP,
-                        format!("fuse {fuse}'s {name} is {range:?}, not \"high:low\""),
+                        format!("{what} {fuse}'s {name} is {range:?}, not \"high:low\""),
                     );
                 }
             }
         }
     };
     if high >= size {
-        return invalid(CHIP, format!("fuse {fuse}'s {name} has bit {high}, past its {size}"));
+        return invalid(CHIP, format!("{what} {fuse}'s {name} has bit {high}, past its {size}"));
     }
     Ok(Field { name: name.to_owned(), bit: low, width: high - low + 1 })
 }
@@ -544,6 +563,8 @@ impl Loader<'_> {
             }),
             file::Core::Avr(core) => Core::Avr(AvrCore {
                 instruction_set: core.instruction_set.clone(),
+                signature: core.signature.clone(),
+                boot_words: core.boot_words.clone(),
                 checked: core.checked,
             }),
         };
@@ -556,7 +577,8 @@ impl Loader<'_> {
         let shared = self.shared(&chip)?;
         let pads = self.pads(&chip)?;
         let packages = self.packages(&chip)?;
-        let fuses = self.fuses(&chip)?;
+        let fuses = self.fuses("fuse", &chip.fuse)?;
+        let locks = self.fuses("lock", &chip.lock)?;
         let chip = Chip {
             name: chip.name.clone(),
             core,
@@ -567,6 +589,7 @@ impl Loader<'_> {
             pads,
             packages,
             fuses,
+            locks,
         };
         check_overlaps(&chip)?;
         check_gates(&chip)?;
@@ -844,27 +867,35 @@ impl Loader<'_> {
         Ok(shared)
     }
 
-    fn fuses(&self, chip: &file::Chip) -> Result<Vec<Fuse>, Error> {
+    /// The fuse bytes, or the lock bit bytes, as `what` says.
+    fn fuses(
+        &self,
+        what: &str,
+        entries: &BTreeMap<String, file::Fuse>,
+    ) -> Result<Vec<Fuse>, Error> {
         let mut fuses = Vec::new();
         let mut names = BTreeSet::new();
-        for (name, fuse) in &chip.fuse {
+        for (name, fuse) in entries {
             let size = fuse.size.unwrap_or(self.family.file.register_size);
             check_size(CHIP, name, size)?;
             if u64::from(fuse.shipped) >> size != 0 {
-                return invalid(CHIP, format!("fuse {name} is shipped as more than {size} bits"));
+                return invalid(CHIP, format!("{what} {name} is shipped as more than {size} bits"));
             }
             if fuses.iter().any(|other: &Fuse| other.address == fuse.at) {
-                return invalid(CHIP, format!("two fuses are at {:#x}", fuse.at));
+                return invalid(CHIP, format!("two {what}s are at {:#x}", fuse.at));
             }
             let mut fields: Vec<Field> = Vec::new();
             let mut taken = 0;
             for (field, bits) in &fuse.fields {
-                let field = bits_of(name, field, bits, size)?;
+                let field = bits_of(what, name, field, bits, size)?;
                 if taken & field.mask() != 0 {
-                    return invalid(CHIP, format!("fuse {name}'s {} overlaps another", field.name));
+                    return invalid(
+                        CHIP,
+                        format!("{what} {name}'s {} overlaps another", field.name),
+                    );
                 }
                 if !names.insert(field.name.clone()) {
-                    return invalid(CHIP, format!("there are two fuses {}", field.name));
+                    return invalid(CHIP, format!("there are two {what}s {}", field.name));
                 }
                 taken |= field.mask();
                 fields.push(field);

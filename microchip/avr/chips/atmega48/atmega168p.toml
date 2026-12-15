@@ -14,8 +14,12 @@ signals = ["RESET"]
 
 # DS40002198B table 5-1: AVRe+ is AVRe with the multiply instructions, which
 # DS40002065A chapter 32 gives this chip.
+# Table 28-8: the signature bytes. Table 27-10: the boot loader section's
+# size in words, by BOOTSZ.
 [core.avr]
 instruction_set = "AVRe+"
+signature = [0x1E, 0x94, 0x0B]
+boot_words = [1024, 512, 256, 128]
 checked = true
 
 # Table 2-1 and figure 8-3.
@@ -350,4 +354,12 @@ checked = true
 at = 2
 shipped = 0xF9
 fields = { BOOTSZ = "2:1", BOOTRST = 0 }
+checked = true
+
+# Table 28-1: the lock bits, with their default values. Tables 28-2 and 28-3
+# group them into the modes of LB, BLB0 and BLB1.
+[lock.LOCKBIT]
+at = 0
+shipped = 0xFF
+fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
 checked = true

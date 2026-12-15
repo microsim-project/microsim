@@ -10,7 +10,8 @@ A chip is described by three kinds of file:
   the family that has the kind shares the file. The file's name, without
   `.toml`, is the kind's name.
 - A **chip file** describes one chip: its core, its memories, its parts, which
-  peripheral of which kind sits where, its pads and packages, and its fuses.
+  peripheral of which kind sits where, its pads and packages, and its fuses
+  and lock bits.
 
 [`load`] reads the three and resolves them into a [`Chip`], a plain
 description with nothing of a simulation in it. It checks that they fit
@@ -132,6 +133,12 @@ reset_hz = 12_000_000
 # For an AVR:
 # [core.avr]
 # instruction_set = "AVRe+"
+# signature = [0x1E, 0x95, 0x0F]
+# boot_words = [2048, 1024, 512, 256]
+#
+# signature is the chip's signature bytes. boot_words is the boot loader
+# section's size in words for each value of the BOOTSZ fuse, from 0. Both are
+# optional.
 
 # The memories. The space may be left out where the family has only one. A
 # memory without a size has it from each part.
@@ -199,5 +206,12 @@ checked = true
 at = 0
 shipped = 0x62
 fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
+
+# The lock bits, in bytes described as the fuses are.
+[lock.LOCKBIT]
+at = 0
+shipped = 0xFF
+fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
 checked = true
 ```

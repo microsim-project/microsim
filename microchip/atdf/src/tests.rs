@@ -33,6 +33,11 @@ const SAMPLE: &str = r#"<?xml version='1.0' encoding='UTF-8'?>
         <interrupt index="18" name="USART_RX" caption="USART Rx Complete"/>
         <interrupt index="19" module-instance="USART0" name="UDRE"/>
       </interrupts>
+      <property-groups>
+        <property-group name="SIGNATURES">
+          <property name="SIGNATURE0" value="0x1e"/>
+        </property-group>
+      </property-groups>
     </device>
   </devices>
   <modules>
@@ -40,9 +45,12 @@ const SAMPLE: &str = r#"<?xml version='1.0' encoding='UTF-8'?>
       <register-group caption="USART" name="USART0">
         <register caption="Data" name="UDR0" offset="0xB6" size="1" mask="0xFF"/>
         <register name="UBRR0" offset="0xB4" size="2" mask="0x0FFF" initval="0x0000">
-          <bitfield caption="Low bits" mask="0x00FF" name="UBRRL"/>
+          <bitfield caption="Low bits" mask="0x00FF" name="UBRRL" values="ENUM_LOW"/>
         </register>
       </register-group>
+      <value-group name="ENUM_LOW">
+        <value caption="The lowest" name="LOWEST" value="0x00"/>
+      </value-group>
     </module>
   </modules>
   <pinouts>
@@ -145,7 +153,7 @@ fn a_missing_attribute_is_an_error_with_its_line() {
     );
     assert_eq!(
         parse(&xml),
-        Err(Error::Missing { what: "attribute offset of <register>".into(), line: 37 })
+        Err(Error::Missing { what: "attribute offset of <register>".into(), line: 42 })
     );
 }
 
@@ -154,7 +162,7 @@ fn a_number_that_is_not_one_is_an_error() {
     let xml = SAMPLE.replace(r#"mask="0x0FFF""#, r#"mask="0xFFFFFFFFF""#);
     assert_eq!(
         parse(&xml),
-        Err(Error::NotANumber { attribute: "mask".into(), value: "0xFFFFFFFFF".into(), line: 38 })
+        Err(Error::NotANumber { attribute: "mask".into(), value: "0xFFFFFFFFF".into(), line: 43 })
     );
 }
 
@@ -174,4 +182,24 @@ fn a_placed_group_the_module_lacks_is_an_error() {
 #[test]
 fn malformed_xml_is_an_error() {
     assert!(matches!(parse("<avr-tools-device-file>"), Err(Error::Xml(_))));
+}
+
+#[test]
+fn properties_are_read_by_group_and_name() {
+    let device = parse(SAMPLE).unwrap();
+    assert_eq!(device.property("SIGNATURES", "SIGNATURE0"), Some("0x1e"));
+    assert_eq!(device.property("SIGNATURES", "SIGNATURE1"), None);
+    assert_eq!(device.property("OCD", "SIGNATURE0"), None);
+}
+
+#[test]
+fn a_bitfield_names_the_value_group_of_its_values() {
+    let device = parse(SAMPLE).unwrap();
+    let module = device.module("USART").unwrap();
+    let bitfield = &module.register_groups[0].registers[1].bitfields[0];
+    assert_eq!(bitfield.values.as_deref(), Some("ENUM_LOW"));
+    let group = &module.value_groups[0];
+    assert_eq!(group.name, "ENUM_LOW");
+    let value = Value { name: "LOWEST".into(), caption: Some("The lowest".into()), value: 0 };
+    assert_eq!(group.values, [value]);
 }

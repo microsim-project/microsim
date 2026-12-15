@@ -3,7 +3,7 @@
 //! is listed here with the section of the datasheet that decides which:
 //! DS40002061B for the 328P and DS40002065A for the 168P.
 
-use microsim_chipdesc::{Chip, Reset};
+use microsim_chipdesc::{Chip, Core, Fuse, Reset};
 
 /// A chip's description, as the crate builds it, such as `"atmega328p"`'s.
 fn description(chip: &str) -> Chip {
@@ -160,38 +160,55 @@ fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
 /// Where the fuse bytes differ: their addresses, sizes, shipped values and
 /// fields.
 fn fuse_differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
+    byte_differences(&chip.fuses, "fuse", atdf, "FUSE")
+}
+
+/// Where the lock bit bytes differ, as for the fuses.
+fn lock_differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
+    byte_differences(&chip.locks, "lock", atdf, "LOCKBIT")
+}
+
+/// Where the bytes `ours`, described as fuses are, differ from the registers of the ATDF's module
+/// `module`. `what` names them in the differences.
+fn byte_differences(
+    ours: &[Fuse],
+    what: &str,
+    atdf: &microsim_atdf::Device,
+    module: &str,
+) -> Vec<String> {
     let mut differences = Vec::new();
-    let module = atdf.modules.iter().find(|module| module.name == "FUSE").unwrap();
+    let module = atdf.module(module).unwrap();
     let theirs: Vec<_> = module.register_groups.iter().flat_map(|group| &group.registers).collect();
-    for fuse in &chip.fuses {
+    for fuse in ours {
         let name = &fuse.name;
         let Some(their) = theirs.iter().find(|their| their.name == fuse.name) else {
-            differences.push(format!("fuse {name}: not in the ATDF"));
+            differences.push(format!("{what} {name}: not in the ATDF"));
             continue;
         };
         if (their.offset, their.size * 8) != (fuse.address, fuse.size) {
-            differences.push(format!("fuse {name}: at {}, ATDF at {}", fuse.address, their.offset));
+            differences
+                .push(format!("{what} {name}: at {}, ATDF at {}", fuse.address, their.offset));
         }
         if their.initial != Some(fuse.shipped) {
             differences.push(format!(
-                "fuse {name}: shipped {:#X}, ATDF {:?}",
+                "{what} {name}: shipped {:#X}, ATDF {:?}",
                 fuse.shipped, their.initial
             ));
         }
         for field in &fuse.fields {
             if !their.bitfields.iter().any(|b| b.name == field.name && b.mask == field.mask()) {
-                differences.push(format!("fuse {name}: {}, not in the ATDF", field.name));
+                differences.push(format!("{what} {name}: {}, not in the ATDF", field.name));
             }
         }
         for bitfield in &their.bitfields {
             if !fuse.fields.iter().any(|f| f.name == bitfield.name && f.mask() == bitfield.mask) {
-                differences.push(format!("fuse {name}: the ATDF's {}, not ours", bitfield.name));
+                differences.push(format!("{what} {name}: the ATDF's {}, not ours", bitfield.name));
             }
         }
     }
     for their in &theirs {
-        if chip.fuse(&their.name).is_none() {
-            differences.push(format!("ATDF has fuse {}", their.name));
+        if !ours.iter().any(|fuse| fuse.name == their.name) {
+            differences.push(format!("ATDF has {what} {}", their.name));
         }
     }
     differences
@@ -536,4 +553,84 @@ fn interrupts_are_the_vectors_of_table_12_6() {
     assert_eq!(number("USART0", "RX"), 19);
     assert_eq!(number("EEPROM", "EE_READY"), 23);
     assert_eq!(number("CPU", "SPM_Ready"), 26);
+}
+
+#[test]
+fn the_lock_bits_agree_with_the_atdfs() {
+    assert_eq!(lock_differences(&description("atmega328p"), &atdf("ATmega328P")), [""; 0]);
+    assert_eq!(lock_differences(&description("atmega168p"), &atdf("ATmega168P")), [""; 0]);
+}
+
+/// The AVR core of a description.
+fn avr_core(chip: &Chip) -> &microsim_chipdesc::AvrCore {
+    match &chip.core {
+        Core::Avr(core) => core,
+        Core::Arm(_) => panic!("{} is not an AVR", chip.name),
+    }
+}
+
+#[test]
+fn the_signatures_agree_with_the_atdfs() {
+    for (chip, name) in [("atmega328p", "ATmega328P"), ("atmega168p", "ATmega168P")] {
+        let atdf = atdf(name);
+        let theirs: Vec<u8> = (0..3)
+            .map(|byte| {
+                let value = atdf.property("SIGNATURES", &format!("SIGNATURE{byte}")).unwrap();
+                u8::from_str_radix(value.trim_start_matches("0x"), 16).unwrap()
+            })
+            .collect();
+        assert_eq!(avr_core(&description(chip)).signature, theirs, "{name}");
+    }
+}
+
+/// The ATDFs give the boot sizes as captions of BOOTSZ's values, such as
+/// "Boot Flash size=256 words start address=$3F00".
+#[test]
+fn the_boot_sizes_agree_with_the_atdfs() {
+    for (chip, name) in [("atmega328p", "ATmega328P"), ("atmega168p", "ATmega168P")] {
+        let atdf = atdf(name);
+        let fuse = atdf.module("FUSE").unwrap();
+        let mut bitfields = fuse.register_groups[0].registers.iter().flat_map(|r| &r.bitfields);
+        let bootsz = bitfields.find(|bitfield| bitfield.name == "BOOTSZ").unwrap();
+        let group = bootsz.values.as_deref().unwrap();
+        let values = &fuse.value_groups.iter().find(|g| g.name == group).unwrap().values;
+        let chip = description(chip);
+        let flash = chip.memories.iter().find(|memory| memory.name == "flash").unwrap();
+        let flash_words = flash.size.unwrap() / 2;
+        let mut theirs = vec![0; values.len()];
+        for value in values {
+            let caption = value.caption.as_deref().unwrap();
+            let size = caption.split("size=").nth(1).unwrap().split(' ').next().unwrap();
+            let size: u32 = size.parse().unwrap();
+            let start = caption.split('$').nth(1).unwrap();
+            assert_eq!(u32::from_str_radix(start, 16).unwrap(), flash_words - size, "{caption}");
+            theirs[value.value as usize] = size;
+        }
+        assert_eq!(avr_core(&chip).boot_words, theirs, "{name}");
+    }
+}
+
+/// DS40002061B table 28-10 and DS40002065A table 28-8.
+#[test]
+fn the_signatures_are_those_of_the_device_id_tables() {
+    assert_eq!(avr_core(&description("atmega328p")).signature, [0x1E, 0x95, 0x0F]);
+    assert_eq!(avr_core(&description("atmega168p")).signature, [0x1E, 0x94, 0x0B]);
+}
+
+/// DS40002061B table 27-13 and DS40002065A table 27-10, by BOOTSZ from 00.
+#[test]
+fn the_boot_sizes_are_those_of_the_boot_size_tables() {
+    assert_eq!(avr_core(&description("atmega328p")).boot_words, [2048, 1024, 512, 256]);
+    assert_eq!(avr_core(&description("atmega168p")).boot_words, [1024, 512, 256, 128]);
+}
+
+/// DS40002061B and DS40002065A table 28-1: every lock bit is shipped
+/// unprogrammed.
+#[test]
+fn the_lock_bits_are_shipped_unprogrammed() {
+    for chip in ["atmega328p", "atmega168p"] {
+        let chip = description(chip);
+        let locks: Vec<_> = chip.locks.iter().map(|lock| (&lock.name[..], lock.shipped)).collect();
+        assert_eq!(locks, [("LOCKBIT", 0xFF)], "{}", chip.name);
+    }
 }

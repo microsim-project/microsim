@@ -7,8 +7,7 @@
 //! one into a [`Device`], a plain description with nothing of a simulation
 //! in it.
 //!
-//! Only what Microsim uses is read. Value groups, interfaces and property
-//! groups are skipped.
+//! Only what Microsim uses is read. Interfaces are skipped.
 
 use std::fmt;
 
@@ -33,6 +32,17 @@ pub struct Device {
     pub variants: Vec<Variant>,
     /// The pins of each package, in files that give them.
     pub pinouts: Vec<Pinout>,
+    /// Named values that fit nowhere else, such as the signature bytes, by
+    /// group.
+    pub property_groups: Vec<PropertyGroup>,
+}
+
+/// Named values, such as the group `"SIGNATURES"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyGroup {
+    pub name: String,
+    /// Each property's name and value, as the file writes them.
+    pub properties: Vec<(String, String)>,
 }
 
 /// A part that is sold.
@@ -132,6 +142,22 @@ pub struct Interrupt {
 pub struct Module {
     pub name: String,
     pub register_groups: Vec<RegisterGroup>,
+    /// The values a bitfield can take, by the group its `values` names.
+    pub value_groups: Vec<ValueGroup>,
+}
+
+/// The values a bitfield can take, each with its meaning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValueGroup {
+    pub name: String,
+    pub values: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Value {
+    pub name: String,
+    pub caption: Option<String>,
+    pub value: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +188,8 @@ pub struct Bitfield {
     pub name: String,
     pub caption: Option<String>,
     pub mask: u32,
+    /// The value group of its values, if it has one.
+    pub values: Option<String>,
 }
 
 /// A register at its address.
@@ -211,6 +239,12 @@ impl Device {
 
     pub fn peripheral(&self, name: &str) -> Option<&Peripheral> {
         self.peripherals.iter().find(|peripheral| peripheral.name == name)
+    }
+
+    /// The value of the property `name` in the group `group`.
+    pub fn property(&self, group: &str, name: &str) -> Option<&str> {
+        let group = self.property_groups.iter().find(|g| g.name == group)?;
+        group.properties.iter().find(|(n, _)| n == name).map(|(_, value)| &value[..])
     }
 
     pub fn module(&self, name: &str) -> Option<&Module> {
@@ -289,6 +323,17 @@ pub fn parse(xml: &str) -> Result<Device, Error> {
             })
         })
         .collect::<Result<_, Error>>()?;
+    let property_groups = optional_elements(device, "property-groups", "property-group")
+        .map(|group| {
+            let properties = elements(group, "property")
+                .map(|property| {
+                    let name = cx.attribute(property, "name")?.into();
+                    Ok((name, cx.attribute(property, "value")?.into()))
+                })
+                .collect::<Result<_, Error>>()?;
+            Ok(PropertyGroup { name: cx.attribute(group, "name")?.into(), properties })
+        })
+        .collect::<Result<_, Error>>()?;
     let pinouts = optional_elements(root, "pinouts", "pinout")
         .map(|pinout| {
             let pins = elements(pinout, "pin")
@@ -310,6 +355,7 @@ pub fn parse(xml: &str) -> Result<Device, Error> {
         modules,
         variants,
         pinouts,
+        property_groups,
     };
     for peripheral in &device.peripherals {
         for placement in &peripheral.register_groups {
@@ -456,7 +502,21 @@ impl<'a, 'input> Cx<'a, 'input> {
                 Ok(RegisterGroup { name: self.attribute(group, "name")?.into(), registers })
             })
             .collect::<Result<_, Error>>()?;
-        Ok(Module { name: self.attribute(module, "name")?.into(), register_groups })
+        let value_groups = elements(module, "value-group")
+            .map(|group| {
+                let values = elements(group, "value")
+                    .map(|value| {
+                        Ok(Value {
+                            name: self.attribute(value, "name")?.into(),
+                            caption: self.optional(value, "caption"),
+                            value: self.number(value, "value")?,
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?;
+                Ok(ValueGroup { name: self.attribute(group, "name")?.into(), values })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Module { name: self.attribute(module, "name")?.into(), register_groups, value_groups })
     }
 
     fn register(self, register: Node<'a, 'input>) -> Result<Register, Error> {
@@ -466,6 +526,7 @@ impl<'a, 'input> Cx<'a, 'input> {
                     name: self.attribute(bitfield, "name")?.into(),
                     caption: self.optional(bitfield, "caption"),
                     mask: self.number(bitfield, "mask")?,
+                    values: self.optional(bitfield, "values"),
                 })
             })
             .collect::<Result<_, Error>>()?;

@@ -80,6 +80,8 @@ pub struct Chip {
     pub package: BTreeMap<String, Package>,
     #[serde(default)]
     pub fuse: BTreeMap<String, Fuse>,
+    #[serde(default)]
+    pub lock: BTreeMap<String, Fuse>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +116,10 @@ pub struct Systick {
 #[serde(deny_unknown_fields)]
 pub struct AvrCore {
     pub instruction_set: String,
+    #[serde(default)]
+    pub signature: Vec<u8>,
+    #[serde(default)]
+    pub boot_words: Vec<u32>,
     #[serde(default)]
     pub checked: bool,
 }

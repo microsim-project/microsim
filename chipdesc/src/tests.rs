@@ -163,6 +163,8 @@ name = "SAMPLE8"
 
 [core.avr]
 instruction_set = "AVRe+"
+signature = [0x1E, 0x95, 0x0F]
+boot_words = [2048, 1024, 512, 256]
 
 [memory]
 flash = { space = "program", start = 0, size = 0x8000 }
@@ -228,6 +230,12 @@ fields = { RSTDISBL = 7, BOOTSZ = "2:1", BOOTRST = 0 }
 at = 0
 shipped = 0x62
 fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
+
+[lock.LOCKBIT]
+at = 0
+shipped = 0xFF
+fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
 checked = true
 "#;
 
@@ -836,4 +844,28 @@ fn fuses_do_not_overlap() {
     assert_eq!(message, "there are two fuses CKOUT");
     let message = avr_error("at = 1", "at = 0");
     assert_eq!(message, "two fuses are at 0x0");
+}
+
+#[test]
+fn an_avr_core_has_its_signature_and_boot_sizes() {
+    let Core::Avr(core) = avr().core else { panic!("not an AVR") };
+    assert_eq!(core.signature, [0x1E, 0x95, 0x0F]);
+    assert_eq!(core.boot_words, [2048, 1024, 512, 256]);
+}
+
+#[test]
+fn lock_bits_are_described_as_fuses_are() {
+    let chip = avr();
+    let lock = &chip.locks[0];
+    assert_eq!(
+        (&lock.name[..], lock.address, lock.shipped, lock.checked),
+        ("LOCKBIT", 0, 0xFF, true)
+    );
+    let fields: Vec<_> = lock.fields.iter().map(|field| (&field.name[..], field.mask())).collect();
+    assert_eq!(fields, [("LB", 0x03), ("BLB0", 0x0C), ("BLB1", 0x30)]);
+    let message = avr_error("BLB0 = \"3:2\"", "BLB0 = \"2:1\"");
+    assert_eq!(message, "lock LOCKBIT's LB overlaps another");
+    let unchecked = with(AVR_CHIP, "LB = \"1:0\" }\nchecked = true", "LB = \"1:0\" }");
+    let chip = load(AVR_FAMILY, &avr_kinds(), &unchecked).unwrap();
+    assert_eq!(chip.unchecked().last().map(String::as_str), Some("lock LOCKBIT"));
 }
