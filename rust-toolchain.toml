@@ -1,0 +1,7 @@
+# The toolchain for development and CI. Pinned, so that a new Rust release
+# cannot change what clippy and rustfmt report. Bump it on purpose.
+#
+# The oldest Rust the crates build with is `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
