@@ -8,11 +8,13 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["io", "memory"]
+default = ["io", "memory", "rtc"]
 # I/O expanders.
 io = []
 # Memories, such as serial flash.
 memory = []
+# Real-time clocks.
+rtc = []
 
 [dependencies]
 microsim-core.workspace = true

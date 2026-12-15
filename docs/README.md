@@ -28,7 +28,8 @@ crate's documentation, which these pages point to rather than repeat.
 │                        │                     │   74HC595         │
 │                        │                     │ parts: W25Q16JV,  │
 │                        │                     │   24XX256,        │
-│                        │                     │   MCP23017, I²C   │
+│                        │                     │   MCP23017,       │
+│                        │                     │   DS3231, I²C     │
 ├────────────────────────┴─────────────────────┴───────────────────┤
 │ Descriptions: chipdesc, with drafts from svd and microchip/atdf  │
 ├──────────────────────────────────────────────────────────────────┤

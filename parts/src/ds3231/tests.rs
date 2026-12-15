@@ -1,0 +1,748 @@
+//! Tests cite Maxim's DS3231 data sheet, 19-5170 rev 10, by its section
+//! headings.
+
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Sim, Stop, Task, Time};
+use microsim_core::{Fault, FindingKind};
+
+use super::{DateTime, Pins, Rtc, Timing, add};
+use crate::i2c;
+use crate::i2c::testing::Controller;
+
+const SECONDS: u8 = 0x00;
+const HOURS: u8 = 0x02;
+const DATE: u8 = 0x04;
+const ALARM_1: u8 = 0x07;
+const ALARM_2: u8 = 0x0B;
+const CONTROL: u8 = 0x0E;
+const STATUS: u8 = 0x0F;
+const AGING: u8 = 0x10;
+const TEMPERATURE: u8 = 0x11;
+
+/// The controller's address for the chip: `1101000`.
+const WRITE: u8 = 0xD0;
+const READ: u8 = 0xD1;
+
+/// The control register with INTCN set and RS2 and RS1 at their power-on
+/// 1s, and the alarm interrupts given.
+const INTERRUPTS: u8 = 0x1C;
+
+/// Mask bits for alarm registers.
+const M: u8 = 0x80;
+
+/// Wednesday 15 December 2026, 09:30:00, as day 4.
+const TIME: DateTime =
+    DateTime { year: 2026, month: 12, date: 15, day: 4, hour: 9, minute: 30, second: 0 };
+
+struct Bench {
+    controller: Controller,
+    pins: Pins,
+    rtc: Rtc,
+    /// The bench's driver on RST, not driving.
+    button: DriverId,
+}
+
+/// One DS3231 holding `time`, with pull-ups on INT/SQW and 32kHz.
+fn bench(sim: &mut Sim, time: DateTime) -> Bench {
+    let pins = Pins {
+        scl: sim.add_net("SCL"),
+        sda: sim.add_net("SDA"),
+        int_sqw: sim.add_net("INT/SQW"),
+        out_32khz: sim.add_net("32kHz"),
+        rst: sim.add_net("RST"),
+    };
+    let rtc = add(sim, pins, Timing::FAST_MODE, time);
+    let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
+    for net in [pins.int_sqw, pins.out_32khz] {
+        let pull_up = sim.add_driver(net);
+        sim.drive(pull_up, Drive::PullUp);
+    }
+    let button = sim.add_driver(pins.rst);
+    Bench { controller, pins, rtc, button }
+}
+
+/// Write `data` from register `address` (figure 3).
+async fn write(controller: Controller, address: u8, data: &[u8]) {
+    controller.start().await;
+    for &byte in [WRITE, address].iter().chain(data) {
+        assert!(controller.send(byte).await, "the chip acknowledges {byte:#04x}");
+    }
+    controller.stop().await;
+}
+
+/// Set the pointer, then a repeated START and the control byte of a read
+/// (figure 5).
+async fn set_pointer(controller: Controller, address: u8) {
+    controller.start().await;
+    for byte in [WRITE, address] {
+        assert!(controller.send(byte).await, "the chip acknowledges {byte:#04x}");
+    }
+    controller.start().await;
+    assert!(controller.send(READ).await, "the chip acknowledges the read");
+}
+
+/// Read `count` bytes from register `address` (figure 5).
+async fn read(controller: Controller, address: u8, count: usize) -> Vec<u8> {
+    set_pointer(controller, address).await;
+    controller.receive_all(count).await
+}
+
+/// Read one byte from register `address` as the levels of its bits.
+async fn read_levels(controller: Controller, address: u8) -> [Level; 8] {
+    set_pointer(controller, address).await;
+    let levels = controller.receive_levels(false).await;
+    controller.stop().await;
+    levels
+}
+
+/// A1F and A2F, as levels: BSY is unknown, so the status register does
+/// not read as a byte.
+async fn flags(controller: Controller) -> (Level, Level) {
+    let status = read_levels(controller, STATUS).await;
+    (status[7], status[6])
+}
+
+/// Turn off the 32kHz output, which keeps the simulation busy.
+async fn quiet(controller: Controller) {
+    write(controller, STATUS, &[0x00]).await;
+}
+
+/// Run the simulation until `until` and return the bench's result.
+fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>, until: Time) -> T {
+    assert_eq!(sim.run_until(until), Ok(Stop::Deadline));
+    sim.take_result(task).expect("the bench is done")
+}
+
+/// Run the simulation until it stops on a fault.
+fn fault(sim: &mut Sim) -> Fault {
+    sim.run_until(Time::from_ms(10)).expect_err("the run stops")
+}
+
+/// The changes of a net from time zero on.
+fn changes(sim: &Sim, net: NetId, from: Time, to: Time) -> Vec<(Time, Level)> {
+    let history = sim.nets().history(net).iter().copied();
+    history.filter(|&(time, _)| from <= time && time < to).collect()
+}
+
+fn level_at(sim: &Sim, net: NetId, time: Time) -> Level {
+    sim.nets().level_at(net, time)
+}
+
+fn at(year: u16, month: u8, date: u8, day: u8, hms: (u8, u8, u8)) -> DateTime {
+    let (hour, minute, second) = hms;
+    DateTime { year, month, date, day, hour, minute, second }
+}
+
+/// Figure 1: the timekeeping registers hold the date and time in BCD, and
+/// the slave address is `1101000` (Slave receiver mode).
+#[test]
+fn the_timekeeping_registers_hold_the_time_in_bcd() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| async move {
+        quiet(controller).await;
+        read(controller, SECONDS, 7).await
+    });
+    let expected = vec![0x00, 0x30, 0x09, 0x04, 0x15, 0x12, 0x26];
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), expected);
+}
+
+/// Slave receiver mode: the chip answers to `1101000` and no other
+/// address.
+#[test]
+fn the_chip_answers_only_to_1101000() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| async move {
+        let mut answered = Vec::new();
+        for address in [0x68, 0x69, 0x48, 0x50] {
+            controller.start().await;
+            answered.push(controller.send(address << 1).await);
+            controller.stop().await;
+        }
+        answered
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [true, false, false, false]);
+}
+
+/// Real-Time Clock: the clock counts seconds.
+#[test]
+fn the_seconds_count_once_a_second() {
+    let mut sim = Sim::new();
+    let Bench { controller, rtc, .. } = bench(&mut sim, TIME);
+    sim.spawn(move |_| quiet(controller));
+    assert_eq!(sim.run_until(Time::from_ms(999)), Ok(Stop::Deadline));
+    assert_eq!(rtc.time(&mut sim), Some(TIME));
+    assert_eq!(sim.run_until(Time::from_ms(2500)), Ok(Stop::Deadline));
+    assert_eq!(rtc.time(&mut sim), Some(DateTime { second: 2, ..TIME }));
+}
+
+/// Runs the clock for a second from `from` and returns what it holds.
+fn a_second_after(from: DateTime) -> DateTime {
+    let mut sim = Sim::new();
+    let Bench { controller, rtc, .. } = bench(&mut sim, from);
+    sim.spawn(move |_| quiet(controller));
+    assert_eq!(sim.run_until(Time::from_ms(1500)), Ok(Stop::Deadline));
+    rtc.time(&mut sim).expect("the time is logical")
+}
+
+/// Real-Time Clock: minutes, hours, date, month and year count on, and
+/// the day of the week increments at midnight (Clock and Calendar).
+#[test]
+fn the_time_carries_into_minutes_hours_days_months_and_years() {
+    let cases = [
+        (at(2026, 12, 15, 4, (9, 30, 59)), at(2026, 12, 15, 4, (9, 31, 0))),
+        (at(2026, 12, 15, 4, (9, 59, 59)), at(2026, 12, 15, 4, (10, 0, 0))),
+        (at(2026, 12, 15, 4, (23, 59, 59)), at(2026, 12, 16, 5, (0, 0, 0))),
+        (at(2026, 12, 19, 7, (23, 59, 59)), at(2026, 12, 20, 1, (0, 0, 0))),
+        (at(2026, 4, 30, 5, (23, 59, 59)), at(2026, 5, 1, 6, (0, 0, 0))),
+        (at(2026, 12, 31, 5, (23, 59, 59)), at(2027, 1, 1, 6, (0, 0, 0))),
+    ];
+    for (from, to) in cases {
+        assert_eq!(a_second_after(from), to, "from {from:?}");
+    }
+}
+
+/// General Description: "The date at the end of the month is
+/// automatically adjusted for months with fewer than 31 days, including
+/// corrections for leap year."
+#[test]
+fn february_has_29_days_in_leap_years_and_28_otherwise() {
+    let leap = a_second_after(at(2028, 2, 28, 1, (23, 59, 59)));
+    assert_eq!((leap.month, leap.date), (2, 29));
+    let common = a_second_after(at(2027, 2, 28, 1, (23, 59, 59)));
+    assert_eq!((common.month, common.date), (3, 1));
+}
+
+/// Benefits and Features: leap-year compensation is "Valid Up to 2100",
+/// so 2100 has a 29 February, as every year whose last two digits divide
+/// by 4.
+#[test]
+fn the_year_2100_is_a_leap_year_to_the_chip() {
+    let after = a_second_after(at(2100, 2, 28, 1, (23, 59, 59)));
+    assert_eq!((after.month, after.date), (2, 29));
+}
+
+/// Clock and Calendar: "The century bit (bit 7 of the month register) is
+/// toggled when the years register overflows from 99 to 00."
+#[test]
+fn the_century_bit_toggles_when_the_year_overflows() {
+    let after = a_second_after(at(2099, 12, 31, 1, (23, 59, 59)));
+    assert_eq!(after.year, 2100);
+    assert_eq!(after.encode(false)[5], 0x81);
+    let after = a_second_after(at(2199, 12, 31, 1, (23, 59, 59)));
+    assert_eq!(after.year, 2000);
+}
+
+/// Clock and Calendar: bit 6 of the hours register selects 12-hour mode,
+/// where bit 5 is PM. Figure 1: hours run 1 to 12 with AM/PM.
+#[test]
+fn twelve_hour_mode_counts_from_11_pm_to_12_am_and_from_11_am_to_12_pm() {
+    for (hours, next) in [(0x71, 0x52), (0x51, 0x72), (0x52, 0x41), (0x72, 0x61)] {
+        let mut sim = Sim::new();
+        let controller = bench(&mut sim, at(2026, 12, 15, 4, (0, 59, 59))).controller;
+        let task = sim.spawn(move |cx| async move {
+            quiet(controller).await;
+            // 11:59:59 and so on, written at once after a second began.
+            write(controller, SECONDS, &[0x59, 0x59, hours]).await;
+            cx.delay(Time::from_ms(1100)).await;
+            read(controller, SECONDS, 3).await
+        });
+        let read = finish(&mut sim, &task, Time::from_ms(1200));
+        assert_eq!(read, [0x00, 0x00, next], "from {hours:#04x}");
+    }
+}
+
+/// Address Map and Clock and Calendar: the user buffers are synchronized
+/// on any START, so that a read that a second's update interrupts gives
+/// the time at the START.
+#[test]
+fn a_read_gives_the_time_at_its_start_while_the_clock_runs_on() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 59))).controller;
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        // The repeated START comes 100 µs before the update, and the bytes
+        // take 90 µs each.
+        cx.until(Time::from_ms(1) * 999).await;
+        controller.start().await;
+        controller.send(WRITE).await;
+        controller.send(SECONDS).await;
+        cx.until(Time::from_us(999_900)).await;
+        controller.start().await;
+        controller.send(READ).await;
+        let during = controller.receive_all(3).await;
+        let after = read(controller, SECONDS, 3).await;
+        (during, after)
+    });
+    let (during, after) = finish(&mut sim, &task, Time::from_ms(1010));
+    assert_eq!(during, [0x59, 0x30, 0x09]);
+    assert_eq!(after, [0x00, 0x31, 0x09]);
+}
+
+/// Clock and Calendar: "The countdown chain is reset whenever the seconds
+/// register is written."
+#[test]
+fn writing_the_seconds_restarts_the_countdown_chain() {
+    let mut sim = Sim::new();
+    let Bench { controller, rtc, .. } = bench(&mut sim, TIME);
+    sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        cx.until(Time::from_ms(700)).await;
+        write(controller, SECONDS, &[0x10]).await;
+    });
+    assert_eq!(sim.run_until(Time::from_ms(1600)), Ok(Stop::Deadline));
+    assert_eq!(rtc.time(&mut sim), Some(DateTime { second: 10, ..TIME }));
+    assert_eq!(sim.run_until(Time::from_ms(1800)), Ok(Stop::Deadline));
+    assert_eq!(rtc.time(&mut sim), Some(DateTime { second: 11, ..TIME }));
+}
+
+/// Clock and Calendar: the 1 Hz square wave "transitions high 500ms after
+/// the seconds data transfer". Control Register: INTCN = 0 selects the
+/// square wave, and RS2 = RS1 = 0 1 Hz.
+#[test]
+fn the_1_hz_square_wave_rises_500_ms_after_the_seconds_are_written() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        write(controller, CONTROL, &[0x00]).await;
+        cx.until(Time::from_ms(300)).await;
+        controller.start().await;
+        controller.send(WRITE).await;
+        controller.send(SECONDS).await;
+        controller.send(0x00).await;
+        controller.stop().await;
+    });
+    finish(&mut sim, &task, Time::from_ms(2400));
+    // The write takes effect at the eighth clock of its data byte.
+    let written = changes(&sim, pins.scl, Time::from_ms(300), Time::from_ms(301))
+        .into_iter()
+        .filter(|&(_, level)| level == Level::High)
+        .nth(9 + 9 + 7)
+        .expect("eight clocks of data")
+        .0;
+    let edges = changes(&sim, pins.int_sqw, Time::from_ms(300), Time::from_ms(2400));
+    let half = Time::from_ms(500);
+    let expected = vec![
+        (written + half, Level::High),
+        (written + half * 2, Level::Low),
+        (written + half * 3, Level::High),
+        (written + half * 4, Level::Low),
+    ];
+    assert_eq!(edges, expected);
+}
+
+/// Control Register: RS2 and RS1 select 1.024 kHz, 4.096 kHz or
+/// 8.192 kHz.
+#[test]
+fn rs2_and_rs1_select_the_frequency_of_the_square_wave() {
+    for (control, hz) in [(0x08, 1024), (0x10, 4096), (0x18, 8192)] {
+        let mut sim = Sim::new();
+        let Bench { controller, pins, .. } = bench(&mut sim, TIME);
+        let task = sim.spawn(move |_| async move {
+            quiet(controller).await;
+            write(controller, CONTROL, &[control]).await;
+        });
+        finish(&mut sim, &task, Time::from_ms(1) * 1000);
+        let rises = changes(&sim, pins.int_sqw, Time::from_ms(500), Time::from_ms(1000))
+            .into_iter()
+            .filter(|&(_, level)| level == Level::High)
+            .count();
+        assert_eq!(rises, hz / 2, "RS = {control:#04x}");
+    }
+}
+
+/// Status Register: EN32kHz is 1 at power-on, when the 32kHz pin "outputs
+/// a 32.768kHz square-wave signal".
+#[test]
+fn the_32khz_pin_outputs_32768_hz_at_power_on() {
+    let mut sim = Sim::new();
+    let pins = bench(&mut sim, TIME).pins;
+    assert_eq!(sim.run_until(Time::from_ms(1001)), Ok(Stop::Deadline));
+    let rises = changes(&sim, pins.out_32khz, Time::ZERO, Time::from_ms(1000))
+        .into_iter()
+        .filter(|&(_, level)| level == Level::High)
+        .count();
+    assert_eq!(rises, 32_768);
+    assert_eq!(level_at(&sim, pins.out_32khz, Time::from_ns(10_000)), Level::Low);
+    assert_eq!(level_at(&sim, pins.out_32khz, Time::from_ns(20_000)), Level::High);
+}
+
+/// Status Register: "When set to logic 0, the 32kHz pin goes to a
+/// high-impedance state."
+#[test]
+fn clearing_en32khz_lets_the_32khz_pin_go() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        cx.now()
+    });
+    let cleared = finish(&mut sim, &task, Time::from_ms(10));
+    assert_eq!(changes(&sim, pins.out_32khz, cleared, Time::from_ms(10)), []);
+    assert_eq!(sim.nets().level(pins.out_32khz), Level::High);
+}
+
+/// Control Register: the power-on value is 1Ch: INTCN set, RS2 and RS1
+/// set, the rest clear.
+#[test]
+fn the_control_register_powers_on_as_1ch() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| async move { read(controller, CONTROL, 1).await });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [0x1C]);
+}
+
+/// Status Register: OSF is clear for the clock the test set, EN32kHz is 1
+/// at power-on, and BSY, A2F and A1F are "X".
+#[test]
+fn bsy_a2f_and_a1f_read_as_unknown_at_power_on() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| read_levels(controller, STATUS));
+    let (low, high, x) = (Level::Low, Level::High, Level::Unknown);
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [low, low, low, low, high, x, x, x]);
+}
+
+/// Figure 1: "Unless otherwise specified, the registers' state is not
+/// defined when power is first applied." The alarm registers have no
+/// power-on value.
+#[test]
+fn the_alarm_registers_read_as_unknown_until_written() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| async move {
+        let before = read_levels(controller, ALARM_1).await;
+        write(controller, ALARM_1, &[0x42]).await;
+        (before, read(controller, ALARM_1, 1).await)
+    });
+    let (before, after) = finish(&mut sim, &task, Time::from_ms(10));
+    assert_eq!(before, [Level::Unknown; 8]);
+    assert_eq!(after, [0x42]);
+}
+
+/// Aging Offset: the register powers on as 0 and holds what is written.
+#[test]
+fn the_aging_offset_holds_what_is_written() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| async move {
+        let before = read(controller, AGING, 1).await;
+        write(controller, AGING, &[0xF6]).await;
+        (before, read(controller, AGING, 1).await)
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), (vec![0x00], vec![0xF6]));
+}
+
+/// Write alarm 1's registers, clear the flags, and enable `interrupts`.
+async fn alarm_1(controller: Controller, registers: [u8; 4], interrupts: u8) {
+    quiet(controller).await;
+    write(controller, ALARM_1, &registers).await;
+    write(controller, ALARM_2, &[M, M, M]).await;
+    write(controller, CONTROL, &[interrupts]).await;
+    write(controller, STATUS, &[0x00]).await;
+}
+
+/// Table 2 and Alarms: with A1M1 clear and the others set, alarm 1 sets
+/// A1F when the seconds match. With A1IE and INTCN set, it pulls INT/SQW
+/// low.
+#[test]
+fn alarm_1_sets_a1f_and_pulls_int_low_when_the_seconds_match() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.spawn(move |cx| async move {
+        alarm_1(controller, [0x02, M, M, M], INTERRUPTS | 0x01).await;
+        cx.until(Time::from_ms(1500)).await;
+        let before = flags(controller).await;
+        cx.until(Time::from_ms(2500)).await;
+        let after = flags(controller).await;
+        // Alarms: "A1F is cleared when written to logic 0."
+        write(controller, STATUS, &[0x00]).await;
+        (before, after, cx.now())
+    });
+    let (before, after, cleared) = finish(&mut sim, &task, Time::from_ms(3500));
+    assert_eq!(before, (Level::Low, Level::Low));
+    assert_eq!(after, (Level::High, Level::Low));
+    let int = changes(&sim, pins.int_sqw, Time::from_ms(1), Time::from_ms(3500));
+    let cleared_at = int[1].0;
+    assert_eq!(int[0], (Time::from_secs(2), Level::Low));
+    assert!(cleared_at <= cleared && int[1].1 == Level::High, "{int:?}");
+}
+
+/// Table 2: with all of A1M4 to A1M1 set, alarm 1 is once per second.
+#[test]
+fn alarm_1_with_all_masks_set_is_once_per_second() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.spawn(move |cx| async move {
+        alarm_1(controller, [M, M, M, M], INTERRUPTS | 0x01).await;
+        cx.until(Time::from_ms(1500)).await;
+        write(controller, STATUS, &[0x00]).await;
+    });
+    finish(&mut sim, &task, Time::from_ms(2500));
+    let lows: Vec<Time> = changes(&sim, pins.int_sqw, Time::from_ms(1), Time::from_ms(2500))
+        .into_iter()
+        .filter(|&(_, level)| level == Level::Low)
+        .map(|(time, _)| time)
+        .collect();
+    assert_eq!(lows, [Time::from_secs(1), Time::from_secs(2)]);
+}
+
+/// Table 2: with all mask bits clear and DY/DT set, alarm 1 matches the
+/// day of the week, hours, minutes and seconds. With DY/DT clear it
+/// matches the date instead.
+#[test]
+fn dy_dt_chooses_between_the_day_and_the_date() {
+    for (day_date, matches) in [(0x44, true), (0x45, false), (0x15, true), (0x16, false)] {
+        let mut sim = Sim::new();
+        let controller = bench(&mut sim, TIME).controller;
+        let task = sim.spawn(move |cx| async move {
+            alarm_1(controller, [0x01, 0x30, 0x09, day_date], INTERRUPTS).await;
+            cx.until(Time::from_ms(1500)).await;
+            flags(controller).await.0
+        });
+        let a1f = finish(&mut sim, &task, Time::from_ms(1600));
+        assert_eq!(a1f == Level::High, matches, "day/date {day_date:#04x}");
+    }
+}
+
+/// Table 2: with all of A2M4 to A2M2 set, alarm 2 is "once per minute (00
+/// seconds of every minute)". Control Register: "The corresponding alarm
+/// flag is always set regardless of the state of the INTCN bit", and
+/// with A2IE clear it does not assert INT/SQW.
+#[test]
+fn alarm_2_sets_a2f_at_00_seconds_without_its_interrupt() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, .. } = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 58)));
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        write(controller, ALARM_1, &[M, M, M, M, M, M, M]).await;
+        write(controller, STATUS, &[0x00]).await;
+        cx.until(Time::from_ms(1500)).await;
+        let before = flags(controller).await.1;
+        cx.until(Time::from_ms(2500)).await;
+        (before, flags(controller).await.1)
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(2600)), (Level::Low, Level::High));
+    assert_eq!(changes(&sim, pins.int_sqw, Time::from_ms(1), Time::from_ms(2600)), []);
+}
+
+/// Status Register: A1F "can only be written to logic 0. Attempting to
+/// write to logic 1 leaves the value unchanged."
+#[test]
+fn writing_1_to_an_alarm_flag_leaves_it_unchanged() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| async move {
+        alarm_1(controller, [0x05, M, M, M], INTERRUPTS).await;
+        write(controller, STATUS, &[0x03]).await;
+        flags(controller).await
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), (Level::Low, Level::Low));
+}
+
+/// Table 2: "Configurations not listed in the table will result in
+/// illogical operation." A1M1 set with A1M2 clear is not listed, so A1F
+/// is unknown after the next check, and INT/SQW with it.
+#[test]
+fn an_alarm_mask_table_2_does_not_list_makes_the_flag_unknown() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.spawn(move |cx| async move {
+        alarm_1(controller, [M, 0x30, M, M], INTERRUPTS | 0x01).await;
+        cx.until(Time::from_ms(1500)).await;
+        read_levels(controller, STATUS).await
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(1600))[7], Level::Unknown);
+    assert_eq!(level_at(&sim, pins.int_sqw, Time::from_ms(1500)), Level::Unknown);
+}
+
+/// Figure 1: alarm 1's hours have a 12/24 bit of their own. Which hours
+/// match the clock's in the other mode, the data sheet does not say.
+#[test]
+fn alarm_hours_in_the_other_mode_from_the_clock_make_the_flag_unknown() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |cx| async move {
+        alarm_1(controller, [0x01, 0x30, 0x49, M], INTERRUPTS).await;
+        cx.until(Time::from_ms(1500)).await;
+        read_levels(controller, STATUS).await
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(1600))[7], Level::Unknown);
+}
+
+/// Address Map: "when the address pointer reaches the end of the register
+/// space (12h), it wraps around to location 00h". Temperature Registers:
+/// 11h and 12h are read-only.
+#[test]
+fn the_pointer_wraps_from_12h_to_00h() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |_| async move {
+        write(controller, AGING, &[0x01, 0xFF, 0xFF, 0x42]).await;
+        read(controller, SECONDS, 1).await
+    });
+    assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [0x42]);
+}
+
+/// Slave transmitter mode: "If the register pointer is not written to
+/// before the initiation of a read mode, the first address that is read
+/// is the last one stored in the register pointer." At power-on, nothing
+/// is.
+#[test]
+fn a_read_before_the_pointer_is_set_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    sim.spawn(move |_| async move {
+        controller.start().await;
+        controller.send(READ).await;
+        controller.receive_all(1).await;
+    });
+    let what = "what a DS3231 reads before its register pointer is set";
+    assert_eq!(fault(&mut sim), Fault::Undefined { what });
+}
+
+/// Figure 1: the register space ends at 12h.
+#[test]
+fn an_access_past_12h_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    sim.spawn(move |_| read(controller, 0x13, 1));
+    let what = "a DS3231 register address past 12h";
+    assert_eq!(fault(&mut sim), Fault::Undefined { what });
+}
+
+/// Clock and Calendar: "Illogical time and date entries result in
+/// undefined operation." 31 April is one, once the clock counts from it.
+#[test]
+fn counting_from_an_illogical_date_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, at(2026, 4, 1, 4, (9, 30, 0))).controller;
+    sim.spawn(move |_| async move {
+        quiet(controller).await;
+        write(controller, DATE, &[0x31]).await;
+    });
+    let what = "the DS3231 counting from an illogical time or date";
+    assert_eq!(sim.run_until(Time::from_ms(1500)), Err(Fault::Undefined { what }));
+}
+
+/// Figure 1: bit 7 of the hours register is 0.
+#[test]
+fn a_1_written_to_a_bit_figure_1_gives_as_0_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    sim.spawn(move |_| write(controller, HOURS, &[0x89]));
+    let what = "a 1 written to a bit the DS3231 gives as 0";
+    assert_eq!(fault(&mut sim), Fault::Undefined { what });
+}
+
+/// Status Register: OSF "remains at logic 1 until written to logic 0".
+/// What a 1 written to it while clear does, the data sheet does not say.
+#[test]
+fn a_1_written_to_a_clear_osf_is_undefined() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    sim.spawn(move |_| write(controller, STATUS, &[0x88]));
+    let what = "a 1 written to the DS3231's OSF while clear";
+    assert_eq!(fault(&mut sim), Fault::Undefined { what });
+}
+
+/// Temperature Registers: the temperature is not modelled, so reading it
+/// stops the run.
+#[test]
+fn reading_the_temperature_is_unmodelled() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    sim.spawn(move |_| read(controller, TEMPERATURE, 2));
+    assert_eq!(fault(&mut sim), Fault::Unmodelled { what: "the DS3231's temperature" });
+}
+
+/// Control Register: CONV starts a temperature conversion, which is not
+/// modelled.
+#[test]
+fn starting_a_temperature_conversion_is_unmodelled() {
+    let mut sim = Sim::new();
+    let controller = bench(&mut sim, TIME).controller;
+    sim.spawn(move |_| write(controller, CONTROL, &[0x3C]));
+    assert_eq!(fault(&mut sim), Fault::Unmodelled { what: "the DS3231's temperature" });
+}
+
+/// Power-Switch Timing and Pushbutton Reset Function: RST is held low for
+/// tREC after VCC comes up, at most 300 ms, then pulled high.
+#[test]
+fn rst_is_held_low_for_trec_after_power_on() {
+    let mut sim = Sim::new();
+    let pins = bench(&mut sim, TIME).pins;
+    assert_eq!(sim.run_until(Time::from_ms(400)), Ok(Stop::Deadline));
+    let rst = changes(&sim, pins.rst, Time::ZERO, Time::from_ms(400));
+    assert_eq!(rst, [(Time::ZERO, Level::Low), (Time::from_ms(300), Level::High)]);
+}
+
+/// Pushbutton Reset Function and Pushbutton Reset Timing: a press is
+/// debounced by holding RST low for PBDB. Once the button is let go, RST
+/// is held low for tRST.
+#[test]
+fn a_pushbutton_on_rst_is_debounced_then_followed_by_trst() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, button, .. } = bench(&mut sim, TIME);
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        cx.until(Time::from_ms(400)).await;
+        cx.drive(button, Drive::Low);
+        cx.until(Time::from_ms(1000)).await;
+        cx.drive(button, Drive::HighZ);
+    });
+    finish(&mut sim, &task, Time::from_ms(1500));
+    let rst = changes(&sim, pins.rst, Time::from_ms(1), Time::from_ms(1500));
+    let expected = [
+        (Time::from_ms(300), Level::High),
+        (Time::from_ms(400), Level::Low),
+        (Time::from_ms(1250), Level::High),
+    ];
+    assert_eq!(rst, expected);
+}
+
+/// Pushbutton Reset Function: a press let go before PBDB ends is followed
+/// by tRST at once.
+#[test]
+fn a_short_press_on_rst_is_followed_by_trst_after_pbdb() {
+    let mut sim = Sim::new();
+    let Bench { controller, pins, button, .. } = bench(&mut sim, TIME);
+    let task = sim.spawn(move |cx| async move {
+        quiet(controller).await;
+        cx.until(Time::from_ms(400)).await;
+        cx.drive(button, Drive::Low);
+        cx.until(Time::from_ms(410)).await;
+        cx.drive(button, Drive::HighZ);
+    });
+    finish(&mut sim, &task, Time::from_ms(1500));
+    let rst = changes(&sim, pins.rst, Time::from_ms(1), Time::from_ms(1500));
+    let expected = [
+        (Time::from_ms(300), Level::High),
+        (Time::from_ms(400), Level::Low),
+        (Time::from_ms(900), Level::High),
+    ];
+    assert_eq!(rst, expected);
+}
+
+/// AC Electrical Characteristics: the bus is checked against the
+/// Fast-mode limits, such as tSU:STO of 0.6 µs.
+#[test]
+fn a_stop_too_soon_after_scl_rises_is_a_setup_time_finding() {
+    let mut sim = Sim::new();
+    sim.allow(FindingKind::SetupTime);
+    let controller = bench(&mut sim, TIME).controller;
+    let task = sim.spawn(move |cx| async move {
+        controller.start().await;
+        controller.send(WRITE).await;
+        controller.sda(false);
+        controller.wait().await;
+        controller.scl(true);
+        cx.delay(Time::from_ns(599)).await;
+        controller.sda(true);
+    });
+    finish(&mut sim, &task, Time::from_ms(10));
+    let by: Vec<_> = sim.findings().iter().map(|finding| finding.by).collect();
+    assert_eq!(by, ["DS3231 tSU:STO, SCL rising to STOP"]);
+}

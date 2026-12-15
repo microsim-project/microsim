@@ -31,6 +31,10 @@ pub trait RegisterMap {
     /// The fault of a read before anything has set the pointer.
     const UNSET_POINTER: Fault;
 
+    /// What the part does at a START or repeated START on the bus, if
+    /// anything.
+    fn started(&mut self) {}
+
     /// Whether the part answers to a 7-bit address.
     fn answers_to(&mut self, address: u8) -> Result<bool, Fault>;
 
@@ -59,6 +63,7 @@ pub trait RegisterMap {
 pub async fn serve(cx: TaskCx, bus: &mut Target, map: &mut impl RegisterMap) {
     loop {
         bus.start().await;
+        map.started();
         if let Err(fault) = transfer(bus, map).await {
             cx.fault(fault);
         }
