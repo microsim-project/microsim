@@ -38,8 +38,19 @@ struct Region {
     name: &'static str,
     base: u32,
     data: Vec<u8>,
-    /// Whether the core can write it. Flash is written by loading firmware.
-    writable: bool,
+    writes: Writes,
+}
+
+/// What a write by the core does to a region.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    /// RAM.
+    Stored,
+    /// A ROM that takes writes without effect.
+    Ignored,
+    /// Flash, which is written by loading firmware. Programming it is not
+    /// modelled.
+    Unmodelled,
 }
 
 /// The chip's memories.
@@ -78,8 +89,12 @@ impl Memory {
     fn store(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
         let (region, offset) = self.locate(addr, size)?;
         let region = &mut self.regions[region];
-        if !region.writable {
-            return Some(Err(Fault::Unmodelled { what: "writing to flash" }));
+        match region.writes {
+            Writes::Stored => {}
+            Writes::Ignored => return Some(Ok(())),
+            Writes::Unmodelled => {
+                return Some(Err(Fault::Unmodelled { what: "writing to flash" }));
+            }
         }
         for (i, byte) in region.data[offset..offset + size.bytes() as usize].iter_mut().enumerate()
         {
@@ -270,7 +285,16 @@ impl Builder {
         writable: bool,
         fill: u8,
     ) -> &mut Self {
-        self.mem.regions.push(Region { name, base, data: vec![fill; size as usize], writable });
+        let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
+        self.mem.regions.push(Region { name, base, data: vec![fill; size as usize], writes });
+        self
+    }
+
+    /// Add a read-only memory of `size` bytes, whose contents are loaded as
+    /// firmware is. A write by the core has no effect and is no fault.
+    pub fn rom(&mut self, name: &'static str, base: u32, size: u32) -> &mut Self {
+        let writes = Writes::Ignored;
+        self.mem.regions.push(Region { name, base, data: vec![0; size as usize], writes });
         self
     }
 
