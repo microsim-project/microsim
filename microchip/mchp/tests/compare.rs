@@ -124,7 +124,7 @@ impl Pair {
             .crystal(16_000_000)
             .fuse("CKSEL", 0b0111)
             .unprogram("CKDIV8");
-        let mut ours = Standalone::new(config);
+        let mut ours = Standalone::new(config).unwrap();
         let mut theirs = Model::atmega168p().unwrap();
         load(&mut ours, &mut theirs);
         theirs.reset();

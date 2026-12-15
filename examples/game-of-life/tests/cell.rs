@@ -34,7 +34,7 @@ struct Lines {
 /// on BUSY.
 fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/firmware/cell.elf")).unwrap();
-    let mut mcu = Standalone::new(cell_chip());
+    let mut mcu = Standalone::new(cell_chip()).unwrap();
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     mcu.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);
 

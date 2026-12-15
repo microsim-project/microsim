@@ -34,7 +34,7 @@ fn run_arith(name: &str) -> u64 {
             .unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
-    let mut mcu = Standalone::new(crystal_16mhz());
+    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let stop = mcu.run(2_000_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
@@ -79,7 +79,7 @@ const TOGGLE_CYCLES: u64 = 61 * OVERFLOW_CYCLES;
 fn load(name: &str) -> Standalone {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
-    let mut mcu = Standalone::new(crystal_16mhz());
+    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     mcu
 }

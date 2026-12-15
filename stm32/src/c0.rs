@@ -62,12 +62,12 @@ mod tests {
     /// and no package has PC0.
     #[test]
     fn a_part_has_only_the_pins_of_its_package() {
-        let tssop20 = crate::standalone(&part("STM32C031F6P").unwrap());
-        assert!(tssop20.pin("PB7").is_some());
-        assert!(tssop20.pin("PB10").is_none());
-        let lqfp48 = crate::standalone(&STM32C031);
-        assert!(lqfp48.pin("PB10").is_some());
-        assert!(lqfp48.pin("PC0").is_none());
+        let tssop20 = crate::standalone(&part("STM32C031F6P").unwrap()).unwrap();
+        assert!(tssop20.pin("PB7").is_ok());
+        assert!(tssop20.pin("PB10").is_err());
+        let lqfp48 = crate::standalone(&STM32C031).unwrap();
+        assert!(lqfp48.pin("PB10").is_ok());
+        assert!(lqfp48.pin("PC0").is_err());
     }
 
     /// DS13867 rev 4 table 2: 16 Kbytes of flash on the x4 parts, 32 on the

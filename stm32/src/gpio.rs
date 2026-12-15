@@ -490,7 +490,7 @@ mod tests {
         let mut description = STM32C031.peripheral(name).unwrap().clone();
         description.base = BASE;
         let mut sim = Sim::new();
-        let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
+        let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
         let gates =
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
         let mut cx = Context::new(&mut sim, &mut builder, &gates);

@@ -36,7 +36,7 @@ fn firmware(path: &str) -> Vec<Segment> {
 }
 
 fn chip(segments: &[Segment]) -> Standalone {
-    let mut mcu = microsim_stm32::standalone(&STM32C031);
+    let mut mcu = microsim_stm32::standalone(&STM32C031).unwrap();
     mcu.load(segments).unwrap();
     mcu
 }

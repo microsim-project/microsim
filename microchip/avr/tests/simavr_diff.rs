@@ -110,7 +110,7 @@ fn compare(mut mcu: Standalone, firmware: &Path, max_steps: u64) -> u64 {
 
 fn compare_elf(name: &str) -> u64 {
     let path = Path::new(ROOT).join("tests/firmware").join(name);
-    let mut mcu = Standalone::new(crystal_16mhz());
+    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
     mcu.load(&parse_elf(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
     compare(mcu, &path, u64::MAX)
 }
@@ -264,7 +264,7 @@ fn random_instruction_streams() {
         let path = dir.join(format!("random-{seed}.bin"));
         std::fs::write(&path, &bytes).unwrap();
 
-        let mut mcu = Standalone::new(crystal_16mhz());
+        let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
         // Random instructions touch random I/O registers, which simavr
         // treats as memory when it has no model for them.
         mcu.mem.unmodelled_io_as_memory();

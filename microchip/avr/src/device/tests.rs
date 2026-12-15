@@ -110,7 +110,7 @@ fn the_atmega168p_has_half_the_memory() {
 /// ADC7 are pins of their own (DS40002061B section 1.1.9).
 #[test]
 fn the_atmega328p_has_the_port_pins_of_its_package() {
-    let mcu = Standalone::new(crystal(16_000_000));
+    let mcu = Standalone::new(crystal(16_000_000)).unwrap();
     let pins: Vec<&str> = mcu.pins().map(|(name, _)| name).collect();
     let mut expected: Vec<String> = Vec::new();
     for (port, bits) in [('B', 0..8), ('C', 0..7), ('D', 0..8)] {

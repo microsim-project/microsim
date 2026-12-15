@@ -25,7 +25,7 @@ fn a_shipped_chip_runs_from_the_internal_rc_oscillator_divided_by_8() {
     assert_eq!(clock, SystemClock { source_hz: 8_000_000, clkps: 0b0011 });
     assert_eq!(clock.hz(), 1_000_000);
 
-    let mut mcu = Standalone::new(shipped());
+    let mut mcu = Standalone::new(shipped()).unwrap();
     let program = |p: &mut Asm| {
         p.lds(16, CLKPR).halt();
     };
@@ -42,7 +42,7 @@ fn ckdiv8_unprogrammed_leaves_the_clock_undivided() {
     let clock = shipped().unprogram("CKDIV8").system_clock().unwrap();
     assert_eq!(clock, SystemClock { source_hz: 8_000_000, clkps: 0 });
 
-    let mut mcu = Standalone::new(shipped().unprogram("CKDIV8"));
+    let mut mcu = Standalone::new(shipped().unprogram("CKDIV8")).unwrap();
     let program = |p: &mut Asm| {
         p.ldi(16, 0xFF).lds(16, CLKPR).halt();
     };
@@ -160,9 +160,11 @@ fn fuses_for_a_programmer_or_the_supply_are_taken_as_they_are() {
 }
 
 #[test]
-#[should_panic(expected = "the ATmega328P's fuses: CKSEL = 0001 is reserved")]
-fn building_a_chip_whose_fuses_cannot_run_panics() {
-    Standalone::new(shipped().fuse("CKSEL", 0b0001));
+fn a_chip_whose_fuses_cannot_run_is_not_built() {
+    let Err(error) = Standalone::new(shipped().fuse("CKSEL", 0b0001)) else {
+        panic!("the chip was built");
+    };
+    assert_eq!(error.to_string(), "cannot build the ATmega328P: CKSEL = 0001 is reserved");
 }
 
 #[test]
@@ -228,7 +230,7 @@ fn a_device_needs_the_fuses_the_models_read() {
 
 /// The word address a chip starts from.
 fn start(config: Config) -> u32 {
-    Standalone::new(config).cpu.pc
+    Standalone::new(config).unwrap().cpu.pc
 }
 
 /// DS40002061B table 27-4: with BOOTRST unprogrammed, the reset vector is
@@ -263,7 +265,7 @@ fn bootrst_programmed_starts_the_atmega168p_at_the_boot_reset_address() {
 /// The boot loader runs, not the application, and starts again at a reset.
 #[test]
 fn a_chip_with_bootrst_programmed_runs_the_boot_loader_after_every_reset() {
-    let mut mcu = Standalone::new(shipped().program("BOOTRST").fuse("BOOTSZ", 0b11));
+    let mut mcu = Standalone::new(shipped().program("BOOTRST").fuse("BOOTSZ", 0b11)).unwrap();
     let application = crate::testing::flash(|p| {
         p.ldi(16, 0xAA).halt();
     });
@@ -300,7 +302,7 @@ fn an_elf_file_for_the_chip_as_it_is_built_loads() {
     let mut addresses: Vec<_> = segments.iter().map(|segment| segment.addr).collect();
     addresses.sort();
     assert_eq!(addresses, [0, 0x82_0000, 0x83_0000, 0x84_0000]);
-    let mut mcu = Standalone::new(shipped());
+    let mut mcu = Standalone::new(shipped()).unwrap();
     assert_eq!(mcu.load(&segments), Ok(()));
     assert_eq!(mcu.mem.flash_word(0), Some(0xE001));
 }
@@ -311,7 +313,7 @@ fn segment(addr: u32, data: &[u8]) -> Segment {
 
 /// What loading a program with `segment` into a shipped ATmega328P gives.
 fn load(segment: Segment) -> Result<(), LoadError> {
-    Standalone::new(shipped()).load(&[segment])
+    Standalone::new(shipped()).unwrap().load(&[segment])
 }
 
 /// The fuses of a chip come from its config. An ELF file's that differ are
@@ -329,7 +331,8 @@ fn an_elf_file_whose_fuses_differ_from_the_chips_is_refused() {
         ))
     );
     // A chip built with other fuses takes a program with those.
-    let mut mcu = Standalone::new(shipped().fuses(&[0xFF, 0xDE, 0xFD]).crystal(16_000_000));
+    let mut mcu =
+        Standalone::new(shipped().fuses(&[0xFF, 0xDE, 0xFD]).crystal(16_000_000)).unwrap();
     assert_eq!(mcu.load(&[segment(0x82_0000, &[0xFF, 0xDE, 0xFD])]), Ok(()));
     assert_eq!(
         load(segment(0x82_0002, &[0xFF, 0xFF])),
@@ -340,7 +343,7 @@ fn an_elf_file_whose_fuses_differ_from_the_chips_is_refused() {
 /// A refused program loads nothing.
 #[test]
 fn a_refused_program_leaves_flash_as_it_was() {
-    let mut mcu = Standalone::new(shipped());
+    let mut mcu = Standalone::new(shipped()).unwrap();
     let program = [segment(0, &[0x01, 0xE0]), segment(0x82_0000, &[0xFF])];
     assert!(mcu.load(&program).is_err());
     assert_eq!(mcu.mem.flash_word(0), Some(0xFFFF));
@@ -411,8 +414,8 @@ fn an_image_checks_its_sections_as_loading_does() {
     assert!(matches!(image(segment(0x83_0000, &[0xF3])), Err(LoadError::Refused(_))));
 
     let image = image(segment(0x82_0000, &[0x62])).unwrap();
-    assert_eq!(Standalone::new(shipped()).load_image(&image), Ok(()));
-    let mut other = Standalone::new(shipped().unprogram("CKDIV8"));
+    assert_eq!(Standalone::new(shipped()).unwrap().load_image(&image), Ok(()));
+    let mut other = Standalone::new(shipped().unprogram("CKDIV8")).unwrap();
     assert!(matches!(other.load_image(&image), Err(LoadError::Refused(_))));
     assert_eq!(other.mem.flash_word(0), Some(0xFFFF));
 }

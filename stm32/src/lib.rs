@@ -19,6 +19,7 @@ use microsim_arm::Config;
 use microsim_arm::mcu::{Builder, Mcu, Standalone};
 use microsim_chipdesc::{Chip, Core, Register};
 use microsim_core::Fault;
+use microsim_core::chip::BuildError;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
@@ -429,19 +430,19 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
 }
 
 /// Add a chip to a simulation.
-pub fn add_to(sim: &mut Sim, chip: &Description) -> Id<Mcu> {
+pub fn add_to(sim: &mut Sim, chip: &Description) -> Result<Id<Mcu>, BuildError> {
     describe(sim, chip).add_to(sim)
 }
 
 /// A chip in a simulation of its own.
-pub fn standalone(chip: &Description) -> Standalone {
-    Standalone::new_with(Builder::new(chip.core, chip.reset_hz), |sim, builder| {
+pub fn standalone(chip: &Description) -> Result<Standalone, BuildError> {
+    Standalone::new_with(Builder::new(&chip.name, chip.core, chip.reset_hz), |sim, builder| {
         *builder = describe(sim, chip);
     })
 }
 
 fn describe(sim: &mut Sim, chip: &Description) -> Builder {
-    let mut builder = Builder::new(chip.core, chip.reset_hz);
+    let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
     // Booting from main flash shows it at address 0 too.
@@ -800,7 +801,7 @@ TSSOP20 = { pins = {} }
 
     #[test]
     fn a_peripheral_without_a_model_names_the_register() {
-        let mut mcu = standalone(&c0::STM32C031);
+        let mut mcu = standalone(&c0::STM32C031).unwrap();
         let fault = load_from(&mut mcu, 0x4001_2C04).unwrap_err();
         let register = Some("CR2".into());
         assert_eq!(fault, Fault::NoModel { peripheral: "TIM1".into(), register, offset: 4 });
@@ -809,7 +810,7 @@ TSSOP20 = { pins = {} }
 
     #[test]
     fn a_peripheral_without_a_model_names_an_offset_without_a_register() {
-        let mut mcu = standalone(&c0::STM32C031);
+        let mut mcu = standalone(&c0::STM32C031).unwrap();
         let fault = load_from(&mut mcu, 0x4001_2FFC).unwrap_err();
         let peripheral = "TIM1".into();
         assert_eq!(fault, Fault::NoModel { peripheral, register: None, offset: 0x3FC });
@@ -821,10 +822,10 @@ TSSOP20 = { pins = {} }
             peripheral: port.into(),
             what: "a GPIO port with its clock disabled in RCC_IOPENR",
         };
-        let mut mcu = standalone(&c0::STM32C031);
+        let mut mcu = standalone(&c0::STM32C031).unwrap();
         let refusal = Err(unclocked("GPIOB"));
         assert_eq!(load_from(&mut mcu, 0x5000_0400), refusal, "GPIOB is not clocked after reset");
-        let mut mcu = standalone(&c0::STM32C031);
+        let mut mcu = standalone(&c0::STM32C031).unwrap();
         // STR r2, [r3] to RCC_IOPENR, LDR r1, [r0] from GPIOB, LDR r4, [r5]
         // from GPIOA.
         let mut image = vec![];

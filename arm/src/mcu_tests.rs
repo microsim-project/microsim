@@ -131,7 +131,7 @@ fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32
         at += (2 * code.len() as u32).next_multiple_of(4);
     }
 
-    let mut sim_builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
+    let mut sim_builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     sim_builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
         .alias(0, "flash")
@@ -143,7 +143,8 @@ fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
         builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
         builder.pin("LED", net);
-    });
+    })
+    .unwrap();
     mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
     let net = mcu.pin("LED").unwrap();
     (mcu, net, addresses)
@@ -317,11 +318,24 @@ fn a_register_write_can_switch_the_chip_clock() {
 /// from: that is a mistake in the chip's description, found when it is
 /// built rather than when firmware is loaded.
 #[test]
-#[should_panic(expected = "needs memory at address 0 for its vector table")]
 fn a_chip_without_memory_at_address_0_is_refused() {
-    let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF);
-    Standalone::new(builder);
+    let Err(error) = Standalone::new(builder) else { panic!("the chip was built") };
+    assert_eq!(
+        error.to_string(),
+        "cannot build the TEST: a Cortex-M0+ needs memory at address 0 for its vector table"
+    );
+}
+
+/// A pin is found by its name, and a name the chip has no pin for is an
+/// error that lists the pins it has.
+#[test]
+fn an_unknown_pin_is_named_with_the_pins_there_are() {
+    let (mcu, net, _) = chip(&[B_SELF], &[]);
+    assert_eq!(mcu.pin("LED"), Ok(net));
+    let error = mcu.pin("LDE").unwrap_err();
+    assert_eq!(error.to_string(), "the TEST has no pin LDE. Its pins are LED");
 }
 
 // ---- chips that share a net ----
@@ -370,13 +384,13 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
         for (index, halfword) in main.iter().enumerate() {
             image[0x100 + 2 * index..][..2].copy_from_slice(&halfword.to_le_bytes());
         }
-        let mut builder = Builder::new(Config::cortex_m0plus(), hz);
+        let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         builder
             .memory("flash", FLASH, 0x1000, false, 0xFF)
             .alias(0, "flash")
             .memory("ram", RAM, 0x1000, true, 0);
         builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
-        let id = builder.add_to(&mut sim);
+        let id = builder.add_to(&mut sim).unwrap();
         let mcu = sim.get_mut(id);
         mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);

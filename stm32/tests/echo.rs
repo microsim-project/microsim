@@ -12,7 +12,7 @@ use microsim_stm32::c0::STM32C031;
 
 fn chip(firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/{firmware}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = microsim_stm32::standalone(&STM32C031);
+    let mut mcu = microsim_stm32::standalone(&STM32C031).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     mcu
 }

@@ -25,7 +25,9 @@ use super::gpior::Gpior;
 use super::system::System;
 use super::{Bus, Cycles, Fault};
 use super::{timer0, usart};
-use microsim_core::chip::{self, Chip, Core, Io, IoAccess, Machine, Request, Step};
+use microsim_core::chip::{
+    self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, Step,
+};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
@@ -59,7 +61,7 @@ pub type Standalone = chip::Standalone<Cpu>;
 ///
 /// A method given a fuse the device does not have, or a value that does not
 /// fit it, panics. Building a chip whose fuses select a clock the board does
-/// not give, or a fuse whose effect is not modelled, panics too.
+/// not give, or a fuse whose effect is not modelled, fails.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Device,
@@ -166,8 +168,8 @@ impl Config {
     }
 
     /// Put the pin named like `PD5` on a net of the board, as a board's
-    /// wiring connects it to other parts. Building the chip panics if it
-    /// has no such pin.
+    /// wiring connects it to other parts. Building the chip fails if it has
+    /// no such pin.
     pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
         self.pins.insert(name.into(), net);
         self
@@ -660,10 +662,10 @@ impl Core for Cpu {
     /// A chip as its device describes it, clocked as its fuses select. Each
     /// port pin is on the board's net that the config gives for it, or else
     /// on a net of its own, named like `PB5`.
-    fn build(sim: &mut Sim, config: Config) -> Mcu {
+    fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
         let clock = config
             .system_clock()
-            .unwrap_or_else(|why| panic!("the {}'s fuses: {why}", config.device.name));
+            .map_err(|why| BuildError::Config { chip: config.device.name.clone(), why })?;
         let reset_vector = config.reset_vector();
         let Config { device, fuses, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
@@ -692,7 +694,11 @@ impl Core for Cpu {
             pins.insert(letter, port);
         }
         if let Some(name) = board.keys().next() {
-            panic!("the {} has no pin {name} to put on a net of the board", device.name);
+            return Err(BuildError::NoSuchPin(NoSuchPin {
+                chip: device.name.clone(),
+                pin: name.clone(),
+                pins: names.keys().cloned().collect(),
+            }));
         }
 
         // A USART takes its pins over through nets of the chip's own. The
@@ -758,7 +764,8 @@ impl Core for Cpu {
         let chip = Chip::new(Io::new(peripherals, map), clock.hz());
         let config =
             cpu::Config { pc_mask: device.flash_words - 1, sp_reset: device.ram_end, reset_vector };
-        Machine::new(Cpu::new(config), Memory::new(device, fuses), chip, names)
+        let memory = Memory::new(device, fuses);
+        Ok(Machine::new(&device.name[..], Cpu::new(config), memory, chip, names))
     }
 
     fn now(&self) -> u64 {

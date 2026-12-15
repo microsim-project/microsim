@@ -14,7 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A 16 MHz crystal on the full swing oscillator, undivided.
     let config =
         Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
-    let mut mcu = Standalone::new(config);
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(&std::fs::read(firmware)?, EM_AVR)?)?;
     mcu.run_until(Time::from_secs(10))?;
 

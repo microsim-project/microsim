@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use microsim_core::Fault;
-use microsim_core::chip::{self, Core, IoAccess, Machine, Request, Step};
+use microsim_core::chip::{self, BuildError, Core, IoAccess, Machine, Request, Step};
 use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
@@ -203,6 +203,7 @@ impl Bus for MemoryBus<'_> {
 
 /// Describes a chip, to add it to a simulation.
 pub struct Builder {
+    name: String,
     config: Config,
     hz: u64,
     mem: Memory,
@@ -213,9 +214,11 @@ pub struct Builder {
 }
 
 impl Builder {
-    /// A chip with a core configured as `config`, clocked at `hz`.
-    pub fn new(config: Config, hz: u64) -> Self {
+    /// A chip called `name`, such as `"STM32C031C6T"`, with a core
+    /// configured as `config`, clocked at `hz`.
+    pub fn new(name: impl Into<String>, config: Config, hz: u64) -> Self {
         Builder {
+            name: name.into(),
             config,
             hz,
             mem: Memory::default(),
@@ -288,8 +291,8 @@ impl Builder {
     /// Add the chip to a simulation. It starts from reset once firmware is
     /// loaded with [`Mcu::load`].
     ///
-    /// Panics if there is no memory at address 0 for the vector table.
-    pub fn add_to(self, sim: &mut Sim) -> Id<Mcu> {
+    /// Fails if there is no memory at address 0 for the vector table.
+    pub fn add_to(self, sim: &mut Sim) -> Result<Id<Mcu>, BuildError> {
         Mcu::add_to(sim, self)
     }
 }
@@ -298,14 +301,17 @@ impl Core for Cpu {
     type Memory = Memory;
     type Config = Builder;
 
-    fn build(_: &mut Sim, builder: Builder) -> Mcu {
-        assert!(
-            builder.mem.peek(0, Size::Word).is_some() && builder.mem.peek(4, Size::Word).is_some(),
-            "a Cortex-M0+ chip needs memory at address 0 for its vector table"
-        );
+    fn build(_: &mut Sim, builder: Builder) -> Result<Mcu, BuildError> {
+        if builder.mem.peek(0, Size::Word).is_none() || builder.mem.peek(4, Size::Word).is_none() {
+            return Err(BuildError::Config {
+                chip: builder.name,
+                why: "a Cortex-M0+ needs memory at address 0 for its vector table".into(),
+            });
+        }
         let io = Io::new(builder.peripherals, builder.map);
         let chip = Chip::new(io, builder.hz).with_shared(builder.shared);
-        Machine::new(Cpu::new(builder.config), builder.mem, chip, builder.pins)
+        let cpu = Cpu::new(builder.config);
+        Ok(Machine::new(builder.name, cpu, builder.mem, chip, builder.pins))
     }
 
     fn now(&self) -> u64 {

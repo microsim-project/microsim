@@ -118,7 +118,7 @@ impl Board {
                 let net = grid.neighbour(x, y, offset).map_or(dead, |at| live[index(at)]);
                 config = config.pin(*pin, net);
             }
-            let id = Mcu::add_to(&mut sim, config);
+            let id = Mcu::add_to(&mut sim, config).expect("a cell's pins are the ATmega328P's");
             let chip = sim.get_mut(id);
             chip.load_image(&image).expect("the cell firmware fits the ATmega328P");
             chip.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);

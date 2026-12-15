@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use microsim::chip::{Core, Standalone};
+use microsim::chip::{BuildError, Core, Standalone};
 use microsim::devices::serial::{Frame, SerialPort};
 use microsim::loader::{EM_ARM, EM_AVR, Segment, parse_elf, parse_ihex};
 use microsim::sim::net::NetId;
@@ -78,17 +78,25 @@ impl Chip {
 
 pub fn run(args: &Args) -> Result<(), String> {
     let segments = firmware(&args.firmware, args.chip.machine())?;
+    let built = |error: BuildError| error.to_string();
     match args.chip {
-        Chip::Atmega328p => simulate(avr_chip(avr::atmega328p::device()), &segments, args),
-        Chip::Atmega168p => simulate(avr_chip(avr::atmega168p::device()), &segments, args),
-        Chip::Stm32c031 => simulate(stm32::standalone(&stm32::c0::STM32C031), &segments, args),
+        Chip::Atmega328p => {
+            simulate(avr_chip(avr::atmega328p::device()).map_err(built)?, &segments, args)
+        }
+        Chip::Atmega168p => {
+            simulate(avr_chip(avr::atmega168p::device()).map_err(built)?, &segments, args)
+        }
+        Chip::Stm32c031 => {
+            let mcu = stm32::standalone(&stm32::c0::STM32C031).map_err(built)?;
+            simulate(mcu, &segments, args)
+        }
     }
 }
 
 /// An AVR on its own, on a crystal of [`AVR_CLOCK_HZ`] with an Arduino
 /// Uno's low fuse, 0xFF: the low power crystal oscillator for 8 to 16 MHz,
 /// undivided. Its other fuses are as shipped.
-fn avr_chip(device: &'static avr::device::Device) -> avr::mega::Standalone {
+fn avr_chip(device: &'static avr::device::Device) -> Result<avr::mega::Standalone, BuildError> {
     let config = avr::mega::Config::new(device)
         .crystal(AVR_CLOCK_HZ)
         .fuse("CKSEL", 0b1111)
@@ -185,10 +193,7 @@ fn simulate<C: Core>(
 
 /// The net of the pin called `name`.
 fn pin<C: Core>(mcu: &Standalone<C>, name: &str) -> Result<NetId, String> {
-    mcu.pin(name).ok_or_else(|| {
-        let names: Vec<_> = mcu.pins().map(|(name, _)| name).collect();
-        format!("the chip has no pin {name}. Its pins are {}", names.join(", "))
-    })
+    mcu.pin(name).map_err(|error| error.to_string())
 }
 
 /// The nets of the pins to write to the VCD file: those named, or all.

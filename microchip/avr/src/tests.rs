@@ -13,6 +13,7 @@ use super::testing::{
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
+use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::Clock;
@@ -795,7 +796,7 @@ fn reloading_firmware_keeps_the_time() {
         EM_AVR,
     )
     .unwrap();
-    let mut mcu = Standalone::new(crystal(16_000_000));
+    let mut mcu = Standalone::new(crystal(16_000_000)).unwrap();
     mcu.load(&program).unwrap();
     let cycles = run_to_halt(&mut mcu);
     assert!(cycles > 0);
@@ -1140,8 +1141,8 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
     );
     // No other pin moved.
     assert_eq!(mcu.nets().history(mcu.pin("PB4").unwrap()).len(), 1);
-    assert_eq!(mcu.pin("PA0"), None);
-    assert_eq!(mcu.pin("PB8"), None);
+    assert!(mcu.pin("PA0").is_err());
+    assert!(mcu.pin("PB8").is_err());
 }
 
 /// The datasheet's "reading a software-assigned pin value": the instruction
@@ -1492,8 +1493,8 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
 
     let mut sim = Sim::new();
     let wire = sim.nets_mut().add("wire");
-    let driver = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PD5", wire));
-    let reader = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC0", wire));
+    let driver = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PD5", wire)).unwrap();
+    let reader = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC0", wire)).unwrap();
     let mut load = |id: microsim_core::sim::Id<Mcu>, elf: &[u8]| {
         sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
     };
@@ -1523,18 +1524,24 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     );
 
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
-    assert_eq!(sim.get(driver).pin("PD5"), Some(wire));
-    assert_eq!(sim.get(reader).pin("PC0"), Some(wire));
+    assert_eq!(sim.get(driver).pin("PD5"), Ok(wire));
+    assert_eq!(sim.get(reader).pin("PC0"), Ok(wire));
     assert_eq!(sim.get(reader).cpu.r[20] & 1, 1, "the reader sees the driver's pin");
 }
 
 /// A board can only wire the pins the chip has. Port C has no PC7.
 #[test]
-#[should_panic(expected = "the ATmega328P has no pin PC7 to put on a net of the board")]
 fn a_board_cannot_wire_a_pin_the_chip_lacks() {
     let mut sim = microsim_core::sim::Sim::new();
     let wire = sim.nets_mut().add("wire");
-    Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC7", wire));
+    let Err(BuildError::NoSuchPin(error)) =
+        Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC7", wire))
+    else {
+        panic!("the chip was built");
+    };
+    assert_eq!((&error.chip[..], &error.pin[..]), ("ATmega328P", "PC7"));
+    assert!(error.pins.iter().any(|pin| pin == "PC6"));
+    assert!(error.to_string().starts_with("the ATmega328P has no pin PC7. Its pins are PB0, "));
 }
 
 // ---- images: one program for many chips ----
@@ -1558,7 +1565,8 @@ fn chips_loaded_from_one_image_share_its_flash() {
     )
     .unwrap();
     let image = Image::new(device(), &program).unwrap();
-    let mut chips: Vec<Standalone> = (0..3).map(|_| Standalone::new(crystal(16_000_000))).collect();
+    let mut chips: Vec<Standalone> =
+        (0..3).map(|_| Standalone::new(crystal(16_000_000)).unwrap()).collect();
     for chip in &mut chips {
         chip.load_image(&image).unwrap();
         assert!(chip.mem.shares_flash_with(&image));
@@ -1586,8 +1594,8 @@ fn a_chip_that_writes_its_flash_stops_sharing_it() {
     )
     .unwrap();
     let image = Image::new(device(), &program).unwrap();
-    let mut changed = Standalone::new(crystal(16_000_000));
-    let mut other = Standalone::new(crystal(16_000_000));
+    let mut changed = Standalone::new(crystal(16_000_000)).unwrap();
+    let mut other = Standalone::new(crystal(16_000_000)).unwrap();
     changed.load_image(&image).unwrap();
     other.load_image(&image).unwrap();
     changed.mem.load_flash(0, &elf_flash(avr_asm!("ldi r16, 0x2B"))).unwrap();
@@ -1625,7 +1633,7 @@ fn an_image_is_for_one_device() {
     use super::mega::{Image, Mega};
 
     let image = Image::new(super::atmega168p::device(), &[]).unwrap();
-    Standalone::new(crystal(16_000_000)).load_image(&image).unwrap();
+    Standalone::new(crystal(16_000_000)).unwrap().load_image(&image).unwrap();
 }
 
 // ---- chips that share a net ----
@@ -1645,7 +1653,7 @@ fn share_a_net(
     let pull_up = sim.add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
     for (hz, program) in hz.into_iter().zip([first, second]) {
-        let id = Mcu::add_to(&mut sim, crystal(hz).pin("PD5", wire));
+        let id = Mcu::add_to(&mut sim, crystal(hz).pin("PD5", wire)).unwrap();
         sim.get_mut(id).mem.load_flash(0, &elf_flash(program)).unwrap();
     }
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));

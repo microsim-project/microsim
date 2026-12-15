@@ -10,7 +10,7 @@ use microsim_stm32::c0::STM32C031;
 /// simulated time.
 fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = microsim_stm32::standalone(&STM32C031);
+    let mut mcu = microsim_stm32::standalone(&STM32C031).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_until(run).unwrap(), Stop::Deadline);
     let pa5 = mcu.pin("PA5").unwrap();

@@ -33,7 +33,7 @@ fn bytes(words: &[u16]) -> Vec<u8> {
 
 /// A chip of `config` with `bytes` at the start of its flash.
 fn with_flash(config: Config, bytes: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config);
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.mem.load_flash(0, bytes).unwrap();
     mcu
 }
@@ -60,7 +60,7 @@ pub fn load_elf(elf: &[u8]) -> Standalone {
 
 /// A chip of `config` with the program of an ELF file.
 pub fn load_elf_for(config: Config, elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(config);
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     mcu
 }

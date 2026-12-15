@@ -256,7 +256,7 @@ fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
             .byte 3, 4
         "#
     );
-    let mut mcu = Standalone::new(crystal(16_000_000));
+    let mut mcu = Standalone::new(crystal(16_000_000)).unwrap();
     mcu.eeprom_mut().contents_mut()[0x10] = 0x77;
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     assert_eq!(mcu.eeprom().contents()[..4], [3, 4, 0xFF, 0xFF]);

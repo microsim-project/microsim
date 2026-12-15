@@ -17,6 +17,7 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -545,7 +546,7 @@ pub trait Core: Sized + Send + 'static {
     type Config;
 
     /// Build the chip, adding its nets to `sim`.
-    fn build(sim: &mut Sim, config: Self::Config) -> Machine<Self>;
+    fn build(sim: &mut Sim, config: Self::Config) -> Result<Machine<Self>, BuildError>;
 
     /// Cycles since power-on. Reset must keep counting: the simulation
     /// around the chip cannot go back in time.
@@ -601,8 +602,57 @@ pub trait Memory: Send + 'static {
     }
 }
 
+/// Why a chip cannot be built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    /// The board puts a pin the chip does not have on one of its nets.
+    NoSuchPin(NoSuchPin),
+    /// The chip would not run as it is configured, such as with fuses that
+    /// select a clock the board does not give.
+    Config { chip: String, why: String },
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            BuildError::NoSuchPin(error) => error.fmt(f),
+            BuildError::Config { chip, why } => write!(f, "cannot build the {chip}: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+impl From<NoSuchPin> for BuildError {
+    fn from(error: NoSuchPin) -> Self {
+        BuildError::NoSuchPin(error)
+    }
+}
+
+/// A pin that a chip does not have, asked for by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoSuchPin {
+    /// The chip's name, such as `"ATmega328P"`.
+    pub chip: String,
+    /// The name asked for.
+    pub pin: String,
+    /// The pins the chip has.
+    pub pins: Vec<String>,
+}
+
+impl fmt::Display for NoSuchPin {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let NoSuchPin { chip, pin, pins } = self;
+        write!(f, "the {chip} has no pin {pin}. Its pins are {}", pins.join(", "))
+    }
+}
+
+impl std::error::Error for NoSuchPin {}
+
 /// A microcontroller: a device in a [`Sim`].
 pub struct Machine<C: Core> {
+    /// The chip's name, such as `"ATmega328P"`.
+    name: String,
     pub cpu: C,
     pub mem: C::Memory,
     pub chip: Chip,
@@ -615,15 +665,27 @@ pub struct Machine<C: Core> {
 }
 
 impl<C: Core> Machine<C> {
-    /// Put the parts together. `pins` names the nets of the chip's pins.
-    pub fn new(cpu: C, mem: C::Memory, chip: Chip, pins: BTreeMap<String, NetId>) -> Self {
-        Machine { cpu, mem, chip, idle_period: 1, waiting: None, pins }
+    /// Put the parts together. `name` is the chip's, such as
+    /// `"ATmega328P"`, and `pins` names the nets of its pins.
+    pub fn new(
+        name: impl Into<String>,
+        cpu: C,
+        mem: C::Memory,
+        chip: Chip,
+        pins: BTreeMap<String, NetId>,
+    ) -> Self {
+        Machine { name: name.into(), cpu, mem, chip, idle_period: 1, waiting: None, pins }
     }
 
     /// Build a chip and add it to a simulation.
-    pub fn add_to(sim: &mut Sim, config: impl Into<C::Config>) -> Id<Self> {
-        let machine = C::build(sim, config.into());
-        sim.add(machine)
+    pub fn add_to(sim: &mut Sim, config: impl Into<C::Config>) -> Result<Id<Self>, BuildError> {
+        let machine = C::build(sim, config.into())?;
+        Ok(sim.add(machine))
+    }
+
+    /// The chip's name, such as `"ATmega328P"`.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Load a firmware image and reset the core, as at power-on.
@@ -638,9 +700,13 @@ impl<C: Core> Machine<C> {
         self.cpu.reset(&mut self.mem);
     }
 
-    /// The net of a pin, by name.
-    pub fn pin(&self, name: &str) -> Option<NetId> {
-        self.pins.get(name).copied()
+    /// The net of a pin, by name, such as `"PB5"`.
+    pub fn pin(&self, name: &str) -> Result<NetId, NoSuchPin> {
+        self.pins.get(name).copied().ok_or_else(|| NoSuchPin {
+            chip: self.name.clone(),
+            pin: name.to_owned(),
+            pins: self.pins.keys().cloned().collect(),
+        })
     }
 
     /// The chip's pins and their nets, by name.
@@ -766,7 +832,7 @@ pub struct Standalone<C: Core> {
 
 impl<C: Core> Standalone<C> {
     /// Put a chip built from `config` into a simulation of its own.
-    pub fn new(config: impl Into<C::Config>) -> Self {
+    pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
         Self::new_with(config.into(), |_, _| {})
     }
 
@@ -775,11 +841,11 @@ impl<C: Core> Standalone<C> {
     pub fn new_with(
         mut config: C::Config,
         describe: impl FnOnce(&mut Sim, &mut C::Config),
-    ) -> Self {
+    ) -> Result<Self, BuildError> {
         let mut sim = Sim::new();
         describe(&mut sim, &mut config);
-        let id = Machine::add_to(&mut sim, config);
-        Standalone { sim, id }
+        let id = Machine::add_to(&mut sim, config)?;
+        Ok(Standalone { sim, id })
     }
 
     pub fn nets(&self) -> &Nets {

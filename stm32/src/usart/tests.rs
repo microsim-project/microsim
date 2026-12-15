@@ -39,7 +39,7 @@ struct Bench {
 /// PA2/PA3 on USART2 and PA9/PA10 on USART1. The sender holds PA3 and
 /// PA10 high.
 fn bench() -> Bench {
-    let mut mcu = crate::standalone(&STM32C031);
+    let mut mcu = crate::standalone(&STM32C031).unwrap();
     let mut image = vec![];
     image.extend(0x2000_1000u32.to_le_bytes());
     image.extend(0x0800_0009u32.to_le_bytes());

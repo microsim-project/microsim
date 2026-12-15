@@ -16,7 +16,7 @@ const BYTES: [u8; 4] = [0xa5, 0x3c, 0x01, 0x80];
 
 fn board(timing: Timing) -> (Standalone, Pins) {
     let elf = include_bytes!("firmware/shift.elf");
-    let mut mcu = Standalone::new(crystal_16mhz());
+    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     let [ser, srclk, rclk] = ["PB0", "PB1", "PB2"].map(|name| mcu.pin(name).unwrap());
 

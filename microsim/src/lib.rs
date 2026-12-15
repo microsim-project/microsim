@@ -36,8 +36,8 @@ pub use microsim_loader as loader;
 ///     .crystal(16_000_000)
 ///     .fuse("CKSEL", 0b0111)
 ///     .unprogram("CKDIV8");
-/// let mcu = atmega328p::Standalone::new(config);
-/// assert!(mcu.pin("PB5").is_some());
+/// let mcu = atmega328p::Standalone::new(config).unwrap();
+/// assert!(mcu.pin("PB5").is_ok());
 /// ```
 #[cfg(feature = "avr")]
 pub use microsim_avr as avr;

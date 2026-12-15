@@ -18,7 +18,7 @@ const FIRMWARE_BIT: Time = Time::from_us(26);
 fn bench(baud: u64) -> (Standalone, SerialPort) {
     let elf =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/echo.elf")).unwrap();
-    let mut mcu = Standalone::new(crystal_16mhz());
+    let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pin("PD0").unwrap(), mcu.pin("PD1").unwrap());
     let port = SerialPort::new(&mut mcu.sim, rxd, txd, baud);
