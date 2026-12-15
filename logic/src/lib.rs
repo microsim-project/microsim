@@ -52,11 +52,12 @@
 //! # Parts
 //!
 //! Models of real parts are written from their datasheets, which the
-//! documentation and tests of each cite: [`hc595`].
+//! documentation and tests of each cite: [`hc595`] and [`w25q16jv`].
 
 mod gate;
 pub mod hc595;
 mod pin;
+pub mod w25q16jv;
 
 pub use gate::gate;
 pub use pin::{Edge, In, Out};

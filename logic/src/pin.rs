@@ -41,14 +41,20 @@ impl In {
         self.level().bit()
     }
 
-    /// Sample the input. A floating level, or one nobody knows, reads as
-    /// low and is reported as a finding.
-    pub fn is_high(self) -> bool {
+    /// Sample the input as a bit. A floating level, or one nobody knows, is
+    /// reported as a finding and gives `None`.
+    pub fn sample(self) -> Option<bool> {
         let level = self.level();
         if let Some(finding) = Finding::unclear_input(level, self.net, self.cx.now(), self.by) {
             self.cx.report(finding);
         }
-        level == Level::High
+        level.bit()
+    }
+
+    /// Sample the input. A floating level, or one nobody knows, reads as
+    /// low and is reported as a finding.
+    pub fn is_high(self) -> bool {
+        self.sample() == Some(true)
     }
 
     /// When the level last changed: the start of the level it has now.
