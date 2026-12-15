@@ -38,6 +38,8 @@ struct Shared {
     qspi: [pad::Pad; 6],
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
+    /// How often it has put the SIO into reset.
+    sio_resets: u32,
     /// What XIP_CTRL has for the XIP cache.
     cache: xip_ctrl::Cache,
 }
@@ -59,6 +61,7 @@ impl Shared {
             held: resets::ALL,
             qspi: std::array::from_fn(|_| pads.next().expect("six")),
             sio_held: false,
+            sio_resets: 0,
             cache: xip_ctrl::Cache::default(),
         }
     }

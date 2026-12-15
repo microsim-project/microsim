@@ -1,14 +1,19 @@
 //! The SIO, the single-cycle IO block: RP2040 datasheet section 2.3.1.
 //!
-//! CPUID and the registers of the QSPI bank's pins are modelled. The chip has one processor here,
-//! core 0, so CPUID reads 0. On the chip, core 1 sleeps in the boot ROM
-//! until core 0 wakes it through the SIO's FIFOs, which have no model.
+//! CPUID, the registers of the QSPI bank's pins and the spinlocks are
+//! modelled. The chip has one processor here, core 0, so CPUID reads 0.
+//! On the chip, core 1 sleeps in the boot ROM until core 0 wakes it
+//! through the SIO's FIFOs, which have no model.
 //!
 //! GPIO_HI_IN reads the pins of the QSPI bank through their pads, see
 //! [`crate::pad`]: "the input is always connected, so software can check
 //! the state of GPIOs at any time" (table 283). GPIO_HI_OUT and GPIO_HI_OE
 //! give the pins their output levels and output enables, which reach a pin
 //! that has the SIO as its function (section 2.3.1.2).
+//!
+//! A spinlock is claimed by a read and released by a write (section
+//! 2.3.1.3). With one processor, a claim only fails for a lock that the
+//! firmware holds already.
 
 use microsim_core::peripheral::BusCx;
 
@@ -22,6 +27,9 @@ const GPIO_HI_IN: u32 = 0x008;
 const GPIO_HI_OUT: u32 = 0x030;
 const GPIO_HI_OE: u32 = 0x040;
 const GPIO_HI_OE_XOR: u32 = 0x04C;
+const SPINLOCK_ST: u32 = 0x05C;
+const SPINLOCK0: u32 = 0x100;
+const SPINLOCK31: u32 = 0x17C;
 
 /// The QSPI bank's pins, one bit each.
 const PINS: u32 = 0x3F;
@@ -38,6 +46,39 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "GPIO_HI_OE_SET", offset: 0x044, reset: None },
     Modelled { name: "GPIO_HI_OE_CLR", offset: 0x048, reset: None },
     Modelled { name: "GPIO_HI_OE_XOR", offset: 0x04C, reset: None },
+    Modelled { name: "SPINLOCK_ST", offset: SPINLOCK_ST, reset: Some(0) },
+    Modelled { name: "SPINLOCK0", offset: 0x100, reset: Some(0) },
+    Modelled { name: "SPINLOCK1", offset: 0x104, reset: Some(0) },
+    Modelled { name: "SPINLOCK2", offset: 0x108, reset: Some(0) },
+    Modelled { name: "SPINLOCK3", offset: 0x10c, reset: Some(0) },
+    Modelled { name: "SPINLOCK4", offset: 0x110, reset: Some(0) },
+    Modelled { name: "SPINLOCK5", offset: 0x114, reset: Some(0) },
+    Modelled { name: "SPINLOCK6", offset: 0x118, reset: Some(0) },
+    Modelled { name: "SPINLOCK7", offset: 0x11c, reset: Some(0) },
+    Modelled { name: "SPINLOCK8", offset: 0x120, reset: Some(0) },
+    Modelled { name: "SPINLOCK9", offset: 0x124, reset: Some(0) },
+    Modelled { name: "SPINLOCK10", offset: 0x128, reset: Some(0) },
+    Modelled { name: "SPINLOCK11", offset: 0x12c, reset: Some(0) },
+    Modelled { name: "SPINLOCK12", offset: 0x130, reset: Some(0) },
+    Modelled { name: "SPINLOCK13", offset: 0x134, reset: Some(0) },
+    Modelled { name: "SPINLOCK14", offset: 0x138, reset: Some(0) },
+    Modelled { name: "SPINLOCK15", offset: 0x13c, reset: Some(0) },
+    Modelled { name: "SPINLOCK16", offset: 0x140, reset: Some(0) },
+    Modelled { name: "SPINLOCK17", offset: 0x144, reset: Some(0) },
+    Modelled { name: "SPINLOCK18", offset: 0x148, reset: Some(0) },
+    Modelled { name: "SPINLOCK19", offset: 0x14c, reset: Some(0) },
+    Modelled { name: "SPINLOCK20", offset: 0x150, reset: Some(0) },
+    Modelled { name: "SPINLOCK21", offset: 0x154, reset: Some(0) },
+    Modelled { name: "SPINLOCK22", offset: 0x158, reset: Some(0) },
+    Modelled { name: "SPINLOCK23", offset: 0x15c, reset: Some(0) },
+    Modelled { name: "SPINLOCK24", offset: 0x160, reset: Some(0) },
+    Modelled { name: "SPINLOCK25", offset: 0x164, reset: Some(0) },
+    Modelled { name: "SPINLOCK26", offset: 0x168, reset: Some(0) },
+    Modelled { name: "SPINLOCK27", offset: 0x16c, reset: Some(0) },
+    Modelled { name: "SPINLOCK28", offset: 0x170, reset: Some(0) },
+    Modelled { name: "SPINLOCK29", offset: 0x174, reset: Some(0) },
+    Modelled { name: "SPINLOCK30", offset: 0x178, reset: Some(0) },
+    Modelled { name: "SPINLOCK31", offset: 0x17c, reset: Some(0) },
 ];
 
 /// The SIO's output levels and output enables for the QSPI bank's pins,
@@ -51,7 +92,13 @@ fn outputs(cx: &BusCx) -> (u32, u32) {
 }
 
 #[derive(Default)]
-pub(crate) struct Sio;
+pub(crate) struct Sio {
+    /// The spinlocks that are claimed, one bit each.
+    locks: u32,
+    /// How often the power-on state machine had reset the SIO when the
+    /// spinlocks were last looked at.
+    resets: u32,
+}
 
 /// What the datasheet does not describe: an access while the SIO is in
 /// reset. See [`crate::psm`].
@@ -61,6 +108,18 @@ fn held(cx: &BusCx) -> Result<(), Refused> {
             Err(Refused::Unmodelled("an access while the power-on state machine holds it in reset"))
         }
         false => Ok(()),
+    }
+}
+
+impl Sio {
+    /// The spinlocks, released if the power-on state machine has reset
+    /// the SIO since they were last looked at.
+    fn locks(&mut self, cx: &BusCx) -> &mut u32 {
+        let resets = cx.shared::<Shared>().sio_resets;
+        if resets != self.resets {
+            (self.resets, self.locks) = (resets, 0);
+        }
+        &mut self.locks
     }
 }
 
@@ -83,6 +142,18 @@ impl Block for Sio {
             // value from the pins" (table 29), and likewise table 33.
             GPIO_HI_OUT => Ok(outputs(cx).0),
             GPIO_HI_OE => Ok(outputs(cx).1),
+            // "A bitmap containing the state of all 32 spinlocks
+            // (1=locked)" (table 40).
+            SPINLOCK_ST => Ok(*self.locks(cx)),
+            // "Return 0 if lock is already locked", "Otherwise return
+            // nonzero, and simultaneously claim the lock", and "The value
+            // returned on success is 0x1 << lock number" (table 80).
+            SPINLOCK0..=SPINLOCK31 => {
+                let (lock, locks) = (1 << ((offset - SPINLOCK0) / 4), self.locks(cx));
+                let free = *locks & lock == 0;
+                *locks |= lock;
+                Ok(if free { lock } else { 0 })
+            }
             // Write-only in tables 30 to 32 and 34 to 36, which do not
             // say what a read returns.
             0x034 | 0x038 | 0x03C | 0x044 | 0x048 | 0x04C => {
@@ -99,6 +170,13 @@ impl Block for Sio {
             CPUID => Err(Refused::Unmodelled("a write to the read-only CPUID")),
             // Read-only in table 20, likewise.
             GPIO_HI_IN => Err(Refused::Unmodelled("a write to the read-only GPIO_HI_IN")),
+            // Read-only in table 40, likewise.
+            SPINLOCK_ST => Err(Refused::Unmodelled("a write to the read-only SPINLOCK_ST")),
+            // "Writing (any value) releases the lock" (table 80).
+            SPINLOCK0..=SPINLOCK31 => {
+                *self.locks(cx) &= !(1 << ((offset - SPINLOCK0) / 4));
+                Ok(())
+            }
             GPIO_HI_OUT..=GPIO_HI_OE_XOR => {
                 let (out, oe) = outputs(cx);
                 let enables = offset >= GPIO_HI_OE;
@@ -125,7 +203,11 @@ impl Block for Sio {
         }
     }
 
-    fn reset(&mut self) {}
+    /// RESETS has no reset for the SIO. A reset of the chip releases the
+    /// spinlocks.
+    fn reset(&mut self) {
+        self.locks = 0;
+    }
 }
 
 #[cfg(test)]
@@ -157,6 +239,47 @@ mod tests {
                 what: "a write to the read-only CPUID"
             })
         );
+    }
+
+    /// Section 2.3.1.3: "Read: attempt to claim the lock. Read value is
+    /// nonzero if the lock was successfully claimed, or zero if the lock
+    /// had already been claimed by a previous read", and "Write (any
+    /// value): release the lock". Table 80: "The value returned on
+    /// success is 0x1 << lock number". Table 40: SPINLOCK_ST is "A bitmap
+    /// containing the state of all 32 spinlocks (1=locked)".
+    #[test]
+    fn a_spinlock_is_claimed_by_a_read_and_released_by_a_write() {
+        let mut chip = chip();
+        let (first, last, state) = (SIO + 0x100, SIO + 0x17C, SIO + 0x05C);
+        assert_eq!(chip.read(state, Size::Word), Ok(0));
+        assert_eq!(chip.read(last, Size::Word), Ok(1 << 31));
+        assert_eq!(chip.read(last, Size::Word), Ok(0));
+        assert_eq!(chip.read(first, Size::Word), Ok(1));
+        assert_eq!(chip.read(state, Size::Word), Ok(1 << 31 | 1));
+        chip.write(last, Size::Word, 0).unwrap();
+        assert_eq!(chip.read(state, Size::Word), Ok(1));
+        assert_eq!(chip.read(last, Size::Word), Ok(1 << 31));
+        assert_eq!(chip.read(first, Size::Word), Ok(0));
+    }
+
+    /// Table 40 has SPINLOCK_ST as read-only and does not say what a
+    /// write does.
+    #[test]
+    fn a_write_to_the_state_of_the_spinlocks_is_not_modelled() {
+        let what = "a write to the read-only SPINLOCK_ST";
+        assert_eq!(
+            chip().write(SIO + 0x05C, Size::Word, 0),
+            Err(Fault::UnmodelledIn { peripheral: "SIO".into(), what })
+        );
+    }
+
+    /// Tables 40 and 80: the spinlocks are free after reset.
+    #[test]
+    fn a_reset_of_the_chip_releases_the_spinlocks() {
+        let mut chip = chip();
+        assert_eq!(chip.read(SIO + 0x104, Size::Word), Ok(2));
+        chip.reset(microsim_core::peripheral::Reset::External).unwrap();
+        assert_eq!(chip.read(SIO + 0x05C, Size::Word), Ok(0));
     }
 }
 

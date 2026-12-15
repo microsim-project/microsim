@@ -6,7 +6,9 @@
 # on QSPI IO", read-only, and the others reserved. Its value is the pins'.
 # Table 17 has GPIO_HI_OUT and GPIO_HI_OE and their SET, CLR and XOR aliases at
 # 0x030 to 0x04C, and tables 29 to 36 their bits 5 to 0, with a reset value of
-# 0, and the others reserved.
+# 0, and the others reserved. Table 17 has SPINLOCK_ST at 0x05C and SPINLOCK0
+# to SPINLOCK31 at 0x100 to 0x17C, and tables 40 and 80 their 32 bits, with a
+# reset value of 0.
 
 interrupts = ["IRQ_PROC0", "IRQ_PROC1"]
 
@@ -33,7 +35,7 @@ GPIO_HI_OE_XOR = { offset = 0x4C, reset = "0xXXXX_XX00", checked = true }
 FIFO_ST = { offset = 0x50, reset = 0x0000_0002 }
 FIFO_WR = { offset = 0x54, reset = 0x0000_0000 }
 FIFO_RD = { offset = 0x58, reset = 0x0000_0000 }
-SPINLOCK_ST = { offset = 0x5C, reset = 0x0000_0000 }
+SPINLOCK_ST = { offset = 0x5C, reset = 0x0000_0000, checked = true }
 DIV_UDIVIDEND = { offset = 0x60, reset = 0x0000_0000 }
 DIV_UDIVISOR = { offset = 0x64, reset = 0x0000_0000 }
 DIV_SDIVIDEND = { offset = 0x68, reset = 0x0000_0000 }
@@ -73,35 +75,35 @@ INTERP1_CTRL_LANE1 = { offset = 0xF0, reset = 0x0000_0000 }
 INTERP1_ACCUM0_ADD = { offset = 0xF4, reset = 0x0000_0000 }
 INTERP1_ACCUM1_ADD = { offset = 0xF8, reset = 0x0000_0000 }
 INTERP1_BASE_1AND0 = { offset = 0xFC, reset = 0x0000_0000 }
-SPINLOCK0 = { offset = 0x100, reset = 0x0000_0000 }
-SPINLOCK1 = { offset = 0x104, reset = 0x0000_0000 }
-SPINLOCK2 = { offset = 0x108, reset = 0x0000_0000 }
-SPINLOCK3 = { offset = 0x10C, reset = 0x0000_0000 }
-SPINLOCK4 = { offset = 0x110, reset = 0x0000_0000 }
-SPINLOCK5 = { offset = 0x114, reset = 0x0000_0000 }
-SPINLOCK6 = { offset = 0x118, reset = 0x0000_0000 }
-SPINLOCK7 = { offset = 0x11C, reset = 0x0000_0000 }
-SPINLOCK8 = { offset = 0x120, reset = 0x0000_0000 }
-SPINLOCK9 = { offset = 0x124, reset = 0x0000_0000 }
-SPINLOCK10 = { offset = 0x128, reset = 0x0000_0000 }
-SPINLOCK11 = { offset = 0x12C, reset = 0x0000_0000 }
-SPINLOCK12 = { offset = 0x130, reset = 0x0000_0000 }
-SPINLOCK13 = { offset = 0x134, reset = 0x0000_0000 }
-SPINLOCK14 = { offset = 0x138, reset = 0x0000_0000 }
-SPINLOCK15 = { offset = 0x13C, reset = 0x0000_0000 }
-SPINLOCK16 = { offset = 0x140, reset = 0x0000_0000 }
-SPINLOCK17 = { offset = 0x144, reset = 0x0000_0000 }
-SPINLOCK18 = { offset = 0x148, reset = 0x0000_0000 }
-SPINLOCK19 = { offset = 0x14C, reset = 0x0000_0000 }
-SPINLOCK20 = { offset = 0x150, reset = 0x0000_0000 }
-SPINLOCK21 = { offset = 0x154, reset = 0x0000_0000 }
-SPINLOCK22 = { offset = 0x158, reset = 0x0000_0000 }
-SPINLOCK23 = { offset = 0x15C, reset = 0x0000_0000 }
-SPINLOCK24 = { offset = 0x160, reset = 0x0000_0000 }
-SPINLOCK25 = { offset = 0x164, reset = 0x0000_0000 }
-SPINLOCK26 = { offset = 0x168, reset = 0x0000_0000 }
-SPINLOCK27 = { offset = 0x16C, reset = 0x0000_0000 }
-SPINLOCK28 = { offset = 0x170, reset = 0x0000_0000 }
-SPINLOCK29 = { offset = 0x174, reset = 0x0000_0000 }
-SPINLOCK30 = { offset = 0x178, reset = 0x0000_0000 }
-SPINLOCK31 = { offset = 0x17C, reset = 0x0000_0000 }
+SPINLOCK0 = { offset = 0x100, reset = 0x0000_0000, checked = true }
+SPINLOCK1 = { offset = 0x104, reset = 0x0000_0000, checked = true }
+SPINLOCK2 = { offset = 0x108, reset = 0x0000_0000, checked = true }
+SPINLOCK3 = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+SPINLOCK4 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+SPINLOCK5 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+SPINLOCK6 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+SPINLOCK7 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+SPINLOCK8 = { offset = 0x120, reset = 0x0000_0000, checked = true }
+SPINLOCK9 = { offset = 0x124, reset = 0x0000_0000, checked = true }
+SPINLOCK10 = { offset = 0x128, reset = 0x0000_0000, checked = true }
+SPINLOCK11 = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+SPINLOCK12 = { offset = 0x130, reset = 0x0000_0000, checked = true }
+SPINLOCK13 = { offset = 0x134, reset = 0x0000_0000, checked = true }
+SPINLOCK14 = { offset = 0x138, reset = 0x0000_0000, checked = true }
+SPINLOCK15 = { offset = 0x13C, reset = 0x0000_0000, checked = true }
+SPINLOCK16 = { offset = 0x140, reset = 0x0000_0000, checked = true }
+SPINLOCK17 = { offset = 0x144, reset = 0x0000_0000, checked = true }
+SPINLOCK18 = { offset = 0x148, reset = 0x0000_0000, checked = true }
+SPINLOCK19 = { offset = 0x14C, reset = 0x0000_0000, checked = true }
+SPINLOCK20 = { offset = 0x150, reset = 0x0000_0000, checked = true }
+SPINLOCK21 = { offset = 0x154, reset = 0x0000_0000, checked = true }
+SPINLOCK22 = { offset = 0x158, reset = 0x0000_0000, checked = true }
+SPINLOCK23 = { offset = 0x15C, reset = 0x0000_0000, checked = true }
+SPINLOCK24 = { offset = 0x160, reset = 0x0000_0000, checked = true }
+SPINLOCK25 = { offset = 0x164, reset = 0x0000_0000, checked = true }
+SPINLOCK26 = { offset = 0x168, reset = 0x0000_0000, checked = true }
+SPINLOCK27 = { offset = 0x16C, reset = 0x0000_0000, checked = true }
+SPINLOCK28 = { offset = 0x170, reset = 0x0000_0000, checked = true }
+SPINLOCK29 = { offset = 0x174, reset = 0x0000_0000, checked = true }
+SPINLOCK30 = { offset = 0x178, reset = 0x0000_0000, checked = true }
+SPINLOCK31 = { offset = 0x17C, reset = 0x0000_0000, checked = true }

@@ -10,7 +10,7 @@
 //! One override is modelled, the one that firmware uses to reset the SIO
 //! at start-up: FRCE_OFF with SIO, and with or without PROC1, while
 //! FRCE_ON has PROC0. The SIO's registers then return to their reset
-//! values. Processor 1 has no model, so its reset does nothing here.
+//! values, which releases its spinlocks. Processor 1 has no model, so its reset does nothing here.
 //!
 //! The datasheet does not say how the overrides combine. The model takes
 //! Raspberry Pi's word as embassy-rp's start-up code quotes it: a block
@@ -77,6 +77,7 @@ impl Psm {
         let shared = cx.shared_mut::<Shared>();
         shared.sio_held = held & SIO != 0;
         if shared.sio_held {
+            shared.sio_resets += 1;
             // GPIO_HI_OUT and GPIO_HI_OE are 0 after reset.
             for pad in &mut shared.qspi {
                 (pad.out, pad.oe) = (false, false);
@@ -155,8 +156,9 @@ mod tests {
     }
 
     /// Table 199: FRCE_OFF is "Force into reset (i.e. power it off)", and
-    /// table 198: FRCE_ON is "Force block out of reset". Tables 29 and
-    /// 33: the SIO's GPIO_HI_OUT and GPIO_HI_OE reset to 0.
+    /// table 198: FRCE_ON is "Force block out of reset". Tables 29, 33
+    /// and 40: the SIO's GPIO_HI_OUT, GPIO_HI_OE and SPINLOCK_ST reset to
+    /// 0.
     ///
     /// That a block follows the one before it into reset unless it is
     /// forced on is Raspberry Pi's word, see the model.
@@ -173,6 +175,9 @@ mod tests {
         chip.run(2).unwrap();
         assert_eq!(chip.nets().level(sd3), Level::High);
 
+        // A spinlock is claimed.
+        assert_eq!(chip.read(0xD000_017C, Size::Word), Ok(1 << 31));
+
         chip.write(FRCE_ON, Size::Word, PROC0).unwrap();
         chip.write(FRCE_OFF, Size::Word, SIO | PROC1).unwrap();
         assert_eq!(chip.read(FRCE_OFF, Size::Word), Ok(SIO | PROC1));
@@ -185,6 +190,7 @@ mod tests {
         assert_eq!(chip.read(DONE, Size::Word), Ok(0x1_FFFF));
         assert_eq!(chip.read(GPIO_HI_OUT, Size::Word), Ok(0));
         assert_eq!(chip.read(GPIO_HI_OE, Size::Word), Ok(0));
+        assert_eq!(chip.read(0xD000_005C, Size::Word), Ok(0));
         chip.run(2).unwrap();
         // Nothing drives the pin any more, and its pad has no pull.
         assert_eq!(chip.nets().level(sd3), Level::Floating);
