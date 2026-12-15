@@ -533,7 +533,7 @@ impl Regs {
             self.reset_flags();
         }
         if (old ^ value) & UE != 0 {
-            let clocks = &mut cx.shared::<Shared>().clocks;
+            let clocks = &mut cx.shared_mut::<Shared>().clocks;
             clocks.hold_pclk(value & UE != 0);
             self.apb_divider = clocks.apb_divider();
         }

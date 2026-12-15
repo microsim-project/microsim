@@ -218,7 +218,7 @@ impl Rcc {
     /// refuse them and change nothing.
     fn switch(&mut self, cr: u32, cfgr: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let hz = hclk(cr, cfgr)?;
-        let clocks = &mut cx.shared::<Shared>().clocks;
+        let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
         clocks.set_apb_divider(ppre(cfgr))?;
         if hz != clocks.hclk() {
@@ -279,7 +279,7 @@ impl Rcc {
                 return Err(Fault::Unmodelled { what: "stopping the flash memory's clock" });
             }
         }
-        let gates = &mut cx.shared::<Shared>().gates;
+        let gates = &mut cx.shared_mut::<Shared>().gates;
         for &(bit, _, gate) in &enable.gates {
             gates.set(gate, new >> bit & 1 != 0);
         }

@@ -22,7 +22,7 @@ use std::ops::{Deref, DerefMut};
 use microsim_loader::{LoadError, Segment};
 
 use crate::fault::Fault;
-use crate::peripheral::{AddressMap, BusCx, Peripherals, Size};
+use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Size};
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
 
@@ -43,13 +43,30 @@ impl IoAccess {
     }
 }
 
+/// Which peripherals to poll besides those that asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Also {
+    Nothing,
+    /// The peripheral whose registers were accessed.
+    One(PeripheralId),
+    /// Something any of them may depend on has changed.
+    All,
+}
+
 /// The peripherals, and what the chip keeps track of about them.
 pub struct Io {
     pub peripherals: Peripherals,
     map: AddressMap,
-    /// The earliest cycle a peripheral asked to be polled at, when they
-    /// were last polled.
+    /// For each peripheral, the cycle it asked to be polled at when it was
+    /// last polled.
+    wakes: Vec<Option<u64>>,
+    /// The earliest of them.
     wake: Option<u64>,
+    /// For each peripheral, the nets it watches, each with the net's
+    /// change count when the peripheral was last polled.
+    watches: Vec<Vec<(NetId, u64)>>,
+    /// Every peripheral has been polled once.
+    started: bool,
     /// The cycle of the last poll, and the interrupt requests at that cycle
     /// and from the next one on. A flag raised at one edge requests its
     /// interrupt from the next.
@@ -57,41 +74,92 @@ pub struct Io {
     // peripheral raising its flag and the NVIC seeing the request. The
     // model makes it one, as on the AVR.
     lines: (u64, u32, u32),
-    /// Nets the simulation already tells the chip about.
-    watched: Vec<NetId>,
 }
 
 impl Io {
     /// Peripherals at the addresses `map` gives them.
     pub fn new(peripherals: Peripherals, map: AddressMap) -> Io {
-        Io { wake: None, peripherals, map, lines: (0, 0, 0), watched: Vec::new() }
+        Io {
+            wakes: vec![None; peripherals.len()],
+            wake: None,
+            watches: vec![Vec::new(); peripherals.len()],
+            started: false,
+            peripherals,
+            map,
+            lines: (0, 0, 0),
+        }
     }
 
-    /// Poll every peripheral at `cx.cycle`. Polling one that has nothing to
-    /// do is harmless, and simpler than working out which ones do. `watch`
-    /// collects nets the simulation has to start telling the chip about.
-    fn poll_all(&mut self, cx: &mut BusCx, watch: &mut Vec<NetId>) {
-        let mut earliest: Option<u64> = None;
+    /// Whether a peripheral has something to be polled for at `cx.cycle`:
+    /// the cycle it asked for has come, or a net it watches has changed
+    /// since it was last polled.
+    fn is_due(&self, index: usize, cx: &BusCx) -> bool {
+        self.wakes[index].is_some_and(|wake| wake <= cx.cycle)
+            || self.watches[index].iter().any(|&(net, seen)| cx.nets.changes(net) != seen)
+    }
+
+    /// Poll the peripherals that are due at `cx.cycle`, and those `also`
+    /// names. The contract is with [`Peripheral::poll`]. `watch` collects
+    /// nets the simulation has to start telling the chip about.
+    ///
+    /// [`Peripheral::poll`]: crate::peripheral::Peripheral::poll
+    fn poll(&mut self, cx: &mut BusCx, also: Also, watch: &mut Vec<NetId>) {
+        let all = also == Also::All || !std::mem::replace(&mut self.started, true);
         for id in self.peripherals.ids() {
+            let index = id.index();
+            if !(all || also == Also::One(id) || self.is_due(index, cx)) {
+                continue;
+            }
             self.peripherals.get_mut(id).poll(cx);
             let (wake, nets) = cx.take_requests();
-            if let Some(wake) = wake {
-                earliest = Some(earliest.map_or(wake, |earliest| earliest.min(wake)));
-            }
+            self.wakes[index] = wake;
             for net in nets {
-                if !self.watched.contains(&net) {
-                    self.watched.push(net);
+                if self.watches[index].iter().any(|&(watched, _)| watched == net) {
+                    continue;
+                }
+                if !self.watches.iter().flatten().any(|&(watched, _)| watched == net) {
                     watch.push(net);
                 }
+                self.watches[index].push((net, 0));
+            }
+            for (net, seen) in &mut self.watches[index] {
+                *seen = cx.nets.changes(*net);
             }
         }
+        // A peripheral that was not polled is asked too: its requests at
+        // this cycle may differ from those at the cycle of the last poll.
         let lines = |cycle| {
             self.peripherals
                 .ids()
                 .fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle))
         };
         self.lines = (cx.cycle, lines(cx.cycle), lines(cx.cycle + 1));
-        self.wake = earliest;
+        self.wake = self.wakes.iter().flatten().copied().min();
+    }
+
+    /// Do something to the peripherals at `cx.cycle`, then poll those it
+    /// concerns: `act` says which besides those that are due. All of them
+    /// are polled if it changed the clock or what they share. Returns what
+    /// `act` did, the change of the clock it asked for, and the cycles to
+    /// halt the core for.
+    fn perform<R>(
+        &mut self,
+        cx: &mut BusCx,
+        watch: &mut Vec<NetId>,
+        act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
+    ) -> (R, Option<(u64, u64)>, u64) {
+        let (result, also) = act(self, cx);
+        let frequency = cx.take_frequency();
+        let halt = cx.take_halt();
+        let changed = cx.take_shared_changed() || frequency.is_some();
+        self.poll(cx, if changed { Also::All } else { also }, watch);
+        assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
+        assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
+        assert!(
+            !cx.take_shared_changed(),
+            "only a register access changes what the peripherals share"
+        );
+        (result, frequency, halt)
     }
 
     /// The interrupt requests visible at `cycle`, one bit per line.
@@ -110,11 +178,12 @@ impl Io {
         }
     }
 
-    /// `None` if no peripheral has the address.
-    fn access(&mut self, access: IoAccess, cx: &mut BusCx) -> Result<Option<u32>, Fault> {
-        let Some(id) = self.map.find(access.addr()) else { return Ok(None) };
+    /// Access a peripheral's register. The value is `None` if no
+    /// peripheral has the address.
+    fn access(&mut self, access: IoAccess, cx: &mut BusCx) -> (Result<Option<u32>, Fault>, Also) {
+        let Some(id) = self.map.find(access.addr()) else { return (Ok(None), Also::Nothing) };
         let peripheral = self.peripherals.get_mut(id);
-        match access {
+        let result = match access {
             IoAccess::Read(addr, size) => peripheral.read(addr, size, cx).map(Some),
             IoAccess::Write(addr, size, value) => {
                 peripheral.write(addr, size, value, cx).map(|()| Some(0))
@@ -122,7 +191,17 @@ impl Io {
             IoAccess::WriteBit(addr, bit, value) => {
                 peripheral.write_bit(addr, bit, value, cx).map(|()| Some(0))
             }
+        };
+        (result, Also::One(id))
+    }
+
+    /// Tell every peripheral that the core has entered the handler for
+    /// `vector`, for those that clear their flag then.
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> ((), Also) {
+        for id in self.peripherals.ids() {
+            self.peripherals.get_mut(id).acknowledge(vector, cx);
         }
+        ((), Also::All)
     }
 }
 
@@ -164,26 +243,20 @@ impl Chip {
         &self.clock
     }
 
-    /// Do something to the peripherals at `cycle`, then poll them. What
-    /// they ask for goes into `cx`, as when the chip is polled.
+    /// Do something to the peripherals at `cycle`, then poll those it
+    /// concerns. What they ask for goes into `cx`, as when the chip is
+    /// polled.
     fn perform<R>(
         &mut self,
         cx: &mut DeviceCx,
         cycle: u64,
-        act: impl FnOnce(&mut Io, &mut BusCx) -> R,
+        act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> R {
         let mut watch = std::mem::take(&mut self.watch);
-        let (result, frequency) = {
-            let mut bus =
-                BusCx::new(cycle, cx.nets, &self.clock, cx.effects).with_shared(&mut *self.shared);
-            let result = act(&mut self.io, &mut bus);
-            let frequency = bus.take_frequency();
-            self.halt += bus.take_halt();
-            self.io.poll_all(&mut bus, &mut watch);
-            assert!(bus.take_frequency().is_none(), "only a register write changes the clock");
-            assert_eq!(bus.take_halt(), 0, "only a register access halts the core");
-            (result, frequency)
-        };
+        let mut bus =
+            BusCx::new(cycle, cx.nets, &self.clock, cx.effects).with_shared(&mut *self.shared);
+        let (result, frequency, halt) = self.io.perform(&mut bus, &mut watch, act);
+        self.halt += halt;
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
         if let Some((from_edge, hz)) = frequency {
@@ -199,10 +272,10 @@ impl Chip {
         result
     }
 
-    /// Poll the peripherals at `cx.time`.
+    /// Poll the peripherals that are due at `cx.time`.
     fn poll(&mut self, cx: &mut DeviceCx) {
         let cycle = self.clock.edge_at_or_after(cx.time);
-        self.perform(cx, cycle, |_, _| ());
+        self.perform(cx, cycle, |_, _| ((), Also::Nothing));
     }
 }
 
@@ -430,11 +503,7 @@ impl<C: Core> Device for Machine<C> {
         let answer = match request {
             Request::Access(access) => self.access(cx, cycle, access),
             Request::Acknowledge(vector) => {
-                self.chip.perform(cx, cycle, |io, bus| {
-                    for id in io.peripherals.ids() {
-                        io.peripherals.get_mut(id).acknowledge(vector, bus);
-                    }
-                });
+                self.chip.perform(cx, cycle, |io, bus| io.acknowledge(vector, bus));
                 Ok(0)
             }
         };
@@ -585,5 +654,229 @@ impl<C: Core> Deref for Standalone<C> {
 impl<C: Core> DerefMut for Standalone<C> {
     fn deref_mut(&mut self) -> &mut Machine<C> {
         self.sim.get_mut(self.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::peripheral::{MemoryMapped, Peripheral};
+
+    /// A peripheral that records the cycles it is polled at.
+    #[derive(Default)]
+    struct Probe {
+        polls: Vec<u64>,
+        /// The cycle to ask to be polled at, while it is still to come.
+        wake: Option<u64>,
+        watch: Option<NetId>,
+        /// Requests interrupt 0 after this cycle.
+        raised: Option<u64>,
+        acknowledged: Vec<u32>,
+    }
+
+    const SHARE: u32 = 1;
+    const CLOCK: u32 = 2;
+
+    impl MemoryMapped for Probe {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(0)
+        }
+
+        /// Writing [`SHARE`] changes what the peripherals share, and
+        /// writing [`CLOCK`] the clock.
+        fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+            match value {
+                SHARE => *cx.shared_mut::<u32>() += 1,
+                CLOCK => cx.set_frequency(cx.cycle, 2_000_000),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    impl Peripheral for Probe {
+        fn poll(&mut self, cx: &mut BusCx) {
+            self.polls.push(cx.cycle);
+            if let Some(wake) = self.wake.filter(|&wake| wake > cx.cycle) {
+                cx.wake_at(wake);
+            }
+            if let Some(net) = self.watch {
+                cx.watch(net);
+            }
+        }
+
+        fn interrupts(&self, cycle: u64) -> u32 {
+            u32::from(self.raised.is_some_and(|raised| cycle > raised))
+        }
+
+        fn acknowledge(&mut self, vector: u32, _: &mut BusCx) {
+            self.acknowledged.push(vector);
+        }
+    }
+
+    /// Two probes, at addresses 0x10 and 0x20, with a net to watch.
+    struct Bench {
+        io: Io,
+        nets: Nets,
+        clock: Clock,
+        shared: u32,
+        net: NetId,
+        driver: DriverId,
+        ids: [PeripheralId; 2],
+        /// The nets the simulation was asked to tell the chip about.
+        watched: Vec<NetId>,
+    }
+
+    impl Bench {
+        /// The probes as given, each polled once at cycle 0.
+        fn new(first: Probe, second: Probe) -> Bench {
+            Self::with(|_| (first, second))
+        }
+
+        /// Probes that may watch the bench's net.
+        fn with(probes: impl FnOnce(NetId) -> (Probe, Probe)) -> Bench {
+            let mut nets = Nets::new();
+            let net = nets.add("NET");
+            let driver = nets.add_driver(net);
+            let (first, second) = probes(net);
+            let mut peripherals = Peripherals::new();
+            let ids = [peripherals.push("FIRST", first), peripherals.push("SECOND", second)];
+            let mut map = AddressMap::new();
+            map.claim(0x10, 0x13, ids[0]);
+            map.claim(0x20, 0x23, ids[1]);
+            let io = Io::new(peripherals, map);
+            let clock = Clock::new(1_000_000);
+            let mut bench =
+                Bench { io, nets, clock, shared: 0, net, driver, ids, watched: Vec::new() };
+            bench.at(0, |_, _| ((), Also::Nothing));
+            bench
+        }
+
+        /// Do something to the peripherals at `cycle`, as the chip does.
+        fn at<R>(&mut self, cycle: u64, act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also)) -> R {
+            let mut effects = Vec::new();
+            let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
+                .with_shared(&mut self.shared);
+            self.io.perform(&mut cx, &mut self.watched, act).0
+        }
+
+        /// Poll at `cycle`, as the chip does when the simulation polls it.
+        fn poll(&mut self, cycle: u64) {
+            self.at(cycle, |_, _| ((), Also::Nothing));
+        }
+
+        fn write(&mut self, cycle: u64, addr: u32, value: u32) {
+            let access = IoAccess::Write(addr, Size::Word, value);
+            assert_eq!(self.at(cycle, |io, cx| io.access(access, cx)), Ok(Some(0)));
+        }
+
+        /// The cycles each probe was polled at.
+        fn polls(&self) -> [&[u64]; 2] {
+            self.ids.map(|id| &self.io.peripherals.typed::<Probe>(id).polls[..])
+        }
+    }
+
+    #[test]
+    fn every_peripheral_is_polled_once_at_the_start() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        assert_eq!(bench.polls(), [[0], [0]]);
+        bench.poll(1);
+        assert_eq!(bench.polls(), [[0], [0]], "and not again without a reason");
+    }
+
+    #[test]
+    fn a_peripheral_is_polled_at_the_cycle_it_asked_for() {
+        let mut bench = Bench::new(Probe { wake: Some(10), ..Probe::default() }, Probe::default());
+        assert_eq!(bench.io.wake(), Some(10));
+        bench.poll(9);
+        assert_eq!(bench.polls(), [[0], [0]]);
+        bench.poll(10);
+        assert_eq!(bench.polls(), [&[0, 10][..], &[0]]);
+        assert_eq!(bench.io.wake(), None, "it asked for nothing more");
+    }
+
+    /// A poll for another reason leaves what the others asked for in place.
+    #[test]
+    fn a_peripheral_that_is_not_polled_keeps_the_cycle_it_asked_for() {
+        let mut bench = Bench::new(Probe { wake: Some(10), ..Probe::default() }, Probe::default());
+        bench.write(5, 0x20, 0);
+        assert_eq!(bench.polls(), [&[0][..], &[0, 5]]);
+        assert_eq!(bench.io.wake(), Some(10));
+    }
+
+    #[test]
+    fn a_peripheral_is_polled_when_a_net_it_watches_changes() {
+        let mut bench =
+            Bench::with(|net| (Probe::default(), Probe { watch: Some(net), ..Probe::default() }));
+        assert_eq!(bench.watched, [bench.net], "the simulation is asked to tell the chip");
+        bench.poll(3);
+        assert_eq!(bench.polls(), [[0], [0]], "the net has not changed");
+
+        bench.nets.drive(bench.driver, Drive::High, Time::from_us(4));
+        bench.poll(4);
+        assert_eq!(bench.polls(), [&[0][..], &[0, 4]]);
+        bench.poll(5);
+        assert_eq!(bench.polls(), [&[0][..], &[0, 4]], "one poll for one change");
+        assert_eq!(bench.watched, [bench.net], "asking again asks the simulation once");
+    }
+
+    #[test]
+    fn an_access_polls_the_peripheral_it_goes_to_and_no_other() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        bench.write(7, 0x10, 0);
+        assert_eq!(bench.polls(), [&[0, 7][..], &[0]]);
+        let read = IoAccess::Read(0x20, Size::Word);
+        assert_eq!(bench.at(8, |io, cx| io.access(read, cx)), Ok(Some(0)));
+        assert_eq!(bench.polls(), [&[0, 7][..], &[0, 8]]);
+    }
+
+    #[test]
+    fn an_access_to_an_address_nobody_has_polls_nobody() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        let read = IoAccess::Read(0x30, Size::Word);
+        assert_eq!(bench.at(8, |io, cx| io.access(read, cx)), Ok(None));
+        assert_eq!(bench.polls(), [[0], [0]]);
+    }
+
+    #[test]
+    fn a_write_that_changes_what_the_peripherals_share_polls_them_all() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        bench.write(7, 0x10, SHARE);
+        assert_eq!(bench.shared, 1);
+        assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
+    }
+
+    #[test]
+    fn a_write_that_changes_the_clock_polls_them_all() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        let access = IoAccess::Write(0x10, Size::Word, CLOCK);
+        let mut effects = Vec::new();
+        let mut cx =
+            BusCx::new(7, &bench.nets, &bench.clock, &mut effects).with_shared(&mut bench.shared);
+        let (_, frequency, _) =
+            bench.io.perform(&mut cx, &mut bench.watched, |io, cx| io.access(access, cx));
+        assert_eq!(frequency, Some((7, 2_000_000)));
+        assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
+    }
+
+    #[test]
+    fn entering_an_interrupt_handler_tells_and_polls_them_all() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        bench.at(7, |io, cx| io.acknowledge(3, cx));
+        assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
+        for id in bench.ids {
+            assert_eq!(bench.io.peripherals.typed::<Probe>(id).acknowledged, [3]);
+        }
+    }
+
+    /// The interrupt requests are those of every peripheral at the cycle of
+    /// the last poll, also of the ones that poll left out.
+    #[test]
+    fn a_peripheral_that_is_not_polled_still_has_its_interrupt_requests_seen() {
+        let mut bench = Bench::new(Probe { raised: Some(5), ..Probe::default() }, Probe::default());
+        assert_eq!(bench.io.interrupts(0), 0);
+        bench.write(7, 0x20, 0);
+        assert_eq!(bench.polls(), [&[0][..], &[0, 7]]);
+        assert_eq!(bench.io.interrupts(7), 1);
     }
 }

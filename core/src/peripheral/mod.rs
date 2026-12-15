@@ -28,6 +28,8 @@ pub struct BusCx<'a> {
     pub effects: &'a mut Vec<Effect>,
     /// What the chip's peripherals share. See [`BusCx::shared`].
     shared: Option<&'a mut (dyn Any + Send)>,
+    /// A register access borrowed what is shared to change it.
+    shared_changed: bool,
     wake: Option<u64>,
     watch: Vec<NetId>,
     frequency: Option<(u64, u64)>,
@@ -42,6 +44,7 @@ impl<'a> BusCx<'a> {
             clock,
             effects,
             shared: None,
+            shared_changed: false,
             wake: None,
             watch: Vec::new(),
             frequency: None,
@@ -60,11 +63,29 @@ impl<'a> BusCx<'a> {
     /// behind its back.
     ///
     /// Panics if the chip shares nothing of type `T`.
-    pub fn shared<T: Any>(&mut self) -> &mut T {
+    pub fn shared<T: Any>(&self) -> &T {
+        self.shared
+            .as_deref()
+            .and_then(|shared| shared.downcast_ref())
+            .expect("the chip shares state of this type with its peripherals")
+    }
+
+    /// What the chip's peripherals share, to change it. Only a register
+    /// access may: the chip then polls every peripheral, because any of
+    /// them may depend on it.
+    ///
+    /// Panics if the chip shares nothing of type `T`.
+    pub fn shared_mut<T: Any>(&mut self) -> &mut T {
+        self.shared_changed = true;
         self.shared
             .as_deref_mut()
             .and_then(|shared| shared.downcast_mut())
             .expect("the chip shares state of this type with its peripherals")
+    }
+
+    /// Whether what the peripherals share was borrowed to change it.
+    pub fn take_shared_changed(&mut self) -> bool {
+        std::mem::take(&mut self.shared_changed)
     }
 
     /// Change the frequency of the chip's clock, as a clock controller does
@@ -112,13 +133,14 @@ impl<'a> BusCx<'a> {
         });
     }
 
-    /// Ask to be polled at `cycle`. Each poll starts afresh: what was asked
-    /// for before no longer counts.
+    /// Ask to be polled at `cycle`. Each poll of a peripheral starts
+    /// afresh: what it asked for before no longer counts.
     pub fn wake_at(&mut self, cycle: u64) {
         self.wake = Some(self.wake.map_or(cycle, |earlier| earlier.min(cycle)));
     }
 
-    /// Ask to be polled when `net` changes. Likewise.
+    /// Ask to be polled whenever `net` changes, from now on. Asking again
+    /// is harmless.
     pub fn watch(&mut self, net: NetId) {
         self.watch.push(net);
     }
@@ -170,14 +192,25 @@ pub trait MemoryMapped {
 
 pub trait Peripheral: MemoryMapped + Any + Send {
     /// Do whatever is due at `cx.cycle`, and say through `cx` what to be
-    /// polled for next. Called after every access to the registers, and
-    /// when something asked for has happened. Being polled for no reason
-    /// must be harmless.
+    /// polled for next.
+    ///
+    /// The chip polls a peripheral when the cycle it asked for has come,
+    /// when a net it watches has changed, and after an access to its own
+    /// registers. It polls every peripheral once at the start, after an
+    /// access that changed the chip's clock or what the peripherals share
+    /// ([`BusCx::shared_mut`]), and when the core enters an interrupt
+    /// handler. Being polled for no reason must be harmless.
+    ///
+    /// A peripheral is not polled because another one was accessed. What
+    /// it has to hear of from another reaches it through a net or through
+    /// what they share.
     fn poll(&mut self, cx: &mut BusCx);
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
-    /// vector number. The chip asks after every poll, for that cycle and
-    /// the one after.
+    /// vector number. The chip asks every peripheral whenever it has
+    /// polled any, for that cycle and the one after. A peripheral that was
+    /// not polled is asked too, so the answer must hold for every cycle up
+    /// to the one it asked to be polled at.
     fn interrupts(&self, _cycle: u64) -> u32 {
         0
     }

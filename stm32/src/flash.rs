@@ -76,7 +76,7 @@ impl Flash {
         // TODO: on hardware, how long until the new LATENCY reads back
         // ("a new write into the bitfield becomes effective when it returns
         // the same value upon read"). The model makes it at once.
-        cx.shared::<Shared>().clocks.set_flash_latency(latency)?;
+        cx.shared_mut::<Shared>().clocks.set_flash_latency(latency)?;
         self.acr = new;
         Ok(())
     }
