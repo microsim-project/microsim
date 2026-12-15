@@ -3,8 +3,10 @@
 //! So far this is the RP2040, in [`rp2040`].
 
 mod bus;
+mod clocks;
 pub mod rp2040;
 mod sio;
+mod syscfg;
 
 /// The address space each peripheral's registers have (RP2040 datasheet
 /// section 2.1.2): "Each peripheral register block is allocated 4 kB of

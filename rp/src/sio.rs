@@ -12,7 +12,7 @@ use crate::bus::{Modelled, Names};
 const CPUID: u32 = 0x000;
 
 /// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[Modelled { name: "CPUID", offset: CPUID }];
+pub(crate) const REGISTERS: &[Modelled] = &[Modelled { name: "CPUID", offset: CPUID, reset: None }];
 
 pub(crate) struct Sio {
     base: u32,

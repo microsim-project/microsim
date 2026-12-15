@@ -51,16 +51,21 @@ kind = "sysinfo"
 base = 0x4000_0000
 size = 0x1000
 
+# Section 2.2.2 gives SYSCFG_BASE, and section 2.1.2 the 4 kB.
 [peripheral.SYSCFG]
 kind = "syscfg"
 base = 0x4000_4000
 size = 0x1000
+checked = true
 
+# Section 2.2.2 gives CLOCKS_BASE, section 2.1.2 the 4 kB, and table 81
+# CLOCKS_IRQ.
 [peripheral.CLOCKS]
 kind = "clocks"
 base = 0x4000_8000
 size = 0x1000
 interrupts = { IRQ = 17 }
+checked = true
 
 [peripheral.RESETS]
 kind = "resets"

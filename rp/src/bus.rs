@@ -52,6 +52,10 @@ impl Names {
 pub(crate) struct Modelled {
     pub name: &'static str,
     pub offset: u32,
+    /// Its value after reset, which has to agree with the bits the
+    /// description defines. None where the model supplies a value the
+    /// datasheet leaves undefined.
+    pub reset: Option<u32>,
 }
 
 /// Check that the description of `peripheral`, at `base`, has each of a
@@ -81,6 +85,15 @@ pub(crate) fn check(
             return error(format!(
                 "{name}.{register} is at offset {offset:#x}, but its model has it at {:#x}",
                 modelled.offset
+            ));
+        }
+        let reset = described.reset;
+        if let Some(value) = modelled.reset
+            && (value ^ reset.value) & reset.defined != 0
+        {
+            return error(format!(
+                "{name}.{register} resets to {:#010x}, but its model to {value:#010x}",
+                reset.value
             ));
         }
     }

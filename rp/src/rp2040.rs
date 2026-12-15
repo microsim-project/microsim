@@ -14,7 +14,9 @@
 //!
 //! # What is modelled
 //!
-//! The core, the memories, and of the peripherals the SIO's CPUID. The
+//! The core, the memories, and of the peripherals what the boot ROM's
+//! first instructions touch: the SIO's CPUID, the clocks' wake enables
+//! and the NMI masks, the last two only as they are after reset. The
 //! other registers are on the bus without a model: touching one stops the
 //! run with a fault that names the register, at its plain address or at
 //! one of the aliases for atomic access of the datasheet's section 2.1.2.
@@ -35,7 +37,9 @@ use microsim_core::sim::{Id, Sim};
 
 use crate::BLOCK;
 use crate::bus::{Bus, Names, Unmodelled, check};
+use crate::clocks::{self, Clocks};
 use crate::sio::{self, Sio};
+use crate::syscfg::{self, Syscfg};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");
@@ -156,6 +160,14 @@ impl Describe for Rp2040 {
             let last = base + blocks * BLOCK - 1;
             let (name, names) = (&peripheral.name, Names::new(peripheral, base));
             match peripheral.kind.as_str() {
+                "clocks" => {
+                    check(peripheral, base, clocks::REGISTERS)?;
+                    builder.peripheral(name, base, last, Bus(Clocks::new(base, names)));
+                }
+                "syscfg" => {
+                    check(peripheral, base, syscfg::REGISTERS)?;
+                    builder.peripheral(name, base, last, Bus(Syscfg::new(base, names)));
+                }
                 "sio" => {
                     check(peripheral, base, sio::REGISTERS)?;
                     builder.peripheral(name, base, last, Bus(Sio::new(base, names)));
@@ -397,6 +409,15 @@ mod tests {
             checked
                 .extend(registers.map(|register| format!("{}.{}", peripheral.name, register.name)));
         }
-        assert_eq!(checked, ["SIO.CPUID"]);
+        assert_eq!(
+            checked,
+            [
+                "CLOCKS.WAKE_EN0",
+                "CLOCKS.WAKE_EN1",
+                "SIO.CPUID",
+                "SYSCFG.PROC0_NMI_MASK",
+                "SYSCFG.PROC1_NMI_MASK",
+            ]
+        );
     }
 }

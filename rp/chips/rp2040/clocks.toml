@@ -1,5 +1,7 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From CLOCKS. Nothing is checked.
+# From CLOCKS. WAKE_EN0 and WAKE_EN1 are checked against the RP2040 datasheet,
+# build 4c5ccacb2c2f, tables 248 and 249. Bits 31 to 15 of WAKE_EN1 are
+# reserved, without a reset value.
 
 interrupts = ["IRQ"]
 
@@ -43,8 +45,8 @@ FC0_INTERVAL = { offset = 0x90, reset = 0x0000_0008 }
 FC0_SRC = { offset = 0x94, reset = 0x0000_0000 }
 FC0_STATUS = { offset = 0x98, reset = 0x0000_0000 }
 FC0_RESULT = { offset = 0x9C, reset = 0x0000_0000 }
-WAKE_EN0 = { offset = 0xA0, reset = 0xFFFF_FFFF }
-WAKE_EN1 = { offset = 0xA4, reset = 0x0000_7FFF }
+WAKE_EN0 = { offset = 0xA0, reset = 0xFFFF_FFFF, checked = true }
+WAKE_EN1 = { offset = 0xA4, reset = "0bXXXX_XXXX_XXXX_XXXX_X111_1111_1111_1111", checked = true }
 SLEEP_EN0 = { offset = 0xA8, reset = 0xFFFF_FFFF }
 SLEEP_EN1 = { offset = 0xAC, reset = 0x0000_7FFF }
 ENABLED0 = { offset = 0xB0, reset = 0x0000_0000 }
