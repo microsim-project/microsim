@@ -6,16 +6,13 @@
 //! time, so the bus cycles are not compared. Where it disagrees with the
 //! W65C02S datasheet, [`DISAGREEMENTS`] says why.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod witness;
 
-use microsim_core::Fault;
-use microsim_wdc::{Answer, Bus, Cpu, Inputs, Registers, Step};
+use microsim_wdc::Registers;
 use mos6502::cpu::CPU;
 use mos6502::instruction::W65C02S;
 use mos6502::registers::{StackPointer, Status};
-
-/// Instructions run from random states, for each opcode.
-const CASES: u64 = 2_000;
+use witness::{Ram, run_core, state};
 
 /// BBR and BBS, which mos6502 gives five cycles whether they branch or not.
 const BIT_BRANCH: &str = "BBR and BBS take five cycles, one more if they branch and another if to \
@@ -92,93 +89,23 @@ const DISAGREEMENTS: &[(u8, &str)] = &[
     (0xFF, BIT_BRANCH),
 ];
 
-/// Opcodes not compared, and why.
-const SKIPPED: &[(u8, &str)] =
-    &[(0xCB, "WAI waits for an interrupt"), (0xDB, "STP stops the core")];
-
-/// A deterministic source of random numbers: xorshift64*.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    fn byte(&mut self) -> u8 {
-        self.next() as u8
-    }
-}
-
-/// 64 KiB of RAM, holding a random byte at each address until written,
-/// and the addresses written.
-#[derive(Clone)]
-struct Ram {
-    seed: u64,
-    written: BTreeMap<u16, u8>,
-}
-
-impl Ram {
-    fn get(&self, addr: u16) -> u8 {
-        let mut random =
-            Random(self.seed ^ (u64::from(addr) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        random.byte()
-    }
-
-    fn byte(&self, addr: u16) -> u8 {
-        self.written.get(&addr).copied().unwrap_or_else(|| self.get(addr))
-    }
-}
-
-impl Bus for Ram {
-    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
-        Ok(Answer::Now(self.byte(addr)))
-    }
-
-    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault> {
-        self.written.insert(addr, value);
-        Ok(Answer::Now(()))
-    }
-
-    fn inputs(&mut self, _: u64) -> Inputs {
-        Inputs::default()
-    }
-}
-
 impl mos6502::memory::Bus for Ram {
     fn get_byte(&mut self, address: u16) -> u8 {
-        self.byte(address)
+        self.read(address)
     }
 
     fn set_byte(&mut self, address: u16, value: u8) {
-        self.written.insert(address, value);
+        self.write(address, value);
     }
 }
 
 /// What is wrong with the core's run of `opcode` from a state that `seed`
 /// makes, as `mos6502` sees it, if anything.
 fn check(opcode: u8, seed: u64) -> Option<String> {
-    let mut random = Random(seed);
-    let pc = random.next() as u16;
-    let mut ram = Ram { seed: random.next(), written: BTreeMap::new() };
-    ram.written.insert(pc, opcode);
-    let registers = Registers {
-        a: random.byte(),
-        x: random.byte(),
-        y: random.byte(),
-        s: random.byte(),
-        p: random.byte() | 0x30,
-        pc,
-    };
-
-    let mut core = Cpu::with_registers(registers);
-    let mut core_ram = ram.clone();
-    let cycles = match core.step(&mut core_ram) {
-        Ok(Step::Ran(cycles) | Step::Reserved { cycles, .. }) => cycles,
-        Ok(step) => return Some(format!("the core stepped to {step:?}")),
-        Err(fault) => return Some(format!("the core faulted: {fault}")),
+    let (registers, ram) = state(opcode, seed);
+    let (ours, core_ram, cycles) = match run_core(registers, ram.clone()) {
+        Ok(run) => run,
+        Err(why) => return Some(why),
     };
 
     let mut witness = CPU::new(ram, W65C02S);
@@ -202,16 +129,11 @@ fn check(opcode: u8, seed: u64) -> Option<String> {
     };
 
     let before = format!("from {registers:x?}");
-    if core.registers() != want {
-        return Some(format!("{before}: registers {:x?}, mos6502 {want:x?}", core.registers()));
+    if ours != want {
+        return Some(format!("{before}: registers {ours:x?}, mos6502 {want:x?}"));
     }
-    let addrs: BTreeSet<u16> =
-        core_ram.written.keys().chain(witness.memory.written.keys()).copied().collect();
-    for addr in addrs {
-        let (ours, theirs) = (core_ram.byte(addr), witness.memory.byte(addr));
-        if ours != theirs {
-            return Some(format!("{before}: {addr:#06x} holds {ours:#04x}, mos6502 {theirs:#04x}"));
-        }
+    if let Some((addr, ours, theirs)) = core_ram.differs(&witness.memory) {
+        return Some(format!("{before}: {addr:#06x} holds {ours:#04x}, mos6502 {theirs:#04x}"));
     }
     if u64::from(cycles) != witness.cycles {
         return Some(format!("{before}: {cycles} cycles, mos6502 {}", witness.cycles));
@@ -221,34 +143,5 @@ fn check(opcode: u8, seed: u64) -> Option<String> {
 
 #[test]
 fn every_opcode_agrees_with_mos6502() {
-    let mut found = BTreeMap::new();
-    for opcode in 0..=255u8 {
-        if SKIPPED.iter().any(|&(skipped, _)| skipped == opcode) {
-            continue;
-        }
-        let mut failed = 0;
-        let mut first = None;
-        for case in 0..CASES {
-            let seed = (u64::from(opcode) << 32 | case).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-            if let Some(why) = check(opcode, seed) {
-                failed += 1;
-                first.get_or_insert(why);
-            }
-        }
-        if let Some(first) = first {
-            found.insert(opcode, (failed, first));
-        }
-    }
-    let mut report = String::new();
-    for (opcode, (failed, first)) in &found {
-        if let Some((_, why)) = DISAGREEMENTS.iter().find(|(known, _)| known == opcode) {
-            eprintln!("{opcode:02x}: a known disagreement: {why}");
-            continue;
-        }
-        report += &format!("{opcode:02x}: {failed} of {CASES} disagree, the first {first}\n");
-    }
-    assert!(report.is_empty(), "disagreements with mos6502:\n{report}");
-    for (opcode, _) in DISAGREEMENTS {
-        assert!(found.contains_key(opcode), "{opcode:02x} is listed as a disagreement, but agrees");
-    }
+    witness::compare("mos6502", DISAGREEMENTS, check);
 }

@@ -57,3 +57,8 @@ toml = "0.9"
 
 [profile.test]
 opt-level = 1
+
+# The w65c02s crate's decimal ADC relies on wrapping arithmetic, which
+# overflows with checks on.
+[profile.test.package.w65c02s]
+overflow-checks = false
