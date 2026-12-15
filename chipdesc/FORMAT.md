@@ -164,7 +164,9 @@ STM32C031F6 = { package = "TSSOP20", memory = { flash = 0x8000 }, checked = true
 # differ from the kind's. repeat, which needs base and size, says that the
 # registers repeat through the block every so many bytes, as where a board
 # decodes only some address lines: a W65C22 that sees A0 to A3 and is selected
-# for 0x6000 to 0x7FFF has repeat = 0x10.
+# for 0x6000 to 0x7FFF has repeat = 0x10. clock is the frequency in hertz of a
+# clock of the peripheral's own, apart from the chip's, such as the crystal on
+# a W65C51N's XTLI: clock = 1_843_200.
 [peripheral.USART2]
 kind = "usart"
 variant = "basic"

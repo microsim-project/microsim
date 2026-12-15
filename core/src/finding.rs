@@ -39,6 +39,11 @@ pub enum FindingKind {
     /// datasheet asks it not to. On hardware it reaches whatever is at that
     /// address instead, such as a register.
     StackOutsideRam,
+    /// Firmware gave a peripheral new work before it had finished the last,
+    /// where its datasheet says to wait, such as a byte to send while the
+    /// last is still going out. On hardware the outcome depends on timing
+    /// the datasheet does not give.
+    Busy,
 }
 
 impl fmt::Display for FindingKind {
@@ -50,6 +55,7 @@ impl fmt::Display for FindingKind {
             FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
+            FindingKind::Busy => "was given new work before it had finished the last",
         })
     }
 }
@@ -85,6 +91,11 @@ impl Finding {
     /// `by`, a pulse on `net` that ended at `time`, was too short.
     pub fn pulse_duration(net: NetId, time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::PulseDuration, net: Some(net), time, by }
+    }
+
+    /// `by` was given new work at `time` before it had finished the last.
+    pub fn busy(time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::Busy, net: None, time, by }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

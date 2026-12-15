@@ -121,6 +121,9 @@ pub struct Peripheral {
     /// copy to the next. A board that decodes only some of the address
     /// lines sees a peripheral's registers many times over.
     pub repeat: Option<u32>,
+    /// The frequency in hertz of a clock of the peripheral's own, apart
+    /// from the chip's, such as the crystal on a W65C51N's XTLI.
+    pub clock: Option<u64>,
     /// In the order the kind names them.
     pub interrupts: Vec<Interrupt>,
     pub gate: Option<Gate>,
@@ -804,6 +807,9 @@ impl Loader<'_> {
                 );
             }
         }
+        if peripheral.clock == Some(0) {
+            return invalid(CHIP, format!("{name}'s clock is 0 Hz"));
+        }
         registers.sort_by_key(|register| register.address);
 
         let given: BTreeSet<_> = peripheral.interrupts.keys().collect();
@@ -863,6 +869,7 @@ impl Loader<'_> {
             base: peripheral.base,
             size: peripheral.size,
             repeat: peripheral.repeat,
+            clock: peripheral.clock,
             interrupts,
             gate,
             registers,

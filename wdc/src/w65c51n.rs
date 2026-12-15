@@ -1,0 +1,609 @@
+//! The W65C51N Asynchronous Communications Interface Adapter, after the
+//! W65C51N datasheet of 2024-03-18, cited below as "the datasheet".
+//!
+//! Modelled: sending and receiving at the baud rate generator's rates, with
+//! 5 to 8 data bits and 1, 1½ or 2 stop bits, the receiver data register
+//! with its full, overrun and framing error bits, the status register's
+//! DSRB and DCDB bits with their interrupt, IRQB, DTRB and RTSB, a break on
+//! TxD, and the programmed reset. Not modelled, and a fault when firmware
+//! selects it: parity, the receiver echo mode, the transmitter control that
+//! the datasheet says not to use, a receiver clocked from RxC, and changes
+//! of the settings while a byte is being sent or received.
+//!
+//! The baud rate generator runs from the crystal on XTLI, at the frequency
+//! the description gives as the peripheral's `clock`, not from PHI2. Each
+//! bit starts at an exact time of the crystal. TxD changes at the first
+//! PHI2 edge at or after it, so up to a PHI2 cycle late. The receiver
+//! samples RxD at its exact times, from the net's history, and sets its
+//! flags at the first PHI2 edge at or after the sample.
+//!
+//! The transmit data register empty bit always reads 1, as the datasheet
+//! says: firmware has to wait out each byte. Writing the next byte before
+//! the last has gone out is a finding.
+
+use std::iter;
+
+use microsim_chipdesc::Peripheral as Description;
+use microsim_core::Fault;
+use microsim_core::finding::Finding;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::{Clock, Time, first};
+
+/// The registers at RS1 and RS0. Table 1.
+const REGISTERS: [&str; 4] = ["DATA", "STATUS", "COMMAND", "CONTROL"];
+
+/// The bits of the status register. "Status Register".
+const IRQ: u8 = 1 << 7;
+const DSRB: u8 = 1 << 6;
+const DCDB: u8 = 1 << 5;
+const TDRE: u8 = 1 << 4;
+const RDRF: u8 = 1 << 3;
+const OVRN: u8 = 1 << 2;
+const FE: u8 = 1 << 1;
+
+/// For each value of control register bits 0 to 3, what the baud rate
+/// generator divides XTLI/16 by. The datasheet lists the rates: each is
+/// 115,200, which is 1.8432 MHz/16, divided by this, such as 109.92 by
+/// 1,048.
+const DIVISORS: [u64; 16] =
+    [1, 2304, 1536, 1048, 856, 768, 384, 192, 96, 64, 48, 32, 24, 16, 12, 6];
+
+/// What noticed a finding.
+const TRANSMITTER: &str = "the W65C51N's transmitter";
+const RECEIVER: &str = "the W65C51N's receiver";
+
+/// The pins of a W65C51N, on the board's nets.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    pub txd: NetId,
+    pub rxd: NetId,
+    /// The receive clock, which only a receiver clocked from RxC uses.
+    pub rxc: NetId,
+    pub rtsb: NetId,
+    pub ctsb: NetId,
+    pub dtrb: NetId,
+    pub dsrb: NetId,
+    pub dcdb: NetId,
+    /// IRQB is an open drain output, "Interrupt Request (IRQB)": it pulls
+    /// the net low, or leaves it alone.
+    pub irqb: NetId,
+}
+
+/// The drivers of the outputs.
+#[derive(Clone, Copy, Debug)]
+struct Drivers {
+    txd: DriverId,
+    rtsb: DriverId,
+    dtrb: DriverId,
+    irqb: DriverId,
+}
+
+/// A byte going out: TxD's level from each of these cycles on, and the
+/// cycle at which its stop bits end.
+#[derive(Clone, Debug)]
+struct Sending {
+    levels: Vec<(u64, bool)>,
+    end: u64,
+}
+
+/// What the receiver is doing.
+#[derive(Clone, Copy, Debug)]
+enum Receiving {
+    /// Waiting for RxD to fall after this time, for a start bit.
+    Idle { after: Time },
+    /// A frame whose start bit began at `start`, with bit `next` the next
+    /// to sample, counting the start bit as 0, and the data bits so far.
+    Frame { start: Time, next: u32, data: u8 },
+}
+
+/// The registers and the state of a W65C51N.
+#[derive(Clone, Debug)]
+pub struct Acia {
+    name: String,
+    base: u32,
+    /// The bytes from one copy of the registers to the next.
+    repeat: u32,
+    /// The crystal's frequency.
+    xtli: u64,
+    pins: Pins,
+    drivers: Drivers,
+    command: u8,
+    control: u8,
+    /// The status register's IRQ, RDRF, OVRN and FE bits.
+    status: u8,
+    /// The receiver data register, undefined until a byte is received and
+    /// after an overrun.
+    rdr: Option<u8>,
+    sending: Option<Sending>,
+    /// `None` until the function first runs.
+    receiving: Option<Receiving>,
+    /// The status register's DSRB and DCDB bits, once the pins are seen.
+    modem: Option<u8>,
+    /// An interrupt for a change of DSRB or DCDB holds the bits until the
+    /// status register is read. "Data Carrier Detect (Bit 5) and Data Set
+    /// Ready (Bit 6)".
+    modem_held: bool,
+    /// What happened between accesses that the model does not follow. The
+    /// next access faults with it.
+    unmodelled: Option<&'static str>,
+    /// TxD and IRQB as last driven: high, and low, while true.
+    txd: Option<bool>,
+    irqb: Option<bool>,
+}
+
+/// A W65C51N as `description` places it, on `pins`. Its registers must be
+/// where table 1 puts them, and its `clock` is the crystal on XTLI.
+pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Async<Acia>, String> {
+    let name = &description.name;
+    let (Some(base), Some(size)) = (description.base, description.size) else {
+        return Err(format!("{name} has no block"));
+    };
+    let repeat = description.repeat.unwrap_or(size);
+    if repeat != 4 {
+        return Err(format!("{name}'s registers take {repeat} bytes, not 4"));
+    }
+    for (offset, register) in REGISTERS.iter().enumerate() {
+        let address = base + offset as u32;
+        if !description.registers.iter().any(|r| r.name == *register && r.address == address) {
+            return Err(format!("{name} has no {register} at {address:#06x}"));
+        }
+    }
+    let Some(xtli) = description.clock else {
+        return Err(format!("{name} has no clock, the crystal on its XTLI"));
+    };
+    let drivers = Drivers {
+        txd: nets.add_driver(pins.txd),
+        rtsb: nets.add_driver(pins.rtsb),
+        dtrb: nets.add_driver(pins.dtrb),
+        irqb: nets.add_driver(pins.irqb),
+    };
+    let acia = Acia {
+        name: name.clone(),
+        base,
+        repeat,
+        xtli,
+        pins,
+        drivers,
+        command: 0,
+        control: 0,
+        status: 0,
+        rdr: None,
+        sending: None,
+        receiving: None,
+        modem: None,
+        modem_held: false,
+        unmodelled: None,
+        txd: None,
+        irqb: None,
+    };
+    Ok(Async::new(acia, behaviour))
+}
+
+/// Catch up whenever a register is written, an input changes, or a bit is
+/// due to go out or be sampled.
+async fn behaviour(cx: Cx<Acia>) {
+    loop {
+        let (wake, pins) = cx.access(|acia, bus| {
+            acia.catch_up(bus);
+            acia.drive_outputs(bus);
+            (acia.next_wake(bus), acia.pins)
+        });
+        let inputs = [pins.rxd, pins.ctsb, pins.dsrb, pins.dcdb].map(|net| cx.changed(net));
+        first(iter::once(cx.written()).chain(inputs).chain(wake.map(|cycle| cx.until(cycle))))
+            .await;
+    }
+}
+
+impl Acia {
+    fn unmodelled(&self, what: &'static str) -> Fault {
+        Fault::UnmodelledIn { peripheral: self.name.clone(), what }
+    }
+
+    /// The data bits of a frame, from control register bits 5 and 6.
+    fn word_length(&self) -> u32 {
+        8 - u32::from((self.control >> 5) & 3)
+    }
+
+    /// The stop bits, in half bits, from control register bit 7: 1½ for a
+    /// word of 5 bits, and 2 for the others.
+    fn stop_halves(&self) -> u64 {
+        match (self.control & 0x80 != 0, self.word_length()) {
+            (false, _) => 2,
+            (true, 5) => 3,
+            (true, _) => 4,
+        }
+    }
+
+    /// A bit's length in cycles of the crystal: 16 of the baud rate
+    /// generator's.
+    fn bit_length(&self) -> u64 {
+        16 * DIVISORS[usize::from(self.control & 0x0F)]
+    }
+
+    /// Whether the receiver runs at the baud rate generator's rate, from
+    /// control register bit 4.
+    fn receiver_at_baud_rate(&self) -> bool {
+        self.control & 0x10 != 0
+    }
+
+    /// Whether interrupts are enabled: by DTR, command register bit 0,
+    /// unless IRD, bit 1, disables them.
+    fn interrupts_enabled(&self) -> bool {
+        self.command & 0x03 == 0x01
+    }
+
+    /// Whether TxD carries a break: command register bits 2 and 3 both set.
+    fn breaking(&self) -> bool {
+        self.command & 0x0C == 0x0C
+    }
+
+    /// Whether a byte is going out in `cycle`.
+    fn sending_in(&self, cycle: u64) -> bool {
+        self.sending.as_ref().is_some_and(|sending| cycle < sending.end)
+    }
+
+    /// Whether a byte is going out or coming in, in `cycle`.
+    fn busy(&self, cycle: u64) -> bool {
+        self.sending_in(cycle) || matches!(self.receiving, Some(Receiving::Frame { .. }))
+    }
+
+    /// Bring everything up to the cycle being processed.
+    fn catch_up(&mut self, cx: &mut BusCx) {
+        if self.receiving.is_none() {
+            self.receiving = Some(Receiving::Idle { after: cx.time() });
+        }
+        self.send(cx);
+        self.receive(cx);
+        self.watch_modem(cx);
+        self.drive_irqb(cx);
+    }
+
+    /// The cycle of the next bit to go out or be sampled.
+    fn next_wake(&self, cx: &BusCx) -> Option<u64> {
+        let send = self.sending.as_ref().and_then(|sending| {
+            let next = sending.levels.iter().map(|&(cycle, _)| cycle).find(|&c| c > cx.cycle);
+            next.or(Some(sending.end).filter(|&end| end > cx.cycle))
+        });
+        let receive = match self.receiving {
+            Some(Receiving::Frame { start, next, .. }) => {
+                Some(cx.clock.edge_at_or_after(self.sample_time(start, next)))
+            }
+            _ => None,
+        };
+        [send, receive].into_iter().flatten().min()
+    }
+
+    /// Drive TxD for the cycle being processed: the bit going out, high
+    /// between bytes, or low for a break. The transmitter stops while CTSB
+    /// is high, "Clear to Send (CTSB)", which the model does not follow in
+    /// the middle of a byte.
+    fn send(&mut self, cx: &mut BusCx) {
+        let high = match &self.sending {
+            Some(sending) if cx.cycle < sending.end => {
+                let level = cx.nets.level_at(self.pins.ctsb, cx.time());
+                if let Some(finding) =
+                    Finding::unclear_input(level, self.pins.ctsb, cx.time(), TRANSMITTER)
+                {
+                    cx.report(finding);
+                } else if level == Level::High {
+                    self.unmodelled.get_or_insert("CTSB going high while a byte is being sent");
+                }
+                let current = sending.levels.iter().rev().find(|&&(cycle, _)| cycle <= cx.cycle);
+                current.is_none_or(|&(_, high)| high)
+            }
+            _ => {
+                self.sending = None;
+                !self.breaking()
+            }
+        };
+        if self.txd != Some(high) {
+            self.txd = Some(high);
+            cx.drive(self.drivers.txd, if high { Drive::High } else { Drive::Low });
+        }
+    }
+
+    /// When the middle of bit `bit` of a frame whose start bit began at
+    /// `start` is: where the receiver samples it.
+    // TODO: the datasheet does not say where in a bit the receiver samples
+    // RxD, nor how soon after RxD falls it takes it for a start bit. This
+    // samples each bit in its middle, counting from the fall. It needs a
+    // test on hardware.
+    fn sample_time(&self, start: Time, bit: u32) -> Time {
+        let crystal = Clock::starting(self.xtli, start);
+        crystal.time_of_edge(u64::from(bit) * self.bit_length() + self.bit_length() / 2)
+    }
+
+    /// Receive what RxD carried up to the cycle being processed.
+    fn receive(&mut self, cx: &mut BusCx) {
+        let now = cx.time();
+        loop {
+            match self.receiving.expect("the receiver starts before it receives") {
+                Receiving::Idle { after } => {
+                    let Some(start) = fall(cx.nets.history(self.pins.rxd), after, now) else {
+                        return;
+                    };
+                    self.receiving = Some(Receiving::Frame { start, next: 0, data: 0 });
+                    if !self.receiver_at_baud_rate() {
+                        // The datasheet's table has control register bit 4
+                        // at 0 select an "External receiver clock", on RxC,
+                        // and its text "1/16 an XTLI external clock". The
+                        // board leaves RxC unconnected.
+                        // TODO: settle on hardware which clock it is.
+                        let level = cx.nets.level_at(self.pins.rxc, start);
+                        let by = "the W65C51N's receive clock, on RxC";
+                        match Finding::unclear_input(level, self.pins.rxc, start, by) {
+                            Some(finding) => cx.report(finding),
+                            None => {
+                                self.unmodelled.get_or_insert("a receiver clocked from RxC");
+                            }
+                        }
+                        self.receiving = Some(Receiving::Idle { after: start });
+                    }
+                }
+                Receiving::Frame { start, next, data } => {
+                    let time = self.sample_time(start, next);
+                    if time > now {
+                        return;
+                    }
+                    let level = cx.nets.level_at(self.pins.rxd, time);
+                    if let Some(finding) =
+                        Finding::unclear_input(level, self.pins.rxd, time, RECEIVER)
+                    {
+                        cx.report(finding);
+                    }
+                    let high = level == Level::High;
+                    let bits = self.word_length();
+                    self.receiving = Some(if next == 0 && high {
+                        // RxD rose again: no start bit after all.
+                        Receiving::Idle { after: time }
+                    } else if next == 0 {
+                        Receiving::Frame { start, next: 1, data }
+                    } else if next <= bits {
+                        let data = data | u8::from(high) << (next - 1);
+                        Receiving::Frame { start, next: next + 1, data }
+                    } else {
+                        self.transfer(data, !high);
+                        Receiving::Idle { after: time }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Move a received byte into the receiver data register, in the middle
+    /// of its first stop bit, with a framing error if that was low.
+    /// "Receiver Data Register Full (Bit 3)", "Overrun".
+    // TODO: the datasheet does not say whether an overrun keeps the byte
+    // that was not read or takes the new one. This leaves the register
+    // undefined until it is read.
+    fn transfer(&mut self, data: u8, framing_error: bool) {
+        if self.status & RDRF != 0 {
+            self.status |= OVRN;
+            self.rdr = None;
+        } else {
+            self.rdr = Some(data);
+        }
+        if framing_error {
+            self.status |= FE;
+        }
+        self.status |= RDRF;
+        if self.interrupts_enabled() {
+            self.status |= IRQ;
+        }
+    }
+
+    /// DSRB and DCDB as status bits 6 and 5, if both are at a level.
+    fn modem_pins(&self, cx: &BusCx) -> Option<u8> {
+        let bit = |net, mask| match cx.nets.level_at(net, cx.time()) {
+            Level::High => Some(mask),
+            Level::Low => Some(0),
+            _ => None,
+        };
+        Some(bit(self.pins.dsrb, DSRB)? | bit(self.pins.dcdb, DCDB)?)
+    }
+
+    /// Follow DSRB and DCDB into the status register: a change interrupts,
+    /// if interrupts are enabled, and holds the bits until the status
+    /// register is read. "Data Carrier Detect (Bit 5) and Data Set Ready
+    /// (Bit 6)".
+    fn watch_modem(&mut self, cx: &BusCx) {
+        let Some(pins) = self.modem_pins(cx) else { return };
+        match self.modem {
+            None => self.modem = Some(pins),
+            Some(bits) if self.modem_held || bits == pins => {}
+            Some(_) => {
+                self.modem = Some(pins);
+                if self.interrupts_enabled() {
+                    self.status |= IRQ;
+                    self.modem_held = true;
+                }
+            }
+        }
+    }
+
+    /// Pull IRQB low while the status register's IRQ bit is set.
+    /// "Interrupt Request (IRQB)".
+    fn drive_irqb(&mut self, cx: &mut BusCx) {
+        let low = self.status & IRQ != 0;
+        if self.irqb != Some(low) {
+            self.irqb = Some(low);
+            cx.drive(self.drivers.irqb, if low { Drive::Low } else { Drive::HighZ });
+        }
+    }
+
+    /// Drive DTRB low while DTR, command register bit 0, is set, and RTSB
+    /// low while bits 2 and 3 are not both clear. "Command Register".
+    fn drive_outputs(&self, cx: &mut BusCx) {
+        let level = |low: bool| if low { Drive::Low } else { Drive::High };
+        cx.drive(self.drivers.dtrb, level(self.command & 0x01 != 0));
+        cx.drive(self.drivers.rtsb, level(self.command & 0x0C != 0));
+    }
+
+    /// The register at `addr`, by its number. Table 1.
+    fn register(&self, addr: u32) -> u32 {
+        (addr - self.base) % self.repeat
+    }
+
+    /// Start sending `value` in the cycle being processed.
+    // TODO: the datasheet does not say how soon after the write the start
+    // bit begins. This begins it at once. It needs a test on hardware.
+    fn start_sending(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        if self.breaking() {
+            return Err(self.unmodelled("a byte to send during a break"));
+        }
+        let level = cx.nets.level_at(self.pins.ctsb, cx.time());
+        if let Some(finding) = Finding::unclear_input(level, self.pins.ctsb, cx.time(), TRANSMITTER)
+        {
+            cx.report(finding);
+        } else if level == Level::High {
+            return Err(self.unmodelled("a byte to send while CTSB is high"));
+        }
+        // "Transmitter Data Register Empty (Bit 4)": the shift register is
+        // loaded at once, so a byte that has not gone out yet is lost, at
+        // best.
+        if self.sending_in(cx.cycle) {
+            cx.report(Finding::busy(cx.time(), TRANSMITTER));
+        }
+        let crystal = Clock::starting(self.xtli, cx.time());
+        let at = |crystal_cycles| cx.clock.edge_at_or_after(crystal.time_of_edge(crystal_cycles));
+        let bits = self.word_length();
+        let length = self.bit_length();
+        let mut levels = vec![(cx.cycle, false)];
+        for bit in 0..bits {
+            levels.push((at(u64::from(bit + 1) * length), value & 1 << bit != 0));
+        }
+        let stop = u64::from(bits + 1) * length;
+        levels.push((at(stop), true));
+        let end = at(stop + self.stop_halves() * length / 2);
+        self.sending = Some(Sending { levels, end });
+        Ok(())
+    }
+
+    fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, Fault> {
+        Ok(match register {
+            // Reading the receiver data register clears RDRF, "Receiver
+            // Data Register Full (Bit 3)", and the error bits, "Status
+            // Register Bit Description".
+            0 => {
+                let Some(data) = self.rdr else {
+                    return Err(Fault::Undefined {
+                        what: if self.status & OVRN != 0 {
+                            "the W65C51N's receiver data register after an overrun"
+                        } else {
+                            "the W65C51N's receiver data register before it received a byte"
+                        },
+                    });
+                };
+                self.status &= !(RDRF | OVRN | FE);
+                data
+            }
+            // Reading the status register clears its IRQ bit, "Interrupt
+            // (Bit 7)", and lets DSRB and DCDB in again.
+            1 => {
+                for net in [self.pins.dsrb, self.pins.dcdb] {
+                    let level = cx.nets.level_at(net, cx.time());
+                    let by = "the W65C51N's status register";
+                    if let Some(finding) = Finding::unclear_input(level, net, cx.time(), by) {
+                        cx.report(finding);
+                    }
+                }
+                let value = self.status | self.modem.unwrap_or(0) | TDRE;
+                self.status &= !IRQ;
+                self.modem_held = false;
+                self.watch_modem(cx);
+                value
+            }
+            2 => self.command,
+            3 => self.control,
+            _ => unreachable!("a W65C51N has 4 registers"),
+        })
+    }
+
+    fn write_register(&mut self, register: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        match register {
+            0 => self.start_sending(value, cx)?,
+            // A programmed reset clears command register bits 0 to 4 and
+            // the overrun bit. Table 1.
+            1 => {
+                if self.busy(cx.cycle) {
+                    return Err(self
+                        .unmodelled("a programmed reset while a byte is being sent or received"));
+                }
+                self.command &= 0xE0;
+                self.status &= !OVRN;
+            }
+            // "Command Register".
+            2 => {
+                if value & 0x20 != 0 {
+                    return Err(self.unmodelled("parity, which the datasheet says not to enable"));
+                }
+                if value & 0x10 != 0 {
+                    return Err(self.unmodelled("the receiver echo mode"));
+                }
+                if value & 0x0C == 0x04 {
+                    return Err(self.unmodelled(
+                        "transmitter interrupt control 01, which the datasheet says not to use",
+                    ));
+                }
+                if value & 0x0C == 0x0C && self.sending_in(cx.cycle) {
+                    return Err(self.unmodelled("a break while a byte is being sent"));
+                }
+                self.command = value;
+            }
+            // "Control Register".
+            3 => {
+                if value != self.control && self.busy(cx.cycle) {
+                    return Err(self.unmodelled(
+                        "a change of the control register while a byte is being sent or received",
+                    ));
+                }
+                self.control = value;
+            }
+            _ => unreachable!("a W65C51N has 4 registers"),
+        }
+        Ok(())
+    }
+
+    /// Fault with what happened since the last access that the model does
+    /// not follow, if anything did.
+    fn check(&mut self) -> Result<(), Fault> {
+        match self.unmodelled.take() {
+            Some(what) => Err(self.unmodelled(what)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// When `history` first fell to low after `after`, up to `now`.
+fn fall(history: &[(Time, Level)], after: Time, now: Time) -> Option<Time> {
+    let first = history.partition_point(|&(time, _)| time <= after).max(1);
+    (first..history.len()).map(|index| (history[index - 1].1, history[index])).find_map(
+        |(before, (time, level))| {
+            (time <= now && level == Level::Low && before != Level::Low).then_some(time)
+        },
+    )
+}
+
+impl Registers for Acia {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.catch_up(cx);
+        self.check()?;
+        let value = self.read_register(self.register(addr), cx)?;
+        self.drive_irqb(cx);
+        Ok(value.into())
+    }
+
+    fn write(&mut self, addr: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.catch_up(cx);
+        self.check()?;
+        self.write_register(self.register(addr), value as u8, cx)?;
+        self.catch_up(cx);
+        self.drive_outputs(cx);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

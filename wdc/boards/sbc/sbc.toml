@@ -1,5 +1,5 @@
-# A single-board computer: a W65C02S with 16 KiB of RAM, a W65C22 and 32 KiB
-# of ROM. The board is Microsim's own design, so this file is its schematic.
+# A single-board computer: a W65C02S with 16 KiB of RAM, a W65C22, a W65C51N
+# and 32 KiB of ROM. The board is Microsim's own design, so this file is its schematic.
 
 name = "W65C02S-SBC"
 
@@ -13,11 +13,23 @@ ram = { start = 0x0000, size = 0x4000, checked = true }
 rom = { start = 0x8000, size = 0x8000, checked = true }
 
 # A15 low, A14 high and A13 high select the W65C22, and A0 to A3 are its RS0
-# to RS3: its registers repeat through 0x6000 to 0x7FFF. 0x4000 to 0x5FFF
-# selects nothing.
+# to RS3: its registers repeat through 0x6000 to 0x7FFF.
 [peripheral.VIA]
 kind = "w65c22"
 base = 0x6000
 size = 0x2000
 repeat = 0x10
+checked = true
+
+# A15 low, A14 high and A13 low select the W65C51N, and A0 and A1 are its RS0
+# and RS1: its registers repeat through 0x4000 to 0x5FFF. A 1.8432 MHz crystal
+# is on XTLI and XTLO, as the W65C51N datasheet of 2024-03-18 asks for its baud
+# rates. CTSB, DSRB and DCDB are tied low, RxD is pulled up, and RxC is not
+# connected.
+[peripheral.ACIA]
+kind = "w65c51n"
+base = 0x4000
+size = 0x2000
+repeat = 0x4
+clock = 1_843_200
 checked = true

@@ -69,10 +69,19 @@ fn a_write_to_rom_faults() {
     assert_eq!(mcu.run(100), Err(Fault::ReadOnly { addr: 0x8000 }));
 }
 
-/// Nothing on the board answers at 0x4000 to 0x5FFF.
+/// The board of `sbc.toml` without its W65C51N, so that nothing answers
+/// at 0x4000 to 0x5FFF, with `hex` loaded.
+fn board_without_acia(hex: &str) -> Standalone<Processor> {
+    let (without, _) = sbc::SBC.split_once("[peripheral.ACIA]").unwrap();
+    let description = sbc::board(without).unwrap();
+    let mut mcu = Standalone::new(Config::new(description, HZ)).unwrap();
+    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu
+}
+
 #[test]
 fn an_address_that_nothing_decodes_faults() {
-    let mut mcu = board(w65c02_asm!(
+    let mut mcu = board_without_acia(w65c02_asm!(
         r#"
         reset:
             lda $4000
@@ -82,7 +91,7 @@ fn an_address_that_nothing_decodes_faults() {
     ));
     assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x4000 }));
 
-    let mut mcu = board(w65c02_asm!(
+    let mut mcu = board_without_acia(w65c02_asm!(
         r#"
         reset:
             lda #0

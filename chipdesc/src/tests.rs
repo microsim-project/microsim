@@ -684,6 +684,20 @@ fn a_peripheral_may_repeat_its_registers_through_its_block() {
 }
 
 #[test]
+fn a_peripheral_may_have_a_clock_of_its_own() {
+    let text = with(ARM_CHIP, "base = 0x4002_1000\n", "base = 0x4002_1000\nclock = 1_843_200\n");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    assert_eq!(chip.peripheral("RCC").unwrap().clock, Some(1_843_200));
+    assert_eq!(arm().peripheral("RCC").unwrap().clock, None);
+}
+
+#[test]
+fn a_clock_of_0_hz_is_refused() {
+    let message = arm_error("base = 0x4002_1000\n", "base = 0x4002_1000\nclock = 0\n");
+    assert!(message.contains("RCC's clock is 0 Hz"), "{message}");
+}
+
+#[test]
 fn a_repeating_peripheral_has_its_registers_in_the_first_copy() {
     let message = arm_error("base = 0x4002_1000\n", "base = 0x4002_1000\nrepeat = 0x40\n");
     assert!(message.contains("RCC's APBENR2 is past the first 0x40 bytes"), "{message}");

@@ -161,6 +161,7 @@ pub struct Peripheral {
     pub base: Option<u32>,
     pub size: Option<u32>,
     pub repeat: Option<u32>,
+    pub clock: Option<u64>,
     #[serde(default)]
     pub at: BTreeMap<String, u32>,
     #[serde(default)]

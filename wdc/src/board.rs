@@ -14,6 +14,11 @@
 //! be shared, as the W65C22 datasheet of 2010-09-13 suggests in section
 //! 3.5.
 //!
+//! A W65C51N's IRQB is an open drain output, on the core's IRQB directly.
+//! The board ties its CTSB, DSRB and DCDB low and pulls its RxD up, so
+//! that it sends, its modem lines read as ready, and its receiver sees an
+//! idle line until something drives RxD. Its RxC is not connected.
+//!
 //! The board pulls the core's IRQB and NMIB up, as the W65C02S datasheet of 2022-04-08 asks of inputs that
 //! nothing drives (table 7-1, "Unused input-only pins ... Must be tied to
 //! VDD"), so that a device on the board's net only has to pull it low.
@@ -34,7 +39,7 @@ use microsim_core::sim::{Sim, join};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
-use crate::w65c22;
+use crate::{w65c22, w65c51n};
 
 /// What the core reports itself as, in findings.
 const BY: &str = "a W65C02S";
@@ -316,6 +321,32 @@ impl Core for Processor {
                     };
                     let via = w65c22::new(peripheral, via_pins, nets).map_err(refuse)?;
                     peripherals.push(name, via)
+                }
+                "w65c51n" => {
+                    let mut signal = |signal: &str| pin(format!("{name}.{signal}"), nets);
+                    let acia_pins = w65c51n::Pins {
+                        txd: signal("TxD"),
+                        rxd: signal("RxD"),
+                        rxc: signal("RxC"),
+                        rtsb: signal("RTSB"),
+                        ctsb: signal("CTSB"),
+                        dtrb: signal("DTRB"),
+                        dsrb: signal("DSRB"),
+                        dcdb: signal("DCDB"),
+                        irqb,
+                    };
+                    let pulls = [
+                        (acia_pins.ctsb, Drive::PullDown),
+                        (acia_pins.dsrb, Drive::PullDown),
+                        (acia_pins.dcdb, Drive::PullDown),
+                        (acia_pins.rxd, Drive::PullUp),
+                    ];
+                    for (net, pull) in pulls {
+                        let driver = nets.add_driver(net);
+                        nets.drive(driver, pull, now);
+                    }
+                    let acia = w65c51n::new(peripheral, acia_pins, nets).map_err(refuse)?;
+                    peripherals.push(name, acia)
                 }
                 kind => return Err(refuse(format!("{name} is a {kind}, which has no model"))),
             };
