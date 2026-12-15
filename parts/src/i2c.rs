@@ -1,6 +1,7 @@
 //! The target side of an I²C bus: what a part does to take part in its
 //! transfers.
 //!
+//! Written from NXP's I²C-bus specification, UM10204 rev 7, section 3.1.
 //! The bus is two open-drain lines, SCL and SDA, each held high by a
 //! pull-up. A controller starts a transfer with a START condition, SDA
 //! falling while SCL is high, and ends it with a STOP condition, SDA rising
@@ -27,7 +28,10 @@
 //! target carries on as if it had been met.
 //!
 //! Not checked: rise and fall times, spike suppression, and the hold time
-//! of data after SCL falls. A target does not stretch the clock.
+//! of data after SCL falls. A target does not stretch the clock, which
+//! section 3.1.9 leaves optional. Not modelled: 10-bit addresses, the
+//! general call and the other reserved addresses, which are a part's to
+//! answer or not.
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
@@ -62,28 +66,80 @@ pub struct Interrupted {
 /// The output delay of a part, and what it asks of the bus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
-    /// From SCL falling to SDA valid, when the part drives it.
+    /// tVD;DAT and tVD;ACK, from SCL falling to SDA valid, when the part
+    /// drives it.
     pub output_valid: Time,
     pub requirements: Requirements,
 }
 
-/// What is checked on the bus, by the names datasheets give them.
+impl Timing {
+    /// The limits of Standard-mode, up to 100 kHz, from UM10204 rev 7
+    /// table 11.
+    pub const STANDARD_MODE: Timing = Timing {
+        output_valid: Time::from_ns(3450),
+        requirements: Requirements {
+            clock_period: Time::from_us(10),
+            clock_high: Time::from_ns(4000),
+            clock_low: Time::from_ns(4700),
+            start_hold: Time::from_ns(4000),
+            start_setup: Time::from_ns(4700),
+            data_setup: Time::from_ns(250),
+            stop_setup: Time::from_ns(4000),
+            bus_free: Time::from_ns(4700),
+        },
+    };
+
+    /// The limits of Fast-mode, up to 400 kHz, from UM10204 rev 7 table
+    /// 11.
+    pub const FAST_MODE: Timing = Timing {
+        output_valid: Time::from_ns(900),
+        requirements: Requirements {
+            clock_period: Time::from_ns(2500),
+            clock_high: Time::from_ns(600),
+            clock_low: Time::from_ns(1300),
+            start_hold: Time::from_ns(600),
+            start_setup: Time::from_ns(600),
+            data_setup: Time::from_ns(100),
+            stop_setup: Time::from_ns(600),
+            bus_free: Time::from_ns(1300),
+        },
+    };
+
+    /// The limits of Fast-mode Plus, up to 1 MHz, from UM10204 rev 7
+    /// table 11.
+    pub const FAST_MODE_PLUS: Timing = Timing {
+        output_valid: Time::from_ns(450),
+        requirements: Requirements {
+            clock_period: Time::from_us(1),
+            clock_high: Time::from_ns(260),
+            clock_low: Time::from_ns(500),
+            start_hold: Time::from_ns(260),
+            start_setup: Time::from_ns(260),
+            data_setup: Time::from_ns(50),
+            stop_setup: Time::from_ns(260),
+            bus_free: Time::from_ns(500),
+        },
+    };
+}
+
+/// What is checked on the bus, by the names of UM10204 rev 7 table 11.
+/// Datasheets write some with a colon, as tHD:STA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Requirements {
-    /// The period of SCL, from one rising edge to the next: one over its
-    /// highest frequency.
+    /// The period of SCL, from one rising edge to the next: 1 / fSCL at
+    /// its highest.
     pub clock_period: Time,
     /// tHIGH, SCL high.
     pub clock_high: Time,
     /// tLOW, SCL low.
     pub clock_low: Time,
-    /// tHD:STA, from a START to SCL falling.
+    /// tHD;STA, from a START to SCL falling.
     pub start_hold: Time,
-    /// tSU:STA, from SCL rising to a repeated START.
+    /// tSU;STA, from SCL rising to a repeated START.
     pub start_setup: Time,
-    /// tSU:DAT, from SDA changing to SCL rising, when the part takes a bit.
+    /// tSU;DAT, from SDA changing to SCL rising, when the part takes a bit.
     pub data_setup: Time,
-    /// tSU:STO, from SCL rising to a STOP.
+    /// tSU;STO, from SCL rising to a STOP.
     pub stop_setup: Time,
     /// tBUF, from a STOP to the next START.
     pub bus_free: Time,
@@ -375,3 +431,9 @@ impl Target {
         self.rose_at = None;
     }
 }
+
+#[cfg(test)]
+pub(crate) mod testing;
+
+#[cfg(test)]
+mod tests;

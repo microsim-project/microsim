@@ -1,0 +1,243 @@
+//! Tests cite NXP's I²C-bus specification, UM10204 rev 7.
+
+use microsim_core::FindingKind;
+use microsim_core::sim::{Sim, Stop, Task, Time};
+
+use super::testing::{Controller, QUARTER};
+use super::{Condition, Interrupted, Labels, Pins, Target, Timing};
+
+const LABELS: Labels = Labels {
+    scl: "target SCL",
+    sda: "target SDA",
+    clock_period: "target fSCL",
+    clock_high: "target tHIGH",
+    clock_low: "target tLOW",
+    start_hold: "target tHD;STA",
+    start_setup: "target tSU;STA",
+    data_setup: "target tSU;DAT",
+    stop_setup: "target tSU;STO",
+    bus_free: "target tBUF",
+};
+
+/// A bus with pull-ups, an idle controller and a Fast-mode target.
+fn bus(sim: &mut Sim) -> (Controller, Target) {
+    let pins = Pins { scl: sim.add_net("SCL"), sda: sim.add_net("SDA") };
+    let target = Target::new(sim, pins, Timing::FAST_MODE, &LABELS);
+    (Controller::on(sim, pins), target)
+}
+
+/// Run the simulation until both sides are done and return their results.
+fn finish<C: 'static, T: 'static>(sim: &mut Sim, controller: &Task<C>, target: &Task<T>) -> (C, T) {
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    let controller = sim.take_result(controller).expect("the controller is done");
+    (controller, sim.take_result(target).expect("the target is done"))
+}
+
+/// Section 3.1.4: "A HIGH to LOW transition on the SDA line while SCL is
+/// HIGH defines a START condition. A LOW to HIGH transition on the SDA
+/// line while SCL is HIGH defines a STOP condition." Section 3.1.3: SDA
+/// may change "only" while SCL is LOW, which is no condition.
+#[test]
+fn sda_falling_while_scl_is_high_starts_and_rising_stops() {
+    let mut sim = Sim::new();
+    let (controller, mut target) = bus(&mut sim);
+    let target = sim.spawn(move |cx| async move {
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            seen.push((target.condition().await, cx.now()));
+        }
+        seen
+    });
+    let controller = sim.spawn(move |cx| async move {
+        controller.start().await;
+        let start = cx.now() - QUARTER * 2;
+        controller.sda(true);
+        controller.wait().await;
+        controller.sda(false);
+        controller.wait().await;
+        controller.stop().await;
+        (start, cx.now() - QUARTER)
+    });
+    let ((start, stop), seen) = finish(&mut sim, &controller, &target);
+    assert_eq!(seen, [(Condition::Start, start), (Condition::Stop, stop)]);
+}
+
+/// Sections 3.1.5 and 3.1.6: a byte is "eight bits long", sent with "the
+/// Most Significant Bit (MSB) first", and the receiver acknowledges it by
+/// pulling SDA LOW so that it "remains stable LOW during the HIGH period"
+/// of the ninth clock.
+#[test]
+fn a_byte_comes_msb_first_and_is_acknowledged_on_the_ninth_clock() {
+    let mut sim = Sim::new();
+    let (controller, mut target) = bus(&mut sim);
+    let target = sim.spawn(move |_| async move {
+        target.start().await;
+        let byte = target.receive().await;
+        target.respond(true).await.unwrap();
+        byte
+    });
+    let controller = sim.spawn(move |_| async move {
+        controller.start().await;
+        controller.send(0b1010_0110).await
+    });
+    assert_eq!(finish(&mut sim, &controller, &target), (true, Ok(0b1010_0110)));
+}
+
+/// Section 3.1.6: "When SDA remains HIGH during this ninth clock pulse,
+/// this is defined as the Not Acknowledge signal."
+#[test]
+fn a_target_that_does_not_acknowledge_leaves_sda_high() {
+    let mut sim = Sim::new();
+    let (controller, mut target) = bus(&mut sim);
+    let target = sim.spawn(move |_| async move {
+        target.start().await;
+        target.receive().await.unwrap();
+        target.respond(false).await
+    });
+    let controller = sim.spawn(move |_| async move {
+        controller.start().await;
+        controller.send(0x00).await
+    });
+    assert_eq!(finish(&mut sim, &controller, &target), (false, Ok(())));
+}
+
+/// Sections 3.1.5 and 3.1.6: a target transmitter sends the MSB first and
+/// "releases the SDA line during the acknowledge clock pulse", in which
+/// the controller acknowledges, or signals "the end of the transfer" by
+/// not acknowledging.
+#[test]
+fn a_target_sends_msb_first_and_learns_whether_the_controller_acknowledged() {
+    let mut sim = Sim::new();
+    let (controller, mut target) = bus(&mut sim);
+    let target = sim.spawn(move |_| async move {
+        target.start().await;
+        target.receive().await.unwrap();
+        target.respond(true).await.unwrap();
+        [target.send(0x3C).await, target.send(0x81).await]
+    });
+    let controller = sim.spawn(move |_| async move {
+        controller.start().await;
+        controller.send(0x55).await;
+        let bytes = [controller.receive(true).await, controller.receive(false).await];
+        controller.stop().await;
+        bytes
+    });
+    assert_eq!(finish(&mut sim, &controller, &target), ([0x3C, 0x81], [Ok(true), Ok(false)]));
+}
+
+/// Section 3.1.4: a repeated START is "functionally identical" to a
+/// START. One where the next byte would begin ends that byte before any of
+/// its clocks, and is the START of a new transfer.
+#[test]
+fn a_repeated_start_ends_the_next_byte_before_its_first_clock() {
+    let mut sim = Sim::new();
+    let (controller, mut target) = bus(&mut sim);
+    let target = sim.spawn(move |_| async move {
+        target.start().await;
+        target.receive().await.unwrap();
+        target.respond(true).await.unwrap();
+        let interrupted = target.receive().await;
+        target.start().await;
+        (interrupted, target.receive().await)
+    });
+    let controller = sim.spawn(move |_| async move {
+        controller.start().await;
+        controller.send(0x10).await;
+        controller.start().await;
+        controller.send(0x11).await;
+    });
+    let ((), (interrupted, next)) = finish(&mut sim, &controller, &target);
+    assert_eq!(interrupted, Err(Interrupted { by: Condition::Start, bits: 0 }));
+    assert_eq!(next, Ok(0x11));
+}
+
+/// Section 3.1.4: a STOP is SDA rising while SCL is HIGH, so the clock it
+/// comes in is not over. One after three clocks of a byte leaves three.
+#[test]
+fn a_stop_in_a_byte_ends_it_with_the_clocks_that_were_over() {
+    let mut sim = Sim::new();
+    let (controller, mut target) = bus(&mut sim);
+    let target = sim.spawn(move |_| async move {
+        target.start().await;
+        target.receive().await
+    });
+    let controller = sim.spawn(move |_| async move {
+        controller.start().await;
+        for bit in [true, false, true] {
+            controller.clock(bit).await;
+        }
+        controller.stop().await;
+    });
+    let ((), received) = finish(&mut sim, &controller, &target);
+    assert_eq!(received, Err(Interrupted { by: Condition::Stop, bits: 3 }));
+}
+
+/// Table 11, Fast-mode: tHIGH, the HIGH period of SCL, is 0.6 µs at least.
+#[test]
+fn a_clock_high_too_briefly_is_a_finding() {
+    let mut sim = Sim::new();
+    sim.allow(FindingKind::PulseDuration);
+    let (controller, mut target) = bus(&mut sim);
+    sim.spawn(move |_| async move {
+        target.start().await;
+        let _ = target.receive().await;
+    });
+    sim.spawn(move |cx| async move {
+        controller.start().await;
+        controller.wait().await;
+        controller.scl(true);
+        cx.delay(Time::from_ns(599)).await;
+        controller.scl(false);
+    });
+    sim.run_until(Time::from_us(100)).unwrap();
+    let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
+    assert_eq!(found, [(FindingKind::PulseDuration, "target tHIGH")]);
+}
+
+/// Table 11, Fast-mode: tSU;STA, the set-up time for a repeated START, is
+/// 0.6 µs at least.
+#[test]
+fn a_repeated_start_too_soon_after_scl_rises_is_a_finding() {
+    let mut sim = Sim::new();
+    sim.allow(FindingKind::SetupTime);
+    let (controller, mut target) = bus(&mut sim);
+    sim.spawn(move |_| async move {
+        target.start().await;
+        let _ = target.receive().await;
+    });
+    sim.spawn(move |cx| async move {
+        controller.start().await;
+        controller.sda(true);
+        controller.wait().await;
+        controller.scl(true);
+        cx.delay(Time::from_ns(599)).await;
+        controller.sda(false);
+    });
+    sim.run_until(Time::from_us(100)).unwrap();
+    let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
+    assert_eq!(found, [(FindingKind::SetupTime, "target tSU;STA")]);
+}
+
+/// Table 11, Fast-mode: tSU;STO, the set-up time for a STOP, is 0.6 µs at
+/// least.
+#[test]
+fn a_stop_too_soon_after_scl_rises_is_a_finding() {
+    let mut sim = Sim::new();
+    sim.allow(FindingKind::SetupTime);
+    let (controller, mut target) = bus(&mut sim);
+    sim.spawn(move |_| async move {
+        target.start().await;
+        let _ = target.receive().await;
+    });
+    sim.spawn(move |cx| async move {
+        controller.start().await;
+        controller.sda(false);
+        controller.wait().await;
+        controller.scl(true);
+        cx.delay(Time::from_ns(599)).await;
+        controller.sda(true);
+    });
+    sim.run_until(Time::from_us(100)).unwrap();
+    let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
+    assert_eq!(found, [(FindingKind::SetupTime, "target tSU;STO")]);
+}

@@ -1,35 +1,21 @@
 //! Tests cite Microchip's 24AA256/24LC256/24FC256 data sheet,
 //! DS20001203W.
 
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
+use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Eeprom, PAGE, Pins, SIZE, Timing, add};
+use crate::i2c;
+use crate::i2c::testing::{Controller, QUARTER};
 
 const fn us(us: u64) -> Time {
     Time::from_us(us)
 }
 
-/// A quarter of the period of SCL, unless a test says otherwise: 100 kHz,
-/// well within every limit of table 1-2.
-const QUARTER: Time = Time::from_ps(2_500_000);
-
 /// The byte at each address of the memory the benches start with.
 fn image_byte(address: usize) -> u8 {
     (address * 7 + 3) as u8
-}
-
-/// A bench that stands in for a microcontroller: the controller of the
-/// bus, with open-drain outputs on SCL and SDA.
-#[derive(Clone, Copy)]
-struct Controller {
-    cx: TaskCx,
-    scl: DriverId,
-    sda: DriverId,
-    sda_net: NetId,
-    wp: DriverId,
-    quarter: Time,
 }
 
 /// The nets of a bench.
@@ -38,6 +24,7 @@ struct Bench {
     eeprom: Eeprom,
     pins: Pins,
     a0: DriverId,
+    wp: DriverId,
 }
 
 /// One 24LC256 with pull-ups on SCL and SDA, A2 to A0 and WP low, and a
@@ -54,10 +41,7 @@ fn bench(sim: &mut Sim) -> Bench {
     };
     let memory = (0..SIZE).map(image_byte).collect();
     let eeprom = add(sim, pins, Timing::VCC_2V5, memory);
-    for net in [pins.scl, pins.sda] {
-        let pull_up = sim.add_driver(net);
-        sim.drive(pull_up, Drive::PullUp);
-    }
+    let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut low = |net| {
         let driver = sim.add_driver(net);
         sim.drive(driver, Drive::Low);
@@ -66,140 +50,49 @@ fn bench(sim: &mut Sim) -> Bench {
     let (a0, wp) = (low(pins.a0), low(pins.wp));
     low(pins.a1);
     low(pins.a2);
-    let controller = Controller {
-        cx: sim.cx(),
-        scl: sim.add_driver(pins.scl),
-        sda: sim.add_driver(pins.sda),
-        sda_net: pins.sda,
-        wp,
-        quarter: QUARTER,
-    };
-    Bench { controller, eeprom, pins, a0 }
+    Bench { controller, eeprom, pins, a0, wp }
 }
 
-/// Drive an open-drain output: low, or let the pull-up have it.
-fn open_drain(high: bool) -> Drive {
-    if high { Drive::HighZ } else { Drive::Low }
+/// A write of `data` from `address`, to its STOP. Returns whether the
+/// chip acknowledged every byte.
+async fn write(controller: Controller, address: u16, data: &[u8]) -> bool {
+    controller.start().await;
+    let [high, low] = address.to_be_bytes();
+    let mut acknowledged = true;
+    for byte in [0xA0, high, low].iter().chain(data) {
+        acknowledged &= controller.send(*byte).await;
+    }
+    controller.stop().await;
+    acknowledged
 }
 
-impl Controller {
-    async fn wait(self) {
-        self.cx.delay(self.quarter).await;
+/// A random read of `count` bytes from `address`: section 8.2, and
+/// section 8.3 for more than one byte.
+async fn read(controller: Controller, address: u16, count: usize) -> Vec<u8> {
+    controller.start().await;
+    let [high, low] = address.to_be_bytes();
+    for byte in [0xA0, high, low] {
+        assert!(controller.send(byte).await, "the chip acknowledges {byte:#04x}");
     }
+    controller.start().await;
+    assert!(controller.send(0xA1).await, "the chip acknowledges the read");
+    controller.receive_all(count).await
+}
 
-    fn scl(self, high: bool) {
-        self.cx.drive(self.scl, open_drain(high));
-    }
+/// A current address read of `count` bytes (section 8.1).
+async fn read_current(controller: Controller, count: usize) -> Vec<u8> {
+    controller.start().await;
+    assert!(controller.send(0xA1).await, "the chip acknowledges the read");
+    controller.receive_all(count).await
+}
 
-    fn sda(self, high: bool) {
-        self.cx.drive(self.sda, open_drain(high));
-    }
-
-    /// A START, or a repeated START from the end of a byte.
-    async fn start(self) {
-        self.sda(true);
-        self.wait().await;
-        self.scl(true);
-        self.wait().await;
-        self.sda(false);
-        self.wait().await;
-        self.scl(false);
-        self.wait().await;
-    }
-
-    async fn stop(self) {
-        self.sda(false);
-        self.wait().await;
-        self.scl(true);
-        self.wait().await;
-        self.sda(true);
-        self.wait().await;
-    }
-
-    /// One clock with `bit` on SDA. Returns the level of SDA in the middle
-    /// of the clock's high time.
-    async fn clock(self, bit: bool) -> Level {
-        self.sda(bit);
-        self.wait().await;
-        self.scl(true);
-        self.wait().await;
-        let level = self.cx.level(self.sda_net);
-        self.wait().await;
-        self.scl(false);
-        self.wait().await;
-        level
-    }
-
-    /// Send a byte. Returns whether the target acknowledged it.
-    async fn send(self, byte: u8) -> bool {
-        for bit in (0..8).rev() {
-            self.clock(byte >> bit & 1 != 0).await;
-        }
-        self.clock(true).await == Level::Low
-    }
-
-    /// Take a byte, and acknowledge it or not.
-    async fn receive(self, acknowledge: bool) -> u8 {
-        let mut byte = 0;
-        for _ in 0..8 {
-            let bit = self.clock(true).await.bit().expect("SDA is 0 or 1");
-            byte = byte << 1 | u8::from(bit);
-        }
-        self.clock(!acknowledge).await;
-        byte
-    }
-
-    /// Take `count` bytes, acknowledging all but the last, then STOP.
-    async fn receive_all(self, count: usize) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for left in (0..count).rev() {
-            bytes.push(self.receive(left > 0).await);
-        }
-        self.stop().await;
-        bytes
-    }
-
-    /// A write of `data` from `address`, to its STOP. Returns whether the
-    /// target acknowledged every byte.
-    async fn write(self, address: u16, data: &[u8]) -> bool {
-        self.start().await;
-        let [high, low] = address.to_be_bytes();
-        let mut acknowledged = true;
-        for byte in [0xA0, high, low].iter().chain(data) {
-            acknowledged &= self.send(*byte).await;
-        }
-        self.stop().await;
-        acknowledged
-    }
-
-    /// A random read of `count` bytes from `address`: section 8.2, and
-    /// section 8.3 for more than one byte.
-    async fn read(self, address: u16, count: usize) -> Vec<u8> {
-        self.start().await;
-        let [high, low] = address.to_be_bytes();
-        for byte in [0xA0, high, low] {
-            assert!(self.send(byte).await, "the target acknowledges {byte:#04x}");
-        }
-        self.start().await;
-        assert!(self.send(0xA1).await, "the target acknowledges the read");
-        self.receive_all(count).await
-    }
-
-    /// A current address read of `count` bytes (section 8.1).
-    async fn read_current(self, count: usize) -> Vec<u8> {
-        self.start().await;
-        assert!(self.send(0xA1).await, "the target acknowledges the read");
-        self.receive_all(count).await
-    }
-
-    /// A control byte for a write on its own, then STOP: whether the
-    /// target acknowledges it (section 7.0).
-    async fn poll(self) -> bool {
-        self.start().await;
-        let acknowledged = self.send(0xA0).await;
-        self.stop().await;
-        acknowledged
-    }
+/// A control byte for a write on its own, then STOP: whether the chip
+/// acknowledges it (section 7.0).
+async fn poll(controller: Controller) -> bool {
+    controller.start().await;
+    let acknowledged = controller.send(0xA0).await;
+    controller.stop().await;
+    acknowledged
 }
 
 /// Run the simulation until the bench is done and return its result.
@@ -230,7 +123,7 @@ fn findings(sim: &Sim) -> Vec<(FindingKind, &'static str)> {
 fn a_random_read_sends_the_addressed_byte() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| controller.read(0x1234, 1));
+    let task = sim.spawn(move |_| read(controller, 0x1234, 1));
     assert_eq!(finish(&mut sim, &task), [image_byte(0x1234)]);
     assert_eq!(findings(&sim), []);
 }
@@ -241,7 +134,7 @@ fn a_random_read_sends_the_addressed_byte() {
 fn a_sequential_read_sends_the_bytes_that_follow() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| controller.read(0x0100, 4));
+    let task = sim.spawn(move |_| read(controller, 0x0100, 4));
     let expected: Vec<_> = (0x100..0x104).map(image_byte).collect();
     assert_eq!(finish(&mut sim, &task), expected);
 }
@@ -252,7 +145,7 @@ fn a_sequential_read_sends_the_bytes_that_follow() {
 fn a_sequential_read_rolls_over_from_the_last_address_to_the_first() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| controller.read(0x7FFE, 3));
+    let task = sim.spawn(move |_| read(controller, 0x7FFE, 3));
     assert_eq!(finish(&mut sim, &task), [image_byte(0x7FFE), image_byte(0x7FFF), image_byte(0)]);
 }
 
@@ -264,8 +157,8 @@ fn a_current_address_read_follows_the_last_byte_read() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
     let task = sim.spawn(move |_| async move {
-        controller.read(0x0040, 2).await;
-        controller.read_current(2).await
+        read(controller, 0x0040, 2).await;
+        read_current(controller, 2).await
     });
     assert_eq!(finish(&mut sim, &task), [image_byte(0x42), image_byte(0x43)]);
 }
@@ -276,7 +169,7 @@ fn a_current_address_read_follows_the_last_byte_read() {
 fn the_top_bit_of_the_address_is_ignored() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| controller.read(0x8000 | 0x0123, 1));
+    let task = sim.spawn(move |_| read(controller, 0x8000 | 0x0123, 1));
     assert_eq!(finish(&mut sim, &task), [image_byte(0x0123)]);
 }
 
@@ -310,7 +203,7 @@ fn an_open_address_pin_is_a_finding() {
     let Bench { controller, a0, .. } = bench(&mut sim);
     sim.drive(a0, Drive::HighZ);
     sim.spawn(move |_| async move {
-        controller.poll().await;
+        poll(controller).await;
     });
     sim.run_until(us(200)).unwrap();
     assert_eq!(findings(&sim), [(FindingKind::FloatingInput, "24XX256 A0")]);
@@ -324,9 +217,9 @@ fn a_byte_write_stores_the_byte() {
     let mut sim = Sim::new();
     let Bench { controller, eeprom, .. } = bench(&mut sim);
     let task = sim.spawn(move |_| async move {
-        let acknowledged = controller.write(0x0200, &[0x5A]).await;
+        let acknowledged = write(controller, 0x0200, &[0x5A]).await;
         controller.cx.delay(Time::from_ms(5)).await;
-        (acknowledged, controller.read(0x01FF, 3).await)
+        (acknowledged, read(controller, 0x01FF, 3).await)
     });
     let (acknowledged, read) = finish(&mut sim, &task);
     assert!(acknowledged);
@@ -342,9 +235,9 @@ fn after_a_byte_write_a_current_address_read_sends_the_next_byte() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
     let task = sim.spawn(move |_| async move {
-        controller.write(0x0200, &[0x5A]).await;
+        write(controller, 0x0200, &[0x5A]).await;
         controller.cx.delay(Time::from_ms(5)).await;
-        controller.read_current(1).await
+        read_current(controller, 1).await
     });
     assert_eq!(finish(&mut sim, &task), [image_byte(0x201)]);
 }
@@ -357,7 +250,7 @@ fn a_page_write_wraps_to_the_start_of_its_page() {
     let mut sim = Sim::new();
     let Bench { controller, eeprom, .. } = bench(&mut sim);
     sim.spawn(move |_| async move {
-        controller.write(0x007E, &[1, 2, 3, 4]).await;
+        write(controller, 0x007E, &[1, 2, 3, 4]).await;
     });
     sim.run_until(Time::from_ms(10)).unwrap();
     let memory = eeprom.memory(&mut sim);
@@ -375,7 +268,7 @@ fn a_page_write_of_more_than_a_page_keeps_the_last_bytes() {
     let Bench { controller, eeprom, .. } = bench(&mut sim);
     let data: Vec<u8> = (0..PAGE as u8 + 2).collect();
     sim.spawn(move |_| async move {
-        controller.write(0x0100, &data).await;
+        write(controller, 0x0100, &data).await;
     });
     sim.run_until(Time::from_ms(10)).unwrap();
     let memory = eeprom.memory(&mut sim);
@@ -392,10 +285,10 @@ fn the_chip_does_not_acknowledge_until_the_write_cycle_is_over() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
     let task = sim.spawn(move |cx| async move {
-        controller.write(0x0000, &[0xAA]).await;
+        write(controller, 0x0000, &[0xAA]).await;
         let stop = cx.now() - QUARTER;
         let mut polls = 0;
-        while !controller.poll().await {
+        while !poll(controller).await {
             polls += 1;
         }
         (polls, cx.now() - stop)
@@ -414,11 +307,11 @@ fn the_chip_does_not_acknowledge_until_the_write_cycle_is_over() {
 #[test]
 fn a_write_while_write_protected_writes_nothing_and_leaves_the_chip_ready() {
     let mut sim = Sim::new();
-    let Bench { controller, eeprom, .. } = bench(&mut sim);
-    sim.drive(controller.wp, Drive::High);
+    let Bench { controller, eeprom, wp, .. } = bench(&mut sim);
+    sim.drive(wp, Drive::High);
     let task = sim.spawn(move |_| async move {
-        let acknowledged = controller.write(0x0300, &[0x11, 0x22]).await;
-        (acknowledged, controller.poll().await)
+        let acknowledged = write(controller, 0x0300, &[0x11, 0x22]).await;
+        (acknowledged, poll(controller).await)
     });
     assert_eq!(finish(&mut sim, &task), (true, true));
     assert_eq!(eeprom.memory(&mut sim)[0x300], image_byte(0x300));
@@ -431,7 +324,7 @@ fn a_write_while_write_protected_writes_nothing_and_leaves_the_chip_ready() {
 fn write_protect_is_sampled_at_the_stop_and_must_be_set_up_before_it() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let Bench { controller, eeprom, pins, .. } = bench(&mut sim);
+    let Bench { controller, eeprom, pins, wp, .. } = bench(&mut sim);
     sim.spawn(move |cx| async move {
         controller.start().await;
         for byte in [0xA0, 0x03, 0x00, 0x77] {
@@ -441,7 +334,7 @@ fn write_protect_is_sampled_at_the_stop_and_must_be_set_up_before_it() {
         controller.wait().await;
         controller.scl(true);
         controller.wait().await;
-        cx.drive(controller.wp, Drive::High);
+        cx.drive(wp, Drive::High);
         cx.delay(Time::from_ns(599)).await;
         controller.sda(true);
     });
@@ -493,7 +386,7 @@ fn a_clock_too_fast_for_the_chip_is_a_finding() {
     sim.allow(FindingKind::SetupTime);
     let controller = Controller { quarter: Time::from_ns(500), ..bench(&mut sim).controller };
     sim.spawn(move |_| async move {
-        controller.poll().await;
+        poll(controller).await;
     });
     sim.run_until(us(100)).unwrap();
     let found = findings(&sim);
@@ -565,7 +458,7 @@ fn a_start_too_soon_after_a_stop_is_a_finding() {
 #[test]
 fn a_read_before_the_address_counter_is_set_is_undefined() {
     let fault = fault_of(|controller| async move {
-        controller.read_current(1).await;
+        read_current(controller, 1).await;
     });
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("address counter")));
 }
@@ -592,7 +485,7 @@ fn data_followed_by_a_start_is_undefined() {
 fn a_poll_with_a_stop_after_the_control_byte_writes_nothing() {
     let mut sim = Sim::new();
     let Bench { controller, eeprom, .. } = bench(&mut sim);
-    let task = sim.spawn(move |_| controller.poll());
+    let task = sim.spawn(move |_| poll(controller));
     assert!(finish(&mut sim, &task));
     let memory = eeprom.memory(&mut sim);
     assert!(memory.iter().enumerate().all(|(address, &byte)| byte == image_byte(address)));
