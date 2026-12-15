@@ -26,6 +26,7 @@ use super::gpior::Gpior;
 use super::system::System;
 use super::{Bus, Cycles, Fault};
 use super::{reset, timer0, usart};
+use microsim_core::FindingKind;
 use microsim_core::chip::{
     self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, Step,
 };
@@ -492,10 +493,13 @@ pub(crate) struct Replay {
     answered: usize,
 }
 
+/// What the findings of the CPU name as having noticed them.
+const BY: &str = "an AVR CPU";
+
 /// The most requests an instruction, or interrupt entry, makes: an
-/// interrupt entry with its stack in the I/O registers pushes two bytes
-/// there, then has its interrupt acknowledged.
-const MAX_REQUESTS: usize = 3;
+/// interrupt entry with its stack in the I/O registers reports that, pushes
+/// two bytes there, then has its interrupt acknowledged.
+const MAX_REQUESTS: usize = 4;
 
 impl Replay {
     fn new(before: Snapshot, entry: Option<u32>) -> Self {
@@ -511,7 +515,7 @@ impl Replay {
     /// It waits for `request` at `cycle`.
     fn ask(&mut self, cycle: u64, request: Request) {
         let slot = self.asked.get_mut(self.answered);
-        *slot.expect("an instruction makes at most three requests") = Some((cycle, request));
+        *slot.expect("an instruction makes at most four requests") = Some((cycle, request));
     }
 
     /// The chip answered what it waits for.
@@ -588,6 +592,10 @@ impl Bus for InstructionBus<'_> {
         let edge = self.start + u64::from(cycle) + 1;
         let access = IoAccess::WriteBit(u32::from(addr), bit, value);
         self.request(edge, Request::Access(access)).map(|_| ())
+    }
+
+    fn report(&mut self, kind: FindingKind, cycle: Cycles) -> Result<(), Stopped> {
+        self.request(self.start + u64::from(cycle), Request::Report(kind, BY)).map(|_| ())
     }
 
     /// The sleep-enable bit is the core's to change, so it is as the core
@@ -791,8 +799,12 @@ impl Core for Cpu {
         });
 
         let chip = Chip::new(Io::new(peripherals, map), clock.hz());
-        let config =
-            cpu::Config { pc_mask: device.flash_words - 1, sp_reset: device.ram_end, reset_vector };
+        let config = cpu::Config {
+            pc_mask: device.flash_words - 1,
+            sp_reset: device.ram_end,
+            ram_start: device.ram_start,
+            reset_vector,
+        };
         let memory = Memory::new(device, fuses);
         // Figure 11-1: the RESET pin's pull-up, which no reset changes.
         if let Some(driver) = pull_up {

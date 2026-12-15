@@ -4,6 +4,8 @@
 //! Cycle counts follow the instruction set summary in the ATmega328P
 //! datasheet.
 
+use microsim_core::FindingKind;
+
 use super::mega::Replay;
 use super::{Bus, Fault};
 
@@ -49,6 +51,8 @@ pub struct Config {
     pub pc_mask: u32,
     /// Value of the stack pointer after reset.
     pub sp_reset: u16,
+    /// The first address of SRAM. A stack below it is a finding.
+    pub ram_start: u16,
     /// The word address the program starts from after reset.
     pub reset_vector: u32,
 }
@@ -766,26 +770,48 @@ impl Cpu {
         self.write(bus, addr, value)
     }
 
+    /// Report a stack outside SRAM if any of `addrs`, the stack bytes an instruction reaches, is
+    /// below it. The stack pointer "must be set to point above start of the SRAM" (DS40002061B
+    /// section 7.5). The instruction then goes on: what it reaches is what hardware reaches.
+    fn check_stack<B: Bus>(&self, bus: &mut B, addrs: &[u16]) -> Result<(), B::Error> {
+        if addrs.iter().any(|&addr| addr < self.config.ram_start) {
+            bus.report(FindingKind::StackOutsideRam, self.access_cycle)?;
+        }
+        Ok(())
+    }
+
     fn push<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), B::Error> {
+        self.check_stack(bus, &[self.sp])?;
+        self.push_unchecked(bus, value)
+    }
+
+    fn push_unchecked<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), B::Error> {
         self.write(bus, self.sp, value)?;
         self.sp = self.sp.wrapping_sub(1);
         Ok(())
     }
 
     fn pop<B: Bus>(&mut self, bus: &mut B) -> Result<u8, B::Error> {
+        self.check_stack(bus, &[self.sp.wrapping_add(1)])?;
+        self.pop_unchecked(bus)
+    }
+
+    fn pop_unchecked<B: Bus>(&mut self, bus: &mut B) -> Result<u8, B::Error> {
         self.sp = self.sp.wrapping_add(1);
         self.read(bus, self.sp)
     }
 
     /// Push the current program counter (the return address), low byte first.
     fn push_pc<B: Bus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
-        self.push(bus, self.pc as u8)?;
-        self.push(bus, (self.pc >> 8) as u8)
+        self.check_stack(bus, &[self.sp, self.sp.wrapping_sub(1)])?;
+        self.push_unchecked(bus, self.pc as u8)?;
+        self.push_unchecked(bus, (self.pc >> 8) as u8)
     }
 
     fn pop_pc<B: Bus>(&mut self, bus: &mut B) -> Result<u32, B::Error> {
-        let high = self.pop(bus)?;
-        let low = self.pop(bus)?;
+        self.check_stack(bus, &[self.sp.wrapping_add(1), self.sp.wrapping_add(2)])?;
+        let high = self.pop_unchecked(bus)?;
+        let low = self.pop_unchecked(bus)?;
         Ok(u32::from(u16::from_be_bytes([high, low])) & self.config.pc_mask)
     }
 

@@ -35,6 +35,10 @@ pub enum FindingKind {
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
     ReservedOpcode,
+    /// A CPU pushed onto or popped from a stack outside its RAM, as its
+    /// datasheet asks it not to. On hardware it reaches whatever is at that
+    /// address instead, such as a register.
+    StackOutsideRam,
 }
 
 impl fmt::Display for FindingKind {
@@ -45,6 +49,7 @@ impl fmt::Display for FindingKind {
             FindingKind::SetupTime => "missed its set-up time",
             FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
+            FindingKind::StackOutsideRam => "used a stack outside RAM",
         })
     }
 }

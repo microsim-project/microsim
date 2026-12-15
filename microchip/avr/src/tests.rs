@@ -428,7 +428,7 @@ fn calls_push_the_return_address_and_cost_the_documented_cycles() {
 /// A CALL and a RET whose stack is in the general purpose I/O registers
 /// reach the chip twice each, and still push and pop the return address in
 /// the documented cycles. DS40002061B section 7.5 has the stack in SRAM,
-/// so firmware should never do this, but the core must not get it wrong.
+/// so each is a finding, but once allowed the core must not get it wrong.
 #[test]
 fn a_call_and_a_return_reach_a_stack_in_io_registers_byte_by_byte() {
     let elf = avr_asm!(
@@ -449,12 +449,147 @@ fn a_call_and_a_return_reach_a_stack_in_io_registers_byte_by_byte() {
         "
     );
     let mut mcu = load_elf(elf);
+    mcu.sim.allow(FindingKind::StackOutsideRam);
     let cycles = run_to_halt(&mut mcu);
     // The return address, low byte pushed first, to GPIOR2.
     let done = label(elf, "done");
     assert_eq!((mcu.cpu.r[18], mcu.cpu.r[17]), (done as u8, (done >> 8) as u8));
     assert_eq!((mcu.cpu.pc, mcu.cpu.sp), (u32::from(done), 0x4B));
     assert_eq!(cycles, 6 + 4 + 6 + 2);
+    // Once for the CALL and once for the RET, each in its first cycle that
+    // reaches the stack.
+    let times: Vec<_> = mcu.sim.findings().iter().map(|finding| finding.time).collect();
+    assert_eq!(times, [mcu.time_of_cycle(6 + 1), mcu.time_of_cycle(6 + 4 + 2 + 1)]);
+    assert!(mcu.sim.findings().iter().all(|finding| finding.kind == FindingKind::StackOutsideRam));
+}
+
+/// Where [`stack_at`] puts a subroutine that only returns.
+const SUB: u16 = 0x40;
+
+/// Run a program that sets SP to `sp`, then does what `reach` writes, then
+/// halts. A subroutine at [`SUB`] only returns.
+fn stack_at(sp: u16, reach: impl FnOnce(&mut Asm)) -> Result<Stop, Fault> {
+    let mut mcu = build(|a| {
+        let [low, high] = sp.to_le_bytes();
+        a.ldi(16, low).out(0x3D, 16).ldi(16, high).out(0x3E, 16);
+        reach(a);
+        a.halt();
+        while a.here() < SUB {
+            a.nop();
+        }
+        a.ret();
+    });
+    mcu.run(1_000)
+}
+
+/// What a run that reached a stack outside SRAM stops with, if it did.
+fn stack_finding(stop: Result<Stop, Fault>) -> Option<(FindingKind, Option<String>, &'static str)> {
+    match stop {
+        Err(Fault::Finding { kind, net, by, .. }) => Some((kind, net, by)),
+        Ok(Stop::Halted) => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The stack "must be set to point above start of the SRAM" (DS40002061B
+/// section 7.5), which on the ATmega328P starts at 0x0100 (table 8-3). A
+/// PUSH writes where SP points.
+#[test]
+fn a_push_below_sram_is_a_finding() {
+    let push = |a: &mut Asm| {
+        a.push(16);
+    };
+    assert_eq!(
+        stack_finding(stack_at(0x00FF, push)),
+        Some((FindingKind::StackOutsideRam, None, "an AVR CPU"))
+    );
+    assert_eq!(stack_finding(stack_at(0x0100, push)), None);
+}
+
+/// A POP reads from one above where SP points (DS40002061B section 7.5).
+#[test]
+fn a_pop_below_sram_is_a_finding() {
+    let pop = |a: &mut Asm| {
+        a.pop(16);
+    };
+    assert!(stack_finding(stack_at(0x00FE, pop)).is_some());
+    assert_eq!(stack_finding(stack_at(0x00FF, pop)), None);
+}
+
+/// A CALL or RCALL pushes two bytes: with only one left in SRAM, the second
+/// is below it (DS40002061B section 7.5).
+#[test]
+fn a_call_with_one_byte_of_stack_left_is_a_finding() {
+    let call = |a: &mut Asm| {
+        a.call(SUB);
+    };
+    let rcall = |a: &mut Asm| {
+        let offset = SUB.wrapping_sub(a.here() + 1);
+        a.word(0xD000 | (offset & 0x0FFF));
+    };
+    assert!(stack_finding(stack_at(0x0100, call)).is_some());
+    assert!(stack_finding(stack_at(0x0100, rcall)).is_some());
+    assert_eq!(stack_finding(stack_at(0x0101, call)), None);
+    assert_eq!(stack_finding(stack_at(0x0101, rcall)), None);
+}
+
+/// A RET or RETI pops two bytes: the first is below SRAM here
+/// (DS40002061B section 7.5).
+#[test]
+fn a_return_from_below_sram_is_a_finding() {
+    let ret = |a: &mut Asm| {
+        a.ret();
+    };
+    let reti = |a: &mut Asm| {
+        a.reti();
+    };
+    assert!(stack_finding(stack_at(0x00FE, ret)).is_some());
+    assert!(stack_finding(stack_at(0x00FE, reti)).is_some());
+}
+
+/// A stack in the CPU's own registers is below SRAM too (DS40002061B
+/// section 7.5).
+#[test]
+fn a_push_onto_the_registers_is_a_finding() {
+    let push = |a: &mut Asm| {
+        a.push(16);
+    };
+    assert!(stack_finding(stack_at(0x001F, push)).is_some());
+}
+
+/// An interrupt entry pushes the return address. With the stack in the I/O
+/// registers it reports, pushes twice to the chip and acknowledges the
+/// interrupt, and once allowed it still enters the handler.
+#[test]
+fn an_interrupt_entry_below_sram_is_a_finding() {
+    let elf = avr_asm!(
+        "
+            jmp start
+            .org 0x40                   ; TIMER0 OVF
+            reti
+        start:
+            ldi r16, lo8(GPIOR2 + 0x20)
+            out SPL, r16
+            ldi r16, hi8(GPIOR2 + 0x20)
+            out SPH, r16
+            ldi r16, 1
+            sts TIMSK0, r16
+            out TCCR0B, r16
+            sei
+        wait:
+            rjmp wait
+        "
+    );
+    let stop = load_elf(elf).run(1_000);
+    assert!(matches!(stop, Err(Fault::Finding { kind: FindingKind::StackOutsideRam, .. })));
+    let mut mcu = load_elf(elf);
+    mcu.sim.allow(FindingKind::StackOutsideRam);
+    let _ = mcu.run(2_000);
+    // The overflow at 256 is taken, and its RETI pops from the I/O registers
+    // too, every time.
+    let findings = mcu.sim.findings().len();
+    assert!(findings >= 2 && findings.is_multiple_of(2), "{findings} findings");
+    assert_eq!(mcu.cpu.sp, 0x4B);
 }
 
 #[test]

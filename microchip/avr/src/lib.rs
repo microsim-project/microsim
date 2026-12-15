@@ -41,6 +41,7 @@ mod tests;
 pub use cpu::{Cpu, Cycles};
 
 pub use microsim_core::Fault;
+use microsim_core::FindingKind;
 
 /// What the CPU core needs from the rest of the chip.
 ///
@@ -78,6 +79,9 @@ pub trait Bus {
         value: bool,
         cycle: Cycles,
     ) -> Result<(), Self::Error>;
+
+    /// Report a finding of `kind` in `cycle` of the instruction, which then goes on.
+    fn report(&mut self, kind: FindingKind, cycle: Cycles) -> Result<(), Self::Error>;
 
     /// The CPU executed SLEEP. Returns whether it should actually stop,
     /// which depends on the chip's sleep-enable bit.
