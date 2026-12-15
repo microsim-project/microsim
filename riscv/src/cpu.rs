@@ -1,8 +1,10 @@
-//! The Hazard3 core as the RP2350 has it: RV32I so far.
+//! The Hazard3 core as the RP2350 has it: RV32IM so far.
 //!
 //! Instruction semantics follow the RISC-V unprivileged ISA, version
 //! 20191213. Cycle counts follow the RP2350 datasheet f6dffdf503a8, section
-//! 3.8.7, with no bus stalls: the bus adds those, once it can.
+//! 3.8.7, with no bus stalls: the bus adds those, once it can. Where the
+//! datasheet leaves them open, they follow Hazard3's source at commit
+//! 86fc4e3, which the datasheet's section 3.8.1.1 points to.
 //!
 //! The core does not take traps yet. An instruction it does not model, or
 //! one that would raise an exception, stops the run with a [`Fault`] that
@@ -35,7 +37,7 @@ pub enum Progress<Io> {
     Waiting(Io),
 }
 
-/// An exception that an RV32I instruction raises.
+/// An exception that an RV32IM instruction raises.
 ///
 /// The causes are those of RP2350 datasheet f6dffdf503a8, table 378.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,7 +437,10 @@ impl Cpu {
                     (0b010_0000, 0b101) => ((rs1 as i32) >> shamt) as u32,
                     (0b000_0000, 0b110) => rs1 | rs2,
                     (0b000_0000, 0b111) => rs1 & rs2,
-                    (0b000_0001, _) => return Err(self.unsupported("the M extension")),
+                    (0b000_0001, funct3) => {
+                        cycles += Self::muldiv_cycles(funct3, rs1);
+                        Self::muldiv(funct3, rs1, rs2)
+                    }
                     _ => return Err(self.outside_rv32i()),
                 };
                 self.set_x(rd, result);
@@ -467,10 +472,10 @@ impl Cpu {
         Ok(Progress::Done(cycles))
     }
 
-    /// An instruction in the encodings of RV32I's register-register and
+    /// An instruction in the encodings of RV32IM's register-register and
     /// register-immediate instructions that is not one of them.
     fn outside_rv32i(&self) -> Trap {
-        self.unsupported("an instruction outside RV32I, such as one from Zba, Zbb, Zbs or Zbkb,")
+        self.unsupported("an instruction outside RV32IM, such as one from Zba, Zbb, Zbs or Zbkb,")
     }
 
     /// Continue at `target`, fetched from there.
@@ -510,6 +515,47 @@ impl Cpu {
                 1
             }
             (false, false) => 0,
+        }
+    }
+
+    /// The result of the M extension's instruction `funct3` on `a` and `b`.
+    ///
+    /// Division rounds towards zero, and the remainder takes the sign of the
+    /// dividend. Division by zero and signed overflow give the results of
+    /// RISC-V unprivileged ISA 20191213, table 7.1, without a trap.
+    fn muldiv(funct3: u32, a: u32, b: u32) -> u32 {
+        let (signed_a, signed_b) = (i64::from(a as i32), i64::from(b as i32));
+        match funct3 {
+            0b000 => a.wrapping_mul(b),
+            0b001 => ((signed_a * signed_b) >> 32) as u32,
+            0b010 => ((signed_a * i64::from(b)) >> 32) as u32,
+            0b011 => ((u64::from(a) * u64::from(b)) >> 32) as u32,
+            0b100 if b == 0 => u32::MAX,
+            0b100 => (a as i32).wrapping_div(b as i32) as u32,
+            0b101 => a.checked_div(b).unwrap_or(u32::MAX),
+            0b110 if b == 0 => a,
+            0b110 => (a as i32).wrapping_rem(b as i32) as u32,
+            _ => a.checked_rem(b).unwrap_or(a),
+        }
+    }
+
+    /// The cycles the M extension's instruction `funct3` takes beyond one,
+    /// with `a` as its dividend.
+    ///
+    /// Multiplies take one cycle, with the result ready for the next
+    /// instruction, as MUL_FAST, MULH_FAST and MUL_FASTER are 1 (RP2350
+    /// datasheet f6dffdf503a8, tables 382 and 387). DIVU and REMU take 18
+    /// cycles, DIV and REM 18 or 19 "depending on sign correction". Hazard3's
+    /// hdl/arith/hazard3_muldiv_seq.v says when: one cycle to take the
+    /// operands, 16 for two bits each, and before them one to take the
+    /// magnitudes, after them one to give the results their signs. For a
+    /// dividend that is not negative, one of those two is not needed. For a
+    /// negative one, both are.
+    fn muldiv_cycles(funct3: u32, a: u32) -> Cycles {
+        match funct3 {
+            0b000..=0b011 => 0,
+            0b100 | 0b110 if (a as i32) < 0 => 18,
+            _ => 17,
         }
     }
 

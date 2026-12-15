@@ -2,7 +2,7 @@
 //! a bare machine with only flash and RAM for running programs without a
 //! chip around them.
 //!
-//! The core runs RV32I so far. See [`cpu`] for what it does with the rest.
+//! The core runs RV32IM so far. See [`cpu`] for what it does with the rest.
 
 pub use microsim_core::peripheral::Size;
 

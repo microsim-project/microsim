@@ -1,8 +1,9 @@
 //! Unit tests of the core on the bare machine: what instructions do, how
 //! long they take, and what stops the run.
 //!
-//! Programs are written with `riscv_asm!` for RV32I alone, so that gas
-//! compresses nothing, unless a test is about another extension.
+//! Programs are written with `riscv_asm!` for RV32I, and RV32IM where they
+//! multiply or divide, so that gas compresses nothing, unless a test is
+//! about another extension.
 
 use microsim_asm::riscv_asm;
 use microsim_core::Fault;
@@ -411,6 +412,98 @@ fn fence_is_a_no_op() {
     assert_eq!(machine.cpu.pc, 16);
 }
 
+// ---- multiplication and division ----
+
+/// MUL gives the low 32 bits of the product, and MULH, MULHSU and MULHU
+/// the high 32 bits, for signed, signed by unsigned, and unsigned operands.
+///
+/// RISC-V unprivileged ISA 20191213, section 7.1.
+#[test]
+fn multiplies_give_either_half_of_the_product() {
+    let machine = run(riscv_asm!(
+        march = "rv32im",
+        "
+        addi a0, zero, -2
+        addi a1, zero, 3
+        addi t0, zero, -1
+        mul a2, a0, a1
+        mulh a3, a0, a1
+        mulhsu a4, a0, t0
+        mulhu a5, a0, t0
+        lui t1, 0x80000
+        mulh a6, t1, t1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 0xFFFF_FFFA, "-6");
+    assert_eq!(machine.cpu.x(A3), 0xFFFF_FFFF, "-6 >> 32");
+    assert_eq!(machine.cpu.x(A4), 0xFFFF_FFFE, "-2 * 0xFFFF_FFFF >> 32");
+    assert_eq!(machine.cpu.x(A5), 0xFFFF_FFFD, "0xFFFF_FFFE * 0xFFFF_FFFF >> 32");
+    assert_eq!(machine.cpu.x(A6), 0x4000_0000, "-2^31 * -2^31 >> 32");
+}
+
+/// Division rounds towards zero, and the remainder has the sign of the
+/// dividend.
+///
+/// RISC-V unprivileged ISA 20191213, section 7.2.
+#[test]
+fn division_rounds_towards_zero() {
+    let machine = run(riscv_asm!(
+        march = "rv32im",
+        "
+        addi a0, zero, -7
+        addi a1, zero, 2
+        div a2, a0, a1
+        rem a3, a0, a1
+        div a4, a1, a0
+        addi t0, zero, 7
+        addi t1, zero, -2
+        div a5, t0, t1
+        rem a6, t0, t1
+        divu a7, t0, a1
+        remu t2, t0, a1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), -3i32 as u32);
+    assert_eq!(machine.cpu.x(A3), -1i32 as u32);
+    assert_eq!(machine.cpu.x(A4), 0);
+    assert_eq!(machine.cpu.x(A5), -3i32 as u32);
+    assert_eq!(machine.cpu.x(A6), 1);
+    assert_eq!(machine.cpu.x(A7), 3);
+    assert_eq!(machine.cpu.x(T2), 1);
+}
+
+/// Division by zero gives all ones and leaves the dividend as remainder,
+/// and the most negative number divided by -1 gives itself and remainder
+/// zero, without a trap.
+///
+/// RISC-V unprivileged ISA 20191213, table 7.1.
+#[test]
+fn division_by_zero_and_overflow_give_fixed_results() {
+    let machine = run(riscv_asm!(
+        march = "rv32im",
+        "
+        addi a0, zero, -7
+        divu a1, a0, zero
+        remu a2, a0, zero
+        div a3, a0, zero
+        rem a4, a0, zero
+        lui t0, 0x80000
+        addi t1, zero, -1
+        div a5, t0, t1
+        rem a6, t0, t1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A1), 0xFFFF_FFFF);
+    assert_eq!(machine.cpu.x(A2), -7i32 as u32);
+    assert_eq!(machine.cpu.x(A3), 0xFFFF_FFFF);
+    assert_eq!(machine.cpu.x(A4), -7i32 as u32);
+    assert_eq!(machine.cpu.x(A5), 0x8000_0000);
+    assert_eq!(machine.cpu.x(A6), 0);
+}
+
 // ---- timing ----
 
 /// Register-register, register-immediate and large-immediate instructions
@@ -435,6 +528,62 @@ fn integer_instructions_loads_and_stores_take_one_cycle() {
         "
     ));
     assert_eq!(cycles, [1; 9]);
+}
+
+/// Multiplies take one cycle, and their result is ready for the next
+/// instruction.
+///
+/// MUL_FAST, MULH_FAST and MUL_FASTER are 1. MUL_FASTER retires fast
+/// multiply results to stage 2. RP2350 datasheet f6dffdf503a8, tables 382
+/// and 387, and Hazard3 documentation 86fc4e3, section 2.3.7.
+#[test]
+fn multiplies_take_one_cycle() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32im",
+        "
+        mul a0, a1, a2
+        add a3, a0, a0
+        mulh a4, a0, a3
+        mulhsu a5, a4, a4
+        mulhu a6, a5, a5
+        add a7, a6, a6
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1; 6]);
+}
+
+/// DIVU and REMU take 18 cycles, and DIV and REM 18 for a dividend that is
+/// not negative and 19 for a negative one.
+///
+/// The datasheet gives 18 or 19 cycles "depending on sign correction", and
+/// Hazard3's source says when: the operands' signs are taken before 16
+/// cycles of two bits each and given back after, and a dividend that is
+/// not negative needs only one of the two. RP2350 datasheet f6dffdf503a8,
+/// table 382, and Hazard3 86fc4e3, hdl/arith/hazard3_muldiv_seq.v.
+#[test]
+fn division_takes_18_cycles_and_19_for_a_negative_dividend() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32im",
+        "
+        addi a0, zero, 7
+        addi a1, zero, -7
+        addi a2, zero, 2
+        addi a3, zero, -2
+        divu a4, a1, a2
+        remu a4, a1, a3
+        div a4, a0, a2
+        div a4, a0, a3
+        div a4, a0, zero
+        rem a4, a0, a3
+        div a4, a1, a2
+        div a4, a1, a3
+        div a4, a1, zero
+        rem a4, a1, a2
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 1, 1, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19]);
 }
 
 /// JAL and JALR take two cycles.
@@ -653,18 +802,17 @@ fn a_store_of_a_value_just_loaded_does_not_wait() {
 
 /// Instructions the core does not model yet stop the run, named.
 #[test]
-fn instructions_outside_rv32i_stop_the_run() {
-    let cases: [(&[u8], &str); 13] = [
+fn instructions_outside_rv32im_stop_the_run() {
+    let cases: [(&[u8], &str); 12] = [
         (riscv_asm!("addi a0, a0, 1"), "a compressed instruction (C)"),
-        (riscv_asm!(march = "rv32im", "mul a0, a1, a2"), "the M extension"),
         (riscv_asm!(march = "rv32ia", "amoadd.w a0, a1, (a2)"), "the A extension"),
         (
             riscv_asm!(march = "rv32i_zbb", "andn a0, a1, a2"),
-            "an instruction outside RV32I, such as one from Zba, Zbb, Zbs or Zbkb,",
+            "an instruction outside RV32IM, such as one from Zba, Zbb, Zbs or Zbkb,",
         ),
         (
             riscv_asm!(march = "rv32i_zbs", "bseti a0, a1, 3"),
-            "an instruction outside RV32I, such as one from Zba, Zbb, Zbs or Zbkb,",
+            "an instruction outside RV32IM, such as one from Zba, Zbb, Zbs or Zbkb,",
         ),
         (riscv_asm!(march = "rv32i_zifencei", "fence.i"), "FENCE.I (Zifencei)"),
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mstatus"), "a CSR instruction (Zicsr)"),
