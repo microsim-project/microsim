@@ -59,7 +59,7 @@ mod tests {
     }
 
     /// Enables GPIOA and drives PA5 high, unless GPIOA is clocked
-    /// already, which it is not after a reset (RM0490 section 6.4.12).
+    /// already, which it is not after a reset (RM0490 rev 6 section 6.4.12).
     const PA5_ON_ONCE: &[u8] = thumb_asm!(
         "
             .word 0x20001000, main
@@ -82,8 +82,11 @@ mod tests {
         "
     );
 
-    /// A reset puts the pins and RCC back as they were after power-on, and
-    /// the firmware starts again from its reset vector.
+    /// A reset puts the pins and RCC back as they were after power-on, and the
+    /// firmware starts again from its reset vector.
+    ///
+    /// RM0490 rev 6 section 6.1.2: "System reset sets all registers to their reset
+    /// values except the reset flags" in RCC_CSR2 and the RTC domain's registers.
     #[test]
     fn a_reset_starts_the_firmware_again() {
         let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();

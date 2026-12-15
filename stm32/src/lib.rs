@@ -1000,6 +1000,11 @@ TSSOP20 = { pins = {} }
         assert_eq!(fault, Fault::NoModel { peripheral, register: None, offset: 0x3FC });
     }
 
+    /// RCC_IOPENR switches the clock of each GPIO port, and no port is clocked
+    /// after reset.
+    ///
+    /// RM0490 rev 6 section 6.4.12: GPIOAEN is bit 0 and GPIOBEN bit 1, and the
+    /// register resets to 0.
     #[test]
     fn rcc_iopenr_switches_the_gpio_clocks() {
         let unclocked = |port: &str| Fault::UnmodelledIn {

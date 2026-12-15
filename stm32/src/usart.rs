@@ -1,5 +1,5 @@
 //! USART, as on the STM32C0 and other families with the same block:
-//! RM0490 section 26. Asynchronous mode, 8 data bits, no parity, one or
+//! RM0490 rev 6 section 26. Asynchronous mode, 8 data bits, no parity, one or
 //! two stop bits, oversampling by 16, with the FIFOs disabled.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
@@ -8,7 +8,7 @@
 //! `<name>_RX`, which the GPIO ports route to pins in alternate-function
 //! mode.
 //!
-//! RM0490 table 124 gives each instance the full or the basic feature set.
+//! RM0490 rev 6 table 124 gives each instance the full or the basic feature set.
 //! What the model covers is the same in both, except that only the full
 //! set has the prescaler (USART_PRESC) and REACK.
 //!
@@ -16,7 +16,7 @@
 //!
 //! The kernel clock is PCLK: HCLK, the chip's clock, divided by the APB
 //! prescaler (see [`crate::clocks`]). A bit lasts USARTDIV × prescaler
-//! kernel cycles (RM0490 section 26.5.7: with oversampling by 16, baud =
+//! kernel cycles (RM0490 rev 6 section 26.5.7: with oversampling by 16, baud =
 //! clock / USARTDIV), which the model counts in HCLK cycles. When HCLK
 //! changes, the bits stretch or shrink with it; the APB prescaler cannot
 //! change while the USART is enabled.
@@ -413,7 +413,7 @@ impl Regs {
         if self.cr2 & STOP == STOP_2 { 2 } else { 1 }
     }
 
-    /// The prescaler's division factor (RM0490 section 26.8.14).
+    /// The prescaler's division factor (RM0490 rev 6 section 26.8.14).
     fn prescaler(&self) -> u64 {
         match self.presc & 0xF {
             0 => 1,
@@ -500,7 +500,7 @@ impl Regs {
     }
 
     /// The flags after UE is cleared: "all the USART_ISR status flags are
-    /// reset" (RM0490 section 26.8.1), to their reset values.
+    /// reset" (RM0490 rev 6 section 26.8.1), to their reset values.
     fn reset_flags(&mut self) {
         (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) =
             (true, true, false, false, false, false, false);
@@ -518,7 +518,7 @@ impl Regs {
         if (sending || receiving) && self.brr < 16 {
             self.cr1 = old;
             return Err(Fault::Unmodelled {
-                what: "a USART with USARTDIV below 16 (RM0490 section 26.5.7)",
+                what: "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)",
             });
         }
         if was_sending && !sending {
@@ -547,7 +547,7 @@ impl Regs {
             self.busy = false;
         }
         if receiving && !was_receiving {
-            // "Receiver is enabled and begins searching for a start bit."
+            // "Receiver is enabled and begins searching for a start bit".
             self.search_from = cx.cycle;
         }
         if old & UE != 0 && value & UE == 0 {
@@ -574,7 +574,7 @@ impl Regs {
             return Err(Fault::Unmodelled { what: "a USART with its clock disabled in RCC" });
         }
         if size != Size::Word {
-            // RM0490 section 26.8: "The peripheral registers have to be
+            // RM0490 rev 6 section 26.8: "The peripheral registers have to be
             // accessed by words (32 bits)."
             return Err(Fault::Unmodelled {
                 what: "a byte or halfword access to a USART register",

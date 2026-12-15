@@ -1,6 +1,6 @@
 //! The reset logic of an STM32C0: the power-on reset.
 //!
-//! RM0490 section 5.2.1: the chip stays in reset for the POR temporization
+//! RM0490 rev 6 section 5.2.1: the chip stays in reset for the POR temporization
 //! tRSTTEMPO after VDD crosses VPOR, "indifferently from the configuration
 //! of the BOR Option bits" (figure 6). DS13867 rev 4 table 26 gives it as
 //! 270 µs typical and 500 µs at most. A chip powers on when it is built,

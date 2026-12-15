@@ -21,7 +21,7 @@ pub struct Clocks {
     on_pclk: u32,
 }
 
-/// The highest HCLK frequency for a number of flash wait states (RM0490
+/// The highest HCLK frequency for a number of flash wait states (RM0490 rev 6
 /// table 14).
 fn max_hclk(latency: u32) -> u64 {
     match latency {
@@ -31,7 +31,7 @@ fn max_hclk(latency: u32) -> u64 {
 }
 
 /// What a clock faster than the flash allows is not.
-pub(crate) const TOO_FAST: &str = "an HCLK frequency above what FLASH_ACR LATENCY allows (RM0490 table 14), at which flash reads fail";
+pub(crate) const TOO_FAST: &str = "an HCLK frequency above what FLASH_ACR LATENCY allows (RM0490 rev 6 table 14), at which flash reads fail";
 
 impl Clocks {
     /// The clocks after reset: HCLK at `hclk`, PCLK the same, no flash
@@ -102,7 +102,7 @@ impl Clocks {
 mod tests {
     use super::*;
 
-    /// RM0490 table 14: up to 24 MHz with no wait state, up to 48 MHz with
+    /// RM0490 rev 6 table 14: up to 24 MHz with no wait state, up to 48 MHz with
     /// one.
     #[test]
     fn hclk_is_limited_by_the_flash_wait_states() {
@@ -116,6 +116,9 @@ mod tests {
         assert_eq!((clocks.hclk(), clocks.flash_latency()), (48_000_000, 1));
     }
 
+    /// The APB prescaler may not change while a peripheral counts PCLK cycles.
+    ///
+    /// The USARTs work out their bit lengths from it.
     #[test]
     fn the_apb_prescaler_stays_while_a_peripheral_counts_pclk() {
         let mut clocks = Clocks::new(12_000_000);

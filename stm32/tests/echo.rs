@@ -17,7 +17,10 @@ fn chip(firmware: &str) -> Standalone {
     mcu
 }
 
-/// At 12 MHz, BRR = 104: 104 cycles per bit, 115 385 Bd.
+/// At 12 MHz, BRR = 104 makes bits of 104 cycles, 115 385 Bd.
+///
+/// RM0490 rev 6 section 26.5.7: with oversampling by 16 the baud rate is the
+/// kernel clock divided by USARTDIV, which is BRR.
 #[test]
 fn the_firmware_echoes_in_upper_case() {
     let mut mcu = chip("echo.elf");
@@ -25,8 +28,11 @@ fn the_firmware_echoes_in_upper_case() {
     assert_eq!(mcu.chip.clock().hz(), 12_000_000);
 }
 
-/// At HCLK = 48 MHz and PCLK = 24 MHz, BRR = 208: 208 PCLK cycles per
-/// bit, 416 of HCLK, 115 385 Bd again.
+/// At HCLK = 48 MHz and PCLK = 24 MHz, BRR = 208 makes bits of 208 PCLK cycles,
+/// 416 of HCLK, 115 385 Bd again.
+///
+/// RM0490 rev 6 section 26.5.7: the baud rate is the kernel clock divided by
+/// USARTDIV, and section 6.2 clocks the APB's peripherals with PCLK.
 #[test]
 fn the_firmware_echoes_at_48_mhz() {
     let mut mcu = chip("echo-48mhz.elf");
@@ -34,7 +40,7 @@ fn the_firmware_echoes_at_48_mhz() {
     assert_eq!(mcu.chip.clock().hz(), 48_000_000);
 }
 
-/// RM0490 table 14: 48 MHz needs a flash wait state. On the chip, flash
+/// RM0490 rev 6 table 14: 48 MHz needs a flash wait state. On the chip, flash
 /// reads would fail; the simulation stops at the write that switches.
 #[test]
 fn switching_to_48_mhz_without_a_wait_state_is_a_fault() {

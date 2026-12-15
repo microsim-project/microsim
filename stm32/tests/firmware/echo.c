@@ -2,8 +2,8 @@
 // 115200 Bd, driven by interrupts. The core sleeps in WFI in between.
 //
 // Built with -DFAST, it first switches HCLK to 48 MHz and PCLK to 24 MHz,
-// following RM0490 section 4.3.2: one flash wait state first. With
-// -DNO_WAIT_STATE as well, it skips the wait state, which RM0490 table 14
+// following RM0490 rev 6 section 4.3.2: one flash wait state first. With
+// -DNO_WAIT_STATE as well, it skips the wait state, which RM0490 rev 6 table 14
 // does not allow.
 #include "c031.h"
 

@@ -17,7 +17,7 @@
     .word 0, 0
     .word PendSV_Handler
     .word SysTick_Handler
-    @ IRQ 0 to 31, RM0490 table 56.
+    @ IRQ 0 to 31, RM0490 rev 6 table 56.
     .word WWDG_IRQHandler
     .word default_handler  @ IRQ 1: nothing on the C031
     .word RTC_IRQHandler

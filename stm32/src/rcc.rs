@@ -1,4 +1,4 @@
-//! Reset and clock control, as on the STM32C0: RM0490, section 6.
+//! Reset and clock control, as on the STM32C0: RM0490 rev 6 section 6.
 //!
 //! The system clock is HSISYS: the 48 MHz HSI48 oscillator divided by
 //! HSIDIV (RCC_CR), 4 after reset. HCLK is SYSCLK divided by the AHB
@@ -36,7 +36,7 @@ const CCIPR: u32 = 0x54;
 
 const HSI48: u64 = 48_000_000;
 
-// RCC_CR (RM0490 section 6.4.1).
+// RCC_CR (RM0490 rev 6 section 6.4.1).
 const HSIKERDIV: u32 = 0b111 << 5;
 const HSION: u32 = 1 << 8;
 const HSIKERON: u32 = 1 << 9;
@@ -53,7 +53,7 @@ const CR_RESET: u32 = 0x0000_1540;
 const CR_BITS: u32 =
     HSIKERDIV | HSION | HSIKERON | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON;
 
-// RCC_CFGR (RM0490 section 6.4.3).
+// RCC_CFGR (RM0490 rev 6 section 6.4.3).
 const SW: u32 = 0b111;
 const SWS: u32 = 0b111 << 3;
 const HPRE: u32 = 0b1111 << 8;
@@ -61,7 +61,7 @@ const PPRE: u32 = 0b111 << 12;
 const MCO: u32 = 0xFFFF_0000;
 const CFGR_BITS: u32 = SW | SWS | HPRE | PPRE | MCO;
 
-// RCC_CCIPR (RM0490 section 6.4.20). FDCAN1SEL is reserved on the C031.
+// RCC_CCIPR (RM0490 rev 6 section 6.4.20). FDCAN1SEL is reserved on the C031.
 const USART1SEL: u32 = 0b11;
 const I2C1SEL: u32 = 0b11 << 12;
 const I2S1SEL: u32 = 0b11 << 14;
@@ -293,7 +293,7 @@ impl Rcc {
         for (bit, peripheral, _) in &enable.gates {
             let on = new >> bit & 1 != 0;
             if *peripheral == "FLASH" && !on {
-                // RM0490 section 6.4.13: FLASHEN "can only be cleared when
+                // RM0490 rev 6 section 6.4.13: FLASHEN "can only be cleared when
                 // the flash memory is in power down mode".
                 return Err(Fault::Unmodelled { what: "stopping the flash memory's clock" });
             }
@@ -351,7 +351,7 @@ impl Rcc {
 }
 
 /// RCC takes byte, halfword and word accesses, except RCC_CR, which takes
-/// no byte accesses (RM0490 section 6.4).
+/// no byte accesses (RM0490 rev 6 section 6.4).
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
         self.read_register(addr, size).map_err(|fault| self.names.name(fault))
@@ -369,7 +369,7 @@ impl Peripheral for Rcc {
     /// The registers go back to their reset values. The clock tree and the
     /// gates they set are shared, and the chip puts those back itself.
     ///
-    /// RM0490 section 6.4.1: a reset other than power-on keeps RCC_CR's
+    /// RM0490 rev 6 section 6.4.1: a reset other than power-on keeps RCC_CR's
     /// HSEBYP, which the model never lets firmware set.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
         (self.cr, self.cfgr, self.ccipr) = (CR_RESET & !HSIRDY, 0, 0);
@@ -445,7 +445,7 @@ mod tests {
         }
     }
 
-    /// RM0490 section 6.4: reset values of CR, CFGR, CCIPR and the enable
+    /// RM0490 rev 6 section 6.4: reset values of CR, CFGR, CCIPR and the enable
     /// registers. Only FLASHEN is set.
     #[test]
     fn registers_start_with_their_reset_values() {
@@ -459,7 +459,7 @@ mod tests {
         assert!(b.gate("FLASH") && !b.gate("USART1") && !b.gate("USART2") && !b.gate("GPIOA"));
     }
 
-    /// RM0490 section 6.4: a reset puts CR, CFGR, CCIPR and the enable
+    /// RM0490 rev 6 section 6.4: a reset puts CR, CFGR, CCIPR and the enable
     /// registers back to their reset values.
     #[test]
     fn a_reset_puts_the_registers_back() {
@@ -478,6 +478,10 @@ mod tests {
         assert_eq!((b.read(0x34, Size::Word), b.read(0x40, Size::Word)), (Ok(0), Ok(0)));
     }
 
+    /// Each enable bit switches its own peripheral's clock gate.
+    ///
+    /// RM0490 rev 6 sections 6.4.14 and 6.4.15: USART2EN is bit 17 of APBENR1 and
+    /// USART1EN bit 14 of APBENR2.
     #[test]
     fn enable_bits_switch_their_gates_and_nothing_else() {
         let mut b = bench();
@@ -489,7 +493,11 @@ mod tests {
         assert!(!b.gate("USART2") && b.gate("USART1"));
     }
 
-    /// Byte and halfword writes change only their lanes.
+    /// Byte and halfword accesses read and write only their own bytes.
+    ///
+    /// RM0490 rev 6 section 6.4: the RCC registers "support word, half-word, and
+    /// byte access" unless a register says otherwise. RCC_CR takes word and
+    /// half-word accesses only (section 6.4.1).
     #[test]
     fn narrow_accesses_touch_only_their_bytes() {
         let mut b = bench();
@@ -526,7 +534,7 @@ mod tests {
         assert_eq!(b.read(0x38, Size::Word), Ok(0x0000_0100));
     }
 
-    /// RM0490 section 6.4.1: HSISYS is HSI48 divided by HSIDIV. HCLK, the
+    /// RM0490 rev 6 section 6.4.1: HSISYS is HSI48 divided by HSIDIV. HCLK, the
     /// chip's clock, follows.
     #[test]
     fn hsidiv_sets_the_chip_clock() {
@@ -540,7 +548,7 @@ mod tests {
         assert_eq!(b.switched, None, "no change, no switch");
     }
 
-    /// RM0490 section 6.4.3: HCLK is SYSCLK divided by the AHB prescaler,
+    /// RM0490 rev 6 section 6.4.3: HCLK is SYSCLK divided by the AHB prescaler,
     /// PCLK is HCLK divided by the APB prescaler.
     #[test]
     fn the_prescalers_divide_hclk_and_pclk() {
@@ -562,7 +570,7 @@ mod tests {
         assert_eq!(b.read(CFGR, Size::Word), Ok(0b111 << 12));
     }
 
-    /// RM0490 table 14: above 24 MHz, flash needs a wait state.
+    /// RM0490 rev 6 table 14: above 24 MHz, flash needs a wait state.
     #[test]
     fn hclk_stays_within_what_the_flash_allows() {
         let mut b = bench();
@@ -605,6 +613,10 @@ mod tests {
         assert_eq!(b.read(CFGR, Size::Word), Ok(0b1000 << 8));
     }
 
+    /// HSION stays set while HSI48 clocks the system.
+    ///
+    /// RM0490 rev 6 section 6.4.1: HSION is "Kept high by hardware as long as the
+    /// system is clocked with a clock derived from HSI48".
     #[test]
     fn hsion_cannot_be_cleared_while_it_clocks_the_system() {
         let mut b = bench();
@@ -612,6 +624,10 @@ mod tests {
         assert_eq!(b.read(CR, Size::Word), Ok(0x0000_1540));
     }
 
+    /// The kernel clock selections of peripherals without a model read back as
+    /// written.
+    ///
+    /// RM0490 rev 6 section 6.4.20: ADCSEL, I2S1SEL and I2C1SEL are read/write.
     #[test]
     fn kernel_clock_selections_for_unmodelled_peripherals_are_kept() {
         let mut b = bench();
@@ -619,6 +635,12 @@ mod tests {
         assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b10 << 14 | 0b01 << 12));
     }
 
+    /// Reserved bits, stopping the flash memory's clock, byte accesses to RCC_CR
+    /// and the clock sources without a model are refused.
+    ///
+    /// RM0490 rev 6 section 6.4.1: RCC_CR "only supports word and half-word
+    /// access". Section 6.4.13: FLASHEN "can only be cleared when the flash memory
+    /// is in power down mode", which the model does not have.
     #[test]
     fn unmodelled_writes_are_refused() {
         let mut b = bench();

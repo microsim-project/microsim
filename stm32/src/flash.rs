@@ -1,7 +1,7 @@
-//! The flash memory interface, as on the STM32C0: RM0490 section 4.
+//! The flash memory interface, as on the STM32C0: RM0490 rev 6 section 4.
 //!
 //! Only the access control register, FLASH_ACR, is modelled. Its LATENCY
-//! sets the wait states a flash read takes, which limit HCLK (RM0490
+//! sets the wait states a flash read takes, which limit HCLK (RM0490 rev 6
 //! table 14): running HCLK faster than they allow is a fault, as flash
 //! reads would fail on the chip. The check works both ways: RCC refuses to
 //! raise HCLK beyond what LATENCY allows, and FLASH refuses to lower
@@ -11,7 +11,7 @@
 //! cycles they take with none. On the chip, flash is read 64 bits at a
 //! time, with a prefetch buffer (PRFTEN) and a two-line instruction cache
 //! (ICEN, on after reset) in front of it; a hit costs nothing and a miss
-//! "at least" the number of wait states (RM0490 section 4.3.3). So with
+//! "at least" the number of wait states (RM0490 rev 6 section 4.3.3). So with
 //! one wait state, code from flash runs at most as fast as the model says,
 //! and code with many branches slower.
 // TODO: measure on hardware what a wait state costs with and without the
@@ -29,7 +29,7 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 
 const ACR: u32 = 0x00;
 
-/// FLASH_ACR after reset (RM0490 section 4.7.1): DBG_SWEN, ICEN, and bit
+/// FLASH_ACR after reset (RM0490 rev 6 section 4.7.1): DBG_SWEN, ICEN, and bit
 /// 10, which is reserved. EMPTY reads 0: the main flash holds firmware.
 const ACR_RESET: u32 = 0x0004_0600;
 const LATENCY: u32 = 0b111;
@@ -196,7 +196,7 @@ mod tests {
         }
     }
 
-    /// RM0490 section 4.7.1.
+    /// RM0490 rev 6 section 4.7.1.
     #[test]
     fn acr_starts_with_its_reset_value() {
         let mut b = bench();
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(b.read(ACR + 1, Size::Byte), Ok(0x06));
     }
 
-    /// RM0490 section 4.7.1: FLASH_ACR's reset value holds for every reset.
+    /// RM0490 rev 6 section 4.7.1: FLASH_ACR's reset value holds for every reset.
     #[test]
     fn a_reset_puts_acr_back() {
         let mut b = bench();
@@ -215,6 +215,10 @@ mod tests {
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0600));
     }
 
+    /// LATENCY sets the flash wait states the clock tree checks HCLK against.
+    ///
+    /// RM0490 rev 6 section 4.7.1 and table 14: one wait state is needed above
+    /// 24 MHz, so LATENCY cannot drop to 0 while HCLK is 48 MHz.
     #[test]
     fn latency_is_shared_with_the_clock_tree() {
         let mut b = bench();
@@ -224,7 +228,7 @@ mod tests {
             (Ok(0x0004_0601), 1)
         );
         b.shared.clocks.set_hclk(48_000_000).unwrap();
-        // RM0490 table 14: 48 MHz needs one wait state.
+        // RM0490 rev 6 table 14: 48 MHz needs one wait state.
         assert_eq!(b.write(ACR, Size::Word, 0x0004_0600), refused(TOO_FAST));
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0601), "a refused write changes nothing");
         b.shared.clocks.set_hclk(24_000_000).unwrap();
@@ -232,6 +236,10 @@ mod tests {
         assert_eq!(b.shared.clocks.flash_latency(), 0);
     }
 
+    /// PRFTEN, ICEN and ICRST read back as written.
+    ///
+    /// RM0490 rev 6 section 4.7.1: the three bits are read/write. Prefetch and the
+    /// cache change only timing, which the model does not count.
     #[test]
     fn prefetch_and_cache_bits_are_kept() {
         let mut b = bench();
@@ -240,6 +248,12 @@ mod tests {
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0D00));
     }
 
+    /// Reserved latencies, a cache reset while the cache is on, reserved bits and
+    /// the registers without a model are refused.
+    ///
+    /// RM0490 rev 6 section 4.7.1: LATENCY values other than 000 and 001 are
+    /// reserved, and ICRST "can be written only when the instruction cache is
+    /// disabled".
     #[test]
     fn unmodelled_writes_are_refused() {
         let mut b = bench();

@@ -109,12 +109,12 @@ fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
 /// Where the description and the SVD differ, and why the description is
 /// right.
 const DIFFERENCES: &[&str] = &[
-    // RM0490 table 7: 1 KB.
+    // RM0490 rev 6 table 7: 1 KB.
     "DMAMUX: size Some(400), SVD Some(800)",
-    // RM0490 table 56: PVM is the VDDIO2 monitor, and the C031 has no VDDIO2,
-    // DS13867 figure 1.
+    // RM0490 rev 6 table 56: PVM is the VDDIO2 monitor, and the C031 has no VDDIO2,
+    // DS13867 rev 4 figure 1.
     "EXTI: interrupts [5, 6, 7], SVD [1, 5, 6, 7]",
-    // RM0490 sections 4.7.7 to 4.7.13: the bits loaded from the option bytes.
+    // RM0490 rev 6 sections 4.7.7 to 4.7.13: the bits loaded from the option bytes.
     "FLASH.PCROP1ASR: reset 0x00000000/0xFFFFFE00, SVD 0x00000000/0xFFFFFF00",
     "FLASH.PCROP1AER: reset 0x00000000/0x7FFFFE00, SVD 0x00000000/0x7FFFFF00",
     "FLASH.WRP1AR: reset 0x00000000/0xFF80FF80, SVD 0x00000000/0xFFC0FFC0",
@@ -122,7 +122,7 @@ const DIFFERENCES: &[&str] = &[
     "FLASH.PCROP1BSR: reset 0x00000000/0xFFFFFE00, SVD 0x00000000/0xFFFFFF00",
     "FLASH.PCROP1BER: reset 0x00000000/0xFFFFFE00, SVD 0x00000000/0xFFFFFF00",
     "FLASH.SECR: reset 0x00000000/0xFFFEFF80, SVD 0x00000000/0xFFFEFF00",
-    // RM0490 sections 8.5.1, 8.5.3 and 8.5.4: the SVD gives every port the
+    // RM0490 rev 6 sections 8.5.1, 8.5.3 and 8.5.4: the SVD gives every port the
     // reset values of port A.
     "GPIOB.MODER: reset 0xFFFFFFFF/0xFFFFFFFF, SVD 0xEBFFFFFF/0xFFFFFFFF",
     "GPIOB.OSPEEDR: reset 0x00000000/0xFFFFFFFF, SVD 0x0C000000/0xFFFFFFFF",
@@ -136,13 +136,13 @@ const DIFFERENCES: &[&str] = &[
     "GPIOF.MODER: reset 0xFFFFFFFF/0xFFFFFFFF, SVD 0xEBFFFFFF/0xFFFFFFFF",
     "GPIOF.OSPEEDR: reset 0x00000000/0xFFFFFFFF, SVD 0x0C000000/0xFFFFFFFF",
     "GPIOF.PUPDR: reset 0x00000000/0xFFFFFFFF, SVD 0x24000000/0xFFFFFFFF",
-    // RM0490 section 6.4.1: "Power-on reset value: 0x0000 1540".
+    // RM0490 rev 6 section 6.4.1: "Power-on reset value: 0x0000 1540".
     "RCC.CR: reset 0x00001540/0xFFFFFFFF, SVD 0x00000500/0xFFFFFFFF",
-    // RM0490 sections 6.4.16 to 6.4.18.
+    // RM0490 rev 6 sections 6.4.16 to 6.4.18.
     "RCC.IOPSMENR: reset 0x0000002F/0xFFFFFFFF, SVD 0x0000003F/0xFFFFFFFF",
     "RCC.AHBSMENR: reset 0x00001301/0xFFFFFFFF, SVD 0x00051303/0xFFFFFFFF",
     "RCC.APBSMENR1: reset 0x186F7C03/0xFFFFFFFF, SVD 0x18EF7F36/0xFFFFFFFF",
-    // Not settled: RM0490 section 26.8.9 gives 0x0X80_00C0 with the FIFO on,
+    // Not settled: RM0490 rev 6 section 26.8.9 gives 0x0X80_00C0 with the FIFO on,
     // and 26.8.10 0x0000_00C0 with it off. The description leaves the bits
     // on which they differ undefined, unchecked.
     "USART1.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x008000C0/0xF0FFFFFF",
@@ -169,9 +169,9 @@ fn what_is_unchecked_is_known() {
         [
             // No document at hand gives the core's revision or VTOR.
             "core",
-            // RM0490 sections 26.8.9 and 26.8.10 give two reset values.
+            // RM0490 rev 6 sections 26.8.9 and 26.8.10 give two reset values.
             "register USART1.ISR",
-            // RM0490 table 125 gives full USARTs a prescaler, but section
+            // RM0490 rev 6 table 125 gives full USARTs a prescaler, but section
             // 26.8.14 does not say whether basic ones have the register.
             "register USART1.PRESC",
             "register USART2.ISR",

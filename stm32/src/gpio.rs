@@ -1,5 +1,5 @@
-//! General-purpose I/O ports, as on the STM32C0, G0 and others: RM0490,
-//! section "General-purpose I/Os (GPIO)".
+//! General-purpose I/O ports, as on the STM32C0, G0 and others: RM0490 rev 6
+//! section 8.
 //!
 //! Each pin has a net and a driver. Output mode drives it push-pull or
 //! open-drain; input mode leaves only the pull resistor; analog mode
@@ -597,7 +597,11 @@ mod tests {
         }
     }
 
-    /// RM0490, GPIO registers: reset values of port A and the others.
+    /// Port A and the other ports start with their own reset values.
+    ///
+    /// RM0490 rev 6 sections 8.5.1, 8.5.3 and 8.5.4: MODER resets to 0xEBFF FFFF on
+    /// port A and 0xFFFF FFFF on the others, OSPEEDR to 0x0C00 0000 and PUPDR to
+    /// 0x2400 0000 on port A and 0 on the others.
     #[test]
     fn ports_start_with_their_reset_values() {
         let mut a = bench('A');
@@ -614,8 +618,11 @@ mod tests {
         assert_eq!((b.word(reg::MODER), b.word(reg::PUPDR)), (0xFFFF_FFFF, 0));
     }
 
-    /// BSRR: the low half sets ODR bits, the high half resets them, and set
-    /// wins when both are written for a pin. BRR resets.
+    /// BSRR sets ODR bits with its low half and resets them with its high half,
+    /// and set wins when a pin has both. BRR resets.
+    ///
+    /// RM0490 rev 6 section 8.3.5: "If there is an attempt to both set and reset a
+    /// bit in GPIOx_BSRR, the set action takes priority." Section 8.5.11 has BRR.
     #[test]
     fn bsrr_and_brr_change_single_outputs() {
         let mut b = bench('B');
@@ -631,9 +638,11 @@ mod tests {
         assert_eq!(b.word(reg::BSRR), 0, "BSRR reads as zero");
     }
 
-    /// GPIO registers take byte and halfword accesses: a byte write changes
-    /// only its byte, and a halfword write to the upper half of BSRR only
-    /// resets.
+    /// A byte write changes only its byte, and a halfword write to the upper half
+    /// of BSRR only resets.
+    ///
+    /// RM0490 rev 6 section 8.5: "The peripheral registers can be written in word,
+    /// half word or byte mode."
     #[test]
     fn byte_and_halfword_accesses_touch_only_their_bytes() {
         let mut b = bench('B');
@@ -647,6 +656,9 @@ mod tests {
     }
 
     /// Open-drain outputs drive low or let go, leaving the pull.
+    ///
+    /// RM0490 rev 6 section 8.3.10: in open drain mode a 1 "leaves the port in
+    /// Hi-Z (the P-MOS is never activated)", and the pulls follow PUPDR.
     #[test]
     fn open_drain_outputs_only_pull_low() {
         let mut b = bench('B');
@@ -660,8 +672,11 @@ mod tests {
         assert_eq!(b.level(2), Level::Floating);
     }
 
-    /// IDR reads the pins in every mode but analog, where the input is
-    /// disconnected and reads as 0.
+    /// IDR reads the pins in every mode but analog, where it reads 0.
+    ///
+    /// RM0490 rev 6 sections 8.3.9 to 8.3.11: a read of the input data register
+    /// gets the I/O state. Section 8.3.12: in analog mode "Read access to the input
+    /// data register gets the value “0”".
     #[test]
     fn idr_reads_the_pins_except_in_analog_mode() {
         let mut b = bench('B');
@@ -709,9 +724,12 @@ mod tests {
         assert_eq!(read_idr(&mut b), [Effect::Finding(finding)]);
     }
 
-    /// An output signal drives a pin in alternate-function mode, push-pull
-    /// or open-drain, and the pull takes over while the signal is
-    /// undriven. Another function leaves only the pull.
+    /// An output signal drives its pin in alternate-function mode, push-pull or
+    /// open-drain, and the pull takes over while it is undriven or another function
+    /// is selected.
+    ///
+    /// RM0490 rev 6 section 8.3.11: the output buffer "is driven by the signals
+    /// coming from the peripheral", and the pulls follow PUPDR.
     #[test]
     fn an_alternate_function_output_drives_its_pin() {
         let mut b = bench('B');
@@ -739,9 +757,11 @@ mod tests {
         assert_eq!(b.driven(1), Drive::PullUp, "another function: only the pull");
     }
 
-    /// An input signal follows its pin while the pin is in
-    /// alternate-function mode with that function, and is undriven
-    /// otherwise.
+    /// An input signal follows its pin while the pin is in alternate-function mode
+    /// with that function, and is undriven otherwise.
+    ///
+    /// RM0490 rev 6 section 8.3.2: the multiplexer selects "one of up to 16
+    /// alternate functions at a time".
     #[test]
     fn an_alternate_function_input_follows_its_pin() {
         let mut b = bench('B');
@@ -820,6 +840,10 @@ mod tests {
         assert_eq!(b.routes, 2);
     }
 
+    /// A port whose clock is off in RCC_IOPENR refuses accesses.
+    ///
+    /// RM0490 rev 6 section 6.4.12 gates each port's clock. What a port does
+    /// without it is not documented, so the model refuses.
     #[test]
     fn a_port_without_its_clock_refuses_accesses() {
         let mut b = bench('B');

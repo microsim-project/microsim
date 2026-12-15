@@ -171,7 +171,7 @@ fn frame(start: u64, byte: u8, bit: u64) -> Vec<(u64, Level)> {
 
 // ---- transmitter ----
 
-/// RM0490 section 26.5.5: setting TE sends an idle frame first. A byte
+/// RM0490 rev 6 section 26.5.5: setting TE sends an idle frame first. A byte
 /// written meanwhile waits in TDR, with TXE clear, and goes out after it.
 #[test]
 fn enabling_the_transmitter_sends_an_idle_frame_first() {
@@ -198,7 +198,10 @@ fn enabling_the_transmitter_sends_an_idle_frame_first() {
     assert_eq!(b.tx_history(), expected);
 }
 
-/// The idle frame is not a frame containing data: it leaves TC alone.
+/// The idle frame leaves TC alone, as it carries no data.
+///
+/// RM0490 rev 6 section 26.8.10: TC "is set by hardware when the transmission
+/// of a frame containing data is complete and when TXE is set".
 #[test]
 fn the_idle_frame_does_not_set_tc() {
     let mut b = bench();
@@ -207,9 +210,12 @@ fn the_idle_frame_does_not_set_tc() {
     assert_eq!(b.isr() & (TXE | TC), TXE);
 }
 
-/// A byte written while nothing is being sent goes straight into the shift
-/// register: it starts at the write and TXE stays set. The next one waits
-/// for the end of the frame.
+/// A byte written while nothing is being sent goes straight to the shift
+/// register, so it starts at the write and TXE stays set.
+///
+/// The next one waits for the end of the frame. RM0490 rev 6 section 26.8.10:
+/// TXE "is set by hardware when the content of the USART_TDR register has been
+/// transferred into the shift register".
 #[test]
 fn a_byte_written_while_idle_starts_at_once() {
     let mut b = bench();
@@ -229,6 +235,10 @@ fn a_byte_written_while_idle_starts_at_once() {
     assert_eq!(b.tx_history(), expected);
 }
 
+/// With two stop bits, a frame of eight data bits is eleven bits long.
+///
+/// RM0490 rev 6 section 26.5.5 and figure 254: a start bit, the data bits, then
+/// the stop bits set in USART_CR2 bits 13 and 12.
 #[test]
 fn two_stop_bits_make_frames_eleven_bits_long() {
     let mut b = bench();
@@ -241,8 +251,11 @@ fn two_stop_bits_make_frames_eleven_bits_long() {
     assert_eq!(b.tx_history(), expected);
 }
 
-/// TXE and TC request the interrupt from the edge after they are set,
-/// while their enables are set.
+/// TXE and TC request the interrupt from the edge after they are set, while
+/// their enables are set.
+///
+/// RM0490 rev 6 section 26.8.10: TXE interrupts "if the TXEIE bit = 1", TC "if
+/// TCIE = 1", and writing TCCF in USART_ICR clears TC.
 #[test]
 fn txe_and_tc_request_the_interrupt() {
     let mut b = bench();
@@ -261,8 +274,11 @@ fn txe_and_tc_request_the_interrupt() {
     assert_eq!(b.isr() & TC, 0);
 }
 
-/// Disabling the transmitter hands PA2 back to the port: in AF mode, with
-/// no pull, it floats. TC is set at once.
+/// Disabling the transmitter hands PA2 back to the port, where in AF mode with
+/// no pull it floats, and sets TC at once.
+///
+/// RM0490 rev 6 section 26.8.10: "If TE bit is reset and no transmission is on
+/// going, the TC bit is set immediately."
 #[test]
 fn disabling_the_transmitter_releases_the_pin() {
     let mut b = bench();
@@ -275,6 +291,10 @@ fn disabling_the_transmitter_releases_the_pin() {
     assert_eq!(b.tx_history().last(), Some(&(500, Level::Floating)));
 }
 
+/// Clearing TE while a frame or the idle frame is being sent is refused.
+///
+/// RM0490 rev 6 section 26.5.5: "The TE bit should not be reset during data
+/// transmission", as it corrupts the data on the TX pin.
 #[test]
 fn the_transmitter_cannot_be_disabled_while_it_sends() {
     let mut b = bench();
@@ -289,8 +309,11 @@ fn the_transmitter_cannot_be_disabled_while_it_sends() {
 // ---- receiver ----
 
 /// A frame is read from samples 8, 9 and 10 of each bit, counted from the
-/// first low sample, and delivered at sample 10 of the stop bit:
-/// 1001 + 9 * 16 + 9.
+/// first low sample, and delivered at sample 10 of the stop bit.
+///
+/// That is at 1001 + 9 * 16 + 9. RM0490 rev 6 section 26.5.6: "sampling for 1
+/// stop bit is done on the 8th, 9th and 10th samples", and figure 258 puts the
+/// data samples in the same places.
 #[test]
 fn a_frame_is_received_and_delivered_at_its_stop_bit() {
     let mut b = bench();
@@ -312,7 +335,7 @@ fn a_frame_is_received_and_delivered_at_its_stop_bit() {
 }
 
 /// A sender that lets go of the line in the middle of a frame leaves it
-/// floating: the receiver samples noise on hardware, so it is a finding.
+/// floating, which is a finding as the receiver samples noise on hardware.
 #[test]
 fn a_line_released_mid_frame_is_a_finding() {
     let mut b = bench();
@@ -328,8 +351,11 @@ fn a_line_released_mid_frame_is_a_finding() {
     assert_eq!((kind, net.as_deref(), by), expected);
 }
 
-/// RM0490 section 26.5.6: with two stop bits, "the RXNE flag is set at
-/// the end of the first stop bit": 1001 + 10 * 16.
+/// With two stop bits, a frame is delivered at the end of the first stop bit,
+/// at 1001 + 10 * 16.
+///
+/// RM0490 rev 6 section 26.5.6: with two stop bits, RXNE "is set at the end
+/// of the first stop bit".
 #[test]
 fn with_two_stop_bits_a_frame_is_delivered_at_the_end_of_the_first() {
     let mut b = bench();
@@ -343,8 +369,12 @@ fn with_two_stop_bits_a_frame_is_delivered_at_the_end_of_the_first() {
     assert_eq!(b.read(reg::RDR), 0x96);
 }
 
-/// A byte that arrives while RXNE is still set is lost, and sets ORE; RDR
-/// keeps the earlier one. ORE requests the interrupt with RXNEIE.
+/// A byte that arrives while RXNE is still set is lost and sets ORE, and RDR
+/// keeps the earlier one.
+///
+/// ORE requests the interrupt with RXNEIE. RM0490 rev 6 section 26.5.6: "the RDR
+/// content is not lost", and "an interrupt is generated if either the RXNEIE or
+/// the EIE bit is set".
 #[test]
 fn a_byte_arriving_before_the_last_is_read_overruns() {
     let mut b = bench();
@@ -363,8 +393,13 @@ fn a_byte_arriving_before_the_last_is_read_overruns() {
     assert!(!b.requested(1155 + 10 * BIT));
 }
 
-/// A stop bit that votes low is a framing error. FE requests the
-/// interrupt with EIE, and RXFRQ throws the byte away.
+/// A stop bit that votes low is a framing error, which requests the interrupt
+/// with EIE.
+///
+/// RXFRQ throws the byte away. Not settled: RM0490 rev 6 section 26.8.4 has EIE
+/// enable an interrupt when FE = 1, but section 26.5.6 says "no interrupt is
+/// generated in case of single byte communication". The model follows the
+/// register's description.
 #[test]
 fn a_missing_stop_bit_is_a_framing_error() {
     let mut b = bench();
@@ -384,8 +419,12 @@ fn a_missing_stop_bit_is_a_framing_error() {
     assert_eq!(b.isr() & (RXNE | FE), RXNE);
 }
 
-/// A low pulse too short to be a start bit is ignored (fewer than two of
-/// samples 3, 5 and 7 are low), and the receiver looks for the next one.
+/// A low pulse too short to be a start bit is ignored, and the receiver looks
+/// for the next one.
+///
+/// Fewer than two of samples 3, 5 and 7 are low. RM0490 rev 6 section 26.5.6:
+/// "If the sequence is not complete, the start bit detection aborts and the
+/// receiver returns to the idle state".
 #[test]
 fn a_glitch_is_not_a_start_bit() {
     let mut b = bench();
@@ -399,12 +438,13 @@ fn a_glitch_is_not_a_start_bit() {
     assert_eq!(b.read(reg::RDR), 0x42);
 }
 
-/// The start bit is checked twice (RM0490 figure 256): at least two of
-/// samples 3, 5 and 7 low, and two of 8, 9 and 10. Here 3, 5 and 7 see the
-/// line high again, so it is not a start bit, even though 8, 9 and 10 see
-/// it low; the fall at 1007 happened during the check, so it does not
-/// start one either. With only sample 5 high, the start bit is good and
-/// NE is set.
+/// The start bit is checked twice, on samples 3, 5 and 7 and on 8, 9 and 10.
+///
+/// Here 3, 5 and 7 see the line high again, so it is not a start bit, even
+/// though 8, 9 and 10 see it low. The fall at 1007 happened during the check,
+/// so it does not start one either. With only sample 5 high, the start bit is
+/// good and NE is set. RM0490 rev 6 section 26.5.6 and figure 256: the start
+/// bit "is validated but the NE noise flag is set" when two of three are low.
 #[test]
 fn the_start_bit_is_checked_twice() {
     let mut b = bench();
@@ -423,8 +463,11 @@ fn the_start_bit_is_checked_twice() {
     assert_eq!(b.read(reg::RDR), 0x3C);
 }
 
-/// One of a bit's three samples out of step: the majority wins, and NE is
-/// set with RXNE.
+/// One of a bit's three samples out of step loses the vote, and NE is set with
+/// RXNE.
+///
+/// RM0490 rev 6 table 128 gives the vote, and section 26.5.6 says "The NE bit is
+/// set at the rising edge of the RXNE bit".
 #[test]
 fn a_disagreeing_sample_is_noise() {
     let mut b = bench();
@@ -441,8 +484,12 @@ fn a_disagreeing_sample_is_noise() {
     assert_eq!(b.isr() & NE, 0);
 }
 
-/// The sample points move by a fraction of a cycle each: with BRR = 104,
-/// a sample is 6.5 cycles. A sender 2 % slow is still read correctly.
+/// The sample points move by a fraction of a cycle each, so a sender 2 % slow
+/// is still read correctly.
+///
+/// With BRR = 104, a sample is 6.5 cycles. RM0490 rev 6 table 130 tolerates
+/// 3.33 % with BRR[3:0] other than 0000, oversampling by 16, M = 00 and ONEBIT =
+/// 0.
 #[test]
 fn a_fractional_sample_period_tolerates_a_slow_sender() {
     let mut b = bench();
@@ -453,8 +500,10 @@ fn a_fractional_sample_period_tolerates_a_slow_sender() {
     assert_eq!(b.read(reg::RDR), 0xC5);
 }
 
-/// Clearing RE in the middle of a frame drops it. (0x00 has no falling
-/// edge after its start bit for the receiver to take as a new one.)
+/// Clearing RE in the middle of a frame drops it.
+///
+/// 0x00 has no falling edge after its start bit for the receiver to take as a
+/// new one.
 #[test]
 fn disabling_the_receiver_drops_the_frame_in_progress() {
     let mut b = bench();
@@ -467,6 +516,9 @@ fn disabling_the_receiver_drops_the_frame_in_progress() {
 }
 
 /// Clearing UE resets the flags to their reset values.
+///
+/// RM0490 rev 6 section 26.8.2: when UE is cleared "all the USART_ISR status
+/// flags are reset".
 #[test]
 fn clearing_ue_resets_the_flags() {
     let mut b = bench();
@@ -480,8 +532,11 @@ fn clearing_ue_resets_the_flags() {
 
 // ---- the full feature set ----
 
-/// USART1 has the prescaler and REACK. PRESC = 1 divides by 2: 32 cycles
-/// per bit at BRR = 16.
+/// USART1 has the prescaler and REACK, and PRESC = 1 divides by 2.
+///
+/// That makes 32 cycles per bit at BRR = 16. RM0490 rev 6 table 124: USART1 has
+/// the full feature set and USART2 the basic one. Table 125 gives the full one
+/// the prescaler and section 26.8.14 the division factors.
 #[test]
 fn usart1_has_a_prescaler_and_reack() {
     let mut b = bench();
@@ -507,6 +562,10 @@ fn usart1_has_a_prescaler_and_reack() {
 
 // ---- what is refused ----
 
+/// Settings without a model and misuse of the registers are refused.
+///
+/// RM0490 rev 6 section 26.5.7: "USARTDIV must be greater than or equal to 16".
+/// Table 125: USART2, with the basic feature set, has no prescaler.
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
@@ -520,7 +579,7 @@ fn unmodelled_settings_and_misuse_are_faults() {
     refuses(reg::CR1, 1 << 12, "USART word lengths other than 8 bits (M)");
     refuses(reg::CR1, 1 << 4, "USART idle-line detection (IDLEIE)");
     // BRR is 0, below 16.
-    refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 section 26.5.7)");
+    refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)");
     // DMA.
     refuses(reg::CR3, 1 << 7, "this USART_CR3 setting (only EIE is modelled)");
     refuses(reg::CR2, 0b01 << 12, "USART 0.5 or 1.5 stop bits (smartcard mode)");
@@ -551,9 +610,12 @@ fn unmodelled_settings_and_misuse_are_faults() {
 const RCC_CR: u32 = 0x4002_1000;
 const RCC_CFGR: u32 = 0x4002_1008;
 
-/// The kernel clock is PCLK. With the APB prescaler at 2, a PCLK cycle is
-/// two HCLK cycles, so BRR = 16 makes bits of 32 cycles, and samples are
-/// two cycles apart.
+/// The kernel clock is PCLK, so with the APB prescaler at 2 a bit lasts twice
+/// as many HCLK cycles.
+///
+/// BRR = 16 makes bits of 32 cycles, and samples are two cycles apart. RM0490
+/// rev 6 section 6.2: peripherals on the APB are clocked with PCLK, and USART2
+/// is not among the exceptions.
 #[test]
 fn with_pclk_at_half_hclk_a_bit_lasts_twice_as_many_cycles() {
     let mut b = bench();
@@ -581,6 +643,9 @@ fn with_pclk_at_half_hclk_a_bit_lasts_twice_as_many_cycles() {
 }
 
 /// With two stop bits, RXNE comes at the end of the first: 1001 + 10 * 32.
+///
+/// RM0490 rev 6 section 26.5.6: with two stop bits, RXNE "is set at the end
+/// of the first stop bit".
 #[test]
 fn with_pclk_at_half_hclk_two_stop_bits_end_twice_as_late() {
     let mut b = bench();
@@ -594,9 +659,10 @@ fn with_pclk_at_half_hclk_two_stop_bits_end_twice_as_late() {
     assert_eq!(b.isr() & (RXNE | FE), RXNE);
 }
 
-/// Samples fall on PCLK edges: with BRR = 24, sample 10 of the start bit
-/// is 9 × 24 / 16 = 13.5, so 13 PCLK cycles after sample 1, which is 26
-/// HCLK cycles, not 27.
+/// Samples fall on PCLK edges, and a fractional one is rounded down.
+///
+/// With BRR = 24, sample 10 of the start bit is 9 × 24 / 16 = 13.5, so 13 PCLK
+/// cycles after sample 1, which is 26 HCLK cycles, not 27.
 #[test]
 fn samples_are_rounded_down_to_pclk_edges() {
     let mut b = bench();
@@ -609,8 +675,9 @@ fn samples_are_rounded_down_to_pclk_edges() {
     assert_eq!(b.isr() & BUSY, BUSY);
 }
 
-/// The model works out bit lengths from the APB prescaler, so it may not
-/// change under an enabled USART, of either kind.
+/// The APB prescaler may not change under an enabled USART, of either kind.
+///
+/// The model works out bit lengths from the prescaler.
 #[test]
 fn the_apb_prescaler_stays_while_a_usart_is_enabled() {
     let mut b = bench();
@@ -630,9 +697,11 @@ fn the_apb_prescaler_stays_while_a_usart_is_enabled() {
     assert_eq!(ppre(&mut b, 0b100), Ok(()));
 }
 
-/// When HCLK slows down in the middle of a frame, PCLK slows with it: the
-/// frame keeps its length in cycles, and its bits after the switch take
-/// longer.
+/// When HCLK slows down in the middle of a frame, PCLK slows with it, and the
+/// bits after the switch take longer.
+///
+/// The frame keeps its length in cycles. RM0490 rev 6 section 6.4.3: PCLK is
+/// HCLK divided by the APB prescaler.
 #[test]
 fn a_clock_switch_mid_frame_stretches_the_bits() {
     let mut b = bench();

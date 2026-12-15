@@ -45,11 +45,19 @@ fn check(name: &str) {
     );
 }
 
+/// SysTick counting the processor clock toggles PA5 every 100 ms.
+///
+/// DDI 0419E section B3.3.3: CLKSOURCE = 1 selects the processor clock, which
+/// RM0490 rev 6 section 6.2 gives as HCLK.
 #[test]
 fn systick_on_the_core_clock_blinks_every_100_ms() {
     check("blink.elf");
 }
 
+/// SysTick counting the reference clock toggles PA5 every 100 ms too.
+///
+/// DDI 0419E section B3.3.3: CLKSOURCE = 0 selects the external reference
+/// clock, which RM0490 rev 6 section 6.2 gives as HCLK divided by 8.
 #[test]
 fn systick_on_the_reference_clock_blinks_every_100_ms() {
     check("blink-reference.elf");
