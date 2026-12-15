@@ -2,11 +2,11 @@
 //! block with the voltage regulator: RP2040 datasheet sections 2.10.6 and
 //! 2.12.
 //!
-//! The chip starts as from power-on, so CHIP_RESET says that the last
-//! reset was a power-on reset. Nothing here can reset the chip another
-//! way. The voltage regulator and the brown-out detector have no model.
+//! CHIP_RESET says what reset the chip last: the supply, as the chip
+//! starts from power-on, or the RUN pin. The voltage regulator and the
+//! brown-out detector have no model.
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::bus::{Block, Modelled, Refused};
 
@@ -16,17 +16,32 @@ const CHIP_RESET: u32 = 0x008;
 /// blocks" (table 192).
 const HAD_POR: u32 = 1 << 8;
 
+/// HAD_RUN: "Last reset was from the RUN pin" (table 192).
+const HAD_RUN: u32 = 1 << 16;
+
 /// The register the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] =
     &[Modelled { name: "CHIP_RESET", offset: CHIP_RESET, reset: Some(HAD_POR) }];
 
-#[derive(Default)]
-pub(crate) struct ChipReset;
+pub(crate) struct ChipReset {
+    /// What reset the chip last.
+    last: Reset,
+}
+
+impl Default for ChipReset {
+    /// As after power-on.
+    fn default() -> Self {
+        ChipReset { last: Reset::PowerOn }
+    }
+}
 
 impl Block for ChipReset {
     fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
         match offset {
-            CHIP_RESET => Ok(HAD_POR),
+            CHIP_RESET => Ok(match self.last {
+                Reset::PowerOn => HAD_POR,
+                Reset::External => HAD_RUN,
+            }),
             _ => Err(Refused::NoModel),
         }
     }
@@ -41,12 +56,17 @@ impl Block for ChipReset {
         }
     }
 
+    /// RESETS has no reset for the block.
     fn reset(&mut self) {}
+
+    fn chip_reset(&mut self, cause: Reset) {
+        self.last = cause;
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use microsim_core::peripheral::Size;
+    use microsim_core::peripheral::{Reset, Size};
 
     use crate::rp2040;
 
@@ -60,6 +80,18 @@ mod tests {
     #[test]
     fn the_last_reset_was_a_power_on_reset() {
         let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.12.7: "a one in the
+    /// HAD_RUN field indicates the chip was last reset by the RUN pin".
+    /// Table 192: HAD_RUN is bit 16.
+    #[test]
+    fn after_a_reset_by_the_run_pin_the_last_reset_was_from_the_run_pin() {
+        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        assert_eq!(chip.reset(Reset::External), Ok(()));
+        assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 16));
+        assert_eq!(chip.reset(Reset::PowerOn), Ok(()));
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
     }
 

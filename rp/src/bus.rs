@@ -3,7 +3,7 @@
 use microsim_chipdesc::Peripheral as Described;
 use microsim_core::Fault;
 use microsim_core::chip::BuildError;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::{BLOCK, Shared};
 
@@ -117,8 +117,15 @@ pub(crate) trait Block: Send + 'static {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused>;
 
     /// Return to the state after reset. RESETS holds the peripheral in
-    /// reset, or the chip starts.
+    /// reset, or the chip is reset.
     fn reset(&mut self);
+
+    /// Return to the state after a reset of the chip, as after `cause`.
+    /// Only for a block that records the cause.
+    fn chip_reset(&mut self, cause: Reset) {
+        let _ = cause;
+        self.reset();
+    }
 
     /// Whether the registers can be read while RESETS holds the peripheral
     /// in reset. They then read as after reset. Only for a peripheral that
@@ -239,6 +246,11 @@ impl<B: Block> Peripheral for Bus<B> {
             self.block.poll(cx)
         }
     }
+
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        self.block.chip_reset(cause);
+        Ok(())
+    }
 }
 
 /// A peripheral without a model: touching it stops the run, naming the
@@ -257,6 +269,11 @@ impl MemoryMapped for Unmodelled {
 
 impl Peripheral for Unmodelled {
     fn poll(&mut self, _: &mut BusCx) {}
+
+    /// It has no state to reset.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

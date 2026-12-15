@@ -19,6 +19,7 @@ mod watchdog;
 const BLOCK: u32 = 0x1000;
 
 /// What the RP2040's peripherals share, owned by the chip.
+#[derive(Clone)]
 struct Shared {
     /// The peripherals that RESETS holds in reset, by their bits in its
     /// RESET register.

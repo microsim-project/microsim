@@ -99,7 +99,7 @@ impl Block for Resets {
 #[cfg(test)]
 mod tests {
     use microsim_core::Fault;
-    use microsim_core::peripheral::Size;
+    use microsim_core::peripheral::{Reset, Size};
 
     use super::*;
     use crate::rp2040;
@@ -131,6 +131,22 @@ mod tests {
         assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(1 << 8 | 1 << 6));
         chip.write(RESET + 0x2000, Size::Word, 1 << 6).unwrap();
         assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(1 << 8));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.12.5: "The chip can
+    /// also be reset by taking its RUN pin low". Tables 203 and 346: RESET
+    /// resets to hold every peripheral, and a pad's control to 0x56.
+    #[test]
+    fn a_reset_of_the_chip_holds_every_peripheral_in_reset_again() {
+        const GPIO0: u32 = 0x4001_C004;
+        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        crate::tests::release(&mut chip, "PADS_BANK0");
+        chip.write(GPIO0, Size::Word, 0x16).unwrap();
+        assert_eq!(chip.reset(Reset::External), Ok(()));
+        assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF));
+        assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(0));
+        crate::tests::release(&mut chip, "PADS_BANK0");
+        assert_eq!(chip.read(GPIO0, Size::Word), Ok(0x56));
     }
 
     /// Table 203: bits 31 to 25 of RESET are reserved.
