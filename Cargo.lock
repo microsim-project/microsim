@@ -75,7 +75,9 @@ version = "0.1.0"
 name = "microsim-logic"
 version = "0.1.0"
 dependencies = [
+ "microsim-avr",
  "microsim-core",
+ "microsim-loader",
 ]
 
 [[package]]
