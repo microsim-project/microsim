@@ -10,6 +10,7 @@ use microsim_core::Fault;
 use microsim_loader::{EM_RISCV, parse_elf};
 
 use crate::bare::{Machine, RAM_BASE, Stop};
+use crate::compressed::expand;
 use crate::{Answer, Bus, Config, Cpu, Cycles, Progress, Size};
 
 const RA: usize = 1;
@@ -25,8 +26,22 @@ const A5: usize = 15;
 const A6: usize = 16;
 const A7: usize = 17;
 
-/// `j .`, which ends every test program.
+/// `j .`, which ends every test program: 32 bits for RV32I.
 const HALT: u32 = 0x0000_006F;
+
+/// `j .` as gas compresses it, `c.j .`.
+const HALT_COMPRESSED: u16 = 0xA001;
+
+/// The most instructions a test program runs.
+const MAX_STEPS: usize = 10_000;
+
+/// Whether the instruction at the machine's PC is the `j .` that ends the
+/// program.
+fn halted(machine: &Machine) -> bool {
+    let pc = machine.cpu.pc;
+    machine.mem.peek(pc, Size::Word) == Some(HALT)
+        || machine.mem.peek(pc, Size::Half) == Some(u32::from(HALT_COMPRESSED))
+}
 
 /// A machine with the program in flash, reset and ready.
 fn machine(elf: &[u8]) -> Machine {
@@ -40,7 +55,7 @@ fn machine(elf: &[u8]) -> Machine {
 /// The machine after it ran the program to its end.
 fn run(elf: &[u8]) -> Machine {
     let mut machine = machine(elf);
-    assert_eq!(machine.run(10_000).unwrap(), Stop::Halted);
+    assert_eq!(machine.run(MAX_STEPS as u64).unwrap(), Stop::Halted);
     machine
 }
 
@@ -49,7 +64,8 @@ fn run(elf: &[u8]) -> Machine {
 fn trace(elf: &[u8]) -> Vec<(u32, Cycles)> {
     let mut machine = machine(elf);
     let mut trace = Vec::new();
-    while machine.mem.peek(machine.cpu.pc, Size::Word) != Some(HALT) {
+    while !halted(&machine) {
+        assert!(trace.len() < MAX_STEPS, "the program did not reach its end");
         let at = machine.cpu.pc;
         trace.push((at, machine.step().unwrap()));
     }
@@ -64,7 +80,7 @@ fn cycles(elf: &[u8]) -> Vec<Cycles> {
 /// The fault the program stops with.
 fn fault(elf: &[u8]) -> Fault {
     let mut machine = machine(elf);
-    for _ in 0..10_000 {
+    for _ in 0..MAX_STEPS {
         if let Err(fault) = machine.step() {
             return fault;
         }
@@ -504,6 +520,256 @@ fn division_by_zero_and_overflow_give_fixed_results() {
     assert_eq!(machine.cpu.x(A6), 0);
 }
 
+// ---- compressed instructions ----
+
+/// Each 16-bit instruction stands for the 32-bit one that the manual
+/// expands it into.
+///
+/// The program has the compressed instructions first and then, uncompressed,
+/// what each expands into. RISC-V unprivileged ISA 20191213, sections 16.3
+/// to 16.5, and the encodings of tables 16.5 to 16.7.
+#[test]
+fn compressed_instructions_expand_into_base_instructions() {
+    let elf = riscv_asm!(
+        "
+        c.addi4spn s0, sp, 1020
+        c.lw a0, 124(a5)
+        c.sw a1, 64(s1)
+        c.nop
+        c.addi a0, -32
+        c.jal .+2046
+        c.li a1, 31
+        c.addi16sp sp, -512
+        c.lui a2, 0xfffff
+        c.srli s0, 31
+        c.srai s1, 1
+        c.andi a3, -1
+        c.sub a4, a5
+        c.xor s0, s1
+        c.or a2, a3
+        c.and a4, s0
+        c.j .-2048
+        c.beqz a0, .-256
+        c.bnez s1, .+254
+        c.slli t0, 31
+        c.lwsp ra, 252(sp)
+        c.jr t1
+        c.mv a0, t2
+        c.ebreak
+        c.jalr a1
+        c.add s0, t3
+        c.swsp t4, 252(sp)
+
+        .option norvc
+        addi s0, sp, 1020
+        lw a0, 124(a5)
+        sw a1, 64(s1)
+        addi zero, zero, 0
+        addi a0, a0, -32
+        jal ra, .+2046
+        addi a1, zero, 31
+        addi sp, sp, -512
+        lui a2, 0xfffff
+        srli s0, s0, 31
+        srai s1, s1, 1
+        andi a3, a3, -1
+        sub a4, a4, a5
+        xor s0, s0, s1
+        or a2, a2, a3
+        and a4, a4, s0
+        jal zero, .-2048
+        beq a0, zero, .-256
+        bne s1, zero, .+254
+        slli t0, t0, 31
+        lw ra, 252(sp)
+        jalr zero, 0(t1)
+        add a0, zero, t2
+        ebreak
+        jalr ra, 0(a1)
+        add s0, s0, t3
+        sw t4, 252(sp)
+        "
+    );
+    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let code = &segments[0].data;
+    let count = code.len() / 6;
+    let (short, long) = code.split_at(2 * count);
+    for (c, word) in short.chunks(2).zip(long.chunks(4)) {
+        let c = u16::from_le_bytes([c[0], c[1]]);
+        let word = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        assert_eq!(expand(c), Ok(word), "{c:#06x} expands into {word:#010x}");
+    }
+}
+
+/// Reserved encodings, those of the F and D extensions, and the all-zero
+/// halfword are no instructions.
+///
+/// RISC-V unprivileged ISA 20191213, tables 16.5 to 16.7, and RP2350
+/// datasheet f6dffdf503a8, table 387, which has no F or D.
+#[test]
+fn reserved_compressed_encodings_are_no_instructions() {
+    let cases: [(&[u8], u32); 10] = [
+        (riscv_asm!(".2byte 0x0000"), 0x0000),
+        // C.ADDI4SPN with nzuimm = 0.
+        (riscv_asm!(".2byte 0x0004"), 0x0004),
+        // C.LWSP with rd = 0.
+        (riscv_asm!(".2byte 0x4002"), 0x4002),
+        // C.JR with rs1 = 0.
+        (riscv_asm!(".2byte 0x8002"), 0x8002),
+        // C.LUI with nzimm = 0.
+        (riscv_asm!(".2byte 0x6501"), 0x6501),
+        // C.ADDI16SP with nzimm = 0.
+        (riscv_asm!(".2byte 0x6101"), 0x6101),
+        // C.SLLI by 32 or more, for custom extensions on RV32.
+        (riscv_asm!(".2byte 0x1502"), 0x1502),
+        // C.FLW.
+        (riscv_asm!(".2byte 0x6000"), 0x6000),
+        // C.FLDSP.
+        (riscv_asm!(".2byte 0x2002"), 0x2002),
+        // C.SUBW, which is RV64 only.
+        (riscv_asm!(".2byte 0x9C01"), 0x9C01),
+    ];
+    for (elf, opcode) in cases {
+        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+    }
+}
+
+/// C.JAL and C.JALR link the address of the next instruction, two bytes on.
+///
+/// RISC-V unprivileged ISA 20191213, section 16.4.
+#[test]
+fn compressed_jumps_link_the_next_address() {
+    let machine = run(riscv_asm!(
+        "
+            c.jal 1f
+            c.li a0, 1
+        1:  c.li a1, 2
+            la t0, 2f
+            c.jalr t0
+            c.li a2, 3
+        2:  j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0, "skipped");
+    assert_eq!(machine.cpu.x(A1), 2);
+    assert_eq!(machine.cpu.x(RA), 16, "after the C.JALR at 14");
+    assert_eq!(machine.cpu.x(A2), 0, "skipped");
+}
+
+/// A compressed instruction takes the cycles of its 32-bit counterpart.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.4.
+#[test]
+fn compressed_instructions_take_the_cycles_of_their_counterparts() {
+    let cycles = cycles(riscv_asm!(
+        "
+            lui a4, 0x20000
+            c.li a0, 1
+            c.lw a5, 0(a4)
+            c.add a5, a0
+            c.j 1f
+            c.nop
+        1:  j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 1, 2, 2]);
+}
+
+/// Only a jump to a 32-bit instruction that is not 32-bit aligned takes a
+/// cycle more: a 16-bit one there takes none.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.4 and section 3.8.7.9,
+/// footnote 1.
+#[test]
+fn a_jump_to_a_misaligned_16_bit_instruction_takes_no_cycle_more() {
+    let cycles = cycles(riscv_asm!(
+        "
+            c.j 1f
+            c.nop
+            c.nop
+        1:  c.li a0, 1
+            c.j 2f
+            c.nop
+            c.nop
+        2:
+            .option push
+            .option norvc
+            addi a0, a0, 1
+            .option pop
+            j .
+        "
+    ));
+    assert_eq!(cycles, [2, 1, 2, 2]);
+}
+
+/// The branch predictor does not engage for a loop of one 16-bit
+/// instruction that is 32-bit aligned, which then takes three cycles per
+/// iteration.
+///
+/// The datasheet's delay loop that should not be copied. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.7.10.1.
+#[test]
+fn a_loop_of_one_aligned_16_bit_instruction_is_not_predicted() {
+    let trace = trace(riscv_asm!(
+        "
+            c.li a0, 3
+            c.nop
+        1:  addi a0, a0, -1
+            bgez a0, 1b
+            j .
+        "
+    ));
+    assert_eq!(trace[2].0, 4, "the loop is 32-bit aligned");
+    let iterations: Vec<Cycles> = trace[2..].chunks(2).map(|pair| pair[0].1 + pair[1].1).collect();
+    assert_eq!(iterations, [3, 3, 3, 2]);
+}
+
+/// The datasheet's delay loop to copy, with a 32-bit instruction, takes two
+/// cycles per iteration once its branch is predicted.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.10.1.
+#[test]
+fn the_datasheets_delay_loop_takes_two_cycles_per_iteration() {
+    let trace = trace(riscv_asm!(
+        "
+            c.li a0, 3
+            c.nop
+        delay_cycles:
+            .option push
+            .option norvc
+            addi a0, a0, -1
+            .option pop
+            bgez a0, delay_cycles
+            j .
+        "
+    ));
+    assert_eq!(trace[2].0, 4, "the loop is 32-bit aligned");
+    let iterations: Vec<Cycles> = trace[2..].chunks(2).map(|pair| pair[0].1 + pair[1].1).collect();
+    assert_eq!(iterations, [3, 2, 2, 3]);
+}
+
+/// A loop of one 16-bit instruction that is not 32-bit aligned is
+/// predicted as any other.
+///
+/// Its entry and its branch are in different words. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.7.10.1.
+#[test]
+fn a_loop_of_one_misaligned_16_bit_instruction_is_predicted() {
+    let trace = trace(riscv_asm!(
+        "
+            c.li a0, 3
+            c.nop
+            c.nop
+        1:  addi a0, a0, -1
+            bgez a0, 1b
+            j .
+        "
+    ));
+    assert_eq!(trace[3].0, 6, "the loop is not 32-bit aligned");
+    let iterations: Vec<Cycles> = trace[3..].chunks(2).map(|pair| pair[0].1 + pair[1].1).collect();
+    assert_eq!(iterations, [3, 2, 2, 3]);
+}
+
 // ---- timing ----
 
 /// Register-register, register-immediate and large-immediate instructions
@@ -802,9 +1068,14 @@ fn a_store_of_a_value_just_loaded_does_not_wait() {
 
 /// Instructions the core does not model yet stop the run, named.
 #[test]
-fn instructions_outside_rv32im_stop_the_run() {
-    let cases: [(&[u8], &str); 12] = [
-        (riscv_asm!("addi a0, a0, 1"), "a compressed instruction (C)"),
+fn instructions_outside_rv32imc_stop_the_run() {
+    let cases: [(&[u8], &str); 18] = [
+        (riscv_asm!("c.lbu a0, 0(a1)"), "a load or store of Zcb"),
+        (riscv_asm!("c.sh a0, 2(a1)"), "a load or store of Zcb"),
+        (riscv_asm!("c.mul a0, a1"), "an arithmetic instruction of Zcb"),
+        (riscv_asm!("c.not a0"), "an arithmetic instruction of Zcb"),
+        (riscv_asm!("cm.push {ra, s0}, -16"), "cm.push, cm.pop, cm.popret or cm.popretz (Zcmp)"),
+        (riscv_asm!("cm.mvsa01 s0, s1"), "cm.mvsa01 or cm.mva01s (Zcmp)"),
         (riscv_asm!(march = "rv32ia", "amoadd.w a0, a1, (a2)"), "the A extension"),
         (
             riscv_asm!(march = "rv32i_zbb", "andn a0, a1, a2"),
@@ -818,6 +1089,7 @@ fn instructions_outside_rv32im_stop_the_run() {
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, mstatus"), "a CSR instruction (Zicsr)"),
         (riscv_asm!(march = "rv32i", "ecall"), "ECALL"),
         (riscv_asm!(march = "rv32i", "ebreak"), "EBREAK"),
+        (riscv_asm!("c.ebreak"), "EBREAK"),
         (riscv_asm!(march = "rv32i", "mret"), "MRET"),
         (riscv_asm!(march = "rv32i", "wfi"), "WFI"),
         (

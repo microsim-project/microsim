@@ -10,8 +10,8 @@ pub enum Fault {
     /// The word at `pc` is not an instruction of this CPU.
     ///
     /// For a 32-bit Thumb instruction, `opcode` has the first halfword in
-    /// its upper half. For a RISC-V instruction, it is the instruction as
-    /// a little-endian word.
+    /// its upper half. For a RISC-V instruction, it is the instruction's 16
+    /// or 32 bits.
     InvalidOpcode { pc: u32, opcode: u32 },
     /// A real instruction that the emulator does not model yet.
     Unsupported { pc: u32, what: &'static str },

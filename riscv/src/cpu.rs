@@ -1,4 +1,4 @@
-//! The Hazard3 core as the RP2350 has it: RV32IM so far.
+//! The Hazard3 core as the RP2350 has it: RV32IMC so far.
 //!
 //! Instruction semantics follow the RISC-V unprivileged ISA, version
 //! 20191213. Cycle counts follow the RP2350 datasheet f6dffdf503a8, section
@@ -15,6 +15,7 @@ use std::convert::Infallible;
 
 use microsim_core::Fault;
 
+use crate::compressed::{self, NoExpansion};
 use crate::{Answer, Bus, Size};
 
 /// CPU cycles taken by an instruction.
@@ -37,7 +38,7 @@ pub enum Progress<Io> {
     Waiting(Io),
 }
 
-/// An exception that an RV32IM instruction raises.
+/// An exception that an RV32IMC instruction raises.
 ///
 /// The causes are those of RP2350 datasheet f6dffdf503a8, table 378.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +84,7 @@ enum Pending {
 /// The major opcodes, bits 6 to 0 of a 32-bit instruction.
 ///
 /// RISC-V unprivileged ISA 20191213, table 24.1.
-mod opcode {
+pub(crate) mod opcode {
     pub const LOAD: u32 = 0b000_0011;
     pub const CUSTOM_0: u32 = 0b000_1011;
     pub const MISC_MEM: u32 = 0b000_1111;
@@ -299,13 +300,20 @@ impl Cpu {
     }
 
     fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Trap> {
+        // A 16-bit instruction runs as the 32-bit one it stands for, with
+        // the next instruction two bytes on.
         let low = bus.fetch(self.at)?;
-        if low & 3 != 3 {
-            return Err(self.unsupported("a compressed instruction (C)"));
-        }
-        let high = bus.fetch(self.at.wrapping_add(2))?;
-        let op = u32::from(high) << 16 | u32::from(low);
-        self.pc = self.at.wrapping_add(4);
+        let (op, len) = if low & 3 == 3 {
+            let high = bus.fetch(self.at.wrapping_add(2))?;
+            (u32::from(high) << 16 | u32::from(low), 4)
+        } else {
+            match compressed::expand(low) {
+                Ok(op) => (op, 2),
+                Err(NoExpansion::Invalid) => return Err(self.invalid(u32::from(low))),
+                Err(NoExpansion::Unsupported(what)) => return Err(self.unsupported(what)),
+            }
+        };
+        self.pc = self.at.wrapping_add(len);
 
         let mut cycles = 1;
         // A jump or branch to a misaligned 32-bit instruction takes a cycle
@@ -314,7 +322,7 @@ impl Cpu {
         // The instruction is fetched in two halves. The cycle counts here,
         // at the target, not at the jump, which sums the same. RP2350
         // datasheet f6dffdf503a8, section 3.8.7.9, footnote 1.
-        if std::mem::take(&mut self.jumped) && self.at & 2 != 0 {
+        if std::mem::take(&mut self.jumped) && len == 4 && self.at & 2 != 0 {
             cycles += 1;
         }
         // An instruction that reads in stage 2 what a load just before it
@@ -494,20 +502,28 @@ impl Cpu {
     /// A backward branch is one with a negative offset. The datasheet does
     /// not say whether a branch to itself is one. Here it is not, which the
     /// differential tests against Hazard3 check.
+    ///
+    /// The predictor does not engage for a loop of a single 16-bit
+    /// instruction that is 32-bit aligned, as the buffer is looked up by
+    /// word and the loop's entry and its branch share one. The datasheet
+    /// says this holds until the instruction fetch stalls, which no bus
+    /// does here. RP2350 datasheet f6dffdf503a8, section 3.8.7.10.1.
     fn branch(&mut self, op: u32, taken: bool) -> Cycles {
-        let predicted = self.btb == Some(self.at);
         let offset = imm_b(op);
+        let target = self.at.wrapping_add(offset);
+        let one_halfword_loop = offset as i32 == -2 && target.is_multiple_of(4);
+        let predicted = self.btb == Some(self.at) && !one_halfword_loop;
         match (taken, predicted) {
             // The frontend fetches the target as if it were sequential.
             (true, true) => {
-                self.pc = self.at.wrapping_add(offset);
+                self.pc = target;
                 0
             }
             (true, false) => {
                 if (offset as i32) < 0 {
                     self.btb = Some(self.at);
                 }
-                self.jump(self.at.wrapping_add(offset));
+                self.jump(target);
                 1
             }
             (false, true) => {
