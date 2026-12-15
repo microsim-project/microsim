@@ -126,9 +126,9 @@ async fn listen(
             cx.until(start + span(baud, index) + half_bit).await;
             let level = cx.level(rx);
             // A floating line reads as low, but on hardware it would be
-            // noise.
-            if level == Level::Floating {
-                cx.report(Finding::floating_input(rx, cx.now(), "a serial port"));
+            // noise. A line nobody knows the level of reads as low too.
+            if let Some(finding) = Finding::unclear_input(level, rx, cx.now(), "a serial port") {
+                cx.report(finding);
             }
             *sample = level == Level::High;
         }

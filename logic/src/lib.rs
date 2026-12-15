@@ -34,14 +34,20 @@
 //!
 //! # Unknown levels
 //!
-//! A floating input stands for a level nobody knows. Combinational logic
-//! made with [`gate`] passes that on: while any input floats, its output
-//! floats too. This is more pessimistic than a real gate, whose output an
-//! AND with one low input would settle. A part that samples an input, such
-//! as a flip-flop on its clock edge, reads a floating level as low and
-//! reports a [`FloatingInput`](microsim_core::FindingKind::FloatingInput)
-//! finding. Unknowns are found where a value is used, not every time one
-//! passes through a gate while the board settles.
+//! A net can float, because nothing drives it, or be driven to a level
+//! nobody knows, such as a register's before it is first loaded: see
+//! [`microsim_core::sim::net`]. Combinational logic made with [`gate`]
+//! passes either on as a level nobody knows: while any input is not a
+//! plain 0 or 1, its output is driven to an unknown level. This is more
+//! pessimistic than a real gate, whose output an AND with one low input
+//! would settle.
+//!
+//! A part that samples an input, such as a flip-flop on its clock edge,
+//! reads either as low and reports a finding:
+//! [`FloatingInput`](microsim_core::FindingKind::FloatingInput) or
+//! [`UnknownInput`](microsim_core::FindingKind::UnknownInput). Unknowns are
+//! found where a value is used, not every time one passes through a gate
+//! while the board settles.
 
 mod gate;
 mod pin;

@@ -6,7 +6,8 @@ use microsim_core::sim::{Sim, first};
 use crate::{In, Out};
 
 /// Combinational logic: `output` follows `function` of the `inputs`, after
-/// the output's delay. While any input floats, so does the output.
+/// the output's delay. While any input is not a plain 0 or 1, the output
+/// is driven to a level nobody knows.
 ///
 /// ```
 /// # use microsim_core::sim::{Sim, Time};
@@ -31,7 +32,7 @@ pub fn gate<const N: usize>(
                     true => Drive::High,
                     false => Drive::Low,
                 },
-                false => Drive::HighZ,
+                false => Drive::Unknown,
             };
             output.drive(drive);
             first(inputs.map(In::changed)).await;

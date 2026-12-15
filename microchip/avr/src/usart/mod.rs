@@ -186,11 +186,15 @@ async fn receive(cx: &Cx<Regs>) {
         let first_sample = cx.nets(|nets, clock| cx.regs(|regs| regs.first_sample(nets, clock)));
 
         // A floating line reads as low, but on hardware it would be noise.
+        // A line nobody knows the level of reads as low too.
         let report_floating = |bits| {
-            let floating = cx
-                .nets(|nets, clock| cx.regs(|regs| regs.floating(first_sample, bits, nets, clock)));
-            if let Some(time) = floating {
-                cx.report(Finding::floating_input(rxd, time, "a USART receiver"));
+            let unclear = cx
+                .nets(|nets, clock| cx.regs(|regs| regs.unclear(first_sample, bits, nets, clock)));
+            if let Some((time, level)) = unclear {
+                cx.report(
+                    Finding::unclear_input(level, rxd, time, "a USART receiver")
+                        .expect("not a plain bit"),
+                );
             }
         };
 
@@ -467,16 +471,17 @@ impl Regs {
 
     /// The first voting sample of the given bits that found the line
     /// floating, if any.
-    fn floating(
+    fn unclear(
         &self,
         first_sample: u64,
         bits: std::ops::Range<u64>,
         nets: &Nets,
         clock: &Clock,
-    ) -> Option<Time> {
+    ) -> Option<(Time, Level)> {
         bits.flat_map(|bit| self.voting_samples(first_sample, bit))
             .map(|cycle| clock.time_of_edge(cycle))
-            .find(|&time| nets.level_at(self.rxd, time) == Level::Floating)
+            .map(|time| (time, nets.level_at(self.rxd, time)))
+            .find(|&(_, level)| level.bit().is_none())
     }
 
     /// Read a whole frame from the net's history: the byte, and whether the

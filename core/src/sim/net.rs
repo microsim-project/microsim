@@ -5,6 +5,13 @@
 //! change with its timestamp, which is what waveform output is made from.
 //!
 //! Version 1 is digital: a level and a drive strength, no voltages.
+//!
+//! Two levels stand for what is not a plain 0 or 1, and they are not the
+//! same. A floating net is one that nothing drives: on hardware it picks up
+//! noise, and that is usually a mistake on the board. An unknown net is
+//! driven, but to a level the simulation does not know, such as the output
+//! of a register that has not been loaded since power-up. HDLs call these Z
+//! and X.
 
 use std::collections::VecDeque;
 
@@ -24,6 +31,9 @@ pub enum Drive {
     Low,
     /// Strongly driven high.
     High,
+    /// Strongly driven to a level nobody knows: 0 or 1, but which is not
+    /// known.
+    Unknown,
 }
 
 /// The resolved state of a net.
@@ -33,6 +43,10 @@ pub enum Level {
     High,
     /// Nothing drives the net, or opposing pulls cancel out.
     Floating,
+    /// Something drives the net, but nobody knows to which level: a driver
+    /// drives [`Drive::Unknown`]. That is no short, even with another driver
+    /// driving 0 or 1, because nobody knows whether they oppose.
+    Unknown,
     /// Two drivers force opposite levels: a short circuit. A simulation
     /// stops with [`Fault::ShortCircuit`](crate::Fault::ShortCircuit) when a
     /// round leaves a net like this.
@@ -40,13 +54,22 @@ pub enum Level {
 }
 
 impl Level {
+    /// The level as a bit, if it is a plain 0 or 1.
+    pub fn bit(self) -> Option<bool> {
+        match self {
+            Level::Low => Some(false),
+            Level::High => Some(true),
+            Level::Floating | Level::Unknown | Level::Conflict => None,
+        }
+    }
+
     /// VCD value character.
     pub fn vcd(self) -> char {
         match self {
             Level::Low => '0',
             Level::High => '1',
             Level::Floating => 'z',
-            Level::Conflict => 'x',
+            Level::Unknown | Level::Conflict => 'x',
         }
     }
 }
@@ -84,6 +107,7 @@ fn resolve(drives: &[Drive]) -> Level {
     let has = |wanted| drives.contains(&wanted);
     match (has(Drive::Low), has(Drive::High)) {
         (true, true) => Level::Conflict,
+        _ if has(Drive::Unknown) => Level::Unknown,
         (true, false) => Level::Low,
         (false, true) => Level::High,
         (false, false) => match (has(Drive::PullDown), has(Drive::PullUp)) {
@@ -289,6 +313,10 @@ mod tests {
         assert_eq!(resolve(&[PullDown, High, HighZ]), Level::High);
         assert_eq!(resolve(&[High, High]), Level::High);
         assert_eq!(resolve(&[High, Low, PullUp]), Level::Conflict);
+        assert_eq!(resolve(&[Unknown, PullUp]), Level::Unknown);
+        assert_eq!(resolve(&[Unknown, Low]), Level::Unknown, "not known to oppose: no short");
+        assert_eq!(resolve(&[Unknown, High, HighZ]), Level::Unknown);
+        assert_eq!(resolve(&[Unknown, High, Low]), Level::Conflict);
     }
 
     #[test]

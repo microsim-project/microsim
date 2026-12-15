@@ -227,13 +227,14 @@ async fn receive(cx: &Cx<Regs>) {
             cx.regs(|regs| (regs.rx_epoch, regs.kernel_cycles(), regs.apb_divider));
         let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16 * pclk;
         // A floating line reads as low, but on hardware it would be noise.
+        // A line nobody knows the level of reads as low too.
         let level_at = |cycle: u64| {
             let (time, level) = cx.nets(|nets, clock| {
                 let time = clock.time_of_edge(cycle);
                 (time, level_before(nets, rx, time))
             });
-            if level == Level::Floating {
-                cx.report(Finding::floating_input(rx, time, "a USART receiver"));
+            if let Some(finding) = Finding::unclear_input(level, rx, time, "a USART receiver") {
+                cx.report(finding);
             }
             level == Level::High
         };

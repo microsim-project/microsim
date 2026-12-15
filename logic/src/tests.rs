@@ -32,7 +32,12 @@ fn a_gate_follows_its_inputs_after_its_delay() {
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
     assert_eq!(
         sim.nets().history(y),
-        [(Time::ZERO, Level::Floating), (ns(60), Level::High), (ns(210), Level::Low)]
+        [
+            (Time::ZERO, Level::Floating),
+            (ns(10), Level::Unknown), // its input floats until 50 ns
+            (ns(60), Level::High),
+            (ns(210), Level::Low),
+        ]
     );
 }
 
@@ -82,8 +87,9 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     );
 }
 
-/// Until its input is known, a chain of gates floats from end to end.
-/// Then the change ripples through, with the delays added up.
+/// Until its input is known, a chain of gates drives a level nobody knows
+/// from end to end. Then the change ripples through, with the delays added
+/// up.
 #[test]
 fn an_unknown_level_passes_through_a_chain_of_gates() {
     let mut sim = Sim::new();
@@ -93,7 +99,17 @@ fn an_unknown_level_passes_through_a_chain_of_gates() {
     let d = inverter(&mut sim, c, "D", ns(3));
     sim.schedule_drive(stimulus, Drive::High, ns(100));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
-    assert_eq!(sim.nets().history(d), [(Time::ZERO, Level::Floating), (ns(115), Level::Low)]);
+    assert_eq!(
+        sim.nets().history(d),
+        [
+            // Each gate's input floats at first, even where another gate
+            // will drive it, so the last gate is unknown after its own
+            // delay.
+            (Time::ZERO, Level::Floating),
+            (ns(3), Level::Unknown),
+            (ns(115), Level::Low),
+        ]
+    );
     assert!(sim.findings().is_empty());
 }
 
@@ -192,6 +208,24 @@ fn sampling_a_floating_input_is_a_finding() {
     sim.schedule_drive(clk, Drive::High, ns(100));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
     assert_eq!(sim.nets().level(q), Level::Low);
+}
+
+/// A gate with an input nothing drives drives a level nobody knows. That
+/// is no floating input where it is sampled, but an unknown one.
+#[test]
+fn sampling_an_unknown_level_is_a_finding_of_its_own() {
+    let mut sim = Sim::new();
+    let ([_, clk, rst_n], _) = flip_flop(&mut sim);
+    let (unconnected, d) = (sim.add_net("UNCONNECTED"), sim.nets().find("D").unwrap());
+    let (input, output) = (In::new(&sim, unconnected), Out::delayed(&mut sim, d, ns(5)));
+    gate(&mut sim, [input], output, |[a]| a);
+    sim.drive(rst_n, Drive::High);
+    sim.drive(clk, Drive::Low);
+    sim.schedule_drive(clk, Drive::High, ns(100));
+    let Err(Fault::Finding { kind, net, .. }) = sim.run_until(ns(500)) else {
+        panic!("no finding")
+    };
+    assert_eq!((kind, net.as_str()), (FindingKind::UnknownInput, "D"));
 }
 
 /// Checked at compile time.

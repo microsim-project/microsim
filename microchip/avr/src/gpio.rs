@@ -100,7 +100,8 @@ impl Port {
     /// A floating pin reads as 0, but on hardware it would be noise: if
     /// something on the board is connected to it, that is a finding. A pin
     /// nothing is connected to is usually one the firmware does not look
-    /// at, although it reads the whole register.
+    /// at, although it reads the whole register. A pin driven to a level
+    /// nobody knows reads as 0 and is always a finding.
     pub fn read(&self, addr: u16, cx: &mut Cx) -> u8 {
         match addr - self.base {
             0 => {
@@ -112,6 +113,9 @@ impl Port {
                         Level::High => value |= 1 << bit,
                         Level::Floating if cx.nets.driver_count(net) > 1 => {
                             cx.report(Finding::floating_input(net, sample, "a PINx register"));
+                        }
+                        Level::Unknown | Level::Conflict => {
+                            cx.report(Finding::unknown_input(net, sample, "a PINx register"));
                         }
                         _ => {}
                     }

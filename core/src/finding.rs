@@ -12,7 +12,7 @@
 use std::fmt;
 
 use crate::sim::Time;
-use crate::sim::net::NetId;
+use crate::sim::net::{Level, NetId};
 
 /// The kinds of finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,12 +20,17 @@ pub enum FindingKind {
     /// An input that matters was read while its net was floating: nothing
     /// drove it and no pull held it. On hardware it reads as noise.
     FloatingInput,
+    /// An input that matters was read while its net was driven to a level
+    /// nobody knows, or shorted. On hardware it reads as 0 or 1, and the
+    /// simulation cannot tell which.
+    UnknownInput,
 }
 
 impl fmt::Display for FindingKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             FindingKind::FloatingInput => "read a floating input",
+            FindingKind::UnknownInput => "read an input whose level nobody knows",
         })
     }
 }
@@ -44,5 +49,25 @@ impl Finding {
     /// `by` read `net` at `time`, and it was floating.
     pub fn floating_input(net: NetId, time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::FloatingInput, net, time, by }
+    }
+
+    /// `by` read `net` at `time`, and nobody knows its level.
+    pub fn unknown_input(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::UnknownInput, net, time, by }
+    }
+
+    /// What reading `level` is a finding of, if anything: none for a plain
+    /// 0 or 1.
+    pub fn unclear_input(
+        level: Level,
+        net: NetId,
+        time: Time,
+        by: &'static str,
+    ) -> Option<Finding> {
+        match level {
+            Level::Low | Level::High => None,
+            Level::Floating => Some(Finding::floating_input(net, time, by)),
+            Level::Unknown | Level::Conflict => Some(Finding::unknown_input(net, time, by)),
+        }
     }
 }

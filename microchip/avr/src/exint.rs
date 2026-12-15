@@ -254,6 +254,10 @@ impl Exint {
                 cx.report(Finding::floating_input(net, time, "an external interrupt"));
                 false
             }
+            Level::Unknown | Level::Conflict if matters => {
+                cx.report(Finding::unknown_input(net, time, "an external interrupt"));
+                false
+            }
             _ => false,
         };
 

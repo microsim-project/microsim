@@ -243,7 +243,8 @@ impl Port {
     /// pin reads as 0 too, but on hardware it would be noise: if something
     /// on the board is connected to it, that is a finding. A pin nothing is
     /// connected to is usually one the firmware does not look at, although
-    /// it reads the whole register.
+    /// it reads the whole register. A pin driven to a level nobody knows
+    /// reads as 0 and is always a finding.
     fn idr(&self, cx: &mut BusCx) -> u32 {
         let time = cx.time();
         let mut value = 0;
@@ -253,6 +254,9 @@ impl Port {
                 Level::High => value |= 1 << pin,
                 Level::Floating if cx.nets.driver_count(net) > 1 => {
                     cx.report(Finding::floating_input(net, time, "a GPIO input data register"));
+                }
+                Level::Unknown | Level::Conflict => {
+                    cx.report(Finding::unknown_input(net, time, "a GPIO input data register"));
                 }
                 _ => {}
             }
@@ -521,7 +525,8 @@ mod tests {
 
     /// A floating input that something on the board is connected to reads
     /// as noise on hardware: a finding. Floating pins with nothing
-    /// connected are not, since reading IDR reads every pin.
+    /// connected are not, since reading IDR reads every pin. An input
+    /// driven to a level nobody knows is always a finding.
     #[test]
     fn reading_a_connected_floating_input_is_a_finding() {
         let mut b = bench('B');
@@ -540,6 +545,15 @@ mod tests {
         assert_eq!(read_idr(&mut b), [Effect::Finding(finding)], "PB4 floats unconnected");
         b.write(reg::PUPDR, Size::Word, 1 << 6).unwrap(); // pull PB3 up
         assert_eq!(read_idr(&mut b), []);
+
+        // Driven by something whose level nobody knows, such as a shift
+        // register's output before it is loaded, PB3 reads as 0: a finding
+        // whatever the pull.
+        let register = b.sim.add_driver(b.port.nets[3]);
+        let time = b.clock.time_of_edge(b.cycle);
+        b.sim.nets_mut().drive(register, Drive::Unknown, time);
+        let finding = Finding::unknown_input(b.port.nets[3], time, "a GPIO input data register");
+        assert_eq!(read_idr(&mut b), [Effect::Finding(finding)]);
     }
 
     /// An output signal drives a pin in alternate-function mode, push-pull
