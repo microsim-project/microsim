@@ -1051,12 +1051,118 @@ fn a_read_of_register_15_leaves_ca2_alone() {
     assert_eq!(levels, [Level::High], "driven high by the PCR, and nothing more");
 }
 
-// ---- not modelled ----
+// ---- T1 on PB7 and T2 on PB6 ----
 
-/// The features not modelled fault, naming the W65C22.
+/// Firmware that makes PB7 an output, sets ACR from 0x0200, and loads T1
+/// with N = 10, writing T1C-H in cycle 32: reset takes cycles 0 to 6, and
+/// the instructions before the STA 7 to 28.
+fn t1_on_pb7(acr: u8) -> Board {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$80
+            sta $6002
+            lda $0200
+            sta $600B
+            lda #10
+            sta $6004
+            lda #0
+            sta $6005
+        loop:
+            inc $00
+            bra loop
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    mcu.mem.debug_write(0x0200, Size::Byte, acr.into()).unwrap().unwrap();
+    mcu
+}
+
+/// With ACR7 set in one-shot mode, PB7 goes low after the write to T1C-H
+/// and high again at the timeout, in cycle W+N+2. Section 2.6 and figure
+/// 2-3. DDRB makes PB7 a low output in cycle 12, and ACR7 gives it to T1,
+/// high, in cycle 20.
 #[test]
-fn what_is_not_modelled_faults() {
-    let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
+fn t1_in_one_shot_mode_puts_a_negative_pulse_on_pb7() {
+    let mut mcu = t1_on_pb7(0x80);
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
+    assert_eq!(
+        changes(&mcu, "VIA.PB7"),
+        [(12, Level::Low), (20, Level::High), (33, Level::Low), (44, Level::High)]
+    );
+}
+
+/// With ACR7 set in free-run mode, PB7 goes low after the write to T1C-H
+/// and inverts at each timeout, every N+2 cycles. Section 2.7 and figure
+/// 2-4.
+#[test]
+fn t1_in_free_run_mode_puts_a_square_wave_on_pb7() {
+    let mut mcu = t1_on_pb7(0xC0);
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
+    let pb7 = changes(&mcu, "VIA.PB7");
+    let from = pb7.iter().position(|&change| change == (33, Level::Low)).unwrap();
+    assert_eq!(
+        pb7[from..],
+        [
+            (33, Level::Low),
+            (44, Level::High),
+            (56, Level::Low),
+            (68, Level::High),
+            (80, Level::Low),
+            (92, Level::High)
+        ]
+    );
+}
+
+/// Without ACR7, T1 leaves PB7 to DDRB and ORB. Table 2-8.
+#[test]
+fn t1_without_acr7_leaves_pb7_alone() {
+    let mut mcu = t1_on_pb7(0x40);
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
+    assert_eq!(changes(&mcu, "VIA.PB7").last(), Some(&(12, Level::Low)));
+}
+
+/// With ACR7 set, bit 7 of IRB reads T1's output on PB7 rather than ORB7.
+// TODO: table 2-2 has an output read ORB, and does not say what bit 7
+// reads while T1 drives PB7. Unsettled on hardware.
+#[test]
+fn irb_bit_7_reads_t1s_output_on_pb7() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$80
+            sta $6000
+            sta $6002
+            sta $600B
+            lda #100
+            sta $6004
+            lda #0
+            sta $6005
+            lda $6000
+            sta $00
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    for bit in 0..7 {
+        let driver = driver(&mut mcu, &format!("VIA.PB{bit}"));
+        mcu.drive(driver, Drive::Low);
+    }
+    assert_eq!(run_and_peek(&mut mcu, 0x00), 0x00);
+}
+
+/// T1's output on PB7 with DDRB7 clear faults, as the datasheet does not
+/// say whether T1 then drives the pin, whichever of ACR and DDRB is written
+/// last.
+// TODO: settle on hardware whether ACR7 drives PB7 with DDRB7 clear.
+#[test]
+fn t1s_output_on_pb7_while_pb7_is_an_input_faults() {
+    let unmodelled = Err(Fault::UnmodelledIn {
+        peripheral: "VIA".to_owned(),
+        what: "T1's output on PB7 while DDRB makes PB7 an input",
+    });
     let mut mcu = board(w65c02_asm!(
         r#"
         reset:
@@ -1066,7 +1172,131 @@ fn what_is_not_modelled_faults() {
             .word reset, reset, reset
         "#
     ));
-    assert_eq!(mcu.run(100), unmodelled("T1's output on PB7"));
+    assert_eq!(mcu.run(100), unmodelled);
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$80
+            sta $6002
+            sta $600B
+            lda #0
+            sta $6002
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), unmodelled);
+}
+
+/// Firmware that has T2 count 3 pulses on PB6, stores T2C-L at 0x00 right
+/// after the load, waits for T2's flag, and stores T2C-L at 0x01.
+fn t2_counting_pulses() -> Board {
+    board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$20
+            sta $600B
+            lda #3
+            sta $6008
+            lda #0
+            sta $6009
+            lda $6008
+            sta $00
+        wait:
+            lda #$20
+            bit $600D
+            beq wait
+            lda $6008
+            sta $01
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ))
+}
+
+/// Pulse a driver on PB6 low at each cycle of `falls` for `low` cycles.
+fn pulse_pb6(mcu: &mut Board, falls: &[u64], low: u64) {
+    let pb6 = driver(mcu, "VIA.PB6");
+    mcu.drive(pb6, Drive::High);
+    for &fall in falls {
+        mcu.schedule_drive(pb6, Drive::Low, mcu.time_of_cycle(fall));
+        mcu.schedule_drive(pb6, Drive::High, mcu.time_of_cycle(fall + low));
+    }
+}
+
+/// With ACR5 set, T2 counts down with each negative pulse on PB6 from the
+/// value written to T2C-H, and sets its flag when it reaches 0. Section
+/// 2.10 and figure 2-5.
+#[test]
+fn t2_with_acr5_counts_pulses_on_pb6() {
+    let mut mcu = t2_counting_pulses();
+    pulse_pb6(&mut mcu, &[100, 110, 120], 5);
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!((mcu.mem.peek(0x00), mcu.mem.peek(0x01)), (Some(3), Some(0)));
+    assert!(mcu.cycles() > 120);
+}
+
+/// T2 sets its flag only when it reaches 0. Section 2.10.
+#[test]
+fn t2_counting_pulses_sets_no_flag_before_it_reaches_0() {
+    let mut mcu = t2_counting_pulses();
+    pulse_pb6(&mut mcu, &[100, 110], 5);
+    assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
+}
+
+/// A pulse on PB6 must be low for 2 cycles, tIPW, and high for 2 cycles
+/// between pulses, tIPS. Table 4-4b and figure 4-11.
+#[test]
+fn a_pulse_on_pb6_shorter_than_2_cycles_is_a_finding() {
+    let mut mcu = t2_counting_pulses();
+    pulse_pb6(&mut mcu, &[100], 1);
+    let result = mcu.run(1000);
+    assert!(
+        matches!(&result, Err(Fault::Finding { kind: FindingKind::PulseDuration, net, .. })
+            if net.as_deref() == Some("VIA.PB6")),
+        "{result:?}"
+    );
+    let mut mcu = t2_counting_pulses();
+    pulse_pb6(&mut mcu, &[100, 103], 2);
+    let result = mcu.run(1000);
+    assert!(
+        matches!(&result, Err(Fault::Finding { kind: FindingKind::PulseDuration, net, .. })
+            if net.as_deref() == Some("VIA.PB6")),
+        "{result:?}"
+    );
+}
+
+/// T2 counting pulses on PB6 while DDRB makes PB6 an output faults, as
+/// the datasheet does not describe it.
+#[test]
+fn counting_pulses_on_pb6_while_pb6_is_an_output_faults() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #$40
+            sta $6002
+            lda #$20
+            sta $600B
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(
+        mcu.run(100),
+        Err(Fault::UnmodelledIn {
+            peripheral: "VIA".to_owned(),
+            what: "counting pulses on PB6 while DDRB makes PB6 an output",
+        })
+    );
+}
+
+// ---- not modelled ----
+
+/// The features not modelled fault, naming the W65C22.
+#[test]
+fn what_is_not_modelled_faults() {
+    let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
     let mut mcu = board(w65c02_asm!(
         r#"
         reset:

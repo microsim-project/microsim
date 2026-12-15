@@ -4,9 +4,9 @@
 //! Modelled: ports A and B with their data direction registers and input
 //! latching, CA1, CA2, CB1 and CB2 as interrupt inputs, CA2 and CB2 as
 //! fixed, handshake and pulse outputs, the interrupt flags and enables
-//! with IRQB, T1 in its one-shot and free-run modes, and T2 as an interval
-//! timer. Not modelled, and a fault when firmware selects it: the shift
-//! register, T1's output on PB7 and T2's counting of pulses on PB6.
+//! with IRQB, T1 in its one-shot and free-run modes with its output on
+//! PB7, and T2 as an interval timer and as a counter of pulses on PB6. Not
+//! modelled, and a fault when firmware selects it: the shift register.
 //!
 //! The timers are not stepped every cycle. They catch up when a register is
 //! accessed, and the `async` function waits for the cycle at which an
@@ -49,6 +49,9 @@ const FLAGS: u8 = 0x7F;
 /// on CA1 or CB1 that latches it, table 4-4b. The board's supply is not
 /// modelled, so this is the shortest, at 5.0 V.
 const T_IL: Time = Time::from_ps(62_000);
+
+/// What noticed a finding about PB6.
+const PULSE_COUNTER: &str = "the W65C22's T2, counting pulses on PB6";
 
 /// The control lines, in the order of [`Via::control`], with their flags.
 const CONTROL: [(u8, &str); 4] = [
@@ -113,6 +116,28 @@ impl Run {
     fn timeout(self) -> u64 {
         self.from + u64::from(self.value) + 1
     }
+
+    /// What the counter reads in `cycle`.
+    fn at(self, cycle: u64) -> u16 {
+        self.value.wrapping_sub(cycle.saturating_sub(self.from) as u16)
+    }
+}
+
+/// T2's count: down at PHI2, or down with each pulse on PB6, at this
+/// value. ACR5, table 2-8.
+#[derive(Clone, Copy, Debug)]
+enum Count {
+    Timed(Run),
+    Pulses(u16),
+}
+
+/// What T2 has seen of PB6 while counting pulses: its history up to `seen`,
+/// and its last fall and rise.
+#[derive(Clone, Copy, Debug)]
+struct Pb6 {
+    seen: Time,
+    fall: Option<Time>,
+    rise: Option<Time>,
 }
 
 /// The registers and the state of a W65C22.
@@ -138,10 +163,16 @@ pub struct Via {
     t1: Option<Run>,
     /// In one-shot mode, T1 sets its flag once for each load.
     t1_armed: bool,
+    /// T1's output, which ACR7 puts on PB7: high while true.
+    pb7: bool,
+    /// The cycle from which a load of T1 makes its output low.
+    pb7_low_from: Option<u64>,
     t2_latch: Option<u8>,
-    t2: Option<Run>,
+    t2: Option<Count>,
     /// T2 sets its flag once for each load.
     t2_armed: bool,
+    /// PB6, while T2 counts pulses on it.
+    pb6: Option<Pb6>,
     /// IRA and IRB, where latching is on. ACR bits 0 and 1.
     latch: [Option<Latch>; 2],
     /// When CA2 and CB2 are low as handshake or pulse outputs.
@@ -195,9 +226,12 @@ pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Asy
         t1_latch: [None; 2],
         t1: None,
         t1_armed: false,
+        pb7: true,
+        pb7_low_from: None,
         t2_latch: None,
         t2: None,
         t2_armed: false,
+        pb6: None,
         latch: [None; 2],
         low: [None; 2],
         output: [None; 2],
@@ -211,14 +245,19 @@ pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Asy
 /// is written, a control line changes, or an enabled timer sets its flag.
 async fn behaviour(cx: Cx<Via>) {
     loop {
-        let (wake, control) = cx.access(|via, bus| {
+        let (wake, inputs) = cx.access(|via, bus| {
             via.catch_up(bus.cycle);
+            via.count_pulses(bus);
             via.edges(bus);
             via.drive_irqb(bus);
             via.drive_control(bus);
-            (via.next_wake(bus.cycle), via.pins.control)
+            if via.acr & 0x80 != 0 {
+                via.drive_pins(bus);
+            }
+            let pb6 = via.pb6.is_some().then_some(via.pins.pb[6]);
+            (via.next_wake(bus.cycle), via.pins.control.into_iter().chain(pb6))
         });
-        let lines = control.into_iter().map(|net| cx.changed(net));
+        let lines = inputs.map(|net| cx.changed(net));
         first(iter::once(cx.written()).chain(lines).chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
@@ -246,36 +285,89 @@ impl Via {
         matches!(self.mode2(b), 1 | 3)
     }
 
-    /// Set the timers' flags that are due by `cycle`.
+    /// Set the timers' flags, and T1's output, as they are due by `cycle`.
     fn catch_up(&mut self, cycle: u64) {
+        if let Some(from) = self.pb7_low_from
+            && from <= cycle
+        {
+            self.pb7 = false;
+            self.pb7_low_from = None;
+        }
         if let Some(run) = self.t1
             && run.timeout() <= cycle
         {
             // After the first timeout, T1 reloads from its latches and
-            // times out every latch + 2 cycles: fire once for all of them.
+            // times out every latch + 2 cycles: catch up on all of them.
+            let latch = self.t1_latch();
+            let period = u64::from(latch) + 2;
+            let timeouts = (cycle - run.timeout()) / period + 1;
             if self.t1_armed || self.free_run() {
                 self.ifr |= T1;
             }
-            self.t1_armed = false;
-            let latch = self.t1_latch();
-            let reload = Run { from: run.timeout() + 1, value: latch };
-            let period = u64::from(latch) + 2;
-            let mut next = reload;
-            if reload.timeout() <= cycle {
-                if self.free_run() {
-                    self.ifr |= T1;
-                }
-                next.from += ((cycle - reload.timeout()) / period + 1) * period;
+            // T1's output rises at the first timeout after a load, and in
+            // free-run mode inverts at each. Sections 2.6 and 2.7.
+            if self.free_run() {
+                self.pb7 ^= timeouts % 2 == 1;
+            } else if self.t1_armed {
+                self.pb7 = true;
             }
-            self.t1 = Some(next);
+            self.t1_armed = false;
+            self.t1 = Some(Run { from: run.timeout() + 1 + (timeouts - 1) * period, value: latch });
         }
-        if let Some(run) = self.t2
+        if let Some(Count::Timed(run)) = self.t2
             && self.t2_armed
             && run.timeout() <= cycle
         {
             self.ifr |= T2;
             self.t2_armed = false;
         }
+    }
+
+    /// Count the pulses on PB6 up to the cycle being processed, while T2
+    /// counts them: one for each fall. T2 sets its flag when it reaches 0.
+    /// Section 2.10. A pulse or a gap between two shorter than 2 cycles is
+    /// a finding, tIPW and tIPS in table 4-4b.
+    fn count_pulses(&mut self, cx: &mut BusCx) {
+        let Some(mut pb6) = self.pb6 else { return };
+        let net = self.pins.pb[6];
+        let history = cx.nets.history(net);
+        let two_cycles = 2_000_000_000_000 / cx.clock.hz();
+        let short = |since: Option<Time>, time: Time| {
+            since.is_some_and(|since| time.as_ps() - since.as_ps() < two_cycles)
+        };
+        let first = history.partition_point(|&(at, _)| at <= pb6.seen).max(1);
+        let last = history.partition_point(|&(at, _)| at <= cx.time());
+        for index in first..last {
+            let (before, (time, level)) = (history[index - 1].1, history[index]);
+            match (before, level) {
+                (Level::High, Level::Low) => {
+                    if short(pb6.rise, time) {
+                        cx.report(Finding::pulse_duration(net, time, PULSE_COUNTER));
+                    }
+                    pb6.fall = Some(time);
+                    if let Some(Count::Pulses(count)) = &mut self.t2 {
+                        *count = count.wrapping_sub(1);
+                        if *count == 0 && self.t2_armed {
+                            self.ifr |= T2;
+                            self.t2_armed = false;
+                        }
+                    }
+                }
+                (Level::Low, Level::High) => {
+                    if short(pb6.fall, time) {
+                        cx.report(Finding::pulse_duration(net, time, PULSE_COUNTER));
+                    }
+                    pb6.rise = Some(time);
+                }
+                _ => {
+                    if let Some(finding) = Finding::unclear_input(level, net, time, PULSE_COUNTER) {
+                        cx.report(finding);
+                    }
+                }
+            }
+        }
+        pb6.seen = cx.time();
+        self.pb6 = Some(pb6);
     }
 
     /// T1's latches, which a running T1 has both of.
@@ -286,14 +378,20 @@ impl Via {
         u16::from_le_bytes([low, high])
     }
 
-    /// The cycle at which an enabled timer next sets its flag, or CA2 or
-    /// CB2 next changes as a handshake or pulse output.
+    /// The cycle at which an enabled timer next sets its flag, T1 next
+    /// changes PB7, or CA2 or CB2 next changes as a handshake or pulse
+    /// output.
     fn next_wake(&self, cycle: u64) -> Option<u64> {
-        let t1 = self.t1.filter(|_| self.ier & T1 != 0 && (self.t1_armed || self.free_run()));
-        let t2 = self.t2.filter(|_| self.ier & T2 != 0 && self.t2_armed);
+        let seen = self.ier & T1 != 0 || self.acr & 0x80 != 0;
+        let t1 = self.t1.filter(|_| seen && (self.t1_armed || self.free_run()));
+        let t2 = match self.t2 {
+            Some(Count::Timed(run)) if self.ier & T2 != 0 && self.t2_armed => Some(run),
+            _ => None,
+        };
         let timers = [t1, t2].into_iter().flatten().map(Run::timeout);
         let outputs = self.low.iter().flatten().flat_map(|low| [Some(low.from), low.until]);
-        timers.chain(outputs.flatten().filter(|&at| at > cycle)).min()
+        let changes = outputs.chain([self.pb7_low_from]).flatten().filter(|&at| at > cycle);
+        timers.chain(changes).min()
     }
 
     /// Set the flags of the control lines that changed to their active
@@ -387,16 +485,32 @@ impl Via {
     }
 
     /// Drive the ports. A pin is an output where its DDR bit is 1, at its OR
-    /// bit. Table 2-4.
+    /// bit, table 2-4, but for PB7, which ACR7 gives to T1, table 2-8.
     fn drive_pins(&self, cx: &mut BusCx) {
         let level = |high: bool| if high { Drive::High } else { Drive::Low };
+        let orb =
+            if self.acr & 0x80 != 0 { self.orb & 0x7F | u8::from(self.pb7) << 7 } else { self.orb };
         for bit in 0..8 {
             let output = |ddr: u8, or: u8| {
                 if ddr & 1 << bit != 0 { level(or & 1 << bit != 0) } else { Drive::HighZ }
             };
             cx.drive(self.drivers.pa[bit], output(self.ddra, self.ora));
-            cx.drive(self.drivers.pb[bit], output(self.ddrb, self.orb));
+            cx.drive(self.drivers.pb[bit], output(self.ddrb, orb));
         }
+    }
+
+    /// Fault where T1 drives PB7 while DDRB makes it an input, or T2 counts
+    /// pulses on PB6 while DDRB makes it an output, which the datasheet
+    /// does not describe.
+    // TODO: settle on hardware whether ACR7 drives PB7 with DDRB7 clear.
+    fn check_pb6_and_pb7(&self, acr: u8, ddrb: u8) -> Result<(), Fault> {
+        if acr & 0x80 != 0 && ddrb & 0x80 == 0 {
+            return Err(self.unmodelled("T1's output on PB7 while DDRB makes PB7 an input"));
+        }
+        if acr & 0x20 != 0 && ddrb & 0x40 != 0 {
+            return Err(self.unmodelled("counting pulses on PB6 while DDRB makes PB6 an output"));
+        }
+        Ok(())
     }
 
     /// Drive CA2 and CB2 where they are outputs: fixed, or high but for
@@ -516,7 +630,15 @@ impl Via {
                     None => self.port(self.pins.pb, !self.ddrb, "the W65C22's IRB", cx),
                 };
                 self.clear_port_flags(true);
-                (self.orb & self.ddrb) | pins
+                // With ACR7 set, bit 7 reads T1's output on PB7.
+                // TODO: table 2-2 has outputs read ORB, and does not say
+                // what bit 7 reads while T1 drives PB7.
+                let orb = if self.acr & 0x80 != 0 {
+                    self.orb & 0x7F | u8::from(self.pb7) << 7
+                } else {
+                    self.orb
+                };
+                (orb & self.ddrb) | pins
             }
             // IRA: the pins, inputs and outputs alike, or what CA1 latched.
             // Table 2-3. Register 15 has no handshake.
@@ -553,8 +675,11 @@ impl Via {
             0x7 => return Err(self.unmodelled("a read of T1L-H")),
             // Reading T2C-L clears T2's flag. Table 2-9.
             0x8 | 0x9 => {
-                let run = self.t2.ok_or(undefined("T2's counter before T2C-H was written"))?;
-                let value = run.value.wrapping_sub((cx.cycle - run.from) as u16);
+                let value = match self.t2 {
+                    Some(Count::Timed(run)) => run.at(cx.cycle),
+                    Some(Count::Pulses(count)) => count,
+                    None => return Err(undefined("T2's counter before T2C-H was written")),
+                };
                 if register == 0x8 {
                     self.ifr &= !T2;
                 }
@@ -591,7 +716,10 @@ impl Via {
                 }
                 self.ora = value;
             }
-            0x2 => self.ddrb = value,
+            0x2 => {
+                self.check_pb6_and_pb7(self.acr, value)?;
+                self.ddrb = value;
+            }
             0x3 => self.ddra = value,
             // T1C-L and T1L-L both write the low latch. Tables 2-6 and 2-7.
             0x4 | 0x6 => self.t1_latch[0] = Some(value),
@@ -607,6 +735,8 @@ impl Via {
                 self.t1 = Some(Run { from: cx.cycle + 1, value: self.t1_latch() });
                 self.t1_armed = true;
                 self.ifr &= !T1;
+                // T1's output falls after the load. Figures 2-3 and 2-4.
+                self.pb7_low_from = Some(cx.cycle + 1);
             }
             // T1L-H writes the high latch alone, and clears T1's flag.
             // Table 2-7.
@@ -622,19 +752,19 @@ impl Via {
                         what: "T2's low latch, loaded into its counter by a write to T2C-H",
                     });
                 };
-                self.t2 = Some(Run { from: cx.cycle + 1, value: u16::from_le_bytes([low, value]) });
+                let count = u16::from_le_bytes([low, value]);
+                self.t2 = Some(if self.pb6.is_some() {
+                    Count::Pulses(count)
+                } else {
+                    Count::Timed(Run { from: cx.cycle + 1, value: count })
+                });
                 self.t2_armed = true;
                 self.ifr &= !T2;
             }
             0xA => return Err(self.unmodelled("the shift register")),
             // Table 2-8.
             0xB => {
-                if value & 0x80 != 0 {
-                    return Err(self.unmodelled("T1's output on PB7"));
-                }
-                if value & 0x20 != 0 {
-                    return Err(self.unmodelled("T2's counting of pulses on PB6"));
-                }
+                self.check_pb6_and_pb7(value, self.ddrb)?;
                 if value & 0x1C != 0 {
                     return Err(self.unmodelled("the shift register"));
                 }
@@ -644,6 +774,19 @@ impl Via {
                     if on != latch.is_some() {
                         *latch = on.then_some(Latch::Empty);
                     }
+                }
+                // ACR5 switches T2 between counting PHI2 and pulses on PB6.
+                // The count carries over.
+                let pulses = value & 0x20 != 0;
+                if pulses != self.pb6.is_some() {
+                    self.t2 = self.t2.map(|count| match count {
+                        Count::Timed(run) if pulses => Count::Pulses(run.at(cx.cycle)),
+                        Count::Pulses(value) if !pulses => {
+                            Count::Timed(Run { from: cx.cycle, value })
+                        }
+                        count => count,
+                    });
+                    self.pb6 = pulses.then_some(Pb6 { seen: cx.time(), fall: None, rise: None });
                 }
                 self.acr = value;
             }
@@ -674,14 +817,19 @@ impl Via {
 impl Registers for Via {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         self.catch_up(cx.cycle);
+        self.count_pulses(cx);
         let value = self.read_register(self.register(addr), cx)?;
         self.drive_irqb(cx);
         self.drive_control(cx);
+        if self.acr & 0x80 != 0 {
+            self.drive_pins(cx);
+        }
         Ok(value.into())
     }
 
     fn write(&mut self, addr: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.catch_up(cx.cycle);
+        self.count_pulses(cx);
         self.write_register(self.register(addr), value as u8, cx)?;
         self.drive_irqb(cx);
         self.drive_control(cx);
