@@ -27,6 +27,8 @@ fn bench() -> (Board, SerialPort) {
     (mcu, port)
 }
 
+/// The firmware sends its greeting without framing errors, and then waits in
+/// WAI.
 #[test]
 fn the_firmware_greets_and_then_sleeps() {
     let (mut mcu, mut port) = bench();
@@ -49,6 +51,7 @@ fn the_firmware_greets_and_then_sleeps() {
     assert!(mcu.cpu.cpu.is_asleep());
 }
 
+/// The firmware sends back the bytes it receives.
 #[test]
 fn the_firmware_sends_back_what_it_receives() {
     let (mut mcu, mut port) = bench();
@@ -64,6 +67,15 @@ fn the_firmware_sends_back_what_it_receives() {
     assert_eq!(mcu.sim.take_result(&script).unwrap(), b"6502");
 }
 
+/// The reply starts about 20 cycles after the middle of the received byte's
+/// stop bit.
+///
+/// The model has the byte in the receiver data register in the middle of the
+/// stop bit, 9.5 bits or 494.8 µs after the start bit falls. The datasheet does
+/// not say when in the stop bit it gets there, "Receiver Data Register Full
+/// (Bit 3)", and this is unconfirmed on hardware. The core then wakes from
+/// WAI, reads the status and data registers and calls `send`, whose write
+/// starts the reply.
 #[test]
 fn the_reply_starts_soon_after_the_middle_of_the_stop_bit() {
     let (mut mcu, mut port) = bench();
@@ -80,10 +92,7 @@ fn the_reply_starts_soon_after_the_middle_of_the_stop_bit() {
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
     let (sent, reply) = mcu.sim.take_result(&script).unwrap();
     assert_eq!((reply.byte, reply.framing_error), (b'x', false));
-    // The W65C51N has the byte in the middle of the stop bit, 9.5 bits or
-    // 494.8 µs after the start bit falls. The core then wakes from WAI,
-    // reads the status and data registers and calls `send`, whose write
-    // starts the reply: about 20 cycles of 1 µs.
+    // 9.5 bits and about 20 cycles of 1 µs.
     let latency = reply.start - sent;
     assert!(Time::from_us(495) < latency && latency < Time::from_us(525), "{latency}");
 }

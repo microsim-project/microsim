@@ -48,6 +48,9 @@ fn pb0_toggles_every_50000_cycles() {
 }
 
 /// Between interrupts the core sleeps in WAI.
+///
+/// W65C02S datasheet of 2022-04-08, section 3.4: WAI may be used "to reduce
+/// power and synchronize with, as an example timer interrupt requests".
 #[test]
 fn the_core_sleeps_between_interrupts() {
     let mut mcu = blink();

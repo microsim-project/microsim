@@ -374,7 +374,10 @@ impl Acia {
 
     /// Move a received byte into the receiver data register, in the middle
     /// of its first stop bit, with a framing error if that was low.
-    /// "Receiver Data Register Full (Bit 3)", "Overrun".
+    ///
+    /// "Receiver Data Register Full (Bit 3)", "Overrun". The datasheet does
+    /// not say when in the stop bit the byte moves. The middle is where the
+    /// stop bit is sampled, and is unconfirmed on hardware.
     // TODO: the datasheet does not say whether an overrun keeps the byte
     // that was not read or takes the new one. This leaves the register
     // undefined until it is read.

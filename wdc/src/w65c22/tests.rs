@@ -100,7 +100,8 @@ fn schedule_port(mcu: &mut Board, drivers: [DriverId; 8], value: u8, time: Time)
 // ---- ports ----
 
 /// A 1 in DDRB makes a pin an output at its ORB bit, and a 0 an input.
-/// Table 2-4.
+///
+/// The datasheet, table 2-4.
 #[test]
 fn ddrb_makes_pins_outputs_at_their_orb_bits() {
     let mut mcu = board(w65c02_asm!(
@@ -126,7 +127,8 @@ fn ddrb_makes_pins_outputs_at_their_orb_bits() {
 }
 
 /// A write to ORA reaches an input pin only when DDRA makes it an output.
-/// Table 2-3.
+///
+/// The datasheet, table 2-3.
 #[test]
 fn ora_reaches_a_pin_once_ddra_makes_it_an_output() {
     let mut mcu = board(w65c02_asm!(
@@ -157,7 +159,9 @@ fn ora_reaches_a_pin_once_ddra_makes_it_an_output() {
     assert_eq!(port(&mcu, "VIA.PA"), Some(0x3C));
 }
 
-/// IRA reads the pins. Table 2-3.
+/// IRA reads the pins.
+///
+/// The datasheet, table 2-3.
 #[test]
 fn ira_reads_the_pins() {
     let mut mcu = board(w65c02_asm!(
@@ -174,8 +178,10 @@ fn ira_reads_the_pins() {
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x96);
 }
 
-/// IRB reads ORB where a pin is an output, whatever its level, and the
-/// pin where it is an input. Table 2-2.
+/// IRB reads ORB where a pin is an output, whatever its level, and the pin
+/// where it is an input.
+///
+/// The datasheet, table 2-2.
 #[test]
 fn irb_reads_orb_for_outputs_and_the_pins_for_inputs() {
     let mut mcu = board(w65c02_asm!(
@@ -199,7 +205,7 @@ fn irb_reads_orb_for_outputs_and_the_pins_for_inputs() {
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x25);
 }
 
-/// An input that nothing drives reads as noise on hardware.
+/// An input that nothing drives is a finding, as it reads as noise on hardware.
 #[test]
 fn reading_a_floating_input_is_a_finding() {
     let mut mcu = board(w65c02_asm!(
@@ -218,8 +224,8 @@ fn reading_a_floating_input_is_a_finding() {
     );
 }
 
-/// The board decodes A0 to A3 alone: the registers repeat through 0x6000
-/// to 0x7FFF.
+/// The registers repeat through 0x6000 to 0x7FFF, as the board decodes A0 to A3
+/// alone.
 #[test]
 fn the_registers_repeat_through_the_block() {
     let mut mcu = board(w65c02_asm!(
@@ -237,7 +243,9 @@ fn the_registers_repeat_through_the_block() {
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x5A);
 }
 
-/// Reset clears the registers and makes every pin an input. Section 3.9.
+/// Reset clears the registers and makes every pin an input.
+///
+/// The datasheet, section 3.9.
 #[test]
 fn reset_makes_every_pin_an_input() {
     let mut mcu = board(w65c02_asm!(
@@ -267,8 +275,10 @@ fn reset_makes_every_pin_an_input() {
 
 // ---- interrupt flags and enables ----
 
-/// IER reads with bit 7 set. A write with bit 7 set sets the enables of its
-/// 1s, and with bit 7 clear clears them. Table 2-12.
+/// A write to IER with bit 7 set sets the enables of its 1s, and with bit 7
+/// clear clears them.
+///
+/// IER reads with bit 7 set. The datasheet, table 2-12.
 #[test]
 fn ier_sets_or_clears_the_enables_of_its_ones() {
     let mut mcu = board(w65c02_asm!(
@@ -294,8 +304,10 @@ fn ier_sets_or_clears_the_enables_of_its_ones() {
     assert_eq!([read(0x00), read(0x01), read(0x02)], [0x80, 0xE0, 0xA0]);
 }
 
-/// IFR bit 7 is set while a flag is set whose interrupt is enabled, and
-/// IRQB is low. A 1 written to IFR clears a flag. Section 2.14.
+/// IFR bit 7 is set, and IRQB low, while a flag is set whose interrupt is
+/// enabled.
+///
+/// A 1 written to IFR clears a flag. The datasheet, section 2.14.
 #[test]
 fn ifr_bit_7_and_irqb_follow_the_enabled_flags() {
     let mut mcu = board(w65c02_asm!(
@@ -340,8 +352,8 @@ fn ifr_bit_7_and_irqb_follow_the_enabled_flags() {
     assert_eq!(level(&mcu, "IRQB"), Level::High);
 }
 
-/// IRQB reaches the core through the board's diode, so something else may
-/// pull the line low too without a short.
+/// Something else may pull the IRQB line low too without a short, as IRQB
+/// reaches the core through the board's diode.
 #[test]
 fn irqb_shares_the_line() {
     let mut mcu = board(w65c02_asm!(
@@ -361,8 +373,10 @@ fn irqb_shares_the_line() {
 // ---- T1 ----
 
 /// After a write to T1C-H in cycle W, the counter reads N in cycle W+1 and
-/// counts down at PHI2. Figure 2-3. The STA that writes T1C-H writes in its
-/// fourth cycle, and the LDA after it reads in its fourth, at W+4.
+/// counts down at PHI2.
+///
+/// The datasheet, figure 2-3. The STA that writes T1C-H writes in its fourth
+/// cycle, and the LDA after it reads in its fourth, at W+4.
 #[test]
 fn t1_counts_down_from_the_cycle_after_its_load() {
     let mut mcu = board(w65c02_asm!(
@@ -387,7 +401,9 @@ fn t1_counts_down_from_the_cycle_after_its_load() {
 }
 
 /// T1 sets its flag in cycle W+N+2, when the counter reads 0xFFFF.
-/// Figure 2-3. An IFR read at W+4 sees it for N = 2, and not for N = 3.
+///
+/// The datasheet, figure 2-3. An IFR read at W+4 sees it for N = 2, and not for
+/// N = 3.
 #[test]
 fn t1_sets_its_flag_n_plus_2_cycles_after_its_load() {
     let mut mcu = board(w65c02_asm!(
@@ -422,8 +438,9 @@ fn t1_sets_its_flag_n_plus_2_cycles_after_its_load() {
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x00);
 }
 
-/// Reading T1C-L clears T1's flag, and reading T1L-L does not. Tables 2-6
-/// and 2-7.
+/// Reading T1C-L clears T1's flag, and reading T1L-L does not.
+///
+/// The datasheet, tables 2-6 and 2-7.
 #[test]
 fn reading_t1c_l_clears_t1s_flag() {
     let mut mcu = board(w65c02_asm!(
@@ -447,8 +464,10 @@ fn reading_t1c_l_clears_t1s_flag() {
     assert_eq!((mcu.mem.peek(0x00), mcu.mem.peek(0x01)), (Some(0x40), Some(0x00)));
 }
 
-/// A write to T1L-H clears T1's flag, and loads only the latch: the
-/// counter goes on from where it was. Table 2-7.
+/// A write to T1L-H clears T1's flag and loads only the latch, so the counter
+/// goes on from where it was.
+///
+/// The datasheet, table 2-7.
 #[test]
 fn writing_t1l_h_clears_t1s_flag_and_leaves_the_counter() {
     let mut mcu = board(w65c02_asm!(
@@ -487,8 +506,10 @@ fn writing_t1l_h_clears_t1s_flag_and_leaves_the_counter() {
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x00);
 }
 
-/// A write to T1C-H loads the low latch into the counter, so the latch
-/// must have been written. Section 2.6.
+/// A write to T1C-H before the low latch has been written is a fault, as it
+/// loads the low latch into the counter.
+///
+/// The datasheet, section 2.6.
 #[test]
 fn loading_t1_with_its_low_latch_undefined_is_undefined() {
     let mut mcu = board(w65c02_asm!(
@@ -533,10 +554,11 @@ fn t1_interrupts(acr: u8) -> Board {
     mcu
 }
 
-/// In free-run mode T1 times out every N+2 cycles, the first time N+2
-/// cycles after the write to T1C-H. Figure 2-4. The STA writes T1C-H in
-/// cycle 35: reset takes cycles 0 to 6, and the instructions before the
-/// STA 7 to 31.
+/// In free-run mode T1 times out every N+2 cycles, the first time N+2 cycles
+/// after the write to T1C-H.
+///
+/// The datasheet, figure 2-4. The STA writes T1C-H in cycle 35: reset takes
+/// cycles 0 to 6, and the instructions before the STA 7 to 31.
 #[test]
 fn t1_in_free_run_mode_interrupts_every_n_plus_2_cycles() {
     let mut mcu = t1_interrupts(0x40);
@@ -545,7 +567,8 @@ fn t1_in_free_run_mode_interrupts_every_n_plus_2_cycles() {
 }
 
 /// In one-shot mode T1 sets its flag once for each write to T1C-H.
-/// Section 2.6.
+///
+/// The datasheet, section 2.6.
 #[test]
 fn t1_in_one_shot_mode_interrupts_once() {
     let mut mcu = t1_interrupts(0x00);
@@ -553,8 +576,9 @@ fn t1_in_one_shot_mode_interrupts_once() {
     assert_eq!(irqb_falls(&mcu), [137]);
 }
 
-/// The counters and latches hold nothing defined until firmware writes
-/// them. Section 3.9.
+/// The counters and latches hold nothing defined until firmware writes them.
+///
+/// The datasheet, section 3.9.
 #[test]
 fn reading_t1_before_it_is_loaded_is_undefined() {
     let mut mcu = board(w65c02_asm!(
@@ -571,7 +595,9 @@ fn reading_t1_before_it_is_loaded_is_undefined() {
 // ---- T2 ----
 
 /// T2 sets its flag once, in cycle W+N+2, and counts on through 0xFFFF.
-/// Section 2.9 and figure 2-3. Its counter reads N-3 at W+4, as T1's does.
+///
+/// Its counter reads N-3 at W+4, as T1's does. The datasheet, section 2.9 and
+/// figure 2-3.
 #[test]
 fn t2_sets_its_flag_once_and_counts_on() {
     let mut mcu = board(w65c02_asm!(
@@ -595,7 +621,9 @@ fn t2_sets_its_flag_once_and_counts_on() {
     assert_eq!((mcu.mem.peek(0x00), mcu.mem.peek(0x01)), (Some(0xFF), Some(0x00)));
 }
 
-/// Reading T2C-L clears T2's flag. Table 2-9.
+/// Reading T2C-L clears T2's flag.
+///
+/// The datasheet, table 2-9.
 #[test]
 fn reading_t2c_l_clears_t2s_flag() {
     let mut mcu = board(w65c02_asm!(
@@ -620,8 +648,10 @@ fn reading_t2c_l_clears_t2s_flag() {
 
 // ---- control lines ----
 
-/// With PCR bit 0 clear, CA1's falling edge sets its flag, and a read of
-/// ORA clears it. Tables 2-5 and 2-11.
+/// With PCR bit 0 clear, CA1's falling edge sets its flag, and a read of ORA
+/// clears it.
+///
+/// The datasheet, tables 2-5 and 2-11.
 #[test]
 fn ca1_sets_its_flag_on_its_active_edge() {
     let mut mcu = board(w65c02_asm!(
@@ -642,6 +672,9 @@ fn ca1_sets_its_flag_on_its_active_edge() {
     assert!(mcu.cycles() > 100);
 }
 
+/// With PCR bit 0 set, CA1's rising edge sets its flag.
+///
+/// The datasheet, table 2-5: "1 = Positive Active Edge".
 #[test]
 fn ca1_with_pcr_bit_0_set_takes_the_rising_edge() {
     let mut mcu = board(w65c02_asm!(
@@ -666,7 +699,9 @@ fn ca1_with_pcr_bit_0_set_takes_the_rising_edge() {
 }
 
 /// An access to ORA clears CA2's flag, except where CA2 is an independent
-/// interrupt input. Table 2-5, note.
+/// interrupt input.
+///
+/// The datasheet, table 2-5 and its note.
 #[test]
 fn an_independent_ca2s_flag_stays_after_a_read_of_ora() {
     let mut mcu = board(w65c02_asm!(
@@ -692,8 +727,10 @@ fn an_independent_ca2s_flag_stays_after_a_read_of_ora() {
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x01);
 }
 
-/// With PCR bit 4 clear, CB1's falling edge sets its flag, and a read of
-/// ORB clears it. Tables 2-5 and 2-11.
+/// With PCR bit 4 clear, CB1's falling edge sets its flag, and a read of ORB
+/// clears it.
+///
+/// The datasheet, tables 2-5 and 2-11.
 #[test]
 fn a_read_of_orb_clears_cb1s_flag() {
     let mut mcu = board(w65c02_asm!(
@@ -718,7 +755,9 @@ fn a_read_of_orb_clears_cb1s_flag() {
     assert_eq!((mcu.mem.peek(0x00), mcu.mem.peek(0x01)), (Some(0x10), Some(0x00)));
 }
 
-/// Register 15 reads port A as register 1 does. Table 2-1.
+/// Register 15 reads port A as register 1 does.
+///
+/// The datasheet, table 2-1.
 #[test]
 fn register_15_reads_port_a() {
     let mut mcu = board(w65c02_asm!(
@@ -735,10 +774,11 @@ fn register_15_reads_port_a() {
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x69);
 }
 
-/// Table 2-1 gives register 15 as ORA "except no Handshake", and table
-/// 2-11 has an access to ORA clear CA1's flag. The datasheet does not say
-/// whether an access to register 15 does, so one while the flag is set
-/// faults. Unsettled on hardware.
+/// An access to register 15 while CA1's flag is set faults.
+///
+/// Not settled: the datasheet's table 2-1 gives register 15 as ORA "except no
+/// Handshake", and table 2-11 has an access to ORA clear CA1's flag. It does
+/// not say whether an access to register 15 does. Unsettled on hardware.
 #[test]
 fn register_15_with_ca1s_flag_set_faults() {
     let mut mcu = board(w65c02_asm!(
@@ -759,7 +799,9 @@ fn register_15_with_ca1s_flag_set_faults() {
     assert_eq!(mcu.run(10_000), Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what }));
 }
 
-/// PCR selects CA2 and CB2 as fixed low or high outputs. Table 2-5.
+/// PCR selects CA2 and CB2 as fixed low or high outputs.
+///
+/// The datasheet, table 2-5.
 #[test]
 fn pcr_drives_ca2_and_cb2_low_or_high() {
     let mut mcu = board(w65c02_asm!(
@@ -819,7 +861,8 @@ fn drive_pb_inputs(mcu: &mut Board) {
 }
 
 /// With ACR bit 0 set, IRA reads PA as it was at CA1's active edge.
-/// Table 2-3.
+///
+/// The datasheet, table 2-3.
 #[test]
 fn a_latched_ira_reads_pa_at_ca1s_active_edge() {
     let mut mcu = latching(0x01);
@@ -834,8 +877,10 @@ fn a_latched_ira_reads_pa_at_ca1s_active_edge() {
     assert_eq!(mcu.mem.peek(0x00), Some(0x5A));
 }
 
-/// With ACR bit 1 set, IRB reads the input pins of PB as they were at
-/// CB1's active edge, and ORB for the outputs. Table 2-2.
+/// With ACR bit 1 set, IRB reads the input pins of PB as they were at CB1's
+/// active edge, and ORB for the outputs.
+///
+/// The datasheet, table 2-2.
 #[test]
 fn a_latched_irb_reads_pb_inputs_at_cb1s_active_edge() {
     let mut mcu = latching(0x02);
@@ -855,8 +900,8 @@ fn a_latched_irb_reads_pb_inputs_at_cb1s_active_edge() {
     assert_eq!(mcu.mem.peek(0x01), Some(0xAA));
 }
 
-/// A read of IRA with latching on before CA1's first active edge reads
-/// nothing latched.
+/// A read of IRA with latching on before CA1's first active edge reads nothing
+/// latched, which is a fault.
 #[test]
 fn a_latched_ira_before_ca1s_first_edge_is_undefined() {
     let mut mcu = board(w65c02_asm!(
@@ -873,11 +918,13 @@ fn a_latched_ira_before_ca1s_first_edge_is_undefined() {
     assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
 }
 
-/// Table 2-3 has a read of IRA with latching on give "the level of the PA
-/// pin at the time of the last CA1 active transition". Section 2.1 says
-/// that "once IRA has been read, it will appear transparent, reflecting the
-/// current state of the PA bus pins until the next CA1 latching
-/// transition". So a second read before the next edge faults.
+/// A second read of a latched IRA before CA1's next active edge faults.
+///
+/// Not settled: the datasheet's table 2-3 has a read of IRA with latching on
+/// give "the level of the PA pin at the time of the last CA1 active
+/// transition". Section 2.1 says that "once IRA has been read, it will appear
+/// transparent, reflecting the current state of the PA bus pins until the next
+/// CA1 latching transition".
 // TODO: settle on hardware what a second read gives.
 #[test]
 fn a_second_read_of_a_latched_ira_before_the_next_edge_faults() {
@@ -902,8 +949,10 @@ fn a_second_read_of_a_latched_ira_before_the_next_edge_faults() {
     assert!(matches!(mcu.run(10_000), Err(Fault::UnmodelledIn { .. })));
 }
 
-/// Port data must be valid tIL, 62 ns at 5 V, before the active edge that
-/// latches it. Table 4-4b and figure 4-7.
+/// Port data that changes within tIL, 62 ns at 5 V, before the active edge that
+/// latches it is a finding.
+///
+/// The datasheet, table 4-4b and figure 4-7.
 #[test]
 fn port_data_that_changes_within_til_of_the_latching_edge_is_a_finding() {
     for (before, finding) in [(30_000, true), (100_000, false)] {
@@ -990,9 +1039,11 @@ fn run_to(mcu: &mut Board, cycle: u64) {
     mcu.run_to(time).unwrap();
 }
 
-/// In read handshake mode, PCR bits 1 to 3 at 100, CA2 falls at the end of
-/// a read of ORA and rises at CA1's active edge. Figures 2-1 and 4-4. The
-/// read is at W+6, so CA2 falls at W+7, and rises at cycle 200.
+/// In read handshake mode, PCR bits 1 to 3 at 100, CA2 falls at the end of a
+/// read of ORA and rises at CA1's active edge.
+///
+/// The datasheet, figures 2-1 and 4-4. The read is at W+6, so CA2 falls at W+7,
+/// and rises at cycle 200.
 #[test]
 fn a_read_of_ora_pulls_ca2_low_until_ca1s_active_edge() {
     let mut mcu = handshake(0x08, false);
@@ -1001,8 +1052,10 @@ fn a_read_of_ora_pulls_ca2_low_until_ca1s_active_edge() {
     assert_eq!(ca2, [(7, Level::Low), (200 - w, Level::High)]);
 }
 
-/// In pulse mode, PCR bits 1 to 3 at 101, CA2 is low for a cycle after a
-/// read of ORA. Figure 4-3.
+/// In pulse mode, PCR bits 1 to 3 at 101, CA2 is low for a cycle after a read
+/// of ORA.
+///
+/// The datasheet, figure 4-3.
 #[test]
 fn a_read_of_ora_pulses_ca2_low_for_a_cycle() {
     let mut mcu = handshake(0x0A, false);
@@ -1011,10 +1064,12 @@ fn a_read_of_ora_pulses_ca2_low_for_a_cycle() {
     assert_eq!(ca2, [(7, Level::Low), (8, Level::High)]);
 }
 
-/// In write handshake mode CA2 falls after a write to ORA, figure 4-6,
-/// and in pulse mode it is low for a cycle, figure 4-5. The write is at
-/// W+7, so CA2 falls at W+8. The datasheet has it fall at the PHI2 rising
-/// edge, half a cycle into W+8, and the model acts on whole cycles.
+/// CA2 falls after a write to ORA in write handshake mode, and is low for a
+/// cycle in pulse mode.
+///
+/// The datasheet, figures 4-6 and 4-5. The write is at W+7, so CA2 falls at
+/// W+8. The datasheet has it fall at the PHI2 rising edge, half a cycle into
+/// W+8, and the model acts on whole cycles.
 #[test]
 fn a_write_to_ora_pulls_ca2_low_for_a_handshake_or_a_pulse() {
     let (w, ca2, _) = handshake_changes(handshake(0x08, true));
@@ -1023,9 +1078,10 @@ fn a_write_to_ora_pulls_ca2_low_for_a_handshake_or_a_pulse() {
     assert_eq!(ca2, [(8, Level::Low), (9, Level::High)]);
 }
 
-/// A write to ORB pulls CB2 low in handshake mode, PCR bits 5 to 7 at
-/// 100, until CB1's active edge, and for a cycle in pulse mode, 101.
-/// Figures 2-2, 4-5 and 4-6.
+/// A write to ORB pulls CB2 low until CB1's active edge in handshake mode, PCR
+/// bits 5 to 7 at 100, and for a cycle in pulse mode, 101.
+///
+/// The datasheet, figures 2-2, 4-5 and 4-6.
 #[test]
 fn a_write_to_orb_pulls_cb2_low_for_a_handshake_or_a_pulse() {
     let (w, _, cb2) = handshake_changes(handshake(0x80, true));
@@ -1034,7 +1090,9 @@ fn a_write_to_orb_pulls_cb2_low_for_a_handshake_or_a_pulse() {
     assert_eq!(cb2, [(1, Level::Low), (2, Level::High)]);
 }
 
-/// Register 15 is ORA "except no Handshake". Table 2-1.
+/// A read of register 15 leaves CA2 alone.
+///
+/// The datasheet, table 2-1: register 15 is ORA "except no Handshake".
 #[test]
 fn a_read_of_register_15_leaves_ca2_alone() {
     let mut mcu = board(w65c02_asm!(
@@ -1083,10 +1141,11 @@ fn t1_on_pb7(acr: u8) -> Board {
     mcu
 }
 
-/// With ACR7 set in one-shot mode, PB7 goes low after the write to T1C-H
-/// and high again at the timeout, in cycle W+N+2. Section 2.6 and figure
-/// 2-3. DDRB makes PB7 a low output in cycle 12, and ACR7 gives it to T1,
-/// high, in cycle 20.
+/// With ACR7 set in one-shot mode, PB7 goes low after the write to T1C-H and
+/// high again at the timeout, in cycle W+N+2.
+///
+/// The datasheet, section 2.6 and figure 2-3. DDRB makes PB7 a low output in
+/// cycle 12, and ACR7 gives it to T1, high, in cycle 20.
 #[test]
 fn t1_in_one_shot_mode_puts_a_negative_pulse_on_pb7() {
     let mut mcu = t1_on_pb7(0x80);
@@ -1097,9 +1156,10 @@ fn t1_in_one_shot_mode_puts_a_negative_pulse_on_pb7() {
     );
 }
 
-/// With ACR7 set in free-run mode, PB7 goes low after the write to T1C-H
-/// and inverts at each timeout, every N+2 cycles. Section 2.7 and figure
-/// 2-4.
+/// With ACR7 set in free-run mode, PB7 goes low after the write to T1C-H and
+/// inverts at each timeout, every N+2 cycles.
+///
+/// The datasheet, section 2.7 and figure 2-4.
 #[test]
 fn t1_in_free_run_mode_puts_a_square_wave_on_pb7() {
     let mut mcu = t1_on_pb7(0xC0);
@@ -1119,7 +1179,9 @@ fn t1_in_free_run_mode_puts_a_square_wave_on_pb7() {
     );
 }
 
-/// Without ACR7, T1 leaves PB7 to DDRB and ORB. Table 2-8.
+/// Without ACR7, T1 leaves PB7 to DDRB and ORB.
+///
+/// The datasheet, table 2-8.
 #[test]
 fn t1_without_acr7_leaves_pb7_alone() {
     let mut mcu = t1_on_pb7(0x40);
@@ -1229,9 +1291,10 @@ fn pulse_pb6(mcu: &mut Board, falls: &[u64], low: u64) {
     }
 }
 
-/// With ACR5 set, T2 counts down with each negative pulse on PB6 from the
-/// value written to T2C-H, and sets its flag when it reaches 0. Section
-/// 2.10 and figure 2-5.
+/// With ACR5 set, T2 counts down with each negative pulse on PB6 from the value
+/// written to T2C-H, and sets its flag when it reaches 0.
+///
+/// The datasheet, section 2.10 and figure 2-5.
 #[test]
 fn t2_with_acr5_counts_pulses_on_pb6() {
     let mut mcu = t2_counting_pulses();
@@ -1241,7 +1304,9 @@ fn t2_with_acr5_counts_pulses_on_pb6() {
     assert!(mcu.cycles() > 120);
 }
 
-/// T2 sets its flag only when it reaches 0. Section 2.10.
+/// T2 counting pulses sets its flag only when it reaches 0.
+///
+/// The datasheet, section 2.10.
 #[test]
 fn t2_counting_pulses_sets_no_flag_before_it_reaches_0() {
     let mut mcu = t2_counting_pulses();
@@ -1249,8 +1314,10 @@ fn t2_counting_pulses_sets_no_flag_before_it_reaches_0() {
     assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
 }
 
-/// A pulse on PB6 must be low for 2 cycles, tIPW, and high for 2 cycles
-/// between pulses, tIPS. Table 4-4b and figure 4-11.
+/// A pulse on PB6 low for less than 2 cycles, tIPW, or high for less than 2
+/// cycles between pulses, tIPS, is a finding.
+///
+/// The datasheet, table 4-4b and figure 4-11.
 #[test]
 fn a_pulse_on_pb6_shorter_than_2_cycles_is_a_finding() {
     let mut mcu = t2_counting_pulses();
@@ -1271,8 +1338,8 @@ fn a_pulse_on_pb6_shorter_than_2_cycles_is_a_finding() {
     );
 }
 
-/// T2 counting pulses on PB6 while DDRB makes PB6 an output faults, as
-/// the datasheet does not describe it.
+/// T2 counting pulses on PB6 while DDRB makes PB6 an output faults, as the
+/// datasheet does not describe it.
 #[test]
 fn counting_pulses_on_pb6_while_pb6_is_an_output_faults() {
     let mut mcu = board(w65c02_asm!(
@@ -1302,11 +1369,13 @@ fn changes_after(mcu: &Board, pin: &str, cycle: u64) -> Vec<(u64, Level)> {
     changes(mcu, pin).into_iter().filter(|&(at, _)| at > cycle).collect()
 }
 
-/// Under PHI2, shifting out puts eight pulses on CB1, low for a cycle and
-/// high for a cycle, the first falling in cycle W+2 after the write to SR
-/// in W. CB2 takes each bit, bit 7 first, in the cycle after CB1 falls,
-/// and the flag sets with the eighth rise. Sections 2.11 and 2.13.3, and
-/// figures 2-11 and 4-8. The STA writes SR in cycle 24.
+/// Under PHI2, shifting out puts eight pulses on CB1 and the bits on CB2, bit 7
+/// first, and the flag sets with the eighth rise.
+///
+/// The pulses are low for a cycle and high for a cycle, the first falling in
+/// cycle W+2 after the write to SR in W. CB2 takes each bit in the cycle after
+/// CB1 falls. The datasheet, sections 2.11 and 2.13.3, and figures 2-11 and
+/// 4-8. The STA writes SR in cycle 24.
 #[test]
 fn shifting_out_under_phi2_puts_eight_pulses_on_cb1_and_the_bits_on_cb2() {
     let mut mcu = board(w65c02_asm!(
@@ -1347,8 +1416,10 @@ fn shifting_out_under_phi2_puts_eight_pulses_on_cb1_and_the_bits_on_cb2() {
     assert_eq!(irqb_falls(&mcu), [41]);
 }
 
-/// Data out is unknown from when the ACR selects a mode that shifts out to
-/// the first bit. Figures 2-9 to 2-12. The STA writes the ACR in cycle 12.
+/// Data out is unknown from when the ACR selects a mode that shifts out to the
+/// first bit.
+///
+/// The datasheet, figures 2-9 to 2-12. The STA writes the ACR in cycle 12.
 #[test]
 fn data_out_is_unknown_before_the_first_bit() {
     let mut mcu = board(w65c02_asm!(
@@ -1370,8 +1441,9 @@ fn data_out_is_unknown_before_the_first_bit() {
 }
 
 /// Under T2, CB1 changes every N+2 cycles, N being T2's low latch.
-/// Section 2.12.2 and figure 2-10. The first fall is in cycle W+N+2, as
-/// T2's timeout after a load in W.
+///
+/// The first fall is in cycle W+N+2, as T2's timeout after a load in W. The
+/// datasheet, section 2.12.2 and figure 2-10.
 // TODO: figure 2-6 has the first fall half a cycle into W+N+1, and figure
 // 2-10 half a cycle into W+N+3. Unsettled on hardware.
 #[test]
@@ -1406,7 +1478,8 @@ fn shifting_out_under_t2_changes_cb1_every_n_plus_2_cycles() {
 }
 
 /// In mode 100, the bits go out again and again, and the flag never sets.
-/// Section 2.13.1 and figure 2-9.
+///
+/// The datasheet, section 2.13.1 and figure 2-9.
 #[test]
 fn shifting_out_freely_under_t2_repeats_the_bits_and_sets_no_flag() {
     let mut mcu = board(w65c02_asm!(
@@ -1482,10 +1555,12 @@ fn drive_cb2_bits(mcu: &mut Board, value: u8, first: u64, offset: i64) {
     }
 }
 
-/// Shifting in, CB2 is sampled at PHI2's rising edge in the cycle after
-/// each rise of CB1, and the bits enter at bit 0 and move up. After eight,
-/// the flag sets. Sections 2.11 and 2.12.3, and figures 2-7 and 4-9. CB1
-/// rises in cycles 21, 23 and so on, and the bits change there.
+/// Shifting in under PHI2, CB2 is sampled at PHI2's rising edge in the cycle
+/// after each rise of CB1, and the flag sets after eight bits.
+///
+/// The bits enter at bit 0 and move up. The datasheet, sections 2.11 and
+/// 2.12.3, and figures 2-7 and 4-9. CB1 rises in cycles 21, 23 and so on, and
+/// the bits change there.
 #[test]
 fn shifting_in_under_phi2_samples_cb2_after_each_rise_of_cb1() {
     let mut mcu = shifting_in_under_phi2();
@@ -1494,9 +1569,11 @@ fn shifting_in_under_phi2_samples_cb2_after_each_rise_of_cb1() {
     assert_eq!(mcu.mem.peek(0x00), Some(0xC3));
 }
 
-/// Data in must be stable tSR2, 105 ns at 5 V, before the PHI2 rising edge
-/// that samples it. Table 4-4b and figure 4-9. The first bit is sampled
-/// halfway through cycle 22.
+/// Data in that changes within tSR2, 105 ns at 5 V, before the PHI2 rising edge
+/// that samples it is a finding.
+///
+/// The datasheet, table 4-4b and figure 4-9. The first bit is sampled halfway
+/// through cycle 22.
 #[test]
 fn data_in_that_changes_within_tsr2_of_its_sample_is_a_finding() {
     let mut mcu = shifting_in_under_phi2();
@@ -1541,8 +1618,10 @@ fn shifting_in_under_cb1() -> Board {
     ))
 }
 
-/// Under CB1 from outside, a bit shifts in after each rise of CB1, and the
-/// flag sets after eight. Section 2.12.4 and figure 2-8.
+/// Under CB1 from outside, a bit shifts in after each rise of CB1, and the flag
+/// sets after eight.
+///
+/// The datasheet, section 2.12.4 and figure 2-8.
 #[test]
 fn shifting_in_under_cb1_takes_a_bit_at_each_rise() {
     let mut mcu = shifting_in_under_cb1();
@@ -1558,8 +1637,10 @@ fn shifting_in_under_cb1_takes_a_bit_at_each_rise() {
     assert_eq!(mcu.mem.peek(0x00), Some(0x5A));
 }
 
-/// A shift clock from outside must be low for 2 cycles, tICW, and high for
-/// 2 cycles between pulses, tICS. Table 4-4b and figure 4-10.
+/// A shift clock from outside low for less than 2 cycles, tICW, or high for
+/// less than 2 cycles between pulses, tICS, is a finding.
+///
+/// The datasheet, table 4-4b and figure 4-10.
 #[test]
 fn a_shift_clock_pulse_shorter_than_2_cycles_is_a_finding() {
     let mut mcu = shifting_in_under_cb1();
@@ -1574,10 +1655,12 @@ fn a_shift_clock_pulse_shorter_than_2_cycles_is_a_finding() {
     );
 }
 
-/// Under CB1 from outside, CB2 takes the next bit at the first PHI2 falling
-/// edge after CB1 falls, and the flag sets with the eighth bit, while CB1
-/// is still low. Section 2.13.4 and figures 2-12 and 4-8. CB1 falls with
-/// PHI2 in cycles 100, 110 and so on, and CB2 changes in the cycles after.
+/// Under CB1 from outside, CB2 takes the next bit at the first PHI2 falling edge
+/// after CB1 falls, and the flag sets with the eighth bit, while CB1 is still
+/// low.
+///
+/// The datasheet, section 2.13.4 and figures 2-12 and 4-8. CB1 falls with PHI2
+/// in cycles 100, 110 and so on, and CB2 changes in the cycles after.
 #[test]
 fn shifting_out_under_cb1_gives_a_bit_after_each_fall() {
     let mut mcu = board(w65c02_asm!(
@@ -1606,8 +1689,10 @@ fn shifting_out_under_cb1_gives_a_bit_after_each_fall() {
     assert_eq!(irqb_falls(&mcu), [171]);
 }
 
-/// With the shift register disabled, SR reads back what was written, and
-/// the flag stays low. Section 2.12.1.
+/// With the shift register disabled, SR reads back what was written, and the
+/// flag stays low.
+///
+/// The datasheet, section 2.12.1.
 #[test]
 fn a_disabled_shift_register_holds_its_value() {
     let mut mcu = board(w65c02_asm!(
@@ -1629,7 +1714,8 @@ fn a_disabled_shift_register_holds_its_value() {
 }
 
 /// The shift register holds nothing defined until written or shifted full.
-/// Section 3.9.
+///
+/// The datasheet, section 3.9.
 #[test]
 fn reading_the_shift_register_before_it_is_full_is_undefined() {
     let mut mcu = board(w65c02_asm!(
@@ -1643,9 +1729,11 @@ fn reading_the_shift_register_before_it_is_full_is_undefined() {
     assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
 }
 
-/// What the datasheet does not say of the shift register faults: CB1's and
-/// CB2's interrupts or PB's latching while it has the lines, an access to
-/// SR while the W65C22's clock shifts, and T2 while it sets the rate.
+/// What the datasheet does not say of the shift register faults.
+///
+/// That is CB1's and CB2's interrupts or PB's latching while it has the lines,
+/// an access to SR while the W65C22's clock shifts, and T2 while it sets the
+/// rate.
 #[test]
 fn what_the_shift_register_does_not_describe_faults() {
     let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
@@ -1719,8 +1807,10 @@ fn what_is_not_modelled_faults() {
     assert_eq!(mcu.run(100), unmodelled("a read of T1L-H"));
 }
 
-/// The model has the registers where table 2-1 puts them, and refuses a
-/// description that has them elsewhere.
+/// A description that has the registers somewhere else than the model is
+/// refused.
+///
+/// The model has them where the datasheet's table 2-1 puts them.
 #[test]
 fn a_description_with_the_registers_elsewhere_is_refused() {
     let mut description = sbc::sbc().unwrap().peripheral("VIA").unwrap().clone();

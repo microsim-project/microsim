@@ -115,7 +115,9 @@ fn with_handlers() -> Board {
 // ---- reset ----
 
 /// The reset sequence lasts seven cycles and loads the PC from 0xFFFC and
-/// 0xFFFD. The datasheet, section 3.11.
+/// 0xFFFD.
+///
+/// The datasheet, section 3.11.
 #[test]
 fn reset_takes_seven_cycles_and_loads_the_reset_vector() {
     let mut board = with_handlers();
@@ -126,6 +128,7 @@ fn reset_takes_seven_cycles_and_loads_the_reset_vector() {
 }
 
 /// Reset sets I and clears D, and leaves the rest of P to the firmware.
+///
 /// The datasheet, section 3.11.
 #[test]
 fn reset_sets_i_and_clears_d() {
@@ -137,9 +140,10 @@ fn reset_sets_i_and_clears_d() {
     assert_eq!(p & (flag::D | flag::I), flag::I);
 }
 
-/// After reset the registers but D and I are "initialized by software",
-/// so using one before firmware sets it is a fault. The datasheet, section
-/// 3.11.
+/// Using a register before firmware sets it is a fault.
+///
+/// The datasheet, section 3.11: after reset the registers but D and I are
+/// "initialized by software".
 #[test]
 fn a_register_used_before_firmware_sets_it_is_undefined() {
     let programs = [
@@ -167,6 +171,9 @@ fn a_register_used_before_firmware_sets_it_is_undefined() {
     }
 }
 
+/// A register that firmware has set, here A, S and C, is used without a fault.
+///
+/// The datasheet, section 3.11.
 #[test]
 fn a_register_set_by_firmware_is_defined() {
     let mut board = Board::new(w65c02_asm!(
@@ -188,8 +195,9 @@ fn a_register_set_by_firmware_is_defined() {
 
 // ---- interrupts ----
 
-/// IRQB pushes the PC and P, sets I and loads the PC from 0xFFFE. P is
-/// pushed with B clear, which tells it from BRK. The datasheet, sections
+/// IRQB pushes the PC and P, sets I and loads the PC from 0xFFFE.
+///
+/// P is pushed with B clear, which tells it from BRK. The datasheet, section
 /// 3.4 and figure 2-2.
 #[test]
 fn irq_pushes_pc_and_p_and_loads_the_irq_vector() {
@@ -206,7 +214,9 @@ fn irq_pushes_pc_and_p_and_loads_the_irq_vector() {
     assert_eq!(pushed[0] & (flag::B | flag::ONE), flag::ONE);
 }
 
-/// IRQB is level-sensitive and I disables it. The datasheet, section 3.4.
+/// IRQB is level-sensitive and I disables it.
+///
+/// The datasheet, section 3.4.
 #[test]
 fn irq_is_ignored_while_i_is_set() {
     let mut board =
@@ -216,7 +226,9 @@ fn irq_is_ignored_while_i_is_set() {
     assert_eq!(cpu.registers().pc, 0x8002);
 }
 
-/// Interrupts clear D. The datasheet, table 7-1.
+/// Interrupts clear D.
+///
+/// The datasheet, table 7-1.
 #[test]
 fn an_interrupt_clears_d() {
     let mut board = Board::new(w65c02_asm!("sed\n cli\n nop"))
@@ -226,13 +238,13 @@ fn an_interrupt_clears_d() {
     assert_eq!(cpu.registers().p & flag::D, 0);
 }
 
-/// An interrupt asserted before an instruction's last cycle is taken
-/// after it. CLI changes I too late for the sample in its own last cycle,
-/// so the instruction after CLI runs before the interrupt.
+/// The instruction after CLI runs before a pending interrupt.
 ///
-/// The datasheet does not say in which cycle the core samples IRQB. This
-/// is when the NMOS 6502 samples it, from analyses of its circuit, and it
-/// is unconfirmed for the W65C02S.
+/// An interrupt asserted before an instruction's last cycle is taken after it,
+/// and CLI changes I too late for the sample in its own last cycle. The
+/// datasheet does not say in which cycle the core samples IRQB. This is when
+/// the NMOS 6502 samples it, from analyses of its circuit, and it is
+/// unconfirmed for the W65C02S.
 #[test]
 fn the_instruction_after_cli_runs_before_a_pending_irq() {
     let mut board = with_handlers().with_inputs(|_| Inputs { irq: true, nmi: false });
@@ -244,9 +256,11 @@ fn the_instruction_after_cli_runs_before_a_pending_irq() {
     assert_eq!(cpu.registers().pc, 0x8007, "the NOP after CLI");
 }
 
-/// A falling edge of NMIB requests an interrupt, and NMIB held low
-/// requests no more. The handler is at the vector at 0xFFFA. The
-/// datasheet, section 3.6 and table 3-1.
+/// A falling edge of NMIB requests an interrupt, and NMIB held low requests no
+/// more.
+///
+/// The handler is at the vector at 0xFFFA. The datasheet, section 3.6 and table
+/// 3-1.
 #[test]
 fn nmi_is_taken_once_for_each_falling_edge() {
     let mut board = with_handlers().with_inputs(|cycle| Inputs { irq: false, nmi: cycle >= 8 });
@@ -262,9 +276,11 @@ fn nmi_is_taken_once_for_each_falling_edge() {
     assert_eq!(cpu.registers().pc, 0x8009);
 }
 
-/// BRK is two bytes: the return address skips its second byte. P is
-/// pushed with B set, and the handler is at the vector at 0xFFFE. The
-/// datasheet, table 4-1 note 5, figure 2-2 and table 3-1.
+/// BRK is two bytes, so the return address skips its second byte, and it
+/// pushes P with B set.
+///
+/// The handler is at the vector at 0xFFFE. The datasheet, table 4-1 note 5,
+/// figure 2-2 and table 3-1.
 #[test]
 fn brk_skips_a_byte_and_pushes_p_with_b_set() {
     let mut board = Board::new(w65c02_asm!(
@@ -284,6 +300,12 @@ fn brk_skips_a_byte_and_pushes_p_with_b_set() {
     assert_eq!(board.memory[0x1FD] & flag::B, flag::B);
 }
 
+/// RTI returns to the interrupted code with the flags it had, I clear again,
+/// in six cycles.
+///
+/// The datasheet, section 3.4: "When Return from Interrupt (RTI) is executed the
+/// (I) flag is restored". Table 6-4 has RTI restore every flag, and table 4-1
+/// gives stack instructions 3 to 7 cycles.
 #[test]
 fn rti_returns_to_the_interrupted_code_with_its_flags() {
     // IRQB is released in the handler.
@@ -298,8 +320,9 @@ fn rti_returns_to_the_interrupted_code_with_its_flags() {
 
 // ---- WAI and STP ----
 
-/// WAI stops the core until an interrupt, which it then takes. The
-/// datasheet, sections 3.4 and 3.10.
+/// WAI stops the core until an interrupt, which it then takes.
+///
+/// The datasheet, sections 3.4 and 3.10.
 #[test]
 fn wai_waits_for_an_interrupt() {
     let mut board = with_handlers().with_inputs(|cycle| Inputs { irq: cycle >= 100, nmi: false });
@@ -313,12 +336,11 @@ fn wai_waits_for_an_interrupt() {
     assert_eq!(cpu.registers().pc, 0x800C);
 }
 
-/// With I set, IRQB ends WAI and the core goes on with the next
-/// instruction, without the interrupt.
+/// With I set, IRQB ends WAI and the core goes on with the next instruction,
+/// without the interrupt.
 ///
-/// The datasheet does not say what WAI does with I set. This follows
-/// what WDC's other documents and common use say, and is unconfirmed on
-/// hardware.
+/// The datasheet does not say what WAI does with I set. This follows what WDC's
+/// other documents and common use say, and is unconfirmed on hardware.
 #[test]
 fn wai_with_i_set_goes_on_without_the_interrupt() {
     let mut board = Board::new(w65c02_asm!("wai\n lda #$2A"))
@@ -331,7 +353,9 @@ fn wai_with_i_set_goes_on_without_the_interrupt() {
     assert_eq!(cpu.registers().a, 0x2A);
 }
 
-/// STP stops the core until a reset. The datasheet, table 6-4.
+/// STP stops the core until a reset.
+///
+/// The datasheet, table 6-4.
 #[test]
 fn stp_stops_the_core_until_a_reset() {
     let mut board = with_handlers().with_inputs(|_| Inputs { irq: true, nmi: true });
@@ -346,8 +370,9 @@ fn stp_stops_the_core_until_a_reset() {
 
 // ---- cycles and bus cycles ----
 
-/// Each addressing mode's cycles, without a page crossed. The datasheet,
-/// table 4-1.
+/// Each addressing mode takes its cycles, without a page crossed.
+///
+/// The datasheet, table 4-1.
 #[test]
 fn each_addressing_mode_takes_its_cycles() {
     let mut board = Board::new(w65c02_asm!(
@@ -387,9 +412,10 @@ fn each_addressing_mode_takes_its_cycles() {
     assert_eq!(steps(&mut cpu, &mut board, 11), [2, 2, 2, 2, 3, 3, 6, 4, 4, 5, 5]);
 }
 
-/// Crossing a page while indexing takes a cycle more, in which the core
-/// reads the instruction's last byte. The datasheet, table 4-1 note 1 and
-/// table 7-1.
+/// Crossing a page while indexing takes a cycle more, in which the core reads
+/// the instruction's last byte.
+///
+/// The datasheet, table 4-1 note 1 and table 7-1.
 #[test]
 fn crossing_a_page_reads_the_last_byte_of_the_instruction() {
     let mut board = Board::new(w65c02_asm!("ldx #$10\n lda $12F8,x"));
@@ -398,8 +424,9 @@ fn crossing_a_page_reads_the_last_byte_of_the_instruction() {
     assert_eq!(board.reads()[2..], [0x8002, 0x8003, 0x8004, 0x8004, 0x1308]);
 }
 
-/// STA a,x takes the extra cycle whether or not it crosses a page. The
-/// datasheet, table 4-1 note 1.
+/// STA a,x takes the extra cycle whether or not it crosses a page.
+///
+/// The datasheet, table 4-1 note 1.
 #[test]
 fn sta_absolute_x_always_takes_the_extra_cycle() {
     let mut board = Board::new(w65c02_asm!("ldx #1\n sta $1200,x"));
@@ -408,6 +435,7 @@ fn sta_absolute_x_always_takes_the_extra_cycle() {
 }
 
 /// A taken branch takes a cycle more, and one more again to another page.
+///
 /// The datasheet, table 4-1 note 2.
 #[test]
 fn a_taken_branch_takes_a_cycle_more_and_another_across_a_page() {
@@ -429,8 +457,9 @@ fn a_taken_branch_takes_a_cycle_more_and_another_across_a_page() {
     assert_eq!(cpu.registers().pc, 0x8104);
 }
 
-/// A read-modify-write instruction reads twice and writes once, and with
-/// an absolute indexed address within a page takes six cycles. The
+/// A read-modify-write instruction reads twice and writes once.
+///
+/// With an absolute indexed address within a page it takes six cycles. The
 /// datasheet, table 7-1 and section 3.5.
 #[test]
 fn read_modify_write_reads_twice_and_writes_once() {
@@ -444,10 +473,10 @@ fn read_modify_write_reads_twice_and_writes_once() {
 
 /// INC and DEC a,x take seven cycles within a page.
 ///
-/// The datasheet's table 7-1 gives six cycles for a read-modify-write
-/// instruction with an absolute indexed address within a page, and does
-/// not name INC and DEC apart. SingleStepTests' wdc65c02 set has seven
-/// for INC and DEC, and six for ASL, LSR, ROL and ROR. This follows
+/// Not settled: the datasheet's table 7-1 gives six cycles for a
+/// read-modify-write instruction with an absolute indexed address within a
+/// page, and does not name INC and DEC apart. SingleStepTests' wdc65c02 set has
+/// seven for INC and DEC, and six for ASL, LSR, ROL and ROR. This follows
 /// SingleStepTests. Unconfirmed on hardware.
 #[test]
 fn inc_and_dec_absolute_x_take_seven_cycles_within_a_page() {
@@ -456,9 +485,10 @@ fn inc_and_dec_absolute_x_take_seven_cycles_within_a_page() {
     assert_eq!(steps(&mut cpu, &mut board, 3), [2, 7, 7]);
 }
 
-/// JMP (a) with the pointer at the end of a page takes the high byte from
-/// the next page, unlike the NMOS 6502, in six cycles. The datasheet,
-/// tables 4-1 and 7-1.
+/// JMP (a) with the pointer at the end of a page takes the high byte from the
+/// next page, unlike the NMOS 6502, in six cycles.
+///
+/// The datasheet, tables 4-1 and 7-1.
 #[test]
 fn jmp_indirect_takes_the_high_byte_from_the_next_page() {
     let mut board = Board::new(w65c02_asm!("jmp ($12FF)"));
@@ -472,8 +502,10 @@ fn jmp_indirect_takes_the_high_byte_from_the_next_page() {
 
 // ---- decimal mode ----
 
-/// In decimal mode ADC gives a BCD result with valid N, Z and C, and
-/// takes a cycle more. The datasheet, table 7-1.
+/// In decimal mode ADC gives a BCD result with valid N, Z and C, and takes a
+/// cycle more.
+///
+/// The datasheet, table 7-1.
 #[test]
 fn decimal_adc_has_valid_flags_and_takes_a_cycle_more() {
     let mut board = Board::new(w65c02_asm!("sed\n clc\n lda #$99\n adc #$01"));
@@ -484,8 +516,9 @@ fn decimal_adc_has_valid_flags_and_takes_a_cycle_more() {
     assert_eq!(p & (flag::Z | flag::C | flag::N), flag::Z | flag::C);
 }
 
-/// In decimal mode SBC gives a BCD result, and takes a cycle more. The
-/// datasheet, table 7-1.
+/// In decimal mode SBC gives a BCD result, and takes a cycle more.
+///
+/// The datasheet, table 7-1.
 #[test]
 fn decimal_sbc_gives_a_bcd_result_and_takes_a_cycle_more() {
     let mut board = Board::new(w65c02_asm!("sed\n sec\n lda #$10\n sbc #$01"));
@@ -499,11 +532,11 @@ fn decimal_sbc_gives_a_bcd_result_and_takes_a_cycle_more() {
 
 /// BIT # sets Z only.
 ///
-/// The datasheet's table 6-4 gives BIT N and V from the operand's bits 7
-/// and 6 in every mode, immediate included. SingleStepTests' wdc65c02 set
-/// leaves N and V alone for BIT #, and Klaus Dormann's 65C02 extended
-/// opcodes test checks that it does. This follows those two. Unconfirmed
-/// on hardware here.
+/// Not settled: the datasheet's table 6-4 gives BIT N and V from the operand's
+/// bits 7 and 6 in every mode, immediate included. SingleStepTests' wdc65c02
+/// set leaves N and V alone for BIT #, and Klaus Dormann's 65C02 extended
+/// opcodes test checks that it does. This follows those two. Unconfirmed on
+/// hardware here.
 #[test]
 fn bit_immediate_sets_only_z() {
     let mut board = Board::new(w65c02_asm!("clv\n lda #$01\n bit #$C0"));
@@ -514,7 +547,9 @@ fn bit_immediate_sets_only_z() {
 }
 
 /// RMB and SMB clear and set one bit of a zero page byte, and BBR and BBS
-/// branch on one. The datasheet, table 6-4.
+/// branch on one.
+///
+/// The datasheet, table 6-4.
 #[test]
 fn the_bit_instructions_work_on_one_bit_of_the_zero_page() {
     let mut board = Board::new(w65c02_asm!(
@@ -537,8 +572,9 @@ fn the_bit_instructions_work_on_one_bit_of_the_zero_page() {
     assert_eq!(cpu.registers().pc, 0x800C);
 }
 
-/// TSB and TRB set Z from A and the operand, and set or clear A's bits in
-/// it. The datasheet, table 6-4.
+/// TSB and TRB set Z from A and the operand, and set or clear A's bits in it.
+///
+/// The datasheet, table 6-4.
 #[test]
 fn tsb_and_trb_test_and_change_bits() {
     let mut board = Board::new(w65c02_asm!("lda #$0F\n tsb $10\n trb $11"));
@@ -550,8 +586,10 @@ fn tsb_and_trb_test_and_change_bits() {
     assert_eq!(cpu.registers().p & flag::Z, 0);
 }
 
-/// The datasheet counts 212 opcodes, table 1. The other 44 are reserved,
-/// and run as NOPs of the lengths and cycles in table 7-1.
+/// The 44 reserved opcodes run as NOPs of their lengths and cycles.
+///
+/// The datasheet counts 212 opcodes, section 1.1, and gives the other 44 their
+/// lengths and cycles in table 7-1.
 #[test]
 fn the_reserved_opcodes_are_nops_of_their_length_and_cycles() {
     let mut reserved = Vec::new();
@@ -581,9 +619,9 @@ fn the_reserved_opcodes_are_nops_of_their_length_and_cycles() {
 
 /// 5C is three bytes and eight cycles.
 ///
-/// The datasheet's table 7-1 gives 5C eight cycles. SingleStepTests'
-/// wdc65c02 set has four. This follows the datasheet. Unconfirmed on
-/// hardware.
+/// Not settled: the datasheet's table 7-1 gives 5C eight cycles.
+/// SingleStepTests' wdc65c02 set has four. This follows the datasheet.
+/// Unconfirmed on hardware.
 #[test]
 fn reserved_5c_takes_eight_cycles() {
     let mut board = Board::new(w65c02_asm!(".byte $5C, $34, $12"));
@@ -622,6 +660,7 @@ fn a_step_waits_for_io_and_carries_on_with_the_answer() {
     assert_eq!(cpu.registers().p & flag::N, flag::N);
 }
 
+/// A fault the caller answers a bus cycle with stops the step with that fault.
 #[test]
 fn a_fault_in_a_bus_cycle_left_to_the_caller_stops_the_step() {
     let mut board = Board::new(w65c02_asm!("lda $6000"));

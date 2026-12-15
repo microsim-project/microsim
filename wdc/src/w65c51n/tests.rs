@@ -84,10 +84,12 @@ fn frame(byte: u8) -> Vec<bool> {
 
 // ---- sending ----
 
-/// TxD sends the start bit, the data bits from bit 0 on, and the stop bit,
-/// each 16 cycles of the baud rate generator long: "Transmit Data (TxD)"
-/// and "Selected Baud Rate". At 19,200 baud, the control register's 0x1F,
-/// the generator divides XTLI/16 by 6, so a bit is 96 cycles of XTLI.
+/// TxD sends the start bit, the data bits from bit 0 on, and the stop bit, each
+/// 16 cycles of the baud rate generator long.
+///
+/// The datasheet, "Transmit Data (TxD)" and "Selected Baud Rate". At 19,200
+/// baud, the control register's 0x1F, the generator divides XTLI/16 by 6, so a
+/// bit is 96 cycles of XTLI.
 #[test]
 fn a_byte_goes_out_from_bit_0_between_a_start_and_a_stop_bit() {
     let mut mcu = board(
@@ -123,8 +125,10 @@ fn a_byte_goes_out_from_bit_0_between_a_start_and_a_stop_bit() {
     assert_eq!(sent, expected);
 }
 
-/// The baud rates of the control register's bits 0 to 3, "Selected Baud
-/// Rate". A byte of 0 keeps TxD low for the start bit and 8 data bits.
+/// The control register's bits 0 to 3 select the baud rate.
+///
+/// A byte of 0 keeps TxD low for the start bit and 8 data bits. The datasheet,
+/// "Selected Baud Rate".
 #[test]
 fn the_control_register_selects_the_baud_rate() {
     let rates = [
@@ -163,8 +167,10 @@ fn the_control_register_selects_the_baud_rate() {
     }
 }
 
-/// Control register bits 5 and 6 select 8, 7, 6 or 5 data bits. A byte of
-/// 0 keeps TxD low for the start bit and the data bits. "Word Length".
+/// Control register bits 5 and 6 select 8, 7, 6 or 5 data bits.
+///
+/// A byte of 0 keeps TxD low for the start bit and the data bits. The
+/// datasheet, "Word Length".
 #[test]
 fn the_control_register_selects_the_word_length() {
     for (bits, control) in [(8, 0x10), (7, 0x30), (6, 0x50), (5, 0x70)] {
@@ -220,12 +226,12 @@ fn two_bytes(control: u8, loops: u8) -> Board {
     )
 }
 
-/// A byte written while the last is still going out is a finding: the
-/// datasheet says to wait until the shift register is empty, as its
-/// transmit data register empty bit cannot tell, "Transmitter Data
-/// Register Empty (Bit 4)". A frame of 8 data bits and 1 stop bit is 10
-/// bits at 115,200 baud, 86.8 µs, and one with 2 stop bits 95.5 µs.
-/// "Stop Bit Number (Bit 7)".
+/// A byte written while the last is still going out is a finding.
+///
+/// The datasheet says to wait until the shift register is empty, as its
+/// transmit data register empty bit cannot tell, "Transmitter Data Register
+/// Empty (Bit 4)". A frame of 8 data bits and 1 stop bit is 10 bits at 115,200
+/// baud, 86.8 µs, and one with 2 stop bits 95.5 µs, "Stop Bit Number (Bit 7)".
 #[test]
 fn a_byte_written_while_the_last_goes_out_is_a_finding() {
     let busy = |result: Result<(), Fault>| {
@@ -243,9 +249,11 @@ fn a_byte_written_while_the_last_goes_out_is_a_finding() {
     assert_eq!(run_to(&mut two_bytes(0xF0, 12), 1_000), Ok(()));
 }
 
-/// The transmit data register empty bit always reads 1, even while a byte
-/// goes out, "Transmitter Data Register Empty (Bit 4)". With DSRB and DCDB
-/// low, the status register reads 0x10 after reset, "Reset
+/// The transmit data register empty bit always reads 1, even while a byte goes
+/// out.
+///
+/// With DSRB and DCDB low, the status register reads 0x10 after reset. The
+/// datasheet, "Transmitter Data Register Empty (Bit 4)" and "Reset
 /// Initialization".
 #[test]
 fn the_status_register_reads_tdre_set_even_while_a_byte_goes_out() {
@@ -273,9 +281,11 @@ fn the_status_register_reads_tdre_set_even_while_a_byte_goes_out() {
     assert_eq!(level(&mcu, "ACIA.TxD"), Level::Low, "the start bit");
 }
 
-/// DTRB is low while command register bit 0 is set, and RTSB is low while
-/// bits 2 and 3 are not both clear. Bits 2 and 3 both set also put a break
-/// on TxD. "Command Register".
+/// DTRB is low while command register bit 0 is set, and RTSB is low while bits
+/// 2 and 3 are not both clear.
+///
+/// Bits 2 and 3 both set also put a break on TxD. The datasheet, "Command
+/// Register".
 #[test]
 fn the_command_register_drives_dtrb_rtsb_and_a_break() {
     let cases = [
@@ -304,8 +314,10 @@ fn the_command_register_drives_dtrb_rtsb_and_a_break() {
     }
 }
 
-/// After reset, DTRB and RTSB are high, as the command register is 0, and
-/// TxD is high with nothing to send. "Reset Initialization".
+/// After reset, DTRB and RTSB are high, as the command register is 0, and TxD
+/// is high with nothing to send.
+///
+/// The datasheet, "Reset Initialization".
 #[test]
 fn after_reset_dtrb_rtsb_and_txd_are_high() {
     let mut mcu = board(
@@ -325,8 +337,11 @@ fn after_reset_dtrb_rtsb_and_txd_are_high() {
     }
 }
 
-/// The transmitter only sends while CTSB is low, "Clear to Send (CTSB)".
-/// The model does not follow what a high CTSB does to a byte.
+/// A byte to send while CTSB is high faults, as the model does not follow what
+/// a high CTSB does to it.
+///
+/// The datasheet, "Clear to Send (CTSB)": the transmitter only sends while CTSB
+/// is low.
 #[test]
 fn a_byte_to_send_while_ctsb_is_high_faults() {
     let mut mcu = board(
@@ -406,9 +421,11 @@ fn receiver(control: u8, command: u8) -> Board {
     )
 }
 
-/// RxD's bits reach the receiver data register from bit 0 on, and RDRF
-/// is set until it is read. "Receive Data (RxD)", "Receiver Data Register
-/// Full (Bit 3)".
+/// RxD's bits reach the receiver data register from bit 0 on, and RDRF is set
+/// until it is read.
+///
+/// The datasheet, "Receive Data (RxD)" and "Receiver Data Register Full (Bit
+/// 3)".
 #[test]
 fn a_byte_on_rxd_reaches_the_receiver_data_register() {
     let mut mcu = receiver(0x1F, 0x0B);
@@ -419,9 +436,10 @@ fn a_byte_on_rxd_reaches_the_receiver_data_register() {
     assert_eq!(peek(&mcu, 0x02), 0x10, "RDRF cleared");
 }
 
-/// The receiver takes as many data bits as the word length, and the
-/// register's unused high bits read 0. "Transmitter and Receiver Data
-/// Registers".
+/// The receiver takes as many data bits as the word length, and the register's
+/// unused high bits read 0.
+///
+/// The datasheet, "Transmitter and Receiver Data Registers".
 #[test]
 fn a_short_word_reads_with_its_unused_bits_0() {
     let mut mcu = receiver(0x3F, 0x0B);
@@ -431,8 +449,10 @@ fn a_short_word_reads_with_its_unused_bits_0() {
     assert_eq!(peek(&mcu, 0x01), 0x7F);
 }
 
-/// A low stop bit is a framing error, which reading the receiver data
-/// register clears. "Status Register Bit Description".
+/// A low stop bit is a framing error, which reading the receiver data register
+/// clears.
+///
+/// The datasheet, "Status Register Bit Description".
 #[test]
 fn a_low_stop_bit_is_a_framing_error() {
     let mut mcu = receiver(0x1F, 0x0B);
@@ -443,9 +463,10 @@ fn a_low_stop_bit_is_a_framing_error() {
     assert_eq!(peek(&mcu, 0x02), 0x10, "RDRF and FE cleared");
 }
 
-/// A byte received before the last was read is an overrun, "Introduction".
-/// Which byte the register then holds, the datasheet does not say, so
-/// reading it faults.
+/// A byte received before the last was read is an overrun.
+///
+/// Which byte the register then holds, the datasheet does not say, so reading
+/// it faults. The datasheet, "Introduction".
 #[test]
 fn a_byte_received_before_the_last_was_read_is_an_overrun() {
     let mut mcu = board(
@@ -478,10 +499,12 @@ fn a_byte_received_before_the_last_was_read_is_an_overrun() {
     assert!(matches!(result, Err(Fault::Undefined { .. })), "{result:?}");
 }
 
-/// With DTR set and IRD clear in the command register, a received byte
-/// sets the status register's IRQ bit and pulls IRQB low, until the status
-/// register is read. "Interrupt Logic", "Receiver Interrupt Control (Bit
-/// 1)", "Interrupt (Bit 7)".
+/// With DTR set and IRD clear in the command register, a received byte sets the
+/// status register's IRQ bit and pulls IRQB low, until the status register is
+/// read.
+///
+/// The datasheet, "Interrupt Logic", "Receiver Interrupt Control (Bit 1)" and
+/// "Interrupt (Bit 7)".
 #[test]
 fn a_received_byte_interrupts_while_dtr_is_set_and_ird_clear() {
     let mut mcu = board(
@@ -513,8 +536,9 @@ fn a_received_byte_interrupts_while_dtr_is_set_and_ird_clear() {
     assert_eq!(level(&mcu, "IRQB"), Level::High);
 }
 
-/// With IRD set, a received byte neither sets the IRQ bit nor pulls IRQB
-/// low.
+/// With IRD set, a received byte neither sets the IRQ bit nor pulls IRQB low.
+///
+/// The datasheet, "Receiver Interrupt Control (Bit 1)".
 #[test]
 fn a_received_byte_does_not_interrupt_while_ird_is_set() {
     let mut mcu = receiver(0x1F, 0x0B);
@@ -524,9 +548,11 @@ fn a_received_byte_does_not_interrupt_while_ird_is_set() {
     assert!(edges(&mcu, "IRQB").iter().all(|&(_, level)| level != Level::Low));
 }
 
-/// A change of DCDB interrupts, and the status register keeps the level
-/// after the change until it is read, when a later change interrupts at
-/// once. "Data Carrier Detect (Bit 5) and Data Set Ready (Bit 6)".
+/// A change of DCDB interrupts, and the status register keeps the level after
+/// the change until it is read.
+///
+/// A later change then interrupts at once. The datasheet, "Data Carrier Detect
+/// (Bit 5) and Data Set Ready (Bit 6)".
 // The datasheet says that "if any of these bits are set the interrupt
 // (IRQ) indicator (bit 7) is also set", of bits 3 to 6, but also that bit
 // 4, TDRE, always reads 1, and that each condition sets bit 7 "if
@@ -570,10 +596,12 @@ fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
     assert_eq!(peek(&mcu, 0x02), 0x10);
 }
 
-/// The datasheet's table has control register bit 4 at 0 clock the
-/// receiver from RxC, an "External receiver clock", and its text from
-/// "1/16 an XTLI external clock". On the board RxC is not connected, so a
-/// byte for a receiver clocked from it is a finding.
+/// A byte for a receiver clocked from RxC is a finding, as RxC is not connected
+/// on the board.
+///
+/// Not settled: the datasheet's table has control register bit 4 at 0 clock
+/// the receiver from RxC, an "External receiver clock", and its text from "1/16
+/// an XTLI external clock".
 // TODO: settle on hardware which clock bit 4 at 0 selects.
 #[test]
 fn a_byte_for_a_receiver_clocked_from_an_unconnected_rxc_is_a_finding() {
@@ -590,7 +618,9 @@ fn a_byte_for_a_receiver_clocked_from_an_unconnected_rxc_is_a_finding() {
 // ---- the command register ----
 
 /// A programmed reset clears command register bits 0 to 4 and leaves the
-/// control register alone. Table 1 and "Reset Initialization".
+/// control register alone.
+///
+/// The datasheet, table 1 and "Reset Initialization".
 #[test]
 fn a_programmed_reset_clears_the_low_command_bits() {
     let mut mcu = board(
@@ -618,8 +648,10 @@ fn a_programmed_reset_clears_the_low_command_bits() {
     assert_eq!(level(&mcu, "ACIA.DTRB"), Level::High);
 }
 
-/// Parity, the echo mode and transmitter control 01 are not modelled. The
-/// datasheet says not to use parity or transmitter control 01. "Command
+/// Parity, the echo mode and transmitter control 01 fault, as they are not
+/// modelled.
+///
+/// The datasheet says not to use parity or transmitter control 01, "Command
 /// Register".
 #[test]
 fn parity_echo_and_transmitter_control_01_fault() {
