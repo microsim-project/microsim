@@ -15,7 +15,7 @@
 //! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
-//! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22    |
+//! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `logic`   | `logic`     | pins, gates and logic chips, such as the 74HC595 |
 //! | `parts`   | `parts`     | other parts, such as the W25Q16JV flash       |
@@ -66,7 +66,7 @@ pub use microsim_stm32 as stm32;
 pub use microsim_rp as rp;
 
 /// Western Design Center's W65C02S: the CPU core, and a board around it
-/// with RAM, ROM and a W65C22. See [`microsim_wdc`].
+/// with RAM, ROM, a W65C22 and a W65C51N. See [`microsim_wdc`].
 ///
 /// ```
 /// use microsim::chip::Standalone;

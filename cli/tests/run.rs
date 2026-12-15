@@ -126,19 +126,25 @@ fn the_w65c02s_board_runs_intel_hex() {
 }
 
 #[test]
-fn the_w65c02s_board_takes_no_elf_and_has_no_serial_port() {
+fn the_w65c02s_board_takes_no_elf() {
     let output = microsim(&["run", "--chip", "w65c02s-sbc", "tests/firmware/hello.elf"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("the chip takes Intel HEX"), "{}", stderr(&output));
+}
 
+#[test]
+fn what_the_w65c02s_board_sends_is_printed() {
     let output = microsim(&[
         "run",
         "--chip",
         "w65c02s-sbc",
-        "../wdc/tests/firmware/blink.hex",
+        "../wdc/tests/firmware/echo.hex",
         "--uart",
-        "9600",
+        "19200",
     ]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(stderr(&output), "error: the chip has no serial port\n");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the W65C02S!\n");
+    // 24 bytes of about 555 µs each, and then the firmware waits in WAI
+    // for a byte that never comes.
+    assert_eq!(stderr(&output), "halted after 13.4 ms (13428 cycles): nothing more can happen\n");
 }

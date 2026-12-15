@@ -46,7 +46,7 @@ crate's documentation, which these pages point to rather than repeat.
 - `arm`, `microchip/avr` and `wdc` each have a CPU core. `arm` also has a
   machine for a Cortex-M0+ with a vendor's peripherals around it, which
   `stm32` fills in. The AVR crate has its chips itself, and `wdc` a board
-  with RAM, ROM and W65C22s at addresses the board decodes.
+  with RAM, ROM, W65C22s and W65C51Ns at addresses the board decodes.
 - `chipdesc` reads chip descriptions. `svd` and `microchip/atdf` read the
   vendors' own, and `tools/svd2chipdesc` and `tools/atdf2chipdesc` draft
   descriptions from them.

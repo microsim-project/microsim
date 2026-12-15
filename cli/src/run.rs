@@ -46,7 +46,7 @@ enum Chip {
     Atmega328p,
     Atmega168p,
     Stm32c031,
-    /// The W65C02S board of `wdc/boards/sbc`, with a W65C22.
+    /// The W65C02S board of `wdc/boards/sbc`, with a W65C22 and a W65C51N.
     W65c02sSbc,
 }
 
@@ -72,15 +72,16 @@ impl Chip {
         }
     }
 
-    /// The pins of the serial port, if it has one: where the chip receives
-    /// and where it sends.
-    fn serial_pins(self) -> Option<(&'static str, &'static str)> {
+    /// The pins of the serial port: where the chip receives and where it
+    /// sends.
+    fn serial_pins(self) -> (&'static str, &'static str) {
         match self {
             // USART0: RXD and TXD.
-            Chip::Atmega328p | Chip::Atmega168p => Some(("PD0", "PD1")),
+            Chip::Atmega328p | Chip::Atmega168p => ("PD0", "PD1"),
             // USART2: RX and TX, the pins of the Nucleo's virtual COM port.
-            Chip::Stm32c031 => Some(("PA3", "PA2")),
-            Chip::W65c02sSbc => None,
+            Chip::Stm32c031 => ("PA3", "PA2"),
+            // The W65C51N's RxD and TxD.
+            Chip::W65c02sSbc => ("ACIA.RxD", "ACIA.TxD"),
         }
     }
 }
@@ -151,9 +152,7 @@ fn simulate<C: Core>(
     // below prints it.
     let received = mcu.sim.state(Vec::<Frame>::new());
     if let Some(baud) = args.uart {
-        let Some((rxd, txd)) = args.chip.serial_pins() else {
-            return Err("the chip has no serial port".to_owned());
-        };
+        let (rxd, txd) = args.chip.serial_pins();
         let (rxd, txd) = (pin(&mcu, rxd)?, pin(&mcu, txd)?);
         let mut port = SerialPort::new(&mut mcu.sim, rxd, txd, baud);
         let mut received = received.clone();
