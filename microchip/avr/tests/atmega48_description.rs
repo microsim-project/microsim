@@ -157,6 +157,46 @@ fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
     differences
 }
 
+/// Where the fuse bytes differ: their addresses, sizes, shipped values and
+/// fields.
+fn fuse_differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
+    let mut differences = Vec::new();
+    let module = atdf.modules.iter().find(|module| module.name == "FUSE").unwrap();
+    let theirs: Vec<_> = module.register_groups.iter().flat_map(|group| &group.registers).collect();
+    for fuse in &chip.fuses {
+        let name = &fuse.name;
+        let Some(their) = theirs.iter().find(|their| their.name == fuse.name) else {
+            differences.push(format!("fuse {name}: not in the ATDF"));
+            continue;
+        };
+        if (their.offset, their.size * 8) != (fuse.address, fuse.size) {
+            differences.push(format!("fuse {name}: at {}, ATDF at {}", fuse.address, their.offset));
+        }
+        if their.initial != Some(fuse.shipped) {
+            differences.push(format!(
+                "fuse {name}: shipped {:#X}, ATDF {:?}",
+                fuse.shipped, their.initial
+            ));
+        }
+        for field in &fuse.fields {
+            if !their.bitfields.iter().any(|b| b.name == field.name && b.mask == field.mask()) {
+                differences.push(format!("fuse {name}: {}, not in the ATDF", field.name));
+            }
+        }
+        for bitfield in &their.bitfields {
+            if !fuse.fields.iter().any(|f| f.name == bitfield.name && f.mask() == bitfield.mask) {
+                differences.push(format!("fuse {name}: the ATDF's {}, not ours", bitfield.name));
+            }
+        }
+    }
+    for their in &theirs {
+        if chip.fuse(&their.name).is_none() {
+            differences.push(format!("ATDF has fuse {}", their.name));
+        }
+    }
+    differences
+}
+
 /// What the ATDFs' pinouts give that the descriptions leave out: supplies,
 /// and the ADC's reference, as the STM32C031's leave out VREF+.
 const UNDESCRIBED: [&str; 4] = ["GND", "VCC", "AVCC", "AREF"];
@@ -205,6 +245,73 @@ fn the_168p_differs_from_its_atdf_only_where_the_datasheet_says_so() {
     // which figure 1-1 gives the 48P and 88P.
     expected.push("ATDF has package QFN28");
     assert_eq!(differences(&description("atmega168p"), &atdf("ATmega168P")), expected);
+}
+
+#[test]
+fn the_fuses_differ_from_the_atdfs_only_where_the_datasheets_say_so() {
+    // DS40002061B table 28-9 and DS40002065A table 28-7 give SUT1..0 and
+    // CKSEL3..0 as two fuses. The ATDFs have one field of six bits.
+    let expected = [
+        "fuse LOW: CKSEL, not in the ATDF",
+        "fuse LOW: SUT, not in the ATDF",
+        "fuse LOW: the ATDF's SUT_CKSEL, not ours",
+    ];
+    assert_eq!(fuse_differences(&description("atmega328p"), &atdf("ATmega328P")), expected);
+    assert_eq!(fuse_differences(&description("atmega168p"), &atdf("ATmega168P")), expected);
+}
+
+/// The value of a fuse, such as `"CKSEL"`, as the chip is shipped.
+fn shipped(chip: &Chip, name: &str) -> u32 {
+    for fuse in &chip.fuses {
+        if let Some(field) = fuse.fields.iter().find(|field| field.name == name) {
+            return (fuse.shipped & field.mask()) >> field.bit;
+        }
+    }
+    panic!("{} has no fuse {name}", chip.name);
+}
+
+/// The fuse byte that has a fuse.
+fn byte_of<'a>(chip: &'a Chip, name: &str) -> &'a str {
+    let fuse = chip.fuses.iter().find(|fuse| fuse.fields.iter().any(|f| f.name == name));
+    &fuse.unwrap().name
+}
+
+/// DS40002061B section 28.2 and DS40002065A section 28.2: the fuse bytes'
+/// default values, low, high and extended.
+#[test]
+fn the_fuses_are_shipped_as_section_28_2_gives() {
+    for (chip, values) in [("atmega328p", [0x62, 0xD9, 0xFF]), ("atmega168p", [0x62, 0xDF, 0xF9])] {
+        let chip = description(chip);
+        let fuses: Vec<_> = chip.fuses.iter().map(|fuse| (&fuse.name[..], fuse.shipped)).collect();
+        let expected = [("LOW", values[0]), ("HIGH", values[1]), ("EXTENDED", values[2])];
+        assert_eq!(fuses, expected, "{}", chip.name);
+    }
+}
+
+/// DS40002061B tables 28-6 and 28-8, and DS40002065A tables 28-5 and 28-6.
+#[test]
+fn the_boot_fuses_are_in_the_high_byte_of_the_328p_and_the_extended_byte_of_the_168p() {
+    let atmega328p = description("atmega328p");
+    let atmega168p = description("atmega168p");
+    for name in ["BOOTSZ", "BOOTRST"] {
+        assert_eq!(byte_of(&atmega328p, name), "HIGH");
+        assert_eq!(byte_of(&atmega168p, name), "EXTENDED");
+    }
+    assert_eq!(byte_of(&atmega328p, "BODLEVEL"), "EXTENDED");
+    assert_eq!(byte_of(&atmega168p, "BODLEVEL"), "HIGH");
+}
+
+/// DS40002061B and DS40002065A section 9.2.1: shipped, a chip runs from the
+/// internal RC oscillator at 8 MHz, divided by 8, with the longest start-up
+/// time: CKSEL = 0010, SUT = 10 and CKDIV8 programmed.
+#[test]
+fn the_shipped_clock_is_the_internal_rc_oscillator_divided_by_8() {
+    for chip in ["atmega328p", "atmega168p"] {
+        let chip = description(chip);
+        assert_eq!(shipped(&chip, "CKSEL"), 0b0010);
+        assert_eq!(shipped(&chip, "SUT"), 0b10);
+        assert_eq!(shipped(&chip, "CKDIV8"), 0);
+    }
 }
 
 /// The pads on a package's pins.

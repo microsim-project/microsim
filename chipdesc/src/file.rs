@@ -78,6 +78,8 @@ pub struct Chip {
     pub pad: BTreeMap<String, Pad>,
     #[serde(default)]
     pub package: BTreeMap<String, Package>,
+    #[serde(default)]
+    pub fuse: BTreeMap<String, Fuse>,
 }
 
 #[derive(Deserialize)]
@@ -223,4 +225,23 @@ pub struct Package {
     pub pins: BTreeMap<u32, OneOrMore>,
     #[serde(default)]
     pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fuse {
+    pub at: u32,
+    pub size: Option<u32>,
+    pub shipped: u32,
+    pub fields: BTreeMap<String, Bits>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+/// One bit by its number, or several as `"5:4"`, the highest first.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Bits {
+    One(u32),
+    Range(String),
 }

@@ -19,6 +19,8 @@ pub struct Chip {
     pub shared: Vec<Shared>,
     pub pads: Vec<Pad>,
     pub packages: Vec<Package>,
+    /// In the order of their addresses.
+    pub fuses: Vec<Fuse>,
 }
 
 /// The processor of a chip.
@@ -220,6 +222,42 @@ pub struct Package {
     pub checked: bool,
 }
 
+/// A fuse byte, or word: settings that the chip reads when it starts and that
+/// a programmer, not the program, writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fuse {
+    /// Such as `"LOW"`.
+    pub name: String,
+    /// Its address among the fuses, from 0.
+    pub address: u32,
+    /// In bits.
+    pub size: u32,
+    /// Its value as the chip is shipped.
+    pub shipped: u32,
+    /// The fuses in it, in the order of their bits, the lowest first. Bits
+    /// in none are unused.
+    pub fields: Vec<Field>,
+    pub checked: bool,
+}
+
+/// A fuse: one bit of a fuse byte, or several.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// Such as `"CKSEL"`.
+    pub name: String,
+    /// Its lowest bit.
+    pub bit: u32,
+    /// In bits.
+    pub width: u32,
+}
+
+impl Field {
+    /// The bits of its fuse byte that it takes.
+    pub fn mask(&self) -> u32 {
+        (((1u64 << self.width) - 1) << self.bit) as u32
+    }
+}
+
 /// Why a chip's files cannot be read, or do not fit together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -240,6 +278,10 @@ impl std::error::Error for Error {}
 impl Chip {
     pub fn peripheral(&self, name: &str) -> Option<&Peripheral> {
         self.peripherals.iter().find(|peripheral| peripheral.name == name)
+    }
+
+    pub fn fuse(&self, name: &str) -> Option<&Fuse> {
+        self.fuses.iter().find(|fuse| fuse.name == name)
     }
 
     pub fn pad(&self, name: &str) -> Option<&Pad> {
@@ -281,6 +323,9 @@ impl Chip {
         }
         for package in self.packages.iter().filter(|package| !package.checked) {
             unchecked.push(format!("package {}", package.name));
+        }
+        for fuse in self.fuses.iter().filter(|fuse| !fuse.checked) {
+            unchecked.push(format!("fuse {}", fuse.name));
         }
         unchecked
     }
@@ -441,6 +486,31 @@ fn reset(file: &str, register: &str, reset: &file::Reset, size: u32) -> Result<R
 }
 
 /// Whether `name` is `pattern` with a number in the place of `{i}`.
+/// A fuse's field from its bits: one bit's number, or `"high:low"`.
+fn bits_of(fuse: &str, name: &str, bits: &file::Bits, size: u32) -> Result<Field, Error> {
+    let (high, low) = match bits {
+        file::Bits::One(bit) => (*bit, *bit),
+        file::Bits::Range(range) => {
+            let parsed = range.split_once(':').and_then(|(high, low)| {
+                Some((high.trim().parse::<u32>().ok()?, low.trim().parse::<u32>().ok()?))
+            });
+            match parsed {
+                Some((high, low)) if high > low => (high, low),
+                _ => {
+                    return invalid(
+                        CHIP,
+                        format!("fuse {fuse}'s {name} is {range:?}, not \"high:low\""),
+                    );
+                }
+            }
+        }
+    };
+    if high >= size {
+        return invalid(CHIP, format!("fuse {fuse}'s {name} has bit {high}, past its {size}"));
+    }
+    Ok(Field { name: name.to_owned(), bit: low, width: high - low + 1 })
+}
+
 fn matches(pattern: &str, name: &str) -> bool {
     match pattern.split_once("{i}") {
         None => pattern == name,
@@ -486,6 +556,7 @@ impl Loader<'_> {
         let shared = self.shared(&chip)?;
         let pads = self.pads(&chip)?;
         let packages = self.packages(&chip)?;
+        let fuses = self.fuses(&chip)?;
         let chip = Chip {
             name: chip.name.clone(),
             core,
@@ -495,6 +566,7 @@ impl Loader<'_> {
             shared,
             pads,
             packages,
+            fuses,
         };
         check_overlaps(&chip)?;
         check_gates(&chip)?;
@@ -770,6 +842,45 @@ impl Loader<'_> {
             });
         }
         Ok(shared)
+    }
+
+    fn fuses(&self, chip: &file::Chip) -> Result<Vec<Fuse>, Error> {
+        let mut fuses = Vec::new();
+        let mut names = BTreeSet::new();
+        for (name, fuse) in &chip.fuse {
+            let size = fuse.size.unwrap_or(self.family.file.register_size);
+            check_size(CHIP, name, size)?;
+            if u64::from(fuse.shipped) >> size != 0 {
+                return invalid(CHIP, format!("fuse {name} is shipped as more than {size} bits"));
+            }
+            if fuses.iter().any(|other: &Fuse| other.address == fuse.at) {
+                return invalid(CHIP, format!("two fuses are at {:#x}", fuse.at));
+            }
+            let mut fields: Vec<Field> = Vec::new();
+            let mut taken = 0;
+            for (field, bits) in &fuse.fields {
+                let field = bits_of(name, field, bits, size)?;
+                if taken & field.mask() != 0 {
+                    return invalid(CHIP, format!("fuse {name}'s {} overlaps another", field.name));
+                }
+                if !names.insert(field.name.clone()) {
+                    return invalid(CHIP, format!("there are two fuses {}", field.name));
+                }
+                taken |= field.mask();
+                fields.push(field);
+            }
+            fields.sort_by_key(|field| field.bit);
+            fuses.push(Fuse {
+                name: name.clone(),
+                address: fuse.at,
+                size,
+                shipped: fuse.shipped,
+                fields,
+                checked: fuse.checked,
+            });
+        }
+        fuses.sort_by_key(|fuse| fuse.address);
+        Ok(fuses)
     }
 
     /// The port peripheral and bit of a pad, such as GPIOA and 2 for PA2.

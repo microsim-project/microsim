@@ -218,6 +218,17 @@ ADC6 = { functions = [], port = false, checked = true }
 [package.TQFP32]
 pins = { 19 = "ADC6", 30 = "PD0", 31 = "PD1" }
 checked = true
+
+[fuse.HIGH]
+at = 1
+shipped = 0xD9
+fields = { RSTDISBL = 7, BOOTSZ = "2:1", BOOTRST = 0 }
+
+[fuse.LOW]
+at = 0
+shipped = 0x62
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
 "#;
 
 fn arm_kinds() -> Vec<(&'static str, &'static str)> {
@@ -486,7 +497,7 @@ fn what_is_not_checked_is_listed() {
             "pad PB7",
         ]
     );
-    assert_eq!(avr().unchecked(), ["core", "memory flash", "memory sram"]);
+    assert_eq!(avr().unchecked(), ["core", "memory flash", "memory sram", "fuse HIGH"]);
 }
 
 #[test]
@@ -792,4 +803,37 @@ fn a_register_wider_than_the_familys_byte_names_is_refused() {
         [("usart", &usart[..]), ("tc8", TC8), ("cpu", CPU), ("port", PORT), ("exint", EXINT)];
     let error = load(AVR_FAMILY, &kinds, AVR_CHIP).unwrap_err();
     assert!(error.message.contains("UBRR0 has more bytes than the family names"), "{error}");
+}
+
+#[test]
+fn fuses_are_named_fields_of_bytes_in_the_order_of_their_addresses() {
+    let chip = avr();
+    let names: Vec<_> = chip.fuses.iter().map(|fuse| (&fuse.name[..], fuse.address)).collect();
+    assert_eq!(names, [("LOW", 0), ("HIGH", 1)]);
+    let low = chip.fuse("LOW").unwrap();
+    assert_eq!((low.size, low.shipped, low.checked), (8, 0x62, true));
+    let fields: Vec<_> =
+        low.fields.iter().map(|field| (&field.name[..], field.bit, field.width)).collect();
+    assert_eq!(fields, [("CKSEL", 0, 4), ("SUT", 4, 2), ("CKOUT", 6, 1), ("CKDIV8", 7, 1)]);
+    assert_eq!(low.fields[1].mask(), 0x30);
+}
+
+#[test]
+fn a_fuse_has_to_fit_its_byte() {
+    let message = avr_error("shipped = 0x62", "shipped = 0x162");
+    assert_eq!(message, "fuse LOW is shipped as more than 8 bits");
+    let message = avr_error("CKDIV8 = 7,", "CKDIV8 = 8,");
+    assert_eq!(message, "fuse LOW's CKDIV8 has bit 8, past its 8");
+    let message = avr_error("SUT = \"5:4\"", "SUT = \"4:5\"");
+    assert_eq!(message, "fuse LOW's SUT is \"4:5\", not \"high:low\"");
+}
+
+#[test]
+fn fuses_do_not_overlap() {
+    let message = avr_error("CKOUT = 6,", "CKOUT = 5,");
+    assert_eq!(message, "fuse LOW's SUT overlaps another");
+    let message = avr_error("BOOTRST = 0", "CKOUT = 0");
+    assert_eq!(message, "there are two fuses CKOUT");
+    let message = avr_error("at = 1", "at = 0");
+    assert_eq!(message, "two fuses are at 0x0");
 }

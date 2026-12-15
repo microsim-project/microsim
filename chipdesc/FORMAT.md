@@ -10,7 +10,7 @@ A chip is described by three kinds of file:
   the family that has the kind shares the file. The file's name, without
   `.toml`, is the kind's name.
 - A **chip file** describes one chip: its core, its memories, its parts, which
-  peripheral of which kind sits where, and its pads and packages.
+  peripheral of which kind sits where, its pads and packages, and its fuses.
 
 [`load`] reads the three and resolves them into a [`Chip`], a plain
 description with nothing of a simulation in it. It checks that they fit
@@ -188,5 +188,16 @@ ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
 # needs no entry of its own under [pad].
 [package.TSSOP20]
 pins = { 1 = ["PB7", "PB8"], 2 = "PC14", 3 = "PC15" }
+checked = true
+
+# The fuses: settings the chip reads as it starts, which a programmer writes.
+# Each byte has its address among the fuses, its value as the chip is shipped
+# and its fields, one bit by number or several as "high:low". size defaults to
+# the family's register size. A programmed fuse bit reads as 0, as the
+# datasheets have it.
+[fuse.LOW]
+at = 0
+shipped = 0x62
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
 checked = true
 ```

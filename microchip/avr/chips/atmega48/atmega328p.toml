@@ -354,3 +354,23 @@ checked = true
 26 = "PC3"
 27 = "PC4"
 28 = "PC5"
+
+# Section 28.2: the fuse bytes, tables 28-9, 28-8 and 28-6, with their default
+# values. A programmed fuse reads as 0.
+[fuse.LOW]
+at = 0
+shipped = 0x62
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
+
+[fuse.HIGH]
+at = 1
+shipped = 0xD9
+fields = { RSTDISBL = 7, DWEN = 6, SPIEN = 5, WDTON = 4, EESAVE = 3, BOOTSZ = "2:1", BOOTRST = 0 }
+checked = true
+
+[fuse.EXTENDED]
+at = 2
+shipped = 0xFF
+fields = { BODLEVEL = "2:0" }
+checked = true

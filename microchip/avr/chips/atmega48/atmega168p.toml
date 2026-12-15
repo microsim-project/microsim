@@ -330,3 +330,24 @@ checked = true
 26 = "PC3"
 27 = "PC4"
 28 = "PC5"
+
+# Section 28.2: the fuse bytes, tables 28-7, 28-6 and 28-5, with their default
+# values. A programmed fuse reads as 0. Unlike the ATmega328P's, the high byte
+# has BODLEVEL and the extended byte BOOTSZ and BOOTRST.
+[fuse.LOW]
+at = 0
+shipped = 0x62
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
+
+[fuse.HIGH]
+at = 1
+shipped = 0xDF
+fields = { RSTDISBL = 7, DWEN = 6, SPIEN = 5, WDTON = 4, EESAVE = 3, BODLEVEL = "2:0" }
+checked = true
+
+[fuse.EXTENDED]
+at = 2
+shipped = 0xF9
+fields = { BOOTSZ = "2:1", BOOTRST = 0 }
+checked = true
