@@ -5,8 +5,11 @@
 //! a B2 chip, such as Raspberry Pi's `b2.bin`, and then run with
 //! `cargo test --workspace --no-fail-fast -- --include-ignored`.
 
+use microsim_arm::mcu::Standalone;
 use microsim_core::Fault;
-use microsim_rp::rp2040;
+use microsim_core::sim::Sim;
+use microsim_core::sim::net::Drive;
+use microsim_rp::rp2040::{self, Config};
 
 fn boot_rom() -> Vec<u8> {
     let path = std::env::var_os("RP2040_BOOTROM")
@@ -23,14 +26,35 @@ fn boot_rom() -> Vec<u8> {
 /// disables the inputs of the pads that the ADC shares, and finds no
 /// magic number in the watchdog's scratch registers. It resets the QSPI
 /// pins and the timer, finds that it is not on an FPGA, and reads the
-/// flash's chip select pin, which a held BOOTSEL button pulls low.
+/// flash's chip select pin: "Check if SPI CS pin is tied low (“bootrom
+/// button”), and skip flash boot if so." The pad pulls the pin up, so the
+/// ROM goes on to the flash, and first connects the pins to the SSI.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
-fn the_boot_rom_runs_until_it_reads_the_chip_select_pin() {
-    let mut chip = rp2040::standalone(&boot_rom()).unwrap();
-    let register = Some("GPIO_HI_IN".into());
+fn the_boot_rom_finds_the_chip_select_high_and_turns_to_the_flash() {
+    let mut chip = rp2040::standalone(Config::new(&boot_rom())).unwrap();
+    let register = Some("GPIO_QSPI_SCLK_CTRL".into());
     assert_eq!(
         chip.run(1_000_000),
-        Err(Fault::NoModel { peripheral: "SIO".into(), register, offset: 8 })
+        Err(Fault::NoModel { peripheral: "IO_QSPI".into(), register, offset: 4 })
+    );
+}
+
+/// Section 2.8.1: with the chip select tied low, the ROM skips the flash
+/// and turns to USB boot, which begins at the ring oscillator.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
+    let mut sim = Sim::new();
+    let chip_select = sim.add_net("QSPI_SS");
+    let button = sim.add_driver(chip_select);
+    sim.drive(button, Drive::Low);
+    let config = Config::new(&boot_rom()).pin("QSPI_SS", chip_select);
+    let id = rp2040::add_to(&mut sim, config).unwrap();
+    let mut chip = Standalone { sim, id };
+    let register = Some("CTRL".into());
+    assert_eq!(
+        chip.run(1_000_000),
+        Err(Fault::NoModel { peripheral: "ROSC".into(), register, offset: 0 })
     );
 }

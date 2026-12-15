@@ -98,10 +98,12 @@ base = 0x4001_C000
 size = 0x1000
 checked = true
 
+# Section 2.2.2 gives PADS_QSPI_BASE, and section 2.1.2 the 4 kB.
 [peripheral.PADS_QSPI]
 kind = "pads_qspi"
 base = 0x4002_0000
 size = 0x1000
+checked = true
 
 [peripheral.XOSC]
 kind = "xosc"

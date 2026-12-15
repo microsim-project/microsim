@@ -1,0 +1,108 @@
+//! The pads of the QSPI bank: RP2040 datasheet section 2.19.4.
+//!
+//! A pad is the chip's side of a pin. Its control register, in PADS_QSPI,
+//! enables its pulls and its input. The peripherals share the pads: the
+//! SIO reads the pins through them.
+//!
+//! Nothing gives a pad an output yet, so a pad only pulls its pin. Drive
+//! strength, slew rate and the Schmitt trigger change nothing here, as a
+//! net has a level and no voltage. Bus keeper mode (section 2.19.4.1) has
+//! no model.
+// TODO: check on hardware what a pad with its input disabled reads as.
+// The datasheet does not say, so reading one is a fault.
+// TODO: check on hardware how old the level is that a read returns. The
+// model reads the level at the start of the reading cycle, without the
+// delay of the synchroniser inputs have on the chip.
+
+use microsim_core::Finding;
+use microsim_core::peripheral::BusCx;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+
+use crate::bus::Refused;
+
+/// The pins of the QSPI bank, in the order the SIO and IO_QSPI have them
+/// (table 20): "SCLK, SSn, SD0, SD1, SD2, SD3". The names are those of
+/// section 2.19.1. The table of the pins, table 637, has them too, but
+/// calls QSPI_SS QSPI_CSn. It gives SCLK's pull-down and the chip select's
+/// pull-up as the pins' state in reset.
+pub(crate) const QSPI: [&str; 6] =
+    ["QSPI_SCLK", "QSPI_SS", "QSPI_SD0", "QSPI_SD1", "QSPI_SD2", "QSPI_SD3"];
+
+/// The pads' controls after reset, in that order (tables 351 to 356). All
+/// have their input enabled, 4 mA drive and the Schmitt trigger. SCLK is
+/// pulled down, SS pulled up, and SD0 to SD3 have no pull.
+pub(crate) const QSPI_RESET: [u8; 6] = [0x56, 0x5A, 0x52, 0x52, 0x52, 0x52];
+
+/// IE: "Input enable".
+const IE: u8 = 1 << 6;
+/// PUE: "Pull up enable".
+const PUE: u8 = 1 << 3;
+/// PDE: "Pull down enable".
+const PDE: u8 = 1 << 2;
+
+/// A pad, with the net of its pin.
+#[derive(Clone, Copy)]
+pub(crate) struct Pad {
+    pub net: NetId,
+    /// The pad's driver on the net.
+    pub driver: DriverId,
+    /// Bits 7 to 0 of the pad's control register. The others are
+    /// reserved.
+    pub control: u8,
+}
+
+impl Pad {
+    /// Whether the model has what a control register's value asks for.
+    pub fn check(control: u8) -> Result<(), Refused> {
+        match control & (PUE | PDE) == PUE | PDE {
+            true => Err(Refused::Unmodelled("a pad's bus keeper mode, with both pulls enabled")),
+            false => Ok(()),
+        }
+    }
+
+    /// What the pad does to its pin: "A pull-up or pull-down can be
+    /// enabled, to set the output signal level when the output driver is
+    /// disabled" (section 2.19.4).
+    pub fn drive(&self) -> Drive {
+        match (self.control & PUE != 0, self.control & PDE != 0) {
+            (true, false) => Drive::PullUp,
+            (false, true) => Drive::PullDown,
+            // Both is bus keeper mode, which no control gets to hold.
+            _ => Drive::HighZ,
+        }
+    }
+
+    /// Have the pin driven as the control says.
+    pub fn settle(&self, cx: &mut BusCx) {
+        if cx.nets.drive_of(self.driver) != self.drive() {
+            cx.drive(self.driver, self.drive());
+        }
+    }
+
+    /// The level the chip sees on the pin, read by `by`.
+    ///
+    /// A floating pin reads as 0, but on hardware it would be noise: if
+    /// something on the board is connected to it, that is a finding. A pin
+    /// nothing is connected to is usually one the firmware does not look
+    /// at, although it reads the whole register. A pin driven to a level
+    /// nobody knows reads as 0 and is always a finding.
+    pub fn input(&self, by: &'static str, cx: &mut BusCx) -> Result<bool, Refused> {
+        if self.control & IE == 0 {
+            return Err(Refused::Unmodelled("a read of a pin whose pad has its input disabled"));
+        }
+        let time = cx.time();
+        match cx.nets.level_at(self.net, time) {
+            Level::High => return Ok(true),
+            Level::Low => {}
+            Level::Floating => {
+                if cx.nets.driver_count(self.net) > 1 {
+                    cx.report(Finding::floating_input(self.net, time, by));
+                }
+            }
+            Level::Unknown | Level::Conflict => {
+                cx.report(Finding::unknown_input(self.net, time, by));
+            }
+        }
+        Ok(false)
+    }
+}

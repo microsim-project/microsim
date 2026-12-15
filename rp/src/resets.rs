@@ -84,7 +84,12 @@ impl Block for Resets {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
             RESET => {
-                cx.shared_mut::<Shared>().held = value & ALL;
+                let shared = cx.shared_mut::<Shared>();
+                shared.hold(value & ALL);
+                // Pads that are now in reset pull as after reset.
+                for pad in shared.qspi {
+                    pad.settle(cx);
+                }
                 Ok(())
             }
             // Read-only in table 205, which does not say what a write does.
@@ -113,7 +118,7 @@ mod tests {
     /// and those of RESET_DONE to 0.
     #[test]
     fn every_peripheral_is_held_in_reset_at_power_up() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF));
         assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(0));
     }
@@ -124,7 +129,7 @@ mod tests {
     /// PADS_BANK0 is bit 8 and IO_QSPI bit 6.
     #[test]
     fn a_peripheral_whose_reset_is_deasserted_reports_that_it_is_done() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         // As the boot ROM does it: through the alias that clears bits.
         chip.write(RESET + 0x3000, Size::Word, 1 << 8 | 1 << 6).unwrap();
         assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF & !(1 << 8 | 1 << 6)));
@@ -139,7 +144,7 @@ mod tests {
     #[test]
     fn a_reset_of_the_chip_holds_every_peripheral_in_reset_again() {
         const GPIO0: u32 = 0x4001_C004;
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         crate::tests::release(&mut chip, "PADS_BANK0");
         chip.write(GPIO0, Size::Word, 0x16).unwrap();
         assert_eq!(chip.reset(Reset::External), Ok(()));
@@ -152,7 +157,7 @@ mod tests {
     /// Table 203: bits 31 to 25 of RESET are reserved.
     #[test]
     fn the_reserved_bits_of_reset_stay_clear() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         chip.write(RESET, Size::Word, 0xFFFF_FFFF).unwrap();
         assert_eq!(chip.read(RESET, Size::Word), Ok(0x01FF_FFFF));
     }
@@ -184,7 +189,7 @@ mod tests {
     /// writes what they hold.
     #[test]
     fn syscfg_is_not_ready_until_its_reset_is_deasserted() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         assert_eq!(chip.write(0x4000_4000, Size::Word, 0), Ok(()));
         assert_eq!(
             chip.read(0x4000_4000, Size::Word),

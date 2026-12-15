@@ -16,9 +16,11 @@
 //!
 //! The core, the memories, and of the peripherals what the boot ROM's
 //! first instructions touch: the SIO's CPUID, the cause of the last reset,
-//! the reset controller, the user bank's pad controls, the watchdog's
-//! scratch registers, the testbench manager's platform, and the clocks' wake enables and the NMI masks,
-//! both only as they are after reset. The other registers are on the bus
+//! the reset controller, the pad controls, the watchdog's scratch
+//! registers, the testbench manager's platform, and the clocks' wake
+//! enables and the NMI masks, both only as they are after reset. The pins
+//! of the QSPI bank, [`PINS`], have their pulls, and the SIO reads them.
+//! The pins of the user bank have no model. The other registers are on the bus
 //! without a model: touching one stops the run with a fault that names
 //! the register, at its plain address or at one of the aliases for atomic
 //! access of the datasheet's section 2.1.2.
@@ -31,16 +33,20 @@
 //! whatever its CLKSOURCE says. On the chip the reference is a 1 µs tick
 //! from the watchdog (section 2.4.5.1.1).
 
-use microsim_arm::Config;
+use std::collections::BTreeMap;
+
 use microsim_arm::mcu::{Builder, Describe, Mcu, Standalone};
 use microsim_chipdesc::{Chip, Core, Error};
-use microsim_core::chip::BuildError;
+use microsim_core::chip::{BuildError, NoSuchPin};
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
+use crate::pad;
 use crate::pads_bank0::{self, PadsBank0};
+use crate::pads_qspi::{self, PadsQspi};
 use crate::resets::{self, Resets};
 use crate::sio::{self, Sio};
 use crate::syscfg::{self, Syscfg};
@@ -99,25 +105,46 @@ fn has_atomic_aliases(kind: &str) -> bool {
     kind != "sio"
 }
 
-/// Add an RP2040 to a simulation, with `rom` as its boot ROM, and reset
-/// it.
-pub fn add_to(sim: &mut Sim, rom: &[u8]) -> Result<Id<Mcu>, BuildError> {
-    let id = Mcu::add_to(sim, Rp2040 { rom: rom.to_vec() })?;
+/// The pins that are modelled: those of the QSPI bank, by the names of
+/// the datasheet's section 2.19.1.
+// The description cannot name the chip's pads yet, so they are named here.
+pub const PINS: [&str; 6] = pad::QSPI;
+
+/// Add an RP2040 to a simulation, and reset it.
+pub fn add_to(sim: &mut Sim, config: Config) -> Result<Id<Mcu>, BuildError> {
+    let id = Mcu::add_to(sim, config)?;
     sim.get_mut(id).reset_core();
     Ok(id)
 }
 
-/// An RP2040 in a simulation of its own, with `rom` as its boot ROM, out
-/// of reset.
-pub fn standalone(rom: &[u8]) -> Result<Standalone, BuildError> {
-    let mut chip = Standalone::new(Rp2040 { rom: rom.to_vec() })?;
+/// An RP2040 in a simulation of its own, out of reset.
+pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
+    let mut chip = Standalone::new(config)?;
     chip.reset_core();
     Ok(chip)
 }
 
-/// What an RP2040 is built from: the image of its boot ROM.
-struct Rp2040 {
+/// What an RP2040 is built from: the image of its boot ROM, and the nets
+/// of the board that its pins are on.
+pub struct Config {
     rom: Vec<u8>,
+    pins: BTreeMap<String, NetId>,
+}
+
+impl Config {
+    /// An RP2040 with `rom` as its boot ROM, and each pin on a net of its
+    /// own.
+    pub fn new(rom: &[u8]) -> Config {
+        Config { rom: rom.to_vec(), pins: BTreeMap::new() }
+    }
+
+    /// Put the pin called `name`, one of [`PINS`], on a net of the board,
+    /// where wiring connects it to other parts. Building the chip fails if
+    /// it has no such pin.
+    pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
+        self.pins.insert(name.into(), net);
+        self
+    }
 }
 
 fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
@@ -152,6 +179,7 @@ fn model(kind: &str) -> Option<Model> {
     match kind {
         "clocks" => model(clocks::REGISTERS, add::<Clocks>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
+        "pads_qspi" => model(pads_qspi::REGISTERS, add::<PadsQspi>),
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
@@ -162,8 +190,8 @@ fn model(kind: &str) -> Option<Model> {
     }
 }
 
-impl Describe for Rp2040 {
-    fn describe(self: Box<Self>, _: &mut Sim) -> Result<Builder, BuildError> {
+impl Describe for Config {
+    fn describe(mut self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
         let chip = description().or_else(|description| error(description.to_string()))?;
         let Core::Arm(core) = &chip.core else {
             return error("its description does not have an Arm core");
@@ -185,7 +213,7 @@ impl Describe for Rp2040 {
                 self.rom.len()
             ));
         }
-        let config = Config {
+        let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
             irq_count: core.interrupts,
             priority_bits: core.priority_bits,
@@ -212,7 +240,17 @@ impl Describe for Rp2040 {
             let reset = resets::bit(name);
             (model.add)(&mut builder, name, (base, last), Rules { names, reset });
         }
-        builder.shared(Shared { held: resets::ALL });
+        // A pin is on the board's net, if the board gives one.
+        let nets = pad::QSPI.map(|name| {
+            let net = self.pins.remove(name).unwrap_or_else(|| sim.add_net(name));
+            builder.pin(name, net);
+            net
+        });
+        if let Some(pin) = self.pins.into_keys().next() {
+            let pins = PINS.map(String::from).to_vec();
+            return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
+        }
+        builder.shared(Shared::new(sim, nets));
         Ok(builder)
     }
 }
@@ -348,14 +386,16 @@ mod tests {
     /// start in the boot ROM, whose vector table is at address 0.
     #[test]
     fn the_core_starts_at_the_reset_vector_of_the_boot_rom() {
-        let chip = standalone(&rom()).unwrap();
+        let chip = standalone(Config::new(&rom())).unwrap();
         assert_eq!(chip.cpu.pc, 0x100);
     }
 
     /// The ROM is 16 kB (section 2.6.1), and so is its image.
     #[test]
     fn a_boot_rom_image_of_another_size_is_refused() {
-        let Err(error) = standalone(&[0; 0x3FFF]) else { panic!("the image is too short") };
+        let Err(error) = standalone(Config::new(&[0; 0x3FFF])) else {
+            panic!("the image is too short")
+        };
         assert_eq!(
             error.to_string(),
             "cannot build the RP2040: the boot ROM's image has 16383 bytes, and the ROM 16384"
@@ -366,7 +406,7 @@ mod tests {
     /// write to the ROM has no effect (no bus fault is generated)."
     #[test]
     fn a_write_to_the_rom_has_no_effect() {
-        let mut chip = standalone(&rom()).unwrap();
+        let mut chip = standalone(Config::new(&rom())).unwrap();
         assert_eq!(chip.write(0, Size::Word, 0), Ok(()));
         assert_eq!(chip.read(0, Size::Word), Ok(0x2004_2000));
     }
@@ -376,7 +416,7 @@ mod tests {
     /// starting at 0x20000000.
     #[test]
     fn the_sram_is_one_region_of_264_kb() {
-        let mut chip = standalone(&rom()).unwrap();
+        let mut chip = standalone(Config::new(&rom())).unwrap();
         for address in [0x2000_0000, 0x2004_0000, 0x2004_1FFC] {
             assert_eq!(chip.write(address, Size::Word, address), Ok(()));
             assert_eq!(chip.read(address, Size::Word), Ok(address));
@@ -389,7 +429,7 @@ mod tests {
 
     #[test]
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
-        let mut chip = standalone(&rom()).unwrap();
+        let mut chip = standalone(Config::new(&rom())).unwrap();
         assert_eq!(chip.read(0xD000_0004, Size::Word), Err(no_model("SIO", Some("GPIO_IN"), 4)));
         assert_eq!(
             chip.write(0x4000_C004, Size::Word, 0),
@@ -407,7 +447,7 @@ mod tests {
     /// and bitmask clear on write.
     #[test]
     fn a_peripherals_block_is_4_kb_with_three_aliases_for_atomic_access() {
-        let mut chip = standalone(&rom()).unwrap();
+        let mut chip = standalone(Config::new(&rom())).unwrap();
         assert_eq!(chip.read(0x4000_CFFC, Size::Word), Err(no_model("RESETS", None, 0xFFC)));
         for alias in [0x1000, 0x2000, 0x3000] {
             assert_eq!(
@@ -425,7 +465,7 @@ mod tests {
     /// support atomic accesses at the bus level".
     #[test]
     fn the_sio_has_no_aliases_for_atomic_access() {
-        let mut chip = standalone(&rom()).unwrap();
+        let mut chip = standalone(Config::new(&rom())).unwrap();
         assert_eq!(chip.read(0xD000_0FFC, Size::Word), Err(no_model("SIO", None, 0xFFC)));
         assert_eq!(
             chip.write(0xD000_1000, Size::Word, 1),

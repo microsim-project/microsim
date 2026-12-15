@@ -122,8 +122,8 @@ pub(crate) trait Block: Send + 'static {
 
     /// Return to the state after a reset of the chip, as after `cause`.
     /// Only for a block that records the cause.
-    fn chip_reset(&mut self, cause: Reset) {
-        let _ = cause;
+    fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        let _ = (cause, cx);
         self.reset();
     }
 
@@ -247,8 +247,8 @@ impl<B: Block> Peripheral for Bus<B> {
         }
     }
 
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
-        self.block.chip_reset(cause);
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+        self.block.chip_reset(cause, cx);
         Ok(())
     }
 }
@@ -279,7 +279,8 @@ impl Peripheral for Unmodelled {
 #[cfg(test)]
 mod tests {
     use microsim_arm::Config;
-    use microsim_arm::mcu::{Builder, Standalone};
+    use microsim_arm::mcu::{Builder, Describe, Standalone};
+    use microsim_core::sim::Sim;
 
     use super::*;
     use crate::resets::Resets;
@@ -315,14 +316,28 @@ mod tests {
     /// A chip with the two registers at `BASE`, with aliases, on bit 0 of
     /// RESETS, which holds them in reset if `held`.
     fn chip(held: bool) -> Standalone {
-        let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
-        builder.memory("ram", 0, 0x100, true, 0);
-        let plain = Bus { block: Plain::default(), names: names("PLAIN", BASE), reset: Some(1) };
-        builder.peripheral("PLAIN", BASE, BASE + 4 * BLOCK - 1, plain);
-        let resets = Bus { block: Resets, names: names("RESETS", RESETS), reset: None };
-        builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
-        builder.shared(Shared { held: u32::from(held) });
-        Standalone::new(builder).unwrap()
+        Standalone::new(Sample { held }).unwrap()
+    }
+
+    struct Sample {
+        held: bool,
+    }
+
+    impl Describe for Sample {
+        fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+            let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
+            builder.memory("ram", 0, 0x100, true, 0);
+            let plain =
+                Bus { block: Plain::default(), names: names("PLAIN", BASE), reset: Some(1) };
+            builder.peripheral("PLAIN", BASE, BASE + 4 * BLOCK - 1, plain);
+            let resets = Bus { block: Resets, names: names("RESETS", RESETS), reset: None };
+            builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
+            let nets = crate::pad::QSPI.map(|name| sim.add_net(name));
+            let mut shared = Shared::new(sim, nets);
+            shared.held = u32::from(self.held);
+            builder.shared(shared);
+            Ok(builder)
+        }
     }
 
     fn unmodelled(what: &'static str) -> Fault {

@@ -49,14 +49,12 @@ mod tests {
     use microsim_core::Fault;
     use microsim_core::peripheral::Size;
 
-    use crate::rp2040;
-
     const PROC0_NMI_MASK: u32 = 0x4000_4000;
     const PROC1_NMI_MASK: u32 = 0x4000_4004;
 
     /// A chip with SYSCFG out of reset.
     fn chip() -> Standalone {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         crate::tests::release(&mut chip, "SYSCFG");
         chip
     }

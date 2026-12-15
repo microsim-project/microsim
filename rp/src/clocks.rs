@@ -61,13 +61,11 @@ mod tests {
     use microsim_core::Fault;
     use microsim_core::peripheral::Size;
 
-    use crate::rp2040;
-
     const WAKE_EN0: u32 = 0x4000_80A0;
     const WAKE_EN1: u32 = 0x4000_80A4;
 
     fn chip() -> Standalone {
-        rp2040::standalone(&crate::tests::rom()).unwrap()
+        crate::tests::chip()
     }
 
     /// RP2040-datasheet build 4c5ccacb2c2f tables 248 and 249: every bit of

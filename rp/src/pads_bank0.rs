@@ -78,8 +78,6 @@ mod tests {
     use microsim_core::Fault;
     use microsim_core::peripheral::Size;
 
-    use crate::rp2040;
-
     const PADS_BANK0: u32 = 0x4001_C000;
     const GPIO0: u32 = PADS_BANK0 + 0x04;
     const GPIO26: u32 = PADS_BANK0 + 0x6C;
@@ -87,7 +85,7 @@ mod tests {
 
     /// A chip with the pads out of reset.
     fn chip() -> Standalone {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         crate::tests::release(&mut chip, "PADS_BANK0");
         chip
     }

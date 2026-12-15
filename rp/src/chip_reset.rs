@@ -59,7 +59,7 @@ impl Block for ChipReset {
     /// RESETS has no reset for the block.
     fn reset(&mut self) {}
 
-    fn chip_reset(&mut self, cause: Reset) {
+    fn chip_reset(&mut self, cause: Reset, _: &mut BusCx) {
         self.last = cause;
     }
 }
@@ -67,8 +67,6 @@ impl Block for ChipReset {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::{Reset, Size};
-
-    use crate::rp2040;
 
     const CHIP_RESET: u32 = 0x4006_4008;
 
@@ -79,7 +77,7 @@ mod tests {
     /// the debugger".
     #[test]
     fn the_last_reset_was_a_power_on_reset() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
     }
 
@@ -88,7 +86,7 @@ mod tests {
     /// Table 192: HAD_RUN is bit 16.
     #[test]
     fn after_a_reset_by_the_run_pin_the_last_reset_was_from_the_run_pin() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         assert_eq!(chip.reset(Reset::External), Ok(()));
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 16));
         assert_eq!(chip.reset(Reset::PowerOn), Ok(()));
@@ -99,7 +97,7 @@ mod tests {
     /// are read-only.
     #[test]
     fn a_write_changes_nothing_while_the_restart_flag_is_clear() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         assert_eq!(chip.write(CHIP_RESET, Size::Word, 0xFFFF_FFFF), Ok(()));
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
     }

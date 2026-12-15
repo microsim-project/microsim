@@ -51,8 +51,6 @@ mod tests {
     use microsim_core::Fault;
     use microsim_core::peripheral::Size;
 
-    use crate::rp2040;
-
     const PLATFORM: u32 = 0x4006_C000;
 
     /// RP2040-datasheet build 4c5ccacb2c2f table 370: PLATFORM, at offset
@@ -61,7 +59,7 @@ mod tests {
     /// manager in reset, as it does from power-up (section 2.14.1).
     #[test]
     fn the_platform_is_an_asic_and_reads_so_while_held_in_reset() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         assert_eq!(chip.read(PLATFORM, Size::Word), Ok(1));
         crate::tests::release(&mut chip, "TBMAN");
         assert_eq!(chip.read(PLATFORM, Size::Word), Ok(1));
@@ -70,7 +68,7 @@ mod tests {
     /// Table 370 has both fields as read-only.
     #[test]
     fn a_write_to_platform_is_not_modelled() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         crate::tests::release(&mut chip, "TBMAN");
         assert_eq!(
             chip.write(PLATFORM, Size::Word, 2),

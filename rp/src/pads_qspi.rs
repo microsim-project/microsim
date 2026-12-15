@@ -1,0 +1,190 @@
+//! The pad controls of the QSPI bank: RP2040 datasheet section 2.19.6.4.
+//!
+//! The controls are those of the pads the peripherals share, see
+//! [`crate::pad`]. A write changes the pin's pull at once.
+//!
+//! VOLTAGE_SELECT has no model.
+
+use microsim_core::peripheral::{BusCx, Reset};
+
+use crate::Shared;
+use crate::bus::{Block, Modelled, Refused};
+use crate::pad::{Pad, QSPI_RESET};
+
+/// The first pad's register. The others follow, four bytes apart (table
+/// 349).
+const FIRST: u32 = 0x004;
+
+/// The registers in the order of table 349, each with its pad's place in
+/// the order the peripherals share the pads in.
+const PADS: [(&str, usize); 6] = [
+    ("GPIO_QSPI_SCLK", 0),
+    ("GPIO_QSPI_SD0", 2),
+    ("GPIO_QSPI_SD1", 3),
+    ("GPIO_QSPI_SD2", 4),
+    ("GPIO_QSPI_SD3", 5),
+    ("GPIO_QSPI_SS", 1),
+];
+
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &{
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; PADS.len()];
+    let mut register = 0;
+    while register < PADS.len() {
+        let (name, pad) = PADS[register];
+        let offset = FIRST + 4 * register as u32;
+        registers[register] = Modelled { name, offset, reset: Some(QSPI_RESET[pad] as u32) };
+        register += 1;
+    }
+    registers
+};
+
+#[derive(Default)]
+pub(crate) struct PadsQspi;
+
+/// The place of the pad whose register is at `offset`.
+fn pad(offset: u32) -> Result<usize, Refused> {
+    let register = offset.checked_sub(FIRST).ok_or(Refused::NoModel)? / 4;
+    PADS.get(register as usize).map(|&(_, pad)| pad).ok_or(Refused::NoModel)
+}
+
+impl Block for PadsQspi {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        Ok(u32::from(cx.shared::<Shared>().qspi[pad(offset)?].control))
+    }
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        let pad = pad(offset)?;
+        let control = value as u8;
+        Pad::check(control)?;
+        let pad = &mut cx.shared_mut::<Shared>().qspi[pad];
+        pad.control = control;
+        let pad = *pad;
+        pad.settle(cx);
+        Ok(())
+    }
+
+    /// The pads are the chip's, which resets them. See [`Shared::hold`].
+    fn reset(&mut self) {}
+
+    fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
+        for pad in cx.shared::<Shared>().qspi {
+            pad.settle(cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_arm::mcu::Standalone;
+    use microsim_core::Fault;
+    use microsim_core::peripheral::{Reset, Size};
+    use microsim_core::sim::net::Level;
+
+    use crate::tests::release;
+
+    const PADS_QSPI: u32 = 0x4002_0000;
+    const SCLK: u32 = PADS_QSPI + 0x04;
+    const SD0: u32 = PADS_QSPI + 0x08;
+    const SS: u32 = PADS_QSPI + 0x18;
+    const RESET_SET: u32 = 0x4000_C000 + 0x2000;
+
+    /// The levels of SCLK, SS and SD0 to SD3.
+    fn levels(chip: &Standalone) -> [Level; 6] {
+        crate::pad::QSPI.map(|pin| chip.nets().level(chip.pin(pin).unwrap()))
+    }
+
+    /// The levels with the pulls of reset.
+    const AFTER_RESET: [Level; 6] = [
+        Level::Low,
+        Level::High,
+        Level::Floating,
+        Level::Floating,
+        Level::Floating,
+        Level::Floating,
+    ];
+
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 351 to 356: after reset
+    /// GPIO_QSPI_SCLK has PDE set, GPIO_QSPI_SS has PUE set, and
+    /// GPIO_QSPI_SD0 to SD3 have neither.
+    #[test]
+    fn after_reset_the_clock_is_pulled_down_and_the_chip_select_up() {
+        let mut chip = crate::tests::chip();
+        assert_eq!(levels(&chip), AFTER_RESET);
+        release(&mut chip, "PADS_QSPI");
+        assert_eq!(chip.read(SCLK, Size::Word), Ok(0x56));
+        assert_eq!(chip.read(SS, Size::Word), Ok(0x5A));
+        for register in 0..4 {
+            assert_eq!(chip.read(SD0 + 4 * register, Size::Word), Ok(0x52), "SD{register}");
+        }
+    }
+
+    /// Section 2.19.4: "A pull-up or pull-down can be enabled". Tables 351
+    /// to 356: PUE is bit 3 and PDE bit 2, and bits 31 to 8 are reserved.
+    #[test]
+    fn a_pad_pulls_its_pin_as_its_control_says() {
+        let mut chip = crate::tests::chip();
+        release(&mut chip, "PADS_QSPI");
+        chip.write(SD0, Size::Word, 0xFFFF_FF00 | 0x5A).unwrap();
+        chip.write(SD0 + 4, Size::Word, 0x56).unwrap();
+        chip.write(SS, Size::Word, 0x52).unwrap();
+        assert_eq!(chip.read(SD0, Size::Word), Ok(0x5A));
+        let [_, ss, sd0, sd1, ..] = levels(&chip);
+        assert_eq!((ss, sd0, sd1), (Level::Floating, Level::High, Level::Low));
+    }
+
+    /// Section 2.19.4.1: "if you set both the GPIO0.PDE and GPIO0.PUE bits
+    /// simultaneously then you enable bus keeper mode".
+    #[test]
+    fn bus_keeper_mode_is_not_modelled() {
+        let mut chip = crate::tests::chip();
+        release(&mut chip, "PADS_QSPI");
+        let what = "a pad's bus keeper mode, with both pulls enabled";
+        assert_eq!(
+            chip.write(SD0, Size::Word, 0x5E),
+            Err(Fault::UnmodelledIn { peripheral: "PADS_QSPI".into(), what })
+        );
+        assert_eq!(chip.read(SD0, Size::Word), Ok(0x52));
+    }
+
+    /// Section 2.14.2: a set bit of RESET "means the peripheral is in
+    /// reset". Tables 351 and 356 give the pads' pulls after reset.
+    #[test]
+    fn pads_put_into_reset_pull_as_after_reset() {
+        let mut chip = crate::tests::chip();
+        release(&mut chip, "PADS_QSPI");
+        chip.write(SCLK, Size::Word, 0x5A).unwrap();
+        chip.write(SS, Size::Word, 0x56).unwrap();
+        assert_eq!(levels(&chip)[..2], [Level::High, Level::Low]);
+        chip.write(RESET_SET, Size::Word, 1 << 9).unwrap();
+        assert_eq!(levels(&chip), AFTER_RESET);
+        release(&mut chip, "PADS_QSPI");
+        assert_eq!(chip.read(SCLK, Size::Word), Ok(0x56));
+    }
+
+    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin
+    /// low".
+    #[test]
+    fn a_reset_of_the_chip_returns_the_pulls_of_reset() {
+        let mut chip = crate::tests::chip();
+        release(&mut chip, "PADS_QSPI");
+        chip.write(SCLK, Size::Word, 0x5A).unwrap();
+        chip.write(SD0, Size::Word, 0x5A).unwrap();
+        chip.reset(Reset::External).unwrap();
+        assert_eq!(levels(&chip), AFTER_RESET);
+    }
+
+    /// Table 349: VOLTAGE_SELECT is at offset 0, and the last register,
+    /// GPIO_QSPI_SS, at 0x18.
+    #[test]
+    fn the_registers_around_the_pads_have_no_model() {
+        let mut chip = crate::tests::chip();
+        release(&mut chip, "PADS_QSPI");
+        let no_model = |register: Option<&str>, offset| {
+            let register = register.map(String::from);
+            Err(Fault::NoModel { peripheral: "PADS_QSPI".into(), register, offset })
+        };
+        assert_eq!(chip.read(PADS_QSPI, Size::Word), no_model(Some("VOLTAGE_SELECT"), 0));
+        assert_eq!(chip.read(PADS_QSPI + 0x1C, Size::Word), no_model(None, 0x1C));
+    }
+}

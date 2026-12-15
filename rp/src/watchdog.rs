@@ -55,15 +55,13 @@ mod tests {
     use microsim_core::Fault;
     use microsim_core::peripheral::Size;
 
-    use crate::rp2040;
-
     const WATCHDOG: u32 = 0x4005_8000;
 
     /// RP2040-datasheet build 4c5ccacb2c2f table 570: SCRATCH0 to SCRATCH7,
     /// at offsets 0x00c to 0x028, can be read and written and reset to 0.
     #[test]
     fn a_scratch_register_holds_what_is_written() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         for register in 0..8 {
             let address = WATCHDOG + 0x0C + 4 * register;
             assert_eq!(chip.read(address, Size::Word), Ok(0), "SCRATCH{register}");
@@ -79,7 +77,7 @@ mod tests {
     /// them.
     #[test]
     fn the_registers_around_the_scratch_registers_have_no_model() {
-        let mut chip = rp2040::standalone(&crate::tests::rom()).unwrap();
+        let mut chip = crate::tests::chip();
         for (offset, name) in [(0x08, "REASON"), (0x2C, "TICK")] {
             assert_eq!(
                 chip.read(WATCHDOG + offset, Size::Word),

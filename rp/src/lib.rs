@@ -5,13 +5,18 @@
 mod bus;
 mod chip_reset;
 mod clocks;
+mod pad;
 mod pads_bank0;
+mod pads_qspi;
 mod resets;
 pub mod rp2040;
 mod sio;
 mod syscfg;
 mod tbman;
 mod watchdog;
+
+use microsim_core::sim::Sim;
+use microsim_core::sim::net::NetId;
 
 /// The address space each peripheral's registers have (RP2040 datasheet
 /// section 2.1.2): "Each peripheral register block is allocated 4 kB of
@@ -24,12 +29,44 @@ struct Shared {
     /// The peripherals that RESETS holds in reset, by their bits in its
     /// RESET register.
     held: u32,
+    /// The pads of the QSPI bank, in the order of [`pad::QSPI`].
+    qspi: [pad::Pad; 6],
+}
+
+impl Shared {
+    /// The state after reset, with the QSPI bank's pads on `nets`, pulling
+    /// as after reset.
+    fn new(sim: &mut Sim, nets: [NetId; 6]) -> Shared {
+        let mut pads = nets.iter().zip(pad::QSPI_RESET).map(|(&net, control)| {
+            let pad = pad::Pad { net, driver: sim.add_driver(net), control };
+            let now = sim.now();
+            sim.nets_mut().drive(pad.driver, pad.drive(), now);
+            pad
+        });
+        Shared { held: resets::ALL, qspi: std::array::from_fn(|_| pads.next().expect("six")) }
+    }
+
+    /// Have RESETS hold the peripherals `held` in reset, and no others.
+    /// Pads that are held in reset have their controls as after reset.
+    fn hold(&mut self, held: u32) {
+        self.held = held;
+        if held & resets::bit("PADS_QSPI").expect("RESETS has the pads") != 0 {
+            for (pad, control) in self.qspi.iter_mut().zip(pad::QSPI_RESET) {
+                pad.control = control;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::Size;
+
+    /// An RP2040 with [`rom`] as its boot ROM.
+    pub(crate) fn chip() -> Standalone {
+        crate::rp2040::standalone(crate::rp2040::Config::new(&rom())).unwrap()
+    }
 
     /// Deassert the reset of the peripheral called `name`.
     pub(crate) fn release(chip: &mut Standalone, name: &str) {
