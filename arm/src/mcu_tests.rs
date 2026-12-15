@@ -5,7 +5,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
@@ -22,6 +22,7 @@ const CLOCK: u32 = 0x4000_2000;
 const SLOW: u32 = 0x4000_3000;
 const CODE: u32 = 0x1000_0000;
 const SLOW_CODE: u32 = 0x1100_0000;
+const PEEKED_CODE: u32 = 0x1200_0000;
 
 /// A program that spins in `B .`.
 const B_SELF: &[u8] = thumb_asm!(
@@ -142,10 +143,11 @@ async fn answer_slowly(cx: Cx<SlowRegs>) {
 /// ```
 ///
 /// Reading after the program is a fault. If `slow`, a fetch is answered
-/// 25 cycles later.
+/// 25 cycles later. If `peeks`, the code can be read ahead.
 #[derive(Clone)]
 struct Code {
     slow: bool,
+    peeks: bool,
 }
 
 impl Code {
@@ -168,6 +170,10 @@ impl Registers for Code {
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
         Err(Fault::Unmodelled { what: "a write to the code" })
+    }
+
+    fn peek(&self, addr: u32, _: Size, _: &PeekCx) -> Option<u32> {
+        if self.peeks { Self::half(addr).ok() } else { None }
     }
 }
 
@@ -234,8 +240,13 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
     builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
     builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
     builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
-    for (name, base, slow) in [("CODE", CODE, false), ("SLOW_CODE", SLOW_CODE, true)] {
-        builder.peripheral(name, base, base + 15, Async::new(Code { slow }, answer_fetches_slowly));
+    for (name, base, slow, peeks) in [
+        ("CODE", CODE, false, false),
+        ("SLOW_CODE", SLOW_CODE, true, false),
+        ("PEEKED_CODE", PEEKED_CODE, false, true),
+    ] {
+        let code = Code { slow, peeks };
+        builder.peripheral(name, base, base + 15, Async::new(code, answer_fetches_slowly));
     }
     builder.pin("LED", net);
     builder.shared(0u32);
@@ -443,6 +454,23 @@ fn an_instruction_waits_for_a_fetch_that_is_answered_later() {
     assert_eq!(mcu.nets().history(led).last(), Some(&(us(7 + 3 * 25), Level::High)));
     // The loop at the end still waits for each of its fetches.
     assert_eq!(mcu.cpu.pc, SLOW_CODE + 6);
+}
+
+#[test]
+fn code_that_a_peripheral_lets_the_core_read_ahead_runs_without_accesses() {
+    let (mut mcu, led) = chip(BX_R4);
+    (mcu.cpu.r[1], mcu.cpu.r[3], mcu.cpu.r[4]) = (1, LED, PEEKED_CODE | 1);
+    // No fetch is an access to the peripheral, so the loop at the end
+    // changes nothing, as in memory.
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.lr, PEEKED_CODE + 5);
+    assert_eq!(mcu.cpu.pc, PEEKED_CODE + 6);
+    // The timing is that of code which is read.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(7), Level::High)));
+    // What the peripheral does not answer ahead is read.
+    mcu.reset_core();
+    mcu.cpu.r[4] = (PEEKED_CODE + 8) | 1;
+    assert_eq!(mcu.run(1_000), Err(Fault::Unmodelled { what: "code after the program" }));
 }
 
 #[test]

@@ -35,7 +35,7 @@
 
 use microsim_core::Fault;
 use microsim_core::peripheral::task::Registers;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 
 use crate::Shared;
 use crate::bus::Bus;
@@ -238,6 +238,18 @@ impl Xip {
 const CACHE_AS_SRAM: &str = "the XIP cache as SRAM";
 
 impl Registers for Xip {
+    /// A read that the cache answers does nothing else. XIP_CTRL's
+    /// counters of accesses and hits have no model.
+    fn peek(&self, address: u32, size: Size, cx: &PeekCx) -> Option<u32> {
+        let control = cx.shared::<Shared>().cache;
+        let cached = matches!(address >> 24, 0x10 | 0x11) && control.enabled;
+        // A flush that the cache has not seen yet is for a read to see.
+        if !cached || control.flushed != self.flushed {
+            return None;
+        }
+        Some(lanes(self.cache.get(address & WORD)?, address, size))
+    }
+
     fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         match address >> 24 {
             0x10..=0x13 => self.window_read(address, size, cx),
@@ -540,9 +552,9 @@ mod tests {
         let mut chip = chip_with_flash_running(&image, &code(thumb_asm!("bx r0")));
         set_up(&mut chip, WITH_INSTRUCTION);
         (chip.cpu.r[0], chip.cpu.r[1]) = (0x1000_0101, SRAM);
-        // The loop at the end is fetched from the cache again and again,
-        // which is not standing still.
-        assert_eq!(chip.run(10_000), Ok(Stop::Deadline));
+        // The loop at the end is in the cache, so nothing happens any
+        // more.
+        assert_eq!(chip.run(10_000), Ok(Stop::Halted));
         assert_eq!(chip.cpu.r[4], 42);
         assert_eq!(chip.read(SRAM, Size::Word), Ok(0x1234_5678));
         assert_eq!(chip.cpu.pc, 0x1000_0106);

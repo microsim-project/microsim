@@ -854,7 +854,8 @@ impl Core for Cpu {
         Cpu::reset(self);
     }
 
-    fn advance(&mut self, lines: u32, mem: &mut Memory, io: &Io) -> Result<Step, Fault> {
+    fn advance(&mut self, lines: u32, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
+        let io = &chip.io;
         let entry = if lines != 0 && self.can_interrupt() {
             Some(lines.trailing_zeros())
         } else if self.sleeping {
@@ -886,8 +887,9 @@ impl Core for Cpu {
         &mut self,
         answer: Result<u32, Fault>,
         mem: &mut Memory,
-        io: &Io,
+        chip: &Chip,
     ) -> Result<Step, Fault> {
+        let io = &chip.io;
         let mut replay = self.waiting.take().expect("the core waits for the chip");
         self.restore(replay.before);
         replay.answer(answer?);

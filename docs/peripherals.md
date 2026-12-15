@@ -54,6 +54,12 @@ async fn serve(cx: Cx<Regs>) {
 Only the core can wait. A deferred access from outside it, such as a test's
 `read`, is a fault. A function that never answers leaves the core blocked.
 
+A peripheral that a core runs code from, such as the cache in front of an
+external flash, answers `peek` for what a read will give when that is
+certain already and the read does nothing else. The core then goes on
+without an access, as for memory. Every other read is an access, which costs
+a round of the simulation.
+
 A wait is for an event, never for every cycle. A loop of `cx.clocks(1)` is a
 simulation that steps every cycle, in disguise.
 

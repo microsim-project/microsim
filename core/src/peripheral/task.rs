@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread::LocalKey;
 
-use super::{BusCx, MemoryMapped, Peripheral, Reset, Size, WaitRequest};
+use super::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset, Size, WaitRequest};
 use crate::fault::Fault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -63,6 +63,12 @@ pub trait Registers: Send + 'static {
     fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
         let old = self.read(addr, Size::Byte, cx)?;
         self.write(addr, Size::Byte, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
+    }
+
+    /// What a read will read, if that is certain and the read does
+    /// nothing else. See [`MemoryMapped::peek`].
+    fn peek(&self, _addr: u32, _size: Size, _cx: &PeekCx) -> Option<u32> {
+        None
     }
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
@@ -451,6 +457,10 @@ impl<R: Registers> Async<R> {
 }
 
 impl<R: Registers> MemoryMapped for Async<R> {
+    fn peek(&self, addr: u32, size: Size, cx: &PeekCx) -> Option<u32> {
+        self.shared.regs.peek(addr, size, cx)
+    }
+
     /// A read that is deferred, or that asks with [`BusCx::wake`], wakes
     /// the function's waits for writes.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {

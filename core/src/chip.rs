@@ -30,7 +30,7 @@ use microsim_loader::{LoadError, Segment};
 use crate::fault::Fault;
 use crate::finding::{Finding, FindingKind};
 use crate::peripheral::{
-    AddressMap, BusCx, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitRequest,
+    AddressMap, BusCx, PeekCx, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
@@ -637,6 +637,18 @@ impl Chip {
         result
     }
 
+    /// What a read at `cycle` will read, if the peripheral there can
+    /// tell already and the read does nothing else. See
+    /// [`MemoryMapped::peek`](crate::peripheral::MemoryMapped::peek).
+    ///
+    /// A core that gets an answer goes on without the read. That is for
+    /// code and data behind a peripheral, where a wait for the chip for
+    /// every instruction costs too much.
+    pub fn peek(&self, addr: u32, size: Size, cycle: u64) -> Option<u32> {
+        let id = self.io.map.find(addr)?;
+        self.io.peripherals.get(id).peek(addr, size, &PeekCx::new(cycle, &*self.shared.value))
+    }
+
     /// Whether a peripheral holds the chip in reset.
     pub fn held_in_reset(&self) -> bool {
         self.held
@@ -717,9 +729,10 @@ pub trait Core: Sized + Send + 'static {
     fn reset(&mut self, mem: &mut Self::Memory);
 
     /// Do the next thing: take an interrupt, or execute one instruction.
-    /// `lines` are the interrupt requests at the current cycle. `io` is
+    /// `lines` are the interrupt requests at the current cycle. `chip` is
     /// there to look at, not to access: an access is a [`Step::Waiting`].
-    fn advance(&mut self, lines: u32, mem: &mut Self::Memory, io: &Io) -> Result<Step, Fault>;
+    /// Only a read that [`Chip::peek`] answers needs none.
+    fn advance(&mut self, lines: u32, mem: &mut Self::Memory, chip: &Chip) -> Result<Step, Fault>;
 
     /// Carry on with the instruction that [`Core::advance`], or this,
     /// left waiting, with what the request came to.
@@ -727,7 +740,7 @@ pub trait Core: Sized + Send + 'static {
         &mut self,
         answer: Result<u32, Fault>,
         mem: &mut Self::Memory,
-        io: &Io,
+        chip: &Chip,
     ) -> Result<Step, Fault>;
 
     /// Whether an idle core has something to do with these interrupt
@@ -979,7 +992,7 @@ impl<C: Core> Machine<C> {
             return self.carry_on_parked();
         }
         let lines = self.chip.io.interrupts(self.cpu.now());
-        let step = self.cpu.advance(lines, &mut self.mem, &self.chip.io)?;
+        let step = self.cpu.advance(lines, &mut self.mem, &self.chip)?;
         Ok(self.activity(step))
     }
 
@@ -998,7 +1011,7 @@ impl<C: Core> Machine<C> {
         // to, if that is later than the answer.
         let Parked { asked, reached } = self.parked.take().expect("the instruction waits");
         self.cpu.skip_until(self.cpu.now() + (cycle.max(reached) - asked));
-        let step = self.cpu.resume(answer, &mut self.mem, &self.chip.io)?;
+        let step = self.cpu.resume(answer, &mut self.mem, &self.chip)?;
         Ok(self.activity(step))
     }
 
@@ -1093,7 +1106,7 @@ impl<C: Core> Device for Machine<C> {
             return self.carry_on_parked();
         }
         self.chip.deferred = false;
-        let step = self.cpu.resume(answer, &mut self.mem, &self.chip.io)?;
+        let step = self.cpu.resume(answer, &mut self.mem, &self.chip)?;
         Ok(self.activity(step))
     }
 

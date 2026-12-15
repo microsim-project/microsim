@@ -373,7 +373,8 @@ impl Core for Processor {
         self.cpu.reset();
     }
 
-    fn advance(&mut self, _: u32, mem: &mut Memory, io: &Io) -> Result<CoreStep, Fault> {
+    fn advance(&mut self, _: u32, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
+        let io = &chip.io;
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut BoardBus { mem, io })?;
         Ok(self.ran(step, before))
@@ -383,8 +384,9 @@ impl Core for Processor {
         &mut self,
         answer: Result<u32, Fault>,
         mem: &mut Memory,
-        io: &Io,
+        chip: &Chip,
     ) -> Result<CoreStep, Fault> {
+        let io = &chip.io;
         match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Report => Ok(CoreStep::Running),
             Waiting::Cpu => {

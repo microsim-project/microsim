@@ -355,6 +355,42 @@ pub trait MemoryMapped {
         let old = self.read(addr, Size::Byte, cx)?;
         self.write(addr, Size::Byte, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
     }
+
+    /// What a read during `cx.cycle` will read, if that is certain now
+    /// and the read does nothing else. `None` otherwise, which is always
+    /// right: the chip then reads.
+    ///
+    /// The chip may ask before the cycle has come, and skip the read if
+    /// it gets an answer. So the answer may only depend on what nothing
+    /// but an access of the core's can change before then, and the read
+    /// must leave no trace: no flag cleared, no count kept, no wait woken.
+    /// This is for memory behind a peripheral that a core runs code
+    /// from, such as a cache in front of an external flash, where a read
+    /// through the chip for every instruction costs too much.
+    fn peek(&self, addr: u32, size: Size, cx: &PeekCx) -> Option<u32> {
+        let _ = (addr, size, cx);
+        None
+    }
+}
+
+/// What a peripheral gets to answer [`MemoryMapped::peek`] with.
+pub struct PeekCx<'a> {
+    /// The cycle of the read.
+    pub cycle: u64,
+    shared: &'a (dyn Any + Send),
+}
+
+impl<'a> PeekCx<'a> {
+    pub fn new(cycle: u64, shared: &'a (dyn Any + Send)) -> Self {
+        PeekCx { cycle, shared }
+    }
+
+    /// What the chip's peripherals share. See [`BusCx::shared`].
+    ///
+    /// Panics if the chip shares nothing of type `T`.
+    pub fn shared<T: Any>(&self) -> &T {
+        self.shared.downcast_ref().expect("the chip shares state of this type with its peripherals")
+    }
 }
 
 /// What reset a chip. A peripheral that records the cause, such as a reset
