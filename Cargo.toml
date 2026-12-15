@@ -8,6 +8,7 @@ members = [
   "microchip/mchp",
   "arm",
   "stm32",
+  "svd",
   "devices",
   "examples/game-of-life",
   "logic",
