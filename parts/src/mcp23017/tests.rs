@@ -121,9 +121,10 @@ fn scl_rises(sim: &Sim, pins: &Pins) -> Vec<Time> {
         .collect()
 }
 
-/// Tables 3-4 and 3-5: IODIR resets to all ones and the other registers
-/// to all zeros. Register 3-8 gives INTCAP as "x", unknown, at power-on;
-/// the model takes the tables.
+/// IODIR resets to all ones and the other registers to all zeros.
+///
+/// Tables 3-4 and 3-5 give these POR/RST values. Register 3-8 gives INTCAP as "x", unknown, at
+/// power-on. The model takes the tables.
 #[test]
 fn the_registers_reset_to_their_power_on_values() {
     let mut sim = Sim::new();
@@ -134,8 +135,9 @@ fn the_registers_reset_to_their_power_on_values() {
     assert_eq!(finish(&mut sim, &task), expected);
 }
 
-/// Section 3.3.1 and figure 3-4: the client address is `0100` and the
-/// levels of A2, A1 and A0.
+/// The chip acknowledges only the address `0100` followed by the levels of A2, A1 and A0.
+///
+/// Section 3.3.1 and figure 3-4.
 #[test]
 fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
     let mut sim = Sim::new();
@@ -153,10 +155,11 @@ fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
     assert_eq!(finish(&mut sim, &task), [false, true, false, false]);
 }
 
-/// Section 3.4: "Writing to the OLATn register forces the associated output
-/// drivers to drive to the level in OLATn." Table 1-5, parameter 50:
-/// TGPOV, serial data to output valid, is 500 ns at most, from the last
-/// bit of the byte (figure 1-7).
+/// An output pin takes the level of its latch at most 500 ns after the last bit of the byte.
+///
+/// Section 3.4: "Writing to the OLATn register forces the associated output drivers to drive to the
+/// level in OLATn." Table 1-5, parameter 50: TGPOV, serial data to output valid, is 500 ns at most,
+/// from the last bit of the byte (figure 1-7).
 #[test]
 fn an_output_follows_its_latch_after_the_output_delay() {
     let mut sim = Sim::new();
@@ -177,8 +180,10 @@ fn an_output_follows_its_latch_after_the_output_delay() {
     assert_eq!([low[0].1, low[1].1], [Level::Low, Level::High]);
 }
 
-/// Section 3.5.1: IODIR makes all pins inputs at power-on. Section 3.5.7:
-/// a set GPPU bit pulls the input up.
+/// An input floats until its GPPU bit turns its pull-up on.
+///
+/// Section 3.5.1: IODIR makes all pins inputs at power-on. Section 3.5.7: a set GPPU bit pulls the
+/// input up.
 #[test]
 fn an_input_floats_until_its_pull_up_is_on() {
     let mut sim = Sim::new();
@@ -192,8 +197,9 @@ fn an_input_floats_until_its_pull_up_is_on() {
     assert_eq!(finish(&mut sim, &task), (Level::Floating, Level::High));
 }
 
-/// Section 3.4: "Writing to the GPIOn register actually causes a write to
-/// the latches (OLATn)."
+/// A write to GPIO writes OLAT.
+///
+/// Section 3.4: "Writing to the GPIOn register actually causes a write to the latches (OLATn)."
 #[test]
 fn writing_gpio_writes_the_latch() {
     let mut sim = Sim::new();
@@ -205,8 +211,9 @@ fn writing_gpio_writes_the_latch() {
     assert_eq!(finish(&mut sim, &task), [0x5A]);
 }
 
-/// Sections 3.5.10 and 3.5.2: GPIO reads the levels on the pins, with the
-/// inputs whose IPOL bit is set inverted.
+/// GPIO reads the levels on the pins, with the inputs whose IPOL bit is set inverted.
+///
+/// Sections 3.5.10 and 3.5.2.
 #[test]
 fn gpio_reads_the_pins_with_the_inputs_inverted_by_ipol() {
     let mut sim = Sim::new();
@@ -223,8 +230,10 @@ fn gpio_reads_the_pins_with_the_inputs_inverted_by_ipol() {
     assert_eq!(finish(&mut sim, &task), [0b0100_1110]);
 }
 
-/// Table 2-1: GPA7 is output only on the MCP23017, and section 3.5.1 says
-/// IO7 must be set to 0. What it reads as an input, nobody says.
+/// Pin 7 configured as an input reads as an unknown level.
+///
+/// Table 2-1: GPA7 is output only on the MCP23017, and section 3.5.1 says IO7 must be set to 0.
+/// What it reads as an input, nobody says.
 #[test]
 fn pin_7_as_an_input_reads_as_a_level_nobody_knows() {
     let mut sim = Sim::new();
@@ -243,8 +252,9 @@ fn pin_7_as_an_input_reads_as_a_level_nobody_knows() {
     assert_eq!(levels[1..], [Level::Low; 7]);
 }
 
-/// Section 3.5.10: GPIO "reflects the value on the port". Reading a
-/// floating input is a finding.
+/// Reading GPIO while an input floats is a finding.
+///
+/// Section 3.5.10: GPIO "reflects the value on the port", which a floating input does not have.
 #[test]
 fn reading_a_floating_input_is_a_finding() {
     let mut sim = Sim::new();
@@ -263,9 +273,10 @@ fn reading_a_floating_input_is_a_finding() {
     assert_eq!(found, [(FindingKind::FloatingInput, "MCP23017 GPA0")]);
 }
 
-/// Section 3.2.1: in Sequential mode the pointer increments after each
-/// byte and "rolls over to address 00h after accessing the last
-/// register", OLATB at 15h with BANK = 0.
+/// In Sequential mode the pointer rolls over from the last register to address 00h.
+///
+/// Section 3.2.1: the pointer increments after each byte and "rolls over to address 00h after
+/// accessing the last register", OLATB at 15h with BANK = 0 (table 3-5).
 #[test]
 fn sequential_reads_roll_over_after_the_last_register() {
     let mut sim = Sim::new();
@@ -277,8 +288,10 @@ fn sequential_reads_roll_over_after_the_last_register() {
     assert_eq!(finish(&mut sim, &task), [0x11, 0x22, 0xFF]);
 }
 
-/// Section 3.2.1: Byte mode with BANK = 0 "causes the address pointer to
-/// toggle between associated A/B register pairs".
+/// In Byte mode with BANK = 0 the pointer toggles between the A and B register of a pair.
+///
+/// Section 3.2.1: Byte mode with BANK = 0 "causes the address pointer to toggle between associated
+/// A/B register pairs".
 #[test]
 fn byte_mode_toggles_between_a_pair_with_bank_0() {
     let mut sim = Sim::new();
@@ -292,9 +305,10 @@ fn byte_mode_toggles_between_a_pair_with_bank_0() {
     assert_eq!(finish(&mut sim, &task), [0x11, 0x22, 0x11, 0x22]);
 }
 
-/// Section 3.2.1: Byte mode "does not increment its internal address
-/// counter", which with BANK = 1 gives the same register again. Table
-/// 3-4: with BANK = 1, OLATA is at 0Ah and IOCON at 05h and 15h.
+/// In Byte mode with BANK = 1 the pointer stays on one register.
+///
+/// Section 3.2.1: Byte mode "does not increment its internal address counter". Table 3-4: with
+/// BANK = 1, OLATA is at 0Ah and IOCON at 05h and 15h.
 #[test]
 fn byte_mode_stays_on_one_register_with_bank_1() {
     let mut sim = Sim::new();
@@ -309,9 +323,11 @@ fn byte_mode_stays_on_one_register_with_bank_1() {
     assert_eq!(finish(&mut sim, &task), (vec![0x33; 3], vec![0xA0]));
 }
 
-/// Section 3.5.6: after writing BANK with the pointer incrementing, "the
-/// internal address now points to 0Bh which is an invalid address when
-/// the BANK bit is set".
+/// Writing on past IOCON after setting BANK reaches an address with no register, which is
+/// undefined.
+///
+/// Section 3.5.6: after writing BANK with the pointer incrementing, "the internal address now
+/// points to 0Bh which is an invalid address when the BANK bit is set".
 #[test]
 fn writing_on_past_bank_reaches_an_address_with_no_register() {
     let mut sim = Sim::new();
@@ -321,9 +337,10 @@ fn writing_on_past_bank_reaches_an_address_with_no_register() {
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("register address")));
 }
 
-/// Register 3-5: bit 0 of IOCON is unimplemented and reads as 0. Section
-/// 3.5.8: INTF is read-only, and "Writes to this register will be
-/// ignored."
+/// Writes to unimplemented and read-only bits change nothing.
+///
+/// Register 3-5: bit 0 of IOCON is unimplemented and reads as 0. Section 3.5.8: INTF is read-only,
+/// and "Writes to this register will be ignored."
 #[test]
 fn unimplemented_and_read_only_bits_ignore_writes() {
     let mut sim = Sim::new();
@@ -336,6 +353,8 @@ fn unimplemented_and_read_only_bits_ignore_writes() {
     assert_eq!(finish(&mut sim, &task), [[0x02], [0x00]]);
 }
 
+/// A read before any write has set the register pointer is undefined.
+///
 /// The data sheet gives the pointer no value until a write sets it.
 #[test]
 fn a_read_before_the_pointer_is_set_is_undefined() {
@@ -358,11 +377,11 @@ fn inputs_high(sim: &mut Sim, bench: &Bench) {
     }
 }
 
-/// Sections 3.6.2 and 3.6.4: a change on an input with interrupt-on-change
-/// on "captures the value of the port and copies it into INTCAP", sets its
-/// INTF bit, and activates INTA, active low by default (register 3-5).
-/// Table 1-5, parameter 53: TGPINT, IOC event to INT active, is 600 ns at
-/// most.
+/// A change on an input with interrupt-on-change enabled captures the port and drives INTA active.
+///
+/// Sections 3.6.2 and 3.6.4: the change "captures the value of the port and copies it into INTCAP",
+/// sets its INTF bit, and activates INTA, active low by default (register 3-5). Table 1-5,
+/// parameter 53: TGPINT, IOC event to INT active, is 600 ns at most.
 #[test]
 fn a_change_on_an_input_raises_the_interrupt_and_captures_the_port() {
     let mut sim = Sim::new();
@@ -384,10 +403,11 @@ fn a_change_on_an_input_raises_the_interrupt_and_captures_the_port() {
     assert_eq!(changes(&sim, pins.int_a)[0], (changed + ns(600), Level::Low));
 }
 
-/// Section 3.6.4: "The interrupt condition is cleared after the LSb of
-/// the data is clocked out during a read command of GPIO or INTCAP."
-/// Table 1-5, parameter 51: TINTD, interrupt pin disable time, is 600 ns
-/// at most.
+/// Reading INTCAP releases the interrupt pin at most 600 ns after its LSb.
+///
+/// Section 3.6.4: "The interrupt condition is cleared after the LSb of the data is clocked out
+/// during a read command of GPIO or INTCAP." Table 1-5, parameter 51: TINTD, interrupt pin disable
+/// time, is 600 ns at most.
 #[test]
 fn reading_intcap_clears_the_interrupt() {
     let mut sim = Sim::new();
@@ -413,10 +433,11 @@ fn reading_intcap_clears_the_interrupt() {
     assert_eq!(changes(&sim, pins.int_a).last(), Some(&(lsb_out + ns(600), Level::High)));
 }
 
-/// Section 3.6.4: "Subsequent interrupt conditions on the port will not
-/// cause an interrupt to occur as long as the interrupt is not cleared",
-/// and the note: after reading GPIO "the interrupt will clear and then
-/// set due to the pending IOC, causing the INTCAP register to update".
+/// A change while the interrupt is active raises a new interrupt only once the first is cleared.
+///
+/// Section 3.6.4: "Subsequent interrupt conditions on the port will not cause an interrupt to occur
+/// as long as the interrupt is not cleared", and the note: after reading GPIO "the interrupt will
+/// clear and then set due to the pending IOC, causing the INTCAP register to update".
 #[test]
 fn a_change_while_the_interrupt_is_active_waits_until_it_is_cleared() {
     let mut sim = Sim::new();
@@ -440,9 +461,11 @@ fn a_change_while_the_interrupt_is_active_waits_until_it_is_cleared() {
     assert_eq!(second, [0x02, 0x00, 0b0111_1100]);
 }
 
-/// Section 3.6.5, item 2, and figure 3-9: with INTCON set, the pin is
-/// compared with DEFVAL, and "The interrupt condition will remain as long
-/// as the condition exists, regardless if the INTCAP or GPIO is read."
+/// An interrupt from a comparison with DEFVAL stays active while the pin differs from DEFVAL.
+///
+/// Section 3.6.5, item 2, and figure 3-9: with INTCON set, the pin is compared with DEFVAL, and
+/// "The interrupt condition will remain as long as the condition exists, regardless if the INTCAP
+/// or GPIO is read."
 #[test]
 fn an_interrupt_from_defval_remains_while_the_pin_differs() {
     let mut sim = Sim::new();
@@ -467,9 +490,10 @@ fn an_interrupt_from_defval_remains_while_the_pin_differs() {
     assert_eq!(finish(&mut sim, &task), (Level::Low, Level::High));
 }
 
-/// Register 3-5: ODR makes INT open-drain, overriding INTPOL. INTPOL
-/// makes it active-high. Section 3.6.1.1: with MIRROR, "an interrupt on
-/// either port will cause both pins to go active".
+/// IOCON sets whether the interrupt pins are active-low, active-high, open-drain or mirrored.
+///
+/// Register 3-5: ODR makes INT open-drain, overriding INTPOL. INTPOL makes it active-high. Section
+/// 3.6.1.1: with MIRROR, "any interrupt will cause both pins to go active".
 #[test]
 fn iocon_sets_how_the_interrupt_pins_drive() {
     for (iocon, inactive, active) in [
@@ -497,8 +521,9 @@ fn iocon_sets_how_the_interrupt_pins_drive() {
     }
 }
 
-/// Table 2-1 and section 3.5.1: pin 7 is output only, so it cannot
-/// interrupt as an input.
+/// Enabling interrupt-on-change on pin 7 is undefined.
+///
+/// Table 2-1 and section 3.5.1: pin 7 is output only, so it cannot interrupt as an input.
 #[test]
 fn interrupt_on_change_on_pin_7_as_an_input_is_undefined() {
     let mut sim = Sim::new();
@@ -508,9 +533,10 @@ fn interrupt_on_change_on_pin_7_as_an_input_is_undefined() {
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("pin 7")));
 }
 
-/// Section 3.1 and tables 3-4 and 3-5: RESET sets the registers to their
-/// POR/RST values. Table 1-2, parameter 34: TIOZ, output high-impedance
-/// from RESET low, is 1 µs at most.
+/// RESET low restores the registers and puts the outputs in high impedance within 1 µs.
+///
+/// Table 2-1: RESET is the hardware reset. Tables 3-4 and 3-5 give the registers' POR/RST values.
+/// Table 1-2, parameter 34: TIOZ, output high-impedance from RESET low, is 1 µs at most.
 #[test]
 fn reset_restores_the_registers_and_releases_the_outputs() {
     let mut sim = Sim::new();
@@ -531,8 +557,9 @@ fn reset_restores_the_registers_and_releases_the_outputs() {
     assert_eq!(changes(&sim, pins.gpa[0]).last(), Some(&(low + Time::from_us(1), Level::Floating)));
 }
 
-/// Table 1-2, parameter 30: TRSTL, the RESET pulse width, is 1 µs at
-/// least.
+/// A RESET pulse shorter than 1 µs is a finding.
+///
+/// Table 1-2, parameter 30: TRSTL, the RESET pulse width, is 1 µs at least.
 #[test]
 fn a_reset_pulse_too_short_is_a_finding() {
     let mut sim = Sim::new();
@@ -549,8 +576,9 @@ fn a_reset_pulse_too_short_is_a_finding() {
     assert_eq!(found, [(FindingKind::PulseDuration, "MCP23017 TRSTL, RESET low")]);
 }
 
-/// The data sheet does not say what the chip does on the bus while RESET
-/// holds it in reset.
+/// A transfer on the bus while RESET is low is undefined.
+///
+/// The data sheet does not say what the chip does on the bus while RESET holds it in reset.
 #[test]
 fn a_transfer_during_reset_is_undefined() {
     let mut sim = Sim::new();

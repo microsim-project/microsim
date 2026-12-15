@@ -33,10 +33,11 @@ fn finish<C: 'static, T: 'static>(sim: &mut Sim, controller: &Task<C>, target: &
     (controller, sim.take_result(target).expect("the target is done"))
 }
 
-/// Section 3.1.4: "A HIGH to LOW transition on the SDA line while SCL is
-/// HIGH defines a START condition. A LOW to HIGH transition on the SDA
-/// line while SCL is HIGH defines a STOP condition." Section 3.1.3: SDA
-/// may change "only" while SCL is LOW, which is no condition.
+/// SDA falling while SCL is high is a START, and SDA rising while SCL is high is a STOP.
+///
+/// Section 3.1.4: "A HIGH to LOW transition on the SDA line while SCL is HIGH defines a START
+/// condition. A LOW to HIGH transition on the SDA line while SCL is HIGH defines a STOP condition."
+/// Section 3.1.3: SDA may change "only" while SCL is LOW, which is no condition.
 #[test]
 fn sda_falling_while_scl_is_high_starts_and_rising_stops() {
     let mut sim = Sim::new();
@@ -62,10 +63,11 @@ fn sda_falling_while_scl_is_high_starts_and_rising_stops() {
     assert_eq!(seen, [(Condition::Start, start), (Condition::Stop, stop)]);
 }
 
-/// Sections 3.1.5 and 3.1.6: a byte is "eight bits long", sent with "the
-/// Most Significant Bit (MSB) first", and the receiver acknowledges it by
-/// pulling SDA LOW so that it "remains stable LOW during the HIGH period"
-/// of the ninth clock.
+/// A byte comes MSB first, and the receiver acknowledges it in the ninth clock.
+///
+/// Sections 3.1.5 and 3.1.6: a byte is "eight bits long", sent with "the Most Significant Bit (MSB)
+/// first", and the receiver acknowledges it by pulling SDA LOW so that it "remains stable LOW
+/// during the HIGH period" of the ninth clock.
 #[test]
 fn a_byte_comes_msb_first_and_is_acknowledged_on_the_ninth_clock() {
     let mut sim = Sim::new();
@@ -83,8 +85,10 @@ fn a_byte_comes_msb_first_and_is_acknowledged_on_the_ninth_clock() {
     assert_eq!(finish(&mut sim, &controller, &target), (true, Ok(0b1010_0110)));
 }
 
-/// Section 3.1.6: "When SDA remains HIGH during this ninth clock pulse,
-/// this is defined as the Not Acknowledge signal."
+/// A target that does not acknowledge leaves SDA high in the ninth clock.
+///
+/// Section 3.1.6: "When SDA remains HIGH during this ninth clock pulse, this is defined as the Not
+/// Acknowledge signal."
 #[test]
 fn a_target_that_does_not_acknowledge_leaves_sda_high() {
     let mut sim = Sim::new();
@@ -101,10 +105,11 @@ fn a_target_that_does_not_acknowledge_leaves_sda_high() {
     assert_eq!(finish(&mut sim, &controller, &target), (false, Ok(())));
 }
 
-/// Sections 3.1.5 and 3.1.6: a target transmitter sends the MSB first and
-/// "releases the SDA line during the acknowledge clock pulse", in which
-/// the controller acknowledges, or signals "the end of the transfer" by
-/// not acknowledging.
+/// A target sends a byte MSB first and learns whether the controller acknowledged it.
+///
+/// Sections 3.1.5 and 3.1.6: the transmitter sends the MSB first and "releases the SDA line during
+/// the acknowledge clock pulse", in which the controller acknowledges, or signals "the end of the
+/// transfer" by not acknowledging.
 #[test]
 fn a_target_sends_msb_first_and_learns_whether_the_controller_acknowledged() {
     let mut sim = Sim::new();
@@ -125,9 +130,10 @@ fn a_target_sends_msb_first_and_learns_whether_the_controller_acknowledged() {
     assert_eq!(finish(&mut sim, &controller, &target), ([0x3C, 0x81], [Ok(true), Ok(false)]));
 }
 
-/// A part can act at the rising edge of an acknowledge clock: when the
-/// receiver's acknowledge is taken, by the definition of section 3.1.6.
-/// The acknowledge it gives holds through the clock's high period.
+/// A part can act at the rising edge of an acknowledge clock and finish the clock after.
+///
+/// The rising edge is when the receiver's acknowledge is taken, by the definition of section 3.1.6.
+/// The acknowledge a part gives holds through the clock's high period.
 #[test]
 fn an_acknowledge_clock_can_be_split_at_its_rising_edge() {
     let mut sim = Sim::new();
@@ -160,9 +166,10 @@ fn an_acknowledge_clock_can_be_split_at_its_rising_edge() {
     assert_eq!((given, taken), (address, (Ok(true), data)));
 }
 
-/// Section 3.1.4: a repeated START is "functionally identical" to a
-/// START. One where the next byte would begin ends that byte before any of
-/// its clocks, and is the START of a new transfer.
+/// A repeated START where the next byte would begin ends that byte before its first clock.
+///
+/// Section 3.1.4: a repeated START is "functionally identical" to a START. It begins a new
+/// transfer.
 #[test]
 fn a_repeated_start_ends_the_next_byte_before_its_first_clock() {
     let mut sim = Sim::new();
@@ -186,8 +193,10 @@ fn a_repeated_start_ends_the_next_byte_before_its_first_clock() {
     assert_eq!(next, Ok(0x11));
 }
 
-/// Section 3.1.4: a STOP is SDA rising while SCL is HIGH, so the clock it
-/// comes in is not over. One after three clocks of a byte leaves three.
+/// A STOP in a byte ends it with the clocks that were over before it.
+///
+/// Section 3.1.4: a STOP is SDA rising while SCL is HIGH, so the clock it comes in is not over. One
+/// after three clocks of a byte leaves three.
 #[test]
 fn a_stop_in_a_byte_ends_it_with_the_clocks_that_were_over() {
     let mut sim = Sim::new();
@@ -207,6 +216,8 @@ fn a_stop_in_a_byte_ends_it_with_the_clocks_that_were_over() {
     assert_eq!(received, Err(Interrupted { by: Condition::Stop, bits: 3 }));
 }
 
+/// SCL high for less than tHIGH is a finding.
+///
 /// Table 11, Fast-mode: tHIGH, the HIGH period of SCL, is 0.6 µs at least.
 #[test]
 fn a_clock_high_too_briefly_is_a_finding() {
@@ -229,8 +240,9 @@ fn a_clock_high_too_briefly_is_a_finding() {
     assert_eq!(found, [(FindingKind::PulseDuration, "target tHIGH")]);
 }
 
-/// Table 11, Fast-mode: tSU;STA, the set-up time for a repeated START, is
-/// 0.6 µs at least.
+/// A repeated START sooner than tSU;STA after SCL rises is a finding.
+///
+/// Table 11, Fast-mode: tSU;STA, the set-up time for a repeated START, is 0.6 µs at least.
 #[test]
 fn a_repeated_start_too_soon_after_scl_rises_is_a_finding() {
     let mut sim = Sim::new();
@@ -253,8 +265,9 @@ fn a_repeated_start_too_soon_after_scl_rises_is_a_finding() {
     assert_eq!(found, [(FindingKind::SetupTime, "target tSU;STA")]);
 }
 
-/// Table 11, Fast-mode: tSU;STO, the set-up time for a STOP, is 0.6 µs at
-/// least.
+/// A STOP sooner than tSU;STO after SCL rises is a finding.
+///
+/// Table 11, Fast-mode: tSU;STO, the set-up time for a STOP, is 0.6 µs at least.
 #[test]
 fn a_stop_too_soon_after_scl_rises_is_a_finding() {
     let mut sim = Sim::new();

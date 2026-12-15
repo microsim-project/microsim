@@ -25,8 +25,10 @@ fn chip(sim: &mut Sim, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {
     );
 }
 
-/// Each change takes the delay of what changed: the input, or the enable
-/// one way or the other.
+/// Each change takes the delay of what changed: the input, or the enable one way or the other.
+///
+/// This is simulation machinery shared by the buffers. The chips' tests check their datasheets'
+/// delays.
 #[test]
 fn each_change_takes_its_own_delay() {
     let ns = Time::from_ns;

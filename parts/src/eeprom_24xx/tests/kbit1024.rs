@@ -97,8 +97,10 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
     sim.take_result(task).expect("the bench is done")
 }
 
-/// Section 5.0: "The next bit of the control byte is the block select bit
-/// (B0). This bit acts as the A16 address bit".
+/// Block select bit B0 of the control byte is address bit 16.
+///
+/// Section 5.0: "The next bit of the control byte is the block select bit (B0). This bit acts as
+/// the A16 address bit".
 #[test]
 fn block_select_bit_b0_is_address_bit_16() {
     let mut sim = Sim::new();
@@ -113,9 +115,11 @@ fn block_select_bit_b0_is_address_bit_16() {
     assert_eq!((low, high), (Some(vec![image_byte(0x1234)]), Some(vec![image_byte(0x11234)])));
 }
 
-/// Section 5.0: the "next two bits of the control byte are the Chip Select
-/// bits (A1, A0)", which "must correspond to the logic levels on the
-/// corresponding A1 and A0 pins for the device to respond".
+/// The chip acknowledges only the control bytes whose Chip Select bits match A1 and A0.
+///
+/// Section 5.0: the "next two bits of the control byte are the Chip Select bits (A1, A0)", which
+/// "must correspond to the logic levels on the corresponding A1 and A0 pins for the device to
+/// respond".
 #[test]
 fn the_chip_answers_only_to_the_levels_of_a1_and_a0() {
     let mut sim = Sim::new();
@@ -132,9 +136,10 @@ fn the_chip_answers_only_to_the_levels_of_a1_and_a0() {
     assert_eq!(findings(&sim), []);
 }
 
-/// Section 2.2: A2 "must be tied to VCC in order for this device to
-/// operate. If left floating or tied to VSS, device operation will be
-/// undefined."
+/// A2 not tied high is undefined.
+///
+/// Section 2.2: A2 "must be tied to VCC in order for this device to operate. If left floating or
+/// tied to VSS, device operation will be undefined."
 #[test]
 fn a2_not_tied_high_is_undefined() {
     let mut sim = Sim::new();
@@ -147,9 +152,10 @@ fn a2_not_tied_high_is_undefined() {
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("A2")));
 }
 
-/// Section 8.3: "The internal Address Pointer will automatically roll over
-/// from address 0FFFFh to address 00000h", and "from address 1FFFFh to
-/// address 10000h".
+/// A sequential read rolls over from the end of its half of the memory to the start of that half.
+///
+/// Section 8.3: "The internal Address Pointer will automatically roll over from address 0FFFFh to
+/// address 00000h", and "from address 1FFFFh to address 10000h".
 #[test]
 fn a_sequential_read_rolls_over_within_its_half() {
     let mut sim = Sim::new();
@@ -164,9 +170,11 @@ fn a_sequential_read_rolls_over_within_its_half() {
     assert_eq!(high, Some(vec![image_byte(0x1FFFF), image_byte(0x10000)]));
 }
 
-/// Section 6.2: "the seven lower Address Pointer bits, which form the byte
-/// counter, are internally incremented", and a page write across a page
-/// boundary wraps "to the beginning of the current page".
+/// A page write wraps within its page of 128 bytes.
+///
+/// Section 6.2: "the seven lower Address Pointer bits, which form the byte counter, are internally
+/// incremented", and a page write across a page boundary wraps "to the beginning of the current
+/// page".
 #[test]
 fn a_page_write_wraps_within_128_bytes() {
     let mut sim = Sim::new();
@@ -182,9 +190,10 @@ fn a_page_write_wraps_within_128_bytes() {
     assert_eq!(memory[0x002FE], image_byte(0x002FE));
 }
 
-/// Section 7.0: "If the device is still busy with the write cycle, then no
-/// ACK will be returned". Table 1-2, parameter 16: TWC is 5 ms at most,
-/// which the model takes.
+/// A poll with the control byte of the write is acknowledged only after the write cycle.
+///
+/// Section 7.0: "If the device is still busy with the write cycle, then no ACK will be returned".
+/// Table 1-2, parameter 16: TWC is 5 ms at most, which the model takes.
 #[test]
 fn a_poll_with_the_control_byte_of_the_write_is_acknowledged_after_the_write_cycle() {
     let mut sim = Sim::new();
@@ -208,9 +217,11 @@ fn a_poll_with_the_control_byte_of_the_write_is_acknowledged_after_the_write_cyc
     assert!(after >= Time::from_ms(5) && after < Time::from_ms(6), "{after:?}");
 }
 
-/// Section 6.1: the chip does not acknowledge "as long as the control byte
-/// being polled matches the control byte that was used to initiate the
-/// write". Section 7.0: "Care must be taken when polling".
+/// A poll with a control byte other than the write's during the write cycle is undefined.
+///
+/// Section 6.1: the chip does not acknowledge "as long as the control byte being polled matches the
+/// control byte that was used to initiate the write". Section 7.0: "Care must be taken when
+/// polling". Neither says what the chip does with another control byte.
 #[test]
 fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
     let mut sim = Sim::new();
@@ -225,9 +236,10 @@ fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("write cycle")));
 }
 
-/// Figure 8-1 shows B0 in the control byte of a current address read, and
-/// section 8.1 gives the read the address counter, without saying which
-/// wins when they differ.
+/// A current address read whose B0 differs from the address counter's is undefined.
+///
+/// Figure 8-1 shows B0 in the control byte of a current address read, and section 8.1 gives the
+/// read the address counter, without saying which wins when they differ.
 #[test]
 fn a_read_with_a_block_bit_other_than_the_counters_is_undefined() {
     let mut sim = Sim::new();

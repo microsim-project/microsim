@@ -16,6 +16,8 @@ fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 8]) {
     }
 }
 
+/// The outputs follow the function table, row by row.
+///
 /// Table 8-1, as the datasheet gives it.
 #[test]
 fn the_outputs_follow_the_function_table() {
@@ -37,9 +39,11 @@ fn the_outputs_follow_the_function_table() {
     check_function_table(chip(Timing::TYPICAL_4V5), &rows);
 }
 
-/// While the chip is enabled, a select input that is not a plain 0 or 1
-/// leaves every output unknown. While an enable is inactive, table 8-1
-/// marks the select inputs X, and every output is high.
+/// An unknown select input leaves every output unknown only while the chip is enabled.
+///
+/// While the chip is enabled, a select input that is not a plain 0 or 1 leaves every output
+/// unknown. While an enable is inactive, table 8-1 marks the select inputs X, and every output is
+/// high.
 #[test]
 fn an_unknown_select_input_matters_only_while_enabled() {
     let chip = chip(Timing::TYPICAL_4V5);
@@ -49,9 +53,10 @@ fn an_unknown_select_input_matters_only_while_enabled() {
     assert_eq!(settled(&chip, [U, H, L, L, L, L]), [Level::High; 8]);
 }
 
-/// Section 6.9: tpd from A, B or C, and from an enable, to any Y at
-/// VCC = 4.5 V, 18 ns typical. Section 6.10: at most 45 ns from A, B or C
-/// and 39 ns from an enable over −40 °C to 85 °C.
+/// The outputs follow the select and enable inputs after tpd, 18 ns typical at 4.5 V.
+///
+/// Section 6.9: tpd from A, B or C, and from an enable, to any Y at VCC = 4.5 V, 18 ns typical.
+/// Section 6.10: at most 45 ns from A, B or C and 39 ns from an enable over −40 °C to 85 °C.
 #[test]
 fn outputs_follow_their_inputs_after_tpd() {
     let enabled = [true, false, false, false, false, false];
@@ -84,7 +89,9 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
     assert_eq!(delay, Time::from_ns(45));
 }
 
-/// The outputs are push-pull: another driver on one is a contention.
+/// Another driver on an output is a contention, as the outputs are push-pull.
+///
+/// The datasheet does not name the output stage. The model drives the outputs both high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::TYPICAL_4V5), [H, L, L, L, L, L]);

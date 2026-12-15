@@ -47,93 +47,117 @@ fn check_page_write_wraps(size: Size, page: usize) {
     assert_eq!(memory[start + page], image_byte(start + page), "{size:?}");
 }
 
-/// DS20001713P section 8.3: "The internal Address Pointer will
-/// automatically roll over from address FFF to address 000".
+/// A sequential read of a 24XX32A rolls over from FFF to 000.
+///
+/// DS20001713P section 8.3: "The internal Address Pointer will automatically roll over from address
+/// FFF to address 000".
 #[test]
 fn a_24xx32a_reads_on_from_fff_to_000() {
     assert_eq!(read_over_the_end(Size::Kbit32, 0x0FFF), [image_byte(0xFFF), image_byte(0)]);
     assert_eq!(Size::Kbit32.bytes(), 4 * 1024);
 }
 
-/// DS20001189V section 8.3: the Address Pointer will "automatically roll
-/// over from address 1FFF to address 0000".
+/// A sequential read of a 24XX64 rolls over from 1FFF to 0000.
+///
+/// DS20001189V section 8.3: the Address Pointer will "automatically roll over from address 1FFF to
+/// address 0000".
 #[test]
 fn a_24xx64_reads_on_from_1fff_to_0000() {
     assert_eq!(read_over_the_end(Size::Kbit64, 0x1FFF), [image_byte(0x1FFF), image_byte(0)]);
     assert_eq!(Size::Kbit64.bytes(), 8 * 1024);
 }
 
-/// DS20001191V section 8.3: the Address Pointer "will automatically roll
-/// over from address 3FFF to address 0000".
+/// A sequential read of a 24XX128 rolls over from 3FFF to 0000.
+///
+/// DS20001191V section 8.3: the Address Pointer "will automatically roll over from address 3FFF to
+/// address 0000".
 #[test]
 fn a_24xx128_reads_on_from_3fff_to_0000() {
     assert_eq!(read_over_the_end(Size::Kbit128, 0x3FFF), [image_byte(0x3FFF), image_byte(0)]);
     assert_eq!(Size::Kbit128.bytes(), 16 * 1024);
 }
 
-/// DS20001754R section 8.3: the Address Pointer "will automatically roll
-/// over from address FFFF to address 0000".
+/// A sequential read of a 24XX512 rolls over from FFFF to 0000.
+///
+/// DS20001754R section 8.3: the Address Pointer "will automatically roll over from address FFFF to
+/// address 0000".
 #[test]
 fn a_24xx512_reads_on_from_ffff_to_0000() {
     assert_eq!(read_over_the_end(Size::Kbit512, 0xFFFF), [image_byte(0xFFFF), image_byte(0)]);
     assert_eq!(Size::Kbit512.bytes(), 64 * 1024);
 }
 
-/// DS20001713P section 5.0: "Because only A11 to A0 are used, the upper
-/// four address bits are 'don't care' bits."
+/// A 24XX32A ignores the top four bits of the address.
+///
+/// DS20001713P section 5.0: "Because only A11 to A0 are used, the upper four address bits are
+/// “don’t care” bits."
 #[test]
 fn a_24xx32a_ignores_the_top_four_address_bits() {
     assert_eq!(read_byte(Size::Kbit32, 0xF123), image_byte(0x123));
 }
 
-/// DS20001189V section 5.0: "Because only A12...A0 are used, the upper three
-/// address bits are 'don't care' bits."
+/// A 24XX64 ignores the top three bits of the address.
+///
+/// DS20001189V section 5.0: "Because only A12...A0 are used, the upper three address bits are
+/// “don’t care” bits."
 #[test]
 fn a_24xx64_ignores_the_top_three_address_bits() {
     assert_eq!(read_byte(Size::Kbit64, 0xE123), image_byte(0x123));
 }
 
-/// DS20001191V section 5.0: "Because only A13…A0 are used, the upper two
-/// address bits are 'don't care' bits."
+/// A 24XX128 ignores the top two bits of the address.
+///
+/// DS20001191V section 5.0: "Because only A13…A0 are used, the upper two address bits are “don’t
+/// care” bits."
 #[test]
 fn a_24xx128_ignores_the_top_two_address_bits() {
     assert_eq!(read_byte(Size::Kbit128, 0xC123), image_byte(0x123));
 }
 
-/// DS20001754R section 5.0: "Because all A15...A0 are used, there are no
-/// upper address bits that are 'don't care'".
+/// A 24XX512 uses all sixteen bits of the address.
+///
+/// DS20001754R section 5.0: "Because all A15...A0 are used, there are no upper address bits that
+/// are “don’t care”".
 #[test]
 fn a_24xx512_uses_all_sixteen_address_bits() {
     assert_eq!(read_byte(Size::Kbit512, 0xC123), image_byte(0xC123));
 }
 
-/// DS20001713P section 6.2: "the five lower Address Pointer bits, which
-/// form the byte counter, are internally incremented", and a page write
-/// across a page boundary wraps "to the beginning of the current page".
+/// A page write to a 24XX32A wraps within its page of 32 bytes.
+///
+/// DS20001713P section 6.2: "the five lower Address Pointer bits, which form the byte counter, are
+/// internally incremented", and a page write across a page boundary wraps "to the beginning of the
+/// current page".
 #[test]
 fn a_24xx32a_page_write_wraps_within_32_bytes() {
     check_page_write_wraps(Size::Kbit32, 32);
 }
 
-/// DS20001189V section 6.2: "the five lower Address Pointer bits, which
-/// form the byte counter, are internally incremented", and a page write
-/// across a page boundary wraps "to the beginning of the current page".
+/// A page write to a 24XX64 wraps within its page of 32 bytes.
+///
+/// DS20001189V section 6.2: "the five lower Address Pointer bits, which form the byte counter, are
+/// internally incremented", and a page write across a page boundary wraps "to the beginning of the
+/// current page".
 #[test]
 fn a_24xx64_page_write_wraps_within_32_bytes() {
     check_page_write_wraps(Size::Kbit64, 32);
 }
 
-/// DS20001191V section 6.2: "the six lower Address Pointer bits, which
-/// form the byte counter, are internally incremented", and a page write
-/// across a page boundary wraps "to the beginning of the current page".
+/// A page write to a 24XX128 wraps within its page of 64 bytes.
+///
+/// DS20001191V section 6.2: "the six lower Address Pointer bits, which form the byte counter, are
+/// internally incremented", and a page write across a page boundary wraps "to the beginning of the
+/// current page".
 #[test]
 fn a_24xx128_page_write_wraps_within_64_bytes() {
     check_page_write_wraps(Size::Kbit128, 64);
 }
 
-/// DS20001754R section 6.2: "the seven lower Address Pointer bits, which
-/// form the byte counter, are internally incremented", and a page write
-/// across a page boundary wraps "to the beginning of the current page".
+/// A page write to a 24XX512 wraps within its page of 128 bytes.
+///
+/// DS20001754R section 6.2: "the seven lower Address Pointer bits, which form the byte counter, are
+/// internally incremented", and a page write across a page boundary wraps "to the beginning of the
+/// current page".
 #[test]
 fn a_24xx512_page_write_wraps_within_128_bytes() {
     check_page_write_wraps(Size::Kbit512, 128);

@@ -102,9 +102,10 @@ fn last_change(sim: &Sim, net: NetId) -> Time {
     sim.nets().history(net).last().unwrap().0
 }
 
-/// Table 8-1: SRCLK shifts SER in, RCLK stores the shift register, and the
-/// outputs show it once OE is low. Section 6.7: QA – QH follow RCLK by tpd,
-/// 17 ns typical.
+/// A byte shifted in shows on QA to QH once RCLK stores it and OE is low.
+///
+/// Table 8-1: SRCLK shifts SER in, RCLK stores the shift register, and the outputs show it once OE
+/// is low. Section 6.7: QA – QH follow RCLK by tpd, 17 ns typical at 4.5 V and 25 °C.
 #[test]
 fn a_byte_shifted_in_shows_after_the_storage_clock() {
     let mut sim = Sim::new();
@@ -132,9 +133,10 @@ fn a_byte_shifted_in_shows_after_the_storage_clock() {
     }
 }
 
-/// Section 6.7: QH′ follows SRCLK by tpd, 17 ns typical. It is stage H, so
-/// it shows each bit eight clocks after it went in, and is driven to a
-/// level nobody knows before.
+/// QH′ is stage H, so it shows each bit eight clocks after it went in.
+///
+/// Section 6.7: QH′ follows SRCLK by tpd, 17 ns typical at 4.5 V and 25 °C. Before eight clocks,
+/// QH′ is driven to a level nobody knows.
 #[test]
 fn the_serial_output_is_stage_h() {
     let mut sim = Sim::new();
@@ -158,8 +160,11 @@ fn the_serial_output_is_stage_h() {
     );
 }
 
-/// Section 8.1: with the clocks tied together, the shift register is
-/// always one clock pulse ahead of the storage register.
+/// With the clocks tied together, the storage register is one clock pulse behind the shift
+/// register.
+///
+/// Section 8.1: "If both clocks are connected together, the shift register always is one clock
+/// pulse ahead of the storage register."
 #[test]
 fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
     let mut sim = Sim::new();
@@ -176,9 +181,10 @@ fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
     assert_eq!(shown(&sim, &pins, sim.now()), Some(0b1111_0000));
 }
 
-/// Table 8-1: SRCLR low clears the shift register, and SRCLK does nothing
-/// meanwhile. The storage register keeps its contents. Section 6.7: QH′
-/// goes low tPHL after SRCLR, 18 ns typical.
+/// SRCLR low clears the shift register and leaves the storage register as it was.
+///
+/// Table 8-1: SRCLR low clears the shift register, whatever SRCLK does, and only RCLK↑ changes the
+/// storage register. Section 6.7: QH′ goes low tPHL after SRCLR, 18 ns typical at 4.5 V and 25 °C.
 #[test]
 fn srclr_clears_the_shift_register_only() {
     let mut sim = Sim::new();
@@ -203,8 +209,10 @@ fn srclr_clears_the_shift_register_only() {
     assert_eq!(shown(&sim, &pins, sim.now()), Some(0), "the shift register was clear");
 }
 
-/// Table 8-1: OE high disables the outputs, OE low enables them. Section
-/// 6.7: tdis 23 ns and ten 15 ns typical.
+/// OE high puts QA to QH in the high-impedance state, and OE low enables them again.
+///
+/// Table 8-1: OE high disables the outputs, OE low enables them. Section 6.7: tdis, 23 ns, and ten,
+/// 15 ns, typical at 4.5 V and 25 °C.
 #[test]
 fn oe_puts_the_outputs_in_the_high_impedance_state() {
     let mut sim = Sim::new();
@@ -229,10 +237,10 @@ fn oe_puts_the_outputs_in_the_high_impedance_state() {
     assert_eq!(shown(&sim, &pins, enabled + ns(15)), Some(0x5a));
 }
 
-/// Section 3: QH′ is there for cascading. Two chips with the first's QH′
-/// on the second's SER, and the clocks shared, make a 16-bit register.
-/// The first eight bits the second takes in are the first's unknown
-/// power-up contents: no finding, as on hardware.
+/// Two chips, the first's QH′ on the second's SER and the clocks shared, make a 16-bit register.
+///
+/// Section 3: the shift register has "serial outputs for cascading". The first eight bits the
+/// second takes in are the first's unknown power-up contents: no finding, as on hardware.
 #[test]
 fn two_chips_cascade_into_sixteen_bits() {
     let mut sim = Sim::new();
@@ -256,6 +264,10 @@ fn two_chips_cascade_into_sixteen_bits() {
     );
 }
 
+/// A shift clock edge while SER floats is a finding.
+///
+/// On hardware, a floating CMOS input reads as whatever it drifts to. The datasheet does not
+/// describe it.
 #[test]
 fn shifting_in_a_floating_ser_is_a_finding() {
     let mut sim = Sim::new();
@@ -293,7 +305,9 @@ fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<S
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
-/// tsu, SER before SRCLK↑: 20 ns.
+/// SER that changes less than 20 ns before SRCLK rises is a finding.
+///
+/// Section 6.6: tsu, SER before SRCLK↑, 20 ns at 4.5 V and 25 °C.
 #[test]
 fn ser_must_settle_before_the_shift_clock() {
     let ser_then_srclk = |gap| {
@@ -312,7 +326,9 @@ fn ser_must_settle_before_the_shift_clock() {
     assert_eq!(ser_then_srclk(ns(0)), found(FindingKind::SetupTime, "SER", HALF, by));
 }
 
-/// tw, SRCLK or RCLK high or low: 16 ns.
+/// An SRCLK or RCLK pulse, high or low, shorter than 16 ns is a finding.
+///
+/// Section 6.6: tw, SRCLK or RCLK high or low, 16 ns at 4.5 V and 25 °C.
 #[test]
 fn clock_pulses_must_last() {
     // SRCLK rises at HALF, stays high for `high`, then low for `low`, then
@@ -345,8 +361,10 @@ fn clock_pulses_must_last() {
     assert_eq!(rclk_high(ns(15)), found(kind, "RCLK", HALF + ns(15), "74HC595 RCLK high"));
 }
 
-/// tsu, SRCLK↑ before RCLK↑: 15 ns. Edges at the same instant are allowed,
-/// because the clocks may be tied together (footnote 1).
+/// RCLK that rises less than 15 ns after SRCLK is a finding, unless both rise at once.
+///
+/// Section 6.6: tsu, SRCLK↑ before RCLK↑, 15 ns at 4.5 V and 25 °C. Footnote 1: "The clocks can be
+/// tied together", so edges at the same instant are allowed.
 #[test]
 fn the_storage_clock_must_follow_the_shift_clock_or_come_with_it() {
     let srclk_then_rclk = |gap| {
@@ -373,8 +391,10 @@ enum Then {
     Srclk,
 }
 
-/// tsu, SRCLR low before RCLK↑, and SRCLR high (inactive) before SRCLK↑:
-/// 10 ns. tw, SRCLR low: 16 ns.
+/// An SRCLR pulse shorter than 16 ns, or a clock less than 10 ns after SRCLR changes, is a finding.
+///
+/// Section 6.6, at 4.5 V and 25 °C: tsu, SRCLR low before RCLK↑, and SRCLR high (inactive) before
+/// SRCLK↑, 10 ns. tw, SRCLR low, 16 ns.
 #[test]
 fn srclr_has_set_up_times_and_a_minimum_pulse() {
     // SRCLR goes low at HALF for `low`. A clock rises `gap` after the
@@ -411,8 +431,9 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
     assert_eq!(clear(ns(15), Then::Srclk, HALF), found(kind, "SRCLR", at, "74HC595 SRCLR low"));
 }
 
-/// The outputs are push-pull: while OE is low, another driver on one is a
-/// contention.
+/// While OE is low, another driver on an output is a contention.
+///
+/// Section 8.3: the outputs have "a ±6-mA Output Drive at 5 V", so they source as well as sink.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders: [_; 9] = std::array::from_fn(|output| {

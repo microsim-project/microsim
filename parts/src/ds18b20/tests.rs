@@ -249,7 +249,7 @@ fn a_temperature_that_changes_during_a_conversion_reads_as_unknown_bits() {
 
 /// Write Scratchpad writes TH, TL and the configuration register.
 ///
-/// Write Scratchpad [4Eh] and figure 10: bit 7 and bits 4 to 0 of the
+/// Write Scratchpad [4Eh], figure 10 and Configuration Register: bit 7 and bits 4 to 0 of the
 /// configuration register "cannot be overwritten".
 #[test]
 fn write_scratchpad_writes_th_tl_and_the_resolution_bits() {
@@ -268,9 +268,8 @@ fn write_scratchpad_writes_th_tl_and_the_resolution_bits() {
 
 /// Copy Scratchpad writes the EEPROM once tWR is over.
 ///
-/// Copy Scratchpad [48h], figure 14 and NV Write Cycle Time: tWR is 10 ms
-/// at most, which the model takes, and read slots give 0 while the copy
-/// runs and 1 after.
+/// Copy Scratchpad [48h] and figure 14: read slots give 0 while the copy runs and 1 after. AC
+/// Electrical Characteristics–NV Memory: tWR is 10 ms at most, which the model takes.
 #[test]
 fn copy_scratchpad_writes_the_eeprom_after_twr() {
     let mut sim = Sim::new();

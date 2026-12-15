@@ -129,9 +129,10 @@ fn findings(sim: &Sim) -> Vec<(FindingKind, &'static str)> {
     sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect()
 }
 
-/// Section 8.2: after a write of the word address, a START and the control
-/// byte with R/W set, the chip "will then issue an Acknowledge and
-/// transmit the 8-bit data word".
+/// A random read sends the byte at the address written before it.
+///
+/// Section 8.2: after a write of the word address, a START and the control byte with R/W set, the
+/// chip "will then issue an Acknowledge and transmit the 8-bit data word".
 #[test]
 fn a_random_read_sends_the_addressed_byte() {
     let mut sim = Sim::new();
@@ -141,8 +142,10 @@ fn a_random_read_sends_the_addressed_byte() {
     assert_eq!(findings(&sim), []);
 }
 
-/// Section 8.3: an acknowledge "directs the 24XX256 to transmit the next
-/// sequentially addressed 8-bit word".
+/// A sequential read sends the bytes that follow for as long as the controller acknowledges.
+///
+/// Section 8.3: an acknowledge "directs the 24XX256 to transmit the next sequentially addressed
+/// 8-bit word".
 #[test]
 fn a_sequential_read_sends_the_bytes_that_follow() {
     let mut sim = Sim::new();
@@ -152,8 +155,10 @@ fn a_sequential_read_sends_the_bytes_that_follow() {
     assert_eq!(finish(&mut sim, &task), expected);
 }
 
-/// Section 8.3: "The internal Address Pointer will automatically roll over
-/// from address 7FFF to address 0000".
+/// A sequential read rolls over from the last address to the first.
+///
+/// Section 8.3: "The internal Address Pointer will automatically roll over from address 7FFF to
+/// address 0000".
 #[test]
 fn a_sequential_read_rolls_over_from_the_last_address_to_the_first() {
     let mut sim = Sim::new();
@@ -162,9 +167,10 @@ fn a_sequential_read_rolls_over_from_the_last_address_to_the_first() {
     assert_eq!(finish(&mut sim, &task), [image_byte(0x7FFE), image_byte(0x7FFF), image_byte(0)]);
 }
 
-/// Section 8.1: "if the previous read access was to address n", the
-/// "next current address read operation would access data from address
-/// n + 1".
+/// A current address read sends the byte after the last one read.
+///
+/// Section 8.1: "if the previous read access was to address n", the "next current address read
+/// operation would access data from address n + 1".
 #[test]
 fn a_current_address_read_follows_the_last_byte_read() {
     let mut sim = Sim::new();
@@ -176,8 +182,9 @@ fn a_current_address_read_follows_the_last_byte_read() {
     assert_eq!(finish(&mut sim, &task), [image_byte(0x42), image_byte(0x43)]);
 }
 
-/// Section 5.0: "Because only A14…A0 are used, the upper address bits are
-/// a 'don't care'".
+/// The top bit of the address high byte is ignored.
+///
+/// Section 5.0: "Because only A14…A0 are used, the upper address bits are a “don’t care.”"
 #[test]
 fn the_top_bit_of_the_address_is_ignored() {
     let mut sim = Sim::new();
@@ -186,9 +193,10 @@ fn the_top_bit_of_the_address_is_ignored() {
     assert_eq!(finish(&mut sim, &task), [image_byte(0x0123)]);
 }
 
-/// Section 5.0: "The Chip Select bits in the control byte must correspond
-/// to the logic levels on the corresponding A2, A1 and A0 pins for the
-/// device to respond."
+/// The chip acknowledges only the control bytes whose Chip Select bits match its A pins.
+///
+/// Section 5.0: "The Chip Select bits in the control byte must correspond to the logic levels on
+/// the corresponding A2, A1 and A0 pins for the device to respond."
 #[test]
 fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
     let mut sim = Sim::new();
@@ -206,9 +214,9 @@ fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
     assert_eq!(finish(&mut sim, &task), [false, true, false, false]);
 }
 
-/// Section 2.1: the address pins "must be connected to either VCC or
-/// VSS". One left open is a finding when the chip compares a control byte
-/// with it.
+/// An open address pin is a finding when the chip compares a control byte with it.
+///
+/// Section 2.1: the address pins "must be connected to either VCC or VSS".
 #[test]
 fn an_open_address_pin_is_a_finding() {
     let mut sim = Sim::new();
@@ -222,9 +230,10 @@ fn an_open_address_pin_is_a_finding() {
     assert_eq!(findings(&sim), [(FindingKind::FloatingInput, "24XX A0")]);
 }
 
-/// Section 6.1: a byte write is the control byte, the address high and low
-/// bytes and the data, after which the "Stop condition. This initiates the
-/// internal write cycle".
+/// A byte write stores the byte at its address.
+///
+/// Section 6.1: a byte write is the control byte, the address high and low bytes and the data,
+/// after which the "Stop condition. This initiates the internal write cycle".
 #[test]
 fn a_byte_write_stores_the_byte() {
     let mut sim = Sim::new();
@@ -240,9 +249,10 @@ fn a_byte_write_stores_the_byte() {
     assert_eq!(eeprom.memory(&mut sim)[0x200], 0x5A);
 }
 
-/// Section 6.1: "After a byte write command, the internal address counter
-/// will point to the address location following the one that was just
-/// written."
+/// After a byte write, a current address read sends the byte after the one written.
+///
+/// Section 6.1: "After a byte write command, the internal address counter will point to the address
+/// location following the one that was just written."
 #[test]
 fn after_a_byte_write_a_current_address_read_sends_the_next_byte() {
     let mut sim = Sim::new();
@@ -255,9 +265,10 @@ fn after_a_byte_write_a_current_address_read_sends_the_next_byte() {
     assert_eq!(finish(&mut sim, &task), [image_byte(0x201)]);
 }
 
-/// Section 6.2: the "six lower Address Pointer bits" increment, and a page
-/// write that "attempts to write across a physical page boundary" wraps
-/// "to the beginning of the current page".
+/// A page write that crosses the end of its page wraps to the start of that page.
+///
+/// Section 6.2: the "six lower Address Pointer bits" increment, and a page write that "attempts to
+/// write across a physical page boundary" wraps "to the beginning of the current page".
 #[test]
 fn a_page_write_wraps_to_the_start_of_its_page() {
     let mut sim = Sim::new();
@@ -272,9 +283,10 @@ fn a_page_write_wraps_to_the_start_of_its_page() {
     assert_eq!(memory[0x80], image_byte(0x80));
 }
 
-/// Section 6.2: if the controller sends "more than 64 bytes prior to
-/// generating the Stop condition, the address counter will roll over and
-/// the previously received data will be overwritten".
+/// A page write of more than a page keeps the last bytes sent.
+///
+/// Section 6.2: if the controller sends "more than 64 bytes prior to generating the Stop condition,
+/// the address counter will roll over and the previously received data will be overwritten".
 #[test]
 fn a_page_write_of_more_than_a_page_keeps_the_last_bytes() {
     let mut sim = Sim::new();
@@ -290,9 +302,11 @@ fn a_page_write_of_more_than_a_page_keeps_the_last_bytes() {
     assert_eq!(memory[0x100..0x140], expected);
 }
 
-/// Section 7.0: "Since the device will not acknowledge during a write
-/// cycle, this can be used to determine when the cycle is complete".
-/// Table 1-2, parameter 17: TWC is 5 ms at most, which the model takes.
+/// The chip does not acknowledge its control byte until the write cycle is over.
+///
+/// Section 7.0: "Since the device will not acknowledge during a write cycle, this can be used to
+/// determine when the cycle is complete". Table 1-2, parameter 17: TWC is 5 ms at most, which the
+/// model takes.
 #[test]
 fn the_chip_does_not_acknowledge_until_the_write_cycle_is_over() {
     let mut sim = Sim::new();
@@ -314,9 +328,10 @@ fn the_chip_does_not_acknowledge_until_the_write_cycle_is_over() {
     assert!(waited < Time::from_ms(5) + QUARTER * 22 * 2);
 }
 
-/// Section 6.3: with WP high, the chip "will acknowledge the command but
-/// no write cycle will occur, no data will be written, and the device will
-/// immediately accept a new command".
+/// A write while WP is high is acknowledged, writes nothing and leaves the chip ready.
+///
+/// Section 6.1: with WP high, the chip "will acknowledge the command but no write cycle will occur,
+/// no data will be written, and the device will immediately accept a new command".
 #[test]
 fn a_write_while_write_protected_writes_nothing_and_leaves_the_chip_ready() {
     let mut sim = Sim::new();
@@ -330,9 +345,10 @@ fn a_write_while_write_protected_writes_nothing_and_leaves_the_chip_ready() {
     assert_eq!(eeprom.memory(&mut sim)[0x300], image_byte(0x300));
 }
 
-/// Section 6.3: "The WP pin is sampled at the Stop bit for every write
-/// command". Table 1-2, parameter 11: TSU:WP is 600 ns at VCC of 2.5 V and
-/// above.
+/// WP is sampled at the STOP of a write, and a change less than TSU:WP before it is a finding.
+///
+/// Section 6.3: "The WP pin is sampled at the Stop bit for every write command". Table 1-2,
+/// parameter 11: TSU:WP is 600 ns at VCC of 2.5 V and above.
 #[test]
 fn write_protect_is_sampled_at_the_stop_and_must_be_set_up_before_it() {
     let mut sim = Sim::new();
@@ -357,9 +373,10 @@ fn write_protect_is_sampled_at_the_stop_and_must_be_set_up_before_it() {
     assert_eq!(found, [(FindingKind::SetupTime, Some(pins.wp))]);
 }
 
-/// Table 1-2, parameter 13: TAA, output valid from clock, is 900 ns at
-/// most at VCC of 2.5 V and above. The chip's acknowledge follows the
-/// falling edge of SCL by that.
+/// The chip drives SDA TAA after the falling edge of SCL.
+///
+/// Table 1-2, parameter 13: TAA, output valid from clock, is 900 ns at most at VCC of 2.5 V and
+/// above. The chip's acknowledge follows the falling edge of SCL by that.
 #[test]
 fn the_chip_drives_sda_after_the_output_delay() {
     let mut sim = Sim::new();
@@ -390,8 +407,10 @@ fn the_chip_drives_sda_after_the_output_delay() {
     );
 }
 
-/// Table 1-2, parameters 1 to 3: at VCC of 2.5 V and above, SCL runs at
-/// 400 kHz at most, and is high for 600 ns and low for 1300 ns at least.
+/// A clock faster than the chip allows is a finding.
+///
+/// Table 1-2, parameters 1 to 3: at VCC of 2.5 V and above, SCL runs at 400 kHz at most, and is
+/// high for 600 ns and low for 1300 ns at least.
 #[test]
 fn a_clock_too_fast_for_the_chip_is_a_finding() {
     let mut sim = Sim::new();
@@ -409,8 +428,10 @@ fn a_clock_too_fast_for_the_chip_is_a_finding() {
     assert!(!found.contains(&(FindingKind::PulseDuration, "24XX THIGH, SCL high")));
 }
 
-/// Table 1-2, parameter 9: TSU:DAT, from SDA to SCL rising, is 100 ns at
-/// least at VCC of 2.5 V and above.
+/// SDA that changes less than TSU:DAT before SCL rises is a finding.
+///
+/// Table 1-2, parameter 9: TSU:DAT, from SDA to SCL rising, is 100 ns at least at VCC of 2.5 V and
+/// above.
 #[test]
 fn data_that_changes_too_close_to_the_clock_is_a_finding() {
     let mut sim = Sim::new();
@@ -427,8 +448,10 @@ fn data_that_changes_too_close_to_the_clock_is_a_finding() {
     assert_eq!(findings(&sim), [(FindingKind::SetupTime, "24XX TSU:DAT, SDA to SCL rising")]);
 }
 
-/// Table 1-2, parameter 6: THD:STA, from a START to SCL falling, is
-/// 600 ns at least at VCC of 2.5 V and above.
+/// A START held for less than THD:STA is a finding.
+///
+/// Table 1-2, parameter 6: THD:STA, from a START to SCL falling, is 600 ns at least at VCC of 2.5 V
+/// and above.
 #[test]
 fn a_start_held_too_briefly_is_a_finding() {
     let mut sim = Sim::new();
@@ -445,8 +468,10 @@ fn a_start_held_too_briefly_is_a_finding() {
     assert_eq!(findings(&sim), [(FindingKind::SetupTime, by)]);
 }
 
-/// Table 1-2, parameter 14: TBUF, the time the bus must be free before a
-/// new transmission, is 1300 ns at least at VCC of 2.5 V and above.
+/// A START less than TBUF after a STOP is a finding.
+///
+/// Table 1-2, parameter 14: TBUF, the time the bus must be free before a new transmission, is
+/// 1300 ns at least at VCC of 2.5 V and above.
 #[test]
 fn a_start_too_soon_after_a_stop_is_a_finding() {
     let mut sim = Sim::new();
@@ -466,8 +491,10 @@ fn a_start_too_soon_after_a_stop_is_a_finding() {
     assert_eq!(findings(&sim), [(FindingKind::SetupTime, "24XX TBUF, STOP to START")]);
 }
 
-/// Section 8.1 gives the address counter as that of the last word
-/// accessed, and no value before any.
+/// A current address read before anything has set the address counter is undefined.
+///
+/// Section 8.1 gives the address counter as that of the last word accessed, and no value before
+/// any.
 #[test]
 fn a_read_before_the_address_counter_is_set_is_undefined() {
     let fault = fault_of(|controller| async move {
@@ -476,8 +503,10 @@ fn a_read_before_the_address_counter_is_set_is_undefined() {
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("address counter")));
 }
 
-/// Section 6.0 starts a write cycle with a STOP after the data, and
-/// section 8.2 ends a write with a START only after the address.
+/// A START after the data of a write is undefined.
+///
+/// Sections 6.1 and 6.2 start a write cycle with a STOP after the data, and section 8.2 ends a
+/// write with a START only after the address.
 #[test]
 fn data_followed_by_a_start_is_undefined() {
     let fault = fault_of(|controller| async move {
@@ -490,10 +519,11 @@ fn data_followed_by_a_start_is_undefined() {
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("ended by a START")));
 }
 
-/// Section 7.0: the controller polls with "a Start condition, followed by
-/// the control byte for a write command", and sends "the Start bit and
-/// control byte" again until the chip acknowledges, ending each with a
-/// STOP as figure 7-1 does.
+/// A poll, a control byte for a write followed by a STOP, writes nothing.
+///
+/// Section 7.0: the controller polls with "a Start condition, followed by the control byte for a
+/// write command", and sends "the Start bit and control byte" again until the chip acknowledges,
+/// ending each with a STOP as figure 7-1 does.
 #[test]
 fn a_poll_with_a_stop_after_the_control_byte_writes_nothing() {
     let mut sim = Sim::new();

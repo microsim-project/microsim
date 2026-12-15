@@ -151,10 +151,11 @@ fn fault_of(part: Part, bytes: &'static [u8]) -> Fault {
     sim.run_until(Time::from_ms(1)).expect_err("the run stops with a fault")
 }
 
-/// Page 26, "Read Data (03h)": after the code and a 24-bit address, "the
-/// data byte of the addressed memory location will be shifted out", and
-/// "the address is automatically incremented to the next higher address
-/// after each byte".
+/// Read Data shifts out the addressed byte and then the bytes after it.
+///
+/// Page 26, "Read Data (03h)": after the code and a 24-bit address, "the data byte of the addressed
+/// memory location will be shifted out", and the address is "automatically incremented to the next
+/// higher address after each byte".
 #[test]
 fn read_data_shifts_out_the_addressed_byte_and_then_the_ones_after_it() {
     let mut sim = Sim::new();
@@ -165,9 +166,10 @@ fn read_data_shifts_out_the_addressed_byte_and_then_the_ones_after_it() {
     assert_eq!(finish(&mut sim, &task), expected);
 }
 
-/// Page 8, "Standard SPI Instructions": "SPI bus operation Mode 0 (0,0)
-/// and 3 (1,1) are supported". In mode 3 "the CLK signal is normally high
-/// on the falling and rising edges of /CS".
+/// A read in SPI mode 3 gives what one in mode 0 does.
+///
+/// Page 9, "Standard SPI Instructions": "SPI bus operation Mode 0 (0,0) and 3 (1,1) are supported".
+/// In mode 3 "the CLK signal is normally high on the falling and rising edges of /CS".
 #[test]
 fn mode_3_reads_as_mode_0_does() {
     let mut sim = Sim::new();
@@ -177,10 +179,11 @@ fn mode_3_reads_as_mode_0_does() {
     assert_eq!(finish(&mut sim, &task), [Some(image_byte(0x10)), Some(image_byte(0x11))]);
 }
 
-/// Page 7, "Chip Select (/CS)": "When /CS is high the device is deselected
-/// and the Serial Data Output" pins "are at high impedance". Figure 14,
-/// page 26: DO is at high impedance until the data. Page 61: tCLQV, clock
-/// low to output valid, is 6 ns at most, and tSHQZ, the output disable
+/// DO follows the falling clock by tCLQV and goes to high impedance tSHQZ after /CS rises.
+///
+/// Page 7, "Chip Select (/CS)": "When /CS is high the device is deselected and the Serial Data
+/// Output" pins "are at high impedance". Figure 14, page 26: DO is at high impedance until the
+/// data. Page 61: tCLQV, clock low to output valid, is 6 ns at most, and tSHQZ, the output disable
 /// time, 7 ns.
 #[test]
 fn the_output_follows_the_falling_clock_and_is_released_after_deselect() {
@@ -213,11 +216,12 @@ fn the_output_follows_the_falling_clock_and_is_released_after_deselect() {
     );
 }
 
-/// Page 23, "Read Status Register-1 (05h), Status Register-2 (35h)": "The
-/// Status Register can be read continuously". Pages 11 to 14: the factory
-/// defaults of the writable bits are 0, except QE, S9, which is "a 1
-/// (factory fixed default for part numbers with ordering options “IQ”
-/// &”JQ”)" and 0 for "IM" and "JM". BUSY and WEL are 0 after power-up.
+/// Status Registers 1 and 2 read their factory defaults, again for as long as the clock runs.
+///
+/// Page 23, "Read Status Register-1 (05h), Status Register-2 (35h)": "The Status Register can be
+/// read continuously". Pages 11 to 14: the factory defaults of the writable bits are 0, except QE,
+/// S9, which is "a 1 (factory fixed default for part numbers with ordering options “IQ” &”JQ”)" and
+/// 0 for "IM" and "JM". BUSY and WEL are 0 after power-up.
 #[test]
 fn the_status_registers_read_their_factory_defaults_again_and_again() {
     for (part, code, status) in [
@@ -233,10 +237,11 @@ fn the_status_registers_read_their_factory_defaults_again_and_again() {
     }
 }
 
-/// Page 47, "Read JEDEC ID (9Fh)": the "Manufacturer ID byte for Winbond
-/// (EFh) and two Device ID bytes, Memory Type (ID15-ID8) and Capacity
-/// (ID7-ID0) are then shifted out". Page 19: 4015h for the IQ and JQ
-/// parts, 7015h for IM and JM.
+/// The JEDEC ID is Winbond's manufacturer ID followed by the part's memory type and capacity.
+///
+/// Page 47, "Read JEDEC ID (9Fh)": the "Manufacturer ID byte for Winbond (EFh) and two Device ID
+/// bytes, Memory Type (ID15-ID8) and Capacity (ID7-ID0) are then shifted out". Page 19: 4015h for
+/// the IQ and JQ parts, 7015h for IM and JM.
 #[test]
 fn the_jedec_id_names_winbond_and_the_part() {
     for (part, id) in [(Part::Iq, [0xEF, 0x40, 0x15]), (Part::Im, [0xEF, 0x70, 0x15])] {
@@ -247,8 +252,9 @@ fn the_jedec_id_names_winbond_and_the_part() {
     }
 }
 
-/// The datasheet does not say what follows the three bytes of the JEDEC
-/// ID: note 2 on page 21, about answers that repeat, is not on this
+/// What follows the three bytes of the JEDEC ID is a level nobody knows.
+///
+/// The datasheet does not say: note 2 on page 21, about answers that repeat, is not on this
 /// instruction.
 #[test]
 fn nobody_knows_what_follows_the_jedec_id() {
@@ -265,9 +271,10 @@ fn nobody_knows_what_follows_the_jedec_id() {
     assert_eq!(finish(&mut sim, &task), Level::Unknown);
 }
 
-/// Page 19, "Instructions": "Instructions are completed with the rising
-/// edge of edge /CS", and "All read instructions can be completed after
-/// any clocked bit".
+/// A read can end after any bit, and the next instruction starts afresh.
+///
+/// Page 19, "Instructions": "Instructions are completed with the rising edge of edge /CS", and "All
+/// read instructions can be completed after any clocked bit".
 #[test]
 fn an_instruction_can_end_after_any_bit_and_the_next_starts_afresh() {
     let mut sim = Sim::new();
@@ -284,8 +291,10 @@ fn an_instruction_can_end_after_any_bit_and_the_next_starts_afresh() {
     assert_eq!(finish(&mut sim, &task), [Some(0xEF)]);
 }
 
-/// Page 7, "Chip Select (/CS)": "After power-up, /CS must transition from
-/// high to low before a new instruction will be accepted."
+/// No instruction is accepted until /CS has gone from high to low once.
+///
+/// Page 7, "Chip Select (/CS)": "After power-up, /CS must transition from high to low before a new
+/// instruction will be accepted."
 #[test]
 fn nothing_is_accepted_until_cs_has_fallen_once() {
     let mut sim = Sim::new();
@@ -300,10 +309,12 @@ fn nothing_is_accepted_until_cs_has_fallen_once() {
     assert_eq!(finish(&mut sim, &task), (None, vec![Some(0xEF)]));
 }
 
-/// The memory is 16 Mbit, page 4. Page 33: memory that was never
-/// programmed is in "the erased state of all 1s (FFh)". The datasheet has
-/// no address beyond the last and does not say that addresses wrap, so
-/// nobody knows what is read there.
+/// Memory beyond the image reads as erased, and nobody knows what is read beyond 2 Mbyte.
+///
+/// The memory is 16 Mbit, page 4. Page 38: an erase sets memory "to the erased state of all 1s
+/// (FFh)", and page 33 programs only "previously erased (FFh) memory locations". Memory never
+/// programmed is taken as erased. The datasheet has no address beyond the last and does not say
+/// that addresses wrap.
 #[test]
 fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
     let mut sim = Sim::new();
@@ -328,8 +339,9 @@ fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
     }
 }
 
-/// Pages 20 and 21 list the instruction set. What is in it and has no
-/// model stops the run and is named.
+/// An instruction that has no model stops the run and is named.
+///
+/// Pages 20 and 21 list the instruction set.
 #[test]
 fn an_instruction_without_a_model_stops_the_run_and_is_named() {
     assert_eq!(
@@ -346,8 +358,9 @@ fn an_instruction_without_a_model_stops_the_run_and_is_named() {
     assert_eq!(UNMODELLED.len(), 43 - 5);
 }
 
-/// A code that pages 20 and 21 do not list is not an instruction, and the
-/// datasheet does not say what the chip does with it.
+/// A code that is not an instruction is undefined.
+///
+/// Pages 20 and 21 do not list it, and the datasheet does not say what the chip does with it.
 #[test]
 fn a_code_that_is_not_an_instruction_is_undefined() {
     assert_eq!(
@@ -356,9 +369,10 @@ fn a_code_that_is_not_an_instruction_is_undefined() {
     );
 }
 
-/// FFh is not in the tables on pages 20 and 21. The RP2040's boot ROM
-/// sends it before it reads, and boards with this chip boot: hardware
-/// ignores it.
+/// FFh is ignored, with the rest of the transfer, until /CS rises.
+///
+/// FFh is not in the tables on pages 20 and 21. The RP2040's boot ROM sends it before it reads, and
+/// boards with this chip boot: hardware ignores it.
 #[test]
 fn ffh_is_ignored_until_deselect() {
     let mut sim = Sim::new();
@@ -370,11 +384,11 @@ fn ffh_is_ignored_until_deselect() {
     assert_eq!(finish(&mut sim, &task), (vec![None], vec![Some(0xEF)]));
 }
 
-/// Page 7, "HOLD (/HOLD)": "When /HOLD is brought low, while /CS is low,
-/// the DO pin will be at high impedance and signals on the DI and CLK
-/// pins will be ignored". That has no model. "When the QE bit of Status
-/// Register-2 is set for Quad I/O, the /HOLD pin function is not
-/// available".
+/// A low /HOLD has no model, and does nothing while Quad Enable is set.
+///
+/// Page 7, "HOLD (/HOLD)": "When /HOLD is brought low, while /CS is low, the DO pin will be at high
+/// impedance and signals on the DI and CLK pins will be ignored". That has no model. "When the QE
+/// bit of Status Register-2 is set for Quad I/O, the /HOLD pin function is not available".
 #[test]
 fn a_low_hold_is_not_modelled_and_does_nothing_with_quad_enable_set() {
     let run = |part: Part| {
@@ -406,7 +420,9 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
     }
 }
 
-/// With Quad Enable 0, /HOLD is an input that matters.
+/// A floating /HOLD is a finding while Quad Enable is 0.
+///
+/// With Quad Enable 0, /HOLD is an input that matters (page 7, "HOLD (/HOLD)").
 #[test]
 fn a_floating_hold_is_a_finding_while_quad_enable_is_0() {
     let floating = |part: Part| {
@@ -426,8 +442,9 @@ fn a_floating_hold_is_a_finding_while_quad_enable_is_0() {
     ));
 }
 
-/// A /CS or CLK that stops being driven during an instruction is a
-/// finding.
+/// A /CS or CLK that stops being driven during an instruction is a finding.
+///
+/// No document describes what the chip does with a floating input. It works only by luck.
 #[test]
 fn a_floating_cs_or_clk_during_an_instruction_is_a_finding() {
     let released = |pick: fn(Controller) -> DriverId| {
@@ -448,8 +465,10 @@ fn a_floating_cs_or_clk_during_an_instruction_is_a_finding() {
     );
 }
 
-/// Page 61: the clock's high and low times are at least 45% of the period
-/// of the highest clock frequency, 133 MHz at 3.0 V to 3.6 V: 3.384 ns.
+/// A clock level shorter than 45% of the fastest clock's period is a finding.
+///
+/// Page 61: the clock's high and low times are at least 45% of the period of the highest clock
+/// frequency, 133 MHz at 3.0 V to 3.6 V: 3.384 ns.
 #[test]
 fn a_clock_level_shorter_than_45_percent_of_the_fastest_period_is_a_finding() {
     let clocked = |half: Time| {
@@ -464,8 +483,10 @@ fn a_clock_level_shorter_than_45_percent_of_the_fastest_period_is_a_finding() {
     );
 }
 
-/// Page 61: the "Clock frequency for Read Data instruction (03h)" is 50
-/// MHz at most, and its clock high and low times 45% of that period: 9 ns.
+/// Read Data needs a slower clock than the other instructions.
+///
+/// Page 61: the "Clock frequency for Read Data instruction (03h)" is 50 MHz at most, and its clock
+/// high and low times 45% of that period: 9 ns.
 #[test]
 fn read_data_needs_a_slower_clock_than_the_other_instructions() {
     let read = |half: Time| {
@@ -480,6 +501,8 @@ fn read_data_needs_a_slower_clock_than_the_other_instructions() {
     );
 }
 
+/// DI that changes less than 1 ns before the rising clock is a finding.
+///
 /// Page 61: tDVCH, the data in set-up time, is 1 ns.
 #[test]
 fn di_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
@@ -500,7 +523,9 @@ fn di_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
     );
 }
 
-/// Page 61: tSHSL1, the /CS deselect time, is 10 ns.
+/// /CS high for less than 10 ns between instructions is a finding.
+///
+/// Page 61: tSHSL1, the /CS deselect time for a read, is 10 ns.
 #[test]
 fn cs_high_for_less_than_10_ns_between_instructions_is_a_finding() {
     let deselected = |high: Time| {
@@ -525,10 +550,11 @@ fn image(address: usize, count: usize) -> Vec<Option<u8>> {
     (address..address + count).map(|address| Some(image_byte(address))).collect()
 }
 
-/// Page 31, "Fast Read Quad I/O (EBh)", and figure 24a: the code on DI,
-/// then the address and M7-0 on all four pins, four dummy clocks, and the
-/// data on all four pins. Page 21, notes 8 and 9: IO3 has the highest of
-/// the four bits of each clock, and the high four bits come first.
+/// Fast Read Quad I/O takes the address and sends the data four bits per clock.
+///
+/// Page 31, "Fast Read Quad I/O (EBh)", and figure 24a: the code on DI, then the address and M7-0
+/// on all four pins, four dummy clocks, and the data on all four pins. Page 21, notes 8 and 9: IO3
+/// has the highest of the four bits of each clock, and the high four bits come first.
 #[test]
 fn fast_read_quad_io_shifts_the_address_in_and_the_data_out_four_bits_per_clock() {
     for mode_3 in [false, true] {
@@ -548,9 +574,10 @@ fn fast_read_quad_io_shifts_the_address_in_and_the_data_out_four_bits_per_clock(
     }
 }
 
-/// Figure 24a on page 31: the "IOs switch from Input to Output" after the
-/// last of the four dummy clocks. Page 61: tCLQV is 6 ns at most, and
-/// tSHQZ 7 ns.
+/// The IOs are at high impedance through the dummy clocks and again after /CS rises.
+///
+/// Figure 24a on page 31: the "IOs switch from Input to Output" after the last of the four dummy
+/// clocks. Page 61: tCLQV is 6 ns at most, and tSHQZ 7 ns.
 #[test]
 fn the_ios_are_released_through_the_dummy_clocks_and_after_deselect() {
     let mut sim = Sim::new();
@@ -596,9 +623,10 @@ fn the_ios_are_released_through_the_dummy_clocks_and_after_deselect() {
     );
 }
 
-/// Page 31: "The Quad Enable bit (QE) of Status Register-2 must be set to
-/// enable the Fast Read Quad I/O Instruction." Nothing says what the chip
-/// does without it.
+/// Fast Read Quad I/O while Quad Enable is 0 is undefined.
+///
+/// Page 31: "The Quad Enable bit (QE) of Status Register-2 must be set to enable the Fast Read Quad
+/// I/O Instruction." Nothing says what the chip does without it.
 #[test]
 fn fast_read_quad_io_without_quad_enable_is_undefined() {
     assert_eq!(
@@ -609,10 +637,11 @@ fn fast_read_quad_io_without_quad_enable_is_undefined() {
     );
 }
 
-/// The datasheet has no continuous read. `boot2_w25q080.S` of the Pico
-/// SDK, which Picos with this chip boot from, sends mode bits of A0h and
-/// says: "On W25Q080, the four LSBs are don't care, and if MSBs == 0xa,
-/// the next read does not require the 0xeb instruction prefix."
+/// After mode bits of Axh the next read has no code, until mode bits of Fxh end that.
+///
+/// The datasheet has no continuous read. `boot2_w25q080.S` of the Pico SDK, which Picos with this
+/// chip boot from, sends mode bits of A0h and says: "On W25Q080, the four LSBs are don't care, and
+/// if MSBs == 0xa, the next read does not require the 0xeb instruction prefix."
 #[test]
 fn after_mode_bits_of_axh_the_next_read_has_no_code_until_mode_bits_of_fxh() {
     let mut sim = Sim::new();
@@ -641,8 +670,10 @@ fn after_mode_bits_of_axh_the_next_read_has_no_code_until_mode_bits_of_fxh() {
     );
 }
 
-/// Page 21, note 11: M7-M0 "should be set to Fxh". Nothing says what
-/// other values do, except Axh, which hardware shows.
+/// Mode bits other than Fxh and Axh are undefined.
+///
+/// Page 21, note 11: M7-M0 "should be set to Fxh". Nothing says what other values do, except Axh,
+/// which hardware shows.
 #[test]
 fn mode_bits_other_than_fxh_and_axh_are_undefined() {
     let mut sim = Sim::new();
@@ -660,8 +691,9 @@ fn mode_bits_other_than_fxh_and_axh_are_undefined() {
     );
 }
 
-/// Nothing says which mode the chip is in after a read without its code
-/// that ends before its mode bits.
+/// A read without its code that ends before its mode bits is undefined.
+///
+/// Nothing says which mode the chip is in after it.
 #[test]
 fn a_continuous_read_that_ends_before_its_mode_bits_is_undefined() {
     let mut sim = Sim::new();
@@ -684,8 +716,10 @@ fn a_continuous_read_that_ends_before_its_mode_bits_is_undefined() {
     );
 }
 
-/// As for Read Data: the datasheet has no address above the memory's
-/// last, and does not say that addresses wrap.
+/// What a quad read gives beyond the last address is a level nobody knows.
+///
+/// As for Read Data: the datasheet has no address above the memory's last, and does not say that
+/// addresses wrap.
 #[test]
 fn nobody_knows_what_a_quad_read_gives_beyond_the_memory() {
     let mut sim = Sim::new();
@@ -701,8 +735,9 @@ fn nobody_knows_what_a_quad_read_gives_beyond_the_memory() {
     assert_eq!(finish(&mut sim, &task), (vec![Some(0xFF)], [Level::Unknown; 4]));
 }
 
-/// Page 61: tDVCH, the data in set-up time, is 1 ns. It holds for each
-/// pin that is an input.
+/// An IO that changes less than 1 ns before the rising clock is a finding.
+///
+/// Page 61: tDVCH, the data in set-up time, is 1 ns. It holds for each pin that is an input.
 #[test]
 fn an_io_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
     let changed = |before: Time| {

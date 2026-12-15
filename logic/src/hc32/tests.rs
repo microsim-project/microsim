@@ -6,13 +6,17 @@ use microsim_core::sim::net::Level::{High as H, Low as L};
 use super::{Timing, add};
 use crate::testing::{two_input_contenders, two_input_delay, two_input_table};
 
-/// Table 8-1: Y is low only while A and B are both low.
+/// Each gate's Y is low only while A and B are both low.
+///
+/// Table 8-1.
 #[test]
 fn each_gate_is_an_or() {
     let table = two_input_table(|sim, gates| add(sim, gates, Timing::TYPICAL_4V5));
     assert_eq!(table, [[L, H, H, H]; 4]);
 }
 
+/// Y follows A and B after tpd, 10 ns typical at 4.5 V.
+///
 /// Section 6.8: tpd from A or B to Y at VCC = 4.5 V is 10 ns typical, and at
 /// most 20 ns at 25 °C and 25 ns from −40 °C to 85 °C.
 #[test]
@@ -23,7 +27,9 @@ fn y_follows_its_inputs_after_tpd() {
     }
 }
 
-/// The outputs are push-pull: another driver on one is a contention.
+/// Another driver on an output is a contention, as the outputs are push-pull.
+///
+/// Section 8.3.1: the outputs are balanced CMOS push-pull outputs.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = two_input_contenders(|sim, gates| add(sim, gates, Timing::TYPICAL_4V5));

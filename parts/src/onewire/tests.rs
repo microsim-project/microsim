@@ -146,9 +146,9 @@ fn read_rom_sends_the_rom_code_least_significant_bit_first() {
 
 /// A 0 sent is surely low only for tRDV.
 ///
-/// Read Rom [33h]: a 1 sent leaves DQ high, and a 0 holds it low. 1-Wire
-/// Signaling: output data "is valid for 15µs after the falling edge", and
-/// the target lets go "by the end of the time slot".
+/// Read Time Slots: the target sends a 1 by leaving DQ high and a 0 by pulling it low. Output data
+/// "is valid for 15µs after the falling edge", and the target lets go "by the end of the time
+/// slot".
 #[test]
 fn a_0_sent_is_surely_low_only_for_trdv() {
     let mut sim = Sim::new();
@@ -235,9 +235,9 @@ fn a_reset_ends_a_function_and_a_rom_command_follows() {
 
 /// Search ROM finds every target on the bus.
 ///
-/// Search Rom [F0h] and application note 187, table 1: the targets send
-/// each bit of their codes and its complement at once, which DQ ANDs, and
-/// those whose bit differs from the controller's choice leave the search.
+/// Search Rom [F0h] and application note 187, tables 1 and 2: the targets send each bit of their
+/// codes and then its complement, all at once, which DQ ANDs. Those whose bit differs from the
+/// controller's choice leave the search.
 #[test]
 fn search_rom_finds_every_target_on_the_bus() {
     let mut sim = Sim::new();

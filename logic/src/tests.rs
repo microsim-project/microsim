@@ -22,6 +22,9 @@ fn inverter(sim: &mut Sim, input: NetId, name: &str, delay: Time) -> NetId {
     output
 }
 
+/// A gate's output follows its inputs after the gate's delay.
+///
+/// Until its input is driven, the output is unknown.
 #[test]
 fn a_gate_follows_its_inputs_after_its_delay() {
     let mut sim = Sim::new();
@@ -41,8 +44,9 @@ fn a_gate_follows_its_inputs_after_its_delay() {
     );
 }
 
-/// The delay is inertial: a pulse shorter than it does not get through,
-/// and one as long as it does.
+/// A pulse shorter than a gate's delay does not get through, and one as long as it does.
+///
+/// The delay is inertial.
 #[test]
 fn a_pulse_shorter_than_the_delay_is_swallowed() {
     let mut sim = Sim::new();
@@ -66,8 +70,7 @@ fn a_pulse_shorter_than_the_delay_is_swallowed() {
     );
 }
 
-/// A change of input that leaves the output as it will be does not move
-/// the output's pending edge.
+/// An input change that leaves the output as it will be does not move the output's pending edge.
 #[test]
 fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     let mut sim = Sim::new();
@@ -87,9 +90,10 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     );
 }
 
-/// Until its input is known, a chain of gates drives a level nobody knows
-/// from end to end. Then the change ripples through, with the delays added
-/// up.
+/// An unknown level passes through a chain of gates, and the change that follows ripples through.
+///
+/// Until its input is known, a chain of gates drives a level nobody knows from end to end. Then
+/// the change ripples through, with the delays added up.
 #[test]
 fn an_unknown_level_passes_through_a_chain_of_gates() {
     let mut sim = Sim::new();
@@ -113,8 +117,9 @@ fn an_unknown_level_passes_through_a_chain_of_gates() {
     assert!(sim.findings().is_empty());
 }
 
-/// A change that falls due at the instant the output is told something
-/// new happens, whichever of the two runs first at that instant.
+/// A change that falls due at the instant the output is told something new happens either way.
+///
+/// It happens whichever of the two runs first at that instant.
 #[test]
 fn a_change_due_now_happens_whatever_runs_first() {
     for detour in [false, true] {
@@ -161,6 +166,7 @@ fn flip_flop(sim: &mut Sim) -> ([DriverId; 3], NetId) {
     ([drive_d, drive_clk, drive_rst], q)
 }
 
+/// A flip-flop built from the crate's parts samples D on the rising edge and resets at once.
 #[test]
 fn a_flip_flop_samples_on_the_rising_edge_and_resets_at_once() {
     let mut sim = Sim::new();
@@ -183,6 +189,7 @@ fn a_flip_flop_samples_on_the_rising_edge_and_resets_at_once() {
     );
 }
 
+/// Sampling a floating input is a finding, and once allowed, it reads as low.
 #[test]
 fn sampling_a_floating_input_is_a_finding() {
     let mut sim = Sim::new();
@@ -210,8 +217,10 @@ fn sampling_a_floating_input_is_a_finding() {
     assert_eq!(sim.nets().level(q), Level::Low);
 }
 
-/// A gate with an input nothing drives drives a level nobody knows. That
-/// is no floating input where it is sampled, but an unknown one.
+/// Sampling an unknown level is a finding of its own, apart from a floating input.
+///
+/// A gate with an input nothing drives drives a level nobody knows. That is no floating input
+/// where it is sampled, but an unknown one.
 #[test]
 fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     let mut sim = Sim::new();
@@ -228,6 +237,8 @@ fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     assert_eq!((kind, net.as_deref()), (FindingKind::UnknownInput, Some("D")));
 }
 
+/// In and Out are Send.
+///
 /// Checked at compile time.
 #[allow(dead_code)]
 fn pins_are_send() {

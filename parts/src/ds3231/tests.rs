@@ -136,8 +136,9 @@ fn at(year: u16, month: u8, date: u8, day: u8, hms: (u8, u8, u8)) -> DateTime {
     DateTime { year, month, date, day, hour, minute, second }
 }
 
-/// Figure 1: the timekeeping registers hold the date and time in BCD, and
-/// the slave address is `1101000` (Slave receiver mode).
+/// The timekeeping registers hold the date and time in BCD.
+///
+/// Figure 1 and Clock and Calendar. The slave address is `1101000` (Slave receiver mode).
 #[test]
 fn the_timekeeping_registers_hold_the_time_in_bcd() {
     let mut sim = Sim::new();
@@ -150,8 +151,9 @@ fn the_timekeeping_registers_hold_the_time_in_bcd() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), expected);
 }
 
-/// Slave receiver mode: the chip answers to `1101000` and no other
-/// address.
+/// The chip answers to `1101000` and to no other address.
+///
+/// Slave receiver mode.
 #[test]
 fn the_chip_answers_only_to_1101000() {
     let mut sim = Sim::new();
@@ -168,7 +170,9 @@ fn the_chip_answers_only_to_1101000() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [true, false, false, false]);
 }
 
-/// Real-Time Clock: the clock counts seconds.
+/// The seconds count once a second.
+///
+/// Real-Time Clock.
 #[test]
 fn the_seconds_count_once_a_second() {
     let mut sim = Sim::new();
@@ -189,8 +193,10 @@ fn a_second_after(from: DateTime) -> DateTime {
     rtc.time(&mut sim).expect("the time is logical")
 }
 
-/// Real-Time Clock: minutes, hours, date, month and year count on, and
-/// the day of the week increments at midnight (Clock and Calendar).
+/// The seconds carry into the minutes, hours, date, month and year, and the day of the week
+/// increments at midnight.
+///
+/// Real-Time Clock and Clock and Calendar.
 #[test]
 fn the_time_carries_into_minutes_hours_days_months_and_years() {
     let cases = [
@@ -206,9 +212,10 @@ fn the_time_carries_into_minutes_hours_days_months_and_years() {
     }
 }
 
-/// General Description: "The date at the end of the month is
-/// automatically adjusted for months with fewer than 31 days, including
-/// corrections for leap year."
+/// February has 29 days in leap years and 28 otherwise.
+///
+/// General Description: "The date at the end of the month is automatically adjusted for months with
+/// fewer than 31 days, including corrections for leap year."
 #[test]
 fn february_has_29_days_in_leap_years_and_28_otherwise() {
     let leap = a_second_after(at(2028, 2, 28, 1, (23, 59, 59)));
@@ -217,17 +224,20 @@ fn february_has_29_days_in_leap_years_and_28_otherwise() {
     assert_eq!((common.month, common.date), (3, 1));
 }
 
-/// Benefits and Features: leap-year compensation is "Valid Up to 2100",
-/// so 2100 has a 29 February, as every year whose last two digits divide
-/// by 4.
+/// The chip takes 2100 as a leap year, as every year whose last two digits divide by 4.
+///
+/// Benefits and Features: leap-year compensation is "Valid Up to 2100". The data sheet gives no
+/// rule for the centuries.
 #[test]
 fn the_year_2100_is_a_leap_year_to_the_chip() {
     let after = a_second_after(at(2100, 2, 28, 1, (23, 59, 59)));
     assert_eq!((after.month, after.date), (2, 29));
 }
 
-/// Clock and Calendar: "The century bit (bit 7 of the month register) is
-/// toggled when the years register overflows from 99 to 00."
+/// The century bit toggles when the year overflows from 99 to 00.
+///
+/// Clock and Calendar: "The century bit (bit 7 of the month register) is toggled when the years
+/// register overflows from 99 to 00."
 #[test]
 fn the_century_bit_toggles_when_the_year_overflows() {
     let after = a_second_after(at(2099, 12, 31, 1, (23, 59, 59)));
@@ -237,8 +247,10 @@ fn the_century_bit_toggles_when_the_year_overflows() {
     assert_eq!(after.year, 2000);
 }
 
-/// Clock and Calendar: bit 6 of the hours register selects 12-hour mode,
-/// where bit 5 is PM. Figure 1: hours run 1 to 12 with AM/PM.
+/// In 12-hour mode the hours count from 11 PM to 12 AM and from 11 AM to 12 PM.
+///
+/// Clock and Calendar: bit 6 of the hours register selects 12-hour mode, where bit 5 is PM. Figure
+/// 1: hours run 1 to 12 with AM/PM.
 #[test]
 fn twelve_hour_mode_counts_from_11_pm_to_12_am_and_from_11_am_to_12_pm() {
     for (hours, next) in [(0x71, 0x52), (0x51, 0x72), (0x52, 0x41), (0x72, 0x61)] {
@@ -256,9 +268,10 @@ fn twelve_hour_mode_counts_from_11_pm_to_12_am_and_from_11_am_to_12_pm() {
     }
 }
 
-/// Address Map and Clock and Calendar: the user buffers are synchronized
-/// on any START, so that a read that a second's update interrupts gives
-/// the time at the START.
+/// A read that a second's update interrupts gives the time at its START.
+///
+/// Address Map and Clock and Calendar: the user buffers are synchronized on any START, and the
+/// clock runs on.
 #[test]
 fn a_read_gives_the_time_at_its_start_while_the_clock_runs_on() {
     let mut sim = Sim::new();
@@ -283,8 +296,9 @@ fn a_read_gives_the_time_at_its_start_while_the_clock_runs_on() {
     assert_eq!(after, [0x00, 0x31, 0x09]);
 }
 
-/// Clock and Calendar: "The countdown chain is reset whenever the seconds
-/// register is written."
+/// Writing the seconds restarts the countdown chain.
+///
+/// Clock and Calendar: "The countdown chain is reset whenever the seconds register is written."
 #[test]
 fn writing_the_seconds_restarts_the_countdown_chain() {
     let mut sim = Sim::new();
@@ -300,9 +314,13 @@ fn writing_the_seconds_restarts_the_countdown_chain() {
     assert_eq!(rtc.time(&mut sim), Some(DateTime { second: 11, ..TIME }));
 }
 
-/// Clock and Calendar: the 1 Hz square wave "transitions high 500ms after
-/// the seconds data transfer". Control Register: INTCN = 0 selects the
-/// square wave, and RS2 = RS1 = 0 1 Hz.
+/// The 1 Hz square wave rises 500 ms after the seconds are written.
+///
+/// Clock and Calendar: the 1 Hz square wave "transitions high 500ms after the seconds data
+/// transfer". Control Register: INTCN = 0 selects the square wave, and RS2 = RS1 = 0 1 Hz.
+///
+/// Not settled: Clock and Calendar has "Write transfers occur on the acknowledge from the DS3231",
+/// and the model writes at the eighth clock of the data byte, a clock earlier.
 #[test]
 fn the_1_hz_square_wave_rises_500_ms_after_the_seconds_are_written() {
     let mut sim = Sim::new();
@@ -336,8 +354,9 @@ fn the_1_hz_square_wave_rises_500_ms_after_the_seconds_are_written() {
     assert_eq!(edges, expected);
 }
 
-/// Control Register: RS2 and RS1 select 1.024 kHz, 4.096 kHz or
-/// 8.192 kHz.
+/// RS2 and RS1 select a square wave of 1.024 kHz, 4.096 kHz or 8.192 kHz.
+///
+/// Control Register.
 #[test]
 fn rs2_and_rs1_select_the_frequency_of_the_square_wave() {
     for (control, hz) in [(0x08, 1024), (0x10, 4096), (0x18, 8192)] {
@@ -356,8 +375,10 @@ fn rs2_and_rs1_select_the_frequency_of_the_square_wave() {
     }
 }
 
-/// Status Register: EN32kHz is 1 at power-on, when the 32kHz pin "outputs
-/// a 32.768kHz square-wave signal".
+/// The 32kHz pin outputs 32.768 kHz at power-on.
+///
+/// Status Register: EN32kHz is 1 at power-on, when the 32kHz pin "outputs a 32.768kHz square-wave
+/// signal".
 #[test]
 fn the_32khz_pin_outputs_32768_hz_at_power_on() {
     let mut sim = Sim::new();
@@ -372,8 +393,9 @@ fn the_32khz_pin_outputs_32768_hz_at_power_on() {
     assert_eq!(level_at(&sim, pins.out_32khz, Time::from_ns(20_000)), Level::High);
 }
 
-/// Status Register: "When set to logic 0, the 32kHz pin goes to a
-/// high-impedance state."
+/// Clearing EN32kHz lets the 32kHz pin go.
+///
+/// Status Register: "When set to logic 0, the 32kHz pin goes to a high-impedance state."
 #[test]
 fn clearing_en32khz_lets_the_32khz_pin_go() {
     let mut sim = Sim::new();
@@ -387,8 +409,9 @@ fn clearing_en32khz_lets_the_32khz_pin_go() {
     assert_eq!(sim.nets().level(pins.out_32khz), Level::High);
 }
 
-/// Control Register: the power-on value is 1Ch: INTCN set, RS2 and RS1
-/// set, the rest clear.
+/// The control register powers on as 1Ch: INTCN, RS2 and RS1 set, the rest clear.
+///
+/// Control Register.
 #[test]
 fn the_control_register_powers_on_as_1ch() {
     let mut sim = Sim::new();
@@ -397,8 +420,10 @@ fn the_control_register_powers_on_as_1ch() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [0x1C]);
 }
 
-/// Status Register: OSF is clear for the clock the test set, EN32kHz is 1
-/// at power-on, and BSY, A2F and A1F are "X".
+/// BSY, A2F and A1F read as unknown at power-on.
+///
+/// Status Register: they are "X" at power-on, and EN32kHz is 1. OSF, 1 at power-on, reads 0, as the
+/// chip comes onto VCC after keeping the time the test set on its battery.
 #[test]
 fn bsy_a2f_and_a1f_read_as_unknown_at_power_on() {
     let mut sim = Sim::new();
@@ -408,9 +433,10 @@ fn bsy_a2f_and_a1f_read_as_unknown_at_power_on() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [low, low, low, low, high, x, x, x]);
 }
 
-/// Figure 1: "Unless otherwise specified, the registers' state is not
-/// defined when power is first applied." The alarm registers have no
-/// power-on value.
+/// The alarm registers read as unknown until they are written.
+///
+/// Figure 1: "Unless otherwise specified, the registers' state is not defined when power is first
+/// applied." The alarm registers have no power-on value.
 #[test]
 fn the_alarm_registers_read_as_unknown_until_written() {
     let mut sim = Sim::new();
@@ -425,7 +451,9 @@ fn the_alarm_registers_read_as_unknown_until_written() {
     assert_eq!(after, [0x42]);
 }
 
-/// Aging Offset: the register powers on as 0 and holds what is written.
+/// The aging offset powers on as 0 and holds what is written.
+///
+/// Aging Offset.
 #[test]
 fn the_aging_offset_holds_what_is_written() {
     let mut sim = Sim::new();
@@ -447,9 +475,10 @@ async fn alarm_1(controller: Controller, registers: [u8; 4], interrupts: u8) {
     write(controller, STATUS, &[0x00]).await;
 }
 
-/// Table 2 and Alarms: with A1M1 clear and the others set, alarm 1 sets
-/// A1F when the seconds match. With A1IE and INTCN set, it pulls INT/SQW
-/// low.
+/// Alarm 1 sets A1F when the seconds match, and with A1IE and INTCN set pulls INT/SQW low.
+///
+/// Table 2 and Alarms: with A1M1 clear and the other mask bits set, alarm 1 goes off when the
+/// seconds match.
 #[test]
 fn alarm_1_sets_a1f_and_pulls_int_low_when_the_seconds_match() {
     let mut sim = Sim::new();
@@ -460,7 +489,7 @@ fn alarm_1_sets_a1f_and_pulls_int_low_when_the_seconds_match() {
         let before = flags(controller).await;
         cx.until(Time::from_ms(2500)).await;
         let after = flags(controller).await;
-        // Alarms: "A1F is cleared when written to logic 0."
+        // Status Register: "A1F is cleared when written to logic 0."
         write(controller, STATUS, &[0x00]).await;
         (before, after, cx.now())
     });
@@ -473,7 +502,9 @@ fn alarm_1_sets_a1f_and_pulls_int_low_when_the_seconds_match() {
     assert!(cleared_at <= cleared && int[1].1 == Level::High, "{int:?}");
 }
 
-/// Table 2: with all of A1M4 to A1M1 set, alarm 1 is once per second.
+/// Alarm 1 with all of A1M4 to A1M1 set goes off once per second.
+///
+/// Table 2.
 #[test]
 fn alarm_1_with_all_masks_set_is_once_per_second() {
     let mut sim = Sim::new();
@@ -492,9 +523,10 @@ fn alarm_1_with_all_masks_set_is_once_per_second() {
     assert_eq!(lows, [Time::from_secs(1), Time::from_secs(2)]);
 }
 
-/// Table 2: with all mask bits clear and DY/DT set, alarm 1 matches the
-/// day of the week, hours, minutes and seconds. With DY/DT clear it
-/// matches the date instead.
+/// DY/DT chooses whether alarm 1 matches the day of the week or the date.
+///
+/// Table 2 and Alarms: with all mask bits clear and DY/DT set, alarm 1 matches the day of the week,
+/// hours, minutes and seconds. With DY/DT clear it matches the date instead.
 #[test]
 fn dy_dt_chooses_between_the_day_and_the_date() {
     for (day_date, matches) in [(0x44, true), (0x45, false), (0x15, true), (0x16, false)] {
@@ -510,10 +542,11 @@ fn dy_dt_chooses_between_the_day_and_the_date() {
     }
 }
 
-/// Table 2: with all of A2M4 to A2M2 set, alarm 2 is "once per minute (00
-/// seconds of every minute)". Control Register: "The corresponding alarm
-/// flag is always set regardless of the state of the INTCN bit", and
-/// with A2IE clear it does not assert INT/SQW.
+/// Alarm 2 sets A2F at 00 seconds of every minute, and with A2IE clear leaves INT/SQW alone.
+///
+/// Table 2: with all of A2M4 to A2M2 set, alarm 2 is "once per minute (00 seconds of every
+/// minute)". Control Register: "The corresponding alarm flag is always set regardless of the state
+/// of the INTCN bit", and with A2IE clear A2F does not assert INT/SQW.
 #[test]
 fn alarm_2_sets_a2f_at_00_seconds_without_its_interrupt() {
     let mut sim = Sim::new();
@@ -531,8 +564,10 @@ fn alarm_2_sets_a2f_at_00_seconds_without_its_interrupt() {
     assert_eq!(changes(&sim, pins.int_sqw, Time::from_ms(1), Time::from_ms(2600)), []);
 }
 
-/// Status Register: A1F "can only be written to logic 0. Attempting to
-/// write to logic 1 leaves the value unchanged."
+/// Writing 1 to an alarm flag leaves it unchanged.
+///
+/// Status Register: A1F "can only be written to logic 0. Attempting to write to logic 1 leaves the
+/// value unchanged."
 #[test]
 fn writing_1_to_an_alarm_flag_leaves_it_unchanged() {
     let mut sim = Sim::new();
@@ -545,9 +580,10 @@ fn writing_1_to_an_alarm_flag_leaves_it_unchanged() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), (Level::Low, Level::Low));
 }
 
-/// Table 2: "Configurations not listed in the table will result in
-/// illogical operation." A1M1 set with A1M2 clear is not listed, so A1F
-/// is unknown after the next check, and INT/SQW with it.
+/// An alarm mask that table 2 does not list makes the alarm flag unknown.
+///
+/// Alarms: "Configurations not listed in the table will result in illogical operation." A1M1 set
+/// with A1M2 clear is not in table 2, so A1F is unknown after the next check, and INT/SQW with it.
 #[test]
 fn an_alarm_mask_table_2_does_not_list_makes_the_flag_unknown() {
     let mut sim = Sim::new();
@@ -561,8 +597,11 @@ fn an_alarm_mask_table_2_does_not_list_makes_the_flag_unknown() {
     assert_eq!(level_at(&sim, pins.int_sqw, Time::from_ms(1500)), Level::Unknown);
 }
 
-/// Figure 1: alarm 1's hours have a 12/24 bit of their own. Which hours
-/// match the clock's in the other mode, the data sheet does not say.
+/// Alarm hours in the other of 12-hour and 24-hour mode from the clock's make the alarm flag
+/// unknown.
+///
+/// Figure 1 gives alarm 1's hours a 12/24 bit of their own. Which hours match the clock's in the
+/// other mode, the data sheet does not say.
 #[test]
 fn alarm_hours_in_the_other_mode_from_the_clock_make_the_flag_unknown() {
     let mut sim = Sim::new();
@@ -575,9 +614,10 @@ fn alarm_hours_in_the_other_mode_from_the_clock_make_the_flag_unknown() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(1600))[7], Level::Unknown);
 }
 
-/// Address Map: "when the address pointer reaches the end of the register
-/// space (12h), it wraps around to location 00h". Temperature Registers:
-/// 11h and 12h are read-only.
+/// The register pointer wraps from 12h to 00h.
+///
+/// Address Map: "when the address pointer reaches the end of the register space (12h), it wraps
+/// around to location 00h". Temperature Registers: 11h and 12h are read-only.
 #[test]
 fn the_pointer_wraps_from_12h_to_00h() {
     let mut sim = Sim::new();
@@ -589,10 +629,11 @@ fn the_pointer_wraps_from_12h_to_00h() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [0x42]);
 }
 
-/// Slave transmitter mode: "If the register pointer is not written to
-/// before the initiation of a read mode, the first address that is read
-/// is the last one stored in the register pointer." At power-on, nothing
-/// is.
+/// A read before anything sets the register pointer is undefined.
+///
+/// Slave transmitter mode: "If the register pointer is not written to before the initiation of a
+/// read mode, the first address that is read is the last one stored in the register pointer." At
+/// power-on, nothing is.
 #[test]
 fn a_read_before_the_pointer_is_set_is_undefined() {
     let mut sim = Sim::new();
@@ -606,6 +647,8 @@ fn a_read_before_the_pointer_is_set_is_undefined() {
     assert_eq!(fault(&mut sim), Fault::Undefined { what });
 }
 
+/// An access to a register past 12h is undefined.
+///
 /// Figure 1: the register space ends at 12h.
 #[test]
 fn an_access_past_12h_is_undefined() {
@@ -616,8 +659,10 @@ fn an_access_past_12h_is_undefined() {
     assert_eq!(fault(&mut sim), Fault::Undefined { what });
 }
 
-/// Clock and Calendar: "Illogical time and date entries result in
-/// undefined operation." 31 April is one, once the clock counts from it.
+/// Counting from an illogical date is undefined.
+///
+/// Clock and Calendar: "Illogical time and date entries result in undefined operation." 31 April is
+/// one, once the clock counts from it.
 #[test]
 fn counting_from_an_illogical_date_is_undefined() {
     let mut sim = Sim::new();
@@ -630,6 +675,8 @@ fn counting_from_an_illogical_date_is_undefined() {
     assert_eq!(sim.run_until(Time::from_ms(1500)), Err(Fault::Undefined { what }));
 }
 
+/// A 1 written to a bit that figure 1 gives as 0 is undefined.
+///
 /// Figure 1: bit 7 of the hours register is 0.
 #[test]
 fn a_1_written_to_a_bit_figure_1_gives_as_0_is_undefined() {
@@ -640,8 +687,10 @@ fn a_1_written_to_a_bit_figure_1_gives_as_0_is_undefined() {
     assert_eq!(fault(&mut sim), Fault::Undefined { what });
 }
 
-/// Status Register: OSF "remains at logic 1 until written to logic 0".
-/// What a 1 written to it while clear does, the data sheet does not say.
+/// A 1 written to OSF while it is clear is undefined.
+///
+/// Status Register: OSF "remains at logic 1 until written to logic 0". What a 1 written to it while
+/// clear does, the data sheet does not say.
 #[test]
 fn a_1_written_to_a_clear_osf_is_undefined() {
     let mut sim = Sim::new();
@@ -686,9 +735,10 @@ fn read_temperature(sim: &mut Sim, bench: Bench, at: Time) -> [Level; 16] {
     finish(sim, &task, at + Time::from_ms(1))
 }
 
-/// Temperature Registers: a 10-bit code in quarters of a degree, in two's
-/// complement, the integer part in 11h and the fraction in the top of 12h.
-/// "For example, 00011001 01b = +25.25°C."
+/// The temperature reads in quarters of a degree, in two's complement.
+///
+/// Temperature Registers: a 10-bit code, the integer part in 11h and the fraction in the top of
+/// 12h. "For example, 00011001 01b = +25.25°C."
 #[test]
 fn the_temperature_reads_in_quarters_of_a_degree_in_twos_complement() {
     for (celsius, registers) in [(25.25, 0x1940), (-10.5, 0xF580), (0.0, 0x0000)] {
@@ -700,8 +750,10 @@ fn the_temperature_reads_in_quarters_of_a_degree_in_twos_complement() {
     }
 }
 
-/// Temperature Registers: the resolution is 0.25 °C. Which way the sensor
-/// rounds a temperature between quarters, the data sheet does not say.
+/// A temperature between quarters reads with the bits that differ unknown.
+///
+/// Temperature Registers: the resolution is 0.25 °C. Which way the sensor rounds, the data sheet
+/// does not say.
 #[test]
 fn a_temperature_between_quarters_reads_with_the_bits_that_differ_unknown() {
     let mut sim = Sim::new();
@@ -711,10 +763,11 @@ fn a_temperature_between_quarters_reads_with_the_bits_that_differ_unknown() {
     assert_eq!(read, levels(0x1900, 0x0040));
 }
 
-/// 32kHz TCXO: "Temperature conversion occurs on initial application of
-/// VCC and once every 64 seconds afterwards", from a time the data sheet
-/// does not give. The registers may hold any temperature from the last
-/// 64 seconds and tCONV of up to 200 ms.
+/// The temperature registers hold a temperature from the last 64 seconds.
+///
+/// 32kHz TCXO: "Temperature conversion occurs on initial application of VCC and once every 64
+/// seconds afterwards", from a time the data sheet does not give. The registers may hold any
+/// temperature from the last 64 seconds and tCONV of up to 200 ms (AC Electrical Characteristics).
 #[test]
 fn the_registers_hold_a_temperature_from_the_last_64_seconds() {
     // 25 °C is 0x1900 and 30 °C 0x1E00.
@@ -727,11 +780,12 @@ fn the_registers_hold_a_temperature_from_the_last_64_seconds() {
     }
 }
 
-/// Control Register: CONV starts a conversion and "remains at a 1 from the
-/// time it is written until the conversion is finished". AC Electrical
-/// Characteristics: tCONV is 125 ms typical and 200 ms at most. The
-/// temperature registers "are updated after each user-initiated
-/// conversion".
+/// CONV reads 1 until its conversion is over, and then the temperature registers hold the new
+/// temperature.
+///
+/// Control Register: CONV starts a conversion and "remains at a 1 from the time it is written until
+/// the conversion is finished". AC Electrical Characteristics: tCONV is 125 ms typical and 200 ms
+/// at most. Temperature Registers: they "are updated after each user-initiated conversion".
 #[test]
 fn conv_reads_1_until_its_conversion_is_over_and_the_registers_follow() {
     let mut sim = Sim::new();
@@ -753,8 +807,9 @@ fn conv_reads_1_until_its_conversion_is_over_and_the_registers_follow() {
     assert_eq!(read, levels(0x1E00, 0));
 }
 
-/// Control Register: a conversion "can only happen when a conversion is
-/// not already in progress".
+/// Setting CONV while its conversion may still run is undefined.
+///
+/// Control Register: a conversion "can only happen when a conversion is not already in progress".
 #[test]
 fn setting_conv_while_its_conversion_may_still_run_is_undefined() {
     let mut sim = Sim::new();
@@ -768,6 +823,8 @@ fn setting_conv_while_its_conversion_may_still_run_is_undefined() {
     assert_eq!(sim.run_until(Time::from_ms(300)), Err(Fault::Undefined { what }));
 }
 
+/// A temperature outside the operating range is undefined.
+///
 /// Absolute Maximum Ratings: the DS3231SN operates from -40 °C to +85 °C.
 #[test]
 fn a_temperature_outside_the_operating_range_is_undefined() {
@@ -779,9 +836,10 @@ fn a_temperature_outside_the_operating_range_is_undefined() {
     assert_eq!(fault(&mut sim), Fault::Undefined { what });
 }
 
-/// Clock and Calendar: "the user buffers are synchronized to the internal
-/// registers on any START and when the register pointer rolls over to
-/// zero".
+/// A read that rolls over from 12h to 00h gives the time at the rollover.
+///
+/// Clock and Calendar: "the user buffers are synchronized to the internal registers on any START
+/// and when the register pointer rolls over to zero".
 #[test]
 fn a_read_that_rolls_over_from_12h_gives_the_time_at_the_rollover() {
     let mut sim = Sim::new();
@@ -802,8 +860,10 @@ fn a_read_that_rolls_over_from_12h_gives_the_time_at_the_rollover() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(1010)), [0x00, 0x00, 0x31]);
 }
 
-/// Power-Switch Timing and Pushbutton Reset Function: RST is held low for
-/// tREC after VCC comes up, at most 300 ms, then pulled high.
+/// RST is held low for tREC after power-on, then let go.
+///
+/// Pushbutton Reset Function and Power-Switch Timing: RST is held low for tREC after VCC comes up.
+/// Power-Switch Characteristics: tREC is 250 ms typical and 300 ms at most, which the model takes.
 #[test]
 fn rst_is_held_low_for_trec_after_power_on() {
     let mut sim = Sim::new();
@@ -813,9 +873,10 @@ fn rst_is_held_low_for_trec_after_power_on() {
     assert_eq!(rst, [(Time::ZERO, Level::Low), (Time::from_ms(300), Level::High)]);
 }
 
-/// Pushbutton Reset Function and Pushbutton Reset Timing: a press is
-/// debounced by holding RST low for PBDB. Once the button is let go, RST
-/// is held low for tRST.
+/// A press on RST is debounced by holding RST low for PBDB, and its release is followed by tRST.
+///
+/// Pushbutton Reset Function and Pushbutton Reset Timing. AC Electrical Characteristics: PBDB and
+/// tRST are 250 ms typical, which the model takes.
 #[test]
 fn a_pushbutton_on_rst_is_debounced_then_followed_by_trst() {
     let mut sim = Sim::new();
@@ -837,8 +898,10 @@ fn a_pushbutton_on_rst_is_debounced_then_followed_by_trst() {
     assert_eq!(rst, expected);
 }
 
-/// Pushbutton Reset Function: a press let go before PBDB ends is followed
-/// by tRST at once.
+/// A press on RST let go before PBDB ends is followed by tRST as soon as PBDB ends.
+///
+/// Pushbutton Reset Function: once PBDB is over, the chip monitors RST, and "Upon detecting
+/// release" holds it low for tRST.
 #[test]
 fn a_short_press_on_rst_is_followed_by_trst_after_pbdb() {
     let mut sim = Sim::new();
@@ -860,8 +923,10 @@ fn a_short_press_on_rst_is_followed_by_trst_after_pbdb() {
     assert_eq!(rst, expected);
 }
 
-/// AC Electrical Characteristics: the bus is checked against the
-/// Fast-mode limits, such as tSU:STO of 0.6 µs.
+/// A STOP too soon after SCL rises is a setup-time finding.
+///
+/// AC Electrical Characteristics: the bus is checked against the Fast-mode limits, such as tSU:STO
+/// of 0.6 µs.
 #[test]
 fn a_stop_too_soon_after_scl_rises_is_a_setup_time_finding() {
     let mut sim = Sim::new();

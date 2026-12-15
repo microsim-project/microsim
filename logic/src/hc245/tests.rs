@@ -58,8 +58,11 @@ impl Bench {
 
 use Drive::{High as H, HighZ as Z, Low as L};
 
-/// Table 8-1: with OE low, DIR high passes A to B and DIR low passes B to
-/// A. With OE high, the buses are isolated: neither side drives.
+/// Each channel passes data the way DIR says while OE is low, and isolates the buses while it is
+/// high.
+///
+/// Table 8-1: with OE low, DIR high passes A to B and DIR low passes B to A. With OE high, the
+/// buses are isolated: neither side drives.
 #[test]
 fn each_channel_follows_the_function_table() {
     for channel in 0..8 {
@@ -86,9 +89,11 @@ fn each_channel_follows_the_function_table() {
     }
 }
 
-/// While OE or DIR is not a plain 0 or 1, a side that may be driving is
-/// driven to a level nobody knows. A high OE, or a DIR that points away
-/// from a side, rules that side out whatever the other input does.
+/// An OE or DIR that is not a plain 0 or 1 leaves a side that may be driving unknown.
+///
+/// While OE or DIR is not a plain 0 or 1, a side that may be driving is driven to a level nobody
+/// knows. A high OE, or a DIR that points away from a side, rules that side out whatever the other
+/// input does. The datasheet does not describe such inputs.
 #[test]
 fn unclear_controls_leave_a_side_that_may_drive_unknown() {
     let typical = Timing::TYPICAL_4V5;
@@ -113,9 +118,11 @@ fn delay(timing: Timing, from: [Drive; 4], to: [Drive; 4], side: usize) -> Time 
     changed - SETTLE
 }
 
-/// Section 6.6: at VCC = 4.5 V and 50 pF, tpd from A or B to B or A,
-/// 15 ns typical, ten from OE, 23 ns, and tdis from OE, 25 ns. For the
-/// SN74HC245, at most 26 ns, 58 ns and 50 ns.
+/// Each side follows the other after tpd, and OE after ten and tdis, 15, 23 and 25 ns typical.
+///
+/// Section 6.6: at VCC = 4.5 V and 50 pF, tpd from A or B to B or A, 15 ns typical, ten from OE,
+/// 23 ns, and tdis from OE, 25 ns. For the SN74HC245, at most 26 ns, 58 ns and 50 ns over the
+/// recommended operating free-air temperature range.
 #[test]
 fn sides_follow_after_their_delays() {
     for (timing, tpd, ten, tdis) in
@@ -129,8 +136,9 @@ fn sides_follow_after_their_delays() {
     }
 }
 
-/// The datasheet gives no timing for DIR. The model turns the side DIR
-/// points away from off after tdis, and the other on after ten.
+/// A change of DIR turns the side it points away from off after tdis, and the other on after ten.
+///
+/// The datasheet gives no timing for DIR. The model borrows tdis and ten of section 6.6.
 #[test]
 fn a_change_of_dir_takes_the_disable_and_enable_times() {
     let typical = Timing::TYPICAL_4V5;
@@ -144,9 +152,10 @@ fn contention(net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
     Err(Fault::Finding { kind: FindingKind::Contention, net: Some(net.into()), time, by })
 }
 
-/// Section 9.2.1 warns of bus contention. While a side drives its bus,
-/// another driver on the bus is a contention, even if it agrees: as from a
-/// DIR that points the wrong way.
+/// Another driver on a bus that a side drives is a contention, even if it agrees.
+///
+/// Section 9.2.1 warns of bus contention, as the outputs have "balanced output drive". The other
+/// driver may come from a DIR that points the wrong way.
 #[test]
 fn both_sides_driving_a_bus_is_a_contention() {
     // A to B, while the bench drives B too.
