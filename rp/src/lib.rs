@@ -36,6 +36,8 @@ struct Shared {
     held: u32,
     /// The pads of the QSPI bank, in the order of [`pad::QSPI`].
     qspi: [pad::Pad; 6],
+    /// The frequency of the ring oscillator, in hertz.
+    rosc_hz: u64,
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -47,7 +49,8 @@ struct Shared {
 impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets`, pulling
     /// as after reset. `xip` are the nets of the SSI's outputs for them.
-    fn new(sim: &mut Sim, nets: [NetId; 6], xip: [NetId; 6]) -> Shared {
+    /// The ring oscillator runs at `rosc_hz`.
+    fn new(sim: &mut Sim, nets: [NetId; 6], xip: [NetId; 6], rosc_hz: u64) -> Shared {
         let mut pads = (0..6).map(|pin| {
             let (net, xip, control) = (nets[pin], xip[pin], pad::QSPI_RESET[pin]);
             let driver = sim.add_driver(net);
@@ -60,6 +63,7 @@ impl Shared {
         Shared {
             held: resets::ALL,
             qspi: std::array::from_fn(|_| pads.next().expect("six")),
+            rosc_hz,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),

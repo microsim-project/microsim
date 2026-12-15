@@ -2,6 +2,10 @@
 # From CLOCKS. WAKE_EN0 and WAKE_EN1 are checked against the RP2040 datasheet,
 # build 4c5ccacb2c2f, tables 248 and 249. Bits 31 to 15 of WAKE_EN1 are
 # reserved, without a reset value.
+#
+# The registers of clk_ref and clk_sys are checked against tables 221 to 226,
+# and CLK_SYS_RESUS_CTRL against table 238. Reserved bits have no reset value,
+# and SRC of CLK_REF_CTRL, bits 1 and 0, resets to "undef".
 
 interrupts = ["IRQ"]
 
@@ -18,12 +22,12 @@ CLK_GPOUT2_SELECTED = { offset = 0x20, reset = 0x0000_0001 }
 CLK_GPOUT3_CTRL = { offset = 0x24, reset = 0x0000_0000 }
 CLK_GPOUT3_DIV = { offset = 0x28, reset = 0x0000_0100 }
 CLK_GPOUT3_SELECTED = { offset = 0x2C, reset = 0x0000_0001 }
-CLK_REF_CTRL = { offset = 0x30, reset = 0x0000_0000 }
-CLK_REF_DIV = { offset = 0x34, reset = 0x0000_0100 }
-CLK_REF_SELECTED = { offset = 0x38, reset = 0x0000_0001 }
-CLK_SYS_CTRL = { offset = 0x3C, reset = 0x0000_0000 }
-CLK_SYS_DIV = { offset = 0x40, reset = 0x0000_0100 }
-CLK_SYS_SELECTED = { offset = 0x44, reset = 0x0000_0001 }
+CLK_REF_CTRL = { offset = 0x30, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X00X_XXXX", checked = true }
+CLK_REF_DIV = { offset = 0x34, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX01_XXXX_XXXX", checked = true }
+CLK_REF_SELECTED = { offset = 0x38, reset = 0x0000_0001, checked = true }
+CLK_SYS_CTRL = { offset = 0x3C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_000X_XXX0", checked = true }
+CLK_SYS_DIV = { offset = 0x40, reset = 0x0000_0100, checked = true }
+CLK_SYS_SELECTED = { offset = 0x44, reset = 0x0000_0001, checked = true }
 CLK_PERI_CTRL = { offset = 0x48, reset = 0x0000_0000 }
 CLK_PERI_SELECTED = { offset = 0x50, reset = 0x0000_0001 }
 CLK_USB_CTRL = { offset = 0x54, reset = 0x0000_0000 }
@@ -35,7 +39,7 @@ CLK_ADC_SELECTED = { offset = 0x68, reset = 0x0000_0001 }
 CLK_RTC_CTRL = { offset = 0x6C, reset = 0x0000_0000 }
 CLK_RTC_DIV = { offset = 0x70, reset = 0x0000_0100 }
 CLK_RTC_SELECTED = { offset = 0x74, reset = 0x0000_0001 }
-CLK_SYS_RESUS_CTRL = { offset = 0x78, reset = 0x0000_00FF }
+CLK_SYS_RESUS_CTRL = { offset = 0x78, reset = "0bXXXX_XXXX_XXXX_XXX0_XXX0_XXX0_1111_1111", checked = true }
 CLK_SYS_RESUS_STATUS = { offset = 0x7C, reset = 0x0000_0000 }
 FC0_REF_KHZ = { offset = 0x80, reset = 0x0000_0000 }
 FC0_MIN_KHZ = { offset = 0x84, reset = 0x0000_0000 }

@@ -18,8 +18,9 @@
 //! first instructions touch: the SIO's CPUID, the cause of the last reset,
 //! the reset controller, the pad controls, the watchdog's scratch
 //! registers, the testbench manager's platform, the power-on state
-//! machine's reset of the SIO, and the clocks' wake
-//! enables and the NMI masks, both only as they are after reset. The pins
+//! machine's reset of the SIO, the generators of the reference and the
+//! system clock on the ring oscillator, and the clocks' wake enables and
+//! the NMI masks, both only as they are after reset. The pins
 //! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
 //! reads them. With the XIP function they are the SSI's, which reads a
 //! flash chip on the board in standard SPI, as the boot ROM does to load
@@ -306,7 +307,7 @@ impl Describe for Config {
             let pins = PINS.map(String::from).to_vec();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        builder.shared(Shared::new(sim, nets, xip));
+        builder.shared(Shared::new(sim, nets, xip, core.reset_hz));
         Ok(builder)
     }
 }
