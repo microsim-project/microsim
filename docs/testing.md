@@ -3,18 +3,23 @@
 [AGENTS.md](../AGENTS.md) has the rules for writing tests and the commands
 that run them. This page is about what the tests are measured against.
 
-## The datasheet is the judge
+## Hardware is the judge
 
 A model follows the vendor's documents, and so do its tests: each behaviour
 a datasheet describes has a test that cites the document, its revision and
 the section. A test states what the datasheet says, not what the code
-happens to do. Where the datasheet leaves something open, hardware settles
-it.
+happens to do.
+
+Datasheets can be wrong. Where a test on hardware disagrees with the
+datasheet, or settles what it leaves open, the hardware wins and the test
+cites it. Where sources disagree and nothing settles it, a comment above the
+test names both.
 
 ## Other simulators are witnesses
 
 The differential tests run the same programs on other simulators and compare
-their state with ours. Where they disagree, the datasheet decides.
+their state with ours. Where they disagree, the datasheet decides, unless
+hardware has shown it wrong.
 
 - **Unicorn** for the Cortex-M0+ core. It does not count cycles, so it
   witnesses what instructions do, not how long they take.

@@ -11,10 +11,11 @@ ordinary software. [README.md](README.md) has the goals and
   firmware touches it, naming the peripheral and register. It never acts as a
   plain register file. Behaviour that works by luck on hardware, such as
   reading a floating input, is a finding.
-- **The datasheet decides.** Models follow the vendor's documents. Reference
-  simulators (simavr, Unicorn, Microchip's simulator) are witnesses, not
-  judges. Where they disagree with the datasheet, the datasheet wins, and
-  hardware settles what the datasheet leaves open.
+- **Hardware decides.** Models follow the vendor's documents, but documents
+  can be wrong: where a test on hardware shows otherwise, the hardware wins.
+  Reference simulators (simavr, Unicorn, Microchip's simulator) are
+  witnesses, not judges. Where sources disagree and no hardware test settles
+  it, a comment above the test names both.
 - **Deterministic.** The same firmware and inputs give the same run. The
   libraries do no I/O and never read the wall clock. Frontends such as the CLI
   do that.
