@@ -11,6 +11,7 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use microsim_core::Fault;
 use microsim_core::chip::{self, Core, CoreBus, IoAccess, Machine, Step};
@@ -19,7 +20,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Id, Sim};
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Bus, Config, Cpu, Cycles, Size};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
 
 pub use microsim_core::chip::{Chip, Io};
 
@@ -122,6 +123,9 @@ impl chip::Memory for Memory {
 }
 
 impl Bus for CoreBus<'_, Memory> {
+    /// A peripheral access, and the clock edge it happens at.
+    type Io = (u64, IoAccess);
+
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
         self.mem
             .peek(addr, Size::Half)
@@ -129,21 +133,36 @@ impl Bus for CoreBus<'_, Memory> {
             .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Fault> {
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cycle: Cycles,
+    ) -> Result<Answer<u32, Self::Io>, Fault> {
         if let Some(value) = self.mem.peek(addr, size) {
-            return Ok(value);
+            return Ok(Answer::Now(value));
         }
         let cycle = self.instruction_start() + u64::from(cycle);
-        self.io(cycle, IoAccess::Read(addr, size))
+        Ok(Answer::Io((cycle, IoAccess::Read(addr, size))))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cycle: Cycles) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cycle: Cycles,
+    ) -> Result<Answer<(), Self::Io>, Fault> {
         if let Some(result) = self.mem.store(addr, size, value) {
-            return result;
+            return result.map(Answer::Now);
         }
         // The write takes effect at the edge that ends its cycle.
         let edge = self.instruction_start() + u64::from(cycle) + 1;
-        self.io(edge, IoAccess::Write(addr, size, value)).map(|_| ())
+        Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
+    }
+
+    async fn perform(&mut self, (cycle, access): Self::Io) -> Result<u32, Fault> {
+        self.io(cycle, access)
     }
 }
 
@@ -151,6 +170,8 @@ impl Bus for CoreBus<'_, Memory> {
 struct MemoryBus<'a>(&'a mut Memory);
 
 impl Bus for MemoryBus<'_> {
+    type Io = Infallible;
+
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
         self.0
             .peek(addr, Size::Half)
@@ -158,12 +179,22 @@ impl Bus for MemoryBus<'_> {
             .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<u32, Fault> {
-        self.0.peek(addr, size).ok_or(Fault::BadDataAddress { addr })
+    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
+        self.0.peek(addr, size).map(Answer::Now).ok_or(Fault::BadDataAddress { addr })
     }
 
-    fn write(&mut self, addr: u32, _: Size, _: u32, _: Cycles) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        _: u32,
+        _: Cycles,
+    ) -> Result<Answer<(), Infallible>, Fault> {
         Err(Fault::BadDataAddress { addr })
+    }
+
+    async fn perform(&mut self, io: Infallible) -> Result<u32, Fault> {
+        match io {}
     }
 }
 

@@ -4,10 +4,12 @@
 //!
 //! For running programs and comparing the core against other emulators.
 
+use std::convert::Infallible;
+
 use microsim_core::Fault;
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Bus, Config, Cpu, Cycles, Size};
+use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
 
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_SIZE: u32 = 32 * 1024;
@@ -58,17 +60,36 @@ impl Memory {
 }
 
 impl Bus for Memory {
+    /// Everything is memory on a bare machine.
+    type Io = Infallible;
+
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
         self.peek(addr, Size::Half)
             .map(|half| half as u16)
             .ok_or(Fault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<u32, Fault> {
-        self.peek(addr, size).ok_or(Fault::BadDataAddress { addr })
+    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
+        self.peek(addr, size).map(Answer::Now).ok_or(Fault::BadDataAddress { addr })
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: Cycles) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        _: Cycles,
+    ) -> Result<Answer<(), Infallible>, Fault> {
+        self.store(addr, size, value).map(Answer::Now)
+    }
+
+    async fn perform(&mut self, io: Infallible) -> Result<u32, Fault> {
+        match io {}
+    }
+}
+
+impl Memory {
+    fn store(&mut self, addr: u32, size: Size, value: u32) -> Result<(), Fault> {
         match self.locate(addr, size) {
             Some((false, offset)) => {
                 for i in 0..size.bytes() as usize {

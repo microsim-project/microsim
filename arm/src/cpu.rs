@@ -22,7 +22,7 @@
 // same handlers in the same order, but one more stack frame and more
 // cycles.
 
-use super::{Bus, Fault, Size};
+use super::{Answer, Bus, Fault, Size};
 use crate::scs::{self, Scs, exception};
 
 /// CPU cycles taken by an instruction.
@@ -116,6 +116,7 @@ const PPB_FIRST: u32 = 0xE000_0000;
 const PPB_LAST: u32 = 0xE00F_FFFF;
 
 /// Why an instruction did not finish normally.
+#[derive(Clone, Debug)]
 enum Trap {
     /// Stop the run.
     Fault(Fault),
@@ -176,6 +177,80 @@ pub struct Cpu {
     at: u32,
     /// An instruction branched to an EXC_RETURN value.
     exc_return: Option<u32>,
+    /// What is left of the memory access of the instruction being
+    /// executed, starting with one the bus could not do at once: the only
+    /// part of an instruction that may suspend.
+    access: Option<Access>,
+    /// What [`Cpu::finish`] has to do, when [`Cpu::begin`] could not.
+    slow: Option<Slow>,
+}
+
+/// The memory access of an instruction, or what is left of it.
+#[derive(Clone, Copy, Debug)]
+enum Access {
+    /// LDR and its byte and halfword forms, sign-extended from `sign` bits
+    /// if given.
+    Load {
+        reg: usize,
+        addr: u32,
+        size: Size,
+        sign: Option<u32>,
+    },
+    Store {
+        addr: u32,
+        size: Size,
+        value: u32,
+    },
+    /// LDM, STM, PUSH and POP: the registers in `list`, as words from
+    /// `addr` up, the first in cycle `cycle`. A POP into the PC branches.
+    /// As words are moved, they leave `list`.
+    Multiple {
+        load: bool,
+        list: u32,
+        addr: u32,
+        cycle: Cycles,
+        then: Then,
+    },
+}
+
+/// What a [`Access::Multiple`] does once its words are moved.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    Nothing,
+    SetReg(usize, u32),
+    SetSp(u32),
+}
+
+/// What is left of a step that [`Cpu::begin`] could not finish.
+#[derive(Clone, Debug)]
+enum Slow {
+    /// Take this exception.
+    Exception(u32),
+    /// The instruction ran, with this result: do its access, if it left
+    /// one, and deal with its outcome.
+    Finish(Exec),
+}
+
+/// Read through `bus`, waiting for it if it has to.
+async fn read<B: Bus>(bus: &mut B, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Fault> {
+    match bus.read(addr, size, cycle)? {
+        Answer::Now(value) => Ok(value),
+        Answer::Io(io) => bus.perform(io).await,
+    }
+}
+
+/// Write through `bus`, waiting for it if it has to.
+async fn write<B: Bus>(
+    bus: &mut B,
+    addr: u32,
+    size: Size,
+    value: u32,
+    cycle: Cycles,
+) -> Result<(), Fault> {
+    match bus.write(addr, size, value, cycle)? {
+        Answer::Now(()) => Ok(()),
+        Answer::Io(io) => bus.perform(io).await.map(|_| ()),
+    }
 }
 
 fn sign_extend(value: u32, bits: u32) -> u32 {
@@ -214,18 +289,24 @@ impl Cpu {
             now: 0,
             at: 0,
             exc_return: None,
+            access: None,
+            slow: None,
         }
     }
 
     /// Reset: take the main stack pointer and the entry point from the
     /// vector table at address 0.
     pub fn reset(&mut self, bus: &mut impl Bus) -> Result<(), Fault> {
+        crate::at_once(std::pin::pin!(self.reset_from(bus)))
+    }
+
+    async fn reset_from(&mut self, bus: &mut impl Bus) -> Result<(), Fault> {
         let now = self.now;
         *self = Cpu { now, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
-        self.msp = bus.read(0, Size::Word, 0)? & !3;
-        let entry = bus.read(4, Size::Word, 0)?;
+        self.msp = read(bus, 0, Size::Word, 0).await? & !3;
+        let entry = read(bus, 4, Size::Word, 0).await?;
         // Without bit 0, the first instruction raises a HardFault.
         self.thumb = entry & 1 != 0;
         self.pc = entry & !1;
@@ -385,29 +466,34 @@ impl Cpu {
         Ok(addr - scs::BASE)
     }
 
-    fn load(
+    /// A data read by an instruction: from the core's own registers, or
+    /// through the bus.
+    fn load<B: Bus>(
         &mut self,
-        bus: &mut impl Bus,
+        bus: &mut B,
         addr: u32,
         size: Size,
         cycle: Cycles,
-    ) -> Result<u32, Trap> {
+    ) -> Result<Answer<u32, B::Io>, Trap> {
         Self::check_alignment(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size)?;
-            return Ok(self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?);
+            let value = self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?;
+            return Ok(Answer::Now(value));
         }
         Ok(bus.read(addr, size, cycle)?)
     }
 
-    fn store(
+    /// A data write by an instruction: to the core's own registers, or
+    /// through the bus.
+    fn store<B: Bus>(
         &mut self,
-        bus: &mut impl Bus,
+        bus: &mut B,
         addr: u32,
         size: Size,
         value: u32,
         cycle: Cycles,
-    ) -> Result<(), Trap> {
+    ) -> Result<Answer<(), B::Io>, Trap> {
         Self::check_alignment(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size)?;
@@ -419,7 +505,7 @@ impl Cpu {
                 }
                 .into());
             }
-            return Ok(());
+            return Ok(Answer::Now(()));
         }
         Ok(bus.write(addr, size, value, cycle)?)
     }
@@ -429,7 +515,7 @@ impl Cpu {
     /// Stack the registers, and enter the handler for exception `number`.
     /// `return_address` is where the interrupted code carries on.
     /// ARMv6-M ARM B1.5.6, "Exception entry behavior".
-    fn take_exception(
+    async fn take_exception(
         &mut self,
         bus: &mut impl Bus,
         number: u32,
@@ -444,7 +530,7 @@ impl Cpu {
         let words =
             [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.lr, return_address, xpsr];
         for (i, word) in words.into_iter().enumerate() {
-            bus.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles)?;
+            write(bus, frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
         }
         self.set_sp(frame);
         self.lr = match (self.ipsr != 0, self.spsel) {
@@ -452,18 +538,18 @@ impl Cpu {
             (false, false) => 0xFFFF_FFF9,
             (false, true) => 0xFFFF_FFFD,
         };
-        self.enter_handler(bus, number)
+        self.enter_handler(bus, number).await
     }
 
     /// Switch to Handler mode and branch to the vector. The registers are
     /// already stacked.
-    fn enter_handler(&mut self, bus: &mut impl Bus, number: u32) -> Result<(), Fault> {
+    async fn enter_handler(&mut self, bus: &mut impl Bus, number: u32) -> Result<(), Fault> {
         self.ipsr = number;
         self.spsel = false;
         self.scs.activate(number);
         self.event = true;
         self.sleep = None;
-        let vector = bus.read(self.scs.vtor.wrapping_add(4 * number), Size::Word, 9)?;
+        let vector = read(bus, self.scs.vtor.wrapping_add(4 * number), Size::Word, 9).await?;
         // A vector without bit 0 makes the handler's first instruction
         // raise a HardFault.
         self.thumb = vector & 1 != 0;
@@ -474,7 +560,11 @@ impl Cpu {
     /// Return from the handler being run to what it interrupted, or go
     /// straight to the next handler if one is waiting.
     /// ARMv6-M ARM B1.5.8, "Exception return behavior".
-    fn exception_return(&mut self, bus: &mut impl Bus, exc_return: u32) -> Result<Cycles, Fault> {
+    async fn exception_return(
+        &mut self,
+        bus: &mut impl Bus,
+        exc_return: u32,
+    ) -> Result<Cycles, Fault> {
         let unpredictable = |what| Fault::Unpredictable { pc: self.at, what };
         let (to_handler, use_psp) = match exc_return {
             0xFFFF_FFF1 => (true, false),
@@ -498,14 +588,14 @@ impl Cpu {
         // Tail-chaining: the frame stays on the stack for the next handler.
         if let Some(next) = self.scs.to_take(self.primask) {
             self.lr = exc_return;
-            self.enter_handler(bus, next)?;
+            self.enter_handler(bus, next).await?;
             return Ok(TAIL_CHAIN_CYCLES);
         }
 
         let frame = if use_psp { self.psp } else { self.msp };
         let mut words = [0; 8];
         for (i, word) in words.iter_mut().enumerate() {
-            *word = bus.read(frame + 4 * i as u32, Size::Word, 1 + i as Cycles)?;
+            *word = read(bus, frame + 4 * i as u32, Size::Word, 1 + i as Cycles).await?;
         }
         let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
         if pc & 1 != 0 {
@@ -539,7 +629,7 @@ impl Cpu {
     }
 
     /// Raise a HardFault for the instruction at `self.at`, or stop.
-    fn hard_fault(&mut self, bus: &mut impl Bus, why: &'static str) -> Result<Cycles, Fault> {
+    async fn hard_fault(&mut self, bus: &mut impl Bus, why: &'static str) -> Result<Cycles, Fault> {
         if self.config.stop_on_hard_fault {
             return Err(Fault::HardFault { pc: self.at, why });
         }
@@ -547,7 +637,7 @@ impl Cpu {
         if self.scs.execution_priority(self.primask) <= self.scs.priority(exception::HARD_FAULT) {
             return Err(Fault::Lockup { pc: self.at, why });
         }
-        self.take_exception(bus, exception::HARD_FAULT, self.at)?;
+        self.take_exception(bus, exception::HARD_FAULT, self.at).await?;
         Ok(ENTRY_CYCLES)
     }
 
@@ -611,27 +701,36 @@ impl Cpu {
     /// core is asleep and nothing wakes it: then let time pass with
     /// [`Cpu::skip_until`].
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
+        match self.begin(bus) {
+            Some(cycles) => Ok(cycles),
+            None => self.finish_at_once(bus),
+        }
+    }
+
+    /// [`Cpu::finish`] on a bus that never suspends. Apart from
+    /// [`Cpu::step`], so that its future does not weigh on every step.
+    #[cold]
+    #[inline(never)]
+    fn finish_at_once(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
+        crate::at_once(std::pin::pin!(self.finish(bus)))
+    }
+
+    /// The part of a step that cannot suspend. Most steps finish here,
+    /// and return their cycles. `None` if the rest is for [`Cpu::finish`]:
+    /// an access the bus could not do at once, an exception, or a fault.
+    pub(crate) fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
         self.scs.sync(self.now);
         self.event |= self.scs.latch().event;
         if self.sleep.is_some() {
             if !self.wakes() {
-                return Ok(0);
+                return Some(0);
             }
             self.sleep = None;
         }
-        let cycles = match self.scs.to_take(self.primask) {
-            Some(number) => {
-                self.at = self.pc;
-                self.take_exception(bus, number, self.pc)?;
-                ENTRY_CYCLES
-            }
-            None => self.execute(bus)?,
-        };
-        self.now += u64::from(cycles);
-        Ok(cycles)
-    }
-
-    fn execute(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
+        if let Some(number) = self.scs.to_take(self.primask) {
+            self.slow = Some(Slow::Exception(number));
+            return None;
+        }
         self.at = self.pc;
         let result = if self.thumb {
             self.decode(bus)
@@ -639,12 +738,147 @@ impl Cpu {
             Err(Trap::HardFault("execution without the Thumb bit"))
         };
         match result {
+            Ok(cycles) if self.access.is_none() && self.exc_return.is_none() => {
+                self.now += u64::from(cycles);
+                Some(cycles)
+            }
+            result => {
+                self.slow = Some(Slow::Finish(result));
+                None
+            }
+        }
+    }
+
+    /// The rest of a step that [`Cpu::begin`] left: the part that may
+    /// suspend at a memory access.
+    pub(crate) async fn finish(&mut self, bus: &mut impl Bus) -> Result<Cycles, Fault> {
+        let cycles = match self.slow.take().expect("begin left something to finish") {
+            Slow::Exception(number) => {
+                self.at = self.pc;
+                self.take_exception(bus, number, self.pc).await?;
+                ENTRY_CYCLES
+            }
+            Slow::Finish(result) => {
+                let result = match (result, self.access.take()) {
+                    (Ok(cycles), Some(access)) => self.perform(bus, access).await.map(|()| cycles),
+                    (result, _) => result,
+                };
+                self.outcome(bus, result).await?
+            }
+        };
+        self.now += u64::from(cycles);
+        Ok(cycles)
+    }
+
+    /// Start `access`, or its next word: the value read, 0 for a write, or
+    /// the bus's request for [`Bus::perform`].
+    fn attempt<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        access: &Access,
+    ) -> Result<Answer<u32, B::Io>, Trap> {
+        let written = |answer: Answer<(), B::Io>| match answer {
+            Answer::Now(()) => Answer::Now(0),
+            Answer::Io(io) => Answer::Io(io),
+        };
+        match *access {
+            Access::Load { addr, size, .. } => self.load(bus, addr, size, 1),
+            Access::Store { addr, size, value } => {
+                self.store(bus, addr, size, value, 1).map(written)
+            }
+            Access::Multiple { load: true, addr, cycle, .. } => {
+                self.load(bus, addr, Size::Word, cycle)
+            }
+            Access::Multiple { load: false, list, addr, cycle, .. } => {
+                let value = self.reg(list.trailing_zeros() as usize);
+                self.store(bus, addr, Size::Word, value, cycle).map(written)
+            }
+        }
+    }
+
+    /// Finish what [`Cpu::attempt`] started, with the value read, or 0 for
+    /// a write. Returns what is left of `access`, if anything.
+    fn completed(&mut self, access: Access, value: u32) -> Option<Access> {
+        match access {
+            Access::Load { reg, sign, .. } => {
+                self.r[reg] = sign.map_or(value, |bits| sign_extend(value, bits));
+                None
+            }
+            Access::Store { .. } => None,
+            Access::Multiple { load, list, addr, cycle, then } => {
+                let reg = list.trailing_zeros() as usize;
+                let list = list & (list - 1);
+                // The PC is the last register of a list.
+                let new_pc = (load && reg == PC).then_some(value);
+                if load && reg != PC {
+                    self.r[reg] = value;
+                }
+                if list == 0 {
+                    self.then(then, new_pc);
+                    return None;
+                }
+                Some(Access::Multiple {
+                    load,
+                    list,
+                    addr: addr.wrapping_add(4),
+                    cycle: cycle + 1,
+                    then,
+                })
+            }
+        }
+    }
+
+    /// Do as much of `access` as the bus can at once. Returns what is left,
+    /// starting with a word for [`Bus::perform`].
+    fn proceed(&mut self, bus: &mut impl Bus, mut access: Access) -> Result<Option<Access>, Trap> {
+        loop {
+            match self.attempt(bus, &access)? {
+                Answer::Now(value) => match self.completed(access, value) {
+                    Some(rest) => access = rest,
+                    None => return Ok(None),
+                },
+                Answer::Io(_) => return Ok(Some(access)),
+            }
+        }
+    }
+
+    /// What a multiple access does once its words are moved.
+    fn then(&mut self, then: Then, new_pc: Option<u32>) {
+        match then {
+            Then::Nothing => {}
+            Then::SetReg(reg, value) => self.r[reg] = value,
+            Then::SetSp(value) => self.set_sp(value),
+        }
+        if let Some(target) = new_pc {
+            self.bx_write_pc(target);
+        }
+    }
+
+    /// Do what is left of an instruction's memory access, waiting for the
+    /// bus where it has to.
+    async fn perform(&mut self, bus: &mut impl Bus, mut access: Access) -> Result<(), Trap> {
+        loop {
+            let value = match self.attempt(bus, &access)? {
+                Answer::Now(value) => value,
+                Answer::Io(io) => bus.perform(io).await?,
+            };
+            match self.completed(access, value) {
+                Some(rest) => access = rest,
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// What an instruction's result comes to: an exception return, a
+    /// HardFault, an SVC, or just its cycles.
+    async fn outcome(&mut self, bus: &mut impl Bus, result: Exec) -> Result<Cycles, Fault> {
+        match result {
             Ok(cycles) => match self.exc_return.take() {
-                Some(exc_return) => self.exception_return(bus, exc_return),
+                Some(exc_return) => self.exception_return(bus, exc_return).await,
                 None => Ok(cycles),
             },
             Err(Trap::Fault(fault)) => Err(fault),
-            Err(Trap::HardFault(why)) => self.hard_fault(bus, why),
+            Err(Trap::HardFault(why)) => self.hard_fault(bus, why).await,
             Err(Trap::Svc) => {
                 // SVC must preempt at once; if it cannot, it escalates.
                 // TODO: check which return address an escalated SVC
@@ -652,10 +886,10 @@ impl Cpu {
                 // other faults.
                 if self.scs.priority(exception::SVCALL) < self.scs.execution_priority(self.primask)
                 {
-                    self.take_exception(bus, exception::SVCALL, self.pc)?;
+                    self.take_exception(bus, exception::SVCALL, self.pc).await?;
                     Ok(ENTRY_CYCLES)
                 } else {
-                    self.hard_fault(bus, "SVC where its priority cannot preempt")
+                    self.hard_fault(bus, "SVC where its priority cannot preempt").await
                 }
             }
         }
@@ -676,6 +910,14 @@ impl Cpu {
     /// An UNDEFINED encoding raises a HardFault.
     fn undefined(&self) -> Trap {
         Trap::HardFault("an undefined instruction")
+    }
+
+    /// Do an instruction's memory access as far as the bus can at once,
+    /// and leave the rest to [`Cpu::finish`]. The instruction takes
+    /// `cycles`.
+    fn leave(&mut self, bus: &mut impl Bus, access: Access, cycles: Cycles) -> Exec {
+        self.access = self.proceed(bus, access)?;
+        Ok(cycles)
     }
 
     fn execute16(&mut self, bus: &mut impl Bus, op: u16) -> Exec {
@@ -748,24 +990,24 @@ impl Cpu {
             // LDR (literal).
             0b01001 => {
                 let addr = (self.reg(PC) & !3).wrapping_add((op & 0xFF) * 4);
-                self.r[low(8)] = self.load(bus, addr, Size::Word, 1)?;
-                Ok(2)
+                self.leave(bus, Access::Load { reg: low(8), addr, size: Size::Word, sign: None }, 2)
             }
             // Loads and stores with a register offset.
             0b01010 | 0b01011 => {
                 let addr = self.r[rn].wrapping_add(self.r[low(6)]);
                 let value = self.r[rd];
-                match op >> 9 & 7 {
-                    0 => self.store(bus, addr, Size::Word, value, 1)?,
-                    1 => self.store(bus, addr, Size::Half, value, 1)?,
-                    2 => self.store(bus, addr, Size::Byte, value, 1)?,
-                    3 => self.r[rd] = sign_extend(self.load(bus, addr, Size::Byte, 1)?, 8),
-                    4 => self.r[rd] = self.load(bus, addr, Size::Word, 1)?,
-                    5 => self.r[rd] = self.load(bus, addr, Size::Half, 1)?,
-                    6 => self.r[rd] = self.load(bus, addr, Size::Byte, 1)?,
-                    _ => self.r[rd] = sign_extend(self.load(bus, addr, Size::Half, 1)?, 16),
-                }
-                Ok(2)
+                let load = |size, sign| Access::Load { reg: rd, addr, size, sign };
+                let access = match op >> 9 & 7 {
+                    0 => Access::Store { addr, size: Size::Word, value },
+                    1 => Access::Store { addr, size: Size::Half, value },
+                    2 => Access::Store { addr, size: Size::Byte, value },
+                    3 => load(Size::Byte, Some(8)),
+                    4 => load(Size::Word, None),
+                    5 => load(Size::Half, None),
+                    6 => load(Size::Byte, None),
+                    _ => load(Size::Half, Some(16)),
+                };
+                self.leave(bus, access, 2)
             }
             // Loads and stores with an immediate offset.
             0b01100..=0b10001 => {
@@ -776,23 +1018,23 @@ impl Cpu {
                     _ => (Size::Half, 2),
                 };
                 let addr = self.r[rn].wrapping_add(imm * scale);
-                if op & (1 << 11) != 0 {
-                    self.r[rd] = self.load(bus, addr, size, 1)?;
+                let access = if op & (1 << 11) != 0 {
+                    Access::Load { reg: rd, addr, size, sign: None }
                 } else {
-                    self.store(bus, addr, size, self.r[rd], 1)?;
-                }
-                Ok(2)
+                    Access::Store { addr, size, value: self.r[rd] }
+                };
+                self.leave(bus, access, 2)
             }
             // LDR and STR relative to SP.
             0b10010 | 0b10011 => {
                 let t = low(8);
                 let addr = self.sp().wrapping_add((op & 0xFF) * 4);
-                if op & (1 << 11) != 0 {
-                    self.r[t] = self.load(bus, addr, Size::Word, 1)?;
+                let access = if op & (1 << 11) != 0 {
+                    Access::Load { reg: t, addr, size: Size::Word, sign: None }
                 } else {
-                    self.store(bus, addr, Size::Word, self.r[t], 1)?;
-                }
-                Ok(2)
+                    Access::Store { addr, size: Size::Word, value: self.r[t] }
+                };
+                self.leave(bus, access, 2)
             }
             // ADR, and ADD Rd, SP, #imm.
             0b10100 => {
@@ -819,19 +1061,16 @@ impl Cpu {
                         self.unpredictable("STM that stores its base register, not as the lowest")
                     );
                 }
-                let mut addr = base;
-                for (cycle, reg) in (1..).zip((0..8).filter(|&reg| list & (1 << reg) != 0)) {
-                    if load {
-                        self.r[reg] = self.load(bus, addr, Size::Word, cycle)?;
-                    } else {
-                        self.store(bus, addr, Size::Word, self.r[reg], cycle)?;
-                    }
-                    addr = addr.wrapping_add(4);
-                }
-                if !load || list & (1 << n) == 0 {
-                    self.r[n] = base.wrapping_add(4 * count);
-                }
-                Ok(1 + count)
+                let then = if !load || list & (1 << n) == 0 {
+                    Then::SetReg(n, base.wrapping_add(4 * count))
+                } else {
+                    Then::Nothing
+                };
+                self.leave(
+                    bus,
+                    Access::Multiple { load, list, addr: base, cycle: 1, then },
+                    1 + count,
+                )
             }
             // Conditional branch, UDF and SVC.
             0b11010 | 0b11011 => match op >> 8 & 0xF {
@@ -1018,13 +1257,12 @@ impl Cpu {
                 }
                 let count = list.count_ones();
                 let start = self.sp().wrapping_sub(4 * count);
-                let mut addr = start;
-                for (cycle, reg) in (1..).zip((0..16).filter(|&reg| list & (1 << reg) != 0)) {
-                    self.store(bus, addr, Size::Word, self.reg(reg), cycle)?;
-                    addr = addr.wrapping_add(4);
-                }
-                self.set_sp(start);
-                Ok(1 + count)
+                let then = Then::SetSp(start);
+                self.leave(
+                    bus,
+                    Access::Multiple { load: false, list, addr: start, cycle: 1, then },
+                    1 + count,
+                )
             }
             // CPSIE i and CPSID i.
             0b0110 if op & 0xEF == 0x62 => {
@@ -1050,25 +1288,10 @@ impl Cpu {
                     return Err(self.unpredictable("POP with no registers"));
                 }
                 let count = list.count_ones();
-                let mut addr = self.sp();
-                let mut new_pc = None;
-                for (cycle, reg) in (1..).zip((0..16).filter(|&reg| list & (1 << reg) != 0)) {
-                    let value = self.load(bus, addr, Size::Word, cycle)?;
-                    if reg == PC {
-                        new_pc = Some(value);
-                    } else {
-                        self.r[reg] = value;
-                    }
-                    addr = addr.wrapping_add(4);
-                }
-                self.set_sp(addr);
-                match new_pc {
-                    Some(target) => {
-                        self.bx_write_pc(target);
-                        Ok(3 + count)
-                    }
-                    None => Ok(1 + count),
-                }
+                let addr = self.sp();
+                let then = Then::SetSp(addr.wrapping_add(4 * count));
+                let cycles = if list & (1 << PC) != 0 { 3 + count } else { 1 + count };
+                self.leave(bus, Access::Multiple { load: true, list, addr, cycle: 1, then }, cycles)
             }
             // Without a debugger attached, BKPT raises a HardFault.
             0b1110 => Err(Trap::HardFault("BKPT without a debugger")),
