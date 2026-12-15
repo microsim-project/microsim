@@ -5,7 +5,7 @@
 //! from which edge, and asks for the change through [`BusCx`].
 
 use super::Fault;
-use crate::layout::Layout;
+use crate::layout::{Layout, ModelledRegister};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 /// Sleep mode control register.
@@ -57,9 +57,15 @@ impl System {
         System { smcr: 0, mcucr: 0, source_hz, clkps: 0, clkpce_until: None, layout }
     }
 
-    /// The registers by their names in the description, and the bytes of each.
-    pub const REGISTERS: [(&str, &[u16]); 3] =
-        [("SMCR", &[SMCR]), ("MCUCR", &[MCUCR]), ("CLKPR", &[CLKPR])];
+    /// The registers the model implements.
+    ///
+    /// CLKPR's CLKPS bits start as they do with the CKDIV8 fuse not
+    /// programmed: a division by 1.
+    pub const REGISTERS: [ModelledRegister; 3] = [
+        ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) },
+        ModelledRegister { name: "MCUCR", bytes: &[MCUCR], reset: Some(0) },
+        ModelledRegister { name: "CLKPR", bytes: &[CLKPR], reset: Some(0) },
+    ];
 
     /// What SLEEP does: `Ok(true)` if the CPU stops.
     pub fn sleep(&self) -> Result<bool, Fault> {

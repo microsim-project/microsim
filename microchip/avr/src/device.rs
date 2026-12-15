@@ -20,7 +20,7 @@ use microsim_chipdesc::Chip;
 
 use crate::eeprom::Eeprom;
 use crate::gpior::Gpior;
-use crate::layout::Layout;
+use crate::layout::{Layout, ModelledRegister};
 use crate::system::System;
 use crate::{exint, timer0, usart};
 
@@ -28,8 +28,12 @@ use crate::{exint, timer0, usart};
 const IO_START: u16 = 0x20;
 
 /// The registers the CPU core handles itself, before the bus, at the
-/// addresses the core has them (`cpu.rs`).
-const CORE_REGISTERS: [(&str, &[u16]); 2] = [("SP", &[0x5D, 0x5E]), ("SREG", &[0x5F])];
+/// addresses the core has them (`cpu.rs`). SP starts at the end of SRAM,
+/// which [`plan_cpu`] checks.
+const CORE_REGISTERS: [ModelledRegister; 2] = [
+    ModelledRegister { name: "SP", bytes: &[0x5D, 0x5E], reset: None },
+    ModelledRegister { name: "SREG", bytes: &[0x5F], reset: Some(0) },
+];
 
 /// The instruction set the CPU core implements, as DS40002198B table 5-1
 /// names it.
@@ -167,8 +171,10 @@ fn plan_port(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
     let Some(letter) = peripheral.n.as_deref().and_then(single_char) else {
         return unsupported(format!("{name} has no letter"));
     };
-    let names = ["PIN", "DDR", "PORT"].map(|register| format!("{register}{letter}"));
-    let registers = planner.claim(peripheral, name, &names)?;
+    // PINx reads the pins. DDRx and PORTx start clear (`gpio.rs`).
+    let registers = [("PIN", None), ("DDR", Some(0)), ("PORT", Some(0))]
+        .map(|(register, reset)| (format!("{register}{letter}"), reset));
+    let registers = planner.claim(peripheral, name, &registers)?;
     let pinx = registers[0];
     if registers != [pinx, pinx + 1, pinx + 2] {
         return unsupported(format!("{name}'s registers are not PINx, DDRx and PORTx in a row"));
@@ -265,6 +271,24 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
     Ok(())
+}
+
+/// Check that a register resets as its model has it, in the bits the
+/// description defines.
+fn check_reset(
+    peripheral: &chipdesc::Peripheral,
+    register: &chipdesc::Register,
+    model: u32,
+) -> Result<(), Error> {
+    let reset = register.reset;
+    if (model ^ reset.value) & reset.defined == 0 {
+        return Ok(());
+    }
+    let digits = register.size as usize / 4 + 2;
+    unsupported(format!(
+        "{}.{} resets to {:#0digits$x}, but its model to {model:#0digits$x}",
+        peripheral.name, register.name, reset.value
+    ))
 }
 
 fn bytes(count: u32) -> String {
@@ -392,20 +416,24 @@ impl<'a> Planner<'a> {
         Ok((memory.start, size.expect("the description gives each memory's size")))
     }
 
-    /// Claim registers of one byte of a peripheral for `by`, by name, and
-    /// return their addresses.
+    /// Claim registers of one byte of a peripheral for `by`, by name and
+    /// with the reset value the model gives each, and return their
+    /// addresses.
     fn claim(
         &mut self,
         peripheral: &chipdesc::Peripheral,
         by: &str,
-        names: &[String],
+        registers: &[(String, Option<u32>)],
     ) -> Result<Vec<u16>, Error> {
         let mut addresses = Vec::new();
-        for name in names {
+        for (name, reset) in registers {
             let register = self.register(peripheral, name)?;
             if register.size != 8 {
                 let width = bytes(register.size / 8);
                 return unsupported(format!("{name} of {} has {width}", peripheral.name));
+            }
+            if let Some(reset) = *reset {
+                check_reset(peripheral, register, reset)?;
             }
             addresses.push(register.address as u16);
         }
@@ -421,10 +449,10 @@ impl<'a> Planner<'a> {
         &mut self,
         peripheral: &chipdesc::Peripheral,
         by: &str,
-        registers: &[(&str, &[u16])],
+        registers: &[ModelledRegister],
     ) -> Result<(Layout, Vec<u16>), Error> {
         let mut pairs = Vec::new();
-        for &(name, bytes) in registers {
+        for &ModelledRegister { name, bytes, reset } in registers {
             let register = self.register(peripheral, name)?;
             if register.size as usize != bytes.len() * 8 {
                 return unsupported(format!(
@@ -433,6 +461,9 @@ impl<'a> Planner<'a> {
                     self::bytes(register.size / 8),
                     self::bytes(bytes.len() as u32),
                 ));
+            }
+            if let Some(reset) = reset {
+                check_reset(peripheral, register, reset)?;
             }
             pairs.extend((register.address as u16..).zip(bytes.iter().copied()));
         }

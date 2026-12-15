@@ -6,6 +6,21 @@
 //! description says where, and a [`Layout`] translates from there to the
 //! addresses the model knows.
 
+/// A register that a model implements, which a device's description has to
+/// give with the same name and size.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelledRegister {
+    /// The register's name in the description, such as `"TCNT0"`.
+    pub name: &'static str,
+    /// The addresses the model knows its bytes by, low byte first.
+    pub bytes: &'static [u16],
+    /// Its value after reset, which has to agree with the bits the
+    /// description defines. `None` where the model takes it from elsewhere,
+    /// such as SP from the end of SRAM, or has none, as EEAR before it is
+    /// written.
+    pub reset: Option<u32>,
+}
+
 /// The addresses of a model's registers on one device.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {

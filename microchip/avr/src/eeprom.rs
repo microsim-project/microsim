@@ -21,7 +21,7 @@
 // TODO: confirm the read's timing on hardware.
 
 use super::Fault;
-use crate::layout::Layout;
+use crate::layout::{Layout, ModelledRegister};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 const EECR: u16 = 0x3F;
@@ -61,9 +61,13 @@ pub struct Eeprom {
 }
 
 impl Eeprom {
-    /// The registers by their names in the description, and the bytes of each.
-    pub const REGISTERS: [(&str, &[u16]); 3] =
-        [("EEAR", &[EEARL, EEARH]), ("EEDR", &[EEDR]), ("EECR", &[EECR])];
+    /// The registers the model implements. EEAR has no value until it is
+    /// written: reading it before is a fault.
+    pub const REGISTERS: [ModelledRegister; 3] = [
+        ModelledRegister { name: "EEAR", bytes: &[EEARL, EEARH], reset: None },
+        ModelledRegister { name: "EEDR", bytes: &[EEDR], reset: Some(0) },
+        ModelledRegister { name: "EECR", bytes: &[EECR], reset: Some(0) },
+    ];
 
     /// An erased EEPROM of `size` bytes, a power of two, with its registers
     /// where a device has them, and the EEPROM Ready interrupt at `vector`.

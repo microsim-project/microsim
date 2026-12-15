@@ -41,7 +41,7 @@
 use std::collections::VecDeque;
 
 use super::Fault;
-use crate::layout::Layout;
+use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -59,14 +59,14 @@ pub const UBRR0L: u16 = 0xC4;
 pub const UBRR0H: u16 = 0xC5;
 pub const UDR0: u16 = 0xC6;
 
-/// The registers by their names in the description, and the bytes of each.
+/// The registers the model implements.
 /// The description has UBRR0 as one register of two bytes.
-pub const REGISTERS: [(&str, &[u16]); 5] = [
-    ("UCSR0A", &[UCSR0A]),
-    ("UCSR0B", &[UCSR0B]),
-    ("UCSR0C", &[UCSR0C]),
-    ("UBRR0", &[UBRR0L, UBRR0H]),
-    ("UDR0", &[UDR0]),
+pub const REGISTERS: [ModelledRegister; 5] = [
+    ModelledRegister { name: "UCSR0A", bytes: &[UCSR0A], reset: Some(UDRE as u32) },
+    ModelledRegister { name: "UCSR0B", bytes: &[UCSR0B], reset: Some(0) },
+    ModelledRegister { name: "UCSR0C", bytes: &[UCSR0C], reset: Some(FRAME_8N1 as u32) },
+    ModelledRegister { name: "UBRR0", bytes: &[UBRR0L, UBRR0H], reset: Some(0) },
+    ModelledRegister { name: "UDR0", bytes: &[UDR0], reset: Some(0) },
 ];
 
 // UCSR0A

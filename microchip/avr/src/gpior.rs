@@ -4,7 +4,7 @@
 //! information". Plain storage is the whole model.
 
 use super::Fault;
-use crate::layout::Layout;
+use crate::layout::{Layout, ModelledRegister};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 
 const GPIOR0: u16 = 0x3E;
@@ -19,9 +19,12 @@ pub struct Gpior {
 }
 
 impl Gpior {
-    /// The registers by their names in the description, and the bytes of each.
-    pub const REGISTERS: [(&str, &[u16]); 3] =
-        [("GPIOR0", &[GPIOR0]), ("GPIOR1", &[GPIOR1]), ("GPIOR2", &[GPIOR2])];
+    /// The registers the model implements.
+    pub const REGISTERS: [ModelledRegister; 3] = [
+        ModelledRegister { name: "GPIOR0", bytes: &[GPIOR0], reset: Some(0) },
+        ModelledRegister { name: "GPIOR1", bytes: &[GPIOR1], reset: Some(0) },
+        ModelledRegister { name: "GPIOR2", bytes: &[GPIOR2], reset: Some(0) },
+    ];
 
     /// The registers where a device has them.
     pub fn placed(layout: Layout) -> Self {

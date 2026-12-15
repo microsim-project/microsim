@@ -29,7 +29,7 @@
 use std::iter;
 
 use super::Fault;
-use crate::layout::Layout;
+use crate::layout::{Layout, ModelledRegister};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
@@ -54,15 +54,15 @@ pub const VECTOR_COMPA: u32 = 14;
 pub const VECTOR_COMPB: u32 = 15;
 pub const VECTOR_OVF: u32 = 16;
 
-/// The registers by their names in the description, and the bytes of each.
-pub const REGISTERS: [(&str, &[u16]); 7] = [
-    ("TIFR0", &[TIFR0]),
-    ("TCCR0A", &[TCCR0A]),
-    ("TCCR0B", &[TCCR0B]),
-    ("TCNT0", &[TCNT0]),
-    ("OCR0A", &[OCR0A]),
-    ("OCR0B", &[OCR0B]),
-    ("TIMSK0", &[TIMSK0]),
+/// The registers the model implements.
+pub const REGISTERS: [ModelledRegister; 7] = [
+    ModelledRegister { name: "TIFR0", bytes: &[TIFR0], reset: Some(0) },
+    ModelledRegister { name: "TCCR0A", bytes: &[TCCR0A], reset: Some(0) },
+    ModelledRegister { name: "TCCR0B", bytes: &[TCCR0B], reset: Some(0) },
+    ModelledRegister { name: "TCNT0", bytes: &[TCNT0], reset: Some(0) },
+    ModelledRegister { name: "OCR0A", bytes: &[OCR0A], reset: Some(0) },
+    ModelledRegister { name: "OCR0B", bytes: &[OCR0B], reset: Some(0) },
+    ModelledRegister { name: "TIMSK0", bytes: &[TIMSK0], reset: Some(0) },
 ];
 
 /// The interrupt vector numbers of the timer on a device.

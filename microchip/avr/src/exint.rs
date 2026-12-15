@@ -39,7 +39,7 @@ use std::iter;
 
 use super::Fault;
 use crate::gpio::sample_time;
-use crate::layout::Layout;
+use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -56,16 +56,16 @@ pub const PCMSK0: u16 = 0x6B;
 pub const PCMSK1: u16 = 0x6C;
 pub const PCMSK2: u16 = 0x6D;
 
-/// The registers by their names in the description, and the bytes of each.
-pub const REGISTERS: [(&str, &[u16]); 8] = [
-    ("EICRA", &[EICRA]),
-    ("EIMSK", &[EIMSK]),
-    ("EIFR", &[EIFR]),
-    ("PCICR", &[PCICR]),
-    ("PCIFR", &[PCIFR]),
-    ("PCMSK0", &[PCMSK0]),
-    ("PCMSK1", &[PCMSK1]),
-    ("PCMSK2", &[PCMSK2]),
+/// The registers the model implements.
+pub const REGISTERS: [ModelledRegister; 8] = [
+    ModelledRegister { name: "EICRA", bytes: &[EICRA], reset: Some(0) },
+    ModelledRegister { name: "EIMSK", bytes: &[EIMSK], reset: Some(0) },
+    ModelledRegister { name: "EIFR", bytes: &[EIFR], reset: Some(0) },
+    ModelledRegister { name: "PCICR", bytes: &[PCICR], reset: Some(0) },
+    ModelledRegister { name: "PCIFR", bytes: &[PCIFR], reset: Some(0) },
+    ModelledRegister { name: "PCMSK0", bytes: &[PCMSK0], reset: Some(0) },
+    ModelledRegister { name: "PCMSK1", bytes: &[PCMSK1], reset: Some(0) },
+    ModelledRegister { name: "PCMSK2", bytes: &[PCMSK2], reset: Some(0) },
 ];
 
 /// INT0 and INT1.

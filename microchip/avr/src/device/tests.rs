@@ -215,7 +215,7 @@ fn a_model_works_where_the_device_has_its_registers() {
 fn a_model_needs_every_register_it_claims() {
     let chip = chip(ATMEGA328P);
     let mut planner = Planner::new(&chip, PART).unwrap();
-    let registers: [(&str, &[u16]); 1] = [("OCR0C", &[0x49])];
+    let registers = [ModelledRegister { name: "OCR0C", bytes: &[0x49], reset: Some(0) }];
     let Err(Error::Unsupported(why)) = planner.layout(peripheral(&chip, "TC0"), "TC0", &registers)
     else {
         panic!("claimed a register the description does not have");
@@ -227,7 +227,7 @@ fn a_model_needs_every_register_it_claims() {
 fn a_model_needs_its_registers_as_wide_as_it_has_them() {
     let chip = chip(ATMEGA328P);
     let mut planner = Planner::new(&chip, PART).unwrap();
-    let registers: [(&str, &[u16]); 1] = [("UBRR0", &[0xC4])];
+    let registers = [ModelledRegister { name: "UBRR0", bytes: &[0xC4], reset: Some(0) }];
     let usart = peripheral(&chip, "USART0");
     let Err(Error::Unsupported(why)) = planner.layout(usart, "USART0", &registers) else {
         panic!("claimed a register of two bytes as one");
@@ -315,4 +315,81 @@ fn two_models_cannot_claim_one_register() {
         panic!("claimed twice");
     };
     assert_eq!(why, "both TC0 and another claim TIFR0 at 0x35");
+}
+
+/// Check that each byte of a register a model has reads right after reset
+/// as the description says, in the bits it defines, or faults where some
+/// of them are undefined. X points at the byte.
+fn reads_as_described_after_reset(chip: &Chip, device: &'static Device) {
+    let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
+    let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
+    let core = CORE_REGISTERS.iter().flat_map(|register| register.bytes.iter().copied());
+    let registers: Vec<(&chipdesc::Peripheral, &chipdesc::Register)> = chip
+        .peripherals
+        .iter()
+        .flat_map(|peripheral| peripheral.registers.iter().map(move |r| (peripheral, r)))
+        .collect();
+    let program = avr_asm!(
+        "
+            ld r16, X
+        done:
+            rjmp done
+        "
+    );
+    for address in ports.chain(models).chain(core) {
+        let (peripheral, register) = registers
+            .iter()
+            .find(|(_, r)| (r.address..r.address + r.size / 8).contains(&u32::from(address)))
+            .unwrap();
+        let shift = 8 * (u32::from(address) - register.address);
+        let defined = (register.reset.defined >> shift) as u8;
+        let expected = (register.reset.value >> shift) as u8 & defined;
+        let mut mcu = load_elf_for(Config::new(device, 16_000_000), program);
+        [mcu.cpu.r[26], mcu.cpu.r[27]] = address.to_le_bytes();
+        let name = format!("{}.{} at {address:#x}", peripheral.name, register.name);
+        match mcu.run(100) {
+            Ok(Stop::Halted) => assert_eq!(mcu.cpu.r[16] & defined, expected, "{name}"),
+            // A model may refuse to read a value the datasheet leaves
+            // undefined.
+            Err(Fault::Undefined { .. }) if defined != 0xFF => {}
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// The description gives each register's value after reset from the
+/// datasheets, DS40002061B and DS40002065A, in the sections its kinds cite.
+#[test]
+fn every_modelled_register_reads_as_the_datasheet_resets_it() {
+    reads_as_described_after_reset(&atmega48::atmega328p().unwrap(), atmega328p::device());
+    reads_as_described_after_reset(&atmega48::atmega168p().unwrap(), atmega168p::device());
+}
+
+#[test]
+fn a_register_has_to_reset_as_its_model_does_in_the_bits_described() {
+    let usart = "at = { UCSR0A = 0xC0,";
+    let reset = |value: &str| altered(usart, &format!("reset = {{ {value} }}\n{usart}"));
+    assert_eq!(
+        unsupported(&reset("UCSR0C = 0x00"), PART),
+        "USART0.UCSR0C resets to 0x00, but its model to 0x06"
+    );
+    assert_eq!(
+        unsupported(&reset("UBRR0 = 0x0001"), PART),
+        "USART0.UBRR0 resets to 0x0001, but its model to 0x0000"
+    );
+    let undefined = reset("UCSR0C = \"0b0000_0XX0\"");
+    assert!(Device::new(&chip(&undefined), PART).is_ok());
+}
+
+#[test]
+fn a_port_has_to_reset_as_its_model_does() {
+    let port = "at = { PINB = 0x23, DDRB = 0x24, PORTB = 0x25 }";
+    let text = altered(port, &format!("{port}\nreset = {{ DDRB = 0x01 }}"));
+    assert_eq!(unsupported(&text, PART), "PORTB.DDRB resets to 0x01, but its model to 0x00");
+}
+
+#[test]
+fn the_status_register_has_to_reset_as_the_cpu_core_does() {
+    let text = altered("reset = { SP = 0x08FF }", "reset = { SP = 0x08FF, SREG = 0x80 }");
+    assert_eq!(unsupported(&text, PART), "CPU.SREG resets to 0x80, but its model to 0x00");
 }
