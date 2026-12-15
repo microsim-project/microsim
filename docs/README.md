@@ -27,7 +27,8 @@ crate's documentation, which these pages point to rather than repeat.
 │ wdc: a W65C02S board   │ wdc: W65C02S        │ logic: gates,     │
 │                        │                     │   74HC595         │
 │                        │                     │ parts: W25Q16JV,  │
-│                        │                     │   24XX256, I²C    │
+│                        │                     │   24XX256,        │
+│                        │                     │   MCP23017, I²C   │
 ├────────────────────────┴─────────────────────┴───────────────────┤
 │ Descriptions: chipdesc, with drafts from svd and microchip/atdf  │
 ├──────────────────────────────────────────────────────────────────┤

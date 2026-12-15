@@ -8,7 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["memory"]
+default = ["io", "memory"]
+# I/O expanders.
+io = []
 # Memories, such as serial flash.
 memory = []
 

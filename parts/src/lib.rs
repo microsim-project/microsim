@@ -14,11 +14,14 @@
 //! | Feature  | Parts                                          |
 //! |----------|------------------------------------------------|
 //! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx256`]: I²C EEPROM |
+//! | `io`     | [`mcp23017`]: I²C I/O expander                 |
 //!
 //! Parts on a bus share its protocol: [`i2c`] for I²C.
 
 #[cfg(feature = "memory")]
 pub mod eeprom_24xx256;
 pub mod i2c;
+#[cfg(feature = "io")]
+pub mod mcp23017;
 #[cfg(feature = "memory")]
 pub mod w25q16jv;

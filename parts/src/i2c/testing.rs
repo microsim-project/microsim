@@ -101,13 +101,21 @@ impl Controller {
 
     /// Take a byte, and acknowledge it or not.
     pub(crate) async fn receive(self, acknowledge: bool) -> u8 {
-        let mut byte = 0;
-        for _ in 0..8 {
-            let bit = self.clock(true).await.bit().expect("SDA is 0 or 1");
-            byte = byte << 1 | u8::from(bit);
+        let levels = self.receive_levels(acknowledge).await;
+        levels
+            .into_iter()
+            .fold(0, |byte, level| byte << 1 | u8::from(level.bit().expect("SDA is 0 or 1")))
+    }
+
+    /// Take a byte as the levels of its bits, the most significant first,
+    /// and acknowledge it or not.
+    pub(crate) async fn receive_levels(self, acknowledge: bool) -> [Level; 8] {
+        let mut levels = [Level::Floating; 8];
+        for level in &mut levels {
+            *level = self.clock(true).await;
         }
         self.clock(!acknowledge).await;
-        byte
+        levels
     }
 
     /// Take `count` bytes, acknowledging all but the last, then STOP.

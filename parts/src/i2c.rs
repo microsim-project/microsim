@@ -258,10 +258,25 @@ impl Target {
     /// whether the controller acknowledged it, when SCL falls at the end
     /// of its ninth clock.
     pub async fn send(&mut self, byte: u8) -> Result<bool, Interrupted> {
+        self.transmit(byte, 0).await?;
+        self.acknowledged().await
+    }
+
+    /// Send the eight bits of a byte to the controller, from just after
+    /// SCL fell, and drive the bits set in `unknown` to a level nobody
+    /// knows. Returns when SCL falls after the last bit, the least
+    /// significant, with SDA let go. [`Target::acknowledged`] takes the
+    /// ninth clock.
+    pub async fn transmit(&mut self, byte: u8, unknown: u8) -> Result<(), Interrupted> {
         self.rises = 0;
-        let result = self.send_bits(byte).await;
+        let result = self.send_bits(byte, unknown).await;
         self.out.release();
-        result?;
+        result
+    }
+
+    /// Whether the controller acknowledged the byte just transmitted.
+    /// Returns when SCL falls at the end of the ninth clock.
+    pub async fn acknowledged(&mut self) -> Result<bool, Interrupted> {
         let acknowledged = !self.bit_in().await?;
         self.fell().await?;
         Ok(acknowledged)
@@ -276,10 +291,14 @@ impl Target {
         self.fell().await
     }
 
-    async fn send_bits(&mut self, byte: u8) -> Result<(), Interrupted> {
+    async fn send_bits(&mut self, byte: u8, unknown: u8) -> Result<(), Interrupted> {
         for bit in (0..8).rev() {
             // Open drain: a 1 is the pull-up's.
-            self.out.drive(if byte >> bit & 1 != 0 { Drive::HighZ } else { Drive::Low });
+            self.out.drive(match (unknown >> bit & 1, byte >> bit & 1) {
+                (1, _) => Drive::Unknown,
+                (_, 1) => Drive::HighZ,
+                _ => Drive::Low,
+            });
             self.rose().await?;
             self.fell().await?;
         }
@@ -431,6 +450,8 @@ impl Target {
         self.rose_at = None;
     }
 }
+
+pub mod registers;
 
 #[cfg(test)]
 pub(crate) mod testing;
