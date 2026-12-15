@@ -122,8 +122,8 @@ pub struct Exint {
     /// The nets of the pins, each once: INT0 and INT1 are also PCINT18
     /// and PCINT19.
     nets: Vec<NetId>,
-    /// The nets have been watched: asking again does nothing.
-    watching: bool,
+    /// The nets that are watched: asking again does nothing.
+    watching: Vec<NetId>,
     /// Kept between uses to avoid allocating.
     edges: Vec<u64>,
     eicra: u8,
@@ -180,7 +180,7 @@ impl Exint {
         Exint {
             pins,
             nets,
-            watching: false,
+            watching: Vec::new(),
             edges: Vec::new(),
             eicra: 0,
             eicra_before: 0,
@@ -431,6 +431,20 @@ impl Exint {
         }
     }
 
+    /// The pins that can change an interrupt request as the registers are:
+    /// INTn while EIMSK enables it, and a pin of a group that PCICR enables
+    /// while its bit in PCMSKx is set.
+    fn enabled(&self) -> impl Iterator<Item = NetId> {
+        let ints =
+            (0..INTS).filter(|&int| self.eimsk & 1 << int != 0).map(|int| self.pins.int[int]);
+        let pcints =
+            (0..GROUPS).filter(|&group| self.pcicr & 1 << group != 0).flat_map(move |group| {
+                let pins = self.pins.pcint[group].into_iter().enumerate();
+                pins.filter_map(move |(bit, net)| net.filter(|_| self.pcmsk[group] & 1 << bit != 0))
+            });
+        ints.chain(pcints)
+    }
+
     /// The next edge after `cycle` at which the logic has something to do.
     /// The logic must have run up to `cycle`.
     fn next_wake(&self, cycle: u64, cx: &BusCx) -> Option<u64> {
@@ -470,17 +484,24 @@ impl MemoryMapped for Exint {
 
 /// The logic runs edge by edge, but only the edges where a pin changes need
 /// running, so it catches up whenever it is looked at, as Timer0 does.
-/// It watches its pins, and asks to be polled when a flag on its way is
-/// raised or the synchroniser has a change still to take in.
+/// It watches the pins whose interrupt is enabled, and asks to be polled
+/// when a flag on its way is raised or the synchroniser has a change still
+/// to take in.
 impl Peripheral for Exint {
     fn poll(&mut self, cx: &mut BusCx) {
         let cycle = cx.cycle.max(self.done);
         self.catch_up(cycle, cx);
-        if !std::mem::replace(&mut self.watching, true) {
-            for &net in &self.nets {
+        // The other pins set flags too, but those only show when a register
+        // is read, and that catches up first. Watching them all was 11% of
+        // the Game of Life benchmark's instructions.
+        let mut watching = std::mem::take(&mut self.watching);
+        for net in self.enabled() {
+            if !watching.contains(&net) {
+                watching.push(net);
                 cx.watch(net);
             }
         }
+        self.watching = watching;
         if let Some(wake) = self.next_wake(cycle, cx) {
             cx.wake_at(wake);
         }

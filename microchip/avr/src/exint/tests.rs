@@ -7,7 +7,8 @@ use super::*;
 use crate::asm::Asm;
 use crate::mega::{Standalone, Stop};
 use crate::testing::{self, step_to};
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::Clock;
+use microsim_core::sim::net::{Drive, DriverId, Nets};
 use microsim_core::{Fault, FindingKind};
 
 // I/O addresses, for IN, OUT, SBI and friends.
@@ -314,4 +315,57 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
         (kind, net.as_str(), by),
         (FindingKind::FloatingInput, "PD2", "an external interrupt")
     );
+}
+
+/// The flags do not need their interrupt to be enabled, as in Microchip's
+/// core. So an edge from before the interrupt is enabled is served once
+/// it is: the pin is not watched until then, and its edge is not lost.
+#[test]
+fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
+    for (enable, vector) in [(EIMSK, 1), (PCICR, 5)] {
+        let mut mcu = build(&[(vector, count_in_r20)], |p| {
+            rising_on_pd2(p);
+            p.sei();
+            for _ in 0..40 {
+                p.nop();
+            }
+            p.input(21, EIFR_IO).input(22, PCIFR_IO);
+            p.ldi(16, if enable == EIMSK { 0x01 } else { 0x04 }).sts(enable, 16);
+            for _ in 0..10 {
+                p.nop();
+            }
+            p.halt();
+        });
+        let pd2 = driver(&mut mcu, "PD2");
+        mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(20));
+        assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+        assert_eq!((mcu.cpu.r[21], mcu.cpu.r[22]), (0x01, 0x04), "the flags before");
+        assert_eq!(mcu.cpu.r[20], 1, "vector {vector}");
+    }
+}
+
+/// Only a pin whose interrupt is enabled can change a request, so only
+/// those are watched: INTn with its bit in EIMSK, and a pin with its bit
+/// in PCMSKx once PCICR enables the group.
+#[test]
+fn only_the_pins_with_an_enabled_interrupt_are_watched() {
+    let mut nets = Nets::new();
+    let mut net = |name: &str| nets.add(name);
+    let (pd2, pd3, pb0, pb1) = (net("PD2"), net("PD3"), net("PB0"), net("PB1"));
+    let mut pcint = [[None; 8]; GROUPS];
+    (pcint[0][0], pcint[0][1]) = (Some(pb0), Some(pb1));
+    (pcint[2][2], pcint[2][3]) = (Some(pd2), Some(pd3));
+    let mut exint = Exint::new(Pins { int: [pd2, pd3], pcint });
+    let clock = Clock::new(16_000_000);
+    let mut effects = Vec::new();
+    let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+    let mut watched = |exint: &mut Exint, addr: u16, value: u8| {
+        exint.write(addr, value, &mut cx);
+        Peripheral::poll(exint, &mut cx);
+        cx.take_requests().1
+    };
+    assert_eq!(watched(&mut exint, PCMSK0, 0x02), [], "PCICR does not enable the group");
+    assert_eq!(watched(&mut exint, PCICR, 0x01), [pb1]);
+    assert_eq!(watched(&mut exint, EIMSK, 0x02), [pd3]);
+    assert_eq!(watched(&mut exint, PCMSK0, 0x03), [pb0], "the others are watched already");
 }
