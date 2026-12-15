@@ -124,14 +124,6 @@ impl DeviceCx<'_> {
     }
 }
 
-/// The part of a device that reacts to what happens around it.
-pub trait Pollable {
-    /// Something the device waits for may have happened: the time it asked
-    /// for has come, or a net it watches has changed. Being polled without
-    /// either is harmless.
-    fn poll(&mut self, cx: &mut DeviceCx);
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Running,
@@ -153,7 +145,12 @@ pub enum Activity {
 /// A device is `Send`, so that a chip, and the state it was in, can move
 /// to another thread: to run simulations side by side, or to start many
 /// from one snapshot.
-pub trait Device: Pollable + Any + Send {
+pub trait Device: Any + Send {
+    /// Something the device waits for may have happened: the time it asked
+    /// for has come, or a net it watches has changed. Being polled without
+    /// either is harmless.
+    fn poll(&mut self, cx: &mut DeviceCx);
+
     /// Where an active device (a CPU) is on the timeline. Passive devices
     /// only react to events and return `None`.
     fn local_time(&self) -> Option<Time> {
@@ -974,13 +971,11 @@ mod tests {
     /// A device made from a closure that is called on every poll.
     struct Probe<F>(F);
 
-    impl<F: FnMut(&mut DeviceCx) + Send + 'static> Pollable for Probe<F> {
+    impl<F: FnMut(&mut DeviceCx) + Send + 'static> Device for Probe<F> {
         fn poll(&mut self, cx: &mut DeviceCx) {
             (self.0)(cx);
         }
     }
-
-    impl<F: FnMut(&mut DeviceCx) + Send + 'static> Device for Probe<F> {}
 
     /// A log that devices and tasks write to: they are `Send`.
     type Log<T> = Arc<Mutex<Vec<T>>>;
@@ -1156,11 +1151,9 @@ mod tests {
         log: Log<(char, Time)>,
     }
 
-    impl Pollable for Sleeper {
-        fn poll(&mut self, _: &mut DeviceCx) {}
-    }
-
     impl Device for Sleeper {
+        fn poll(&mut self, _: &mut DeviceCx) {}
+
         fn local_time(&self) -> Option<Time> {
             Some(self.time)
         }
@@ -1212,11 +1205,9 @@ mod tests {
         log: Log<(char, Time, Level)>,
     }
 
-    impl Pollable for Accessor {
-        fn poll(&mut self, _: &mut DeviceCx) {}
-    }
-
     impl Device for Accessor {
+        fn poll(&mut self, _: &mut DeviceCx) {}
+
         fn local_time(&self) -> Option<Time> {
             Some(self.time)
         }

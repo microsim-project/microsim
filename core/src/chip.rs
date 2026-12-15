@@ -24,7 +24,7 @@ use microsim_loader::{LoadError, Segment};
 use crate::fault::Fault;
 use crate::peripheral::{AddressMap, BusCx, Peripherals, Size};
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Pollable, Sim, Stop, Time};
+use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
 
 /// One access by the core, or a debugger, to a peripheral's registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,7 +395,7 @@ impl<C: Core> Machine<C> {
     }
 }
 
-impl<C: Core> Pollable for Machine<C> {
+impl<C: Core> Device for Machine<C> {
     fn poll(&mut self, cx: &mut DeviceCx) {
         self.chip.poll(cx);
         // Polling a blocked core unblocks it, so what is due now needs no
@@ -404,9 +404,7 @@ impl<C: Core> Pollable for Machine<C> {
             cx.wake_at(time);
         }
     }
-}
 
-impl<C: Core> Device for Machine<C> {
     fn local_time(&self) -> Option<Time> {
         Some(self.chip.clock.time_of_edge(self.cpu.now()))
     }
