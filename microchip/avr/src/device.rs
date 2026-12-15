@@ -65,6 +65,8 @@ pub struct Device {
     pub boot_words: Vec<u32>,
     pub(crate) ports: Vec<PlannedPort>,
     pub(crate) models: Vec<Planned>,
+    /// The pin that carries the chip's RESET signal, if a pin does.
+    pub(crate) reset_pin: Option<Pin>,
 }
 
 /// A pin, by its port and bit.
@@ -673,6 +675,7 @@ impl<'a> Planner<'a> {
         if !self.models.iter().any(|planned| matches!(planned.model, Model::System { .. })) {
             return unsupported("there are no system registers: SMCR, MCUCR and CLKPR");
         }
+        let reset_pin = self.reset_pin()?;
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
@@ -686,6 +689,33 @@ impl<'a> Planner<'a> {
             boot_words: self.boot_words,
             ports: self.ports,
             models: self.models,
+            reset_pin,
         })
+    }
+
+    /// The port pin that carries the chip's own RESET signal, if a pin of
+    /// the part's package does.
+    fn reset_pin(&self) -> Result<Option<Pin>, Error> {
+        let carries = |pad: &&chipdesc::Pad| {
+            pad.functions.iter().any(|f| f.peripheral.is_none() && f.signal == "RESET")
+        };
+        let packaged = self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name));
+        let pads: Vec<_> = packaged.filter(carries).collect();
+        let pad = match pads[..] {
+            [] => return Ok(None),
+            [pad] => pad,
+            _ => return unsupported("several pins carry RESET"),
+        };
+        if !pad.checked {
+            return unsupported(format!("pad {} is not checked", pad.name));
+        }
+        let pin = pad.port.as_ref().and_then(|port| {
+            let letter = self.ports.iter().find(|p| p.name == port.peripheral)?.letter;
+            Some(Pin { port: letter, bit: u8::try_from(port.bit).ok()? })
+        });
+        match pin {
+            Some(pin) => Ok(Some(pin)),
+            None => unsupported(format!("RESET is on {}, not a port pin", pad.name)),
+        }
     }
 }

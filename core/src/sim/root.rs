@@ -736,6 +736,9 @@ impl Sim {
         for effect in effects.drain(..) {
             match effect {
                 Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
+                // The same finding again at once is one finding, as from a
+                // peripheral that starts over after a reset it set off.
+                Effect::Finding(finding) if self.findings.last() == Some(&finding) => {}
                 Effect::Finding(finding) => {
                     self.findings.push(finding);
                     if !self.allowed.contains(&finding.kind) {
@@ -1152,6 +1155,22 @@ mod tests {
         sim.allow(FindingKind::FloatingInput);
         assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
         assert_eq!(sim.findings(), [Finding::floating_input(net, Time::from_us(2), "a probe")]);
+    }
+
+    /// A finding reported twice in a row, as by a peripheral that starts
+    /// over and looks again, is recorded once.
+    #[test]
+    fn the_same_finding_twice_in_a_row_is_recorded_once() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("BUTTON");
+        let finding = Finding::floating_input(net, Time::ZERO, "a probe");
+        sim.add(Probe(move |cx: &mut DeviceCx| {
+            cx.report(finding);
+            cx.report(finding);
+        }));
+        sim.allow(FindingKind::FloatingInput);
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        assert_eq!(sim.findings(), [finding]);
     }
 
     #[test]

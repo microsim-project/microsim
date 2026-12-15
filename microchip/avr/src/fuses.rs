@@ -2,11 +2,13 @@
 //! starts. A fuse bit is programmed when it is 0.
 //!
 //! The fuses choose the system clock from the internal oscillators and what
-//! the board gives: a crystal on XTAL1 and XTAL2, or a clock on XTAL1. They
-//! also choose where the chip starts: BOOTRST and BOOTSZ. A fuse whose
-//! effect is not modelled is refused unless it is unprogrammed. Fuses that
-//! matter only to a programmer, or to a supply that is not modelled, are
-//! taken as they are: SPIEN, EESAVE and BODLEVEL.
+//! the board gives: a crystal on XTAL1 and XTAL2, or a clock on XTAL1, and
+//! with SUT how long the chip stays in reset after an external reset. They
+//! also choose where the chip starts, BOOTRST and BOOTSZ, and whether PC6
+//! is the RESET pin, RSTDISBL. A fuse whose effect is not modelled is
+//! refused unless it is unprogrammed. Fuses that matter only to a
+//! programmer, or to a supply that is not modelled, are taken as they are:
+//! SPIEN, EESAVE and BODLEVEL.
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
@@ -14,12 +16,12 @@
 //! file's have to be the same. Its signature has to be the chip's. Its lock
 //! bits are taken where they concern only a programmer.
 //
-// SUT, the start-up time, and RSTDISBL, which makes the RESET pin PC6 an I/O
-// pin, belong to the chip's reset, which is not modelled yet. Until it is, a
-// run starts where the start-up time-out ends, and PC6 is an I/O pin.
+// The start-up time after power-on is not modelled: a run starts where it
+// ends.
 
 use crate::device::Device;
 use crate::eeprom::ELF_ADDRESS;
+use microsim_core::sim::Time;
 use microsim_loader::LoadError;
 
 /// A fuse byte as a description gives it.
@@ -51,7 +53,7 @@ impl FuseField {
 }
 
 /// The fuses the models need, and their widths in bits.
-pub(crate) const NEEDED: [(&str, u8); 8] = [
+pub(crate) const NEEDED: [(&str, u8); 9] = [
     ("CKSEL", 4),
     ("SUT", 2),
     ("CKDIV8", 1),
@@ -60,6 +62,7 @@ pub(crate) const NEEDED: [(&str, u8); 8] = [
     ("WDTON", 1),
     ("BOOTRST", 1),
     ("BOOTSZ", 2),
+    ("RSTDISBL", 1),
 ];
 
 /// Where a fuse is: the index of its byte, and its field.
@@ -165,6 +168,68 @@ pub(crate) fn system_clock(
     // programmed, and to 0000 without.
     let clkps = if value(device, bytes, "CKDIV8") == 0 { 0b0011 } else { 0 };
     Ok(SystemClock { source_hz, clkps })
+}
+
+/// How long a chip stays in reset after an external reset, as SUT and CKSEL
+/// select it: a number of cycles of the clock source, CK, and then the
+/// time-out tTOUT, a number of cycles of the watchdog oscillator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StartUp {
+    /// Cycles of the clock source.
+    pub ck: u64,
+    /// The frequency of the clock source.
+    pub source_hz: u64,
+    /// Cycles of the watchdog oscillator: tTOUT.
+    pub time_out: u64,
+}
+
+impl StartUp {
+    /// The time it takes. The watchdog oscillator runs at its nominal
+    /// 128 kHz, so tTOUT is 4 ms or 64 ms, which DS40002061B table 9-14
+    /// gives. Table 9-2 gives 4.1 ms and 65 ms as typical at 5 V.
+    pub fn time(&self) -> Time {
+        let ps = |cycles: u64, hz: u64| (cycles * 1_000_000_000_000).div_ceil(hz);
+        Time::from_ps(ps(self.ck, self.source_hz) + ps(self.time_out, RC_128K_HZ))
+    }
+}
+
+/// tTOUT, DS40002061B table 9-2: none, 512 or 8K cycles of the watchdog
+/// oscillator.
+const NO_TIME_OUT: u64 = 0;
+const SHORT_TIME_OUT: u64 = 512;
+const LONG_TIME_OUT: u64 = 8 * 1024;
+
+/// The start-up time after an external reset that `bytes` select, for a
+/// clock source of `source_hz`, or why SUT does not select one.
+pub(crate) fn start_up(device: &Device, bytes: &[u8], source_hz: u64) -> Result<StartUp, String> {
+    let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
+    let reserved = || Err(format!("SUT = {sut:02b} is reserved for CKSEL = {cksel:04b}"));
+    let (ck, time_out) = match cksel {
+        // Tables 9-16, 9-12 and 9-14: the external clock and the internal
+        // oscillators.
+        0b0000 | 0b0010 | 0b0011 => match sut {
+            0b00 => (14, NO_TIME_OUT),
+            0b01 => (14, SHORT_TIME_OUT),
+            0b10 => (14, LONG_TIME_OUT),
+            _ => return reserved(),
+        },
+        // Table 9-9: the low-frequency crystal oscillator.
+        0b0100 | 0b0101 => match sut {
+            0b00 => (4, NO_TIME_OUT),
+            0b01 => (4, SHORT_TIME_OUT),
+            0b10 => (4, LONG_TIME_OUT),
+            _ => return reserved(),
+        },
+        // Tables 9-4 and 9-6, by CKSEL0 and SUT: the full swing and the low
+        // power crystal oscillators.
+        0b0110..=0b1111 => match (cksel & 1, sut) {
+            (0, 0b10) | (1, 0b01) => (14, NO_TIME_OUT),
+            (0, 0b00 | 0b11) | (1, 0b10) => (14, SHORT_TIME_OUT),
+            _ => (14, LONG_TIME_OUT),
+        },
+        _ => return Err(format!("CKSEL = {cksel:04b} is reserved")),
+    };
+    Ok(StartUp { ck, source_hz, time_out })
 }
 
 /// Refuse programmed fuses whose effect is not modelled.

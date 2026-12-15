@@ -8,7 +8,8 @@ use super::asm::Asm;
 use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::testing::{
-    build, build_for, crystal, elf_flash, label, load_elf, mcu_with, run_to_halt, step_to,
+    build, build_for, crystal, elf_flash, label, load_elf, load_elf_for, mcu_with, run_to_halt,
+    step_to,
 };
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
@@ -1259,10 +1260,14 @@ fn reading_a_floating_button_is_a_finding() {
     assert_eq!(mcu.sim.findings()[0].net, Some(pd2));
 }
 
+/// With RSTDISBL programmed, PC6 is an I/O pin (DS40002061B section 14.3.2).
 #[test]
-fn port_c_has_seven_pins() {
-    let mut mcu = load_elf(avr_asm!(
-        "
+fn port_c_has_seven_pins_with_rstdisbl_programmed() {
+    let config = crystal(16_000_000).program("RSTDISBL");
+    let mut mcu = load_elf_for(
+        config,
+        avr_asm!(
+            "
             ldi r16, 0xFF
             out DDRC, r16
             out PORTC, r16
@@ -1273,7 +1278,8 @@ fn port_c_has_seven_pins() {
         done:
             rjmp done
         "
-    ));
+        ),
+    );
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0x7F; 3]);
 }

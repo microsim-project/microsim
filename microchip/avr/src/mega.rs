@@ -3,7 +3,8 @@
 //!
 //! Modelled peripherals: the I/O ports, the external and pin change
 //! interrupts, the EEPROM, Timer/Counter0, USART0, the general purpose I/O registers,
-//! and the system registers for sleep, MCU control and the clock prescaler. An access to any other I/O register is
+//! the system registers for sleep, MCU control and the clock prescaler, and
+//! the RESET pin. An access to any other I/O register is
 //! a fault that names the register: a register without a model that acted
 //! as plain memory could make broken firmware look like it works.
 //!
@@ -24,13 +25,13 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::System;
 use super::{Bus, Cycles, Fault};
-use super::{timer0, usart};
+use super::{reset, timer0, usart};
 use microsim_core::chip::{
     self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, Step,
 };
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Sim;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{Drive, NetId};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
@@ -160,6 +161,12 @@ impl Config {
     /// they ask.
     pub(crate) fn system_clock(&self) -> Result<fuses::SystemClock, String> {
         fuses::system_clock(self.device, &self.fuses, self.board)
+    }
+
+    /// How long the chip stays in reset after an external reset, as the
+    /// fuses select for a clock source of `source_hz`.
+    pub(crate) fn start_up(&self, source_hz: u64) -> Result<fuses::StartUp, String> {
+        fuses::start_up(self.device, &self.fuses, source_hz)
     }
 
     /// The word address the CPU starts from after reset, as the fuses select.
@@ -668,12 +675,18 @@ impl Core for Cpu {
 
     /// A chip as its device describes it, clocked as its fuses select. Each
     /// port pin is on the board's net that the config gives for it, or else
-    /// on a net of its own, named like `PB5`.
+    /// on a net of its own, named like `PB5`. The pin that carries RESET is
+    /// the RESET pin unless RSTDISBL is programmed (DS40002061B section
+    /// 14.3.2): not the port's, which reads 0 in its bits.
     fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
-        let clock = config
-            .system_clock()
-            .map_err(|why| BuildError::Config { chip: config.device.name.clone(), why })?;
+        let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
+        let clock = config.system_clock().map_err(refused)?;
+        let start_up = config.start_up(clock.source_hz).map_err(refused)?;
         let reset_vector = config.reset_vector();
+        let reset_pin = config
+            .device
+            .reset_pin
+            .filter(|_| fuses::value(config.device, &config.fuses, "RSTDISBL") == 1);
         let Config { device, fuses, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
@@ -694,11 +707,14 @@ impl Core for Cpu {
                     if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
                 on_board.unwrap_or_else(|| nets.add(name))
             });
-            let port = Pins::new(nets, pin_nets, planned.pins);
-            for bit in (0..8).filter(|&bit| port.has_pin(bit)) {
-                names.insert(format!("P{}{bit}", planned.letter), port.net(bit));
+            for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
+                names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
             }
-            pins.insert(letter, port);
+            let reset = match reset_pin {
+                Some(pin) if pin.port == letter => 1 << pin.bit,
+                _ => 0,
+            };
+            pins.insert(letter, Pins::new(nets, pin_nets, planned.pins & !reset));
         }
         if let Some(name) = board.keys().next() {
             return Err(BuildError::NoSuchPin(NoSuchPin {
@@ -768,10 +784,20 @@ impl Core for Cpu {
             claim(&mut planned.addresses.iter().copied(), id);
         }
 
+        let pull_up = reset_pin.map(|pin| {
+            let net = pin_nets[&pin.port][usize::from(pin.bit)];
+            peripherals.push("RESET", reset::pin(net, start_up));
+            nets.add_driver(net)
+        });
+
         let chip = Chip::new(Io::new(peripherals, map), clock.hz());
         let config =
             cpu::Config { pc_mask: device.flash_words - 1, sp_reset: device.ram_end, reset_vector };
         let memory = Memory::new(device, fuses);
+        // Figure 11-1: the RESET pin's pull-up, which no reset changes.
+        if let Some(driver) = pull_up {
+            sim.drive(driver, Drive::PullUp);
+        }
         Ok(Machine::new(&device.name[..], Cpu::new(config), memory, chip, names))
     }
 

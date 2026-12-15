@@ -392,7 +392,8 @@ fn change_every_register(mcu: &mut Standalone, device: &Device) {
 
 /// DS40002061B section 11.1: "During reset, all I/O Registers are set to
 /// their initial values". So is the stack pointer, and every port pin is
-/// let go, as the ports' registers say.
+/// let go, as the ports' registers say. PC6 is the RESET pin, which its
+/// pull-up holds high (figure 11-1).
 #[test]
 fn every_modelled_register_reads_as_the_datasheet_resets_it_after_a_reset() {
     for (chip, device) in [
@@ -408,7 +409,8 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it_after_a_reset() {
         assert_eq!(mcu.reset(Reset::External), Ok(()));
         let pins: Vec<_> = mcu.pins().map(|(name, net)| (name.to_owned(), net)).collect();
         for (name, net) in pins {
-            assert_eq!(mcu.nets().level(net), Level::Floating, "{} {name}", device.name);
+            let level = if name == "PC6" { Level::High } else { Level::Floating };
+            assert_eq!(mcu.nets().level(net), level, "{} {name}", device.name);
         }
     }
 }

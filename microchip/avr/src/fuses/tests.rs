@@ -237,6 +237,102 @@ fn a_device_needs_the_fuses_the_models_read() {
     assert_eq!(error.to_string(), "cannot build the chip: fuse EXTENDED is not checked");
 }
 
+/// The start-up time after an external reset that the fuses of `config`
+/// select: cycles of the clock source, and of the watchdog oscillator.
+fn start_up(config: Config) -> Result<(u64, u64), String> {
+    let source_hz = config.system_clock()?.source_hz;
+    config.start_up(source_hz).map(|start_up| (start_up.ck, start_up.time_out))
+}
+
+/// The start-up times that SUT selects, from 00 to 11, for a clock source
+/// whose fuses `config` sets.
+fn start_ups(config: impl Fn() -> Config) -> Vec<Result<(u64, u64), String>> {
+    (0..4).map(|sut| start_up(config().fuse("SUT", sut))).collect()
+}
+
+/// tTOUT, DS40002061B table 9-2, in cycles of the watchdog oscillator.
+const T_4MS: u64 = 512;
+const T_64MS: u64 = 8_192;
+
+fn reserved(cksel: &str) -> Result<(u64, u64), String> {
+    Err(format!("SUT = 11 is reserved for CKSEL = {cksel}"))
+}
+
+/// DS40002061B table 9-12: the internal RC oscillator starts in 14 CK after
+/// reset, with SUT adding 4.1 ms or 65 ms. SUT = 11 is reserved.
+#[test]
+fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator() {
+    let expected = [Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS)), reserved("0010")];
+    assert_eq!(start_ups(shipped), expected);
+}
+
+/// DS40002061B table 9-14: the 128 kHz oscillator starts in 14 CK, with SUT
+/// adding 4 ms or 64 ms. SUT = 11 is reserved.
+#[test]
+fn sut_selects_the_start_up_time_of_the_128_khz_oscillator() {
+    let expected = [Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS)), reserved("0011")];
+    assert_eq!(start_ups(|| shipped().fuse("CKSEL", 0b0011)), expected);
+}
+
+/// DS40002061B table 9-16: an external clock starts in 14 CK, with SUT
+/// adding 4.1 ms or 65 ms. SUT = 11 is reserved.
+#[test]
+fn sut_selects_the_start_up_time_of_an_external_clock() {
+    let config = || shipped().external_clock(8_000_000).fuse("CKSEL", 0b0000);
+    let expected = [Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS)), reserved("0000")];
+    assert_eq!(start_ups(config), expected);
+}
+
+/// DS40002061B table 9-9: the low-frequency crystal oscillator starts in
+/// 4 CK, with SUT adding 4.1 ms or 65 ms. SUT = 11 is reserved.
+#[test]
+fn sut_selects_the_start_up_time_of_the_low_frequency_crystal_oscillator() {
+    for cksel in [0b0100, 0b0101] {
+        let config = || shipped().crystal(WATCH_CRYSTAL_HZ).fuse("CKSEL", cksel);
+        let expected =
+            [Ok((4, 0)), Ok((4, T_4MS)), Ok((4, T_64MS)), reserved(&format!("{cksel:04b}"))];
+        assert_eq!(start_ups(config), expected, "CKSEL = {cksel:04b}");
+    }
+}
+
+/// DS40002061B tables 9-4 and 9-6: the crystal oscillators start in 14 CK,
+/// and CKSEL0 with SUT selects what is added: 4.1 ms, 65 ms, nothing, 4.1 ms
+/// with CKSEL0 = 0, and 65 ms, nothing, 4.1 ms, 65 ms with CKSEL0 = 1.
+#[test]
+fn cksel0_and_sut_select_the_start_up_time_of_the_crystal_oscillators() {
+    // The full swing crystal oscillator, table 9-6, and the low power one
+    // for 8 to 16 MHz, table 9-4.
+    for (cksel0, cksel1) in [(0b0110, 0b0111), (0b1110, 0b1111)] {
+        let config = |cksel| move || shipped().crystal(16_000_000).fuse("CKSEL", cksel);
+        let with_0 = [Ok((14, T_4MS)), Ok((14, T_64MS)), Ok((14, 0)), Ok((14, T_4MS))];
+        let with_1 = [Ok((14, T_64MS)), Ok((14, 0)), Ok((14, T_4MS)), Ok((14, T_64MS))];
+        assert_eq!(start_ups(config(cksel0)), with_0, "CKSEL = {cksel0:04b}");
+        assert_eq!(start_ups(config(cksel1)), with_1, "CKSEL = {cksel1:04b}");
+    }
+}
+
+/// The watchdog oscillator runs at its nominal 128 kHz, so tTOUT is 4 ms or
+/// 64 ms, as DS40002061B table 9-14 gives them. Table 9-2 gives 4.1 ms and
+/// 65 ms as typical at 5 V.
+#[test]
+fn the_start_up_time_counts_the_clock_source_and_the_watchdog_oscillator() {
+    let start_up = |ck, time_out| StartUp { ck, source_hz: 8_000_000, time_out }.time();
+    assert_eq!(start_up(14, 0), Time::from_ns(1_750));
+    assert_eq!(start_up(14, T_4MS), Time::from_ns(4_001_750));
+    assert_eq!(start_up(14, T_64MS), Time::from_ns(64_001_750));
+}
+
+#[test]
+fn a_chip_with_a_reserved_start_up_time_is_not_built() {
+    let Err(error) = Standalone::new(shipped().fuse("SUT", 0b11)) else {
+        panic!("the chip was built");
+    };
+    assert_eq!(
+        error.to_string(),
+        "cannot build the ATmega328P: SUT = 11 is reserved for CKSEL = 0010"
+    );
+}
+
 /// The word address a chip starts from.
 fn start(config: Config) -> u32 {
     Standalone::new(config).unwrap().cpu.pc

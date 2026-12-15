@@ -24,6 +24,7 @@ pub mod gpio;
 pub mod gpior;
 pub mod layout;
 pub mod mega;
+pub mod reset;
 pub mod system;
 pub mod timer0;
 pub mod usart;
