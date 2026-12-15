@@ -14,7 +14,7 @@ use microsim_avr::atmega168p;
 use microsim_avr::mega::{Config, Mega, Standalone};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId};
-use microsim_loader::{EM_AVR, Segment, parse_elf, parse_elf_symbols};
+use microsim_loader::{EM_AVR, Segment, elf_symbol, parse_elf};
 use microsim_mchp::{Model, Space};
 
 /// The I/O registers that Microsim models, by data-space address. Not
@@ -533,12 +533,9 @@ fn timer0_restarted_at_the_compare_value() {
 
 /// The word address of the label `name` in the program of an ELF file.
 fn label(elf: &[u8], name: &str) -> u32 {
-    let symbols = parse_elf_symbols(elf, EM_AVR).unwrap();
-    let symbol = symbols.iter().find(|symbol| symbol.name == name);
-    let symbol = symbol.unwrap_or_else(|| panic!("the program has no label `{name}`"));
     // Symbols in flash have byte addresses, and the program counter counts
     // words.
-    symbol.value / 2
+    elf_symbol(elf, EM_AVR, name).unwrap() / 2
 }
 
 /// Runs both sides apart, without comparing them, until each reaches the

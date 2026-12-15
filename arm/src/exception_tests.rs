@@ -7,7 +7,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::Fault;
-use microsim_loader::{EM_ARM, parse_elf, parse_elf_symbols};
+use microsim_loader::{EM_ARM, elf_symbol, parse_elf};
 
 use crate::bare::{Machine, RAM_BASE, RAM_SIZE};
 use crate::scs::exception::*;
@@ -40,11 +40,7 @@ fn machine(elf: &[u8]) -> Machine {
 /// The address of the label `name`. A `.thumb_func` label has bit 0 set
 /// in the symbol table, as in a vector, and this clears it.
 pub(crate) fn label(elf: &[u8], name: &str) -> u32 {
-    let symbols = parse_elf_symbols(elf, EM_ARM).unwrap();
-    let mut found = symbols.iter().filter(|symbol| symbol.name == name);
-    let symbol = found.next().unwrap_or_else(|| panic!("the program has no label `{name}`"));
-    assert!(found.next().is_none(), "the program has more than one `{name}`");
-    symbol.value & !1
+    elf_symbol(elf, EM_ARM, name).unwrap() & !1
 }
 
 fn step(m: &mut Machine) -> u32 {

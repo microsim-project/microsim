@@ -26,6 +26,8 @@ pub enum LoadError {
     /// The image is not for the chip as it is built, or asks for something the chip's model
     /// does not do. The message says why.
     Refused(String),
+    /// The ELF file has no symbol of this name, or more than one.
+    Symbol { name: String, reason: &'static str },
 }
 
 impl fmt::Display for LoadError {
@@ -37,6 +39,7 @@ impl fmt::Display for LoadError {
                 write!(f, "segment of {len} bytes at {addr:#x} does not fit in memory")
             }
             LoadError::Refused(why) => write!(f, "{why}"),
+            LoadError::Symbol { name, reason } => write!(f, "ELF symbol `{name}`: {reason}"),
         }
     }
 }
@@ -187,6 +190,22 @@ pub fn parse_elf_symbols(bytes: &[u8], machine: u16) -> Result<Vec<Symbol>, Load
         }
     }
     Ok(symbols)
+}
+
+/// The value of the symbol `name` in a 32-bit little-endian ELF file, such
+/// as the address of a label in a test's program. `machine` is the
+/// expected `e_machine` value, as for [`parse_elf`].
+///
+/// A name that is not defined, or defined more than once, is an error.
+pub fn elf_symbol(bytes: &[u8], machine: u16, name: &str) -> Result<u32, LoadError> {
+    let symbols = parse_elf_symbols(bytes, machine)?;
+    let mut found = symbols.iter().filter(|symbol| symbol.name == name);
+    let error = |reason| LoadError::Symbol { name: name.into(), reason };
+    let symbol = found.next().ok_or(error("not defined"))?;
+    match found.next() {
+        Some(_) => Err(error("defined more than once")),
+        None => Ok(symbol.value),
+    }
 }
 
 /// The bytes of a 32-bit little-endian ELF file whose header was checked.
@@ -350,10 +369,6 @@ mod tests {
         assert!(parse_elf(b"hello", EM_AVR).is_err());
     }
 
-    fn value(symbols: &[Symbol], name: &str) -> Option<u32> {
-        symbols.iter().find(|symbol| symbol.name == name).map(|symbol| symbol.value)
-    }
-
     /// Labels are symbols whose value is their address, Book I figure 1-15.
     #[test]
     fn elf_symbols_give_each_label_its_address() {
@@ -367,11 +382,30 @@ mod tests {
             end:
             "
         );
+        assert_eq!(elf_symbol(elf, EM_AVR, "start"), Ok(0));
+        assert_eq!(elf_symbol(elf, EM_AVR, "middle"), Ok(2));
+        assert_eq!(elf_symbol(elf, EM_AVR, "end"), Ok(6));
         let symbols = parse_elf_symbols(elf, EM_AVR).unwrap();
-        assert_eq!(value(&symbols, "start"), Some(0));
-        assert_eq!(value(&symbols, "middle"), Some(2));
-        assert_eq!(value(&symbols, "end"), Some(6));
         assert!(symbols.iter().all(|symbol| !symbol.name.is_empty()));
+    }
+
+    /// A file symbol, STT_FILE in Book I figure 1-17, has the name of its
+    /// file, which a label can have too.
+    #[test]
+    fn a_symbol_is_found_only_if_it_is_defined_once() {
+        let elf = microsim_asm::avr_asm!(
+            "
+                .file \"twice\"
+            start:
+                nop
+            twice:
+            "
+        );
+        let error = elf_symbol(elf, EM_AVR, "middle").unwrap_err();
+        assert_eq!(error.to_string(), "ELF symbol `middle`: not defined");
+        let error = elf_symbol(elf, EM_AVR, "twice").unwrap_err();
+        assert_eq!(error.to_string(), "ELF symbol `twice`: defined more than once");
+        assert!(elf_symbol(elf, EM_ARM, "start").is_err(), "the wrong architecture");
     }
 
     /// Book I figure 1-3: without a section header table, `e_shoff` is

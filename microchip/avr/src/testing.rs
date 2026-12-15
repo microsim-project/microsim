@@ -1,7 +1,7 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
-use microsim_loader::{EM_AVR, parse_elf, parse_elf_symbols};
+use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
 use crate::asm::Asm;
 use crate::atmega328p;
@@ -75,14 +75,11 @@ pub fn elf_flash(elf: &[u8]) -> Vec<u8> {
 pub fn label(elf: &[u8], name: &str) -> u16 {
     // Where avr-gcc links data memory. Flash is below it.
     const DATA_IN_ELF: u32 = 0x80_0000;
-    let symbols = parse_elf_symbols(elf, EM_AVR).unwrap();
-    let mut found = symbols.iter().filter(|symbol| symbol.name == name);
-    let symbol = found.next().unwrap_or_else(|| panic!("the program has no label `{name}`"));
-    assert!(found.next().is_none(), "the program has more than one `{name}`");
+    let address = elf_symbol(elf, EM_AVR, name).unwrap();
     // Symbols in flash have byte addresses, and the program counter counts
     // words.
-    assert!(symbol.value < DATA_IN_ELF && symbol.value % 2 == 0, "`{name}` is not in flash");
-    (symbol.value / 2) as u16
+    assert!(address < DATA_IN_ELF && address.is_multiple_of(2), "`{name}` is not in flash");
+    (address / 2) as u16
 }
 
 /// Run to the halt instruction and return the cycles used, including the
