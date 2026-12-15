@@ -1,10 +1,12 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From SIO. Nothing is checked.
+# From SIO. CPUID is checked against the RP2040 datasheet, build 4c5ccacb2c2f:
+# table 18 has it at offset 0x000, read-only, with a reset value of "undef".
+# The model supplies the value.
 
 interrupts = ["IRQ_PROC0", "IRQ_PROC1"]
 
 [register]
-CPUID = { offset = 0x00, reset = 0x0000_0000 }
+CPUID = { offset = 0x00, reset = "0xXXXX_XXXX", checked = true }
 GPIO_IN = { offset = 0x04, reset = 0x0000_0000 }
 GPIO_HI_IN = { offset = 0x08, reset = 0x0000_0000 }
 GPIO_OUT = { offset = 0x10, reset = 0x0000_0000 }

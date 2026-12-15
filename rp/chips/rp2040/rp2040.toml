@@ -218,8 +218,11 @@ base = 0x5030_0000
 size = 0x1000
 interrupts = { IRQ_0 = 9, IRQ_1 = 10 }
 
+# Section 2.2.2 gives SIO_BASE, section 2.1.2 4 kB to "each peripheral
+# register block", and table 81 SIO_IRQ_PROC0 and SIO_IRQ_PROC1.
 [peripheral.SIO]
 kind = "sio"
 base = 0xD000_0000
-size = 0x200
+size = 0x1000
 interrupts = { IRQ_PROC0 = 15, IRQ_PROC1 = 16 }
+checked = true

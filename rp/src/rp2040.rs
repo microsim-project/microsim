@@ -14,10 +14,14 @@
 //!
 //! # What is modelled
 //!
-//! The core and the memories. Every peripheral is on the bus without a
-//! model: touching one stops the run with a fault that names the
-//! register, at its plain address or at one of the aliases for atomic
-//! access of the datasheet's section 2.1.2.
+//! The core, the memories, and of the peripherals the SIO's CPUID. The
+//! other registers are on the bus without a model: touching one stops the
+//! run with a fault that names the register, at its plain address or at
+//! one of the aliases for atomic access of the datasheet's section 2.1.2.
+//!
+//! A register "ignores the width" of an access (section 2.1.4): a narrow
+//! read picks its bytes out of the whole register, and a narrow write
+//! writes all of it.
 //!
 //! SysTick has no reference clock here, so it counts the core clock
 //! whatever its CLKSOURCE says. On the chip the reference is a 1 µs tick
@@ -25,11 +29,13 @@
 
 use microsim_arm::Config;
 use microsim_arm::mcu::{Builder, Describe, Mcu, Standalone};
-use microsim_chipdesc::{Chip, Core, Error, Peripheral as Described};
-use microsim_core::Fault;
+use microsim_chipdesc::{Chip, Core, Error};
 use microsim_core::chip::BuildError;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::{Id, Sim};
+
+use crate::BLOCK;
+use crate::bus::{Bus, Names, Unmodelled, check};
+use crate::sio::{self, Sio};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");
@@ -73,10 +79,6 @@ const CHIP: &str = include_str!("../chips/rp2040/rp2040.toml");
 pub fn description() -> Result<Chip, Error> {
     microsim_chipdesc::load(FAMILY, KINDS, CHIP)
 }
-
-/// The address space each peripheral's registers have (section 2.1.2):
-/// "Each peripheral register block is allocated 4 kB of address space".
-const BLOCK: u32 = 0x1000;
 
 /// Whether a kind of peripheral has the aliases for atomic access
 /// (section 2.1.2): its block again at 0x1000, 0x2000 and 0x3000, where a
@@ -152,61 +154,28 @@ impl Describe for Rp2040 {
             };
             let blocks = if has_atomic_aliases(&peripheral.kind) { 4 } else { 1 };
             let last = base + blocks * BLOCK - 1;
-            builder.peripheral(&peripheral.name, base, last, Unmodelled::new(peripheral, base));
+            let (name, names) = (&peripheral.name, Names::new(peripheral, base));
+            match peripheral.kind.as_str() {
+                "sio" => {
+                    check(peripheral, base, sio::REGISTERS)?;
+                    builder.peripheral(name, base, last, Bus(Sio::new(base, names)));
+                }
+                _ => {
+                    builder.peripheral(name, base, last, Unmodelled(names));
+                }
+            }
         }
         Ok(builder)
     }
 }
 
-/// A peripheral without a model: touching it stops the run, naming the
-/// register.
-struct Unmodelled {
-    name: String,
-    base: u32,
-    /// The offset, size in bytes and name of each register.
-    registers: Vec<(u32, u32, String)>,
-}
-
-impl Unmodelled {
-    fn new(peripheral: &Described, base: u32) -> Self {
-        let registers = peripheral
-            .registers
-            .iter()
-            .map(|register| (register.address - base, register.size / 8, register.name.clone()))
-            .collect();
-        Unmodelled { name: peripheral.name.clone(), base, registers }
-    }
-
-    /// The fault for an access at `address`. At an alias for atomic access
-    /// it names the register the alias is of.
-    fn fault(&self, address: u32) -> Fault {
-        let offset = address - self.base;
-        let register = self
-            .registers
-            .iter()
-            .find(|(start, size, _)| (*start..start + size).contains(&(offset % BLOCK)))
-            .map(|(_, _, name)| name.clone());
-        Fault::NoModel { peripheral: self.name.clone(), register, offset }
-    }
-}
-
-impl MemoryMapped for Unmodelled {
-    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        Err(self.fault(address))
-    }
-
-    fn write(&mut self, address: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        Err(self.fault(address))
-    }
-}
-
-impl Peripheral for Unmodelled {
-    fn poll(&mut self, _: &mut BusCx) {}
-}
-
 #[cfg(test)]
 mod tests {
+    use microsim_core::Fault;
+    use microsim_core::peripheral::Size;
+
     use super::*;
+    use crate::tests::rom;
 
     /// The interrupts of a peripheral, by number.
     fn interrupts(chip: &Chip, name: &str) -> Vec<u32> {
@@ -322,15 +291,6 @@ mod tests {
         assert_eq!(connected, 26);
     }
 
-    /// A boot ROM image with a vector table and nothing else: the stack at
-    /// the top of the SRAM and the reset vector at 0x100.
-    fn rom() -> Vec<u8> {
-        let mut rom = vec![0; 0x4000];
-        rom[..4].copy_from_slice(&0x2004_2000u32.to_le_bytes());
-        rom[4..8].copy_from_slice(&0x0000_0101u32.to_le_bytes());
-        rom
-    }
-
     fn no_model(peripheral: &str, register: Option<&str>, offset: u32) -> Fault {
         let register = register.map(str::to_owned);
         Fault::NoModel { peripheral: peripheral.to_owned(), register, offset }
@@ -382,7 +342,7 @@ mod tests {
     #[test]
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
         let mut chip = standalone(&rom()).unwrap();
-        assert_eq!(chip.read(0xD000_0000, Size::Word), Err(no_model("SIO", Some("CPUID"), 0)));
+        assert_eq!(chip.read(0xD000_0004, Size::Word), Err(no_model("SIO", Some("GPIO_IN"), 4)));
         assert_eq!(
             chip.write(0x4000_C008, Size::Word, 0),
             Err(no_model("RESETS", Some("RESET_DONE"), 8))
@@ -425,11 +385,18 @@ mod tests {
         );
     }
 
-    /// The registers are a draft from the SVD. No model may use one until
-    /// it is checked against the datasheet.
+    /// The registers are a draft from the SVD. A model may use one only
+    /// once it is checked against the datasheet, so what is checked is what
+    /// has a model.
     #[test]
-    fn no_peripheral_is_checked_yet() {
+    fn only_what_has_a_model_is_checked() {
         let chip = description().unwrap();
-        assert!(chip.peripherals.iter().all(|peripheral| !peripheral.checked));
+        let mut checked = Vec::new();
+        for peripheral in chip.peripherals.iter().filter(|peripheral| peripheral.checked) {
+            let registers = peripheral.registers.iter().filter(|register| register.checked);
+            checked
+                .extend(registers.map(|register| format!("{}.{}", peripheral.name, register.name)));
+        }
+        assert_eq!(checked, ["SIO.CPUID"]);
     }
 }

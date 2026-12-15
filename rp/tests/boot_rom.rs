@@ -18,12 +18,15 @@ fn boot_rom() -> Vec<u8> {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the boot sequence
 /// begins by checking which processor it runs on, from the SIO's CPUID.
+/// On core 0 the ROM then makes sure that every clock is enabled, by
+/// writing all ones to the wake enable registers of CLOCKS.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
-fn the_boot_rom_runs_until_it_asks_which_processor_it_is_on() {
+fn the_boot_rom_runs_until_it_enables_every_clock() {
     let mut chip = rp2040::standalone(&boot_rom()).unwrap();
+    let register = Some("WAKE_EN0".into());
     assert_eq!(
         chip.run(1_000_000),
-        Err(Fault::NoModel { peripheral: "SIO".into(), register: Some("CPUID".into()), offset: 0 })
+        Err(Fault::NoModel { peripheral: "CLOCKS".into(), register, offset: 0xA0 })
     );
 }
