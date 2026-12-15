@@ -179,8 +179,9 @@ PA2 = { af = { 0 = ["SPI1.MOSI", "SPI1.I2S_SD"], 1 = "USART2.TX" }, checked = tr
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
 
 # The packages: which pads each pin carries. Pins that carry no pad, such as
-# supplies, are left out.
+# supplies, are left out. A pin with several pads has them bonded together, as
+# pin 1 of the STM32C091's TSSOP20 has PB7 and PB8.
 [package.TSSOP20]
-pins = { 2 = "PC14", 3 = "PC15", 4 = ["PB7", "PB8"] }
+pins = { 1 = ["PB7", "PB8"], 2 = "PC14", 3 = "PC15" }
 checked = true
 ```

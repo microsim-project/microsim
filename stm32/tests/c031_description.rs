@@ -176,13 +176,6 @@ fn what_is_unchecked_is_known() {
             "register USART1.PRESC",
             "register USART2.ISR",
             "register USART2.PRESC",
-            // DS13867 table 12 gives the pins. Not written yet.
-            "package LQFP32",
-            "package LQFP48",
-            "package TSSOP20",
-            "package UFQFPN28",
-            "package UFQFPN32",
-            "package UFQFPN48",
         ]
     );
 }
@@ -262,4 +255,67 @@ fn pads_carry_functions_by_alternate_function_number() {
     assert_eq!(af15.len(), 1);
     assert_eq!(af15[0].peripheral, None);
     assert_eq!(af15[0].signal, "EVENTOUT");
+}
+
+/// The pads on a package's pins.
+fn pads_of(chip: &Chip, package: &str) -> Vec<String> {
+    let package = chip.packages.iter().find(|candidate| candidate.name == package).unwrap();
+    package.pins.iter().flat_map(|(_, pads)| pads.clone()).collect()
+}
+
+/// DS13867 rev 4 table 12: the 48-pin packages carry every pad, and every
+/// pin of the smaller ones carries a pad of the chip's.
+#[test]
+fn the_48_pin_packages_carry_every_pad() {
+    let chip = description();
+    let mut pads: Vec<_> = chip.pads.iter().map(|pad| pad.name.clone()).collect();
+    pads.sort();
+    for package in ["LQFP48", "UFQFPN48"] {
+        let mut carried = pads_of(&chip, package);
+        carried.sort();
+        assert_eq!(carried, pads, "{package}");
+    }
+    for package in &chip.packages {
+        for (pin, carried) in &package.pins {
+            assert_eq!(carried.len(), 1, "{} pin {pin}", package.name);
+            assert!(pads.contains(&carried[0]), "{} pin {pin}", package.name);
+        }
+    }
+}
+
+/// DS13867 rev 4 table 12: how many pads each package carries, besides two
+/// supply pins, or three with VREF+ on the 48-pin packages.
+#[test]
+fn each_package_carries_its_pins_less_its_supplies() {
+    let chip = description();
+    let counts: Vec<_> =
+        chip.packages.iter().map(|package| (package.name.as_str(), package.pins.len())).collect();
+    assert_eq!(
+        counts,
+        [
+            ("LQFP32", 30),
+            ("LQFP48", 45),
+            ("TSSOP20", 18),
+            ("UFQFPN28", 26),
+            ("UFQFPN32", 30),
+            ("UFQFPN48", 45)
+        ]
+    );
+}
+
+/// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1, PA11 by default on
+/// pin 16 and PB6 on pin 20, and the 32-pin packages PB9 on pin 1.
+#[test]
+fn pins_carry_the_pads_table_12_gives_them() {
+    let chip = description();
+    let pin = |package: &str, number: u32| {
+        let package = chip.packages.iter().find(|candidate| candidate.name == package).unwrap();
+        let (_, pads) = package.pins.iter().find(|(pin, _)| *pin == number).unwrap();
+        pads.join(",")
+    };
+    assert_eq!(pin("TSSOP20", 1), "PB7");
+    assert_eq!(pin("TSSOP20", 16), "PA11");
+    assert_eq!(pin("TSSOP20", 20), "PB6");
+    assert_eq!(pin("LQFP32", 1), "PB9");
+    assert_eq!(pin("UFQFPN32", 1), "PB9");
 }
