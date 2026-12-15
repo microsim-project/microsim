@@ -123,10 +123,12 @@ base = 0x4002_0000
 size = 0x1000
 checked = true
 
+# Section 2.2.2 gives XOSC_BASE, and section 2.1.2 the 4 kB.
 [peripheral.XOSC]
 kind = "xosc"
 base = 0x4002_4000
 size = 0x1000
+checked = true
 
 [peripheral.PLL_SYS]
 kind = "pll"

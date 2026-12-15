@@ -20,6 +20,7 @@ mod tbman;
 mod watchdog;
 mod xip;
 mod xip_ctrl;
+mod xosc;
 
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
@@ -39,6 +40,8 @@ struct Shared {
     qspi: [pad::Pad; 6],
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
+    /// The frequency of the board's crystal, in hertz, if it has one.
+    crystal_hz: Option<u64>,
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -50,8 +53,15 @@ struct Shared {
 impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets`, pulling
     /// as after reset. `xip` are the nets of the SSI's outputs for them.
-    /// The ring oscillator runs at `rosc_hz` after reset.
-    fn new(sim: &mut Sim, nets: [NetId; 6], xip: [NetId; 6], rosc_hz: u64) -> Shared {
+    /// The ring oscillator runs at `rosc_hz` after reset, and the board's
+    /// crystal, if it has one, at `crystal_hz`.
+    fn new(
+        sim: &mut Sim,
+        nets: [NetId; 6],
+        xip: [NetId; 6],
+        rosc_hz: u64,
+        crystal_hz: Option<u64>,
+    ) -> Shared {
         let mut pads = (0..6).map(|pin| {
             let (net, xip, control) = (nets[pin], xip[pin], pad::QSPI_RESET[pin]);
             let driver = sim.add_driver(net);
@@ -65,6 +75,7 @@ impl Shared {
             held: resets::ALL,
             qspi: std::array::from_fn(|_| pads.next().expect("six")),
             clocks: clocks::Tree::new(rosc_hz),
+            crystal_hz,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),
@@ -145,7 +156,7 @@ mod tests {
     }
 
     /// [`rom`] with `program` at the reset vector.
-    fn rom_with(program: &[u8]) -> Vec<u8> {
+    pub(crate) fn rom_with(program: &[u8]) -> Vec<u8> {
         let mut rom = rom();
         rom[0x100..0x100 + program.len()].copy_from_slice(program);
         rom

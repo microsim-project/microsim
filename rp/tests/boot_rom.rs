@@ -64,7 +64,8 @@ fn code(elf: &[u8]) -> Vec<u8> {
 }
 
 /// An RP2040 with the real boot ROM on a board with a W25Q16JV that holds
-/// `image`, wired as on a Raspberry Pi Pico.
+/// `image`, wired as on a Raspberry Pi Pico, with its crystal of 12 MHz
+/// (RP2040 datasheet section 2.16.1.1).
 ///
 /// The flash's four data pins float while nothing drives them: the pads
 /// of SD0 to SD3 have no pulls out of reset. The ROM reads them then all
@@ -80,7 +81,7 @@ fn pico(image: &[u8]) -> Standalone {
     for net in [di, r#do, wp, hold] {
         sim.allow_on(FindingKind::FloatingInput, net);
     }
-    let mut config = Config::new(&boot_rom());
+    let mut config = Config::new(&boot_rom()).crystal(12_000_000);
     for (name, net) in rp2040::PINS.into_iter().zip(nets) {
         config = config.pin(name, net);
     }

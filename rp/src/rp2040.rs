@@ -19,6 +19,7 @@
 //! the reset controller, the pad controls, the watchdog's scratch
 //! registers, the testbench manager's platform, the power-on state
 //! machine's reset of the SIO, the ring oscillator's range and divider,
+//! the start of the crystal oscillator,
 //! the generators of the reference and the system clock on the ring
 //! oscillator, and the clocks' wake enables and
 //! the NMI masks, both only as they are after reset. The pins
@@ -69,6 +70,7 @@ use crate::tbman::{self, Tbman};
 use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
+use crate::xosc::{self, Xosc};
 use crate::{BLOCK, Shared};
 
 /// The family file.
@@ -141,18 +143,28 @@ pub fn standalone(config: Config) -> Result<Standalone, BuildError> {
     Ok(chip)
 }
 
-/// What an RP2040 is built from: the image of its boot ROM, and the nets
-/// of the board that its pins are on.
+/// What an RP2040 is built from: the image of its boot ROM, the nets of
+/// the board that its pins are on, and the board's crystal.
 pub struct Config {
     rom: Vec<u8>,
     pins: BTreeMap<String, NetId>,
+    crystal_hz: Option<u64>,
 }
 
 impl Config {
-    /// An RP2040 with `rom` as its boot ROM, and each pin on a net of its
-    /// own.
+    /// An RP2040 with `rom` as its boot ROM, each pin on a net of its own,
+    /// and no crystal.
     pub fn new(rom: &[u8]) -> Config {
-        Config { rom: rom.to_vec(), pins: BTreeMap::new() }
+        Config { rom: rom.to_vec(), pins: BTreeMap::new(), crystal_hz: None }
+    }
+
+    /// Put a crystal of `hz` hertz between XIN and XOUT, for the crystal
+    /// oscillator. A Raspberry Pi Pico has one of 12 MHz. Building the
+    /// chip fails if it is not one of the "1 MHz to 15 MHz crystals" that
+    /// the chip supports (datasheet section 2.16.1).
+    pub fn crystal(mut self, hz: u64) -> Self {
+        self.crystal_hz = Some(hz);
+        self
     }
 
     /// Put the pin called `name`, one of [`PINS`], on a net of the board,
@@ -236,6 +248,7 @@ fn model(kind: &str) -> Option<Model> {
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
+        "xosc" => model(xosc::REGISTERS, add::<Xosc>),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
@@ -268,6 +281,9 @@ impl Describe for Config {
                 "the boot ROM's image has {} bytes, and the ROM {rom_size}",
                 self.rom.len()
             ));
+        }
+        if self.crystal_hz.is_some_and(|hz| !(1_000_000..=15_000_000).contains(&hz)) {
+            return error("its crystal is not one of 1 MHz to 15 MHz");
         }
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
@@ -310,7 +326,7 @@ impl Describe for Config {
             let pins = PINS.map(String::from).to_vec();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        builder.shared(Shared::new(sim, nets, xip, core.reset_hz));
+        builder.shared(Shared::new(sim, nets, xip, core.reset_hz, self.crystal_hz));
         Ok(builder)
     }
 }

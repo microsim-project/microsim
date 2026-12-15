@@ -1,0 +1,314 @@
+//! The crystal oscillator: RP2040 datasheet section 2.16.
+//!
+//! The crystal is a part of the board, which says what its frequency is
+//! with [`Config::crystal`](crate::rp2040::Config::crystal). "The XOSC is
+//! disabled on chip startup" (section 2.16.2). Once the firmware enables
+//! it, STABLE of STATUS is set after the delay of STARTUP, counted in
+//! periods of the crystal. A real crystal takes its own time to start,
+//! "of the order of a few milliseconds", and the delay has to cover that.
+//! The model does not check that it does.
+//!
+//! The reset values of CTRL and STARTUP are not defined, so reading one
+//! before the firmware has written it is a fault, as is enabling the
+//! oscillator before STARTUP is written.
+//!
+//! Not modelled, and faults: enabling the oscillator on a board without a
+//! crystal, a clock driven into XIN, invalid values, which set BADWRITE,
+//! the dormant mode and the counter.
+
+use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::Time;
+
+use crate::Shared;
+use crate::bus::{Block, Modelled, Refused};
+
+const CTRL: u32 = 0x000;
+const STATUS: u32 = 0x004;
+const STARTUP: u32 = 0x00C;
+
+/// ENABLE, bits 23 to 12 of CTRL: 0xfab (4011) is ENABLE and 0xd1e (3358)
+/// DISABLE (table 260).
+const ENABLE: u32 = 0xFAB << 12;
+const DISABLE: u32 = 0xD1E << 12;
+/// FREQ_RANGE, bits 11 to 0 of CTRL: 0xaa0 (2720) is 1_15MHZ, and the
+/// others are reserved.
+const RANGE_1_15MHZ: u32 = 0xAA0;
+
+/// STABLE: "Oscillator is running and stable" (table 261).
+const STABLE: u32 = 1 << 31;
+/// ENABLED: "Oscillator is enabled but not necessarily running and
+/// stable".
+const ENABLED: u32 = 1 << 12;
+
+/// X4: "Multiplies the startup_delay by 4" (table 263).
+const X4: u32 = 1 << 20;
+/// DELAY: "in multiples of 256*xtal_period".
+const DELAY: u32 = 0x3FFF;
+
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "CTRL", offset: CTRL, reset: None },
+    Modelled { name: "STATUS", offset: STATUS, reset: Some(0) },
+    Modelled { name: "STARTUP", offset: STARTUP, reset: None },
+];
+
+#[derive(Default)]
+pub(crate) struct Xosc {
+    /// What the firmware wrote to CTRL, if it has.
+    ctrl: Option<u32>,
+    /// What the firmware wrote to STARTUP, if it has.
+    startup: Option<u32>,
+    /// When the oscillator is stable, if it is enabled.
+    stable_at: Option<Time>,
+}
+
+impl Block for Xosc {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        let undefined =
+            Refused::Unmodelled("a read of a register whose reset value is not defined");
+        match offset {
+            CTRL => self.ctrl.ok_or(undefined),
+            STATUS => Ok(match self.stable_at {
+                Some(at) if cx.clock.time_of_edge(cx.cycle) >= at => STABLE | ENABLED,
+                Some(_) => ENABLED,
+                None => 0,
+            }),
+            STARTUP => self.startup.ok_or(undefined),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        let unmodelled = |what| Err(Refused::Unmodelled(what));
+        match offset {
+            CTRL if value & 0xFFF != RANGE_1_15MHZ => unmodelled("an invalid FREQ_RANGE"),
+            CTRL if value & 0x00FF_F000 == DISABLE => {
+                (self.ctrl, self.stable_at) = (Some(value & 0x00FF_FFFF), None);
+                Ok(())
+            }
+            CTRL if value & 0x00FF_F000 != ENABLE => unmodelled("an invalid ENABLE"),
+            CTRL => {
+                let Some(hz) = cx.shared::<Shared>().crystal_hz else {
+                    return unmodelled("the crystal oscillator on a board without a crystal");
+                };
+                let Some(startup) = self.startup else {
+                    return unmodelled("the start-up delay before STARTUP is written");
+                };
+                if self.stable_at.is_none() {
+                    let times = if startup & X4 != 0 { 4 } else { 1 };
+                    let periods = u64::from(startup & DELAY) * 256 * times;
+                    // At most 2^24 periods, so the product fits.
+                    let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
+                    self.stable_at = Some(cx.clock.time_of_edge(cx.cycle) + delay);
+                }
+                self.ctrl = Some(value & 0x00FF_FFFF);
+                Ok(())
+            }
+            // The one bit a write could change is BADWRITE, which is
+            // never set.
+            STATUS => Ok(()),
+            STARTUP if self.stable_at.is_some() => {
+                unmodelled("a change of the start-up delay while the oscillator is enabled")
+            }
+            STARTUP => {
+                self.startup = Some(value & (X4 | DELAY));
+                Ok(())
+            }
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    /// RESETS has no reset for the crystal oscillator.
+    fn reset(&mut self) {}
+
+    fn chip_reset(&mut self, _: Reset, _: &mut BusCx) {
+        *self = Xosc::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_arm::mcu::Standalone;
+    use microsim_core::Fault;
+    use microsim_core::peripheral::{Reset, Size};
+    use microsim_core::sim::Time;
+
+    use crate::rp2040::{Config, standalone};
+
+    const XOSC: u32 = 0x4002_4000;
+    const CTRL: u32 = XOSC;
+    const STATUS: u32 = XOSC + 0x04;
+    const DORMANT: u32 = XOSC + 0x08;
+    const STARTUP: u32 = XOSC + 0x0C;
+
+    const ENABLE: u32 = 0xFAB_AA0;
+    const DISABLE: u32 = 0xD1E_AA0;
+    const STABLE: u32 = 1 << 31;
+    const ENABLED: u32 = 1 << 12;
+
+    fn unmodelled(what: &'static str) -> Fault {
+        Fault::UnmodelledIn { peripheral: "XOSC".into(), what }
+    }
+
+    /// An RP2040 on a board with a 12 MHz crystal, as "the Hardware
+    /// design with RP2040 uses" (section 2.16.1). Its ROM runs a loop of
+    /// two instructions, so that time passes.
+    fn chip() -> Standalone {
+        // nop, and a branch back to it.
+        let rom = crate::tests::rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+        standalone(Config::new(&rom).crystal(12_000_000)).unwrap()
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.16.2: "The XOSC is
+    /// disabled on chip startup". Table 261: STABLE, bit 31 of STATUS at
+    /// offset 0x004, resets to 0, ENABLED, bit 12, "resets to 0", and
+    /// FREQ_RANGE "always reads 0".
+    #[test]
+    fn the_oscillator_is_disabled_after_reset() {
+        assert_eq!(chip().read(STATUS, Size::Word), Ok(0));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.16.3: STARTUP
+    /// "specifies how many clock cycles must be seen from the crystal
+    /// before it can be used. This is specified in multiples of 256", and
+    /// "When the timer expires, the STATUS_STABLE flag will be set". With
+    /// "a 12 MHz crystal and a 1 ms wait time" the value is 47, which is
+    /// 12,032 periods of 83.33 ns. Table 260: 0xfab (4011) in bits 23 to
+    /// 12 of CTRL is ENABLE, and 0xaa0 (2720) in bits 11 to 0 is the
+    /// range of 1 to 15 MHz.
+    #[test]
+    fn the_oscillator_is_stable_once_the_crystal_has_made_the_periods_of_the_start_up_delay() {
+        let mut chip = chip();
+        assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
+        assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
+        assert_eq!(chip.read(CTRL, Size::Word), Ok(ENABLE));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        // 47 * 256 / 12 MHz is 1,002,666 ns.
+        let start = chip.now();
+        chip.run_to(start + Time::from_ns(1_002_500)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        chip.run_to(start + Time::from_ns(1_003_000)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f table 263: X4, bit 20 of
+    /// STARTUP at offset 0x00c, "Multiplies the startup_delay by 4", and
+    /// DELAY is bits 13 to 0.
+    #[test]
+    fn the_x4_bit_makes_the_start_up_delay_four_times_as_long() {
+        let mut chip = chip();
+        assert_eq!(chip.write(STARTUP, Size::Word, 1 << 20 | 47), Ok(()));
+        assert_eq!(chip.read(STARTUP, Size::Word), Ok(1 << 20 | 47));
+        assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
+        let start = chip.now();
+        chip.run_to(start + Time::from_ns(4_010_000)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        chip.run_to(start + Time::from_ns(4_011_000)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f table 260: 0xd1e (3358) in
+    /// ENABLE is DISABLE. A stopped oscillator starts anew.
+    #[test]
+    fn a_disabled_oscillator_is_not_stable_and_takes_the_delay_again_when_enabled() {
+        let mut chip = chip();
+        assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
+        assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
+        let start = chip.now();
+        chip.run_to(start + Time::from_ms(2)).unwrap();
+        assert_eq!(chip.write(CTRL, Size::Word, DISABLE), Ok(()));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+    }
+
+    /// The crystal is on the board, between XIN and XOUT. Without one the
+    /// oscillator does not start, and firmware that waits for STABLE
+    /// waits forever.
+    #[test]
+    fn enabling_the_oscillator_on_a_board_without_a_crystal_is_not_modelled() {
+        let mut chip = crate::tests::chip();
+        assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
+        assert_eq!(
+            chip.write(CTRL, Size::Word, ENABLE),
+            Err(unmodelled("the crystal oscillator on a board without a crystal"))
+        );
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 260 and 263: the reset
+    /// values of ENABLE, FREQ_RANGE, X4 and DELAY are "undef". Section
+    /// 2.16.3: "Before starting the XOSC the programmer must ensure the
+    /// STARTUP_DELAY register is correctly configured".
+    #[test]
+    fn the_registers_without_a_reset_value_have_to_be_written_first() {
+        let mut chip = chip();
+        let undefined = unmodelled("a read of a register whose reset value is not defined");
+        assert_eq!(chip.read(CTRL, Size::Word), Err(undefined.clone()));
+        assert_eq!(chip.read(STARTUP, Size::Word), Err(undefined));
+        assert_eq!(
+            chip.write(CTRL, Size::Word, ENABLE),
+            Err(unmodelled("the start-up delay before STARTUP is written"))
+        );
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f table 260: an invalid ENABLE
+    /// "will enable the oscillator", an invalid FREQ_RANGE "will retain
+    /// the previous value", and both set BADWRITE (table 261), which has
+    /// no model. 0xaa1 (2721) is RESERVED_1.
+    #[test]
+    fn invalid_values_of_the_control_register_are_not_modelled() {
+        let mut chip = chip();
+        assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
+        assert_eq!(chip.write(CTRL, Size::Word, 0x123_AA0), Err(unmodelled("an invalid ENABLE")));
+        assert_eq!(
+            chip.write(CTRL, Size::Word, 0xFAB_AA1),
+            Err(unmodelled("an invalid FREQ_RANGE"))
+        );
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+    }
+
+    /// The delay counts from when the oscillator starts.
+    #[test]
+    fn the_start_up_delay_cannot_be_changed_while_the_oscillator_is_enabled() {
+        let mut chip = chip();
+        assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
+        assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
+        assert_eq!(
+            chip.write(STARTUP, Size::Word, 48),
+            Err(unmodelled("a change of the start-up delay while the oscillator is enabled"))
+        );
+    }
+
+    /// A reset of the chip is a reset of the oscillator.
+    #[test]
+    fn a_chip_reset_disables_the_oscillator() {
+        let mut chip = chip();
+        assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
+        assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
+        assert_eq!(chip.reset(Reset::External), Ok(()));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+    }
+
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.16.1: "The RP2040
+    /// supports 1 MHz to 15 MHz crystals".
+    #[test]
+    fn a_crystal_outside_1_to_15_megahertz_is_refused() {
+        for hz in [999_999, 15_000_001] {
+            assert!(standalone(Config::new(&crate::tests::rom()).crystal(hz)).is_err());
+        }
+        for hz in [1_000_000, 15_000_000] {
+            assert!(standalone(Config::new(&crate::tests::rom()).crystal(hz)).is_ok());
+        }
+    }
+
+    /// The dormant mode of section 2.16.5 stops the oscillator.
+    #[test]
+    fn the_dormant_mode_has_no_model() {
+        let register = Some("DORMANT".into());
+        assert_eq!(
+            chip().write(DORMANT, Size::Word, 0x636F_6D61),
+            Err(Fault::NoModel { peripheral: "XOSC".into(), register, offset: 8 })
+        );
+    }
+}
