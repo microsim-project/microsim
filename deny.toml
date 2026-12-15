@@ -1,0 +1,29 @@
+# Configuration for cargo-deny: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+[advisories]
+# Every advisory is an error. Yanked versions are too.
+yanked = "deny"
+
+[licenses]
+# Permissive licenses only. Add one here when a new dependency needs it.
+allow = ["MIT", "Apache-2.0", "Unlicense"]
+confidence-threshold = 0.93
+
+[licenses.private]
+# The workspace crates carry no license yet. They are not published
+# (`publish = false` in Cargo.toml).
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies within the workspace have no version. That is fine for
+# crates that are never published.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
