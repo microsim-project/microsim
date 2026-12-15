@@ -28,7 +28,9 @@ use std::task::{Wake, Waker};
 use microsim_loader::{LoadError, Segment};
 
 use crate::fault::Fault;
-use crate::peripheral::{AddressMap, BusCx, PeripheralId, Peripherals, Reset, Size, WaitRequest};
+use crate::peripheral::{
+    AddressMap, BusCx, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitRequest,
+};
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
 
@@ -366,14 +368,14 @@ impl Io {
     /// Do something to the peripherals at `cx.cycle`, then poll those it
     /// concerns: `act` says which besides those that are due. All of them
     /// are polled if it changed the clock or what they share. Returns what
-    /// `act` did, the change of the clock it asked for, and the cycles to
-    /// halt the core for.
+    /// `act` did, the change of the clock it asked for, the cycles to halt
+    /// the core for, and what a peripheral asked of the chip's reset.
     fn perform<R>(
         &mut self,
         cx: &mut BusCx,
         watch: &mut Vec<NetId>,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
-    ) -> (R, Option<(u64, u64)>, u64) {
+    ) -> Performed<R> {
         // A wake from here on is seen before this returns, so the
         // simulation need not be told of it.
         self.wakes_through.busy.store(true, Ordering::Release);
@@ -396,7 +398,7 @@ impl Io {
             !cx.take_shared_changed(),
             "only a register access changes what the peripherals share"
         );
-        (result, frequency, halt)
+        Performed { result, frequency, halt, reset: cx.take_reset() }
     }
 
     /// The interrupt requests visible at `cycle`, one bit per line.
@@ -494,6 +496,14 @@ impl Default for SharedState {
     }
 }
 
+/// What doing something to the peripherals came to. See [`Io::perform`].
+struct Performed<R> {
+    result: R,
+    frequency: Option<(u64, u64)>,
+    halt: u64,
+    reset: Option<ResetRequest>,
+}
+
 /// Everything on the chip except the core and its memory.
 pub struct Chip {
     pub io: Io,
@@ -508,6 +518,14 @@ pub struct Chip {
     halt: u64,
     /// Kept between uses to avoid allocating.
     watch: Vec<NetId>,
+    /// A peripheral holds the chip in reset: the core does not run.
+    held: bool,
+    /// The chip was reset since the machine last looked, so its core has
+    /// to be reset too.
+    core_reset: bool,
+    /// A peripheral could not reset when another asked for a reset. The
+    /// machine stops with it.
+    fault: Option<Fault>,
 }
 
 impl Chip {
@@ -515,7 +533,17 @@ impl Chip {
     /// nothing.
     pub fn new(io: Io, hz: u64) -> Chip {
         let shared = SharedState::default();
-        Chip { io, clock: Clock::new(hz), hz, shared, halt: 0, watch: Vec::new() }
+        Chip {
+            io,
+            clock: Clock::new(hz),
+            hz,
+            shared,
+            halt: 0,
+            watch: Vec::new(),
+            held: false,
+            core_reset: false,
+            fault: None,
+        }
     }
 
     /// Have the peripherals share `state`, reached through
@@ -555,7 +583,8 @@ impl Chip {
         self.io.wake_through(cx.waker());
         let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
             .with_shared(&mut *self.shared.value);
-        let (result, frequency, halt) = self.io.perform(&mut bus, &mut watch, act);
+        let Performed { result, frequency, halt, reset } =
+            self.io.perform(&mut bus, &mut watch, act);
         self.halt += halt;
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
@@ -569,13 +598,29 @@ impl Chip {
         if let Some(cycle) = self.io.wake() {
             cx.wake_at(self.clock.time_of_edge(cycle));
         }
+        match reset {
+            Some(ResetRequest::Hold(cause)) if !self.held => {
+                self.held = true;
+                if let Err(fault) = self.reset(cx, cycle, cause) {
+                    self.fault.get_or_insert(fault);
+                }
+            }
+            Some(ResetRequest::Release) => self.held = false,
+            _ => {}
+        }
         result
+    }
+
+    /// Whether a peripheral holds the chip in reset.
+    pub fn held_in_reset(&self) -> bool {
+        self.held
     }
 
     /// Reset the peripherals at `cycle`, after `cause`. The clock and what
     /// the peripherals share go back to what they were at power-on.
     fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
         self.halt = 0;
+        self.core_reset = true;
         if self.clock.hz() != self.hz {
             self.clock.set_frequency(cycle, self.hz);
         }
@@ -798,11 +843,21 @@ impl<C: Core> Machine<C> {
     }
 
     fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
+        let reset = self.chip.reset(cx, cycle, cause);
+        self.follow_chip_reset();
+        reset
+    }
+
+    /// Reset the core if the chip was reset since the machine last looked.
+    /// An instruction that waited for the chip is abandoned. Whether it was.
+    fn follow_chip_reset(&mut self) -> bool {
+        if !std::mem::take(&mut self.chip.core_reset) {
+            return false;
+        }
         self.waiting = None;
         self.idle_period = 1;
-        self.chip.reset(cx, cycle, cause)?;
         self.cpu.reset(&mut self.mem);
-        Ok(())
+        true
     }
 
     /// The net of a pin, by name, such as `"PB5"`.
@@ -832,7 +887,15 @@ impl<C: Core> Machine<C> {
     }
 
     /// Do the next thing. Everything due at the current cycle has happened.
+    /// A chip held in reset does nothing until it is let go.
     fn advance(&mut self) -> Result<Activity, Fault> {
+        if let Some(fault) = self.chip.fault.take() {
+            return Err(fault);
+        }
+        self.follow_chip_reset();
+        if self.chip.held {
+            return Ok(Activity::Blocked { wake: self.wake_time() });
+        }
         let lines = self.chip.io.interrupts(self.cpu.now());
         let step = self.cpu.advance(lines, &mut self.mem, &self.chip.io)?;
         Ok(self.activity(step))
@@ -877,6 +940,7 @@ impl<C: Core> Machine<C> {
 impl<C: Core> Device for Machine<C> {
     fn poll(&mut self, cx: &mut DeviceCx) {
         self.chip.poll(cx);
+        self.follow_chip_reset();
         // Polling a blocked core unblocks it, so what is due now needs no
         // wake: the core sees it when it runs.
         if let Some(time) = self.wake_time().filter(|&time| time > cx.time) {
@@ -913,6 +977,10 @@ impl<C: Core> Device for Machine<C> {
                 Ok(0)
             }
         };
+        // A reset that the access set off ends the instruction.
+        if self.follow_chip_reset() {
+            return self.advance();
+        }
         let step = self.cpu.resume(answer, &mut self.mem, &self.chip.io)?;
         Ok(self.activity(step))
     }
@@ -1183,7 +1251,7 @@ mod tests {
             let mut effects = Vec::new();
             let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
-            self.io.perform(&mut cx, &mut self.watched, act).0
+            self.io.perform(&mut cx, &mut self.watched, act).result
         }
 
         /// Poll at `cycle`, as the chip does when the simulation polls it.
@@ -1279,7 +1347,7 @@ mod tests {
         let mut effects = Vec::new();
         let mut cx =
             BusCx::new(7, &bench.nets, &bench.clock, &mut effects).with_shared(&mut bench.shared);
-        let (_, frequency, _) =
+        let Performed { frequency, .. } =
             bench.io.perform(&mut cx, &mut bench.watched, |io, cx| io.access(access, cx));
         assert_eq!(frequency, Some((7, 2_000_000)));
         assert_eq!(bench.polls(), [[0, 7], [0, 7]]);

@@ -36,6 +36,16 @@ pub struct BusCx<'a> {
     waits: Vec<WaitRequest>,
     frequency: Option<(u64, u64)>,
     halt: u64,
+    reset: Option<ResetRequest>,
+}
+
+/// What a peripheral asks of the chip's reset, as a reset pin does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetRequest {
+    /// Reset the chip now, after the cause, and hold it in reset.
+    Hold(Reset),
+    /// Let the chip out of reset: its core starts from its reset vector.
+    Release,
 }
 
 /// What a wait of a peripheral asks its chip to arrange. The number tells
@@ -64,6 +74,7 @@ impl<'a> BusCx<'a> {
             waits: Vec::new(),
             frequency: None,
             halt: 0,
+            reset: None,
         }
     }
 
@@ -127,6 +138,25 @@ impl<'a> BusCx<'a> {
     /// The cycles for which a register access asked to halt the core.
     pub fn take_halt(&mut self) -> u64 {
         std::mem::take(&mut self.halt)
+    }
+
+    /// Reset the chip at this cycle after `cause`, and hold it in reset
+    /// until [`BusCx::release_reset`]: its core does not run. The chip
+    /// resets every peripheral, the one that asks included, unless it is
+    /// held in reset already.
+    pub fn hold_in_reset(&mut self, cause: Reset) {
+        self.reset = Some(ResetRequest::Hold(cause));
+    }
+
+    /// Let the chip out of reset at this cycle: its core starts from its
+    /// reset vector.
+    pub fn release_reset(&mut self) {
+        self.reset = Some(ResetRequest::Release);
+    }
+
+    /// What a peripheral asked of the chip's reset, the latest if several.
+    pub fn take_reset(&mut self) -> Option<ResetRequest> {
+        self.reset.take()
     }
 
     /// The time of the cycle being processed.

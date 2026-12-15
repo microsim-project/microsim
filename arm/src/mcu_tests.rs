@@ -558,3 +558,116 @@ fn a_reset_resets_the_core_and_every_peripheral() {
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.read(TIMER, Size::Word), Ok(0));
 }
+
+/// A reset pin, as on most chips: the chip is held in reset while its net
+/// is low.
+#[derive(Clone)]
+struct ResetPin {
+    net: NetId,
+}
+
+impl Registers for ResetPin {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(Fault::Unmodelled { what: "a register of the reset pin" })
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(Fault::Unmodelled { what: "a register of the reset pin" })
+    }
+}
+
+async fn hold_while_low(cx: Cx<ResetPin>) {
+    let net = cx.regs(|pin| pin.net);
+    loop {
+        let changed = cx.changed(net);
+        if cx.level(net) == Level::Low {
+            cx.access(|_, bus| bus.hold_in_reset(Reset::External));
+        } else {
+            cx.access(|_, bus| bus.release_reset());
+        }
+        changed.await;
+    }
+}
+
+const RESET: u32 = 0x4000_3000;
+
+/// Turns the LED on and spins.
+const LED_ON: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r4, =0x40000000
+        movs r5, #1
+        str r5, [r4]
+        b .
+    "
+);
+
+/// The chip of [`chip`] running [`LED_ON`], with a reset pin whose net a
+/// test drives high, and other peripherals the test adds. Returns it, the
+/// LED's net and the driver of the reset pin's net.
+fn chip_with_reset_pin(add: impl FnOnce(&mut Builder, &mut Sim)) -> (Standalone, NetId, DriverId) {
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
+        .memory("flash", FLASH, 0x1000, false, 0xFF)
+        .alias(0, "flash")
+        .memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let led = sim.add_net("LED");
+    let driver = sim.add_driver(led);
+    let nrst = sim.add_net("NRST");
+    let board = sim.add_driver(nrst);
+    sim.drive(board, Drive::High);
+    builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+    builder.peripheral(
+        "RESET",
+        RESET,
+        RESET + 3,
+        Async::new(ResetPin { net: nrst }, hold_while_low),
+    );
+    add(&mut builder, &mut sim);
+    let id = builder.add_to(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id };
+    mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
+    (mcu, led, board)
+}
+
+/// A peripheral that holds its chip in reset resets it at once: the LED's
+/// pin is let go. The core does not run while the chip is held, and starts
+/// from its reset vector when it is let go. The reset pin, reset with the
+/// chip, holds it again, which does not reset it again.
+#[test]
+fn a_chip_held_in_reset_runs_once_it_is_let_go() {
+    let (mut mcu, led, nrst) = chip_with_reset_pin(|_, _| {});
+    assert_eq!(mcu.run_to(us(20)), Ok(Stop::Deadline));
+    assert_eq!(mcu.nets().level(led), Level::High);
+
+    mcu.schedule_drive(nrst, Drive::Low, us(30));
+    assert_eq!(mcu.run_to(us(50)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(30), Level::Floating)));
+    assert_eq!(mcu.cpu.pc, label(LED_ON, "main"));
+
+    mcu.schedule_drive(nrst, Drive::High, us(60));
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert!(!mcu.chip.held_in_reset());
+    let history = mcu.nets().history(led);
+    assert!(matches!(history.last(), Some(&(at, Level::High)) if at > us(60)), "{history:?}");
+}
+
+/// A reset that a peripheral asks for fails, as any reset does, if another
+/// peripheral cannot reset. The run stops with the fault.
+#[test]
+fn a_reset_from_a_peripheral_stops_the_run_if_another_cannot_reset() {
+    let (mut mcu, _, nrst) = chip_with_reset_pin(|builder, sim| {
+        let net = sim.add_net("SDA");
+        let driver = sim.add_driver(net);
+        builder.peripheral("I2C", CLOCK, CLOCK + 3, OpenDrain(driver));
+    });
+    mcu.schedule_drive(nrst, Drive::Low, us(30));
+    assert_eq!(
+        mcu.run_to(us(50)),
+        Err(Fault::UnmodelledIn { peripheral: "I2C".into(), what: "its reset" })
+    );
+}
