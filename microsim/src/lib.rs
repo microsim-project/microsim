@@ -15,6 +15,7 @@
 //! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
+//! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22    |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `logic`   | `logic`     | pins, gates and logic chips, such as the 74HC595 |
 //! | `parts`   | `parts`     | other parts, such as the W25Q16JV flash       |
@@ -63,6 +64,20 @@ pub use microsim_stm32 as stm32;
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].
 #[cfg(feature = "rp")]
 pub use microsim_rp as rp;
+
+/// Western Design Center's W65C02S: the CPU core, and a board around it
+/// with RAM, ROM and a W65C22. See [`microsim_wdc`].
+///
+/// ```
+/// use microsim::chip::Standalone;
+/// use microsim::wdc::*;
+///
+/// // The board of `sbc.toml`, clocked at 1 MHz.
+/// let board = Standalone::<Processor>::new(Config::new(sbc::sbc().unwrap(), 1_000_000)).unwrap();
+/// assert!(board.pin("VIA.PB0").is_ok());
+/// ```
+#[cfg(feature = "wdc")]
+pub use microsim_wdc as wdc;
 
 /// Things that connect to a chip's pins from outside. See
 /// [`microsim_devices`].

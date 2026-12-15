@@ -99,3 +99,44 @@ fn an_unknown_pin_is_named_with_the_pins_there_are() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("no pin PZ9. Its pins are PB0, PB1,"), "{}", stderr(&output));
 }
+
+#[test]
+fn the_w65c02s_board_runs_intel_hex() {
+    let vcd = std::env::temp_dir().join(format!("microsim-cli-sbc-{}.vcd", std::process::id()));
+    let output = microsim(&[
+        "run",
+        "--chip",
+        "w65c02s-sbc",
+        "../wdc/tests/firmware/blink.hex",
+        "--for",
+        "200ms",
+        "--vcd",
+        vcd.to_str().unwrap(),
+        "--trace",
+        "VIA.PB0",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "stopped at the time limit, after 200.0 ms (200000 cycles)\n");
+    let text = std::fs::read_to_string(&vcd).unwrap();
+    std::fs::remove_file(&vcd).unwrap();
+    // The board's clock is 1 MHz: PB0 toggles 50 ms apart.
+    assert!(text.contains("#50065000000\n1!\n#100065000000\n0!\n"), "{text}");
+}
+
+#[test]
+fn the_w65c02s_board_takes_no_elf_and_has_no_serial_port() {
+    let output = microsim(&["run", "--chip", "w65c02s-sbc", "tests/firmware/hello.elf"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("the chip takes Intel HEX"), "{}", stderr(&output));
+
+    let output = microsim(&[
+        "run",
+        "--chip",
+        "w65c02s-sbc",
+        "../wdc/tests/firmware/blink.hex",
+        "--uart",
+        "9600",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "error: the chip has no serial port\n");
+}

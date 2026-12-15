@@ -8,7 +8,7 @@ use microsim::devices::serial::{Frame, SerialPort};
 use microsim::loader::{EM_ARM, EM_AVR, Segment, parse_elf, parse_ihex};
 use microsim::sim::net::NetId;
 use microsim::sim::{Stop, Time};
-use microsim::{avr, stm32};
+use microsim::{avr, stm32, wdc};
 
 /// Run firmware on a chip with nothing connected to it, until it has
 /// nothing more to do or the time is up.
@@ -19,6 +19,7 @@ pub struct Args {
     chip: Chip,
 
     /// The firmware: an ELF file, or Intel HEX if the name ends in `.hex`.
+    /// Intel HEX alone for the W65C02S board.
     firmware: PathBuf,
 
     /// Simulated time to run for at most, such as `500ms` or `2s`.
@@ -45,33 +46,41 @@ enum Chip {
     Atmega328p,
     Atmega168p,
     Stm32c031,
+    /// The W65C02S board of `wdc/boards/sbc`, with a W65C22.
+    W65c02sSbc,
 }
 
 /// The frequency of the AVRs' clock source: the 16 MHz crystal of an
 /// Arduino Uno.
 const AVR_CLOCK_HZ: u64 = 16_000_000;
 
+/// The frequency of the W65C02S board's oscillator.
+const SBC_CLOCK_HZ: u64 = 1_000_000;
+
 /// How much simulated time runs between two looks at the serial port. It
 /// only sets how often output appears: the run is the same whatever it is.
 const SLICE: Time = Time::from_ms(10);
 
 impl Chip {
-    /// The ELF machine its firmware is built for.
-    fn machine(self) -> u16 {
+    /// The ELF machine its firmware is built for, if it takes ELF files.
+    fn machine(self) -> Option<u16> {
         match self {
-            Chip::Atmega328p | Chip::Atmega168p => EM_AVR,
-            Chip::Stm32c031 => EM_ARM,
+            Chip::Atmega328p | Chip::Atmega168p => Some(EM_AVR),
+            Chip::Stm32c031 => Some(EM_ARM),
+            // cc65, the W65C02S's toolchain, writes no ELF files.
+            Chip::W65c02sSbc => None,
         }
     }
 
-    /// The pins of the serial port: where the chip receives and where it
-    /// sends.
-    fn serial_pins(self) -> (&'static str, &'static str) {
+    /// The pins of the serial port, if it has one: where the chip receives
+    /// and where it sends.
+    fn serial_pins(self) -> Option<(&'static str, &'static str)> {
         match self {
             // USART0: RXD and TXD.
-            Chip::Atmega328p | Chip::Atmega168p => ("PD0", "PD1"),
+            Chip::Atmega328p | Chip::Atmega168p => Some(("PD0", "PD1")),
             // USART2: RX and TX, the pins of the Nucleo's virtual COM port.
-            Chip::Stm32c031 => ("PA3", "PA2"),
+            Chip::Stm32c031 => Some(("PA3", "PA2")),
+            Chip::W65c02sSbc => None,
         }
     }
 }
@@ -90,6 +99,12 @@ pub fn run(args: &Args) -> Result<(), String> {
             let mcu = stm32::Standalone::new(stm32::stm32c031::device()).map_err(built)?;
             simulate(mcu, &segments, args)
         }
+        Chip::W65c02sSbc => {
+            let description = wdc::sbc::sbc().map_err(|error| error.to_string())?;
+            let config = wdc::Config::new(description, SBC_CLOCK_HZ);
+            let board = Standalone::<wdc::Processor>::new(config).map_err(built)?;
+            simulate(board, &segments, args)
+        }
     }
 }
 
@@ -105,15 +120,21 @@ fn avr_chip(device: &'static avr::device::Device) -> Result<avr::mega::Standalon
     avr::mega::Standalone::new(config)
 }
 
-/// Read the firmware at `path`.
-fn firmware(path: &Path, machine: u16) -> Result<Vec<Segment>, String> {
+/// Read the firmware at `path`, for a chip that takes ELF files for
+/// `machine`, or only Intel HEX if `None`.
+fn firmware(path: &Path, machine: Option<u16>) -> Result<Vec<Segment>, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let segments = if path.extension().is_some_and(|extension| extension == "hex") {
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("{}: Intel HEX must be text", path.display()))?;
         parse_ihex(&text)
-    } else {
+    } else if let Some(machine) = machine {
         parse_elf(&bytes, machine)
+    } else {
+        return Err(format!(
+            "{}: the chip takes Intel HEX, in a file ending in .hex",
+            path.display()
+        ));
     };
     segments.map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -130,7 +151,9 @@ fn simulate<C: Core>(
     // below prints it.
     let received = mcu.sim.state(Vec::<Frame>::new());
     if let Some(baud) = args.uart {
-        let (rxd, txd) = args.chip.serial_pins();
+        let Some((rxd, txd)) = args.chip.serial_pins() else {
+            return Err("the chip has no serial port".to_owned());
+        };
         let (rxd, txd) = (pin(&mcu, rxd)?, pin(&mcu, txd)?);
         let mut port = SerialPort::new(&mut mcu.sim, rxd, txd, baud);
         let mut received = received.clone();

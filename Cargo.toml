@@ -43,6 +43,7 @@ microsim-stm32 = { path = "stm32" }
 microsim-rp = { path = "rp" }
 microsim-svd = { path = "svd" }
 microsim-chipdesc = { path = "chipdesc" }
+microsim-wdc = { path = "wdc" }
 microsim-logic = { path = "logic" }
 microsim-parts = { path = "parts" }
 futures-util = { version = "0.3", default-features = false, features = [

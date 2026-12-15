@@ -189,6 +189,7 @@ dependencies = [
  "microsim-parts",
  "microsim-rp",
  "microsim-stm32",
+ "microsim-wdc",
 ]
 
 [[package]]
