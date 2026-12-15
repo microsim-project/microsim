@@ -52,7 +52,7 @@ fn shown(mcu: &Standalone, q: &[NetId; 8], time: Time) -> Option<u8> {
 #[test]
 fn the_outputs_show_each_byte_the_firmware_latches() {
     let (mut mcu, pins) = board(Timing::TYPICAL_4V5);
-    assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    assert_eq!(mcu.run_until(Time::from_ms(10)), Ok(Stop::Halted));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 
     let latched: Vec<Time> = mcu
@@ -82,12 +82,13 @@ fn the_outputs_show_each_byte_the_firmware_latches() {
 #[test]
 fn the_firmware_meets_the_worst_case_timing_requirements() {
     let (mut mcu, _) = board(Timing::MAX_SN74_4V5);
-    assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    assert_eq!(mcu.run_until(Time::from_ms(10)), Ok(Stop::Halted));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }
 
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
-/// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed.
+/// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed. It starts
+/// 14 CK and 4 ms after power-on (table 9-6).
 fn crystal_16mhz() -> Config {
     Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
 }

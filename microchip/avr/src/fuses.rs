@@ -3,21 +3,18 @@
 //!
 //! The fuses choose the system clock from the internal oscillators and what
 //! the board gives: a crystal on XTAL1 and XTAL2, or a clock on XTAL1, and
-//! with SUT how long the chip stays in reset after an external reset. They
-//! also choose where the chip starts, BOOTRST and BOOTSZ, and whether PC6
-//! is the RESET pin, RSTDISBL. A fuse whose effect is not modelled is
-//! refused unless it is unprogrammed. Fuses that matter only to a
-//! programmer, or to a supply that is not modelled, are taken as they are:
-//! SPIEN, EESAVE and BODLEVEL.
+//! with SUT how long the chip stays in reset after power-on and after an
+//! external reset. They also choose where the chip starts, BOOTRST and
+//! BOOTSZ, and whether PC6 is the RESET pin, RSTDISBL. A fuse whose effect
+//! is not modelled is refused unless it is unprogrammed. Fuses that matter
+//! only to a programmer, or to a supply that is not modelled, are taken as
+//! they are: SPIEN, EESAVE and BODLEVEL.
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
 //! takes its fuses from its [`Config`](crate::mega::Config), so the ELF
 //! file's have to be the same. Its signature has to be the chip's. Its lock
 //! bits are taken where they concern only a programmer.
-//
-// The start-up time after power-on is not modelled: a run starts where it
-// ends.
 
 use crate::device::Device;
 use crate::eeprom::ELF_ADDRESS;
@@ -187,8 +184,11 @@ impl StartUp {
     /// The time it takes. The watchdog oscillator runs at its nominal
     /// 128 kHz, so tTOUT is 4 ms or 64 ms, which DS40002061B table 9-14
     /// gives. Table 9-2 gives 4.1 ms and 65 ms as typical at 5 V.
+    ///
+    /// Each part is rounded down to the picosecond, as a clock's edge times
+    /// are, so that n cycles of the clock source end at its nth edge.
     pub fn time(&self) -> Time {
-        let ps = |cycles: u64, hz: u64| (cycles * 1_000_000_000_000).div_ceil(hz);
+        let ps = |cycles: u64, hz: u64| cycles * 1_000_000_000_000 / hz;
         Time::from_ps(ps(self.ck, self.source_hz) + ps(self.time_out, RC_128K_HZ))
     }
 }
@@ -199,8 +199,8 @@ const NO_TIME_OUT: u64 = 0;
 const SHORT_TIME_OUT: u64 = 512;
 const LONG_TIME_OUT: u64 = 8 * 1024;
 
-/// The start-up time after an external reset that `bytes` select, for a
-/// clock source of `source_hz`, or why SUT does not select one.
+/// The start-up time after a reset that `bytes` select, for a clock source
+/// of `source_hz`, or why SUT does not select one.
 pub(crate) fn start_up(device: &Device, bytes: &[u8], source_hz: u64) -> Result<StartUp, String> {
     let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
     let reserved = || Err(format!("SUT = {sut:02b} is reserved for CKSEL = {cksel:04b}"));
@@ -228,6 +228,15 @@ pub(crate) fn start_up(device: &Device, bytes: &[u8], source_hz: u64) -> Result<
             _ => (14, LONG_TIME_OUT),
         },
         _ => return Err(format!("CKSEL = {cksel:04b} is reserved")),
+    };
+    // Tables 9-12 and 9-14, note 1: "If the RSTDISBL fuse is programmed,
+    // this start-up time will be increased to 14CK + 4.1ms". A longer one
+    // stays: it is not increased by shortening it.
+    let internal = matches!(cksel, 0b0010 | 0b0011);
+    let time_out = if internal && value(device, bytes, "RSTDISBL") == 0 {
+        time_out.max(SHORT_TIME_OUT)
+    } else {
+        time_out
     };
     Ok(StartUp { ck, source_hz, time_out })
 }

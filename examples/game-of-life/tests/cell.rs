@@ -12,7 +12,7 @@ use microsim::loader::{EM_AVR, parse_elf};
 use microsim::sim::Time;
 use microsim::sim::net::{Drive, DriverId, Level, NetId};
 use microsim::sim::task::TaskCx;
-use microsim_life::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, cell_chip, pins, seeded};
+use microsim_life::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, START_UP, cell_chip, pins, seeded};
 
 /// Longer than the firmware takes to deal with any edge, which is a few
 /// hundred cycles at most: 62.5 ns each at 16 MHz.
@@ -111,6 +111,7 @@ fn run<F: Future<Output = ()> + Send + 'static>(
 ) {
     let (mut mcu, lines) = cell(x, y);
     let task = mcu.sim.spawn(move |cx| async move {
+        cx.until(START_UP).await;
         lines.busy_then_done(&cx, "power-on").await;
         script(cx, lines).await;
         cx.stop();

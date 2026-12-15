@@ -123,11 +123,13 @@ struct Pair {
 
 impl Pair {
     fn new(name: &str, load: impl Fn(&mut Standalone, &mut Model)) -> Pair {
-        // A 16 MHz crystal on the full swing oscillator, undivided.
+        // A 16 MHz crystal on the full swing oscillator, undivided. Like
+        // Microchip's core, it runs its first instruction at power-on.
         let config = Config::new(atmega168p::device())
             .crystal(16_000_000)
             .fuse("CKSEL", 0b0111)
-            .unprogram("CKDIV8");
+            .unprogram("CKDIV8")
+            .skip_start_up();
         let mut ours = Standalone::new(config).unwrap();
         let mut theirs = Model::atmega168p().unwrap();
         load(&mut ours, &mut theirs);

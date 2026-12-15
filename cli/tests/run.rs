@@ -20,8 +20,10 @@ fn what_the_firmware_sends_is_printed() {
         microsim(&["run", "--chip", "atmega328p", "tests/firmware/hello.elf", "--uart", "38400"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the ATmega328P!\n");
-    // The firmware sleeps with interrupts off once it is done.
-    assert!(stderr(&output).starts_with("halted after 7.1 ms"), "{}", stderr(&output));
+    // The firmware sleeps with interrupts off once it is done, 7.1 ms after
+    // it starts. It starts 14 CK and 65 ms after power-on, which is 64 ms at
+    // the watchdog oscillator's nominal 128 kHz (DS40002061B table 9-6).
+    assert!(stderr(&output).starts_with("halted after 71.1 ms"), "{}", stderr(&output));
 }
 
 #[test]

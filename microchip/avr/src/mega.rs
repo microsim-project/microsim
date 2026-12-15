@@ -2,11 +2,12 @@
 //! top-level machine.
 //!
 //! Modelled peripherals: the I/O ports, the external and pin change
-//! interrupts, the EEPROM, Timer/Counter0, USART0, the general purpose I/O registers,
-//! the system registers for sleep, MCU control and the clock prescaler, and
-//! the RESET pin. An access to any other I/O register is
-//! a fault that names the register: a register without a model that acted
-//! as plain memory could make broken firmware look like it works.
+//! interrupts, the EEPROM, Timer/Counter0, USART0, the general purpose I/O
+//! registers, the system registers for sleep, MCU control and the clock
+//! prescaler, and the reset logic: the start-up time after power-on and the
+//! RESET pin. An access to any other I/O register is a fault that names the
+//! register: a register without a model that acted as plain memory could
+//! make broken firmware look like it works.
 //!
 //! The chip is a device in a [`Sim`], run by [`microsim_core::chip`] like
 //! every other chip. Peripherals read the nets and change their own
@@ -73,6 +74,9 @@ pub struct Config {
     /// Pins on nets of the board, by pin name. The other pins get nets of
     /// their own.
     pins: BTreeMap<String, NetId>,
+    /// Whether the chip stays in reset for its start-up time after
+    /// power-on.
+    start_up: bool,
 }
 
 impl Config {
@@ -83,7 +87,17 @@ impl Config {
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             board: fuses::Board::default(),
             pins: BTreeMap::new(),
+            start_up: true,
         }
+    }
+
+    /// Run the first instruction at power-on, without waiting the start-up
+    /// time that the fuses select (DS40002061B section 11.3). Hardware
+    /// always waits. This is for tests that count cycles from power-on, and
+    /// for comparisons with simulators that start at once.
+    pub fn skip_start_up(mut self) -> Self {
+        self.start_up = false;
+        self
     }
 
     /// Give the chip a crystal, or a ceramic resonator, of `hz` between
@@ -164,8 +178,8 @@ impl Config {
         fuses::system_clock(self.device, &self.fuses, self.board)
     }
 
-    /// How long the chip stays in reset after an external reset, as the
-    /// fuses select for a clock source of `source_hz`.
+    /// How long the chip stays in reset after a reset, as the fuses select
+    /// for a clock source of `source_hz`.
     pub(crate) fn start_up(&self, source_hz: u64) -> Result<fuses::StartUp, String> {
         fuses::start_up(self.device, &self.fuses, source_hz)
     }
@@ -695,6 +709,7 @@ impl Core for Cpu {
             .device
             .reset_pin
             .filter(|_| fuses::value(config.device, &config.fuses, "RSTDISBL") == 1);
+        let power_on = config.start_up;
         let Config { device, fuses, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
@@ -792,11 +807,11 @@ impl Core for Cpu {
             claim(&mut planned.addresses.iter().copied(), id);
         }
 
-        let pull_up = reset_pin.map(|pin| {
-            let net = pin_nets[&pin.port][usize::from(pin.bit)];
-            peripherals.push("RESET", reset::pin(net, start_up));
-            nets.add_driver(net)
-        });
+        let reset_net = reset_pin.map(|pin| pin_nets[&pin.port][usize::from(pin.bit)]);
+        if reset_net.is_some() || power_on {
+            peripherals.push("RESET", reset::logic(reset_net, start_up, power_on));
+        }
+        let pull_up = reset_net.map(|net| nets.add_driver(net));
 
         let chip = Chip::new(Io::new(peripherals, map), clock.hz());
         let config = cpu::Config {

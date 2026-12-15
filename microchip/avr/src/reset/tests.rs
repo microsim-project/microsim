@@ -1,4 +1,5 @@
-//! The RESET pin, at the pins: DS40002061B sections 11.1, 11.4 and 14.3.2.
+//! The reset logic, at the pins: the start-up time after power-on and the
+//! RESET pin, DS40002061B sections 11.1, 11.3, 11.4 and 14.3.2.
 
 use super::*;
 use crate::atmega328p::{self, Config, Standalone, Stop};
@@ -147,7 +148,7 @@ fn the_chip_runs_again_the_start_up_time_after_reset_rises() {
 /// cycle, 64.002 ms after the rise.
 #[test]
 fn a_shipped_chip_stays_in_reset_for_64_ms_after_reset_rises() {
-    let (mut mcu, pb5, button, start) = chip(Config::new(atmega328p::device()));
+    let (mut mcu, pb5, button, start) = chip(Config::new(atmega328p::device()).skip_start_up());
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(40 + 64_001)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
@@ -160,7 +161,7 @@ fn a_shipped_chip_stays_in_reset_for_64_ms_after_reset_rises() {
 /// the start-up time starts over when it rises.
 #[test]
 fn reset_low_again_during_the_start_up_time_starts_it_over() {
-    let config = Config::new(atmega328p::device()).fuse("SUT", 0b01); // 14 CK + 4 ms
+    let config = Config::new(atmega328p::device()).fuse("SUT", 0b01).skip_start_up(); // 14 CK + 4 ms
     let (mut mcu, pb5, button, start) = chip(config);
     press(&mut mcu, button, us(20), us(40));
     press(&mut mcu, button, us(1_000), us(1_010));
@@ -196,7 +197,7 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
 #[test]
 fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: table 9-12.
-    let config = Config::new(atmega328p::device()).fuse("SUT", 0b00);
+    let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).skip_start_up();
     let (mut mcu, pb5, button, start) = chip(config);
     mcu.sim.allow(FindingKind::PulseDuration);
     press(&mut mcu, button, Time::from_ns(20_200), Time::from_ns(20_300));
@@ -263,4 +264,161 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
     assert_eq!(mcu.run_to(us(1_000)), Ok(Stop::Deadline));
     assert_eq!(mcusr(&mut mcu), MCUSR_PORF | MCUSR_EXTRF);
     assert_eq!(mcu.chip.clock().hz(), 62_500, "the program ran again after the reset");
+}
+
+/// When PB5 first changes in [`PB5_ON`] on a chip of `config`, which may
+/// still be in reset at 100 ms.
+fn pb5_starts(config: Config) -> Option<Time> {
+    let mut mcu = load_elf_for(config, PB5_ON);
+    let pb5 = mcu.pin("PB5").unwrap();
+    assert_eq!(mcu.run_to(Time::from_ms(100)), Ok(Stop::Deadline));
+    mcu.nets().history(pb5).get(1).map(|&(time, _)| time)
+}
+
+/// How much later the first instruction runs on a chip of `config` than
+/// at power-on.
+fn start_up(config: Config) -> Time {
+    let at_once = pb5_starts(config.clone().skip_start_up()).unwrap();
+    pb5_starts(config).unwrap() - at_once
+}
+
+/// The same, in cycles of a clock of `hz`.
+fn start_up_cycles(config: Config, hz: u64) -> u64 {
+    let clock = Clock::new(hz);
+    let at_once = pb5_starts(config.clone().skip_start_up()).unwrap();
+    clock.edge_at_or_after(pb5_starts(config).unwrap()) - clock.edge_at_or_after(at_once)
+}
+
+/// An ATmega328P as shipped but with CKDIV8 unprogrammed, so that the
+/// system clock is the clock source.
+fn undivided() -> Config {
+    Config::new(atmega328p::device()).unprogram("CKDIV8")
+}
+
+fn ns(ns: u64) -> Time {
+    Time::from_ns(ns)
+}
+
+/// DS40002061B section 11.3: "Reaching the Power-on Reset threshold voltage
+/// invokes the delay counter, which determines how long the device is kept
+/// in RESET after VCC rise." Section 9.2.1 and table 9-12: as shipped, that
+/// is 14 CK and 65 ms of the internal RC oscillator, 64 ms at the nominal
+/// 128 kHz of the watchdog oscillator (table 9-2). While it waits, the pins
+/// are in their reset state (section 11.1) and MCUSR has PORF set (section
+/// 11.9.1).
+#[test]
+fn a_shipped_chip_runs_64_ms_after_power_on() {
+    let mut mcu = load_elf_for(Config::new(atmega328p::device()), PB5_ON);
+    let pb5 = mcu.pin("PB5").unwrap();
+    assert_eq!(mcu.run_to(Time::from_ms(64)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.nets().history(pb5), [(Time::ZERO, Level::Floating)]);
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
+    // 1.75 µs at 8 MHz, and the next cycle of the 1 MHz system clock.
+    assert_eq!(start_up(Config::new(atmega328p::device())), us(64_002));
+}
+
+/// DS40002061B table 9-12: the internal RC oscillator, 8 MHz.
+#[test]
+fn sut_selects_the_start_up_time_of_the_internal_rc_oscillator_after_power_on() {
+    let rc = || undivided().fuse("CKSEL", 0b0010);
+    assert_eq!(start_up(rc().fuse("SUT", 0b00)), ns(1_750));
+    assert_eq!(start_up(rc().fuse("SUT", 0b01)), ns(4_001_750));
+    assert_eq!(start_up(rc().fuse("SUT", 0b10)), ns(64_001_750));
+}
+
+/// DS40002061B table 9-14: the 128 kHz internal oscillator.
+#[test]
+fn sut_selects_the_start_up_time_of_the_128_khz_oscillator_after_power_on() {
+    let rc = || undivided().fuse("CKSEL", 0b0011);
+    assert_eq!(start_up(rc().fuse("SUT", 0b00)), ns(109_375));
+    assert_eq!(start_up(rc().fuse("SUT", 0b01)), ns(4_109_375));
+    assert_eq!(start_up(rc().fuse("SUT", 0b10)), ns(64_109_375));
+}
+
+/// DS40002061B table 9-16: an external clock, here of 16 MHz.
+#[test]
+fn sut_selects_the_start_up_time_of_an_external_clock_after_power_on() {
+    let clock = || undivided().external_clock(16_000_000).fuse("CKSEL", 0b0000);
+    assert_eq!(start_up(clock().fuse("SUT", 0b00)), ns(875));
+    assert_eq!(start_up(clock().fuse("SUT", 0b01)), ns(4_000_875));
+    assert_eq!(start_up(clock().fuse("SUT", 0b10)), ns(64_000_875));
+}
+
+/// DS40002061B table 9-9: the low-frequency crystal oscillator, 32.768 kHz.
+/// 4 CK and 4 ms are 135.072 cycles, so the core starts at the next, 136.
+/// 4 CK and 64 ms are 2101.152.
+#[test]
+fn sut_selects_the_start_up_time_of_the_low_frequency_crystal_after_power_on() {
+    let watch = || undivided().crystal(32_768).fuse("CKSEL", 0b0100);
+    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b00), 32_768), 4);
+    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b01), 32_768), 136);
+    assert_eq!(start_up_cycles(watch().fuse("SUT", 0b10), 32_768), 2_102);
+}
+
+/// DS40002061B tables 9-4 and 9-6: a crystal, here of 16 MHz on the full
+/// swing oscillator, by CKSEL0 and SUT.
+#[test]
+fn cksel0_and_sut_select_the_start_up_time_of_a_crystal_after_power_on() {
+    let crystal = |cksel| undivided().crystal(16_000_000).fuse("CKSEL", cksel);
+    let (ck, short, long) = (ns(875), ns(4_000_875), ns(64_000_875));
+    for (cksel, sut, time) in [
+        (0b0110, 0b00, short),
+        (0b0110, 0b01, long),
+        (0b0110, 0b10, ck),
+        (0b0110, 0b11, short),
+        (0b0111, 0b00, long),
+        (0b0111, 0b01, ck),
+        (0b0111, 0b10, short),
+        (0b0111, 0b11, long),
+    ] {
+        assert_eq!(start_up(crystal(cksel).fuse("SUT", sut)), time, "{cksel:04b} {sut:02b}");
+    }
+}
+
+/// DS40002061B tables 9-12 and 9-14, note 1: "If the RSTDISBL fuse is
+/// programmed, this start-up time will be increased to 14CK + 4.1ms to
+/// ensure programming mode can be entered." The note does not say what
+/// becomes of 14 CK + 65 ms. This model reads "increased" as a lower bound
+/// and keeps it. A crystal's start-up time does not change.
+#[test]
+fn rstdisbl_programmed_makes_the_internal_oscillators_wait_4_ms_at_least() {
+    let rc = |cksel, sut| undivided().fuse("CKSEL", cksel).fuse("SUT", sut).program("RSTDISBL");
+    assert_eq!(start_up(rc(0b0010, 0b00)), ns(4_001_750));
+    assert_eq!(start_up(rc(0b0010, 0b10)), ns(64_001_750));
+    assert_eq!(start_up(rc(0b0011, 0b00)), ns(4_109_375));
+    let crystal = undivided().crystal(16_000_000).fuse("CKSEL", 0b0111).fuse("SUT", 0b01);
+    assert_eq!(start_up(crystal.program("RSTDISBL")), ns(875));
+}
+
+/// DS40002061B section 11.3 and figure 11-3, "MCU Start-up, RESET Extended
+/// Externally": with RESET low at power-on, the delay counter starts when it
+/// rises. It is the power-on reset that is extended: MCUSR has PORF set, and
+/// not EXTRF.
+#[test]
+fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
+    // 14 CK and 4 ms on a 16 MHz crystal, table 9-6.
+    let config = || undivided().crystal(16_000_000).fuse("CKSEL", 0b0111).fuse("SUT", 0b10);
+    let at_once = pb5_starts(config().skip_start_up()).unwrap();
+    let mut mcu = load_elf_for(config(), PB5_ON);
+    let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
+    let button = mcu.nets_mut().add_driver(pc6);
+    mcu.drive(button, Drive::Low);
+    mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(10));
+    assert_eq!(mcu.run_to(Time::from_ms(14)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.run_to(Time::from_ms(20)), Ok(Stop::Deadline));
+    let started = mcu.nets().history(pb5)[1].0;
+    assert_eq!(started - at_once, Time::from_ms(10) + ns(4_000_875));
+    assert_eq!(mcusr(&mut mcu), MCUSR_PORF);
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// With the start-up time skipped, the first instruction runs at power-on.
+#[test]
+fn a_chip_that_skips_the_start_up_time_runs_at_once() {
+    let mut mcu = load_elf_for(undivided().crystal(16_000_000).skip_start_up(), PB5_ON);
+    assert!(!mcu.chip.held_in_reset());
+    assert_eq!(mcu.step(), Ok(()));
+    assert_eq!(mcu.cpu.pc, 1);
 }

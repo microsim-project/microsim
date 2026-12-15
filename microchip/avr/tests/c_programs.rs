@@ -160,7 +160,12 @@ fn blink_waveform_is_valid_vcd() {
 }
 
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal
-/// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed.
+/// oscillator, DS40002061B table 9-5, and CKDIV8 unprogrammed. The tests count
+/// cycles from power-on, so it runs its first instruction then.
 fn crystal_16mhz() -> Config {
-    Config::new(device()).crystal(16_000_000).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
+    Config::new(device())
+        .crystal(16_000_000)
+        .fuse("CKSEL", 0b0111)
+        .unprogram("CKDIV8")
+        .skip_start_up()
 }

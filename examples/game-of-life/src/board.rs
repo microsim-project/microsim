@@ -30,6 +30,11 @@ pub fn cell_chip() -> Config {
     Config::new(device()).crystal(CLOCK_HZ).fuse("CKSEL", 0b0111).unprogram("CKDIV8")
 }
 
+/// How long a cell stays in reset after power-on: 14 CK and 4.1 ms with
+/// its fuses (DS40002061B table 9-6), 4 ms at the watchdog oscillator's
+/// nominal 128 kHz (table 9-2).
+pub const START_UP: Time = Time::from_ns(4_000_875);
+
 /// Far longer than any cell takes to deal with an edge: a few hundred
 /// cycles, at 62.5 ns each.
 const DEALT_WITH: Time = Time::from_ms(1);
@@ -126,6 +131,7 @@ impl Board {
         }
 
         let mut board = Board { sim, width, height, cells, live, step, init, reset, busy };
+        board.sim.run_until(START_UP)?;
         board.change(&[], "power-on")?;
         Ok(board)
     }
