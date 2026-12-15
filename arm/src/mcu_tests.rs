@@ -316,10 +316,11 @@ fn a_register_write_can_switch_the_chip_clock() {
 
 #[test]
 fn a_write_to_a_rom_has_no_effect_and_one_to_flash_is_not_modelled() {
-    let mut builder = Builder::new(Config::cortex_m0plus(), 1_000_000);
-    builder.rom("rom", 0, 0x100).memory("flash", FLASH, 0x100, false, 0xFF);
-    let mut mcu = Standalone::new(builder);
-    mcu.load(&[Segment { addr: 0, data: vec![0x11, 0x22, 0x33, 0x44] }]).unwrap();
+    let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
+    let mut contents = vec![0; 0x100];
+    contents[..4].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    builder.rom("rom", 0, contents).memory("flash", FLASH, 0x100, false, 0xFF);
+    let mut mcu = Standalone::new(builder).unwrap();
     assert_eq!(mcu.write(0, Size::Word, 0xFFFF_FFFF), Ok(()));
     assert_eq!(mcu.read(0, Size::Word), Ok(0x4433_2211));
     assert_eq!(

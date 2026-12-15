@@ -24,14 +24,12 @@
 //! from the watchdog (section 2.4.5.1.1).
 
 use microsim_arm::Config;
-use microsim_arm::mcu::{Builder, Mcu, Standalone};
-use microsim_chipdesc::{Chip, Core, Peripheral as Described};
+use microsim_arm::mcu::{Builder, Describe, Mcu, Standalone};
+use microsim_chipdesc::{Chip, Core, Error, Peripheral as Described};
 use microsim_core::Fault;
+use microsim_core::chip::BuildError;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
 use microsim_core::sim::{Id, Sim};
-use microsim_loader::Segment;
-
-use crate::{Error, error};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");
@@ -73,7 +71,7 @@ const CHIP: &str = include_str!("../chips/rp2040/rp2040.toml");
 
 /// The RP2040, as its description files give it.
 pub fn description() -> Result<Chip, Error> {
-    Ok(microsim_chipdesc::load(FAMILY, KINDS, CHIP)?)
+    microsim_chipdesc::load(FAMILY, KINDS, CHIP)
 }
 
 /// The address space each peripheral's registers have (section 2.1.2):
@@ -88,66 +86,76 @@ fn has_atomic_aliases(kind: &str) -> bool {
     kind != "sio"
 }
 
-/// Add an RP2040 to a simulation, with `rom` as its boot ROM.
-pub fn add_to(sim: &mut Sim, rom: &[u8]) -> Result<Id<Mcu>, Error> {
-    let (builder, rom) = describe(rom)?;
-    let id = builder.add_to(sim);
-    sim.get_mut(id).load(&[rom]).expect("the image is the size of the ROM");
+/// Add an RP2040 to a simulation, with `rom` as its boot ROM, and reset
+/// it.
+pub fn add_to(sim: &mut Sim, rom: &[u8]) -> Result<Id<Mcu>, BuildError> {
+    let id = Mcu::add_to(sim, Rp2040 { rom: rom.to_vec() })?;
+    sim.get_mut(id).reset();
     Ok(id)
 }
 
-/// An RP2040 in a simulation of its own, with `rom` as its boot ROM.
-pub fn standalone(rom: &[u8]) -> Result<Standalone, Error> {
-    let (builder, rom) = describe(rom)?;
-    let mut chip = Standalone::new(builder);
-    chip.load(&[rom]).expect("the image is the size of the ROM");
+/// An RP2040 in a simulation of its own, with `rom` as its boot ROM, out
+/// of reset.
+pub fn standalone(rom: &[u8]) -> Result<Standalone, BuildError> {
+    let mut chip = Standalone::new(Rp2040 { rom: rom.to_vec() })?;
+    chip.reset();
     Ok(chip)
 }
 
-/// The chip, and its boot ROM's image as what to load into it.
-fn describe(rom: &[u8]) -> Result<(Builder, Segment), Error> {
-    let chip = description()?;
-    let Core::Arm(core) = &chip.core else {
-        return error(format!("{} does not have an Arm core", chip.name));
-    };
-    let memory = |name: &str| -> Result<(u32, u32), Error> {
-        match chip.memories.iter().find(|memory| memory.name == name) {
-            Some(memory) => match memory.size {
-                Some(size) => Ok((memory.start, size)),
-                None => error(format!("{} gives no size for its {name}", chip.name)),
-            },
-            None => error(format!("{} has no memory {name}", chip.name)),
-        }
-    };
-    let (rom_start, rom_size) = memory("rom")?;
-    let (sram_start, sram_size) = memory("sram")?;
-    if rom.len() != rom_size as usize {
-        return error(format!(
-            "the boot ROM's image has {} bytes, and the ROM {rom_size}",
-            rom.len()
-        ));
-    }
-    let config = Config {
-        multiply_cycles: core.multiply_cycles,
-        irq_count: core.interrupts,
-        priority_bits: core.priority_bits,
-        vtor: core.vtor,
-        cpuid: core.cpuid,
-        systick_divider: core.systick.map(|systick| systick.divider),
-        systick_calib: core.systick.map_or(0, |systick| systick.calibration),
-        stop_on_hard_fault: false,
-    };
-    let mut builder = Builder::new(config, core.reset_hz);
-    builder.rom("rom", rom_start, rom_size).memory("sram", sram_start, sram_size, true, 0);
-    for peripheral in &chip.peripherals {
-        let Some(base) = peripheral.base else {
-            return error(format!("{} has no block of registers", peripheral.name));
+/// What an RP2040 is built from: the image of its boot ROM.
+struct Rp2040 {
+    rom: Vec<u8>,
+}
+
+fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
+    Err(BuildError::Config { chip: "RP2040".into(), why: why.into() })
+}
+
+impl Describe for Rp2040 {
+    fn describe(self: Box<Self>, _: &mut Sim) -> Result<Builder, BuildError> {
+        let chip = description().or_else(|description| error(description.to_string()))?;
+        let Core::Arm(core) = &chip.core else {
+            return error("its description does not have an Arm core");
         };
-        let blocks = if has_atomic_aliases(&peripheral.kind) { 4 } else { 1 };
-        let last = base + blocks * BLOCK - 1;
-        builder.peripheral(&peripheral.name, base, last, Unmodelled::new(peripheral, base));
+        let memory = |name: &str| -> Result<(u32, u32), BuildError> {
+            match chip.memories.iter().find(|memory| memory.name == name) {
+                Some(memory) => match memory.size {
+                    Some(size) => Ok((memory.start, size)),
+                    None => error(format!("its description gives no size for its {name}")),
+                },
+                None => error(format!("its description has no memory {name}")),
+            }
+        };
+        let (rom_start, rom_size) = memory("rom")?;
+        let (sram_start, sram_size) = memory("sram")?;
+        if self.rom.len() != rom_size as usize {
+            return error(format!(
+                "the boot ROM's image has {} bytes, and the ROM {rom_size}",
+                self.rom.len()
+            ));
+        }
+        let config = Config {
+            multiply_cycles: core.multiply_cycles,
+            irq_count: core.interrupts,
+            priority_bits: core.priority_bits,
+            vtor: core.vtor,
+            cpuid: core.cpuid,
+            systick_divider: core.systick.map(|systick| systick.divider),
+            systick_calib: core.systick.map_or(0, |systick| systick.calibration),
+            stop_on_hard_fault: false,
+        };
+        let mut builder = Builder::new(&chip.name, config, core.reset_hz);
+        builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
+        for peripheral in &chip.peripherals {
+            let Some(base) = peripheral.base else {
+                return error(format!("{} has no block of registers", peripheral.name));
+            };
+            let blocks = if has_atomic_aliases(&peripheral.kind) { 4 } else { 1 };
+            let last = base + blocks * BLOCK - 1;
+            builder.peripheral(&peripheral.name, base, last, Unmodelled::new(peripheral, base));
+        }
+        Ok(builder)
     }
-    Ok((builder, Segment { addr: rom_start, data: rom.to_vec() }))
 }
 
 /// A peripheral without a model: touching it stops the run, naming the
@@ -340,7 +348,10 @@ mod tests {
     #[test]
     fn a_boot_rom_image_of_another_size_is_refused() {
         let Err(error) = standalone(&[0; 0x3FFF]) else { panic!("the image is too short") };
-        assert_eq!(error.message, "the boot ROM's image has 16383 bytes, and the ROM 16384");
+        assert_eq!(
+            error.to_string(),
+            "cannot build the RP2040: the boot ROM's image has 16383 bytes, and the ROM 16384"
+        );
     }
 
     /// RP2040-datasheet build 4c5ccacb2c2f section 2.6.1: "Attempting to

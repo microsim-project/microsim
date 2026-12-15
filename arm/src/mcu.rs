@@ -290,11 +290,10 @@ impl Builder {
         self
     }
 
-    /// Add a read-only memory of `size` bytes, whose contents are loaded as
-    /// firmware is. A write by the core has no effect and is no fault.
-    pub fn rom(&mut self, name: &'static str, base: u32, size: u32) -> &mut Self {
-        let writes = Writes::Ignored;
-        self.mem.regions.push(Region { name, base, data: vec![0; size as usize], writes });
+    /// Add a read-only memory that holds `contents`. A write by the core
+    /// has no effect and is no fault.
+    pub fn rom(&mut self, name: &'static str, base: u32, contents: Vec<u8>) -> &mut Self {
+        self.mem.regions.push(Region { name, base, data: contents, writes: Writes::Ignored });
         self
     }
 

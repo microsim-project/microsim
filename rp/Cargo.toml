@@ -11,4 +11,3 @@ license.workspace = true
 microsim-arm.workspace = true
 microsim-chipdesc.workspace = true
 microsim-core.workspace = true
-microsim-loader.workspace = true
