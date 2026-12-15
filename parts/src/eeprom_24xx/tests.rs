@@ -1,11 +1,13 @@
-//! Tests cite Microchip's 24AA256/24LC256/24FC256 data sheet,
-//! DS20001203W.
+//! Tests of the 24XX256, which cite Microchip's 24AA256/24LC256/24FC256
+//! data sheet, DS20001203W.
+//!
+//! What differs between the sizes has tests of each size in [`sizes`].
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
-use super::{Eeprom, PAGE, Pins, SIZE, Timing, add};
+use super::{Eeprom, Pins, Size, Timing, add};
 use crate::i2c;
 use crate::i2c::testing::{Controller, QUARTER};
 
@@ -27,9 +29,18 @@ struct Bench {
     wp: DriverId,
 }
 
-/// One 24LC256 with pull-ups on SCL and SDA, A2 to A0 and WP low, and a
-/// controller that leaves the bus idle.
+mod sizes;
+
+const PAGE: usize = Size::Kbit256.page();
+
+/// One 24LC256 as [`bench_of`] has it.
 fn bench(sim: &mut Sim) -> Bench {
+    bench_of(sim, Size::Kbit256)
+}
+
+/// One 24XX EEPROM of `size` with pull-ups on SCL and SDA, A2 to A0 and WP
+/// low, and a controller that leaves the bus idle.
+fn bench_of(sim: &mut Sim, size: Size) -> Bench {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
         a0: net("A0"),
@@ -39,8 +50,8 @@ fn bench(sim: &mut Sim) -> Bench {
         sda: net("SDA"),
         wp: net("WP"),
     };
-    let memory = (0..SIZE).map(image_byte).collect();
-    let eeprom = add(sim, pins, Timing::VCC_2V5, memory);
+    let memory = (0..size.bytes()).map(image_byte).collect();
+    let eeprom = add(sim, pins, size, Timing::VCC_2V5, memory);
     let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut low = |net| {
         let driver = sim.add_driver(net);
@@ -206,7 +217,7 @@ fn an_open_address_pin_is_a_finding() {
         poll(controller).await;
     });
     sim.run_until(us(200)).unwrap();
-    assert_eq!(findings(&sim), [(FindingKind::FloatingInput, "24XX256 A0")]);
+    assert_eq!(findings(&sim), [(FindingKind::FloatingInput, "24XX A0")]);
 }
 
 /// Section 6.1: a byte write is the control byte, the address high and low
@@ -390,10 +401,10 @@ fn a_clock_too_fast_for_the_chip_is_a_finding() {
     });
     sim.run_until(us(100)).unwrap();
     let found = findings(&sim);
-    for by in ["24XX256 FCLK, SCL period", "24XX256 TLOW, SCL low"] {
+    for by in ["24XX FCLK, SCL period", "24XX TLOW, SCL low"] {
         assert!(found.contains(&(FindingKind::PulseDuration, by)), "{by} in {found:?}");
     }
-    assert!(!found.contains(&(FindingKind::PulseDuration, "24XX256 THIGH, SCL high")));
+    assert!(!found.contains(&(FindingKind::PulseDuration, "24XX THIGH, SCL high")));
 }
 
 /// Table 1-2, parameter 9: TSU:DAT, from SDA to SCL rising, is 100 ns at
@@ -411,7 +422,7 @@ fn data_that_changes_too_close_to_the_clock_is_a_finding() {
         controller.scl(true);
     });
     sim.run_until(us(100)).unwrap();
-    assert_eq!(findings(&sim), [(FindingKind::SetupTime, "24XX256 TSU:DAT, SDA to SCL rising")]);
+    assert_eq!(findings(&sim), [(FindingKind::SetupTime, "24XX TSU:DAT, SDA to SCL rising")]);
 }
 
 /// Table 1-2, parameter 6: THD:STA, from a START to SCL falling, is
@@ -428,7 +439,7 @@ fn a_start_held_too_briefly_is_a_finding() {
         controller.scl(false);
     });
     sim.run_until(us(100)).unwrap();
-    let by = "24XX256 THD:STA, START to SCL falling";
+    let by = "24XX THD:STA, START to SCL falling";
     assert_eq!(findings(&sim), [(FindingKind::SetupTime, by)]);
 }
 
@@ -450,7 +461,7 @@ fn a_start_too_soon_after_a_stop_is_a_finding() {
         controller.sda(false);
     });
     sim.run_until(us(100)).unwrap();
-    assert_eq!(findings(&sim), [(FindingKind::SetupTime, "24XX256 TBUF, STOP to START")]);
+    assert_eq!(findings(&sim), [(FindingKind::SetupTime, "24XX TBUF, STOP to START")]);
 }
 
 /// Section 8.1 gives the address counter as that of the last word

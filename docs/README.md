@@ -27,7 +27,7 @@ crate's documentation, which these pages point to rather than repeat.
 │ wdc: a W65C02S board   │ wdc: W65C02S        │ logic: gates,     │
 │                        │                     │   74HC595         │
 │                        │                     │ parts: W25Q16JV,  │
-│                        │                     │   24XX256,        │
+│                        │                     │   24XX EEPROMs,   │
 │                        │                     │   MCP23017,       │
 │                        │                     │   DS3231,         │
 │                        │                     │   DS18B20, I²C,   │

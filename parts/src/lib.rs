@@ -13,7 +13,7 @@
 //!
 //! | Feature  | Parts                                          |
 //! |----------|------------------------------------------------|
-//! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx256`]: I²C EEPROM |
+//! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx`]: I²C EEPROMs |
 //! | `io`     | [`mcp23017`]: I²C I/O expander                 |
 //! | `rtc`    | [`ds3231`]: I²C real-time clock                |
 //! | `sensor` | [`ds18b20`]: 1-Wire thermometer                |
@@ -26,7 +26,7 @@ pub mod ds18b20;
 #[cfg(feature = "rtc")]
 pub mod ds3231;
 #[cfg(feature = "memory")]
-pub mod eeprom_24xx256;
+pub mod eeprom_24xx;
 pub mod i2c;
 #[cfg(feature = "io")]
 pub mod mcp23017;
