@@ -51,9 +51,12 @@ impl SerialPort {
         assert!(baud > 0, "baud rate out of range");
         let tx = sim.add_driver(tx);
         sim.drive(tx, Drive::High);
-        let received = State::new(VecDeque::new());
+        let received = sim.state(VecDeque::new());
         let arrived = sim.signal();
-        sim.spawn(|cx| listen(cx, rx, baud, received.clone(), arrived.clone()));
+        sim.spawn({
+            let received = received.clone();
+            move |cx| listen(cx, rx, baud, received, arrived)
+        });
         SerialPort { cx: sim.cx(), tx, baud, received, arrived }
     }
 
@@ -183,7 +186,7 @@ mod tests {
             (frames, cx.now())
         });
         assert_eq!(sim.run_until(Time::from_ms(10)), Ok(Stop::Deadline));
-        assert!(sender.is_finished());
+        assert!(sim.is_finished(&sender));
 
         // 9600 Bd is 104.1666... us per bit; the second frame starts
         // exactly ten bit times after the first, with no rounding added up.
@@ -194,7 +197,7 @@ mod tests {
         ];
         // A frame is known in the middle of its stop bit.
         let known = second + Time::from_ps(989_583_333);
-        assert_eq!(receiver.take(), Some((frames, known)));
+        assert_eq!(sim.take_result(&receiver), Some((frames, known)));
         // 'H' is 0x48: start, 0 0 0 1 0 0 1 0, stop. The stop bit of the
         // first frame runs into the start bit of the second.
         let bit = |n: u64| span(9600, n);
@@ -225,7 +228,7 @@ mod tests {
         });
         sim.run_until(Time::from_ms(10)).unwrap();
         assert_eq!(
-            (from_a.take().unwrap(), from_b.take().unwrap()),
+            (sim.take_result(&from_a).unwrap(), sim.take_result(&from_b).unwrap()),
             (b"pong".to_vec(), b"ping".to_vec())
         );
     }
@@ -239,6 +242,9 @@ mod tests {
         sim.run_until(Time::from_ms(10)).unwrap();
         // Nine low bits at 9600 Bd look like eighteen at 19200 Bd: all
         // zeroes, and no stop bit where one should be.
-        assert_eq!(seen.take(), Some(Frame { byte: 0, start: Time::ZERO, framing_error: true }));
+        assert_eq!(
+            sim.take_result(&seen),
+            Some(Frame { byte: 0, start: Time::ZERO, framing_error: true })
+        );
     }
 }

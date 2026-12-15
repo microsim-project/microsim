@@ -60,7 +60,7 @@ fn echo(mcu: &mut Standalone, bit_cycles: u64) {
     });
     // Once the last byte is back, the core sleeps and nothing is pending.
     assert_eq!(mcu.run_until(Time::from_ms(5)), Ok(Stop::Halted));
-    assert_eq!(session.take().as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
+    assert_eq!(mcu.sim.take_result(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
 
     // Every change on PA2 after the line goes high lies a whole number of
     // bits after the start of its frame.

@@ -104,19 +104,19 @@ impl Lines {
 }
 
 /// Run `script` against a cell at `(x, y)`, from power-on.
-fn run<F: Future<Output = ()> + 'static>(
+fn run<F: Future<Output = ()> + Send + 'static>(
     x: u8,
     y: u8,
-    script: impl FnOnce(TaskCx, Lines) -> F + 'static,
+    script: impl FnOnce(TaskCx, Lines) -> F + Send + 'static,
 ) {
     let (mut mcu, lines) = cell(x, y);
     let task = mcu.sim.spawn(move |cx| async move {
         lines.busy_then_done(&cx, "power-on").await;
-        script(cx.clone(), lines).await;
+        script(cx, lines).await;
         cx.stop();
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    assert!(task.take().is_some(), "the script finished");
+    assert!(mcu.sim.take_result(&task).is_some(), "the script finished");
 }
 
 #[test]

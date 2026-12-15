@@ -39,7 +39,7 @@ fn the_firmware_answers_in_upper_case() {
     });
 
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let (reply, finished) = script.take().unwrap();
+    let (reply, finished) = mcu.sim.take_result(&script).unwrap();
     assert_eq!(String::from_utf8_lossy(&reply), "HELLO, WORLD!\n");
     // Each reply follows its byte by about one frame, so the last one
     // is in a little after the fifteenth frame time: 1 ms + 3.9 ms.
@@ -60,7 +60,7 @@ fn the_reply_starts_within_a_bit_time_of_the_end_of_the_frame() {
         (sent, reply)
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let (sent, reply) = script.take().unwrap();
+    let (sent, reply) = mcu.sim.take_result(&script).unwrap();
     assert_eq!((reply.byte, reply.framing_error), (b'A', false));
 
     // The chip's receiver has the byte when it has sampled the middle
@@ -101,7 +101,7 @@ fn a_port_at_the_wrong_baud_rate_gets_no_proper_answer() {
         reply
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let reply: Option<Frame> = script.take().unwrap();
+    let reply: Option<Frame> = mcu.sim.take_result(&script).unwrap();
     assert!(!matches!(reply, Some(Frame { byte: b'A', framing_error: false, .. })), "{reply:?}");
 }
 
@@ -114,5 +114,5 @@ fn a_script_whose_answer_never_comes_does_not_finish() {
     let script = mcu.sim.spawn(|_| async move { port.receive().await });
     assert_eq!(mcu.run_until(Time::from_secs(10)), Ok(Stop::Halted));
     assert!(mcu.sim.now() < Time::from_ms(1));
-    assert!(!script.is_finished());
+    assert!(!mcu.sim.is_finished(&script));
 }

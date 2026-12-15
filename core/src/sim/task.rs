@@ -23,14 +23,29 @@
 //! waking a task for no reason is harmless, and waits can be combined, as
 //! [`TaskCx::within`] does.
 //!
+//! # Handles
+//!
+//! The simulation owns everything its tasks share: the nets, signals,
+//! states and results. A handle such as [`TaskCx`], [`Signal`] or [`State`]
+//! is only a number, and the simulation lends what it stands for while it
+//! runs a task. Handles and tasks are therefore `Send`, and so is the
+//! simulation: it can move to another thread, tasks and all. The price is
+//! that a handle only works inside a running task of its own simulation.
+//! Outside, the simulation's own methods, such as [`Sim::raise`], do the
+//! same work.
+//!
 //! Tasks are suspended Rust futures, so a simulation with tasks in it
 //! cannot be copied or saved. Because a run is deterministic, any state can
 //! be reached again by running from the start with the same inputs.
+//!
+//! [`Sim::raise`]: super::Sim::raise
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 
 use super::loan::Loan;
@@ -40,19 +55,36 @@ use super::{Effect, Time};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskId(pub(super) u32);
 
+/// Tells simulations apart, so that a handle used in the wrong one is
+/// caught.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SimId(u32);
+
+impl SimId {
+    pub(super) fn new() -> SimId {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        SimId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Something a task waits for that the simulation has to arrange.
 pub(super) enum Request {
     Time(Time),
     Net(NetId),
 }
 
-/// What the simulation and its tasks share.
-#[derive(Default)]
+struct SignalSlot {
+    /// How often the signal has been raised.
+    count: u64,
+    waiters: Vec<TaskId>,
+}
+
+/// What the simulation and its tasks share, apart from the nets. The
+/// simulation owns it and lends it to its tasks while they run.
 pub(super) struct Scope {
+    pub(super) sim: SimId,
     /// The instant being processed.
     pub(super) time: Cell<Time>,
-    /// The nets, while tasks run.
-    pub(super) nets: Loan<Nets>,
     /// The task being run.
     pub(super) current: Cell<Option<TaskId>>,
     /// What tasks asked for in the current round.
@@ -63,28 +95,118 @@ pub(super) struct Scope {
     pub(super) ready: RefCell<Vec<TaskId>>,
     /// A task asked for the run to end.
     pub(super) stop: Cell<bool>,
+    signals: RefCell<Vec<SignalSlot>>,
+    /// The values of [`State`]s. One is out of its slot while it is used.
+    states: RefCell<Vec<Option<Box<dyn Any + Send>>>>,
+}
+
+thread_local! {
+    /// The scope and the nets of the simulation whose tasks are running.
+    static SCOPE: Loan<Scope> = Loan::default();
+    static NETS: Loan<Nets> = Loan::default();
 }
 
 const OUTSIDE: &str = "the simulation can only be looked at from inside a running task";
+const ELSEWHERE: &str = "a handle can only be used in the simulation it came from";
 
-/// A task's handle to the simulation. Cheap to clone.
+/// Make `scope` and `nets` available to tasks while `run` executes.
+pub(super) fn lend<R>(scope: &Scope, nets: &Nets, run: impl FnOnce() -> R) -> R {
+    SCOPE.with(|lent| lent.lend(scope, || NETS.with(|lent| lent.lend(nets, run))))
+}
+
+/// Use the scope lent to the running task, which must be `sim`'s.
+fn with_scope<R>(sim: SimId, use_it: impl FnOnce(&Scope) -> R) -> R {
+    SCOPE.with(|lent| {
+        lent.with(OUTSIDE, |scope| {
+            assert_eq!(scope.sim, sim, "{ELSEWHERE}");
+            use_it(scope)
+        })
+    })
+}
+
+/// Use the nets lent to the running task.
+fn with_nets<R>(read: impl FnOnce(&Nets) -> R) -> R {
+    NETS.with(|lent| lent.with(OUTSIDE, read))
+}
+
+impl Scope {
+    pub(super) fn new() -> Scope {
+        Scope {
+            sim: SimId::new(),
+            time: Cell::default(),
+            current: Cell::default(),
+            effects: RefCell::default(),
+            requests: RefCell::default(),
+            ready: RefCell::default(),
+            stop: Cell::default(),
+            signals: RefCell::default(),
+            states: RefCell::default(),
+        }
+    }
+
+    fn check(&self, sim: SimId) {
+        assert_eq!(self.sim, sim, "{ELSEWHERE}");
+    }
+
+    pub(super) fn signal(&self) -> Signal {
+        let mut signals = self.signals.borrow_mut();
+        signals.push(SignalSlot { count: 0, waiters: Vec::new() });
+        Signal { sim: self.sim, index: signals.len() as u32 - 1 }
+    }
+
+    pub(super) fn raise(&self, signal: Signal) {
+        self.check(signal.sim);
+        let slot = &mut self.signals.borrow_mut()[signal.index as usize];
+        slot.count += 1;
+        self.ready.borrow_mut().append(&mut slot.waiters);
+    }
+
+    pub(super) fn state<R: Send + 'static>(&self, value: R) -> State<R> {
+        let mut states = self.states.borrow_mut();
+        states.push(Some(Box::new(value)));
+        State { sim: self.sim, index: states.len() as u32 - 1, marker: PhantomData }
+    }
+
+    /// Use a state's value. It is out of its slot meanwhile, so that `use_it`
+    /// can use other states.
+    pub(super) fn use_state<R: 'static, T>(
+        &self,
+        state: &State<R>,
+        use_it: impl FnOnce(&mut R) -> T,
+    ) -> T {
+        self.check(state.sim);
+        let index = state.index as usize;
+        let mut value = self.states.borrow_mut()[index]
+            .take()
+            .expect("a state cannot be used while it is in use");
+        let result = use_it(value.downcast_mut().expect("a state has the type of its handle"));
+        self.states.borrow_mut()[index] = Some(value);
+        result
+    }
+}
+
+/// A task's handle to the simulation. It is `Copy`: pass it around freely.
 ///
 /// It only works inside a running task: anywhere else there is no instant
 /// being processed, and its methods panic.
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug)]
 pub struct TaskCx {
-    pub(super) scope: Rc<Scope>,
+    pub(super) sim: SimId,
 }
 
 impl TaskCx {
+    fn scope<R>(&self, use_it: impl FnOnce(&Scope) -> R) -> R {
+        with_scope(self.sim, use_it)
+    }
+
     /// The instant being processed.
     pub fn now(&self) -> Time {
-        self.nets(|_| self.scope.time.get())
+        self.scope(|scope| scope.time.get())
     }
 
     /// Look at the nets.
     pub fn nets<T>(&self, read: impl FnOnce(&Nets) -> T) -> T {
-        self.scope.nets.with(OUTSIDE, read)
+        self.scope(|_| with_nets(read))
     }
 
     pub fn level(&self, net: NetId) -> Level {
@@ -105,16 +227,26 @@ impl TaskCx {
 
     /// Ask for a change to the simulation.
     pub fn effect(&self, effect: Effect) {
-        self.scope.effects.borrow_mut().push(effect);
+        self.scope(|scope| scope.effects.borrow_mut().push(effect));
     }
 
     /// End the run that is in progress, once this instant is finished.
     pub fn stop(&self) {
-        self.scope.stop.set(true);
+        self.scope(|scope| scope.stop.set(true));
+    }
+
+    /// A new signal, for telling tasks that something happened.
+    pub fn signal(&self) -> Signal {
+        self.scope(Scope::signal)
+    }
+
+    /// New state to share with other tasks.
+    pub fn state<R: Send + 'static>(&self, value: R) -> State<R> {
+        self.scope(|scope| scope.state(value))
     }
 
     fn wait(&self, on: On) -> Wait {
-        Wait { scope: self.scope.clone(), on }
+        Wait { sim: self.sim, on }
     }
 
     /// Wait until the given time. Returns at once if it has passed.
@@ -140,18 +272,19 @@ impl TaskCx {
     }
 }
 
+#[derive(Clone, Copy)]
 enum On {
     Time(Time),
     /// A net, and its change count when the wait began.
     Net(NetId, u64),
     /// A signal, and its count when the wait began.
-    Signal(Signal, u64),
+    Signal(u32, u64),
 }
 
 /// A wait for one thing. Created by the methods of [`TaskCx`] and
 /// [`Signal`].
 pub struct Wait {
-    scope: Rc<Scope>,
+    sim: SimId,
     on: On,
 }
 
@@ -159,29 +292,31 @@ impl Future for Wait {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        let scope = &self.scope;
-        let done = match &self.on {
-            On::Time(time) => scope.nets.with(OUTSIDE, |_| scope.time.get() >= *time),
-            On::Net(net, seen) => scope.nets.with(OUTSIDE, |nets| nets.changes(*net) != *seen),
-            On::Signal(signal, seen) => signal.inner.count.get() != *seen,
-        };
-        if done {
-            return Poll::Ready(());
-        }
-        let task = scope.current.get().expect("waits can only be awaited inside a task");
-        let request = match &self.on {
-            On::Time(time) => Request::Time(*time),
-            On::Net(net, _) => Request::Net(*net),
-            On::Signal(signal, _) => {
-                let mut waiters = signal.inner.waiters.borrow_mut();
-                if !waiters.contains(&task) {
-                    waiters.push(task);
-                }
-                return Poll::Pending;
+        let on = self.on;
+        with_scope(self.sim, |scope| {
+            let done = match on {
+                On::Time(time) => scope.time.get() >= time,
+                On::Net(net, seen) => with_nets(|nets| nets.changes(net) != seen),
+                On::Signal(index, seen) => scope.signals.borrow()[index as usize].count != seen,
+            };
+            if done {
+                return Poll::Ready(());
             }
-        };
-        scope.requests.borrow_mut().push((task, request));
-        Poll::Pending
+            let task = scope.current.get().expect("waits can only be awaited inside a task");
+            let request = match on {
+                On::Time(time) => Request::Time(time),
+                On::Net(net, _) => Request::Net(net),
+                On::Signal(index, _) => {
+                    let waiters = &mut scope.signals.borrow_mut()[index as usize].waiters;
+                    if !waiters.contains(&task) {
+                        waiters.push(task);
+                    }
+                    return Poll::Pending;
+                }
+            };
+            scope.requests.borrow_mut().push((task, request));
+            Poll::Pending
+        })
     }
 }
 
@@ -247,42 +382,26 @@ impl<A: Future, B: Future> Future for Join<A, B> {
 /// A task that waits starts waiting when it calls
 /// [`Signal::wait`]: a signal raised before that is not remembered, so the
 /// task must check the state first and wait only if there is nothing to do.
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signal {
-    inner: Rc<SignalInner>,
-}
-
-struct SignalInner {
-    scope: Rc<Scope>,
-    /// How often the signal has been raised.
-    count: Cell<u64>,
-    waiters: RefCell<Vec<TaskId>>,
+    sim: SimId,
+    index: u32,
 }
 
 impl Signal {
-    pub(super) fn new(scope: Rc<Scope>) -> Signal {
-        Signal {
-            inner: Rc::new(SignalInner {
-                scope,
-                count: Cell::new(0),
-                waiters: RefCell::new(Vec::new()),
-            }),
-        }
-    }
-
     /// Wake the tasks that wait for this signal. They run at the current
     /// instant, the next time the simulation looks for work.
+    ///
+    /// Only inside a running task. Use [`Sim::raise`](super::Sim::raise)
+    /// outside.
     pub fn raise(&self) {
-        self.inner.count.set(self.inner.count.get() + 1);
-        self.inner.scope.ready.borrow_mut().append(&mut self.inner.waiters.borrow_mut());
+        with_scope(self.sim, |scope| scope.raise(*self));
     }
 
     /// Wait for the signal to be raised, counting from this call.
     pub fn wait(&self) -> Wait {
-        Wait {
-            scope: self.inner.scope.clone(),
-            on: On::Signal(self.clone(), self.inner.count.get()),
-        }
+        let seen = with_scope(self.sim, |scope| scope.signals.borrow()[self.index as usize].count);
+        Wait { sim: self.sim, on: On::Signal(self.index, seen) }
     }
 }
 
@@ -292,51 +411,46 @@ impl Signal {
 /// `await`. Changing the state needs `&mut` on the handle, so that using
 /// the same handle again inside the closure does not compile, instead of
 /// failing when it runs.
+///
+/// Only inside a running task. Use [`Sim::with_state`](super::Sim::with_state)
+/// outside.
+#[derive(Debug)]
 pub struct State<R> {
-    inner: Rc<RefCell<R>>,
+    sim: SimId,
+    index: u32,
+    marker: PhantomData<fn() -> R>,
 }
 
 impl<R> Clone for State<R> {
     fn clone(&self) -> Self {
-        State { inner: self.inner.clone() }
+        State { sim: self.sim, index: self.index, marker: PhantomData }
     }
 }
 
-impl<R> State<R> {
-    pub fn new(state: R) -> Self {
-        State { inner: Rc::new(RefCell::new(state)) }
-    }
-
+impl<R: 'static> State<R> {
     /// Read the state.
     pub fn get<T>(&self, read: impl FnOnce(&R) -> T) -> T {
-        read(&self.inner.borrow())
+        with_scope(self.sim, |scope| scope.use_state(self, |value| read(value)))
     }
 
     /// Change the state.
     pub fn with<T>(&mut self, change: impl FnOnce(&mut R) -> T) -> T {
-        change(&mut self.inner.borrow_mut())
+        with_scope(self.sim, |scope| scope.use_state(self, change))
     }
 }
 
-/// A spawned task, as seen from outside the simulation.
+/// A spawned task, as seen from outside the simulation. Ask the simulation
+/// about it: [`Sim::is_finished`](super::Sim::is_finished) and
+/// [`Sim::take_result`](super::Sim::take_result).
+#[derive(Debug)]
 pub struct Task<T> {
     pub(super) id: TaskId,
-    pub(super) result: Rc<RefCell<Option<T>>>,
+    pub(super) sim: SimId,
+    pub(super) marker: PhantomData<fn() -> T>,
 }
 
 impl<T> Task<T> {
     pub fn id(&self) -> TaskId {
         self.id
-    }
-
-    /// Whether the task has run to its end and its result is still here.
-    pub fn is_finished(&self) -> bool {
-        self.result.borrow().is_some()
-    }
-
-    /// What the task returned, if it has finished. Only the first call
-    /// gets it.
-    pub fn take(&self) -> Option<T> {
-        self.result.borrow_mut().take()
     }
 }

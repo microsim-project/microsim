@@ -40,15 +40,13 @@
 // TODO: bound or remove that overshoot before two CPUs talk to each other.
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::rc::Rc;
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 
 use super::net::{Drive, DriverId, NetId, Nets};
-use super::task::{Request, Scope, Signal, Task, TaskCx, TaskId};
+use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId};
 use super::{EventId, Scheduler, Time};
 use crate::fault::Fault;
 use crate::finding::{Finding, FindingKind};
@@ -199,9 +197,13 @@ enum Watcher {
     Task(TaskId),
 }
 
+type TaskFuture = Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>;
+
 struct TaskSlot {
     /// `None` once the task has finished.
-    future: Option<Pin<Box<dyn Future<Output = ()>>>>,
+    future: Option<TaskFuture>,
+    /// What the task returned, until it is taken.
+    result: Option<Box<dyn Any + Send>>,
     /// The events on the queue that will run this task.
     timers: Vec<EventId>,
 }
@@ -226,7 +228,7 @@ pub struct Sim {
     /// that will do it.
     wakes: Vec<Option<(Time, EventId)>>,
     tasks: Vec<TaskSlot>,
-    scope: Rc<Scope>,
+    scope: Scope,
     /// For each net, by index, who is told when it changes.
     watchers: Vec<Vec<Watcher>>,
     /// Devices to poll at the current instant without an event: new ones.
@@ -268,7 +270,7 @@ impl Sim {
             devices: Vec::new(),
             wakes: Vec::new(),
             tasks: Vec::new(),
-            scope: Rc::default(),
+            scope: Scope::new(),
             watchers: Vec::new(),
             ready: Vec::new(),
             now: Time::ZERO,
@@ -353,30 +355,66 @@ impl Sim {
     /// the simulation runs.
     pub fn spawn<T, F>(&mut self, task: impl FnOnce(TaskCx) -> F) -> Task<T>
     where
-        T: 'static,
-        F: Future<Output = T> + 'static,
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
     {
         let id = TaskId(self.tasks.len() as u32);
-        let result = Rc::new(RefCell::new(None));
         let future = task(self.cx());
-        let store = result.clone();
-        let future = Box::pin(async move {
-            let value = future.await;
-            *store.borrow_mut() = Some(value);
-        });
-        self.tasks.push(TaskSlot { future: Some(future), timers: Vec::new() });
+        let future: TaskFuture =
+            Box::pin(async move { Box::new(future.await) as Box<dyn Any + Send> });
+        self.tasks.push(TaskSlot { future: Some(future), result: None, timers: Vec::new() });
         self.scope.ready.borrow_mut().push(id);
-        Task { id, result }
+        Task { id, sim: self.scope.sim, marker: PhantomData }
+    }
+
+    fn task_slot<T>(&mut self, task: &Task<T>) -> &mut TaskSlot {
+        assert_eq!(
+            task.sim, self.scope.sim,
+            "a handle can only be used in the simulation it came from"
+        );
+        &mut self.tasks[task.id.0 as usize]
+    }
+
+    /// Whether the task has run to its end and its result is still here.
+    pub fn is_finished<T>(&mut self, task: &Task<T>) -> bool {
+        self.task_slot(task).result.is_some()
+    }
+
+    /// What the task returned, if it has finished. Only the first call
+    /// gets it.
+    pub fn take_result<T: 'static>(&mut self, task: &Task<T>) -> Option<T> {
+        let result = self.task_slot(task).result.take()?;
+        Some(*result.downcast().expect("a task's result has the type of its handle"))
     }
 
     /// A handle to the simulation for code that runs inside tasks.
     pub fn cx(&self) -> TaskCx {
-        TaskCx { scope: self.scope.clone() }
+        TaskCx { sim: self.scope.sim }
     }
 
     /// A new signal, for telling tasks that something happened.
     pub fn signal(&self) -> Signal {
-        Signal::new(self.scope.clone())
+        self.scope.signal()
+    }
+
+    /// Raise a signal from outside the simulation's tasks. See
+    /// [`Signal::raise`].
+    pub fn raise(&mut self, signal: Signal) {
+        self.scope.raise(signal);
+    }
+
+    /// New state to share between tasks, and with code outside them.
+    pub fn state<R: Send + 'static>(&self, value: R) -> State<R> {
+        self.scope.state(value)
+    }
+
+    /// Use a state from outside the simulation's tasks.
+    pub fn with_state<R: 'static, T>(
+        &mut self,
+        state: &State<R>,
+        use_it: impl FnOnce(&mut R) -> T,
+    ) -> T {
+        self.scope.use_state(state, use_it)
     }
 
     // ---- access ----
@@ -545,7 +583,7 @@ impl Sim {
             let (tasks, queue, watchers, scope) =
                 (&mut self.tasks, &mut self.queue, &mut self.watchers, &self.scope);
             scope.time.set(time);
-            scope.nets.lend(&self.nets, || {
+            task::lend(scope, &self.nets, || {
                 for &id in &batch.tasks {
                     let task = &mut tasks[id.0 as usize];
                     let Some(future) = task.future.as_mut() else { continue };
@@ -559,11 +597,11 @@ impl Sim {
                     }
 
                     scope.current.set(Some(id));
-                    let finished =
-                        future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready();
+                    let poll = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
                     scope.current.set(None);
-                    if finished {
+                    if let Poll::Ready(result) = poll {
                         task.future = None;
+                        task.result = Some(result);
                     }
                 }
             });
@@ -784,7 +822,7 @@ impl Sim {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::sim::net::Level;
@@ -800,9 +838,8 @@ mod tests {
 
     impl<F: FnMut(&mut DeviceCx) + Send + 'static> Device for Probe<F> {}
 
-    type Log<T> = Rc<RefCell<Vec<T>>>;
-    /// A log that devices write to: they are `Send`.
-    type DeviceLog<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
+    /// A log that devices and tasks write to: they are `Send`.
+    type Log<T> = Arc<Mutex<Vec<T>>>;
 
     #[test]
     fn a_device_is_polled_at_the_times_it_asks_for() {
@@ -857,7 +894,7 @@ mod tests {
                     }
                 }));
             }
-            let polls: DeviceLog<Time> = DeviceLog::default();
+            let polls: Log<Time> = Log::default();
             let log = polls.clone();
             let watcher =
                 sim.add(Probe(move |cx: &mut DeviceCx| log.lock().unwrap().push(cx.time)));
@@ -945,7 +982,7 @@ mod tests {
         let mut sim = Sim::new();
         let nets = ["A", "B"].map(|name| sim.add_net(name));
         let drivers = nets.map(|net| sim.add_driver(net));
-        let log: DeviceLog<(Time, usize, Level)> = DeviceLog::default();
+        let log: Log<(Time, usize, Level)> = Log::default();
         for me in order {
             let (theirs, log) = (nets[1 - me], log.clone());
             let mut driven = false;
@@ -1055,12 +1092,12 @@ mod tests {
         let (input, output) = (sim.add_net("IN"), sim.add_net("OUT"));
         let (stimulus, driver) = (sim.add_driver(input), sim.add_driver(output));
         let signal = sim.signal();
-        let log: Log<(&str, Time)> = Rc::default();
+        let log: Log<(&str, Time)> = Log::default();
 
         let task = sim.spawn({
-            let (signal, log) = (signal.clone(), log.clone());
-            |cx| async move {
-                let note = |what| log.borrow_mut().push((what, cx.now()));
+            let log = log.clone();
+            move |cx| async move {
+                let note = |what| log.lock().unwrap().push((what, cx.now()));
                 note("start");
                 cx.delay(Time::from_ns(2500)).await;
                 note("delay");
@@ -1086,14 +1123,14 @@ mod tests {
         sim.schedule_drive(stimulus, Drive::Low, Time::from_us(20));
 
         // Raised before the task waits for it: not remembered.
-        signal.raise();
+        sim.raise(signal);
         assert_eq!(sim.run_until(Time::from_us(30)), Ok(Stop::Deadline));
-        assert!(!task.is_finished());
-        signal.raise();
+        assert!(!sim.is_finished(&task));
+        sim.raise(signal);
         assert_eq!(sim.run_until(Time::from_us(40)), Ok(Stop::Deadline));
-        assert_eq!(task.take(), Some(42));
+        assert_eq!(sim.take_result(&task), Some(42));
         assert_eq!(
-            *log.borrow(),
+            *log.lock().unwrap(),
             [
                 ("start", Time::ZERO),
                 ("delay", Time::from_ns(2500)),
@@ -1114,20 +1151,20 @@ mod tests {
         let mut sim = Sim::new();
         let nets = ["A", "B"].map(|name| sim.add_net(name));
         let drivers = nets.map(|net| sim.add_driver(net));
-        let log: Log<(Time, usize, Level)> = Rc::default();
+        let log: Log<(Time, usize, Level)> = Log::default();
         for me in order {
             let (theirs, log) = (nets[1 - me], log.clone());
             sim.spawn(move |cx| async move {
                 cx.until(Time::from_us(10)).await;
-                log.borrow_mut().push((cx.now(), me, cx.level(theirs)));
+                log.lock().unwrap().push((cx.now(), me, cx.level(theirs)));
                 let changed = cx.changed(theirs);
                 cx.drive(drivers[me], Drive::High);
                 changed.await;
-                log.borrow_mut().push((cx.now(), me, cx.level(theirs)));
+                log.lock().unwrap().push((cx.now(), me, cx.level(theirs)));
             });
         }
         assert_eq!(sim.run_until(Time::from_us(20)), Ok(Stop::Deadline));
-        let mut log = log.borrow().clone();
+        let mut log = log.lock().unwrap().clone();
         log.sort_by_key(|&(time, me, level)| (time, level == Level::High, me));
         log
     }
@@ -1162,7 +1199,7 @@ mod tests {
         });
         sim.run_until(Time::from_ms(1)).unwrap();
         assert_eq!(
-            task.take(),
+            sim.take_result(&task),
             Some((None, Time::from_us(10), Some(Level::High), Time::from_us(30)))
         );
     }
@@ -1178,7 +1215,7 @@ mod tests {
         assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Requested));
         assert_eq!(sim.now(), Time::from_us(7));
         assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
-        assert!(task.is_finished());
+        assert!(sim.is_finished(&task));
     }
 
     #[test]
@@ -1217,22 +1254,105 @@ mod tests {
         });
         sim.run_until(Time::from_ms(1)).unwrap();
         let at = Time::from_us;
-        assert_eq!(task.take(), Some(((("slow", at(9)), ("fast", at(4))), at(9))));
+        assert_eq!(sim.take_result(&task), Some(((("slow", at(9)), ("fast", at(4))), at(9))));
     }
 
     #[test]
     fn stopping_is_not_carried_over_to_the_next_run() {
         let mut sim = Sim::new();
-        let done = Rc::new(Cell::new(false));
-        let flag = done.clone();
+        let done = sim.state(false);
+        let mut flag = done.clone();
         sim.spawn(|cx| async move {
             cx.stop();
             cx.delay(Time::from_us(1)).await;
-            flag.set(true);
+            flag.with(|done| *done = true);
         });
         assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Requested));
-        assert!(!done.get());
+        assert!(!sim.with_state(&done, |done| *done));
         assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
-        assert!(done.get());
+        assert!(sim.with_state(&done, |done| *done));
+    }
+
+    #[test]
+    fn a_simulation_with_tasks_moves_to_another_thread() {
+        let mut sim = Sim::new();
+        let net = sim.add_net("OUT");
+        let driver = sim.add_driver(net);
+        let signal = sim.signal();
+        let task = sim.spawn(move |cx| async move {
+            signal.wait().await;
+            cx.drive(driver, Drive::High);
+            cx.now()
+        });
+        sim.run_until(Time::from_us(1)).unwrap();
+        sim.raise(signal);
+        let (mut sim, ran) = std::thread::spawn(move || {
+            let ran = sim.run_until(Time::from_us(2));
+            (sim, ran)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(ran, Ok(Stop::Deadline));
+        assert_eq!(sim.take_result(&task), Some(Time::from_us(1)));
+        assert_eq!(sim.nets().level(net), Level::High);
+    }
+
+    #[test]
+    fn tasks_share_state_and_wake_each_other() {
+        let mut sim = Sim::new();
+        let (queue, more) = (sim.state(Vec::new()), sim.signal());
+        let mut producer = queue.clone();
+        sim.spawn(move |cx| async move {
+            for value in 1..=3 {
+                cx.delay(Time::from_us(1)).await;
+                producer.with(|queue| queue.push(value));
+                more.raise();
+            }
+        });
+        let mut consumer = queue.clone();
+        let task = sim.spawn(move |cx| async move {
+            let mut seen = Vec::new();
+            while seen.len() < 3 {
+                match consumer.with(|queue| queue.pop()) {
+                    Some(value) => seen.push((value, cx.now())),
+                    None => more.wait().await,
+                }
+            }
+            seen
+        });
+        sim.run_until(Time::from_us(10)).unwrap();
+        let at = Time::from_us;
+        assert_eq!(sim.take_result(&task), Some(vec![(1, at(1)), (2, at(2)), (3, at(3))]));
+        assert_eq!(sim.with_state(&queue, |queue| queue.len()), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "a handle can only be used in the simulation it came from")]
+    fn a_handle_from_another_simulation_is_refused() {
+        let other = Sim::new().signal();
+        let mut sim = Sim::new();
+        sim.spawn(move |_| async move { other.raise() });
+        let _ = sim.run_until(Time::from_us(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "a state cannot be used while it is in use")]
+    fn a_state_cannot_be_used_inside_its_own_use() {
+        let mut sim = Sim::new();
+        let state = sim.state(0);
+        let (mut outer, inner) = (state.clone(), state);
+        sim.spawn(move |_| async move { outer.with(|_| inner.get(|value| *value)) });
+        let _ = sim.run_until(Time::from_us(1));
+    }
+
+    /// Checked at compile time.
+    #[allow(dead_code)]
+    fn the_simulation_and_its_handles_are_send() {
+        fn send<T: Send>() {}
+        send::<Sim>();
+        send::<TaskCx>();
+        send::<Signal>();
+        send::<State<std::rc::Rc<()>>>();
+        send::<Task<std::rc::Rc<()>>>();
     }
 }
