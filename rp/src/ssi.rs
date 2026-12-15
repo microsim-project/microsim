@@ -1,29 +1,39 @@
 //! The SSI, the serial interface to the flash chip: RP2040 datasheet
 //! section 4.10. It is in the chip's description as XIP_SSI.
 //!
-//! The SSI is a master for the Motorola SPI format with one data line each
-//! way, in the "transmit and receive" transfer mode: what the boot ROM
-//! uses to read the second stage of the boot loader. A transfer starts
+//! The SSI is a master for the Motorola SPI format. A transfer starts
 //! once the SSI is enabled, the slave is selected in SER, and the transmit
-//! FIFO holds a frame. It ends when a frame is done and the FIFO is
-//! empty.
+//! FIFO holds what the transfer needs. Two kinds of transfer have a model:
+//!
+//! - In the standard format, with one data line each way, "transmit and
+//!   receive": what the boot ROM uses to read the second stage of the
+//!   boot loader. The transfer ends when a frame is done and the FIFO is
+//!   empty.
+//! - In the quad format, with four data lines, "EEPROM read": what the
+//!   second stage uses to put the flash in its continuous read. The SSI
+//!   sends an instruction and an address as SPI_CTRLR0 says, each on one
+//!   line or four, waits for a number of clocks with the data lines
+//!   released, and then receives the frames that CTRLR1 asks for.
 //!
 //! The registers are [`Ssi`]. An `async` function, [`shift`], shifts the
 //! frames. Its outputs are nets inside the chip, which the pads pass on
 //! to the pins that have the XIP function (see [`crate::pad`]): the clock,
-//! the slave select, and the transmit data on SD0. It samples the receive
-//! data from SD1's pad.
+//! the slave select, and the transmit data on SD0 to SD3. It samples the
+//! receive data from the pads: SD1's in the standard format, and all four
+//! in the quad format.
+//! RX_SAMPLE_DLY moves the sampling later by cycles of the system clock,
+//! up to half a period of the serial clock.
 //!
-//! Not modelled, and faults: the dual and quad formats, the other
-//! transfer modes, the TI and Microwire formats, the slave select toggle,
-//! the loop-back test mode, interrupts, DMA, the sample delay, and reading
-//! the flash through the XIP address window. The conditions that raise an
-//! interrupt are faults too: a write to the full transmit FIFO, a read of
-//! the empty receive FIFO, and a frame received while the receive FIFO is
-//! full. So is changing CTRLR0 or BAUDR while the SSI is enabled, as "the
-//! Synopsys SSI can not be reconfigured at all without first disabling it"
-//! (section 2.8.1.3), and disabling it during a transfer, which the
-//! datasheet does not describe.
+//! Not modelled, and faults: the dual format, the other transfer modes
+//! and combinations of mode and format, the TI and Microwire formats, the
+//! slave select toggle, the loop-back test mode, double data rate,
+//! interrupts, DMA, and reading the flash through the XIP address window.
+//! The conditions that raise an interrupt are faults too: a write to the
+//! full transmit FIFO, a read of the empty receive FIFO, and a frame
+//! received while the receive FIFO is full. So is changing the set-up
+//! while the SSI is enabled, as "the Synopsys SSI can not be reconfigured
+//! at all without first disabling it" (section 2.8.1.3), and disabling it
+//! during a transfer, which the datasheet does not describe.
 // TODO: check on hardware what the SSI drives while it is idle. The model
 // drives the clock at its inactive level and the slave select high, both
 // always, and SD0 only during a transfer. The datasheet has "sclk_out is
@@ -31,7 +41,7 @@
 // the DW_apb_ssi is idle or disabled", and nothing on the output enables.
 // TODO: check on hardware how long the slave select is low before the
 // first clock edge. The model has half a clock period.
-// TODO: the SSI samples SD1's pad whatever function the pin has.
+// TODO: the SSI samples the pads whatever function their pins have.
 
 use std::collections::VecDeque;
 
@@ -43,6 +53,7 @@ use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 
 const CTRLR0: u32 = 0x000;
+const CTRLR1: u32 = 0x004;
 const SSIENR: u32 = 0x008;
 const SER: u32 = 0x010;
 const BAUDR: u32 = 0x014;
@@ -51,10 +62,13 @@ const RXFLR: u32 = 0x024;
 const SR: u32 = 0x028;
 const ICR: u32 = 0x048;
 const DR0: u32 = 0x060;
+const RX_SAMPLE_DLY: u32 = 0x0F0;
+const SPI_CTRLR0: u32 = 0x0F4;
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "CTRLR0", offset: CTRLR0, reset: Some(0) },
+    Modelled { name: "CTRLR1", offset: CTRLR1, reset: Some(0) },
     Modelled { name: "SSIENR", offset: SSIENR, reset: Some(0) },
     Modelled { name: "SER", offset: SER, reset: Some(0) },
     Modelled { name: "BAUDR", offset: BAUDR, reset: Some(0) },
@@ -63,6 +77,8 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "SR", offset: SR, reset: None },
     Modelled { name: "ICR", offset: ICR, reset: Some(0) },
     Modelled { name: "DR0", offset: DR0, reset: None },
+    Modelled { name: "RX_SAMPLE_DLY", offset: RX_SAMPLE_DLY, reset: Some(0) },
+    Modelled { name: "SPI_CTRLR0", offset: SPI_CTRLR0, reset: Some(spi_ctrlr0::RESET) },
 ];
 
 /// The fields of CTRLR0 (table 604).
@@ -70,8 +86,10 @@ mod ctrlr0 {
     /// SSTE: "Slave select toggle enable".
     pub const SSTE: u32 = 1 << 24;
     /// SPI_FRF: "SPI frame format", 0 for "Standard 1-bit SPI frame
-    /// format".
+    /// format" and 2 for "Quad-SPI frame format; four bits per SCK,
+    /// half-duplex".
     pub const SPI_FRF: u32 = 3 << 21;
+    pub const SPI_FRF_QUAD: u32 = 2 << 21;
     /// DFS_32: "Data frame size in 32b transfer mode. Value of n -> n+1
     /// clocks per frame."
     pub const DFS_32: u32 = 0x1F << 16;
@@ -81,8 +99,10 @@ mod ctrlr0 {
     pub const SRL: u32 = 1 << 11;
     /// SLV_OE: "Slave output enable".
     pub const SLV_OE: u32 = 1 << 10;
-    /// TMOD: "Transfer mode", 0 for "Both transmit and receive".
+    /// TMOD: "Transfer mode", 0 for "Both transmit and receive" and 3 for
+    /// "EEPROM read mode (TX then RX; RX starts after control data TX'd)".
     pub const TMOD: u32 = 3 << 8;
+    pub const TMOD_EEPROM_READ: u32 = 3 << 8;
     /// SCPOL: "Serial clock polarity".
     pub const SCPOL: u32 = 1 << 7;
     /// SCPH: "Serial clock phase".
@@ -92,6 +112,18 @@ mod ctrlr0 {
     /// The fields that hold what is written. DFS, bits 3 to 0, "is invalid
     /// and writing to this register has no effect" (section 4.10.6).
     pub const HELD: u32 = SSTE | SPI_FRF | DFS_32 | CFS | SRL | SLV_OE | TMOD | SCPOL | SCPH | FRF;
+}
+
+/// The fields of SPI_CTRLR0 (table 630).
+mod spi_ctrlr0 {
+    /// XIP_CMD, bits 31 to 24, is 0x03 after reset.
+    pub const RESET: u32 = 0x0300_0000;
+    /// SPI_RXDS_EN, INST_DDR_EN and SPI_DDR_EN: the read data strobe and
+    /// double data rate.
+    pub const DDR: u32 = 7 << 16;
+    /// The fields that hold what is written: XIP_CMD, WAIT_CYCLES, INST_L,
+    /// ADDR_L and TRANS_TYPE.
+    pub const HELD: u32 = 0xFF << 24 | 0x1F << 11 | 3 << 8 | 0xF << 2 | 3;
 }
 
 /// The flags of SR (table 614).
@@ -111,9 +143,14 @@ mod sr {
 const DEPTH: usize = 16;
 
 /// The SSI's registers.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Ssi {
     ctrlr0: u32,
+    /// NDF: "Number of data frames" (table 605), less one.
+    ctrlr1: u32,
+    /// RSD: the "RXD sample delay" (table 629).
+    sample_delay: u32,
+    spi_ctrlr0: u32,
     enabled: bool,
     /// SER's bit 0: the slave is selected.
     selected: bool,
@@ -125,6 +162,24 @@ pub(crate) struct Ssi {
     /// Something happened while shifting that has no model. Every access
     /// from then on is a fault that says what.
     failed: Option<&'static str>,
+}
+
+impl Default for Ssi {
+    fn default() -> Ssi {
+        Ssi {
+            ctrlr0: 0,
+            ctrlr1: 0,
+            sample_delay: 0,
+            spi_ctrlr0: spi_ctrlr0::RESET,
+            enabled: false,
+            selected: false,
+            baudr: 0,
+            tx: VecDeque::new(),
+            rx: VecDeque::new(),
+            busy: false,
+            failed: None,
+        }
+    }
 }
 
 /// What a transfer is shifted with.
@@ -139,6 +194,37 @@ struct Transfer {
     /// Data changes on the leading edge of the clock and is captured on
     /// the trailing edge, instead of the other way round.
     phase: bool,
+    /// How many cycles of the system clock after its clock edge the
+    /// receive data is sampled.
+    delay: u64,
+    /// The transfer is a read in the quad format, not an exchange of
+    /// frames in the standard one.
+    read: Option<Read>,
+}
+
+/// The phases of a read in the quad format (section 4.10.10.4.2).
+#[derive(Clone, Copy)]
+struct Read {
+    /// The bits of the instruction and of the address. Either may be 0.
+    instruction: u32,
+    address: u32,
+    /// The instruction and the address go out on four lines, not on SD0
+    /// alone.
+    wide_instruction: bool,
+    wide_address: bool,
+    /// The clocks between the address and the data.
+    wait: u32,
+    /// The data frames to receive.
+    frames: u32,
+}
+
+impl Read {
+    /// The frames of the transmit FIFO that the read sends: "An
+    /// instruction takes one FIFO location", and so does an address of up
+    /// to 32 bits (section 4.10.10.4.1).
+    fn sends(&self) -> usize {
+        usize::from(self.instruction != 0) + usize::from(self.address != 0)
+    }
 }
 
 impl Ssi {
@@ -156,8 +242,14 @@ impl Ssi {
     /// transmit FIFO and a serial-slave device is selected" (section
     /// 4.10.9.1.2). "If SCKDV is 0, then sclk_out is disabled" (section
     /// 4.10.4).
+    ///
+    /// A read in the quad format waits for its instruction and its
+    /// address: "DW_apb_ssi will wait until both have been programmed"
+    /// (section 4.10.10.4.1).
     fn start(&mut self) -> Option<Transfer> {
-        if !self.enabled || !self.selected || self.tx.is_empty() || self.baudr == 0 {
+        let read = self.quad_read();
+        let needs = read.map_or(1, |read| read.sends());
+        if !self.enabled || !self.selected || self.tx.len() < needs || self.baudr == 0 {
             return None;
         }
         self.busy = true;
@@ -166,7 +258,77 @@ impl Ssi {
             bits: self.bits() + 1,
             polarity: self.polarity(),
             phase: self.ctrlr0 & ctrlr0::SCPH != 0,
+            delay: u64::from(self.sample_delay),
+            read,
         })
+    }
+
+    /// The phases of a transfer, if the frame format is the quad one.
+    ///
+    /// Table 630: INST_L of 1, 2 and 3 is an instruction of 4, 8 and 16
+    /// bits, ADDR_L counts in steps of 4 bits, and TRANS_TYPE of 0 has
+    /// "Command and address both in standard SPI frame format", of 1 the
+    /// address "in format specified by FRF", and of 2 both. The read
+    /// lasts "until the number of data frames received by the DW_apb_ssi
+    /// master matches the value of the NDF field in the CTRLR1 register +
+    /// 1" (section 4.10.8.4).
+    fn quad_read(&self) -> Option<Read> {
+        if self.ctrlr0 & ctrlr0::SPI_FRF != ctrlr0::SPI_FRF_QUAD {
+            return None;
+        }
+        let spi = self.spi_ctrlr0;
+        let transfer_type = spi & 3;
+        Some(Read {
+            instruction: [0, 4, 8, 16][(spi >> 8 & 3) as usize],
+            address: 4 * (spi >> 2 & 0xF),
+            wide_instruction: transfer_type == 2,
+            wide_address: transfer_type != 0,
+            wait: spi >> 11 & 0x1F,
+            frames: self.ctrlr1 + 1,
+        })
+    }
+
+    /// What of the set-up has no model, if anything. The set-up cannot
+    /// change while the SSI is enabled, so this is asked when it is
+    /// enabled.
+    fn unmodelled(&self) -> Option<&'static str> {
+        // "a serial transfer (data frame) can be 4 to 16/32 bits in
+        // length" (section 4.10.5).
+        let bits = self.bits() + 1;
+        if bits < 4 {
+            return Some("a data frame of fewer than 4 bits");
+        }
+        let eeprom_read = self.ctrlr0 & ctrlr0::TMOD == ctrlr0::TMOD_EEPROM_READ;
+        let half = self.baudr / 2;
+        if self.sample_delay != 0 && self.ctrlr0 & ctrlr0::SCPH != 0 {
+            return Some("a sample delay with SCPH set");
+        }
+        if self.sample_delay > half {
+            return Some("a sample delay of more than half a period of the serial clock");
+        }
+        let Some(read) = self.quad_read() else {
+            return eeprom_read.then_some("EEPROM read in the standard SPI frame format");
+        };
+        if !eeprom_read {
+            return Some("transmit and receive in the quad SPI frame format");
+        }
+        if bits & 3 != 0 {
+            return Some(
+                "a data frame in the quad SPI frame format that is not a multiple of 4 bits",
+            );
+        }
+        if read.sends() == 0 {
+            return Some(
+                "a read in the quad SPI frame format without an instruction and an address",
+            );
+        }
+        if read.address > 32 {
+            return Some("an address of more than 32 bits");
+        }
+        if self.spi_ctrlr0 & 3 == 3 {
+            return Some("a TRANS_TYPE of 3");
+        }
+        None
     }
 }
 
@@ -177,6 +339,9 @@ impl Block for Ssi {
         }
         match offset {
             CTRLR0 => Ok(self.ctrlr0),
+            CTRLR1 => Ok(self.ctrlr1),
+            RX_SAMPLE_DLY => Ok(self.sample_delay),
+            SPI_CTRLR0 => Ok(self.spi_ctrlr0),
             SSIENR => Ok(u32::from(self.enabled)),
             SER => Ok(u32::from(self.selected)),
             BAUDR => Ok(self.baudr),
@@ -206,19 +371,19 @@ impl Block for Ssi {
         }
         let unmodelled = |what| Err(Refused::Unmodelled(what));
         match offset {
-            CTRLR0 | BAUDR if self.enabled => {
-                unmodelled("a write to CTRLR0 or BAUDR while the SSI is enabled")
+            CTRLR0 | CTRLR1 | BAUDR | RX_SAMPLE_DLY | SPI_CTRLR0 if self.enabled => {
+                unmodelled("a change of the set-up while the SSI is enabled")
             }
             CTRLR0 => {
                 let value = value & ctrlr0::HELD;
-                if value & ctrlr0::SPI_FRF != 0 {
-                    return unmodelled("the dual and quad SPI frame formats");
+                if !matches!(value & ctrlr0::SPI_FRF, 0 | ctrlr0::SPI_FRF_QUAD) {
+                    return unmodelled("an SPI frame format other than standard and quad");
                 }
                 if value & ctrlr0::FRF != 0 {
                     return unmodelled("the TI and Microwire frame formats");
                 }
-                if value & ctrlr0::TMOD != 0 {
-                    return unmodelled("a transfer mode other than transmit and receive");
+                if !matches!(value & ctrlr0::TMOD, 0 | ctrlr0::TMOD_EEPROM_READ) {
+                    return unmodelled("the transmit only and receive only transfer modes");
                 }
                 if value & (ctrlr0::SSTE | ctrlr0::SRL | ctrlr0::SLV_OE) != 0 {
                     return unmodelled("the SSTE, SRL and SLV_OE bits of CTRLR0");
@@ -226,15 +391,28 @@ impl Block for Ssi {
                 self.ctrlr0 = value;
                 Ok(())
             }
-            SSIENR if value & 1 != 0 => {
-                // "a serial transfer (data frame) can be 4 to 16/32 bits in
-                // length" (section 4.10.5).
-                if self.bits() + 1 < 4 {
-                    return unmodelled("a data frame of fewer than 4 bits");
-                }
-                self.enabled = true;
+            CTRLR1 => {
+                self.ctrlr1 = value & 0xFFFF;
                 Ok(())
             }
+            RX_SAMPLE_DLY => {
+                self.sample_delay = value & 0xFF;
+                Ok(())
+            }
+            SPI_CTRLR0 if value & spi_ctrlr0::DDR != 0 => {
+                unmodelled("double data rate and the read data strobe")
+            }
+            SPI_CTRLR0 => {
+                self.spi_ctrlr0 = value & spi_ctrlr0::HELD;
+                Ok(())
+            }
+            SSIENR if value & 1 != 0 => match self.unmodelled() {
+                Some(what) => unmodelled(what),
+                None => {
+                    self.enabled = true;
+                    Ok(())
+                }
+            },
             SSIENR if self.busy => unmodelled("disabling the SSI during a transfer"),
             SSIENR => {
                 // "The transmit and receive FIFO buffers are cleared when
@@ -292,74 +470,175 @@ fn level(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
 }
 
+/// The place of SD0's pad among the pads of the QSPI bank. SD1 to SD3
+/// follow it.
+const SD0: usize = 2;
+
+/// SD1 among the data lines: "The rxd[1] signal will be used to sample
+/// incoming data in standard SPI mode of operation" (section 4.10.10.4.3).
+const RXD: usize = 1;
+
+/// The SSI's outputs, and how the transfer in progress clocks them.
+struct Wires<'a> {
+    cx: &'a Cx<Bus<Ssi>>,
+    clock: Line,
+    select: Line,
+    /// The transmit data on SD0 to SD3.
+    data: [Line; 4],
+    transfer: Transfer,
+}
+
+impl Wires<'_> {
+    /// One period of the serial clock, with `out` on the data lines.
+    /// Returns the receive data of the lines in `sample`, the first of
+    /// them in the highest bit.
+    ///
+    /// With SCPH clear the data is out before the leading edge of the
+    /// clock, and captured on that edge. With SCPH set, data "are
+    /// propagated by the master peripherals on the leading edge", and
+    /// captured on the trailing edge (section 4.10.10.1). A sample delay
+    /// moves the capture "a number of ssi_clk cycles from the default"
+    /// (section 4.10.9.1.1).
+    async fn cycle(&mut self, out: [Drive; 4], sample: &[usize]) -> u32 {
+        let Transfer { half, polarity, phase, delay, .. } = self.transfer;
+        if !phase {
+            self.put(out);
+        }
+        self.cx.clocks(half).await;
+        self.clock.set(level(!polarity), self.cx);
+        if phase {
+            self.put(out);
+            self.cx.clocks(half).await;
+            self.clock.set(level(polarity), self.cx);
+            return self.sample(sample);
+        }
+        if delay != 0 {
+            self.cx.clocks(delay).await;
+        }
+        let received = self.sample(sample);
+        if delay != half {
+            self.cx.clocks(half - delay).await;
+        }
+        self.clock.set(level(polarity), self.cx);
+        received
+    }
+
+    fn put(&mut self, out: [Drive; 4]) {
+        for (line, drive) in self.data.iter_mut().zip(out) {
+            line.set(drive, self.cx);
+        }
+    }
+
+    /// The levels at the pads of the data lines in `lines`.
+    fn sample(&self, lines: &[usize]) -> u32 {
+        self.cx.access(|ssi, bus| {
+            let mut received = 0;
+            for &line in lines {
+                let pad = bus.shared::<Shared>().qspi[SD0 + line];
+                let bit = pad.input("the SSI's receive data", bus).unwrap_or_else(|_| {
+                    ssi.block.failed = Some("receive data from a pad with its input disabled");
+                    false
+                });
+                received = received << 1 | u32::from(bit);
+            }
+            received
+        })
+    }
+
+    /// Send the lowest `bits` bits of `frame`, the highest of them first:
+    /// four bits per clock on SD3 to SD0, or one per clock on SD0 with the
+    /// other lines released.
+    async fn send(&mut self, frame: u32, bits: u32, wide: bool) {
+        if wide {
+            for clock in (0..bits / 4).rev() {
+                let four = frame >> (4 * clock);
+                self.cycle([0, 1, 2, 3].map(|line| level(four >> line & 1 != 0)), &[]).await;
+            }
+        } else {
+            for bit in (0..bits).rev() {
+                let bit = level(frame >> bit & 1 != 0);
+                self.cycle([bit, Drive::HighZ, Drive::HighZ, Drive::HighZ], &[]).await;
+            }
+        }
+    }
+
+    /// Exchange the frames of the transmit FIFO for frames in the receive
+    /// FIFO: "transfers are terminated by the shift control logic when the
+    /// transmit FIFO is empty" (section 4.10.9.1.3). Until then the frames
+    /// follow each other with the slave selected.
+    async fn exchange(&mut self) {
+        while let Some(frame) = self.cx.regs(|ssi| ssi.block.tx.pop_front()) {
+            let mut received = 0;
+            for bit in (0..self.transfer.bits).rev() {
+                let bit = level(frame >> bit & 1 != 0);
+                let out = [bit, Drive::HighZ, Drive::HighZ, Drive::HighZ];
+                received = received << 1 | self.cycle(out, &[RXD]).await;
+            }
+            self.receive(received);
+        }
+    }
+
+    /// Read in the quad format: the instruction, the address, the wait
+    /// cycles with the data lines released, and then the data on all four
+    /// lines (section 4.10.10.4.2).
+    async fn read(&mut self, read: Read) {
+        for (bits, wide) in
+            [(read.instruction, read.wide_instruction), (read.address, read.wide_address)]
+        {
+            if bits != 0 {
+                let frame = self.cx.regs(|ssi| ssi.block.tx.pop_front());
+                self.send(frame.expect("the transfer waited for it"), bits, wide).await;
+            }
+        }
+        for _ in 0..read.wait {
+            self.cycle([Drive::HighZ; 4], &[]).await;
+        }
+        for _ in 0..read.frames {
+            let mut received = 0;
+            for _ in 0..self.transfer.bits / 4 {
+                received = received << 4 | self.cycle([Drive::HighZ; 4], &[3, 2, 1, 0]).await;
+            }
+            self.receive(received);
+        }
+    }
+
+    /// "The receive data from the target device is moved from the receive
+    /// shift register into the receive FIFO at the end of each data frame"
+    /// (section 4.10.8.1).
+    fn receive(&self, frame: u32) {
+        self.cx.regs(|ssi| match ssi.block.rx.len() {
+            DEPTH => ssi.block.failed = Some("a frame received with the receive FIFO full"),
+            _ => ssi.block.rx.push_back(frame),
+        });
+    }
+}
+
 /// Shift the frames of the transmit FIFO out and frames into the receive
 /// FIFO, for as long as the chip runs.
 ///
 /// `outputs` are the SSI's drivers on the nets of its clock, its slave
-/// select and its transmit data, and `receive` is the place of the pad
-/// that the receive data comes from, SD1's.
-pub(crate) async fn shift(cx: Cx<Bus<Ssi>>, outputs: [DriverId; 3], receive: usize) {
-    let [mut clock, mut select, mut data] = outputs.map(Line::new);
+/// select and its transmit data on SD0 to SD3.
+pub(crate) async fn shift(cx: Cx<Bus<Ssi>>, outputs: [DriverId; 6]) {
+    let [clock, select, data @ ..] = outputs.map(Line::new);
+    let idle = Transfer { half: 0, bits: 0, polarity: false, phase: false, delay: 0, read: None };
+    let mut wires = Wires { cx: &cx, clock, select, data, transfer: idle };
     loop {
         // Idle: "sclk_out is held in inactive state", and "The slave
         // select line is held high" (sections 4.10.9.1 and 4.10.1).
-        let transfer = loop {
+        wires.transfer = loop {
             let (polarity, transfer) = cx.regs(|ssi| (ssi.block.polarity(), ssi.block.start()));
-            clock.set(level(polarity), &cx);
-            select.set(Drive::High, &cx);
-            data.set(Drive::HighZ, &cx);
+            wires.clock.set(level(polarity), &cx);
+            wires.select.set(Drive::High, &cx);
+            wires.put([Drive::HighZ; 4]);
             match transfer {
                 Some(transfer) => break transfer,
                 None => cx.written().await,
             }
         };
-        let Transfer { half, bits, polarity, phase } = transfer;
-        select.set(Drive::Low, &cx);
-        // "transfers are terminated by the shift control logic when the
-        // transmit FIFO is empty" (section 4.10.9.1.3). Until then the
-        // frames follow each other with the slave selected.
-        while let Some(frame) = cx.regs(|ssi| ssi.block.tx.pop_front()) {
-            let mut received = 0;
-            let mut sample = || {
-                let bit = cx.access(|ssi, bus| {
-                    let pad = bus.shared::<Shared>().qspi[receive];
-                    pad.input("the SSI's receive data", bus).unwrap_or_else(|_| {
-                        ssi.block.failed = Some("receive data from a pad with its input disabled");
-                        false
-                    })
-                });
-                received = received << 1 | u32::from(bit);
-            };
-            // With SCPH clear the first bit is out before the first clock
-            // edge, and each bit is captured on the leading edge. With
-            // SCPH set, data "are propagated by the master peripherals on
-            // the leading edge", and captured on the trailing edge
-            // (section 4.10.10.1).
-            for bit in (0..bits).rev() {
-                let bit = level(frame >> bit & 1 != 0);
-                if !phase {
-                    data.set(bit, &cx);
-                }
-                cx.clocks(half).await;
-                clock.set(level(!polarity), &cx);
-                if phase {
-                    data.set(bit, &cx);
-                } else {
-                    sample();
-                }
-                cx.clocks(half).await;
-                clock.set(level(polarity), &cx);
-                if phase {
-                    sample();
-                }
-            }
-            // "The receive data from the target device is moved from the
-            // receive shift register into the receive FIFO at the end of
-            // each data frame" (section 4.10.8.1).
-            cx.regs(|ssi| match ssi.block.rx.len() {
-                DEPTH => ssi.block.failed = Some("a frame received with the receive FIFO full"),
-                _ => ssi.block.rx.push_back(received),
-            });
+        wires.select.set(Drive::Low, &cx);
+        match wires.transfer.read {
+            Some(read) => wires.read(read).await,
+            None => wires.exchange().await,
         }
         cx.regs(|ssi| ssi.block.busy = false);
     }
@@ -371,12 +650,13 @@ mod tests {
     use microsim_core::Fault;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
-    use microsim_core::sim::net::Level;
+    use microsim_core::sim::net::{Drive, Level};
 
     use crate::tests::{chip_with_flash, release};
 
     const SSI: u32 = 0x1800_0000;
     const CTRLR0: u32 = SSI;
+    const CTRLR1: u32 = SSI + 0x04;
     const SSIENR: u32 = SSI + 0x08;
     const SER: u32 = SSI + 0x10;
     const BAUDR: u32 = SSI + 0x14;
@@ -385,12 +665,31 @@ mod tests {
     const SR: u32 = SSI + 0x28;
     const ICR: u32 = SSI + 0x48;
     const DR0: u32 = SSI + 0x60;
+    const RX_SAMPLE_DLY: u32 = SSI + 0xF0;
+    const SPI_CTRLR0: u32 = SSI + 0xF4;
     const IO_QSPI: u32 = 0x4001_8000;
 
     /// Frames of 8 bits (table 604: DFS_32 is bits 20 to 16).
     const BYTES: u32 = 7 << 16;
     const SCPOL: u32 = 1 << 7;
     const SCPH: u32 = 1 << 6;
+    /// The quad format and the EEPROM read mode (table 604: SPI_FRF is
+    /// bits 22 and 21, and TMOD bits 9 and 8).
+    const QUAD: u32 = 2 << 21;
+    const EEPROM_READ: u32 = 3 << 8;
+    /// Frames of 32 bits.
+    const WORDS: u32 = 31 << 16;
+
+    /// A value for SPI_CTRLR0 (table 630): WAIT_CYCLES is bits 15 to 11,
+    /// INST_L bits 9 and 8, ADDR_L bits 5 to 2 and TRANS_TYPE bits 1 and
+    /// 0.
+    fn spi_ctrlr0(wait: u32, inst_l: u32, addr_l: u32, trans_type: u32) -> u32 {
+        wait << 11 | inst_l << 8 | addr_l << 2 | trans_type
+    }
+
+    /// The second stage's read: an instruction of 8 bits on one line, 32
+    /// bits of address on four, and 4 wait cycles.
+    const FAST_READ_QUAD_IO: (u32, u32, u32, u32) = (4, 2, 8, 1);
 
     const BUSY: u32 = 1 << 0;
     const TFNF: u32 = 1 << 1;
@@ -411,6 +710,20 @@ mod tests {
         chip.write(BAUDR, Size::Word, baudr).unwrap();
         chip.write(SER, Size::Word, 1).unwrap();
         chip.write(SSIENR, Size::Word, 1).unwrap();
+    }
+
+    /// As [`set_up`], for reads in the quad format of `frames` frames,
+    /// with the fields of SPI_CTRLR0 as [`spi_ctrlr0`] takes them.
+    fn set_up_read(chip: &mut Standalone, ctrlr0: u32, spi: (u32, u32, u32, u32), frames: u32) {
+        chip.write(SPI_CTRLR0, Size::Word, spi_ctrlr0(spi.0, spi.1, spi.2, spi.3)).unwrap();
+        chip.write(CTRLR1, Size::Word, frames - 1).unwrap();
+        set_up(chip, QUAD | EEPROM_READ | ctrlr0, 6);
+    }
+
+    /// The level of a pin at a time.
+    fn level_at(chip: &Standalone, pin: &str, time: Time) -> Level {
+        let history = chip.nets().history(chip.pin(pin).unwrap());
+        history.iter().rev().find(|&&(since, _)| since <= time).expect("it has a level").1
     }
 
     /// A chip with nothing on its pins, set up for frames of 8 bits and a
@@ -672,10 +985,11 @@ mod tests {
     fn the_other_formats_and_transfer_modes_are_not_modelled() {
         let mut chip = crate::tests::chip();
         for (ctrlr0, what) in [
-            (1 << 21, "the dual and quad SPI frame formats"),
-            (2 << 21, "the dual and quad SPI frame formats"),
+            (1 << 21, "an SPI frame format other than standard and quad"),
+            (3 << 21, "an SPI frame format other than standard and quad"),
             (1 << 4, "the TI and Microwire frame formats"),
-            (3 << 8, "a transfer mode other than transmit and receive"),
+            (1 << 8, "the transmit only and receive only transfer modes"),
+            (2 << 8, "the transmit only and receive only transfer modes"),
             (1 << 24, "the SSTE, SRL and SLV_OE bits of CTRLR0"),
             (1 << 11, "the SSTE, SRL and SLV_OE bits of CTRLR0"),
             (1 << 10, "the SSTE, SRL and SLV_OE bits of CTRLR0"),
@@ -702,9 +1016,12 @@ mod tests {
             Err(unmodelled("a write of data while the SSI is disabled"))
         );
         let mut chip = alone(0);
-        let what = "a write to CTRLR0 or BAUDR while the SSI is enabled";
-        assert_eq!(chip.write(CTRLR0, Size::Word, BYTES), Err(unmodelled(what)));
-        assert_eq!(chip.write(BAUDR, Size::Word, 4), Err(unmodelled(what)));
+        let what = "a change of the set-up while the SSI is enabled";
+        for (register, value) in
+            [(CTRLR0, BYTES), (CTRLR1, 0), (BAUDR, 4), (RX_SAMPLE_DLY, 0), (SPI_CTRLR0, 0)]
+        {
+            assert_eq!(chip.write(register, Size::Word, value), Err(unmodelled(what)));
+        }
         chip.write(DR0, Size::Word, 0).unwrap();
         chip.run(10).unwrap();
         assert_eq!(
@@ -719,8 +1036,8 @@ mod tests {
         }
     }
 
-    /// Table 603: CTRLR1 is at 0x004, and DR0 at 0x060 is the "Data
-    /// Register 0 (of 36)".
+    /// Table 603: MWCR is at 0x00c, and DR0 at 0x060 is the "Data Register
+    /// 0 (of 36)".
     #[test]
     fn the_other_registers_have_no_model() {
         let mut chip = crate::tests::chip();
@@ -728,21 +1045,247 @@ mod tests {
             let register = register.map(String::from);
             Err(Fault::NoModel { peripheral: "XIP_SSI".into(), register, offset })
         };
-        assert_eq!(chip.read(SSI + 0x04, Size::Word), no_model(Some("CTRLR1"), 0x04));
+        assert_eq!(chip.read(SSI + 0x0C, Size::Word), no_model(Some("MWCR"), 0x0C));
         assert_eq!(chip.read(SSI + 0x64, Size::Word), no_model(None, 0x64));
     }
 
     /// Section 2.12.5: "The chip can also be reset by taking its RUN pin
-    /// low". Tables 604, 606, 608 and 609 give the registers after reset.
+    /// low". Tables 604 to 606, 608, 609, 629 and 630 give the registers
+    /// after reset.
     #[test]
     fn a_reset_of_the_chip_returns_the_ssi_to_its_reset_state() {
-        let mut chip = alone(SCPOL);
+        let mut chip = crate::tests::chip();
+        chip.write(CTRLR1, Size::Word, 5).unwrap();
+        chip.write(RX_SAMPLE_DLY, Size::Word, 1).unwrap();
+        chip.write(SPI_CTRLR0, Size::Word, 0).unwrap();
+        set_up(&mut chip, BYTES | SCPOL, 6);
         chip.write(DR0, Size::Word, 0).unwrap();
         chip.run(10).unwrap();
         chip.reset(Reset::External).unwrap();
-        for register in [CTRLR0, SSIENR, SER, BAUDR, TXFLR, RXFLR] {
+        for register in [CTRLR0, CTRLR1, SSIENR, SER, BAUDR, TXFLR, RXFLR, RX_SAMPLE_DLY] {
             assert_eq!(chip.read(register, Size::Word), Ok(0), "{register:#x}");
         }
+        assert_eq!(chip.read(SPI_CTRLR0, Size::Word), Ok(0x0300_0000));
         assert_eq!(chip.read(SR, Size::Word), Ok(TFE | TFNF));
+    }
+
+    /// Table 605: NDF is bits 15 to 0 of CTRLR1. Table 629: RSD is bits 7
+    /// to 0 of RX_SAMPLE_DLY. Table 630: SPI_CTRLR0 has XIP_CMD in bits 31
+    /// to 24, which is 0x03 after reset, the read data strobe and double
+    /// data rate enables in bits 18 to 16, WAIT_CYCLES in bits 15 to 11,
+    /// INST_L in bits 9 and 8, ADDR_L in bits 5 to 2 and TRANS_TYPE in
+    /// bits 1 and 0.
+    #[test]
+    fn the_registers_for_reads_hold_their_fields() {
+        let mut chip = crate::tests::chip();
+        assert_eq!(chip.read(SPI_CTRLR0, Size::Word), Ok(0x0300_0000));
+        chip.write(CTRLR1, Size::Word, 0xFFFF_FFFF).unwrap();
+        assert_eq!(chip.read(CTRLR1, Size::Word), Ok(0xFFFF));
+        chip.write(RX_SAMPLE_DLY, Size::Word, 0xFFFF_FFFF).unwrap();
+        assert_eq!(chip.read(RX_SAMPLE_DLY, Size::Word), Ok(0xFF));
+        chip.write(SPI_CTRLR0, Size::Word, 0xFFF8_FFFF).unwrap();
+        assert_eq!(chip.read(SPI_CTRLR0, Size::Word), Ok(0xFF00_FB3F));
+        for bit in [16, 17, 18] {
+            assert_eq!(
+                chip.write(SPI_CTRLR0, Size::Word, 1 << bit),
+                Err(unmodelled("double data rate and the read data strobe"))
+            );
+        }
+    }
+
+    /// Section 4.10.10.4.2: "A Dual, or Quad, SPI read operation can be
+    /// divided into four phases": instruction, address, wait cycles and
+    /// data. "DW_apb_ssi sends instruction and control data once and waits
+    /// until it receives NDF (CTRLR1 register) number of data frames and
+    /// then de-asserts slave select signal." Section 4.10.8.4 has the
+    /// number of frames as NDF + 1.
+    ///
+    /// W25Q16JV datasheet revision H, page 31: Fast Read Quad I/O takes
+    /// its code, EBh, on one line, the address and eight mode bits on
+    /// four, and after four dummy clocks sends the data on four lines,
+    /// the high four bits of each byte first.
+    #[test]
+    fn a_quad_read_sends_instruction_and_address_and_receives_the_frames_ctrlr1_asks_for() {
+        let image: Vec<u8> = (0..64).map(|byte| byte * 3 + 1).collect();
+        let mut chip = chip_with_flash(&image);
+        set_up_read(&mut chip, WORDS, FAST_READ_QUAD_IO, 2);
+        chip.write(DR0, Size::Word, 0xEB).unwrap();
+        chip.write(DR0, Size::Word, 0x0000_10F0).unwrap();
+        chip.run(10).unwrap();
+        assert_eq!(chip.read(SR, Size::Word).unwrap() & BUSY, BUSY);
+        chip.run(300).unwrap();
+        assert_eq!(chip.read(SR, Size::Word), Ok(RFNE | TFE | TFNF));
+        for address in [0x10, 0x14] {
+            let bytes: [u8; 4] = image[address..address + 4].try_into().unwrap();
+            assert_eq!(chip.read(DR0, Size::Word), Ok(u32::from_be_bytes(bytes)));
+        }
+        assert_eq!(chip.read(RXFLR, Size::Word), Ok(0));
+    }
+
+    /// Section 4.10.3: without an instruction, a transfer is the address
+    /// alone, and "No command prefix is issued". Table 630: an INST_L of 0
+    /// is "No instruction".
+    ///
+    /// The W25Q16JV takes a read without its code after one with mode
+    /// bits of Axh (see its model).
+    #[test]
+    fn a_quad_read_without_an_instruction_starts_with_the_address() {
+        let image: Vec<u8> = (0..64).map(|byte| byte * 3 + 1).collect();
+        let mut chip = chip_with_flash(&image);
+        set_up_read(&mut chip, WORDS, FAST_READ_QUAD_IO, 1);
+        chip.write(DR0, Size::Word, 0xEB).unwrap();
+        chip.write(DR0, Size::Word, 0x0000_00A0).unwrap();
+        chip.run(300).unwrap();
+        chip.write(SSIENR, Size::Word, 0).unwrap();
+        chip.write(SPI_CTRLR0, Size::Word, spi_ctrlr0(4, 0, 8, 2)).unwrap();
+        chip.write(SSIENR, Size::Word, 1).unwrap();
+        chip.write(DR0, Size::Word, 0x0000_20A0).unwrap();
+        chip.run(300).unwrap();
+        let bytes: [u8; 4] = image[0x20..0x24].try_into().unwrap();
+        assert_eq!(chip.read(DR0, Size::Word), Ok(u32::from_be_bytes(bytes)));
+    }
+
+    /// Section 4.10.10.4.1: "Both the instruction and address must be
+    /// programmed in the data register (DR). DW_apb_ssi will wait until
+    /// both have been programmed". Figure 155: with a TRANS_TYPE of 1 only
+    /// the output enable of txd[0] is active for the instruction, and all
+    /// of them for the address. Figure 153: none is during the wait cycles
+    /// and the data. Table 630: WAIT_CYCLES is "in SCLK cycles".
+    #[test]
+    fn a_quad_read_has_a_clock_per_four_bits_and_releases_the_lines_after_the_address() {
+        let mut chip = crate::tests::chip();
+        set_up_read(&mut chip, WORDS, FAST_READ_QUAD_IO, 1);
+        chip.run(5).unwrap();
+        let start = chip.now();
+        chip.write(DR0, Size::Word, 0xEB).unwrap();
+        chip.run(50).unwrap();
+        assert_eq!(changes(&chip, "QSPI_SS", start), []);
+        chip.write(DR0, Size::Word, 0xFFFF_FFFF).unwrap();
+        chip.run(300).unwrap();
+        // 8 clocks of instruction, 8 of address, 4 of waiting and 8 of
+        // data.
+        let clock = changes(&chip, "QSPI_SCLK", start);
+        assert_eq!(clock.len(), 2 * (8 + 8 + 4 + 8));
+        let (address, wait) = (clock[15].0, clock[31].0);
+        for pin in ["QSPI_SD1", "QSPI_SD2", "QSPI_SD3"] {
+            assert_eq!(
+                changes(&chip, pin, start),
+                [(address, Level::High), (wait, Level::Floating)],
+                "{pin}"
+            );
+        }
+        assert_eq!(changes(&chip, "QSPI_SD0", start).last(), Some(&(wait, Level::Floating)));
+        let select = changes(&chip, "QSPI_SS", start);
+        assert_eq!(select[1], (clock[55].0, Level::High));
+        assert_eq!(chip.read(DR0, Size::Word), Ok(0));
+    }
+
+    /// Table 630: a TRANS_TYPE of 0 has "Command and address both in
+    /// standard SPI frame format", and of 2 "Command and address both in
+    /// format specified by FRF". INST_L of 1 is a "4-bit instruction" and
+    /// of 2 an "8-bit instruction". Table 600: an ADDR_L of 1 is a "4-bit
+    /// Address Width".
+    #[test]
+    fn the_transfer_type_decides_which_of_instruction_and_address_use_four_lines() {
+        // What SD3 to SD0 show at each rising edge of the clock.
+        let shown = |spi: (u32, u32, u32, u32), instruction: u32, clocks: usize| {
+            let mut chip = crate::tests::chip();
+            set_up_read(&mut chip, BYTES, spi, 1);
+            chip.run(5).unwrap();
+            let start = chip.now();
+            chip.write(DR0, Size::Word, instruction).unwrap();
+            chip.write(DR0, Size::Word, 0x6).unwrap();
+            chip.run(100).unwrap();
+            let clock = changes(&chip, "QSPI_SCLK", start);
+            let pins = ["QSPI_SD3", "QSPI_SD2", "QSPI_SD1", "QSPI_SD0"];
+            let at = |edge: usize| pins.map(|pin| level_at(&chip, pin, clock[2 * edge].0));
+            (0..clocks).map(at).collect::<Vec<_>>()
+        };
+        let (h, l, z) = (Level::High, Level::Low, Level::Floating);
+        // The instruction 9h and the address 6h, a bit per clock on SD0.
+        assert_eq!(shown((0, 1, 1, 0), 0x9, 8), [h, l, l, h, l, h, h, l].map(|sd0| [z, z, z, sd0]));
+        // The instruction A5h and the address 6h, four bits per clock.
+        assert_eq!(shown((0, 2, 1, 2), 0xA5, 3), [[h, l, h, l], [l, h, l, h], [l, h, h, l]]);
+    }
+
+    /// Section 4.10.9.1.1: the sample delay moves "the sampling time of
+    /// the rxd signal equal to a number of ssi_clk cycles from the
+    /// default", and "has a resolution of one ssi_clk cycle". Table 629
+    /// has RSD "in SCLK cycles" instead. The model follows the section,
+    /// as the second stage of the Pico SDK does: with a delay of 1 and a
+    /// clock of half the system clock, "we capture it at the time that
+    /// the next SCLK posedge is launched". Hardware has to settle it.
+    #[test]
+    fn the_sample_delay_moves_the_capture_by_cycles_of_the_system_clock() {
+        let received = |delay: u32, high_after: Option<Time>| {
+            let mut chip = crate::tests::chip();
+            let sd1 = chip.pin("QSPI_SD1").unwrap();
+            let driver = chip.sim.add_driver(sd1);
+            chip.sim.drive(driver, Drive::Low);
+            chip.write(RX_SAMPLE_DLY, Size::Word, delay).unwrap();
+            set_up(&mut chip, BYTES, 6);
+            chip.run(5).unwrap();
+            let start = chip.now();
+            chip.write(DR0, Size::Word, 0).unwrap();
+            if let Some(after) = high_after {
+                chip.sim.schedule_drive(driver, Drive::High, after + Time::from_ps(1));
+            }
+            chip.run(100).unwrap();
+            (chip.read(DR0, Size::Word).unwrap(), changes(&chip, "QSPI_SCLK", start)[0].0)
+        };
+        // The receive data rises just after the first rising edge of the
+        // clock: too late for the first bit, unless the capture is a
+        // cycle later.
+        let (_, first_edge) = received(0, None);
+        assert_eq!(received(0, Some(first_edge)).0, 0x7F);
+        assert_eq!(received(1, Some(first_edge)).0, 0xFF);
+        assert_eq!(received(3, Some(first_edge)).0, 0xFF);
+    }
+
+    /// Table 604: transmit only and receive only are "not for FRF == 0,
+    /// standard SPI mode", and the quad format is "half-duplex". Section
+    /// 4.10.10.4.3, case D, has a read without instruction and address,
+    /// and table 600 addresses of up to 60 bits. Table 630 has no
+    /// TRANS_TYPE of 3. None of these has a model, nor has a sample delay
+    /// that goes beyond the next clock edge.
+    #[test]
+    fn a_set_up_without_a_model_cannot_be_enabled() {
+        let enabled = |ctrlr0: u32, spi: (u32, u32, u32, u32), delay: u32| {
+            let mut chip = crate::tests::chip();
+            chip.write(CTRLR0, Size::Word, ctrlr0).unwrap();
+            chip.write(BAUDR, Size::Word, 6).unwrap();
+            chip.write(RX_SAMPLE_DLY, Size::Word, delay).unwrap();
+            chip.write(SPI_CTRLR0, Size::Word, spi_ctrlr0(spi.0, spi.1, spi.2, spi.3)).unwrap();
+            chip.write(SSIENR, Size::Word, 1)
+        };
+        let read = QUAD | EEPROM_READ | WORDS;
+        assert_eq!(enabled(read, FAST_READ_QUAD_IO, 2), Ok(()));
+        for (ctrlr0, spi, delay, what) in [
+            (BYTES | EEPROM_READ, (0, 0, 0, 0), 0, "EEPROM read in the standard SPI frame format"),
+            (QUAD | WORDS, (4, 2, 8, 1), 0, "transmit and receive in the quad SPI frame format"),
+            (
+                QUAD | EEPROM_READ | 8 << 16,
+                (4, 2, 8, 1),
+                0,
+                "a data frame in the quad SPI frame format that is not a multiple of 4 bits",
+            ),
+            (
+                read,
+                (4, 0, 0, 0),
+                0,
+                "a read in the quad SPI frame format without an instruction and an address",
+            ),
+            (read, (4, 2, 9, 1), 0, "an address of more than 32 bits"),
+            (read, (4, 2, 8, 3), 0, "a TRANS_TYPE of 3"),
+            (BYTES | SCPH, (0, 0, 0, 0), 1, "a sample delay with SCPH set"),
+            (
+                BYTES,
+                (0, 0, 0, 0),
+                4,
+                "a sample delay of more than half a period of the serial clock",
+            ),
+        ] {
+            assert_eq!(enabled(ctrlr0, spi, delay), Err(unmodelled(what)));
+        }
     }
 }

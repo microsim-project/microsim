@@ -203,12 +203,11 @@ fn add_pads_qspi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) 
     cx.builder.peripheral(name, range.0, range.1, pads);
 }
 
-/// Add the SSI, with its outputs for the clock, the slave select and SD0,
-/// and its input from SD1.
+/// Add the SSI, with its outputs for the clock, the slave select and SD0
+/// to SD3.
 fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let [clock, select, sd0, ..] = cx.xip;
-    let outputs = [clock, select, sd0].map(|net| cx.sim.add_driver(net));
-    let ssi = Async::new(bus::<Ssi>(rules), move |cx| ssi::shift(cx, outputs, 3));
+    let outputs = cx.xip.map(|net| cx.sim.add_driver(net));
+    let ssi = Async::new(bus::<Ssi>(rules), move |cx| ssi::shift(cx, outputs));
     cx.builder.peripheral(name, range.0, range.1, ssi);
 }
 
@@ -500,8 +499,8 @@ mod tests {
                 Err(no_model("RESETS", Some("WDSEL"), alias + 4))
             );
             assert_eq!(
-                chip.write(0x1800_0004 + alias, Size::Word, 1),
-                Err(no_model("XIP_SSI", Some("CTRLR1"), alias + 4))
+                chip.write(0x1800_000C + alias, Size::Word, 1),
+                Err(no_model("XIP_SSI", Some("MWCR"), alias + 0xC))
             );
         }
     }
