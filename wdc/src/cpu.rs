@@ -70,6 +70,12 @@ pub trait Bus {
     /// Read `addr`.
     fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault>;
 
+    /// Read `addr` in a cycle whose data the core throws away. The access
+    /// is the same on the bus, but its value does not matter.
+    fn discard(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+        self.read(addr)
+    }
+
     /// Write `value` to `addr`.
     fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault>;
 
@@ -436,10 +442,10 @@ impl Cpu {
     // TODO: check the bus cycles of the reset sequence on a W65C02S.
     fn reset_sequence<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
         let pc = self.st.pc;
-        self.read(bus, pc)?;
-        self.read(bus, pc)?;
+        self.discard(bus, pc)?;
+        self.discard(bus, pc)?;
         for _ in 0..3 {
-            self.read(bus, 0x100 | u16::from(self.st.s))?;
+            self.discard(bus, 0x100 | u16::from(self.st.s))?;
             self.st.s = self.st.s.wrapping_sub(1);
         }
         self.st.pc = self.read_word(bus, RESET_VECTOR)?;
@@ -471,8 +477,8 @@ impl Cpu {
     ) -> Result<(), Stop> {
         let pc = self.st.pc;
         if !brk {
-            self.read(bus, pc)?;
-            self.read(bus, pc)?;
+            self.discard(bus, pc)?;
+            self.discard(bus, pc)?;
         }
         let [low, high] = self.st.pc.to_le_bytes();
         self.push(bus, high)?;
@@ -495,11 +501,28 @@ impl Cpu {
 
     /// Read `addr` in the next bus cycle.
     pub(crate) fn read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, Stop> {
+        self.read_with(bus, addr, B::read)
+    }
+
+    /// Read `addr` in the next bus cycle, and throw the value away.
+    pub(crate) fn discard<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<(), Stop> {
+        self.read_with(bus, addr, B::discard)?;
+        Ok(())
+    }
+
+    /// Read `addr` in the next bus cycle with `read`, or from the journal
+    /// where the cycle was read before.
+    fn read_with<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        addr: u16,
+        read: fn(&mut B, u16) -> Result<Answer<u8>, Fault>,
+    ) -> Result<u8, Stop> {
         if let Some(&value) = self.journal.get(self.cycle) {
             self.cycle += 1;
             return Ok(value);
         }
-        match bus.read(addr)? {
+        match read(bus, addr)? {
             Answer::Now(value) => {
                 self.journal.push(value);
                 self.cycle += 1;

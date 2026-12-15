@@ -90,6 +90,9 @@ enum Waiting {
     Cpu,
     /// The finding of a reserved opcode: the step is over after it.
     Report,
+    /// The finding of a read of RAM at the address that nothing has
+    /// written: the core carries on with what the RAM holds.
+    Unwritten(u16),
 }
 
 /// What a byte of the address space is.
@@ -101,17 +104,21 @@ enum Decode {
     Rom,
 }
 
-/// The RAM and ROM of a board.
+/// The RAM and ROM of a board, and which bytes of RAM hold a known value.
+///
+/// SRAM holds no known value at power-on. A byte of RAM is written by the
+/// image, by firmware or by a debugger, and a read of one that is not is a
+/// finding where the core uses the value.
 #[derive(Clone)]
 pub struct Memory {
     bytes: Box<[u8; 0x10000]>,
     decode: Box<[Decode; 0x10000]>,
+    written: Box<[bool; 0x10000]>,
 }
 
 impl Memory {
-    /// The board's memories, from its description, all 0.
-    // TODO: SRAM holds no known value at power-on. Reading a byte that
-    // firmware has not written should be a finding.
+    /// The board's memories, from its description, all 0 and none of the
+    /// RAM written.
     fn new(description: &Description) -> Result<Memory, String> {
         let mut decode = Box::new([Decode::Io; 0x10000]);
         for memory in &description.memories {
@@ -134,7 +141,7 @@ impl Memory {
                 *byte = kind;
             }
         }
-        Ok(Memory { bytes: Box::new([0; 0x10000]), decode })
+        Ok(Memory { bytes: Box::new([0; 0x10000]), decode, written: Box::new([false; 0x10000]) })
     }
 
     /// Read without side effects, for tests and debuggers. `None` where
@@ -164,7 +171,8 @@ impl CoreMemory for Memory {
             if end > 0x10000 || self.decode[span.clone()].contains(&Decode::Io) {
                 return Err(out);
             }
-            self.bytes[span].copy_from_slice(&segment.data);
+            self.bytes[span.clone()].copy_from_slice(&segment.data);
+            self.written[span].fill(true);
         }
         Ok(())
     }
@@ -177,9 +185,10 @@ impl CoreMemory for Memory {
     /// A debugger writes ROM too, as a programmer would.
     fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
         let span = self.span(addr, size)?;
-        for (index, byte) in self.bytes[span].iter_mut().enumerate() {
+        for (index, byte) in self.bytes[span.clone()].iter_mut().enumerate() {
             *byte = (value >> (8 * index)) as u8;
         }
+        self.written[span].fill(true);
         Some(Ok(()))
     }
 }
@@ -192,7 +201,20 @@ struct BoardBus<'a> {
 }
 
 impl Bus for BoardBus<'_> {
+    /// A read of RAM that nothing has written is left to the chip too, as
+    /// [`Processor::step`] reports it.
     fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+        let index = usize::from(addr);
+        Ok(match self.mem.decode[index] {
+            Decode::Ram if !self.mem.written[index] => Answer::Io,
+            Decode::Io => Answer::Io,
+            Decode::Ram | Decode::Rom => Answer::Now(self.mem.bytes[index]),
+        })
+    }
+
+    /// The value of a cycle that the core throws away does not matter,
+    /// whether or not the RAM was written.
+    fn discard(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
         Ok(match self.mem.decode[usize::from(addr)] {
             Decode::Io => Answer::Io,
             Decode::Ram | Decode::Rom => Answer::Now(self.mem.bytes[usize::from(addr)]),
@@ -204,6 +226,7 @@ impl Bus for BoardBus<'_> {
             Decode::Io => Ok(Answer::Io),
             Decode::Ram => {
                 self.mem.bytes[usize::from(addr)] = value;
+                self.mem.written[usize::from(addr)] = true;
                 Ok(Answer::Now(()))
             }
             Decode::Rom => Err(Fault::ReadOnly { addr: u32::from(addr) }),
@@ -225,14 +248,23 @@ fn inputs(lines: u32) -> Inputs {
 }
 
 impl Processor {
-    /// What a step of the core comes to for the chip.
-    fn step(&mut self, step: Step) -> CoreStep {
+    /// What a step of the core comes to for the chip. A step that waits
+    /// to read RAM waits for the finding of a read of RAM that nothing has
+    /// written.
+    fn step(&mut self, step: Step, mem: &Memory) -> CoreStep {
         match step {
             Step::Ran(_) => CoreStep::Running,
             Step::Reserved { .. } => {
                 self.waiting = Some(Waiting::Report);
                 let report = Request::Report(FindingKind::ReservedOpcode, BY);
                 CoreStep::Waiting(self.cpu.now(), report)
+            }
+            Step::Waiting { cycle, access: Access::Read(addr) }
+                if mem.decode[usize::from(addr)] == Decode::Ram =>
+            {
+                self.waiting = Some(Waiting::Unwritten(addr));
+                let report = Request::Report(FindingKind::UnwrittenMemory, BY);
+                CoreStep::Waiting(cycle, report)
             }
             Step::Waiting { cycle, access } => {
                 self.waiting = Some(Waiting::Cpu);
@@ -253,13 +285,13 @@ impl Processor {
     /// jumped to itself without touching the stack changes nothing, as it
     /// touched only memory: its repetitions can be skipped, in whole
     /// repetitions, until an interrupt.
-    fn ran(&mut self, step: Step, before: crate::Registers) -> CoreStep {
+    fn ran(&mut self, step: Step, before: crate::Registers, mem: &Memory) -> CoreStep {
         let after = self.cpu.registers();
         match step {
             Step::Ran(cycles) if after.pc == before.pc && after.s == before.s => {
                 CoreStep::Idle(cycles.into())
             }
-            _ => self.step(step),
+            _ => self.step(step, mem),
         }
     }
 }
@@ -377,7 +409,7 @@ impl Core for Processor {
         let io = &chip.io;
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut BoardBus { mem, io })?;
-        Ok(self.ran(step, before))
+        Ok(self.ran(step, before, mem))
     }
 
     fn resume(
@@ -394,7 +426,12 @@ impl Core for Processor {
                 // A step that waited touched a peripheral, so it is never a
                 // loop that changes nothing.
                 let step = self.cpu.resume(&mut BoardBus { mem, io }, answer)?;
-                Ok(self.step(step))
+                Ok(self.step(step, mem))
+            }
+            Waiting::Unwritten(addr) => {
+                let value = mem.bytes[usize::from(addr)];
+                let step = self.cpu.resume(&mut BoardBus { mem, io }, Ok(value))?;
+                Ok(self.step(step, mem))
             }
         }
     }

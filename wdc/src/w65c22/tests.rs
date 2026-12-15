@@ -255,6 +255,9 @@ fn reset_makes_every_pin_an_input() {
             .word reset, reset, reset
         "#
     ));
+    // The test bench clears the flag that tells the first run from the
+    // second, as RAM holds no known value at power-on.
+    mcu.mem.debug_write(0x00, Size::Byte, 0).unwrap().unwrap();
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(port(&mcu, "VIA.PB"), Some(0xFF));
     mcu.reset(Reset::External).unwrap();
@@ -1068,6 +1071,7 @@ fn t1_on_pb7(acr: u8) -> Board {
             sta $6004
             lda #0
             sta $6005
+            stz $00
         loop:
             inc $00
             bra loop
@@ -1314,6 +1318,7 @@ fn shifting_out_under_phi2_puts_eight_pulses_on_cb1_and_the_bits_on_cb2() {
             sta $600E
             lda #$A5
             sta $600A
+            stz $00
         loop:
             inc $00
             bra loop
@@ -1351,6 +1356,7 @@ fn data_out_is_unknown_before_the_first_bit() {
         reset:
             lda #$18
             sta $600B
+            stz $00
         loop:
             inc $00
             bra loop
@@ -1381,6 +1387,7 @@ fn shifting_out_under_t2_changes_cb1_every_n_plus_2_cycles() {
             sta $600E
             lda #$A5
             sta $600A
+            stz $00
         loop:
             inc $00
             bra loop
@@ -1413,6 +1420,7 @@ fn shifting_out_freely_under_t2_repeats_the_bits_and_sets_no_flag() {
             sta $600E
             lda #$80
             sta $600A
+            stz $00
         loop:
             inc $00
             bra loop
@@ -1581,6 +1589,7 @@ fn shifting_out_under_cb1_gives_a_bit_after_each_fall() {
             sta $600E
             lda #$81
             sta $600A
+            stz $00
         loop:
             inc $00
             bra loop

@@ -186,6 +186,94 @@ fn a_reserved_opcode_is_a_finding() {
     assert_eq!(mcu.sim.findings().len(), 1);
 }
 
+/// A program that copies the byte at 0x0200 to 0x0201.
+const COPIES: &str = w65c02_asm!(
+    r#"
+    reset:
+        lda $0200
+        sta $0201
+        stp
+    .segment "VECTORS"
+        .word reset, reset, reset
+    "#
+);
+
+/// SRAM holds no known value at power-on, so firmware that uses a byte of
+/// RAM before writing it is a finding. The run goes on with what the RAM
+/// holds if it is allowed.
+#[test]
+fn reading_ram_that_nothing_wrote_is_a_finding() {
+    let mut mcu = board(COPIES);
+    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
+    assert_eq!((kind, net, by), (FindingKind::UnwrittenMemory, None, "a W65C02S"));
+
+    let mut mcu = board(COPIES);
+    mcu.sim.allow(FindingKind::UnwrittenMemory);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.sim.findings().len(), 1);
+    assert_eq!(mcu.mem.peek(0x0201), Some(0));
+}
+
+/// A byte that firmware wrote reads without a finding.
+#[test]
+fn ram_that_firmware_wrote_reads_without_a_finding() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            lda #7
+            sta $0200
+            lda $0200
+            sta $0201
+            stp
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0201), Some(7));
+}
+
+/// A byte of RAM that the image loads reads without a finding.
+#[test]
+fn ram_that_the_image_loaded_reads_without_a_finding() {
+    let mut mcu = board(COPIES);
+    mcu.load(&[Segment { addr: 0x0200, data: vec![7] }]).unwrap();
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0201), Some(7));
+}
+
+/// A byte of RAM that a debugger wrote reads without a finding.
+#[test]
+fn ram_that_a_debugger_wrote_reads_without_a_finding() {
+    let mut mcu = board(COPIES);
+    mcu.mem.debug_write(0x0200, Size::Byte, 7).unwrap().unwrap();
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0201), Some(7));
+}
+
+/// The reads whose data the core throws away are not findings, even of RAM
+/// that nothing wrote. The reset sequence reads the stack three times, JSR
+/// reads it before pushing and RTS before pulling. W65C02S datasheet of
+/// 2022-04-08, table 7-1.
+#[test]
+fn reads_that_the_core_throws_away_are_not_findings() {
+    let mut mcu = board(w65c02_asm!(
+        r#"
+        reset:
+            ldx #$FF
+            txs
+            jsr sub
+            stp
+        sub:
+            rts
+        .segment "VECTORS"
+            .word reset, reset, reset
+        "#
+    ));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert!(mcu.sim.findings().is_empty());
+}
+
 /// A loop that jumps to itself changes nothing: time passes without the
 /// core running it, and the run ends as nothing else can happen.
 #[test]
@@ -205,7 +293,7 @@ fn a_jump_to_itself_lets_time_pass() {
 
 /// A program that waits in a loop, with I clear, for an interrupt. The
 /// handlers store where the interrupt returns to at 0x10 and 0x11, and
-/// count NMIs at 0x12.
+/// count NMIs at 0x12, which the test clears.
 const WAITS: &str = w65c02_asm!(
     r#"
     reset:
@@ -276,6 +364,7 @@ fn irqb_ends_a_loop_that_changes_nothing() {
 #[test]
 fn nmib_interrupts_once_for_each_falling_edge() {
     let mut mcu = board(WAITS);
+    mcu.mem.debug_write(0x12, Size::Byte, 0).unwrap().unwrap();
     drive_at(&mut mcu, "NMIB", Drive::Low, 100);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     assert_eq!(mcu.mem.peek(0x12), Some(1));

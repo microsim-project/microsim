@@ -48,6 +48,10 @@ pub enum FindingKind {
     /// last is still going out. On hardware the outcome depends on timing
     /// the datasheet does not give.
     Busy,
+    /// A CPU used a byte of RAM that nothing had written since power-on.
+    /// On hardware SRAM powers up holding no known value, so the firmware
+    /// works only by luck.
+    UnwrittenMemory,
 }
 
 impl fmt::Display for FindingKind {
@@ -61,6 +65,7 @@ impl fmt::Display for FindingKind {
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
+            FindingKind::UnwrittenMemory => "read RAM that was never written",
         })
     }
 }

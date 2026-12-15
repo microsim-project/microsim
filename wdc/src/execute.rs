@@ -219,7 +219,7 @@ impl Cpu {
                 let pointer = self.address(bus, Am::Abs, Use::Read)?;
                 let low = self.read(bus, pointer)?;
                 let next = pointer.wrapping_add(1);
-                self.read(bus, (pointer & 0xFF00) | (next & 0x00FF))?;
+                self.discard(bus, (pointer & 0xFF00) | (next & 0x00FF))?;
                 let high = self.read(bus, next)?;
                 self.st.pc = u16::from_le_bytes([low, high]);
             }
@@ -228,7 +228,7 @@ impl Cpu {
                 // byte again, as SingleStepTests has it.
                 let low = self.fetch(bus)?;
                 let high = self.fetch(bus)?;
-                self.read(bus, self.st.pc.wrapping_sub(2))?;
+                self.discard(bus, self.st.pc.wrapping_sub(2))?;
                 let pointer = u16::from_le_bytes([low, high]).wrapping_add(u16::from(self.x()?));
                 self.st.pc = self.read_word(bus, pointer)?;
             }
@@ -237,7 +237,7 @@ impl Cpu {
                 // reads last.
                 let low = self.fetch(bus)?;
                 let stack = self.stack()?;
-                self.read(bus, stack)?;
+                self.discard(bus, stack)?;
                 let [pc_low, pc_high] = self.st.pc.to_le_bytes();
                 self.push(bus, pc_high)?;
                 self.push(bus, pc_low)?;
@@ -247,17 +247,17 @@ impl Cpu {
             0x60 => {
                 self.dummy(bus)?;
                 let stack = self.stack()?;
-                self.read(bus, stack)?;
+                self.discard(bus, stack)?;
                 let low = self.pull(bus)?;
                 let high = self.pull(bus)?;
                 let addr = u16::from_le_bytes([low, high]);
-                self.read(bus, addr)?;
+                self.discard(bus, addr)?;
                 self.st.pc = addr.wrapping_add(1);
             }
             0x40 => {
                 self.dummy(bus)?;
                 let stack = self.stack()?;
-                self.read(bus, stack)?;
+                self.discard(bus, stack)?;
                 let p = self.pull(bus)?;
                 self.set_p(p);
                 let low = self.pull(bus)?;
@@ -266,7 +266,7 @@ impl Cpu {
             }
             0x00 => {
                 // BRK skips its second byte. Table 4-1, note 5.
-                self.fetch(bus)?;
+                self.skip(bus)?;
                 self.interrupt(bus, IRQ_VECTOR, true)?;
             }
 
@@ -402,21 +402,21 @@ impl Cpu {
         match opcode & 0x0F {
             // 02, 22, 42, 62, 82, C2 and E2: two bytes, two cycles.
             0x02 => {
-                self.fetch(bus)?;
+                self.skip(bus)?;
             }
             // x3 and xB: one byte, one cycle.
             0x03 | 0x0B => {}
             // 44: two bytes, three cycles, reading the zero page.
             _ if opcode == 0x44 => {
                 let zp = self.fetch(bus)?;
-                self.read(bus, u16::from(zp))?;
+                self.discard(bus, u16::from(zp))?;
             }
             // 54, D4 and F4: two bytes, four cycles, reading the zero page
             // as zp,x. X need not be defined: what it reads is thrown away.
             0x04 => {
                 let zp = self.fetch(bus)?;
-                self.read(bus, u16::from(zp))?;
-                self.read(bus, u16::from(zp.wrapping_add(self.st.x)))?;
+                self.discard(bus, u16::from(zp))?;
+                self.discard(bus, u16::from(zp.wrapping_add(self.st.x)))?;
             }
             // DC and FC: three bytes, four cycles. 5C: three bytes, eight
             // cycles. SingleStepTests reads the last byte of the instruction
@@ -427,11 +427,11 @@ impl Cpu {
             // the cycles SingleStepTests does not have.
             // TODO: check 5C's cycles on a W65C02S.
             _ => {
-                self.fetch(bus)?;
-                self.fetch(bus)?;
+                self.skip(bus)?;
+                self.skip(bus)?;
                 let extra = if opcode == 0x5C { 5 } else { 1 };
                 for _ in 0..extra {
-                    self.read(bus, self.st.pc.wrapping_sub(1))?;
+                    self.discard(bus, self.st.pc.wrapping_sub(1))?;
                 }
             }
         }
@@ -449,7 +449,7 @@ impl Cpu {
                 let zp = self.fetch(bus)?;
                 let index = if mode == Am::ZpX { self.x()? } else { self.y()? };
                 // While it adds the index, the core reads the base address.
-                self.read(bus, u16::from(zp))?;
+                self.discard(bus, u16::from(zp))?;
                 u16::from(zp.wrapping_add(index))
             }
             Am::Abs => {
@@ -467,7 +467,7 @@ impl Cpu {
             Am::IndX => {
                 let zp = self.fetch(bus)?;
                 let x = self.x()?;
-                self.read(bus, u16::from(zp))?;
+                self.discard(bus, u16::from(zp))?;
                 let pointer = zp.wrapping_add(x);
                 self.read_pointer(bus, pointer)?
             }
@@ -509,7 +509,7 @@ impl Cpu {
             Use::Write | Use::IncDec => true,
         };
         if extra {
-            self.read(bus, self.st.pc.wrapping_sub(1))?;
+            self.discard(bus, self.st.pc.wrapping_sub(1))?;
         }
         Ok(addr)
     }
@@ -547,7 +547,7 @@ impl Cpu {
     ) -> Result<(), Stop> {
         let addr = self.address(bus, mode, how)?;
         let value = self.read(bus, addr)?;
-        self.read(bus, addr)?;
+        self.discard(bus, addr)?;
         let value = change(self, value)?;
         self.write(bus, addr, value)
     }
@@ -568,7 +568,15 @@ impl Cpu {
     /// The second cycle of a one-byte instruction, which reads the next
     /// byte without taking it.
     fn dummy<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
-        self.read(bus, self.st.pc)?;
+        self.discard(bus, self.st.pc)?;
+        Ok(())
+    }
+
+    /// Fetch an instruction byte that does not matter, such as BRK's
+    /// second, and throw it away.
+    fn skip<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
+        self.discard(bus, self.st.pc)?;
+        self.st.pc = self.st.pc.wrapping_add(1);
         Ok(())
     }
 
@@ -600,7 +608,7 @@ impl Cpu {
     fn pull_register<B: Bus>(&mut self, bus: &mut B) -> Result<u8, Stop> {
         self.dummy(bus)?;
         let stack = self.stack()?;
-        self.read(bus, stack)?;
+        self.discard(bus, stack)?;
         self.pull(bus)
     }
 
@@ -734,7 +742,7 @@ impl Cpu {
         if !self.has(flag::D) {
             return self.add_binary(a, m, carry);
         }
-        self.read(bus, extra)?;
+        self.discard(bus, extra)?;
         let mut low = u16::from(a & 0x0F) + u16::from(m & 0x0F) + carry;
         if low >= 0x0A {
             low = ((low + 0x06) & 0x0F) + 0x10;
@@ -763,7 +771,7 @@ impl Cpu {
         if !self.has(flag::D) {
             return self.add_binary(a, !m, carry);
         }
-        self.read(bus, extra)?;
+        self.discard(bus, extra)?;
         self.add_binary(a, !m, carry)?;
         let borrow = 1 - carry as i16;
         let low = i16::from(a & 0x0F) - i16::from(m & 0x0F) - borrow;
@@ -809,9 +817,9 @@ impl Cpu {
         }
         let pc = self.st.pc;
         let target = pc.wrapping_add(offset as u16);
-        self.read(bus, pc)?;
+        self.discard(bus, pc)?;
         if (pc ^ target) & 0xFF00 != 0 {
-            self.read(bus, (pc & 0xFF00) | (target & 0x00FF))?;
+            self.discard(bus, (pc & 0xFF00) | (target & 0x00FF))?;
         }
         self.st.pc = target;
         Ok(())
@@ -824,7 +832,7 @@ impl Cpu {
     fn branch_on_bit<B: Bus>(&mut self, bus: &mut B, opcode: u8) -> Result<(), Stop> {
         let zp = u16::from(self.fetch(bus)?);
         let value = self.read(bus, zp)?;
-        self.read(bus, zp)?;
+        self.discard(bus, zp)?;
         let offset = self.fetch(bus)? as i8;
         let bit = value & (1 << ((opcode >> 4) & 7)) != 0;
         if bit != (opcode & 0x80 != 0) {
@@ -832,9 +840,9 @@ impl Cpu {
         }
         let pc = self.st.pc;
         let target = pc.wrapping_add(offset as u16);
-        self.read(bus, pc)?;
+        self.discard(bus, pc)?;
         if (pc ^ target) & 0xFF00 != 0 {
-            self.read(bus, pc)?;
+            self.discard(bus, pc)?;
         }
         self.st.pc = target;
         Ok(())
