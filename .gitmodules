@@ -1,3 +1,10 @@
 [submodule "resources"]
 	path = resources
 	url = ../resources
+[submodule "vendor/SingleStepTests-65x02"]
+	path = vendor/SingleStepTests-65x02
+	url = https://github.com/SingleStepTests/65x02
+	shallow = true
+[submodule "vendor/6502_65C02_functional_tests"]
+	path = vendor/6502_65C02_functional_tests
+	url = https://github.com/Klaus2m5/6502_65C02_functional_tests
