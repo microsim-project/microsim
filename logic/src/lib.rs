@@ -55,10 +55,11 @@
 //! The 74-series and 4000-series chips are written from their datasheets,
 //! which the documentation and tests of each cite: the gates [`hc00`],
 //! [`hc04`], [`hc08`], [`hc32`] and [`hc86`], the flip-flops [`hc74`], the
-//! decoders [`hc138`] and [`hc154`], the buffers [`hc244`] and
-//! transceivers [`hc245`], the shift registers [`hc165`], parallel in, and
-//! [`hc595`], parallel out, and the decade counter [`cd4017`]. Other
-//! parts, such as memories and sensors, are in `microsim-parts`.
+//! latches [`hc573`], the decoders [`hc138`] and [`hc154`], the buffers
+//! [`hc244`] and transceivers [`hc245`], the shift registers [`hc165`],
+//! parallel in, and [`hc595`], parallel out, and the decade counter
+//! [`cd4017`]. Other parts, such as memories and sensors, are in
+//! `microsim-parts`.
 
 mod bits;
 mod buffer;
@@ -75,6 +76,7 @@ pub mod hc165;
 pub mod hc244;
 pub mod hc245;
 pub mod hc32;
+pub mod hc573;
 pub mod hc595;
 pub mod hc74;
 pub mod hc86;
