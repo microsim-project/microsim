@@ -1,0 +1,17 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From DMAMUX. Nothing is checked.
+
+interrupts = ["DMA1_Channel4_5"]
+
+[register]
+C0CR = { offset = 0x00, reset = 0x0000_0000 }
+C1CR = { offset = 0x04, reset = 0x0000_0000 }
+C2CR = { offset = 0x08, reset = 0x0000_0000 }
+CSR = { offset = 0x80, reset = 0x0000_0000 }
+CFR = { offset = 0x84, reset = 0x0000_0000 }
+RG0CR = { offset = 0x100, reset = 0x0000_0000 }
+RG1CR = { offset = 0x104, reset = 0x0000_0000 }
+RG2CR = { offset = 0x108, reset = 0x0000_0000 }
+RG3CR = { offset = 0x10C, reset = 0x0000_0000 }
+RGSR = { offset = 0x140, reset = 0x0000_0000 }
+RGCFR = { offset = 0x144, reset = 0x0000_0000 }

@@ -1,0 +1,9 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From IWDG. Nothing is checked.
+
+[register]
+KR = { offset = 0x00, reset = 0x0000_0000 }
+PR = { offset = 0x04, reset = 0x0000_0000 }
+RLR = { offset = 0x08, reset = 0x0000_0FFF }
+SR = { offset = 0x0C, reset = 0x0000_0000 }
+WINR = { offset = 0x10, reset = 0x0000_0FFF }

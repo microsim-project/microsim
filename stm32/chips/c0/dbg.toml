@@ -1,0 +1,8 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From DBG. Nothing is checked.
+
+[register]
+IDCODE = { offset = 0x00, reset = 0x1000_0453 }
+CR = { offset = 0x04, reset = 0x0000_0000 }
+APB_FZ1 = { offset = 0x08, reset = 0x0000_0000 }
+APB_FZ2 = { offset = 0x0C, reset = 0x0000_0000 }

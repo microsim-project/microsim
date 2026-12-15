@@ -1,0 +1,36 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From TIM1. Nothing is checked.
+
+interrupts = ["BRK_UP_TRG_COM", "CC"]
+
+[register]
+CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
+CR2 = { offset = 0x04, reset = 0x0000_0000 }
+SMCR = { offset = 0x08, reset = 0x0000_0000 }
+DIER = { offset = 0x0C, size = 16, widths = [16], reset = 0x0000 }
+SR = { offset = 0x10, reset = 0x0000_0000 }
+EGR = { offset = 0x14, size = 16, widths = [16], reset = 0x0000 }
+# The SVD also gives the view TIM1_CCMR1_output,
+# which resets to 0x0000_0000.
+CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
+# The SVD also gives the view TIM1_CCMR2_output,
+# which resets to 0x0000_0000.
+CCMR2 = { offset = 0x1C, reset = 0x0000_0000 }
+CCER = { offset = 0x20, reset = 0x0000_0000 }
+CNT = { offset = 0x24, reset = 0x0000_0000 }
+PSC = { offset = 0x28, size = 16, widths = [16], reset = 0x0000 }
+ARR = { offset = 0x2C, size = 16, widths = [16], reset = 0xFFFF }
+RCR = { offset = 0x30, size = 16, widths = [16], reset = 0x0000 }
+CCR1 = { offset = 0x34, size = 16, widths = [16], reset = 0x0000 }
+CCR2 = { offset = 0x38, size = 16, widths = [16], reset = 0x0000 }
+CCR3 = { offset = 0x3C, size = 16, widths = [16], reset = 0x0000 }
+CCR4 = { offset = 0x40, size = 16, widths = [16], reset = 0x0000 }
+BDTR = { offset = 0x44, reset = 0x0000_0000 }
+DCR = { offset = 0x48, size = 16, widths = [16], reset = 0x0000 }
+DMAR = { offset = 0x4C, reset = 0x0000_0000 }
+CCMR3 = { offset = 0x54, reset = 0x0000_0000 }
+CCR5 = { offset = 0x58, reset = 0x0000_0000 }
+CCR6 = { offset = 0x5C, size = 16, widths = [16], reset = 0x0000 }
+AF1 = { offset = 0x60, reset = 0x0000_0001 }
+AF2 = { offset = 0x64, reset = 0x0000_0001 }
+TISEL = { offset = 0x68, reset = 0x0000_0000 }

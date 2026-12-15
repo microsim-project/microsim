@@ -1,0 +1,15 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From SPI1. Nothing is checked.
+
+interrupts = ["SPI"]
+
+[register]
+CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
+CR2 = { offset = 0x04, size = 16, widths = [16], reset = 0x0700 }
+SR = { offset = 0x08, size = 16, widths = [16], reset = 0x0002 }
+DR = { offset = 0x0C, size = 16, widths = [16], reset = 0x0000 }
+CRCPR = { offset = 0x10, size = 16, widths = [16], reset = 0x0007 }
+RXCRCR = { offset = 0x14, size = 16, widths = [16], reset = 0x0000 }
+TXCRCR = { offset = 0x18, size = 16, widths = [16], reset = 0x0000 }
+I2SCFGR = { offset = 0x1C, size = 16, widths = [16], reset = 0x0000 }
+I2SPR = { offset = 0x20, size = 16, widths = [16], reset = 0x0002 }

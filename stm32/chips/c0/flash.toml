@@ -1,0 +1,19 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From FLASH. Nothing is checked.
+
+interrupts = ["global"]
+
+[register]
+ACR = { offset = 0x00, reset = "0x000X_0600" }
+KEYR = { offset = 0x08, reset = 0x0000_0000 }
+OPTKEYR = { offset = 0x0C, reset = 0x0000_0000 }
+SR = { offset = 0x10, reset = "0x000X_0000" }
+CR = { offset = 0x14, reset = 0xC000_0000 }
+OPTR = { offset = 0x20, reset = "0xXXXX_XXXX" }
+PCROP1ASR = { offset = 0x24, reset = "0x0000_00XX" }
+PCROP1AER = { offset = 0x28, reset = "0xX000_00XX" }
+WRP1AR = { offset = 0x2C, reset = "0x00XX_00XX" }
+WRP1BR = { offset = 0x30, reset = "0x00XX_00XX" }
+PCROP1BSR = { offset = 0x34, reset = "0x0000_00XX" }
+PCROP1BER = { offset = 0x38, reset = "0x0000_00XX" }
+SECR = { offset = 0x80, reset = "0x000X_00XX" }

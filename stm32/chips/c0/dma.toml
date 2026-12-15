@@ -1,0 +1,20 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From DMA. Nothing is checked.
+
+interrupts = ["DMA1_Channel1", "DMA1_Channel2_3"]
+
+[register]
+ISR = { offset = 0x00, reset = 0x0000_0000 }
+IFCR = { offset = 0x04, reset = 0x0000_0000 }
+CCR1 = { offset = 0x08, reset = 0x0000_0000 }
+CNDTR1 = { offset = 0x0C, reset = 0x0000_0000 }
+CPAR1 = { offset = 0x10, reset = 0x0000_0000 }
+CMAR1 = { offset = 0x14, reset = 0x0000_0000 }
+CCR2 = { offset = 0x1C, reset = 0x0000_0000 }
+CNDTR2 = { offset = 0x20, reset = 0x0000_0000 }
+CPAR2 = { offset = 0x24, reset = 0x0000_0000 }
+CMAR2 = { offset = 0x28, reset = 0x0000_0000 }
+CCR3 = { offset = 0x30, reset = 0x0000_0000 }
+CNDTR3 = { offset = 0x34, reset = 0x0000_0000 }
+CPAR3 = { offset = 0x38, reset = 0x0000_0000 }
+CMAR3 = { offset = 0x3C, reset = 0x0000_0000 }

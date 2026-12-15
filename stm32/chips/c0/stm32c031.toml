@@ -1,0 +1,170 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# Nothing is checked.
+
+name = "STM32C031"
+
+# The SVD says the CPU is CM0, revision r0p0. It gives no CPUID, VTOR,
+# multiplier, SysTick or clock: those are 0 until written from the manual.
+# The interrupt count is one past the highest the SVD lists.
+[core.arm]
+cpuid = 0
+priority_bits = 4
+interrupts = 29
+vtor = false
+multiply_cycles = 0
+reset_hz = 0
+
+# The SVD gives no memories.
+[memory]
+
+[peripheral.ADC]
+kind = "adc"
+base = 0x4001_2400
+size = 0x400
+interrupts = { global = 12 }
+
+[peripheral.CRC]
+kind = "crc"
+base = 0x4002_3000
+size = 0x400
+
+[peripheral.DBG]
+kind = "dbg"
+base = 0x4001_5800
+size = 0x400
+
+[peripheral.DMA]
+kind = "dma"
+base = 0x4002_0000
+size = 0x400
+interrupts = { DMA1_Channel1 = 9, DMA1_Channel2_3 = 10 }
+
+[peripheral.DMAMUX]
+kind = "dmamux"
+base = 0x4002_0800
+size = 0x800
+interrupts = { DMA1_Channel4_5 = 11 }
+
+[peripheral.EXTI]
+kind = "exti"
+base = 0x4002_1800
+size = 0x400
+interrupts = { PVM = 1, EXTI0_1 = 5, EXTI2_3 = 6, EXTI4_15 = 7 }
+
+[peripheral.FLASH]
+kind = "flash"
+base = 0x4002_2000
+size = 0x400
+interrupts = { global = 3 }
+
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x5000_0000
+size = 0x400
+
+[peripheral.GPIOB]
+kind = "gpio"
+base = 0x5000_0400
+size = 0x400
+
+[peripheral.GPIOC]
+kind = "gpio"
+base = 0x5000_0800
+size = 0x400
+
+[peripheral.GPIOD]
+kind = "gpio"
+base = 0x5000_0C00
+size = 0x400
+
+[peripheral.GPIOF]
+kind = "gpio"
+base = 0x5000_1400
+size = 0x400
+
+[peripheral.I2C]
+kind = "i2c"
+base = 0x4000_5400
+size = 0x400
+interrupts = { global = 23 }
+
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x4000_3000
+size = 0x400
+
+[peripheral.PWR]
+kind = "pwr"
+base = 0x4000_7000
+size = 0x400
+
+[peripheral.RCC]
+kind = "rcc"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 4 }
+
+[peripheral.RTC]
+kind = "rtc"
+base = 0x4000_2800
+size = 0x400
+interrupts = { global = 2 }
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4001_3000
+size = 0x400
+interrupts = { SPI = 25 }
+
+[peripheral.SYSCFG]
+kind = "syscfg"
+base = 0x4001_0000
+size = 0x400
+
+[peripheral.TIM1]
+kind = "tim1"
+base = 0x4001_2C00
+size = 0x400
+interrupts = { BRK_UP_TRG_COM = 13, CC = 14 }
+
+[peripheral.TIM3]
+kind = "tim3"
+base = 0x4000_0400
+size = 0x400
+interrupts = { global = 16 }
+
+[peripheral.TIM14]
+kind = "tim14"
+base = 0x4000_2000
+size = 0x400
+interrupts = { global = 19 }
+
+[peripheral.TIM16]
+kind = "tim16"
+base = 0x4001_4400
+size = 0x400
+interrupts = { global = 21 }
+
+[peripheral.TIM17]
+kind = "tim16"
+base = 0x4001_4800
+size = 0x400
+interrupts = { global = 22 }
+
+[peripheral.USART1]
+kind = "usart"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 27 }
+
+[peripheral.USART2]
+kind = "usart"
+base = 0x4000_4400
+size = 0x400
+interrupts = { global = 28 }
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x4000_2C00
+size = 0x400
+interrupts = { global = 0 }

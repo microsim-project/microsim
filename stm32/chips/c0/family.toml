@@ -1,0 +1,10 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# Every rule has to be checked against the manual.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+# The narrowest choice: the SVD does not say which accesses registers take.
+widths = [32]
+interrupt_base = 0
+port = "GPIO{port}"

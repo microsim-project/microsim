@@ -1,0 +1,23 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From RTC. Nothing is checked.
+
+interrupts = ["global"]
+
+[register]
+TR = { offset = 0x00, reset = 0x0000_0000 }
+DR = { offset = 0x04, reset = 0x0000_2101 }
+SSR = { offset = 0x08, reset = 0x0000_0000 }
+ICSR = { offset = 0x0C, reset = 0x0000_0007 }
+PRER = { offset = 0x10, reset = 0x007F_00FF }
+CR = { offset = 0x18, reset = 0x0000_0000 }
+WPR = { offset = 0x24, reset = 0x0000_0000 }
+CALR = { offset = 0x28, reset = 0x0000_0000 }
+SHIFTR = { offset = 0x2C, reset = 0x0000_0000 }
+TSTR = { offset = 0x30, reset = 0x0000_0000 }
+TSDR = { offset = 0x34, reset = 0x0000_0000 }
+TSSSR = { offset = 0x38, reset = 0x0000_0000 }
+ALRMAR = { offset = 0x40, reset = 0x0000_0000 }
+ALRMASSR = { offset = 0x44, reset = 0x0000_0000 }
+SR = { offset = 0x50, reset = 0x0000_0000 }
+MISR = { offset = 0x54, reset = 0x0000_0000 }
+SCR = { offset = 0x5C, reset = 0x0000_0000 }

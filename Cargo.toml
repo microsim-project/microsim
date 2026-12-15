@@ -11,6 +11,7 @@ members = [
   "stm32",
   "svd",
   "chipdesc",
+  "tools/svd2chipdesc",
   "devices",
   "examples/game-of-life",
   "logic",
@@ -35,6 +36,8 @@ microsim-avr = { path = "microchip/avr" }
 microsim-devices = { path = "devices" }
 microsim-arm = { path = "arm" }
 microsim-stm32 = { path = "stm32" }
+microsim-svd = { path = "svd" }
+microsim-chipdesc = { path = "chipdesc" }
 microsim-logic = { path = "logic" }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }

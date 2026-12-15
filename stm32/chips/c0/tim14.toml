@@ -1,0 +1,19 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From TIM14. Nothing is checked.
+
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
+DIER = { offset = 0x0C, size = 16, widths = [16], reset = 0x0000 }
+SR = { offset = 0x10, size = 16, widths = [16], reset = 0x0000 }
+EGR = { offset = 0x14, size = 16, widths = [16], reset = 0x0000 }
+# The SVD also gives the view TIM14_CCMR1_output,
+# which resets to 0x0000_0000.
+CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
+CCER = { offset = 0x20, size = 16, widths = [16], reset = 0x0000 }
+CNT = { offset = 0x24, reset = 0x0000_0000 }
+PSC = { offset = 0x28, size = 16, widths = [16], reset = 0x0000 }
+ARR = { offset = 0x2C, size = 16, widths = [16], reset = 0xFFFF }
+CCR1 = { offset = 0x34, size = 16, widths = [16], reset = 0x0000 }
+TISEL = { offset = 0x68, size = 16, widths = [16], reset = 0x0000 }

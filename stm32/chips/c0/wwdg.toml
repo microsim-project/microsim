@@ -1,0 +1,9 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From WWDG. Nothing is checked.
+
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_007F }
+CFR = { offset = 0x04, reset = 0x0000_007F }
+SR = { offset = 0x08, reset = 0x0000_0000 }

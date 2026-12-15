@@ -1,0 +1,27 @@
+# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
+# From RCC. Nothing is checked.
+
+interrupts = ["global"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0500 }
+ICSCR = { offset = 0x04, reset = "0x0000_40XX" }
+CFGR = { offset = 0x08, reset = 0x0000_0000 }
+CIER = { offset = 0x18, reset = 0x0000_0000 }
+CIFR = { offset = 0x1C, reset = 0x0000_0000 }
+CICR = { offset = 0x20, reset = 0x0000_0000 }
+IOPRSTR = { offset = 0x24, reset = 0x0000_0000 }
+AHBRSTR = { offset = 0x28, reset = 0x0000_0000 }
+APBRSTR1 = { offset = 0x2C, reset = 0x0000_0000 }
+APBRSTR2 = { offset = 0x30, reset = 0x0000_0000 }
+IOPENR = { offset = 0x34, reset = 0x0000_0000 }
+AHBENR = { offset = 0x38, reset = 0x0000_0100 }
+APBENR1 = { offset = 0x3C, reset = 0x0000_0000 }
+APBENR2 = { offset = 0x40, reset = 0x0000_0000 }
+IOPSMENR = { offset = 0x44, reset = 0x0000_003F }
+AHBSMENR = { offset = 0x48, reset = 0x0005_1303 }
+APBSMENR1 = { offset = 0x4C, reset = 0x18EF_7F36 }
+APBSMENR2 = { offset = 0x50, reset = 0x0017_D801 }
+CCIPR = { offset = 0x54, reset = 0x0000_0000 }
+CSR1 = { offset = 0x5C, reset = 0x0000_0000 }
+CSR2 = { offset = 0x60, reset = "0xXX00_0000" }
