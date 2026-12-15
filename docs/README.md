@@ -31,7 +31,7 @@ crate's documentation, which these pages point to rather than repeat.
 │                        │                     │   MCP23017,       │
 │                        │                     │   DS3231,         │
 │                        │                     │   DS18B20, I²C,   │
-│                        │                     │   1-Wire          │
+│                        │                     │   1-Wire, SPI     │
 ├────────────────────────┴─────────────────────┴───────────────────┤
 │ Descriptions: chipdesc, with drafts from svd and microchip/atdf  │
 ├──────────────────────────────────────────────────────────────────┤

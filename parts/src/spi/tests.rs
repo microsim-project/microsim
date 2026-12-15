@@ -1,0 +1,310 @@
+//! Tests of the SPI target, with a part made up for them.
+//!
+//! SPI has no specification to cite. The parts' own tests hold them to
+//! their datasheets.
+
+use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::{Sim, State, Stop, Task, Time};
+use microsim_core::{Fault, FindingKind};
+
+use super::testing::{Controller, HALF};
+use super::{Clock, ClockLabels, Deselected, Labels, Pins, Requirements, Target, Timing};
+
+const fn ns(ns: u64) -> Time {
+    Time::from_ns(ns)
+}
+
+const TIMING: Timing = Timing {
+    output_valid: ns(6),
+    disable: ns(7),
+    requirements: Requirements {
+        clock: Clock { high: ns(10), low: ns(12) },
+        data_setup: ns(2),
+        deselect: ns(20),
+    },
+};
+
+const LABELS: Labels = Labels {
+    cs: "target /CS",
+    clk: "target CLK",
+    di: "target DI",
+    clock: ClockLabels { high: "target CLK high", low: "target CLK low" },
+    data_setup: "target DI before CLK↑",
+    deselect: "target /CS high",
+};
+
+/// The slower clock the test part asks for after [`SLOW`].
+const SLOW_CLOCK: Clock = Clock { high: ns(30), low: ns(30) };
+
+static SLOW_LABELS: ClockLabels =
+    ClockLabels { high: "target slow CLK high", low: "target slow CLK low" };
+
+/// The byte after which the test part asks for [`SLOW_CLOCK`].
+const SLOW: u8 = 0x5A;
+
+/// A controller and the test part on one bus.
+///
+/// In each transfer the part takes a byte and answers with its complement,
+/// and then with the byte itself, its low four bits unknown. Then it
+/// ignores the clock. It keeps the bytes it took.
+fn bus(sim: &mut Sim) -> (Controller, State<Vec<u8>>) {
+    let mut net = |name: &str| sim.add_net(name);
+    let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("DI"), r#do: net("DO") };
+    let mut target = Target::new(sim, pins, TIMING, &LABELS);
+    let taken = sim.state(Vec::new());
+    let mut kept = taken.clone();
+    sim.spawn(move |_| async move {
+        loop {
+            target.select().await;
+            let _: Result<(), Deselected> = async {
+                let byte = target.receive().await?;
+                kept.with(|taken| taken.push(byte));
+                if byte == SLOW {
+                    target.retime(SLOW_CLOCK, &SLOW_LABELS);
+                }
+                target.send(!byte).await?;
+                target.transmit(byte, 0x0F).await?;
+                Err(target.ignore().await)
+            }
+            .await;
+        }
+    });
+    (Controller::on(sim, pins), taken)
+}
+
+/// Run the simulation to the end of a task and return its result.
+fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
+    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    sim.take_result(task).expect("the controller is done")
+}
+
+#[test]
+fn bytes_are_taken_most_significant_bit_first_and_answered_the_same_way() {
+    let mut sim = Sim::new();
+    let (controller, taken) = bus(&mut sim);
+    let task = sim.spawn(move |_| async move { controller.ask(&[0b1100_1010], 1).await });
+    assert_eq!(finish(&mut sim, &task), [Some(0b0011_0101)]);
+    assert_eq!(sim.with_state(&taken, |taken| taken.clone()), [0b1100_1010]);
+}
+
+#[test]
+fn mode_3_works_as_mode_0_does() {
+    let mut sim = Sim::new();
+    let (controller, taken) = bus(&mut sim);
+    let controller = controller.in_mode_3(&mut sim);
+    let task = sim.spawn(move |_| async move { controller.ask(&[0x81], 1).await });
+    assert_eq!(finish(&mut sim, &task), [Some(0x7E)]);
+    assert_eq!(sim.with_state(&taken, |taken| taken.clone()), [0x81]);
+}
+
+#[test]
+fn unknown_bits_are_driven_to_a_level_nobody_knows() {
+    let mut sim = Sim::new();
+    let (controller, _) = bus(&mut sim);
+    let task = sim.spawn(move |_| async move {
+        controller.select().await;
+        controller.send(&[0xA0]).await;
+        controller.receive().await;
+        let mut levels = Vec::new();
+        for _ in 0..8 {
+            levels.push(controller.clock(false).await);
+        }
+        levels
+    });
+    let (high, low, unknown) = (Level::High, Level::Low, Level::Unknown);
+    assert_eq!(finish(&mut sim, &task), [high, low, high, low, unknown, unknown, unknown, unknown]);
+}
+
+#[test]
+fn do_follows_the_falling_clock_by_the_output_delay_and_is_released_after_deselect() {
+    let mut sim = Sim::new();
+    let (controller, _) = bus(&mut sim);
+    // The answer to 0x0F is 0xF0: 1111_0000.
+    let task = sim.spawn(move |cx| async move {
+        controller.select().await;
+        controller.send(&[0x0F]).await;
+        let answer = cx.now();
+        controller.receive().await;
+        cx.delay(HALF).await;
+        cx.drive(controller.cs, Drive::High);
+        (answer, cx.now())
+    });
+    let (answer, deselected) = finish(&mut sim, &task);
+    let cycle = HALF * 2;
+    assert_eq!(
+        sim.nets().history(controller.pins.r#do),
+        [
+            (Time::ZERO, Level::Floating),
+            (answer + ns(6), Level::High),
+            (answer + cycle * 4 + ns(6), Level::Low),
+            (deselected + ns(7), Level::Floating),
+        ]
+    );
+}
+
+#[test]
+fn deselect_ends_a_transfer_after_any_bit_and_the_next_starts_afresh() {
+    let mut sim = Sim::new();
+    let (controller, taken) = bus(&mut sim);
+    let task = sim.spawn(move |_| async move {
+        controller.select().await;
+        for _ in 0..3 {
+            controller.clock(true).await;
+        }
+        controller.deselect().await;
+        controller.ask(&[0x01], 1).await
+    });
+    assert_eq!(finish(&mut sim, &task), [Some(0xFE)]);
+    assert_eq!(sim.with_state(&taken, |taken| taken.clone()), [0x01]);
+}
+
+#[test]
+fn a_cs_that_is_low_from_the_start_selects_nothing() {
+    let mut sim = Sim::new();
+    let (controller, taken) = bus(&mut sim);
+    sim.drive(controller.cs, Drive::Low);
+    let task = sim.spawn(move |_| async move {
+        controller.send(&[0x01]).await;
+        let ignored = controller.receive().await;
+        controller.deselect().await;
+        (ignored, controller.ask(&[0x02], 1).await)
+    });
+    assert_eq!(finish(&mut sim, &task), (None, vec![Some(0xFD)]));
+    assert_eq!(sim.with_state(&taken, |taken| taken.clone()), [0x02]);
+}
+
+/// What stops a run in which the controller does `actions`, if it is a
+/// finding: its kind, net and what noticed it.
+fn finding_of<F: Future<Output = ()> + Send + 'static>(
+    half: Time,
+    actions: impl FnOnce(Controller) -> F,
+) -> Option<(FindingKind, String, &'static str)> {
+    let mut sim = Sim::new();
+    let controller = Controller { half, ..bus(&mut sim).0 };
+    let actions = actions(controller);
+    sim.spawn(move |_| actions);
+    match sim.run_until(Time::from_ms(1)) {
+        Err(Fault::Finding { kind, net: Some(net), by, .. }) => Some((kind, net, by)),
+        Ok(Stop::Deadline) => None,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn a_floating_cs_or_clk_during_a_transfer_is_a_finding() {
+    let released = |pick: fn(Controller) -> DriverId| {
+        finding_of(HALF, move |controller| async move {
+            controller.select().await;
+            controller.send(&[0x01]).await;
+            controller.cx.drive(pick(controller), Drive::HighZ);
+            controller.cx.delay(HALF).await;
+        })
+    };
+    assert_eq!(
+        released(|controller| controller.cs),
+        Some((FindingKind::FloatingInput, "CS".into(), "target /CS"))
+    );
+    assert_eq!(
+        released(|controller| controller.clk),
+        Some((FindingKind::FloatingInput, "CLK".into(), "target CLK"))
+    );
+}
+
+#[test]
+fn a_short_clock_high_or_low_is_a_finding() {
+    // Each level of CLK for `high`, then `low`, from the first rising
+    // edge.
+    let clocked = |high: Time, low: Time| {
+        finding_of(HALF, move |controller| async move {
+            let cx = controller.cx;
+            controller.select().await;
+            cx.delay(HALF).await;
+            for _ in 0..8 {
+                cx.drive(controller.clk, Drive::High);
+                cx.delay(high).await;
+                cx.drive(controller.clk, Drive::Low);
+                cx.delay(low).await;
+            }
+        })
+    };
+    assert_eq!(clocked(ns(10), ns(12)), None);
+    assert_eq!(
+        clocked(ns(9), ns(12)),
+        Some((FindingKind::PulseDuration, "CLK".into(), "target CLK high"))
+    );
+    assert_eq!(
+        clocked(ns(10), ns(11)),
+        Some((FindingKind::PulseDuration, "CLK".into(), "target CLK low"))
+    );
+}
+
+#[test]
+fn a_clock_level_that_began_before_select_is_not_checked() {
+    let finding = finding_of(HALF, |controller| async move {
+        let cx = controller.cx;
+        cx.delay(HALF).await;
+        cx.drive(controller.clk, Drive::High);
+        cx.delay(ns(1)).await;
+        cx.drive(controller.cs, Drive::Low);
+        cx.delay(ns(1)).await;
+        cx.drive(controller.clk, Drive::Low);
+        cx.delay(HALF).await;
+    });
+    assert_eq!(finding, None);
+}
+
+#[test]
+fn a_part_can_ask_for_a_slower_clock_until_deselect() {
+    let clocked = |byte: u8, half: Time| {
+        finding_of(half, move |controller| async move {
+            controller.ask(&[byte], 1).await;
+            Controller { half: ns(12), ..controller }.ask(&[0x00], 1).await;
+        })
+    };
+    assert_eq!(clocked(SLOW, ns(30)), None);
+    assert_eq!(clocked(0x00, ns(29)), None);
+    assert_eq!(
+        clocked(SLOW, ns(29)),
+        Some((FindingKind::PulseDuration, "CLK".into(), "target slow CLK high"))
+    );
+}
+
+#[test]
+fn di_that_changes_too_soon_before_the_rising_clock_is_a_finding() {
+    let changed = |before: Time| {
+        finding_of(HALF, move |controller| async move {
+            let cx = controller.cx;
+            controller.select().await;
+            cx.delay(HALF - before).await;
+            cx.drive(controller.di, Drive::High);
+            cx.delay(before).await;
+            cx.drive(controller.clk, Drive::High);
+            cx.delay(HALF).await;
+        })
+    };
+    assert_eq!(changed(ns(2)), None);
+    assert_eq!(
+        changed(ns(1)),
+        Some((FindingKind::SetupTime, "DI".into(), "target DI before CLK↑"))
+    );
+}
+
+#[test]
+fn a_short_deselect_between_transfers_is_a_finding() {
+    let deselected = |high: Time| {
+        finding_of(HALF, move |controller| async move {
+            let cx = controller.cx;
+            controller.select().await;
+            controller.send(&[0x01]).await;
+            cx.drive(controller.cs, Drive::High);
+            cx.delay(high).await;
+            cx.drive(controller.cs, Drive::Low);
+            cx.delay(HALF).await;
+        })
+    };
+    assert_eq!(deselected(ns(20)), None);
+    assert_eq!(
+        deselected(ns(19)),
+        Some((FindingKind::PulseDuration, "CS".into(), "target /CS high"))
+    );
+}

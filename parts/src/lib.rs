@@ -18,8 +18,8 @@
 //! | `rtc`    | [`ds3231`]: I²C real-time clock                |
 //! | `sensor` | [`ds18b20`]: 1-Wire thermometer                |
 //!
-//! Parts on a bus share its protocol: [`i2c`] for I²C and [`onewire`] for
-//! 1-Wire.
+//! Parts on a bus share its protocol: [`i2c`] for I²C, [`onewire`] for
+//! 1-Wire and [`spi`] for SPI.
 
 #[cfg(feature = "sensor")]
 pub mod ds18b20;
@@ -31,5 +31,6 @@ pub mod i2c;
 #[cfg(feature = "io")]
 pub mod mcp23017;
 pub mod onewire;
+pub mod spi;
 #[cfg(feature = "memory")]
 pub mod w25q16jv;

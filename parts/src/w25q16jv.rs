@@ -9,7 +9,7 @@
 //! edges of CLK, and shifts its answer out on DO on the falling edges, the
 //! most significant bit first ("Standard SPI Instructions", page 8). SPI
 //! modes 0 and 3 both work that way. DO is at high impedance except while
-//! an answer is shifted out.
+//! an answer is shifted out. The chip is an [`spi`] target.
 //!
 //! # What is modelled
 //!
@@ -46,11 +46,12 @@
 //! or [`SetupTime`](microsim_core::FindingKind::SetupTime) finding, and
 //! the model carries on as if it had been met.
 
-use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time, first};
-use microsim_core::{Fault, Finding};
+use microsim_core::Fault;
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Sim, TaskCx, Time};
+use microsim_logic::In;
 
-use microsim_logic::{In, Out};
+use crate::spi::{self, Clock, ClockLabels, Deselected, Labels, Target};
 
 /// The size of the memory: 16 Mbit.
 pub const SIZE: usize = 2 * 1024 * 1024;
@@ -196,6 +197,20 @@ const UNMODELLED: &[(u8, &str)] = &[
     (0x77, "the W25Q16JV's Set Burst with Wrap (77h)"),
 ];
 
+/// What the chip's findings name its inputs and requirements.
+const LABELS: Labels = Labels {
+    cs: "W25Q16JV /CS",
+    clk: "W25Q16JV CLK",
+    di: "W25Q16JV DI",
+    clock: ClockLabels { high: "W25Q16JV CLK high", low: "W25Q16JV CLK low" },
+    data_setup: "W25Q16JV DI before CLK↑",
+    deselect: "W25Q16JV /CS high",
+};
+
+/// What the findings name the clock of Read Data (03h) after its code.
+static READ_CLOCK: ClockLabels =
+    ClockLabels { high: "W25Q16JV CLK high, Read Data", low: "W25Q16JV CLK low, Read Data" };
+
 /// Put a W25Q16JV on the board. Its memory holds `image` from address 0,
 /// and is erased, all ones, after it.
 ///
@@ -207,199 +222,89 @@ pub fn add(sim: &mut Sim, pins: Pins, part: Part, timing: Timing, image: &[u8]) 
     let mut memory = image.to_vec();
     memory.resize(SIZE, 0xFF);
     let hold = In::new(sim, pins.hold).named("W25Q16JV /HOLD");
-    let mut chip = Chip {
-        cx: sim.cx(),
-        cs: In::new(sim, pins.cs).named("W25Q16JV /CS"),
-        clk: In::new(sim, pins.clk).named("W25Q16JV CLK"),
-        di: In::new(sim, pins.di).named("W25Q16JV DI"),
-        r#do: Out::delayed(sim, pins.r#do, timing.clock_to_output),
-        timing,
-        clk_was: Level::Floating,
-        selected_at: Time::ZERO,
-        reading: false,
+    let required = timing.requirements;
+    let clock = |pulse| Clock { high: pulse, low: pulse };
+    let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
+    let spi_timing = spi::Timing {
+        output_valid: timing.clock_to_output,
+        disable: timing.disable,
+        requirements: spi::Requirements {
+            clock: clock(required.clock_pulse),
+            data_setup: required.di_before_clk,
+            deselect: required.deselect,
+        },
     };
+    let mut target = Target::new(sim, bus, spi_timing, &LABELS);
+    let read_clock = clock(required.read_clock_pulse);
     sim.spawn(move |cx| async move {
         loop {
-            chip.selected().await;
+            target.select().await;
             if part == Part::Im && hold.sample() == Some(false) {
                 cx.fault(Fault::Unmodelled { what: "the W25Q16JV's /HOLD" });
             }
-            // Runs until /CS rises.
-            let _: Option<()> = chip.instruction(part, &memory).await;
-            chip.r#do.drive_after(Drive::HighZ, timing.disable);
+            let _: Result<(), Deselected> =
+                instruction(&cx, &mut target, part, read_clock, &memory).await;
         }
     });
 }
 
-/// The chip's pins on the SPI bus, and what it knows of the instruction in
-/// progress.
-struct Chip {
-    cx: TaskCx,
-    cs: In,
-    clk: In,
-    di: In,
-    r#do: Out,
-    timing: Timing,
-    /// The level of CLK at its last edge, or when the chip was selected.
-    clk_was: Level,
-    selected_at: Time,
-    /// The instruction in progress is Read Data, past its code.
-    reading: bool,
-}
-
-/// An edge of CLK.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Clock {
-    Rose,
-    Fell,
-}
-
-impl Chip {
-    /// Wait for /CS to fall: the start of an instruction.
-    async fn selected(&mut self) {
-        self.cs.falling().await;
-        let required = self.timing.requirements.deselect;
-        let now = self.cx.now();
-        if let Some((began, Level::High)) = self.cs.previous()
-            && now - began < required
-        {
-            self.cx.report(Finding::pulse_duration(self.cs.net(), now, "W25Q16JV /CS high"));
-        }
-        self.clk_was = self.clk.level();
-        self.selected_at = now;
-        self.reading = false;
-    }
-
-    /// Wait for the next edge of CLK. `None` once /CS is no longer low,
-    /// which ends the instruction.
-    async fn edge(&mut self) -> Option<Clock> {
-        loop {
-            first([self.clk.changed(), self.cs.changed()]).await;
-            // A /CS that floats deselects the chip, and is a finding.
-            if self.cs.sample() != Some(false) {
-                return None;
+/// Carry out one instruction, until /CS rises.
+async fn instruction(
+    cx: &TaskCx,
+    spi: &mut Target,
+    part: Part,
+    read_clock: Clock,
+    memory: &[u8],
+) -> Result<(), Deselected> {
+    let code = spi.receive().await?;
+    match code {
+        // "Read Data (03h)", page 26.
+        0x03 => {
+            spi.retime(read_clock, &READ_CLOCK);
+            let mut address = 0;
+            for _ in 0..3 {
+                address = address << 8 | usize::from(spi.receive().await?);
             }
-            let (was, is) = (self.clk_was, self.clk.level());
-            if was == is {
-                continue;
+            while let Some(&byte) = memory.get(address) {
+                spi.send(byte).await?;
+                address += 1;
             }
-            self.clk_was = is;
-            let Some(high) = self.clk.sample() else { continue };
-            self.check_pulse(was);
-            return Some(if high { Clock::Rose } else { Clock::Fell });
+            // The datasheet has no address above the memory's last, and
+            // does not say that addresses wrap.
+            spi.transmit(0, 0xFF).await?;
         }
-    }
-
-    /// Report the high or low time of CLK that just ended, if it began
-    /// within this instruction and was too short.
-    fn check_pulse(&self, was: Level) {
-        let Some((began, _)) = self.clk.previous() else { return };
-        let required = self.timing.requirements;
-        let (minimum, by) = match (self.reading, was) {
-            (_, Level::Floating | Level::Unknown | Level::Conflict) => return,
-            (false, Level::High) => (required.clock_pulse, "W25Q16JV CLK high"),
-            (false, Level::Low) => (required.clock_pulse, "W25Q16JV CLK low"),
-            (true, Level::High) => (required.read_clock_pulse, "W25Q16JV CLK high, Read Data"),
-            (true, Level::Low) => (required.read_clock_pulse, "W25Q16JV CLK low, Read Data"),
-        };
-        let now = self.cx.now();
-        if began >= self.selected_at && now - began < minimum {
-            self.cx.report(Finding::pulse_duration(self.clk.net(), now, by));
-        }
-    }
-
-    /// Take a byte from DI, most significant bit first.
-    async fn byte_in(&mut self) -> Option<u8> {
-        let mut byte = 0;
-        for _ in 0..8 {
-            while self.edge().await? != Clock::Rose {}
-            let now = self.cx.now();
-            if now - self.di.changed_at() < self.timing.requirements.di_before_clk {
-                self.cx.report(Finding::setup_time(self.di.net(), now, "W25Q16JV DI before CLK↑"));
-            }
-            byte = byte << 1 | u8::from(self.di.is_high());
-        }
-        Some(byte)
-    }
-
-    /// Shift a byte out on DO, most significant bit first.
-    async fn byte_out(&mut self, byte: u8) -> Option<()> {
-        for bit in (0..8).rev() {
-            while self.edge().await? != Clock::Fell {}
-            self.r#do.set(byte >> bit & 1 != 0);
-        }
-        Some(())
-    }
-
-    /// From the next falling edge of CLK, drive DO to a level nobody
-    /// knows: the datasheet does not say what the chip shifts out here.
-    async fn unknown_out(&mut self) -> Option<()> {
-        while self.edge().await? != Clock::Fell {}
-        self.r#do.drive(Drive::Unknown);
-        Some(())
-    }
-
-    /// Let the clocks pass until /CS rises.
-    async fn ignore(&mut self) -> Option<()> {
-        loop {
-            self.edge().await?;
-        }
-    }
-
-    /// Carry out one instruction. Returns, always with `None`, when /CS
-    /// rises.
-    async fn instruction(&mut self, part: Part, memory: &[u8]) -> Option<()> {
-        let code = self.byte_in().await?;
-        match code {
-            // "Read Data (03h)", page 26.
-            0x03 => {
-                self.reading = true;
-                let mut address = 0;
-                for _ in 0..3 {
-                    address = address << 8 | usize::from(self.byte_in().await?);
-                }
-                while let Some(&byte) = memory.get(address) {
-                    self.byte_out(byte).await?;
-                    address += 1;
-                }
-                // The datasheet has no address above the memory's last,
-                // and does not say that addresses wrap.
-                self.unknown_out().await?;
-            }
-            // "Read Status Register-1 (05h), Status Register-2 (35h)",
-            // page 23. Register-1 is all factory defaults, 0, with the
-            // chip neither busy nor write enabled.
-            0x05 | 0x35 => {
-                let status = if code == 0x05 { 0 } else { part.status_2() };
-                loop {
-                    self.byte_out(status).await?;
-                }
-            }
-            // "Read JEDEC ID (9Fh)", page 47.
-            0x9F => {
-                let [memory_type, capacity] = part.device_id();
-                for byte in [MANUFACTURER, memory_type, capacity] {
-                    self.byte_out(byte).await?;
-                }
-                // Note 2 on page 21, about answers that repeat, is not on
-                // this instruction.
-                self.unknown_out().await?;
-            }
-            // Not an instruction, and ignored: see the module's
-            // documentation.
-            0xFF => {}
-            _ => {
-                let unmodelled = UNMODELLED.iter().find(|&&(other, _)| other == code);
-                self.cx.fault(match unmodelled {
-                    Some(&(_, what)) => Fault::Unmodelled { what },
-                    None => Fault::Undefined {
-                        what: "what a W25Q16JV does with a code that is not an instruction",
-                    },
-                });
+        // "Read Status Register-1 (05h), Status Register-2 (35h)", page
+        // 23. Register-1 is all factory defaults, 0, with the chip neither
+        // busy nor write enabled.
+        0x05 | 0x35 => {
+            let status = if code == 0x05 { 0 } else { part.status_2() };
+            loop {
+                spi.send(status).await?;
             }
         }
-        self.ignore().await
+        // "Read JEDEC ID (9Fh)", page 47.
+        0x9F => {
+            let [memory_type, capacity] = part.device_id();
+            for byte in [MANUFACTURER, memory_type, capacity] {
+                spi.send(byte).await?;
+            }
+            // Note 2 on page 21, about answers that repeat, is not on this
+            // instruction.
+            spi.transmit(0, 0xFF).await?;
+        }
+        // Not an instruction, and ignored: see the module's documentation.
+        0xFF => {}
+        _ => {
+            let unmodelled = UNMODELLED.iter().find(|&&(other, _)| other == code);
+            cx.fault(match unmodelled {
+                Some(&(_, what)) => Fault::Unmodelled { what },
+                None => Fault::Undefined {
+                    what: "what a W25Q16JV does with a code that is not an instruction",
+                },
+            });
+        }
     }
+    Err(spi.ignore().await)
 }
 
 #[cfg(test)]

@@ -2,31 +2,15 @@
 //! sections are numbered unreliably.
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
-use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
+use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Part, Pins, SIZE, Timing, UNMODELLED, add};
+use crate::spi;
+use crate::spi::testing::{Controller, HALF};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
-}
-
-/// How long the bench holds each level of the clock, unless a test says
-/// otherwise: 5 MHz, well under every limit on page 61.
-const HALF: Time = ns(100);
-
-/// A bench that stands in for a microcontroller: the SPI master.
-#[derive(Clone, Copy)]
-struct Master {
-    cx: TaskCx,
-    pins: Pins,
-    cs: DriverId,
-    clk: DriverId,
-    di: DriverId,
-    hold: DriverId,
-    half: Time,
-    /// SPI mode 3, where the clock idles high, rather than mode 0.
-    mode_3: bool,
 }
 
 /// The byte at each address of the image the benches use.
@@ -34,9 +18,10 @@ fn image_byte(address: usize) -> u8 {
     (address * 7 + 3) as u8
 }
 
-/// One W25Q16JV with a 1024-byte image, and a master in SPI mode 0 that
-/// holds /CS, /WP and /HOLD high and the clock low.
-fn bench(sim: &mut Sim, part: Part) -> Master {
+/// One W25Q16JV with a 1024-byte image, a controller in SPI mode 0, and a
+/// driver of /HOLD. The controller holds /CS high and the clock low, and
+/// /WP and /HOLD are high.
+fn bench_with_hold(sim: &mut Sim, part: Part) -> (Controller, DriverId) {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
         cs: net("CS"),
@@ -48,90 +33,18 @@ fn bench(sim: &mut Sim, part: Part) -> Master {
     };
     let image: Vec<u8> = (0..1024).map(image_byte).collect();
     add(sim, pins, part, Timing::MAX_3V0, &image);
-    let master = Master {
-        cx: sim.cx(),
-        pins,
-        cs: sim.add_driver(pins.cs),
-        clk: sim.add_driver(pins.clk),
-        di: sim.add_driver(pins.di),
-        hold: sim.add_driver(pins.hold),
-        half: HALF,
-        mode_3: false,
-    };
+    let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
+    let hold = sim.add_driver(pins.hold);
     let wp = sim.add_driver(pins.wp);
-    for driver in [master.cs, master.hold, wp] {
+    for driver in [hold, wp] {
         sim.drive(driver, Drive::High);
     }
-    sim.drive(master.clk, Drive::Low);
-    sim.drive(master.di, Drive::Low);
-    master
+    (Controller::on(sim, bus), hold)
 }
 
-impl Master {
-    /// The same master in SPI mode 3. Call it before the run starts.
-    fn in_mode_3(self, sim: &mut Sim) -> Master {
-        sim.drive(self.clk, Drive::High);
-        Master { mode_3: true, ..self }
-    }
-
-    async fn select(self) {
-        self.cx.delay(HALF).await;
-        self.cx.drive(self.cs, Drive::Low);
-    }
-
-    async fn deselect(self) {
-        self.cx.delay(self.half).await;
-        self.cx.drive(self.cs, Drive::High);
-        self.cx.delay(HALF).await;
-    }
-
-    /// One clock cycle with `bit` on DI. Returns what DO shows at the
-    /// rising edge.
-    async fn clock(self, bit: bool) -> Level {
-        if self.mode_3 {
-            self.cx.drive(self.clk, Drive::Low);
-        }
-        self.cx.drive(self.di, if bit { Drive::High } else { Drive::Low });
-        self.cx.delay(self.half).await;
-        self.cx.drive(self.clk, Drive::High);
-        let level = self.cx.level(self.pins.r#do);
-        self.cx.delay(self.half).await;
-        if !self.mode_3 {
-            self.cx.drive(self.clk, Drive::Low);
-        }
-        level
-    }
-
-    async fn send(self, bytes: &[u8]) {
-        for byte in bytes {
-            for bit in (0..8).rev() {
-                self.clock(byte >> bit & 1 != 0).await;
-            }
-        }
-    }
-
-    /// The next byte on DO, or `None` if DO is not a plain 0 or 1 at one
-    /// of its bits.
-    async fn receive(self) -> Option<u8> {
-        let mut byte = 0;
-        for _ in 0..8 {
-            byte = byte << 1 | u8::from(self.clock(false).await.bit()?);
-        }
-        Some(byte)
-    }
-
-    /// One whole instruction: what the chip answers to `bytes` with, for
-    /// `count` bytes.
-    async fn ask(self, bytes: &[u8], count: usize) -> Vec<Option<u8>> {
-        self.select().await;
-        self.send(bytes).await;
-        let mut answer = Vec::new();
-        for _ in 0..count {
-            answer.push(self.receive().await);
-        }
-        self.deselect().await;
-        answer
-    }
+/// One W25Q16JV as [`bench_with_hold`] has it, and its controller.
+fn bench(sim: &mut Sim, part: Part) -> Controller {
+    bench_with_hold(sim, part).0
 }
 
 /// Run the simulation to the end of a task and return its result.
@@ -144,9 +57,9 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 /// byte, and return what stops the run.
 fn fault_of(part: Part, bytes: &'static [u8]) -> Fault {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, part);
+    let controller = bench(&mut sim, part);
     sim.spawn(move |_| async move {
-        master.ask(bytes, 1).await;
+        controller.ask(bytes, 1).await;
     });
     sim.run_until(Time::from_ms(1)).expect_err("the run stops with a fault")
 }
@@ -158,8 +71,9 @@ fn fault_of(part: Part, bytes: &'static [u8]) -> Fault {
 #[test]
 fn read_data_shifts_out_the_addressed_byte_and_then_the_ones_after_it() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq);
-    let task = sim.spawn(move |_| async move { master.ask(&[0x03, 0x00, 0x01, 0xFE], 4).await });
+    let controller = bench(&mut sim, Part::Iq);
+    let task =
+        sim.spawn(move |_| async move { controller.ask(&[0x03, 0x00, 0x01, 0xFE], 4).await });
     let expected: Vec<_> = (0x1FE..0x202).map(|address| Some(image_byte(address))).collect();
     assert_eq!(finish(&mut sim, &task), expected);
 }
@@ -170,8 +84,9 @@ fn read_data_shifts_out_the_addressed_byte_and_then_the_ones_after_it() {
 #[test]
 fn mode_3_reads_as_mode_0_does() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq).in_mode_3(&mut sim);
-    let task = sim.spawn(move |_| async move { master.ask(&[0x03, 0x00, 0x00, 0x10], 2).await });
+    let controller = bench(&mut sim, Part::Iq).in_mode_3(&mut sim);
+    let task =
+        sim.spawn(move |_| async move { controller.ask(&[0x03, 0x00, 0x00, 0x10], 2).await });
     assert_eq!(finish(&mut sim, &task), [Some(image_byte(0x10)), Some(image_byte(0x11))]);
 }
 
@@ -183,22 +98,22 @@ fn mode_3_reads_as_mode_0_does() {
 #[test]
 fn the_output_follows_the_falling_clock_and_is_released_after_deselect() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq);
+    let controller = bench(&mut sim, Part::Iq);
     // The byte at address 0x53 is 0x48: 0100_1000.
     assert_eq!(image_byte(0x53), 0b0100_1000);
     let task = sim.spawn(move |cx| async move {
-        master.select().await;
-        master.send(&[0x03, 0x00, 0x00, 0x53]).await;
+        controller.select().await;
+        controller.send(&[0x03, 0x00, 0x00, 0x53]).await;
         let data = cx.now();
-        master.receive().await;
+        controller.receive().await;
         cx.delay(HALF).await;
-        cx.drive(master.cs, Drive::High);
+        cx.drive(controller.cs, Drive::High);
         (data, cx.now())
     });
     let (data, deselected) = finish(&mut sim, &task);
     let cycle = HALF * 2;
     assert_eq!(
-        sim.nets().history(master.pins.r#do),
+        sim.nets().history(controller.pins.r#do),
         [
             (Time::ZERO, Level::Floating),
             (data + ns(6), Level::Low),
@@ -225,8 +140,8 @@ fn the_status_registers_read_their_factory_defaults_again_and_again() {
         (Part::Im, 0x35, 0x00),
     ] {
         let mut sim = Sim::new();
-        let master = bench(&mut sim, part);
-        let task = sim.spawn(move |_| async move { master.ask(&[code], 3).await });
+        let controller = bench(&mut sim, part);
+        let task = sim.spawn(move |_| async move { controller.ask(&[code], 3).await });
         assert_eq!(finish(&mut sim, &task), [Some(status); 3], "{part:?} {code:#x}");
     }
 }
@@ -239,8 +154,8 @@ fn the_status_registers_read_their_factory_defaults_again_and_again() {
 fn the_jedec_id_names_winbond_and_the_part() {
     for (part, id) in [(Part::Iq, [0xEF, 0x40, 0x15]), (Part::Im, [0xEF, 0x70, 0x15])] {
         let mut sim = Sim::new();
-        let master = bench(&mut sim, part);
-        let task = sim.spawn(move |_| async move { master.ask(&[0x9F], 3).await });
+        let controller = bench(&mut sim, part);
+        let task = sim.spawn(move |_| async move { controller.ask(&[0x9F], 3).await });
         assert_eq!(finish(&mut sim, &task), id.map(Some), "{part:?}");
     }
 }
@@ -251,14 +166,14 @@ fn the_jedec_id_names_winbond_and_the_part() {
 #[test]
 fn nobody_knows_what_follows_the_jedec_id() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq);
+    let controller = bench(&mut sim, Part::Iq);
     let task = sim.spawn(move |_| async move {
-        master.select().await;
-        master.send(&[0x9F]).await;
+        controller.select().await;
+        controller.send(&[0x9F]).await;
         for _ in 0..3 {
-            master.receive().await;
+            controller.receive().await;
         }
-        master.clock(false).await
+        controller.clock(false).await
     });
     assert_eq!(finish(&mut sim, &task), Level::Unknown);
 }
@@ -269,15 +184,15 @@ fn nobody_knows_what_follows_the_jedec_id() {
 #[test]
 fn an_instruction_can_end_after_any_bit_and_the_next_starts_afresh() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq);
+    let controller = bench(&mut sim, Part::Iq);
     let task = sim.spawn(move |_| async move {
-        master.select().await;
-        master.send(&[0x03, 0x00, 0x00, 0x00]).await;
+        controller.select().await;
+        controller.send(&[0x03, 0x00, 0x00, 0x00]).await;
         for _ in 0..3 {
-            master.clock(false).await;
+            controller.clock(false).await;
         }
-        master.deselect().await;
-        master.ask(&[0x9F], 1).await
+        controller.deselect().await;
+        controller.ask(&[0x9F], 1).await
     });
     assert_eq!(finish(&mut sim, &task), [Some(0xEF)]);
 }
@@ -287,13 +202,13 @@ fn an_instruction_can_end_after_any_bit_and_the_next_starts_afresh() {
 #[test]
 fn nothing_is_accepted_until_cs_has_fallen_once() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq);
-    sim.drive(master.cs, Drive::Low);
+    let controller = bench(&mut sim, Part::Iq);
+    sim.drive(controller.cs, Drive::Low);
     let task = sim.spawn(move |_| async move {
-        master.send(&[0x9F]).await;
-        let ignored = master.receive().await;
-        master.deselect().await;
-        (ignored, master.ask(&[0x9F], 1).await)
+        controller.send(&[0x9F]).await;
+        let ignored = controller.receive().await;
+        controller.deselect().await;
+        (ignored, controller.ask(&[0x9F], 1).await)
     });
     assert_eq!(finish(&mut sim, &task), (None, vec![Some(0xEF)]));
 }
@@ -305,10 +220,10 @@ fn nothing_is_accepted_until_cs_has_fallen_once() {
 #[test]
 fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq);
+    let controller = bench(&mut sim, Part::Iq);
     let task = sim.spawn(move |_| async move {
-        let after_image = master.ask(&[0x03, 0x00, 0x04, 0x00], 1).await;
-        let last = master.ask(&[0x03, 0x1F, 0xFF, 0xFF], 1).await;
+        let after_image = controller.ask(&[0x03, 0x00, 0x04, 0x00], 1).await;
+        let last = controller.ask(&[0x03, 0x1F, 0xFF, 0xFF], 1).await;
         (after_image, last)
     });
     assert_eq!(finish(&mut sim, &task), (vec![Some(0xFF)], vec![Some(0xFF)]));
@@ -316,11 +231,11 @@ fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
 
     for bytes in [[0x03, 0x1F, 0xFF, 0xFF, 0x00], [0x03, 0x20, 0x00, 0x00, 0x00]] {
         let mut sim = Sim::new();
-        let master = bench(&mut sim, Part::Iq);
+        let controller = bench(&mut sim, Part::Iq);
         let task = sim.spawn(move |_| async move {
-            master.select().await;
-            master.send(&bytes).await;
-            master.clock(false).await
+            controller.select().await;
+            controller.send(&bytes).await;
+            controller.clock(false).await
         });
         assert_eq!(finish(&mut sim, &task), Level::Unknown, "{bytes:x?}");
     }
@@ -360,10 +275,10 @@ fn a_code_that_is_not_an_instruction_is_undefined() {
 #[test]
 fn ffh_is_ignored_until_deselect() {
     let mut sim = Sim::new();
-    let master = bench(&mut sim, Part::Iq);
+    let controller = bench(&mut sim, Part::Iq);
     let task = sim.spawn(move |_| async move {
-        let ignored = master.ask(&[0xFF, 0xFF, 0x9F], 1).await;
-        (ignored, master.ask(&[0x9F], 1).await)
+        let ignored = controller.ask(&[0xFF, 0xFF, 0x9F], 1).await;
+        (ignored, controller.ask(&[0x9F], 1).await)
     });
     assert_eq!(finish(&mut sim, &task), (vec![None], vec![Some(0xEF)]));
 }
@@ -377,25 +292,25 @@ fn ffh_is_ignored_until_deselect() {
 fn a_low_hold_is_not_modelled_and_does_nothing_with_quad_enable_set() {
     let run = |part: Part| {
         let mut sim = Sim::new();
-        let master = bench(&mut sim, part);
-        sim.drive(master.hold, Drive::Low);
-        let task = sim.spawn(move |_| async move { master.ask(&[0x9F], 1).await });
+        let (controller, hold) = bench_with_hold(&mut sim, part);
+        sim.drive(hold, Drive::Low);
+        let task = sim.spawn(move |_| async move { controller.ask(&[0x9F], 1).await });
         sim.run_until(Time::from_ms(1)).map(|_| sim.take_result(&task))
     };
     assert_eq!(run(Part::Iq), Ok(Some(vec![Some(0xEF)])));
     assert_eq!(run(Part::Im), Err(Fault::Unmodelled { what: "the W25Q16JV's /HOLD" }));
 }
 
-/// What stops a run in which the master does `actions`, if it is a
+/// What stops a run in which the controller does `actions`, if it is a
 /// finding: its kind, net and what noticed it.
 fn finding_of<F: Future<Output = ()> + Send + 'static>(
     part: Part,
     half: Time,
-    actions: impl FnOnce(Master) -> F,
+    actions: impl FnOnce(Controller) -> F,
 ) -> Option<(FindingKind, String, &'static str)> {
     let mut sim = Sim::new();
-    let master = Master { half, ..bench(&mut sim, part) };
-    let actions = actions(master);
+    let controller = Controller { half, ..bench(&mut sim, part) };
+    let actions = actions(controller);
     sim.spawn(move |_| actions);
     match sim.run_until(Time::from_ms(1)) {
         Err(Fault::Finding { kind, net: Some(net), by, .. }) => Some((kind, net, by)),
@@ -408,36 +323,40 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
 #[test]
 fn a_floating_hold_is_a_finding_while_quad_enable_is_0() {
     let floating = |part: Part| {
-        finding_of(part, HALF, |master| async move {
-            master.cx.drive(master.hold, Drive::HighZ);
-            master.ask(&[0x9F], 1).await;
-        })
+        let mut sim = Sim::new();
+        let (controller, hold) = bench_with_hold(&mut sim, part);
+        sim.drive(hold, Drive::HighZ);
+        sim.spawn(move |_| async move {
+            controller.ask(&[0x9F], 1).await;
+        });
+        sim.run_until(Time::from_ms(1))
     };
-    assert_eq!(floating(Part::Iq), None);
-    assert_eq!(
+    assert_eq!(floating(Part::Iq), Ok(Stop::Deadline));
+    assert!(matches!(
         floating(Part::Im),
-        Some((FindingKind::FloatingInput, "HOLD".into(), "W25Q16JV /HOLD"))
-    );
+        Err(Fault::Finding { kind: FindingKind::FloatingInput, net: Some(net), by: "W25Q16JV /HOLD", .. })
+            if net == "HOLD"
+    ));
 }
 
 /// A /CS or CLK that stops being driven during an instruction is a
 /// finding.
 #[test]
 fn a_floating_cs_or_clk_during_an_instruction_is_a_finding() {
-    let released = |pick: fn(Master) -> DriverId| {
-        finding_of(Part::Iq, HALF, move |master| async move {
-            master.select().await;
-            master.send(&[0x9F]).await;
-            master.cx.drive(pick(master), Drive::HighZ);
-            master.cx.delay(HALF).await;
+    let released = |pick: fn(Controller) -> DriverId| {
+        finding_of(Part::Iq, HALF, move |controller| async move {
+            controller.select().await;
+            controller.send(&[0x9F]).await;
+            controller.cx.drive(pick(controller), Drive::HighZ);
+            controller.cx.delay(HALF).await;
         })
     };
     assert_eq!(
-        released(|master| master.cs),
+        released(|controller| controller.cs),
         Some((FindingKind::FloatingInput, "CS".into(), "W25Q16JV /CS"))
     );
     assert_eq!(
-        released(|master| master.clk),
+        released(|controller| controller.clk),
         Some((FindingKind::FloatingInput, "CLK".into(), "W25Q16JV CLK"))
     );
 }
@@ -447,8 +366,8 @@ fn a_floating_cs_or_clk_during_an_instruction_is_a_finding() {
 #[test]
 fn a_clock_level_shorter_than_45_percent_of_the_fastest_period_is_a_finding() {
     let clocked = |half: Time| {
-        finding_of(Part::Iq, half, |master| async move {
-            master.ask(&[0x05], 1).await;
+        finding_of(Part::Iq, half, |controller| async move {
+            controller.ask(&[0x05], 1).await;
         })
     };
     assert_eq!(clocked(Time::from_ps(3384)), None);
@@ -463,8 +382,8 @@ fn a_clock_level_shorter_than_45_percent_of_the_fastest_period_is_a_finding() {
 #[test]
 fn read_data_needs_a_slower_clock_than_the_other_instructions() {
     let read = |half: Time| {
-        finding_of(Part::Iq, half, |master| async move {
-            master.ask(&[0x03, 0x00, 0x00, 0x00], 1).await;
+        finding_of(Part::Iq, half, |controller| async move {
+            controller.ask(&[0x03, 0x00, 0x00, 0x00], 1).await;
         })
     };
     assert_eq!(read(ns(9)), None);
@@ -478,13 +397,13 @@ fn read_data_needs_a_slower_clock_than_the_other_instructions() {
 #[test]
 fn di_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
     let changed = |before: Time| {
-        finding_of(Part::Iq, HALF, move |master| async move {
-            master.select().await;
-            master.cx.delay(HALF - before).await;
-            master.cx.drive(master.di, Drive::High);
-            master.cx.delay(before).await;
-            master.cx.drive(master.clk, Drive::High);
-            master.cx.delay(HALF).await;
+        finding_of(Part::Iq, HALF, move |controller| async move {
+            controller.select().await;
+            controller.cx.delay(HALF - before).await;
+            controller.cx.drive(controller.di, Drive::High);
+            controller.cx.delay(before).await;
+            controller.cx.drive(controller.clk, Drive::High);
+            controller.cx.delay(HALF).await;
         })
     };
     assert_eq!(changed(ns(1)), None);
@@ -498,13 +417,13 @@ fn di_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
 #[test]
 fn cs_high_for_less_than_10_ns_between_instructions_is_a_finding() {
     let deselected = |high: Time| {
-        finding_of(Part::Iq, HALF, move |master| async move {
-            master.select().await;
-            master.send(&[0x05]).await;
-            master.cx.drive(master.cs, Drive::High);
-            master.cx.delay(high).await;
-            master.cx.drive(master.cs, Drive::Low);
-            master.cx.delay(HALF).await;
+        finding_of(Part::Iq, HALF, move |controller| async move {
+            controller.select().await;
+            controller.send(&[0x05]).await;
+            controller.cx.drive(controller.cs, Drive::High);
+            controller.cx.delay(high).await;
+            controller.cx.drive(controller.cs, Drive::Low);
+            controller.cx.delay(HALF).await;
         })
     };
     assert_eq!(deselected(ns(10)), None);

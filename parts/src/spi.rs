@@ -1,0 +1,249 @@
+//! The target side of an SPI bus: what a part does to take part in its
+//! transfers.
+//!
+//! SPI has no specification of its own, so each part's datasheet decides.
+//! What they share is this. A transfer starts when the part's /CS falls
+//! and ends when it rises. The part takes bits from DI on the rising edges
+//! of CLK and shifts its own out on DO on the falling edges, the most
+//! significant bit first. SPI modes 0 and 3 both work that way. DO is at
+//! high impedance while /CS is high.
+//!
+//! [`Target`] follows the bus and checks its timing. A part's task awaits
+//! its methods: [`Target::select`] for a transfer to begin, then
+//! [`Target::receive`] and [`Target::send`] for its bytes. /CS rising in
+//! the middle of one ends it with [`Deselected`].
+//!
+//! # Timing
+//!
+//! DO follows the falling edge of CLK by the part's output delay, and is
+//! released after /CS rises by its disable time. Of what a part asks of
+//! its inputs, [`Requirements`] has what is checked. What misses it is a
+//! [`PulseDuration`](microsim_core::FindingKind::PulseDuration) or
+//! [`SetupTime`](microsim_core::FindingKind::SetupTime) finding, and the
+//! target carries on as if it had been met.
+//!
+//! Not checked: the set-up and hold times of /CS relative to CLK, and the
+//! hold time of DI.
+
+use microsim_core::Finding;
+use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
+use microsim_logic::{In, Out};
+
+/// The nets of the bus, by the part's names for its pins.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    /// /CS, active low.
+    pub cs: NetId,
+    pub clk: NetId,
+    /// DI, the part's data input.
+    pub di: NetId,
+    /// DO, the part's data output.
+    pub r#do: NetId,
+}
+
+/// /CS rose, or stopped being a plain low, before a byte was over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Deselected;
+
+/// The output delays of a part, and what it asks of its inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// From CLK falling to DO valid, such as tCLQV.
+    pub output_valid: Time,
+    /// From /CS rising to DO at high impedance, such as tSHQZ.
+    pub disable: Time,
+    pub requirements: Requirements,
+}
+
+/// What is checked on the inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Requirements {
+    pub clock: Clock,
+    /// DI before CLK rises, such as tDVCH.
+    pub data_setup: Time,
+    /// /CS high between transfers, such as tSHSL.
+    pub deselect: Time,
+}
+
+/// The shortest high and low times of CLK.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    pub high: Time,
+    pub low: Time,
+}
+
+/// What the findings of a target name its inputs and requirements, such
+/// as "W25Q16JV CLK" and "W25Q16JV CLK high".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Labels {
+    pub cs: &'static str,
+    pub clk: &'static str,
+    pub di: &'static str,
+    pub clock: ClockLabels,
+    pub data_setup: &'static str,
+    pub deselect: &'static str,
+}
+
+/// What the findings of a target name the high and low times of CLK.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockLabels {
+    pub high: &'static str,
+    pub low: &'static str,
+}
+
+/// An edge of CLK.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Rose,
+    Fell,
+}
+
+/// A part's connection to the bus. Its methods are for use inside the
+/// part's task.
+pub struct Target {
+    cx: TaskCx,
+    cs: In,
+    clk: In,
+    di: In,
+    out: Out,
+    timing: Timing,
+    labels: &'static Labels,
+    /// What CLK is held to in the transfer in progress.
+    clock: (Clock, &'static ClockLabels),
+    /// The level of CLK at its last edge, or when the part was selected.
+    clk_was: Level,
+    selected_at: Time,
+}
+
+impl Target {
+    /// Connect a part to the bus. It drives nothing until it sends.
+    pub fn new(sim: &mut Sim, pins: Pins, timing: Timing, labels: &'static Labels) -> Target {
+        Target {
+            cx: sim.cx(),
+            cs: In::new(sim, pins.cs).named(labels.cs),
+            clk: In::new(sim, pins.clk).named(labels.clk),
+            di: In::new(sim, pins.di).named(labels.di),
+            out: Out::delayed(sim, pins.r#do, timing.output_valid),
+            timing,
+            labels,
+            clock: (timing.requirements.clock, &labels.clock),
+            clk_was: Level::Floating,
+            selected_at: Time::ZERO,
+        }
+    }
+
+    /// Wait for /CS to fall: the start of a transfer.
+    ///
+    /// /CS has to fall, so a part is not selected by a /CS that is low
+    /// from the start.
+    pub async fn select(&mut self) {
+        self.cs.falling().await;
+        let now = self.cx.now();
+        if let Some((began, Level::High)) = self.cs.previous()
+            && now - began < self.timing.requirements.deselect
+        {
+            self.cx.report(Finding::pulse_duration(self.cs.net(), now, self.labels.deselect));
+        }
+        self.clk_was = self.clk.level();
+        self.selected_at = now;
+        self.clock = (self.timing.requirements.clock, &self.labels.clock);
+    }
+
+    /// Hold CLK to `clock` instead, with findings named by `labels`, until
+    /// /CS rises.
+    ///
+    /// For parts that take a slower clock in some of their transfers, from
+    /// the next edge on.
+    pub fn retime(&mut self, clock: Clock, labels: &'static ClockLabels) {
+        self.clock = (clock, labels);
+    }
+
+    /// Take a byte from DI, most significant bit first. Returns at the
+    /// rising edge of its last bit.
+    pub async fn receive(&mut self) -> Result<u8, Deselected> {
+        let mut byte = 0;
+        for _ in 0..8 {
+            while self.edge().await? != Edge::Rose {}
+            let now = self.cx.now();
+            if now - self.di.changed_at() < self.timing.requirements.data_setup {
+                self.cx.report(Finding::setup_time(self.di.net(), now, self.labels.data_setup));
+            }
+            byte = byte << 1 | u8::from(self.di.is_high());
+        }
+        Ok(byte)
+    }
+
+    /// Shift a byte out on DO, most significant bit first, each bit from a
+    /// falling edge of CLK. Returns when the last bit is on its way.
+    pub async fn send(&mut self, byte: u8) -> Result<(), Deselected> {
+        self.transmit(byte, 0).await
+    }
+
+    /// Shift a byte out as [`Target::send`] does, and drive the bits set
+    /// in `unknown` to a level nobody knows.
+    pub async fn transmit(&mut self, byte: u8, unknown: u8) -> Result<(), Deselected> {
+        for bit in (0..8).rev() {
+            while self.edge().await? != Edge::Fell {}
+            if unknown >> bit & 1 != 0 {
+                self.out.drive(Drive::Unknown);
+            } else {
+                self.out.set(byte >> bit & 1 != 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Let the clocks pass until /CS rises.
+    pub async fn ignore(&mut self) -> Deselected {
+        loop {
+            if let Err(deselected) = self.edge().await {
+                return deselected;
+            }
+        }
+    }
+
+    /// Wait for the next edge of CLK.
+    ///
+    /// Once /CS is no longer low, DO is released and the transfer is over.
+    async fn edge(&mut self) -> Result<Edge, Deselected> {
+        loop {
+            first([self.clk.changed(), self.cs.changed()]).await;
+            // A /CS that floats deselects the part, and is a finding.
+            if self.cs.sample() != Some(false) {
+                self.out.drive_after(Drive::HighZ, self.timing.disable);
+                return Err(Deselected);
+            }
+            let (was, is) = (self.clk_was, self.clk.level());
+            if was == is {
+                continue;
+            }
+            self.clk_was = is;
+            let Some(high) = self.clk.sample() else { continue };
+            self.check_pulse(was);
+            return Ok(if high { Edge::Rose } else { Edge::Fell });
+        }
+    }
+
+    /// Report the high or low time of CLK that just ended, if it began
+    /// within this transfer and was too short.
+    fn check_pulse(&self, was: Level) {
+        let Some((began, _)) = self.clk.previous() else { return };
+        let (clock, labels) = self.clock;
+        let (minimum, by) = match was {
+            Level::High => (clock.high, labels.high),
+            Level::Low => (clock.low, labels.low),
+            Level::Floating | Level::Unknown | Level::Conflict => return,
+        };
+        let now = self.cx.now();
+        if began >= self.selected_at && now - began < minimum {
+            self.cx.report(Finding::pulse_duration(self.clk.net(), now, by));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing;
+
+#[cfg(test)]
+mod tests;
