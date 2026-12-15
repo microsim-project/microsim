@@ -2,8 +2,8 @@
 //!
 //! The timer is not stepped every cycle. It records the cycle up to which it
 //! has counted, catches up when a register is accessed, and can say at which
-//! cycle it will next raise an interrupt flag. All times here are CPU clock
-//! cycles since reset.
+//! cycle it will next raise an interrupt flag. Its `async` function waits
+//! for that cycle. All times here are CPU clock cycles since reset.
 //!
 //! Modelled: normal and CTC mode, the internal prescaler, the three
 //! interrupt flags. Not modelled, and reported as a fault when selected: the
@@ -26,9 +26,13 @@
 //!   Stopping and restarting the timer does not block one.
 // TODO: confirm on hardware.
 
+use std::iter;
+
 use super::Fault;
 use crate::layout::Layout;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::first;
 
 // Data-space addresses.
 pub const TIFR0: u16 = 0x35;
@@ -373,10 +377,30 @@ impl Timer0 {
     }
 }
 
-/// Timer0 counts cycles of the chip's clock, so it needs no `async` code:
-/// it catches up whenever it is looked at, and asks to be polled when an
-/// interrupt request will next change.
-impl MemoryMapped for Timer0 {
+/// Timer/Counter0 with its registers and vectors where a device has them.
+pub fn placed(layout: Layout, vectors: Vectors) -> Async<Timer0> {
+    Async::new(Timer0::placed(layout, vectors), behaviour)
+}
+
+/// Catch up, and again whenever an interrupt request can change: at the
+/// cycle a flag that is enabled becomes visible, and after a write or a
+/// handler entry, which can move that cycle.
+///
+/// The counting itself is in [`Timer0::sync`], which the registers also
+/// run before each access, as an access comes before this runs.
+async fn behaviour(cx: Cx<Timer0>) {
+    loop {
+        let now = cx.now();
+        let wake = cx.regs(|timer| {
+            let cycle = now.max(timer.synced);
+            timer.sync(cycle);
+            timer.next_wake(cycle)
+        });
+        first(iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle)))).await;
+    }
+}
+
+impl Registers for Timer0 {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(Timer0::read(self, addr as u16, cx.cycle)))
@@ -390,24 +414,16 @@ impl MemoryMapped for Timer0 {
     fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
         Timer0::write_bit(self, addr as u16, bit, value, cx.cycle)
     }
-}
-
-impl Peripheral for Timer0 {
-    fn poll(&mut self, cx: &mut BusCx) {
-        let cycle = cx.cycle.max(self.synced);
-        self.sync(cycle);
-        if let Some(wake) = self.next_wake(cycle) {
-            cx.wake_at(wake);
-        }
-    }
 
     fn interrupts(&self, cycle: u64) -> u32 {
         Timer0::interrupts(self, cycle)
     }
 
-    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> bool {
         self.sync(cx.cycle.max(self.synced));
+        let before = self.tifr;
         Timer0::acknowledge(self, vector);
+        self.tifr != before
     }
 }
 
@@ -599,6 +615,29 @@ mod tests {
                 timer.counter
             );
         }
+    }
+
+    /// The function waits for the cycle after the one that raises a flag
+    /// whose interrupt is enabled, which is when the request starts. A
+    /// timer that will request nothing waits for a write alone.
+    #[test]
+    fn the_function_waits_for_the_cycle_a_request_starts() {
+        use microsim_core::peripheral::{MemoryMapped, Peripheral};
+        use microsim_core::sim::Clock;
+        use microsim_core::sim::net::Nets;
+
+        let mut timer = placed(Layout::as_on_the_atmega328p(), Vectors::default());
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(16_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        let mut wake_after = |addr: u16, value: u8| {
+            timer.write(u32::from(addr), Size::Byte, u32::from(value), &mut cx).unwrap();
+            timer.poll(&mut cx);
+            cx.take_requests().0
+        };
+        assert_eq!(wake_after(TCCR0B, 1), None, "counting, with no interrupt enabled");
+        // The count at cycle 256 takes the counter from 0xFF to 0.
+        assert_eq!(wake_after(TIMSK0, TOV), Some(257));
+        assert_eq!(wake_after(TCCR0B, 0), None, "stopped");
     }
 
     #[test]

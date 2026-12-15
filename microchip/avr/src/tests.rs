@@ -12,6 +12,7 @@ use super::timer0::Timer0;
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::peripheral::Size;
+use microsim_core::peripheral::task::Async;
 use microsim_core::sim::Clock;
 use microsim_loader::{EM_AVR, Segment, parse_elf};
 
@@ -1264,9 +1265,10 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
     assert_eq!(mcu.cpu.sp, RAM_END - 2);
     assert!(!mcu.cpu.flag(I), "interrupts are disabled inside the handler");
     let cycles = mcu.cycles();
-    let peripherals = &mut mcu.chip.io.peripherals;
+    let peripherals = &mcu.chip.io.peripherals;
     let timer0 = peripherals.find("TC0").unwrap();
-    let tifr0 = peripherals.typed_mut::<Timer0>(timer0).read(0x35, cycles);
+    let timer0 = peripherals.typed::<Async<Timer0>>(timer0);
+    let tifr0 = timer0.regs(|timer| timer.clone().read(0x35, cycles));
     assert_eq!(tifr0 & 1, 0, "taking the vector clears the flag");
 
     // Handler: jmp (3), inc (1), reti (4) -> back in the loop at 274. The

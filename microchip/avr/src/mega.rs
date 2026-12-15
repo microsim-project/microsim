@@ -22,9 +22,8 @@ use super::exint::{self, Exint};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::System;
-use super::timer0::Timer0;
-use super::usart;
 use super::{Bus, Cycles, Fault};
+use super::{timer0, usart};
 use microsim_core::chip::{self, Chip, Core, Io, IoAccess, Machine, Request, Step};
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Sim;
@@ -580,7 +579,7 @@ impl Core for Cpu {
             let name = &planned.name[..];
             let id = match &planned.model {
                 Model::Timer0 { layout, vectors } => {
-                    peripherals.push(name, Timer0::placed(layout.clone(), *vectors))
+                    peripherals.push(name, timer0::placed(layout.clone(), *vectors))
                 }
                 Model::Usart { layout, vectors, .. } => {
                     let (txd_driver, rxen, rxd_net) = usarts[name];
