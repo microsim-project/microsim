@@ -4,13 +4,13 @@
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_stm32::c0::STM32C031;
+use microsim_stm32::stm32c031::{Standalone, device};
 
 /// The times PA5 changed, and the levels, during the first `run` of
 /// simulated time.
 fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
-    let mut mcu = microsim_stm32::standalone(&STM32C031).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_until(run).unwrap(), Stop::Deadline);
     let pa5 = mcu.pin("PA5").unwrap();

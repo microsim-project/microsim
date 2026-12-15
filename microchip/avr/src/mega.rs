@@ -190,6 +190,13 @@ impl Config {
     }
 }
 
+impl From<&'static Device> for Config {
+    /// The device as it is shipped. See [`Config::new`].
+    fn from(device: &'static Device) -> Self {
+        Config::new(device)
+    }
+}
+
 /// Extra cycles between an interrupt and its handler when it wakes the CPU.
 /// DS40002061B section 7.7.1: "If an interrupt occurs when the MCU is in
 /// sleep mode, the interrupt execution response time is increased by four

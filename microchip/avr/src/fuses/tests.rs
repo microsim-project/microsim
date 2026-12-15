@@ -35,6 +35,14 @@ fn a_shipped_chip_runs_from_the_internal_rc_oscillator_divided_by_8() {
     assert_eq!(mcu.cpu.r[16], 0b0011);
 }
 
+/// A device alone makes the chip as it is shipped, at the clock of
+/// DS40002061B section 9.2.1.
+#[test]
+fn a_chip_made_from_its_device_alone_is_as_shipped() {
+    let mcu = Standalone::new(atmega328p::device()).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 1_000_000);
+}
+
 /// DS40002061B section 9.12.2: with CKDIV8 unprogrammed, CLKPS resets to
 /// 0000, a division by 1.
 #[test]

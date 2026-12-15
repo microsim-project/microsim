@@ -1,6 +1,16 @@
 //! AVR (8-bit megaAVR) support for Microsim: the CPU core, and chips built
 //! from their descriptions. The ATmega328P and the ATmega168P come with the
 //! crate, described in `chips/atmega48` from their datasheets.
+//!
+//! Each chip has a module, such as [`atmega328p`], with its parts and what
+//! it takes to use one:
+//!
+//! ```
+//! use microsim_avr::atmega328p::*;
+//!
+//! let mcu = Standalone::new(Config::new(device())).unwrap();
+//! assert!(mcu.pin("PB5").is_ok());
+//! ```
 
 pub mod atmega168p;
 pub mod atmega328p;

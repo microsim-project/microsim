@@ -6,7 +6,7 @@ use std::path::Path;
 
 use microsim_chipdesc::{Chip, Reset};
 use microsim_stm32::Family;
-use microsim_stm32::c0::STM32C031;
+use microsim_stm32::stm32c031::device;
 
 /// The C031's description, as the crate's files give it.
 fn description() -> Chip {
@@ -192,7 +192,7 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
 /// DS13867 rev 4 tables 13 to 20 give these pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
-    let mut routes: Vec<_> = STM32C031
+    let mut routes: Vec<_> = device()
         .routes
         .iter()
         .map(|route| format!("{} AF{} {} {:?}", route.pin, route.af, route.signal, route.direction))

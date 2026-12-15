@@ -9,20 +9,30 @@
 //! A description is built from a chip's description files, in the format of
 //! [`microsim_chipdesc`]. [`c0`] has the STM32C0 series'.
 //!
+//! Each chip has a module, such as [`stm32c031`], with its parts and what
+//! it takes to use one:
+//!
+//! ```
+//! use microsim_stm32::stm32c031::*;
+//!
+//! let mcu = Standalone::new(Config::new(device())).unwrap();
+//! assert!(mcu.pin("PA5").is_ok());
+//! ```
+//!
 //! Sources: the reference manual RM0490 (STM32C0 series, revision 6) and
 //! the STM32C031 datasheet DS13867 (revision 4).
 
 use std::collections::HashMap;
 use std::fmt;
 
-use microsim_arm::Config;
-use microsim_arm::mcu::{Builder, Mcu, Standalone};
+use microsim_arm::Config as CoreConfig;
+use microsim_arm::mcu::{Builder, Describe};
 use microsim_chipdesc::{Chip, Core, Register};
 use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Size};
+use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Id, Sim};
 
 pub mod c0;
 pub mod clocks;
@@ -30,7 +40,11 @@ pub mod flash;
 pub mod gate;
 pub mod gpio;
 pub mod rcc;
+pub mod stm32c031;
 pub mod usart;
+
+pub use microsim_arm::mcu::{Mcu, Standalone};
+pub use microsim_core::sim::Stop;
 
 use clocks::Clocks;
 use gate::{Gate, Gates};
@@ -57,7 +71,7 @@ pub struct Description {
     /// The part, such as `"STM32C031C6T"`.
     pub name: String,
     pub family: Family,
-    pub core: Config,
+    pub core: CoreConfig,
     /// The core clock after reset.
     pub reset_hz: u64,
     pub flash: (u32, u32),
@@ -178,7 +192,7 @@ impl Description {
                 None => error(format!("{} gives no size for its {name}", part.name)),
             }
         };
-        let config = Config {
+        let config = CoreConfig {
             multiply_cycles: core.multiply_cycles,
             irq_count: core.interrupts,
             priority_bits: core.priority_bits,
@@ -429,16 +443,39 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
     Some(Model { add, registers, signals })
 }
 
-/// Add a chip to a simulation.
-pub fn add_to(sim: &mut Sim, chip: &Description) -> Result<Id<Mcu>, BuildError> {
-    describe(sim, chip).add_to(sim)
+/// What an STM32 chip is built from: the part, as its description gives
+/// it.
+///
+/// [`Standalone::new`] and [`Mcu::add_to`] take one, or the part's
+/// description itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub device: &'static Description,
 }
 
-/// A chip in a simulation of its own.
-pub fn standalone(chip: &Description) -> Result<Standalone, BuildError> {
-    Standalone::new_with(Builder::new(&chip.name, chip.core, chip.reset_hz), |sim, builder| {
-        *builder = describe(sim, chip);
-    })
+impl Config {
+    /// The part `device`, as it comes out of reset.
+    pub fn new(device: &'static Description) -> Self {
+        Config { device }
+    }
+}
+
+impl From<&'static Description> for Config {
+    fn from(device: &'static Description) -> Self {
+        Config::new(device)
+    }
+}
+
+impl Describe for Config {
+    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+        Ok(describe(sim, self.device))
+    }
+}
+
+impl Describe for &'static Description {
+    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+        Box::new(Config::new(*self)).describe(sim)
+    }
 }
 
 fn describe(sim: &mut Sim, chip: &Description) -> Builder {
@@ -801,7 +838,7 @@ TSSOP20 = { pins = {} }
 
     #[test]
     fn a_peripheral_without_a_model_names_the_register() {
-        let mut mcu = standalone(&c0::STM32C031).unwrap();
+        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
         let fault = load_from(&mut mcu, 0x4001_2C04).unwrap_err();
         let register = Some("CR2".into());
         assert_eq!(fault, Fault::NoModel { peripheral: "TIM1".into(), register, offset: 4 });
@@ -810,7 +847,7 @@ TSSOP20 = { pins = {} }
 
     #[test]
     fn a_peripheral_without_a_model_names_an_offset_without_a_register() {
-        let mut mcu = standalone(&c0::STM32C031).unwrap();
+        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
         let fault = load_from(&mut mcu, 0x4001_2FFC).unwrap_err();
         let peripheral = "TIM1".into();
         assert_eq!(fault, Fault::NoModel { peripheral, register: None, offset: 0x3FC });
@@ -822,10 +859,10 @@ TSSOP20 = { pins = {} }
             peripheral: port.into(),
             what: "a GPIO port with its clock disabled in RCC_IOPENR",
         };
-        let mut mcu = standalone(&c0::STM32C031).unwrap();
+        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
         let refusal = Err(unclocked("GPIOB"));
         assert_eq!(load_from(&mut mcu, 0x5000_0400), refusal, "GPIOB is not clocked after reset");
-        let mut mcu = standalone(&c0::STM32C031).unwrap();
+        let mut mcu = Standalone::new(stm32c031::device()).unwrap();
         // STR r2, [r3] to RCC_IOPENR, LDR r1, [r0] from GPIOB, LDR r4, [r5]
         // from GPIOA.
         let mut image = vec![];

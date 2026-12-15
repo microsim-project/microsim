@@ -6,7 +6,7 @@ use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_loader::Segment;
 
 use crate::mcu::{Builder, Standalone};
@@ -131,20 +131,20 @@ fn chip(main: &[u16], handlers: &[(u32, &[u16])]) -> (Standalone, NetId, Vec<u32
         at += (2 * code.len() as u32).next_multiple_of(4);
     }
 
-    let mut sim_builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
-    sim_builder
+    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+    builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
-    let mut mcu = Standalone::new_with(sim_builder, |sim, builder| {
-        let net = sim.add_net("LED");
-        let driver = sim.add_driver(net);
-        builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
-        builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
-        builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
-        builder.pin("LED", net);
-    })
-    .unwrap();
+    let mut sim = Sim::new();
+    let net = sim.add_net("LED");
+    let driver = sim.add_driver(net);
+    builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+    builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
+    builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
+    builder.pin("LED", net);
+    let id = builder.add_to(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id };
     mcu.load(&[Segment { addr: FLASH, data: image }]).unwrap();
     let net = mcu.pin("LED").unwrap();
     (mcu, net, addresses)
@@ -366,8 +366,6 @@ impl Peripheral for OpenDrain {
 /// DDI 0484C, table 3-1), and takes effect at the edge that ends it.
 #[test]
 fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
-    use microsim_core::sim::Sim;
-
     let mut sim = Sim::new();
     let wire = sim.add_net("wire");
     let pull_up = sim.add_driver(wire);

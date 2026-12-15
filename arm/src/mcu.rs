@@ -3,7 +3,9 @@
 //!
 //! Nothing here knows about any vendor. A chip crate describes its chip
 //! with a [`Builder`]: memory regions and aliases, peripherals at address
-//! ranges, and the pins they drive. Peripherals ask for interrupts with
+//! ranges, and the pins they drive. What a chip is built from implements
+//! [`Describe`], which makes the builder once there is a simulation to add
+//! the chip's nets to. Peripherals ask for interrupts with
 //! bit n of [`Peripheral::interrupts`] for IRQ n of the NVIC.
 //!
 //! Running the chip in a simulation is [`microsim_core::chip`]'s part, the
@@ -201,6 +203,22 @@ impl Bus for MemoryBus<'_> {
     }
 }
 
+/// What a Cortex-M0+ chip is built from, such as a vendor's description
+/// of it, or a [`Builder`] itself.
+///
+/// [`Standalone::new`](chip::Standalone::new) and [`Mcu::add_to`] take
+/// anything that implements it.
+pub trait Describe: Send + 'static {
+    /// Describe the chip, adding the nets its peripherals need to `sim`.
+    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError>;
+}
+
+impl<D: Describe> From<D> for Box<dyn Describe> {
+    fn from(describe: D) -> Self {
+        Box::new(describe)
+    }
+}
+
 /// Describes a chip, to add it to a simulation.
 pub struct Builder {
     name: String,
@@ -297,11 +315,18 @@ impl Builder {
     }
 }
 
+impl Describe for Builder {
+    fn describe(self: Box<Self>, _: &mut Sim) -> Result<Builder, BuildError> {
+        Ok(*self)
+    }
+}
+
 impl Core for Cpu {
     type Memory = Memory;
-    type Config = Builder;
+    type Config = Box<dyn Describe>;
 
-    fn build(_: &mut Sim, builder: Builder) -> Result<Mcu, BuildError> {
+    fn build(sim: &mut Sim, describe: Box<dyn Describe>) -> Result<Mcu, BuildError> {
+        let builder = describe.describe(sim)?;
         if builder.mem.peek(0, Size::Word).is_none() || builder.mem.peek(4, Size::Word).is_none() {
             return Err(BuildError::Config {
                 chip: builder.name,

@@ -146,8 +146,8 @@ mod tests {
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
-    use crate::c0::STM32C031;
     use crate::clocks::TOO_FAST;
+    use crate::stm32c031::device;
 
     /// FLASH refusing something it does not model.
     fn refused<T>(what: &'static str) -> Result<T, Fault> {
@@ -168,7 +168,7 @@ mod tests {
     }
 
     fn bench() -> Bench {
-        let flash = Flash::new(STM32C031.peripheral("FLASH").unwrap(), Gate::ALWAYS_ON);
+        let flash = Flash::new(device().peripheral("FLASH").unwrap(), Gate::ALWAYS_ON);
         let shared = Shared::new(12_000_000);
         Bench { sim: Sim::new(), clock: Clock::new(12_000_000), flash, shared }
     }

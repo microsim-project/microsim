@@ -833,17 +833,7 @@ pub struct Standalone<C: Core> {
 impl<C: Core> Standalone<C> {
     /// Put a chip built from `config` into a simulation of its own.
     pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
-        Self::new_with(config.into(), |_, _| {})
-    }
-
-    /// Like [`Standalone::new`], for a chip that needs nets of the
-    /// simulation: `describe` adds them, and to the config.
-    pub fn new_with(
-        mut config: C::Config,
-        describe: impl FnOnce(&mut Sim, &mut C::Config),
-    ) -> Result<Self, BuildError> {
         let mut sim = Sim::new();
-        describe(&mut sim, &mut config);
         let id = Machine::add_to(&mut sim, config)?;
         Ok(Standalone { sim, id })
     }

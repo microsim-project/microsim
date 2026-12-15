@@ -87,7 +87,7 @@ pub fn run(args: &Args) -> Result<(), String> {
             simulate(avr_chip(avr::atmega168p::device()).map_err(built)?, &segments, args)
         }
         Chip::Stm32c031 => {
-            let mcu = stm32::standalone(&stm32::c0::STM32C031).map_err(built)?;
+            let mcu = stm32::Standalone::new(stm32::stm32c031::device()).map_err(built)?;
             simulate(mcu, &segments, args)
         }
     }

@@ -19,11 +19,10 @@
 use std::time::{Duration, Instant};
 
 use microsim_arm::bare;
-use microsim_arm::mcu::Standalone;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
-use microsim_stm32::c0::STM32C031;
+use microsim_stm32::stm32c031::{Standalone, device};
 
 const RUNS: usize = 5;
 
@@ -36,7 +35,7 @@ fn firmware(path: &str) -> Vec<Segment> {
 }
 
 fn chip(segments: &[Segment]) -> Standalone {
-    let mut mcu = microsim_stm32::standalone(&STM32C031).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(segments).unwrap();
     mcu
 }

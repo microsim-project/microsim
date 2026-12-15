@@ -446,7 +446,7 @@ mod tests {
     use microsim_core::sim::{Clock, Effect, Sim};
 
     use super::*;
-    use crate::c0::STM32C031;
+    use crate::stm32c031::device;
     use crate::{GateDescription, Shared};
 
     const BASE: u32 = 0x5000_0000;
@@ -487,7 +487,7 @@ mod tests {
         let name = if letter == 'A' { "GPIOA" } else { "GPIOB" };
         // The C031's port, moved to BASE so that the tests address either
         // alike.
-        let mut description = STM32C031.peripheral(name).unwrap().clone();
+        let mut description = device().peripheral(name).unwrap().clone();
         description.base = BASE;
         let mut sim = Sim::new();
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
@@ -495,7 +495,7 @@ mod tests {
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
         let mut cx = Context::new(&mut sim, &mut builder, &gates);
         let gate = cx.gate(name);
-        let (regs, pins) = parts(&description, &routes(), &STM32C031.pins, &mut cx);
+        let (regs, pins) = parts(&description, &routes(), &device().pins, &mut cx);
         let shared = cx.shared;
         let driven = pins.drivers.into_iter().zip(pins.driven).collect();
         Bench {

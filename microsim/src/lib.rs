@@ -48,6 +48,14 @@ pub use microsim_avr as avr;
 pub use microsim_arm as arm;
 
 /// STM32 microcontrollers. See [`microsim_stm32`].
+///
+/// ```
+/// use microsim::stm32::*;
+///
+/// // An STM32C031 as it comes out of reset.
+/// let mcu = stm32c031::Standalone::new(stm32c031::device()).unwrap();
+/// assert!(mcu.pin("PA5").is_ok());
+/// ```
 #[cfg(feature = "stm32")]
 pub use microsim_stm32 as stm32;
 

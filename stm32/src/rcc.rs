@@ -370,8 +370,8 @@ mod tests {
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
-    use crate::c0::STM32C031;
     use crate::clocks::TOO_FAST;
+    use crate::stm32c031::device;
 
     /// RCC refusing something it does not model.
     fn refused<T>(what: &'static str) -> Result<T, Fault> {
@@ -397,11 +397,11 @@ mod tests {
     fn bench() -> Bench {
         let mut sim = Sim::new();
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 12_000_000);
-        let cx = Context::new(&mut sim, &mut builder, &STM32C031.gates);
+        let cx = Context::new(&mut sim, &mut builder, &device().gates);
         let gates =
             ["GPIOA", "USART1", "USART2", "FLASH"].map(|name| (name, cx.gate(name))).to_vec();
-        let description = STM32C031.peripheral("RCC").unwrap();
-        let rcc = Rcc::new(description, 12_000_000, enables(&STM32C031, &cx));
+        let description = device().peripheral("RCC").unwrap();
+        let rcc = Rcc::new(description, 12_000_000, enables(device(), &cx));
         let shared = cx.shared;
         Bench { sim, rcc, clock: Clock::new(12_000_000), shared, gates, switched: None }
     }
