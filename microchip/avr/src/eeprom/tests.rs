@@ -4,35 +4,32 @@
 //! against the core step by step).
 
 use super::*;
-use crate::asm::Asm;
 use crate::atmega168p;
-use crate::mega::{Mega, Stop};
-use crate::testing::{build, build_for};
-use microsim_loader::{LoadError, Segment};
-
-// I/O addresses, for IN, OUT and SBI.
-const EECR_IO: u16 = 0x1F;
-const EEDR_IO: u16 = 0x20;
-const EEARL_IO: u16 = 0x21;
-const EEARH_IO: u16 = 0x22;
-
-/// EEAR = `address`, from r16.
-fn set_address(p: &mut Asm, address: u16) {
-    p.ldi(16, (address >> 8) as u8).out(EEARH_IO, 16);
-    p.ldi(16, address as u8).out(EEARL_IO, 16);
-}
+use crate::mega::{Mega, Standalone, Stop};
+use crate::testing::{load_elf, load_elf_for};
+use microsim_asm::avr_asm;
+use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
 
 /// Section 8.6.3: "The EEPROM read access takes one instruction, and the
 /// requested data is available immediately. When the EEPROM is read, the
 /// CPU is halted for four cycles before the next instruction is executed."
 #[test]
 fn a_read_fills_eedr_at_once_and_halts_the_cpu_for_four_cycles() {
-    let mut mcu = build(|p| {
-        set_address(p, 0x305);
-        p.sbi(EECR_IO, 0).input(2, EEDR_IO); // two cycles, and four halted
-        p.ldi(16, 0x01).out(EECR_IO, 16).input(3, EEDR_IO); // one, and four
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, hi8(0x305)
+            out EEARH, r16
+            ldi r16, lo8(0x305)
+            out EEARL, r16
+            sbi EECR, EERE          ; two cycles, and four halted
+            in r2, EEDR
+            ldi r16, 1 << EERE
+            out EECR, r16           ; one, and four
+            in r3, EEDR
+        done:
+            rjmp done
+        "
+    ));
     mcu.eeprom_mut().contents_mut()[0x305] = 0x5A;
     for _ in 0..4 {
         mcu.step().unwrap();
@@ -53,10 +50,18 @@ fn a_read_fills_eedr_at_once_and_halts_the_cpu_for_four_cycles() {
 /// Erased EEPROM holds 0xFF, as in Microchip's core.
 #[test]
 fn erased_eeprom_reads_as_all_ones() {
-    let mut mcu = build(|p| {
-        set_address(p, 0x3FF);
-        p.sbi(EECR_IO, 0).input(2, EEDR_IO).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, hi8(0x3FF)
+            out EEARH, r16
+            ldi r16, lo8(0x3FF)
+            out EEARL, r16
+            sbi EECR, EERE
+            in r2, EEDR
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[2], 0xFF);
 }
@@ -66,16 +71,23 @@ fn erased_eeprom_reads_as_all_ones() {
 /// EEAR8 and drops EEAR9.
 #[test]
 fn eear_keeps_the_bits_that_address_the_eeprom() {
-    let program = |p: &mut Asm| {
-        p.ldi(16, 0xFF).out(EEARH_IO, 16).out(EEARL_IO, 16);
-        p.input(2, EEARH_IO).input(3, EEARL_IO).halt();
-    };
-    let mut mcu = build(program);
+    let program = avr_asm!(
+        "
+            ldi r16, 0xFF
+            out EEARH, r16
+            out EEARL, r16
+            in r2, EEARH
+            in r3, EEARL
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf(program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x03, 0xFF));
 
     let atmega168p = atmega168p::config(16_000_000);
-    let mut mcu = build_for(atmega168p, program);
+    let mut mcu = load_elf_for(atmega168p, program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x01, 0xFF));
 }
@@ -85,12 +97,22 @@ fn eear_keeps_the_bits_that_address_the_eeprom() {
 /// and EEPE as zero after either.
 #[test]
 fn eecr_keeps_the_mode_and_the_interrupt_enable_only() {
-    let mut mcu = build(|p| {
-        set_address(p, 0);
-        p.ldi(16, 0x31).out(EECR_IO, 16).input(2, EECR_IO); // EEPM, and a read
-        p.ldi(16, 0x02).out(EECR_IO, 16).input(3, EECR_IO); // EEPE alone
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, hi8(0)
+            out EEARH, r16
+            ldi r16, lo8(0)
+            out EEARL, r16
+            ldi r16, (1 << EEPM1) | (1 << EEPM0) | (1 << EERE)
+            out EECR, r16           ; EEPM, and a read
+            in r2, EECR
+            ldi r16, 1 << EEPE
+            out EECR, r16           ; EEPE alone
+            in r3, EECR
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x30, 0x00));
 }
@@ -99,11 +121,21 @@ fn eecr_keeps_the_mode_and_the_interrupt_enable_only() {
 /// it.
 #[test]
 fn a_read_replaces_what_was_written_to_eedr() {
-    let mut mcu = build(|p| {
-        set_address(p, 1);
-        p.ldi(16, 0x07).out(EEDR_IO, 16).input(2, EEDR_IO);
-        p.sbi(EECR_IO, 0).input(3, EEDR_IO).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, hi8(1)
+            out EEARH, r16
+            ldi r16, lo8(1)
+            out EEARL, r16
+            ldi r16, 0x07
+            out EEDR, r16
+            in r2, EEDR
+            sbi EECR, EERE
+            in r3, EEDR
+        done:
+            rjmp done
+        "
+    ));
     mcu.eeprom_mut().contents_mut()[1] = 0x42;
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x07, 0x42));
@@ -115,27 +147,47 @@ fn a_read_replaces_what_was_written_to_eedr() {
 #[test]
 fn eear_is_undefined_until_written() {
     let read = Fault::Undefined { what: "an EEPROM read before EEARL and EEARH were written" };
-    let mut mcu = build(|p| {
-        p.sbi(EECR_IO, 0).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            sbi EECR, EERE
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(100), Err(read.clone()));
 
-    let mut mcu = build(|p| {
-        p.ldi(16, 0).out(EEARL_IO, 16).sbi(EECR_IO, 0).halt(); // EEAR9:8 still undefined
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, 0
+            out EEARL, r16
+            sbi EECR, EERE          ; EEAR9:8 still undefined
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(100), Err(read));
 
-    let mut mcu = build(|p| {
-        p.input(2, EEARL_IO).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            in r2, EEARL
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(
         mcu.run(100),
         Err(Fault::Undefined { what: "a read of EEARL before it was written" })
     );
 
-    let mut mcu = build(|p| {
-        p.ldi(16, 0).out(EEARL_IO, 16).input(2, EEARH_IO).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, 0
+            out EEARL, r16
+            in r2, EEARH
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(
         mcu.run(100),
         Err(Fault::Undefined { what: "a read of EEARH before it was written" })
@@ -145,10 +197,20 @@ fn eear_is_undefined_until_written() {
 /// Writes are not modelled yet. Section 8.6.3: a write starts with EEMPE.
 #[test]
 fn a_write_faults() {
-    let mut mcu = build(|p| {
-        set_address(p, 0);
-        p.ldi(16, 0x09).out(EEDR_IO, 16).sbi(EECR_IO, 2).sbi(EECR_IO, 1).halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, hi8(0)
+            out EEARH, r16
+            ldi r16, lo8(0)
+            out EEARL, r16
+            ldi r16, 0x09
+            out EEDR, r16
+            sbi EECR, EEMPE
+            sbi EECR, EEPE
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "writing the EEPROM" }));
 }
 
@@ -157,28 +219,27 @@ fn a_write_faults() {
 /// runs again after every instruction outside it, as in Microchip's core.
 #[test]
 fn the_ready_interrupt_is_requested_while_it_is_enabled() {
-    const VECTOR: u16 = 22 * 2;
-    const MAIN: u16 = 0x40;
-    const HANDLER: u16 = 0x60;
-    let mut mcu = build(|p| {
-        p.jmp(MAIN);
-        while p.here() < VECTOR {
-            p.word(0xFFFF);
-        }
-        p.jmp(HANDLER);
-        while p.here() < MAIN {
-            p.word(0xFFFF);
-        }
-        p.ldi(16, EERIE).out(EECR_IO, 16).sei();
-        for _ in 0..7 {
-            p.nop();
-        }
-        p.cli().halt();
-        while p.here() < HANDLER {
-            p.word(0xFFFF);
-        }
-        p.inc(20).reti();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org 4 * EE_READY_vect_num, 0xff
+            jmp ready
+            .org _VECTORS_SIZE, 0xff
+        main:
+            ldi r16, 1 << EERIE
+            out EECR, r16
+            sei
+            .rept 7
+            nop
+            .endr
+            cli
+        done:
+            rjmp done
+        ready:
+            inc r20
+            reti
+        "
+    ));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     // SEI lets one more instruction run before the first.
     assert_eq!(mcu.cpu.r[20], 7);
@@ -188,12 +249,17 @@ fn the_ready_interrupt_is_requested_while_it_is_enabled() {
 /// into the EEPROM. The rest of it keeps what it had.
 #[test]
 fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
-    let mut mcu = build(|_| {});
+    let elf = avr_asm!(
+        r#"
+            nop
+            .section .eeprom, "aw"
+            .byte 3, 4
+        "#
+    );
+    let mut mcu = Standalone::new(16_000_000);
     mcu.eeprom_mut().contents_mut()[0x10] = 0x77;
-    let code = Segment { addr: 0, data: vec![0x00, 0x00] };
-    let eeprom = Segment { addr: 0x81_0002, data: vec![3, 4] };
-    mcu.load(&[code, eeprom]).unwrap();
-    assert_eq!(mcu.eeprom().contents()[..4], [0xFF, 0xFF, 3, 4]);
+    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    assert_eq!(mcu.eeprom().contents()[..4], [3, 4, 0xFF, 0xFF]);
     assert_eq!(mcu.eeprom().contents()[0x10], 0x77);
 
     let past = Segment { addr: 0x81_03FF, data: vec![1, 2] };

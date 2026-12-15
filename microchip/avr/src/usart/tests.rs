@@ -4,11 +4,11 @@
 //! per bit, which is 500 kBd at 16 MHz. Expected cycle numbers are worked
 //! out by hand from the timing model in `usart/mod.rs`.
 
-use super::{DOR, FE, RXC, TXC, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0, UDRE};
+use super::{DOR, FE, RXC, TXC, UDRE};
 use crate::Fault;
-use crate::asm::Asm;
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::build;
+use crate::testing::{label, load_elf};
+use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -21,17 +21,10 @@ fn cycle(n: u64) -> Time {
     Time::from_ps(n * CYCLE_PS)
 }
 
-/// `ldi r16, value; sts addr, r16`: three cycles, taking effect at the end.
-fn set(p: &mut Asm, addr: u16, value: u8) {
-    p.ldi(16, value).sts(addr, 16);
-}
-
-/// Loop until a bit of UCSR0A is set, leaving the register in r17. The
-/// register is read every five cycles, in the second cycle of the loop.
-fn wait_for_flag(p: &mut Asm, bit: u16) {
-    let wait = p.here();
-    p.lds(17, UCSR0A).sbrs(17, bit).rjmp(wait);
-}
+// The programs set a register with `ldi r16, value; sts register, r16`:
+// three cycles, taking effect at the end. They wait for a flag with
+// `lds r17, UCSR0A; sbrs r17, bit; rjmp`, which reads the register every
+// five cycles, in the second cycle of the loop.
 
 /// Decode the frames on a net the way a logic analyser would: find each
 /// falling edge and sample the middle of the bits that follow. Returns the
@@ -93,13 +86,21 @@ fn send(mcu: &mut Standalone, sender: DriverId, start: Time, bit: Time, byte: u8
 
 #[test]
 fn a_frame_goes_out_on_the_bit_clock() {
-    let mut mcu = build(|p| {
-        set(p, UBRR0L, 1); // 0..3: the baud generator restarts at edge 3
-        set(p, UCSR0B, 0x08); // 3..6: transmitter on, TXD driven high from edge 6
-        set(p, UDR0, 0x55); // 6..9: byte written at edge 9
-        wait_for_flag(p, 6); // reads at 10, 15, 20, ...
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, 1
+            sts UBRR0L, r16         ; 0..3: the baud generator restarts at edge 3
+            ldi r16, 1 << TXEN0
+            sts UCSR0B, r16         ; 3..6: transmitter on, TXD driven high from edge 6
+            ldi r16, 0x55
+            sts UDR0, r16           ; 6..9: byte written at edge 9
+        1:  lds r17, UCSR0A         ; reads at 10, 15, 20, ...
+            sbrs r17, TXC0
+            rjmp 1b
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
 
     // The bit clock ticks at 3 + 32k. The first tick after the write is
@@ -132,14 +133,23 @@ fn a_frame_goes_out_on_the_bit_clock() {
 
 #[test]
 fn double_speed_halves_the_bit_time() {
-    let mut mcu = build(|p| {
-        set(p, UCSR0A, 0x02); // U2X0
-        set(p, UBRR0L, 7); // 8 cycles per sample, 8 samples per bit
-        set(p, UCSR0B, 0x08);
-        set(p, UDR0, 0xC3);
-        wait_for_flag(p, 6);
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, 1 << U2X0
+            sts UCSR0A, r16
+            ldi r16, 7
+            sts UBRR0L, r16         ; 8 cycles per sample, 8 samples per bit
+            ldi r16, 1 << TXEN0
+            sts UCSR0B, r16
+            ldi r16, 0xC3
+            sts UDR0, r16
+        1:  lds r17, UCSR0A
+            sbrs r17, TXC0
+            rjmp 1b
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     let txd = mcu.pin("PD1").unwrap();
     // Written at edge 12; the bit clock ticks at 6 + 64k.
@@ -148,13 +158,19 @@ fn double_speed_halves_the_bit_time() {
 
 #[test]
 fn the_transmitter_takes_its_pin_from_the_port() {
-    let mut mcu = build(|p| {
-        p.sbi(0x0A, 1); // DDRD: PD1 is an output, low
-        set(p, UCSR0B, 0x08); // transmitter on
-        p.nop().nop();
-        set(p, UCSR0B, 0x00); // and off again
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            sbi DDRD, PD1           ; PD1 is an output, low
+            ldi r16, 1 << TXEN0
+            sts UCSR0B, r16         ; transmitter on
+            nop
+            nop
+            ldi r16, 0
+            sts UCSR0B, r16         ; and off again
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     let txd = mcu.pin("PD1").unwrap();
     // No short circuit while both want the pin: the port lets go.
@@ -175,13 +191,19 @@ fn the_transmitter_takes_its_pin_from_the_port() {
 /// receiver gives the pin back to the port.
 #[test]
 fn the_receiver_makes_its_pin_an_input() {
-    let mut mcu = build(|p| {
-        p.sbi(0x0A, 0); // DDRD: PD0 is an output, low
-        set(p, UCSR0B, 0x10); // receiver on
-        p.nop().nop();
-        set(p, UCSR0B, 0x00); // and off again
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            sbi DDRD, PD0           ; PD0 is an output, low
+            ldi r16, 1 << RXEN0
+            sts UCSR0B, r16         ; receiver on
+            nop
+            nop
+            ldi r16, 0
+            sts UCSR0B, r16         ; and off again
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     let rxd = mcu.pin("PD0").unwrap();
     assert_eq!(
@@ -197,28 +219,31 @@ fn the_receiver_makes_its_pin_an_input() {
 
 #[test]
 fn interrupt_driven_bytes_go_out_back_to_back() {
-    let mut mcu = build(|p| {
-        p.jmp(0x40);
-        while p.here() < 0x26 {
-            p.word(0xFFFF);
-        }
-        p.jmp(0x30); // data-register-empty vector
-        while p.here() < 0x30 {
-            p.word(0xFFFF);
-        }
-        // Handler: send the next letter; after 'C', stop asking.
-        p.inc(20).sts(UDR0, 20).cpi(20, b'C');
-        let done = p.here() + 4;
-        p.brne(done).ldi(21, 0x08).sts(UCSR0B, 21);
-        p.reti();
-        while p.here() < 0x40 {
-            p.word(0xFFFF);
-        }
-        p.ldi(20, b'A' - 1);
-        set(p, UBRR0L, 1); // restarts the baud generator at edge 7
-        set(p, UCSR0B, 0x28); // transmitter on, data-register-empty interrupt on
-        p.sei().halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org 4 * USART_UDRE_vect_num, 0xff
+            jmp udre
+            .org _VECTORS_SIZE, 0xff
+        udre:                       ; send the next letter; after 'C', stop asking
+            inc r20
+            sts UDR0, r20
+            cpi r20, 'C'
+            brne 1f
+            ldi r21, 1 << TXEN0
+            sts UCSR0B, r21
+        1:  reti
+        main:
+            ldi r20, 'A' - 1
+            ldi r16, 1
+            sts UBRR0L, r16         ; restarts the baud generator at edge 7
+            ldi r16, (1 << TXEN0) | (1 << UDRIE0)
+            sts UCSR0B, r16         ; transmitter on, data-register-empty interrupt on
+            sei
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
 
     let frames = decode(&mcu, mcu.pin("PD1").unwrap(), BIT);
@@ -233,14 +258,24 @@ fn interrupt_driven_bytes_go_out_back_to_back() {
 
 // ---- receiver ----
 
-/// Firmware that waits for one byte and stores the status before the read
-/// (r17), the byte (r20) and the status after it (r21).
-fn receive_one(p: &mut Asm) {
-    set(p, UBRR0L, 1); // 0..3: samples at 3 + 2k
-    set(p, UCSR0B, 0x10); // 3..6: receiver on
-    wait_for_flag(p, 7); // reads at 7, 12, 17, ...
-    p.lds(20, UDR0).lds(21, UCSR0A);
-    p.halt();
+/// A chip with firmware that waits for one byte and stores the status
+/// before the read (r17), the byte (r20) and the status after it (r21).
+fn receive_one() -> Standalone {
+    load_elf(avr_asm!(
+        "
+            ldi r16, 1
+            sts UBRR0L, r16         ; 0..3: samples at 3 + 2k
+            ldi r16, 1 << RXEN0
+            sts UCSR0B, r16         ; 3..6: receiver on
+        1:  lds r17, UCSR0A         ; reads at 7, 12, 17, ...
+            sbrs r17, RXC0
+            rjmp 1b
+            lds r20, UDR0
+            lds r21, UCSR0A
+        done:
+            rjmp done
+        "
+    ))
 }
 
 /// The falling edge of the test frames: half-way through cycle 100, so that
@@ -249,7 +284,7 @@ const START: Time = Time::from_ps(100 * CYCLE_PS + CYCLE_PS / 2);
 
 #[test]
 fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
-    let mut mcu = build(receive_one);
+    let mut mcu = receive_one();
     let sender = attach_sender(&mut mcu);
     send(&mut mcu, sender, START, BIT, 0xA7, true);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
@@ -268,7 +303,7 @@ fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
 /// floating: the receiver samples noise on hardware, so it is a finding.
 #[test]
 fn a_line_released_mid_frame_is_a_finding() {
-    let mut mcu = build(receive_one);
+    let mut mcu = receive_one();
     let sender = attach_sender(&mut mcu);
     mcu.schedule_drive(sender, Drive::Low, START);
     mcu.schedule_drive(sender, Drive::HighZ, START + BIT + BIT);
@@ -278,7 +313,7 @@ fn a_line_released_mid_frame_is_a_finding() {
 
 #[test]
 fn a_short_glitch_is_not_a_start_bit() {
-    let mut mcu = build(receive_one);
+    let mut mcu = receive_one();
     let sender = attach_sender(&mut mcu);
     // Low for four cycles: seen by sample 1, gone by the voting samples.
     let glitch = Time::from_ps(50 * CYCLE_PS + CYCLE_PS / 2);
@@ -295,7 +330,7 @@ fn a_short_glitch_is_not_a_start_bit() {
 fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
     // 15% slow: by the last bits the receiver samples the wrong bit.
     let slow = Time::from_ps(BIT.as_ps() * 115 / 100);
-    let mut mcu = build(receive_one);
+    let mut mcu = receive_one();
     let sender = attach_sender(&mut mcu);
     send(&mut mcu, sender, START, slow, 0xA7, true);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
@@ -304,7 +339,7 @@ fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
 
     // 2% off is within what 16x sampling tolerates.
     let close = Time::from_ps(BIT.as_ps() * 102 / 100);
-    let mut mcu = build(receive_one);
+    let mut mcu = receive_one();
     let sender = attach_sender(&mut mcu);
     send(&mut mcu, sender, START, close, 0xA7, true);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
@@ -313,7 +348,7 @@ fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
 
 #[test]
 fn a_missing_stop_bit_sets_the_frame_error_flag() {
-    let mut mcu = build(receive_one);
+    let mut mcu = receive_one();
     let sender = attach_sender(&mut mcu);
     send(&mut mcu, sender, START, BIT, 0x5A, false);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
@@ -324,20 +359,27 @@ fn a_missing_stop_bit_sets_the_frame_error_flag() {
 
 #[test]
 fn a_third_unread_byte_is_dropped_and_flagged() {
-    let mut mcu = build(|p| {
-        set(p, UBRR0L, 1);
-        set(p, UCSR0B, 0x10);
-        // Do something else for about 1500 cycles while three frames arrive.
-        for _ in 0..2 {
-            p.ldi(18, 0);
-            let wait = p.here();
-            p.dec(18).brne(wait);
-        }
-        p.lds(17, UCSR0A).lds(20, UDR0);
-        p.lds(22, UCSR0A).lds(21, UDR0);
-        p.lds(23, UCSR0A);
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, 1
+            sts UBRR0L, r16
+            ldi r16, 1 << RXEN0
+            sts UCSR0B, r16
+            ; Do something else for about 1500 cycles while three frames arrive.
+            .rept 2
+            ldi r18, 0
+        1:  dec r18
+            brne 1b
+            .endr
+            lds r17, UCSR0A
+            lds r20, UDR0
+            lds r22, UCSR0A
+            lds r21, UDR0
+            lds r23, UCSR0A
+        done:
+            rjmp done
+        "
+    ));
     let sender = attach_sender(&mut mcu);
     for (i, byte) in [0x11, 0x22, 0x33].into_iter().enumerate() {
         send(&mut mcu, sender, START + cycle(10 * BIT_CYCLES * i as u64), BIT, byte, true);
@@ -351,27 +393,30 @@ fn a_third_unread_byte_is_dropped_and_flagged() {
 
 // ---- both directions ----
 
-/// An echo: the receive interrupt sends each byte back, incremented.
-fn echo(p: &mut Asm) {
-    p.jmp(0x40);
-    while p.here() < 0x24 {
-        p.word(0xFFFF);
-    }
-    p.jmp(0x30); // receive-complete vector
-    while p.here() < 0x30 {
-        p.word(0xFFFF);
-    }
-    p.lds(20, UDR0).inc(20).sts(UDR0, 20).reti();
-    while p.here() < 0x40 {
-        p.word(0xFFFF);
-    }
-    set(p, UBRR0L, 1);
-    set(p, UCSR0B, 0x98); // receiver, transmitter and receive interrupt on
-    p.sei().halt();
-}
-
+/// A chip running an echo: the receive interrupt sends each byte back,
+/// incremented.
 fn run_echo() -> Standalone {
-    let mut mcu = build(echo);
+    let mut mcu = load_elf(avr_asm!(
+        "
+            jmp main
+            .org 4 * USART_RX_vect_num, 0xff
+            jmp received
+            .org _VECTORS_SIZE, 0xff
+        received:
+            lds r20, UDR0
+            inc r20
+            sts UDR0, r20
+            reti
+        main:
+            ldi r16, 1
+            sts UBRR0L, r16
+            ldi r16, (1 << RXCIE0) | (1 << RXEN0) | (1 << TXEN0)
+            sts UCSR0B, r16         ; receiver, transmitter and receive interrupt on
+            sei
+        done:
+            rjmp done
+        "
+    ));
     let sender = attach_sender(&mut mcu);
     for (i, &byte) in b"Hi!".iter().enumerate() {
         send(&mut mcu, sender, START + cycle(12 * BIT_CYCLES * i as u64), BIT, byte, true);
@@ -403,27 +448,32 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
     // Nothing else happens after the frame: the interrupt request becoming
     // visible, one cycle after the flag, is the only thing left to wake
     // the CPU.
-    let mut mcu = build(|p| {
-        p.jmp(0x40);
-        while p.here() < 0x28 {
-            p.word(0xFFFF);
-        }
-        p.jmp(0x30); // transmit-complete vector
-        while p.here() < 0x30 {
-            p.word(0xFFFF);
-        }
-        p.lds(20, UCSR0A).halt();
-        while p.here() < 0x40 {
-            p.word(0xFFFF);
-        }
-        set(p, UBRR0L, 1); //   after the 3-cycle jmp: the baud generator restarts at edge 6
-        set(p, UCSR0B, 0x48); // transmitter and its complete interrupt on
-        set(p, UDR0, 0x55); //  written at edge 12: start bit at 38, TXC raised at 358
-        p.ldi(16, 1).out(0x33, 16); // SMCR: idle mode, sleep enabled
-        p.sei().word(0x9588); // sleep
-    });
+    let elf = avr_asm!(
+        "
+            jmp main
+            .org 4 * USART_TX_vect_num, 0xff
+            jmp sent
+            .org _VECTORS_SIZE, 0xff
+        sent:
+            lds r20, UCSR0A
+        done:
+            rjmp done
+        main:
+            ldi r16, 1
+            sts UBRR0L, r16         ; after the 3-cycle jmp: the baud generator restarts at edge 6
+            ldi r16, (1 << TXCIE0) | (1 << TXEN0)
+            sts UCSR0B, r16         ; transmitter and its complete interrupt on
+            ldi r16, 0x55
+            sts UDR0, r16           ; written at edge 12: start bit at 38, TXC raised at 358
+            ldi r16, 1 << SE
+            out SMCR, r16           ; idle mode, sleep enabled
+            sei
+            sleep
+        "
+    );
+    let mut mcu = load_elf(elf);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.pc, 0x32, "the handler ran and halted");
+    assert_eq!(mcu.cpu.pc, u32::from(label(elf, "done")), "the handler ran and halted");
     // Taking the vector cleared the flag.
     assert_eq!(mcu.cpu.r[20], UDRE);
     // Raised at 358, then 4 cycles to the vector (DS40002061B section
@@ -434,21 +484,33 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
 
 #[test]
 fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
-    let mut mcu = build(|p| {
-        set(p, UBRR0L, 1); // the baud generator restarts at edge 3
-        set(p, UCSR0B, 0x08);
-        set(p, UDR0, 0x55); // written at edge 9; the start bit is at 35
-        // Wait until edge 100, inside bit 1, then halve the clock: CLKPCE
-        // written at edge 104, the division at edge 106.
-        p.ldi(18, 27);
-        let wait = p.here();
-        p.dec(18).brne(wait); // 10..90
-        p.nop().nop().nop().nop().nop().nop().nop().nop().nop().nop(); // ..100
-        p.ldi(16, 0x80).ldi(17, 0x01);
-        p.sts(0x61, 16).sts(0x61, 17);
-        wait_for_flag(p, 6);
-        p.halt();
-    });
+    let mut mcu = load_elf(avr_asm!(
+        "
+            ldi r16, 1
+            sts UBRR0L, r16         ; the baud generator restarts at edge 3
+            ldi r16, 1 << TXEN0
+            sts UCSR0B, r16
+            ldi r16, 0x55
+            sts UDR0, r16           ; written at edge 9; the start bit is at 35
+            ; Wait until edge 100, inside bit 1, then halve the clock: CLKPCE
+            ; written at edge 104, the division at edge 106.
+            ldi r18, 27
+        1:  dec r18
+            brne 1b                 ; 10..90
+            .rept 10
+            nop
+            .endr                   ; ..100
+            ldi r16, 1 << CLKPCE
+            ldi r17, 1 << CLKPS0
+            sts CLKPR, r16
+            sts CLKPR, r17
+        1:  lds r17, UCSR0A
+            sbrs r17, TXC0
+            rjmp 1b
+        done:
+            rjmp done
+        "
+    ));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     let clock = mcu.chip.clock().clone();
     assert_eq!(clock.hz(), 8_000_000);
@@ -473,33 +535,57 @@ fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
 
 #[test]
 fn unmodelled_settings_are_faults() {
-    let fault = |program: fn(&mut Asm)| build(program).run(10_000);
+    let fault = |elf| load_elf(elf).run(10_000);
     assert_eq!(
-        fault(|p| set(p, UCSR0C, 0x26)), // even parity
+        fault(avr_asm!(
+            "
+            ldi r16, (1 << UPM01) | (1 << UCSZ01) | (1 << UCSZ00)
+            sts UCSR0C, r16         ; even parity
+        "
+        )),
         Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" })
     );
     assert_eq!(
-        fault(|p| set(p, UCSR0B, 0x0C)), // nine data bits
+        fault(avr_asm!(
+            "
+            ldi r16, (1 << UCSZ02) | (1 << TXEN0)
+            sts UCSR0B, r16         ; nine data bits
+        "
+        )),
         Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" })
     );
     assert_eq!(
-        fault(|p| set(p, UDR0, 0x00)),
+        fault(avr_asm!(
+            "
+            ldi r16, 0
+            sts UDR0, r16
+        "
+        )),
         Err(Fault::Unmodelled { what: "writing UDR0 while the transmitter is disabled" })
     );
     assert_eq!(
-        fault(|p| {
-            set(p, UCSR0B, 0x08);
-            set(p, UDR0, 0x00);
-            set(p, UCSR0B, 0x00);
-        }),
+        fault(avr_asm!(
+            "
+            ldi r16, 1 << TXEN0
+            sts UCSR0B, r16
+            ldi r16, 0
+            sts UDR0, r16
+            ldi r16, 0
+            sts UCSR0B, r16
+        "
+        )),
         Err(Fault::Unmodelled { what: "disabling the USART transmitter while it is sending" })
     );
     // The reset value of UCSR0C is accepted.
     assert_eq!(
-        fault(|p| {
-            set(p, UCSR0C, 0x06);
-            p.halt();
-        }),
+        fault(avr_asm!(
+            "
+            ldi r16, (1 << UCSZ01) | (1 << UCSZ00)
+            sts UCSR0C, r16
+        done:
+            rjmp done
+        "
+        )),
         Ok(Stop::Halted)
     );
 }

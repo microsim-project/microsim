@@ -43,7 +43,13 @@ pub fn build_for(config: impl Into<Config>, program: impl FnOnce(&mut Asm)) -> S
 
 /// An ATmega328P at 16 MHz with the program of an ELF file.
 pub fn load_elf(elf: &[u8]) -> Standalone {
-    let mut mcu = Standalone::new(16_000_000);
+    load_elf_for(16_000_000, elf)
+}
+
+/// A chip of `config` with the program of an ELF file. A clock frequency
+/// gives an ATmega328P.
+pub fn load_elf_for(config: impl Into<Config>, elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config);
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
     mcu
 }

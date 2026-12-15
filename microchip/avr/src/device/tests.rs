@@ -1,10 +1,10 @@
 use super::*;
-use crate::asm::Asm;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::{Config, Stop};
-use crate::testing::build_for;
+use crate::testing::load_elf_for;
 use crate::{Fault, atmega168p};
+use microsim_asm::avr_asm;
 
 /// The ATmega328P's chip file with one piece of text replaced.
 fn altered(from: &str, to: &str) -> String {
@@ -155,17 +155,24 @@ fn an_eeprom_whose_size_is_not_a_power_of_two_is_unsupported() {
 /// the ATmega328P are well inside memory.
 #[test]
 fn a_program_on_the_atmega168p_ends_where_its_memory_does() {
-    let program = |p: &mut Asm| {
-        p.ldi(16, 0x5A).sts(0x04FF, 16).lds(17, 0x04FF).sts(0x0500, 16).halt();
-    };
-    let mut mcu = build_for(Config::new(atmega168p::device(), 16_000_000), program);
+    let program = avr_asm!(
+        "
+            ldi r16, 0x5A
+            sts 0x04FF, r16
+            lds r17, 0x04FF
+            sts 0x0500, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(Config::new(atmega168p::device(), 16_000_000), program);
     assert_eq!(mcu.cpu.sp, 0x04FF, "the stack starts at the end of SRAM");
     assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x0500 }));
     assert_eq!(mcu.cpu.r[17], 0x5A);
     assert_eq!(mcu.mem.load_flash(0x3FFF, &[0]), Ok(()));
     assert!(mcu.mem.load_flash(0x4000, &[0]).is_err(), "16 KiB of flash");
 
-    let mut mcu = build_for(Config::new(atmega328p::device(), 16_000_000), program);
+    let mut mcu = load_elf_for(Config::new(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
 }
 
@@ -176,20 +183,30 @@ fn a_model_works_where_the_device_has_its_registers() {
     let text = altered("OCR0A = 0x47\nOCR0B = 0x48", "OCR0A = 0x48\nOCR0B = 0x47");
     let device: &'static Device = Box::leak(Box::new(Device::new(&chip(&text), PART).unwrap()));
     // CTC mode with OCR0A, the top, at 9, and OCR0B out of reach.
-    let program = |p: &mut Asm| {
-        p.ldi(16, 9).sts(0x48, 16).ldi(16, 200).sts(0x47, 16);
-        p.ldi(16, 0x02).sts(0x44, 16).ldi(16, 0x01).sts(0x45, 16);
-        for _ in 0..20 {
-            p.nop();
-        }
-        p.lds(20, 0x35).halt(); // TIFR0
-    };
-    let mut mcu = build_for(Config::new(device, 16_000_000), program);
+    let program = avr_asm!(
+        "
+            ldi r16, 9
+            sts 0x48, r16           ; OCR0A on this device
+            ldi r16, 200
+            sts 0x47, r16           ; OCR0B on this device
+            ldi r16, 0x02
+            sts 0x44, r16           ; TCCR0A: CTC
+            ldi r16, 0x01
+            sts 0x45, r16           ; TCCR0B: clk/1
+            .rept 20
+            nop
+            .endr
+            lds r20, 0x35           ; TIFR0
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(Config::new(device, 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFA, "OCR0A matched, OCR0B did not");
 
     // The same program on the ATmega328P sets the top to 200 instead.
-    let mut mcu = build_for(Config::new(atmega328p::device(), 16_000_000), program);
+    let mut mcu = load_elf_for(Config::new(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer0::OCFB);
 }
