@@ -52,14 +52,16 @@
 //!
 //! # Logic chips
 //!
-//! The 74-series chips are written from their datasheets, which the
-//! documentation and tests of each cite: the gates [`hc00`], [`hc04`],
-//! [`hc08`], [`hc32`] and [`hc86`], the flip-flops [`hc74`], the decoders
-//! [`hc138`] and [`hc154`], and the shift registers [`hc165`], parallel in,
-//! and [`hc595`], parallel out. Other parts, such as memories and sensors,
-//! are in `microsim-parts`.
+//! The 74-series and 4000-series chips are written from their datasheets,
+//! which the documentation and tests of each cite: the gates [`hc00`],
+//! [`hc04`], [`hc08`], [`hc32`] and [`hc86`], the flip-flops [`hc74`], the
+//! decoders [`hc138`] and [`hc154`], the shift registers [`hc165`],
+//! parallel in, and [`hc595`], parallel out, and the decade counter
+//! [`cd4017`]. Other parts, such as memories and sensors, are in
+//! `microsim-parts`.
 
 mod bits;
+pub mod cd4017;
 mod check;
 mod decoder;
 mod gate;
