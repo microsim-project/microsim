@@ -14,7 +14,7 @@ use microsim_logic::hc595::{self, Pins, Timing};
 /// What the firmware sends, in order.
 const BYTES: [u8; 4] = [0xa5, 0x3c, 0x01, 0x80];
 
-fn board() -> (Standalone, Pins) {
+fn board(timing: Timing) -> (Standalone, Pins) {
     let elf = include_bytes!("firmware/shift.elf");
     let mut mcu = Standalone::new(16_000_000);
     mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
@@ -37,7 +37,7 @@ fn board() -> (Standalone, Pins) {
         q: ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.add_net(name)),
         qh_serial: sim.add_net("QH_SERIAL"),
     };
-    hc595::add(sim, pins, Timing::TYPICAL_4V5);
+    hc595::add(sim, pins, timing);
     (mcu, pins)
 }
 
@@ -51,7 +51,7 @@ fn shown(mcu: &Standalone, q: &[NetId; 8], time: Time) -> Option<u8> {
 
 #[test]
 fn the_outputs_show_each_byte_the_firmware_latches() {
-    let (mut mcu, pins) = board();
+    let (mut mcu, pins) = board(Timing::TYPICAL_4V5);
     assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 
@@ -74,4 +74,14 @@ fn the_outputs_show_each_byte_the_firmware_latches() {
         before = Some(byte);
     }
     assert_eq!(shown(&mcu, &pins.q, mcu.now()), Some(0x80));
+}
+
+/// Each port write takes two cycles at 16 MHz, 125 ns: comfortably more
+/// than every pulse duration and set-up time the SN74HC595 asks for over
+/// its whole temperature range (SCLS041J, section 6.6).
+#[test]
+fn the_firmware_meets_the_worst_case_timing_requirements() {
+    let (mut mcu, _) = board(Timing::MAX_SN74_4V5);
+    assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Halted));
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }

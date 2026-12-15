@@ -24,6 +24,13 @@ pub enum FindingKind {
     /// nobody knows, or shorted. On hardware it reads as 0 or 1, and the
     /// simulation cannot tell which.
     UnknownInput,
+    /// An input changed too soon before the clock edge that samples it, or
+    /// before another input that depends on it: less than the set-up time
+    /// its datasheet asks for. On hardware the part may take either level.
+    SetupTime,
+    /// A pulse on an input was shorter than its datasheet's minimum pulse
+    /// duration. On hardware the part may miss it.
+    PulseDuration,
 }
 
 impl fmt::Display for FindingKind {
@@ -31,6 +38,8 @@ impl fmt::Display for FindingKind {
         f.write_str(match self {
             FindingKind::FloatingInput => "read a floating input",
             FindingKind::UnknownInput => "read an input whose level nobody knows",
+            FindingKind::SetupTime => "missed its set-up time",
+            FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
         })
     }
 }
@@ -54,6 +63,17 @@ impl Finding {
     /// `by` read `net` at `time`, and nobody knows its level.
     pub fn unknown_input(net: NetId, time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::UnknownInput, net, time, by }
+    }
+
+    /// `by`, a timing requirement on `net`, was not met by the change of
+    /// `net` that came too soon before `time`.
+    pub fn setup_time(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::SetupTime, net, time, by }
+    }
+
+    /// `by`, a pulse on `net` that ended at `time`, was too short.
+    pub fn pulse_duration(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::PulseDuration, net, time, by }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

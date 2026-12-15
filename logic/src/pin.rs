@@ -51,6 +51,20 @@ impl In {
         level == Level::High
     }
 
+    /// When the level last changed: the start of the level it has now.
+    pub fn changed_at(self) -> Time {
+        self.cx.nets(|nets| nets.history(self.net).last().expect("never empty").0)
+    }
+
+    /// The level before the one it has now, and when that began, if it has
+    /// changed at all.
+    pub fn previous(self) -> Option<(Time, Level)> {
+        self.cx.nets(|nets| {
+            let history = nets.history(self.net);
+            history.len().checked_sub(2).map(|index| history[index])
+        })
+    }
+
     /// Wait for the level to change, counting from this call.
     pub fn changed(self) -> Wait {
         self.cx.changed(self.net)

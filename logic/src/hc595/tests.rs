@@ -1,6 +1,8 @@
 //! Tests cite Texas Instruments' SNx4HC595 datasheet, SCLS041 rev J.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use std::future::Future;
+
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
 use microsim_core::{Fault, FindingKind};
 
@@ -268,4 +270,142 @@ fn shifting_in_a_floating_ser_is_a_finding() {
         (kind, net.as_str(), time, by),
         (FindingKind::FloatingInput, "SER", HALF, "74HC595 SER")
     );
+}
+
+// ---- timing requirements: section 6.6, the 25 °C column at 4.5 V ----
+
+/// Run a script against a bench with SER held low, until 5 us.
+fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F) -> Result<Stop, Fault>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut sim = Sim::new();
+    let (controls, _) = bench(&mut sim, false);
+    sim.drive(controls.ser, Drive::Low);
+    sim.spawn(move |cx| script(cx, controls));
+    sim.run_until(Time::from_us(5))
+}
+
+fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
+    Err(Fault::Finding { kind, net: net.into(), time, by })
+}
+
+const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
+
+/// tsu, SER before SRCLK↑: 20 ns.
+#[test]
+fn ser_must_settle_before_the_shift_clock() {
+    let ser_then_srclk = |gap| {
+        run_bench(move |cx, controls| async move {
+            cx.delay(HALF).await;
+            cx.drive(controls.ser, Drive::High);
+            cx.delay(gap).await;
+            pulse(cx, controls.srclk).await;
+        })
+    };
+    assert_eq!(ser_then_srclk(ns(20)), OK);
+    let by = "74HC595 SER before SRCLK↑";
+    assert_eq!(ser_then_srclk(ns(19)), found(FindingKind::SetupTime, "SER", HALF + ns(19), by));
+    // A change at the edge itself: the hold time is 0 ns, so this is the
+    // set-up time missed.
+    assert_eq!(ser_then_srclk(ns(0)), found(FindingKind::SetupTime, "SER", HALF, by));
+}
+
+/// tw, SRCLK or RCLK high or low: 16 ns.
+#[test]
+fn clock_pulses_must_last() {
+    // SRCLK rises at HALF, stays high for `high`, then low for `low`, then
+    // rises again.
+    let srclk = |high, low| {
+        run_bench(move |cx, controls| async move {
+            cx.delay(HALF).await;
+            cx.drive(controls.srclk, Drive::High);
+            cx.delay(high).await;
+            cx.drive(controls.srclk, Drive::Low);
+            cx.delay(low).await;
+            cx.drive(controls.srclk, Drive::High);
+        })
+    };
+    assert_eq!(srclk(ns(16), ns(16)), OK);
+    let (kind, at) = (FindingKind::PulseDuration, HALF + ns(15));
+    assert_eq!(srclk(ns(15), HALF), found(kind, "SRCLK", at, "74HC595 SRCLK high"));
+    let at = HALF + HALF + ns(15);
+    assert_eq!(srclk(HALF, ns(15)), found(kind, "SRCLK", at, "74HC595 SRCLK low"));
+
+    let rclk_high = |high| {
+        run_bench(move |cx, controls| async move {
+            cx.delay(HALF).await;
+            cx.drive(controls.rclk, Drive::High);
+            cx.delay(high).await;
+            cx.drive(controls.rclk, Drive::Low);
+        })
+    };
+    assert_eq!(rclk_high(ns(16)), OK);
+    assert_eq!(rclk_high(ns(15)), found(kind, "RCLK", HALF + ns(15), "74HC595 RCLK high"));
+}
+
+/// tsu, SRCLK↑ before RCLK↑: 15 ns. Edges at the same instant are allowed,
+/// because the clocks may be tied together (footnote 1).
+#[test]
+fn the_storage_clock_must_follow_the_shift_clock_or_come_with_it() {
+    let srclk_then_rclk = |gap| {
+        run_bench(move |cx, controls| async move {
+            cx.delay(HALF).await;
+            cx.drive(controls.srclk, Drive::High);
+            cx.delay(gap).await;
+            cx.drive(controls.rclk, Drive::High);
+        })
+    };
+    assert_eq!(srclk_then_rclk(ns(15)), OK);
+    assert_eq!(srclk_then_rclk(ns(0)), OK, "as if tied");
+    let by = "74HC595 SRCLK↑ before RCLK↑";
+    assert_eq!(srclk_then_rclk(ns(14)), found(FindingKind::SetupTime, "SRCLK", HALF + ns(14), by));
+}
+
+/// Which clock rises after SRCLR changes, in
+/// `srclr_has_set_up_times_and_a_minimum_pulse`.
+#[derive(Clone, Copy)]
+enum Then {
+    /// RCLK, while SRCLR is low.
+    Rclk,
+    /// SRCLK, once SRCLR is high again.
+    Srclk,
+}
+
+/// tsu, SRCLR low before RCLK↑, and SRCLR high (inactive) before SRCLK↑:
+/// 10 ns. tw, SRCLR low: 16 ns.
+#[test]
+fn srclr_has_set_up_times_and_a_minimum_pulse() {
+    // SRCLR goes low at HALF for `low`. A clock rises `gap` after the
+    // change of SRCLR before it.
+    let clear = |low, then, gap| {
+        run_bench(move |cx, controls| async move {
+            cx.delay(HALF).await;
+            cx.drive(controls.srclr, Drive::Low);
+            if let Then::Rclk = then {
+                cx.delay(gap).await;
+                cx.drive(controls.rclk, Drive::High);
+            }
+            cx.delay(low).await;
+            cx.drive(controls.srclr, Drive::High);
+            if let Then::Srclk = then {
+                cx.delay(gap).await;
+                cx.drive(controls.srclk, Drive::High);
+            }
+        })
+    };
+    let kind = FindingKind::SetupTime;
+
+    assert_eq!(clear(HALF, Then::Rclk, ns(10)), OK);
+    let by = "74HC595 SRCLR low before RCLK↑";
+    assert_eq!(clear(HALF, Then::Rclk, ns(9)), found(kind, "SRCLR", HALF + ns(9), by));
+
+    assert_eq!(clear(HALF, Then::Srclk, ns(10)), OK);
+    let by = "74HC595 SRCLR high before SRCLK↑";
+    let at = HALF + HALF + ns(9);
+    assert_eq!(clear(HALF, Then::Srclk, ns(9)), found(kind, "SRCLR", at, by));
+
+    assert_eq!(clear(ns(16), Then::Srclk, HALF), OK);
+    let (kind, at) = (FindingKind::PulseDuration, HALF + ns(15));
+    assert_eq!(clear(ns(15), Then::Srclk, HALF), found(kind, "SRCLR", at, "74HC595 SRCLR low"));
 }
