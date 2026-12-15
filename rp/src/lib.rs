@@ -10,6 +10,7 @@ mod resets;
 pub mod rp2040;
 mod sio;
 mod syscfg;
+mod tbman;
 mod watchdog;
 
 /// The address space each peripheral's registers have (RP2040 datasheet

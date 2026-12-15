@@ -120,6 +120,13 @@ pub(crate) trait Block: Send + 'static {
     /// reset, or the chip starts.
     fn reset(&mut self);
 
+    /// Whether the registers can be read while RESETS holds the peripheral
+    /// in reset. They then read as after reset. Only for a peripheral that
+    /// is known to be read so on the chip.
+    fn reads_in_reset(&self) -> bool {
+        false
+    }
+
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
 }
@@ -144,9 +151,10 @@ pub(crate) trait Block: Send + 'static {
 ///
 /// A peripheral that RESETS holds in reset has its registers at their
 /// reset values, and they are not "ready to be accessed" (table 202). What
-/// an access does then, the datasheet does not say. A read is a fault. A
-/// write is one too, unless it writes what the register holds already: the
-/// boot ROM clears the NMI masks while SYSCFG is still in reset.
+/// an access does then, the datasheet does not say. A read is a fault,
+/// unless the block is known to be read so on the chip. A write is a fault
+/// too, unless it writes what the register holds already: the boot ROM
+/// clears the NMI masks while SYSCFG is still in reset.
 pub(crate) struct Bus<B> {
     pub block: B,
     pub names: Names,
@@ -176,7 +184,7 @@ impl<B: Block> Bus<B> {
 
 impl<B: Block> MemoryMapped for Bus<B> {
     fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        if self.in_reset(cx) {
+        if self.in_reset(cx) && !self.block.reads_in_reset() {
             return Err(self.names.unmodelled("a read while RESETS holds it in reset"));
         }
         let offset = (address - self.names.base) & !3;

@@ -17,7 +17,7 @@
 //! The core, the memories, and of the peripherals what the boot ROM's
 //! first instructions touch: the SIO's CPUID, the cause of the last reset,
 //! the reset controller, the user bank's pad controls, the watchdog's
-//! scratch registers, and the clocks' wake enables and the NMI masks,
+//! scratch registers, the testbench manager's platform, and the clocks' wake enables and the NMI masks,
 //! both only as they are after reset. The other registers are on the bus
 //! without a model: touching one stops the run with a fault that names
 //! the register, at its plain address or at one of the aliases for atomic
@@ -44,6 +44,7 @@ use crate::pads_bank0::{self, PadsBank0};
 use crate::resets::{self, Resets};
 use crate::sio::{self, Sio};
 use crate::syscfg::{self, Syscfg};
+use crate::tbman::{self, Tbman};
 use crate::watchdog::{self, Watchdog};
 use crate::{BLOCK, Shared};
 
@@ -154,6 +155,7 @@ fn model(kind: &str) -> Option<Model> {
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
+        "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
         _ => None,

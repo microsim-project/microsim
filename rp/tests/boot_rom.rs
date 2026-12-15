@@ -22,15 +22,15 @@ fn boot_rom() -> Vec<u8> {
 /// looks for the rescue flag in CHIP_RESET, takes the pads out of reset,
 /// disables the inputs of the pads that the ADC shares, and finds no
 /// magic number in the watchdog's scratch registers. It resets the QSPI
-/// pins and the timer, and asks the testbench manager whether it runs on
-/// an FPGA.
+/// pins and the timer, finds that it is not on an FPGA, and reads the
+/// flash's chip select pin, which a held BOOTSEL button pulls low.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
-fn the_boot_rom_runs_until_it_asks_for_the_platform() {
+fn the_boot_rom_runs_until_it_reads_the_chip_select_pin() {
     let mut chip = rp2040::standalone(&boot_rom()).unwrap();
-    let register = Some("PLATFORM".into());
+    let register = Some("GPIO_HI_IN".into());
     assert_eq!(
         chip.run(1_000_000),
-        Err(Fault::NoModel { peripheral: "TBMAN".into(), register, offset: 0 })
+        Err(Fault::NoModel { peripheral: "SIO".into(), register, offset: 8 })
     );
 }

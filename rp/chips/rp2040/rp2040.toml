@@ -202,10 +202,12 @@ base = 0x4006_4000
 size = 0x1000
 checked = true
 
+# Section 2.2.2 gives TBMAN_BASE, and section 2.1.2 the 4 kB.
 [peripheral.TBMAN]
 kind = "tbman"
 base = 0x4006_C000
 size = 0x1000
+checked = true
 
 [peripheral.DMA]
 kind = "dma"

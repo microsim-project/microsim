@@ -1,5 +1,7 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From TBMAN. Nothing is checked.
+# From TBMAN. PLATFORM is checked against the RP2040 datasheet, build
+# 4c5ccacb2c2f, table 370: ASIC, bit 0, resets to 1 and FPGA, bit 1, to 0. Bits
+# 31 to 2 are reserved, without a reset value. The SVD has bit 2 set.
 
 [register]
-PLATFORM = { offset = 0x00, reset = 0x0000_0005 }
+PLATFORM = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX01", checked = true }
