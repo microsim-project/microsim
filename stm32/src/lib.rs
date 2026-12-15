@@ -68,6 +68,9 @@ pub struct Description {
     /// Which pins can carry which peripheral signals. Only signals that a
     /// model uses are listed.
     pub routes: Vec<Route>,
+    /// The pads on the pins of the part's package, such as `"PA5"`. Ports
+    /// connect only these to the chip's pins.
+    pub pins: Vec<String>,
 }
 
 /// An RCC clock enable bit.
@@ -212,6 +215,7 @@ impl Description {
             ram: memory("sram")?,
             gates: gates(chip, &peripherals)?,
             routes: routes(family, chip)?,
+            pins: pins(chip, &part.package)?,
             peripherals,
         })
     }
@@ -296,6 +300,23 @@ fn gates(
         }
     }
     Ok(gates)
+}
+
+/// The pads on the pins of `chip`'s package `name`.
+fn pins(chip: &Chip, name: &str) -> Result<Vec<String>, Error> {
+    let Some(package) = chip.packages.iter().find(|package| package.name == name) else {
+        return error(format!("{} has no package {name}", chip.name));
+    };
+    let mut pins = Vec::new();
+    for (pin, pads) in &package.pins {
+        let [pad] = &pads[..] else {
+            return error(format!(
+                "pin {pin} of the {name} has several pads, which is not modelled"
+            ));
+        };
+        pins.push(pad.clone());
+    }
+    Ok(pins)
 }
 
 /// The signals `chip`'s pads can carry that a model uses.
@@ -653,6 +674,19 @@ TSSOP20 = { pins = {} }
     fn a_gate_that_stops_the_clock_when_set_is_refused() {
         let chip = sample(|text| text.replace("bit = 14 }", "bit = 14, off_when = 1 }"));
         assert!(chip.unwrap_err().message.starts_with("USART1's clock is gated other than"));
+    }
+
+    #[test]
+    fn a_part_has_the_pads_on_its_packages_pins() {
+        let chip = sample(|text| text.replace("pins = {}", r#"pins = { 1 = "PA2" }"#)).unwrap();
+        assert_eq!(chip.pins, ["PA2"]);
+    }
+
+    #[test]
+    fn a_pin_with_several_pads_is_refused() {
+        let chip = sample(|text| text.replace("pins = {}", r#"pins = { 1 = ["PA2", "PA3"] }"#));
+        let message = chip.unwrap_err().message;
+        assert_eq!(message, "pin 1 of the TSSOP20 has several pads, which is not modelled");
     }
 
     #[test]

@@ -118,7 +118,7 @@ pub type Port = Async<Regs>;
 
 /// Add a port, with a net per pin named like `PA5`.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let (regs, pins) = parts(description, &chip.routes, cx);
+    let (regs, pins) = parts(description, &chip.routes, &chip.pins, cx);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, port(regs, pins));
 }
@@ -129,7 +129,12 @@ fn port(regs: Regs, pins: Pins) -> Port {
 
 /// The registers and pins of a port as after reset, with the reset pulls
 /// on its nets.
-fn parts(description: &PeripheralDescription, routes: &[Route], cx: &mut Context) -> (Regs, Pins) {
+fn parts(
+    description: &PeripheralDescription,
+    routes: &[Route],
+    pads: &[String],
+    cx: &mut Context,
+) -> (Regs, Pins) {
     let letter = description.name.chars().last().expect("a port name ends in its letter");
     // Port A's differ on the C0, as the debug port's PA13 and PA14 are in
     // alternate-function mode with pulls.
@@ -138,8 +143,12 @@ fn parts(description: &PeripheralDescription, routes: &[Route], cx: &mut Context
     let pupdr = reset(description, "PUPDR");
     let nets: [NetId; 16] = std::array::from_fn(|pin| cx.sim.add_net(format!("P{letter}{pin}")));
     let drivers = nets.map(|net| cx.sim.add_driver(net));
+    // Pads that the package does not bond to a pin keep their nets inside.
     for (pin, &net) in nets.iter().enumerate() {
-        cx.builder.pin(format!("P{letter}{pin}"), net);
+        let name = format!("P{letter}{pin}");
+        if pads.contains(&name) {
+            cx.builder.pin(name, net);
+        }
     }
     let prefix = format!("P{letter}");
     let routes = routes
@@ -455,7 +464,7 @@ mod tests {
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
         let mut cx = Context::new(&mut sim, &mut builder, &gates);
         let gate = cx.gate(name);
-        let (regs, pins) = parts(&description, &routes(), &mut cx);
+        let (regs, pins) = parts(&description, &routes(), &STM32C031.pins, &mut cx);
         let shared = cx.shared;
         let driven = pins.drivers.into_iter().zip(pins.driven).collect();
         Bench {

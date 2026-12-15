@@ -44,10 +44,44 @@ pub fn stm32c031() -> Result<Chip, Error> {
     Ok(microsim_chipdesc::load(FAMILY, KINDS, STM32C031_FILE)?)
 }
 
-/// The STM32C031 with 32 KiB of flash and 12 KiB of RAM, as the
-/// STM32C031C6T. The x6 parts differ only in their packages, whose pins are
-/// not modelled: every port has all 16.
-pub static STM32C031: LazyLock<Description> = LazyLock::new(|| {
-    let chip = stm32c031().expect("the STM32C031's description loads");
-    Description::new(Family::C0, &chip, "STM32C031C6T").expect("the STM32C031 can be built")
-});
+/// A part of the STM32C031, such as `"STM32C031F6P"`.
+pub fn part(name: &str) -> Result<Description, Error> {
+    Description::new(Family::C0, &stm32c031()?, name)
+}
+
+/// The STM32C031 with 32 KiB of flash and 12 KiB of RAM in an LQFP48, the
+/// STM32C031C6T, whose pins carry every pad.
+pub static STM32C031: LazyLock<Description> =
+    LazyLock::new(|| part("STM32C031C6T").expect("the STM32C031C6T can be built"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DS13867 rev 4 table 12: the TSSOP20 has PB7 on pin 1 but no PB10,
+    /// and no package has PC0.
+    #[test]
+    fn a_part_has_only_the_pins_of_its_package() {
+        let tssop20 = crate::standalone(&part("STM32C031F6P").unwrap());
+        assert!(tssop20.pin("PB7").is_some());
+        assert!(tssop20.pin("PB10").is_none());
+        let lqfp48 = crate::standalone(&STM32C031);
+        assert!(lqfp48.pin("PB10").is_some());
+        assert!(lqfp48.pin("PC0").is_none());
+    }
+
+    /// DS13867 rev 4 table 2: 16 Kbytes of flash on the x4 parts, 32 on the
+    /// x6, and 12 Kbytes of SRAM on both.
+    #[test]
+    fn a_part_has_the_flash_of_its_size() {
+        let x4 = part("STM32C031K4T").unwrap();
+        assert_eq!((x4.flash, x4.ram), ((0x0800_0000, 0x4000), (0x2000_0000, 0x3000)));
+        assert_eq!(STM32C031.flash, (0x0800_0000, 0x8000));
+    }
+
+    #[test]
+    fn a_part_the_chip_does_not_have_is_refused() {
+        let error = part("STM32C031F8P").unwrap_err();
+        assert_eq!(error.message, "STM32C031 has no part STM32C031F8P");
+    }
+}
