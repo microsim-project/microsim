@@ -33,6 +33,7 @@ const CLK_PCKENR1: u32 = 0x50C7;
 const TXE: u32 = 1 << 7;
 const TC: u32 = 1 << 6;
 const RXNE: u32 = 1 << 5;
+const IDLE: u32 = 1 << 4;
 const OR: u32 = 1 << 3;
 const NF: u32 = 1 << 2;
 const FE: u32 = 1 << 1;
@@ -452,6 +453,131 @@ fn reading_dr_before_a_byte_arrives_is_undefined() {
     );
 }
 
+// ---- idle lines ----
+
+/// The cycles from a frame's start to sample 10 of its stop bit, at which
+/// the receiver decides a frame with one stop bit: (16 × 9 + 9) / 16 bits.
+const DECIDED: u64 = (16 * 9 + 9) * DIV / 16;
+
+/// RM0016 rev 14 section 22.3.1: "An Idle character is interpreted as an
+/// entire frame of '1's (the number of '1' 's includes the start bit, the
+/// number of data bits and the number of stop bits)", and section 22.7.1:
+/// IDLE "is set by hardware when an Idle Line is detected". The model
+/// decides the idle frame as it does a byte's, from the end of the last
+/// frame received. RXNE is set when data is "transferred to the UART_DR
+/// register", which an idle line has none of.
+#[test]
+fn a_frame_of_high_after_a_byte_sets_idle_but_not_rxne() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    run_to(&mut mcu, start + 1, DECIDED);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
+    assert_eq!(read(&mut mcu, DR), 0xA7);
+    // Sample 1 of the frame is the edge after its fall, and it ends after
+    // its 10 bits.
+    let idle = start + 1 + 10 * DIV + DECIDED;
+    run_to(&mut mcu, idle - 1, 0);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    run_to(&mut mcu, idle, 0);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | IDLE);
+}
+
+/// RM0016 rev 14 section 22.3.1: an idle character takes the stop bits too,
+/// so with two stop bits (section 22.7.7) it is 11 bits of high, and the
+/// receiver decides a frame at the end of its first stop bit.
+#[test]
+fn with_two_stop_bits_the_idle_frame_is_11_bits() {
+    let mut mcu = idle();
+    write(&mut mcu, BRR1, 0x02);
+    write(&mut mcu, CR3, 0b10 << 4);
+    let ren = mcu.cycles();
+    write(&mut mcu, CR2, REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    let mut bits = frame(0xA7, true);
+    bits.push(true);
+    send_bits(&mut mcu, driver, start, DIV, &bits);
+    let idle = start + 1 + 11 * DIV + 10 * DIV;
+    run_to(&mut mcu, idle - 1, 0);
+    assert_eq!(read(&mut mcu, SR) & IDLE, 0);
+    run_to(&mut mcu, idle, 0);
+    assert_eq!(read(&mut mcu, SR) & IDLE, IDLE);
+}
+
+/// RM0016 rev 14 section 22.7.1 note 1: "The IDLE bit will not be set again
+/// until the RXNE bit has been set itself": a line that has been high since
+/// the receiver was enabled is not an idle line.
+#[test]
+fn a_line_high_since_the_receiver_started_sets_no_idle() {
+    let (mut mcu, ren) = uart(REN);
+    line(&mut mcu);
+    run_to(&mut mcu, ren, 40 * DIV);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// RM0016 rev 14 section 22.3.1: the idle character is an entire frame of
+/// 1s, so a start bit before the frame is over means there was none.
+#[test]
+fn a_byte_within_a_frame_of_the_last_holds_off_idle() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    let second = start + 15 * DIV;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0x01, true));
+    send_bits(&mut mcu, driver, second, DIV, &frame(0x02, true));
+    let idle = second + 1 + 10 * DIV + DECIDED;
+    run_to(&mut mcu, idle - 1, 0);
+    assert_eq!(read(&mut mcu, SR) & IDLE, 0);
+    run_to(&mut mcu, idle, 0);
+    assert_eq!(read(&mut mcu, SR) & IDLE, IDLE);
+}
+
+/// RM0016 rev 14 section 22.3.1: a low pulse too short to be a start bit
+/// still breaks the frame of 1s, so the idle frame counts from the edge on
+/// which the receiver sees RX high again.
+#[test]
+fn a_short_low_pulse_restarts_the_idle_frame() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    let glitch = start + 1 + 13 * DIV;
+    let (low, high) = (mcu.time_of_cycle(glitch), mcu.time_of_cycle(glitch + 2));
+    mcu.schedule_drive(driver, Drive::Low, low);
+    mcu.schedule_drive(driver, Drive::High, high);
+    // The edge after the rise is the first to sample RX high.
+    let idle = glitch + 3 + DECIDED;
+    run_to(&mut mcu, idle - 1, 0);
+    assert_eq!(read(&mut mcu, SR) & IDLE, 0);
+    run_to(&mut mcu, idle, 0);
+    assert_eq!(read(&mut mcu, SR) & IDLE, IDLE);
+}
+
+/// RM0016 rev 14 section 22.7.1: IDLE "is cleared by a software sequence (a
+/// read to the UART_SR register followed by a read to the UART_DR
+/// register)", and note 1: it "will not be set again until the RXNE bit has
+/// been set itself (i.e. a new idle line occurs)".
+#[test]
+fn idle_is_cleared_by_reading_sr_then_dr_and_waits_for_the_next_byte() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    run_to(&mut mcu, start + 1 + 10 * DIV, DECIDED);
+    assert_eq!(read(&mut mcu, DR), 0xA7);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | IDLE);
+    assert_eq!(read(&mut mcu, DR), 0xA7);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    after(&mut mcu, 40 * DIV);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    let next = mcu.cycles() + 10;
+    send_bits(&mut mcu, driver, next, DIV, &frame(0x5A, true));
+    run_to(&mut mcu, next + 1 + 10 * DIV, DECIDED);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | IDLE);
+}
+
 // ---- interrupts ----
 
 /// DS6120 rev 15 table 10: UART1's receive interrupt is IRQ 18, its vector
@@ -491,6 +617,34 @@ fn the_receive_interrupt_echoes_each_byte() {
             (9, Level::High)
         ]
     );
+}
+
+/// RM0016 rev 14 section 22.7.6: ILIEN requests an interrupt "whenever
+/// IDLE=1", and section 22.6 note 1 puts the idle line on the receiver's
+/// vector, IRQ 18 (DS6120 rev 15 table 10). With RIEN clear, the byte itself requests
+/// nothing. The handler clears IDLE by reading SR, then DR.
+#[test]
+fn ilien_requests_the_receive_interrupt_on_an_idle_line() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int rx\n\
+         start: mov 0x0000, #0\n mov 0x5232, #0x02\n mov 0x5235, #0x14\n rim\n\
+         wait: wfi\n jra wait\n\
+         rx: ld a, 0x5230\n ld a, 0x5231\n inc 0x0000\n iret"
+    ));
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    let driver = line(&mut mcu);
+    let start = mcu.cycles() + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0x41, true));
+    let idle = start + 1 + 10 * DIV + DECIDED;
+    run_to(&mut mcu, idle, 0);
+    assert_eq!(mcu.mem.peek(0x0000), Some(0));
+    after(&mut mcu, 2 * DIV);
+    assert_eq!(mcu.mem.peek(0x0000), Some(1));
+    after(&mut mcu, 40 * DIV);
+    assert_eq!(mcu.mem.peek(0x0000), Some(1));
 }
 
 /// RM0016 rev 14 section 22.7.6: TIEN requests UART1's transmit interrupt,
@@ -586,7 +740,6 @@ fn what_is_not_modelled_faults() {
         (CR1, 1 << 5, "the UART1 low-power stop (UART1_CR1.UARTD)"),
         (CR1, 1 << 4, "UART1 9-bit words (UART1_CR1.M)"),
         (CR1, 1 << 2, "UART1 parity (UART1_CR1.PCEN)"),
-        (CR2, 1 << 4, "UART1 idle-line detection (UART1_CR2.ILIEN)"),
         (CR2, 1 << 1, "UART1 mute mode (UART1_CR2.RWU)"),
         (CR2, 1 << 0, "UART1 break characters (UART1_CR2.SBK)"),
         (CR3, 1 << 7, "setting a reserved bit of UART1_CR3"),

@@ -38,27 +38,37 @@
 //! stop bit with two. If RXNE is still set then, the byte is lost and OR is
 //! set, without NF or FE (note 4 of section 22.7.1).
 //!
-//! OR, NF and FE are cleared by a read of SR that sees them followed by a
-//! read of DR, and TC by a read of SR that sees it followed by a write of
-//! DR, or by writing 0 to it. A read of DR clears RXNE.
+//! An idle line is "an entire frame of '1's" (section 22.3.1): 10 bits of
+//! high with one stop bit, 11 with two. It counts from the end of the last
+//! frame received, or from RX's last rising edge if that is later, and is
+//! decided as a frame is: IDLE is set where RXNE would be for a frame that
+//! started there. It does not set RXNE, which is set when data reaches DR
+//! (section 22.7.1). IDLE "will not be set again until the RXNE bit has been
+//! set" (note 1 of section 22.7.1), so it needs a byte received since the
+//! last idle line, and the receiver enabled since that byte.
+//!
+//! OR, NF, FE and IDLE are cleared by a read of SR that sees them followed
+//! by a read of DR, and TC by a read of SR that sees it followed by a write
+//! of DR, or by writing 0 to it. A read of DR clears RXNE.
 //!
 //! A flag raised at one cycle requests its interrupt from the next cycle
 //! on. The transmitter's interrupt is TXE & TIEN or TC & TCIEN, the
-//! receiver's (RXNE or OR) & RIEN.
+//! receiver's (RXNE or OR) & RIEN or IDLE & ILIEN.
 // TODO: measure on hardware: whether the bit time after TEN comes before
 // the idle frame, or is the start of it; the phase of the transmitter's
 // bit clock against a write of DR; whether RXNE rises at sample 10 or at
 // the end of a single stop bit; the receiver's sample phase against the
 // falling edge, and whether it needs three high samples before it, as
-// figure 117 shows.
+// figure 117 shows; when IDLE is set, and from where the idle frame
+// counts; whether an idle frame sets RXNE, as "the same procedure as a data
+// received character" (section 22.3.3) might mean.
 //!
 //! The registers work only while the gate in CLK_PCKENR1 is open, and the
 //! gate stays open while the transmitter or the receiver is enabled: see
 //! [`crate::gate`].
 //!
 //! Not modelled, and a fault when selected: 9-bit words, parity, the
-//! UARTD low-power stop, idle-line detection (ILIEN, and IDLE always reads
-//! 0), mute mode, break characters, LIN, smartcard, IrDA, half-duplex and
+//! UARTD low-power stop, mute mode, break characters, LIN, smartcard, IrDA, half-duplex and
 //! synchronous modes, 1.5 stop bits, BRR1 = 0, which stops the UART's
 //! clock, changing the baud rate or the stop bits while
 //! the UART is enabled, disabling the transmitter while it sends, and
@@ -106,6 +116,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 const TXE: u8 = 1 << 7;
 const TC: u8 = 1 << 6;
 const RXNE: u8 = 1 << 5;
+const IDLE: u8 = 1 << 4;
 const OR: u8 = 1 << 3;
 const NF: u8 = 1 << 2;
 const FE: u8 = 1 << 1;
@@ -123,10 +134,10 @@ const CR1_UNMODELLED: &[(u8, &str)] = &[
 const TIEN: u8 = 1 << 7;
 const TCIEN: u8 = 1 << 6;
 const RIEN: u8 = 1 << 5;
+const ILIEN: u8 = 1 << 4;
 const TEN: u8 = 1 << 3;
 const REN: u8 = 1 << 2;
 const CR2_UNMODELLED: &[(u8, &str)] = &[
-    (1 << 4, "UART1 idle-line detection (UART1_CR2.ILIEN)"),
     (1 << 1, "UART1 mute mode (UART1_CR2.RWU)"),
     (1 << 0, "UART1 break characters (UART1_CR2.SBK)"),
 ];
@@ -170,6 +181,7 @@ enum Flag {
     Tc,
     Rxne,
     Or,
+    Idle,
 }
 
 /// UART1's registers and flags.
@@ -201,6 +213,13 @@ pub struct Regs {
     or: bool,
     nf: bool,
     fe: bool,
+    idle: bool,
+    /// A byte reached DR since the last idle line, so that the next one
+    /// sets IDLE.
+    idle_armed: bool,
+    /// The cycle at which the last frame received ended, after its stop
+    /// bits.
+    frame_end: u64,
     /// The flags the last read of SR saw, which a read or write of DR then
     /// clears.
     seen: u8,
@@ -218,7 +237,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 4],
+    raised_at: [u64; 5],
 }
 
 pub type Uart1 = Async<Regs>;
@@ -250,6 +269,9 @@ pub fn new(base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: NetId) -> Ua
         or: false,
         nf: false,
         fe: false,
+        idle: false,
+        idle_armed: false,
+        frame_end: 0,
         seen: 0,
         tdr: None,
         rdr: None,
@@ -257,7 +279,7 @@ pub fn new(base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: NetId) -> Ua
         idle_frame: false,
         rx_epoch: 0,
         search_from: 0,
-        raised_at: [0; 4],
+        raised_at: [0; 5],
     };
     Async::new(regs, behaviour)
 }
@@ -301,13 +323,22 @@ async fn transmit(cx: &Cx<Regs>) {
 async fn receive(cx: &Cx<Regs>) {
     let rx = cx.regs(|regs| regs.rx);
     loop {
-        // Find a falling edge since the receiver started looking.
+        // Find a falling edge since the receiver started looking, and set
+        // IDLE if the line stays high for a frame first.
         let first = loop {
-            let found = cx.nets(|nets, clock| cx.regs(|regs| regs.start_edge(nets, clock)));
+            let (found, idle_at) = cx.nets(|nets, clock| {
+                cx.regs(|regs| (regs.start_edge(nets, clock), regs.idle_at(nets, clock)))
+            });
             if let Some(first) = found {
                 break first;
             }
-            cx.changed(rx).await;
+            match idle_at {
+                Some(at) if at <= cx.now() => cx.regs(|regs| regs.idle_line(at)),
+                Some(at) => {
+                    microsim_core::sim::first([cx.changed(rx), cx.until(at)]).await;
+                }
+                None => cx.changed(rx).await,
+            }
         };
         let (epoch, div) = cx.regs(|regs| (regs.rx_epoch, regs.bit_cycles()));
         let sample = |bit: u64, k: u64| first + (16 * bit + k - 1) * div / 16;
@@ -370,6 +401,7 @@ async fn receive(cx: &Cx<Regs>) {
         let now = cx.now();
         cx.regs(|regs| {
             regs.search_from = decided;
+            regs.frame_end = first + (9 + regs.stop_bits()) * div;
             regs.receive(byte, noise, !stop, now);
         });
     }
@@ -406,6 +438,14 @@ impl Regs {
         u64::from(self.div)
     }
 
+    /// The cycles from a frame's start to the edge at which the receiver
+    /// decides it: sample 10 of the stop bit with one stop bit, and the end
+    /// of the first stop bit with two.
+    fn decided_after(&self) -> u64 {
+        let div = self.bit_cycles();
+        if self.stop_bits() == 2 { 10 * div } else { (16 * 9 + 9) * div / 16 }
+    }
+
     // ---- what the transmitter and receiver do ----
 
     /// Move the byte in the TDR to the shift register, which sets TXE.
@@ -438,6 +478,28 @@ impl Regs {
         (level == Level::Low && previous == Level::High && edge >= self.search_from).then_some(edge)
     }
 
+    /// The cycle at which IDLE is set if RX stays high, if a byte reached
+    /// DR since the last idle line and RX is high now.
+    fn idle_at(&self, nets: &Nets, clock: &Clock) -> Option<u64> {
+        if !self.idle_armed || !self.receiver_on() {
+            return None;
+        }
+        let &(changed, level) = nets.history(self.rx).last()?;
+        if level != Level::High {
+            return None;
+        }
+        // The first edge that samples RX high.
+        let high_from = clock.edge_at_or_after(changed + Time::from_ps(1));
+        Some(self.frame_end.max(high_from) + self.decided_after())
+    }
+
+    /// RX stayed high for a frame: an idle line.
+    fn idle_line(&mut self, cycle: u64) {
+        self.idle = true;
+        self.idle_armed = false;
+        self.raise(Flag::Idle, cycle);
+    }
+
     fn receive(&mut self, byte: u8, noise: bool, frame_error: bool, cycle: u64) {
         if self.rxne {
             self.or = true;
@@ -446,6 +508,7 @@ impl Regs {
         }
         self.rdr = Some(byte);
         self.rxne = true;
+        self.idle_armed = true;
         self.raise(Flag::Rxne, cycle);
         self.nf |= noise;
         self.fe |= frame_error;
@@ -458,6 +521,7 @@ impl Regs {
         bit(self.txe, TXE)
             | bit(self.tc, TC)
             | bit(self.rxne, RXNE)
+            | bit(self.idle, IDLE)
             | bit(self.or, OR)
             | bit(self.nf, NF)
             | bit(self.fe, FE)
@@ -484,6 +548,7 @@ impl Regs {
         self.or &= seen & OR == 0;
         self.nf &= seen & NF == 0;
         self.fe &= seen & FE == 0;
+        self.idle &= seen & IDLE == 0;
         Ok(value)
     }
 
@@ -550,6 +615,7 @@ impl Regs {
         }
         if was_receiving && !receiving {
             self.rx_epoch += 1;
+            self.idle_armed = false;
         }
         if receiving && !was_receiving {
             // "Receiver is enabled and begins searching for a start bit".
@@ -638,7 +704,7 @@ impl Registers for Regs {
         let value = match addr - self.base {
             SR => {
                 let sr = self.sr();
-                self.seen = sr & (TC | OR | NF | FE);
+                self.seen = sr & (TC | IDLE | OR | NF | FE);
                 sr
             }
             DR => self.read_dr()?,
@@ -669,7 +735,9 @@ impl Registers for Regs {
         };
         let [tx, rx] = self.irqs;
         let transmitter = on(self.txe, TIEN, Flag::Txe) || on(self.tc, TCIEN, Flag::Tc);
-        let receiver = on(self.rxne, RIEN, Flag::Rxne) || on(self.or, RIEN, Flag::Or);
+        let receiver = on(self.rxne, RIEN, Flag::Rxne)
+            || on(self.or, RIEN, Flag::Or)
+            || on(self.idle, ILIEN, Flag::Idle);
         u32::from(transmitter) << tx | u32::from(receiver) << rx
     }
 }
