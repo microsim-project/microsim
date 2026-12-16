@@ -1,6 +1,7 @@
 //! Tests cite the KiCad 5.0 Eeschema reference manual, revision 5.0.2, by section. Its samples
 //! are of the XML form of the netlist, and are written here in the S-expression form that KiCad
-//! exports for its board editor.
+//! exports for its board editor. Version E, which no manual describes, is tested against the
+//! form in which Eeschema 10.0.8 exports it.
 
 use super::{Component, Error, LibPart, LibPin, Net, Node, Symbol, read_kicad};
 
@@ -186,14 +187,178 @@ fn quoted_names_may_have_spaces() {
     assert_eq!(netlist.nets[0].name, "/A register/A_0");
 }
 
-/// Only version D is read, as the manual describes it.
+/// Versions D and E are read, and no other.
 ///
 /// Section 15.5.1: "The file content has the delimiter <export>", `<export version ="D">`.
+/// Version E is what Eeschema 10.0.8 exports, which no manual describes.
 #[test]
-fn only_version_d_is_read() {
-    assert_eq!(message(read_kicad("(export (version E))")), "line 1: netlist version E is not D");
+fn only_versions_d_and_e_are_read() {
+    assert!(read_kicad("(export (version D))").is_ok());
+    assert!(read_kicad("(export (version \"E\"))").is_ok());
+    let message_f = message(read_kicad("(export (version F))"));
+    assert_eq!(message_f, "line 1: netlist version F is neither D nor E");
+    let message_c = message(read_kicad("(export (version C))"));
+    assert_eq!(message_c, "line 1: netlist version C is neither D nor E");
     assert_eq!(message(read_kicad("(export)")), "line 1: the netlist has no version");
     assert_eq!(message(read_kicad("(kicad_sch)")), "line 1: a KiCad netlist starts with (export");
+}
+
+/// A netlist in version E, laid out as Eeschema 10.0.8 exports it: every value quoted, each
+/// element on a line of its own, and the elements that version D does not have.
+const VERSION_E: &str = r#"(export
+	(version "E")
+	(design
+		(source "netlist_test.kicad_sch")
+		(tool "Eeschema 10.0.8"))
+	(components
+		(comp
+			(ref "U1")
+			(value "74LS04")
+			(footprint "Package_DIP:DIP-14_W7.62mm")
+			(fields
+				(field
+					(name "Footprint") "Package_DIP:DIP-14_W7.62mm")
+				(field
+					(name "Datasheet")
+				)
+			)
+			(libsource
+				(lib "74xx")
+				(part "74LS04")
+				(description "Hex Inverter")
+			)
+			(property
+				(name "Sheetname")
+				(value "Root")
+			)
+			(property
+				(name "Sheetfile")
+				(value "netlist_test.kicad_sch")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "00000000-0000-0000-0000-00004c6e20a6")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R1")
+			(value "10K")
+			(libsource
+				(lib "Device")
+				(part "R")
+				(description "")
+			)
+		)
+	)
+	(libparts
+		(libpart
+			(lib "74xx")
+			(part "74LS04")
+			(fields
+				(field
+					(name "Reference") "U")
+				(field
+					(name "Value") "74LS04")
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "~")
+					(type "input")
+				)
+				(pin
+					(num "2")
+					(name "~")
+					(type "output")
+				)
+			)
+		)
+	)
+	(nets
+		(net
+			(code "1")
+			(name "/CLOCK_IN")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "1")
+				(pinfunction "1")
+				(pintype "input")
+			)
+			(node
+				(ref "R1")
+				(pin "2")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "2")
+			(name "~{CLOCK}")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "2")
+				(pinfunction "2")
+				(pintype "output")
+			)
+		)
+	)
+)
+"#;
+
+/// The same netlist as [`VERSION_E`], in version D as the manual gives it.
+const VERSION_D: &str = r#"(export (version D)
+  (components
+    (comp (ref U1)
+      (value 74LS04)
+      (footprint Package_DIP:DIP-14_W7.62mm)
+      (libsource (lib 74xx) (part 74LS04))
+      (sheetpath (names /) (tstamps /))
+      (tstamp 4C6E20A6))
+    (comp (ref R1)
+      (value 10K)
+      (libsource (lib Device) (part R))))
+  (libparts
+    (libpart (lib 74xx) (part 74LS04)
+      (pins
+        (pin (num 1) (name ~) (type input))
+        (pin (num 2) (name ~) (type output)))))
+  (nets
+    (net (code 1) (name /CLOCK_IN)
+      (node (ref U1) (pin 1))
+      (node (ref R1) (pin 2)))
+    (net (code 2) (name ~{CLOCK})
+      (node (ref U1) (pin 2)))))
+"#;
+
+/// A netlist in version E reads as the same netlist in version D. What version E adds, the
+/// fields, properties and units of a component and the function and type of a node's pin, is
+/// skipped.
+///
+/// Section 15.5 gives version D's components, library parts and nets. Version E has the same
+/// elements in the netlists Eeschema 10.0.8 exports.
+#[test]
+fn version_e_reads_as_version_d() {
+    let e = read_kicad(VERSION_E).expect("version E reads");
+    let d = read_kicad(VERSION_D).expect("version D reads");
+    assert_eq!(e, d);
+    assert_eq!(e.components[0].footprint.as_deref(), Some("Package_DIP:DIP-14_W7.62mm"));
+    assert_eq!(e.nets[1].name, "~{CLOCK}");
+    assert_eq!(e.nets[0].nodes, [node("U1", "1"), node("R1", "2")]);
 }
 
 /// What the reader cannot be sure of is an error that names its line.

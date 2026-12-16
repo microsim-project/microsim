@@ -21,9 +21,18 @@
 //! section". Elements the reader does not use, such as time stamps, are
 //! skipped.
 //!
+//! The manual describes version D. KiCad 10 exports version E, which no
+//! manual describes: the schematic editor's manual for KiCad 10.0 still gives
+//! D. The reader takes E as the same tree as D, on the witness of a netlist
+//! that Eeschema 10.0.8 exported. Its components, library parts and nets have
+//! the elements that D's have and are read the same. What E adds is skipped:
+//! the `fields` and `property` of a component, the `units` of a symbol, and
+//! the `pinfunction` and `pintype` of a node. Every value is quoted in E,
+//! which the S-expressions take either way.
+//!
 //! What the reader cannot be sure of is an error, never a guess:
 //!
-//! - A netlist of a version other than D, the one the manual describes.
+//! - A netlist of a version other than D or E.
 //! - A quoted string with a backslash. The manual does not say how strings
 //!   are escaped, and the netlists this was written against have none.
 //! - A component without a reference or value, or two with one reference.
@@ -161,8 +170,10 @@ pub fn read_kicad(text: &str) -> Result<Netlist, Error> {
         return error(root.line(), "a KiCad netlist starts with (export");
     };
     match root.only("version")?.map(|version| version.value()).transpose()? {
-        Some("D") => {}
-        Some(version) => return error(root.line(), format!("netlist version {version} is not D")),
+        Some("D" | "E") => {}
+        Some(version) => {
+            return error(root.line(), format!("netlist version {version} is neither D nor E"));
+        }
         None => return error(root.line(), "the netlist has no version"),
     }
 
