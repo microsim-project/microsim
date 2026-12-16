@@ -66,7 +66,18 @@ pub struct Device {
     pub(crate) ports: Vec<PlannedPort>,
     pub(crate) models: Vec<Planned>,
     /// The pin that carries the chip's RESET signal, if a pin does.
-    pub(crate) reset_pin: Option<Pin>,
+    pub(crate) reset_pin: Option<ResetPin>,
+    /// The clock sources its CKSEL fuses select from.
+    pub(crate) clocks: fuses::Clocks,
+}
+
+/// The pin that carries a chip's RESET signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetPin {
+    /// A port pin, which the port has when RSTDISBL is programmed.
+    Port(Pin),
+    /// A pin of its own, named `RESET`.
+    Dedicated,
 }
 
 /// A pin, by its port and bit.
@@ -96,12 +107,34 @@ pub(crate) struct Planned {
 
 #[derive(Debug)]
 pub(crate) enum Model {
-    Timer0 { layout: Layout, vectors: timer0::Vectors },
-    Usart { layout: Layout, vectors: usart::Vectors, txd: Pin, rxd: Pin },
-    System { layout: Layout },
-    Gpior { layout: Layout },
-    Exint { layout: Layout, vectors: exint::Vectors, int: [Pin; 2], pcint: Vec<(u32, Pin)> },
-    Eeprom { layout: Layout, vector: u32, size: usize },
+    Timer0 {
+        layout: Layout,
+        vectors: timer0::Vectors,
+    },
+    Usart {
+        layout: Layout,
+        vectors: usart::Vectors,
+        txd: Pin,
+        rxd: Pin,
+    },
+    System {
+        layout: Layout,
+    },
+    Gpior {
+        layout: Layout,
+    },
+    Exint {
+        layout: Layout,
+        vectors: exint::Vectors,
+        int: [Option<Pin>; exint::INTS],
+        pcint: Vec<(u32, Pin)>,
+    },
+    Eeprom {
+        layout: Layout,
+        vector: u32,
+        size: usize,
+        eear_bits: u16,
+    },
 }
 
 /// Why a chip cannot be built from a description.
@@ -207,22 +240,39 @@ fn plan_port(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
     Ok(())
 }
 
-/// INT0 and INT1, and the pin change interrupts in three groups of eight,
-/// as on the ATmega48 to 328 family.
+/// The external interrupts INT0 to INT7 and the pin change interrupts in up
+/// to three groups of eight, those the description has vectors for.
 fn plan_exint(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &exint::REGISTERS)?;
-    let [int0, int1, pcint0, pcint1, pcint2] =
-        exint::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
-    let vectors = exint::Vectors { int: [int0?, int1?], pcint: [pcint0?, pcint1?, pcint2?] };
-    let int = planner.signals(peripheral, "INT")?;
-    let int = match int[..] {
-        [(0, int0), (1, int1)] => [int0, int1],
-        _ => return unsupported(format!("{name}'s INT signals are not INT0 and INT1")),
-    };
+    let has = |vector: &str| peripheral.interrupts.iter().any(|interrupt| interrupt.name == vector);
+    let mut vectors = exint::Vectors { int: [None; exint::INTS], pcint: [None; exint::GROUPS] };
+    for (n, vector) in vectors.int.iter_mut().enumerate() {
+        if has(&format!("INT{n}")) {
+            *vector = Some(planner.vector(peripheral, &format!("INT{n}"))?);
+        }
+    }
+    for (group, vector) in vectors.pcint.iter_mut().enumerate() {
+        if has(&format!("PCINT{group}")) {
+            *vector = Some(planner.vector(peripheral, &format!("PCINT{group}"))?);
+        }
+    }
+    let (layout, addresses) = planner.layout(peripheral, name, &exint::registers(&vectors))?;
+    let mut int = [None; exint::INTS];
+    for (n, pin) in planner.signals(peripheral, "INT")? {
+        if vectors.int.get(n as usize).copied().flatten().is_none() {
+            return unsupported(format!("{name} has a pin for INT{n}, but no vector"));
+        }
+        int[n as usize] = Some(pin);
+    }
+    if let Some(n) = (0..exint::INTS).find(|&n| vectors.int[n].is_some() && int[n].is_none()) {
+        return unsupported(format!("{name} has a vector for INT{n}, but no pin"));
+    }
     let pcint = planner.signals(peripheral, "PCINT")?;
-    if let Some(&(index, _)) = pcint.iter().find(|&&(index, _)| index >= 24) {
-        return unsupported(format!("{name} has PCINT{index}, past the three groups of eight"));
+    for &(index, _) in &pcint {
+        let group = index as usize / 8;
+        if vectors.pcint.get(group).copied().flatten().is_none() {
+            return unsupported(format!("{name} has PCINT{index}, but no vector PCINT{group}"));
+        }
     }
     planner.add(name, addresses, Model::Exint { layout, vectors, int, pcint });
     Ok(())
@@ -237,7 +287,13 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resu
     }
     let (layout, addresses) = planner.layout(peripheral, name, &Eeprom::REGISTERS)?;
     let vector = planner.vector(peripheral, "EE_READY")?;
-    planner.add(name, addresses, Model::Eeprom { layout, vector, size: size as usize });
+    // The bits of EEAR that reset undefined are those that can be written.
+    let eear_bits = !planner.register(peripheral, "EEAR")?.reset.defined as u16;
+    if eear_bits & (size as u16 - 1) != size as u16 - 1 {
+        return unsupported(format!("EEAR has the bits {eear_bits:#x}, too few for {size} bytes"));
+    }
+    let model = Model::Eeprom { layout, vector, size: size as usize, eear_bits };
+    planner.add(name, addresses, model);
     Ok(())
 }
 
@@ -277,6 +333,11 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
             sp.reset, planner.ram_end
         ));
     }
+    // Atmel-7766J section 6.7: the chips with the clock switch, CLKSEL0,
+    // have the clock sources of table 6-1.
+    if peripheral.registers.iter().any(|register| register.name == "CLKSEL0") {
+        planner.clocks = fuses::ATMEGA32U4_CLOCKS;
+    }
     let (layout, addresses) = planner.layout(peripheral, "SYSTEM", &System::REGISTERS)?;
     planner.add("SYSTEM", addresses, Model::System { layout });
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
@@ -303,14 +364,26 @@ fn check_reset(
 }
 
 /// The fuse bytes as `part` is shipped, which have to be checked bytes at the
-/// addresses from 0, with the fuses the models need.
+/// addresses from 0, with the fuses the models need and no others than they
+/// know.
 fn fuses(chip: &Chip, part: &chipdesc::Part) -> Result<Vec<FuseByte>, Error> {
     let bytes = fuse_bytes("fuse", &chip.fuses_of(part))?;
-    for (name, width) in fuses::NEEDED {
-        let field = bytes.iter().flat_map(|byte| &byte.fields).find(|field| field.name == name);
-        if field.is_none_or(|field| field.width != width) {
-            let bits = if width == 1 { "1 bit".to_owned() } else { format!("{width} bits") };
-            return unsupported(format!("{} has no fuse {name} of {bits}", chip.name));
+    let of_bits = |width| if width == 1 { "1 bit".to_owned() } else { format!("{width} bits") };
+    for field in bytes.iter().flat_map(|byte| &byte.fields) {
+        let known = fuses::KNOWN.iter().find(|(name, ..)| *name == field.name);
+        if known.is_none_or(|&(_, width, _)| width != field.width) {
+            return unsupported(format!(
+                "{} has a fuse {} of {}, which no model knows",
+                chip.name,
+                field.name,
+                of_bits(field.width)
+            ));
+        }
+    }
+    for (name, width, effect) in fuses::KNOWN {
+        let has = bytes.iter().flat_map(|byte| &byte.fields).any(|field| field.name == name);
+        if effect == fuses::Effect::Needed && !has {
+            return unsupported(format!("{} has no fuse {name} of {}", chip.name, of_bits(width)));
         }
     }
     Ok(bytes)
@@ -344,7 +417,7 @@ fn fuse_bytes(what: &str, described: &[chipdesc::Fuse]) -> Result<Vec<FuseByte>,
 
 /// The boot loader section's sizes, one for each value of the BOOTSZ fuses, each in the flash.
 fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
-    let (_, bootsz) = fuses::NEEDED.into_iter().find(|(fuse, _)| *fuse == "BOOTSZ").unwrap();
+    let (_, bootsz, _) = fuses::KNOWN.into_iter().find(|(fuse, ..)| *fuse == "BOOTSZ").unwrap();
     let sizes = &core.boot_words;
     if sizes.len() != 1 << bootsz {
         return unsupported(format!(
@@ -383,6 +456,7 @@ struct Planner<'a> {
     locks: Vec<FuseByte>,
     signature: Vec<u8>,
     boot_words: Vec<u32>,
+    clocks: fuses::Clocks,
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
 }
@@ -432,6 +506,7 @@ impl<'a> Planner<'a> {
             locks: Vec::new(),
             signature: core.signature.clone(),
             boot_words: Vec::new(),
+            clocks: fuses::ATMEGA328P_CLOCKS,
             ports: Vec::new(),
             models: Vec::new(),
         };
@@ -533,6 +608,14 @@ impl<'a> Planner<'a> {
     ) -> Result<(Layout, Vec<u16>), Error> {
         let mut pairs = Vec::new();
         for &ModelledRegister { name, bytes, reset } in registers {
+            let name = match (&peripheral.n, name.contains("{n}")) {
+                (Some(n), true) => name.replace("{n}", n),
+                (None, true) => {
+                    return unsupported(format!("{} has no number for {name}", peripheral.name));
+                }
+                (_, false) => name.to_owned(),
+            };
+            let name = &name[..];
             let register = self.register(peripheral, name)?;
             if register.size as usize != bytes.len() * 8 {
                 return unsupported(format!(
@@ -582,6 +665,13 @@ impl<'a> Planner<'a> {
             return unsupported(format!("{} is not checked", peripheral.name));
         }
         match peripheral.interrupts.iter().find(|interrupt| interrupt.name == name) {
+            // The core takes the interrupt requests as one bit a vector.
+            Some(interrupt) if interrupt.number >= u32::BITS => unsupported(format!(
+                "{}'s {name} is vector {}, past the core's {}",
+                peripheral.name,
+                interrupt.number,
+                u32::BITS
+            )),
             Some(interrupt) => Ok(interrupt.number),
             None => unsupported(format!("{} has no interrupt {name}", peripheral.name)),
         }
@@ -676,6 +766,17 @@ impl<'a> Planner<'a> {
             return unsupported("there are no system registers: SMCR, MCUCR and CLKPR");
         }
         let reset_pin = self.reset_pin()?;
+        let rstdisbl =
+            self.fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == "RSTDISBL");
+        match reset_pin {
+            Some(ResetPin::Port(_)) if !rstdisbl => {
+                return unsupported("RESET is on a port pin, but there is no fuse RSTDISBL");
+            }
+            Some(ResetPin::Dedicated) if rstdisbl => {
+                return unsupported("there is a fuse RSTDISBL, but RESET is a pin of its own");
+            }
+            _ => {}
+        }
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
@@ -690,12 +791,13 @@ impl<'a> Planner<'a> {
             ports: self.ports,
             models: self.models,
             reset_pin,
+            clocks: self.clocks,
         })
     }
 
-    /// The port pin that carries the chip's own RESET signal, if a pin of
-    /// the part's package does.
-    fn reset_pin(&self) -> Result<Option<Pin>, Error> {
+    /// The pin that carries the chip's own RESET signal, if a pin of the
+    /// part's package does: a port pin, or a pad of no port.
+    fn reset_pin(&self) -> Result<Option<ResetPin>, Error> {
         let carries = |pad: &&chipdesc::Pad| {
             pad.functions.iter().any(|f| f.peripheral.is_none() && f.signal == "RESET")
         };
@@ -709,13 +811,15 @@ impl<'a> Planner<'a> {
         if !pad.checked {
             return unsupported(format!("pad {} is not checked", pad.name));
         }
-        let pin = pad.port.as_ref().and_then(|port| {
-            let letter = self.ports.iter().find(|p| p.name == port.peripheral)?.letter;
-            Some(Pin { port: letter, bit: u8::try_from(port.bit).ok()? })
+        let Some(port) = &pad.port else {
+            return Ok(Some(ResetPin::Dedicated));
+        };
+        let pin = self.ports.iter().find(|p| p.name == port.peripheral).and_then(|planned| {
+            Some(Pin { port: planned.letter, bit: u8::try_from(port.bit).ok()? })
         });
         match pin {
-            Some(pin) => Ok(Some(pin)),
-            None => unsupported(format!("RESET is on {}, not a port pin", pad.name)),
+            Some(pin) => Ok(Some(ResetPin::Port(pin))),
+            None => unsupported(format!("RESET is on {}, not a pin of a port", pad.name)),
         }
     }
 }

@@ -157,7 +157,7 @@ fn a_crystal_the_fuses_do_not_select_is_not_used() {
 #[test]
 fn programmed_fuses_that_are_not_modelled_are_refused() {
     for (name, what) in [
-        ("CKOUT", "the clock output on PB0"),
+        ("CKOUT", "the clock output on CLKO"),
         ("DWEN", "debugWIRE"),
         ("WDTON", "the watchdog always on"),
     ] {
@@ -232,10 +232,10 @@ fn setting_the_wrong_number_of_fuse_bytes_panics() {
 /// checked.
 #[test]
 fn a_device_needs_the_fuses_the_models_read() {
-    let without = atmega48::ATMEGA328P.replace(r#"CKOUT = 6, "#, "");
+    let without = atmega48::ATMEGA328P.replace(r#"CKDIV8 = 7, "#, "");
     let chip = atmega48::chip(&without).unwrap();
     let error = crate::device::Device::new(&chip, PART).unwrap_err();
-    assert_eq!(error.to_string(), "cannot build the chip: ATmega328P has no fuse CKOUT of 1 bit");
+    assert_eq!(error.to_string(), "cannot build the chip: ATmega328P has no fuse CKDIV8 of 1 bit");
 
     let unchecked = atmega48::ATMEGA328P.replacen(
         "fields = { BODLEVEL = \"2:0\" }\nchecked = true",
@@ -245,6 +245,19 @@ fn a_device_needs_the_fuses_the_models_read() {
     let chip = atmega48::chip(&unchecked).unwrap();
     let error = crate::device::Device::new(&chip, PART).unwrap_err();
     assert_eq!(error.to_string(), "cannot build the chip: fuse EXTENDED is not checked");
+}
+
+/// A chip with a fuse that no model knows is not built: its effect would be
+/// lost.
+#[test]
+fn a_device_has_no_fuses_the_models_do_not_know() {
+    let renamed = atmega48::ATMEGA328P.replace(r#"CKOUT = 6, "#, r#"CKOUT2 = 6, "#);
+    let chip = atmega48::chip(&renamed).unwrap();
+    let error = crate::device::Device::new(&chip, PART).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot build the chip: ATmega328P has a fuse CKOUT2 of 1 bit, which no model knows"
+    );
 }
 
 /// The start-up time after an external reset that the fuses of `config`

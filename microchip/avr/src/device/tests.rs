@@ -49,12 +49,15 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::System { layout } | Model::Gpior { layout } => {
                 assert_eq!(layout, &Layout::default());
             }
-            Model::Eeprom { layout, vector, size } => {
+            Model::Eeprom { layout, vector, size, eear_bits } => {
                 assert_eq!((layout, *vector, *size), (&Layout::default(), 22, 1024));
+                assert_eq!(*eear_bits, 0x03FF);
             }
             Model::Exint { layout, vectors, int, pcint } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &exint::Vectors::default()));
-                assert_eq!(*int, [Pin { port: 'D', bit: 2 }, Pin { port: 'D', bit: 3 }]);
+                let (int0, int1) = (Pin { port: 'D', bit: 2 }, Pin { port: 'D', bit: 3 });
+                assert_eq!(int[..2], [Some(int0), Some(int1)]);
+                assert!(int[2..].iter().all(Option::is_none));
                 // PCINT0 to PCINT23, except PCINT15: port C has no PC7.
                 let indices: Vec<u32> = pcint.iter().map(|&(index, _)| index).collect();
                 assert_eq!(indices, (0..24).filter(|&index| index != 15).collect::<Vec<_>>());
@@ -257,15 +260,21 @@ fn a_signal_needs_a_port_pin() {
 }
 
 #[test]
-fn the_external_interrupts_need_int0_and_int1() {
+fn an_external_interrupt_with_a_vector_needs_a_pin() {
     let text = altered("PD3 = { functions = [\"EXINT.INT1\", ", "PD3 = { functions = [");
-    assert_eq!(unsupported(&text, PART), "EXINT's INT signals are not INT0 and INT1");
+    assert_eq!(unsupported(&text, PART), "EXINT has a vector for INT1, but no pin");
 }
 
 #[test]
-fn pin_change_interrupts_come_in_three_groups_of_eight() {
+fn an_external_interrupt_with_a_pin_needs_a_vector() {
+    let text = altered("\"EXINT.INT1\"", "\"EXINT.INT2\"");
+    assert_eq!(unsupported(&text, PART), "EXINT has a pin for INT2, but no vector");
+}
+
+#[test]
+fn a_pin_change_interrupt_needs_the_vector_of_its_group() {
     let text = altered("\"EXINT.PCINT14\"", "\"EXINT.PCINT24\"");
-    assert_eq!(unsupported(&text, PART), "EXINT has PCINT24, past the three groups of eight");
+    assert_eq!(unsupported(&text, PART), "EXINT has PCINT24, but no vector PCINT3");
 }
 
 #[test]
@@ -489,4 +498,33 @@ fn a_part_is_shipped_with_its_own_fuses_and_lock_bits() {
     let other = Device::new(&chip, PART).unwrap();
     assert_eq!(shipped(&other), [0x62, 0xD9, 0xFF]);
     assert_eq!(other.locks[0].shipped, 0xFF);
+}
+
+/// The ATmega32U4's chip file with one piece of text replaced, and why it
+/// is not built.
+fn atmega32u4_unsupported(from: &str, to: &str) -> String {
+    use crate::atmega16u4::{self, ATMEGA32U4};
+    assert_eq!(ATMEGA32U4.matches(from).count(), 1, "{from}");
+    let chip = atmega16u4::chip(&ATMEGA32U4.replace(from, to)).unwrap();
+    match Device::new(&chip, crate::atmega32u4::PART) {
+        Err(Error::Unsupported(why)) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The core takes interrupt requests as one bit a vector, of 32.
+#[test]
+fn a_modelled_interrupt_has_a_vector_below_32() {
+    let why = atmega32u4_unsupported("RX = 26, UDRE = 27, TX = 28", "RX = 34, UDRE = 27, TX = 28");
+    assert_eq!(why, "USART1's RX is vector 33, past the core's 32");
+}
+
+/// RSTDISBL gives a port the pin that carries RESET. It means nothing
+/// where RESET is a pin of its own.
+#[test]
+fn rstdisbl_goes_with_a_reset_on_a_port_pin() {
+    let text = altered("RSTDISBL = 7, ", "");
+    assert_eq!(unsupported(&text, PART), "RESET is on a port pin, but there is no fuse RSTDISBL");
+    let why = atmega32u4_unsupported("HWBE = 3, ", "RSTDISBL = 7, HWBE = 3, ");
+    assert_eq!(why, "there is a fuse RSTDISBL, but RESET is a pin of its own");
 }

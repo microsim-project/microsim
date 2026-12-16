@@ -5,10 +5,11 @@
 //! the board gives: a crystal on XTAL1 and XTAL2, or a clock on XTAL1, and
 //! with SUT how long the chip stays in reset after power-on and after an
 //! external reset. They also choose where the chip starts, BOOTRST and
-//! BOOTSZ, and whether PC6 is the RESET pin, RSTDISBL. A fuse whose effect
-//! is not modelled is refused unless it is unprogrammed. Fuses that matter
-//! only to a programmer, or to a supply that is not modelled, are taken as
-//! they are: SPIEN, EESAVE and BODLEVEL.
+//! BOOTSZ, and on a chip whose RESET is a port pin, whether it is the RESET
+//! pin, RSTDISBL. A fuse whose effect is not modelled is refused unless it
+//! is unprogrammed. Fuses that matter only to a programmer, or to a supply
+//! that is not modelled, are taken as they are: SPIEN, EESAVE and BODLEVEL.
+//! A chip with a fuse that is none of these is not built.
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
@@ -49,17 +50,38 @@ impl FuseField {
     }
 }
 
-/// The fuses the models need, and their widths in bits.
-pub(crate) const NEEDED: [(&str, u8); 9] = [
-    ("CKSEL", 4),
-    ("SUT", 2),
-    ("CKDIV8", 1),
-    ("CKOUT", 1),
-    ("DWEN", 1),
-    ("WDTON", 1),
-    ("BOOTRST", 1),
-    ("BOOTSZ", 2),
-    ("RSTDISBL", 1),
+/// What the models make of a fuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// Modelled, and every chip has to have it.
+    Needed,
+    /// Modelled where a chip has it.
+    Optional,
+    /// Not modelled: the fuse is refused when programmed. The text says
+    /// what it does.
+    Unmodelled(&'static str),
+    /// Nothing the models do: the fuse concerns a programmer, or a supply,
+    /// which is not modelled.
+    Inert,
+}
+
+/// The fuses the models know, with their widths in bits.
+pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
+    ("CKSEL", 4, Effect::Needed),
+    ("SUT", 2, Effect::Needed),
+    ("CKDIV8", 1, Effect::Needed),
+    ("BOOTRST", 1, Effect::Needed),
+    ("BOOTSZ", 2, Effect::Needed),
+    ("RSTDISBL", 1, Effect::Optional),
+    ("CKOUT", 1, Effect::Unmodelled("the clock output on CLKO")),
+    ("WDTON", 1, Effect::Unmodelled("the watchdog always on")),
+    ("DWEN", 1, Effect::Unmodelled("debugWIRE")),
+    ("JTAGEN", 1, Effect::Unmodelled("the JTAG interface")),
+    ("OCDEN", 1, Effect::Unmodelled("on-chip debugging")),
+    ("HWBE", 1, Effect::Unmodelled("the hardware boot entry on HWB")),
+    ("SPIEN", 1, Effect::Inert),
+    ("EESAVE", 1, Effect::Inert),
+    ("BODLEVEL", 3, Effect::Inert),
 ];
 
 /// Where a fuse is: the index of its byte, and its field.
@@ -70,11 +92,113 @@ pub(crate) fn find<'a>(device: &'a Device, name: &str) -> Option<(usize, &'a Fus
 }
 
 /// The value of the fuse `name` in the fuse bytes `bytes`. The device has
-/// it: the planner checks for the fuses in [`NEEDED`].
+/// it: the planner checks for the fuses [`KNOWN`] has as needed.
 pub(crate) fn value(device: &Device, bytes: &[u8], name: &str) -> u8 {
     let (index, field) = find(device, name).expect("the device has the fuses the models need");
     (bytes[index] & field.mask()) >> field.bit
 }
+
+/// Whether the fuse bit `name` is programmed in the fuse bytes `bytes`. A
+/// fuse the device does not have is not.
+pub(crate) fn programmed(device: &Device, bytes: &[u8], name: &str) -> bool {
+    find(device, name).is_some_and(|(index, field)| bytes[index] & field.mask() == 0)
+}
+
+/// A clock source that CKSEL selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// A clock driven into XTAL1.
+    External,
+    /// The calibrated internal RC oscillator.
+    Rc,
+    /// The 128 kHz internal oscillator.
+    Rc128k,
+    /// The low-frequency crystal oscillator, for a watch crystal.
+    LowFrequencyCrystal,
+    /// The full swing crystal oscillator.
+    FullSwingCrystal,
+    /// The low power crystal oscillator, for a range of frequencies by
+    /// CKSEL3..1.
+    LowPowerCrystal,
+    Reserved,
+}
+
+/// The clock sources of a family of chips, which its CKSEL fuses select
+/// from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Clocks {
+    /// What each value of CKSEL selects.
+    pub sources: [Source; 16],
+    /// The fastest clock that may be driven into XTAL1.
+    pub external_max_hz: u64,
+    /// How many cycles of the low-frequency crystal oscillator the delay
+    /// from reset takes, before tTOUT.
+    pub low_frequency_ck: u64,
+}
+
+/// The ATmega48 to 328 family's clock sources.
+///
+/// DS40002061B table 9-1. Section 9.5 gives the low-frequency crystal
+/// oscillator CKSEL 0110 and 0111, which tables 9-1 and 9-5 give the full
+/// swing one. Tables 9-1 and 9-10 agree on 0100 and 0101, and decide. Table
+/// 9-15 has an external clock of up to 20 MHz, and table 9-9 the
+/// low-frequency crystal oscillator start after 4 CK.
+pub(crate) const ATMEGA328P_CLOCKS: Clocks = {
+    use Source::*;
+    Clocks {
+        sources: [
+            External,
+            Reserved,
+            Rc,
+            Rc128k,
+            LowFrequencyCrystal,
+            LowFrequencyCrystal,
+            FullSwingCrystal,
+            FullSwingCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+        ],
+        external_max_hz: 20_000_000,
+        low_frequency_ck: 4,
+    }
+};
+
+/// The ATmega16U4 and ATmega32U4's clock sources.
+///
+/// Atmel-7766J table 6-1: no 128 kHz oscillator, and no full swing crystal
+/// oscillator. Table 29-2 has an external clock of up to 16 MHz, and table
+/// 6-6 the low-frequency crystal oscillator start after 14 CK.
+pub(crate) const ATMEGA32U4_CLOCKS: Clocks = {
+    use Source::*;
+    Clocks {
+        sources: [
+            External,
+            Reserved,
+            Rc,
+            Reserved,
+            LowFrequencyCrystal,
+            LowFrequencyCrystal,
+            Reserved,
+            Reserved,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+            LowPowerCrystal,
+        ],
+        external_max_hz: 16_000_000,
+        low_frequency_ck: 14,
+    }
+};
 
 /// What the board gives the chip to clock it from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -132,26 +256,31 @@ pub(crate) fn system_clock(
         )),
         None => Err(format!("CKSEL = {cksel:04b} selects the {what}, but there is no crystal")),
     };
-    // DS40002061B table 9-1. Section 9.5 gives the low-frequency crystal
-    // oscillator CKSEL 0110 and 0111, which tables 9-1 and 9-5 give the
-    // full swing one. Tables 9-1 and 9-10 agree on 0100 and 0101, and decide.
-    let source_hz = match cksel {
-        0b0000 => match board.external {
-            // Table 9-15: 0 to 20 MHz.
-            Some(hz) if (1..=20_000_000).contains(&hz) => hz,
-            Some(hz) => return Err(format!("an external clock of {hz} Hz, past 20 MHz")),
-            None => return Err("CKSEL = 0000 selects an external clock, but there is none".into()),
+    let max = device.clocks.external_max_hz;
+    let source_hz = match device.clocks.sources[usize::from(cksel)] {
+        Source::External => match board.external {
+            Some(hz) if (1..=max).contains(&hz) => hz,
+            Some(hz) => {
+                return Err(format!("an external clock of {hz} Hz, past {} MHz", max / 1_000_000));
+            }
+            None => {
+                return Err(format!(
+                    "CKSEL = {cksel:04b} selects an external clock, but there is none"
+                ));
+            }
         },
-        0b0001 => return Err("CKSEL = 0001 is reserved".into()),
-        0b0010 => RC_HZ,
-        0b0011 => RC_128K_HZ,
-        0b0100 | 0b0101 => {
+        Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
+        Source::Rc => RC_HZ,
+        Source::Rc128k => RC_128K_HZ,
+        Source::LowFrequencyCrystal => {
             crystal((WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ), "low-frequency crystal oscillator")?
         }
-        // Table 9-5.
-        0b0110 | 0b0111 => crystal((400_000, 20_000_000), "full swing crystal oscillator")?,
-        // Table 9-3, by CKSEL3..1.
-        _ => {
+        // DS40002061B table 9-5.
+        Source::FullSwingCrystal => {
+            crystal((400_000, 20_000_000), "full swing crystal oscillator")?
+        }
+        // DS40002061B table 9-3 and Atmel-7766J table 6-3, by CKSEL3..1.
+        Source::LowPowerCrystal => {
             let range = match cksel >> 1 {
                 0b100 => (400_000, 900_000),
                 0b101 => (900_000, 3_000_000),
@@ -211,36 +340,35 @@ const LONG_TIME_OUT: u64 = 8 * 1024;
 pub(crate) fn delay(device: &Device, bytes: &[u8], source_hz: u64) -> Result<Delay, String> {
     let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
     let reserved = || Err(format!("SUT = {sut:02b} is reserved for CKSEL = {cksel:04b}"));
-    let (ck, time_out) = match cksel {
-        // Tables 9-16, 9-12 and 9-14: the external clock and the internal
+    let by_sut = |ck| match sut {
+        0b00 => Ok((ck, NO_TIME_OUT)),
+        0b01 => Ok((ck, SHORT_TIME_OUT)),
+        0b10 => Ok((ck, LONG_TIME_OUT)),
+        _ => reserved(),
+    };
+    let source = device.clocks.sources[usize::from(cksel)];
+    let (ck, time_out) = match source {
+        // DS40002061B tables 9-16, 9-12 and 9-14, and Atmel-7766J tables
+        // 6-9 and 6-8: the external clock and the internal oscillators.
+        Source::External | Source::Rc | Source::Rc128k => by_sut(14)?,
+        // DS40002061B table 9-9 and Atmel-7766J table 6-6: the low-frequency
+        // crystal oscillator.
+        Source::LowFrequencyCrystal => by_sut(device.clocks.low_frequency_ck)?,
+        // DS40002061B tables 9-4 and 9-6 and Atmel-7766J table 6-4, by
+        // CKSEL0 and SUT: the full swing and the low power crystal
         // oscillators.
-        0b0000 | 0b0010 | 0b0011 => match sut {
-            0b00 => (14, NO_TIME_OUT),
-            0b01 => (14, SHORT_TIME_OUT),
-            0b10 => (14, LONG_TIME_OUT),
-            _ => return reserved(),
-        },
-        // Table 9-9: the low-frequency crystal oscillator.
-        0b0100 | 0b0101 => match sut {
-            0b00 => (4, NO_TIME_OUT),
-            0b01 => (4, SHORT_TIME_OUT),
-            0b10 => (4, LONG_TIME_OUT),
-            _ => return reserved(),
-        },
-        // Tables 9-4 and 9-6, by CKSEL0 and SUT: the full swing and the low
-        // power crystal oscillators.
-        0b0110..=0b1111 => match (cksel & 1, sut) {
+        Source::FullSwingCrystal | Source::LowPowerCrystal => match (cksel & 1, sut) {
             (0, 0b10) | (1, 0b01) => (14, NO_TIME_OUT),
             (0, 0b00 | 0b11) | (1, 0b10) => (14, SHORT_TIME_OUT),
             _ => (14, LONG_TIME_OUT),
         },
-        _ => return Err(format!("CKSEL = {cksel:04b} is reserved")),
+        Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
     };
-    // Tables 9-12 and 9-14, note 1: "If the RSTDISBL fuse is programmed,
-    // this start-up time will be increased to 14CK + 4.1ms". A longer one
-    // stays: it is not increased by shortening it.
-    let internal = matches!(cksel, 0b0010 | 0b0011);
-    let time_out = if internal && value(device, bytes, "RSTDISBL") == 0 {
+    // DS40002061B tables 9-12 and 9-14, note 1: "If the RSTDISBL fuse is
+    // programmed, this start-up time will be increased to 14CK + 4.1ms". A
+    // longer one stays: it is not increased by shortening it.
+    let internal = matches!(source, Source::Rc | Source::Rc128k);
+    let time_out = if internal && programmed(device, bytes, "RSTDISBL") {
         time_out.max(SHORT_TIME_OUT)
     } else {
         time_out
@@ -250,12 +378,9 @@ pub(crate) fn delay(device: &Device, bytes: &[u8], source_hz: u64) -> Result<Del
 
 /// Refuse programmed fuses whose effect is not modelled.
 fn unmodelled(device: &Device, bytes: &[u8]) -> Result<(), String> {
-    for (name, what) in [
-        ("CKOUT", "the clock output on PB0"),
-        ("DWEN", "debugWIRE"),
-        ("WDTON", "the watchdog always on"),
-    ] {
-        if value(device, bytes, name) == 0 {
+    for (name, _, effect) in KNOWN {
+        let Effect::Unmodelled(what) = effect else { continue };
+        if programmed(device, bytes, name) {
             return Err(format!("{name} is programmed, and {what} is not modelled"));
         }
     }

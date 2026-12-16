@@ -48,6 +48,8 @@ pub const ELF_ADDRESS: u32 = 0x81_0000;
 pub struct Eeprom {
     contents: Vec<u8>,
     eear: u16,
+    /// The bits of EEAR that can be written. The others read as zero.
+    eear_bits: u16,
     /// The bits of EEAR written since reset. The rest are undefined.
     eear_written: u16,
     eedr: u8,
@@ -76,6 +78,7 @@ impl Eeprom {
         Eeprom {
             contents: vec![0xFF; size],
             eear: 0,
+            eear_bits: size as u16 - 1,
             eear_written: 0,
             eedr: 0,
             eecr: 0,
@@ -84,6 +87,18 @@ impl Eeprom {
             layout,
             vector,
         }
+    }
+
+    /// The same, with `bits` the bits of EEAR that can be written, where
+    /// EEAR has more than address the EEPROM, as on the ATmega32U4
+    /// (Atmel-7766J section 5.3.2).
+    ///
+    /// Panics if `bits` do not cover the EEPROM's addresses.
+    pub fn with_eear_bits(mut self, bits: u16) -> Self {
+        let size = self.contents.len();
+        assert_eq!(bits & self.mask(), self.mask(), "EEAR bits {bits:#x} for {size} bytes");
+        self.eear_bits = bits;
+        self
     }
 
     /// What the EEPROM holds.
@@ -126,7 +141,7 @@ impl Eeprom {
                 self.eear_written |= 0x00FF;
             }
             EEARH => {
-                self.eear = (self.eear & 0x00FF | u16::from(value) << 8) & self.mask();
+                self.eear = (self.eear & 0x00FF | u16::from(value) << 8) & self.eear_bits;
                 self.eear_written |= 0xFF00;
             }
             EEDR => self.eedr = value,
@@ -141,7 +156,12 @@ impl Eeprom {
                 if value & EERE != 0 {
                     let what = "an EEPROM read before EEARL and EEARH were written";
                     let address = self.eear(0xFFFF, what)?;
-                    self.eedr = self.contents[usize::from(address)];
+                    // Atmel-7766J section 5.3.2 does not say what a read
+                    // past the end of the EEPROM does.
+                    let Some(&byte) = self.contents.get(usize::from(address)) else {
+                        return Err(Fault::Unmodelled { what: "an EEPROM read past its end" });
+                    };
+                    self.eedr = byte;
                     cx.halt_core(READ_HALT);
                 }
             }
@@ -180,8 +200,10 @@ impl Peripheral for Eeprom {
     /// it holds: it is non-volatile.
     fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
         let contents = std::mem::take(&mut self.contents);
+        let eear_bits = self.eear_bits;
         *self = Eeprom::placed(contents.len(), self.layout.clone(), self.vector);
         self.contents = contents;
+        self.eear_bits = eear_bits;
         Ok(())
     }
 }

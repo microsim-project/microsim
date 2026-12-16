@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::cpu::{self, Cpu, Snapshot, flag};
-use super::device::{Device, Model, Pin};
+use super::device::{Device, Model, Pin, ResetPin};
 use super::eeprom::{self, Eeprom};
 use super::exint;
 use super::fuses::{self, Place};
@@ -715,19 +715,18 @@ impl Core for Cpu {
 
     /// A chip as its device describes it, clocked as its fuses select. Each
     /// port pin is on the board's net that the config gives for it, or else
-    /// on a net of its own, named like `PB5`. The pin that carries RESET is
-    /// the RESET pin unless RSTDISBL is programmed (DS40002061B section
-    /// 14.3.2): not the port's, which reads 0 in its bits.
+    /// on a net of its own, named like `PB5`. A port pin that carries RESET
+    /// is the RESET pin unless RSTDISBL is programmed (DS40002061B section
+    /// 14.3.2): not the port's, which reads 0 in its bits. A RESET pin of its
+    /// own is named `RESET`, as on the ATmega32U4.
     fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let clock = config.system_clock().map_err(refused)?;
         let delay = config.delay(clock.source_hz).map_err(refused)?;
         let power_on = config.power_on().map_err(refused)?;
         let reset_vector = config.reset_vector();
-        let reset_pin = config
-            .device
-            .reset_pin
-            .filter(|_| fuses::value(config.device, &config.fuses, "RSTDISBL") == 1);
+        let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
+        let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
         let Config { device, fuses, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
@@ -752,11 +751,20 @@ impl Core for Cpu {
                 names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
             }
             let reset = match reset_pin {
-                Some(pin) if pin.port == letter => 1 << pin.bit,
+                Some(ResetPin::Port(pin)) if pin.port == letter => 1 << pin.bit,
                 _ => 0,
             };
             pins.insert(letter, Pins::new(nets, pin_nets, planned.pins & !reset));
         }
+        let reset_net = match reset_pin {
+            Some(ResetPin::Port(pin)) => Some(names[&format!("P{}{}", pin.port, pin.bit)]),
+            Some(ResetPin::Dedicated) => {
+                let net = board.remove("RESET").unwrap_or_else(|| nets.add("RESET"));
+                names.insert("RESET".to_owned(), net);
+                Some(net)
+            }
+            None => None,
+        };
         if let Some(name) = board.keys().next() {
             return Err(BuildError::NoSuchPin(NoSuchPin {
                 chip: device.name.clone(),
@@ -809,13 +817,14 @@ impl Core for Cpu {
                     peripherals.push(name, System::placed(clock, layout.clone()))
                 }
                 Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
-                Model::Eeprom { layout, vector, size } => {
-                    peripherals.push(name, Eeprom::placed(*size, layout.clone(), *vector))
+                Model::Eeprom { layout, vector, size, eear_bits } => {
+                    let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
+                    peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
                 }
                 Model::Exint { layout, vectors, int, pcint } => {
                     let net = |pin: &Pin| pin_nets[&pin.port][usize::from(pin.bit)];
-                    let mut pins =
-                        exint::Pins { int: int.each_ref().map(net), pcint: [[None; 8]; 3] };
+                    let int = int.map(|pin| pin.as_ref().map(net));
+                    let mut pins = exint::Pins { int, pcint: [[None; 8]; exint::GROUPS] };
                     for (index, pin) in pcint {
                         pins.pcint[*index as usize / 8][*index as usize % 8] = Some(net(pin));
                     }
@@ -825,7 +834,6 @@ impl Core for Cpu {
             claim(&mut planned.addresses.iter().copied(), id);
         }
 
-        let reset_net = reset_pin.map(|pin| pin_nets[&pin.port][usize::from(pin.bit)]);
         if reset_net.is_some() || power_on {
             peripherals.push("RESET", reset::logic(reset_net, delay, power_on));
         }

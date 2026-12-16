@@ -10,7 +10,9 @@
 /// give with the same name and size.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelledRegister {
-    /// The register's name in the description, such as `"TCNT0"`.
+    /// The register's name in the description, such as `"TCNT0"`, with
+    /// `{n}` for the peripheral's number where it has one, as in
+    /// `"UCSR{n}A"`.
     pub name: &'static str,
     /// The addresses the model knows its bytes by, low byte first.
     pub bytes: &'static [u16],

@@ -26,11 +26,14 @@ pub const MCUSR_EXTRF: u8 = 1 << 1;
 /// The flags: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
-/// MCU control register. Two of its bits change behaviour that is modelled
-/// as fixed, so setting them is a fault.
+/// MCU control register. Three of its bits change behaviour that is
+/// modelled as fixed, so setting them is a fault.
 pub const MCUCR: u16 = 0x55;
 const MCUCR_IVSEL: u8 = 1 << 1;
 const MCUCR_PUD: u8 = 1 << 4;
+/// JTD, which disables the JTAG interface, Atmel-7766J section 26.5.1.
+/// Reserved on the ATmega328P.
+const MCUCR_JTD: u8 = 1 << 7;
 
 /// Clock prescaler register.
 ///
@@ -156,6 +159,9 @@ impl MemoryMapped for System {
             MCUSR => self.mcusr &= value,
             MCUCR if value & MCUCR_PUD != 0 => {
                 return Err(Fault::Unmodelled { what: "the global pull-up disable (PUD)" });
+            }
+            MCUCR if value & MCUCR_JTD != 0 => {
+                return Err(Fault::Unmodelled { what: "the JTAG interface disable (JTD)" });
             }
             MCUCR if value & MCUCR_IVSEL != 0 => {
                 return Err(Fault::Unmodelled { what: "moving the interrupt vectors (IVSEL)" });

@@ -59,14 +59,14 @@ pub const UBRR0L: u16 = 0xC4;
 pub const UBRR0H: u16 = 0xC5;
 pub const UDR0: u16 = 0xC6;
 
-/// The registers the model implements.
-/// The description has UBRR0 as one register of two bytes.
+/// The registers the model implements, by their names with `{n}` for the
+/// USART's number. The description has UBRRn as one register of two bytes.
 pub const REGISTERS: [ModelledRegister; 5] = [
-    ModelledRegister { name: "UCSR0A", bytes: &[UCSR0A], reset: Some(UDRE as u32) },
-    ModelledRegister { name: "UCSR0B", bytes: &[UCSR0B], reset: Some(0) },
-    ModelledRegister { name: "UCSR0C", bytes: &[UCSR0C], reset: Some(FRAME_8N1 as u32) },
-    ModelledRegister { name: "UBRR0", bytes: &[UBRR0L, UBRR0H], reset: Some(0) },
-    ModelledRegister { name: "UDR0", bytes: &[UDR0], reset: Some(0) },
+    ModelledRegister { name: "UCSR{n}A", bytes: &[UCSR0A], reset: Some(UDRE as u32) },
+    ModelledRegister { name: "UCSR{n}B", bytes: &[UCSR0B], reset: Some(0) },
+    ModelledRegister { name: "UCSR{n}C", bytes: &[UCSR0C], reset: Some(FRAME_8N1 as u32) },
+    ModelledRegister { name: "UBRR{n}", bytes: &[UBRR0L, UBRR0H], reset: Some(0) },
+    ModelledRegister { name: "UDR{n}", bytes: &[UDR0], reset: Some(0) },
 ];
 
 // UCSR0A

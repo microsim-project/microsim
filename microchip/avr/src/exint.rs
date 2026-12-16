@@ -1,12 +1,16 @@
-//! The ATmega328P's external interrupts: INT0 and INT1, and the pin change
-//! interrupts PCINT0 to PCINT23 (DS40002061B section 13).
+//! The external interrupts: INT0 to INT7, and the pin change interrupts in
+//! groups of eight, PCINT0 to PCINT23, of which a device has some. The
+//! ATmega328P has INT0 and INT1 and three groups (DS40002061B section 13),
+//! the ATmega32U4 INT0 to INT3, INT6 and one group (Atmel-7766J chapter 11).
+//! The sense control of INT0 to INT3 is in EICRA, and of INT4 to INT7 in
+//! EICRB, two bits each, as INTn's bit in EIMSK and EIFR is bit n.
 //!
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:
 //! - A change on a pin enabled in PCMSKx raises PCIFx two edges later, as in
 //!   Figure 13-1 of section 13.1. PCICR does not matter for the flag, only
 //!   for the interrupt.
-//! - INT0 and INT1 in low-level mode request their interrupt for as long as
+//! - INTn in low-level mode requests their interrupt for as long as
 //!   the synchronised level is low. INTFn reads as 0 then (section 13.2.3).
 //!   Like a flag, the request follows the level from the edge after the
 //!   synchroniser's, when it starts and when it ends.
@@ -55,49 +59,61 @@ pub const EICRA: u16 = 0x69;
 pub const PCMSK0: u16 = 0x6B;
 pub const PCMSK1: u16 = 0x6C;
 pub const PCMSK2: u16 = 0x6D;
+/// Where the ATmega32U4 has EICRB. The ATmega328P has none, and nothing at
+/// this address.
+pub const EICRB: u16 = 0x6A;
 
-/// The registers the model implements.
-pub const REGISTERS: [ModelledRegister; 8] = [
-    ModelledRegister { name: "EICRA", bytes: &[EICRA], reset: Some(0) },
-    ModelledRegister { name: "EIMSK", bytes: &[EIMSK], reset: Some(0) },
-    ModelledRegister { name: "EIFR", bytes: &[EIFR], reset: Some(0) },
-    ModelledRegister { name: "PCICR", bytes: &[PCICR], reset: Some(0) },
-    ModelledRegister { name: "PCIFR", bytes: &[PCIFR], reset: Some(0) },
-    ModelledRegister { name: "PCMSK0", bytes: &[PCMSK0], reset: Some(0) },
-    ModelledRegister { name: "PCMSK1", bytes: &[PCMSK1], reset: Some(0) },
-    ModelledRegister { name: "PCMSK2", bytes: &[PCMSK2], reset: Some(0) },
-];
-
-/// INT0 and INT1.
-const INTS: usize = 2;
+/// INT0 to INT7.
+pub const INTS: usize = 8;
 /// The groups of pin change interrupts, eight pins each.
-const GROUPS: usize = 3;
+pub const GROUPS: usize = 3;
 
-/// The interrupt vector numbers on a device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Vectors {
-    pub int: [u32; INTS],
-    pub pcint: [u32; GROUPS],
+/// The registers the model implements for a device with the interrupts
+/// `vectors` gives: EICRB only for INT4 to INT7, and PCICR, PCIFR and a
+/// PCMSKx for each group only where there are groups.
+pub fn registers(vectors: &Vectors) -> Vec<ModelledRegister> {
+    let register = |name, address| ModelledRegister { name, bytes: address, reset: Some(0) };
+    let mut registers =
+        vec![register("EICRA", &[EICRA]), register("EIMSK", &[EIMSK]), register("EIFR", &[EIFR])];
+    if vectors.int[4..].iter().any(Option::is_some) {
+        registers.push(register("EICRB", &[EICRB]));
+    }
+    if vectors.pcint.iter().any(Option::is_some) {
+        registers.push(register("PCICR", &[PCICR]));
+        registers.push(register("PCIFR", &[PCIFR]));
+    }
+    let pcmsk = [("PCMSK0", &[PCMSK0]), ("PCMSK1", &[PCMSK1]), ("PCMSK2", &[PCMSK2])];
+    for (group, (name, address)) in pcmsk.into_iter().enumerate() {
+        if vectors.pcint[group].is_some() {
+            registers.push(register(name, address));
+        }
+    }
+    registers
 }
 
-impl Vectors {
-    /// The vectors by their names in the description's exint kind: INT0,
-    /// INT1, then PCINT0 to PCINT2.
-    pub const NAMES: [&str; INTS + GROUPS] = ["INT0", "INT1", "PCINT0", "PCINT1", "PCINT2"];
+/// The interrupt vector numbers on a device: of INTn by n, and of each group
+/// of pin change interrupts, where the device has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vectors {
+    pub int: [Option<u32>; INTS],
+    pub pcint: [Option<u32>; GROUPS],
 }
 
 impl Default for Vectors {
     /// The vectors on the ATmega328P.
     fn default() -> Self {
-        Vectors { int: [1, 2], pcint: [3, 4, 5] }
+        let mut int = [None; INTS];
+        (int[0], int[1]) = (Some(1), Some(2));
+        Vectors { int, pcint: [Some(3), Some(4), Some(5)] }
     }
 }
 
-/// The nets of the pins.
+/// The nets of the pins: of INTn by n, which every INTn that has a vector
+/// needs, and of PCINT0 to PCINT23 by group and bit, where the device has
+/// them.
 #[derive(Clone, Copy, Debug)]
 pub struct Pins {
-    pub int: [NetId; INTS],
-    /// PCINT0 to PCINT23 by group and bit, where the device has them.
+    pub int: [Option<NetId>; INTS],
     pub pcint: [[Option<NetId>; 8]; GROUPS],
 }
 
@@ -124,17 +140,31 @@ struct Raised {
 #[derive(Clone)]
 pub struct Exint {
     pins: Pins,
-    /// The nets of the pins, each once: INT0 and INT1 are also PCINT18
-    /// and PCINT19.
+    /// The nets of the pins, each once: on the ATmega328P, INT0 and INT1 are
+    /// also PCINT18 and PCINT19.
     nets: Vec<NetId>,
+    /// The INTn the device has, by n.
+    ints: Vec<usize>,
+    /// The groups the device has.
+    groups: Vec<usize>,
+    /// The bits of EIMSK and EIFR that are INTn the device has, of EICRA and
+    /// EICRB, as `eicr` holds them, that are their sense control, and of
+    /// PCICR and PCIFR that are its groups.
+    eimsk_mask: u8,
+    eicr_mask: u16,
+    pcicr_mask: u8,
+    /// The bits of each PCMSKx that are pins of the device. The others are
+    /// reserved.
+    pcmsk_mask: [u8; GROUPS],
     /// Kept between uses to avoid allocating.
     edges: Vec<u64>,
-    eicra: u8,
-    /// EICRA before its last write, and the edge of that write.
-    eicra_before: u8,
-    eicra_from: u64,
+    /// EICRA, and EICRB above it.
+    eicr: u16,
+    /// `eicr` before its last write, and the edge of that write.
+    eicr_before: u16,
+    eicr_from: u64,
     eimsk: u8,
-    /// The records of INT0 and INT1, which INTFn shows as the mode selects.
+    /// The records of INTn, by n, which INTFn shows as the mode selects.
     records: [u8; INTS],
     pcicr: u8,
     pcifr: u8,
@@ -174,19 +204,38 @@ impl Exint {
 
     /// The external interrupts with their registers and vectors where a
     /// device has them.
+    ///
+    /// Panics if an INTn with a vector has no pin.
     pub fn placed(pins: Pins, layout: Layout, vectors: Vectors) -> Self {
-        let Pins { int, pcint } = pins;
-        let mut nets: Vec<NetId> =
-            int.into_iter().chain(pcint.into_iter().flatten().flatten()).collect();
+        let ints: Vec<usize> = (0..INTS).filter(|&n| vectors.int[n].is_some()).collect();
+        let groups: Vec<usize> = (0..GROUPS).filter(|&g| vectors.pcint[g].is_some()).collect();
+        for &n in &ints {
+            assert!(pins.int[n].is_some(), "INT{n} has a vector, but no pin");
+        }
+        let mut nets: Vec<NetId> = ints.iter().filter_map(|&n| pins.int[n]).collect();
+        nets.extend(groups.iter().flat_map(|&group| pins.pcint[group]).flatten());
         nets.sort_unstable();
         nets.dedup();
+        let eimsk_mask = ints.iter().fold(0, |mask, &n| mask | 1 << n);
+        let eicr_mask = ints.iter().fold(0, |mask, &n| mask | 3 << (2 * n));
+        let pcicr_mask = groups.iter().fold(0, |mask, &group| mask | 1 << group);
+        let pcmsk_mask = std::array::from_fn(|group| {
+            let bits = pins.pcint[group].iter().enumerate().filter(|(_, net)| net.is_some());
+            bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
+        });
         Exint {
             pins,
             nets,
+            ints,
+            groups,
+            eimsk_mask,
+            eicr_mask,
+            pcicr_mask,
+            pcmsk_mask,
             edges: Vec::new(),
-            eicra: 0,
-            eicra_before: 0,
-            eicra_from: 0,
+            eicr: 0,
+            eicr_before: 0,
+            eicr_from: 0,
             eimsk: 0,
             records: [0; INTS],
             pcicr: 0,
@@ -208,8 +257,8 @@ impl Exint {
     /// which sees a write `delay` edges late: 0 for low level, 1 to 3 for
     /// an edge.
     fn mode(&self, int: usize, cycle: u64, delay: u64) -> u8 {
-        let eicra = if cycle >= self.eicra_from + delay { self.eicra } else { self.eicra_before };
-        eicra >> (2 * int) & 3
+        let eicr = if cycle >= self.eicr_from + delay { self.eicr } else { self.eicr_before };
+        (eicr >> (2 * int) & 3) as u8
     }
 
     /// INTFn as a read in `cycle` sees it, from the records raised by then.
@@ -222,7 +271,8 @@ impl Exint {
     }
 
     fn eifr(&self, cycle: u64) -> u8 {
-        (0..INTS).filter(|&int| self.intf(int, cycle)).fold(0, |eifr, int| eifr | 1 << int)
+        let set = self.ints.iter().filter(|&&int| self.intf(int, cycle));
+        set.fold(0, |eifr, int| eifr | 1 << int)
     }
 
     /// The first edge at which the synchroniser has the level a net took at
@@ -276,8 +326,9 @@ impl Exint {
             _ => false,
         };
 
-        for int in 0..INTS {
-            let level = high(self.pins.int[int], self.eimsk & 1 << int != 0);
+        for &int in &self.ints {
+            let net = self.pins.int[int].expect("an INTn with a vector has a pin");
+            let level = high(net, self.eimsk & 1 << int != 0);
             if level != self.int_level[int] {
                 self.int_level[int] = level;
                 self.int_changed_at[int] = edge;
@@ -285,7 +336,7 @@ impl Exint {
             }
         }
 
-        for group in 0..GROUPS {
+        for &group in &self.groups {
             let mut level = 0;
             for (bit, net) in self.pins.pcint[group].into_iter().enumerate() {
                 let Some(net) = net else { continue };
@@ -330,7 +381,8 @@ impl Exint {
     pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> u8 {
         self.catch_up(cx.cycle, cx);
         match self.layout.model(addr) {
-            EICRA => self.eicra,
+            EICRA => self.eicr as u8,
+            EICRB => (self.eicr >> 8) as u8,
             EIMSK => self.eimsk,
             EIFR => self.eifr(cx.cycle),
             PCICR => self.pcicr,
@@ -347,26 +399,30 @@ impl Exint {
     pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) {
         self.catch_up(cx.cycle, cx);
         match self.layout.model(addr) {
-            EICRA => {
-                self.eicra_before = self.eicra;
-                self.eicra = value & 0x0F;
-                self.eicra_from = cx.cycle;
-            }
-            EIMSK => self.eimsk = value & 0x03,
+            EICRA => self.write_eicr(self.eicr & 0xFF00 | u16::from(value), cx.cycle),
+            EICRB => self.write_eicr(self.eicr & 0x00FF | u16::from(value) << 8, cx.cycle),
+            EIMSK => self.eimsk = value & self.eimsk_mask,
             // Flags are cleared by writing 1 to them, and with INTFn its
             // records, whether it shows them or not.
             EIFR => {
-                for int in (0..INTS).filter(|&int| value & 1 << int != 0) {
+                for int in (0..INTS).filter(|&int| value & self.eimsk_mask & 1 << int != 0) {
                     self.records[int] = 0;
                 }
             }
-            PCICR => self.pcicr = value & 0x07,
+            PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
-            PCMSK0 => self.pcmsk[0] = value,
-            PCMSK1 => self.pcmsk[1] = value & 0x7F,
-            PCMSK2 => self.pcmsk[2] = value,
+            PCMSK0 => self.pcmsk[0] = value & self.pcmsk_mask[0],
+            PCMSK1 => self.pcmsk[1] = value & self.pcmsk_mask[1],
+            PCMSK2 => self.pcmsk[2] = value & self.pcmsk_mask[2],
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
+    }
+
+    /// Write EICRA and EICRB, as `eicr` holds them, at `cycle`.
+    fn write_eicr(&mut self, eicr: u16, cycle: u64) {
+        self.eicr_before = self.eicr;
+        self.eicr = eicr & self.eicr_mask;
+        self.eicr_from = cycle;
     }
 
     /// SBI or CBI on a register. On EIFR and PCIFR only setting a bit does
@@ -387,7 +443,7 @@ impl Exint {
     /// on, and so does a low level.
     pub fn interrupts(&self, cycle: u64) -> u32 {
         let mut vectors = 0;
-        for int in (0..INTS).filter(|&int| self.eimsk & 1 << int != 0) {
+        for &int in self.ints.iter().filter(|&&int| self.eimsk & 1 << int != 0) {
             let requested = if self.mode(int, cycle, 1) == 0 {
                 // The level at the edge before `cycle`.
                 let changed = self.int_changed_at[int] < cycle;
@@ -396,14 +452,16 @@ impl Exint {
             } else {
                 cycle > 0 && self.intf(int, cycle - 1)
             };
-            if requested {
-                vectors |= 1 << self.vectors.int[int];
+            if let (true, Some(vector)) = (requested, self.vectors.int[int]) {
+                vectors |= 1 << vector;
             }
         }
-        for group in 0..GROUPS {
+        for &group in &self.groups {
             let set = self.pcicr & self.pcifr & 1 << group != 0;
-            if set && self.pcint_raised[group].first < cycle {
-                vectors |= 1 << self.vectors.pcint[group];
+            if let (true, Some(vector)) = (set, self.vectors.pcint[group])
+                && self.pcint_raised[group].first < cycle
+            {
+                vectors |= 1 << vector;
             }
         }
         vectors
@@ -423,12 +481,12 @@ impl Exint {
                 raised.first = raised.last;
             }
         };
-        for int in (0..INTS).filter(|&int| self.vectors.int[int] == vector) {
+        for int in (0..INTS).filter(|&int| self.vectors.int[int] == Some(vector)) {
             for record in 0..2 {
                 clear(&mut self.records[int], record, &mut self.record_raised[int][record]);
             }
         }
-        for group in (0..GROUPS).filter(|&group| self.vectors.pcint[group] == vector) {
+        for group in (0..GROUPS).filter(|&group| self.vectors.pcint[group] == Some(vector)) {
             clear(&mut self.pcifr, group, &mut self.pcint_raised[group]);
         }
     }
@@ -437,13 +495,14 @@ impl Exint {
     /// INTn while EIMSK enables it, and a pin of a group that PCICR enables
     /// while its bit in PCMSKx is set.
     fn enabled(&self) -> impl Iterator<Item = NetId> {
-        let ints =
-            (0..INTS).filter(|&int| self.eimsk & 1 << int != 0).map(|int| self.pins.int[int]);
-        let pcints =
-            (0..GROUPS).filter(|&group| self.pcicr & 1 << group != 0).flat_map(move |group| {
+        let ints = self.ints.iter().filter(|&&int| self.eimsk & 1 << int != 0);
+        let ints = ints.filter_map(|&int| self.pins.int[int]);
+        let pcints = self.groups.iter().filter(|&&group| self.pcicr & 1 << group != 0).flat_map(
+            move |&group| {
                 let pins = self.pins.pcint[group].into_iter().enumerate();
                 pins.filter_map(move |(bit, net)| net.filter(|_| self.pcmsk[group] & 1 << bit != 0))
-            });
+            },
+        );
         ints.chain(pcints)
     }
 
@@ -452,7 +511,7 @@ impl Exint {
     fn next_wake(&self, cycle: u64, cx: &BusCx) -> Option<u64> {
         let raise = self.pending.iter().map(|&(at, _)| at).min();
         // INTFn shows a new mode two edges after the write.
-        let shown = Some(self.eicra_from + 2).filter(|&edge| edge > cycle);
+        let shown = Some(self.eicr_from + 2).filter(|&edge| edge > cycle);
         // A pin that changed after the synchroniser sampled it for this
         // edge needs a later edge, even when the change is one that leaves
         // the level low, such as a pin left floating.
