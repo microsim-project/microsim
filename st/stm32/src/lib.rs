@@ -42,6 +42,7 @@ pub mod gpio;
 pub mod rcc;
 pub mod reset;
 pub mod stm32c031;
+pub mod tim14;
 pub mod usart;
 
 pub use microsim_arm::mcu::{Mcu, Standalone};
@@ -378,19 +379,29 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
             let (Some(af), Some(name)) = (function.af, &function.peripheral) else { continue };
             let peripheral = chip.peripherals.iter().find(|peripheral| &peripheral.name == name);
             let model = peripheral.and_then(|peripheral| model(family, &peripheral.kind));
-            if !model.is_some_and(|model| model.signals.contains(&function.signal.as_str())) {
-                continue;
-            }
-            let direction = match function.direction {
-                Some(microsim_chipdesc::Direction::In) => Direction::In,
-                Some(microsim_chipdesc::Direction::Out) => Direction::Out,
-                _ => {
-                    return error(format!(
-                        "{name}.{} goes both ways, which a port cannot route yet",
-                        function.signal
-                    ));
-                }
+            let used = model.and_then(|model| {
+                model.signals.iter().find(|(signal, _)| *signal == function.signal)
+            });
+            let Some(&(_, direction)) = used else { continue };
+            let described = match function.direction {
+                Some(microsim_chipdesc::Direction::In) => Some(Direction::In),
+                Some(microsim_chipdesc::Direction::Out) => Some(Direction::Out),
+                // A signal that goes both ways is routed the way the model
+                // uses it.
+                _ => None,
             };
+            if let Some(described) = described.filter(|&described| described != direction) {
+                let what = |direction| match direction {
+                    Direction::In => "an input",
+                    Direction::Out => "an output",
+                };
+                return error(format!(
+                    "{name}.{} is {} in the description and {} in its model",
+                    function.signal,
+                    what(described),
+                    what(direction)
+                ));
+            }
             let signal = format!("{name}_{}", function.signal);
             routes.push(Route { pin: pad.name.clone(), af, signal, direction });
         }
@@ -467,9 +478,9 @@ pub struct Model {
     pub add: Constructor,
     /// The registers the model implements. Accesses to others are faults.
     pub registers: &'static [ModelledRegister],
-    /// The signals of the kind that the model drives or reads. Ports route
-    /// only these to pins.
-    pub signals: &'static [&'static str],
+    /// The signals of the kind that the model drives or reads, each the way
+    /// the model uses it. Ports route only these to pins.
+    pub signals: &'static [(&'static str, Direction)],
 }
 
 /// A register that a model implements, which a peripheral's description has
@@ -486,11 +497,15 @@ pub struct ModelledRegister {
 
 /// The model for a kind of peripheral, if there is one.
 pub fn model(family: Family, kind: &str) -> Option<Model> {
-    let (add, registers, signals): (Constructor, _, &[&str]) = match (family, kind) {
+    use Direction::{In, Out};
+    let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
         (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
         (Family::C0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
-        (Family::C0, "usart") => (usart::add, usart::REGISTERS, &["TX", "RX"]),
+        // The model uses the channel as an output only: input capture is a
+        // fault.
+        (Family::C0, "tim14") => (tim14::add, tim14::REGISTERS, &[("CH1", Out)]),
+        (Family::C0, "usart") => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
         _ => return None,
     };
     Some(Model { add, registers, signals })
@@ -1018,11 +1033,20 @@ TSSOP20 = { pins = {} }
         assert_eq!(chip.routes, [route]);
     }
 
+    /// A signal that the description gives both ways is routed the way its
+    /// model uses it, as a timer's channel is an output for compare and an
+    /// input for capture.
     #[test]
-    fn a_routed_signal_that_goes_both_ways_is_refused() {
-        let chip = sample(|text| text.replace(r#"TX = "out""#, r#"TX = "inout""#));
+    fn a_signal_that_goes_both_ways_is_routed_as_its_model_uses_it() {
+        let chip = sample(|text| text.replace(r#"TX = "out""#, r#"TX = "inout""#)).unwrap();
+        assert_eq!(chip.routes[0].direction, Direction::Out);
+    }
+
+    #[test]
+    fn a_signal_its_model_uses_the_other_way_is_refused() {
+        let chip = sample(|text| text.replace(r#"TX = "out""#, r#"TX = "in""#));
         let message = chip.unwrap_err().message;
-        assert_eq!(message, "USART1.TX goes both ways, which a port cannot route yet");
+        assert_eq!(message, "USART1.TX is an input in the description and an output in its model");
     }
 
     /// A chip can move to another thread. This test fails to compile if

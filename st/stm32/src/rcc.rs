@@ -361,6 +361,13 @@ impl Rcc {
         }
         let gates = &mut cx.shared_mut::<Shared>().gates;
         for &(bit, _, gate) in &enable.gates {
+            if new >> bit & 1 == 0 && gates.is_held(gate) {
+                return Err(Fault::Unmodelled {
+                    what: "stopping the clock of a USART or a timer that is running",
+                });
+            }
+        }
+        for &(bit, _, gate) in &enable.gates {
             gates.set(gate, new >> bit & 1 != 0);
         }
         enable.value = new;
@@ -744,7 +751,7 @@ mod tests {
     fn a_refused_switch_changes_nothing() {
         let mut b = bench();
         b.shared.clocks.hold_pclk(true);
-        let refusal = refused("changing the APB prescaler while a USART is enabled");
+        let refusal = refused("changing the APB prescaler while a USART or a timer is running");
         assert_eq!(b.write(CFGR, Size::Word, 0b100 << 12 | 0b1000 << 8), refusal);
         assert_eq!(
             (b.shared.clocks.hclk(), b.shared.clocks.apb_divider(), b.switched),

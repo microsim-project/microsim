@@ -685,7 +685,7 @@ fn the_apb_prescaler_stays_while_a_usart_is_enabled() {
     b.usart = USART1;
     b.set(reg::BRR, 16).set(reg::CR1, UE | RE);
     let ppre = |b: &mut Bench, value: u32| b.mcu.write(RCC_CFGR, Size::Word, value << 12);
-    let refusal = refused("RCC", "changing the APB prescaler while a USART is enabled");
+    let refusal = refused("RCC", "changing the APB prescaler while a USART or a timer is running");
     assert_eq!(ppre(&mut b, 0b100), refusal);
     assert_eq!(ppre(&mut b, 0b000), Ok(()), "keeping it is fine");
     b.set(reg::CR1, UE | RE | RXNEIE);
@@ -695,6 +695,19 @@ fn the_apb_prescaler_stays_while_a_usart_is_enabled() {
     b.usart = USART2;
     b.at(400).set(reg::CR1, 0);
     assert_eq!(ppre(&mut b, 0b100), Ok(()));
+}
+
+/// The clock of an enabled USART stays on: the model would go on sending and
+/// receiving without it.
+#[test]
+fn the_clock_of_an_enabled_usart_stays_on() {
+    let mut b = bench();
+    b.enable(100, TE);
+    let apbenr1 = |b: &mut Bench, value: u32| b.mcu.write(0x4002_103C, Size::Word, value);
+    let refusal = refused("RCC", "stopping the clock of a USART or a timer that is running");
+    assert_eq!(apbenr1(&mut b, 0), refusal);
+    b.at(400).set(reg::CR1, 0);
+    assert_eq!(apbenr1(&mut b, 0), Ok(()));
 }
 
 /// When HCLK slows down in the middle of a frame, PCLK slows with it, and the

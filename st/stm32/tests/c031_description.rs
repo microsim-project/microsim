@@ -217,6 +217,11 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA13 AF4 USART2_RX In",
         "PA14 AF9 USART2_RX In",
         "PA15 AF1 USART2_RX In",
+        "PA4 AF4 TIM14_CH1 Out",
+        "PA7 AF4 TIM14_CH1 Out",
+        "PA8 AF13 TIM14_CH1 Out",
+        "PB1 AF0 TIM14_CH1 Out",
+        "PF0 AF2 TIM14_CH1 Out",
     ];
     expected.sort();
     assert_eq!(routes, expected);
