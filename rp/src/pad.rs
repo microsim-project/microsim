@@ -14,7 +14,10 @@
 //! pads' own peripheral, PADS_QSPI, follows those nets.
 //!
 //! Of the functions of the user bank's pins (table 280), the SIO, the
-//! UARTs' data and the PIO blocks have a model. A pin that is a UART's
+//! SPIs, the UARTs' data, PWM and the PIO blocks have a model. A pin that is
+//! an SPI's SCK, CSn or TX drives the level of the SPI's output, a net
+//! inside the chip, with its output enabled. A pin that is its RX is an
+//! input, which the SPI samples. A pin that is a UART's
 //! transmit data follows the UART's output, a net inside the chip, as the
 //! QSPI bank's pins do the SSI's. A pin that is its receive data is an
 //! input, which IO_BANK0 passes on to the UART. A pin with PIO0 or PIO1 as
@@ -43,6 +46,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Sim, Time};
 
 use crate::bus::Refused;
+use crate::spi;
 
 /// The pins of the QSPI bank, in the order the SIO and IO_QSPI have them
 /// (table 20): "SCLK, SSn, SD0, SD1, SD2, SD3". The names are those of
@@ -85,10 +89,11 @@ const OUTOVER: u32 = 8;
 const FUNCSEL: u32 = 0x1F;
 /// The functions with a model, by their numbers in FUNCSEL. A pin of the
 /// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
-/// has the SIO as its function 5 too, a UART as its function 2, PWM as its
-/// function 4, PIO0 and PIO1 as its functions 6 and 7, and no XIP (table
-/// 280).
+/// has the SIO as its function 5 too, an SPI as its function 1, a UART as
+/// its function 2, PWM as its function 4, PIO0 and PIO1 as its functions 6
+/// and 7, and no XIP (table 280).
 const FUNCSEL_XIP: u32 = 0;
+const FUNCSEL_SPI: u32 = 1;
 const FUNCSEL_UART: u32 = 2;
 const FUNCSEL_PWM: u32 = 4;
 const FUNCSEL_SIO: u32 = 5;
@@ -135,6 +140,30 @@ impl Signal {
     }
 }
 
+/// What a pin of the user bank is with an SPI as its function.
+#[derive(Clone, Copy)]
+pub(crate) enum SpiSignal {
+    /// SCK, CSn or TX, the net of the SPI's output.
+    Out(NetId),
+    /// The receive data of SPI0 or SPI1.
+    Rx(usize),
+}
+
+impl SpiSignal {
+    /// The signal of GPIO `pin` with function 1, where `outputs` are the
+    /// SPIs' outputs.
+    ///
+    /// Table 280: the pins are an SPI's RX, CSn, SCK and TX in turn, and
+    /// GPIO0 to GPIO7 and GPIO16 to GPIO23 are SPI0's.
+    pub fn of_gpio(pin: usize, outputs: [spi::Outputs; 2]) -> SpiSignal {
+        let spi = pin / 8 % 2;
+        match pin % 4 {
+            0 => SpiSignal::Rx(spi),
+            role => SpiSignal::Out(outputs[spi].of_role(role)),
+        }
+    }
+}
+
 /// The nets that carry a PIO block's output level and output enable for a
 /// pin, inside the chip.
 #[derive(Clone, Copy)]
@@ -163,6 +192,9 @@ pub(crate) struct Pad {
     /// The net of the PWM's output for the pin, which only the user bank's
     /// pins have.
     pub pwm: Option<NetId>,
+    /// What the pin is with an SPI as its function, which only the user
+    /// bank's pins have.
+    pub spi: Option<SpiSignal>,
     /// What the pin is besides the SIO's.
     pub signal: Signal,
 }
@@ -172,8 +204,8 @@ impl Pad {
     /// reset, pulling its pin as that says.
     pub fn new(sim: &mut Sim, net: NetId, control: u8, signal: Signal) -> Pad {
         let driver = sim.add_driver(net);
-        let (out, oe, pio, pwm) = (false, false, None, None);
-        let pad = Pad { net, driver, control, io: IO_RESET, out, oe, pio, pwm, signal };
+        let (out, oe, pio, pwm, spi) = (false, false, None, None, None);
+        let pad = Pad { net, driver, control, io: IO_RESET, out, oe, pio, pwm, spi, signal };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver, drive, now);
         pad
@@ -193,7 +225,7 @@ impl Pad {
         match (io & FUNCSEL, self.signal) {
             (FUNCSEL_SIO | FUNCSEL_NULL, _)
             | (
-                FUNCSEL_PWM | FUNCSEL_PIO0 | FUNCSEL_PIO1,
+                FUNCSEL_SPI | FUNCSEL_PWM | FUNCSEL_PIO0 | FUNCSEL_PIO1,
                 Signal::UartTx(_) | Signal::UartRx(_) | Signal::UartFlow,
             )
             | (FUNCSEL_XIP, Signal::Xip(_))
@@ -206,7 +238,7 @@ impl Pad {
             }
             _ => {
                 return Err(Refused::Unmodelled(
-                    "a function of a pin other than the SIO, a UART, PWM and PIO",
+                    "a function of a pin other than the SIO, an SPI, a UART, PWM and PIO",
                 ));
             }
         }
@@ -239,6 +271,11 @@ impl Pad {
                 }
             }
             (FUNCSEL_SIO, _) => (Some(self.out), self.oe),
+            (FUNCSEL_SPI, _) => match self.follows_spi().map(|net| nets.level(net)) {
+                Some(Level::High) => (Some(true), true),
+                Some(Level::Low) => (Some(false), true),
+                _ => (None, false),
+            },
             (FUNCSEL_PWM, _) => match self.follows_pwm().map(|net| nets.level(net)) {
                 Some(Level::High) => (Some(true), true),
                 Some(Level::Low) => (Some(false), true),
@@ -300,6 +337,23 @@ impl Pad {
     pub fn follows_pwm(&self) -> Option<NetId> {
         match self.io & FUNCSEL {
             FUNCSEL_PWM => self.pwm,
+            _ => None,
+        }
+    }
+
+    /// The net of the SPI's output that the pin follows, if it has an SPI
+    /// as its function and is its SCK, CSn or TX.
+    pub fn follows_spi(&self) -> Option<NetId> {
+        match (self.io & FUNCSEL, self.spi) {
+            (FUNCSEL_SPI, Some(SpiSignal::Out(net))) => Some(net),
+            _ => None,
+        }
+    }
+
+    /// The SPI whose receive data the pin is, if it has that function.
+    pub fn receives_for_spi(&self) -> Option<usize> {
+        match (self.io & FUNCSEL, self.spi) {
+            (FUNCSEL_SPI, Some(SpiSignal::Rx(spi))) => Some(spi),
             _ => None,
         }
     }

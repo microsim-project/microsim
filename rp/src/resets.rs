@@ -104,11 +104,19 @@ impl Block for Resets {
                     }
                 }
                 // A PIO block in reset drives nothing.
-                let mut quiet = Vec::new();
+                let (mut quiet, mut quiet_spis) = (Vec::new(), Vec::new());
                 for (pio, name) in ["PIO0", "PIO1"].into_iter().enumerate() {
                     if !shared.held & value & bit(name).expect("RESETS has the PIO blocks") != 0 {
                         shared.pio_resets[pio] += 1;
                         quiet.push(shared.pio[pio]);
+                    }
+                }
+                // An SPI in reset has its outputs idle, as after reset.
+                for (spi, name) in ["SPI0", "SPI1"].into_iter().enumerate() {
+                    if !shared.held & value & bit(name).expect("RESETS has the SPIs") != 0 {
+                        shared.spis_enabled &= !(1 << spi);
+                        shared.spi_resets[spi] += 1;
+                        quiet_spis.push(shared.spi[spi]);
                     }
                 }
                 if !shared.held & value & bit("DMA").expect("RESETS has the DMA") != 0 {
@@ -131,6 +139,9 @@ impl Block for Resets {
                 }
                 if let Some(pwm) = pwm {
                     pwm.quiet(cx);
+                }
+                for outputs in quiet_spis {
+                    outputs.quiet(cx);
                 }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);

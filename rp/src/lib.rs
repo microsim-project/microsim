@@ -20,6 +20,7 @@ mod resets;
 mod rosc;
 pub mod rp2040;
 mod sio;
+mod spi;
 mod ssi;
 mod syscfg;
 mod sysinfo;
@@ -72,10 +73,17 @@ struct Shared {
     dma_resets: u32,
     /// How often RESETS has put the PWM into reset.
     pwm_resets: u32,
+    /// The SPIs that were enabled when their registers were last
+    /// written, one bit each.
+    spis_enabled: u32,
+    /// How often RESETS has put each SPI into reset.
+    spi_resets: [u32; 2],
     /// The outputs of PIO0 and PIO1 to the user bank's pads.
     pio: [pio::Outputs; 2],
     /// The PWM's outputs to the user bank's pads.
     pwm: pwm::Outputs,
+    /// The SPIs' outputs to the user bank's pads.
+    spi: [spi::Outputs; 2],
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -96,6 +104,8 @@ struct Outputs {
     pio: [pio::Outputs; 2],
     /// The PWM's outputs.
     pwm: pwm::Outputs,
+    /// The SPIs' outputs.
+    spi: [spi::Outputs; 2],
 }
 
 impl Shared {
@@ -111,7 +121,7 @@ impl Shared {
         rosc_hz: u64,
         crystal_hz: Option<u64>,
     ) -> Shared {
-        let Outputs { xip, uart_tx, pio, pwm } = outputs;
+        let Outputs { xip, uart_tx, pio, pwm, spi } = outputs;
         let qspi = std::array::from_fn(|pin| {
             pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], pad::Signal::Xip(xip[pin]))
         });
@@ -119,7 +129,8 @@ impl Shared {
             let signal = pad::Signal::of_gpio(pin, uart_tx);
             let pad = pad::Pad::new(sim, gpios[pin], pad::GPIO_RESET, signal);
             let pio = Some(pio.map(|outputs| outputs.nets(pin)));
-            pad::Pad { pio, pwm: Some(pwm.of_gpio(pin)), ..pad }
+            let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
+            pad::Pad { pio, pwm, spi, ..pad }
         });
         Shared {
             held: resets::ALL,
@@ -135,8 +146,11 @@ impl Shared {
             pio_resets: [0; 2],
             dma_resets: 0,
             pwm_resets: 0,
+            spis_enabled: 0,
+            spi_resets: [0; 2],
             pio,
             pwm,
+            spi,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),

@@ -170,17 +170,21 @@ size = 0x1000
 interrupts = { IRQ = 21 }
 checked = true
 
+# Section 2.2.2 gives SPI0_BASE and SPI1_BASE, section 2.1.2 the 4 kB,
+# and table 81 the interrupts.
 [peripheral.SPI0]
 kind = "spi"
 base = 0x4003_C000
 size = 0x1000
 interrupts = { IRQ = 18 }
+checked = true
 
 [peripheral.SPI1]
 kind = "spi"
 base = 0x4004_0000
 size = 0x1000
 interrupts = { IRQ = 19 }
+checked = true
 
 [peripheral.I2C0]
 kind = "i2c"

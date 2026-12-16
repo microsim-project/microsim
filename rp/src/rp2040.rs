@@ -72,6 +72,7 @@ use crate::pwm::{self, Pwm};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
 use crate::sio::{self, Sio};
+use crate::spi::{self, Spi};
 use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
 use crate::sysinfo::{self, Sysinfo};
@@ -228,6 +229,8 @@ struct Context<'a> {
     pio: [pio::Outputs; 2],
     /// The PWM's outputs to the pads.
     pwm: pwm::Outputs,
+    /// The SPIs' outputs to the pads.
+    spi: [spi::Outputs; 2],
     /// The DREQs of PIO0 and PIO1, those of the TX FIFOs and then those of
     /// the RX FIFOs, which pace the DMA.
     dreqs: [[Dreq; 8]; 2],
@@ -267,8 +270,19 @@ fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, Async::new(uart, uart::run));
 }
 
+/// Add an SPI: SPI0, or else SPI1.
+fn add_spi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let index = usize::from(name != "SPI0");
+    let [interrupt] = rules.interrupts[..] else {
+        panic!("the SPI's description has one interrupt")
+    };
+    let block = Spi::new(index, interrupt, cx.spi[index]);
+    let spi = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, Async::new(spi, spi::run));
+}
+
 /// Add the function selects of the user bank, which pass the signals
-/// between its pins and the UARTs and the PWM, and the pins' interrupts.
+/// between its pins and the UARTs, the PWM and the SPIs, and the pins' interrupts.
 fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let tx = cx.uart_tx;
     let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net));
@@ -355,6 +369,7 @@ fn model(kind: &str) -> Option<Model> {
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
+        "spi" => model(spi::REGISTERS, add_spi),
         "xosc" => model(xosc::REGISTERS, add::<Xosc>),
         "uart" => model(uart::REGISTERS, add_uart),
         "timer" => model(timer::REGISTERS, add_timer),
@@ -413,6 +428,7 @@ impl Describe for Config {
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.add_net(name));
         let pio = [0, 1].map(|block| pio::Outputs::new(sim, block));
         let pwm = pwm::Outputs::new(sim);
+        let spi = [0, 1].map(|index| spi::Outputs::new(sim, index));
         let dreqs = [0, 1].map(|block| {
             std::array::from_fn(|fifo| {
                 let (kind, sm) = (["TX", "RX"][fifo / 4], fifo % 4);
@@ -420,7 +436,7 @@ impl Describe for Config {
                 Dreq::new(sim, &name, pio::RESET_WORDS[fifo])
             })
         });
-        let mut cx = Context { builder, sim, xip, uart_tx, uart_rx, pio, pwm, dreqs, windows };
+        let mut cx = Context { builder, sim, xip, uart_tx, uart_rx, pio, pwm, spi, dreqs, windows };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
@@ -451,7 +467,7 @@ impl Describe for Config {
             let pins = PINS.iter().chain(&GPIOS).map(|&name| name.into()).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        let outputs = Outputs { xip, uart_tx, pio, pwm };
+        let outputs = Outputs { xip, uart_tx, pio, pwm, spi };
         let shared = Shared::new(sim, nets, gpios, outputs, core.reset_hz, self.crystal_hz);
         builder.shared(shared);
         Ok(builder)

@@ -395,7 +395,8 @@ mod tests {
             let gpios = crate::pad::GPIOS.map(|name| sim.add_net(name));
             let pio = [0, 1].map(|block| crate::pio::Outputs::new(sim, block));
             let pwm = crate::pwm::Outputs::new(sim);
-            let outputs = crate::Outputs { xip: nets, uart_tx: [nets[0]; 2], pio, pwm };
+            let spi = [0, 1].map(|index| crate::spi::Outputs::new(sim, index));
+            let outputs = crate::Outputs { xip: nets, uart_tx: [nets[0]; 2], pio, pwm, spi };
             let mut shared = Shared::new(sim, nets, gpios, outputs, 6_500_000, None);
             shared.held = u32::from(self.held);
             builder.shared(shared);

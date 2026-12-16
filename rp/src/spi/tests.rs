@@ -1,0 +1,722 @@
+use microsim_arm::mcu::Standalone;
+use microsim_arm::scs::exception::IRQ0;
+use microsim_core::Fault;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Sim;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+
+use crate::rp2040::{self, Config};
+use crate::tests::{release, rom_with};
+
+const SPI0: u32 = 0x4003_C000;
+const SPI1: u32 = 0x4004_0000;
+const IO_BANK0: u32 = 0x4001_4000;
+const PADS_BANK0: u32 = 0x4001_C000;
+const RESETS: u32 = 0x4000_C000;
+const CLK_PERI_CTRL: u32 = 0x4000_8048;
+const CLK_SYS_DIV: u32 = 0x4000_8040;
+
+const CR0: u32 = 0x00;
+const CR1: u32 = 0x04;
+const DR: u32 = 0x08;
+const SR: u32 = 0x0C;
+const CPSR: u32 = 0x10;
+const IMSC: u32 = 0x14;
+const RIS: u32 = 0x18;
+const MIS: u32 = 0x1C;
+const ICR: u32 = 0x20;
+const DMACR: u32 = 0x24;
+
+// SSPCR0 (table 518).
+const SPH: u32 = 1 << 7;
+const SPO: u32 = 1 << 6;
+/// DSS for 4 bits and for 8.
+const BITS4: u32 = 3;
+const BITS8: u32 = 7;
+// SSPCR1 (table 519).
+const SSE: u32 = 1 << 1;
+// SSPSR (table 521).
+const BSY: u32 = 1 << 4;
+const RFF: u32 = 1 << 3;
+const RNE: u32 = 1 << 2;
+const TNF: u32 = 1 << 1;
+const TFE: u32 = 1 << 0;
+// The interrupts (tables 523 to 526).
+const TX: u32 = 1 << 3;
+const RX: u32 = 1 << 2;
+const RT: u32 = 1 << 1;
+const ROR: u32 = 1 << 0;
+
+/// SPI0_IRQ (table 81).
+const IRQ: u32 = 18;
+/// The function of an SPI (table 280).
+const F1: u32 = 1;
+
+/// The cycles of the system clock in half a bit, with CPSDVSR 2 and SCR
+/// 1, and `clk_peri` the system clock.
+const HALF: u64 = 2;
+
+/// A chip whose ROM loops, so that time passes, with `pins` on the board's
+/// nets. `clk_peri` is the system clock, of 6.5 MHz. SPI0, SPI1 and the
+/// user bank's pads are out of reset, and GPIO0 to GPIO3 are SPI0's RX,
+/// CSn, SCK and TX.
+fn chip_with(sim: Sim, pins: &[(&str, NetId)]) -> Standalone {
+    let mut sim = sim;
+    // nop, and a branch back to it.
+    let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+    let config = pins.iter().fold(Config::new(&rom), |config, &(pin, net)| config.pin(pin, net));
+    let id = rp2040::add_to(&mut sim, config).unwrap();
+    let mut chip = Standalone { sim, id };
+    write(&mut chip, CLK_PERI_CTRL, 1 << 11);
+    for name in ["SPI0", "SPI1", "IO_BANK0", "PADS_BANK0"] {
+        release(&mut chip, name);
+    }
+    for pin in 0..4 {
+        function(&mut chip, pin, F1);
+    }
+    chip
+}
+
+/// [`chip_with`] with nothing on the board.
+fn chip() -> Standalone {
+    chip_with(Sim::new(), &[])
+}
+
+/// [`chip_with`] with RX wired to TX on the board.
+fn looped() -> Standalone {
+    let mut sim = Sim::new();
+    let wire = sim.add_net("MOSI_MISO");
+    chip_with(sim, &[("GPIO0", wire), ("GPIO3", wire)])
+}
+
+/// [`chip_with`] with a host on the board that drives RX low.
+fn chip_with_host() -> (Standalone, DriverId) {
+    let mut sim = Sim::new();
+    let wire = sim.add_net("MISO");
+    let host = sim.add_driver(wire);
+    sim.drive(host, Drive::Low);
+    (chip_with(sim, &[("GPIO0", wire)]), host)
+}
+
+/// Give GPIO `pin` the function `function` (table 286).
+fn function(chip: &mut Standalone, pin: u32, function: u32) {
+    write(chip, IO_BANK0 + 4 + 8 * pin, function);
+}
+
+/// Set SPI0 up with `cr0`, CPSDVSR 2 and SCR 1, and enable it.
+fn enable(chip: &mut Standalone, cr0: u32) {
+    write(chip, SPI0 + CPSR, 2);
+    write(chip, SPI0 + CR0, 1 << 8 | cr0);
+    write(chip, SPI0 + CR1, SSE);
+}
+
+/// Write `data` to SPI0's transmit FIFO. Returns the cycle of the write.
+fn send(chip: &mut Standalone, data: u32) -> u64 {
+    let cycle = chip.cycles();
+    write(chip, SPI0 + DR, data);
+    cycle
+}
+
+fn write(chip: &mut Standalone, address: u32, value: u32) {
+    chip.write(address, Size::Word, value).unwrap();
+}
+
+fn read(chip: &mut Standalone, address: u32) -> u32 {
+    chip.read(address, Size::Word).unwrap()
+}
+
+/// Run the chip until the edge `cycle`.
+fn run_to(chip: &mut Standalone, cycle: u64) {
+    let time = chip.time_of_cycle(cycle);
+    chip.run_to(time).unwrap();
+}
+
+/// GPIO `pin` at each edge of `cycles` from `from` on: H or L.
+fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
+    let net = chip.pin(&format!("GPIO{pin}")).unwrap();
+    let clock = chip.chip.clock();
+    let level = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle));
+    (from..from + cycles)
+        .map(|cycle| match level(cycle) {
+            Level::High => 'H',
+            Level::Low => 'L',
+            _ => '?',
+        })
+        .collect()
+}
+
+/// CSn, SCK and TX, GPIO1 to GPIO3, at each edge of `cycles` from `from`
+/// on, after running until then.
+fn waves(chip: &mut Standalone, from: u64, cycles: u64) -> [String; 3] {
+    run_to(chip, from + cycles + 1);
+    [1, 2, 3].map(|pin| wave(chip, pin, from, cycles))
+}
+
+fn unmodelled(what: &'static str) -> Fault {
+    Fault::UnmodelledIn { peripheral: "SPI0".into(), what }
+}
+
+/// The registers after reset.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f tables 518 to 527: all reset to 0
+/// but SSPSR, with TNF and TFE, and SSPRIS, with TXRIS.
+#[test]
+fn after_reset_the_registers_have_their_reset_values() {
+    let mut chip = chip();
+    for spi in [SPI0, SPI1] {
+        let registers = [CR0, CR1, SR, CPSR, IMSC, RIS, MIS, DMACR]
+            .map(|register| read(&mut chip, spi + register));
+        assert_eq!(registers, [0, 0, TNF | TFE, 0, 0, TX, 0, 0]);
+    }
+}
+
+/// The identification registers read as the PL022's.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f tables 528 to 535.
+#[test]
+fn the_identification_registers_read_as_a_pl022() {
+    let mut chip = chip();
+    let ids = [0xFE0, 0xFE4, 0xFE8, 0xFEC, 0xFF0, 0xFF4, 0xFF8, 0xFFC]
+        .map(|register| read(&mut chip, SPI0 + register));
+    assert_eq!(ids, [0x22, 0x10, 0x34, 0x00, 0x0D, 0xF0, 0x05, 0xB1]);
+    let what = "a write to a read-only register";
+    assert_eq!(chip.write(SPI0 + 0xFE0, Size::Word, 0), Err(unmodelled(what)));
+}
+
+/// The least significant bit of CPSDVSR reads as 0.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 522: "The least significant
+/// bit always returns zero on reads."
+#[test]
+fn the_prescale_divisor_is_even() {
+    let mut chip = chip();
+    write(&mut chip, SPI0 + CPSR, 0x1FF);
+    assert_eq!(read(&mut chip, SPI0 + CPSR), 0xFE);
+}
+
+/// Between frames, SCK is low, CSn high and TX low, with SPO 0.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.10: "the SSPCLKOUT
+/// signal is forced LOW", "the SSPFSSOUT signal is forced HIGH" and "the
+/// transmit data line SSPTXD is arbitrarily forced LOW". Table 280:
+/// function 1 of GPIO1 is SPI0 CSn, of GPIO2 SPI0 SCK and of GPIO3 SPI0
+/// TX.
+#[test]
+fn an_idle_spi_has_sck_low_csn_high_and_tx_low() {
+    let mut chip = chip();
+    let at = chip.cycles();
+    assert_eq!(waves(&mut chip, at, 4), ["HHHH", "LLLL", "LLLL"]);
+}
+
+/// SPO 1 holds SCK high between frames.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.9.1: "If the SPO
+/// clock polarity control bit is HIGH, a steady state HIGH value is placed
+/// on the SSPCLKOUT pin when data is not being transferred."
+#[test]
+fn spo_holds_sck_high_between_frames() {
+    let mut chip = chip();
+    write(&mut chip, SPI0 + CR0, SPO | BITS8);
+    let at = chip.cycles();
+    assert_eq!(waves(&mut chip, at, 4)[1], "HHHH");
+}
+
+/// A frame with SPO 0 and SPH 0: TX has the MSB half a bit after CSn goes
+/// low, and SCK rises half a bit later, to capture it. CSn goes high a bit
+/// after the last capture.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.10: "One-half
+/// SSPCLKOUT period later, valid master data is transferred to the SSPTXD
+/// pin. Now that both the master and slave data have been set, the
+/// SSPCLKOUT master clock pin goes HIGH after one additional half
+/// SSPCLKOUT period. The data is now captured on the rising and
+/// propagated on the falling edges", and "the SSPFSSOUT line is returned
+/// to its idle HIGH state one SSPCLKOUT period after the last bit has been
+/// captured." Section 4.4.3.7: "transmitted starting with the MSB".
+#[test]
+fn a_frame_with_sph_0_captures_on_the_first_edge() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    let at = send(&mut chip, 0b1010);
+    assert_eq!(
+        waves(&mut chip, at, 22),
+        ["LLLLLLLLLLLLLLLLLLLLHH", "LLLLHHLLHHLLHHLLHHLLLL", "LLHHHHLLLLHHHHLLLLLLLL",]
+    );
+}
+
+/// A frame with SPO 0 and SPH 1: SCK rises half a bit after CSn goes low,
+/// with the MSB on TX, and data is captured on its falling edges.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.11: "After an
+/// additional one half SSPCLKOUT period, both master and slave valid data
+/// is enabled onto their respective transmission lines. At the same time,
+/// the SSPCLKOUT is enabled with a rising edge transition. Data is then
+/// captured on the falling edges and propagated on the rising edges".
+#[test]
+fn a_frame_with_sph_1_captures_on_the_second_edge() {
+    let mut chip = chip();
+    enable(&mut chip, SPH | BITS4);
+    let at = send(&mut chip, 0b1010);
+    assert_eq!(
+        waves(&mut chip, at, 22),
+        ["LLLLLLLLLLLLLLLLLLLLHH", "LLHHLLHHLLHHLLHHLLLLLL", "LLHHHHLLLLHHHHLLLLLLLL",]
+    );
+}
+
+/// SPO 1 inverts SCK, with SPH 0 and with SPH 1.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f sections 4.4.3.12 and 4.4.3.13:
+/// with SPH 0 "the SSPCLKOUT master clock pin becomes LOW after one
+/// additional half SSPCLKOUT period", and with SPH 1 "the SSPCLKOUT is
+/// enabled with a falling edge transition".
+#[test]
+fn spo_inverts_sck() {
+    for (cr0, sck) in [(SPO, "HHHHLLHHLLHHLLHHLLHHHH"), (SPO | SPH, "HHLLHHLLHHLLHHLLHHHHHH")] {
+        let mut chip = chip();
+        enable(&mut chip, cr0 | BITS4);
+        let at = send(&mut chip, 0b1010);
+        assert_eq!(waves(&mut chip, at, 22)[1], sck, "SSPCR0 {cr0:#x}");
+    }
+}
+
+/// The bit rate is `clk_peri` divided by CPSDVSR × (1 + SCR).
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.6.1: "The clock is
+/// first divided by an even prescale value CPSDVSR in the range 2-254
+/// [...] The clock is divided again by a value in the range 1-256, that is
+/// 1 + SCR". With CPSDVSR 4 and SCR 2 a bit lasts 12 cycles of the system
+/// clock, which is `clk_peri`.
+#[test]
+fn the_bit_rate_is_clk_peri_divided_by_cpsdvsr_and_one_more_than_scr() {
+    let mut chip = chip();
+    write(&mut chip, SPI0 + CPSR, 4);
+    write(&mut chip, SPI0 + CR0, 2 << 8 | BITS4);
+    write(&mut chip, SPI0 + CR1, SSE);
+    let at = send(&mut chip, 0);
+    let sck = &waves(&mut chip, at, 60)[1];
+    assert_eq!(sck, &("L".repeat(12) + &"HHHHHHLLLLLL".repeat(4)));
+}
+
+/// A frame receives RX at its captures, MSB first, here from a board that
+/// wires TX to RX.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.10: "The data is now
+/// captured on the rising and propagated on the falling edges", and
+/// section 4.4.3.11 the other way round with SPH 1. Table 280: function 1
+/// of GPIO0 is SPI0 RX.
+#[test]
+fn a_frame_receives_rx_at_its_captures() {
+    for cr0 in [0, SPH, SPO, SPO | SPH] {
+        let mut chip = looped();
+        enable(&mut chip, cr0 | BITS8);
+        let at = send(&mut chip, 0xA5);
+        run_to(&mut chip, at + 40);
+        assert_eq!(read(&mut chip, SPI0 + DR), 0xA5, "SSPCR0 {cr0:#x}");
+    }
+}
+
+/// With no pin as its RX, an SPI receives zeroes.
+// The datasheet does not say. Section 2.19.2: "If the same peripheral
+// input is connected to multiple GPIOs, the peripheral sees the logical OR
+// of these GPIO inputs", of which there are none.
+#[test]
+fn without_an_rx_pin_an_spi_receives_zeroes() {
+    let mut chip = looped();
+    function(&mut chip, 0, 31);
+    enable(&mut chip, BITS8);
+    let at = send(&mut chip, 0xA5);
+    run_to(&mut chip, at + 40);
+    assert_eq!(read(&mut chip, SPI0 + DR), 0);
+}
+
+/// RX that a host on the board drives high is received as ones.
+#[test]
+fn an_spi_receives_what_the_board_drives() {
+    let (mut chip, host) = chip_with_host();
+    chip.sim.drive(host, Drive::High);
+    enable(&mut chip, BITS8);
+    let at = send(&mut chip, 0);
+    run_to(&mut chip, at + 40);
+    assert_eq!(read(&mut chip, SPI0 + DR), 0xFF);
+}
+
+/// RX from a pad with its input disabled faults.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 346: IE, bit 6 of a pad's
+/// control, is "Input enable". What a peripheral gets from a pad without
+/// it, the datasheet does not say.
+#[test]
+fn rx_from_a_pad_with_its_input_disabled_is_not_modelled() {
+    let (mut chip, _) = chip_with_host();
+    write(&mut chip, PADS_BANK0 + 0x04, 0x16);
+    enable(&mut chip, BITS8);
+    let at = send(&mut chip, 0);
+    let time = chip.time_of_cycle(at + 40);
+    let what = "an SPI's receive data from a pad with its input disabled";
+    assert_eq!(chip.run_to(time), Err(unmodelled(what)));
+}
+
+/// With SPH 1, the words of the transmit FIFO follow each other with CSn
+/// held low.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.11: "For continuous
+/// back-to-back transfers, the SSPFSSOUT pin is held LOW between
+/// successive data words and termination is the same as that of the single
+/// word transfer."
+#[test]
+fn with_sph_1_csn_stays_low_between_words() {
+    let mut chip = chip();
+    enable(&mut chip, SPH | BITS4);
+    write(&mut chip, SPI0 + CR1, 0);
+    write(&mut chip, SPI0 + DR, 0b1111);
+    write(&mut chip, SPI0 + DR, 0b0000);
+    let at = chip.cycles();
+    write(&mut chip, SPI0 + CR1, SSE);
+    let [csn, sck, tx] = waves(&mut chip, at, 38);
+    assert_eq!(csn, "L".repeat(36) + "HH");
+    assert_eq!(sck, "LL".to_string() + &"HHLL".repeat(8) + "LLLL");
+    assert_eq!(tx, "LL".to_string() + &"H".repeat(16) + &"L".repeat(20));
+}
+
+/// With SPH 0, CSn goes high between words.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.10: "in the case of
+/// continuous back-to-back transmissions, the SSPFSSOUT signal must be
+/// pulsed HIGH between each data word transfer."
+// For how long, the datasheet does not say. The model holds it high for a
+// bit.
+#[test]
+fn with_sph_0_csn_pulses_high_between_words() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    write(&mut chip, SPI0 + CR1, 0);
+    write(&mut chip, SPI0 + DR, 0b1111);
+    write(&mut chip, SPI0 + DR, 0b1111);
+    let at = chip.cycles();
+    write(&mut chip, SPI0 + CR1, SSE);
+    let csn = &waves(&mut chip, at, 46)[0];
+    assert_eq!(csn, &("L".repeat(20) + "HHHH" + &"L".repeat(20) + "HH"));
+}
+
+/// BSY is set while a frame is on the line or the transmit FIFO has a
+/// word, and the FIFOs' flags follow them.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 521: BSY is "currently
+/// transmitting and/or receiving a frame or the transmit FIFO is not
+/// empty".
+#[test]
+fn the_status_follows_the_frame_and_the_fifos() {
+    let mut chip = chip();
+    write(&mut chip, SPI0 + DR, 1);
+    assert_eq!(read(&mut chip, SPI0 + SR), BSY | TNF, "a word waits, disabled");
+    enable(&mut chip, BITS4);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 4);
+    assert_eq!(read(&mut chip, SPI0 + SR), BSY | TNF | TFE, "on the line");
+    run_to(&mut chip, at + 4 * HALF * 4 + 2);
+    assert_eq!(read(&mut chip, SPI0 + SR), RNE | TNF | TFE, "received");
+    write(&mut chip, SPI0 + CR1, 0);
+    for word in 0..8 {
+        write(&mut chip, SPI0 + DR, word);
+    }
+    assert_eq!(read(&mut chip, SPI0 + SR) & (TNF | TFE), 0, "full");
+}
+
+/// The receive FIFO holds 8 words, and RFF says it is full.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.2.5: "The common
+/// receive FIFO is a 16-bit wide, 8-locations deep memory buffer."
+#[test]
+fn the_receive_fifo_holds_eight_words() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    for _ in 0..8 {
+        write(&mut chip, SPI0 + DR, 0);
+    }
+    let at = chip.cycles();
+    run_to(&mut chip, at + 8 * 24 + 10);
+    assert_eq!(read(&mut chip, SPI0 + SR), RFF | RNE | TNF | TFE);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & ROR, 0);
+}
+
+/// The transmit interrupt is raised while the transmit FIFO has four words
+/// or fewer, whether the SPI is enabled or not.
+///
+/// ARM DDI0194H section 3.4.2: "The transmit interrupt is asserted when
+/// there are four or fewer valid entries in the transmit FIFO. The
+/// transmitter interrupt SSPTXINTR is not qualified with the PrimeCell SSP
+/// enable signal". RP2040-datasheet build 4c5ccacb2c2f table 523 has it as
+/// "half empty or less".
+#[test]
+fn the_transmit_interrupt_is_raised_at_four_words_or_fewer() {
+    let mut chip = chip();
+    for word in 0..4 {
+        write(&mut chip, SPI0 + DR, word);
+    }
+    assert_eq!(read(&mut chip, SPI0 + RIS), TX);
+    write(&mut chip, SPI0 + DR, 4);
+    assert_eq!(read(&mut chip, SPI0 + RIS), 0);
+    enable(&mut chip, BITS4);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 2);
+    assert_eq!(read(&mut chip, SPI0 + RIS), TX);
+}
+
+/// The receive interrupt is raised while the receive FIFO has four words
+/// or more.
+///
+/// ARM DDI0194H section 3.4.1: "The receive interrupt is asserted when
+/// there are four or more valid entries in the receive FIFO."
+/// RP2040-datasheet build 4c5ccacb2c2f table 523 has "half full or less".
+#[test]
+fn the_receive_interrupt_is_raised_at_four_words_or_more() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    for word in 0..4 {
+        write(&mut chip, SPI0 + DR, word);
+    }
+    let at = chip.cycles();
+    run_to(&mut chip, at + 3 * 24);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RX, 0, "three words");
+    run_to(&mut chip, at + 4 * 24);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RX, RX, "four");
+    read(&mut chip, SPI0 + DR);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RX, 0, "three again");
+}
+
+/// A word received with the receive FIFO full is lost and raises the
+/// overrun interrupt, which SSPICR clears.
+///
+/// ARM DDI0194H section 3.4.3: "The receive overrun interrupt SSPORINTR is
+/// asserted when the FIFO is already full and an additional data frame is
+/// received, causing an overrun of the FIFO. Data is over-written in the
+/// receive shift register, but not the FIFO." RP2040-datasheet build
+/// 4c5ccacb2c2f table 526: RORIC "Clears the SSPRORINTR interrupt".
+#[test]
+fn a_word_into_a_full_receive_fifo_is_an_overrun() {
+    let (mut chip, host) = chip_with_host();
+    enable(&mut chip, BITS4);
+    for _ in 0..8 {
+        write(&mut chip, SPI0 + DR, 0);
+    }
+    let at = chip.cycles();
+    run_to(&mut chip, at + 8 * 24);
+    chip.sim.drive(host, Drive::High);
+    write(&mut chip, SPI0 + DR, 0);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 24);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & ROR, ROR);
+    let words: Vec<_> = (0..8).map(|_| read(&mut chip, SPI0 + DR)).collect();
+    assert_eq!(words, [0; 8], "the ninth word is lost");
+    write(&mut chip, SPI0 + ICR, 1);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & ROR, 0);
+}
+
+/// The receive timeout interrupt is raised when the receive FIFO has words
+/// and the SPI has been idle for 32 bits. Reading the FIFO empty clears it,
+/// and so does RTIC.
+///
+/// ARM DDI0194H section 3.4.4: "The receive timeout interrupt is asserted
+/// when the receive FIFO is not empty and the PrimeCell SSP has remained
+/// idle for a fixed 32 bit period. [...] This interrupt is deasserted if
+/// the receive FIFO becomes empty by subsequent reads, or if new data is
+/// received on SSPRXD. It can also be cleared by writing to the RTIC bit
+/// in the SSPICR register."
+// Where the 32 bits begin, the manual does not say. The model counts them
+// from CSn going high.
+#[test]
+fn the_receive_timeout_is_raised_after_32_idle_bits() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    let at = send(&mut chip, 0);
+    let end = at + 10 * HALF;
+    run_to(&mut chip, end + 64 * HALF - 1);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RT, 0);
+    run_to(&mut chip, end + 64 * HALF + 1);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RT, RT);
+    read(&mut chip, SPI0 + DR);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RT, 0, "read empty");
+    let at = send(&mut chip, 0);
+    run_to(&mut chip, at + 10 * HALF + 64 * HALF + 1);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RT, RT);
+    write(&mut chip, SPI0 + ICR, 2);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & RT, 0, "RTIC");
+}
+
+/// An interrupt that is raised and not masked is requested from SPI0_IRQ,
+/// from the edge after it is raised.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.2.7: "A combined
+/// interrupt output is generated as an OR function of the individual
+/// interrupt requests." Table 81: SPI0_IRQ is 18.
+#[test]
+fn an_unmasked_interrupt_is_requested() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    write(&mut chip, SPI0 + IMSC, RX);
+    for word in 0..4 {
+        write(&mut chip, SPI0 + DR, word);
+    }
+    assert_eq!(read(&mut chip, SPI0 + MIS), 0);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 4 * 24 + 4);
+    assert_eq!(read(&mut chip, SPI0 + MIS), RX);
+    let now = chip.cycles();
+    run_to(&mut chip, now + 4);
+    assert!(chip.cpu.scs.is_pending(IRQ0 + IRQ));
+    write(&mut chip, SPI0 + IMSC, TX);
+    assert_eq!(read(&mut chip, SPI0 + MIS), TX);
+}
+
+/// SSPDMACR keeps its bits.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 527: TXDMAE is bit 1 and
+/// RXDMAE bit 0.
+#[test]
+fn dmacr_keeps_its_bits() {
+    let mut chip = chip();
+    write(&mut chip, SPI0 + DMACR, 0xFF);
+    assert_eq!(read(&mut chip, SPI0 + DMACR), 3);
+}
+
+/// SPI1 is on GPIO8 to GPIO11, and SPI0 again on GPIO16 to GPIO19.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 280: function 1 of GPIO10 is
+/// SPI1 SCK, and of GPIO18 SPI0 SCK.
+#[test]
+fn the_pins_of_each_spi_are_as_table_280_has_them() {
+    let mut chip = chip();
+    for pin in [10, 18] {
+        function(&mut chip, pin, F1);
+    }
+    write(&mut chip, SPI1 + CR0, SPO | BITS8);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 2);
+    assert_eq!([wave(&chip, 10, at + 1, 1), wave(&chip, 18, at + 1, 1)], ["H", "L"]);
+}
+
+/// RESETS puts the SPI back as after reset, with its outputs idle, even in
+/// the middle of a frame.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 203: SPI0 is bit 16 of RESET.
+#[test]
+fn a_reset_ends_a_frame() {
+    let mut chip = chip();
+    enable(&mut chip, SPO | BITS8);
+    let at = send(&mut chip, 0xFF);
+    run_to(&mut chip, at + 8);
+    write(&mut chip, RESETS + 0x2000, 1 << 16);
+    release(&mut chip, "SPI0");
+    let reset = chip.cycles();
+    assert_eq!(waves(&mut chip, reset, 40), ["H".repeat(40), "L".repeat(40), "L".repeat(40)]);
+    assert_eq!(read(&mut chip, SPI0 + CR0), 0);
+    assert_eq!(read(&mut chip, SPI0 + SR), TNF | TFE);
+}
+
+/// Slave mode, loopback and the frame formats other than Motorola's fault.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 519: MS is bit 2 and LBM bit
+/// 0. Table 518: FRF is bits 5 and 4.
+#[test]
+fn slave_mode_loopback_and_other_formats_are_not_modelled() {
+    let mut chip = chip();
+    let cases = [
+        (CR1, 1 << 2, "slave mode (MS)"),
+        (CR1, 1, "loopback (LBM)"),
+        (CR0, 1 << 4, "the TI synchronous serial frame format (FRF)"),
+        (CR0, 2 << 4, "the National Microwire frame format (FRF)"),
+        (CR0, 3 << 4, "a reserved frame format (FRF)"),
+    ];
+    for (register, value, what) in cases {
+        assert_eq!(chip.write(SPI0 + register, Size::Word, value), Err(unmodelled(what)));
+    }
+}
+
+/// Enabling the SPI with a reserved data size, a prescale divisor of less
+/// than 2 or without `clk_peri` faults.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 518: DSS 0 to 2 are
+/// "Reserved, undefined operation". Table 522: CPSDVSR "Must be an even
+/// number from 2-254".
+#[test]
+fn enabling_without_a_valid_setup_is_not_modelled() {
+    let mut chip = chip();
+    let enabling = |chip: &mut Standalone| chip.write(SPI0 + CR1, Size::Word, SSE);
+    assert_eq!(enabling(&mut chip), Err(unmodelled("a reserved data size (DSS)")));
+    write(&mut chip, SPI0 + CR0, BITS8);
+    let what = "a clock prescale divisor (CPSDVSR) of less than 2";
+    assert_eq!(enabling(&mut chip), Err(unmodelled(what)));
+    write(&mut chip, SPI0 + CPSR, 2);
+    write(&mut chip, CLK_PERI_CTRL, 0);
+    assert_eq!(enabling(&mut chip), Err(unmodelled("an SPI enabled without clk_peri")));
+}
+
+/// Enabling the SPI with `clk_peri` faster than the system clock faults.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.4: "The frequency of
+/// SSPCLK must be less than or equal to that of PCLK."
+#[test]
+fn a_clk_peri_faster_than_clk_sys_is_not_modelled() {
+    let mut chip = chip();
+    // The ring oscillator as the source of clk_peri, and the system clock
+    // half as fast.
+    write(&mut chip, CLK_PERI_CTRL, 0);
+    write(&mut chip, CLK_PERI_CTRL, 3 << 5);
+    write(&mut chip, CLK_PERI_CTRL, 1 << 11 | 3 << 5);
+    write(&mut chip, CLK_SYS_DIV, 2 << 8);
+    write(&mut chip, SPI0 + CPSR, 2);
+    write(&mut chip, SPI0 + CR0, BITS8);
+    let what = "a clk_peri faster than clk_sys";
+    assert_eq!(chip.write(SPI0 + CR1, Size::Word, SSE), Err(unmodelled(what)));
+}
+
+/// A change of the system clock while an SPI is enabled faults.
+// The model works the halves of the bits out from both clocks.
+#[test]
+fn a_change_of_the_clocks_while_enabled_is_not_modelled() {
+    let mut chip = chip();
+    enable(&mut chip, BITS8);
+    let what = "a change of the system clock or clk_peri while an SPI is enabled";
+    let fault = Fault::UnmodelledIn { peripheral: "CLOCKS".into(), what };
+    assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(fault));
+}
+
+/// A change of the format or the enable while a frame is on the line
+/// faults.
+// The datasheet does not say what it does.
+#[test]
+fn a_change_while_a_frame_is_on_the_line_is_not_modelled() {
+    let mut chip = chip();
+    enable(&mut chip, BITS8);
+    let at = send(&mut chip, 0);
+    run_to(&mut chip, at + 4);
+    let what = "a change of the format or the bit rate while a frame is on the line";
+    assert_eq!(chip.write(SPI0 + CR0, Size::Word, SPH | BITS8), Err(unmodelled(what)));
+    assert_eq!(chip.write(SPI0 + CPSR, Size::Word, 4), Err(unmodelled(what)));
+    let what = "disabling the SPI while a frame is on the line";
+    assert_eq!(chip.write(SPI0 + CR1, Size::Word, 0), Err(unmodelled(what)));
+}
+
+/// A read of an empty receive FIFO, a write to a full transmit FIFO and
+/// writes of the read-only registers fault. So does a read of SSPICR.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 520: SSPDR resets to "undef".
+/// Tables 521, 524 and 525 have SSPSR, SSPRIS and SSPMIS read-only, and
+/// table 526 SSPICR write-clear.
+#[test]
+fn the_fifos_ends_and_the_read_only_registers_are_not_modelled() {
+    let mut chip = chip();
+    let empty = "a read of SSPDR with the receive FIFO empty";
+    assert_eq!(chip.read(SPI0 + DR, Size::Word), Err(unmodelled(empty)));
+    for word in 0..8 {
+        write(&mut chip, SPI0 + DR, word);
+    }
+    let full = "a write to SSPDR with the transmit FIFO full";
+    assert_eq!(chip.write(SPI0 + DR, Size::Word, 8), Err(unmodelled(full)));
+    for register in [SR, RIS, MIS] {
+        let what = "a write to a read-only register";
+        assert_eq!(chip.write(SPI0 + register, Size::Word, 0), Err(unmodelled(what)));
+    }
+    let what = "a read of the write-only SSPICR";
+    assert_eq!(chip.read(SPI0 + ICR, Size::Word), Err(unmodelled(what)));
+}

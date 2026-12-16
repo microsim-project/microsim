@@ -413,7 +413,8 @@ impl Tree {
     pub(crate) fn set(mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared::<Shared>();
-        let (old, armed, uarts) = (shared.clocks, shared.timer_armed, shared.uarts_enabled);
+        let (old, armed) = (shared.clocks, shared.timer_armed);
+        let (uarts, spis) = (shared.uarts_enabled, shared.spis_enabled);
         let tick_changes = old.ticking(now) != self.ticking(now);
         if tick_changes {
             (self.ticks, self.ticks_at) = (old.tick_count(now), now);
@@ -437,6 +438,12 @@ impl Tree {
         if uarts != 0 && (hz != cx.clock.hz() || self.peri_hz(now) != old.peri_hz(now)) {
             return Err(Refused::Unmodelled(
                 "a change of the system clock or clk_peri while a UART is enabled",
+            ));
+        }
+        // So does an SPI, the halves of its bits.
+        if spis != 0 && (hz != cx.clock.hz() || self.peri_hz(now) != old.peri_hz(now)) {
+            return Err(Refused::Unmodelled(
+                "a change of the system clock or clk_peri while an SPI is enabled",
             ));
         }
         cx.shared_mut::<Shared>().clocks = self;
