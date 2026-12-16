@@ -30,6 +30,8 @@ const CONTROLLER: u32 = MSTR | SSM | SSI | 2 << 3;
 const HALF: u64 = 4;
 /// CR2 for 8-bit frames, with RXNE at a byte.
 const BYTES: u32 = 7 << 8 | FRXTH;
+/// CR2 for 16-bit frames.
+const SIXTEEN: u32 = 0xF << 8;
 
 /// SPI1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
@@ -301,9 +303,25 @@ fn ds_sets_the_frame_size() {
 fn a_ds_that_is_not_used_is_forced_to_8_bits() {
     let mut b = bench();
     for ds in 0..3 {
-        b.set(reg::CR2, ds << 8);
-        assert_eq!(b.read(reg::CR2) & DS, 7 << 8);
+        b.set(reg::CR2, FRXTH | ds << 8);
+        assert_eq!(b.read(reg::CR2), FRXTH | 7 << 8, "the other bits stay");
     }
+}
+
+/// Bit 15 of SPIx_CR2 is reserved. SSOE may change only while SPE is clear,
+/// and DS only while no frame is under way. The other bits may change at any
+/// time.
+///
+/// RM0490 rev 6 section 27.9.2: "Bit 15 Reserved, must be kept at reset
+/// value." Section 27.5.7 sets DS and SSOE up before SPE is set, in step 3.
+#[test]
+fn spix_cr2_changes_follow_section_27_5_7() {
+    let mut b = bench();
+    assert_eq!(b.write(reg::CR2, BYTES | 1 << 15), refused("a reserved bit of SPIx_CR2"));
+    b.set(reg::CR2, BYTES).set(reg::CR1, CONTROLLER | SPE);
+    assert_eq!(b.write(reg::CR2, BYTES | SSOE), refused("changing SSOE while SPE is set"));
+    b.set(reg::DR, 0xFFFF).set(reg::CR2, BYTES | TXEIE);
+    assert_eq!(b.write(reg::CR2, SIXTEEN), refused("changing DS while SPI is busy"));
 }
 
 /// A half-word written with frames of up to 8 bits sends two frames, the
@@ -538,7 +556,10 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR1, MSTR | SPE),
         refused("hardware NSS as an input of an SPI controller (SSM and SSOE clear)")
     );
-    assert_eq!(b.write(reg::CR2, BYTES | TXDMAEN), refused("SPI DMA requests (TXDMAEN, RXDMAEN)"));
+    assert_eq!(
+        b.write(reg::CR2, BYTES | LDMA_TX),
+        refused("SPI DMA with an odd number of packed frames (LDMA_TX, LDMA_RX)")
+    );
     assert_eq!(b.write(reg::CR2, BYTES | FRF), refused("SPI TI mode (FRF)"));
     assert_eq!(b.write(reg::CR2, BYTES | NSSP), refused("SPI NSS pulse mode (NSSP)"));
     assert_eq!(b.write(reg::I2SCFGR, 1 << 11), refused("I2S mode (I2SMOD)"));

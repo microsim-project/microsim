@@ -83,8 +83,9 @@ use microsim_core::sim::{Clock, Time};
 use microsim_core::{Fault, Finding};
 
 use crate::apb::Word;
+use crate::dmamux::Requests;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -194,9 +195,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.add_driver(tx_signal);
     let rx = cx.signal(&format!("{name}_RX"));
-    let tx_dma = cx.signal(&dmamux::request_of(name, "TX"));
-    let rx_dma = cx.signal(&dmamux::request_of(name, "RX"));
-    let requests = [cx.sim.add_driver(tx_dma), cx.sim.add_driver(rx_dma)];
+    let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let regs = Regs::new(description, full, cx.gate(name), irq, tx, rx, requests);
     let last = description.base + description.size - 1;
@@ -349,9 +348,7 @@ pub struct Regs {
     irq: u32,
     tx: DriverId,
     rx: NetId,
-    /// The drivers of the DMA requests for TX and RX, and what each last
-    /// drove: None before the first time.
-    requests: [(DriverId, Option<bool>); 2],
+    requests: Requests,
     cr1: u32,
     cr2: u32,
     cr3: u32,
@@ -390,7 +387,7 @@ impl Regs {
         irq: u32,
         tx: DriverId,
         rx: NetId,
-        requests: [DriverId; 2],
+        requests: Requests,
     ) -> Self {
         Regs {
             base: description.base,
@@ -401,7 +398,7 @@ impl Regs {
             irq,
             tx,
             rx,
-            requests: requests.map(|driver| (driver, None)),
+            requests,
             cr1: 0,
             cr2: 0,
             cr3: 0,
@@ -523,14 +520,7 @@ impl Regs {
     /// with their new drives: TXE with DMAT, and RXNE with DMAR.
     fn request_changes(&mut self) -> Vec<(DriverId, Drive)> {
         let levels = [self.txe && self.cr3 & DMAT != 0, self.rxne && self.cr3 & DMAR != 0];
-        let mut changes = Vec::new();
-        for ((driver, driven), level) in self.requests.iter_mut().zip(levels) {
-            if *driven != Some(level) {
-                *driven = Some(level);
-                changes.push((*driver, if level { Drive::High } else { Drive::Low }));
-            }
-        }
-        changes
+        self.requests.changes(levels)
     }
 
     // ---- registers ----

@@ -50,14 +50,20 @@
 //! The interrupt is TXE & TXEIE, RXNE & RXNEIE, or OVR or MODF with ERRIE,
 //! from the edge after the flag rises (table 136).
 //!
-//! Not modelled, and a fault: target mode, I2S, CRC, DMA requests, TI mode,
-//! NSS pulse mode, half-duplex (BIDIMODE) and receive-only mode (RXONLY),
-//! hardware NSS as an input of a controller, which is for more than one
-//! controller, changes that sections 27.5.6 and 27.9 rule out while SPE is
-//! set or a frame is under way, clearing SPE before the transfer ends, a
-//! write to SPIx_DR that TXFIFO has no room for, a read that RXFIFO has too
-//! little for, and a byte access to SPIx_DR with frames over 8 bits or to
-//! another register (section 27.9).
+//! DMA (section 27.5.9): TXE with TXDMAEN requests a write of SPIx_DR on the
+//! signal `<name>_TX_DMA`, and RXNE with RXDMAEN a read on `<name>_RX_DMA`,
+//! which the DMAMUX routes to the DMA (see [`crate::dmamux`]). The DMA's
+//! access has the size of its channel's PSIZE, so a half-word packs two
+//! frames of up to 8 bits, as it does from the CPU.
+//!
+//! Not modelled, and a fault: target mode, I2S, CRC, an odd number of packed
+//! frames by DMA (LDMA_TX, LDMA_RX), TI mode, NSS pulse mode, half-duplex
+//! (BIDIMODE) and receive-only mode (RXONLY), hardware NSS as an input of a
+//! controller, which is for more than one controller, changes that sections
+//! 27.5.6 and 27.9 rule out while SPE is set or a frame is under way,
+//! clearing SPE before the transfer ends, a write to SPIx_DR that TXFIFO has
+//! no room for, a read that RXFIFO has too little for, and a byte access to
+//! SPIx_DR with frames over 8 bits or to another register (section 27.9).
 
 use std::collections::VecDeque;
 
@@ -67,6 +73,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Fault, Finding};
 
+use crate::dmamux::Requests;
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
@@ -138,7 +145,7 @@ const CR1_REFUSED: &[(u32, &str)] = &[
 /// The bits of SPIx_CR2 whose features the model refuses, with what they
 /// are.
 const CR2_REFUSED: &[(u32, &str)] = &[
-    (TXDMAEN | RXDMAEN, "SPI DMA requests (TXDMAEN, RXDMAEN)"),
+    (LDMA_TX | LDMA_RX, "SPI DMA with an odd number of packed frames (LDMA_TX, LDMA_RX)"),
     (FRF, "SPI TI mode (FRF)"),
     (NSSP, "SPI NSS pulse mode (NSSP)"),
 ];
@@ -169,7 +176,8 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let miso = cx.signal(&format!("{name}_MISO"));
     let &[irq] = description.interrupts.as_slice() else { panic!("SPI1 has one interrupt") };
     let pins = Pins { sck, mosi, nss, miso };
-    let regs = Regs::new(description, cx.gate(name), irq, pins);
+    let requests = Requests::add(name, cx);
+    let regs = Regs::new(description, cx.gate(name), irq, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -261,13 +269,18 @@ impl<'a> Shifter<'a> {
         let mut start = self.cx.now() + 1;
         loop {
             self.until(start).await?;
-            let Some(out) =
-                self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.take_frame()))
-            else {
+            let Some(out) = self.cx.access(|regs, bus| {
+                let frame = regs.noting(bus.cycle, |regs| regs.take_frame());
+                regs.drive_requests(bus);
+                frame
+            }) else {
                 break;
             };
             let received = self.frame(start, out).await?;
-            self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.receive(received)));
+            self.cx.access(|regs, bus| {
+                regs.noting(bus.cycle, |regs| regs.receive(received));
+                regs.drive_requests(bus);
+            });
             start += 2 * u64::from(self.bits) * self.half;
         }
         self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.shifting = false));
@@ -338,6 +351,7 @@ pub struct Regs {
     gate: Gate,
     irq: u32,
     pins: Pins,
+    requests: Requests,
     cr1: u32,
     cr2: u32,
     crcpr: u32,
@@ -366,13 +380,20 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, gate: Gate, irq: u32, pins: Pins) -> Self {
+    fn new(
+        description: &PeripheralDescription,
+        gate: Gate,
+        irq: u32,
+        pins: Pins,
+        requests: Requests,
+    ) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
             gate,
             irq,
             pins,
+            requests,
             cr1: 0,
             cr2: 0x0700,
             crcpr: 0x0007,
@@ -490,6 +511,16 @@ impl Regs {
         let requested =
             if cycle > self.changed_at { self.request() } else { self.requested_before };
         if requested { 1 << self.irq } else { 0 }
+    }
+
+    /// Drive the DMA requests that changed: TXE with TXDMAEN, and RXNE with
+    /// RXDMAEN (section 27.5.9).
+    fn drive_requests(&mut self, cx: &mut BusCx) {
+        let on = |bit: u32| self.cr2 & bit != 0;
+        let levels = [self.txe() && on(TXDMAEN), self.rxne() && on(RXDMAEN)];
+        for (driver, drive) in self.requests.changes(levels) {
+            cx.drive(driver, drive);
+        }
     }
 
     // ---- pins ----
@@ -738,11 +769,13 @@ impl Regs {
     }
 }
 
+/// Each access drives the DMA requests that it changes.
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         let result = self
             .check_access(addr, size, cx)
             .and_then(|offset| self.noting(cx.cycle, |regs| regs.read_register(offset, size)));
+        self.drive_requests(cx);
         result.map_err(|fault| self.names.name(fault))
     }
 
@@ -754,6 +787,7 @@ impl Registers for Regs {
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.write_register(offset, value, size, cx))
         });
+        self.drive_requests(cx);
         result.map_err(|fault| self.names.name(fault))
     }
 

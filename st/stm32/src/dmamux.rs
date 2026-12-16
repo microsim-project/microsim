@@ -7,8 +7,8 @@
 //! one that table 49 reserves, or that belongs to a peripheral the chip does
 //! not have, is a fault. The choice goes to the DMA through [`Routes`], and
 //! a peripheral's request reaches it on a signal of its own, such as
-//! `USART1_TX_DMA` (see [`request_signal`]). The USARTs make requests. The
-//! other peripherals refuse their DMA enables.
+//! `USART1_TX_DMA` (see [`request_signal`]). The USARTs and SPI1 make
+//! requests. The other peripherals refuse their DMA enables.
 //!
 //! Not modelled, and a fault: the synchronisation of requests (SE), event
 //! generation (EGE) and the request generator (GE), and accesses with the
@@ -17,6 +17,7 @@
 
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
@@ -123,6 +124,38 @@ pub fn request_lines(chip: &Description) -> impl Iterator<Item = (u32, String)> 
 /// `request_of("USART1", "TX")`.
 pub fn request_of(peripheral: &str, request: &str) -> String {
     format!("{peripheral}_{request}_DMA")
+}
+
+/// A peripheral's DMA requests for TX and RX, on the signals
+/// `<name>_TX_DMA` and `<name>_RX_DMA`, as it drives them.
+#[derive(Clone, Debug)]
+pub struct Requests {
+    /// The drivers, TX first, and what each last drove: None before the
+    /// first time.
+    drivers: [(DriverId, Option<bool>); 2],
+}
+
+impl Requests {
+    /// Add the drivers of the requests of the peripheral `name`.
+    pub fn add(name: &str, cx: &mut Context) -> Self {
+        let mut driver = |request: &str| {
+            let net = cx.signal(&request_of(name, request));
+            (cx.sim.add_driver(net), None)
+        };
+        Requests { drivers: [driver("TX"), driver("RX")] }
+    }
+
+    /// The drives of the requests whose level is not `[tx, rx]` already.
+    pub fn changes(&mut self, levels: [bool; 2]) -> Vec<(DriverId, Drive)> {
+        let mut changes = Vec::new();
+        for ((driver, driven), level) in self.drivers.iter_mut().zip(levels) {
+            if *driven != Some(level) {
+                *driven = Some(level);
+                changes.push((*driver, if level { Drive::High } else { Drive::Low }));
+            }
+        }
+        changes
+    }
 }
 
 /// What the DMAMUX and the DMA tell each other, in [`crate::Shared`].
