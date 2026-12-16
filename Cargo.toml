@@ -11,6 +11,7 @@ members = [
   "cores/arm",
   "cores/riscv",
   "st/stm32",
+  "st/stm8",
   "rp",
   "tools/svd",
   "chipdesc",
@@ -42,6 +43,7 @@ microsim-devices = { path = "devices" }
 microsim-arm = { path = "cores/arm" }
 microsim-riscv = { path = "cores/riscv" }
 microsim-stm32 = { path = "st/stm32" }
+microsim-stm8 = { path = "st/stm8" }
 microsim-rp = { path = "rp" }
 microsim-svd = { path = "tools/svd" }
 microsim-chipdesc = { path = "chipdesc" }

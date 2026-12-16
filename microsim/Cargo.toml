@@ -14,6 +14,7 @@ full = [
   "avr",
   "arm",
   "riscv",
+  "stm8",
   "stm32",
   "rp",
   "wdc",
@@ -24,6 +25,7 @@ full = [
 avr = ["dep:microsim-avr"]
 arm = ["dep:microsim-arm"]
 riscv = ["dep:microsim-riscv"]
+stm8 = ["dep:microsim-stm8"]
 # STM32 chips are built from ARM cores, so this brings `arm` along.
 stm32 = ["arm", "dep:microsim-stm32"]
 # Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
@@ -39,6 +41,7 @@ microsim-loader.workspace = true
 microsim-avr = { workspace = true, optional = true }
 microsim-arm = { workspace = true, optional = true }
 microsim-riscv = { workspace = true, optional = true }
+microsim-stm8 = { workspace = true, optional = true }
 microsim-stm32 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
 microsim-wdc = { workspace = true, optional = true }

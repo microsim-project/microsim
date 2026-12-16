@@ -46,6 +46,7 @@ await psu.net("VOUT").settles_to(7.0, tol=0.05, timeout=ms(50))
 | 3 | RV32 (Hazard3) | RP2350 |
 | 4 | ARMv8-M (Cortex-M33) | RP2350, STM32 U5 / H5 |
 | Later | AVR | ATmega |
+| Later | STM8 | STM8S003 / S103 / S105 / S207 |
 
 The order may change to reach the first real test case (the power supply
 firmware) sooner.

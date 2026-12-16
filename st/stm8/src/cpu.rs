@@ -1,0 +1,499 @@
+//! The STM8 core: its registers, the bus it runs on, and how it steps.
+//!
+//! # Cycles
+//!
+//! An instruction takes the cycles PM0044 rev 3 gives it in section 7.4,
+//! and a jump one more when it is taken. Those are the cycles of the
+//! convention of section 5.4, which counts one cycle for decoding and the
+//! rest for executing. The pipeline adds stalls of its own: a fetch that
+//! has to wait for the 32-bit prefetch buffer, as for an instruction that
+//! crosses a 32-bit boundary or runs from RAM, and a decode that waits for
+//! the execution of the instruction before it to free the data bus.
+//! Section 5 gives examples of them but not their rules, so the core does
+//! not count them.
+//!
+//! # Waiting for the bus mid-instruction
+//!
+//! A [`Bus`] can leave a data access to whoever runs the core, as for the
+//! register of a peripheral that has to catch up first. The core then
+//! returns [`Step::Waiting`] with the access and its cycle, and
+//! [`Cpu::resume`] carries on with the answer.
+//!
+//! To carry on, the core replays: it goes back to the registers as they
+//! were when the instruction started, and runs the instruction again from
+//! its start. The accesses before the one that waited are not done again:
+//! each takes what it came to the first time, which the core keeps for
+//! the instruction in progress. Fetches have no side effects, so a replay
+//! fetches again. Instructions are then plain code, and only the
+//! instruction that waits pays for it.
+//!
+//! The decode stage reads data and the execution stage writes it, PM0044
+//! rev 3, section 5.1. So a read happens in an instruction's first cycle
+//! and a write in its last.
+//!
+//! # Reset and the vectors
+//!
+//! Reset goes to the reset vector at the start of the vector table,
+//! 0x8000, RM0016 rev 14, section 6.1. Each vector is an INT instruction,
+//! 0x82 and a 24-bit address, PM0044 rev 3, section 4.1. The core runs the
+//! INT there, which takes 2 cycles: section 7.4 gives INT its cycles, and
+//! says it is "used only in the interrupt vector table".
+//!
+//! # Illegal opcodes
+//!
+//! "Any illegal op-code read from the program space triggers a MCU reset",
+//! PM0044 rev 3, section 4.1. The core reports one with
+//! [`Step::Illegal`], and the chip resets.
+//!
+//! # Undefined registers
+//!
+//! After DIVW by zero, "the quotient and remainder values are
+//! indeterminate", PM0044 rev 3, section 7.4. X and Y are then undefined
+//! until the firmware loads them, and using one is a
+//! [`Fault::Undefined`].
+
+// TODO: measure the pipeline's stalls on an STM8S, and count them.
+
+use microsim_core::Fault;
+
+use crate::decode::Index;
+use crate::{Answer, Bus};
+
+/// The bits of the condition code register CC.
+///
+/// PM0044 rev 3, section 3.2, figure 1.
+pub mod flag {
+    /// Overflow.
+    pub const V: u8 = 0x80;
+    /// Interrupt mask level 1.
+    pub const I1: u8 = 0x20;
+    /// Half carry.
+    pub const H: u8 = 0x10;
+    /// Interrupt mask level 0.
+    pub const I0: u8 = 0x08;
+    /// Negative.
+    pub const N: u8 = 0x04;
+    /// Zero.
+    pub const Z: u8 = 0x02;
+    /// Carry.
+    pub const C: u8 = 0x01;
+}
+
+/// The bits of CC that hold anything. Bit 6 is reserved, and reads as 0
+/// in the debug module's view of CC, RM0016 rev 14, table 2.
+// TODO: check on an STM8S whether POP CC can set bit 6.
+const CC_BITS: u8 = 0xBF;
+
+/// What differs between chips with an STM8 core.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// SP after reset: the end of RAM, where the stack starts.
+    ///
+    /// DS7147 rev 10, section 6.2.3, table 10, gives 0x03FF for the
+    /// STM8S003F3.
+    pub sp_reset: u16,
+    /// The address of the vector table, whose first vector is reset's.
+    ///
+    /// 0x8000 on the STM8, PM0044 rev 3, section 4.1.
+    pub vectors: u32,
+}
+
+/// The registers, as a debugger or a test sees them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Registers {
+    pub a: u8,
+    pub x: u16,
+    pub y: u16,
+    pub sp: u16,
+    /// The program counter: 24 bits.
+    pub pc: u32,
+    pub cc: u8,
+}
+
+/// A data access that the core leaves to whoever runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read(u32),
+    Write(u32, u8),
+}
+
+/// What a step of the core came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// An instruction took this many cycles.
+    Ran(u32),
+    /// The instruction at `pc` has an illegal opcode: the opcode with its
+    /// prefix, if any, in the byte above it. On hardware the MCU resets.
+    /// The core is as it was before the instruction.
+    Illegal { pc: u32, opcode: u32 },
+    /// The step waits for `access`, at `cycle`. [`Cpu::resume`] carries on
+    /// with its result.
+    Waiting { cycle: u64, access: Access },
+}
+
+/// Which bytes of X and Y hold a defined value, as bits.
+pub(crate) mod known {
+    pub const XH: u8 = 0x1;
+    pub const XL: u8 = 0x2;
+    pub const YH: u8 = 0x4;
+    pub const YL: u8 = 0x8;
+    pub const ALL: u8 = 0xF;
+}
+
+/// Everything an instruction may change in the core, to go back to when
+/// it waits.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct State {
+    pub a: u8,
+    pub x: u16,
+    pub y: u16,
+    pub sp: u16,
+    pub pc: u32,
+    pub cc: u8,
+    /// Which bytes of X and Y are defined: see [`known`].
+    pub known: u8,
+}
+
+/// Why an instruction stopped before its end.
+pub(crate) enum Stop {
+    /// It waits for whoever runs the core to do this access.
+    Io(Access),
+    Fault(Fault),
+    /// The opcode, with its prefix in the byte above it, is illegal.
+    Illegal(u32),
+}
+
+impl From<Fault> for Stop {
+    fn from(fault: Fault) -> Stop {
+        Stop::Fault(fault)
+    }
+}
+
+/// The STM8 core.
+#[derive(Clone, Debug)]
+pub struct Cpu {
+    pub(crate) st: State,
+    /// The state as the instruction in progress started.
+    start: State,
+    config: Config,
+    /// Cycles since power-on. Reset keeps counting.
+    now: u64,
+    /// The cycles of the instruction in progress, as far as it is known.
+    pub(crate) cycles: u32,
+    /// What each data access of the instruction in progress came to: the
+    /// value read, or 0 for a write. A replay takes them from here.
+    journal: Vec<u8>,
+    /// The data access of the instruction in progress that is next.
+    access: usize,
+    /// A step waits for [`Cpu::resume`].
+    waiting: bool,
+}
+
+impl Cpu {
+    /// A core as it comes out of reset, about to run the reset vector.
+    ///
+    /// A, X and Y are 0, SP is the end of RAM, and CC is 0x28: I1 and I0
+    /// set, so that no maskable interrupt is taken. DS7147 rev 10, section
+    /// 6.2.3, table 10, and RM0016 rev 14, section 6.2.2.
+    pub fn new(config: Config) -> Cpu {
+        let st = State {
+            a: 0,
+            x: 0,
+            y: 0,
+            sp: config.sp_reset,
+            pc: config.vectors,
+            cc: flag::I1 | flag::I0,
+            known: known::ALL,
+        };
+        Cpu {
+            st,
+            start: st,
+            config,
+            now: 0,
+            cycles: 0,
+            journal: Vec::new(),
+            access: 0,
+            waiting: false,
+        }
+    }
+
+    /// Reset the core. Time keeps counting.
+    pub fn reset(&mut self) {
+        assert!(!self.waiting, "a reset in the middle of a step");
+        *self = Cpu { now: self.now, ..Cpu::new(self.config) };
+    }
+
+    /// The registers. Undefined ones read as whatever they hold.
+    pub fn registers(&self) -> Registers {
+        let st = &self.st;
+        Registers { a: st.a, x: st.x, y: st.y, sp: st.sp, pc: st.pc, cc: st.cc }
+    }
+
+    /// Set the registers, all of them defined. For tests and debuggers.
+    pub fn set_registers(&mut self, registers: Registers) {
+        assert!(!self.waiting, "registers set in the middle of a step");
+        let Registers { a, x, y, sp, pc, cc } = registers;
+        self.st = State { a, x, y, sp, pc: pc & 0xFF_FFFF, cc: cc & CC_BITS, known: known::ALL };
+    }
+
+    /// Cycles since power-on.
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// Let time pass to `cycle` while the core does nothing.
+    pub fn skip_until(&mut self, cycle: u64) {
+        self.now = self.now.max(cycle);
+    }
+
+    /// The state as the instruction in progress started.
+    pub(crate) fn start_state(&self) -> &State {
+        &self.start
+    }
+
+    /// Run one instruction.
+    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
+        assert!(!self.waiting, "a step while another waits for its access");
+        self.journal.clear();
+        self.start = self.st;
+        self.run(bus)
+    }
+
+    /// Carry on with the step that waits, now that its access came to
+    /// `answer`: the value read, or anything for a write.
+    pub fn resume<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        answer: Result<u8, Fault>,
+    ) -> Result<Step, Fault> {
+        assert!(self.waiting, "a resume without a step that waits");
+        self.waiting = false;
+        self.journal.push(answer?);
+        self.run(bus)
+    }
+
+    /// Run the instruction in progress from its start, replaying what is
+    /// in the journal.
+    fn run<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
+        self.st = self.start;
+        self.access = 0;
+        self.cycles = 0;
+        let pc = self.st.pc;
+        match self.execute(bus) {
+            Ok(()) => {
+                self.now += u64::from(self.cycles);
+                Ok(Step::Ran(self.cycles))
+            }
+            Err(Stop::Io(access)) => {
+                // A read is in the decode stage, the first cycle, and a
+                // write in the execution stage, the last.
+                let offset = match access {
+                    Access::Read(_) => 0,
+                    Access::Write(..) => self.cycles.saturating_sub(1),
+                };
+                self.st = self.start;
+                self.waiting = true;
+                Ok(Step::Waiting { cycle: self.now + u64::from(offset), access })
+            }
+            Err(Stop::Illegal(opcode)) => {
+                self.st = self.start;
+                Ok(Step::Illegal { pc, opcode })
+            }
+            Err(Stop::Fault(fault)) => {
+                self.st = self.start;
+                Err(fault)
+            }
+        }
+    }
+
+    /// The address of vector `n`: 0 for reset, 1 for TRAP, 2 for TLI, and
+    /// from 3 the maskable interrupts. PM0044 rev 3, section 4.1, and
+    /// RM0016 rev 14, table 10.
+    pub(crate) fn vector(&self, n: u32) -> u32 {
+        self.config.vectors + 4 * n
+    }
+
+    // ---- data accesses ----
+
+    /// Read the byte at `addr` on the data bus, or take it from the
+    /// journal when a replay has it.
+    pub(crate) fn read<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<u8, Stop> {
+        let addr = addr & 0xFF_FFFF;
+        if let Some(&value) = self.journal.get(self.access) {
+            self.access += 1;
+            return Ok(value);
+        }
+        match bus.read(addr)? {
+            Answer::Now(value) => {
+                self.journal.push(value);
+                self.access += 1;
+                Ok(value)
+            }
+            Answer::Io => Err(Stop::Io(Access::Read(addr))),
+        }
+    }
+
+    /// Write `value` to `addr` on the data bus, unless a replay did so
+    /// already.
+    pub(crate) fn write<B: Bus>(&mut self, bus: &mut B, addr: u32, value: u8) -> Result<(), Stop> {
+        let addr = addr & 0xFF_FFFF;
+        if self.access < self.journal.len() {
+            self.access += 1;
+            return Ok(());
+        }
+        match bus.write(addr, value)? {
+            Answer::Now(()) => {
+                self.journal.push(0);
+                self.access += 1;
+                Ok(())
+            }
+            Answer::Io => Err(Stop::Io(Access::Write(addr, value))),
+        }
+    }
+
+    /// Read a word at `addr` and the address after it, the most
+    /// significant byte first. PM0044 rev 3, section 6.6.
+    pub(crate) fn read_word<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<u16, Stop> {
+        let high = self.read(bus, addr)?;
+        let low = self.read(bus, addr + 1)?;
+        Ok(u16::from_be_bytes([high, low]))
+    }
+
+    /// Write a word to `addr` and the address after it, the most
+    /// significant byte first.
+    pub(crate) fn write_word<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        value: u16,
+    ) -> Result<(), Stop> {
+        let [high, low] = value.to_be_bytes();
+        self.write(bus, addr, high)?;
+        self.write(bus, addr + 1, low)
+    }
+
+    /// Fetch the byte at the PC, and move the PC past it.
+    pub(crate) fn fetch<B: Bus>(&mut self, bus: &mut B) -> Result<u8, Stop> {
+        let value = bus.fetch(self.st.pc)?;
+        self.st.pc = (self.st.pc + 1) & 0xFF_FFFF;
+        Ok(value)
+    }
+
+    /// Fetch a word at the PC, the most significant byte first.
+    pub(crate) fn fetch_word<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Stop> {
+        let high = self.fetch(bus)?;
+        let low = self.fetch(bus)?;
+        Ok(u16::from_be_bytes([high, low]))
+    }
+
+    /// Fetch a 24-bit address at the PC, the most significant byte first.
+    pub(crate) fn fetch_ext<B: Bus>(&mut self, bus: &mut B) -> Result<u32, Stop> {
+        let ext = self.fetch(bus)?;
+        let word = self.fetch_word(bus)?;
+        Ok(u32::from(ext) << 16 | u32::from(word))
+    }
+
+    // ---- the stack ----
+
+    /// Push a byte: write it at SP, then decrement SP. PM0044 rev 3,
+    /// section 7.4, PUSH.
+    pub(crate) fn push<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), Stop> {
+        self.write(bus, u32::from(self.st.sp), value)?;
+        self.st.sp = self.st.sp.wrapping_sub(1);
+        Ok(())
+    }
+
+    /// Pop a byte: increment SP, then read at it. PM0044 rev 3, section
+    /// 7.4, POP.
+    pub(crate) fn pop<B: Bus>(&mut self, bus: &mut B) -> Result<u8, Stop> {
+        self.st.sp = self.st.sp.wrapping_add(1);
+        self.read(bus, u32::from(self.st.sp))
+    }
+
+    /// Push a word, the least significant byte first, so that it is in
+    /// memory with the most significant byte first. PM0044 rev 3, section
+    /// 7.4, PUSHW.
+    pub(crate) fn push_word<B: Bus>(&mut self, bus: &mut B, value: u16) -> Result<(), Stop> {
+        let [high, low] = value.to_be_bytes();
+        self.push(bus, low)?;
+        self.push(bus, high)
+    }
+
+    /// Pop a word, the most significant byte first. PM0044 rev 3, section
+    /// 7.4, POPW.
+    pub(crate) fn pop_word<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Stop> {
+        let high = self.pop(bus)?;
+        let low = self.pop(bus)?;
+        Ok(u16::from_be_bytes([high, low]))
+    }
+
+    // ---- registers ----
+
+    fn defined(&self, bits: u8, what: &'static str) -> Result<(), Stop> {
+        if self.st.known & bits != bits {
+            return Err(Stop::Fault(Fault::Undefined { what }));
+        }
+        Ok(())
+    }
+
+    /// X or Y.
+    pub(crate) fn index(&self, index: Index) -> Result<u16, Stop> {
+        match index {
+            Index::X => {
+                self.defined(known::XH | known::XL, "X after DIVW by zero")?;
+                Ok(self.st.x)
+            }
+            Index::Y => {
+                self.defined(known::YH | known::YL, "Y after DIVW by zero")?;
+                Ok(self.st.y)
+            }
+        }
+    }
+
+    /// Set X or Y.
+    pub(crate) fn set_index(&mut self, index: Index, value: u16) {
+        match index {
+            Index::X => {
+                self.st.x = value;
+                self.st.known |= known::XH | known::XL;
+            }
+            Index::Y => {
+                self.st.y = value;
+                self.st.known |= known::YH | known::YL;
+            }
+        }
+    }
+
+    /// Mark X and Y undefined.
+    pub(crate) fn forget_indexes(&mut self) {
+        self.st.known = 0;
+    }
+
+    /// Whether `known` bits are all defined, or a fault naming `what`.
+    pub(crate) fn check_known(&self, bits: u8, what: &'static str) -> Result<(), Stop> {
+        self.defined(bits, what)
+    }
+
+    /// Mark the bytes in `bits` defined.
+    pub(crate) fn learn(&mut self, bits: u8) {
+        self.st.known |= bits;
+    }
+
+    pub(crate) fn has(&self, flag: u8) -> bool {
+        self.st.cc & flag != 0
+    }
+
+    /// Set or clear `flag` in CC.
+    pub(crate) fn set_flag(&mut self, flag: u8, on: bool) {
+        if on {
+            self.st.cc |= flag;
+        } else {
+            self.st.cc &= !flag;
+        }
+    }
+
+    /// Set CC as a whole, as POP CC and IRET do.
+    pub(crate) fn set_cc(&mut self, cc: u8) {
+        self.st.cc = cc & CC_BITS;
+    }
+}
