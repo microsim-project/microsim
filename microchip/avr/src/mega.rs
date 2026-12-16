@@ -802,20 +802,31 @@ impl Core for Cpu {
             usarts.insert(name, (txd_driver, rxen, rxd_net));
         }
 
-        // A 16-bit timer's compare outputs override their pins' PORTx bits
-        // through nets of the chip's own.
+        // A timer's compare outputs override their pins' PORTx bits through
+        // a net of the chip's own for each pin. Where two timers have an
+        // output on one pin, as Timer/Counter1 and 4 on PB6 (Atmel-7766J
+        // table 10-3), each drives the net, and their driving it at once is
+        // a contention: table 10-4 does not say how the two combine.
         let mut timer_outputs = BTreeMap::new();
+        let mut output_nets: BTreeMap<(char, u8), NetId> = BTreeMap::new();
         for planned in &device.models {
-            let Model::Timer16 { outputs, .. } = &planned.model else { continue };
-            let name = &planned.name[..];
+            let outputs = match &planned.model {
+                Model::Timer16 { outputs, .. } | Model::Timer10 { outputs, .. } => outputs,
+                _ => continue,
+            };
             let drivers: [_; 3] = std::array::from_fn(|x| {
                 let pin = outputs[x]?;
-                let net = nets.add(format!("{name}_OC{}", ['A', 'B', 'C'][x]));
-                let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-                port.take_over(pin.bit, Takeover::PortValue(net));
-                Some(nets.add_driver(net))
+                let net = *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
+                    let net = nets.add(format!("P{}{}_OC", pin.port, pin.bit));
+                    let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+                    port.take_over(pin.bit, Takeover::PortValue(net));
+                    net
+                });
+                let driver = nets.add_driver(net);
+                nets.push_pull(driver, "a timer's compare output");
+                Some(driver)
             });
-            timer_outputs.insert(name, drivers);
+            timer_outputs.insert(&planned.name[..], drivers);
         }
 
         // Atmel-7766J section 26.5.1: the JTAG interface is enabled while
@@ -858,8 +869,9 @@ impl Core for Cpu {
                     let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, outputs);
                     peripherals.push(name, timer)
                 }
-                Model::Timer10 { layout, vectors } => {
-                    peripherals.push(name, timer10::placed(layout.clone(), *vectors))
+                Model::Timer10 { layout, vectors, .. } => {
+                    let outputs = timer_outputs[name];
+                    peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
                 }
                 Model::Usart { layout, vectors, .. } => {
                     let (txd_driver, rxen, rxd_net) = usarts[name];

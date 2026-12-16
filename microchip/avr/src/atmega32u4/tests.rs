@@ -99,9 +99,12 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             // Table 9-1: TIMER4 COMPA to OVF are vectors 39 to 42, counted
             // from 1.
-            Model::Timer10 { vectors, .. } => {
+            // Tables 10-3, 10-6 and 10-12 have OC4A on PC7, OC4B on PB6 and
+            // OC4D on PD7.
+            Model::Timer10 { vectors, outputs, .. } => {
                 assert_eq!(*vectors, timer10::Vectors::as_on_the_atmega32u4());
                 assert_eq!(*vectors, timer10::Vectors { compa: 38, compb: 39, compd: 40, ovf: 41 });
+                assert_eq!(*outputs, [pin('C', 7), pin('B', 6), pin('D', 7)].map(Some));
             }
             // Section 5.3.2: EEAR11 to 0 can be written, of which 1 KB
             // takes ten.
@@ -498,6 +501,70 @@ fn timer_counter4_counts_on_the_pll_at_64_mhz() {
     let periods: Vec<u64> = edges.windows(2).skip(2).map(|pair| pair[1] - pair[0]).collect();
     assert!(periods.len() >= 5, "{edges:?}");
     assert!(periods.iter().all(|&period| period == 64), "{edges:?}");
+}
+
+/// Timer/Counter4 set up as Arduino's start-up code for the ATmega32U4
+/// does, with CS4 at 64 and phase and frequency correct PWM on OCR4A and
+/// OCR4D, and their outputs on PC7 and PD7 as its analogWrite connects
+/// them, with COM4x = 2.
+///
+/// Section 15.8.3: the counter counts up to TOP, 255, and down again, so a
+/// period is 510 counts, of 64 cycles. OC4x is cleared on the match
+/// counting up and set on the match counting down, so it is high for twice
+/// OCR4x counts.
+#[test]
+fn timer_counter4_makes_pwm_on_pc7_and_pd7_as_arduino_sets_it_up() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            sbi DDRC, 7
+            sbi DDRD, 7
+            lds r16, TCCR4B
+            ori r16, (1 << CS42) | (1 << CS41) | (1 << CS40)
+            sts TCCR4B, r16
+            lds r16, TCCR4D
+            ori r16, 1 << WGM40
+            sts TCCR4D, r16
+            lds r16, TCCR4A
+            ori r16, 1 << PWM4A
+            sts TCCR4A, r16
+            lds r16, TCCR4C
+            ori r16, 1 << PWM4D
+            sts TCCR4C, r16
+            lds r16, TCCR4A
+            ori r16, 1 << COM4A1
+            andi r16, ~(1 << COM4A0) & 0xff
+            sts TCCR4A, r16
+            ldi r16, 128
+            sts OCR4A, r16
+            lds r16, TCCR4C
+            ori r16, 1 << COM4D1
+            andi r16, ~(1 << COM4D0) & 0xff
+            sts TCCR4C, r16
+            ldi r16, 64
+            sts OCR4D, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(200_000), Ok(Stop::Deadline));
+    for (pin, ocr) in [("PC7", 128), ("PD7", 64)] {
+        let history = mcu.nets().history(mcu.pin(pin).unwrap());
+        let edges: Vec<(u64, Level)> = history
+            .iter()
+            .map(|&(time, level)| (mcu.chip.clock().edge_at_or_after(time), level))
+            .collect();
+        let rises: Vec<u64> =
+            edges.iter().filter(|(_, level)| *level == Level::High).map(|&(at, _)| at).collect();
+        let falls: Vec<u64> =
+            edges.iter().filter(|(_, level)| *level == Level::Low).map(|&(at, _)| at).collect();
+        let periods: Vec<u64> = rises.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(periods.len() >= 3 && periods.iter().all(|&p| p == 510 * 64), "{pin}: {edges:?}");
+        let rise = rises[rises.len() - 2];
+        let fall = falls.iter().find(|&&fall| fall > rise).unwrap();
+        assert_eq!(fall - rise, 2 * ocr * 64, "{pin}");
+    }
 }
 
 /// Puts 1 in r20 from the application at address 0, and 2 from the boot

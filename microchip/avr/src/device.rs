@@ -141,6 +141,8 @@ pub(crate) enum Model {
     Timer10 {
         layout: Layout,
         vectors: timer10::Vectors,
+        /// The pins of OC4A, OC4B and OC4D, where they have one.
+        outputs: [Option<Pin>; 3],
     },
     Usart {
         layout: Layout,
@@ -384,11 +386,7 @@ fn plan_timer16(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
     let icp = planner.signal(peripheral, "ICP")?;
     let mut outputs = [None; 3];
     for (x, signal) in ["OCA", "OCB", "OCC"].into_iter().enumerate().take(channels) {
-        outputs[x] = match planner.pins_of(peripheral, signal)?[..] {
-            [] => None,
-            [pin] => Some(pin),
-            _ => return unsupported(format!("several pins carry {name}'s {signal}")),
-        };
+        outputs[x] = planner.output_pin(peripheral, signal)?;
     }
     planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp, outputs });
     Ok(())
@@ -406,7 +404,11 @@ fn plan_timer10(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
         compd: vector("COMPD")?,
         ovf: vector("OVF")?,
     };
-    planner.add(name, addresses, Model::Timer10 { layout, vectors });
+    let mut outputs = [None; 3];
+    for (x, signal) in ["OCA", "OCB", "OCD"].into_iter().enumerate() {
+        outputs[x] = planner.output_pin(peripheral, signal)?;
+    }
+    planner.add(name, addresses, Model::Timer10 { layout, vectors, outputs });
     Ok(())
 }
 
@@ -836,6 +838,19 @@ impl<'a> Planner<'a> {
             )),
             Some(interrupt) => Ok(interrupt.number),
             None => unsupported(format!("{} has no interrupt {name}", peripheral.name)),
+        }
+    }
+
+    /// The pin of a peripheral's output `signal`, if the part has one.
+    fn output_pin(
+        &self,
+        peripheral: &chipdesc::Peripheral,
+        signal: &str,
+    ) -> Result<Option<Pin>, Error> {
+        match self.pins_of(peripheral, signal)?[..] {
+            [] => Ok(None),
+            [pin] => Ok(Some(pin)),
+            _ => unsupported(format!("several pins carry {}'s {signal}", peripheral.name)),
         }
     }
 
