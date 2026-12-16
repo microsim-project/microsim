@@ -193,6 +193,8 @@ not depend on them.
   that run ahead of everything else.
 - [Chips](chips.md): chips built from descriptions, a model per kind of
   peripheral, and faults on everything else.
+- [Chip descriptions](chipdesc.md): where the descriptions are, how one is
+  drafted, checked and tested, and how it becomes a chip.
 - [Peripherals](peripherals.md): registers and an `async` function, counters
   that catch up by arithmetic, and the cores.
 - [Testing](testing.md): tests at the pins, the datasheet as the judge, and

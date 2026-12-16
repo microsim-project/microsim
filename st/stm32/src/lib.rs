@@ -551,13 +551,15 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "spi") => {
             (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
         }
-        // The timer model uses the channels as outputs only: input capture is
-        // a fault, and so are ETR's uses.
+        // TIM3's channels drive their pins for compare and read them for
+        // capture. ETR's uses are refused.
         (Family::C0, "tim3") => (
             timer::add_tim3,
             timer::TIM3_REGISTERS,
-            &[("CH1", Out), ("CH2", Out), ("CH3", Out), ("CH4", Out)],
+            &[("CH1", Both), ("CH2", Both), ("CH3", Both), ("CH4", Both)],
         ),
+        // The model uses TIM14's channel as an output only: input capture is
+        // a fault.
         (Family::C0, "tim14") => (timer::add_tim14, timer::TIM14_REGISTERS, &[("CH1", Out)]),
         (Family::C0, "usart") => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
         _ => return None,

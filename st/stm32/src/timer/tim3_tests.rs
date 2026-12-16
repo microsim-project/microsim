@@ -9,7 +9,8 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::FindingKind;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -29,6 +30,9 @@ struct Bench {
     mcu: Standalone,
     /// PA6, PA7, PB0 and PB1: CH1 to CH4.
     pins: [NetId; 4],
+    /// Drivers on the four pins from outside, undriven until a test drives
+    /// them.
+    drivers: [DriverId; 4],
 }
 
 /// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM3 clocked and the
@@ -56,7 +60,8 @@ fn bench() -> Bench {
     let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0400, moder & !0xF | 0b1010);
     let pins = ["PA6", "PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
-    Bench { mcu, pins }
+    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin));
+    Bench { mcu, pins, drivers }
 }
 
 impl Bench {
@@ -107,6 +112,30 @@ impl Bench {
     /// The changes on channel n's pin after reset, in cycles.
     fn history(&self, n: usize) -> Vec<(u64, Level)> {
         history(&self.mcu, self.pins[n - 1])
+    }
+
+    /// Drive channel n's pin from outside at the edge of `cycle`.
+    fn drive(&mut self, n: usize, drive: Drive, cycle: u64) -> &mut Self {
+        let time = self.mcu.time_of_cycle(cycle);
+        self.mcu.schedule_drive(self.drivers[n - 1], drive, time);
+        self
+    }
+
+    /// Channel n's pin driven low from outside from cycle 40 on, and the
+    /// channel capturing from it with `ccmr`, its bits of TIMx_CCMRx, and
+    /// `ccer`, its CCxP and CCxNP, from cycle 50 on. The counter starts at
+    /// cycle 100.
+    fn capture(&mut self, n: usize, ccmr: u32, ccer: u32) -> &mut Self {
+        self.drive(n, Drive::Low, 40).at(50);
+        let old = self.read(reg::ccmr(n));
+        self.set(reg::ccmr(n), old | ccmr_bit(n, ccmr));
+        let old = self.read(reg::CCER);
+        self.set(reg::CCER, old | (ccer | CC1E) << (4 * (n - 1))).at(100).set(reg::CR1, CEN)
+    }
+
+    /// Channel n's CCRx.
+    fn ccr(&mut self, n: usize) -> u32 {
+        self.read(reg::ccr(n))
     }
 
     /// Channel n in `mode` with CCRn and the pin enabled at cycle 50.
@@ -433,7 +462,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.mcu.read(TIM3 + reg::DMAR, Size::Half), refused("timer DMA bursts (TIMx_DMAR)"));
     assert_eq!(b.write(reg::AF1, 1 << 14), refused("a reserved TIMx_AF1 value"));
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
-    assert_eq!(b.write(reg::CCMR1, 0b01 << 8), refused("timer input capture (CCxS)"));
     assert_eq!(b.write(reg::CCMR2, OC1CE), refused("timer OCREF clear (OCxCE)"));
     assert_eq!(
         b.write(reg::CCMR1, ocm(2, 0b1000)),
@@ -590,4 +618,261 @@ fn firmware_drives_centre_aligned_pwm_and_takes_the_update_interrupt() {
         assert_eq!(*toggle, start + (index as u64 + 1) * 1000 * step + latency, "{index}");
     }
     assert!(toggles.len() > 6, "{toggles:?}");
+}
+
+// ---- input capture ----
+
+/// CC1S = 01: channel 1 captures from TI1, its own pin (RM0490 rev 6 section
+/// 18.4.7).
+const TI_OWN: u32 = 0b01;
+/// CCxS = 10: channel 1 captures from TI2, channel 2's pin.
+const TI_NEIGHBOUR: u32 = 0b10;
+/// ICxPSC in a channel's byte of TIMx_CCMRx: capture once every 2, 4 or 8
+/// events.
+const fn icpsc(log2: u32) -> u32 {
+    log2 << 2
+}
+
+/// RM0490 rev 6 section 18.3.5: on a rising edge with CCxP and CCxNP clear,
+/// "The TIMx_CCR1 register gets the value of the counter on the active
+/// transition" and "CC1IF flag is set".
+#[test]
+fn a_rising_edge_captures_the_counter() {
+    let mut b = bench();
+    b.capture(1, TI_OWN, 0).drive(1, Drive::High, 150).drive(1, Drive::Low, 170);
+    assert_eq!(b.at(149).sr() & CC1IF, 0);
+    assert_eq!(b.at(150).sr() & CC1IF, CC1IF);
+    assert_eq!(b.at(180).ccr(1), 50, "the counter at cycle 150, the falling edge ignored");
+}
+
+/// RM0490 rev 6 section 18.4.11: CCxP alone selects the falling edge, and
+/// "CC1NP=1, CC1P=1: non-inverted/both edges".
+#[test]
+fn ccxp_and_ccxnp_choose_the_edges() {
+    let mut b = bench();
+    b.capture(2, TI_OWN, CC1P).drive(2, Drive::High, 150).drive(2, Drive::Low, 170);
+    assert_eq!(b.at(160).sr() & ccif(2), 0);
+    assert_eq!(b.at(180).ccr(2), 70);
+
+    let mut b = bench();
+    b.capture(3, TI_OWN, CC1P | CC1NP).drive(3, Drive::High, 150).drive(3, Drive::Low, 170);
+    assert_eq!(b.at(160).ccr(3), 50);
+    assert_eq!(b.at(180).ccr(3), 70);
+}
+
+/// RM0490 rev 6 section 18.4.7: CC2S = 10 maps IC2 on TI1, and section 18.3.6
+/// measures a pulse with channel 1 on the rising edge of TI1 and channel 2 on
+/// the falling one.
+#[test]
+fn a_channel_captures_from_its_neighbours_input() {
+    let mut b = bench();
+    b.drive(1, Drive::Low, 40).at(50).set(reg::CCMR1, TI_OWN | TI_NEIGHBOUR << 8);
+    b.set(reg::CCER, cce(1) | ccp(2) | cce(2)).at(100).set(reg::CR1, CEN);
+    b.drive(1, Drive::High, 150).drive(1, Drive::Low, 175).at(200);
+    assert_eq!((b.ccr(1), b.ccr(2)), (50, 75));
+
+    let mut b = bench();
+    b.drive(4, Drive::Low, 40).capture(3, TI_NEIGHBOUR, 0).drive(4, Drive::High, 150).at(200);
+    assert_eq!(b.ccr(3), 50, "channel 3 from TI4");
+}
+
+/// RM0490 rev 6 section 18.4.7: with IC1PSC = 01 "capture is done once every
+/// 2 events", and "The prescaler is reset as soon as CC1E=0".
+#[test]
+fn the_capture_prescaler_captures_every_nth_edge() {
+    let mut b = bench();
+    b.capture(1, TI_OWN | icpsc(1), 0);
+    for (cycle, captured) in [(110, 0), (120, 20), (130, 20), (140, 40)] {
+        b.drive(1, Drive::High, cycle).drive(1, Drive::Low, cycle + 5);
+        assert_eq!(b.at(cycle + 6).ccr(1), captured, "the edge at {cycle}");
+    }
+    // Clearing CC1E clears the prescaler's count of one edge.
+    b.drive(1, Drive::High, 150).drive(1, Drive::Low, 155).at(156);
+    b.set(reg::CCER, 0).set(reg::CCER, CC1E);
+    b.drive(1, Drive::High, 160).drive(1, Drive::Low, 165).at(166);
+    assert_eq!(b.ccr(1), 40, "one edge since");
+    b.drive(1, Drive::High, 170).at(171);
+    assert_eq!(b.ccr(1), 70);
+}
+
+/// RM0490 rev 6 section 18.3.5: "If a capture occurs while the CCxIF flag was
+/// already high, then the over-capture flag CCxOF (TIMx_SR register) is set.
+/// CCxIF can be cleared by software by writing it to 0 or by reading the
+/// captured data stored in the TIMx_CCRx register. CCxOF is cleared when it
+/// is written with 0."
+#[test]
+fn a_capture_over_an_unread_one_sets_ccxof() {
+    let mut b = bench();
+    b.capture(4, TI_OWN, CC1P | CC1NP).drive(4, Drive::High, 110).drive(4, Drive::Low, 120);
+    assert_eq!(b.at(115).sr(), ccif(4));
+    assert_eq!(b.at(125).sr(), ccif(4) | ccof(4));
+    assert_eq!(b.ccr(4), 20);
+    assert_eq!(b.sr(), ccof(4), "reading CCR4 cleared CC4IF");
+    b.set(reg::SR, !ccof(4));
+    assert_eq!(b.sr(), 0);
+}
+
+/// RM0490 rev 6 section 18.4.4: CCxIE enables the capture's interrupt, TIM3's
+/// 16 (table 56), from the cycle after the capture.
+#[test]
+fn a_capture_requests_the_interrupt() {
+    let mut b = bench();
+    b.set(reg::DIER, ccie(1)).capture(1, TI_OWN, 0).drive(1, Drive::High, 150);
+    assert!(!b.at(150).requested(150));
+    assert!(b.at(151).requested(151));
+    b.ccr(1);
+    assert!(!b.requested(152));
+}
+
+/// RM0490 rev 6 section 18.4.6: CCxG on an input channel: "The current value of
+/// the counter is captured in TIMx_CCR1 register. The CC1IF flag is set ...
+/// The CC1OF flag is set if the CC1IF flag was already high."
+#[test]
+fn ccxg_captures_the_counter_on_an_input_channel() {
+    let mut b = bench();
+    b.capture(2, TI_OWN, 0).at(120).set(reg::EGR, ccg(2));
+    assert_eq!((b.sr(), b.read(reg::CCR2)), (ccif(2), 20));
+    b.at(130).set(reg::EGR, ccg(2)).set(reg::EGR, ccg(2));
+    assert_eq!(b.sr(), ccif(2) | ccof(2));
+}
+
+/// RM0490 rev 6 table 86: a channel drives its pin only as an output. As an
+/// input, the pin is left to the GPIO port's pull and to the board.
+#[test]
+fn an_input_channel_does_not_drive_its_pin() {
+    let mut b = bench();
+    b.mcu.write(0x5000_000C, Size::Word, 1 << 12).unwrap(); // GPIOA_PUPDR: PA6 up
+    b.set(reg::CCMR1, TI_OWN).set(reg::CCER, CC1E).at(100).set(reg::CR1, CEN).at(150);
+    assert_eq!(b.mcu.nets().level(b.pins[0]), Level::High);
+    assert_eq!(b.history(1), [], "the pull alone, since before the pin was set up");
+}
+
+/// An input that floats while a channel captures from it is a finding: on
+/// hardware, it could capture at any time.
+#[test]
+fn a_floating_input_is_a_finding() {
+    let mut b = bench();
+    b.set(reg::CCMR1, TI_OWN);
+    let finding = Fault::Finding {
+        kind: FindingKind::FloatingInput,
+        net: Some("TIM3_CH1_IN".into()),
+        time: b.mcu.time_of_cycle(b.mcu.cycles()),
+        by: "a timer's input capture",
+    };
+    assert_eq!(b.write(reg::CCER, CC1E), Err(finding.clone()));
+}
+
+/// A capture writes CCRx, which section 18.4.16 makes read-only on an input
+/// channel, and settings the model does not cover are faults.
+#[test]
+fn unmodelled_capture_settings_and_misuse_are_faults() {
+    let mut b = bench();
+    assert_eq!(b.write(reg::CCMR1, 0b11), refused("timer input capture from TRC (CCxS = 11)"));
+    assert_eq!(b.write(reg::CCMR2, 0b0001_0001), refused("timer input filters (ICxF)"));
+    b.set(reg::CCMR1, TI_OWN | TI_NEIGHBOUR << 8);
+    assert_eq!(b.write(reg::CCER, ccnp(2)), refused("the reserved TIMx_CCER CCxNP, CCxP value 10"));
+    assert_eq!(
+        b.write(reg::CCMR1, TI_OWN << 8 | 1 << 24),
+        refused("a reserved bit of TIMx_CCMRx"),
+        "OC1M[3] is reserved in input mode"
+    );
+    b.drive(1, Drive::Low, b.mcu.cycles()).at(10).set(reg::CCER, CC1E);
+    // Section 18.4.7: "CC1S bits are writable only when the channel is OFF".
+    assert_eq!(
+        b.write(reg::CCMR1, TI_NEIGHBOUR | TI_NEIGHBOUR << 8),
+        refused("changing TIMx_CCMRx CCxS while CCxE is set")
+    );
+    assert_eq!(
+        b.write(reg::CR1, 0b01 << 8),
+        refused("timer input capture with TIMx_CR1 CKD other than 00")
+    );
+    assert_eq!(b.write(reg::CCR1, 5), refused("writing TIMx_CCRx of a channel that captures"));
+    assert_eq!(b.write(reg::CCR1, 0), Ok(()), "the value it has");
+}
+
+/// Firmware captures the rising edges on PA6 with channel 1 and, in the
+/// capture interrupt, shows the cycles between the last two on PB0 to PB15.
+const PERIOD_ON_PORT_B: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .fill 30, 4, 0
+        .word tim3 @ IRQ 16
+        .thumb_func
+    main:
+        ldr r0, =0x20000000 @ the last capture
+        movs r1, #0
+        str r1, [r0]
+        ldr r0, =0x40021034 @ RCC_IOPENR: GPIOA, GPIOB
+        movs r1, #3
+        str r1, [r0]
+        ldr r0, =0x4002103C @ RCC_APBENR1: TIM3
+        movs r1, #2
+        str r1, [r0]
+        ldr r0, =0x50000020 @ GPIOA_AFRL: PA6 AF1
+        ldr r1, =0x01000000
+        str r1, [r0]
+        ldr r0, =0x50000000 @ GPIOA_MODER: PA6 AF
+        ldr r1, =0xEBFFEFFF
+        str r1, [r0]
+        ldr r0, =0x50000400 @ GPIOB_MODER: outputs
+        ldr r1, =0x55555555
+        str r1, [r0]
+        ldr r0, =0x40000400 @ TIM3
+        movs r1, #1 @ CCMR1: CC1S = 01, IC1 on TI1
+        str r1, [r0, #0x18]
+        movs r1, #1 @ CCER: CC1E, rising edges
+        str r1, [r0, #0x20]
+        movs r1, #2 @ DIER: CC1IE
+        str r1, [r0, #0x0C]
+        ldr r2, =0xE000E100 @ NVIC_ISER
+        ldr r1, =0x10000
+        str r1, [r2]
+        movs r1, #1 @ CR1: CEN
+        str r1, [r0]
+    spin:
+        wfi
+        b spin
+        .thumb_func
+    tim3:
+        ldr r0, =0x40000400
+        ldr r1, [r0, #0x34] @ CCR1, which clears CC1IF
+        ldr r2, =0x20000000
+        ldr r3, [r2]
+        str r1, [r2]
+        subs r3, r1, r3
+        uxth r3, r3
+        ldr r0, =0x50000414 @ GPIOB_ODR
+        str r3, [r0]
+        bx lr
+    "
+);
+
+/// Firmware measures the period of a square wave on PA6 by input capture, and
+/// shows it on port B: 300 cycles, the counter counting HCLK.
+///
+/// RM0490 rev 6 section 18.3.5 for the capture, 18.4.5 for CC1IF cleared by
+/// reading CCR1, and table 56 for the interrupt.
+#[test]
+fn firmware_measures_a_period_by_input_capture() {
+    let mut mcu = crate::Standalone::new(device()).unwrap();
+    mcu.load(&parse_elf(PERIOD_ON_PORT_B, EM_ARM).unwrap()).unwrap();
+    let pa6 = mcu.pin("PA6").unwrap();
+    let wave = mcu.nets_mut().add_driver(pa6);
+    mcu.schedule_drive(wave, Drive::Low, Time::ZERO);
+    for period in 0..20 {
+        let rise = 2000 + 300 * period;
+        mcu.schedule_drive(wave, Drive::High, mcu.time_of_cycle(rise));
+        mcu.schedule_drive(wave, Drive::Low, mcu.time_of_cycle(rise + 100));
+    }
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(8000)), Ok(Stop::Deadline));
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+    let shown = (0..16).fold(0u32, |word, bit| {
+        let pin = mcu.pin(&format!("PB{bit}")).unwrap();
+        match mcu.nets().level(pin) {
+            Level::High => word | 1 << bit,
+            Level::Low => word,
+            level => panic!("PB{bit} is {level:?}"),
+        }
+    });
+    assert_eq!(shown, 300);
 }

@@ -1,0 +1,116 @@
+# Chip descriptions
+
+Every chip in Microsim is built from a description. These are TOML files in our
+own format, which are read by the `microsim-chipdesc` crate. This page says
+where the descriptions are, how one is written and checked, and how it becomes
+a chip. `chipdesc/FORMAT.md`, which is also the crate's documentation, defines
+every key.
+
+## The files
+
+A description is three kinds of file. A **family file**, `family.toml`, has
+the rules every chip of a family follows, such as the default register size
+and the access widths. A **kind file** describes one kind of peripheral, such
+as the STM32C0's USART, with its registers, interrupts and signals. A **chip
+file** says which peripheral of which kind sits where, and has the chip's
+core, memories, parts, pads, packages and fuses.
+
+The files are with the crates that model each family:
+
+| Directory                      | Chips                             |
+| ------------------------------ | --------------------------------- |
+| `st/stm32/chips/c0`            | STM32C031                         |
+| `st/stm8/chips/stm8s`          | STM8S103, STM8S003, STM8S105      |
+| `microchip/avr/chips/atmega48` | ATmega328P, ATmega168P            |
+| `rp/chips/rp2040`              | RP2040                            |
+| `wdc/boards/sbc`               | the W65C02S single-board computer |
+
+A board is described the same way as a chip: the W65C02S board's file is its
+schematic, with each chip where the board decodes it.
+
+## From files to a chip
+
+A crate compiles its files in with `include_str!` and passes them to
+`microsim_chipdesc::load`. That resolves them into a `Chip`, plain data with
+nothing of a simulation in it. `load` refuses a key it does not know, and
+checks that the files fit together, so nothing in a file is silently ignored.
+
+The family's crate then builds its own description from the `Chip`. For the
+STM32, `Description::new` picks a part, and for each peripheral asks
+`stm32::model` for the model of its kind. A model lists the registers it
+implements, with their offsets and reset values. If the description disagrees
+with any of them, building fails, so a chip that is built runs as described.
+The same step works out the clock gates, the pins of the part's package and
+the routes from pads to the signals that the models use.
+
+A register that the description has and no model implements is still there.
+Touching it faults, naming the peripheral and the register.
+
+## Writing a description
+
+### Draft from the vendor's file
+
+`tools/svd2chipdesc` drafts the family, kind and chip files from an SVD, and
+`tools/atdf2chipdesc` from an ATDF:
+
+```sh
+cargo run -p svd2chipdesc -- \
+    STM32C031.svd "ST's STM32C031.svd, pack 1.2.0" out
+cargo run -p atdf2chipdesc -- \
+    ATmega328P.atdf "Microchip's ATmega328P.atdf, pack 3.2.0" out
+```
+
+The second argument names the source in the files' comments. A tool never
+overwrites a file, so a draft cannot replace checked work. What the draft
+leaves for the reader goes to standard error. Every entry of a draft is
+unchecked, and its header says so.
+
+### Check it against the manual
+
+A vendor's file is not the datasheet. It has mistakes, and it leaves out what a
+simulation needs, such as clock gates, pads and packages. So each entry is
+compared with the reference manual or datasheet, read from its text extract in
+`../datasheets`. The file then cites the document, its revision and the
+section, as in `# RM0490 rev 6 section 27.9.1`, and the entry says
+`checked = true`. A register is checked only if both its entry in the kind
+file and its peripheral's entry in the chip file are.
+
+Where the vendor's file disagrees with the manual, the entry follows the
+manual. A test on hardware overrules both. Where the documents leave a value
+open and no hardware test settles it, the entry stays unchecked, and a
+comment says why.
+
+### Tests
+
+Tests hold a description to its sources:
+
+- **The vendor's file is a witness.** A test compares the description with the
+  SVD or ATDF, and lists every difference with the section of the manual that
+  decides it. `st/stm32/tests/c031_description.rs` does this for the
+  STM32C031, and `microchip/avr/tests/atmega48_description.rs` for the
+  ATmega328P and 168P.
+- **What is unchecked is known.** A test pins the list that `Chip::unchecked`
+  gives, with the reason for each entry. The STM32's lists the registers of
+  peripherals that have a model, so a model that uses an unchecked register
+  fails it. The STM8, AVR and W65C02S crates go further, and refuse to build
+  a chip whose models would use an unchecked entry.
+- **The datasheet's tables.** Tests check what the models rely on against the
+  datasheet's tables, such as the STM32C031's routes from pads to signals and
+  the STM8S's clock gates and interrupt numbers.
+
+## Adding a model for a kind
+
+A model serves every chip whose description has its kind. For the STM32,
+`stm32::model` maps a family and a kind to three things: the function that
+adds the peripheral, the registers it implements, and the signals it uses with
+their direction. Adding one is:
+
+1. Write the model, with its registers and their reset values from the manual.
+2. Register it in `stm32::model`.
+3. Check the kind file's registers against the manual, and mark them checked.
+4. Add the signals' routes to the routes test, checked against the
+   datasheet's tables.
+
+The STM8 crate does the same in `st/stm8/src/description.rs`. The AVR
+crate's models claim registers by their names in the description, in
+`microchip/avr/src/device.rs`.

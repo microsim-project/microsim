@@ -1,16 +1,19 @@
 //! The general-purpose timers TIM3 and TIM14: RM0490 rev 6 chapters 18 and
 //! 19. A counter with a prescaler, an update interrupt, and channels as
-//! outputs, for output compare and PWM.
+//! outputs, for output compare and PWM, or as inputs, for input capture.
 //!
-//! TIM14 counts up and has one channel. TIM3 also counts down, or up and down
-//! (centre-aligned), and has four channels. Both are the one model, which
-//! takes the registers and settings of its [`Kind`].
+//! TIM14 counts up and has one channel, an output. TIM3 also counts down, or
+//! up and down (centre-aligned), and has four channels, which capture too.
+//! Both are the one model, which takes the registers and settings of its
+//! [`Kind`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
-//! registers are [`Regs`], which count in [`Regs::sync`] before every access,
-//! and the function wakes at each tick that does more than count, to drive the
-//! pins and to raise the interrupt. Channel n's pin is the signal
-//! `<TIMx>_CHn`, which the GPIO ports route to pins in alternate-function mode.
+//! registers are [`Regs`], which count and capture in [`Regs::catch_up`]
+//! before every access, and the function wakes at each tick that does more
+//! than count and at each change of an input that a channel captures, to drive
+//! the pins and to raise the interrupt. Channel n drives its pin through the
+//! signal `<TIMx>_CHn` and reads it through `<TIMx>_CHn_IN`, which the GPIO
+//! ports route to pins in alternate-function mode.
 //!
 //! # Timing model
 //!
@@ -22,18 +25,19 @@
 //!
 //! The counter starts one CK_PSC cycle after CEN is set (section 18.3.1,
 //! figures 168 and 169) and steps once every PSC + 1 CK_PSC cycles, the
-//! prescaler counting from where it stopped. Counting up, it counts from 0 to the auto-reload value and
-//! back to 0, which is the overflow. Counting down, it counts from the
-//! auto-reload value to 0 and back to the auto-reload value, which is the
-//! underflow. Centre-aligned, it counts up from 0 to the auto-reload value,
-//! the overflow, and down to 0, the underflow, turning at each (section
-//! 18.3.2, figure 131). The overflow and the underflow are update events (UEV)
-//! unless UDIS is set. An update event sets UIF and loads the active PSC, ARR
-//! and CCRx from their preload registers, before a counter counting down
-//! takes the auto-reload value. ARR and CCRx without preload take a write at
-//! once. UG in TIMx_EGR clears the counter and the prescaler, or sets the
-//! counter to the auto-reload value counting down, and is an update event
-//! unless UDIS is set, which sets UIF unless URS is set too (section 18.4.6).
+//! prescaler counting from where it stopped. Counting up, it counts from 0 to
+//! the auto-reload value and back to 0, which is the overflow. Counting down,
+//! it counts from the auto-reload value to 0 and back to the auto-reload value,
+//! which is the underflow. Centre-aligned, it counts up from 0 to the
+//! auto-reload value, the overflow, and down to 0, the underflow, turning at
+//! each (section 18.3.2, figure 131). The overflow and the underflow are update
+//! events (UEV) unless UDIS is set. An update event sets UIF and loads the
+//! active PSC, ARR and CCRx from their preload registers, before a counter
+//! counting down takes the auto-reload value. ARR and CCRx without preload take
+//! a write at once. UG in TIMx_EGR clears the counter and the prescaler, or
+//! sets the counter to the auto-reload value counting down, and is an update
+//! event unless UDIS is set, which sets UIF unless URS is set too (section
+//! 18.4.6).
 //!
 //! The comparison of a channel (section 18.3.8) matches on the tick that
 //! makes the counter equal to the active CCRx. That sets CCxIF and, in the
@@ -47,6 +51,17 @@
 //! (section 18.4.8). OCxREF follows the comparison when its result changes,
 //! and when the mode switches from frozen to PWM. The pin is OCxREF, inverted
 //! by CCxP, while CCxE is set, and not driven otherwise (table 86).
+//!
+//! A channel with CCxS = 01 captures from its own input, and with 10 from its
+//! neighbour's: channels 1 and 2 share TI1 and TI2, 3 and 4 TI3 and TI4
+//! (section 18.4.7). While CCxE is set, each active edge, rising, falling or
+//! both as CCxP and CCxNP choose (section 18.4.11), counts in the prescaler,
+//! and each edge, or every second, fourth or eighth as ICxPSC says, captures. A
+//! capture copies CNT, as it is after the tick at the edge where the GPIO port
+//! passes the change, into CCRx, sets CCxIF, and sets CCxOF if CCxIF was set
+//! already (section 18.3.5). Reading CCRx clears CCxIF. An input that floats or
+//! is at a level nobody knows while a channel captures from it is a finding,
+//! and reads as low.
 //!
 //! A flag raised at one tick requests the interrupt from the next HCLK edge
 //! on. The interrupt is any flag with its enable bit set in TIMx_DIER.
@@ -63,29 +78,37 @@
 // show); which way a centre-aligned counter counts after UG (the model: up, as
 // it restarts from 0) and after a write to TIMx_CNT while stopped (the model:
 // up after 0, down after ARR and on as before otherwise, as the hints under
-// figure 148 give for a running counter).
+// figure 148 give for a running counter); how many cycles an edge takes from
+// the pin to the capture, through the input's resynchronisation (the model:
+// none after the GPIO port's); whether the capture prescaler captures at the
+// first edge it counts or the last (the model: the last); and whether a write
+// to CCRx of an input channel is ignored or does something (the model:
+// refused unless it writes the value already there).
 //!
-//! Not modelled, and a fault when selected: input capture, one-pulse mode,
-//! the slave modes, encoder mode, the external clocks, the trigger and ETR
-//! settings, OCREF clear, the combined, asymmetric and retriggerable one-pulse
-//! PWM modes, master mode (TRGO), DMA, CNT written above ARR, ARR written
-//! below CNT without preload, ARR = 0, which blocks the counter, CCxNP, which
-//! only input capture uses, changing the direction or the counting mode while
-//! the counter runs, writing CNT while centre-aligned counting runs, which
-//! the hints under figure 148 advise against, reserved settings, and the
-//! accesses sections 18.4 and 19.4 rule out.
+//! Not modelled, and a fault when selected: TIM14's input capture, capture from
+//! TRC, the input filters, capture with CKD dividing the sampling clock,
+//! one-pulse mode, the slave modes, encoder mode, the external clocks, the
+//! trigger and ETR settings, OCREF clear, the combined, asymmetric and
+//! retriggerable one-pulse PWM modes, master mode (TRGO), DMA, CNT written
+//! above ARR, ARR written below CNT without preload, ARR = 0, which blocks the
+//! counter, CCxNP on an output, changing CCxS while CCxE is set, changing the
+//! direction or the counting mode while the counter runs, writing CNT while
+//! centre-aligned counting runs, which the hints under figure 148 advise
+//! against, reserved settings, and the accesses sections 18.4 and 19.4 rule
+//! out.
 
 use std::iter;
 
-use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::Time;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Fault, Finding};
 
 use crate::Shared;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, input_signal};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -279,6 +302,12 @@ impl Kind {
         }
     }
 
+    /// Whether its channels capture. TIM14's could too, but the model
+    /// refuses it there.
+    fn captures(self) -> bool {
+        self == Kind::Tim3
+    }
+
     /// Whether it has what TIM3 has beyond TIM14: DIR and CMS, CR2, SMCR,
     /// the trigger, DMA and AF1.
     fn general(self) -> bool {
@@ -346,32 +375,41 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
             cx.sim.add_driver(signal)
         })
         .collect();
+    let inputs = if kind.captures() {
+        (1..=kind.channels()).map(|n| cx.signal(&input_signal(&format!("{name}_CH{n}")))).collect()
+    } else {
+        Vec::new()
+    };
     let &[irq] = description.interrupts.as_slice() else { panic!("{name} has one interrupt") };
-    let regs = Regs::new(kind, description, cx.gate(name), irq, outputs);
+    let regs = Regs::new(kind, description, cx.gate(name), irq, outputs, inputs);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Catch up and drive the pins, again at each tick that does more than count
-/// and whenever an interrupt request can change. The counting itself is in
-/// [`Regs::sync`], which the registers also run before each access.
+/// Catch up and drive the pins, again at each tick that does more than count,
+/// whenever an interrupt request can change and whenever an input that a
+/// channel captures from changes. The counting and the capturing are in
+/// [`Regs::catch_up`], which the registers also run before each access.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
-        let wake = cx.access(|regs, bus| {
+        let (wake, watched) = cx.access(|regs, bus| {
             let now = bus.cycle;
-            regs.sync(now);
+            regs.catch_up(bus);
             regs.drive_outputs(bus);
-            regs.next_wake(now)
+            (regs.next_wake(now), regs.watched())
         });
-        first(iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle)))).await;
+        let changes = watched.into_iter().map(|net| cx.changed(net));
+        first(iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle))).chain(changes))
+            .await;
     }
 }
 
-/// A channel, as an output.
+/// A channel, as an output or an input.
 #[derive(Clone)]
 struct Channel {
     output: DriverId,
-    /// The preload register, as firmware reads and writes it.
+    /// The preload register, as firmware reads and writes it. An input
+    /// channel captures into it.
     ccr: u32,
     /// The active register, which the comparison uses.
     ccr_now: u32,
@@ -382,6 +420,13 @@ struct Channel {
     compare: bool,
     /// What the pin is driven with.
     driven: Drive,
+    /// Input capture: how many entries of the input's history are seen,
+    /// whether it was high after them, and the active edges the prescaler
+    /// has counted. A count of entries rather than a time, as a change can
+    /// reach the input at the edge being processed after the timer saw it.
+    seen: usize,
+    high: bool,
+    events: u32,
 }
 
 /// The flags of TIMx_SR that request the interrupt, each at the bit of its
@@ -397,6 +442,9 @@ pub struct Regs {
     gate: Gate,
     irq: u32,
     channels: Vec<Channel>,
+    /// The signals TI1 to TI4 that the channels capture from, for a kind
+    /// that captures.
+    inputs: Vec<NetId>,
     /// TIMx_CR1 but for DIR, which is [`Regs::down`].
     cr1: u32,
     cr2: u32,
@@ -415,7 +463,7 @@ pub struct Regs {
     psc_now: u32,
     arr_now: u32,
     /// The cycle at which each flag of TIMx_SR was last set, by bit.
-    raised_at: [u64; 7],
+    raised_at: [u64; 13],
     /// HCLK cycles per CK_PSC cycle, from the clock tree when CEN is set.
     /// The clock tree keeps it while CEN is.
     ck_psc: u64,
@@ -432,6 +480,7 @@ impl Regs {
         gate: Gate,
         irq: u32,
         outputs: Vec<DriverId>,
+        inputs: Vec<NetId>,
     ) -> Self {
         let channels = outputs
             .into_iter()
@@ -442,6 +491,9 @@ impl Regs {
                 ocref: false,
                 compare: false,
                 driven: Drive::HighZ,
+                seen: 0,
+                high: false,
+                events: 0,
             })
             .collect();
         Regs {
@@ -451,6 +503,7 @@ impl Regs {
             gate,
             irq,
             channels,
+            inputs,
             cr1: 0,
             cr2: 0,
             dier: 0,
@@ -464,7 +517,7 @@ impl Regs {
             arr: 0xFFFF,
             psc_now: 0,
             arr_now: 0xFFFF,
-            raised_at: [0; 7],
+            raised_at: [0; 13],
             ck_psc: 1,
             next_tick: None,
             prescaled: 0,
@@ -484,6 +537,21 @@ impl Regs {
         let n = index + 1;
         let ccmr = self.ccmr[index / 2] >> ccmr_shift(n);
         (ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13
+    }
+
+    /// The CCxS of channel `index`, from 0: 00 for an output, else the input
+    /// it captures.
+    fn selection(&self, index: usize) -> u32 {
+        self.ccmr[index / 2] >> ccmr_shift(index + 1) & CC1S
+    }
+
+    fn is_input(&self, index: usize) -> bool {
+        self.selection(index) != 0
+    }
+
+    /// The channels that are outputs.
+    fn outputs(&self) -> Vec<usize> {
+        (0..self.channels.len()).filter(|&index| !self.is_input(index)).collect()
     }
 
     /// For the PWM modes, whether it is mode 2.
@@ -507,6 +575,13 @@ impl Regs {
     }
 
     // ---- counting ----
+
+    /// Catch up with every change of the inputs and every tick at or before
+    /// the cycle being processed.
+    pub fn catch_up(&mut self, cx: &mut BusCx) {
+        self.capture(cx);
+        self.sync(cx.cycle);
+    }
 
     /// Catch up with every tick at or before `cycle`.
     pub fn sync(&mut self, cycle: u64) {
@@ -549,7 +624,8 @@ impl Regs {
             (true, true) => cnt,
         };
         debug_assert!(wrap > 0, "the counter steps before it turns");
-        let compare = self.channels.iter().filter_map(|channel| {
+        let outputs = self.channels.iter().enumerate().filter(|&(index, _)| !self.is_input(index));
+        let compare = outputs.filter_map(|(_, channel)| {
             let ccr = channel.ccr_now;
             if self.down {
                 (ccr < cnt).then(|| cnt - ccr)
@@ -610,7 +686,7 @@ impl Regs {
         // counter overflow (in up-counting and up/down-counting modes) or
         // underflow (in down-counting mode)".
         let past_arr = wrapped && !(centre && counting_down);
-        for index in 0..self.channels.len() {
+        for index in self.outputs() {
             let ccr = self.channels[index].ccr_now;
             let matched = self.cnt == ccr;
             if flags && (matched || (past_arr && ccr > self.arr_now)) {
@@ -642,7 +718,7 @@ impl Regs {
     /// Compare CNT with each CCRx again, which in PWM mode moves OCxREF when
     /// the result changes.
     fn compare(&mut self) {
-        for index in 0..self.channels.len() {
+        for index in self.outputs() {
             let pwm2 = self.pwm2(index);
             let (cnt, down) = (self.cnt, self.down);
             let channel = &mut self.channels[index];
@@ -654,6 +730,116 @@ impl Regs {
                 }
             }
         }
+    }
+
+    // ---- input capture ----
+
+    /// The channels that capture: inputs with CCxE set.
+    fn capturing(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.channels.len())
+            .filter(|&index| self.is_input(index) && self.ccer & cce(index + 1) != 0)
+    }
+
+    /// The signal channel `index`, an input, captures from: its own TIx with
+    /// CCxS = 01, its neighbour's with 10 (section 18.4.7).
+    fn input_of(&self, index: usize) -> NetId {
+        match self.selection(index) {
+            0b01 => self.inputs[index],
+            0b10 => self.inputs[index ^ 1],
+            _ => unreachable!("the model refuses TRC"),
+        }
+    }
+
+    /// The inputs whose changes the channels capture.
+    fn watched(&self) -> Vec<NetId> {
+        self.capturing().map(|index| self.input_of(index)).collect()
+    }
+
+    /// Capture on every active edge of the inputs that reached the timer at
+    /// or before the cycle being processed. The counter catches up to each
+    /// edge first, so that CCRx takes CNT as it is at that cycle.
+    fn capture(&mut self, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        for index in self.capturing().collect::<Vec<_>>() {
+            let net = self.input_of(index);
+            let nets = cx.nets;
+            let history = nets.history(net);
+            let start = self.channels[index].seen;
+            let end = start + history[start..].partition_point(|&(time, _)| time <= now);
+            for &(time, level) in &history[start..end] {
+                let cycle = cx.clock.edge_at_or_after(time);
+                self.sync(cycle);
+                self.input_changed(index, net, time, level, cycle, cx);
+            }
+            self.channels[index].seen = end;
+        }
+    }
+
+    /// Channel `index`'s input `net` changed to `level` at `time`, the edge
+    /// of `cycle`. An unclear level is a finding, and reads as low.
+    fn input_changed(
+        &mut self,
+        index: usize,
+        net: NetId,
+        time: Time,
+        level: Level,
+        cycle: u64,
+        cx: &mut BusCx,
+    ) {
+        if let Some(finding) = Finding::unclear_input(level, net, time, "a timer's input capture") {
+            cx.report(finding);
+        }
+        let n = index + 1;
+        let high = level == Level::High;
+        let channel = &mut self.channels[index];
+        if high == channel.high {
+            return;
+        }
+        channel.high = high;
+        // Section 18.4.11: CCxP alone selects the falling edge, and CCxP with
+        // CCxNP both edges.
+        let active = match (self.ccer & ccp(n) != 0, self.ccer & ccnp(n) != 0) {
+            (false, _) => high,
+            (true, false) => !high,
+            (true, true) => true,
+        };
+        if !active {
+            return;
+        }
+        // Section 18.4.7: ICxPSC captures "once every 2 events", 4 or 8.
+        let psc = self.ccmr[index / 2] >> ccmr_shift(n) >> 2 & 0b11;
+        channel.events += 1;
+        if channel.events < 1 << psc {
+            return;
+        }
+        channel.events = 0;
+        self.capture_now(index, cycle);
+    }
+
+    /// Capture CNT into channel `index`'s CCRx at `cycle`, setting CCxIF,
+    /// and CCxOF if CCxIF was set already (section 18.3.5).
+    fn capture_now(&mut self, index: usize, cycle: u64) {
+        let n = index + 1;
+        self.channels[index].ccr = self.cnt;
+        if self.sr & ccif(n) != 0 {
+            self.raise(ccof(n), cycle);
+        }
+        self.raise(ccif(n), cycle);
+    }
+
+    /// Start watching channel `index`'s input from `cx`'s cycle on, as its
+    /// capture is enabled, with the prescaler cleared. An unclear input is
+    /// a finding.
+    fn start_capture(&mut self, index: usize, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let net = self.input_of(index);
+        let level = cx.nets.level_at(net, now);
+        if let Some(finding) = Finding::unclear_input(level, net, now, "a timer's input capture") {
+            cx.report(finding);
+        }
+        let seen = cx.nets.history(net).partition_point(|&(time, _)| time <= now);
+        let channel = &mut self.channels[index];
+        (channel.seen, channel.high, channel.events) = (seen, level == Level::High, 0);
     }
 
     /// The cycle of the next tick that does more than count, or after
@@ -670,12 +856,14 @@ impl Regs {
         event.into_iter().chain(pending).min()
     }
 
-    /// Drive the pins with OCxREF and CCxP, where that changed.
+    /// Drive the pins with OCxREF and CCxP, where that changed. An input
+    /// channel does not drive its pin.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
+        let outputs: Vec<bool> = (0..self.channels.len()).map(|i| !self.is_input(i)).collect();
         for (index, channel) in self.channels.iter_mut().enumerate() {
             let n = index + 1;
-            let drive = match (self.ccer & cce(n) != 0, channel.ocref != (self.ccer & ccp(n) != 0))
-            {
+            let enabled = outputs[index] && self.ccer & cce(n) != 0;
+            let drive = match (enabled, channel.ocref != (self.ccer & ccp(n) != 0)) {
                 (false, _) => Drive::HighZ,
                 (true, true) => Drive::High,
                 (true, false) => Drive::Low,
@@ -793,10 +981,14 @@ impl Regs {
                     self.generate_update(cx.cycle);
                 }
                 // Section 18.4.6: with the channel an output, "CC1IF flag is
-                // set".
-                for n in 1..=self.channels.len() {
-                    if value & ccg(n) != 0 {
-                        self.raise(ccif(n), cx.cycle);
+                // set". With it an input, "The current value of the counter is
+                // captured in TIMx_CCR1 register."
+                for index in 0..self.channels.len() {
+                    if value & ccg(index + 1) == 0 {
+                    } else if self.is_input(index) {
+                        self.capture_now(index, cx.cycle);
+                    } else {
+                        self.raise(ccif(index + 1), cx.cycle);
                     }
                 }
                 // Section 18.4.6: "The TIF flag is set".
@@ -808,14 +1000,14 @@ impl Regs {
             reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value)?,
             reg::CCER => {
                 reserved(self.per_channel(CC1E | CC1P | CC1NP, 4), "a reserved bit of TIMx_CCER")?;
-                if value & self.per_channel(CC1NP, 4) != 0 {
-                    // Section 18.4.11: "CC1 channel configured as output:
-                    // CC1NP must be kept cleared in this case."
-                    return Err(Fault::Unmodelled {
-                        what: "TIMx_CCER CCxNP, which only input capture uses",
-                    });
+                self.check_channels(self.cr1, self.ccmr, value)?;
+                let old = std::mem::replace(&mut self.ccer, value);
+                for index in 0..self.channels.len() {
+                    let enable = cce(index + 1);
+                    if self.is_input(index) && value & enable != 0 && old & enable == 0 {
+                        self.start_capture(index, cx);
+                    }
                 }
-                self.ccer = value;
             }
             reg::CNT => self.write_cnt(value & !UIFCPY)?,
             reg::PSC => {
@@ -840,6 +1032,16 @@ impl Regs {
             reg::CCR1..=reg::CCR4 if self.channel_of(offset).is_some() => {
                 reserved(0xFFFF, "a reserved bit of TIMx_CCRx")?;
                 let index = self.channel_of(offset).unwrap();
+                if self.is_input(index) {
+                    // Section 18.4.16: "The TIMx_CCR1 register is read-only
+                    // and cannot be programmed."
+                    if value != self.channels[index].ccr {
+                        return Err(Fault::Unmodelled {
+                            what: "writing TIMx_CCRx of a channel that captures",
+                        });
+                    }
+                    return Ok(());
+                }
                 self.channels[index].ccr = value;
                 if self.ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
                     self.channels[index].ccr_now = value;
@@ -904,6 +1106,7 @@ impl Regs {
         if value & CKD == CKD {
             return Err(Fault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
+        self.check_channels(value, self.ccmr, self.ccer)?;
         let old = self.cr1;
         let running = old & CEN != 0;
         let cms_changed = (old ^ value) & CMS != 0;
@@ -1023,7 +1226,12 @@ impl Regs {
         let mut known = 0;
         for index in channels.clone() {
             let n = index + 1;
-            known |= ccmr_bit(n, CC1S | OC1FE | OC1PE | OC1M | OC1M_3);
+            known |= if value & ccmr_bit(n, CC1S) != 0 {
+                // Section 18.4.7: CCxS, ICxPSC and ICxF fill the byte.
+                ccmr_bit(n, 0xFF)
+            } else {
+                ccmr_bit(n, CC1S | OC1FE | OC1PE | OC1M | OC1M_3)
+            };
             if general {
                 known |= ccmr_bit(n, OC1CE);
             }
@@ -1031,10 +1239,21 @@ impl Regs {
         if value & !known != 0 {
             return Err(Fault::Unmodelled { what: "a reserved bit of TIMx_CCMRx" });
         }
+        let mut ccmr = self.ccmr;
+        ccmr[index] = value;
+        self.check_channels(self.cr1, ccmr, self.ccer)?;
         for index in channels.clone() {
             let n = index + 1;
-            if value & ccmr_bit(n, CC1S) != 0 {
-                return Err(Fault::Unmodelled { what: "timer input capture (CCxS)" });
+            let selection = value & ccmr_bit(n, CC1S);
+            if selection != self.ccmr[index / 2] & ccmr_bit(n, CC1S) && self.ccer & cce(n) != 0 {
+                // Section 18.4.7: "CC1S bits are writable only when the
+                // channel is OFF (CC1E = 0 in TIMx_CCER)."
+                return Err(Fault::Unmodelled {
+                    what: "changing TIMx_CCMRx CCxS while CCxE is set",
+                });
+            }
+            if selection != 0 {
+                continue;
             }
             if value & ccmr_bit(n, OC1CE) != 0 {
                 return Err(Fault::Unmodelled { what: "timer OCREF clear (OCxCE)" });
@@ -1058,6 +1277,9 @@ impl Regs {
         let old: Vec<u32> = channels.clone().map(|index| self.mode(index)).collect();
         self.ccmr[index] = value;
         for (index, old) in channels.zip(old) {
+            if self.is_input(index) {
+                continue;
+            }
             let mode = self.mode(index);
             let channel = &mut self.channels[index];
             match mode {
@@ -1075,6 +1297,36 @@ impl Regs {
             }
         }
         self.compare();
+        Ok(())
+    }
+
+    /// Whether the channels can be set up as `cr1`, `ccmr` and `ccer` would
+    /// have them.
+    fn check_channels(&self, cr1: u32, ccmr: [u32; 2], ccer: u32) -> Result<(), Fault> {
+        for index in 0..self.channels.len() {
+            let n = index + 1;
+            let bits = ccmr[index / 2] >> ccmr_shift(n);
+            let (polarity, negated) = (ccer & ccp(n) != 0, ccer & ccnp(n) != 0);
+            let what = match bits & CC1S {
+                // Section 18.4.11: "CC1 channel configured as output: CC1NP
+                // must be kept cleared in this case."
+                0b00 if negated => "TIMx_CCER CCxNP, which only input capture uses",
+                0b00 => continue,
+                _ if !self.kind.captures() => "timer input capture (CCxS)",
+                0b11 => "timer input capture from TRC (CCxS = 11)",
+                // Section 18.4.11: "CC1NP=1, CC1P=0: This configuration is
+                // reserved".
+                _ if negated && !polarity => "the reserved TIMx_CCER CCxNP, CCxP value 10",
+                _ if bits >> 4 & 0xF != 0 => "timer input filters (ICxF)",
+                // Section 18.4.7: with no filter, "sampling is done at fDTS",
+                // which CKD divides.
+                _ if ccer & cce(n) != 0 && cr1 & CKD != 0 => {
+                    "timer input capture with TIMx_CR1 CKD other than 00"
+                }
+                _ => continue,
+            };
+            return Err(Fault::Unmodelled { what });
+        }
         Ok(())
     }
 
@@ -1112,10 +1364,18 @@ impl Regs {
             // half-words (16-bit) or words (32-bit)."
             return Err(Fault::Unmodelled { what: "a byte access to a timer register" });
         }
-        self.sync(cx.cycle);
+        self.catch_up(cx);
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
-        Ok(self.register(offset & !3)? >> shift & size_mask(size))
+        let value = self.register(offset & !3)? >> shift & size_mask(size);
+        // Section 18.4.5: CCxIF is cleared "by reading the TIMx_CCR1 register
+        // (input capture mode only)".
+        if let Some(index) = self.channel_of(offset & !3)
+            && self.is_input(index)
+        {
+            self.sr &= !ccif(index + 1);
+        }
+        Ok(value)
     }
 
     fn write_sized(
@@ -1131,7 +1391,7 @@ impl Regs {
             // words.
             return Err(Fault::Unmodelled { what: "a byte access to a timer register" });
         }
-        self.sync(cx.cycle);
+        self.catch_up(cx);
         let offset = addr - self.base;
         let (register, shift) = (offset & !3, 8 * (offset & 3));
         let mask = size_mask(size) << shift;
