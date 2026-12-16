@@ -1,4 +1,10 @@
-# The I2C interface. DS6120 rev 15 table 8, not compared with RM0016.
+# The I2C interface. RM0016 rev 14 table 51, as DS6120 rev 15, DS7147 rev 10,
+# DS5855 rev 16 and DS5839 rev 13 table 8 or 9 have it. Section 21.7.11 gives
+# CCRL an offset of 0x02 and a reset value of 0x0B, which looks like the two
+# swapped: table 51 and the datasheets have offset 0x0B and reset 0x00.
+#
+# SR3 resets to 0x0X in DS6120 rev 15 and DS5855 rev 16, and to 0x00 in RM0016
+# rev 14, DS7147 rev 10 and DS5839 rev 13. Its BUSY follows the bus.
 #
 # PECR, at 0x0E, is in DS6120 rev 15, DS7147 rev 10 and DS5855 rev 16 table 8,
 # but not in RM0016 rev 14, and DS5839 rev 13 removed it from its table 9 in
@@ -9,17 +15,17 @@ interrupts = ["global"]
 signals = { SDA = "inout", SCL = "inout" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x00 }
-CR2 = { offset = 0x01, reset = 0x00 }
-FREQR = { offset = 0x02, reset = 0x00 }
-OARL = { offset = 0x03, reset = 0x00 }
-OARH = { offset = 0x04, reset = 0x00 }
-DR = { offset = 0x06, reset = 0x00 }
-SR1 = { offset = 0x07, reset = 0x00 }
-SR2 = { offset = 0x08, reset = 0x00 }
-SR3 = { offset = 0x09, reset = "0x0X" }
-ITR = { offset = 0x0A, reset = 0x00 }
-CCRL = { offset = 0x0B, reset = 0x00 }
-CCRH = { offset = 0x0C, reset = 0x00 }
-TRISER = { offset = 0x0D, reset = 0x02 }
-PECR = { offset = 0x0E, reset = 0x00, variants = ["with_pec"] }
+CR1 = { offset = 0x00, reset = 0x00, checked = true }
+CR2 = { offset = 0x01, reset = 0x00, checked = true }
+FREQR = { offset = 0x02, reset = 0x00, checked = true }
+OARL = { offset = 0x03, reset = 0x00, checked = true }
+OARH = { offset = 0x04, reset = 0x00, checked = true }
+DR = { offset = 0x06, reset = 0x00, checked = true }
+SR1 = { offset = 0x07, reset = 0x00, checked = true }
+SR2 = { offset = 0x08, reset = 0x00, checked = true }
+SR3 = { offset = 0x09, reset = "0x0X", checked = true }
+ITR = { offset = 0x0A, reset = 0x00, checked = true }
+CCRL = { offset = 0x0B, reset = 0x00, checked = true }
+CCRH = { offset = 0x0C, reset = 0x00, checked = true }
+TRISER = { offset = 0x0D, reset = 0x02, checked = true }
+PECR = { offset = 0x0E, reset = 0x00, variants = ["with_pec"], checked = true }

@@ -6,7 +6,7 @@ use std::fmt;
 use microsim_chipdesc::{Chip, Core, Interrupt, Register};
 
 use crate::gate::Gate;
-use crate::{cfg, clk, exti, gpio, itc, iwdg, rst, spi, tim2, tim4, uart, wwdg};
+use crate::{cfg, clk, exti, gpio, i2c, itc, iwdg, rst, spi, tim2, tim4, uart, wwdg};
 
 /// Where the vector table starts, with reset's vector: the start of flash.
 /// PM0044 rev 3, section 4.1.
@@ -164,6 +164,7 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
     match kind {
         "cfg" => Some(cfg::REGISTERS),
         "gpio" => Some(gpio::REGISTERS),
+        "i2c" => i2c::variant(variant).map(|_| i2c::REGISTERS),
         "clk" => Some(clk::REGISTERS),
         "exti" => Some(exti::REGISTERS),
         "itc" => Some(itc::REGISTERS),

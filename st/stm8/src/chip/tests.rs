@@ -162,12 +162,12 @@ fn the_stm8s105s_boot_rom_option_bytes_and_unique_id_fault_when_touched() {
     }
 }
 
-/// DS5855 rev 16 table 8: I2C at 0x5210, which has no model, and no UART1.
+/// DS5855 rev 16 table 8: TIM1 at 0x5250, which has no model, and no UART1.
 #[test]
-fn the_stm8s105s_i2c_faults_naming_its_register_and_it_has_no_uart1() {
-    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5210\n jra ."));
+fn the_stm8s105s_tim1_faults_naming_its_register_and_it_has_no_uart1() {
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5250\n jra ."));
     let no_model =
-        Fault::NoModel { peripheral: "I2C".into(), register: Some("CR1".into()), offset: 0 };
+        Fault::NoModel { peripheral: "TIM1".into(), register: Some("CR1".into()), offset: 0 };
     assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5230\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x5230 }));
@@ -219,17 +219,17 @@ fn a_debugger_reads_words_most_significant_byte_first() {
 
 // ---- peripherals ----
 
-/// DS6120 rev 15 table 8: I2C_CR1 at 0x5210.
+/// DS6120 rev 15 table 8: ADC_CSR at 0x5400, 0x20 after ADC1's base.
 #[test]
 fn a_peripheral_without_a_model_faults_naming_its_register() {
     assert_eq!(
-        fault(stm8_asm!("ld a, 0x5210\n jra .")),
-        Fault::NoModel { peripheral: "I2C".into(), register: Some("CR1".into()), offset: 0 }
+        fault(stm8_asm!("ld a, 0x5400\n jra .")),
+        Fault::NoModel { peripheral: "ADC1".into(), register: Some("CSR".into()), offset: 0x20 }
     );
-    // DS6120 rev 15 table 8: I2C has no register at 0x5215.
+    // DS6120 rev 15 table 8: ADC1 has no register from 0x53F4 to 0x53FF.
     assert_eq!(
-        fault(stm8_asm!("ld a, #1\n ld 0x5215, a\n jra .")),
-        Fault::NoModel { peripheral: "I2C".into(), register: None, offset: 5 }
+        fault(stm8_asm!("ld a, #1\n ld 0x53F4, a\n jra .")),
+        Fault::NoModel { peripheral: "ADC1".into(), register: None, offset: 0x14 }
     );
 }
 

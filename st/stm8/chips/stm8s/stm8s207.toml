@@ -159,6 +159,7 @@ interrupts = { global = 19 }
 variant = "without_pec"
 gate = { register = "CLK.PCKENR1", bit = 0, reset = true }
 reset = { SR3 = 0x00 }
+checked = true
 
 [peripheral.UART1]
 kind = "uart1"

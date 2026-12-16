@@ -68,8 +68,8 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, spi, tim2,
-    tim4, uart, wwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, i2c, iwdg, reset, spi,
+    tim2, tim4, uart, wwdg,
 };
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
@@ -423,6 +423,12 @@ impl Core for Processor {
                 outputs.insert(name.clone(), sim.add_net(name));
             }
         }
+        for peripheral in device.peripherals.iter().filter(|p| p.kind == "i2c") {
+            for signal in ["SCL", "SDA"] {
+                let name = format!("{}.{signal}", peripheral.name);
+                outputs.insert(name.clone(), sim.add_net(name));
+            }
+        }
         let timer = |p: &PeripheralDescription| tim2::Kind::of(&p.kind, p.variant.as_deref());
         for peripheral in &device.peripherals {
             let Some(kind) = timer(peripheral) else { continue };
@@ -495,6 +501,28 @@ impl Core for Processor {
                     let nss_pin = pin("NSS")?;
                     let pins = spi::Pins { sck, mosi, miso, sck_pin, mosi_pin, miso_pin, nss_pin };
                     peripherals.push(name, spi::new(peripheral.base, gate, irq, pins))
+                }
+                ("i2c", _) => {
+                    let (Some(gate), Some(irq), Some(pec)) = (
+                        peripheral.gate,
+                        peripheral.interrupt("global"),
+                        i2c::variant(peripheral.variant.as_deref()),
+                    ) else {
+                        return Err(refuse(format!(
+                            "{name} needs a variant, a gate and an interrupt"
+                        )));
+                    };
+                    let mut line = |signal: &str| {
+                        let function = format!("{name}.{signal}");
+                        let Some(pad) = carrying(&function)? else {
+                            return Err(refuse(format!("{function} is on no pin")));
+                        };
+                        Ok((sim.add_driver(outputs[&function]), pins[&pad.name]))
+                    };
+                    let (scl, scl_pin) = line("SCL")?;
+                    let (sda, sda_pin) = line("SDA")?;
+                    let pins = i2c::Pins { scl, sda, scl_pin, sda_pin };
+                    peripherals.push(name, i2c::new(peripheral.base, pec, gate, irq, pins))
                 }
                 ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
                 ("gpio", _) => {

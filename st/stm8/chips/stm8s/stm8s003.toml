@@ -115,6 +115,7 @@ base = 0x5210
 interrupts = { global = 19 }
 gate = { register = "CLK.PCKENR1", bit = 0, reset = true }
 reset = { SR3 = 0x00 }
+checked = true
 
 [peripheral.UART1]
 kind = "uart1"
