@@ -5,7 +5,7 @@ use std::fmt;
 
 use microsim_chipdesc::{Chip, Core, Register};
 
-use crate::{cfg, itc};
+use crate::{cfg, clk, itc};
 
 /// Where the vector table starts, with reset's vector: the start of flash.
 /// PM0044 rev 3, section 4.1.
@@ -128,6 +128,7 @@ pub struct ModelledRegister {
 pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
     match kind {
         "cfg" => Some(cfg::REGISTERS),
+        "clk" => Some(clk::REGISTERS),
         "itc" => Some(itc::REGISTERS),
         _ => None,
     }

@@ -303,6 +303,170 @@ fn a_chip_is_not_built_with_a_typical_t_temp() {
     assert!(error.to_string().contains("no typical value"), "{error}");
 }
 
+// ---- the clock controller ----
+
+/// The time 16 cycles take, from the core's cycle on.
+fn sixteen_cycles(mcu: &Standalone) -> Time {
+    let cycle = mcu.cycles();
+    mcu.time_of_cycle(cycle + 16) - mcu.time_of_cycle(cycle)
+}
+
+/// RM0016 rev 14 section 9.9.6: HSIDIV, CLK_CKDIVR bits 4:3, divides the
+/// HSI by 1, 2, 4 or 8, and section 9.1.2 makes that fMASTER after reset.
+/// DS6120 rev 15 table 34 gives the HSI 16 MHz.
+#[test]
+fn hsidiv_divides_the_master_clock() {
+    for (ckdivr, time) in [(0x00, 1), (0x08, 2), (0x10, 4), (0x18, 8)] {
+        let mut mcu = chip(stm8_asm!("ld a, 0x0000\n ld 0x50C6, a\n jra ."));
+        mcu.write(0x0000, Size::Byte, ckdivr).unwrap();
+        assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+        assert_eq!(sixteen_cycles(&mcu), Time::from_us(time), "CLK_CKDIVR {ckdivr:#04x}");
+        assert_eq!(mcu.read(0x50C6, Size::Byte), Ok(ckdivr));
+    }
+}
+
+/// RM0016 rev 14 section 9.4: CPUDIV, CLK_CKDIVR bits 2:0, divides fMASTER
+/// for the CPU alone. The core and the peripherals share one clock in the
+/// model.
+#[test]
+fn a_cpu_clock_slower_than_the_master_clock_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x50C6, #0x19\n jra .")),
+        Fault::Unmodelled { what: "a CPU clock slower than fMASTER (CLK_CKDIVR.CPUDIV)" }
+    );
+}
+
+/// RM0016 rev 14 section 9.10, table 19: CLK_CKDIVR resets to 0x18, so a
+/// reset brings back HSI/8.
+#[test]
+fn a_reset_brings_the_master_clock_back_to_hsi_divided_by_8() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C6, #0x00\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu.reset(Reset::External).unwrap();
+    assert_eq!(mcu.read(0x50C6, Size::Byte), Ok(0x18));
+    assert_eq!(sixteen_cycles(&mcu), Time::from_us(8));
+}
+
+/// RM0016 rev 14 sections 9.1.2 and 9.9.1: the HSI output is released
+/// only once HSIRDY is set, and HSIEN "cannot be cleared when HSI is
+/// selected as clock master". REGAH and FHWU are bits 5 and 2.
+#[test]
+fn the_hsi_is_on_and_ready_and_stays_on() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C0, #0x24\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.read(0x50C0, Size::Byte), Ok(0x27));
+}
+
+/// RM0016 rev 14 sections 9.9.1 and 9.9.2: LSIEN is CLK_ICKR bit 3 and
+/// HSEEN CLK_ECKR bit 0.
+#[test]
+fn turning_on_the_lsi_or_the_hse_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x50C0, #0x09\n jra .")),
+        Fault::Unmodelled { what: "the LSI oscillator (CLK_ICKR.LSIEN)" }
+    );
+    assert_eq!(
+        fault(stm8_asm!("mov 0x50C1, #0x01\n jra .")),
+        Fault::Unmodelled { what: "the HSE oscillator (CLK_ECKR.HSEEN)" }
+    );
+}
+
+/// RM0016 rev 14 sections 9.9.3 and 9.9.4: 0xE1 in CLK_CMSR and CLK_SWR is
+/// the HSI, and CLK_CMSR is read-only.
+#[test]
+fn the_master_clock_is_the_hsi() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C3, #0xB4\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.read(0x50C3, Size::Byte), Ok(0xE1));
+    assert_eq!(mcu.read(0x50C4, Size::Byte), Ok(0xE1));
+}
+
+/// RM0016 rev 14 section 9.9.4: 0xB4 in CLK_SWR selects the HSE.
+#[test]
+fn switching_the_master_clock_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x50C4, #0xB4\n jra .")),
+        Fault::Unmodelled { what: "switching the master clock (CLK_SWR)" }
+    );
+}
+
+/// RM0016 rev 14 section 9.9.5: CLK_SWCR resets to 0xXX.
+#[test]
+fn clk_swcr_is_undefined_until_written() {
+    assert_eq!(
+        fault(stm8_asm!("ld a, 0x50C5\n jra .")),
+        Fault::Undefined {
+            what: "CLK_SWCR before it is written, as RM0016 rev 14 resets it to 0xXX"
+        }
+    );
+    let mut mcu = chip(stm8_asm!("clr 0x50C5\n ld a, 0x50C5\n ld 0x0000, a\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0000), Some(0x00));
+}
+
+/// RM0016 rev 14 section 9.9.5: SWEN, CLK_SWCR bit 1, starts a switch.
+#[test]
+fn starting_a_clock_switch_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x50C5, #0x02\n jra .")),
+        Fault::Unmodelled { what: "the clock switch (CLK_SWCR)" }
+    );
+}
+
+/// RM0016 rev 14 section 9.5: "After a device reset, all peripheral clocks
+/// are enabled", and sections 9.9.7 and 9.9.8: the gates are set and
+/// cleared by software.
+#[test]
+fn the_peripheral_clock_gates_are_open_after_reset_and_hold_what_is_written() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C7, #0x08\n mov 0x50CA, #0x00\n jra ."));
+    assert_eq!(mcu.read(0x50C7, Size::Byte), Ok(0xFF));
+    assert_eq!(mcu.read(0x50CA, Size::Byte), Ok(0xFF));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.read(0x50C7, Size::Byte), Ok(0x08));
+    assert_eq!(mcu.read(0x50CA, Size::Byte), Ok(0x00));
+}
+
+/// RM0016 rev 14 sections 9.9.9 to 9.9.12: CSSEN is CLK_CSSR bit 0, CCOEN
+/// CLK_CCOR bit 0, HSITRIM CLK_HSITRIMR bits 3:0, and SWIMCLK CLK_SWIMCCR
+/// bit 0.
+#[test]
+fn the_clock_security_system_clock_output_trimming_and_swim_clock_fault() {
+    for (hex, what) in [
+        (stm8_asm!("mov 0x50C8, #0x01\n jra ."), "the clock security system (CLK_CSSR.CSSEN)"),
+        (stm8_asm!("mov 0x50C9, #0x01\n jra ."), "the configurable clock output (CLK_CCOR.CCOEN)"),
+        (stm8_asm!("mov 0x50CC, #0x01\n jra ."), "trimming the HSI (CLK_HSITRIMR)"),
+        (stm8_asm!("ld a, 0x50CD\n jra ."), "the SWIM clock (CLK_SWIMCCR)"),
+    ] {
+        assert_eq!(fault(hex), Fault::Unmodelled { what });
+    }
+}
+
+/// RM0016 rev 14 section 9.9.10: CCOSEL, CLK_CCOR bits 4:1, can be chosen
+/// with the output off. Section 9.9.9: CSSDIE is CLK_CSSR bit 2.
+#[test]
+fn the_clock_output_source_and_css_interrupt_enable_hold_what_is_written() {
+    let mut mcu = chip(stm8_asm!("mov 0x50C9, #0x18\n mov 0x50C8, #0x04\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.read(0x50C9, Size::Byte), Ok(0x18));
+    assert_eq!(mcu.read(0x50C8, Size::Byte), Ok(0x04));
+}
+
+/// RM0016 rev 14 sections 9.9.1, 9.9.6 and 9.9.11: CLK_ICKR bits 7:6,
+/// CLK_CKDIVR bits 7:5 and CLK_HSITRIMR bits 7:4 are reserved.
+#[test]
+fn setting_a_reserved_bit_of_a_clk_register_faults() {
+    for hex in [
+        stm8_asm!("mov 0x50C0, #0x81\n jra ."),
+        stm8_asm!("mov 0x50C6, #0x38\n jra ."),
+        stm8_asm!("mov 0x50CC, #0x10\n jra ."),
+    ] {
+        assert_eq!(
+            fault(hex),
+            Fault::Unmodelled { what: "setting a reserved bit of a CLK register" }
+        );
+    }
+}
+
 // ---- descriptions ----
 
 #[test]

@@ -23,10 +23,10 @@
 //!
 //! # Clock and reset
 //!
-//! The chip runs at 2 MHz, as after reset: the HSI RC oscillator of 16 MHz,
-//! divided by 8. RM0016 rev 14, section 9.1.2, and DS6120 rev 15 and DS7147
-//! rev 10, table 34. It stays in reset for tTEMP after power-on, see
-//! [`crate::power`].
+//! The chip starts at 2 MHz: the HSI RC oscillator of 16 MHz, divided by 8.
+//! RM0016 rev 14, section 9.1.2, and DS6120 rev 15 and DS7147 rev 10, table
+//! 34. The clock controller changes the divider, see [`crate::clk`]. The
+//! chip stays in reset for tTEMP after power-on, see [`crate::power`].
 //!
 //! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5. The
 //! reset logic is not modelled, so it faults with
@@ -45,6 +45,7 @@ use microsim_core::sim::Sim;
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
+use crate::clk::Clk;
 use crate::description::{Description, MemoryKind, VECTORS};
 use crate::itc::Itc;
 use crate::unmodelled::Unmodelled;
@@ -339,6 +340,7 @@ impl Core for Processor {
             let id = match &peripheral.kind[..] {
                 "itc" => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
                 "cfg" => *cfg.insert(peripherals.push(name, Cfg::new())),
+                "clk" => peripherals.push(name, Clk::new(peripheral.base)),
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             map.claim(peripheral.base, peripheral.last(), id);

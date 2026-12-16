@@ -24,6 +24,7 @@
 pub mod bare;
 pub mod cfg;
 pub mod chip;
+pub mod clk;
 pub mod cpu;
 mod decode;
 pub mod description;
