@@ -1,14 +1,18 @@
-# TIM4, the basic timer. RM0016 rev 14 table 43, with the offsets that leave
-# two bytes after CR1, as DS6120 rev 15 and DS7147 rev 10 table 8 have them.
+# TIM4, the basic timer. RM0016 rev 14 table 43.
+#
+# The two variants are the layouts of section 19.6.10: "spaced" leaves two
+# bytes reserved after CR1, as DS6120 rev 15 and DS7147 rev 10 table 8 have it,
+# and "compact" does not, as DS5855 rev 16 table 8 has it.
+variants = ["compact", "spaced"]
 
 # Update or overflow. DS6120 rev 15 table 10.
 interrupts = ["update"]
 
 [register]
 CR1 = { offset = 0x00, reset = 0x00, checked = true }
-IER = { offset = 0x03, reset = 0x00, checked = true }
-SR = { offset = 0x04, reset = 0x00, checked = true }
-EGR = { offset = 0x05, reset = 0x00, checked = true }
-CNTR = { offset = 0x06, reset = 0x00, checked = true }
-PSCR = { offset = 0x07, reset = 0x00, checked = true }
-ARR = { offset = 0x08, reset = 0xFF, checked = true }
+IER = { offset = { compact = 0x01, spaced = 0x03 }, reset = 0x00, checked = true }
+SR = { offset = { compact = 0x02, spaced = 0x04 }, reset = 0x00, checked = true }
+EGR = { offset = { compact = 0x03, spaced = 0x05 }, reset = 0x00, checked = true }
+CNTR = { offset = { compact = 0x04, spaced = 0x06 }, reset = 0x00, checked = true }
+PSCR = { offset = { compact = 0x05, spaced = 0x07 }, reset = 0x00, checked = true }
+ARR = { offset = { compact = 0x06, spaced = 0x08 }, reset = 0xFF, checked = true }

@@ -11,7 +11,8 @@ use microsim_core::sim::net::Level;
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
-use crate::stm8s103;
+use crate::description::Description;
+use crate::{stm8s, stm8s103};
 
 const CR1: u32 = 0x5340;
 const IER: u32 = 0x5343;
@@ -268,4 +269,40 @@ fn what_is_not_modelled_faults() {
     ] {
         assert_eq!(mcu.write(addr, Size::Byte, value), unmodelled(what));
     }
+}
+
+/// An STM8S103F3 with TIM4 in the compact layout, sleeping in WFI.
+fn idle_compact() -> Standalone {
+    let file = stm8s::STM8S103_FILE
+        .replace("kind = \"tim4\"\nvariant = \"spaced\"", "kind = \"tim4\"\nvariant = \"compact\"");
+    let chip = microsim_chipdesc::load(stm8s::FAMILY, stm8s::KINDS, &file).unwrap();
+    let device = Box::leak(Box::new(Description::new(&chip, stm8s103::PART).unwrap()));
+    let config = Config::new(device).start_up(StartUp::Skip);
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu
+}
+
+/// RM0016 rev 14 section 19.6.10: "In some STM8S and STM8AF devices, TIM4 register locations at
+/// offset 0x01 and 0x02 are reserved. In this case the TIM4_IER and subsequent registers in the
+/// TIM4 block are offset by 2 more bytes." Table 43 gives the offsets without them, which DS5855
+/// rev 16 table 8 has: TIM4_IER to TIM4_ARR at 0x5341 to 0x5346.
+#[test]
+fn in_the_compact_layout_the_registers_after_cr1_are_two_bytes_lower() {
+    let mut mcu = idle_compact();
+    let (ier, sr, egr, cntr, pscr, arr) = (0x5341, 0x5342, 0x5343, 0x5344, 0x5345, 0x5346);
+    assert_eq!(read(&mut mcu, arr), 0xFF);
+    write(&mut mcu, ier, 1);
+    write(&mut mcu, pscr, 1);
+    write(&mut mcu, arr, 4);
+    write(&mut mcu, egr, 1);
+    assert_eq!((read(&mut mcu, ier), read(&mut mcu, pscr), read(&mut mcu, sr)), (1, 1, 1));
+    write(&mut mcu, sr, 0);
+    let cen = start(&mut mcu, 0);
+    run_to(&mut mcu, cen, 2 * 3);
+    assert_eq!(read(&mut mcu, cntr), 3);
+    run_to(&mut mcu, cen, 2 * 5);
+    assert_eq!((read(&mut mcu, cntr), read(&mut mcu, sr)), (0, 1));
+    assert_eq!(mcu.read(0x5347, Size::Byte), Err(Fault::BadDataAddress { addr: 0x5347 }));
 }

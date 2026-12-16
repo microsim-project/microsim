@@ -24,6 +24,9 @@
 // TODO: measure on hardware: how long after UG the counter steps, and
 // whether a CNTR written above ARR counts on to 0xFF and wraps.
 //!
+//! The registers are where the product puts them, in one of two layouts: see
+//! [`Layout`].
+//!
 //! The registers work only while the gate in CLK_PCKENR1 is open, and the
 //! gate stays open while the counter runs: see [`crate::gate`].
 //!
@@ -41,6 +44,7 @@ use microsim_core::sim::first;
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
 
+// The offsets of the spaced layout. The compact one has each register after CR1 two bytes lower.
 const CR1: u32 = 0x00;
 const IER: u32 = 0x03;
 const SR: u32 = 0x04;
@@ -49,10 +53,47 @@ const CNTR: u32 = 0x06;
 const PSCR: u32 = 0x07;
 const ARR: u32 = 0x08;
 
-/// The registers the model implements, where the STM8S103 and STM8S003 have
-/// them. RM0016 rev 14, table 43, and DS6120 rev 15 and DS7147 rev 10,
-/// table 8.
-pub const REGISTERS: &[ModelledRegister] = &[
+/// Where a product places TIM4's registers, as RM0016 rev 14 section 19.6.10 has it: "In some
+/// STM8S and STM8AF devices, TIM4 register locations at offset 0x01 and 0x02 are reserved. In
+/// this case the TIM4_IER and subsequent registers in the TIM4 block are offset by 2 more bytes."
+/// A variant of the kind file names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// TIM4_IER follows TIM4_CR1, as on the STM8S105 (DS5855 rev 16 table 8).
+    Compact,
+    /// Two bytes are reserved after TIM4_CR1, as on the STM8S103 and STM8S003 (DS6120 rev 15
+    /// and DS7147 rev 10, table 8).
+    Spaced,
+}
+
+impl Layout {
+    /// The layout that the kind file's variant `variant` names.
+    pub fn of(variant: Option<&str>) -> Option<Layout> {
+        match variant {
+            Some("compact") => Some(Layout::Compact),
+            Some("spaced") => Some(Layout::Spaced),
+            _ => None,
+        }
+    }
+
+    /// The registers the model implements, where this layout has them. RM0016 rev 14 table 43.
+    pub fn registers(self) -> &'static [ModelledRegister] {
+        match self {
+            Layout::Compact => COMPACT,
+            Layout::Spaced => SPACED,
+        }
+    }
+
+    /// The offset in the spaced layout of the register at `offset` in this one.
+    fn spaced(self, offset: u32) -> u32 {
+        match self {
+            Layout::Compact if offset > CR1 => offset + 2,
+            _ => offset,
+        }
+    }
+}
+
+const SPACED: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: CR1, reset: Some(0x00) },
     ModelledRegister { name: "IER", offset: IER, reset: Some(0x00) },
     ModelledRegister { name: "SR", offset: SR, reset: Some(0x00) },
@@ -60,6 +101,16 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CNTR", offset: CNTR, reset: Some(0x00) },
     ModelledRegister { name: "PSCR", offset: PSCR, reset: Some(0x00) },
     ModelledRegister { name: "ARR", offset: ARR, reset: Some(0xFF) },
+];
+
+const COMPACT: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: 0x00, reset: Some(0x00) },
+    ModelledRegister { name: "IER", offset: 0x01, reset: Some(0x00) },
+    ModelledRegister { name: "SR", offset: 0x02, reset: Some(0x00) },
+    ModelledRegister { name: "EGR", offset: 0x03, reset: Some(0x00) },
+    ModelledRegister { name: "CNTR", offset: 0x04, reset: Some(0x00) },
+    ModelledRegister { name: "PSCR", offset: 0x05, reset: Some(0x00) },
+    ModelledRegister { name: "ARR", offset: 0x06, reset: Some(0xFF) },
 ];
 
 // TIM4_CR1's bits. Section 19.6.1.
@@ -81,6 +132,7 @@ const PSC: u8 = 0b111;
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    layout: Layout,
     gate: Gate,
     irq: u32,
     cr1: u8,
@@ -103,10 +155,11 @@ pub struct Regs {
 
 pub type Tim4 = Async<Regs>;
 
-/// TIM4 at `base`, behind `gate`, requesting IRQ `irq`.
-pub fn new(base: u32, gate: Gate, irq: u32) -> Tim4 {
+/// TIM4 at `base` with its registers in `layout`, behind `gate`, requesting IRQ `irq`.
+pub fn new(base: u32, layout: Layout, gate: Gate, irq: u32) -> Tim4 {
     let regs = Regs {
         base,
+        layout,
         gate,
         irq,
         cr1: 0,
@@ -199,11 +252,12 @@ impl Regs {
 
     // ---- registers ----
 
-    fn write_register(&mut self, offset: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    /// Write `value` to the register at `addr`.
+    fn write_register(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
         let reserved = |bits: u8, what: &'static str| {
             if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
         };
-        match offset {
+        match self.layout.spaced(addr - self.base) {
             CR1 => {
                 reserved(ARPE | OPM | URS | UDIS | CEN, "setting a reserved bit of TIM4_CR1")?;
                 if value & OPM != 0 {
@@ -245,7 +299,7 @@ impl Regs {
                     self.load_arr()?;
                 }
             }
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            _ => return Err(Fault::BadDataAddress { addr }),
         }
         Ok(())
     }
@@ -315,7 +369,7 @@ impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         self.check(size, cx)?;
         self.sync(cx.cycle);
-        let value = match addr - self.base {
+        let value = match self.layout.spaced(addr - self.base) {
             CR1 => self.cr1,
             IER => self.ier,
             SR => u8::from(self.uif),
@@ -331,7 +385,7 @@ impl Registers for Regs {
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.check(size, cx)?;
         self.sync(cx.cycle);
-        self.write_register(addr - self.base, value as u8, cx)
+        self.write_register(addr, value as u8, cx)
     }
 
     fn interrupts(&self, cycle: u64) -> u32 {

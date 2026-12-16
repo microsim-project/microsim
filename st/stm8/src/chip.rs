@@ -414,11 +414,14 @@ impl Core for Processor {
                     peripherals.push(name, port.map_err(refuse)?)
                 }
                 "tim4" => {
+                    let Some(layout) = tim4::Layout::of(peripheral.variant.as_deref()) else {
+                        return Err(refuse(format!("{name} names no layout of TIM4")));
+                    };
                     let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("update"))
                     else {
                         return Err(refuse(format!("{name} needs a gate and an update interrupt")));
                     };
-                    peripherals.push(name, tim4::new(peripheral.base, gate, irq))
+                    peripherals.push(name, tim4::new(peripheral.base, layout, gate, irq))
                 }
                 "uart1" => {
                     let irqs = (peripheral.interrupt("tx"), peripheral.interrupt("rx"));

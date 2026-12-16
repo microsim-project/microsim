@@ -6,10 +6,10 @@
 use microsim_chipdesc::{Chip, Error};
 
 /// The family file.
-const FAMILY: &str = include_str!("../chips/stm8s/family.toml");
+pub(crate) const FAMILY: &str = include_str!("../chips/stm8s/family.toml");
 
 /// Every kind of peripheral in the series, by name.
-const KINDS: &[(&str, &str)] = &[
+pub(crate) const KINDS: &[(&str, &str)] = &[
     ("adc1", include_str!("../chips/stm8s/adc1.toml")),
     ("awu", include_str!("../chips/stm8s/awu.toml")),
     ("beep", include_str!("../chips/stm8s/beep.toml")),
@@ -33,7 +33,7 @@ const KINDS: &[(&str, &str)] = &[
     ("wwdg", include_str!("../chips/stm8s/wwdg.toml")),
 ];
 
-const STM8S103_FILE: &str = include_str!("../chips/stm8s/stm8s103.toml");
+pub(crate) const STM8S103_FILE: &str = include_str!("../chips/stm8s/stm8s103.toml");
 const STM8S003_FILE: &str = include_str!("../chips/stm8s/stm8s003.toml");
 
 /// The STM8S103F2 and STM8S103F3, as their description files give them.

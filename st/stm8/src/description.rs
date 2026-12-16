@@ -86,6 +86,8 @@ pub struct PeripheralDescription {
     pub name: String,
     /// The name of its kind file, such as `"uart1"`.
     pub kind: String,
+    /// The variant of its kind, such as TIM4's `"spaced"`.
+    pub variant: Option<String>,
     pub base: u32,
     /// Its interrupts, in the order its kind names them.
     pub interrupts: Vec<Interrupt>,
@@ -150,16 +152,16 @@ pub struct ModelledRegister {
     pub reset: Option<u8>,
 }
 
-/// The registers that the model of the kind `kind` implements, if the kind
-/// has a model.
-pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
+/// The registers that the model of the kind `kind` implements in its variant
+/// `variant`, if the kind has a model of the variant.
+pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegister]> {
     match kind {
         "cfg" => Some(cfg::REGISTERS),
         "gpio" => Some(gpio::REGISTERS),
         "clk" => Some(clk::REGISTERS),
         "exti" => Some(exti::REGISTERS),
         "itc" => Some(itc::REGISTERS),
-        "tim4" => Some(tim4::REGISTERS),
+        "tim4" => tim4::Layout::of(variant).map(tim4::Layout::registers),
         "uart1" => Some(uart1::REGISTERS),
         _ => None,
     }
@@ -216,12 +218,13 @@ impl Description {
             let description = PeripheralDescription {
                 name: peripheral.name.clone(),
                 kind: peripheral.kind.clone(),
+                variant: peripheral.variant.clone(),
                 base,
                 interrupts: peripheral.interrupts.clone(),
                 gate: gate(chip, peripheral)?,
                 registers: peripheral.registers.clone(),
             };
-            if let Some(registers) = model(&peripheral.kind) {
+            if let Some(registers) = model(&peripheral.kind, peripheral.variant.as_deref()) {
                 if !peripheral.checked {
                     return error(format!(
                         "{}, which has a model, is not checked",
