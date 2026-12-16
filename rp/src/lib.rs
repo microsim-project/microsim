@@ -6,6 +6,7 @@ mod bus;
 mod chip_reset;
 mod clocks;
 mod dma;
+mod dreq;
 mod io_bank0;
 mod io_qspi;
 mod pad;

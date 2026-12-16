@@ -6,11 +6,13 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
+use microsim_asm::{pio_asm, thumb_asm};
 use microsim_core::Fault;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::net::Level;
 
 use crate::rp2040::{self, Config};
-use crate::tests::{release, rom_with};
+use crate::tests::{chip_running, code, release, rom_with};
 
 const DMA: u32 = 0x5000_0000;
 const SRAM: u32 = 0x2000_0000;
@@ -43,10 +45,12 @@ const INTS0: u32 = 0x40C;
 const INTE1: u32 = 0x414;
 const INTS1: u32 = 0x41C;
 const TIMER0: u32 = 0x420;
+const TIMER1: u32 = 0x424;
 const MULTI_CHAN_TRIGGER: u32 = 0x430;
 const SNIFF_CTRL: u32 = 0x434;
 const CHAN_ABORT: u32 = 0x444;
 const N_CHANNELS: u32 = 0x448;
+const FIFO_LEVELS: u32 = 0x440;
 const CH0_DBG_CTDREQ: u32 = 0x800;
 const CH0_DBG_TCR: u32 = 0x804;
 
@@ -79,6 +83,18 @@ fn chain_to(channel: u32) -> u32 {
 
 fn treq(dreq: u32) -> u32 {
     dreq << 15
+}
+
+// TREQ_SEL's requests (tables 120 and 125).
+const DREQ_PIO0_TX0: u32 = 0;
+const DREQ_PIO0_RX0: u32 = 4;
+const DREQ_UART0_TX: u32 = 20;
+const TREQ_TIMER0: u32 = 0x3B;
+const TREQ_TIMER1: u32 = 0x3C;
+
+/// TIMERn with X and Y (table 145).
+fn timer(x: u32, y: u32) -> u32 {
+    x << 16 | y
 }
 
 /// The cycle the tests start at, with the core asleep.
@@ -767,34 +783,39 @@ fn a_reset_stops_the_channels() {
 
 // ---- what has no model ----
 
-/// A channel paced by a DREQ or a pacing timer has no model yet: it
-/// faults when it starts. One set up so and not started does not.
+/// A channel paced by the DREQ of a peripheral other than a PIO block has
+/// no model yet, nor one paced by a DREQ the RP2040 does not have (table
+/// 120 has 40): it faults when it starts. One set up so and not started
+/// does not.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 125, TREQ_SEL: "0x0 to 0x3a
+/// -> select DREQ n as TREQ".
 #[test]
-fn a_paced_channel_is_not_modelled() {
+fn a_channel_paced_by_another_peripherals_dreq_is_not_modelled() {
     let mut chip = chip();
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
-    write_ch(&mut chip, 0, AL1_CTRL, EN | treq(0) | COPY);
+    write_ch(&mut chip, 0, AL1_CTRL, EN | treq(DREQ_UART0_TX) | COPY);
     let written = chip.write(DMA + AL3_READ_ADDR_TRIG, Size::Word, FROM);
-    assert_eq!(written, Err(unmodelled("a DMA channel paced by a DREQ")));
+    assert_eq!(written, Err(unmodelled("a DMA channel paced by DREQ_UART0_TX")));
 
     let mut chip = self::chip();
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
-    write_ch(&mut chip, 0, AL1_CTRL, EN | treq(59) | COPY);
+    write_ch(&mut chip, 0, AL1_CTRL, EN | treq(0x3A) | COPY);
     let written = chip.write(DMA + MULTI_CHAN_TRIGGER, Size::Word, 1);
-    assert_eq!(written, Err(unmodelled("a DMA channel paced by a pacing timer")));
+    assert_eq!(written, Err(unmodelled("a DMA channel paced by a DREQ the RP2040 does not have")));
 }
 
 /// A channel chained to by another starts in the DMA's own time: what has
 /// no model then stops the run.
 #[test]
-fn a_chained_channel_that_is_paced_stops_the_run() {
+fn a_chained_channel_that_is_paced_by_another_peripheral_stops_the_run() {
     let mut chip = chip();
     write_ch(&mut chip, 1, TRANS_COUNT, 1);
-    write_ch(&mut chip, 1, AL1_CTRL, EN | treq(4) | COPY);
+    write_ch(&mut chip, 1, AL1_CTRL, EN | treq(DREQ_UART0_TX) | COPY);
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
     write_ch(&mut chip, 0, CTRL_TRIG, EN | PERMANENT | COPY | chain_to(1));
     let stopped = chip.run_to(chip.time_of_cycle(START + 4));
-    assert_eq!(stopped, Err(unmodelled("a DMA channel paced by a DREQ")));
+    assert_eq!(stopped, Err(unmodelled("a DMA channel paced by DREQ_UART0_TX")));
 }
 
 /// DATA_SIZE 3 is none of the sizes table 125 gives.
@@ -828,16 +849,483 @@ fn a_sequence_of_no_transfers_is_not_modelled() {
     assert_eq!(written, Err(unmodelled("starting a DMA channel with no transfers")));
 }
 
-/// The sniffer, the pacing timers and the DREQ counters have no model yet.
+/// The sniffer and FIFO_LEVELS have no model yet.
 #[test]
-fn the_sniffer_timers_and_dreq_counters_are_not_modelled() {
+fn the_sniffer_and_fifo_levels_are_not_modelled() {
     let mut chip = chip();
-    for (offset, register) in
-        [(SNIFF_CTRL, "SNIFF_CTRL"), (TIMER0, "TIMER0"), (CH0_DBG_CTDREQ, "CH0_DBG_CTDREQ")]
-    {
+    for (offset, register) in [(SNIFF_CTRL, "SNIFF_CTRL"), (FIFO_LEVELS, "FIFO_LEVELS")] {
         let read = chip.read(DMA + offset, Size::Word);
         let fault =
             Fault::NoModel { peripheral: "DMA".into(), register: Some(register.into()), offset };
         assert_eq!(read, Err(fault));
     }
+}
+
+// ---- pacing ----
+
+/// A pacing timer requests X/Y times a cycle, and a channel paced by it
+/// transfers once for each request.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 145: "The pacing timer
+/// produces TREQ assertions at a rate set by ((X/Y) * sys_clk)". Section
+/// 2.5.3.2: a request counts at the cycle after it, and "the counter is
+/// decremented when the transfer is issued". The datasheet does not say
+/// when the first request comes: in the model, Y/X cycles after the write
+/// of TIMERn, in the cycle before.
+#[test]
+fn a_pacing_timer_paces_a_channel_at_x_over_y_transfers_a_cycle() {
+    let mut chip = chip();
+    write(&mut chip, TIMER0, timer(1, 4));
+    fill(&mut chip, FROM, &[1, 2, 3, 4]);
+    set_up(&mut chip, 0, FROM, TO, 4, COPY);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER0) | chain_to(0) | COPY);
+    // A request in the cycles before START + 4, START + 8 and so on: each
+    // transfer reads at that edge and writes at the next.
+    for cycle in START..START + 18 {
+        at(&mut chip, cycle);
+        let written = ((cycle - START).saturating_sub(1) / 4).min(4) as u32;
+        assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), 4 - written, "{cycle}");
+    }
+    assert_eq!(words(&mut chip, TO, 5), [1, 2, 3, 4, 0]);
+}
+
+/// A pacing timer with X equal to Y requests every cycle, as fast as a
+/// permanent request.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 145: it "can only generate
+/// TREQs at a rate of 1 per sys_clk (i.e. permanent TREQ) or less".
+#[test]
+fn a_pacing_timer_of_x_equal_to_y_requests_every_cycle() {
+    let mut chip = chip();
+    write(&mut chip, TIMER1, timer(3, 3));
+    set_up(&mut chip, 0, FROM, TO, 8, COPY);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER1) | chain_to(0) | COPY);
+    at(&mut chip, START + 2);
+    assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), 7);
+    at(&mut chip, START + 9);
+    assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), 0);
+}
+
+/// TIMERn holds X and Y.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 145: X in bits 31 to 16 and
+/// Y in bits 15 to 0, both read-write.
+#[test]
+fn timern_holds_x_and_y() {
+    let mut chip = chip();
+    for (index, value) in [0x0001_0002, 0xFFFF_FFFF, 0x1234_5678, 0].into_iter().enumerate() {
+        write(&mut chip, TIMER0 + 4 * index as u32, value);
+    }
+    for (index, value) in [0x0001_0002, 0xFFFF_FFFF, 0x1234_5678, 0].into_iter().enumerate() {
+        assert_eq!(read(&mut chip, TIMER0 + 4 * index as u32), value);
+    }
+}
+
+/// A channel counts the requests of its timer that it has not served, up
+/// to 63, and DBG_CTDREQ reads the count. A paused channel serves none.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: "Each 1-clock
+/// pulse on the dreq signal will increment this counter (saturating)".
+/// Table 152: DBG_CTDREQ has six bits. The datasheet does not say whether
+/// a channel counts while it is not busy: in the model it counts from the
+/// cycle it starts.
+#[test]
+fn a_channel_counts_the_requests_it_has_not_served_up_to_63() {
+    let mut chip = chip();
+    write(&mut chip, TIMER0, timer(1, 1));
+    set_up(&mut chip, 0, FROM, TO, 100, COPY);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER0) | chain_to(0) | COPY);
+    write_ch(&mut chip, 0, AL1_CTRL, treq(TREQ_TIMER0) | chain_to(0) | COPY);
+    assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 0);
+    at(&mut chip, START + 10);
+    assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 10);
+    assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), 100, "paused");
+    at(&mut chip, START + 100);
+    assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 63);
+    // Aborted and started again, it counts from 0.
+    write(&mut chip, CHAN_ABORT, 1);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER0) | chain_to(0) | COPY);
+    assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 0);
+}
+
+/// A channel paced by a TX FIFO's DREQ fills the FIFO and no further, and
+/// one paced by an RX FIFO's DREQ empties it and no further, however
+/// slowly the state machine runs. Here a state machine copies each word
+/// from its TX FIFO to its RX FIFO, at a quarter of the system clock, and
+/// one channel feeds it while another collects.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.3.5: the FIFOs'
+/// DREQs "allow a system DMA controller to pace its reads/writes based on
+/// the presence of data in an RX FIFO, or space for new data in a TX
+/// FIFO". Section 2.5.3.2: the credits give "no possibility of overflow or
+/// underflow". Table 379: FDEBUG's TXOVER and RXUNDER.
+#[test]
+fn channels_paced_by_a_pio_blocks_dreqs_neither_overfill_nor_underrun_its_fifos() {
+    let mut chip = chip();
+    release(&mut chip, "PIO0");
+    let program = pio_asm!(
+        "
+        .wrap_target
+            pull
+            mov isr, osr
+            push
+        .wrap
+        "
+    );
+    load(&mut chip, &program.instructions);
+    pio(&mut chip, SM0_EXECCTRL, wrap(program.wrap_bottom, program.wrap_top));
+    pio(&mut chip, SM0_CLKDIV, 4 << 16);
+    let data: Vec<u32> = (1..=16).map(|word| word * 0x0101_0101).collect();
+    fill(&mut chip, FROM, &data);
+    set_up(&mut chip, 0, FROM, PIO0 + TXF0, 16, SIZE_WORD | INCR_READ);
+    set_up(&mut chip, 1, PIO0 + RXF0, TO, 16, SIZE_WORD | INCR_WRITE);
+    let paced = |channel, dreq, incr| EN | treq(dreq) | chain_to(channel) | SIZE_WORD | incr;
+    write_ch(&mut chip, 0, AL1_CTRL, paced(0, DREQ_PIO0_TX0, INCR_READ));
+    write_ch(&mut chip, 1, AL1_CTRL, paced(1, DREQ_PIO0_RX0, INCR_WRITE));
+    write(&mut chip, MULTI_CHAN_TRIGGER, 0b11);
+    at(&mut chip, START + 20);
+    assert_eq!(pio_read(&mut chip, FLEVEL) & 0xF, 4, "the TX FIFO is full, the SM stalled");
+    assert_ne!(read_ch(&mut chip, 0, AL1_CTRL) & BUSY, 0);
+    pio(&mut chip, CTRL, 1);
+    // Three instructions a word, each in four cycles.
+    at(&mut chip, START + 20 + 16 * 3 * 4 + 40);
+    assert_eq!(read_ch(&mut chip, 0, AL1_CTRL) & BUSY, 0);
+    assert_eq!(read_ch(&mut chip, 1, AL1_CTRL) & BUSY, 0);
+    assert_eq!(words(&mut chip, TO, 17), [&data[..], &[0]].concat());
+    assert_eq!(pio_read(&mut chip, FDEBUG) & (TXOVER | RXUNDER), 0);
+}
+
+/// A channel paced by a TX FIFO's DREQ fills the empty FIFO one word a
+/// cycle, and one paced by an RX FIFO's DREQ empties the full FIFO one
+/// word a cycle: the credits keep the DMA at its rate.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: the scheme
+/// "enables full bus throughput (1 word per clock) through an 8-deep
+/// peripheral FIFO with no possibility of overflow or underflow".
+#[test]
+fn a_channel_paced_by_a_dreq_moves_a_word_a_cycle() {
+    let mut chip = chip();
+    release(&mut chip, "PIO0");
+    set_up(&mut chip, 0, FROM, PIO0 + TXF0, 10, SIZE_WORD | INCR_READ);
+    let ctrl = EN | treq(DREQ_PIO0_TX0) | chain_to(0) | SIZE_WORD | INCR_READ;
+    write_ch(&mut chip, 0, CTRL_TRIG, ctrl);
+    for (cycle, count) in (START + 1..).zip([9, 8, 7, 6, 6, 6]) {
+        at(&mut chip, cycle);
+        assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), count, "{cycle}");
+    }
+
+    let mut chip = self::chip();
+    release(&mut chip, "PIO0");
+    // Four PUSHes from the disabled state machine, one a cycle.
+    for cycle in START..START + 4 {
+        at(&mut chip, cycle);
+        pio(&mut chip, SM0_INSTR, pio_asm!("push").instructions[0].into());
+    }
+    at(&mut chip, START + 5);
+    assert_eq!(pio_read(&mut chip, FLEVEL), 4 << 4, "the RX FIFO is full");
+    set_up(&mut chip, 0, PIO0 + RXF0, TO, 10, SIZE_WORD | INCR_WRITE);
+    let ctrl = EN | treq(DREQ_PIO0_RX0) | chain_to(0) | SIZE_WORD | INCR_WRITE;
+    write_ch(&mut chip, 0, CTRL_TRIG, ctrl);
+    for (cycle, count) in (START + 6..).zip([9, 8, 7, 6, 6, 6]) {
+        at(&mut chip, cycle);
+        assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), count, "{cycle}");
+    }
+}
+
+/// A channel paced by a full TX FIFO writes again as soon as it sees room.
+/// The latency is the model's: room made in cycle `c` shows on the DREQ at
+/// the edge `c + 1`, the DMA sees it and issues at `c + 2`, and the
+/// transfer writes at `c + 3`.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2 and figure 13,
+/// where the counter follows each pulse by a cycle and a transfer is
+/// issued while it is not 0.
+#[test]
+fn a_channel_refills_a_tx_fifo_once_it_sees_room() {
+    let mut chip = chip();
+    release(&mut chip, "PIO0");
+    for word in 0..4 {
+        pio(&mut chip, TXF0, word);
+    }
+    at(&mut chip, START + 1);
+    set_up(&mut chip, 0, FROM, PIO0 + TXF0, 10, SIZE_WORD);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(DREQ_PIO0_TX0) | chain_to(0) | SIZE_WORD);
+    at(&mut chip, START + 2);
+    pio(&mut chip, SM0_INSTR, pio_asm!("pull").instructions[0].into());
+    for (cycle, count) in (START + 2..).zip([10, 10, 10, 9, 9, 9]) {
+        at(&mut chip, cycle);
+        assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), count, "{cycle}");
+    }
+    assert_eq!(pio_read(&mut chip, FLEVEL) & 0xF, 4);
+    assert_eq!(pio_read(&mut chip, FDEBUG) & TXOVER, 0);
+}
+
+/// The datasheet's UART TX program, fed by a channel paced by its TX
+/// FIFO's DREQ, as the datasheet's channel_irq example feeds a state
+/// machine: more characters than the joined FIFO holds go out on the pin
+/// in well-formed frames, none lost.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.6.3: the program "will
+/// transmit well-formed UART serial frames, whenever data is pushed to the
+/// TX FIFO either by software or the system DMA", with "the state
+/// machine's clock divider ... configured to run at 8 times the desired
+/// baud rate", here one bit in 8 cycles. Section 2.5.6.1: the channel
+/// writes TXF0 "paced by the data request signal from that peripheral".
+#[test]
+fn a_pio_uart_fed_by_the_dma_sends_every_character() {
+    let mut chip = chip();
+    for name in ["IO_BANK0", "PADS_BANK0", "PIO0"] {
+        release(&mut chip, name);
+    }
+    // GPIO0 has PIO0 as its function, and its pad no pulls (tables 286
+    // and 346).
+    chip.write(IO_BANK0 + 4, Size::Word, 6).unwrap();
+    chip.write(PADS_BANK0 + 4, Size::Word, 0x52).unwrap();
+    let program = pio_asm!(
+        "
+        .side_set 1 opt
+            pull       side 1 [7]
+            set x, 7   side 0 [7]
+        bitloop:
+            out pins, 1
+            jmp x-- bitloop [6]
+        "
+    );
+    load(&mut chip, &program.instructions);
+    // OUT, SET and side-set on GPIO0 (table 395).
+    pio(&mut chip, SM0_PINCTRL, u32::from(program.sideset_count) << 29 | 1 << 26 | 1 << 20);
+    pio(&mut chip, SM0_EXECCTRL, wrap(program.wrap_bottom, program.wrap_top) | SIDE_EN);
+    // OUT shifts right, and the FIFOs are joined into one for TX of eight
+    // words (table 392).
+    pio(&mut chip, SM0_SHIFTCTRL, FJOIN_TX | OUT_SHIFTDIR);
+    // SET PINDIRS, 1, without a side-set.
+    pio(&mut chip, SM0_INSTR, 0xE081);
+    pio(&mut chip, CTRL, 1);
+    let text = b"Hello, DMA and PIO!";
+    let data: Vec<u32> = text.iter().map(|&byte| byte.into()).collect();
+    fill(&mut chip, FROM, &data);
+    set_up(&mut chip, 0, FROM, PIO0 + TXF0, data.len() as u32, SIZE_WORD | INCR_READ);
+    let ctrl = EN | treq(DREQ_PIO0_TX0) | chain_to(0) | SIZE_WORD | INCR_READ;
+    write_ch(&mut chip, 0, CTRL_TRIG, ctrl);
+    let end = START + 80 * data.len() as u64 + 100;
+    at(&mut chip, end);
+    assert_eq!(uart(&chip, 0, START, end), String::from_utf8_lossy(text));
+    assert_eq!(pio_read(&mut chip, FDEBUG) & TXOVER, 0);
+}
+
+/// DBG_CTDREQ of a busy channel paced by a PIO block's DREQ reads the
+/// transfers the DMA expects it can make: the words the TX FIFO has room
+/// for. Here the FIFO is full when the channel starts, and a PULL makes
+/// room for one word. A channel that is not busy reads 0, as after reset.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 152: "get channel DREQ
+/// counter (i.e. how many accesses the DMA expects it can perform on the
+/// peripheral without overflow/ underflow", which resets to 0. The
+/// datasheet does not say whether a channel counts while it is not busy:
+/// in the model it does not.
+#[test]
+fn dbg_ctdreq_of_a_channel_paced_by_a_dreq_reads_the_room_in_the_fifo() {
+    let mut chip = chip();
+    release(&mut chip, "PIO0");
+    for word in 0..4 {
+        pio(&mut chip, TXF0, word);
+    }
+    set_up(&mut chip, 0, FROM, PIO0 + TXF0, 10, SIZE_WORD);
+    let ctrl = treq(DREQ_PIO0_TX0) | chain_to(0) | SIZE_WORD;
+    assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 0);
+    // Started with nothing to issue, as the DMA sees the full FIFO from
+    // the edge after the writes, and paused.
+    at(&mut chip, START + 1);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | ctrl);
+    write_ch(&mut chip, 0, AL1_CTRL, ctrl);
+    at(&mut chip, START + 2);
+    assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 0);
+    pio(&mut chip, SM0_INSTR, pio_asm!("pull").instructions[0].into());
+    // The PULL executes in this cycle, and the DMA sees the room from the
+    // edge after the next.
+    at(&mut chip, START + 4);
+    assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 1);
+    assert_eq!(read_ch(&mut chip, 0, TRANS_COUNT), 10, "paused");
+}
+
+/// What DBG_CTDREQ reads for a busy channel with a permanent request, the
+/// datasheet does not say. A write to it restarts the DREQ handshake,
+/// which the model of the DREQs does not have.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 152: "Write any value:
+/// clears the counter, and cause channel to re-initiate DREQ handshake".
+#[test]
+fn dbg_ctdreq_of_an_unpaced_channel_and_a_write_to_it_are_not_modelled() {
+    let mut chip = chip();
+    start(&mut chip, 0, FROM, TO, 100, COPY);
+    let read = chip.read(DMA + CH0_DBG_CTDREQ, Size::Word);
+    assert_eq!(read, Err(unmodelled("DBG_CTDREQ of a DMA channel with a permanent request")));
+    let written = chip.write(DMA + CH0_DBG_CTDREQ, Size::Word, 0);
+    assert_eq!(
+        written,
+        Err(unmodelled("a write to DBG_CTDREQ, which restarts the DREQ handshake"))
+    );
+}
+
+/// Two busy channels paced by one DREQ have no model: "multiple channels
+/// should not be connected to the same DREQ".
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2.
+#[test]
+fn two_busy_channels_paced_by_one_dreq_are_not_modelled() {
+    let mut chip = chip();
+    release(&mut chip, "PIO0");
+    for channel in 0..2 {
+        set_up(&mut chip, channel, FROM, PIO0 + TXF0, 10, SIZE_WORD);
+        write_ch(&mut chip, channel, AL1_CTRL, EN | treq(DREQ_PIO0_TX0) | SIZE_WORD);
+    }
+    write(&mut chip, MULTI_CHAN_TRIGGER, 1);
+    let written = chip.write(DMA + MULTI_CHAN_TRIGGER, Size::Word, 2);
+    assert_eq!(written, Err(unmodelled("two busy DMA channels paced by one DREQ")));
+}
+
+/// A core's access to a FIFO whose DREQ paces a busy channel has no model:
+/// "the user must not access a FIFO which is currently being serviced by
+/// the DMA. This causes the channel and peripheral to become
+/// desynchronised".
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2.
+#[test]
+fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
+    // Wait for a word at the start of SRAM, and write it to the address
+    // it gives.
+    let mut chip = chip_running(&code(thumb_asm!(
+        "
+            ldr r0, 2f
+        1:  ldr r1, [r0]
+            cmp r1, #0
+            beq 1b
+            str r1, [r1]
+            b .
+            .p2align 2
+        2:  .word 0x20000000
+        "
+    )));
+    for name in ["DMA", "PIO0"] {
+        release(&mut chip, name);
+    }
+    set_up(&mut chip, 0, FROM, PIO0 + TXF0, 10, SIZE_WORD);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(DREQ_PIO0_TX0) | SIZE_WORD);
+    chip.write(SRAM, Size::Word, PIO0 + TXF0).unwrap();
+    let cycle = chip.cycles();
+    let stopped = chip.run_to(chip.time_of_cycle(cycle + 20));
+    let what = "a core's access to a PIO FIFO that the DMA serves";
+    assert_eq!(stopped, Err(Fault::UnmodelledIn { peripheral: "PIO0".into(), what }));
+}
+
+/// A pacing timer whose rate the datasheet does not give has no model: Y
+/// of 0, and X greater than Y, which would request more than once a
+/// cycle. A channel paced by one faults when it starts, and a timer that
+/// paces a busy channel when it is written so. One that paces none may
+/// hold anything.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 145: the timer "can only
+/// generate TREQs at a rate of 1 per sys_clk (i.e. permanent TREQ) or
+/// less".
+#[test]
+fn a_pacing_timer_without_a_rate_is_not_modelled() {
+    let mut chip = chip();
+    set_up(&mut chip, 0, FROM, TO, 10, COPY);
+    let ctrl = EN | treq(TREQ_TIMER0) | COPY;
+    let written = chip.write(DMA + CTRL_TRIG, Size::Word, ctrl);
+    assert_eq!(written, Err(unmodelled("a DMA pacing timer with Y 0")));
+
+    let mut chip = self::chip();
+    write(&mut chip, TIMER0, timer(2, 1));
+    set_up(&mut chip, 0, FROM, TO, 10, COPY);
+    let written = chip.write(DMA + CTRL_TRIG, Size::Word, ctrl);
+    assert_eq!(written, Err(unmodelled("a DMA pacing timer with X greater than Y")));
+
+    let mut chip = self::chip();
+    write(&mut chip, TIMER0, timer(1, 100));
+    set_up(&mut chip, 0, FROM, TO, 10, COPY);
+    write_ch(&mut chip, 0, CTRL_TRIG, ctrl);
+    write(&mut chip, TIMER1, timer(5, 0));
+    let written = chip.write(DMA + TIMER0, Size::Word, timer(5, 0));
+    assert_eq!(written, Err(unmodelled("a DMA pacing timer with Y 0")));
+}
+
+/// What a busy channel does when its TREQ_SEL changes, the datasheet does
+/// not say.
+#[test]
+fn a_change_of_a_busy_channels_treq_sel_is_not_modelled() {
+    let mut chip = chip();
+    write(&mut chip, TIMER0, timer(1, 100));
+    set_up(&mut chip, 0, FROM, TO, 10, COPY);
+    write_ch(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER0) | COPY);
+    let written = chip.write(DMA + AL1_CTRL, Size::Word, EN | treq(TREQ_TIMER1) | COPY);
+    assert_eq!(written, Err(unmodelled("a change of a busy DMA channel's TREQ_SEL")));
+}
+
+// ---- PIO0 and the pins ----
+
+const PIO0: u32 = 0x5020_0000;
+const IO_BANK0: u32 = 0x4001_4000;
+const PADS_BANK0: u32 = 0x4001_C000;
+// PIO0's registers (table 376).
+const CTRL: u32 = 0x000;
+const FDEBUG: u32 = 0x008;
+const FLEVEL: u32 = 0x00C;
+const TXF0: u32 = 0x010;
+const RXF0: u32 = 0x020;
+const INSTR_MEM0: u32 = 0x048;
+const SM0_CLKDIV: u32 = 0x0C8;
+const SM0_EXECCTRL: u32 = 0x0CC;
+const SM0_SHIFTCTRL: u32 = 0x0D0;
+const SM0_INSTR: u32 = 0x0D8;
+const SM0_PINCTRL: u32 = 0x0DC;
+/// TXOVER and RXUNDER of SM0 in FDEBUG (table 379).
+const TXOVER: u32 = 1 << 16;
+const RXUNDER: u32 = 1 << 8;
+/// SIDE_EN in EXECCTRL (table 391).
+const SIDE_EN: u32 = 1 << 30;
+/// FJOIN_TX and OUT_SHIFTDIR in SHIFTCTRL (table 392).
+const FJOIN_TX: u32 = 1 << 30;
+const OUT_SHIFTDIR: u32 = 1 << 19;
+
+fn pio(chip: &mut Standalone, register: u32, value: u32) {
+    chip.write(PIO0 + register, Size::Word, value).unwrap();
+}
+
+fn pio_read(chip: &mut Standalone, register: u32) -> u32 {
+    chip.read(PIO0 + register, Size::Word).unwrap()
+}
+
+/// Put `instructions` into PIO0's instruction memory from address 0.
+fn load(chip: &mut Standalone, instructions: &[u16]) {
+    for (address, &instruction) in (0..).zip(instructions) {
+        pio(chip, INSTR_MEM0 + 4 * address, u32::from(instruction));
+    }
+}
+
+/// EXECCTRL with the wrap from `bottom` to `top` (table 391).
+fn wrap(bottom: u8, top: u8) -> u32 {
+    u32::from(top) << 12 | u32::from(bottom) << 7
+}
+
+/// The characters of the 8n1 frames, of 8 cycles a bit, on GPIO `pin`
+/// from the edge `from` to the edge `to`: each from a falling edge,
+/// sampled in the middle of its bits. A frame whose stop bit is not high
+/// gives `?`.
+fn uart(chip: &Standalone, pin: u32, from: u64, to: u64) -> String {
+    let net = chip.pin(&format!("GPIO{pin}")).unwrap();
+    let clock = chip.chip.clock();
+    let high = |cycle| chip.nets().level_at(net, clock.time_of_edge(cycle)) == Level::High;
+    let (mut text, mut cycle) = (String::new(), from + 1);
+    while cycle + 80 <= to {
+        if high(cycle - 1) && !high(cycle) {
+            let bit = |index: u64| high(cycle + 8 * index + 4);
+            let byte = (1..=8).fold(0u8, |byte, index| byte | u8::from(bit(index)) << (index - 1));
+            text.push(if bit(9) { byte.into() } else { '?' });
+            cycle += 8 * 9 + 4;
+        } else {
+            cycle += 1;
+        }
+    }
+    text
 }

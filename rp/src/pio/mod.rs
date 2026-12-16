@@ -14,7 +14,8 @@
 //! The IRQ flags between the state machines, with IRQ and IRQ_FORCE, and
 //! the block's two interrupts, IRQ_0 and IRQ_1, from the FIFO levels and
 //! IRQ flags 0 to 3 through INTR and the INTE, INTF and INTS of each. The
-//! OUT, SET, side-set and IN pin mappings, OUT_STICKY and INLINE_OUT_EN, the
+//! FIFOs' DREQs, which pace the DMA ([`crate::dreq`]). The OUT, SET,
+//! side-set and IN pin mappings, OUT_STICKY and INLINE_OUT_EN, the
 //! output priority between the state machines, and the input synchronisers
 //! and their bypass. The block's output level and output enable for each
 //! GPIO are nets inside the chip, [`Outputs`], which a pin whose function
@@ -27,7 +28,8 @@
 //! forced instructions whose outcome it leaves open: one written during a
 //! delay, while the instruction latch is taken, or to a disabled state
 //! machine where it stalls. A state machine that meets one of those stops
-//! its block, and the next access to the block's registers faults.
+//! its block, and the next access to the block's registers faults. A core's
+//! access to a FIFO whose DREQ paces a busy DMA channel faults too.
 //!
 //! # Timing model
 //!
@@ -57,8 +59,9 @@
 //! read. A state machine that waits in the same state, such as a stalled
 //! PULL, is skipped over rather than executed for every cycle, and so are
 //! the cycles in which no divider pulses.
-// TODO: an interrupt stays requested when the reset controller puts the
-// block into reset, until the block is next looked at.
+// TODO: an interrupt stays requested, and the DREQs keep their words, when
+// the reset controller puts the block into reset, until the block is next
+// looked at.
 // TODO: check on hardware at which cycle a word written to a TX FIFO, a
 // read of an RX FIFO, a write of IRQ and an instruction written to
 // SMx_INSTR reach the state machines. The model has them at the cycle of
@@ -77,6 +80,7 @@ use microsim_core::sim::{Clock, Sim, Time};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
+use crate::dreq::Dreq;
 use crate::pad::{Pad, PioNets};
 use clkdiv::Divider;
 use sm::{DEPTH, Env, FJOIN_RX, FJOIN_TX, GPIOS, INSTRUCTIONS, Pins, StateMachine};
@@ -127,6 +131,10 @@ const INTR_RESET: u32 = 0x0F0;
 /// 388), whose reset is "undef". They are the RP2040's, from sections
 /// 3.2.2, 3.1 and 3.2.3.5: 32 instructions, four state machines and FIFOs
 /// four words deep.
+/// The words the DREQs carry after reset, with every FIFO empty: those
+/// the TX FIFOs have room for, then those the RX FIFOs hold.
+pub(crate) const RESET_WORDS: [usize; 8] = [DEPTH, DEPTH, DEPTH, DEPTH, 0, 0, 0, 0];
+
 const CFGINFO: u32 = (INSTRUCTIONS as u32) << 16 | 4 << 8 | DEPTH as u32;
 
 /// The registers the model implements. The others are faults.
@@ -275,6 +283,11 @@ pub(crate) struct Pio {
     /// 0 for PIO0 and 1 for PIO1.
     index: usize,
     outputs: Outputs,
+    /// The DREQs of the TX FIFOs and then of the RX FIFOs.
+    dreqs: [Dreq; 8],
+    /// The words the DREQs were last driven with. The nets show a drive
+    /// only once the access is over, so they cannot say.
+    offered: [usize; 8],
     instructions: [u16; INSTRUCTIONS],
     sms: [StateMachine; 4],
     /// SM_ENABLE of CTRL.
@@ -307,12 +320,20 @@ pub(crate) struct Pio {
 }
 
 impl Pio {
-    /// PIO`index` as after reset, with `outputs` and the interrupts
-    /// `interrupts`, IRQ_0 and IRQ_1.
-    pub(crate) fn new(index: usize, outputs: Outputs, interrupts: [u32; 2]) -> Pio {
+    /// PIO`index` as after reset, with `outputs`, the DREQs `dreqs` of its
+    /// TX FIFOs and then its RX FIFOs, and the interrupts `interrupts`,
+    /// IRQ_0 and IRQ_1.
+    pub(crate) fn new(
+        index: usize,
+        outputs: Outputs,
+        dreqs: [Dreq; 8],
+        interrupts: [u32; 2],
+    ) -> Pio {
         Pio {
             index,
             outputs,
+            dreqs,
+            offered: RESET_WORDS,
             instructions: [0; INSTRUCTIONS],
             sms: [0, 1, 2, 3].map(StateMachine::new),
             enabled: 0,
@@ -478,10 +499,11 @@ impl Pio {
                 return (None, pins.read);
             };
             ahead.cycle = next;
-            let outputs = (ahead.out, ahead.oe, ahead.lines());
+            let outputs = (ahead.out, ahead.oe, ahead.lines(), ahead.words());
             let (changed, executed) = ahead.step(&mut pins);
             // A failure, at the edge after it, for the block to meet it.
-            if ahead.failed.is_some() || (ahead.out, ahead.oe, ahead.lines()) != outputs {
+            let now = (ahead.out, ahead.oe, ahead.lines(), ahead.words());
+            if ahead.failed.is_some() || now != outputs {
                 return (Some(ahead.cycle), pins.read);
             }
             if changed {
@@ -522,9 +544,39 @@ impl Pio {
         self.requests.set(cycle, lines);
     }
 
-    /// Drive the block's outputs.
-    fn publish(&self, cx: &mut BusCx) {
+    /// Drive the block's outputs, its DREQs included.
+    fn publish(&mut self, cx: &mut BusCx) {
         self.outputs.drive(self.out, self.oe, cx);
+        let words = self.words();
+        for (index, dreq) in self.dreqs.iter().enumerate() {
+            if words[index] != self.offered[index] {
+                dreq.offer(words[index], cx);
+            }
+        }
+        self.offered = words;
+    }
+
+    /// What the DREQs carry: the words each TX FIFO has room for, and
+    /// then those each RX FIFO holds.
+    fn words(&self) -> [usize; 8] {
+        std::array::from_fn(|index| {
+            let sm = &self.sms[index % 4];
+            match index {
+                0..4 => sm.depths().0 - sm.tx.len(),
+                _ => sm.rx.len(),
+            }
+        })
+    }
+
+    /// Refuse a core's access to the FIFO with the DREQ `dreq` while a busy
+    /// DMA channel is paced by it: "the user must not access a FIFO which
+    /// is currently being serviced by the DMA" (RP2040-datasheet build
+    /// 4c5ccacb2c2f section 2.5.3.2).
+    fn check_served(&self, dreq: usize, cx: &BusCx) -> Result<(), Refused> {
+        if !cx.outside() && self.dreqs[dreq].served(cx.nets) {
+            return Err(Refused::Unmodelled("a core's access to a PIO FIFO that the DMA serves"));
+        }
+        Ok(())
     }
 
     /// FSTAT: a FIFO of no depth, the other of a joined pair, is "both
@@ -588,7 +640,7 @@ impl Pins for Lookahead<'_> {
 }
 
 /// The time just before the clock edge `edge`, when a flip-flop samples.
-fn just_before(clock: &Clock, edge: u64) -> Time {
+pub(crate) fn just_before(clock: &Clock, edge: u64) -> Time {
     Time::from_ps(clock.time_of_edge(edge).as_ps().saturating_sub(1))
 }
 
@@ -633,10 +685,11 @@ impl Block for Pio {
             FLEVEL => Ok(self.flevel()),
             TXF0..RXF0 => Err(Refused::Unmodelled("a read of the write-only TXFn")),
             RXF0..IRQ => {
+                let index = ((offset - RXF0) / 4) as usize;
+                self.check_served(4 + index, cx)?;
                 // "The data returned to the system on a read from an empty
                 // FIFO is undefined" (table 382).
-                let sm = &mut self.sms[((offset - RXF0) / 4) as usize];
-                let word = sm.rx.pop().ok_or(Refused::Unmodelled(
+                let word = self.sms[index].rx.pop().ok_or(Refused::Unmodelled(
                     "a read of RXFn with the RX FIFO empty, whose data is undefined",
                 ))?;
                 // A state machine may wait for the room.
@@ -697,6 +750,7 @@ impl Block for Pio {
                 // FIFO state or contents, and sets the sticky
                 // FDEBUG_TXOVER error flag for this FIFO" (table 381).
                 let index = ((offset - TXF0) / 4) as usize;
+                self.check_served(index, cx)?;
                 let sm = &mut self.sms[index];
                 if sm.tx.len() == sm.depths().0 {
                     self.fdebug |= 1 << (16 + index);
@@ -773,10 +827,11 @@ impl Block for Pio {
     fn reset(&mut self) {
         *self = Pio {
             resets: self.resets,
+            offered: self.offered,
             cycle: self.cycle,
             dividers: [Divider::restarted(self.cycle); 4],
             requests: self.requests,
-            ..Pio::new(self.index, self.outputs, self.interrupts)
+            ..Pio::new(self.index, self.outputs, self.dreqs, self.interrupts)
         };
     }
 

@@ -18,23 +18,39 @@
 //! less one transfer while one is in flight, also where they do not
 //! increment, as erratum RP2040-E12 has it.
 //!
-//! What has no model faults: a channel paced by a DREQ or a pacing timer,
-//! the sniffer, the pacing timers' registers, FIFO_LEVELS and DBG_CTDREQ.
+//! A channel issues a transfer only while its TREQ_SEL allows: always for
+//! a permanent request, and otherwise while its counter of requests is not
+//! 0, which each transfer it issues lowers by one (section 2.5.3.2). The
+//! PIO blocks' DREQs are in [`crate::dreq`]: the counter is worked out
+//! from the words a FIFO has room for or holds. A pacing timer requests
+//! X/Y times a cycle (table 145), from the cycle TIMERn was written, and a
+//! channel counts its requests from the cycle it starts.
+//!
+//! What has no model faults: a channel paced by the DREQ of a peripheral
+//! other than a PIO block, two busy channels paced by the same DREQ, a
+//! pacing timer with Y 0 or X greater than Y, a write to DBG_CTDREQ, the
+//! sniffer and FIFO_LEVELS.
 // TODO: check on hardware how many cycles pass from a trigger to the first
 // read and from a read to its write, whether a trigger in a cycle at which
 // the DMA has issued a transfer waits for the next, whether a channel that
 // a bus error halts is still BUSY and chains, whether a write in flight
 // when its channel is aborted chains, and what a channel started with no
-// transfers does. Recorded with the other questions about the RP2040's
-// hardware.
+// transfers does. And for pacing: how many cycles pass from a change of a
+// FIFO to a transfer it allows, at which cycle a pacing timer first
+// requests, whether a channel counts a timer's requests while it is not
+// busy, and what DBG_CTDREQ reads for a permanent request. Recorded with
+// the other questions about the RP2040's hardware.
 // TODO: an interrupt stays requested while RESETS holds the DMA in reset,
 // until the DMA is next accessed or transfers.
 
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, BusError, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::NetId;
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
+use crate::dreq::Dreq;
 
 #[cfg(test)]
 mod tests;
@@ -51,6 +67,9 @@ const INTS0: u32 = 0x40C;
 const INTE1: u32 = 0x414;
 const INTF1: u32 = 0x418;
 const INTS1: u32 = 0x41C;
+/// TIMER0, which TIMER1 to TIMER3 follow.
+const TIMER: u32 = 0x420;
+const TIMERS: usize = 4;
 const MULTI_CHAN_TRIGGER: u32 = 0x430;
 const CHAN_ABORT: u32 = 0x444;
 const N_CHANNELS: u32 = 0x448;
@@ -93,7 +112,42 @@ const CTRL_RW: u32 = 0x00FF_FFFF;
 /// TREQ_SEL's "Permanent request, for unpaced transfers".
 const PERMANENT: u32 = 0x3F;
 /// The first of TREQ_SEL's pacing timers, TIMER0 to TIMER3.
-const TIMER0: u32 = 59;
+const TREQ_TIMER0: u32 = 59;
+/// The DREQs of the PIO blocks, those of PIO0's TX FIFOs, its RX FIFOs,
+/// and then PIO1's (table 120).
+const PIO_DREQS: usize = 16;
+/// The DREQs the RP2040 has, those of the PIO blocks first.
+const DREQS: u32 = 40;
+/// What a channel paced by one of the other DREQs meets.
+const UNMODELLED_DREQS: [&str; DREQS as usize - PIO_DREQS] = [
+    "a DMA channel paced by DREQ_SPI0_TX",
+    "a DMA channel paced by DREQ_SPI0_RX",
+    "a DMA channel paced by DREQ_SPI1_TX",
+    "a DMA channel paced by DREQ_SPI1_RX",
+    "a DMA channel paced by DREQ_UART0_TX",
+    "a DMA channel paced by DREQ_UART0_RX",
+    "a DMA channel paced by DREQ_UART1_TX",
+    "a DMA channel paced by DREQ_UART1_RX",
+    "a DMA channel paced by DREQ_PWM_WRAP0",
+    "a DMA channel paced by DREQ_PWM_WRAP1",
+    "a DMA channel paced by DREQ_PWM_WRAP2",
+    "a DMA channel paced by DREQ_PWM_WRAP3",
+    "a DMA channel paced by DREQ_PWM_WRAP4",
+    "a DMA channel paced by DREQ_PWM_WRAP5",
+    "a DMA channel paced by DREQ_PWM_WRAP6",
+    "a DMA channel paced by DREQ_PWM_WRAP7",
+    "a DMA channel paced by DREQ_I2C0_TX",
+    "a DMA channel paced by DREQ_I2C0_RX",
+    "a DMA channel paced by DREQ_I2C1_TX",
+    "a DMA channel paced by DREQ_I2C1_RX",
+    "a DMA channel paced by DREQ_ADC",
+    "a DMA channel paced by DREQ_XIP_STREAM",
+    "a DMA channel paced by DREQ_XIP_SSITX",
+    "a DMA channel paced by DREQ_XIP_SSIRX",
+];
+/// The most a channel's counter of requests counts to: DBG_CTDREQ has six
+/// bits (table 152), and the counter saturates (section 2.5.3.2).
+const MAX_REQUESTS: u32 = 63;
 
 /// The registers of channel `$n`, its CTRL resetting to CHAIN_TO naming
 /// itself.
@@ -157,7 +211,7 @@ const CHANNEL_REGISTERS: [[Modelled; 16]; CHANNELS] = [
 ];
 
 /// The registers of the whole DMA that the model implements.
-const OTHER_REGISTERS: [Modelled; 10] = [
+const OTHER_REGISTERS: [Modelled; OTHERS] = [
     Modelled { name: "INTR", offset: INTR, reset: Some(0) },
     Modelled { name: "INTE0", offset: INTE0, reset: Some(0) },
     Modelled { name: "INTF0", offset: INTF0, reset: Some(0) },
@@ -165,39 +219,53 @@ const OTHER_REGISTERS: [Modelled; 10] = [
     Modelled { name: "INTE1", offset: INTE1, reset: Some(0) },
     Modelled { name: "INTF1", offset: INTF1, reset: Some(0) },
     Modelled { name: "INTS1", offset: INTS1, reset: Some(0) },
+    Modelled { name: "TIMER0", offset: TIMER, reset: Some(0) },
+    Modelled { name: "TIMER1", offset: TIMER + 4, reset: Some(0) },
+    Modelled { name: "TIMER2", offset: TIMER + 8, reset: Some(0) },
+    Modelled { name: "TIMER3", offset: TIMER + 12, reset: Some(0) },
     Modelled { name: "MULTI_CHAN_TRIGGER", offset: MULTI_CHAN_TRIGGER, reset: Some(0) },
     Modelled { name: "CHAN_ABORT", offset: CHAN_ABORT, reset: Some(0) },
     // "undef" in table 151: the model has 12.
     Modelled { name: "N_CHANNELS", offset: N_CHANNELS, reset: None },
 ];
 
-/// DBG_TCR of the channels `$n`.
-macro_rules! dbg_tcr {
+const OTHERS: usize = 14;
+
+/// DBG_CTDREQ and DBG_TCR of the channels `$n`.
+macro_rules! debug_registers {
     ($($n:literal),*) => {
-        [$(Modelled {
-            name: concat!("CH", $n, "_DBG_TCR"),
-            offset: DBG + 0x40 * $n + 4,
-            reset: Some(0),
-        }),*]
+        [$(
+            Modelled {
+                name: concat!("CH", $n, "_DBG_CTDREQ"),
+                offset: DBG + 0x40 * $n,
+                reset: Some(0),
+            },
+            Modelled {
+                name: concat!("CH", $n, "_DBG_TCR"),
+                offset: DBG + 0x40 * $n + 4,
+                reset: Some(0),
+            },
+        )*]
     };
 }
 
-const DBG_REGISTERS: [Modelled; CHANNELS] = dbg_tcr!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+const DBG_REGISTERS: [Modelled; 2 * CHANNELS] =
+    debug_registers!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
 
 /// The three lists in one, in the order of the description.
-const ALL: [Modelled; 16 * CHANNELS + 10 + CHANNELS] = {
-    let mut all = [OTHER_REGISTERS[0]; 16 * CHANNELS + 10 + CHANNELS];
+const ALL: [Modelled; 16 * CHANNELS + OTHERS + 2 * CHANNELS] = {
+    let mut all = [OTHER_REGISTERS[0]; 16 * CHANNELS + OTHERS + 2 * CHANNELS];
     let mut index = 0;
     while index < 16 * CHANNELS {
         all[index] = CHANNEL_REGISTERS[index / 16][index % 16];
         index += 1;
     }
-    while index < 16 * CHANNELS + 10 {
+    while index < 16 * CHANNELS + OTHERS {
         all[index] = OTHER_REGISTERS[index - 16 * CHANNELS];
         index += 1;
     }
-    while index < 16 * CHANNELS + 10 + CHANNELS {
-        all[index] = DBG_REGISTERS[index - 16 * CHANNELS - 10];
+    while index < all.len() {
+        all[index] = DBG_REGISTERS[index - 16 * CHANNELS - OTHERS];
         index += 1;
     }
     all
@@ -223,9 +291,85 @@ struct Channel {
     busy: bool,
     /// Transfers issued whose write is still to come: one at most.
     in_flight: u32,
+    /// For a channel paced by a pacing timer: the requests it has counted
+    /// since it started, less the transfers it has issued, as DBG_CTDREQ
+    /// reads.
+    requests: u32,
+    /// The cycle up to which it has counted them.
+    counted: u64,
+    /// The cycle it last issued a transfer at.
+    issued: Option<u64>,
+}
+
+/// What paces a channel: TREQ_SEL (table 125).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pacing {
+    /// "Permanent request, for unpaced transfers".
+    Permanent,
+    /// A DREQ of a PIO block, 0 to 15.
+    Dreq(usize),
+    /// A pacing timer, 0 to 3.
+    Timer(usize),
+}
+
+/// A pacing timer, which requests X/Y times a cycle (table 145), counted
+/// from the cycle it was last written.
+#[derive(Clone, Copy, Default)]
+struct Timer {
+    x: u64,
+    y: u64,
+    since: u64,
+}
+
+impl Timer {
+    /// Refuse a timer whose rate the datasheet does not give: it "can
+    /// only generate TREQs at a rate of 1 per sys_clk (i.e. permanent
+    /// TREQ) or less" (table 145), and X/Y with Y 0 has none.
+    fn check(&self) -> Result<(), Refused> {
+        if self.y == 0 {
+            return Err(Refused::Unmodelled("a DMA pacing timer with Y 0"));
+        }
+        if self.x > self.y {
+            return Err(Refused::Unmodelled("a DMA pacing timer with X greater than Y"));
+        }
+        Ok(())
+    }
+
+    /// The requests in the cycles from [`Timer::since`] to before
+    /// `cycle`: an X/Y fraction of them.
+    fn requests(&self, cycle: u64) -> u64 {
+        let cycles = u128::from(cycle - self.since);
+        (cycles * u128::from(self.x) / u128::from(self.y)) as u64
+    }
+
+    /// The first edge after `cycle` with a request in the cycle before it,
+    /// if it ever requests.
+    fn next(&self, cycle: u64) -> Option<u64> {
+        if self.x == 0 {
+            return None;
+        }
+        let product = u128::from(self.requests(cycle) + 1) * u128::from(self.y);
+        Some(self.since + product.div_ceil(u128::from(self.x)) as u64)
+    }
 }
 
 impl Channel {
+    /// What paces the channel, or what it is paced by that has no model.
+    fn pacing(&self) -> Result<Pacing, Refused> {
+        match self.ctrl >> 15 & 0x3F {
+            PERMANENT => Ok(Pacing::Permanent),
+            treq @ TREQ_TIMER0.. => Ok(Pacing::Timer((treq - TREQ_TIMER0) as usize)),
+            dreq if (dreq as usize) < PIO_DREQS => Ok(Pacing::Dreq(dreq as usize)),
+            dreq @ ..DREQS => Err(Refused::Unmodelled(UNMODELLED_DREQS[dreq as usize - PIO_DREQS])),
+            _ => Err(Refused::Unmodelled("a DMA channel paced by a DREQ the RP2040 does not have")),
+        }
+    }
+
+    /// Whether the channel is busy and paced by `pacing`.
+    fn busy_with(&self, pacing: Pacing) -> bool {
+        self.busy && self.pacing() == Ok(pacing)
+    }
+
     /// The size of each transfer, in bytes, from DATA_SIZE.
     fn bytes(&self) -> u32 {
         1 << (self.ctrl >> 2 & 3)
@@ -239,7 +383,7 @@ impl Channel {
         }
     }
 
-    /// Whether the channel has a transfer to issue.
+    /// Whether the channel has a transfer to issue, if its pacing allows.
     fn ready(&self) -> bool {
         self.busy && self.ctrl & EN != 0 && self.count > self.in_flight
     }
@@ -294,6 +438,12 @@ pub(crate) struct Dma {
     intf: [u32; 2],
     /// The numbers of the interrupts IRQ_0 and IRQ_1.
     interrupts: [u32; 2],
+    /// The DREQs of the PIO blocks, by their numbers.
+    dreqs: [Dreq; PIO_DREQS],
+    /// The DREQs last said to pace a busy channel, one bit each. The nets
+    /// show a drive only once the access is over, so they cannot say.
+    served: u32,
+    timers: [Timer; TIMERS],
     requests: Requests,
     /// The high priority channels still to be served in this round of
     /// the scheduler, one bit each, and whether its one low priority
@@ -314,8 +464,8 @@ pub(crate) struct Dma {
 
 impl Dma {
     /// The DMA after reset, with the numbers of its interrupts IRQ_0 and
-    /// IRQ_1.
-    pub(crate) fn new(interrupts: [u32; 2]) -> Self {
+    /// IRQ_1, and the PIO blocks' DREQs.
+    pub(crate) fn new(interrupts: [u32; 2], dreqs: [Dreq; PIO_DREQS]) -> Self {
         let mut channels = [Channel::default(); CHANNELS];
         for (index, channel) in channels.iter_mut().enumerate() {
             // CHAIN_TO is the channel itself: see the description.
@@ -327,6 +477,9 @@ impl Dma {
             inte: [0; 2],
             intf: [0; 2],
             interrupts,
+            dreqs,
+            served: 0,
+            timers: [Timer::default(); TIMERS],
             requests: Requests::default(),
             round: 0,
             low_served: false,
@@ -350,9 +503,120 @@ impl Dma {
         true
     }
 
-    /// Whether the DMA has a transfer to write or to issue.
-    fn has_work(&self) -> bool {
-        self.reading.is_some() || self.channels.iter().any(Channel::ready)
+    /// Count the requests of the pacing timers that busy channels are
+    /// paced by, in the cycles before `cycle`.
+    fn count(&mut self, cycle: u64) {
+        for channel in &mut self.channels {
+            if let (true, Ok(Pacing::Timer(timer))) = (channel.busy, channel.pacing()) {
+                let timer = &self.timers[timer];
+                let requests = timer.requests(cycle) - timer.requests(channel.counted);
+                let requests = u64::from(channel.requests) + requests;
+                channel.requests = requests.min(MAX_REQUESTS.into()) as u32;
+                channel.counted = cycle;
+            }
+        }
+    }
+
+    /// The transfers channel `index` may issue at the edge `bus.cycle`, as
+    /// its pacing allows: as many as its counter of requests (section
+    /// 2.5.3.2). With the timers' requests counted.
+    ///
+    /// For a DREQ of a PIO block, that is the words the FIFO has room for
+    /// or holds, as the DMA sees them, less the transfer to a TX FIFO the
+    /// channel issued at the edge before, which the words do not show yet:
+    /// it writes at this edge, and the words show it from the next.
+    fn credits(&self, index: usize, bus: &BusCx) -> u32 {
+        let channel = &self.channels[index];
+        match channel.pacing() {
+            Ok(Pacing::Permanent) => u32::MAX,
+            Ok(Pacing::Timer(_)) => channel.requests,
+            Ok(Pacing::Dreq(dreq)) => {
+                let words = self.dreqs[dreq].words_before(bus.nets, bus.clock, bus.cycle);
+                let tx = dreq % 8 < 4;
+                let unseen = tx && channel.issued.is_some_and(|cycle| cycle + 1 == bus.cycle);
+                words.saturating_sub(unseen.into())
+            }
+            Err(_) => 0,
+        }
+    }
+
+    /// The channels that request a transfer at the edge `bus.cycle`, one
+    /// bit each: those with a transfer to issue that their pacing allows.
+    fn requesting(&mut self, bus: &BusCx) -> u32 {
+        self.count(bus.cycle);
+        (0..CHANNELS)
+            .filter(|&index| self.channels[index].ready() && self.credits(index, bus) > 0)
+            .fold(0, |requesting, index| requesting | 1 << index)
+    }
+
+    /// What the channels that have a transfer to issue but no request wait
+    /// for, after the edge `bus.cycle`: a change of the words of their
+    /// DREQs, and the edge their timers next request at. The next edge if
+    /// a DREQ's words changed at this one, as the DMA sees that only then.
+    fn waits(&mut self, bus: &BusCx) -> (Vec<NetId>, Option<u64>) {
+        self.count(bus.cycle);
+        let (mut nets, mut next) = (Vec::new(), None::<u64>);
+        for channel in self.channels.iter().filter(|channel| channel.ready()) {
+            let edge = match channel.pacing() {
+                Ok(Pacing::Dreq(dreq)) => {
+                    let dreq = &self.dreqs[dreq];
+                    nets.extend(dreq.nets());
+                    let seen = dreq.words_before(bus.nets, bus.clock, bus.cycle);
+                    (dreq.words(bus.nets) != seen).then_some(bus.cycle + 1)
+                }
+                Ok(Pacing::Timer(timer)) => self.timers[timer].next(bus.cycle),
+                _ => None,
+            };
+            next = match (next, edge) {
+                (Some(next), Some(edge)) => Some(next.min(edge)),
+                (next, edge) => next.or(edge),
+            };
+        }
+        (nets, next)
+    }
+
+    /// Say on each DREQ of the PIO blocks whether a busy channel is paced
+    /// by it.
+    fn serve(&mut self, cx: &mut BusCx) {
+        let served = (0..PIO_DREQS)
+            .filter(|&dreq| {
+                self.channels.iter().any(|channel| channel.busy_with(Pacing::Dreq(dreq)))
+            })
+            .fold(0, |served, dreq| served | 1 << dreq);
+        for (index, dreq) in self.dreqs.iter().enumerate() {
+            if (served ^ self.served) >> index & 1 != 0 {
+                dreq.serve(served >> index & 1 != 0, cx);
+            }
+        }
+        self.served = served;
+    }
+
+    /// DBG_CTDREQ of channel `index`: its counter of requests, which is 0
+    /// while it is not busy.
+    fn ctdreq(&mut self, index: usize, bus: &BusCx) -> Result<u32, Refused> {
+        self.count(bus.cycle);
+        if !self.channels[index].busy {
+            return Ok(0);
+        }
+        match self.channels[index].pacing()? {
+            Pacing::Permanent => {
+                Err(Refused::Unmodelled("DBG_CTDREQ of a DMA channel with a permanent request"))
+            }
+            Pacing::Timer(_) => Ok(self.channels[index].requests),
+            Pacing::Dreq(_) => Ok(self.credits(index, bus).min(MAX_REQUESTS)),
+        }
+    }
+
+    /// Write TIMERn at `cycle`: the timer counts its requests from then.
+    fn write_timer(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), Refused> {
+        self.count(cycle);
+        let (x, y) = (u64::from(value >> 16), u64::from(value & 0xFFFF));
+        let timer = Timer { x, y, since: cycle };
+        if self.channels.iter().any(|channel| channel.busy_with(Pacing::Timer(index))) {
+            timer.check()?;
+        }
+        self.timers[index] = timer;
+        Ok(())
     }
 
     /// INTS0 or INTS1: the channels' interrupts passed to IRQ_0 or IRQ_1,
@@ -369,33 +633,42 @@ impl Dma {
         self.requests.set(cycle, lines);
     }
 
-    /// Start a channel, as a trigger does: unless it is disabled or busy
-    /// already (section 2.5.2). It starts the sequence TRANS_COUNT was last
-    /// written with.
-    fn start(&mut self, index: usize) -> Result<(), Refused> {
-        let channel = &mut self.channels[index];
+    /// Start a channel at `cycle`, as a trigger does: unless it is
+    /// disabled or busy already (section 2.5.2). It starts the sequence
+    /// TRANS_COUNT was last written with, and counts its timer's requests
+    /// from `cycle`.
+    fn start(&mut self, index: usize, cycle: u64) -> Result<(), Refused> {
+        let channel = &self.channels[index];
         if channel.ctrl & EN == 0 || channel.busy {
             return Ok(());
         }
-        match channel.ctrl >> 15 & 0x3F {
-            PERMANENT => {}
-            TIMER0.. => return Err(Refused::Unmodelled("a DMA channel paced by a pacing timer")),
-            _ => return Err(Refused::Unmodelled("a DMA channel paced by a DREQ")),
+        match channel.pacing()? {
+            Pacing::Permanent => {}
+            Pacing::Dreq(dreq) => {
+                // "multiple channels should not be connected to the same
+                // DREQ" (section 2.5.3.2).
+                if self.channels.iter().any(|other| other.busy_with(Pacing::Dreq(dreq))) {
+                    return Err(Refused::Unmodelled("two busy DMA channels paced by one DREQ"));
+                }
+            }
+            Pacing::Timer(timer) => self.timers[timer].check()?,
         }
         if channel.reload == 0 {
             return Err(Refused::Unmodelled("starting a DMA channel with no transfers"));
         }
+        let channel = &mut self.channels[index];
         channel.count = channel.reload;
         channel.busy = true;
+        (channel.requests, channel.counted) = (0, cycle);
         Ok(())
     }
 
     /// The trigger register of a channel was written with `value`: start
     /// it, or for 0, a null trigger, which raises its interrupt if it has
     /// IRQ_QUIET (section 2.5.2.3).
-    fn trigger(&mut self, index: usize, value: u32) -> Result<(), Refused> {
+    fn trigger(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), Refused> {
         if value != 0 {
-            return self.start(index);
+            return self.start(index, cycle);
         }
         if self.channels[index].ctrl & IRQ_QUIET != 0 {
             self.intr |= 1 << index;
@@ -406,8 +679,8 @@ impl Dma {
     /// The last transfer of a channel's sequence has written: it is no
     /// longer busy, raises its interrupt unless it has IRQ_QUIET, and
     /// starts the channel CHAIN_TO names, unless that is itself (section
-    /// 2.5.2.2).
-    fn complete(&mut self, index: usize) -> Result<(), Refused> {
+    /// 2.5.2.2), at `cycle`.
+    fn complete(&mut self, index: usize, cycle: u64) -> Result<(), Refused> {
         let channel = &mut self.channels[index];
         channel.busy = false;
         if channel.ctrl & IRQ_QUIET == 0 {
@@ -415,7 +688,7 @@ impl Dma {
         }
         match (channel.ctrl >> 11 & 0xF) as usize {
             next if next == index => Ok(()),
-            next if next < CHANNELS => self.start(next),
+            next if next < CHANNELS => self.start(next, cycle),
             _ => Err(Refused::Unmodelled("chaining to a DMA channel the DMA does not have")),
         }
     }
@@ -429,13 +702,11 @@ impl Dma {
         self.intr |= 1 << index;
     }
 
-    /// The channel to issue a transfer for, if any is ready. In each round,
-    /// every high priority channel that is ready is served, then one low
-    /// priority channel, in turn (table 125, HIGH_PRIORITY).
-    fn pick(&mut self) -> Option<usize> {
-        let ready = (0..CHANNELS)
-            .filter(|&index| self.channels[index].ready())
-            .fold(0u32, |ready, index| ready | 1 << index);
+    /// The channel to issue a transfer for, of those requesting, `ready`,
+    /// if any. In each round, every high priority channel that requests
+    /// is served, then one low priority channel, in turn (table 125,
+    /// HIGH_PRIORITY).
+    fn pick(&mut self, ready: u32) -> Option<usize> {
         if ready == 0 {
             return None;
         }
@@ -464,10 +735,12 @@ impl Dma {
         }
     }
 
-    /// Issue a transfer of the next channel that is ready: its addresses
-    /// move on to the next transfer.
-    fn issue(&mut self) -> Result<Option<Issued>, Refused> {
-        let Some(index) = self.pick() else { return Ok(None) };
+    /// Issue a transfer at the edge `bus.cycle` for the next channel that
+    /// requests one: its addresses move on to the next transfer, and its
+    /// counter of requests goes down by one.
+    fn issue(&mut self, bus: &BusCx) -> Result<Option<Issued>, Refused> {
+        let requesting = self.requesting(bus);
+        let Some(index) = self.pick(requesting) else { return Ok(None) };
         let channel = &mut self.channels[index];
         let (read, write, bytes) = (channel.read_addr, channel.write_addr, channel.bytes());
         // "READ_ADDR and WRITE_ADDR must always be aligned to the current
@@ -479,6 +752,10 @@ impl Dma {
         channel.read_addr = channel.advance(read, channel.ctrl & INCR_READ != 0, !ring_write);
         channel.write_addr = channel.advance(write, channel.ctrl & INCR_WRITE != 0, ring_write);
         channel.in_flight += 1;
+        channel.issued = Some(bus.cycle);
+        if let Ok(Pacing::Timer(_)) = channel.pacing() {
+            channel.requests -= 1;
+        }
         Ok(Some(Issued { channel: index, read, write, size: channel.size() }))
     }
 
@@ -505,8 +782,14 @@ impl Dma {
         self.reading = Some(Reading { channel, addr, size, value });
     }
 
-    /// A transfer has written: the last of a sequence completes it.
-    fn written(&mut self, reading: Reading, written: Result<(), BusError>) -> Result<(), Refused> {
+    /// A transfer has written at `cycle`: the last of a sequence completes
+    /// it.
+    fn written(
+        &mut self,
+        reading: Reading,
+        written: Result<(), BusError>,
+        cycle: u64,
+    ) -> Result<(), Refused> {
         let index = reading.channel;
         let channel = &mut self.channels[index];
         channel.in_flight -= 1;
@@ -518,7 +801,7 @@ impl Dma {
         // An abort leaves the count at 0 with the write in flight.
         channel.count = channel.count.saturating_sub(1);
         if channel.busy && channel.count == 0 && channel.in_flight == 0 {
-            return self.complete(index);
+            return self.complete(index, cycle);
         }
         Ok(())
     }
@@ -547,8 +830,8 @@ impl Dma {
                 if value >> 2 & 3 == 3 {
                     return Err(Refused::Unmodelled("a DMA channel with DATA_SIZE 3"));
                 }
-                if channel.busy && value >> 15 & 0x3F != PERMANENT {
-                    return Err(Refused::Unmodelled("a DMA channel paced by a DREQ or a timer"));
+                if channel.busy && (value ^ channel.ctrl) >> 15 & 0x3F != 0 {
+                    return Err(Refused::Unmodelled("a change of a busy DMA channel's TREQ_SEL"));
                 }
                 channel.errors &= !(value & (READ_ERROR | WRITE_ERROR));
                 channel.ctrl = value & CTRL_RW;
@@ -561,6 +844,31 @@ impl Dma {
 impl Block for Dma {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         self.sync(cx);
+        let read = self.read_register(offset, cx);
+        self.serve(cx);
+        read
+    }
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        self.sync(cx);
+        let written = self.write_register(offset, value, cx.cycle);
+        self.request(cx.cycle);
+        self.serve(cx);
+        written
+    }
+
+    fn reset(&mut self) {
+        let new = Dma::new(self.interrupts, self.dreqs);
+        *self = Dma { resets: self.resets, requests: self.requests, served: self.served, ..new };
+    }
+
+    fn interrupts(&self, cycle: u64) -> u64 {
+        u64::from(self.requests.at(cycle))
+    }
+}
+
+impl Dma {
+    fn read_register(&mut self, offset: u32, cx: &BusCx) -> Result<u32, Refused> {
         if offset < CHANNEL * CHANNELS as u32 {
             let channel = &self.channels[(offset / CHANNEL) as usize];
             let in_flight = channel.in_flight * channel.bytes();
@@ -581,44 +889,34 @@ impl Block for Dma {
             INTE1 => Ok(self.inte[1]),
             INTF1 => Ok(self.intf[1]),
             INTS1 => Ok(self.ints(1)),
+            TIMER..MULTI_CHAN_TRIGGER => {
+                let timer = &self.timers[((offset - TIMER) / 4) as usize];
+                Ok((timer.x << 16 | timer.y) as u32)
+            }
             // Type SC in table 146.
             MULTI_CHAN_TRIGGER => Ok(0),
             // Erratum RP2040-E13: "the ABORT bit does not wait for these
             // in-flight transfers to complete before clearing".
             CHAN_ABORT => Ok(0),
             N_CHANNELS => Ok(CHANNELS as u32),
-            _ if (DBG..DBG + CHANNEL * CHANNELS as u32).contains(&offset)
-                && offset % CHANNEL == 4 =>
-            {
-                Ok(self.channels[((offset - DBG) / CHANNEL) as usize].reload)
+            _ if (DBG..DBG + CHANNEL * CHANNELS as u32).contains(&offset) => {
+                let index = ((offset - DBG) / CHANNEL) as usize;
+                match offset % CHANNEL {
+                    0 => self.ctdreq(index, cx),
+                    4 => Ok(self.channels[index].reload),
+                    _ => Err(Refused::NoModel),
+                }
             }
             _ => Err(Refused::NoModel),
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
-        let written = self.write_register(offset, value);
-        self.request(cx.cycle);
-        written
-    }
-
-    fn reset(&mut self) {
-        *self = Dma { resets: self.resets, requests: self.requests, ..Dma::new(self.interrupts) };
-    }
-
-    fn interrupts(&self, cycle: u64) -> u64 {
-        u64::from(self.requests.at(cycle))
-    }
-}
-
-impl Dma {
-    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), Refused> {
+    fn write_register(&mut self, offset: u32, value: u32, cycle: u64) -> Result<(), Refused> {
         if offset < CHANNEL * CHANNELS as u32 {
             let index = (offset / CHANNEL) as usize;
             let slot = (offset % 0x10 / 4) as usize;
             self.write_csr(index, ALIASES[(offset % CHANNEL / 0x10) as usize][slot], value)?;
-            return if slot == 3 { self.trigger(index, value) } else { Ok(()) };
+            return if slot == 3 { self.trigger(index, value, cycle) } else { Ok(()) };
         }
         let channels = (1 << CHANNELS) - 1;
         match offset {
@@ -628,9 +926,12 @@ impl Dma {
             INTF0 => self.intf[0] = value & 0xFFFF,
             INTE1 => self.inte[1] = value & 0xFFFF,
             INTF1 => self.intf[1] = value & 0xFFFF,
+            TIMER..MULTI_CHAN_TRIGGER => {
+                self.write_timer(((offset - TIMER) / 4) as usize, value, cycle)?;
+            }
             MULTI_CHAN_TRIGGER => {
                 for index in (0..CHANNELS).filter(|&index| value & channels & 1 << index != 0) {
-                    self.start(index)?;
+                    self.start(index, cycle)?;
                 }
             }
             CHAN_ABORT => {
@@ -639,11 +940,18 @@ impl Dma {
                 }
             }
             N_CHANNELS => return Err(Refused::Unmodelled("a write to a read-only register")),
-            _ if (DBG..DBG + CHANNEL * CHANNELS as u32).contains(&offset)
-                && offset % CHANNEL == 4 =>
+            _ if (DBG..DBG + CHANNEL * CHANNELS as u32).contains(&offset) => match offset % CHANNEL
             {
-                return Err(Refused::Unmodelled("a write to a read-only register"));
-            }
+                // "Write any value: clears the counter, and cause channel
+                // to re-initiate DREQ handshake" (table 152).
+                0 => {
+                    return Err(Refused::Unmodelled(
+                        "a write to DBG_CTDREQ, which restarts the DREQ handshake",
+                    ));
+                }
+                4 => return Err(Refused::Unmodelled("a write to a read-only register")),
+                _ => return Err(Refused::NoModel),
+            },
             _ => return Err(Refused::NoModel),
         }
         Ok(())
@@ -651,18 +959,28 @@ impl Dma {
 }
 
 /// What the DMA does over time: a step at each cycle at which it has a
-/// transfer to write or to issue, and none otherwise.
+/// transfer to write or one to issue that its pacing allows, and none
+/// otherwise.
 pub(crate) async fn run(cx: Cx<Bus<Dma>>) {
     loop {
-        let (work, stepped) = cx.access(|dma, bus| {
-            if !live(dma, bus) {
-                return (false, None);
+        let (work, stepped, (nets, next)) = cx.access(|dma, bus| {
+            let live = live(dma, bus);
+            dma.block.serve(bus);
+            let dma = &mut dma.block;
+            if !live {
+                return (false, None, (Vec::new(), None));
             }
-            (dma.block.has_work(), dma.block.stepped)
+            if dma.reading.is_some() || dma.requesting(bus) != 0 {
+                return (true, dma.stepped, (Vec::new(), None));
+            }
+            (false, dma.stepped, dma.waits(bus))
         });
         let now = cx.now();
         if !work {
-            cx.written().await;
+            let mut waits: Vec<_> = nets.into_iter().map(|net| cx.changed(net)).collect();
+            waits.push(cx.written());
+            waits.extend(next.map(|cycle| cx.until(cycle)));
+            first(waits).await;
         } else if stepped == Some(now) {
             // A trigger after this cycle's step waits for the next.
             cx.until(now + 1).await;
@@ -687,19 +1005,21 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
             if !live(dma, bus) {
                 return Ok(());
             }
-            let done = dma.block.written(reading, written);
+            let done = dma.block.written(reading, written, bus.cycle);
             dma.block.request(bus.cycle);
+            dma.block.serve(bus);
             done
         })
         .map_err(unmodelled)?;
     }
-    let issued = cx.access(|dma, bus| if live(dma, bus) { dma.block.issue() } else { Ok(None) });
+    let issued = cx.access(|dma, bus| if live(dma, bus) { dma.block.issue(bus) } else { Ok(None) });
     if let Some(issued) = issued.map_err(unmodelled)? {
         let read = cx.bus_read(issued.read, issued.size).await;
         cx.access(|dma, bus| {
             if live(dma, bus) {
                 dma.block.read_done(issued, read);
                 dma.block.request(bus.cycle);
+                dma.block.serve(bus);
             }
         });
     }

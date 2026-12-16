@@ -211,37 +211,37 @@ INTS0 = { offset = 0x40C, reset = 0x0000_0000, checked = true }
 INTE1 = { offset = 0x414, reset = 0x0000_0000, checked = true }
 INTF1 = { offset = 0x418, reset = 0x0000_0000, checked = true }
 INTS1 = { offset = 0x41C, reset = 0x0000_0000, checked = true }
-TIMER0 = { offset = 0x420, reset = 0x0000_0000 }
-TIMER1 = { offset = 0x424, reset = 0x0000_0000 }
-TIMER2 = { offset = 0x428, reset = 0x0000_0000 }
-TIMER3 = { offset = 0x42C, reset = 0x0000_0000 }
+TIMER0 = { offset = 0x420, reset = 0x0000_0000, checked = true }
+TIMER1 = { offset = 0x424, reset = 0x0000_0000, checked = true }
+TIMER2 = { offset = 0x428, reset = 0x0000_0000, checked = true }
+TIMER3 = { offset = 0x42C, reset = 0x0000_0000, checked = true }
 MULTI_CHAN_TRIGGER = { offset = 0x430, reset = 0x0000_0000, checked = true }
 SNIFF_CTRL = { offset = 0x434, reset = 0x0000_0000 }
 SNIFF_DATA = { offset = 0x438, reset = 0x0000_0000 }
 FIFO_LEVELS = { offset = 0x440, reset = 0x0000_0000 }
 CHAN_ABORT = { offset = 0x444, reset = 0x0000_0000, checked = true }
 N_CHANNELS = { offset = 0x448, reset = "0xXXXX_XXXX", checked = true }
-CH0_DBG_CTDREQ = { offset = 0x800, reset = 0x0000_0000 }
+CH0_DBG_CTDREQ = { offset = 0x800, reset = 0x0000_0000, checked = true }
 CH0_DBG_TCR = { offset = 0x804, reset = 0x0000_0000, checked = true }
-CH1_DBG_CTDREQ = { offset = 0x840, reset = 0x0000_0000 }
+CH1_DBG_CTDREQ = { offset = 0x840, reset = 0x0000_0000, checked = true }
 CH1_DBG_TCR = { offset = 0x844, reset = 0x0000_0000, checked = true }
-CH2_DBG_CTDREQ = { offset = 0x880, reset = 0x0000_0000 }
+CH2_DBG_CTDREQ = { offset = 0x880, reset = 0x0000_0000, checked = true }
 CH2_DBG_TCR = { offset = 0x884, reset = 0x0000_0000, checked = true }
-CH3_DBG_CTDREQ = { offset = 0x8C0, reset = 0x0000_0000 }
+CH3_DBG_CTDREQ = { offset = 0x8C0, reset = 0x0000_0000, checked = true }
 CH3_DBG_TCR = { offset = 0x8C4, reset = 0x0000_0000, checked = true }
-CH4_DBG_CTDREQ = { offset = 0x900, reset = 0x0000_0000 }
+CH4_DBG_CTDREQ = { offset = 0x900, reset = 0x0000_0000, checked = true }
 CH4_DBG_TCR = { offset = 0x904, reset = 0x0000_0000, checked = true }
-CH5_DBG_CTDREQ = { offset = 0x940, reset = 0x0000_0000 }
+CH5_DBG_CTDREQ = { offset = 0x940, reset = 0x0000_0000, checked = true }
 CH5_DBG_TCR = { offset = 0x944, reset = 0x0000_0000, checked = true }
-CH6_DBG_CTDREQ = { offset = 0x980, reset = 0x0000_0000 }
+CH6_DBG_CTDREQ = { offset = 0x980, reset = 0x0000_0000, checked = true }
 CH6_DBG_TCR = { offset = 0x984, reset = 0x0000_0000, checked = true }
-CH7_DBG_CTDREQ = { offset = 0x9C0, reset = 0x0000_0000 }
+CH7_DBG_CTDREQ = { offset = 0x9C0, reset = 0x0000_0000, checked = true }
 CH7_DBG_TCR = { offset = 0x9C4, reset = 0x0000_0000, checked = true }
-CH8_DBG_CTDREQ = { offset = 0xA00, reset = 0x0000_0000 }
+CH8_DBG_CTDREQ = { offset = 0xA00, reset = 0x0000_0000, checked = true }
 CH8_DBG_TCR = { offset = 0xA04, reset = 0x0000_0000, checked = true }
-CH9_DBG_CTDREQ = { offset = 0xA40, reset = 0x0000_0000 }
+CH9_DBG_CTDREQ = { offset = 0xA40, reset = 0x0000_0000, checked = true }
 CH9_DBG_TCR = { offset = 0xA44, reset = 0x0000_0000, checked = true }
-CH10_DBG_CTDREQ = { offset = 0xA80, reset = 0x0000_0000 }
+CH10_DBG_CTDREQ = { offset = 0xA80, reset = 0x0000_0000, checked = true }
 CH10_DBG_TCR = { offset = 0xA84, reset = 0x0000_0000, checked = true }
-CH11_DBG_CTDREQ = { offset = 0xAC0, reset = 0x0000_0000 }
+CH11_DBG_CTDREQ = { offset = 0xAC0, reset = 0x0000_0000, checked = true }
 CH11_DBG_TCR = { offset = 0xAC4, reset = 0x0000_0000, checked = true }

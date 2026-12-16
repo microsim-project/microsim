@@ -378,6 +378,12 @@ impl<'a> BusCx<'a> {
         std::mem::replace(&mut self.bus_answers, answers)
     }
 
+    /// Whether the access under way is not the core's, but a bus master's
+    /// or a debugger's.
+    pub fn outside(&self) -> bool {
+        self.outside
+    }
+
     /// For the chip: whether the access under way is not the core's, and
     /// so cannot be deferred. Returns what it was.
     pub(crate) fn set_outside(&mut self, outside: bool) -> bool {
