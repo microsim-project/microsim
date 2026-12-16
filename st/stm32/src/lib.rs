@@ -561,6 +561,9 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         // The model uses TIM14's channel as an output only: input capture is
         // a fault.
         (Family::C0, "tim14") => (timer::add_tim14, timer::TIM14_REGISTERS, &[("CH1", Out)]),
+        // CH1N is the complementary output and BKIN the break input, which
+        // the model refuses.
+        (Family::C0, "tim16") => (timer::add_tim16, timer::TIM16_REGISTERS, &[("CH1", Both)]),
         (Family::C0, "usart") => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
         _ => return None,
     };

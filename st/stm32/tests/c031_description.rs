@@ -203,8 +203,8 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
 }
 
 /// The pads route only the signals that models use: USART TX and RX, TIM3 CH1
-/// to CH4, TIM14 CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI, MISO and NSS, which DS13867
-/// rev 4 tables 13 to 20 give these pads.
+/// to CH4, TIM14, TIM16 and TIM17 CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI,
+/// MISO and NSS, which DS13867 rev 4 tables 13 to 20 give these pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
     let mut routes: Vec<_> = device()
@@ -258,6 +258,16 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA8 AF13 TIM14_CH1 Out",
         "PB1 AF0 TIM14_CH1 Out",
         "PF0 AF2 TIM14_CH1 Out",
+        "PA0 AF2 TIM16_CH1 Both",
+        "PA6 AF5 TIM16_CH1 Both",
+        "PB7 AF10 TIM16_CH1 Both",
+        "PB8 AF2 TIM16_CH1 Both",
+        "PD0 AF2 TIM16_CH1 Both",
+        "PA1 AF2 TIM17_CH1 Both",
+        "PA7 AF5 TIM17_CH1 Both",
+        "PB9 AF2 TIM17_CH1 Both",
+        "PC14 AF10 TIM17_CH1 Both",
+        "PD1 AF2 TIM17_CH1 Both",
         "PA9 AF6 I2C1_SCL Both",
         "PB6 AF6 I2C1_SCL Both",
         "PB7 AF14 I2C1_SCL Both",

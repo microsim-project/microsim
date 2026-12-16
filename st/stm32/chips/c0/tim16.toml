@@ -1,28 +1,39 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From TIM16, TIM17. Nothing is checked.
+# TIM16 and TIM17, the general-purpose timers of the STM32C0 series with one
+# channel, a complementary output and the break. RM0490 rev 6 chapter 20, which
+# describes TIM15 with them.
+
+# Section 20.6: "The peripheral registers can be accessed by half-words
+# (16-bit) or words (32-bit)." A 16-bit register takes no word access of its
+# own: a word at its offset covers it and the reserved half after it (table
+# 95), so only the 32-bit registers take words.
+widths = [16]
 
 interrupts = ["global"]
 
-# Figure 183.
+# Figure 183: the channel's pin is an input for capture and an output for
+# compare and PWM.
 signals = { CH1 = "inout", CH1N = "out", BKIN = "in" }
 
 [register]
-CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
-CR2 = { offset = 0x04, size = 16, widths = [16], reset = 0x0000 }
-DIER = { offset = 0x0C, size = 16, widths = [16], reset = 0x0000 }
-SR = { offset = 0x10, size = 16, widths = [16], reset = 0x0000 }
-EGR = { offset = 0x14, size = 16, widths = [16], reset = 0x0000 }
-# The SVD also gives the view TIM16_CCMR1_output,
-# which resets to 0x0000_0000.
-CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
-CCER = { offset = 0x20, size = 16, widths = [16], reset = 0x0000 }
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, size = 16, widths = [16], reset = 0x0000 }
-ARR = { offset = 0x2C, size = 16, widths = [16], reset = 0xFFFF }
-RCR = { offset = 0x30, size = 16, widths = [16], reset = 0x0000 }
-CCR1 = { offset = 0x34, size = 16, widths = [16], reset = 0x0000 }
-BDTR = { offset = 0x44, reset = 0x0000_0000 }
-DCR = { offset = 0x48, size = 16, widths = [16], reset = 0x0000 }
-DMAR = { offset = 0x4C, size = 16, widths = [16], reset = 0x0000 }
-AF1 = { offset = 0x60, reset = 0x0000_0001 }
-TISEL = { offset = 0x68, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, size = 16, reset = 0x0000, checked = true }  # 20.6.1
+CR2 = { offset = 0x04, size = 16, reset = 0x0000, checked = true }  # 20.6.2
+DIER = { offset = 0x0C, size = 16, reset = 0x0000, checked = true } # 20.6.3
+SR = { offset = 0x10, size = 16, reset = 0x0000, checked = true }   # 20.6.4
+EGR = { offset = 0x14, size = 16, reset = 0x0000, checked = true }  # 20.6.5
+# 20.6.6 for input capture, 20.6.7 for output compare. OC1M[3] is bit 16.
+CCMR1 = { offset = 0x18, widths = [16, 32], reset = 0, checked = true }
+CCER = { offset = 0x20, size = 16, reset = 0x0000, checked = true }     # 20.6.8
+# 20.6.9. Bit 31 is UIFCPY.
+CNT = { offset = 0x24, widths = [16, 32], reset = 0, checked = true }
+PSC = { offset = 0x28, size = 16, reset = 0x0000, checked = true }    # 20.6.10
+ARR = { offset = 0x2C, size = 16, reset = 0xFFFF, checked = true }    # 20.6.11
+RCR = { offset = 0x30, size = 16, reset = 0x0000, checked = true }    # 20.6.12
+CCR1 = { offset = 0x34, size = 16, reset = 0x0000, checked = true }   # 20.6.13
+# 20.6.14. BKF[3:0] is bits 19:16, BKDSRM bit 26 and BKBID bit 28.
+BDTR = { offset = 0x44, widths = [16, 32], reset = 0, checked = true }
+DCR = { offset = 0x48, size = 16, reset = 0x0000, checked = true }     # 20.6.15
+DMAR = { offset = 0x4C, size = 16, reset = 0x0000, checked = true }    # 20.6.16
+# 20.6.17 and 20.6.19, which draw 32 bits. BKINE resets to 1.
+AF1 = { offset = 0x60, widths = [16, 32], reset = 0x0000_0001, checked = true }
+# 20.6.18 and 20.6.20, which draw 32 bits.
+TISEL = { offset = 0x68, widths = [16, 32], reset = 0, checked = true }
