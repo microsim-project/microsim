@@ -30,6 +30,16 @@
 //! one that only misses a limit is. A PID that full speed has no use for
 //! faults.
 //!
+//! # Responses
+//!
+//! A transceiver keeps the end of the last packet it sent or received.
+//! [`Transceiver::send_next`] sends the next packet two bit times after it,
+//! the least that section 7.1.18.1 allows, and
+//! [`Transceiver::receive_response`] waits for the other end's response
+//! for 16 bit times, the least that section 7.1.19.1 allows. A response
+//! that starts later than the other end may take, and a packet that starts
+//! less than two bit times after the last, are findings too.
+//!
 //! Not modelled: rise and fall times and the crossover of D+ and D−, which
 //! change at once, the brief SE0 of a slow transition (TFST), and hubs.
 
@@ -71,6 +81,15 @@ const EOP_SE0: (Time, Time) = (Time::from_ns(160), Time::from_ns(175));
 /// second (section 7.1.11, table 7-9).
 const DATA_RATE: (u64, u64) = (11_970_000, 12_030_000);
 
+/// TIPD, the least time from the end of one packet to the start of the
+/// next, in bit times (section 7.1.18.1).
+const INTER_PACKET: u64 = 2;
+
+/// The bit times after the end of a packet in which a response must start,
+/// or the transceiver that waits for it times out: no fewer than 16 and
+/// fewer than 18 (section 7.1.19.1).
+const TIMEOUT: u64 = 16;
+
 /// The most bit times a packet holds one state for: six ones and a stuffed
 /// zero (section 7.1.9). J for longer is idle.
 const LONGEST_RUN: u64 = 7;
@@ -84,6 +103,28 @@ const LONGEST_RUN: u64 = 7;
 pub struct Pins {
     pub dp: NetId,
     pub dm: NetId,
+}
+
+/// Which end of the bus a transceiver is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Host,
+    Device,
+}
+
+impl Role {
+    /// The most half bit times that the other end may take to start its
+    /// response after the end of a packet, and what a finding names it by
+    /// (section 7.1.18.1, table 7-14).
+    ///
+    /// A device has 6.5 bit times, TRSPIPD1 for one with a detachable
+    /// cable, as cables are not modelled. A host has 7.5.
+    fn response_limit(self) -> (u64, &'static str) {
+        match self {
+            Role::Host => (13, "USB TRSPIPD1, the inter-packet delay of a device's response"),
+            Role::Device => (15, "USB, the inter-packet delay of a host's response"),
+        }
+    }
 }
 
 /// The state of the bus (section 7.1.7.1, table 7-2).
@@ -121,6 +162,10 @@ struct Transition {
 pub struct Transceiver {
     cx: TaskCx,
     pins: Pins,
+    role: Role,
+    /// When the last packet that this transceiver sent or received ended:
+    /// when its EOP went from SE0 to J.
+    last_end: Option<Time>,
     dp: In,
     dm: In,
     dp_out: Out,
@@ -128,12 +173,14 @@ pub struct Transceiver {
 }
 
 impl Transceiver {
-    /// Connect to the bus. `by` names the transceiver in findings, such as
-    /// "a USB host".
-    pub fn new(sim: &mut Sim, pins: Pins, by: &'static str) -> Transceiver {
+    /// Connect to the bus at the end that `role` says. `by` names the
+    /// transceiver in findings, such as "a USB host".
+    pub fn new(sim: &mut Sim, pins: Pins, role: Role, by: &'static str) -> Transceiver {
         Transceiver {
             cx: sim.cx(),
             pins,
+            role,
+            last_end: None,
             dp: In::new(sim, pins.dp).named(by),
             dm: In::new(sim, pins.dm).named(by),
             dp_out: Out::new(sim, pins.dp).push_pull(sim, by),
@@ -150,6 +197,22 @@ impl Transceiver {
             (false, false) => LineState::Se0,
             (true, true) => LineState::Se1,
         }
+    }
+
+    /// When the last packet that this transceiver sent or received ended:
+    /// when its EOP went from SE0 to J.
+    pub fn last_end(&self) -> Option<Time> {
+        self.last_end
+    }
+
+    /// Send a packet as soon after the last one sent or received as the bus
+    /// allows: two bit times after its end (section 7.1.18.1). Returns at
+    /// the end of its EOP, with the bus let go.
+    pub async fn send_next(&mut self, packet: &Packet) {
+        if let Some(end) = self.last_end {
+            self.cx.until(end + bit_span(INTER_PACKET)).await;
+        }
+        self.send(packet).await;
     }
 
     /// Send a packet. Returns at the end of its EOP, with the bus let go.
@@ -182,6 +245,9 @@ impl Transceiver {
                 continue;
             }
             self.cx.until(clock.time_of_edge(bit)).await;
+            if driven == Some(LineState::Se0) && state == LineState::J {
+                self.last_end = Some(self.cx.now());
+            }
             let (dp, dm) = match state {
                 LineState::J => (true, false),
                 LineState::K => (false, true),
@@ -213,6 +279,40 @@ impl Transceiver {
     /// the error.
     pub async fn receive_bytes(&mut self) -> Result<Vec<u8>, PacketError> {
         let start = self.start_of_packet().await;
+        self.rest_of_packet(start).await
+    }
+
+    /// Wait for the response to the last packet that this transceiver sent
+    /// or received, and take it.
+    ///
+    /// Returns `None` if it does not start within 16 bit times of the end of
+    /// that packet (section 7.1.19.1), at that time. One that starts later
+    /// than the other end may take is a finding. Otherwise as
+    /// [`Transceiver::receive`].
+    ///
+    /// # Panics
+    ///
+    /// If the transceiver has sent or received no packet.
+    pub async fn receive_response(&mut self) -> Option<Result<Packet, PacketError>> {
+        let end = self.last_end.expect("a response follows a packet");
+        let deadline = end + bit_span(TIMEOUT);
+        let now = self.cx.now();
+        let wait = deadline.max(now) - now;
+        let cx = self.cx;
+        let start = cx.within(wait, self.start_of_packet()).await?;
+        let (half_bits, by) = self.role.response_limit();
+        if start - end > Clock::new(2 * BIT_RATE).time_of_edge(half_bits) {
+            self.cx.report(Finding::protocol(self.pins.dp, start, by));
+        }
+        let bytes = match self.rest_of_packet(start).await {
+            Ok(bytes) => bytes,
+            Err(error) => return Some(Err(error)),
+        };
+        Some(Packet::from_bytes(&bytes).map_err(|error| self.reject(error)))
+    }
+
+    /// Take the rest of a packet that started at `start`.
+    async fn rest_of_packet(&mut self, start: Time) -> Result<Vec<u8>, PacketError> {
         let mut symbols = Vec::new();
         let mut transitions = vec![Transition { at: start, bits: 0 }];
         let mut state = Symbol::K;
@@ -233,6 +333,7 @@ impl Transceiver {
             transitions.push(transition);
         };
         let (end, after) = self.next_state().await;
+        self.last_end = Some(end);
         self.check_timing(&transitions, eop, end - eop.at);
         match after {
             LineState::J => packet::decode(&symbols).map_err(|error| self.reject(error)),
@@ -245,6 +346,8 @@ impl Transceiver {
     ///
     /// J is idle if it followed SE0, as at the end of a packet or when a
     /// device attaches, or if it lasted longer than a packet holds a state.
+    /// A packet that starts less than two bit times after the end of the
+    /// last is a finding.
     async fn start_of_packet(&mut self) -> Time {
         let mut was = self.line_state();
         let mut idle = (was == LineState::J).then(|| {
@@ -259,6 +362,10 @@ impl Transceiver {
                     if let Some((since, after_se0)) = idle
                         && (after_se0 || bit_times(now - since) > LONGEST_RUN)
                     {
+                        if after_se0 && now - since < bit_span(INTER_PACKET) {
+                            let by = "USB TIPD, the inter-packet delay";
+                            self.cx.report(Finding::protocol(self.pins.dp, now, by));
+                        }
                         return now;
                     }
                     idle = None;
@@ -313,6 +420,11 @@ impl Transceiver {
         }
         error
     }
+}
+
+/// The span of `bits` bit times.
+fn bit_span(bits: u64) -> Time {
+    Clock::new(BIT_RATE).time_of_edge(bits)
 }
 
 /// The whole number of bit times nearest to `span`.

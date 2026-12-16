@@ -6,7 +6,7 @@ use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
-use super::{BIT_RATE, LineState, Pins, Transceiver};
+use super::{BIT_RATE, LineState, Pins, Role, Transceiver};
 use crate::Out;
 
 /// When the host starts to send, long after the bus has settled as idle.
@@ -30,19 +30,22 @@ fn setup() -> Packet {
 /// A host that sends `packets` from [`START`], each two bit times after
 /// the last, the least that section 7.1.18.1 allows.
 fn host(sim: &mut Sim, pins: Pins, packets: Vec<Vec<u8>>) {
-    let mut host = Transceiver::new(sim, pins, "a USB host");
+    let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
     sim.spawn(move |cx| async move {
         cx.until(START).await;
         for bytes in packets {
+            // Two bit times after the end of the last, as send_next does.
+            if let Some(end) = host.last_end() {
+                cx.until(end + bit(2)).await;
+            }
             host.send_bytes(&bytes).await;
-            cx.delay(Clock::new(BIT_RATE).time_of_edge(1)).await;
         }
     });
 }
 
 /// A device that receives `count` packets.
 fn device(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<Result<Packet, PacketError>>> {
-    let mut device = Transceiver::new(sim, pins, "a USB device");
+    let mut device = Transceiver::new(sim, pins, Role::Device, "a USB device");
     sim.spawn(move |_| async move {
         let mut received = Vec::new();
         for _ in 0..count {
@@ -67,13 +70,13 @@ fn across(packets: &[Vec<u8>]) -> Vec<Result<Packet, PacketError>> {
     finish(&mut sim, &device)
 }
 
-/// The finding that receiving `packets` stops with: what it is and who
-/// noticed.
+/// The finding that receiving what `transmit` sends stops with: what it is
+/// and who noticed.
 fn finding(transmit: impl FnOnce(&mut Sim, Pins)) -> (FindingKind, &'static str) {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
     transmit(&mut sim, pins);
-    device(&mut sim, pins, 1);
+    device(&mut sim, pins, 2);
     match sim.run_until(Time::from_ms(1)) {
         Err(Fault::Finding { kind, by, .. }) => (kind, by),
         other => panic!("no finding but {other:?}"),
@@ -218,7 +221,7 @@ fn a_receiver_that_starts_in_the_middle_of_a_packet_takes_the_next() {
         pins,
         vec![Packet::Data { pid: DataPid::Data0, data: vec![0; 8] }.to_bytes(), nak.to_bytes()],
     );
-    let mut device = Transceiver::new(&mut sim, pins, "a USB device");
+    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
     let task = sim.spawn(move |cx| async move {
         cx.until(START + bit(20)).await;
         device.receive().await
@@ -255,7 +258,7 @@ fn seven_ones_in_a_row_are_a_finding() {
     let mut symbols = encode(&[]);
     symbols.extend([Symbol::K; 6]);
     let found = finding(|sim, pins| {
-        let mut host = Transceiver::new(sim, pins, "a USB host");
+        let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
         sim.spawn(move |cx| async move {
             cx.until(START).await;
             host.send_symbols(&symbols).await;
@@ -420,7 +423,7 @@ fn two_transceivers_that_send_at_once_contend() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
     host(&mut sim, pins, vec![setup().to_bytes()]);
-    let mut device = Transceiver::new(&mut sim, pins, "a USB device");
+    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
     sim.spawn(move |cx| async move {
         cx.until(START + bit(4)).await;
         device.send(&Packet::Handshake(HandshakePid::Nak)).await;
@@ -429,4 +432,153 @@ fn two_transceivers_that_send_at_once_contend() {
         panic!("no finding");
     };
     assert_eq!(kind, FindingKind::Contention);
+}
+
+/// The time of `half_bits` half bit times.
+fn half_bits(half_bits: u64) -> Time {
+    Clock::new(2 * BIT_RATE).time_of_edge(half_bits)
+}
+
+/// A transceiver at the `role` end that sends `packet` at [`START`] and
+/// waits for the response. Returns the response, and how long after the
+/// end of the packet it stopped waiting.
+fn ask(
+    sim: &mut Sim,
+    pins: Pins,
+    role: Role,
+    packet: Packet,
+) -> Task<(Option<Result<Packet, PacketError>>, Time)> {
+    let mut asker = Transceiver::new(sim, pins, role, "a USB asker");
+    sim.spawn(move |cx| async move {
+        cx.until(START).await;
+        asker.send(&packet).await;
+        let response = asker.receive_response().await;
+        (response, cx.now() - asker.last_end().expect("sent"))
+    })
+}
+
+/// A transceiver at the `role` end that takes a packet and answers with
+/// `response`, starting `after` half bit times after the packet's end.
+fn answer(sim: &mut Sim, pins: Pins, role: Role, response: Packet, after: u64) {
+    let mut answerer = Transceiver::new(sim, pins, role, "a USB answerer");
+    sim.spawn(move |cx| async move {
+        answerer.receive().await.expect("a packet");
+        let end = answerer.last_end().expect("received");
+        cx.until(end + half_bits(after)).await;
+        answerer.send(&response).await;
+    });
+}
+
+fn in_token() -> Packet {
+    Packet::Token { pid: TokenPid::In, address: 1, endpoint: 1 }
+}
+
+fn nak() -> Packet {
+    Packet::Handshake(HandshakePid::Nak)
+}
+
+// USB 2.0 section 7.1.18.1.
+#[test]
+fn a_response_sent_next_starts_two_bit_times_after_the_end_of_the_packet() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let asker = ask(&mut sim, pins, Role::Host, in_token());
+    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    let started = sim.spawn(move |_| async move {
+        device.receive().await.expect("a token");
+        let end = device.last_end().expect("received");
+        device.send_next(&nak()).await;
+        // The NAK's SYNC, PID and EOP are 19 bit times.
+        device.last_end().expect("sent") - bit(18) - end
+    });
+    let (response, _) = finish(&mut sim, &asker);
+    assert_eq!(response, Some(Ok(nak())));
+    assert_eq!(sim.take_result(&started), Some(bit(2)));
+}
+
+// USB 2.0 section 7.1.18.1.
+#[test]
+fn a_device_response_6_5_bit_times_after_the_end_of_the_packet_is_in_time() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let asker = ask(&mut sim, pins, Role::Host, in_token());
+    answer(&mut sim, pins, Role::Device, nak(), 13);
+    assert_eq!(finish(&mut sim, &asker).0, Some(Ok(nak())));
+}
+
+// USB 2.0 section 7.1.18.1, table 7-14.
+#[test]
+fn a_device_response_later_than_6_5_bit_times_is_a_finding() {
+    let found = finding_of(Role::Host, in_token(), nak(), 14);
+    let by = "USB TRSPIPD1, the inter-packet delay of a device's response";
+    assert_eq!(found, (FindingKind::Protocol, by));
+}
+
+// USB 2.0 section 7.1.18.1.
+#[test]
+fn a_host_response_7_5_bit_times_after_the_end_of_the_packet_is_in_time() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let data = Packet::Data { pid: DataPid::Data1, data: vec![1, 2, 3] };
+    let asker = ask(&mut sim, pins, Role::Device, data);
+    let ack = Packet::Handshake(HandshakePid::Ack);
+    answer(&mut sim, pins, Role::Host, ack.clone(), 15);
+    assert_eq!(finish(&mut sim, &asker).0, Some(Ok(ack)));
+}
+
+// USB 2.0 section 7.1.18.1.
+#[test]
+fn a_host_response_later_than_7_5_bit_times_is_a_finding() {
+    let data = Packet::Data { pid: DataPid::Data1, data: vec![1, 2, 3] };
+    let found = finding_of(Role::Device, data, Packet::Handshake(HandshakePid::Ack), 16);
+    let by = "USB, the inter-packet delay of a host's response";
+    assert_eq!(found, (FindingKind::Protocol, by));
+}
+
+/// The finding that asking at the `role` end with `packet` stops with,
+/// answered by `response` after `after` half bit times.
+fn finding_of(
+    role: Role,
+    packet: Packet,
+    response: Packet,
+    after: u64,
+) -> (FindingKind, &'static str) {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    ask(&mut sim, pins, role, packet);
+    let other = if role == Role::Host { Role::Device } else { Role::Host };
+    answer(&mut sim, pins, other, response, after);
+    match sim.run_until(Time::from_ms(1)) {
+        Err(Fault::Finding { kind, by, .. }) => (kind, by),
+        other => panic!("no finding but {other:?}"),
+    }
+}
+
+// USB 2.0 section 7.1.19.1 and section 8.7.2.
+#[test]
+fn a_response_that_does_not_start_within_16_bit_times_times_out_then() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let asker = ask(&mut sim, pins, Role::Host, in_token());
+    assert_eq!(finish(&mut sim, &asker), (None, bit(16)));
+}
+
+// USB 2.0 section 7.1.19.1.
+#[test]
+fn a_response_that_starts_after_16_bit_times_is_not_taken() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let asker = ask(&mut sim, pins, Role::Host, in_token());
+    answer(&mut sim, pins, Role::Device, nak(), 33);
+    assert_eq!(finish(&mut sim, &asker), (None, bit(16)));
+}
+
+// USB 2.0 section 7.1.18.1, table 7-14.
+#[test]
+fn a_packet_less_than_two_bit_times_after_the_end_of_the_last_is_a_finding() {
+    // The second ACK's SYNC follows the J of the first's EOP at once.
+    let ack = states(&[Pid::Ack.byte()]);
+    let both = [ack.clone(), ack].concat();
+    let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, both, |_| 0));
+    assert_eq!(found, (FindingKind::Protocol, "USB TIPD, the inter-packet delay"));
 }
