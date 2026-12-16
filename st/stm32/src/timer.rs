@@ -110,6 +110,17 @@
 //!
 //! A flag raised at one tick requests the interrupt from the next HCLK edge
 //! on. The interrupt is any flag with its enable bit set in TIMx_DIER.
+//!
+//! DMA: every kind but TIM14 requests the DMA on the signal `<TIMx>_UP_DMA`
+//! at each update event that sets UIF, with UDE, and on `<TIMx>_CHn_DMA` at
+//! each event that sets CCnIF, with CCnDE, or at the update event instead
+//! with CCDS. The DMAMUX routes them (see [`crate::dmamux`]). A request stays
+//! raised until the DMA acknowledges it on `<signal>_ACK`, whose every change
+//! is an acknowledge (RM0490 rev 6 section 11.4.3). An event that comes while
+//! its request is still raised, and a DMA channel waits for it, as
+//! `<signal>_READY` says, is an [`Overrun`] finding, as one transfer is lost.
+//!
+//! [`Overrun`]: microsim_core::FindingKind::Overrun
 // TODO: measure on hardware: the phase of CK_PSC against HCLK when the APB
 // prescaler divides; how long after UG the counter steps; whether a counter
 // cleared by UG matches CCRx = 0; whether OCxREF follows a CCRx or CNT write
@@ -150,8 +161,9 @@
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
 //! one-pulse mode, the slave modes, encoder mode, the external clocks, the
 //! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
-//! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA,
-//! CCxNE on a channel that captures, the break input filters (BKF, BK2F) and
+//! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA
+//! bursts (TIMx_DCR, TIMx_DMAR) and requests on the trigger and commutation
+//! events (TDE, COMDE), CCxNE on a channel that captures, the break input filters (BKF, BK2F) and
 //! bidirectional modes (BKBID, BKDSRM), break 2 without OSSI and OSSR set
 //! (BK2E, B2G), the system break sources, which SYSCFG and RCC refuse, the
 //! commutation event and preloaded control (COMG, CCPC), register locking
@@ -175,9 +187,9 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Fault, Finding};
 
-use crate::Shared;
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, input_signal};
+use crate::{Shared, dmamux};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -640,8 +652,26 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
     let lines = if kind == Kind::Tim1 { 2 } else { 1 };
     assert_eq!(description.interrupts.len(), lines, "{name}'s interrupts");
     let irqs = description.interrupts.clone();
+    let sources = if kind.dma() { 1 + kind.pins() } else { 0 };
+    let requests = (0..sources)
+        .map(|index| {
+            let source = if index == 0 { "UP".to_owned() } else { format!("CH{index}") };
+            let signal = dmamux::request_of(name, &source);
+            let net = cx.signal(&signal);
+            Request {
+                driver: cx.sim.add_driver(net),
+                net,
+                acknowledge: cx.signal(&dmamux::acknowledge_of(&signal)),
+                ready: cx.signal(&dmamux::ready_of(&signal)),
+                seen: 0,
+                raised: false,
+                driven: None,
+                overrun: false,
+            }
+        })
+        .collect();
     let pins = Pins { outputs, complements, inputs, breaks };
-    let regs = Regs::new(kind, description, cx.gate(name), irqs, pins);
+    let regs = Regs::new(kind, description, cx.gate(name), irqs, pins, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -656,6 +686,7 @@ async fn behaviour(cx: Cx<Regs>) {
             let now = bus.cycle;
             regs.catch_up(bus);
             regs.drive_outputs(bus);
+            regs.drive_requests(bus);
             (regs.next_wake(now), regs.watched())
         });
         let changes = watched.into_iter().map(|net| cx.changed(net));
@@ -686,6 +717,26 @@ struct Break {
     /// Whether the break was enabled and requested at the last look.
     enabled: bool,
     active: bool,
+}
+
+/// A DMA request: the update's, or a channel's.
+#[derive(Clone)]
+struct Request {
+    driver: DriverId,
+    net: NetId,
+    /// The signal on which the DMA acknowledges it, and how many entries of
+    /// its history are seen. Each change is an acknowledge.
+    acknowledge: NetId,
+    seen: usize,
+    /// The signal that is high while a DMA channel waits for it.
+    ready: NetId,
+    /// Raised by its event, and not acknowledged yet.
+    raised: bool,
+    /// What the driver last drove: None before the first time.
+    driven: Option<bool>,
+    /// Its event came again while it was raised, which is still to report
+    /// if a DMA channel waits for it.
+    overrun: bool,
 }
 
 /// A channel, as an output or an input.
@@ -743,6 +794,9 @@ pub struct Regs {
     /// The signals TI1 to TI4 that the channels capture from, for a kind
     /// that captures.
     inputs: Vec<NetId>,
+    /// The DMA requests of a kind with DMA: the update's, and then those of
+    /// the channels on pins.
+    requests: Vec<Request>,
     /// TIMx_CR1 but for DIR, which is [`Regs::down`].
     cr1: u32,
     cr2: u32,
@@ -799,6 +853,7 @@ impl Regs {
         gate: Gate,
         irqs: Vec<u32>,
         pins: Pins,
+        requests: Vec<Request>,
     ) -> Self {
         let Pins { outputs, complements, inputs, breaks } = pins;
         let breaks = breaks
@@ -836,6 +891,7 @@ impl Regs {
             irqs,
             channels,
             inputs,
+            requests,
             cr1: 0,
             cr2: 0,
             dier: 0,
@@ -915,6 +971,65 @@ impl Regs {
     fn raise(&mut self, bit: u32, cycle: u64) {
         self.sr |= bit;
         self.raised_at[bit.trailing_zeros() as usize] = cycle;
+        // Sections 17.4.2, 18.4.2 and 20.6.2: with CCDS, "CCx DMA requests
+        // sent when update event occurs" rather than at the CCx event.
+        let on_update = self.cr2 & CCDS != 0;
+        for index in 0..self.requests.len() {
+            let event = if index == 0 || on_update { bit == UIF } else { bit == ccif(index) };
+            if event {
+                self.dma_event(index);
+            }
+        }
+    }
+
+    /// The bit of TIMx_DIER that enables DMA request `index`: UDE, or CCxDE.
+    fn request_enable(index: usize) -> u32 {
+        if index == 0 { UDE } else { ccde(index) }
+    }
+
+    /// The event of DMA request `index`: raise it where TIMx_DIER enables it,
+    /// or note an overrun if it is raised already.
+    fn dma_event(&mut self, index: usize) {
+        if self.dier & Regs::request_enable(index) == 0 {
+            return;
+        }
+        let request = &mut self.requests[index];
+        if request.raised {
+            request.overrun = true;
+        }
+        request.raised = true;
+    }
+
+    /// Take the DMA's acknowledges that reached the timer at or before the
+    /// cycle being processed: each releases its request (RM0490 rev 6 section
+    /// 11.4.3).
+    fn follow_acknowledges(&mut self, cx: &BusCx) {
+        let now = cx.time();
+        for request in &mut self.requests {
+            let history = cx.nets.history(request.acknowledge);
+            let seen = request.seen + history[request.seen..].partition_point(|&(t, _)| t <= now);
+            if seen > request.seen {
+                request.seen = seen;
+                request.raised = false;
+            }
+        }
+    }
+
+    /// Drive the DMA requests whose level changed, and report the overruns.
+    fn drive_requests(&mut self, cx: &mut BusCx) {
+        for (index, request) in self.requests.iter_mut().enumerate() {
+            let level = request.raised && self.dier & Regs::request_enable(index) != 0;
+            if request.driven != Some(level) {
+                request.driven = Some(level);
+                cx.drive(request.driver, if level { Drive::High } else { Drive::Low });
+            }
+            // An event that no channel waits for is lost by design, as after
+            // the last item of a block.
+            let waited = cx.nets.level(request.ready) == Level::High;
+            if std::mem::take(&mut request.overrun) && waited {
+                cx.report(Finding::overrun(request.net, cx.time(), "a timer's DMA request"));
+            }
+        }
     }
 
     // ---- counting ----
@@ -922,6 +1037,7 @@ impl Regs {
     /// Catch up with every change of the inputs and every tick at or before
     /// the cycle being processed.
     pub fn catch_up(&mut self, cx: &mut BusCx) {
+        self.follow_acknowledges(cx);
         self.follow_inputs(cx);
         self.sync(cx.cycle);
     }
@@ -1115,7 +1231,10 @@ impl Regs {
     /// The inputs whose changes the channels capture, and the break inputs.
     fn watched(&self) -> Vec<NetId> {
         let breaks = self.breaks.iter().map(|brk| brk.net);
-        self.capturing().map(|index| self.input_of(index)).chain(breaks).collect()
+        let raised = self.requests.iter().filter(|request| request.raised);
+        let acknowledges = raised.map(|request| request.acknowledge);
+        let inputs = self.capturing().map(|index| self.input_of(index));
+        inputs.chain(breaks).chain(acknowledges).collect()
     }
 
     /// Follow every change of the inputs that reached the timer at or before
@@ -1522,8 +1641,11 @@ impl Regs {
                     requests |= COMDE;
                 }
                 reserved(interrupts | requests, "a reserved bit of TIMx_DIER")?;
-                if value & requests != 0 {
-                    return Err(Fault::Unmodelled { what: "timer DMA requests" });
+                if value & (TDE | COMDE) != 0 {
+                    return Err(Fault::Unmodelled {
+                        what: "timer DMA requests on the trigger and commutation events (TDE, \
+                               COMDE)",
+                    });
                 }
                 self.dier = value;
             }
@@ -1759,7 +1881,6 @@ impl Regs {
             "timer preloaded capture/compare control (CCPC)"
         } else {
             self.check_idle(value, self.ccer, self.bdtr)?;
-            // CCDS only chooses when DMA requests go, and DMA is refused.
             // CCUS acts only with CCPC, OISxN only on channels with a
             // complementary output, and OIS5 and OIS6 on no pin.
             self.cr2 = value;
@@ -2190,11 +2311,15 @@ impl Regs {
 
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+        let value = self.read_register(addr, size, cx);
+        self.drive_requests(cx);
+        value.map_err(|fault| self.names.name(fault))
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_sized(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+        let written = self.write_sized(addr, size, value, cx);
+        self.drive_requests(cx);
+        written.map_err(|fault| self.names.name(fault))
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

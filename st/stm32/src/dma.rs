@@ -36,8 +36,16 @@
 //! A channel without MEM2MEM serves the request line that its DMAMUX
 //! channel picks when it is enabled, an item for each request. The USARTs,
 //! SPI1 and I2C1 raise their requests (RM0490 rev 6 sections 26.5.19, 27.5.9
-//! and 25.7). The other peripherals refuse their DMA enables, so a channel
-//! that waits on them waits for ever.
+//! and 25.7), and so do the update and capture/compare events of TIM1, TIM3,
+//! TIM16 and TIM17 (sections 17.4.4, 18.4.4 and 20.6.3). The other
+//! peripherals refuse their DMA enables, so a channel that waits on them
+//! waits for ever.
+//! The DMA acknowledges a request when it picks its item, by toggling a
+//! signal of the line's own such as `TIM3_UP_DMA_ACK`. A timer's request is
+//! an event, and it holds it until then. Another signal, such as
+//! `TIM3_UP_DMA_READY`, is high while an enabled channel with items left
+//! serves the line, so that a timer can tell a lost request from one that
+//! nothing waits for.
 //! After an item the request is acknowledged, and the channel serves it
 //! again from the second cycle after the write (AN2548 rev 9 section 5.2).
 //! A peripheral's registers are on the APB. An access to them is the one the
@@ -64,7 +72,7 @@ use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, BusError, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
@@ -145,7 +153,13 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let (3, &[one, two_three]) = (channels.count(), description.interrupts.as_slice()) else {
         panic!("a DMA has a model with three channels and two interrupts only")
     };
-    let lines = dmamux::request_lines(chip).map(|(line, signal)| (line, cx.signal(&signal)));
+    let lines = dmamux::request_lines(chip).map(|(id, signal)| {
+        let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
+        let acknowledge = cx.sim.add_driver(acknowledge);
+        let ready = cx.signal(&dmamux::ready_of(&signal));
+        let ready = cx.sim.add_driver(ready);
+        Line { id, request: cx.signal(&signal), acknowledge, level: false, ready, waiting: None }
+    });
     let lines = lines.collect();
     let regs = Regs::new(description, chip, cx.gate(&description.name), [one, two_three], lines);
     let last = description.base + description.size - 1;
@@ -172,8 +186,9 @@ async fn behaviour(cx: Cx<Regs>) {
                 continue;
             }
         };
-        let read = cx.regs(|regs| {
+        let read = cx.access(|regs, bus| {
             regs.serving = Some(x);
+            regs.acknowledge(x, bus);
             regs.channels[x].source()
         });
         cx.until(read_at).await;
@@ -193,7 +208,10 @@ async fn behaviour(cx: Cx<Regs>) {
             continue;
         }
         let done = write_at + write_cycles - 1;
-        cx.access(|regs, bus| regs.transferred(x, bus.cycle, done));
+        cx.access(|regs, bus| {
+            regs.transferred(x, bus.cycle, done);
+            regs.drive_ready(bus);
+        });
         cx.until(done).await;
         // AN2548 rev 9 section 5.2: "When more than one channel is
         // requesting a DMA transfer, the DMA request arbitration can be
@@ -271,9 +289,10 @@ struct Channel {
     raised_at: [u64; 4],
     /// Disabled while it had items left: it may not resume.
     stopped: bool,
-    /// The request it serves, latched when it is enabled: None in
-    /// memory-to-memory mode, and for a line no peripheral drives.
-    request: Option<NetId>,
+    /// The request line it serves, latched when it is enabled, as an index
+    /// into [`Regs::lines`]: None in memory-to-memory mode, and for a line
+    /// no peripheral drives.
+    line: Option<usize>,
     /// The cycle from which it may serve its next request.
     ready_from: u64,
 }
@@ -289,11 +308,13 @@ impl Channel {
 
     /// Whether the arbiter would serve it at `cycle`: an enabled channel with
     /// items left that starts on its own, or whose peripheral requests.
-    fn requesting(&self, cycle: u64, nets: &Nets) -> bool {
-        let requested = |net| nets.level(net) == Level::High && cycle >= self.ready_from;
+    fn requesting(&self, cycle: u64, nets: &Nets, lines: &[Line]) -> bool {
+        let requested = |line: usize| {
+            nets.level(lines[line].request) == Level::High && cycle >= self.ready_from
+        };
         self.enabled()
             && self.ndt != 0
-            && (self.memory_to_memory() || self.request.is_some_and(requested))
+            && (self.memory_to_memory() || self.line.is_some_and(requested))
     }
 
     fn priority(&self) -> u32 {
@@ -389,8 +410,26 @@ pub struct Regs {
     /// The address ranges of the chip's peripherals, first and last, and
     /// whether each is on the APB.
     peripherals: Vec<(u32, u32, bool)>,
-    /// The nets of the request lines that the chip's peripherals drive.
-    lines: Vec<(u32, NetId)>,
+    /// The request lines that the chip's peripherals drive.
+    lines: Vec<Line>,
+}
+
+/// A request line, as the DMA sees it.
+#[derive(Clone, Debug)]
+struct Line {
+    /// Its DMAREQ_ID (RM0490 rev 6 table 49).
+    id: u32,
+    request: NetId,
+    /// The driver of its acknowledge, and the level it last drove. Each
+    /// acknowledge changes the level, so that a peripheral sees each one in
+    /// the signal's history.
+    acknowledge: DriverId,
+    level: bool,
+    /// The driver of the signal that is high while an enabled channel with
+    /// items left serves the line, and so waits for its requests, and what
+    /// it last drove: None before the first time.
+    ready: DriverId,
+    waiting: Option<bool>,
 }
 
 impl Regs {
@@ -399,7 +438,7 @@ impl Regs {
         chip: &Description,
         gate: Gate,
         irqs: [u32; 2],
-        lines: Vec<(u32, NetId)>,
+        lines: Vec<Line>,
     ) -> Self {
         let peripherals = chip.peripherals.iter();
         let peripherals = peripherals.map(|p| (p.base, p.base + (p.size - 1), on_apb(chip, p)));
@@ -422,8 +461,8 @@ impl Regs {
     fn arbitrate(&self, cycle: u64, nets: &Nets) -> Option<usize> {
         let best = |passed: Option<usize>| {
             let channels = self.channels.iter().enumerate();
-            let requesting =
-                channels.filter(|&(x, c)| c.requesting(cycle, nets) && Some(x) != passed);
+            let requesting = channels
+                .filter(|&(x, c)| c.requesting(cycle, nets, &self.lines) && Some(x) != passed);
             // `max_by_key` takes the last of equals, so the numbers count
             // down.
             requesting.rev().max_by_key(|(_, channel)| channel.priority()).map(|(x, _)| x)
@@ -451,7 +490,8 @@ impl Regs {
     /// its next request.
     fn waits(&self, cycle: u64) -> (Vec<NetId>, Option<u64>) {
         let enabled = self.channels.iter().filter(|channel| channel.enabled());
-        let nets = enabled.clone().filter_map(|channel| channel.request).collect();
+        let nets = enabled.clone().filter_map(|channel| Some(self.lines[channel.line?].request));
+        let nets = nets.collect();
         let ready = enabled.map(|channel| channel.ready_from).filter(|&from| from > cycle).min();
         (nets, ready)
     }
@@ -492,7 +532,8 @@ impl Regs {
     /// request then.
     fn finished(&mut self, cycle: u64, nets: &Nets) -> usize {
         self.serving = None;
-        self.channels.iter().filter(|channel| channel.requesting(cycle, nets)).count()
+        let requesting = |channel: &&Channel| channel.requesting(cycle, nets, &self.lines);
+        self.channels.iter().filter(requesting).count()
     }
 
     /// Channel `x`'s read or write found nothing at `cycle`: the channel
@@ -597,7 +638,7 @@ impl Regs {
                 });
             }
         }
-        let request = if enabling && value & MEM2MEM == 0 { self.request(x, cx)? } else { None };
+        let line = if enabling && value & MEM2MEM == 0 { self.line(x, cx)? } else { None };
         let disabling = old & EN != 0 && value & EN == 0;
         let transferring =
             self.serving == Some(x) || channel.memory_to_memory() && channel.ndt != 0;
@@ -611,7 +652,7 @@ impl Regs {
         }
         if enabling {
             channel.restart();
-            channel.request = request;
+            channel.line = line;
             channel.ready_from = 0;
         }
         channel.ccr = value;
@@ -620,7 +661,7 @@ impl Regs {
 
     /// The request line that DMAMUX channel x - 1 routes to channel `x`, as
     /// it is when the channel is enabled.
-    fn request(&self, x: usize, cx: &BusCx) -> Result<Option<NetId>, Fault> {
+    fn line(&self, x: usize, cx: &BusCx) -> Result<Option<usize>, Fault> {
         let routes = &cx.shared::<Shared>().dma;
         let line = routes.lines.get(x).copied().unwrap_or(0);
         let others = self.channels.iter().enumerate().filter(|&(y, c)| y != x && c.enabled());
@@ -629,14 +670,37 @@ impl Regs {
         };
         if line != 0 && others.clone().any(serving) {
             // Section 12.4.4: "A same non-null DMAREQ_ID cannot be programmed
-            // to different x and y DMAMUX channels" unless they are never
-            // active at once.
+            // to different x and y DMAMUX request multiplexer channels",
+            // unless their DMA channels are never active at once.
             return Err(Fault::Unmodelled {
                 what: "a DMA channel enabled for a request line that another enabled channel \
                        serves",
             });
         }
-        Ok(self.lines.iter().find(|&&(known, _)| known == line).map(|&(_, net)| net))
+        Ok(self.lines.iter().position(|known| known.id == line))
+    }
+
+    /// Drive each line's ready signal where it changed: high while an enabled
+    /// channel with items left serves the line.
+    fn drive_ready(&mut self, cx: &mut BusCx) {
+        for (index, line) in self.lines.iter_mut().enumerate() {
+            let serves = |channel: &Channel| channel.line == Some(index);
+            let waiting = self.channels.iter().any(|c| c.enabled() && c.ndt != 0 && serves(c));
+            if line.waiting != Some(waiting) {
+                line.waiting = Some(waiting);
+                cx.drive(line.ready, if waiting { Drive::High } else { Drive::Low });
+            }
+        }
+    }
+
+    /// Acknowledge the request that channel `x` serves, as the DMA grants
+    /// it, so that the peripheral releases it (section 11.4.3).
+    fn acknowledge(&mut self, x: usize, cx: &mut BusCx) {
+        if let Some(line) = self.channels[x].line {
+            let line = &mut self.lines[line];
+            line.level = !line.level;
+            cx.drive(line.acknowledge, if line.level { Drive::High } else { Drive::Low });
+        }
     }
 
     fn write_register(&mut self, offset: u32, value: u32, cx: &BusCx) -> Result<(), Fault> {
@@ -717,6 +781,7 @@ impl Registers for Regs {
         let written = self.check_access(size, cx);
         let written = written.and_then(|()| self.write_register(addr - self.base, value, cx));
         written.map_err(|fault| self.names.name(fault))?;
+        self.drive_ready(cx);
         let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
         let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);
         let shared = cx.shared_mut::<Shared>();
@@ -735,5 +800,7 @@ impl Registers for Regs {
 mod spi_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timer_tests;
 #[cfg(test)]
 mod usart_tests;

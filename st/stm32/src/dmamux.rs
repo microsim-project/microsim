@@ -7,8 +7,10 @@
 //! one that table 49 reserves, or that belongs to a peripheral the chip does
 //! not have, is a fault. The choice goes to the DMA through [`Routes`], and
 //! a peripheral's request reaches it on a signal of its own, such as
-//! `USART1_TX_DMA` (see [`request_signal`]). The USARTs, SPI1 and I2C1 make
-//! requests. The other peripherals refuse their DMA enables.
+//! `USART1_TX_DMA` (see [`request_signal`]). The USARTs, SPI1, I2C1 and the
+//! timers TIM1, TIM3, TIM16 and TIM17 make requests. The other peripherals
+//! refuse their DMA enables. The DMA answers a timer on two more signals,
+//! named by [`acknowledge_of`] and [`ready_of`].
 //!
 //! Not modelled, and a fault: the synchronisation of requests (SE), event
 //! generation (EGE) and the request generator (GE), and accesses with the
@@ -124,6 +126,18 @@ pub fn request_lines(chip: &Description) -> impl Iterator<Item = (u32, String)> 
 /// `request_of("USART1", "TX")`.
 pub fn request_of(peripheral: &str, request: &str) -> String {
     format!("{peripheral}_{request}_DMA")
+}
+
+/// The signal on which the DMA acknowledges the request on `signal`, such as
+/// `"TIM1_UP_DMA_ACK"` for `"TIM1_UP_DMA"`.
+pub fn acknowledge_of(signal: &str) -> String {
+    format!("{signal}_ACK")
+}
+
+/// The signal that is high while an enabled DMA channel with items left
+/// serves the request on `signal`, such as `"TIM1_UP_DMA_READY"`.
+pub fn ready_of(signal: &str) -> String {
+    format!("{signal}_READY")
 }
 
 /// A peripheral's DMA requests for TX and RX, on the signals

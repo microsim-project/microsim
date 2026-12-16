@@ -438,7 +438,10 @@ fn unmodelled_settings_and_misuse_are_faults() {
     );
     assert_eq!(b.write(reg::AF2, 1 << 1), refused("a reserved bit of TIMx_AF2"));
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
-    assert_eq!(b.write(reg::DIER, COMDE), refused("timer DMA requests"));
+    assert_eq!(
+        b.write(reg::DIER, COMDE),
+        refused("timer DMA requests on the trigger and commutation events (TDE, COMDE)")
+    );
 
     // Table 82: with MOE clear, the outputs go to CCxP and CCxNP and then,
     // after a dead-time, to OISx and OISxN. OIS4 is bit 14.

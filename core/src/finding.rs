@@ -59,6 +59,10 @@ pub enum FindingKind {
     /// On hardware SRAM powers up holding no known value, so the firmware
     /// works only by luck.
     UnwrittenMemory,
+    /// A peripheral raised a request again before the last was served, such
+    /// as a timer's DMA request before the DMA acknowledged it. On hardware
+    /// one of them is lost, so the firmware keeps up only by luck.
+    Overrun,
 }
 
 impl fmt::Display for FindingKind {
@@ -75,6 +79,7 @@ impl fmt::Display for FindingKind {
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
             FindingKind::UnwrittenMemory => "read RAM that was never written",
+            FindingKind::Overrun => "raised a request again before the last was served",
         })
     }
 }
@@ -133,6 +138,12 @@ impl Finding {
     /// `by` was given new work at `time` before it had finished the last.
     pub fn busy(time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::Busy, net: None, time, by }
+    }
+
+    /// `by` raised the request on `net` again at `time`, before the last was
+    /// served.
+    pub fn overrun(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::Overrun, net: Some(net), time, by }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

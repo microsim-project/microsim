@@ -692,8 +692,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::EGR, TG), refused("a reserved bit of TIMx_EGR"));
     assert_eq!(b.write(reg::CR2, CCPC), refused("timer preloaded capture/compare control (CCPC)"));
     assert_eq!(b.write(reg::CR2, 1 << 4), refused("a reserved bit of TIMx_CR2"));
-    assert_eq!(b.write(reg::DIER, UDE), refused("timer DMA requests"));
-    assert_eq!(b.write(reg::DIER, ccde(1)), refused("timer DMA requests"));
     assert_eq!(b.write(reg::DIER, TIE), refused("a reserved bit of TIMx_DIER"));
     assert_eq!(b.write(reg::DCR, 1), refused("timer DMA bursts (TIMx_DCR)"));
     assert_eq!(b.write(reg::RCR, 0x100), refused("a reserved bit of TIMx_RCR"));

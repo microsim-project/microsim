@@ -413,7 +413,7 @@ fn dmamux_channel_x_serves_dma_channel_x_plus_1() {
 ///
 /// RM0490 rev 6 section 12.4.3: the DMAMUX channel is set up before "Last,
 /// activate the DMA channel". Section 12.4.4: "A same non-null DMAREQ_ID cannot
-/// be programmed to different x and y DMAMUX channels".
+/// be programmed to different x and y DMAMUX request multiplexer channels".
 #[test]
 fn routes_stay_while_their_channels_run() {
     let mut b = bench();

@@ -455,8 +455,10 @@ fn unmodelled_settings_and_misuse_are_faults() {
     );
     assert_eq!(b.write(reg::CR2, 0b010 << 4), refused("timer master mode (MMS)"));
     assert_eq!(b.write(reg::CR2, TI1S), refused("the timer input XOR (TI1S)"));
-    assert_eq!(b.write(reg::DIER, ccde(3)), refused("timer DMA requests"));
-    assert_eq!(b.write(reg::DIER, UDE), refused("timer DMA requests"));
+    assert_eq!(
+        b.write(reg::DIER, TDE),
+        refused("timer DMA requests on the trigger and commutation events (TDE, COMDE)")
+    );
     assert_eq!(b.write(reg::DCR, 1), refused("timer DMA bursts (TIMx_DCR)"));
     assert_eq!(b.write(reg::DMAR, 0), refused("timer DMA bursts (TIMx_DMAR)"));
     assert_eq!(b.mcu.read(TIM3 + reg::DMAR, Size::Half), refused("timer DMA bursts (TIMx_DMAR)"));
