@@ -82,6 +82,60 @@ const PA5_ON_THEN_RESET: &[u8] = thumb_asm!(
     "
 );
 
+/// Shows RCC_CSR2's reset flags, bits 31:25, on PA6 to PA0 and clears them
+/// with RMVF. On its first start it then asks for a software reset. It counts
+/// its starts in RAM.
+const RESET_FLAGS_ON_PA: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r0, =0x40021034 @ RCC_IOPENR
+        movs r1, #1
+        str r1, [r0]
+        ldr r0, =0x50000000 @ GPIOA_MODER: PA0 to PA6 outputs
+        ldr r1, =0xEBFFD555
+        str r1, [r0]
+        ldr r0, =0x40021060 @ RCC_CSR2
+        ldr r1, [r0]
+        lsrs r1, r1, #25
+        ldr r2, =0x50000014 @ GPIOA_ODR
+        str r1, [r2]
+        ldr r1, =0x00800000 @ RMVF
+        str r1, [r0]
+        ldr r0, =0x20000800 @ the starts
+        ldr r1, [r0]
+        adds r1, #1
+        str r1, [r0]
+        cmp r1, #1
+        bne spin
+        ldr r0, =0xE000ED0C @ AIRCR
+        ldr r1, =0x05FA0004 @ VECTKEY and SYSRESETREQ
+        str r1, [r0]
+    spin:
+        b spin
+    "
+);
+
+/// The reset flags that [`RESET_FLAGS_ON_PA`] shows on PA6 to PA0 now, from
+/// LPWRRSTF down to OBLRSTF.
+fn flags_on_pa(mcu: &Standalone) -> u32 {
+    (0..7)
+        .map(|n| mcu.pin(&format!("PA{n}")).unwrap())
+        .map(|pin| mcu.nets().level(pin))
+        .enumerate()
+        .map(|(n, level)| match level {
+            Level::High => 1 << n,
+            Level::Low => 0,
+            level => panic!("PA{n} is {level:?}"),
+        })
+        .sum()
+}
+
+const PINRSTF: u32 = 1 << 1;
+const PWRRSTF: u32 = 1 << 2;
+const SFTRSTF: u32 = 1 << 3;
+
 fn us(us: u64) -> Time {
     Time::from_us(us)
 }
@@ -558,4 +612,24 @@ fn with_irhen_a_software_reset_holds_nrst_low_until_it_reads_low() {
         let restart = if irhen == 1 { let_go } else { reset + PULSE };
         assert_eq!(started, cycle(&mcu, restart), "IRHEN {irhen}");
     }
+}
+
+/// Firmware tells a power-on, a software reset and a reset on NRST apart by
+/// the reset flags in RCC_CSR2.
+///
+/// RM0490 rev 6 section 6.4.23: PWRRSTF is set "when a BOR or POR/PDR
+/// occurs", SFTRSTF "when a software reset occurs", PINRSTF "when a system
+/// reset from PF2-NRST pin or from any other source occurs", and RMVF clears
+/// them.
+#[test]
+fn firmware_reads_the_cause_of_each_reset_in_rcc_csr2() {
+    let mut mcu = with(Config::new(device()).start_up(StartUp::Skip), RESET_FLAGS_ON_PA);
+    let (_, button) = nrst_button(&mut mcu);
+    assert_eq!(mcu.run_to(us(2)), Ok(Stop::Deadline));
+    assert_eq!(flags_on_pa(&mcu), PWRRSTF | PINRSTF, "after power-on");
+    assert_eq!(mcu.run_to(us(50)), Ok(Stop::Deadline));
+    assert_eq!(flags_on_pa(&mcu), SFTRSTF | PINRSTF, "after the software reset");
+    press(&mut mcu, button, us(60), us(70));
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(flags_on_pa(&mcu), PINRSTF, "after a reset on NRST");
 }

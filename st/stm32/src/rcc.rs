@@ -15,11 +15,22 @@
 //! The peripheral clock enable registers switch the clock gates of the
 //! peripherals, from [`Description::gates`].
 //!
+//! RCC_CSR2 has the reset flags, which tell firmware what caused the last
+//! reset, and which only a power reset clears (section 6.4.23). The resets
+//! the model has set PWRRSTF, PINRSTF and SFTRSTF. The watchdogs, the
+//! low-power mode security reset and the option byte loader reset are not
+//! modelled, so their flags stay clear.
+// TODO: on hardware, what RMVF reads after it is written, and the wait
+// states on successive accesses to RCC_CSR2 ("Up to three wait states are
+// inserted"). The model reads RMVF back as written, as the register map has
+// it read-write, and inserts no wait states.
+//!
 //! Not modelled, and a fault: the HSE, LSE and LSI oscillators and system
 //! clocks other than HSISYS, the clock security system, the clock outputs
 //! MCO and MCO2, a USART1 kernel clock other than PCLK, an HCLK that is
 //! not a whole number of hertz (HSIDIV × AHB prescaler above 1024), and
-//! every register not mentioned here, among them the reset registers.
+//! every register not mentioned here, among them the peripheral reset
+//! registers.
 //! HSIKERDIV and the kernel clock selections of I2C1, I2S1 and the ADC are
 //! kept, for when those have models.
 
@@ -33,6 +44,7 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;
 const CCIPR: u32 = 0x54;
+const CSR2: u32 = 0x60;
 
 const HSI48: u64 = 48_000_000;
 
@@ -67,6 +79,16 @@ const I2C1SEL: u32 = 0b11 << 12;
 const I2S1SEL: u32 = 0b11 << 14;
 const ADCSEL: u32 = 0b11 << 30;
 const CCIPR_BITS: u32 = USART1SEL | I2C1SEL | I2S1SEL | ADCSEL;
+
+// RCC_CSR2 (RM0490 rev 6 section 6.4.23).
+const LSION: u32 = 1 << 0;
+const RMVF: u32 = 1 << 23;
+const PINRSTF: u32 = 1 << 26;
+const PWRRSTF: u32 = 1 << 27;
+const SFTRSTF: u32 = 1 << 28;
+/// The reset flags, LPWRRSTF to OBLRSTF.
+const RESET_FLAGS: u32 = 0b111_1111 << 25;
+const CSR2_BITS: u32 = RESET_FLAGS | RMVF | 1 << 1 | LSION;
 
 const RESERVED: Fault = Fault::Unmodelled { what: "setting a reserved bit in an RCC register" };
 
@@ -122,6 +144,8 @@ pub struct Rcc {
     /// HPRE and PPRE; SW is always HSISYS.
     cfgr: u32,
     ccipr: u32,
+    /// RCC_CSR2's reset flags and RMVF. LSION is never set.
+    csr2: u32,
     enables: Vec<Enable>,
 }
 
@@ -130,6 +154,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(CR_RESET) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
+    ModelledRegister { name: "CSR2", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
 ];
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
@@ -162,6 +187,20 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
     enables
 }
 
+/// The reset flags in RCC_CSR2 that a reset after `cause` sets.
+///
+/// RM0490 rev 6 section 6.4.23: PWRRSTF is set "when a BOR or POR/PDR
+/// occurs", SFTRSTF "when a software reset occurs", and PINRSTF "when a
+/// system reset from PF2-NRST pin or from any other source occurs". Section
+/// 6.1.2 lists the power-on reset among the sources of a system reset.
+fn flags(cause: Reset) -> u32 {
+    match cause {
+        Reset::PowerOn => PWRRSTF | PINRSTF,
+        Reset::External => PINRSTF,
+        Reset::Software => SFTRSTF | PINRSTF,
+    }
+}
+
 /// The bits of a register that an access of `size` at byte `offset & 3`
 /// covers, and how far its value is shifted.
 pub(crate) fn lanes(offset: u32, size: Size) -> (u32, u32) {
@@ -183,6 +222,7 @@ impl Rcc {
             cr: CR_RESET & !HSIRDY,
             cfgr: 0,
             ccipr: 0,
+            csr2: flags(Reset::PowerOn),
             enables,
         };
         assert_eq!(hclk(rcc.cr, rcc.cfgr), Ok(reset_hz), "the chip starts at the reset clock");
@@ -195,6 +235,7 @@ impl Rcc {
             // SWS follows SW, which stays HSISYS: both read 0.
             CFGR => Ok(self.cfgr),
             CCIPR => Ok(self.ccipr),
+            CSR2 => Ok(self.csr2),
             _ => match self.enables.iter().find(|enable| enable.offset == offset) {
                 Some(enable) => Ok(enable.value),
                 None => Err(self.names.no_model(offset)),
@@ -272,6 +313,26 @@ impl Rcc {
         Ok(())
     }
 
+    /// Write the bits `mask` covers of RCC_CSR2. RMVF clears the reset flags.
+    ///
+    /// RM0490 rev 6 section 6.4.23: the reset flags are read-only, RMVF "Set
+    /// by software to clear the reset flags", and LSIRDY read-only.
+    fn write_csr2(&mut self, mask: u32, value: u32) -> Result<(), Fault> {
+        if value & mask & !CSR2_BITS != 0 {
+            return Err(RESERVED);
+        }
+        if value & mask & LSION != 0 {
+            return Err(Fault::Unmodelled { what: "the LSI oscillator (RCC_CSR2 LSION)" });
+        }
+        if mask & RMVF != 0 {
+            self.csr2 = self.csr2 & !RMVF | value & RMVF;
+            if value & RMVF != 0 {
+                self.csr2 &= !RESET_FLAGS;
+            }
+        }
+        Ok(())
+    }
+
     fn write_enable(
         &mut self,
         register: u32,
@@ -345,6 +406,7 @@ impl Rcc {
                     _ => self.write_ccipr(new),
                 }
             }
+            CSR2 => self.write_csr2(mask, value),
             _ => self.write_enable(register, mask, value, cx),
         }
     }
@@ -370,9 +432,13 @@ impl Peripheral for Rcc {
     /// gates they set are shared, and the chip puts those back itself.
     ///
     /// RM0490 rev 6 section 6.4.1: a reset other than power-on keeps RCC_CR's
-    /// HSEBYP, which the model never lets firmware set.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    /// HSEBYP, which the model never lets firmware set. Section 6.4.23: RCC_CSR2
+    /// "is reset upon system reset, except for reset flags that are only reset
+    /// upon power reset", and the reset sets its own flags.
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
         (self.cr, self.cfgr, self.ccipr) = (CR_RESET & !HSIRDY, 0, 0);
+        let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
+        self.csr2 = kept | flags(cause);
         for enable in &mut self.enables {
             enable.value = enable.reset;
         }
@@ -476,6 +542,92 @@ mod tests {
         assert_eq!((b.read(CFGR, Size::Word), b.read(CCIPR, Size::Word)), (Ok(0), Ok(0)));
         assert_eq!(b.read(0x38, Size::Word), Ok(0x0000_0100));
         assert_eq!((b.read(0x34, Size::Word), b.read(0x40, Size::Word)), (Ok(0), Ok(0)));
+    }
+
+    /// Reset `b`'s RCC after `cause`.
+    fn reset(b: &mut Bench, cause: Reset) {
+        let mut effects = vec![];
+        let mut cx = BusCx::new(1, b.sim.nets(), &b.clock, &mut effects);
+        b.rcc.reset(cause, &mut cx).unwrap();
+    }
+
+    /// After power-on, RCC_CSR2's reset flags are PWRRSTF and PINRSTF.
+    ///
+    /// RM0490 rev 6 section 6.4.23: PWRRSTF, bit 27, is set "when a BOR or
+    /// POR/PDR occurs", and PINRSTF, bit 26, "when a system reset from PF2-NRST
+    /// pin or from any other source occurs". Section 6.1.2 has the power-on
+    /// reset among the sources of a system reset.
+    #[test]
+    fn after_power_on_the_reset_flags_are_pwrrstf_and_pinrstf() {
+        let mut b = bench();
+        assert_eq!(b.read(CSR2, Size::Word), Ok(0x0C00_0000));
+        reset(&mut b, Reset::PowerOn);
+        assert_eq!(b.read(CSR2, Size::Word), Ok(0x0C00_0000));
+    }
+
+    /// A reset adds its flags to those of earlier resets, and only a power
+    /// reset clears them.
+    ///
+    /// RM0490 rev 6 section 6.4.23: the register "is reset upon system reset,
+    /// except for reset flags that are only reset upon power reset". SFTRSTF,
+    /// bit 28, is set "when a software reset occurs".
+    #[test]
+    fn a_reset_adds_its_flags_until_a_power_reset() {
+        let mut b = bench();
+        b.write(CSR2, Size::Word, RMVF).unwrap();
+        reset(&mut b, Reset::External);
+        assert_eq!(b.read(CSR2, Size::Word), Ok(PINRSTF));
+        reset(&mut b, Reset::Software);
+        assert_eq!(b.read(CSR2, Size::Word), Ok(SFTRSTF | PINRSTF));
+        reset(&mut b, Reset::PowerOn);
+        assert_eq!(b.read(CSR2, Size::Word), Ok(PWRRSTF | PINRSTF));
+    }
+
+    /// Writing RMVF clears the reset flags. RMVF reads back as written until
+    /// the next reset.
+    ///
+    /// RM0490 rev 6 section 6.4.23: RMVF, bit 23, is read-write, "Set by
+    /// software to clear the reset flags", and the register is reset upon
+    /// system reset. Not settled: what RMVF reads after it is written.
+    #[test]
+    fn rmvf_clears_the_reset_flags() {
+        let mut b = bench();
+        b.write(CSR2, Size::Word, RMVF).unwrap();
+        assert_eq!(b.read(CSR2, Size::Word), Ok(RMVF));
+        reset(&mut b, Reset::Software);
+        assert_eq!(b.read(CSR2, Size::Word), Ok(SFTRSTF | PINRSTF));
+    }
+
+    /// The reset flags are read-only, and a byte write that leaves out RMVF
+    /// clears nothing.
+    ///
+    /// RM0490 rev 6 section 6.4.23: the reset flags are "r", and the RCC
+    /// registers take byte accesses (section 6.4).
+    #[test]
+    fn writes_leave_the_reset_flags_alone_without_rmvf() {
+        let mut b = bench();
+        b.write(CSR2, Size::Word, 0).unwrap();
+        b.write(CSR2 + 3, Size::Byte, 0xFE).unwrap();
+        b.write(CSR2, Size::Byte, 0).unwrap();
+        assert_eq!(b.read(CSR2, Size::Word), Ok(PWRRSTF | PINRSTF));
+        assert_eq!(b.read(CSR2 + 3, Size::Byte), Ok(0x0C));
+        b.write(CSR2 + 2, Size::Byte, 0x80).unwrap();
+        assert_eq!(b.read(CSR2, Size::Word), Ok(RMVF));
+    }
+
+    /// Setting LSION is a fault, as the LSI oscillator is not modelled, and so
+    /// is setting a reserved bit.
+    ///
+    /// RM0490 rev 6 section 6.4.23: LSION, bit 0, enables the LSI oscillator,
+    /// and bits 22:2 are reserved.
+    #[test]
+    fn lsion_and_reserved_bits_in_csr2_are_refused() {
+        let mut b = bench();
+        let what = "the LSI oscillator (RCC_CSR2 LSION)";
+        assert_eq!(b.write(CSR2, Size::Word, LSION), refused(what));
+        let what = "setting a reserved bit in an RCC register";
+        assert_eq!(b.write(CSR2, Size::Word, 1 << 2), refused(what));
+        assert_eq!(b.read(CSR2, Size::Word), Ok(PWRRSTF | PINRSTF));
     }
 
     /// Each enable bit switches its own peripheral's clock gate.
