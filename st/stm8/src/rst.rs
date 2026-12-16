@@ -6,11 +6,12 @@
 //! identify the last reset source". A reset on NRST has no flag, and leaves
 //! them as they are.
 //!
-//! The only internal reset modelled is the illegal opcode reset (section
-//! 8.3.5): the core asks the chip for a reset, RST takes the request, and the
-//! reset sets ILLOPF. See [`crate::reset`] for how long the chip stays in
-//! reset. The watchdog, SWIM and EMC resets are not modelled, and their
-//! flags stay clear.
+//! Two internal resets are modelled. For the illegal opcode reset (section
+//! 8.3.5), the core asks the chip for a reset, RST takes the request, and the
+//! reset sets ILLOPF. The independent watchdog's reset, a watchdog reset,
+//! sets IWDGF (see [`crate::iwdg`]). See [`crate::reset`] for how long the
+//! chip stays in reset. The window watchdog, SWIM and EMC resets are not
+//! modelled, and their flags stay clear.
 //!
 //! Not settled: the datasheets give RST_SR's reset value as 0xXX, which
 //! "Depends on the previous reset source" (DS6120 rev 15 table 8 note 1).
@@ -31,6 +32,9 @@ pub const REGISTERS: &[ModelledRegister] =
 
 /// ILLOPF, the illegal opcode reset's flag. Section 8.4.1.
 pub const ILLOPF: u8 = 1 << 2;
+
+/// IWDGF, the independent watchdog's flag. Section 8.4.1.
+pub const IWDGF: u8 = 1 << 1;
 
 /// EMCF, SWIMF, ILLOPF, IWDGF and WWDGF: the flags, which are rc_w1.
 /// Section 8.4.1.
@@ -81,8 +85,9 @@ impl MemoryMapped for Rst {
 impl Peripheral for Rst {
     fn poll(&mut self, _: &mut BusCx) {}
 
-    /// Power-on clears the flags, NRST keeps them, and an internal reset
-    /// that RST asked for sets its flag.
+    /// Power-on clears the flags, NRST keeps them, the independent
+    /// watchdog sets IWDGF, and an internal reset that RST asked for sets
+    /// its flag.
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
         match cause {
             Reset::PowerOn => self.sr = 0,
@@ -91,9 +96,7 @@ impl Peripheral for Rst {
             Reset::Software => {
                 return Err(Fault::Unmodelled { what: "a software reset (RST_SR.WWDGF)" });
             }
-            Reset::Watchdog => {
-                return Err(Fault::Unmodelled { what: "a watchdog reset (RST_SR.IWDGF, WWDGF)" });
-            }
+            Reset::Watchdog => self.sr |= IWDGF,
         }
         Ok(())
     }

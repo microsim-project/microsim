@@ -9,7 +9,7 @@ use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
-use super::ILLOPF;
+use super::{ILLOPF, IWDGF};
 use crate::chip::{Config, Standalone};
 use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
 
@@ -97,15 +97,14 @@ fn power_on_clears_the_flags() {
     assert_eq!(rst_sr(&mut mcu), Ok(0));
 }
 
-/// The watchdogs are not modelled, so neither are their resets.
+/// RM0016 rev 14 section 8.4.1: IWDGF, bit 1, is set for an independent
+/// watchdog reset, and the other flags stay as they are.
 #[test]
-fn a_watchdog_reset_faults() {
-    let mut mcu = chip(stm8_asm!("loop: jra loop"));
-    let what = "a watchdog reset (RST_SR.IWDGF, WWDGF)";
-    assert_eq!(
-        mcu.reset(Reset::Watchdog),
-        Err(Fault::UnmodelledIn { peripheral: "RST".into(), what })
-    );
+fn a_watchdog_reset_sets_iwdgf() {
+    let mut mcu = after_illegal_opcode();
+    mcu.reset(Reset::Watchdog).unwrap();
+    assert_eq!(IWDGF, 1 << 1);
+    assert_eq!(rst_sr(&mut mcu), Ok((ILLOPF | IWDGF).into()));
 }
 
 #[test]

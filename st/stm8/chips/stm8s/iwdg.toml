@@ -1,7 +1,8 @@
-# The independent watchdog. DS6120 rev 15 table 8, not compared with RM0016.
+# The independent watchdog. RM0016 rev 14 table 29, as DS6120 rev 15, DS7147
+# rev 10, DS5855 rev 16 and DS5839 rev 13 have it.
 
 [register]
 # Write-only.
-KR = { offset = 0x00, reset = "0xXX" }
-PR = { offset = 0x01, reset = 0x00 }
-RLR = { offset = 0x02, reset = 0xFF }
+KR = { offset = 0x00, reset = "0xXX", checked = true }
+PR = { offset = 0x01, reset = 0x00, checked = true }
+RLR = { offset = 0x02, reset = 0xFF, checked = true }

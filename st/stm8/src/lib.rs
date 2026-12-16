@@ -33,6 +33,8 @@ pub mod exti;
 pub mod gate;
 pub mod gpio;
 pub mod itc;
+pub mod iwdg;
+pub mod lsi;
 pub mod reset;
 pub mod rst;
 mod shared;

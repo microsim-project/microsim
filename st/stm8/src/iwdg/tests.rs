@@ -1,0 +1,232 @@
+//! The IWDG of an STM8S103F3, at the 2 MHz of reset, set up through the
+//! debugger while the core loops, and watched at NRST.
+
+use microsim_asm::stm8_asm;
+use microsim_core::Fault;
+use microsim_core::chip::StartUp;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::net::Level;
+use microsim_core::sim::{Stop, Time};
+use microsim_loader::parse_ihex;
+
+use crate::chip::{Config, Standalone};
+use crate::lsi::Lsi;
+use crate::rst::IWDGF;
+use crate::stm8s103;
+
+const KR: u32 = 0x50E0;
+const PR: u32 = 0x50E1;
+const RLR: u32 = 0x50E2;
+const RST_SR: u32 = 0x50B3;
+const CLK_CKDIVR: u32 = 0x50C6;
+
+/// The most cycles a test program runs before it loops.
+const MAX_CYCLES: u64 = 10_000;
+
+/// Counts its runs in RAM at 0x0001, which the test clears first, so that a
+/// reset shows.
+const COUNTS: &str = stm8_asm!("ld a, 0x0001\n inc a\n ld 0x0001, a\n loop: jra loop");
+
+/// A chip from `config`, starting at once, whose program has run once and
+/// loops.
+fn chip_with(config: Config) -> Standalone {
+    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
+    mcu.write(0x0001, Size::Byte, 0).unwrap();
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(runs(&mcu), Some(1));
+    mcu
+}
+
+/// An STM8S103F3 with a typical LSI, as [`chip_with`].
+fn chip() -> Standalone {
+    chip_with(Config::new(stm8s103::device()))
+}
+
+fn runs(mcu: &Standalone) -> Option<u8> {
+    mcu.mem.peek(0x0001)
+}
+
+fn write(mcu: &mut Standalone, addr: u32, value: u32) {
+    mcu.write(addr, Size::Byte, value).unwrap();
+}
+
+/// Write `key` to IWDG_KR now. Gives the time of the write.
+fn key(mcu: &mut Standalone, key: u32) -> Time {
+    write(mcu, KR, key);
+    mcu.time_of_cycle(mcu.cycles())
+}
+
+/// Run until `time`.
+fn run_to(mcu: &mut Standalone, time: Time) {
+    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+}
+
+/// When NRST first fell after `from`: when the chip was reset.
+fn reset_at(mcu: &Standalone, from: Time) -> Option<Time> {
+    let history = mcu.nets().history(mcu.pin("NRST").unwrap());
+    history.iter().find(|&&(time, level)| time > from && level == Level::Low).map(|&(t, _)| t)
+}
+
+/// One period of an LSI of `hz`, to the picosecond.
+fn period(hz: u64) -> Time {
+    Time::from_ps(1_000_000_000_000 / hz)
+}
+
+/// RM0016 rev 14 section 14.2: the reset comes "D = T + 6 x TLSI" after the
+/// last refresh, where "T = 2 x TLSI x P x R", P the prescaler's division
+/// and R the reload value plus 1. Check that the chip was reset no sooner
+/// than that after `from`, and no later than one LSI period on, as the LSI
+/// runs apart from the write, and the LSI's start-up time on if it starts
+/// then.
+fn assert_reset_after(mcu: &Standalone, from: Time, hz: u64, p: u64, r: u64, starts: bool) {
+    let lsi = period(hz);
+    let d = Time::from_ps(lsi.as_ps() * (2 * p * r + 6));
+    let late = if starts { Lsi::MAX_START_UP } else { Time::ZERO } + lsi + Time::from_ns(500);
+    let reset = reset_at(mcu, from).expect("the chip was reset");
+    assert!(reset >= from + d, "reset {} after {}, before D = {d}", reset - from, from);
+    assert!(reset <= from + d + late, "reset {} after {}, D = {d}", reset - from, from);
+}
+
+/// RM0016 rev 14 section 14.2: 0xCC in IWDG_KR starts the watchdog, whose
+/// counter "starts counting down from the reset value of 0xFF", with the
+/// prescaler's reset value /4 (section 14.3.2). The LSI starts with it, and
+/// D is 16.05 ms. The reset sets IWDGF (section 8.4.1), and stops the
+/// watchdog: the chip starts again, and runs on.
+#[test]
+fn the_iwdg_resets_the_chip_unless_refreshed() {
+    let mut mcu = chip();
+    let started = key(&mut mcu, 0xCC);
+    run_to(&mut mcu, started + Time::from_ms(16));
+    assert_eq!((runs(&mcu), reset_at(&mcu, started)), (Some(1), None));
+    run_to(&mut mcu, started + Time::from_ms(17));
+    assert_reset_after(&mcu, started, 128_000, 4, 256, true);
+    assert_eq!(runs(&mcu), Some(2));
+    assert_eq!(mcu.read(RST_SR, Size::Byte), Ok(IWDGF.into()));
+    run_to(&mut mcu, started + Time::from_ms(50));
+    assert_eq!(runs(&mcu), Some(2), "the reset stopped the watchdog");
+}
+
+/// RM0016 rev 14 section 14.2: 0xAA reloads the counter with IWDG_RLR, and
+/// the reset follows D after it. IWDG_RLR = 0 gives table 28's shortest
+/// timeout, 62.5 µs, and D is 6 LSI periods more.
+#[test]
+fn a_refresh_reloads_the_counter() {
+    let mut mcu = chip();
+    let started = key(&mut mcu, 0xCC);
+    key(&mut mcu, 0x55);
+    write(&mut mcu, RLR, 0x00);
+    run_to(&mut mcu, started + Time::from_ms(5));
+    let refreshed = key(&mut mcu, 0xAA);
+    run_to(&mut mcu, refreshed + Time::from_us(200));
+    assert_reset_after(&mcu, refreshed, 128_000, 4, 1, false);
+}
+
+/// RM0016 rev 14 section 14.2: refreshing before the timeout prevents the
+/// reset.
+#[test]
+fn refreshing_in_time_keeps_the_chip_running() {
+    let mut mcu = chip();
+    let started = key(&mut mcu, 0xCC);
+    key(&mut mcu, 0x55);
+    write(&mut mcu, RLR, 0x00);
+    let mut refreshed = key(&mut mcu, 0xAA);
+    for _ in 0..20 {
+        run_to(&mut mcu, refreshed + Time::from_us(80));
+        refreshed = key(&mut mcu, 0xAA);
+    }
+    assert_eq!((runs(&mcu), reset_at(&mcu, started)), (Some(1), None));
+    run_to(&mut mcu, refreshed + Time::from_us(200));
+    assert_eq!(runs(&mcu), Some(2));
+}
+
+/// RM0016 rev 14 section 14.3.2: IWDG_PR divides the LSI by 4 to 256, and
+/// table 28 gives the timeouts with a reload value of 0: 62.5 µs to 4 ms.
+#[test]
+fn the_prescaler_divides_the_counter_clock() {
+    for pr in 0..=6 {
+        let mut mcu = chip();
+        key(&mut mcu, 0xCC);
+        key(&mut mcu, 0x55);
+        write(&mut mcu, PR, pr);
+        write(&mut mcu, RLR, 0x00);
+        let refreshed = key(&mut mcu, 0xAA);
+        run_to(&mut mcu, refreshed + Time::from_ms(5));
+        assert_reset_after(&mcu, refreshed, 128_000, 4 << pr, 1, false);
+    }
+}
+
+/// The timeout follows the LSI, whose frequency differs from chip to chip:
+/// T and D are in LSI periods. RM0016 rev 14 section 14.2.
+#[test]
+fn the_timeout_follows_the_lsi() {
+    let lsi = Lsi { hz: 110_000, ..Lsi::TYPICAL };
+    let mut mcu = chip_with(Config::new(stm8s103::device()).lsi(lsi));
+    key(&mut mcu, 0xCC);
+    key(&mut mcu, 0x55);
+    write(&mut mcu, RLR, 0x00);
+    let refreshed = key(&mut mcu, 0xAA);
+    run_to(&mut mcu, refreshed + Time::from_us(300));
+    assert_reset_after(&mcu, refreshed, 110_000, 4, 1, false);
+}
+
+/// RM0016 rev 14 section 14.1: the IWDG "is clocked by the 128 kHz LSI
+/// internal RC clock source, and thus stays active even if the main clock
+/// fails", so a change of fMASTER leaves its timeout as it was.
+#[test]
+fn a_change_of_the_master_clock_leaves_the_timeout() {
+    let mut mcu = chip();
+    key(&mut mcu, 0xCC);
+    key(&mut mcu, 0x55);
+    write(&mut mcu, PR, 6);
+    write(&mut mcu, RLR, 0x00);
+    let refreshed = key(&mut mcu, 0xAA);
+    run_to(&mut mcu, refreshed + Time::from_ms(1));
+    write(&mut mcu, CLK_CKDIVR, 0x00);
+    assert_eq!(mcu.chip.clock().hz(), 16_000_000);
+    run_to(&mut mcu, refreshed + Time::from_ms(5));
+    assert_eq!(mcu.chip.clock().hz(), 2_000_000, "the reset put HSIDIV back");
+    assert_reset_after(&mcu, refreshed, 128_000, 256, 1, false);
+}
+
+/// RM0016 rev 14 section 14.2: "The IWDG_PR and IWDG_RLR registers are
+/// write protected. To modify them, first write the KEY_ACCESS code (0x55)",
+/// and "The sequence can be aborted by writing 0xAA".
+#[test]
+fn iwdg_pr_and_iwdg_rlr_take_writes_only_after_0x55() {
+    let mut mcu = chip();
+    key(&mut mcu, 0xCC);
+    write(&mut mcu, PR, 3);
+    write(&mut mcu, RLR, 0x12);
+    let read = |mcu: &mut Standalone| (mcu.read(PR, Size::Byte), mcu.read(RLR, Size::Byte));
+    assert_eq!(read(&mut mcu), (Ok(0), Ok(0xFF)), "as after reset");
+    key(&mut mcu, 0x55);
+    write(&mut mcu, PR, 3);
+    write(&mut mcu, RLR, 0x12);
+    assert_eq!(read(&mut mcu), (Ok(3), Ok(0x12)));
+    key(&mut mcu, 0xAA);
+    write(&mut mcu, PR, 4);
+    write(&mut mcu, RLR, 0x34);
+    assert_eq!(read(&mut mcu), (Ok(3), Ok(0x12)));
+}
+
+/// RM0016 rev 14 section 14.3: IWDG_KR is write-only, IWDG_PR 0b111 and
+/// bits 7:3 are reserved, and the watchdog "can be configured" "once
+/// enabled".
+#[test]
+fn what_is_not_modelled_or_undefined_faults() {
+    let mut mcu = chip();
+    assert!(matches!(mcu.read(KR, Size::Byte), Err(Fault::Undefined { .. })));
+    key(&mut mcu, 0x55);
+    let before = "configuring the IWDG before starting it with 0xCC in IWDG_KR";
+    assert_eq!(mcu.write(RLR, Size::Byte, 0x12), Err(Fault::Unmodelled { what: before }));
+    key(&mut mcu, 0xCC);
+    for value in [0b111, 0b1000] {
+        let reserved = "a reserved IWDG_PR value or bit (section 14.3.2)";
+        assert_eq!(mcu.write(PR, Size::Byte, value), Err(Fault::Unmodelled { what: reserved }));
+    }
+    assert_eq!(
+        mcu.read(PR, Size::Half),
+        Err(Fault::Unmodelled { what: "an access to the IWDG wider than a byte" })
+    );
+}

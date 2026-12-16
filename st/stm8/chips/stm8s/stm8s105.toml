@@ -124,6 +124,7 @@ base = 0x50D1
 [peripheral.IWDG]
 kind = "iwdg"
 base = 0x50E0
+checked = true
 
 [peripheral.AWU]
 kind = "awu"

@@ -63,11 +63,12 @@ use crate::clk::Clk;
 use crate::description::{Description, MemoryKind, VECTORS};
 use crate::flag::{I0, I1};
 use crate::itc::Itc;
+use crate::lsi::Lsi;
 use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, reset, tim4, uart,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, tim4, uart,
 };
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
@@ -84,18 +85,26 @@ pub type Mcu = Machine<Processor>;
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What an STM8 chip is built from: the part, as its description gives
-/// it, and how long it stays in reset after power-on.
+/// it, how long it stays in reset after power-on, and its LSI.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Description,
     start_up: StartUp,
+    lsi: Lsi,
 }
 
 impl Config {
     /// The part `device`, staying in reset for the longest tTEMP after
-    /// power-on, as the datasheet gives no typical value.
+    /// power-on, as the datasheet gives no typical value, with a typical
+    /// LSI.
     pub fn new(device: &'static Description) -> Config {
-        Config { device, start_up: StartUp::Maximum }
+        Config { device, start_up: StartUp::Maximum, lsi: Lsi::TYPICAL }
+    }
+
+    /// The LSI's frequency and start-up time. See [`crate::lsi`].
+    pub fn lsi(mut self, lsi: Lsi) -> Config {
+        self.lsi = lsi;
+        self
     }
 
     /// How long the chip stays in reset after power-on. See
@@ -377,9 +386,10 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port, named like
     /// `PD5`.
     fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
-        let Config { device, start_up } = config;
+        let Config { device, start_up, lsi } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let delay = reset::delay(start_up).map_err(refuse)?;
+        lsi.check().map_err(refuse)?;
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -414,6 +424,7 @@ impl Core for Processor {
                 ("itc", _) => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
                 ("cfg", _) => *cfg.insert(peripherals.push(name, Cfg::new())),
                 ("rst", _) => peripherals.push(name, Rst::new(peripheral.base)),
+                ("iwdg", _) => peripherals.push(name, iwdg::new(peripheral.base)),
                 ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
                 ("gpio", _) => {
                     let line = line(name);
@@ -471,7 +482,7 @@ impl Core for Processor {
         };
 
         let chip = Chip::new(Io::new(peripherals, map), RESET_HZ)
-            .with_shared(SharedState::new(Shared::default()));
+            .with_shared(SharedState::new(Shared::new(lsi)));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
         let processor =
             Processor { cpu, waiting: None, itc, cfg, exti: exti_base, priorities: [0xFF; 8] };
