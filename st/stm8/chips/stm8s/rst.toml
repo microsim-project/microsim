@@ -1,7 +1,8 @@
-# The reset controller. DS6120 rev 15 table 8, not compared with RM0016.
+# The reset controller. RM0016 rev 14 table 13, as DS6120 rev 15, DS7147 rev
+# 10, DS5855 rev 16 and DS5839 rev 13 have it.
 
 signals = { NRST = "inout" }
 
 [register]
-# Depends on the previous reset's source.
-SR = { offset = 0x00, reset = "0xXX" }
+# "Depends on the previous reset source", the datasheets' register maps.
+SR = { offset = 0x00, reset = "0xXX", checked = true }

@@ -6,7 +6,7 @@ use std::fmt;
 use microsim_chipdesc::{Chip, Core, Interrupt, Register};
 
 use crate::gate::Gate;
-use crate::{cfg, clk, exti, gpio, itc, tim4, uart};
+use crate::{cfg, clk, exti, gpio, itc, rst, tim4, uart};
 
 /// Where the vector table starts, with reset's vector: the start of flash.
 /// PM0044 rev 3, section 4.1.
@@ -24,6 +24,9 @@ pub struct Description {
     pub peripherals: Vec<PeripheralDescription>,
     /// The pads of ports that the part's package bonds to pins.
     pub pads: Vec<PadDescription>,
+    /// The pad that carries NRST, such as `"NRST"`, if the package bonds
+    /// it to a pin.
+    pub nrst: Option<String>,
 }
 
 /// A pad of a port that the part's package bonds to a pin.
@@ -162,6 +165,7 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
         "clk" => Some(clk::REGISTERS),
         "exti" => Some(exti::REGISTERS),
         "itc" => Some(itc::REGISTERS),
+        "rst" => Some(rst::REGISTERS),
         "tim4" => tim4::Layout::of(variant).map(tim4::Layout::registers),
         "uart1" | "uart2" | "uart3" => uart::Kind::of(kind).map(uart::Kind::registers),
         _ => None,
@@ -242,13 +246,14 @@ impl Description {
             }
             peripherals.push(description);
         }
-        let pads = pads(chip, &part.package)?;
+        let (pads, nrst) = pads(chip, &part.package)?;
         let description = Description {
             name: part.name.clone(),
             sp_reset: core.sp_reset,
             memories,
             peripherals,
             pads,
+            nrst,
         };
         description.check_overlaps()?;
         Ok(description)
@@ -318,9 +323,10 @@ fn check(description: &PeripheralDescription, registers: &[ModelledRegister]) ->
     Ok(())
 }
 
-/// The pads of ports that `package` bonds to pins. Each has to be described
-/// and checked, as the models take what it carries from there.
-fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
+/// The pads of ports that `package` bonds to pins, and the pad that carries
+/// NRST if it bonds that. Each has to be described and checked, as the
+/// models take what it carries from there.
+fn pads(chip: &Chip, package: &str) -> Result<(Vec<PadDescription>, Option<String>), Error> {
     let Some(package) = chip.packages.iter().find(|candidate| candidate.name == package) else {
         return error(format!("{} has no package {package}", chip.name));
     };
@@ -328,6 +334,7 @@ fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
         return error(format!("package {} is not checked", package.name));
     }
     let mut pads = Vec::new();
+    let mut nrst = None;
     for (pin, names) in &package.pins {
         let [name] = &names[..] else {
             return error(format!("pin {pin} of {} has several pads", package.name));
@@ -341,11 +348,16 @@ fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
         if !pad.checked {
             return error(format!("pad {name} is not checked"));
         }
-        let Some(port) = &pad.port else { continue };
-        let functions = pad.functions.iter().map(|function| {
+        let mut functions = pad.functions.iter().map(|function| {
             let peripheral = function.peripheral.as_deref().unwrap_or("");
             format!("{peripheral}.{}", function.signal)
         });
+        let Some(port) = &pad.port else {
+            if functions.any(|function| function == "RST.NRST") {
+                nrst = Some(name.clone());
+            }
+            continue;
+        };
         pads.push(PadDescription {
             name: name.clone(),
             port: port.peripheral.clone(),
@@ -354,7 +366,7 @@ fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
             functions: functions.collect(),
         });
     }
-    Ok(pads)
+    Ok((pads, nrst))
 }
 
 /// The clock gate of `peripheral`, if it has one: a bit of CLK_PCKENR1 or

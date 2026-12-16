@@ -7,7 +7,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::parse_ihex;
-use microsim_stm8::power::MAXIMUM;
+use microsim_stm8::reset::MAXIMUM;
 use microsim_stm8::stm8s103::Standalone;
 use microsim_stm8::{Description, stm8s103, stm8s105, stm8s207};
 

@@ -109,6 +109,7 @@ checked = true
 [peripheral.RST]
 kind = "rst"
 base = 0x50B3
+checked = true
 
 [peripheral.CLK]
 kind = "clk"

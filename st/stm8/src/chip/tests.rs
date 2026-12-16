@@ -334,16 +334,16 @@ fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
 }
 
 /// DS6120 rev 15 table 6: the pads of the TSSOP20's pins, and none of the
-/// ports' other bits. NRST is no port's.
+/// ports' other bits, and NRST, which is no port's.
 #[test]
-fn the_chip_has_a_pin_for_each_bonded_pad_of_a_port() {
+fn the_chip_has_a_pin_for_each_bonded_pad_of_a_port_and_nrst() {
     let mcu = chip(stm8_asm!("jra ."));
     let pins: Vec<_> = mcu.pins().map(|(name, _)| name).collect();
     assert_eq!(
         pins,
         [
-            "PA1", "PA2", "PA3", "PB4", "PB5", "PC3", "PC4", "PC5", "PC6", "PC7", "PD1", "PD2",
-            "PD3", "PD4", "PD5", "PD6"
+            "NRST", "PA1", "PA2", "PA3", "PB4", "PB5", "PC3", "PC4", "PC5", "PC6", "PC7", "PD1",
+            "PD2", "PD3", "PD4", "PD5", "PD6"
         ]
     );
 }
@@ -784,13 +784,6 @@ fn wfi_sleeps_until_an_interrupt() {
 #[test]
 fn halt_faults() {
     assert_eq!(fault(stm8_asm!("halt")), Fault::Unsupported { pc: 0x8000, what: "HALT" });
-}
-
-/// RM0016 rev 14 section 8.3.5: an illegal opcode resets the chip, which
-/// is not modelled. 0x75 is no opcode of PM0044 rev 3.
-#[test]
-fn an_illegal_opcode_faults() {
-    assert_eq!(fault(stm8_asm!(".db 0x75")), Fault::InvalidOpcode { pc: 0x8000, opcode: 0x75 });
 }
 
 // ---- clock and power-on ----

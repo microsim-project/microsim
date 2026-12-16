@@ -27,8 +27,9 @@
 //! # Pins
 //!
 //! Each pad of a port that the package bonds to a pin has a net, named like
-//! `PD5`, which the port drives: see [`crate::gpio`]. Pins of no port, such
-//! as NRST, have none. A peripheral's output that the model drives, such as
+//! `PD5`, which the port drives: see [`crate::gpio`]. NRST has a net of its
+//! own, named `NRST`, which the reset logic drives: see [`crate::reset`].
+//! Other pins of no port have none. A peripheral's output that the model drives, such as
 //! UART1's TX, has a net of its own, named like `UART1.TX`, which the port
 //! of its pin passes on. A peripheral's input reads its pin.
 //!
@@ -37,11 +38,12 @@
 //! The chip starts at 2 MHz: the HSI RC oscillator of 16 MHz, divided by 8.
 //! RM0016 rev 14, section 9.1.2, and DS6120 rev 15 and DS7147 rev 10, table
 //! 34. The clock controller changes the divider, see [`crate::clk`]. The
-//! chip stays in reset for tTEMP after power-on, see [`crate::power`].
+//! chip stays in reset for tTEMP after power-on, and while NRST is low, see
+//! [`crate::reset`].
 //!
-//! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5. The
-//! reset logic is not modelled, so it faults with
-//! [`Fault::InvalidOpcode`]. Halt mode, which stops the clocks, faults too.
+//! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5: the core
+//! asks the chip for a reset, which RST takes, see [`crate::rst`]. Without
+//! RST, the request faults. Halt mode, which stops the clocks, faults.
 
 use std::collections::BTreeMap;
 
@@ -61,10 +63,11 @@ use crate::clk::Clk;
 use crate::description::{Description, MemoryKind, VECTORS};
 use crate::flag::{I0, I1};
 use crate::itc::Itc;
+use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, power, tim4, uart,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, reset, tim4, uart,
 };
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
@@ -96,7 +99,7 @@ impl Config {
     }
 
     /// How long the chip stays in reset after power-on. See
-    /// [`crate::power`].
+    /// [`crate::reset`].
     pub fn start_up(mut self, start_up: StartUp) -> Config {
         self.start_up = start_up;
         self
@@ -322,7 +325,9 @@ impl Processor {
                 CoreStep::Waiting(self.cpu.now(), Request::Acknowledge(irq))
             }
             Step::Asleep => CoreStep::Idle(1),
-            Step::Illegal { pc, opcode } => return Err(Fault::InvalidOpcode { pc, opcode }),
+            Step::Illegal { .. } => {
+                CoreStep::Waiting(self.cpu.now(), Request::Reset("an illegal opcode reset (RST)"))
+            }
             Step::Waiting { cycle, access: Access::Read(addr) } if mem.is_ram(addr) => {
                 self.waiting = Some(Waiting::Unwritten(addr));
                 CoreStep::Waiting(cycle, Request::Report(FindingKind::UnwrittenMemory, BY))
@@ -374,7 +379,7 @@ impl Core for Processor {
     fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
         let Config { device, start_up } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
-        let delay = power::delay(start_up).map_err(refuse)?;
+        let delay = reset::delay(start_up).map_err(refuse)?;
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -408,6 +413,7 @@ impl Core for Processor {
             let id = match (&peripheral.kind[..], uart::Kind::of(&peripheral.kind)) {
                 ("itc", _) => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
                 ("cfg", _) => *cfg.insert(peripherals.push(name, Cfg::new())),
+                ("rst", _) => peripherals.push(name, Rst::new(peripheral.base)),
                 ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
                 ("gpio", _) => {
                     let line = line(name);
@@ -453,7 +459,13 @@ impl Core for Processor {
             };
             map.claim(peripheral.base, peripheral.last(), id);
         }
-        peripherals.push("POWER", power::new(delay));
+        // Every package of the STM8S has NRST.
+        let Some(pad) = &device.nrst else {
+            return Err(refuse("it has no NRST pin".to_owned()));
+        };
+        let nrst = sim.add_net(pad);
+        pins.insert(pad.clone(), nrst);
+        peripherals.push("RESET", reset::new(sim, nrst, delay));
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
         };

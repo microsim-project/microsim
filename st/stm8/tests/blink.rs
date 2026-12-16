@@ -4,7 +4,7 @@
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
-use microsim_stm8::power::MAXIMUM;
+use microsim_stm8::reset::MAXIMUM;
 use microsim_stm8::stm8s103::{Standalone, device};
 
 /// The times PB5 changed after power-on, and the levels, during the first

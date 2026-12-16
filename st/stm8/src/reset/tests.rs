@@ -1,0 +1,186 @@
+//! The reset logic at the NRST pin of an STM8S103F3, at the 2 MHz of reset,
+//! with programs from 0x8000, where reset goes, without a vector table.
+
+use microsim_asm::stm8_asm;
+use microsim_core::chip::StartUp;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::{Stop, Time};
+use microsim_core::{Fault, FindingKind};
+use microsim_loader::parse_ihex;
+
+use super::{MAXIMUM, PULSE};
+use crate::chip::{Config, Standalone};
+use crate::stm8s103;
+
+/// The most cycles a test program runs before it loops.
+const MAX_CYCLES: u64 = 10_000;
+
+/// PD_DDR, which resets to 0x00. RM0016 rev 14 table 21.
+const PD_DDR: u32 = 0x5011;
+
+/// Counts its runs in RAM at 0x0001, which the test clears first, and sets
+/// PD_DDR, so that a reset shows in both.
+const COUNTS: &str =
+    stm8_asm!("ld a, 0x0001\n inc a\n ld 0x0001, a\n mov 0x5011, #0x20\n loop: jra loop");
+
+/// Counts its runs as [`COUNTS`] does, and runs the illegal opcode 0x75 the
+/// first time.
+const ILLEGAL_ONCE: &str = stm8_asm!(
+    "ld a, 0x0001\n inc a\n ld 0x0001, a\n cp a, #1\n jrne loop\n .db 0x75\n loop: jra loop"
+);
+
+/// An STM8S103F3 with `hex` loaded, starting at once, with its count of
+/// runs cleared.
+fn chip(hex: &str) -> Standalone {
+    chip_with(Config::new(stm8s103::device()).start_up(StartUp::Skip), hex)
+}
+
+/// A chip from `config` with `hex` loaded, with its count of runs cleared.
+fn chip_with(config: Config, hex: &str) -> Standalone {
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.write(0x0001, Size::Byte, 0).unwrap();
+    mcu
+}
+
+fn count(mcu: &Standalone) -> Option<u8> {
+    mcu.mem.peek(0x0001)
+}
+
+fn level(mcu: &Standalone) -> Level {
+    mcu.nets().level(mcu.pin("NRST").unwrap())
+}
+
+/// The changes of NRST, from `from` on.
+fn nrst_changes(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
+    let history = mcu.nets().history(mcu.pin("NRST").unwrap());
+    history.iter().copied().filter(|&(time, _)| time >= from).collect()
+}
+
+/// A driver on NRST, as a reset button would be.
+fn button(mcu: &mut Standalone) -> DriverId {
+    let nrst = mcu.pin("NRST").unwrap();
+    mcu.nets_mut().add_driver(nrst)
+}
+
+/// Pull NRST low from `from` for `width`.
+fn press(mcu: &mut Standalone, driver: DriverId, from: Time, width: Time) {
+    mcu.schedule_drive(driver, Drive::Low, from);
+    mcu.schedule_drive(driver, Drive::HighZ, from + width);
+}
+
+/// RM0016 rev 14 section 8.2: NRST has an "integrated RPU weak pull-up
+/// resistor", which keeps it high when nothing pulls it low.
+#[test]
+fn nrst_is_pulled_up() {
+    let mut mcu = chip(COUNTS);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu), Level::High);
+}
+
+/// RM0016 rev 14 chapter 8: every reset source acts on NRST, "and it is
+/// always kept low during the delay phase", which DS6120 rev 15 table 20
+/// gives as tTEMP after power-on.
+#[test]
+fn the_chip_holds_nrst_low_for_t_temp_after_power_on() {
+    let mut mcu = chip_with(Config::new(stm8s103::device()), COUNTS);
+    assert_eq!(mcu.run_to(MAXIMUM - Time::from_ns(500)), Ok(Stop::Deadline));
+    assert_eq!((level(&mcu), count(&mcu)), (Level::Low, Some(0)));
+    assert_eq!(mcu.run_to(MAXIMUM + Time::from_us(50)), Ok(Stop::Deadline));
+    assert_eq!(nrst_changes(&mcu, Time::from_ns(1)), [(MAXIMUM, Level::High)]);
+    assert_eq!(count(&mcu), Some(1));
+}
+
+/// RM0016 rev 14 section 8.2: "The low pulse of duration tINFP(NRST) on the
+/// NRST pin generates an external reset." The chip stays in reset while
+/// NRST is low, and starts again from its reset vector when it rises.
+/// Registers go back to their reset values, and RAM keeps what it holds.
+#[test]
+fn a_low_pulse_on_nrst_resets_the_chip_until_it_rises() {
+    let mut mcu = chip(COUNTS);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!((count(&mcu), mcu.read(PD_DDR, Size::Byte)), (Some(1), Ok(0x20)));
+    let driver = button(&mut mcu);
+    let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
+    press(&mut mcu, driver, pressed, Time::from_us(10));
+    assert_eq!(mcu.run_to(pressed + Time::from_us(9)), Ok(Stop::Deadline));
+    let ddr = mcu.read(PD_DDR, Size::Byte);
+    assert_eq!((level(&mcu), count(&mcu), ddr), (Level::Low, Some(1), Ok(0x00)));
+    // The first instruction, which takes a cycle to fetch and run, starts
+    // at the edge where NRST rises.
+    assert_eq!(mcu.run_to(pressed + Time::from_us(10)), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.cpu.registers().pc, 0x8000);
+    assert_eq!(mcu.run_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
+    let ddr = mcu.read(PD_DDR, Size::Byte);
+    assert_eq!((count(&mcu), ddr), (Some(2), Ok(0x20)));
+}
+
+/// DS6120 rev 15 table 42: pulses of 500 ns, tINFP(NRST), or longer are
+/// not filtered, and those of up to 75 ns, tIFP(NRST), are. The model resets
+/// the chip for a pulse between, and it is a finding.
+#[test]
+fn a_pulse_shorter_than_t_infp_is_a_finding() {
+    let mut mcu = chip(COUNTS);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let driver = button(&mut mcu);
+    let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
+    press(&mut mcu, driver, pressed, Time::from_ns(499));
+    let Err(Fault::Finding { kind, by, .. }) = mcu.run_to(pressed + Time::from_us(30)) else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::PulseDuration, "the NRST pin"));
+
+    let mut mcu = chip(COUNTS);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let driver = button(&mut mcu);
+    let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
+    press(&mut mcu, driver, pressed, Time::from_ns(500));
+    assert_eq!(mcu.run_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
+    assert_eq!(count(&mcu), Some(2));
+}
+
+/// RM0016 rev 14 section 8.2: "An internal temporization maintains a pulse
+/// of duration tOP(NRST) whatever the internal reset source", which DS6120
+/// rev 15 table 42 gives as 20 µs at least, and section 8.3.5: an illegal
+/// opcode resets the chip. The chip stays in reset for the pulse.
+#[test]
+fn an_illegal_opcode_pulls_nrst_low_for_t_op() {
+    let mut mcu = chip(ILLEGAL_ONCE);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(count(&mcu), Some(2));
+    let changes = nrst_changes(&mcu, Time::from_ns(1));
+    let [(fell, Level::Low), (rose, Level::High)] = changes[..] else {
+        panic!("NRST changed as {changes:?}");
+    };
+    assert_eq!(rose - fell, PULSE);
+    assert_eq!(PULSE, Time::from_us(20));
+}
+
+/// RM0016 rev 14 section 8.2: the reset detection is on the pin, so a board
+/// that holds NRST low past tTEMP keeps the chip in reset until it lets go.
+#[test]
+fn a_board_holding_nrst_low_holds_the_chip_past_t_temp() {
+    let mut mcu = chip_with(Config::new(stm8s103::device()), COUNTS);
+    let driver = button(&mut mcu);
+    press(&mut mcu, driver, Time::ZERO, Time::from_ms(3));
+    assert_eq!(mcu.run_to(Time::from_ms(3) - Time::from_ns(500)), Ok(Stop::Deadline));
+    assert_eq!(count(&mcu), Some(0));
+    assert_eq!(mcu.run_to(Time::from_ms(3) + Time::from_us(50)), Ok(Stop::Deadline));
+    assert_eq!(count(&mcu), Some(1));
+}
+
+/// A level of NRST that nobody knows is a finding, as the chip may or may
+/// not be in reset.
+#[test]
+fn an_unknown_level_on_nrst_is_a_finding() {
+    let mut mcu = chip(COUNTS);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let driver = button(&mut mcu);
+    let at = mcu.time_of_cycle(mcu.cycles() + 10);
+    mcu.schedule_drive(driver, Drive::Unknown, at);
+    let Err(Fault::Finding { kind, by, .. }) = mcu.run_to(at + Time::from_us(10)) else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::UnknownInput, "the NRST pin"));
+}
