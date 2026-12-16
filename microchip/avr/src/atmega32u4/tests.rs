@@ -100,11 +100,13 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             // Table 9-1: TIMER4 COMPA to OVF are vectors 39 to 42, counted
             // from 1.
             // Tables 10-3, 10-6 and 10-12 have OC4A on PC7, OC4B on PB6 and
-            // OC4D on PD7.
+            // OC4D on PD7, and /OC4A on PC6, /OC4B on PB5 and /OC4D on PD6,
+            // as section 15.12.5 has.
             Model::Timer10 { vectors, outputs, .. } => {
                 assert_eq!(*vectors, timer10::Vectors::as_on_the_atmega32u4());
                 assert_eq!(*vectors, timer10::Vectors { compa: 38, compb: 39, compd: 40, ovf: 41 });
-                assert_eq!(*outputs, [pin('C', 7), pin('B', 6), pin('D', 7)].map(Some));
+                let pins = [('C', 6), ('C', 7), ('B', 5), ('B', 6), ('D', 6), ('D', 7)];
+                assert_eq!(*outputs, pins.map(|(port, bit)| Some(pin(port, bit))));
             }
             // Section 5.3.2: EEAR11 to 0 can be written, of which 1 KB
             // takes ten.
@@ -565,6 +567,59 @@ fn timer_counter4_makes_pwm_on_pc7_and_pd7_as_arduino_sets_it_up() {
         let fall = falls.iter().find(|&&fall| fall > rise).unwrap();
         assert_eq!(fall - rise, 2 * ocr * 64, "{pin}");
     }
+}
+
+/// Timer/Counter4 in fast PWM with COM4A = 1, which drives OC4A on PC7
+/// and the complementary /OC4A on PC6 (table 15-2), with a dead time of
+/// four cycles in DT4 before each rising edge (section 15.5).
+///
+/// OCW4A is high from BOTTOM to the count after the match with OCR4A, 51
+/// of the period of 100 counts in OCR4C, so OC4A is high for 47 cycles
+/// and /OC4A for 45, each four cycles after the other falls.
+#[test]
+fn timer_counter4_drives_complementary_outputs_with_dead_time_on_pc6_and_pc7() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            ldi r16, (1 << 7) | (1 << 6)
+            out DDRC, r16
+            ldi r16, 99
+            sts OCR4C, r16
+            ldi r16, 50
+            sts OCR4A, r16
+            ldi r16, 0x44
+            sts DT4, r16
+            ldi r16, (1 << COM4A0) | (1 << PWM4A)
+            sts TCCR4A, r16
+            ldi r16, 1 << CS40
+            sts TCCR4B, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Deadline));
+    let edges = |pin: &str| -> Vec<(u64, Level)> {
+        let history = mcu.nets().history(mcu.pin(pin).unwrap());
+        history
+            .iter()
+            .map(|&(time, level)| (mcu.chip.clock().edge_at_or_after(time), level))
+            .collect()
+    };
+    let at = |edges: &[(u64, Level)], level| -> Vec<u64> {
+        edges.iter().filter(|(_, l)| *l == level).map(|&(at, _)| at).collect()
+    };
+    let (pc7, pc6) = (edges("PC7"), edges("PC6"));
+    let (rises7, falls7) = (at(&pc7, Level::High), at(&pc7, Level::Low));
+    let (rises6, falls6) = (at(&pc6, Level::High), at(&pc6, Level::Low));
+    let rise7 = rises7[rises7.len() - 2];
+    let fall7 = *falls7.iter().find(|&&fall| fall > rise7).unwrap();
+    let rise6 = *rises6.iter().find(|&&rise| rise > fall7).unwrap();
+    let fall6 = *falls6.iter().find(|&&fall| fall > rise6).unwrap();
+    let next7 = *rises7.iter().find(|&&rise| rise > fall6).unwrap();
+    assert_eq!(next7 - rise7, 100, "PC7: {pc7:?}");
+    assert_eq!(fall7 - rise7, 47, "PC7: {pc7:?}");
+    assert_eq!((rise6 - fall7, fall6 - rise6, next7 - fall6), (4, 45, 4), "PC6: {pc6:?}");
 }
 
 /// Puts 1 in r20 from the application at address 0, and 2 from the boot

@@ -811,21 +811,25 @@ impl Core for Cpu {
         let mut output_nets: BTreeMap<(char, u8), NetId> = BTreeMap::new();
         for planned in &device.models {
             let outputs = match &planned.model {
-                Model::Timer16 { outputs, .. } | Model::Timer10 { outputs, .. } => outputs,
+                Model::Timer16 { outputs, .. } => &outputs[..],
+                Model::Timer10 { outputs, .. } => &outputs[..],
                 _ => continue,
             };
-            let drivers: [_; 3] = std::array::from_fn(|x| {
-                let pin = outputs[x]?;
-                let net = *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
-                    let net = nets.add(format!("P{}{}_OC", pin.port, pin.bit));
-                    let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-                    port.take_over(pin.bit, Takeover::PortValue(net));
-                    net
-                });
-                let driver = nets.add_driver(net);
-                nets.push_pull(driver, "a timer's compare output");
-                Some(driver)
-            });
+            let drivers: Vec<_> = outputs
+                .iter()
+                .map(|&pin| {
+                    let pin = pin?;
+                    let net = *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
+                        let net = nets.add(format!("P{}{}_OC", pin.port, pin.bit));
+                        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+                        port.take_over(pin.bit, Takeover::PortValue(net));
+                        net
+                    });
+                    let driver = nets.add_driver(net);
+                    nets.push_pull(driver, "a timer's compare output");
+                    Some(driver)
+                })
+                .collect();
             timer_outputs.insert(&planned.name[..], drivers);
         }
 
@@ -865,12 +869,14 @@ impl Core for Cpu {
                 }
                 Model::Timer16 { layout, vectors, channels, icp, .. } => {
                     let icp = pin_nets[&icp.port][usize::from(icp.bit)];
-                    let outputs = timer_outputs[name];
+                    let outputs =
+                        <[_; 3]>::try_from(&timer_outputs[name][..]).expect("three outputs");
                     let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, outputs);
                     peripherals.push(name, timer)
                 }
                 Model::Timer10 { layout, vectors, .. } => {
-                    let outputs = timer_outputs[name];
+                    let outputs =
+                        <[_; 6]>::try_from(&timer_outputs[name][..]).expect("six outputs");
                     peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
                 }
                 Model::Usart { layout, vectors, .. } => {

@@ -6,21 +6,29 @@
 //! a register is accessed, and can say at which cycle it will next raise
 //! an interrupt flag. Its `async` function waits for that cycle.
 //!
-//! Modelled: normal mode, fast PWM and phase and frequency correct PWM,
-//! counting to TOP in OCR4C through the timer's own prescaler from the
-//! system clock CK or from the PLL's PCK. The 10-bit registers through
+//! Modelled: normal mode, fast PWM, phase and frequency correct PWM and
+//! PWM6, counting to TOP in OCR4C through the timer's own prescaler from
+//! the system clock CK or from the PLL's PCK. The 10-bit registers through
 //! TC4H, buffered in the PWM modes, the compare matches of units A, B and
-//! D, their outputs OC4A, OC4B and OC4D with their forced compares, and the
-//! overflow and compare interrupt flags.
+//! D, their outputs OC4A, OC4B and OC4D with their forced compares, the
+//! complementary outputs /OC4A, /OC4B and /OC4D with the dead time
+//! generators, and the overflow and compare interrupt flags.
 //!
-//! Not modelled, and a fault when selected: PWM6 mode (WGM41), the
-//! complementary outputs and their dead time (COM4x = 1 in a PWM mode), the
-//! fault protection unit (TCCR4D), and the register update lock and
-//! enhanced mode (TCCR4E).
+//! Not modelled, and a fault when selected: the fault protection unit
+//! (TCCR4D), and the register update lock and enhanced mode (TCCR4E).
 //!
 //! An output reaches its pin through a net of the chip's own, which the
-//! timer drives with OC4x while COM4x is not 0 and leaves alone otherwise.
+//! timer drives while it connects the output and leaves alone otherwise.
 //! The port follows it as `gpio::Takeover::PortValue` says.
+//!
+//! Each unit's dead time generator (section 15.5) delays the rising edge of
+//! OC4x by DT4H and that of /OC4x by DT4L, counted on the timer's clock CK
+//! or PCK divided by DTPS4, from the edge of OC4x a count after OCW4x. An
+//! edge of OCW4x within the dead time starts it again, so a pulse shorter
+//! than it is lost. Section 15.5 and figure 15-6 have the dead time
+//! prescaler divide "the Timer/Counter4 clock (PCK or CK)", and figure 15-9
+//! has the generators clocked by clkT4, after the timer's prescaler. The
+//! model follows the text.
 //!
 //! The PLL's PLLTM selects the clock (section 15.3), which the system model
 //! has. It shares the choice as a [`TimerClock`], and the timer takes it up
@@ -87,6 +95,7 @@ const TCCR4A_PWM_B: u8 = 1 << 0;
 // Bits of TCCR4B, section 15.12.2.
 const TCCR4B_PWM4X: u8 = 1 << 7;
 const TCCR4B_PSR: u8 = 1 << 6;
+const TCCR4B_DTPS: u8 = 0b11 << 4;
 const TCCR4B_CS: u8 = 0b1111;
 
 // Bits of TCCR4C, section 15.12.3: the shadows of COM4A and COM4B, then
@@ -100,7 +109,8 @@ const TCCR4C_PWM: u8 = 1;
 // flag FPF4, and WGM41:40.
 const TCCR4D_FAULT_PROTECTION: u8 = 0b1111_1000;
 const TCCR4D_FPF: u8 = 1 << 2;
-const TCCR4D_WGM: u8 = 0b11;
+const TCCR4D_WGM41: u8 = 1 << 1;
+const TCCR4D_WGM40: u8 = 1;
 
 // Bits of TCCR4E, section 15.12.5: TLOCK4 and ENHC4. The other bits are
 // OC4OE5:0.
@@ -167,9 +177,14 @@ const FLAGGED: [(usize, u8); 3] = [(A, OCFA), (B, OCFB), (D, OCFD)];
 
 // What a count does besides raising flags, in the bits above them.
 /// The counter, past TOP, wrapped from MAX to 0.
-const WRAPPED: u16 = 1 << 8;
+const WRAPPED: u32 = 1 << 8;
+/// The shift of the bits that say which units' OC4x the count raised, one
+/// per unit.
+const ROSE: u32 = 9;
+/// The shift of the bits that say which units' OC4x the count lowered.
+const FELL: u32 = 13;
 /// The count changed an output, OC4x.
-const OUTPUT: u16 = 1 << 9;
+const OUTPUT: u32 = 0xFF << ROSE;
 
 /// How the counter counts, which PWM4x and WGM41:40 select (table 15-18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,10 +193,11 @@ enum Mode {
     /// buffered (section 15.8.1).
     Normal,
     /// From BOTTOM to TOP, taking the buffers and setting TOV4 at TOP
-    /// (section 15.8.2).
+    /// (section 15.8.2), as in single-slope PWM6 mode (section 15.8.4).
     FastPwm,
     /// Up from BOTTOM to TOP and down again, taking the buffers and setting
-    /// TOV4 at BOTTOM (section 15.8.3).
+    /// TOV4 at BOTTOM (section 15.8.3), as in dual-slope PWM6 mode (section
+    /// 15.8.4).
     PhaseAndFrequencyCorrect,
 }
 
@@ -234,21 +250,20 @@ impl Counter {
     /// counter is reset to BOTTOM", or in phase and frequency correct mode
     /// "at the same clock cycle when zero is clocked to the counter". Figures
     /// 15-13 and 15-14 have the buffers taken with it.
-    fn tick(&mut self) -> u16 {
+    fn tick(&mut self) -> u32 {
         let value = self.tcnt;
         let compare = !std::mem::take(&mut self.block_compare);
         let mut events = 0;
         // Section 15.6: "the Output Compare (OC4x) is delayed from the
         // Waveform Output (OCW4x) by one timer clock cycle".
-        if self.oc != self.ocw {
-            self.oc = self.ocw;
-            events |= OUTPUT;
-        }
+        let (rose, fell) = (self.ocw & !self.oc, self.oc & !self.ocw);
+        events |= u32::from(rose) << ROSE | u32::from(fell) << FELL;
+        self.oc = self.ocw;
         let mut matched = 0u8;
         if compare {
             for (x, flag) in FLAGGED {
                 if value == self.ocr[x] {
-                    events |= u16::from(flag);
+                    events |= u32::from(flag);
                     matched |= 1 << x;
                 }
             }
@@ -275,7 +290,7 @@ impl Counter {
             self.tcnt = value + 1;
         }
         if bottom {
-            events |= u16::from(TOV);
+            events |= u32::from(TOV);
             if self.mode != Mode::Normal {
                 for x in 0..4 {
                     if self.buffered(x) {
@@ -353,7 +368,7 @@ impl Counter {
     /// (starting at 1) whenever it does more than count. Stops early when
     /// `act` returns false. Runs of counts where nothing happens are
     /// skipped in one step.
-    fn advance(&mut self, ticks: u64, mut act: impl FnMut(u16, u64) -> bool) {
+    fn advance(&mut self, ticks: u64, mut act: impl FnMut(u32, u64) -> bool) {
         let mut done = 0;
         while done < ticks {
             let quiet = self.quiet();
@@ -401,23 +416,35 @@ pub struct Timer10 {
     /// What the counter did that the datasheet does not cover, for the next
     /// catch-up to fault with.
     undefined: Option<Fault>,
-    /// The driver of the net to the pin of OC4A, OC4B and OC4D, for those
-    /// that have a pin.
-    outputs: [Option<DriverId>; 3],
+    /// PWM6 mode is selected: OCW4A makes the waveform of every output
+    /// (section 15.8.4).
+    pwm6: bool,
+    /// For each compare unit, the edge of the timer's clock at which its
+    /// dead time generator's dead time ends, from the last edge of OC4x.
+    settles_at: [Option<u64>; 4],
+    /// The driver of the net to the pin of each output, in the order of
+    /// [`PINS`], for those that have a pin.
+    outputs: [Option<DriverId>; 6],
     /// What each output's driver was last asked to do.
-    driven: [Drive; 3],
+    driven: [Drive; 6],
     layout: Layout,
     vectors: Vectors,
 }
 
-/// The compare units with an output, in the order of [`Timer10::outputs`].
+/// The compare units with an output.
 const OUTPUTS: [usize; 3] = [A, B, D];
+
+/// The outputs, as the bits OC4OE0 to OC4OE5 of TCCR4E name them (section
+/// 15.12.5): /OC4A, OC4A, /OC4B, OC4B, /OC4D and OC4D, each by its compare
+/// unit and whether it is the complementary output.
+pub const PINS: [(usize, bool); 6] =
+    [(A, true), (A, false), (B, true), (B, false), (D, true), (D, false)];
 
 impl Timer10 {
     /// The timer as after reset, with its registers and vectors where a
-    /// device has them, and its outputs OC4A, OC4B and OC4D driven by
+    /// device has them, and its outputs, in the order of [`PINS`], driven by
     /// `outputs`.
-    pub fn placed(layout: Layout, vectors: Vectors, outputs: [Option<DriverId>; 3]) -> Self {
+    pub fn placed(layout: Layout, vectors: Vectors, outputs: [Option<DriverId>; 6]) -> Self {
         let ocr = [0, 0, OCR4C_RESET, 0];
         let counter = Counter {
             tcnt: 0,
@@ -432,8 +459,10 @@ impl Timer10 {
             oc: 0,
         };
         Timer10 {
+            pwm6: false,
+            settles_at: [None; 4],
             outputs,
-            driven: [Drive::HighZ; 3],
+            driven: [Drive::HighZ; 6],
             counter,
             tccra: 0,
             tccrb: 0,
@@ -493,12 +522,25 @@ impl Timer10 {
             let from = self.prescaled_from;
             let first = (self.edges_by(self.synced, clock) - from) / division;
             let ticks = (self.edges_by(cycle, clock) - from) / division - first;
+            let (dt, dead_time_division) = (self.dt, self.dead_time_division());
             let (tifr, raised_at) = (&mut self.tifr, &mut self.raised_at);
-            let undefined = &mut self.undefined;
+            let (undefined, settles_at) = (&mut self.undefined, &mut self.settles_at);
             let timer_clock = self.clock;
             self.counter.advance(ticks, |events, n| {
                 let raised = events as u8;
                 let edge = from + (first + n) * division;
+                // Section 15.5: the dead time counter "is loaded with a
+                // 4-bit DT4H or DT4L value from DT4 I/O register, depending
+                // on the edge of the Waveform Output (OCW4x)".
+                for (x, settles_at) in settles_at.iter_mut().enumerate() {
+                    let dead_time =
+                        match (events >> (ROSE + x as u32) & 1, events >> (FELL + x as u32) & 1) {
+                            (1, _) => dt >> 4,
+                            (_, 1) => dt & 0xF,
+                            _ => continue,
+                        };
+                    *settles_at = Some(edge + u64::from(dead_time) * dead_time_division);
+                }
                 for (bit, raised_at) in raised_at.iter_mut().enumerate() {
                     if raised & !*tifr & (1 << bit) != 0 {
                         *raised_at = Self::cycle_of(timer_clock, edge, clock);
@@ -540,6 +582,7 @@ impl Timer10 {
             }
             self.clock = timer_clock;
             self.prescaled_from = self.edges_by(cycle, cx.clock);
+            self.settles_at = [None; 4];
         }
         if self.division().is_some() {
             self.check_clock(cycle, cx.clock);
@@ -548,24 +591,72 @@ impl Timer10 {
         self.undefined.take().map_or(Ok(()), Err)
     }
 
-    /// Whether COM4x connects unit `x`'s output OC4x to its pin: where it is
-    /// not 0 (tables 15-5 to 15-7).
-    fn connects(&self, x: usize) -> bool {
-        self.counter.com[x] != 0
+    /// Edges of the timer's clock per count of the dead time generators.
+    /// Table 15-13: DTPS41:40 divide the clock by 1, 2, 4 or 8.
+    fn dead_time_division(&self) -> u64 {
+        1 << ((self.tccrb & TCCR4B_DTPS) >> 4)
     }
 
-    /// Drive each output pin with OC4x while COM4x connects it, and leave it
-    /// to the port otherwise (section 15.6). PWM4X inverts the output of a
-    /// unit in a PWM mode (section 15.12.2). The change is at `cx.cycle`.
+    /// Whether unit `x`'s dead time generator inserts dead times: in a PWM
+    /// mode with COM4x = 1, which connects the complementary outputs
+    /// (section 15.5).
+    fn inserts_dead_time(&self, x: usize) -> bool {
+        self.counter.pwm[x] && self.counter.com[x] == 1
+    }
+
+    /// The outputs of unit `x`'s dead time generator, OC4x and /OC4x, at
+    /// edge `edge` of the timer's clock.
+    ///
+    /// Section 15.5: each follows OC4x, with its rising edge delayed by the
+    /// dead time where the generator inserts one (figure 15-8). PWM4X
+    /// inverts both, which "will also cause both outputs to be high during
+    /// the dead time" (section 15.12.2), for a unit in a PWM mode.
+    fn generator(&self, x: usize, edge: u64) -> (bool, bool) {
+        let high = self.counter.oc & 1 << x != 0;
+        let settled = !self.inserts_dead_time(x) || self.settles_at[x].is_none_or(|at| edge >= at);
+        let inverted = self.tccrb & TCCR4B_PWM4X != 0 && self.counter.pwm[x];
+        ((high && settled) != inverted, (!high && settled) != inverted)
+    }
+
+    /// What drives output `i` of [`PINS`] where the timer connects it: the
+    /// dead time generator of a compare unit, and whether its
+    /// complementary output.
+    ///
+    /// Tables 15-2, 15-3 and 15-5: OC4x is connected while COM4x is not 0,
+    /// and /OC4x with COM4x = 1 in a PWM mode. Table 15-4: in PWM6 mode
+    /// generator A drives every output whose OC4OEn is set while COM4x is
+    /// not 0, its /OC4A the complementary output where COM4x = 1 and its
+    /// OC4A otherwise. Its rows of unit D repeat the names of unit A's, with
+    /// OC4OE4 and OC4OE5, which are those of /OC4D and OC4D (section
+    /// 15.12.5).
+    fn source(&self, i: usize) -> Option<(usize, bool)> {
+        let (x, complementary) = PINS[i];
+        let com = self.counter.com[x];
+        if com == 0 {
+            None
+        } else if self.pwm6 {
+            (self.tccre & 1 << i != 0).then_some((A, complementary && com == 1))
+        } else if complementary {
+            self.inserts_dead_time(x).then_some((x, true))
+        } else {
+            Some((x, false))
+        }
+    }
+
+    /// Drive each output's pin with what the timer connects to it, and leave
+    /// it to the port otherwise (section 15.6). The change is at the cycle
+    /// the timer has caught up to.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
-        let inverted = self.tccrb & TCCR4B_PWM4X != 0;
-        for (i, x) in OUTPUTS.into_iter().enumerate() {
+        let edge = self.edges_by(self.synced, cx.clock);
+        for i in 0..PINS.len() {
             let Some(driver) = self.outputs[i] else { continue };
-            let high = (self.counter.oc & 1 << x != 0) != (inverted && self.counter.pwm[x]);
-            let drive = match (self.connects(x), high) {
-                (false, _) => Drive::HighZ,
-                (true, true) => Drive::High,
-                (true, false) => Drive::Low,
+            let drive = match self.source(i) {
+                None => Drive::HighZ,
+                Some((x, complementary)) => {
+                    let (oc, oc_complement) = self.generator(x, edge);
+                    let high = if complementary { oc_complement } else { oc };
+                    if high { Drive::High } else { Drive::Low }
+                }
             };
             if drive != self.driven[i] {
                 self.driven[i] = drive;
@@ -577,11 +668,9 @@ impl Timer10 {
     /// The events of a count that the timer has to wake for besides the
     /// flags: a change of an output connected to a pin, and a wrap past
     /// TOP, which faults.
-    fn watched(&self) -> u16 {
-        let connected = OUTPUTS
-            .into_iter()
-            .enumerate()
-            .any(|(i, x)| self.outputs[i].is_some() && self.connects(x));
+    fn watched(&self) -> u32 {
+        let connected =
+            (0..PINS.len()).any(|i| self.outputs[i].is_some() && self.source(i).is_some());
         if connected { OUTPUT | WRAPPED } else { WRAPPED }
     }
 
@@ -610,7 +699,7 @@ impl Timer10 {
 
     /// The cycle at which a count next raises one of the `wanted` flags or
     /// wraps, assuming no register is written before then.
-    fn next_raise(&self, wanted: u16, clock: &Clock) -> Option<u64> {
+    fn next_raise(&self, wanted: u32, clock: &Clock) -> Option<u64> {
         let division = self.division()?;
         if wanted == 0 || self.clock == TimerClock::Pll(None) {
             return None;
@@ -641,9 +730,10 @@ impl Timer10 {
         vectors.fold(0, |lines, (_, vector)| lines | 1 << vector)
     }
 
-    /// The next cycle after `cycle` at which [`Timer10::interrupts`] can
-    /// change without a register access, or at which the counter wraps
-    /// past TOP, which faults. The timer must have caught up to `cycle`.
+    /// The next cycle after `cycle` at which [`Timer10::interrupts`] or an
+    /// output can change without a register access, or at which the counter
+    /// wraps past TOP, which faults. The timer must have caught up to
+    /// `cycle`.
     fn next_wake(&self, cycle: u64, clock: &Clock) -> Option<u64> {
         debug_assert_eq!(self.synced, cycle);
         let enabled = self.timsk & FLAGS;
@@ -652,9 +742,14 @@ impl Timer10 {
             .filter(|&bit| self.tifr & enabled & (1 << bit) != 0 && self.raised_at[bit] >= cycle)
             .map(|bit| self.raised_at[bit] + 1);
         let upcoming =
-            self.next_raise(u16::from(enabled & !self.tifr), clock).map(|raised| raised + 1);
+            self.next_raise(u32::from(enabled & !self.tifr), clock).map(|raised| raised + 1);
         let wrap = self.next_raise(self.watched(), clock);
-        pending.chain(upcoming).chain(wrap).min()
+        let edge = self.edges_by(cycle, clock);
+        let settles = (0..4)
+            .filter(|&x| self.inserts_dead_time(x))
+            .filter_map(|x| self.settles_at[x].filter(|&at| at > edge))
+            .map(|at| Self::cycle_of(self.clock, at, clock));
+        pending.chain(upcoming).chain(wrap).chain(settles).min()
     }
 
     /// The CPU has started the handler for `vector`, which clears its flag.
@@ -819,45 +914,63 @@ impl Timer10 {
     /// PWM4x and WGM41:40 select the mode (table 15-18), and COM4x what unit
     /// x does with its output.
     ///
-    /// What the model does not have faults: PWM6 mode, and the
-    /// complementary outputs that COM4x = 1 selects in the PWM modes. So
-    /// does what the datasheet does not cover: a unit outside PWM with its
-    /// output connected while another makes the counter count for PWM, and
+    /// What the datasheet does not cover faults: a unit outside PWM with its
+    /// output connected while another makes the counter count for PWM,
     /// PWM4X, which inverts the dead time generator's outputs, with an
     /// output connected outside PWM, where the generator is "working like a
-    /// synchronizer" (section 15.6).
+    /// synchronizer" (section 15.6), and in PWM6 mode, which section 15.8.4
+    /// has with PWM4A set and COM4A selecting OCW4A's waveform (tables 15-8
+    /// and 15-9), PWM4A clear, outputs of OCW4A with COM4A at 0, and the
+    /// complementary output /OC4A of COM4B or COM4D = 1 without COM4A = 1,
+    /// which inserts its dead times.
     fn configure(&mut self, tccra: u8, tccrb: u8, tccrc: u8, tccrd: u8) -> Result<(), Fault> {
         let pwm = [tccra & TCCR4A_PWM_A != 0, tccra & TCCR4A_PWM_B != 0, false, tccrc & 1 != 0];
         let com = [tccra >> 6 & 0b11, tccra >> 4 & 0b11, 0, tccrc >> 2 & 0b11];
-        let mode = match (pwm.contains(&true), tccrd & TCCR4D_WGM) {
+        let mode = match (pwm.contains(&true), tccrd & TCCR4D_WGM40 != 0) {
             (false, _) => Mode::Normal,
-            (true, 0b00) => Mode::FastPwm,
-            (true, 0b01) => Mode::PhaseAndFrequencyCorrect,
-            (true, _) => {
-                return Err(Fault::Unmodelled {
-                    what: "Timer/Counter4's PWM6 mode (TCCR4D WGM41)",
-                });
-            }
+            (true, false) => Mode::FastPwm,
+            (true, true) => Mode::PhaseAndFrequencyCorrect,
         };
-        for x in OUTPUTS {
-            match (pwm[x], com[x]) {
-                (true, 1) => {
-                    return Err(Fault::Unmodelled {
-                        what: "Timer/Counter4's complementary outputs (COM4x = 1 in a PWM mode)",
-                    });
+        let pwm6 = mode != Mode::Normal && tccrd & TCCR4D_WGM41 != 0;
+        let undefined = |what| Err(Fault::Undefined { what });
+        if pwm6 {
+            if !pwm[A] {
+                return undefined("Timer/Counter4's PWM6 mode without PWM4A (TCCR4D WGM41)");
+            }
+            for x in [B, D] {
+                match com[x] {
+                    0 => {}
+                    _ if com[A] == 0 => {
+                        return undefined(
+                            "a Timer/Counter4 output of OCW4A in PWM6 mode with COM4A at 0 \
+                             (COM4B, COM4D)",
+                        );
+                    }
+                    1 if com[A] != 1 => {
+                        return undefined(
+                            "Timer/Counter4's /OC4A in PWM6 mode without COM4A = 1 \
+                             (COM4B, COM4D)",
+                        );
+                    }
+                    _ => {}
                 }
-                (false, 1..) if mode != Mode::Normal => {
-                    return Err(Fault::Undefined {
-                        what: "a Timer/Counter4 compare output outside PWM while the counter \
-                               counts for PWM (PWM4x, COM4x)",
-                    });
+            }
+        } else {
+            for x in OUTPUTS {
+                match (pwm[x], com[x]) {
+                    (false, 1..) if mode != Mode::Normal => {
+                        return undefined(
+                            "a Timer/Counter4 compare output outside PWM while the counter \
+                             counts for PWM (PWM4x, COM4x)",
+                        );
+                    }
+                    (false, 1..) if tccrb & TCCR4B_PWM4X != 0 => {
+                        return undefined(
+                            "PWM4X with a Timer/Counter4 compare output outside PWM (TCCR4B)",
+                        );
+                    }
+                    _ => {}
                 }
-                (false, 1..) if tccrb & TCCR4B_PWM4X != 0 => {
-                    return Err(Fault::Undefined {
-                        what: "PWM4X with a Timer/Counter4 compare output outside PWM (TCCR4B)",
-                    });
-                }
-                _ => {}
             }
         }
         let counter = &mut self.counter;
@@ -867,6 +980,7 @@ impl Timer10 {
         if mode != Mode::PhaseAndFrequencyCorrect {
             counter.down = false;
         }
+        self.pwm6 = pwm6;
         (self.tccra, self.tccrb, self.tccrc, self.tccrd) = (tccra, tccrb, tccrc, tccrd);
         Ok(())
     }
@@ -886,15 +1000,16 @@ impl Timer10 {
 }
 
 /// Timer/Counter4 with its registers and vectors where a device has them,
-/// and its outputs OC4A, OC4B and OC4D driven by `outputs`.
-pub fn placed(layout: Layout, vectors: Vectors, outputs: [Option<DriverId>; 3]) -> Async<Timer10> {
+/// and its outputs, in the order of [`PINS`], driven by `outputs`.
+pub fn placed(layout: Layout, vectors: Vectors, outputs: [Option<DriverId>; 6]) -> Async<Timer10> {
     Async::new(Timer10::placed(layout, vectors, outputs), behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can
 /// change, or the counter wraps past TOP: at the cycle a flag that is
-/// enabled becomes visible, at a count that changes a connected output, and
-/// after a write or a handler entry, which can move those cycles.
+/// enabled becomes visible, at a count that changes a connected output, as
+/// a dead time ends, and after a write or a handler entry, which can move
+/// those cycles.
 ///
 /// The work itself is in [`Timer10::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.

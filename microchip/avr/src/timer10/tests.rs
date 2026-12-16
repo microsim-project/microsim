@@ -7,18 +7,18 @@ use super::*;
 use crate::pll::Pck;
 
 /// Timer/Counter4 as on the ATmega32U4 at 16 MHz, with what the chip's
-/// peripherals share and a net for each of OC4A, OC4B and OC4D.
+/// peripherals share and a net for each output, in the order of [`PINS`].
 struct Bench {
     nets: Nets,
     clock: Clock,
     shared: Shared,
     timer: Timer10,
-    outputs: [NetId; 3],
+    outputs: [NetId; 6],
 }
 
 fn bench() -> Bench {
     let mut nets = Nets::new();
-    let outputs = ["OC4A", "OC4B", "OC4D"].map(|name| nets.add(name));
+    let outputs = ["/OC4A", "OC4A", "/OC4B", "OC4B", "/OC4D", "OC4D"].map(|name| nets.add(name));
     let drivers = outputs.map(|net| Some(nets.add_driver(net)));
     let layout = Layout::as_on_the_atmega328p();
     let timer = Timer10::placed(layout, Vectors::as_on_the_atmega32u4(), drivers);
@@ -46,8 +46,8 @@ impl Bench {
         result
     }
 
-    /// The changes of output `i`'s net, OC4A, OC4B or OC4D, each with the
-    /// clock edge it came at.
+    /// The changes of output `i`'s net, in the order of [`PINS`], each with
+    /// the clock edge it came at.
     fn output(&self, i: usize) -> Vec<(u64, Level)> {
         let history = self.nets.history(self.outputs[i]);
         history.iter().map(|&(time, level)| (self.clock.edge_at_or_after(time), level)).collect()
@@ -339,21 +339,13 @@ fn the_force_output_compare_strobes_read_zero() {
     assert_eq!(bench.read(TIFR4, 1), 0);
 }
 
-/// What the model does not have faults, naming its register: PWM6 mode
-/// (section 15.8.4), the complementary outputs that COM4x = 1 selects in
-/// the PWM modes (table 15-6), the fault protection unit (section 15.10),
-/// and the update lock and enhanced mode (section 15.12.5).
+/// What the model does not have faults, naming its register: the fault
+/// protection unit (section 15.10), and the update lock and enhanced mode
+/// (section 15.12.5).
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = bench();
     let fault = |what| Err(Fault::Unmodelled { what });
-    bench.write(TCCR4D, 0b10, 0).unwrap();
-    let pwm6 = fault("Timer/Counter4's PWM6 mode (TCCR4D WGM41)");
-    assert_eq!(bench.write(TCCR4A, TCCR4A_PWM_A, 0), pwm6);
-    bench.write(TCCR4D, 0, 0).unwrap();
-    let complementary = fault("Timer/Counter4's complementary outputs (COM4x = 1 in a PWM mode)");
-    assert_eq!(bench.write(TCCR4A, com(A, 0b01) | TCCR4A_PWM_A, 0), complementary);
-    assert_eq!(bench.write(TCCR4C, com_d(0b01) | TCCR4C_PWM, 0), complementary);
     let protection = fault("Timer/Counter4's fault protection unit (TCCR4D)");
     for bit in 3..8 {
         assert_eq!(bench.write(TCCR4D, 1 << bit, 0), protection);
@@ -388,6 +380,34 @@ fn what_the_datasheet_does_not_cover_is_undefined() {
     bench.write(TCCR4A, com(A, 0b01), 0).unwrap();
     let inverted = fault("PWM4X with a Timer/Counter4 compare output outside PWM (TCCR4B)");
     assert_eq!(bench.write(TCCR4B, TCCR4B_PWM4X, 0), inverted);
+}
+
+/// Section 15.8.4 has PWM6 mode with PWM4A set, and tables 15-8 and 15-9
+/// have COM4A select the waveform of OCW4A, which every output of the mode
+/// follows. The datasheet does not cover PWM6 mode without PWM4A, an
+/// output of OCW4A with COM4A at 0, which is "Normal port operation", or
+/// /OC4A on unit B's or D's pins (table 15-4) without COM4A = 1, with which
+/// generator A inserts its dead times (section 15.5). Those fault.
+#[test]
+fn what_the_datasheet_does_not_cover_in_pwm6_mode_is_undefined() {
+    let mut bench = bench();
+    let fault = |what| Err(Fault::Undefined { what });
+    bench.write(TCCR4D, TCCR4D_WGM41, 0).unwrap();
+    let without_pwm4a = fault("Timer/Counter4's PWM6 mode without PWM4A (TCCR4D WGM41)");
+    assert_eq!(bench.write(TCCR4C, TCCR4C_PWM, 0), without_pwm4a);
+    assert_eq!(bench.write(TCCR4A, TCCR4A_PWM_B, 0), without_pwm4a);
+    let without_com4a =
+        fault("a Timer/Counter4 output of OCW4A in PWM6 mode with COM4A at 0 (COM4B, COM4D)");
+    assert_eq!(bench.write(TCCR4A, TCCR4A_PWM_A | com(B, COM_CLEAR), 0), without_com4a);
+    bench.write(TCCR4A, TCCR4A_PWM_A, 0).unwrap();
+    assert_eq!(bench.write(TCCR4C, com_d(COM_SET), 0), without_com4a);
+    let complement = fault("Timer/Counter4's /OC4A in PWM6 mode without COM4A = 1 (COM4B, COM4D)");
+    let com4a = com(A, COM_CLEAR) | TCCR4A_PWM_A;
+    assert_eq!(bench.write(TCCR4A, com4a | com(B, COM_TOGGLE), 0), complement);
+    bench.write(TCCR4A, com4a, 0).unwrap();
+    assert_eq!(bench.write(TCCR4C, com(A, COM_CLEAR) | com_d(COM_TOGGLE), 0), complement);
+    assert_eq!(bench.read(TCCR4A, 0), com4a);
+    assert_eq!(bench.read(TCCR4C, 0), com(A, COM_CLEAR));
 }
 
 /// Section 15.12.3: TCCR4C's bits 7 to 4 are "the shadow bits" of COM4A and
@@ -429,6 +449,14 @@ fn last(bench: &Bench, i: usize, n: usize) -> Vec<(u64, Level)> {
 
 use Level::{High, Low};
 
+// The outputs by their index in [`PINS`].
+const NOT_OC_A: usize = 0;
+const OC_A: usize = 1;
+const NOT_OC_B: usize = 2;
+const OC_B: usize = 3;
+const NOT_OC_D: usize = 4;
+const OC_D: usize = 5;
+
 /// Table 15-5: with COM4x at 0 the pin is the port's. Otherwise OC4x drives
 /// it, starting low: "If a system reset occur, the OC4x is reset to 0"
 /// (section 15.6).
@@ -436,14 +464,14 @@ use Level::{High, Low};
 fn com4x_connects_oc4x_to_its_pin_starting_low() {
     let mut bench = bench();
     let floating = (0, Level::Floating);
-    assert_eq!(bench.output(0), [floating]);
+    assert_eq!(bench.output(OC_A), [floating]);
     bench.write(TCCR4C, com_d(COM_CLEAR), 3).unwrap();
     bench.write(TCCR4A, com(A, COM_SET), 4).unwrap();
-    assert_eq!(bench.output(0), [floating, (4, Low)]);
-    assert_eq!(bench.output(2), [floating, (3, Low)]);
-    assert_eq!(bench.output(1), [floating]);
+    assert_eq!(bench.output(OC_A), [floating, (4, Low)]);
+    assert_eq!(bench.output(OC_D), [floating, (3, Low)]);
+    assert_eq!(bench.output(OC_B), [floating]);
     bench.write(TCCR4A, 0, 5).unwrap();
-    assert_eq!(bench.output(0), [floating, (4, Low), (5, Level::Floating)]);
+    assert_eq!(bench.output(OC_A), [floating, (4, Low), (5, Level::Floating)]);
 }
 
 /// Tables 15-5 and 15-15: in normal mode COM4x = 1 toggles OCW4x on a
@@ -461,14 +489,14 @@ fn in_normal_mode_a_match_toggles_clears_or_sets_oc4x_a_count_later() {
     bench.start(1, 0);
     assert_eq!(bench.read(TIFR4, 4), OCFA | OCFB);
     bench.run_to(26).unwrap();
-    assert_eq!(last(&bench, 0, 3), [(5, High), (15, Low), (25, High)]);
-    assert_eq!(last(&bench, 1, 1), [(5, High)]);
+    assert_eq!(last(&bench, OC_A, 3), [(5, High), (15, Low), (25, High)]);
+    assert_eq!(last(&bench, OC_B, 1), [(5, High)]);
     // TCCR4C's shadow bits keep COM4A and COM4B as they are.
     let shadows = com(A, COM_TOGGLE) | com(B, COM_SET);
     bench.write(TCCR4C, shadows | com_d(COM_SET), 26).unwrap();
     bench.write(TCCR4C, shadows | com_d(COM_CLEAR), 26).unwrap();
     bench.run_to(40).unwrap();
-    assert_eq!(last(&bench, 2, 1), [(26, Low)], "OCW4D was never set");
+    assert_eq!(last(&bench, OC_D, 1), [(26, Low)], "OCW4D was never set");
 }
 
 /// Section 15.4.1: a forced compare changes OCW4x "as if a real Compare
@@ -485,11 +513,11 @@ fn a_forced_compare_reaches_the_pin_at_the_next_count() {
     bench.write(TCCR4C, com_d(COM_TOGGLE) | TCCR4C_FOC, 0).unwrap();
     bench.write(TCCR4A, com(B, COM_SET) | TCCR4A_FOC_B, 0).unwrap();
     assert_eq!(bench.read(TIFR4, 10), 0);
-    assert_eq!((last(&bench, 1, 1), last(&bench, 2, 1)), (vec![(0, Low)], vec![(0, Low)]));
+    assert_eq!((last(&bench, OC_B, 1), last(&bench, OC_D, 1)), (vec![(0, Low)], vec![(0, Low)]));
     bench.start(1, 10);
     bench.run_to(12).unwrap();
-    assert_eq!(last(&bench, 1, 2), [(0, Low), (11, High)]);
-    assert_eq!(last(&bench, 2, 2), [(0, Low), (11, High)]);
+    assert_eq!(last(&bench, OC_B, 2), [(0, Low), (11, High)]);
+    assert_eq!(last(&bench, OC_D, 2), [(0, Low), (11, High)]);
 }
 
 /// Section 15.8.2: in fast PWM mode OCW4x "is cleared on the Compare Match
@@ -515,8 +543,8 @@ fn fast_pwm_clears_on_a_match_and_sets_at_bottom() {
     assert_eq!(bench.read10(OCR4A, 12), 5);
     bench.run_to(32).unwrap();
     let expected = [(11, High), (15, Low), (21, High), (27, Low), (31, High)];
-    assert_eq!(last(&bench, 0, 5), expected);
-    assert_eq!(last(&bench, 2, 4), [(15, High), (21, Low), (25, High), (31, Low)]);
+    assert_eq!(last(&bench, OC_A, 5), expected);
+    assert_eq!(last(&bench, OC_D, 4), [(15, High), (21, Low), (25, High), (31, Low)]);
 }
 
 /// Section 15.8.2: "If the OCR4C is set equal to BOTTOM, the output will be
@@ -537,8 +565,8 @@ fn fast_pwm_with_ocr4x_at_bottom_spikes_and_at_top_stays() {
     bench.write(TCCR4A, com(A, COM_CLEAR) | TCCR4A_PWM_A, 0).unwrap();
     bench.start(1, 0);
     bench.run_to(40).unwrap();
-    assert_eq!(last(&bench, 0, 4), [(21, High), (22, Low), (31, High), (32, Low)]);
-    assert_eq!(last(&bench, 2, 2), [(0, Low), (11, High)]);
+    assert_eq!(last(&bench, OC_A, 4), [(21, High), (22, Low), (31, High), (32, Low)]);
+    assert_eq!(last(&bench, OC_D, 2), [(0, Low), (11, High)]);
 }
 
 /// Section 15.8.3: in phase and frequency correct mode the counter counts
@@ -567,7 +595,7 @@ fn phase_and_frequency_correct_counts_up_and_down() {
     assert_eq!(bench.read10(TCNT4, 25), 3, "TOP is 4 from BOTTOM");
     bench.run_to(30).unwrap();
     let expected = [(10, High), (14, Low), (20, High), (24, Low), (28, High)];
-    assert_eq!(last(&bench, 0, 5), expected);
+    assert_eq!(last(&bench, OC_A, 5), expected);
 }
 
 /// Section 15.8.3: "If the OCR4C is set equal to BOTTOM, the output will be
@@ -585,8 +613,8 @@ fn phase_and_frequency_correct_with_ocr4x_at_bottom_and_top_stays() {
     bench.write(TCCR4A, com(A, COM_CLEAR) | TCCR4A_PWM_A, 0).unwrap();
     bench.start(1, 0);
     bench.run_to(40).unwrap();
-    assert_eq!(last(&bench, 0, 1), [(0, Low)]);
-    assert_eq!(last(&bench, 2, 2), [(0, Low), (7, High)]);
+    assert_eq!(last(&bench, OC_A, 1), [(0, Low)]);
+    assert_eq!(last(&bench, OC_D, 2), [(0, Low), (7, High)]);
 }
 
 /// Section 15.12.2: with PWM4X set "the Dead Time Generator outputs, OC4x
@@ -599,7 +627,7 @@ fn pwm4x_inverts_a_pwm_output() {
     bench.write(TCCR4A, com(A, COM_CLEAR) | TCCR4A_PWM_A, 0).unwrap();
     bench.write(TCCR4B, TCCR4B_PWM4X | 1, 0).unwrap();
     bench.run_to(16).unwrap();
-    assert_eq!(last(&bench, 0, 3), [(0, High), (11, Low), (15, High)]);
+    assert_eq!(last(&bench, OC_A, 3), [(0, High), (11, Low), (15, High)]);
 }
 
 /// Table 15-18: with PWM4x clear the timer is in normal mode, whatever
@@ -709,4 +737,183 @@ fn counting_on_a_pck_the_datasheet_does_not_cover_is_undefined() {
         undefined("Timer/Counter4 on a PCK not faster than twice the system clock (PLLFRQ PLLTM)");
     assert_eq!(running_on(pck(32, Time::ZERO)).run_to(1), slow);
     assert_eq!(running_on(pck(40, Time::ZERO)).run_to(1), Ok(()));
+}
+
+/// Tables 15-2 and 15-6: in fast PWM COM4x = 1 clears OCW4x on a match and
+/// sets it at BOTTOM, as 2 does, and connects the complementary output
+/// /OC4x as well as OC4x. Section 15.5: the dead time generator makes the
+/// pair from OCW4x, so with DT4 at 0 /OC4x is OC4x inverted. Tables 15-5
+/// and 15-6: /OC4x is disconnected with COM4x = 2, and in normal mode.
+/// Section 15.12.5: OC4OE5:0 act in PWM6 mode only, so with them clear the
+/// outputs stay connected.
+#[test]
+fn com4x_1_in_a_pwm_mode_connects_the_complementary_output() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 9, 0).unwrap();
+    bench.write10(OCR4A, 3, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | TCCR4A_PWM_A, 0).unwrap();
+    bench.start(1, 0);
+    bench.run_to(16).unwrap();
+    assert_eq!(last(&bench, OC_A, 3), [(0, Low), (11, High), (15, Low)]);
+    assert_eq!(last(&bench, NOT_OC_A, 3), [(0, High), (11, Low), (15, High)]);
+    bench.write(TCCR4A, com(A, COM_CLEAR) | TCCR4A_PWM_A, 16).unwrap();
+    assert_eq!(last(&bench, NOT_OC_A, 1), [(16, Level::Floating)]);
+    bench.write(TCCR4A, com(A, COM_TOGGLE), 17).unwrap();
+    assert_eq!(last(&bench, NOT_OC_A, 1), [(16, Level::Floating)]);
+    assert_eq!(bench.output(NOT_OC_B), [(0, Level::Floating)]);
+}
+
+/// Section 15.5 and figure 15-8: the dead time generator delays the rising
+/// edge of OC4x by DT4H and that of /OC4x by DT4L, in counts of its
+/// prescaler, while the falling edges follow OCW4x. Section 15.5: "The
+/// Output Compare Output are delayed by one timer clock cycle at minimum
+/// from the Waveform Output", the count after it, as with DT4 at 0.
+#[test]
+fn the_dead_time_delays_the_rising_edges_by_dt4h_and_dt4l() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 19, 0).unwrap();
+    bench.write10(OCR4A, 8, 0).unwrap();
+    bench.write(DT4, 0x32, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | TCCR4A_PWM_A, 0).unwrap();
+    bench.start(1, 0);
+    bench.run_to(49).unwrap();
+    // OCW4x is set at 20 and cleared at 29, and OC4x follows a count later.
+    assert_eq!(bench.output(OC_A), [(0, Low), (24, High), (30, Low), (44, High)]);
+    assert_eq!(bench.output(NOT_OC_A), [(0, High), (21, Low), (32, High), (41, Low)]);
+}
+
+/// Table 15-13: DTPS41:40 divide the dead time generator's clock by 1, 2,
+/// 4 or 8.
+#[test]
+fn dtps4_divides_the_clock_of_the_dead_time() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 19, 0).unwrap();
+    bench.write10(OCR4A, 8, 0).unwrap();
+    bench.write(DT4, 0x11, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | TCCR4A_PWM_A, 0).unwrap();
+    bench.write(TCCR4B, 0b10 << 4 | 1, 0).unwrap();
+    bench.run_to(49).unwrap();
+    assert_eq!(bench.output(OC_A), [(0, Low), (25, High), (30, Low), (45, High)]);
+    assert_eq!(bench.output(NOT_OC_A), [(0, High), (21, Low), (34, High), (41, Low)]);
+}
+
+/// Section 15.5: the dead time prescaler divides "the Timer/Counter4 clock
+/// (PCK or CK)", before the timer's own prescaler, so with CS4 at 2 a dead
+/// time of one is one cycle. Figure 15-9 clocks the generators with
+/// clkT4, after it. The model follows the text.
+#[test]
+fn the_dead_time_counts_the_clock_before_the_timers_prescaler() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 9, 0).unwrap();
+    bench.write10(OCR4A, 4, 0).unwrap();
+    bench.write(DT4, 0x11, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | TCCR4A_PWM_A, 0).unwrap();
+    bench.start(2, 0);
+    bench.run_to(36).unwrap();
+    // The counts are on even cycles: OCW4x is set at 20 and cleared at 30.
+    assert_eq!(bench.output(OC_A), [(0, Low), (23, High), (32, Low)]);
+    assert_eq!(bench.output(NOT_OC_A), [(0, High), (22, Low), (33, High)]);
+}
+
+/// Section 15.5: the dead time counter is loaded "depending on the edge of
+/// the Waveform Output (OCW4x) when the dead time insertion is started", so
+/// an edge within the dead time starts it again, and a pulse shorter than
+/// the dead time does not reach the output.
+#[test]
+fn a_pulse_shorter_than_the_dead_time_is_lost() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 19, 0).unwrap();
+    bench.write10(OCR4A, 8, 0).unwrap();
+    bench.write(DT4, 0xF2, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | TCCR4A_PWM_A, 0).unwrap();
+    bench.start(1, 0);
+    bench.run_to(60).unwrap();
+    assert_eq!(bench.output(OC_A), [(0, Low)]);
+    assert_eq!(bench.output(NOT_OC_A), [(0, High), (21, Low), (32, High), (41, Low), (52, High)]);
+}
+
+/// Section 15.5: "The outputs OC4x and OC4x are inverted, if the PWM
+/// Inversion Mode bit PWM4X is set. This will also cause both outputs to be
+/// high during the dead time."
+#[test]
+fn pwm4x_inverts_both_outputs_high_in_the_dead_time() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 19, 0).unwrap();
+    bench.write10(OCR4A, 8, 0).unwrap();
+    bench.write(DT4, 0x32, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | TCCR4A_PWM_A, 0).unwrap();
+    bench.write(TCCR4B, TCCR4B_PWM4X | 1, 0).unwrap();
+    bench.run_to(49).unwrap();
+    assert_eq!(bench.output(OC_A), [(0, High), (24, Low), (30, High), (44, Low)]);
+    assert_eq!(bench.output(NOT_OC_A), [(0, Low), (21, High), (32, Low), (41, High)]);
+}
+
+/// Section 15.8.4: in single-slope PWM6 mode the counter counts as in fast
+/// PWM, and OCW4A makes every output. Tables 15-4 and 15-8: COM4x = 1
+/// gives a unit's pins /OC4A and OC4A, with generator A's dead time, and 2
+/// or 3 OC4A on both. Section 15.12.5: each output is connected while its
+/// OC4OEn is set, "with an instant response", and left to the port while
+/// it is clear.
+#[test]
+fn pwm6_drives_every_enabled_output_from_ocw4a() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 19, 0).unwrap();
+    bench.write10(OCR4A, 8, 0).unwrap();
+    bench.write10(OCR4B, 3, 0).unwrap();
+    bench.write(DT4, 0x32, 0).unwrap();
+    bench.write(TCCR4D, TCCR4D_WGM41, 0).unwrap();
+    bench.write(TCCR4E, 0b00_1111, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | com(B, COM_CLEAR) | TCCR4A_PWM_A, 0).unwrap();
+    bench.start(1, 0);
+    bench.run_to(49).unwrap();
+    let oc4a = [(0, Low), (24, High), (30, Low), (44, High)];
+    assert_eq!(bench.output(OC_A), oc4a);
+    assert_eq!(bench.output(NOT_OC_A), [(0, High), (21, Low), (32, High), (41, Low)]);
+    assert_eq!(bench.output(OC_B), oc4a);
+    assert_eq!(bench.output(NOT_OC_B), oc4a);
+    assert_eq!(bench.output(OC_D), [(0, Level::Floating)]);
+    assert_eq!(bench.output(NOT_OC_D), [(0, Level::Floating)]);
+    bench.write(TCCR4E, 0b00_1110, 49).unwrap();
+    assert_eq!(last(&bench, NOT_OC_A, 1), [(49, Level::Floating)]);
+    assert_eq!(last(&bench, OC_A, 1), [(44, High)]);
+}
+
+/// Section 15.8.4: in dual-slope PWM6 mode the counter counts as in phase
+/// and frequency correct mode, and table 15-9 has OCW4A cleared on the
+/// match counting up and set on the one counting down for COM4A = 2, as
+/// table 15-7.
+#[test]
+fn dual_slope_pwm6_counts_up_and_down() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 5, 0).unwrap();
+    bench.write10(OCR4A, 2, 0).unwrap();
+    bench.write(TCCR4D, TCCR4D_WGM41 | TCCR4D_WGM40, 0).unwrap();
+    bench.write(TCCR4E, 0b11_0000, 0).unwrap();
+    bench.write(TCCR4C, com_d(COM_SET), 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_CLEAR) | TCCR4A_PWM_A, 0).unwrap();
+    bench.start(1, 0);
+    bench.run_to(30).unwrap();
+    let expected = [(10, High), (14, Low), (20, High), (24, Low), (30, High)];
+    assert_eq!(last(&bench, OC_D, 5), expected);
+    assert_eq!(last(&bench, NOT_OC_D, 5), expected);
+    assert_eq!(bench.output(OC_A), [(0, Level::Floating)]);
+}
+
+/// Section 15.5: on PCK the dead time counts PCK's edges, of which there
+/// are four a cycle at 64 MHz. An output changes at the CPU's edge at or
+/// after the PCK edge it changes at, as a flag is seen.
+#[test]
+fn on_pck_the_dead_time_counts_pcks_edges() {
+    let mut bench = bench();
+    bench.select(pck(64, Time::ZERO), 0).unwrap();
+    bench.write10(OCR4C, 19, 0).unwrap();
+    bench.write10(OCR4A, 8, 0).unwrap();
+    bench.write(DT4, 0x40, 0).unwrap();
+    bench.write(TCCR4A, com(A, COM_TOGGLE) | TCCR4A_PWM_A, 0).unwrap();
+    bench.start(1, 0);
+    bench.run_to(12).unwrap();
+    // OC4A, a count after OCW4A, rises at PCK's edges 21 and 41 and falls
+    // at 30. Its pin rises four edges after it, and /OC4A's as it falls.
+    assert_eq!(bench.output(OC_A), [(0, Low), (7, High), (8, Low), (12, High)]);
+    assert_eq!(bench.output(NOT_OC_A), [(0, High), (6, Low), (8, High), (11, Low)]);
 }

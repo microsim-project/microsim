@@ -141,8 +141,9 @@ pub(crate) enum Model {
     Timer10 {
         layout: Layout,
         vectors: timer10::Vectors,
-        /// The pins of OC4A, OC4B and OC4D, where they have one.
-        outputs: [Option<Pin>; 3],
+        /// The pins of the outputs in the order of `timer10::PINS`, /OC4A,
+        /// OC4A, /OC4B, OC4B, /OC4D and OC4D, where they have one.
+        outputs: [Option<Pin>; 6],
     },
     Usart {
         layout: Layout,
@@ -404,9 +405,9 @@ fn plan_timer10(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
         compd: vector("COMPD")?,
         ovf: vector("OVF")?,
     };
-    let mut outputs = [None; 3];
-    for (x, signal) in ["OCA", "OCB", "OCD"].into_iter().enumerate() {
-        outputs[x] = planner.output_pin(peripheral, signal)?;
+    let mut outputs = [None; 6];
+    for (i, signal) in ["_OCA", "OCA", "_OCB", "OCB", "_OCD", "OCD"].into_iter().enumerate() {
+        outputs[i] = planner.output_pin(peripheral, signal)?;
     }
     planner.add(name, addresses, Model::Timer10 { layout, vectors, outputs });
     Ok(())
