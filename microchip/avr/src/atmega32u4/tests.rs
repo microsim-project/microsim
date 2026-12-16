@@ -5,7 +5,7 @@ use crate::device::{Model, Pin, ResetPin};
 use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::load_elf_for;
-use crate::{exint, timer16};
+use crate::{exint, timer10, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
@@ -97,6 +97,12 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
                 };
                 assert_eq!((*vectors, *channels, *icp), (expected, 3, pin));
             }
+            // Table 9-1: TIMER4 COMPA to OVF are vectors 39 to 42, counted
+            // from 1.
+            Model::Timer10 { vectors, .. } => {
+                assert_eq!(*vectors, timer10::Vectors::as_on_the_atmega32u4());
+                assert_eq!(*vectors, timer10::Vectors { compa: 38, compb: 39, compd: 40, ovf: 41 });
+            }
             // Section 5.3.2: EEAR11 to 0 can be written, of which 1 KB
             // takes ten.
             Model::Eeprom { vector, size, eear_bits, .. } => {
@@ -106,7 +112,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "TC3", "USART1", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "USART1", "SYSTEM", "GPIOR"]);
 }
 
 /// Section 2.2.14: RESET is a pin of its own, not a port's.
@@ -399,6 +405,48 @@ fn the_core_takes_an_interrupt_past_vector_31() {
     let machine = &mut *mcu;
     machine.cpu.resume(Ok(0), &mut machine.mem, &machine.chip).unwrap();
     assert_eq!(mcu.cpu.pc, 2 * vector);
+}
+
+/// Timer/Counter4 in normal mode counts from 0 to OCR4C and raises TOV4 as
+/// it restarts (Atmel-7766J section 15.8.1), whose handler at vector 42 of
+/// table 9-1 toggles PB0. So PB0 changes every OCR4C + 1 cycles at CS4 = 1
+/// (table 15-14).
+#[test]
+fn timer_counter4_overflows_every_ocr4c_plus_one_cycles() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            jmp main
+            .org TIMER4_OVF_vect_num * 4, 0xff
+            jmp overflow
+            .org _VECTORS_SIZE, 0xff
+        overflow:
+            sbi PINB, 0
+            reti
+        main:
+            sbi DDRB, 0
+            ldi r16, 99
+            sts OCR4C, r16
+            ldi r16, 1 << TOIE4
+            sts TIMSK4, r16
+            sei
+            ldi r16, 1 << CS40
+            sts TCCR4B, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
+    let pb0 = mcu.pin("PB0").unwrap();
+    let history = mcu.nets().history(pb0);
+    let edges: Vec<u64> =
+        history.iter().map(|&(time, _)| mcu.chip.clock().edge_at_or_after(time)).collect();
+    // The first change is PB0 becoming an output, the second the first
+    // overflow's.
+    let periods: Vec<u64> = edges.windows(2).skip(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(periods.len() >= 5, "{edges:?}");
+    assert!(periods.iter().all(|&period| period == 100), "{edges:?}");
 }
 
 /// Puts 1 in r20 from the application at address 0, and 2 from the boot

@@ -25,7 +25,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::Pll;
 use crate::system::System;
-use crate::{exint, timer0, timer16, usart};
+use crate::{exint, timer0, timer10, timer16, usart};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -138,6 +138,10 @@ pub(crate) enum Model {
         /// they have one.
         outputs: [Option<Pin>; 3],
     },
+    Timer10 {
+        layout: Layout,
+        vectors: timer10::Vectors,
+    },
     Usart {
         layout: Layout,
         vectors: usart::Vectors,
@@ -233,13 +237,14 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 9] = [
+const MODELS: [(&str, Plan); 10] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
     ("tc8", plan_timer0),
     ("tc16", plan_timer16),
+    ("tc10", plan_timer10),
     ("usart", plan_usart),
     ("pll", plan_pll),
     ("cpu", plan_cpu),
@@ -386,6 +391,22 @@ fn plan_timer16(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
         };
     }
     planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp, outputs });
+    Ok(())
+}
+
+/// The 10-bit high speed timer. Its fault protection interrupt has no
+/// vector in the model, as the unit is not modelled.
+fn plan_timer10(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &timer10::REGISTERS)?;
+    let vector = |vector| planner.vector(peripheral, vector);
+    let vectors = timer10::Vectors {
+        compa: vector("COMPA")?,
+        compb: vector("COMPB")?,
+        compd: vector("COMPD")?,
+        ovf: vector("OVF")?,
+    };
+    planner.add(name, addresses, Model::Timer10 { layout, vectors });
     Ok(())
 }
 

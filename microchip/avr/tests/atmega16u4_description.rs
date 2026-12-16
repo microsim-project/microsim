@@ -349,7 +349,7 @@ fn registers_that_reset_to_other_than_zero() {
 /// are drafted from the ATDF.
 #[test]
 fn only_the_peripherals_no_model_takes_are_unchecked() {
-    let expected = ["AC", "ADC", "SPI", "TC4", "TWI", "USB_DEVICE", "WDT"]
-        .map(|name| format!("peripheral {name}"));
+    let expected =
+        ["AC", "ADC", "SPI", "TWI", "USB_DEVICE", "WDT"].map(|name| format!("peripheral {name}"));
     assert_eq!(atmega32u4().unchecked(), expected);
 }

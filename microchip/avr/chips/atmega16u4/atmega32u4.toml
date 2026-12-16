@@ -121,6 +121,7 @@ kind = "tc10"
 n = 4
 interrupts = { COMPA = 39, COMPB = 40, COMPD = 41, OVF = 42, FPF = 43 }
 gate = { register = "CPU.PRR1", bit = 4, off_when = 1, reset = true }
+checked = true
 
 [peripheral.TC4.at]
 TIFR4 = 0x39

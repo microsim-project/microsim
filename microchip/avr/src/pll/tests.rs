@@ -153,7 +153,7 @@ fn pdiv_selects_the_frequencies_the_table_allows() {
 }
 
 /// Changing PINDIV, PINMUX or PDIV while the PLL runs is not modelled. The
-/// postscalers, PLLUSB and PLLTM, change freely.
+/// postscaler for USB, PLLUSB, changes freely.
 ///
 /// Sections 6.11.5 and 6.11.6 say to set the input up before enabling the
 /// PLL, and not what changing it after does.
@@ -174,8 +174,22 @@ fn changing_the_plls_input_or_frequency_while_it_runs_is_unmodelled() {
         assert_eq!(pll.write(PLLFRQ, pllfrq, Time::ZERO, &mut switch), Err(fault.clone()));
     }
     let (mut pll, mut switch) = running();
-    assert_eq!(pll.write(PLLFRQ, 0b0111_0100, Time::ZERO, &mut switch), Ok(()));
-    assert_eq!(pll.read(PLLFRQ, Time::ZERO), 0b0111_0100);
+    assert_eq!(pll.write(PLLFRQ, 0b0100_0100, Time::ZERO, &mut switch), Ok(()));
+    assert_eq!(pll.read(PLLFRQ, Time::ZERO), 0b0100_0100);
+}
+
+/// Section 6.11.6: PLLTM1:0 other than 0 connects the PLL to
+/// Timer/Counter4, which section 15.3.1 calls its asynchronous mode. The
+/// timer's model runs on the system clock only, so that faults.
+#[test]
+fn the_pll_as_timer_counter4s_clock_is_unmodelled() {
+    let fault = Fault::Unmodelled { what: "Timer/Counter4's clock from the PLL (PLLFRQ PLLTM)" };
+    for plltm in 1..4u8 {
+        let (mut pll, mut switch) = pll();
+        let value = plltm << 4 | 0b0100;
+        assert_eq!(pll.write(PLLFRQ, value, Time::ZERO, &mut switch), Err(fault.clone()));
+        assert_eq!(pll.read(PLLFRQ, Time::ZERO), 0b0100);
+    }
 }
 
 // ---- on the chip ----

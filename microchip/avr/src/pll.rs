@@ -4,8 +4,8 @@
 //! MHz.
 //!
 //! The [`System`](crate::system::System) model holds it, as its input is
-//! the clock switch's. Nothing runs on its output yet: USB and
-//! Timer/Counter4 are not modelled.
+//! the clock switch's. Nothing runs on its output yet: USB is not
+//! modelled, and Timer/Counter4 runs on the system clock only.
 
 use super::Fault;
 use crate::clock_switch::ClockSwitch;
@@ -27,6 +27,9 @@ pub const PLLFRQ: u16 = 0x52;
 /// PLL Input Multiplexer: the RC oscillator when set, the clock switch's
 /// source through the PLL prescaler when clear.
 const PLLFRQ_PINMUX: u8 = 1 << 7;
+/// PLL Postcaler for High Speed Timer: Timer/Counter4's clock from the
+/// PLL, disconnected while 0.
+const PLLFRQ_PLLTM: u8 = 0b11 << 4;
 /// PLL Lock Frequency.
 const PLLFRQ_PDIV: u8 = 0b1111;
 /// PLLFRQ after a reset: PDIV 0100, 48 MHz.
@@ -111,6 +114,13 @@ impl Pll {
         match addr {
             // Bits 7 to 5, 3, 2 and 0 are read-only.
             PLLCSR => next.pllcsr = value & (PLLCSR_PINDIV | PLLCSR_PLLE),
+            // Section 15.3.1: PLLTM other than 0 runs Timer/Counter4 from
+            // the PLL, which the timer's model does not have.
+            PLLFRQ if value & PLLFRQ_PLLTM != 0 => {
+                return Err(Fault::Unmodelled {
+                    what: "Timer/Counter4's clock from the PLL (PLLFRQ PLLTM)",
+                });
+            }
             PLLFRQ => next.pllfrq = value,
             _ => unreachable!("not a PLL register: {addr:#x}"),
         }

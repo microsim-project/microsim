@@ -28,7 +28,7 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, Cycles, Fault};
-use super::{jtag, reset, timer0, timer16, usart};
+use super::{jtag, reset, timer0, timer10, timer16, usart};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
@@ -857,6 +857,9 @@ impl Core for Cpu {
                     let outputs = timer_outputs[name];
                     let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, outputs);
                     peripherals.push(name, timer)
+                }
+                Model::Timer10 { layout, vectors } => {
+                    peripherals.push(name, timer10::placed(layout.clone(), *vectors))
                 }
                 Model::Usart { layout, vectors, .. } => {
                     let (txd_driver, rxen, rxd_net) = usarts[name];

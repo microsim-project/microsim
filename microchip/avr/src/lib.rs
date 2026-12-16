@@ -36,6 +36,7 @@ pub mod pll;
 pub mod reset;
 pub mod system;
 pub mod timer0;
+pub mod timer10;
 pub mod timer16;
 pub mod usart;
 

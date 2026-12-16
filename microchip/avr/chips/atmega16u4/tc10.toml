@@ -1,23 +1,27 @@
 # The 10-bit high speed Timer/Counter4. Atmel-7766J chapter 15.
-# Drafted from Microchip's ATmega32U4.atdf, and not checked.
 
-# A signal whose name starts with _ is the complement of the one without, as
-# the datasheet writes OC4A with a bar over it.
+# Table 9-1: TIMER4 COMPA, COMPB, COMPD, OVF and FPF.
 interrupts = ["COMPA", "COMPB", "COMPD", "OVF", "FPF"]
-signals = { _OCA = "inout", OCA = "inout", _OCB = "inout", OCB = "inout", _OCD = "inout", OCD = "inout" }
 
+# Section 15.6: OCA, OCB and OCD are the outputs OC4A, OC4B and OC4D. A
+# signal whose name starts with _ is the complement of the one without, as
+# the datasheet writes OC4A with a bar over it.
+signals = { OCA = "out", _OCA = "out", OCB = "out", _OCB = "out", OCD = "out", _OCD = "out" }
+
+# The 10-bit registers are 8 bits wide on the bus, with their high bits in
+# TC4H (section 15.11).
 [register]
-"TIFR{n}" = { reset = "0xXX" }
-"TIMSK{n}" = { reset = "0xXX" }
-"TCNT{n}" = { reset = "0xXX" }
-"TC{n}H" = { reset = "0xXX" }
-"TCCR{n}A" = { reset = "0xXX" }
-"TCCR{n}B" = { reset = "0xXX" }
-"TCCR{n}C" = { reset = "0xXX" }
-"TCCR{n}D" = { reset = "0xXX" }
-"TCCR{n}E" = { reset = "0xXX" }
-"OCR{n}A" = { reset = "0xXX" }
-"OCR{n}B" = { reset = "0xXX" }
-"OCR{n}C" = { reset = "0xXX" }
-"OCR{n}D" = { reset = "0xXX" }
-"DT{n}" = { reset = "0xXX" }
+"TIFR{n}" = { reset = 0x00, checked = true }  # 15.12.13
+"TIMSK{n}" = { reset = 0x00, checked = true } # 15.12.12
+"TCNT{n}" = { reset = 0x00, checked = true }  # 15.12.6
+"TC{n}H" = { reset = 0x00, checked = true }   # 15.12.7
+"TCCR{n}A" = { reset = 0x00, checked = true } # 15.12.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 15.12.2
+"TCCR{n}C" = { reset = 0x00, checked = true } # 15.12.3
+"TCCR{n}D" = { reset = 0x00, checked = true } # 15.12.4
+"TCCR{n}E" = { reset = 0x00, checked = true } # 15.12.5
+"OCR{n}A" = { reset = 0x00, checked = true }  # 15.12.8
+"OCR{n}B" = { reset = 0x00, checked = true }  # 15.12.9
+"OCR{n}C" = { reset = 0xFF, checked = true }  # 15.12.10
+"OCR{n}D" = { reset = 0x00, checked = true }  # 15.12.11
+"DT{n}" = { reset = 0x00, checked = true }    # 15.12.14
