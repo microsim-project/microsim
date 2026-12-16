@@ -100,8 +100,8 @@ const ILLEGAL_INSTRUCTION: u32 = 2;
 /// jump to mtvec.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 384, gives them for ECALL and
-/// EBREAK. The other exceptions take them too here, which the differential
-/// tests against Hazard3 check.
+/// EBREAK. The other exceptions take them too, but for an AMO's, as the
+/// differential tests against Hazard3's RTL check.
 const TRAP_CYCLES: Cycles = 3;
 
 /// The bit of mcause that marks an interrupt.
@@ -113,6 +113,9 @@ enum Trap {
     Fault(Fault),
     /// The instruction raises an exception.
     Exception(Exception),
+    /// The instruction raises an exception this many cycles later than
+    /// others do.
+    LateException(Exception, Cycles),
     /// The instruction is an illegal one, with these 16 or 32 bits.
     Illegal(u32),
 }
@@ -213,17 +216,19 @@ fn imm_j(op: u32) -> u32 {
 /// A store's data is not among them: it is used in stage 3, as is a load's
 /// result, so it does not wait. RP2350 datasheet f6dffdf503a8, section
 /// 3.8.7.9, footnote 2.
+///
+/// SC.W's data and an AMO's operand in rs2 are among them, though the
+/// datasheet does not say. So is the register a CSR instruction's
+/// immediate names, as though it were rs1. That is Hazard3's RTL at commit
+/// 86fc4e3, which the differential tests run.
 fn read_in_stage_2(op: u32) -> [Option<usize>; 2] {
     match op & 0x7F {
-        opcode::OP | opcode::BRANCH => [Some(rs1(op)), Some(rs2(op))],
+        opcode::OP | opcode::BRANCH | opcode::AMO => [Some(rs1(op)), Some(rs2(op))],
         opcode::CUSTOM_0 if funct3(op) == 0b000 => [Some(rs1(op)), Some(rs2(op))],
-        opcode::SYSTEM if funct3(op) & 3 != 0 && funct3(op) & 4 == 0 => [Some(rs1(op)), None],
-        opcode::OP_IMM
-        | opcode::LOAD
-        | opcode::STORE
-        | opcode::JALR
-        | opcode::AMO
-        | opcode::CUSTOM_0 => [Some(rs1(op)), None],
+        opcode::SYSTEM if funct3(op) & 3 != 0 => [Some(rs1(op)), None],
+        opcode::OP_IMM | opcode::LOAD | opcode::STORE | opcode::JALR | opcode::CUSTOM_0 => {
+            [Some(rs1(op)), None]
+        }
         _ => [None, None],
     }
 }
@@ -269,8 +274,8 @@ pub struct Cpu {
     /// The branch target buffer: the address of the last taken backward
     /// branch, which is predicted taken when it comes again.
     btb: Option<u32>,
-    /// The last instruction jumped, or took a branch the predictor did not
-    /// expect, so the next one is fetched from a new address.
+    /// The instruction jumped, branched, or did not take a branch the
+    /// predictor expected it to, so the next one is fetched anew.
     jumped: bool,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
@@ -406,13 +411,30 @@ impl Cpu {
             self.take_trap(cause);
             return Ok(Progress::Done(self.finish(TRAP_CYCLES, false)));
         }
+        self.jumped = false;
         match self.execute(bus) {
-            Ok(Progress::Done(cycles)) => Ok(Progress::Done(self.finish(cycles, true))),
+            Ok(Progress::Done(cycles)) => {
+                let cycles = cycles + self.misaligned_target(bus);
+                Ok(Progress::Done(self.finish(cycles, true)))
+            }
             Ok(progress) => Ok(progress),
             Err(Trap::Fault(fault)) => Err(fault),
+            // ECALL and EBREAK count as retired in minstret.
+            //
+            // That is Hazard3's RTL at commit 86fc4e3, which the
+            // differential tests run: hdl/hazard3_core.v counts them as
+            // "x_except_counts_as_retire". RISC-V privileged architecture
+            // 20211203, section 3.3.1, says they "are not considered to
+            // retire, and should not increment the minstret CSR". No test on
+            // hardware settles it yet.
             Err(Trap::Exception(exception)) => {
                 self.take_trap(exception.cause());
-                Ok(Progress::Done(self.finish(TRAP_CYCLES, false)))
+                let retired = matches!(exception, Exception::MachineCall | Exception::Breakpoint);
+                Ok(Progress::Done(self.finish(TRAP_CYCLES, retired)))
+            }
+            Err(Trap::LateException(exception, later)) => {
+                self.take_trap(exception.cause());
+                Ok(Progress::Done(self.finish(TRAP_CYCLES + later, false)))
             }
             Err(Trap::Illegal(opcode)) => {
                 self.take_trap(ILLEGAL_INSTRUCTION);
@@ -422,11 +444,27 @@ impl Cpu {
         }
     }
 
+    /// The cycle a jump or branch takes more to a 32-bit instruction that
+    /// is not 32-bit aligned, which is fetched in two halves.
+    ///
+    /// The cycle is the jump's: the instruction at the target starts a cycle
+    /// later. RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 1.
+    /// Where the target cannot be fetched, the next step reports it.
+    fn misaligned_target<B: Bus>(&mut self, bus: &mut B) -> Cycles {
+        if !self.jumped || self.pc & 2 == 0 {
+            return 0;
+        }
+        match bus.fetch(self.pc) {
+            Ok(low) if low & 3 == 3 => 1,
+            _ => 0,
+        }
+    }
+
     /// Count an instruction that took `cycles`, and retired if `retired`,
     /// and return its cycles.
     ///
-    /// One that raises an exception does not retire. RISC-V privileged
-    /// architecture 20211203, section 3.3.1.
+    /// One that raises an exception does not retire, but for ECALL and
+    /// EBREAK.
     fn finish(&mut self, cycles: Cycles, retired: bool) -> Cycles {
         self.now += u64::from(cycles);
         self.csrs.count(cycles, retired);
@@ -574,15 +612,6 @@ impl Cpu {
         self.pc = self.at.wrapping_add(len);
 
         let mut cycles = 1;
-        // A jump or branch to a misaligned 32-bit instruction takes a cycle
-        // more.
-        //
-        // The instruction is fetched in two halves. The cycle counts here,
-        // at the target, not at the jump, which sums the same. RP2350
-        // datasheet f6dffdf503a8, section 3.8.7.9, footnote 1.
-        if std::mem::take(&mut self.jumped) && len == 4 && self.at & 2 != 0 {
-            cycles += 1;
-        }
         // An instruction that reads in stage 2 what a load just before it
         // loads waits a cycle for it. So does one with an exclusive access
         // just after LR.W or SC.W, as the bus does not pipeline them.
@@ -726,6 +755,18 @@ impl Cpu {
             // RP2350 datasheet f6dffdf503a8, section 3.8.1.21. Table 381
             // does not give their cycles. They take the one of a no-op here,
             // which the differential tests against Hazard3 check.
+            //
+            // One with rs1 or rd other than x0 is illegal, and so is a
+            // FENCE.I with any field but its opcode and funct3 set. That is
+            // Hazard3's RTL at commit 86fc4e3, which the differential tests
+            // run: hdl/rv_opcodes.vh. RISC-V unprivileged ISA 20191213,
+            // section 2.7 and chapter 3, reserves those fields, and has base
+            // implementations ignore them. No test on hardware settles it
+            // yet.
+            opcode::MISC_MEM if op & 0x000F_8F80 != 0 => return Err(self.invalid(op)),
+            opcode::MISC_MEM if funct3(op) == 0b001 && op >> 20 != 0 => {
+                return Err(self.invalid(op));
+            }
             opcode::MISC_MEM if funct3(op) == 0b000 => {}
             // FENCE.I clears the branch target buffer and jumps to the next
             // instruction, to refetch it.
@@ -738,17 +779,19 @@ impl Cpu {
                 self.jump(self.pc);
                 cycles += 1;
             }
-            // MRET takes two cycles, and one more to a misaligned 32-bit
-            // instruction.
+            // MRET takes three cycles, and one more to a misaligned 32-bit
+            // instruction. It returns from stage 3, as a trap enters.
             //
-            // RP2350 datasheet f6dffdf503a8, table 384, gives "21": 2 with the
-            // marker of footnote 1, as in its other tables.
+            // That is Hazard3's RTL at commit 86fc4e3, which the
+            // differential tests run. RP2350 datasheet f6dffdf503a8, table
+            // 384, gives "21": 2 with the marker of footnote 1, a cycle
+            // less. No test on hardware settles it yet.
             opcode::SYSTEM => match (op, funct3(op)) {
                 (0x0000_0073, _) => return Err(Trap::Exception(Exception::MachineCall)),
                 (0x0010_0073, _) => return Err(Trap::Exception(Exception::Breakpoint)),
                 (0x3020_0073, _) => {
                     self.mret()?;
-                    cycles += 1;
+                    cycles += 2;
                 }
                 (0x1050_0073, _) => {
                     self.wfi()?;
@@ -885,13 +928,19 @@ impl Cpu {
         cycles: Cycles,
     ) -> Result<Progress<B::Io>, Trap> {
         self.reserved = false;
+        // A misaligned AMO raises its exception a cycle later than a load
+        // or store does, and one the global monitor refuses after its read,
+        // two cycles later.
+        //
+        // That is Hazard3's RTL at commit 86fc4e3, which the differential
+        // tests run. RP2350 datasheet f6dffdf503a8 does not give them.
         if !addr.is_multiple_of(4) {
-            return Err(Trap::Exception(Exception::StoreAlignment));
+            return Err(Trap::LateException(Exception::StoreAlignment, 1));
         }
         let mut start = 0;
         loop {
             if !bus.reserve(addr) {
-                return Err(Trap::Exception(Exception::StoreFault));
+                return Err(Trap::LateException(Exception::StoreFault, 2 + start));
             }
             let Answer::Now(old) = bus.read(addr, Size::Word, start)? else {
                 return Err(self.unsupported("an AMO the bus does not answer at once"));
@@ -997,7 +1046,8 @@ impl Cpu {
         Ok(Progress::Done(cycles))
     }
 
-    /// Continue at `target`, fetched from there.
+    /// Continue at `target`, fetched from there rather than as the next
+    /// instruction in sequence.
     fn jump(&mut self, target: u32) {
         self.pc = target;
         self.jumped = true;
@@ -1009,6 +1059,12 @@ impl Cpu {
     /// predicts it taken when it comes again. Every other branch is
     /// predicted not taken. A predicted branch that is not taken clears the
     /// buffer. RP2350 datasheet f6dffdf503a8, section 3.8.7.10.
+    ///
+    /// The frontend fetches anew for a taken branch, even a predicted one,
+    /// which it fetches as if it were sequential, and for the next
+    /// instruction after a misprediction. Either fetch costs a cycle more
+    /// for a 32-bit instruction that is not 32-bit aligned. Section
+    /// 3.8.7.9, footnote 1, says so of "a jump or branch to" one.
     ///
     /// A backward branch is one with a negative offset. The datasheet does
     /// not say whether a branch to itself is one. Here it is not, which the
@@ -1025,9 +1081,8 @@ impl Cpu {
         let one_halfword_loop = offset as i32 == -2 && target.is_multiple_of(4);
         let predicted = self.btb == Some(self.at) && !one_halfword_loop;
         match (taken, predicted) {
-            // The frontend fetches the target as if it were sequential.
             (true, true) => {
-                self.pc = target;
+                self.jump(target);
                 0
             }
             (true, false) => {
@@ -1039,6 +1094,7 @@ impl Cpu {
             }
             (false, true) => {
                 self.btb = None;
+                self.jump(self.pc);
                 1
             }
             (false, false) => 0,
@@ -1071,18 +1127,18 @@ impl Cpu {
     ///
     /// Multiplies take one cycle, with the result ready for the next
     /// instruction, as MUL_FAST, MULH_FAST and MUL_FASTER are 1 (RP2350
-    /// datasheet f6dffdf503a8, tables 382 and 387). DIVU and REMU take 18
-    /// cycles, DIV and REM 18 or 19 "depending on sign correction". Hazard3's
-    /// hdl/arith/hazard3_muldiv_seq.v says when: one cycle to take the
-    /// operands, 16 for two bits each, and before them one to take the
-    /// magnitudes, after them one to give the results their signs. For a
-    /// dividend that is not negative, one of those two is not needed. For a
-    /// negative one, both are.
+    /// datasheet f6dffdf503a8, tables 382 and 387). Divides take 19 cycles,
+    /// and DIV and REM 20 for a negative dividend.
+    ///
+    /// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+    /// run. The datasheet's table 382 and Hazard3's manual, section A.2,
+    /// give a cycle less: 18 for DIVU and REMU, and 18 or 19 for DIV and REM
+    /// "depending on sign correction". No test on hardware settles it yet.
     fn muldiv_cycles(funct3: u32, a: u32) -> Cycles {
         match funct3 {
             0b000..=0b011 => 0,
-            0b100 | 0b110 if (a as i32) < 0 => 18,
-            _ => 17,
+            0b100 | 0b110 if (a as i32) < 0 => 19,
+            _ => 18,
         }
     }
 

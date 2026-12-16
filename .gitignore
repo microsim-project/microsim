@@ -1,5 +1,7 @@
 /target
 /tools/simavr-trace/simavr-trace
 /tools/unicorn-trace/unicorn-trace
+/tools/hazard3-trace/hazard3-trace
+/tools/hazard3-trace/obj
 /result
 /result-*

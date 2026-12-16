@@ -871,9 +871,14 @@ fn reserved_zcb_and_zcmp_encodings_are_no_instructions() {
 /// 5.
 #[test]
 fn zcmp_instructions_take_the_cycles_of_their_sequences() {
+    // Uncompressed, so that the calls and what they return to are 32-bit
+    // aligned.
     let trace = trace(riscv_asm!(
         "
+        .option push
+        .option norvc
         li sp, 0x20000100
+        .option pop
         cm.push {ra, s0-s2}, -16
         cm.pop {ra, s0-s2}, 16
         cm.mvsa01 s0, s1
@@ -931,10 +936,8 @@ fn zcmp_instructions_wait_for_a_load_of_what_they_read_first() {
 /// datasheet f6dffdf503a8, table 387, which has no F or D.
 #[test]
 fn reserved_compressed_encodings_are_no_instructions() {
-    let cases: [(&[u8], u32); 10] = [
+    let cases: [(&[u8], u32); 9] = [
         (riscv_asm!(".2byte 0x0000"), 0x0000),
-        // C.ADDI4SPN with nzuimm = 0.
-        (riscv_asm!(".2byte 0x0004"), 0x0004),
         // C.LWSP with rd = 0.
         (riscv_asm!(".2byte 0x4002"), 0x4002),
         // C.JR with rs1 = 0.
@@ -955,6 +958,24 @@ fn reserved_compressed_encodings_are_no_instructions() {
     for (elf, opcode) in cases {
         assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
     }
+}
+
+/// C.ADDI4SPN with nzuimm = 0 is reserved, but Hazard3 runs it as a copy
+/// of sp.
+///
+/// RISC-V unprivileged ISA 20191213, section 16.5, calls the encoding
+/// reserved. Hazard3's hdl/hazard3_instr_decompress.v at commit 86fc4e3
+/// refuses only the all-zero halfword. No test on hardware settles it yet.
+#[test]
+fn c_addi4spn_with_a_zero_immediate_copies_sp() {
+    let machine = run(riscv_asm!(
+        "
+        li sp, 0x20000100
+        .2byte 0x0014
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(13), 0x2000_0100, "a3");
 }
 
 /// C.JAL and C.JALR link the address of the next instruction, two bytes on.
@@ -1001,6 +1022,8 @@ fn compressed_instructions_take_the_cycles_of_their_counterparts() {
 /// Only a jump to a 32-bit instruction that is not 32-bit aligned takes a
 /// cycle more: a 16-bit one there takes none.
 ///
+/// The second jump here is to a 32-bit one.
+///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.7.4 and section 3.8.7.9,
 /// footnote 1.
 #[test]
@@ -1022,7 +1045,7 @@ fn a_jump_to_a_misaligned_16_bit_instruction_takes_no_cycle_more() {
             j .
         "
     ));
-    assert_eq!(cycles, [2, 1, 2, 2]);
+    assert_eq!(cycles, [2, 1, 3, 1]);
 }
 
 /// The branch predictor does not engage for a loop of one 16-bit
@@ -1765,6 +1788,37 @@ fn an_amo_without_exclusive_support_raises_the_store_amo_fault_exception() {
     assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (7, 12));
 }
 
+/// A misaligned AMO raises its exception in four cycles, a cycle more than
+/// a misaligned LR.W, and one without exclusive support in five, two more
+/// after its read.
+///
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+/// run. RP2350 datasheet f6dffdf503a8 does not give them.
+#[test]
+fn exceptions_of_amos_take_four_and_five_cycles() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32ia_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li a4, 0x20000002
+        lr.w a0, (a4)
+        amoor.w a0, a1, (a4)
+        amoadd.w a0, a1, (zero)
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    // auipc, addi, csrw and lui+addi, then each with its handler.
+    let at: Vec<Cycles> = cycles[5..].iter().step_by(5).copied().collect();
+    assert_eq!(at, [3, 4, 5]);
+}
+
 /// Encodings in the AMO opcode that are no RV32A instruction stop the run
 /// with their opcode: LR.W with an rs2, an unassigned funct5, and the RV64
 /// doubleword AMOs.
@@ -1931,16 +1985,14 @@ fn multiplies_take_one_cycle() {
     assert_eq!(cycles, [1; 6]);
 }
 
-/// DIVU and REMU take 18 cycles, and DIV and REM 18 for a dividend that is
-/// not negative and 19 for a negative one.
+/// Divides take 19 cycles, and DIV and REM 20 for a negative dividend.
 ///
-/// The datasheet gives 18 or 19 cycles "depending on sign correction", and
-/// Hazard3's source says when: the operands' signs are taken before 16
-/// cycles of two bits each and given back after, and a dividend that is
-/// not negative needs only one of the two. RP2350 datasheet f6dffdf503a8,
-/// table 382, and Hazard3 86fc4e3, hdl/arith/hazard3_muldiv_seq.v.
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+/// run. RP2350 datasheet f6dffdf503a8, table 382, and Hazard3's manual,
+/// section A.2, give a cycle less: 18 for DIVU and REMU, and 18 or 19 for
+/// DIV and REM "depending on sign correction".
 #[test]
-fn division_takes_18_cycles_and_19_for_a_negative_dividend() {
+fn division_takes_19_cycles_and_20_for_a_negative_dividend() {
     let cycles = cycles(riscv_asm!(
         march = "rv32im",
         "
@@ -1961,7 +2013,7 @@ fn division_takes_18_cycles_and_19_for_a_negative_dividend() {
         j .
         "
     ));
-    assert_eq!(cycles, [1, 1, 1, 1, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19]);
+    assert_eq!(cycles, [1, 1, 1, 1, 19, 19, 19, 19, 19, 19, 20, 20, 20, 20]);
 }
 
 /// JAL and JALR take two cycles.
@@ -1985,9 +2037,8 @@ fn jumps_take_two_cycles() {
 /// A jump to a 32-bit instruction that is not 32-bit aligned takes a cycle
 /// more, and running into one does not.
 ///
-/// The instruction is fetched in two halves. The model counts the cycle at the target instruction, where the
-/// datasheet counts it at the jump: the sum is the same. RP2350 datasheet
-/// f6dffdf503a8, section 3.8.7.9, footnote 1.
+/// The instruction is fetched in two halves. RP2350 datasheet f6dffdf503a8,
+/// section 3.8.7.9, footnote 1.
 #[test]
 fn a_jump_to_a_misaligned_32_bit_instruction_takes_a_cycle_more() {
     let cycles = cycles(riscv_asm!(
@@ -2000,7 +2051,7 @@ fn a_jump_to_a_misaligned_32_bit_instruction_takes_a_cycle_more() {
             j .
         "
     ));
-    assert_eq!(cycles, [2, 2, 1]);
+    assert_eq!(cycles, [3, 1, 1]);
 }
 
 /// A branch predicted not taken takes one cycle when it is not taken, and
@@ -2174,6 +2225,68 @@ fn a_store_of_a_value_just_loaded_does_not_wait() {
         "
     ));
     assert_eq!(cycles, [1, 1, 1]);
+}
+
+/// An AMO waits a cycle for a load just before it of its operand in rs2,
+/// and SC.W for one of the value it stores, unlike a store.
+///
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+/// run. RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2, has a
+/// store's data used in stage 3, and says nothing of these.
+#[test]
+fn an_amo_and_sc_w_wait_for_a_load_of_their_operand() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32ia",
+        "
+        lui a4, 0x20000
+        lw a5, 0(a4)
+        amoadd.w a3, a5, (a4)
+        lw a5, 0(a4)
+        sc.w a3, a5, (a4)
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 5, 1, 2]);
+}
+
+/// A CSR instruction with an immediate waits a cycle for a load just before
+/// it into the register the immediate's bits would name as rs1.
+///
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+/// run. RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2, does
+/// not say.
+#[test]
+fn a_csr_immediate_waits_for_a_load_of_the_register_it_names() {
+    let cycles = cycles(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        lui a4, 0x20000
+        lw t1, 0(a4)
+        csrrsi a2, mscratch, 6
+        lw t1, 0(a4)
+        csrrsi a2, mscratch, 7
+        j .
+        "
+    ));
+    assert_eq!(cycles, [1, 1, 2, 1, 1]);
+}
+
+/// FENCE with rs1 or rd other than x0 is an illegal instruction, and so is
+/// FENCE.I with any of its immediate, rs1 and rd set.
+///
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+/// run: hdl/rv_opcodes.vh. RISC-V unprivileged ISA 20191213, section 2.7
+/// and chapter 3, reserves those fields, and has base implementations
+/// ignore them.
+#[test]
+fn fences_with_reserved_fields_set_are_illegal() {
+    for opcode in [0x0003_000F_u32, 0x0000_008F, 0x0010_100F, 0x0000_108F, 0x0001_900F] {
+        let image: Vec<u8> = opcode.to_le_bytes().into_iter().chain(HALT.to_le_bytes()).collect();
+        let mut machine = Machine::new();
+        machine.load(&[microsim_loader::Segment { addr: 0, data: image }]).unwrap();
+        machine.reset();
+        assert_eq!(machine.step(), Err(Fault::InvalidOpcode { pc: 0, opcode }), "{opcode:#010x}");
+    }
 }
 
 // ---- CSRs and traps ----
@@ -2353,10 +2466,46 @@ fn mcycle_and_minstret_count_once_allowed() {
     ));
     assert_eq!(machine.cpu.x(A0), 0);
     assert_eq!(machine.cpu.x(A1), 1, "after the csrr of mcycle");
-    assert_eq!(machine.cpu.x(A2), 1 + 1 + 18, "two csrrs and a DIVU");
+    assert_eq!(machine.cpu.x(A2), 1 + 1 + 19, "two csrrs and a DIVU");
     assert_eq!(machine.cpu.x(A3), 4);
     assert_eq!(machine.cpu.x(A4), 0xFFFF_FFFE);
     assert_eq!(machine.cpu.x(A5), 0xFFFF_FFFE);
+}
+
+/// ECALL and EBREAK count in minstret, though they trap. A misaligned load
+/// does not.
+///
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+/// run: hdl/hazard3_core.v counts them as "x_except_counts_as_retire".
+/// RISC-V privileged architecture 20211203, section 3.3.1, says they "are
+/// not considered to retire, and should not increment the minstret CSR".
+#[test]
+fn ecall_and_ebreak_count_as_retired() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        ecall
+        csrr a0, minstret
+        ebreak
+        csrr a1, minstret
+        lw t1, 1(zero)
+        csrr a2, minstret
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    // Each trap, its handler's four instructions, and the csrr after.
+    assert_eq!(machine.cpu.x(A0), 5);
+    assert_eq!(machine.cpu.x(A1), 5 + 1 + 5);
+    assert_eq!(machine.cpu.x(A2), 11 + 1 + 4);
 }
 
 /// A write to a read-only CSR is an illegal instruction, and so is an
@@ -2597,10 +2746,11 @@ fn fence_i_clears_the_branch_target_buffer() {
 }
 
 /// CSR instructions take one cycle, ECALL and EBREAK three up to the jump
-/// to mtvec, and MRET two.
+/// to mtvec, and MRET three.
 ///
-/// RP2350 datasheet f6dffdf503a8, table 384. It gives MRET "21": 2 with
-/// the marker of footnote 1, as in its other tables.
+/// RP2350 datasheet f6dffdf503a8, table 384, gives MRET "21": 2 with the
+/// marker of footnote 1, as in its other tables. Hazard3's RTL at commit
+/// 86fc4e3, which the differential tests run, takes 3.
 #[test]
 fn csr_instructions_traps_and_mret_take_their_cycles() {
     let cycles = cycles(riscv_asm!(
@@ -2620,7 +2770,7 @@ fn csr_instructions_traps_and_mret_take_their_cycles() {
         "
     ));
     // auipc, addi, csrw, then ECALL and its handler, then EBREAK and its.
-    assert_eq!(cycles[2..], [1, 3, 1, 1, 1, 2, 3, 1, 1, 1, 2]);
+    assert_eq!(cycles[2..], [1, 3, 1, 1, 1, 3, 3, 1, 1, 1, 3]);
 }
 
 // ---- interrupts ----

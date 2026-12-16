@@ -24,8 +24,13 @@ hardware has shown it wrong.
 - **Unicorn** for the Cortex-M0+ core. It does not count cycles, so it
   witnesses what instructions do, not how long they take.
 - **simavr** for the AVR core: registers, memory and the cycle count.
+- **Hazard3's RTL** for the RISC-V core, at the revision in the RP2350,
+  simulated with Verilator: registers and the cycle count, and memory at the
+  end. The RTL is the design itself, so where it and the datasheet disagree
+  on what the RP2350 does, the RTL is the likelier to be right. Random
+  programs and random encodings exercise it beyond the hand-written tests.
 
-Both are compared after every instruction.
+All three are compared after every instruction.
 - **Microchip's simulator core** for the ATmega168P, in `microchip/mchp`. It
   is compiled from Microchip's hardware description of the chip, so it
   witnesses the peripherals too, where the datasheet says nothing.
@@ -43,8 +48,8 @@ They are submodules in `vendor`, so their tests are `#[ignore]`d.
 The vendors' description files, SVD and ATDF, are witnesses in the same way
 for our chip descriptions (see [Chips](chips.md)).
 
-Unicorn and simavr need tracers that `nix develop` builds, so their tests are
-`#[ignore]`d. Microchip's core comes from the `resources` submodule and runs
+Unicorn, simavr and Hazard3 need tracers that `nix develop` builds, so their
+tests are `#[ignore]`d. Microchip's core comes from the `resources` submodule and runs
 only on Linux on x86-64.
 
 ## Tests work at the pins

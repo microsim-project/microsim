@@ -106,6 +106,24 @@
             '';
             installPhase = "install -Dm755 unicorn-trace $out/bin/unicorn-trace";
           };
+          # Hazard3's RTL at the revision in the RP2350, simulated with
+          # Verilator.
+          hazard3-trace = pkgs.stdenv.mkDerivation {
+            name = "hazard3-trace";
+            src = ./tools/hazard3-trace;
+            nativeBuildInputs = [ pkgs.verilator ];
+            makeFlags = [
+              "HAZARD3=${
+                pkgs.fetchFromGitHub {
+                  owner = "Wren6991";
+                  repo = "Hazard3";
+                  rev = "86fc4e3f2dbe457ba289921b9985c76bf16d9b8f";
+                  hash = "sha256-DbLZoBvKING5rUHSdxh9vC7ZWVtiioUyNzKhrZeWRR0=";
+                }
+              }"
+            ];
+            installPhase = "install -Dm755 hazard3-trace $out/bin/hazard3-trace";
+          };
         }
       );
 
@@ -133,13 +151,16 @@
               # takes to rebuild them with the Makefiles in tools/.
               tools.simavr-trace
               tools.unicorn-trace
+              tools.hazard3-trace
               pkgs.gnumake
+              pkgs.verilator
 
               # Text from the datasheets: pdftotext.
               pkgs.poppler-utils
             ];
             SIMAVR_TRACE = "${tools.simavr-trace}/bin/simavr-trace";
             UNICORN_TRACE = "${tools.unicorn-trace}/bin/unicorn-trace";
+            HAZARD3_TRACE = "${tools.hazard3-trace}/bin/hazard3-trace";
           };
         }
       );

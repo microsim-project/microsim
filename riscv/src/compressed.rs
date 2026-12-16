@@ -194,12 +194,17 @@ pub(crate) fn expand(c: u16) -> Result<u32, NoExpansion> {
     let funct3 = c >> 13;
     match (c & 3, funct3) {
         // C.ADDI4SPN: addi rd′, x2, nzuimm. nzuimm[5:4|9:6|2|3] in bits 12
-        // to 5. Zero is reserved, and the all-zero halfword is illegal.
+        // to 5. The all-zero halfword is illegal.
+        //
+        // RISC-V unprivileged ISA 20191213, section 16.5, calls nzuimm = 0
+        // reserved. Hazard3's hdl/hazard3_instr_decompress.v at commit
+        // 86fc4e3 refuses only the all-zero halfword and runs the rest as
+        // addi rd′, x2, 0. No test on hardware settles it yet.
         (0b00, 0b000) => {
-            let imm = (c >> 7 & 0x30) | (c >> 1 & 0x3C0) | (c >> 4 & 0x4) | (c >> 2 & 0x8);
-            if imm == 0 {
+            if c == 0 {
                 return Err(Invalid);
             }
+            let imm = (c >> 7 & 0x30) | (c >> 1 & 0x3C0) | (c >> 4 & 0x4) | (c >> 2 & 0x8);
             Ok(i_type(imm, 2, 0b000, rd_short(c), opcode::OP_IMM))
         }
         // C.LW: lw rd′, uimm(rs1′).
