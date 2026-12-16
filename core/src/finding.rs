@@ -35,6 +35,9 @@ pub enum FindingKind {
     /// A pulse on an input was shorter than its datasheet's minimum pulse
     /// duration. On hardware the part may miss it.
     PulseDuration,
+    /// A clock's edges came closer together than its datasheet's maximum
+    /// clock frequency allows. On hardware the part may miss an edge.
+    ClockFrequency,
     /// A push-pull output drove a net while another driver drove it too.
     /// On hardware the two fight as soon as they disagree, if they do not
     /// already: a short that only luck has kept away.
@@ -66,6 +69,7 @@ impl fmt::Display for FindingKind {
             FindingKind::SetupTime => "missed its set-up time",
             FindingKind::HoldTime => "missed its hold time",
             FindingKind::PulseDuration => "was shorter than its minimum pulse duration",
+            FindingKind::ClockFrequency => "was clocked faster than its maximum clock frequency",
             FindingKind::Contention => "drove a net that another driver drove too",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
@@ -112,6 +116,12 @@ impl Finding {
     /// `by`, a pulse on `net` that ended at `time`, was too short.
     pub fn pulse_duration(net: NetId, time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::PulseDuration, net: Some(net), time, by }
+    }
+
+    /// `by`, a clock on `net`, had an edge at `time` that came too soon
+    /// after the one before it.
+    pub fn clock_frequency(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::ClockFrequency, net: Some(net), time, by }
     }
 
     /// `by`, a push-pull output on `net`, drove it from `time` while
