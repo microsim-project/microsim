@@ -1,16 +1,20 @@
-//! The pads of the QSPI bank, and what selects their function: RP2040
-//! datasheet sections 2.19.2 and 2.19.4.
+//! The pads of the user bank and the QSPI bank, and what selects their
+//! function: RP2040 datasheet sections 2.19.2 and 2.19.4.
 //!
-//! A pad is the chip's side of a pin. Its control register, in PADS_QSPI,
-//! enables its pulls and its input, and can disable its output. Its
-//! register in IO_QSPI selects the function whose output and output
-//! enable it gets, and can override either (figure 36). The peripherals
-//! share the pads: the SIO drives the pins through them, and reads them.
+//! A pad is the chip's side of a pin. Its control register, in PADS_BANK0
+//! or PADS_QSPI, enables its pulls and its input, and can disable its
+//! output. Its register in IO_BANK0 or IO_QSPI selects the function whose
+//! output and output enable it gets, and can override either (figure 36).
+//! The peripherals share the pads: the SIO drives the pins through them,
+//! and reads them.
 //!
-//! With the XIP function a pad follows an output of the SSI, which is a
-//! net inside the chip: driven, it is the output's level with the output
-//! enabled, and released, the output is not enabled. The pads' own
-//! peripheral, PADS_QSPI, follows those nets.
+//! With the XIP function a pad of the QSPI bank follows an output of the
+//! SSI, which is a net inside the chip: driven, it is the output's level
+//! with the output enabled, and released, the output is not enabled. The
+//! pads' own peripheral, PADS_QSPI, follows those nets.
+//!
+//! Of the functions of the user bank's pins (table 280), only the SIO
+//! has a model.
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled. The
@@ -27,6 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
+use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 
 use crate::bus::Refused;
@@ -44,12 +49,24 @@ pub(crate) const QSPI: [&str; 6] =
 /// pulled down, SS pulled up, and SD0 to SD3 have no pull.
 pub(crate) const QSPI_RESET: [u8; 6] = [0x56, 0x5A, 0x52, 0x52, 0x52, 0x52];
 
-/// The pads' registers in IO_QSPI after reset (tables 329, 331 and 333 to
-/// 336): no function, and no override.
+/// The pins of the user bank, GPIO0 to GPIO29 (section 2.19.1).
+pub(crate) const GPIOS: [&str; 30] = [
+    "GPIO0", "GPIO1", "GPIO2", "GPIO3", "GPIO4", "GPIO5", "GPIO6", "GPIO7", "GPIO8", "GPIO9",
+    "GPIO10", "GPIO11", "GPIO12", "GPIO13", "GPIO14", "GPIO15", "GPIO16", "GPIO17", "GPIO18",
+    "GPIO19", "GPIO20", "GPIO21", "GPIO22", "GPIO23", "GPIO24", "GPIO25", "GPIO26", "GPIO27",
+    "GPIO28", "GPIO29",
+];
+
+/// The control of a pad of the user bank after reset (table 346): input
+/// enabled, 4 mA drive, pulled down, with the Schmitt trigger.
+pub(crate) const GPIO_RESET: u8 = 0x56;
+
+/// The pads' registers in IO_BANK0 and IO_QSPI after reset (tables 286,
+/// 329, 331 and 333 to 336): no function, and no override.
 pub(crate) const IO_RESET: u32 = FUNCSEL_NULL;
 
-/// The bits of a pad's register in IO_QSPI that are not reserved: IRQOVER,
-/// INOVER, OEOVER, OUTOVER and FUNCSEL.
+/// The bits of a pad's register in IO_BANK0 or IO_QSPI that are not
+/// reserved: IRQOVER, INOVER, OEOVER, OUTOVER and FUNCSEL.
 pub(crate) const IO_BITS: u32 = 3 << 28 | INOVER | 3 << OEOVER | 3 << OUTOVER | FUNCSEL;
 
 const INOVER: u32 = 3 << 16;
@@ -57,8 +74,9 @@ const INOVER: u32 = 3 << 16;
 const OEOVER: u32 = 12;
 const OUTOVER: u32 = 8;
 const FUNCSEL: u32 = 0x1F;
-/// The functions a pin of the QSPI bank has (table 282), by their numbers
-/// in FUNCSEL.
+/// The functions with a model, by their numbers in FUNCSEL. A pin of the
+/// QSPI bank has these three (table 282). One of the user bank has the
+/// SIO as its function 5 too (table 280), and no XIP.
 const FUNCSEL_XIP: u32 = 0;
 const FUNCSEL_SIO: u32 = 5;
 const FUNCSEL_NULL: u32 = 31;
@@ -81,16 +99,27 @@ pub(crate) struct Pad {
     /// Bits 7 to 0 of the pad's control register. The others are
     /// reserved.
     pub control: u8,
-    /// The pad's register in IO_QSPI.
+    /// The pad's register in IO_BANK0 or IO_QSPI.
     pub io: u32,
     /// The SIO's output level and output enable for the pin.
     pub out: bool,
     pub oe: bool,
-    /// The net of the SSI's output for the pin.
-    pub xip: NetId,
+    /// The net of the SSI's output for the pin, for a pin of the QSPI
+    /// bank.
+    pub xip: Option<NetId>,
 }
 
 impl Pad {
+    /// A pad on `net` with `control` as its control register, as after
+    /// reset, pulling its pin as that says.
+    pub fn new(sim: &mut Sim, net: NetId, control: u8, xip: Option<NetId>) -> Pad {
+        let driver = sim.add_driver(net);
+        let pad = Pad { net, driver, control, io: IO_RESET, out: false, oe: false, xip };
+        let (drive, now) = (pad.drive(sim.nets()), sim.now());
+        sim.nets_mut().drive(pad.driver, drive, now);
+        pad
+    }
+
     /// Whether the model has what a control register's value asks for.
     pub fn check(control: u8) -> Result<(), Refused> {
         match control & (PUE | PDE) == PUE | PDE {
@@ -99,12 +128,15 @@ impl Pad {
         }
     }
 
-    /// Whether the model has what a value of the register in IO_QSPI asks
-    /// for.
-    pub fn check_io(io: u32) -> Result<(), Refused> {
-        match io & FUNCSEL {
-            FUNCSEL_XIP | FUNCSEL_SIO | FUNCSEL_NULL => {}
-            _ => return Err(Refused::Unmodelled("a function that the pin does not have")),
+    /// Whether the model has what a value of the pad's register in
+    /// IO_BANK0 or IO_QSPI asks for.
+    pub fn check_io(&self, io: u32) -> Result<(), Refused> {
+        match (io & FUNCSEL, self.xip) {
+            (FUNCSEL_SIO | FUNCSEL_NULL, _) | (FUNCSEL_XIP, Some(_)) => {}
+            (_, Some(_)) => {
+                return Err(Refused::Unmodelled("a function that the pin does not have"));
+            }
+            (_, None) => return Err(Refused::Unmodelled("a function of a pin other than the SIO")),
         }
         match io & INOVER {
             0 => Ok(()),
@@ -123,13 +155,13 @@ impl Pad {
     pub fn drive(&self, nets: &Nets) -> Drive {
         // Without a function the output is not enabled, as the pins have
         // only their pulls in reset (table 637). No level is known for it.
-        let (out, oe) = match self.io & FUNCSEL {
-            FUNCSEL_XIP => match nets.level(self.xip) {
+        let (out, oe) = match (self.io & FUNCSEL, self.xip) {
+            (FUNCSEL_XIP, Some(xip)) => match nets.level(xip) {
                 Level::High => (Some(true), true),
                 Level::Low => (Some(false), true),
                 _ => (None, false),
             },
-            FUNCSEL_SIO => (Some(self.out), self.oe),
+            (FUNCSEL_SIO, _) => (Some(self.out), self.oe),
             _ => (None, false),
         };
         let oe = match self.io >> OEOVER & 3 {

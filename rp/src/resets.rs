@@ -99,9 +99,7 @@ impl Block for Resets {
                 }
                 shared.hold(value & ALL);
                 // Pads that are now in reset act as after reset.
-                for pad in shared.qspi {
-                    pad.settle(cx);
-                }
+                Shared::settle(cx);
                 Ok(())
             }
             // Read-only in table 205, which does not say what a write does.

@@ -10,7 +10,7 @@ use microsim_core::peripheral::BusCx;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::pad::{IO_BITS, IO_RESET, Pad};
+use crate::pad::{IO_BITS, IO_RESET};
 
 /// The first pin's control register. The others follow, eight bytes
 /// apart, in the order the peripherals share the pads in (table 327).
@@ -57,7 +57,7 @@ impl Block for IoQspi {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let pad = pad(offset)?;
         let io = value & IO_BITS;
-        Pad::check_io(io)?;
+        cx.shared::<Shared>().qspi[pad].check_io(io)?;
         let pad = &mut cx.shared_mut::<Shared>().qspi[pad];
         pad.io = io;
         let pad = *pad;

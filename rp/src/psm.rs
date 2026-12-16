@@ -78,13 +78,12 @@ impl Psm {
         shared.sio_held = held & SIO != 0;
         if shared.sio_held {
             shared.sio_resets += 1;
-            // GPIO_HI_OUT and GPIO_HI_OE are 0 after reset.
-            for pad in &mut shared.qspi {
+            // The SIO's output and output enable registers are 0 after
+            // reset.
+            for pad in shared.qspi.iter_mut().chain(&mut shared.bank0) {
                 (pad.out, pad.oe) = (false, false);
             }
-            for pad in shared.qspi {
-                pad.settle(cx);
-            }
+            Shared::settle(cx);
         }
         Ok(())
     }
@@ -133,6 +132,8 @@ mod tests {
     const FRCE_OFF: u32 = PSM + 0x4;
     const WDSEL: u32 = PSM + 0x8;
     const DONE: u32 = PSM + 0xC;
+    const GPIO_OUT: u32 = 0xD000_0010;
+    const GPIO_OE: u32 = 0xD000_0020;
     const GPIO_HI_OUT: u32 = 0xD000_0030;
     const GPIO_HI_OE: u32 = 0xD000_0040;
 
@@ -159,8 +160,8 @@ mod tests {
     /// Forcing the SIO off while processor 0 is forced on returns the SIO to its reset values.
     ///
     /// Table 199: FRCE_OFF is "Force into reset (i.e. power it off)", and table 198: FRCE_ON is
-    /// "Force block out of reset". Tables 29, 33 and 40: the SIO's GPIO_HI_OUT, GPIO_HI_OE and
-    /// SPINLOCK_ST reset to 0.
+    /// "Force block out of reset". Tables 21, 25, 29, 33 and 40: the SIO's output and output
+    /// enable registers and SPINLOCK_ST reset to 0.
     ///
     /// That a block follows the one before it into reset unless it is forced on is Raspberry Pi's
     /// word, see the model.
@@ -173,6 +174,8 @@ mod tests {
         chip.write(0x4001_8000 + 0x2C, Size::Word, 5).unwrap();
         chip.write(GPIO_HI_OUT, Size::Word, 1 << 5).unwrap();
         chip.write(GPIO_HI_OE, Size::Word, 1 << 5).unwrap();
+        chip.write(GPIO_OUT, Size::Word, 1 << 25).unwrap();
+        chip.write(GPIO_OE, Size::Word, 1 << 25).unwrap();
         let sd3 = chip.pin("QSPI_SD3").unwrap();
         chip.run(2).unwrap();
         assert_eq!(chip.nets().level(sd3), Level::High);
@@ -192,6 +195,8 @@ mod tests {
         assert_eq!(chip.read(DONE, Size::Word), Ok(0x1_FFFF));
         assert_eq!(chip.read(GPIO_HI_OUT, Size::Word), Ok(0));
         assert_eq!(chip.read(GPIO_HI_OE, Size::Word), Ok(0));
+        assert_eq!(chip.read(GPIO_OUT, Size::Word), Ok(0));
+        assert_eq!(chip.read(GPIO_OE, Size::Word), Ok(0));
         assert_eq!(chip.read(0xD000_005C, Size::Word), Ok(0));
         chip.run(2).unwrap();
         // Nothing drives the pin any more, and its pad has no pull.

@@ -5,6 +5,7 @@
 mod bus;
 mod chip_reset;
 mod clocks;
+mod io_bank0;
 mod io_qspi;
 mod pad;
 mod pads_bank0;
@@ -24,6 +25,7 @@ mod xip;
 mod xip_ctrl;
 mod xosc;
 
+use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
 
@@ -40,6 +42,8 @@ struct Shared {
     held: u32,
     /// The pads of the QSPI bank, in the order of [`pad::QSPI`].
     qspi: [pad::Pad; 6],
+    /// The pads of the user bank, GPIO0 to GPIO29.
+    bank0: [pad::Pad; 30],
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
     /// The tick generator's count at which the timer's time was 0.
@@ -58,29 +62,27 @@ struct Shared {
 }
 
 impl Shared {
-    /// The state after reset, with the QSPI bank's pads on `nets`, pulling
-    /// as after reset. `xip` are the nets of the SSI's outputs for them.
-    /// The ring oscillator runs at `rosc_hz` after reset, and the board's
-    /// crystal, if it has one, at `crystal_hz`.
+    /// The state after reset, with the QSPI bank's pads on `nets` and the
+    /// user bank's on `gpios`, pulling as after reset. `xip` are the nets
+    /// of the SSI's outputs for the QSPI bank's. The ring oscillator runs
+    /// at `rosc_hz` after reset, and the board's crystal, if it has one,
+    /// at `crystal_hz`.
     fn new(
         sim: &mut Sim,
         nets: [NetId; 6],
         xip: [NetId; 6],
+        gpios: [NetId; 30],
         rosc_hz: u64,
         crystal_hz: Option<u64>,
     ) -> Shared {
-        let mut pads = (0..6).map(|pin| {
-            let (net, xip, control) = (nets[pin], xip[pin], pad::QSPI_RESET[pin]);
-            let driver = sim.add_driver(net);
-            let (io, out, oe) = (pad::IO_RESET, false, false);
-            let pad = pad::Pad { net, driver, control, io, out, oe, xip };
-            let (drive, now) = (pad.drive(sim.nets()), sim.now());
-            sim.nets_mut().drive(pad.driver, drive, now);
-            pad
+        let qspi = std::array::from_fn(|pin| {
+            pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], Some(xip[pin]))
         });
+        let bank0 = gpios.map(|net| pad::Pad::new(sim, net, pad::GPIO_RESET, None));
         Shared {
             held: resets::ALL,
-            qspi: std::array::from_fn(|_| pads.next().expect("six")),
+            qspi,
+            bank0,
             clocks: clocks::Tree::new(rosc_hz, crystal_hz),
             timer_zero: 0,
             timer_armed: false,
@@ -92,8 +94,8 @@ impl Shared {
     }
 
     /// Have RESETS hold the peripherals `held` in reset, and no others.
-    /// Pads have their registers in PADS_QSPI and IO_QSPI as after reset
-    /// while those are held in reset.
+    /// Pads have their control registers and their registers in IO_BANK0
+    /// and IO_QSPI as after reset while those are held in reset.
     fn hold(&mut self, held: u32) {
         let holds = |name| held & resets::bit(name).expect("RESETS has the pads") != 0;
         self.held = held;
@@ -104,6 +106,23 @@ impl Shared {
             if holds("IO_QSPI") {
                 pad.io = pad::IO_RESET;
             }
+        }
+        for pad in &mut self.bank0 {
+            if holds("PADS_BANK0") {
+                pad.control = pad::GPIO_RESET;
+            }
+            if holds("IO_BANK0") {
+                pad.io = pad::IO_RESET;
+            }
+        }
+    }
+
+    /// Have every pin driven as its pad says.
+    fn settle(cx: &mut BusCx) {
+        let shared = cx.shared::<Shared>();
+        let (qspi, bank0) = (shared.qspi, shared.bank0);
+        for pad in qspi.iter().chain(&bank0) {
+            pad.settle(cx);
         }
     }
 }

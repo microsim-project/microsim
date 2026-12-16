@@ -361,7 +361,8 @@ mod tests {
             let resets = Bus { block: Resets, names: names("RESETS", RESETS), reset: None };
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
             let nets = crate::pad::QSPI.map(|name| sim.add_net(name));
-            let mut shared = Shared::new(sim, nets, nets, 6_500_000, None);
+            let gpios = crate::pad::GPIOS.map(|name| sim.add_net(name));
+            let mut shared = Shared::new(sim, nets, nets, gpios, 6_500_000, None);
             shared.held = u32::from(self.held);
             builder.shared(shared);
             Ok(builder)

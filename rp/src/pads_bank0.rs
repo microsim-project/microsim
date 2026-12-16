@@ -1,74 +1,69 @@
 //! The pad controls of the user bank, GPIO0 to GPIO29: RP2040 datasheet
 //! section 2.19.6.3.
 //!
-//! The registers hold what is written to them. Nothing acts on it yet:
-//! the pins of the user bank have no model, and the registers that would
-//! use them, in IO_BANK0 and the SIO, are faults.
+//! The registers are those of the pads the peripherals share, see
+//! [`crate::pad`]. A write changes what the pin is driven to at once.
 //!
 //! VOLTAGE_SELECT and the pads of the debug port, SWCLK and SWD, have no
 //! model.
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Reset};
 
+use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
+use crate::pad::{GPIO_RESET, GPIOS, Pad};
 
 /// GPIO0's register. The others follow, four bytes apart (table 344).
 const GPIO0: u32 = 0x004;
-const PADS: usize = 30;
-
-/// A pad's control after reset (table 346): input enabled, 4 mA drive,
-/// pulled down, with the Schmitt trigger.
-const RESET: u8 = 0x56;
-
-const NAMES: [&str; PADS] = [
-    "GPIO0", "GPIO1", "GPIO2", "GPIO3", "GPIO4", "GPIO5", "GPIO6", "GPIO7", "GPIO8", "GPIO9",
-    "GPIO10", "GPIO11", "GPIO12", "GPIO13", "GPIO14", "GPIO15", "GPIO16", "GPIO17", "GPIO18",
-    "GPIO19", "GPIO20", "GPIO21", "GPIO22", "GPIO23", "GPIO24", "GPIO25", "GPIO26", "GPIO27",
-    "GPIO28", "GPIO29",
-];
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; PADS];
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; GPIOS.len()];
     let mut pad = 0;
-    while pad < PADS {
+    while pad < GPIOS.len() {
         let offset = GPIO0 + 4 * pad as u32;
-        registers[pad] = Modelled { name: NAMES[pad], offset, reset: Some(RESET as u32) };
+        registers[pad] = Modelled { name: GPIOS[pad], offset, reset: Some(GPIO_RESET as u32) };
         pad += 1;
     }
     registers
 };
 
-pub(crate) struct PadsBank0 {
-    /// Bits 7 to 0 of each pad's register. The others are reserved.
-    pads: [u8; PADS],
-}
+#[derive(Default)]
+pub(crate) struct PadsBank0;
 
-impl Default for PadsBank0 {
-    fn default() -> Self {
-        PadsBank0 { pads: [RESET; PADS] }
-    }
-}
-
-impl PadsBank0 {
-    fn pad(&mut self, offset: u32) -> Result<&mut u8, Refused> {
-        let pad = offset.checked_sub(GPIO0).ok_or(Refused::NoModel)? / 4;
-        self.pads.get_mut(pad as usize).ok_or(Refused::NoModel)
-    }
+/// The place of the pad whose register is at `offset`.
+fn pad(offset: u32) -> Result<usize, Refused> {
+    let pad = (offset.checked_sub(GPIO0).ok_or(Refused::NoModel)? / 4) as usize;
+    if pad < GPIOS.len() { Ok(pad) } else { Err(Refused::NoModel) }
 }
 
 impl Block for PadsBank0 {
-    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
-        Ok(u32::from(*self.pad(offset)?))
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        Ok(u32::from(cx.shared::<Shared>().bank0[pad(offset)?].control))
     }
 
-    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
-        *self.pad(offset)? = value as u8;
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        let pad = pad(offset)?;
+        let control = value as u8;
+        Pad::check(control)?;
+        let pad = &mut cx.shared_mut::<Shared>().bank0[pad];
+        pad.control = control;
+        let pad = *pad;
+        pad.settle(cx);
         Ok(())
     }
 
-    fn reset(&mut self) {
-        self.pads = [RESET; PADS];
+    /// The pads are the chip's, which resets them. See [`Shared::hold`].
+    fn reset(&mut self) {}
+
+    /// Have the pads pull their pins as after reset.
+    ///
+    /// The chip has reset the pads and what the SIO and IO_BANK0 give
+    /// them before it resets the peripherals.
+    fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
+        for pad in cx.shared::<Shared>().bank0 {
+            pad.settle(cx);
+        }
     }
 }
 
@@ -77,6 +72,7 @@ mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::Fault;
     use microsim_core::peripheral::Size;
+    use microsim_core::sim::net::Level;
 
     const PADS_BANK0: u32 = 0x4001_C000;
     const GPIO0: u32 = PADS_BANK0 + 0x04;
@@ -104,6 +100,40 @@ mod tests {
         }
     }
 
+    /// A pad of the user bank pulls its pin down after reset, and as its control says once that is
+    /// written.
+    ///
+    /// Table 346: PDE, bit 2, resets to 1 and PUE, bit 3, to 0. Section 2.19.4: "A pull-up or
+    /// pull-down can be enabled".
+    #[test]
+    fn a_pad_pulls_its_pin_as_its_control_says() {
+        let mut chip = chip();
+        let level = |chip: &Standalone, pin| chip.nets().level(chip.pin(pin).unwrap());
+        for pin in crate::rp2040::GPIOS {
+            assert_eq!(level(&chip, pin), Level::Low, "{pin}");
+        }
+        chip.write(GPIO0, Size::Word, 0x5A).unwrap();
+        chip.write(GPIO29, Size::Word, 0x52).unwrap();
+        assert_eq!(level(&chip, "GPIO0"), Level::High);
+        assert_eq!(level(&chip, "GPIO29"), Level::Floating);
+        assert_eq!(level(&chip, "GPIO1"), Level::Low);
+    }
+
+    /// Enabling both pulls of a pad, bus keeper mode, faults and leaves the register as it was.
+    ///
+    /// Section 2.19.4.1: "if you set both the GPIO0.PDE and GPIO0.PUE bits simultaneously then you
+    /// enable bus keeper mode".
+    #[test]
+    fn bus_keeper_mode_is_not_modelled() {
+        let mut chip = chip();
+        let what = "a pad's bus keeper mode, with both pulls enabled";
+        assert_eq!(
+            chip.write(GPIO0, Size::Word, 0x5E),
+            Err(Fault::UnmodelledIn { peripheral: "PADS_BANK0".into(), what })
+        );
+        assert_eq!(chip.read(GPIO0, Size::Word), Ok(0x56));
+    }
+
     /// A pad's control register holds what is written to bits 7 to 0, also through the clear alias.
     ///
     /// Table 346: bits 7 to 0 can be read and written, and bits 31 to 8 are reserved. Section
@@ -119,7 +149,7 @@ mod tests {
         assert_eq!(chip.read(GPIO0, Size::Word), Ok(0x56));
     }
 
-    /// Putting the pads into reset and releasing them returns their registers to the reset values.
+    /// Pads put into reset pull their pins as after reset, and come out of it with the reset values.
     ///
     /// Section 2.14.1: the reset controller resets the "IO and Pad registers". Table 203:
     /// PADS_BANK0 is bit 8 of RESET.
@@ -127,7 +157,10 @@ mod tests {
     fn the_pads_come_back_from_reset_with_their_reset_values() {
         let mut chip = chip();
         chip.write(GPIO26, Size::Word, 0).unwrap();
+        let pin = chip.pin("GPIO26").unwrap();
+        assert_eq!(chip.nets().level(pin), Level::Floating);
         chip.write(0x4000_C000 + 0x2000, Size::Word, 1 << 8).unwrap();
+        assert_eq!(chip.nets().level(pin), Level::Low);
         crate::tests::release(&mut chip, "PADS_BANK0");
         assert_eq!(chip.read(GPIO26, Size::Word), Ok(0x56));
     }

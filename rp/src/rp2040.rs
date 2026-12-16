@@ -22,13 +22,15 @@
 //! the start of the crystal oscillator, the PLLs, the clock generators,
 //! the watchdog's tick generator, the timer, and the clocks' wake enables
 //! and the NMI masks, both only as they are after reset. The pins
-//! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
-//! reads them. With the XIP function they are the SSI's, which reads a
+//! of the user bank, [`GPIOS`], and of the QSPI bank, [`PINS`], have their
+//! pulls, and the SIO drives and reads them. Of the other functions of
+//! the user bank's pins none has a model. With the XIP function the pins
+//! of the QSPI bank are the SSI's, which reads a
 //! flash chip on the board in standard SPI, as the boot ROM does to load
 //! the second stage of the boot loader, and on four data lines. Once the
 //! second stage has set the SSI up, the flash is memory in the XIP
 //! address window, behind the XIP cache, and the chip runs the code
-//! there. The pins of the user bank have no model.
+//! there.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -55,6 +57,7 @@ use microsim_core::sim::{Id, Sim};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
+use crate::io_bank0::{self, IoBank0};
 use crate::io_qspi::{self, IoQspi};
 use crate::pad;
 use crate::pads_bank0::{self, PadsBank0};
@@ -125,10 +128,13 @@ fn has_atomic_aliases(kind: &str) -> bool {
     kind != "sio"
 }
 
-/// The pins that are modelled: those of the QSPI bank, by the names of
-/// the datasheet's section 2.19.1.
+/// The pins of the QSPI bank, by the names of the datasheet's section
+/// 2.19.1.
 // The description cannot name the chip's pads yet, so they are named here.
 pub const PINS: [&str; 6] = pad::QSPI;
+
+/// The pins of the user bank, GPIO0 to GPIO29.
+pub const GPIOS: [&str; 30] = pad::GPIOS;
 
 /// Add an RP2040 to a simulation, and reset it.
 pub fn add_to(sim: &mut Sim, config: Config) -> Result<Id<Mcu>, BuildError> {
@@ -168,9 +174,9 @@ impl Config {
         self
     }
 
-    /// Put the pin called `name`, one of [`PINS`], on a net of the board,
-    /// where wiring connects it to other parts. Building the chip fails if
-    /// it has no such pin.
+    /// Put the pin called `name`, one of [`PINS`] and [`GPIOS`], on a net
+    /// of the board, where wiring connects it to other parts. Building the
+    /// chip fails if it has no such pin.
     pub fn pin(mut self, name: impl Into<String>, net: NetId) -> Self {
         self.pins.insert(name.into(), net);
         self
@@ -261,6 +267,7 @@ fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
         "clocks" => model(clocks::REGISTERS, add::<Clocks>),
+        "io_bank0" => model(io_bank0::REGISTERS, add::<IoBank0>),
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
         "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
@@ -282,7 +289,7 @@ fn model(kind: &str) -> Option<Model> {
 }
 
 impl Describe for Config {
-    fn describe(mut self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
         let chip = description().or_else(|description| error(description.to_string()))?;
         let Core::Arm(core) = &chip.core else {
             return error("its description does not have an Arm core");
@@ -341,16 +348,18 @@ impl Describe for Config {
         }
         let Context { mut builder, sim, .. } = cx;
         // A pin is on the board's net, if the board gives one.
-        let nets = pad::QSPI.map(|name| {
-            let net = self.pins.remove(name).unwrap_or_else(|| sim.add_net(name));
+        let mut pins = self.pins;
+        let mut net = |name| {
+            let net = pins.remove(name).unwrap_or_else(|| sim.add_net(name));
             builder.pin(name, net);
             net
-        });
-        if let Some(pin) = self.pins.into_keys().next() {
-            let pins = PINS.map(String::from).to_vec();
+        };
+        let (nets, gpios) = (PINS.map(&mut net), GPIOS.map(&mut net));
+        if let Some(pin) = pins.into_keys().next() {
+            let pins = PINS.iter().chain(&GPIOS).map(|&name| name.into()).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        builder.shared(Shared::new(sim, nets, xip, core.reset_hz, self.crystal_hz));
+        builder.shared(Shared::new(sim, nets, xip, gpios, core.reset_hz, self.crystal_hz));
         Ok(builder)
     }
 }
@@ -546,7 +555,7 @@ mod tests {
     #[test]
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
-        assert_eq!(chip.read(0xD000_0004, Size::Word), Err(no_model("SIO", Some("GPIO_IN"), 4)));
+        assert_eq!(chip.read(0xD000_0050, Size::Word), Err(no_model("SIO", Some("FIFO_ST"), 0x50)));
         assert_eq!(
             chip.write(0x4000_C004, Size::Word, 0),
             Err(no_model("RESETS", Some("WDSEL"), 4))

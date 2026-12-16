@@ -1,69 +1,71 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From IO_BANK0. Nothing is checked.
+# From IO_BANK0. The pins' control registers are checked against the RP2040
+# datasheet, build 4c5ccacb2c2f: table 284 has their offsets, and table 286
+# their fields and reset value.
 
 interrupts = ["IO_IRQ_BANK0"]
 
 [register]
 GPIO0_STATUS = { offset = 0x00, reset = 0x0000_0000 }
-GPIO0_CTRL = { offset = 0x04, reset = 0x0000_001F }
+GPIO0_CTRL = { offset = 0x04, reset = 0x0000_001F, checked = true }
 GPIO1_STATUS = { offset = 0x08, reset = 0x0000_0000 }
-GPIO1_CTRL = { offset = 0x0C, reset = 0x0000_001F }
+GPIO1_CTRL = { offset = 0x0C, reset = 0x0000_001F, checked = true }
 GPIO2_STATUS = { offset = 0x10, reset = 0x0000_0000 }
-GPIO2_CTRL = { offset = 0x14, reset = 0x0000_001F }
+GPIO2_CTRL = { offset = 0x14, reset = 0x0000_001F, checked = true }
 GPIO3_STATUS = { offset = 0x18, reset = 0x0000_0000 }
-GPIO3_CTRL = { offset = 0x1C, reset = 0x0000_001F }
+GPIO3_CTRL = { offset = 0x1C, reset = 0x0000_001F, checked = true }
 GPIO4_STATUS = { offset = 0x20, reset = 0x0000_0000 }
-GPIO4_CTRL = { offset = 0x24, reset = 0x0000_001F }
+GPIO4_CTRL = { offset = 0x24, reset = 0x0000_001F, checked = true }
 GPIO5_STATUS = { offset = 0x28, reset = 0x0000_0000 }
-GPIO5_CTRL = { offset = 0x2C, reset = 0x0000_001F }
+GPIO5_CTRL = { offset = 0x2C, reset = 0x0000_001F, checked = true }
 GPIO6_STATUS = { offset = 0x30, reset = 0x0000_0000 }
-GPIO6_CTRL = { offset = 0x34, reset = 0x0000_001F }
+GPIO6_CTRL = { offset = 0x34, reset = 0x0000_001F, checked = true }
 GPIO7_STATUS = { offset = 0x38, reset = 0x0000_0000 }
-GPIO7_CTRL = { offset = 0x3C, reset = 0x0000_001F }
+GPIO7_CTRL = { offset = 0x3C, reset = 0x0000_001F, checked = true }
 GPIO8_STATUS = { offset = 0x40, reset = 0x0000_0000 }
-GPIO8_CTRL = { offset = 0x44, reset = 0x0000_001F }
+GPIO8_CTRL = { offset = 0x44, reset = 0x0000_001F, checked = true }
 GPIO9_STATUS = { offset = 0x48, reset = 0x0000_0000 }
-GPIO9_CTRL = { offset = 0x4C, reset = 0x0000_001F }
+GPIO9_CTRL = { offset = 0x4C, reset = 0x0000_001F, checked = true }
 GPIO10_STATUS = { offset = 0x50, reset = 0x0000_0000 }
-GPIO10_CTRL = { offset = 0x54, reset = 0x0000_001F }
+GPIO10_CTRL = { offset = 0x54, reset = 0x0000_001F, checked = true }
 GPIO11_STATUS = { offset = 0x58, reset = 0x0000_0000 }
-GPIO11_CTRL = { offset = 0x5C, reset = 0x0000_001F }
+GPIO11_CTRL = { offset = 0x5C, reset = 0x0000_001F, checked = true }
 GPIO12_STATUS = { offset = 0x60, reset = 0x0000_0000 }
-GPIO12_CTRL = { offset = 0x64, reset = 0x0000_001F }
+GPIO12_CTRL = { offset = 0x64, reset = 0x0000_001F, checked = true }
 GPIO13_STATUS = { offset = 0x68, reset = 0x0000_0000 }
-GPIO13_CTRL = { offset = 0x6C, reset = 0x0000_001F }
+GPIO13_CTRL = { offset = 0x6C, reset = 0x0000_001F, checked = true }
 GPIO14_STATUS = { offset = 0x70, reset = 0x0000_0000 }
-GPIO14_CTRL = { offset = 0x74, reset = 0x0000_001F }
+GPIO14_CTRL = { offset = 0x74, reset = 0x0000_001F, checked = true }
 GPIO15_STATUS = { offset = 0x78, reset = 0x0000_0000 }
-GPIO15_CTRL = { offset = 0x7C, reset = 0x0000_001F }
+GPIO15_CTRL = { offset = 0x7C, reset = 0x0000_001F, checked = true }
 GPIO16_STATUS = { offset = 0x80, reset = 0x0000_0000 }
-GPIO16_CTRL = { offset = 0x84, reset = 0x0000_001F }
+GPIO16_CTRL = { offset = 0x84, reset = 0x0000_001F, checked = true }
 GPIO17_STATUS = { offset = 0x88, reset = 0x0000_0000 }
-GPIO17_CTRL = { offset = 0x8C, reset = 0x0000_001F }
+GPIO17_CTRL = { offset = 0x8C, reset = 0x0000_001F, checked = true }
 GPIO18_STATUS = { offset = 0x90, reset = 0x0000_0000 }
-GPIO18_CTRL = { offset = 0x94, reset = 0x0000_001F }
+GPIO18_CTRL = { offset = 0x94, reset = 0x0000_001F, checked = true }
 GPIO19_STATUS = { offset = 0x98, reset = 0x0000_0000 }
-GPIO19_CTRL = { offset = 0x9C, reset = 0x0000_001F }
+GPIO19_CTRL = { offset = 0x9C, reset = 0x0000_001F, checked = true }
 GPIO20_STATUS = { offset = 0xA0, reset = 0x0000_0000 }
-GPIO20_CTRL = { offset = 0xA4, reset = 0x0000_001F }
+GPIO20_CTRL = { offset = 0xA4, reset = 0x0000_001F, checked = true }
 GPIO21_STATUS = { offset = 0xA8, reset = 0x0000_0000 }
-GPIO21_CTRL = { offset = 0xAC, reset = 0x0000_001F }
+GPIO21_CTRL = { offset = 0xAC, reset = 0x0000_001F, checked = true }
 GPIO22_STATUS = { offset = 0xB0, reset = 0x0000_0000 }
-GPIO22_CTRL = { offset = 0xB4, reset = 0x0000_001F }
+GPIO22_CTRL = { offset = 0xB4, reset = 0x0000_001F, checked = true }
 GPIO23_STATUS = { offset = 0xB8, reset = 0x0000_0000 }
-GPIO23_CTRL = { offset = 0xBC, reset = 0x0000_001F }
+GPIO23_CTRL = { offset = 0xBC, reset = 0x0000_001F, checked = true }
 GPIO24_STATUS = { offset = 0xC0, reset = 0x0000_0000 }
-GPIO24_CTRL = { offset = 0xC4, reset = 0x0000_001F }
+GPIO24_CTRL = { offset = 0xC4, reset = 0x0000_001F, checked = true }
 GPIO25_STATUS = { offset = 0xC8, reset = 0x0000_0000 }
-GPIO25_CTRL = { offset = 0xCC, reset = 0x0000_001F }
+GPIO25_CTRL = { offset = 0xCC, reset = 0x0000_001F, checked = true }
 GPIO26_STATUS = { offset = 0xD0, reset = 0x0000_0000 }
-GPIO26_CTRL = { offset = 0xD4, reset = 0x0000_001F }
+GPIO26_CTRL = { offset = 0xD4, reset = 0x0000_001F, checked = true }
 GPIO27_STATUS = { offset = 0xD8, reset = 0x0000_0000 }
-GPIO27_CTRL = { offset = 0xDC, reset = 0x0000_001F }
+GPIO27_CTRL = { offset = 0xDC, reset = 0x0000_001F, checked = true }
 GPIO28_STATUS = { offset = 0xE0, reset = 0x0000_0000 }
-GPIO28_CTRL = { offset = 0xE4, reset = 0x0000_001F }
+GPIO28_CTRL = { offset = 0xE4, reset = 0x0000_001F, checked = true }
 GPIO29_STATUS = { offset = 0xE8, reset = 0x0000_0000 }
-GPIO29_CTRL = { offset = 0xEC, reset = 0x0000_001F }
+GPIO29_CTRL = { offset = 0xEC, reset = 0x0000_001F, checked = true }
 INTR0 = { offset = 0xF0, reset = 0x0000_0000 }
 INTR1 = { offset = 0xF4, reset = 0x0000_0000 }
 INTR2 = { offset = 0xF8, reset = 0x0000_0000 }
