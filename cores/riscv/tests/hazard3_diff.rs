@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use microsim_asm::riscv_asm;
+use microsim_core::Fault;
 use microsim_loader::{EM_RISCV, Segment, parse_elf};
 use microsim_riscv::Size;
 use microsim_riscv::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
@@ -72,9 +73,24 @@ fn compare(name: &str, image: &[u8]) -> u64 {
                     "{name}: step {steps}: the RTL {access} {addr:#010x}, outside memory, at or after {pc:#010x}"
                 );
             }
+            // The RTL locked up after it finished the instruction at pc, whose
+            // record never came. The model must run that one, and then lock
+            // up too.
             4 => {
                 let pc = word();
-                panic!("{name}: step {steps}: the RTL finished no instruction after {pc:#010x}");
+                assert_eq!(machine.cpu.pc, pc, "{name}: step {steps}: the RTL locked up elsewhere");
+                let ran = machine.step();
+                let next = machine.cpu.pc;
+                match machine.step() {
+                    Err(Fault::Lockup { .. }) if ran.is_ok() => {
+                        assert!(child.wait().unwrap().success());
+                        return steps;
+                    }
+                    other => panic!(
+                        "{name}: step {steps}: the RTL locked up after {pc:#010x}, but microsim \
+                         ran it with {ran:?} and {next:#010x} with {other:?}"
+                    ),
+                }
             }
             _ => panic!("{name}: corrupt trace"),
         }
@@ -89,9 +105,14 @@ fn compare(name: &str, image: &[u8]) -> u64 {
         );
         let opcode = machine.mem.peek(pc, Size::Word).unwrap_or(0);
         let before = registers(&machine);
-        let cycles = machine.step().unwrap_or_else(|fault| {
+        let mut cycles = machine.step().unwrap_or_else(|fault| {
             panic!("{name}: step {steps}: {opcode:#010x} at {pc:#010x} faulted: {fault}")
         });
+        // The RTL's record of an instruction runs on to the next one that
+        // finishes, through any interrupt it takes on the way.
+        while machine.cpu.interrupt_pending() {
+            cycles += machine.step().unwrap();
+        }
         let got = registers(&machine);
         if got != want {
             let differ: Vec<String> = (1..32)
@@ -185,6 +206,8 @@ fn exceptions_and_their_returns_run_as_on_hazard3() {
         sh a0, 3(s0)
         c.nop
         lw a0, 2(s0)
+        lw a5, 0(s0)
+        lw a0, 1(a5)
         .2byte 0
         addi a4, s0, 2
         amoadd.w a0, a0, (a4)
@@ -386,6 +409,444 @@ fn csrs_run_as_on_hazard3() {
         "
     );
     assert!(compare("csrs", &flash_image(elf)) > 30);
+}
+
+/// U-mode and the PMP: loads, stores, LR/SC, cm.push and cm.pop that the
+/// PMP refuses, an AMO it allows, fetches without X and across a region's edge, what
+/// U-mode may not do, an interrupt forced pending while U-mode runs with
+/// mstatus.MIE clear, and then in M-mode PMPCFGM0, MPRV and the PMP's
+/// registers.
+///
+/// The handler returns after a faulting instruction, or to ra after a
+/// fetch fault, and moves on to M-mode at the ECALL.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn u_mode_and_the_pmp_run_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        la t0, handler
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        li s0, 0x20000800
+        la t0, noexec
+        srli t0, t0, 2
+        ori t0, t0, 3
+        csrw pmpaddr0, t0
+        la t0, partial
+        srli t0, t0, 2
+        ori t0, t0, 3
+        csrw pmpaddr1, t0
+        li t0, 0x08000207
+        csrw pmpaddr2, t0
+        li t0, 0x08000213
+        csrw pmpaddr3, t0
+        li t0, 0x08000243
+        csrw pmpaddr4, t0
+        li t0, 0x1e1c1918
+        csrw pmpcfg0, t0
+        li t0, 0x18
+        csrw pmpcfg1, t0
+        csrwi mcounteren, 0b100
+        li t0, 0x800
+        csrs mie, t0
+        li t0, 0x10000
+        csrw 0xbe0, t0
+        csrw 0xbe2, t0
+        la t0, user
+        csrw mepc, t0
+        li t0, 0x200080
+        csrw mstatus, t0
+        mret
+    user:
+        lw a0, 0(s0)
+        sw a0, 0(s0)
+        lw a1, 0x40(s0)
+        sw a1, 0x44(s0)
+        lw a2, 0x100(s0)
+        lw a2, -4(s0)
+        lh a2, 0x3e(s0)
+        lr.w a3, (s0)
+        sc.w a4, a3, (s0)
+        sc.w a4, a3, (s0)
+        addi a5, s0, 0x40
+        amoadd.w a3, a4, (a5)
+        addi a5, s0, 0x100
+        lr.w a3, (a5)
+        li sp, 0x20000868
+        cm.push {ra, s0-s2}, -16
+        li sp, 0x20000850
+        cm.push {ra, s0-s2}, -16
+        cm.pop {ra, s0-s2}, 16
+        mv s3, s0
+        li sp, 0x20000858
+        cm.pop {ra, s0-s2}, 16
+        mv s0, s3
+        jal ra, noexec
+        jal ra, partial
+        jal ra, edge
+        csrr a0, mstatus
+        csrr a0, cycle
+        csrr a1, instret
+        csrw instret, zero
+        wfi
+        mret
+        ecall
+    machine:
+        lw a0, 0x100(s0)
+        csrwi 0xbd0, 0x10
+        lw a0, 0x100(s0)
+        li t0, 0x1800
+        csrc mstatus, t0
+        li t0, 0x20000
+        csrs mstatus, t0
+        lw a0, -4(s0)
+        lw a0, -4(s0)
+        csrr a1, pmpaddr0
+        csrr a2, pmpcfg0
+        csrr a3, pmpaddr8
+        csrr a4, pmpcfg2
+        csrr a5, 0xbd0
+        csrr s4, pmpaddr4
+        li t0, 0x80
+        csrs pmpcfg1, t0
+        csrw pmpaddr4, zero
+        csrr s5, pmpaddr4
+        li t0, 0x0800
+        csrs pmpcfg1, t0
+        csrr s6, pmpcfg1
+        csrw pmpaddr5, zero
+        csrr s7, pmpaddr5
+        csrr s8, pmpaddr11
+        j .
+        .balign 4
+    handler:
+        csrr t1, mcause
+        csrr t2, mepc
+        csrr t3, mstatus
+        add a6, a6, t1
+        xor a7, a7, t2
+        xor s11, s11, t3
+        bltz t1, irq
+        li t4, 8
+        beq t1, t4, machine
+        li t4, 1
+        bne t1, t4, skip
+        csrw mepc, ra
+        mret
+    irq:
+        li t4, 0x80
+        csrc mstatus, t4
+        mret
+    skip:
+        lhu t4, 0(t2)
+        andi t4, t4, 3
+        addi t2, t2, 2
+        addi t4, t4, -3
+        bnez t4, 1f
+        addi t2, t2, 2
+    1:  csrw mepc, t2
+        mret
+        .balign 32
+    partial:
+        .rept 15
+        c.nop
+        .endr
+        .option push
+        .option norvc
+        addi a0, a0, 1
+        .option pop
+        ret
+        .balign 32
+        .space 28
+    edge:
+        c.nop
+        c.nop
+    noexec:
+        ret
+        "
+    );
+    assert!(compare("u-mode", &flash_image(elf)) > 100);
+}
+
+/// An AMO whose read or write the PMP refuses locks Hazard3 up: region 0
+/// gives no permissions in the first program, and only R in the second.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn amos_the_pmp_refuses_lock_up_as_on_hazard3() {
+    let read = riscv_asm!(
+        "
+            li t0, 0x080001ff
+            csrw pmpaddr0, t0
+            li t0, 0x18
+            csrw pmpcfg0, t0
+            csrwi 0xbd0, 1
+            li s0, 0x20000000
+            li a1, 1
+            amoadd.w a2, a1, (s0)
+            j .
+            "
+    );
+    let write = riscv_asm!(
+        "
+            li t0, 0x080001ff
+            csrw pmpaddr0, t0
+            li t0, 0x1c
+            csrw pmpcfg0, t0
+            csrwi 0xbd0, 1
+            li s0, 0x20000000
+            li a1, 1
+            amoadd.w a2, a1, (s0)
+            j .
+            "
+    );
+    assert!(compare("amo-read", &flash_image(read)) > 5);
+    assert!(compare("amo-write", &flash_image(write)) > 5);
+}
+
+/// cm.push, cm.pop, cm.popret and cm.popretz that the PMP stops at their
+/// first, a middle or their last store or load, with minstret read after
+/// each. Region 0 refuses 0x20000020 to 0x2000003f, region 1 allows the
+/// rest of RAM, and PMPCFGM0 applies them to M-mode.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn zcmp_the_pmp_stops_runs_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x0800000b
+        csrw pmpaddr0, t0
+        li t0, 0x080001ff
+        csrw pmpaddr1, t0
+        li t0, 0x1e18
+        csrw pmpcfg0, t0
+        csrwi 0xbd0, 3
+        csrw mcountinhibit, zero
+        li sp, 0x20000024
+        cm.push {ra, s0-s2}, -16
+        csrr s4, minstret
+        li sp, 0x20000030
+        cm.push {ra, s0-s2}, -16
+        csrr s5, minstret
+        la ra, 1f
+        li sp, 0x20000014
+        cm.popret {ra, s0-s1}, 16
+    1:  csrr s6, minstret
+        li sp, 0x20000014
+        cm.popretz {ra, s0-s1}, 16
+        csrr s7, minstret
+        li sp, 0x20000018
+        cm.pop {ra, s0-s1}, 16
+        csrr s8, minstret
+        li sp, 0x20000014
+        cm.pop {ra, s0-s1}, 16
+        csrr s9, minstret
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        csrr t5, mcause
+        add a7, a7, t6
+        add a6, a6, t5
+        addi t6, t6, 2
+        csrw mepc, t6
+        mret
+        nop
+        "
+    );
+    assert!(compare("zcmp-pmp", &flash_image(elf)) > 50);
+}
+
+/// A CSR instruction that a trap squashes counts in minstret, though it
+/// would be illegal: in U-mode, mstatus after an illegal access to it, and
+/// in M-mode, minstret after an illegal access to dcsr.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn squashed_csr_instructions_retire_as_on_hazard3() {
+    for (name, elf) in [
+        (
+            "squashed-user",
+            riscv_asm!(
+                "
+            la t0, handler
+            csrw mtvec, t0
+            csrw mcountinhibit, zero
+            csrwi mcounteren, 0b100
+            la t0, user
+            csrw mepc, t0
+            csrw mstatus, zero
+            mret
+        user:
+            csrr a0, mstatus
+            csrr a1, instret
+            csrr a2, instret
+            ecall
+            .balign 4
+        handler:
+            csrr t1, mcause
+            li t4, 8
+            beq t1, t4, done
+            csrr t2, mepc
+            addi t2, t2, 4
+            csrw mepc, t2
+            mret
+        done:
+            j .
+            "
+            ),
+        ),
+        (
+            "squashed-machine",
+            riscv_asm!(
+                "
+            la t0, handler
+            csrw mtvec, t0
+            csrw mcountinhibit, zero
+            la t0, user
+            csrw mepc, t0
+            li t0, 0x1800
+            csrw mstatus, t0
+            mret
+        user:
+            csrr a0, 0x7b0
+            csrr a1, minstret
+            csrr a2, minstret
+            ecall
+            .balign 4
+        handler:
+            csrr t1, mcause
+            li t4, 11
+            beq t1, t4, done
+            csrr t2, mepc
+            addi t2, t2, 4
+            csrw mepc, t2
+            mret
+        done:
+            j .
+            "
+            ),
+        ),
+    ] {
+        assert!(compare(name, &flash_image(elf)) > 10, "{name}");
+    }
+}
+
+/// Interrupts that an instruction makes ready: one enabled in mstatus or
+/// mie, one forced pending in MEIFA, and one that MRET enables, each
+/// reading minstret in the handler.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn interrupts_run_as_on_hazard3() {
+    for (name, elf) in [
+        (
+            "mstatus",
+            riscv_asm!(
+                "
+            la t0, handler
+            csrw mtvec, t0
+            csrw mcountinhibit, zero
+            li t0, 0x800
+            csrs mie, t0
+            li t0, 0x10000
+            csrw 0xbe0, t0
+            csrw 0xbe2, t0
+            nop
+            csrsi mstatus, 8
+            addi a0, a0, 1
+            addi a0, a0, 1
+            j .
+            .balign 4
+        handler:
+            csrr a2, minstret
+            csrw 0xbe2, zero
+            addi a1, a1, 1
+            j .
+            "
+            ),
+        ),
+        (
+            "mie",
+            riscv_asm!(
+                "
+            la t0, handler
+            csrw mtvec, t0
+            csrw mcountinhibit, zero
+            li t0, 0x10000
+            csrw 0xbe0, t0
+            csrw 0xbe2, t0
+            csrsi mstatus, 8
+            li t0, 0x800
+            nop
+            csrs mie, t0
+            addi a0, a0, 1
+            addi a0, a0, 1
+            j .
+            .balign 4
+        handler:
+            csrr a2, minstret
+            addi a1, a1, 1
+            j .
+            "
+            ),
+        ),
+        (
+            "force",
+            riscv_asm!(
+                "
+            la t0, handler
+            csrw mtvec, t0
+            csrw mcountinhibit, zero
+            li t0, 0x800
+            csrs mie, t0
+            li t0, 0x10000
+            csrw 0xbe0, t0
+            csrsi mstatus, 8
+            nop
+            csrw 0xbe2, t0
+            addi a0, a0, 1
+            addi a0, a0, 1
+            addi a0, a0, 1
+            addi a0, a0, 1
+            j .
+            .balign 4
+        handler:
+            csrr a2, minstret
+            addi a1, a1, 1
+            j .
+            "
+            ),
+        ),
+        (
+            "mret",
+            riscv_asm!(
+                "
+            la t0, handler
+            csrw mtvec, t0
+            csrw mcountinhibit, zero
+            li t0, 0x800
+            csrs mie, t0
+            li t0, 0x10000
+            csrw 0xbe0, t0
+            csrw 0xbe2, t0
+            la t0, target
+            csrw mepc, t0
+            li t0, 0x1880
+            csrw mstatus, t0
+            mret
+        target:
+            addi a0, a0, 1
+            j .
+            .balign 4
+        handler:
+            csrr a2, minstret
+            addi a1, a1, 1
+            j .
+            "
+            ),
+        ),
+    ] {
+        assert!(compare(name, &flash_image(elf)) > 10, "{name}");
+    }
 }
 
 // ---- random instruction streams ----
@@ -1042,5 +1503,149 @@ fn random_compressed_encodings(seed: u64, halfwords: usize) -> Vec<u8> {
 fn random_compressed_encodings_run_or_trap_as_on_hazard3() {
     for seed in 1..=500 {
         compare(&format!("compressed-{seed}"), &random_compressed_encodings(seed, 2000));
+    }
+}
+
+// ---- random memory protection ----
+
+/// A CSR write from register rs1.
+fn csrw(csr: u32, rs1: u32) -> Vec<u16> {
+    halves(csr << 20 | rs1 << 15 | 0b001 << 12 | 0x73)
+}
+
+/// A program that configures the PMP at random, then makes loads, stores,
+/// LR.W and SC.W at random around its regions, in U-mode, in M-mode, or in
+/// M-mode with mstatus.MPRV and U-mode in MPP.
+///
+/// The regions lie in RAM, so that the code in flash and the handler,
+/// which skips what faults, always run. Writes to the address registers
+/// after the configuration test the locks.
+fn random_pmp(seed: u64, accesses: usize) -> Vec<u8> {
+    const T0: u32 = 5;
+    const T1: u32 = 6;
+    // What loads load into: neither the address and value registers, nor
+    // those the handler uses.
+    const LOADED: [u32; 8] = [7, 9, 10, 11, 12, 13, 14, 15];
+    let mut rng = Rng(seed);
+    let elf = riscv_asm!(
+        "
+        la t0, handler
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        j words
+        .balign 4
+    handler:
+        csrr t6, mepc
+        csrr t5, mcause
+        add a7, a7, t5
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+    words:
+        "
+    );
+    let mut image = flash_image(elf);
+    let start = image.iter().rposition(|&byte| byte != 0xFF).unwrap() + 1;
+    let start = start.next_multiple_of(4) as u32;
+
+    // NAPOT regions of 32 bytes to all of RAM, as base and size.
+    let regions: Vec<(u32, u32)> = (0..8)
+        .map(|_| {
+            let size = 32 << rng.below(12);
+            (RAM_BASE + rng.below(RAM_SIZE / size) * size, size)
+        })
+        .collect();
+    let mut code: Vec<u16> = Vec::new();
+    for (i, &(base, size)) in regions.iter().enumerate() {
+        code.extend(li(T0, base >> 2 | ((size >> 3) - 1)));
+        code.extend(csrw(0x3B0 + i as u32, T0));
+    }
+    for csr in [0x3A0, 0x3A1] {
+        let cfg = (0..4).fold(0, |cfg, byte| {
+            // Mostly NAPOT, some off, TOR or NA4, a few locked.
+            let a = rng.pick(&[3, 3, 3, 3, 3, 0, 1, 2]) << 3;
+            let lock = if rng.below(6) == 0 { 0x80 } else { 0 };
+            cfg | (a | lock | rng.below(8)) << (8 * byte)
+        });
+        code.extend(li(T0, cfg));
+        code.extend(csrw(csr, T0));
+    }
+    code.extend(li(T0, rng.below(256)));
+    code.extend(csrw(0xBD0, T0));
+    for _ in 0..rng.below(3) {
+        code.extend(li(T0, rng.next() << 16 ^ rng.next()));
+        code.extend(csrw(0x3B0 + rng.below(8), T0));
+    }
+
+    let mode = rng.below(3);
+    match mode {
+        // U-mode, by MRET to the next instruction.
+        0 => {
+            let next = start + 2 * (code.len() as u32 + 10);
+            code.extend(li(T0, next));
+            code.extend(csrw(0x341, T0));
+            code.extend(csrw(0x300, 0));
+            code.extend(halves(0x3020_0073));
+        }
+        // M-mode with MPRV and U-mode in MPP.
+        1 => {
+            code.extend(li(T0, 0x2_0000));
+            code.extend(csrw(0x300, T0));
+        }
+        _ => {}
+    }
+
+    for _ in 0..accesses {
+        let (base, size) = rng.pick(&regions);
+        // Near the region's start or end, or anywhere in it.
+        let addr = match rng.below(3) {
+            0 => base.wrapping_add(rng.below(16)).wrapping_sub(8),
+            1 => (base + size).wrapping_add(rng.below(16)).wrapping_sub(8),
+            _ => base + rng.below(size),
+        };
+        let addr = addr.clamp(RAM_BASE, RAM_BASE + RAM_SIZE - 4);
+        let value = rng.next() << 16 ^ rng.next();
+        code.extend(li(T1, value));
+        match rng.below(8) {
+            // LW, LH, LB and their unsigned forms, aligned.
+            0..=2 => {
+                let funct3 = rng.pick(&[0, 1, 2, 4, 5]);
+                let addr = addr & !((1 << (funct3 & 3)) - 1);
+                code.extend(li(T0, addr));
+                code.extend(halves(i_type(0, T0, funct3, rng.pick(&LOADED), 0x03)));
+            }
+            // SW, SH and SB, aligned.
+            3..=5 => {
+                let funct3 = rng.below(3);
+                let addr = addr & !((1 << funct3) - 1);
+                code.extend(li(T0, addr));
+                code.extend(halves(s_type(0, T1, T0, funct3)));
+            }
+            // LR.W, then SC.W at the same address or another.
+            _ => {
+                code.extend(li(T0, addr & !3));
+                code.extend(halves(0x1000_202F | T0 << 15 | rng.pick(&LOADED) << 7));
+                if rng.below(2) == 0 {
+                    let (base, size) = rng.pick(&regions);
+                    code.extend(li(T0, (base + rng.below(size)) & !3));
+                }
+                code.extend(halves(0x1800_202F | T1 << 20 | T0 << 15 | rng.pick(&LOADED) << 7));
+            }
+        }
+    }
+    code.extend(halves(0x6F));
+    let start = start as usize;
+    assert!(start + 2 * code.len() <= FLASH_SIZE as usize, "the program does not fit in flash");
+    for (i, half) in code.iter().enumerate() {
+        image[start + 2 * i..start + 2 * i + 2].copy_from_slice(&half.to_le_bytes());
+    }
+    image
+}
+
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn random_pmp_configurations_run_as_on_hazard3() {
+    for seed in 1..=300 {
+        compare(&format!("pmp-{seed}"), &random_pmp(seed, 300));
     }
 }

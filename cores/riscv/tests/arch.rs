@@ -352,37 +352,87 @@ fn the_zihintpause_programs_pass() {
 /// Programs that make an access the bus fails, to check the access-fault
 /// exceptions. The core stops the run on a failed access instead, as a
 /// [`Fault`], until it tells a bus error from an unmodelled peripheral.
-const ACCESS_FAULTS: [&str; 3] = ["Exceptions_Sm-00", "Exceptions_Zc-00", "Sm_Zicntr-00"];
-
-/// Programs whose results assume a core without U-mode, which the
-/// configuration leaves out until the core models the PMP: mstatus.MPP is
-/// then always M-mode, and mstatus.TW, mstatus.MPRV, mcounteren and menvcfg
-/// do not exist. The RP2350 has all of them. RP2350 datasheet
-/// f6dffdf503a8, tables 389, 395 and 396.
-const WITHOUT_U_MODE: [&str; 6] = [
-    "Sm_mcsr_access-00",
-    "Sm_mcsr_walk-00",
-    "Sm_mcsr_walk-01",
-    "Sm_mcsr_walk-10",
-    "Sm_mcsr_walk-11",
-    "Sm_xret-00",
-];
+const ACCESS_FAULTS: [&str; 4] =
+    ["Exceptions_Sm-00", "Exceptions_U-00", "Exceptions_Zc-00", "Sm_Zicntr-00"];
 
 /// Programs that read mip.MEIP in the external interrupt's handler, and
 /// expect it set. With Xh3irq, entry to the handler raises
 /// MEICONTEXT.PREEMPT above the interrupt's priority, so mip.MEIP reads 0
 /// there. Sail does not model Xh3irq. RP2350 datasheet f6dffdf503a8,
 /// section 3.8.6.1.5 and table 405.
-const MEIP_IN_THE_HANDLER: [&str; 4] = [
+const MEIP_IN_THE_HANDLER: [&str; 8] = [
     "Interrupts_Sm_enable_M-00",
+    "Interrupts_Sm_enable_U-00",
     "Interrupts_Sm_priority_mie_M-00",
+    "Interrupts_Sm_priority_mie_U-00",
     "Interrupts_Sm_priority_mip_M-00",
+    "Interrupts_Sm_priority_mip_U-00",
     "Interrupts_Sm_trigger_M-00",
+    "Interrupts_Sm_trigger_U-00",
+];
+
+/// Programs that wait in U-mode with WFI for an interrupt that mstatus.MIE
+/// leaves disabled.
+///
+/// RISC-V privileged ISA 20211203, section 3.1.6.1, enables all M-mode
+/// interrupts in U-mode whatever mstatus.MIE says, and Sail does so. On the
+/// RP2350, erratum RP2350-E7 has U-mode take interrupts only with
+/// mstatus.MIE set, and the core does as the RP2350 does, so the program
+/// waits forever. RP2350 datasheet f6dffdf503a8, erratum RP2350-E7.
+const MIE_IN_U_MODE: [&str; 1] = ["Interrupts_Sm_wfi_U-00"];
+
+/// Programs that count the instructions retired across an ECALL from U-mode.
+///
+/// Sail does not count an instruction that raises an exception. Hazard3's
+/// hdl/hazard3_csr.v at commit 86fc4e3 counts ECALL as retired, and also
+/// the instruction a trap squashes in stage 2, and the core does as
+/// Hazard3 does. The differential tests check both against Hazard3's RTL.
+/// No test on hardware settles it yet.
+const RETIRED_ACROSS_TRAPS: [&str; 1] = ["U_Zicntr-00"];
+
+/// Programs that check the PMP against the standard's, where the RP2350's
+/// differs.
+///
+/// All of them read or write the configuration of regions 8 to 10, which
+/// the RP2350 hardwires and the RISC-V privileged ISA 20211203, section
+/// 3.7, and Sail, with 8 usable regions, have read as 0. Those that check
+/// permissions also follow the standard's order of the R, W and X bits,
+/// where erratum RP2350-E6 swaps R and X, and PMP_Zaamo_cfg_wr-00 makes an
+/// AMO the PMP refuses, which locks Hazard3 at commit 86fc4e3 up. The core
+/// does as the RP2350 does. RP2350 datasheet f6dffdf503a8, section 3.8.3.1
+/// and erratum RP2350-E6.
+const RP2350_PMP: [&str; 26] = [
+    "PMP_Sm_cfg_A_all-00",
+    "PMP_Sm_cfg_L_modify_napot-00",
+    "PMP_Sm_cfg_L_modify_off-00",
+    "PMP_Sm_cfg_XWR_all-01-00",
+    "PMP_Sm_cfg_XWR_all-02-00",
+    "PMP_Sm_cfg_XWR_all-03-00",
+    "PMP_Sm_cfg_XWR_all-04-00",
+    "PMP_Sm_grain-00",
+    "PMP_Sm_grain_check-00",
+    "PMP_Sm_napot_legal_lxwr-01-00",
+    "PMP_Sm_napot_legal_lxwr-02-00",
+    "PMP_Sm_pmpcfg_walk_01-00",
+    "PMP_Sm_pmpcfg_walk_02-00",
+    "PMP_Sm_pmpcfg_walk_03-00",
+    "PMP_Sm_pmpcfg_walk_04-00",
+    "PMP_Sm_pmpcfg_walk_05-00",
+    "PMP_Sm_priority-00",
+    "PMP_U_cfg_XWR-00",
+    "PMP_U_cfg_XWR_unlocked-00",
+    "PMP_U_napot_legal_lxwr-01-00",
+    "PMP_U_napot_legal_lxwr-02-00",
+    "PMP_Zaamo_cfg_wr-00",
+    "PMP_Zalrsc_cfg_wr-00",
+    "PMP_Zca_legal_lwrx-00",
+    "PMP_Zca_misaligned_napot-00",
+    "PMP_Zca_zcb_legal_lxwr-00",
 ];
 
 #[test]
 fn the_sm_programs_pass() {
-    suite("priv/Sm", &[ACCESS_FAULTS.as_slice(), &WITHOUT_U_MODE].concat());
+    suite("priv/Sm", &ACCESS_FAULTS);
 }
 
 #[test]
@@ -392,5 +442,15 @@ fn the_exceptions_programs_pass() {
 
 #[test]
 fn the_interrupts_programs_pass() {
-    suite("priv/Interrupts", &MEIP_IN_THE_HANDLER);
+    suite("priv/Interrupts", &[&MEIP_IN_THE_HANDLER[..], &MIE_IN_U_MODE].concat());
+}
+
+#[test]
+fn the_u_programs_pass() {
+    suite("priv/U", &RETIRED_ACROSS_TRAPS);
+}
+
+#[test]
+fn the_pmp_programs_pass() {
+    suite("priv/PMP", &RP2350_PMP);
 }

@@ -241,7 +241,7 @@
     "pmp": {
       "grain": 3,
       "count": 16,
-      "usable_count": 11,
+      "usable_count": 8,
       "tor_supported": false,
       "na4_supported": false,
       "napot_supported": true
@@ -485,10 +485,9 @@
         "timer": { "supported": true }
       }
     },
-    // The RP2350 has U-mode, but rp2350.yaml leaves it out.
     "U": {
       "mutable_misa": false,
-      "supported": false
+      "supported": true
     },
 
     "H": {

@@ -1,15 +1,17 @@
-//! The control and status registers of the RP2350's Hazard3, as machine
-//! mode sees them.
+//! The control and status registers of the RP2350's Hazard3, and the
+//! privilege the core runs with.
 //!
 //! RP2350 datasheet f6dffdf503a8, section 3.8.9. Where it leaves a detail
 //! open, Hazard3's hdl/hazard3_csr.v at commit 86fc4e3 settles it, as the
 //! RP2350 configures it (table 387).
 //!
 //! A CSR that Hazard3 does not have is no instruction to access, and nor
-//! is a write to a read-only one. One for hardware the core does not model
-//! yet, such as the PMP, stops the run instead.
+//! is a write to a read-only one, or one from U-mode to any CSR but the
+//! counters that mcounteren lets it read. One for hardware the core does not
+//! model yet stops the run instead.
 
 use crate::irq::{self, CONTEXT_CLEARTS, Xh3irq};
+use crate::pmp::{self, Pmp};
 
 /// CSR addresses.
 ///
@@ -71,7 +73,7 @@ pub(crate) const MSTATUS_MIE: u32 = 1 << 3;
 pub(crate) const MSTATUS_MPIE: u32 = 1 << 7;
 pub(crate) const MSTATUS_MPP: u32 = 3 << 11;
 pub(crate) const MSTATUS_MPRV: u32 = 1 << 17;
-const MSTATUS_TW: u32 = 1 << 21;
+pub(crate) const MSTATUS_TW: u32 = 1 << 21;
 
 // mcountinhibit's and mcounteren's fields. RP2350 datasheet f6dffdf503a8,
 // tables 395 and 399.
@@ -101,9 +103,11 @@ const MSLEEP_SLEEPONBLOCK: u32 = 1 << 2;
 /// RP2350 datasheet f6dffdf503a8, tables 387 and 394.
 const MTVEC_WMASK: u32 = 0xFFFF_FFFD;
 
-/// The machine-mode CSRs of one Hazard3.
+/// The CSRs of one Hazard3, and its privilege.
 #[derive(Clone, Debug)]
 pub(crate) struct Csrs {
+    /// The core runs in U-mode, not M-mode.
+    pub user: bool,
     /// mstatus, with only its implemented fields set.
     pub mstatus: u32,
     pub mtvec: u32,
@@ -119,6 +123,7 @@ pub(crate) struct Csrs {
     pub msip: bool,
     pub irq: Xh3irq,
     pub msleep: u32,
+    pub pmp: Pmp,
     mcounteren: u32,
     mcountinhibit: u32,
     /// The mcountinhibit that applies to the instruction running: a write
@@ -142,6 +147,7 @@ impl Csrs {
     /// 393, 399 and 433.
     pub fn new(mtvec: u32, hart_id: u32, irqs: u32) -> Csrs {
         Csrs {
+            user: false,
             mstatus: MSTATUS_MPP,
             mtvec,
             mscratch: 0,
@@ -152,6 +158,7 @@ impl Csrs {
             msip: false,
             irq: Xh3irq::new(irqs),
             msleep: 0,
+            pmp: Pmp::new(),
             mcounteren: 0,
             mcountinhibit: COUNT_CY | COUNT_IR,
             inhibit_in_effect: COUNT_CY | COUNT_IR,
@@ -211,6 +218,9 @@ impl Csrs {
     /// unprivileged ISA 20191213, section 9.1. The access is checked before
     /// anything changes, so that one that is refused has no effect.
     pub fn access(&mut self, addr: u16, update: Update, reads: bool) -> Result<u32, Refused> {
+        if self.user && !self.user_may_read(addr, update) {
+            return Err(Refused::Illegal);
+        }
         // What the instruction gives, before any set or clear: Xh3irq's
         // arrays take their window's index from it.
         let raw = match update {
@@ -240,7 +250,31 @@ impl Csrs {
         Ok(old)
     }
 
+    /// Whether U-mode may access CSR `addr`: it may only read cycle and
+    /// instret, and their high halves, and only while mcounteren lets it.
+    ///
+    /// RP2350 datasheet f6dffdf503a8, section 3.8.9 and table 399.
+    fn user_may_read(&self, addr: u16, update: Update) -> bool {
+        let enable = match addr {
+            CYCLE | CYCLEH => COUNT_CY,
+            INSTRET | INSTRETH => COUNT_IR,
+            _ => return false,
+        };
+        update == Update::None && self.mcounteren & enable != 0
+    }
+
+    /// The privilege of loads and stores: U-mode's if the core runs in
+    /// U-mode, or if mstatus.MPRV is set and mstatus.MPP holds U-mode.
+    ///
+    /// RP2350 datasheet f6dffdf503a8, table 389.
+    pub fn data_user(&self) -> bool {
+        if self.mstatus & MSTATUS_MPRV != 0 { self.mstatus & MSTATUS_MPP == 0 } else { self.user }
+    }
+
     fn read(&self, addr: u16, raw: u32, clearts: bool) -> Result<u32, Refused> {
+        if let Some(value) = self.pmp.read(addr) {
+            return Ok(value);
+        }
         let mie = (self.mie & MIP_MTIP != 0, self.mie & MIP_MSIP != 0);
         if let Some(value) = self.irq.read(addr, raw, clearts, mie) {
             return Ok(value);
@@ -281,14 +315,11 @@ impl Csrs {
             // Only the high bit of MPP exists: it reads as M or U-mode.
             MSTATUS => {
                 let mpp = if value & 1 << 12 != 0 { MSTATUS_MPP } else { 0 };
-                let mstatus =
+                self.mstatus =
                     value & (MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPRV | MSTATUS_TW) | mpp;
-                // With MPRV set and U-mode in MPP, loads and stores have
-                // U-mode's permissions, which the core does not model.
-                if mstatus & MSTATUS_MPRV != 0 && mpp == 0 {
-                    return Err(Refused::Unsupported("mstatus.MPRV with U-mode in mstatus.MPP"));
-                }
-                self.mstatus = mstatus;
+            }
+            pmp::PMPCFG0..=pmp::PMPCFG3 | pmp::PMPADDR0..=pmp::PMPADDR15 | pmp::PMPCFGM0 => {
+                self.pmp.write(addr, value)
             }
             MTVEC => self.mtvec = value & MTVEC_WMASK | self.mtvec & !MTVEC_WMASK,
             MCOUNTEREN => self.mcounteren = value & (COUNT_CY | COUNT_TM | COUNT_IR),
@@ -353,7 +384,6 @@ impl Csrs {
     /// Why the core does not access CSR `addr`, which it does not hold.
     fn not_modelled(addr: u16) -> Refused {
         match addr {
-            0x3A0..=0x3A3 | 0x3B0..=0x3BF | 0xBD0 => Refused::Unsupported("a PMP CSR"),
             0x7A0..=0x7A5 => Refused::Unsupported("a trigger CSR (debug)"),
             // Everything else, including medeleg and mideleg, which Hazard3
             // does not decode, and the debug CSRs outside Debug Mode.

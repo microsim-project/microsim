@@ -7,12 +7,15 @@
 //! datasheet leaves them open, they follow Hazard3's source at commit
 //! 86fc4e3, which the datasheet's section 3.8.1.1 points to.
 //!
-//! The core runs in machine mode and takes exceptions and interrupts as
-//! traps, as section 3.8.4 says, with Xh3irq for the external interrupts.
-//! An illegal instruction traps too, but the core reports it, as firmware
-//! that runs one has almost always gone astray. An instruction or CSR for hardware the core does not
-//! model stops the run with a [`Fault`] that names it. So does an access
-//! the bus fails, which would raise a fault exception.
+//! The core runs in M-mode and U-mode, with the PMP and Xh3pmpm checking
+//! fetches, loads and stores, as sections 3.8.1.3 and 3.8.3 say. It takes
+//! exceptions and interrupts as traps, as section 3.8.4 says, with Xh3irq
+//! for the external interrupts. An illegal instruction traps too, but the
+//! core reports it, as firmware that runs one has almost always gone
+//! astray. An instruction or CSR for hardware the core does not model
+//! stops the run with a [`Fault`] that names it. So does an access the bus
+//! fails, which would raise a fault exception, and an AMO the PMP refuses,
+//! which locks Hazard3 up.
 
 use std::convert::Infallible;
 
@@ -22,7 +25,7 @@ use crate::bitmanip;
 use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
 use crate::csr::{
     Csrs, MIP_MEIP, MIP_MSIP, MIP_MTIP, MSLEEP_DEEPSLEEP, MSLEEP_POWERDOWN, MSTATUS_MIE,
-    MSTATUS_MPIE, MSTATUS_MPP, Refused, Update,
+    MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_MPRV, MSTATUS_TW, Refused, Update,
 };
 use crate::frontend::{Btb, Frontend, Inputs};
 use crate::{Answer, Bus, Exclusive, Size};
@@ -67,6 +70,8 @@ pub enum Progress<Io> {
 /// The causes are those of RP2350 datasheet f6dffdf503a8, table 378.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exception {
+    /// Cause 1: the PMP does not let the instruction execute.
+    InstructionFault,
     /// Cause 3: EBREAK.
     Breakpoint,
     /// Cause 4: a load from an address that is not a multiple of its size.
@@ -74,19 +79,27 @@ enum Exception {
     /// Cause 6: a store or AMO at an address that is not a multiple of its
     /// size.
     StoreAlignment,
-    /// Cause 7: a store or AMO that the bus refuses.
+    /// Cause 5: a load the PMP does not allow.
+    LoadFault,
+    /// Cause 7: a store or AMO that the PMP or the global monitor does not
+    /// allow.
     StoreFault,
-    /// Cause 11: ECALL in machine mode.
+    /// Cause 8: ECALL in U-mode.
+    UserCall,
+    /// Cause 11: ECALL in M-mode.
     MachineCall,
 }
 
 impl Exception {
     fn cause(self) -> u32 {
         match self {
+            Exception::InstructionFault => 1,
             Exception::Breakpoint => 3,
             Exception::LoadAlignment => 4,
+            Exception::LoadFault => 5,
             Exception::StoreAlignment => 6,
             Exception::StoreFault => 7,
+            Exception::UserCall => 8,
             Exception::MachineCall => 11,
         }
     }
@@ -117,6 +130,18 @@ impl From<Fault> for Trap {
     fn from(fault: Fault) -> Trap {
         Trap::Fault(fault)
     }
+}
+
+/// The state a trap or MRET changes as it enters from stage 3, as the
+/// instruction then in stage 2 still sees it: the change takes effect at
+/// the end of that cycle.
+#[derive(Clone, Copy, Debug, Default)]
+struct Found {
+    /// The core was in U-mode.
+    user: bool,
+    mstatus: u32,
+    /// The local monitor held a reservation.
+    reserved: bool,
 }
 
 /// When an instruction jumps, counting the cycles it stays in stage 2.
@@ -294,6 +319,9 @@ pub struct Cpu {
     loaded: Option<usize>,
     /// The last instruction was LR.W or SC.W.
     exclusive: bool,
+    /// The cycles the instruction being executed waited before it ran, for
+    /// a load or an exclusive access before it.
+    stalled: Cycles,
     /// The local monitor: the core holds a reservation from an LR.W.
     reserved: bool,
     /// The frontend, which fetches instructions, once the core has run.
@@ -311,6 +339,16 @@ pub struct Cpu {
     /// A trap entered while the instruction after the one that raised it
     /// was leaving stage 2, which counts it as retired.
     squashed: bool,
+    /// For a Zcmp instruction whose micro-op raised an exception: whether
+    /// the micro-op after it is the last, which then leaves stage 2 as the
+    /// trap enters.
+    next_uop_last: Option<bool>,
+    /// What the instruction being executed found, which the instruction
+    /// after it sees in stage 2 when a trap or MRET enters from stage 3.
+    found: Found,
+    /// The core runs the instruction a trap squashes in stage 2, only to see
+    /// whether it counts as retired.
+    squashing: bool,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
     /// WFI put the core to sleep.
@@ -331,6 +369,7 @@ impl Cpu {
             at: 0,
             loaded: None,
             exclusive: false,
+            stalled: 0,
             reserved: false,
             frontend: None,
             fetching: config.reset_vector,
@@ -338,6 +377,9 @@ impl Cpu {
             predicted: false,
             used: 0,
             squashed: false,
+            next_uop_last: None,
+            found: Found::default(),
+            squashing: false,
             pending: None,
             asleep: false,
             csrs: Csrs::new(config.mtvec_reset, config.hart_id, config.irqs),
@@ -389,6 +431,12 @@ impl Cpu {
         self.asleep
     }
 
+    /// Whether the next step takes an interrupt, rather than run an
+    /// instruction.
+    pub fn interrupt_pending(&self) -> bool {
+        !self.asleep && self.interrupt().is_some()
+    }
+
     /// Let time pass until cycle `cycle` without executing anything, as
     /// while the core sleeps.
     ///
@@ -406,6 +454,11 @@ impl Cpu {
     /// One is taken when it is pending in mip, enabled in mie and
     /// mstatus.MIE is set. External interrupts go first, then software, then
     /// timer. RP2350 datasheet f6dffdf503a8, section 3.8.4.2.
+    ///
+    /// mstatus.MIE must be set in U-mode too: erratum RP2350-E7, RP2350
+    /// datasheet f6dffdf503a8, appendix D.6.3. The RISC-V privileged
+    /// architecture 20211203, section 3.1.6.1, has M-mode's interrupts always
+    /// enabled while the core runs in U-mode.
     fn interrupt(&self) -> Option<u32> {
         if self.csrs.mstatus & MSTATUS_MIE == 0 {
             return None;
@@ -450,8 +503,17 @@ impl Cpu {
         self.predicted = false;
         self.used = 0;
         // An interrupt is taken between instructions: mepc is the next one.
+        // Its trap enters in the first cycle, and the instruction then in
+        // stage 2, if it is there, counts as retired as after an exception.
+        //
+        // That is Hazard3's hdl/hazard3_core.v and hdl/hazard3_csr.v at
+        // commit 86fc4e3, which the differential tests run. RP2350 datasheet
+        // f6dffdf503a8, section 3.8.4.2, does not give the cycles.
         if let Some(cause) = self.interrupt() {
+            self.found = self.found_now();
+            self.squashed = self.squashed_retires();
             self.take_trap(cause);
+            self.flow.jump = self.flow.jump.map(|jump| Jump { when: When::Last, ..jump });
             let cycles = self.advance(bus, 1);
             return Ok(Progress::Done(self.finish(cycles, false)));
         }
@@ -485,13 +547,16 @@ impl Cpu {
             // hardware settles it yet.
             Err(Trap::Exception(exception)) => {
                 self.take_trap(exception.cause());
-                let cycles = self.advance(bus, 1);
-                let retired = matches!(exception, Exception::MachineCall | Exception::Breakpoint);
+                let cycles = self.advance(bus, 1 + self.stalled);
+                let retired = matches!(
+                    exception,
+                    Exception::MachineCall | Exception::UserCall | Exception::Breakpoint
+                );
                 Ok(Progress::Done(self.finish(cycles, retired)))
             }
             Err(Trap::LateException(exception, later)) => {
                 self.take_trap(exception.cause());
-                let cycles = self.advance(bus, 1 + later);
+                let cycles = self.advance(bus, 1 + self.stalled + later);
                 Ok(Progress::Done(self.finish(cycles, false)))
             }
             Err(Trap::Illegal(opcode)) => {
@@ -518,10 +583,21 @@ impl Cpu {
         self.frontend.as_ref().expect("the frontend has started")
     }
 
+    /// What an instruction starting now finds.
+    fn found_now(&self) -> Found {
+        Found { user: self.csrs.user, mstatus: self.csrs.mstatus, reserved: self.reserved }
+    }
+
     /// Run the frontend through the instruction being executed, and on
     /// until the next one is in the current instruction register, and
     /// return the cycles from the instruction's first cycle in stage 2 to
     /// the next one's.
+    ///
+    /// An instruction that enables an interrupt that is pending ends
+    /// instead where the interrupt's trap enters: in the cycle after the
+    /// one it changes the CSR in, which is its last in stage 2, or for
+    /// MRET, in stage 3. That is Hazard3's hdl/hazard3_csr.v at commit
+    /// 86fc4e3, which the differential tests run.
     ///
     /// The instruction stays `busy` cycles in stage 2, and takes its
     /// halfwords from the register in the last. A jump starts the fetch
@@ -536,12 +612,19 @@ impl Cpu {
             When::BeforeLast => busy - 1,
             When::Stage3 => busy + 1,
         });
+        let interrupt_after = self.interrupt().is_some().then_some(match jump_at {
+            Some(at) if at > busy => at,
+            _ => busy,
+        });
         let mut cycle = 0;
         loop {
             cycle += 1;
             let jump = flow.jump.filter(|_| jump_at == Some(cycle));
             if jump.is_some_and(|jump| jump.when == When::Stage3) && self.used != 0 {
-                self.squashed = self.squashed_retires();
+                self.squashed = match self.next_uop_last.take() {
+                    Some(last) => last,
+                    None => self.squashed_retires(),
+                };
             }
             let used = if cycle == busy { self.used } else { 0 };
             let frontend = self.frontend.as_mut().expect("the frontend has started");
@@ -555,6 +638,9 @@ impl Cpu {
                     btb_clear: flow.btb_clear && jump.is_some(),
                 },
             );
+            if interrupt_after == Some(cycle) {
+                return cycle;
+            }
             if cycle >= busy && jump_at.is_none_or(|at| cycle >= at) && frontend.ready() {
                 return cycle;
             }
@@ -566,7 +652,8 @@ impl Cpu {
     ///
     /// It counts if it leaves stage 2 in that cycle without an exception of
     /// its own: if it is there, and neither a division nor a Zcmp
-    /// instruction, which stay longer. That is Hazard3's hdl/hazard3_core.v
+    /// instruction, which stay longer. After a Zcmp instruction's micro-op,
+    /// the next of its micro-ops is there, and counts if it is the last. That is Hazard3's hdl/hazard3_core.v
     /// at commit 86fc4e3, whose "x_instr_ret" does not look at the trap.
     /// The RISC-V privileged architecture 20211203, section 3.3.1, counts
     /// only instructions that retire. No test on hardware settles it yet.
@@ -583,13 +670,18 @@ impl Cpu {
             return false;
         }
         let mut trial = self.clone();
+        trial.csrs.user = self.found.user;
+        trial.csrs.mstatus = self.found.mstatus;
+        trial.reserved = self.found.reserved;
+        trial.squashing = true;
         trial.loaded = None;
         trial.exclusive = false;
         match trial.execute(&mut TrialBus) {
             Ok(_) => true,
-            Err(Trap::Exception(exception)) => {
-                matches!(exception, Exception::MachineCall | Exception::Breakpoint)
-            }
+            Err(Trap::Exception(exception)) => matches!(
+                exception,
+                Exception::MachineCall | Exception::UserCall | Exception::Breakpoint
+            ),
             Err(_) => false,
         }
     }
@@ -611,7 +703,7 @@ impl Cpu {
     /// mepc, the cause in mcause and the interrupt enable in mstatus.MPIE,
     /// disable interrupts, and go to mtvec.
     ///
-    /// The core is always in machine mode, which mstatus.MPP saves.
+    /// The core goes to M-mode, and mstatus.MPP saves the mode it was in.
     /// Exceptions go to mtvec's base even when it is vectored, and
     /// interrupts to 4 times their cause past it. The trap ends the local
     /// monitor's reservation. Xh3irq saves its priority stack on the
@@ -626,7 +718,9 @@ impl Cpu {
         csrs.mepc = self.at;
         csrs.mcause = cause;
         let mpie = if csrs.mstatus & MSTATUS_MIE != 0 { MSTATUS_MPIE } else { 0 };
-        csrs.mstatus = csrs.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE) | mpie | MSTATUS_MPP;
+        let mpp = if csrs.user { 0 } else { MSTATUS_MPP };
+        csrs.mstatus = csrs.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP) | mpie | mpp;
+        csrs.user = false;
         csrs.irq.enter_trap(cause == INTERRUPT | 11);
         let vectored = cause & INTERRUPT != 0 && csrs.mtvec & 1 != 0;
         let vector = if vectored { (cause & 0xF) << 2 } else { 0 };
@@ -645,22 +739,23 @@ impl Cpu {
     /// MRET: return from a trap to mepc, with the interrupt enable from
     /// mstatus.MPIE.
     ///
-    /// MPIE becomes 1, and MPP U-mode. Xh3irq restores its priority stack
-    /// if MEICONTEXT.MRETEIRQ says to. A return to U-mode, which the core
-    /// does not model yet, stops the run. RP2350 datasheet f6dffdf503a8,
-    /// sections 3.8.4 and 3.8.6.1.5.
+    /// The core goes to the mode in MPP. MPIE becomes 1, and MPP U-mode. A
+    /// return to U-mode clears MPRV. Xh3irq restores its priority stack if
+    /// MEICONTEXT.MRETEIRQ says to. RP2350 datasheet f6dffdf503a8, sections
+    /// 3.8.4 and 3.8.6.1.5, and RISC-V privileged architecture 20211203,
+    /// section 3.1.6.1.
     ///
     /// The return ends the local monitor's reservation, as a trap does.
     /// Section 3.8.1.13 names only interrupts and exceptions. Hazard3's
     /// hdl/hazard3_core.v at commit 86fc4e3 clears the local monitor on
     /// "trap entry/exit". No test on hardware settles it yet.
-    fn mret(&mut self) -> Result<(), Trap> {
+    fn mret(&mut self) {
         let mstatus = self.csrs.mstatus;
-        if mstatus & MSTATUS_MPP == 0 {
-            return Err(self.unsupported("MRET to U-mode"));
-        }
+        let user = mstatus & MSTATUS_MPP == 0;
         let mie = if mstatus & MSTATUS_MPIE != 0 { MSTATUS_MIE } else { 0 };
-        self.csrs.mstatus = mstatus & !(MSTATUS_MIE | MSTATUS_MPP) | MSTATUS_MPIE | mie;
+        let mprv = if user { MSTATUS_MPRV } else { 0 };
+        self.csrs.mstatus = mstatus & !(MSTATUS_MIE | MSTATUS_MPP | mprv) | MSTATUS_MPIE | mie;
+        self.csrs.user = user;
         self.csrs.irq.mret();
         // MRET returns as a trap enters, from stage 3, and clears the branch
         // target buffer too. Hazard3's hdl/hazard3_csr.v at commit 86fc4e3.
@@ -672,7 +767,6 @@ impl Cpu {
         };
         self.reserved = false;
         self.exclusive = false;
-        Ok(())
     }
 
     /// WFI: sleep until an interrupt is pending and enabled in mie, or fall
@@ -697,6 +791,15 @@ impl Cpu {
     /// may read a read-only CSR. RP2350 datasheet f6dffdf503a8, section
     /// 3.8.1.22.
     fn csr_instruction(&mut self, op: u32) -> Result<(), Trap> {
+        // A CSR instruction that a trap squashes accesses nothing, and so
+        // cannot be illegal for its CSR.
+        //
+        // Hazard3's hdl/hazard3_core.v at commit 86fc4e3 turns its CSR
+        // access off while a trap enters, and hdl/hazard3_csr.v raises an
+        // illegal access only for one that is on.
+        if self.squashing {
+            return Ok(());
+        }
         let source = rs1(op);
         let operand = if funct3(op) & 4 != 0 { source as u32 } else { self.x[source] };
         let update = match (funct3(op) & 3, source) {
@@ -753,6 +856,9 @@ impl Cpu {
         // could not fetch is fetched again here, for the bus to report.
         //
         // RP2350 datasheet f6dffdf503a8, section 3.8.1.21.
+        self.stalled = 0;
+        self.next_uop_last = None;
+        self.found = self.found_now();
         let frontend = self.frontend();
         let (low, high) = frontend.instruction();
         let (low_failed, high_failed) = frontend.errors();
@@ -760,6 +866,9 @@ impl Cpu {
         let low = if low_failed { bus.fetch(self.at)? } else { low };
         let wide = low & 3 == 3;
         self.used = if wide { 2 } else { 1 };
+        if !self.csrs.pmp.allows_fetch(self.at, wide, self.csrs.user) {
+            return Err(Trap::Exception(Exception::InstructionFault));
+        }
         // A 32-bit instruction with only one halfword marked as a predicted
         // branch was fetched with another alignment than the branch's. It
         // does nothing but jump to itself, to fetch it anew, and counts as
@@ -803,6 +912,7 @@ impl Cpu {
         let exclusive_after_exclusive =
             std::mem::take(&mut self.exclusive) && decoded.is_ok_and(|op| op & 0x7F == opcode::AMO);
         if dependent || exclusive_after_exclusive {
+            self.stalled = 1;
             cycles += 1;
         }
         let op = match decoded {
@@ -851,6 +961,7 @@ impl Cpu {
                 if addr % size.bytes() != 0 {
                     return Err(Trap::Exception(Exception::LoadAlignment));
                 }
+                self.check_data(addr, false, Exception::LoadFault)?;
                 // A load into x0 still reads, for the access's side effects.
                 //
                 // RISC-V unprivileged ISA 20191213, section 2.6. It loads no
@@ -877,6 +988,7 @@ impl Cpu {
                 if addr % size.bytes() != 0 {
                     return Err(Trap::Exception(Exception::StoreAlignment));
                 }
+                self.check_data(addr, true, Exception::StoreFault)?;
                 if let Answer::Io(io) = bus.write(addr, size, rs2, 0)? {
                     self.pending = Some(Pending::Store { cycles });
                     return Ok(Progress::Waiting(io));
@@ -957,9 +1069,20 @@ impl Cpu {
             // 384, gives "21": 2 with the marker of footnote 1, a cycle
             // less. No test on hardware settles it yet.
             opcode::SYSTEM => match (op, funct3(op)) {
+                (0x0000_0073, _) if self.csrs.user => {
+                    return Err(Trap::Exception(Exception::UserCall));
+                }
                 (0x0000_0073, _) => return Err(Trap::Exception(Exception::MachineCall)),
                 (0x0010_0073, _) => return Err(Trap::Exception(Exception::Breakpoint)),
-                (0x3020_0073, _) => self.mret()?,
+                // MRET is illegal in U-mode, and so is WFI with mstatus.TW
+                // set. RP2350 datasheet f6dffdf503a8, table 389, and RISC-V
+                // privileged architecture 20211203, sections 3.1.6.5 and
+                // 3.3.2.
+                (0x3020_0073, _) if self.csrs.user => return Err(self.invalid(op)),
+                (0x3020_0073, _) => self.mret(),
+                (0x1050_0073, _) if self.csrs.user && self.csrs.mstatus & MSTATUS_TW != 0 => {
+                    return Err(self.invalid(op));
+                }
                 (0x1050_0073, _) => {
                     self.wfi()?;
                     cycles += 1;
@@ -1025,6 +1148,7 @@ impl Cpu {
         if !addr.is_multiple_of(4) {
             return Err(Trap::Exception(Exception::LoadAlignment));
         }
+        self.check_data(addr, false, Exception::LoadFault)?;
         self.reserved = bus.reserve(addr);
         self.exclusive = true;
         self.loaded = (rd != 0).then_some(rd);
@@ -1054,6 +1178,10 @@ impl Cpu {
     ) -> Result<Progress<B::Io>, Trap> {
         if !addr.is_multiple_of(4) {
             return Err(Trap::Exception(Exception::StoreAlignment));
+        }
+        // Without a reservation, the core makes no access to check.
+        if self.reserved {
+            self.check_data(addr, true, Exception::StoreFault)?;
         }
         self.exclusive = true;
         self.loaded = (rd != 0).then_some(rd);
@@ -1104,6 +1232,9 @@ impl Cpu {
         if !addr.is_multiple_of(4) {
             return Err(Trap::LateException(Exception::StoreAlignment, 1));
         }
+        if !self.allows_data(addr, false) {
+            return Err(self.amo_lockup());
+        }
         let mut start = 0;
         loop {
             if !bus.reserve(addr) {
@@ -1112,6 +1243,9 @@ impl Cpu {
             let Answer::Now(old) = bus.read(addr, Size::Word, start)? else {
                 return Err(self.unsupported("an AMO the bus does not answer at once"));
             };
+            if !self.allows_data(addr, true) {
+                return Err(self.amo_lockup());
+            }
             let exclusive = bus.exclusive_write(addr);
             if exclusive != Exclusive::ShotDown {
                 let new = operation(old, value);
@@ -1125,6 +1259,42 @@ impl Cpu {
                 return Ok(Progress::Done(cycles - 1 + start));
             }
         }
+    }
+
+    /// Whether the PMP lets a load, or with `write` a store, access `addr`
+    /// at the privilege that loads and stores have.
+    fn allows_data(&self, addr: u32, write: bool) -> bool {
+        self.csrs.pmp.allows_data(addr, write, self.csrs.data_user())
+    }
+
+    /// Raise `fault` if the PMP refuses a load, or with `write` a store, at
+    /// `addr`.
+    fn check_data(&self, addr: u32, write: bool, fault: Exception) -> Result<(), Trap> {
+        match self.allows_data(addr, write) {
+            true => Ok(()),
+            false => Err(Trap::Exception(fault)),
+        }
+    }
+
+    /// `exception`, raised `later` cycles after an instruction's first.
+    fn late(exception: Exception, later: Cycles) -> Trap {
+        match later {
+            0 => Trap::Exception(exception),
+            _ => Trap::LateException(exception, later),
+        }
+    }
+
+    /// The lockup of an AMO whose read or write the PMP refuses.
+    ///
+    /// RP2350 datasheet f6dffdf503a8, sections 3.8.3.2 and 3.8.4.1, has it
+    /// raise the store/AMO access fault exception. In Hazard3's
+    /// hdl/hazard3_core.v at commit 86fc4e3, which the differential tests
+    /// run, the refused access never goes out on the bus, and the AMO waits
+    /// for it for ever. Hazard3 fixed that in commit 7c0c401, after the
+    /// RP2350's. No test on hardware settles it yet.
+    fn amo_lockup(&self) -> Trap {
+        let why = "an AMO the PMP refuses waits for ever, in Hazard3 at commit 86fc4e3";
+        Trap::Fault(Fault::Lockup { pc: self.at, why })
     }
 
     /// Run a Zcmp instruction, which has taken `cycles` so far.
@@ -1159,6 +1329,10 @@ impl Cpu {
                 let base = sp.wrapping_sub(4 * regs as u32);
                 for (i, &reg) in STACK_REGS[..regs].iter().enumerate() {
                     let addr = base.wrapping_add(4 * i as u32);
+                    if !self.allows_data(addr, true) {
+                        self.next_uop_last = Some(i + 1 == regs);
+                        return Err(Self::late(Exception::StoreFault, i as Cycles));
+                    }
                     if let Answer::Io(_) = bus.write(addr, Size::Word, self.x[reg], i as Cycles)? {
                         return Err(self.unsupported("a cm.push the bus does not answer at once"));
                     }
@@ -1173,6 +1347,12 @@ impl Cpu {
                 let base = sp.wrapping_add(stack_adj).wrapping_sub(4 * regs as u32);
                 for (i, &reg) in STACK_REGS[..regs].iter().enumerate() {
                     let addr = base.wrapping_add(4 * i as u32);
+                    if !self.allows_data(addr, false) {
+                        // cm.popret and cm.popretz return, and cm.popretz
+                        // clears a0, before the last micro-op adjusts sp.
+                        self.next_uop_last = Some(i + 1 == regs && !ret && !zero);
+                        return Err(Self::late(Exception::LoadFault, i as Cycles));
+                    }
                     let Answer::Now(value) = bus.read(addr, Size::Word, i as Cycles)? else {
                         return Err(self.unsupported("a cm.pop the bus does not answer at once"));
                     };

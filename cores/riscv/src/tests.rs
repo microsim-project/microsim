@@ -2768,6 +2768,147 @@ fn an_illegal_instruction_stops_the_run_unless_allowed() {
     assert_eq!(machine.cpu.pc, 0x7FFC, "at mtvec");
 }
 
+/// An instruction that waits a cycle for a load before it, and then raises
+/// an exception, takes that cycle too.
+///
+/// The second lw uses the address the first loads, and is misaligned.
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 2, and
+/// Hazard3's hdl/hazard3_core.v at commit 86fc4e3, which the differential
+/// tests run, for the exception.
+#[test]
+fn an_exception_after_a_stall_takes_the_stall() {
+    let trace = trace(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        lui a0, 0x20000
+        lw a1, 0(a0)
+        lw a2, 1(a1)
+        lw a2, 1(zero)
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    let stalled = trace.iter().find(|&&(at, _)| at == 20).unwrap().1;
+    let unstalled = trace.iter().find(|&&(at, _)| at == 24).unwrap().1;
+    assert_eq!(stalled, unstalled + 1);
+}
+
+/// When a trap squashes the instruction in stage 2, it counts in minstret
+/// though it never runs: here the li after ECALL, and the nop after each
+/// MRET. So does a CSR instruction that would be illegal, as the core turns
+/// CSR accesses off while a trap enters, and an SC.W only if the PMP lets
+/// its store through, judged with the reservation the trap ends.
+///
+/// That is Hazard3's hdl/hazard3_core.v and hdl/hazard3_csr.v at commit
+/// 86fc4e3, which the differential tests run: "x_instr_ret" does not look
+/// at the trap. The RISC-V privileged architecture 20211203, section 3.3.1,
+/// counts only instructions that retire. No test on hardware settles it
+/// yet.
+#[test]
+fn a_trap_counts_the_instruction_it_squashes() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32ia_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x080001ff
+        csrw pmpaddr0, t0
+        li t0, 0x1c
+        csrw pmpcfg0, t0
+        csrwi 0xbd0, 1
+        lui s0, 0x20000
+        csrw mcountinhibit, zero
+        csrr s1, minstret
+        ecall
+        li a0, 1
+        csrr s2, minstret
+        csrr a1, 0x7b0
+        csrr a1, 0x7b0
+        csrr s3, minstret
+        lr.w a2, (s0)
+        sc.w a3, a2, (s0)
+        sc.w a3, a2, (s0)
+        csrr s4, minstret
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        nop
+        "
+    ));
+    machine.allow_illegal = true;
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    let x = |n| machine.cpu.x(n);
+    // The handler's four instructions and the nop its MRET squashes.
+    const HANDLER: u32 = 5;
+    // The csrr, ECALL, the squashed li, the handler and the li.
+    assert_eq!(x(18) - x(9), 1 + 1 + 1 + HANDLER + 1, "ECALL");
+    // The csrr, the squashed csrr after each illegal one, and the handler
+    // after each.
+    assert_eq!(x(19) - x(18), 1 + 1 + HANDLER + 1 + HANDLER, "illegal instructions");
+    // The csrr, LR.W, the handler after the first SC.W, and the second
+    // SC.W, without a reservation. The squashed SC.W does not count.
+    assert_eq!(x(20) - x(19), 1 + 1 + HANDLER + 1, "SC.W");
+}
+
+/// When a trap squashes cm.push or cm.pop, the next of its micro-ops is in
+/// stage 2, and counts in minstret if it is the last: here after a fault at
+/// the last store of a cm.push, but not at the first. The nop after the
+/// handler's MRET counts as the MRET squashes it.
+///
+/// Hazard3's hdl/hazard3_core.v and hdl/hazard3_instr_decompress.v at
+/// commit 86fc4e3, which the differential tests run. No test on hardware
+/// settles it yet.
+#[test]
+fn a_trap_counts_the_last_micro_op_it_squashes() {
+    let machine = run(riscv_asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x0800000b
+        csrw pmpaddr0, t0
+        li t0, 0x080001ff
+        csrw pmpaddr1, t0
+        li t0, 0x1c1e
+        csrw pmpcfg0, t0
+        csrwi 0xbd0, 3
+        csrw mcountinhibit, zero
+        csrr s4, minstret
+        li sp, 0x20000044
+        cm.push {ra, s0-s2}, -16
+        csrr s5, minstret
+        li sp, 0x20000050
+        cm.push {ra, s0-s2}, -16
+        csrr s6, minstret
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 2
+        csrw mepc, t6
+        mret
+        nop
+        "
+    ));
+    let x = |n| machine.cpu.x(n);
+    // The handler's four instructions and the nop its MRET squashes.
+    const HANDLER: u32 = 5;
+    // The csrr, the li's two, the squashed last micro-op and the handler.
+    assert_eq!(x(21) - x(20), 1 + 2 + 1 + HANDLER, "the last store faults");
+    // The csrr, the li's two and the handler.
+    assert_eq!(x(22) - x(21), 1 + 2 + HANDLER, "the first store faults");
+}
+
 /// ECALL raises cause 11 in machine mode, and EBREAK and C.EBREAK cause 3,
 /// each with mepc at the instruction.
 ///
@@ -2851,17 +2992,6 @@ fn exceptions_ignore_vectoring() {
         "
     ));
     assert_eq!(machine.cpu.x(T5), 11);
-}
-
-/// MRET with U-mode in mstatus.MPP would enter U-mode, which the core does
-/// not model yet: it stops the run.
-#[test]
-fn mret_to_u_mode_stops_the_run() {
-    let mret = fault(riscv_asm!(march = "rv32i_zicsr", "csrw mstatus, zero\nmret"));
-    assert_eq!(mret, Fault::Unsupported { pc: 4, what: "MRET to U-mode" });
-    let mprv = fault(riscv_asm!(march = "rv32i_zicsr", "li a0, 0x20000\ncsrw mstatus, a0"));
-    let what = "mstatus.MPRV with U-mode in mstatus.MPP";
-    assert_eq!(mprv, Fault::Unsupported { pc: 4, what });
 }
 
 /// A trap between LR.W and SC.W ends the reservation, so the SC.W fails.
@@ -2970,6 +3100,627 @@ fn csr_instructions_traps_and_mret_take_their_cycles() {
     assert_eq!(cycles[2..], [1, 3, 1, 1, 1, 3, 3, 1, 1, 1, 3]);
 }
 
+// ---- U-mode and memory protection ----
+
+/// MRET with U-mode in mstatus.MPP enters U-mode and sets MPP to U-mode.
+/// ECALL there raises cause 8, and the trap returns to M-mode with U-mode
+/// in MPP. MRET to U-mode clears MPRV.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.4 and 3.8.4.1, and the
+/// RISC-V privileged architecture 20211203, section 3.1.6.3.
+#[test]
+fn mret_enters_u_mode_where_ecall_raises_cause_8() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        la t0, user
+        csrw mepc, t0
+        li t0, 0x20000
+        csrw mstatus, t0
+        csrr a0, mstatus
+        mret
+    user:
+        ecall
+        .p2align 2
+    trap:
+        csrr t4, mstatus
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x20000, "MPRV with MPP in U-mode");
+    assert_eq!(machine.cpu.x(T5), 8);
+    assert_eq!(machine.cpu.x(T4), 0, "MPP in U-mode, MPRV clear");
+}
+
+/// U-mode may not run MRET, access M-mode's CSRs, or run WFI with
+/// mstatus.TW set: each is an illegal instruction. It may read cycle and
+/// instret, and their high halves, only where mcounteren allows, and write
+/// none of them.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.1.22 and 3.8.1.23, and
+/// tables 389 and 395.
+#[test]
+fn u_mode_is_refused_what_needs_m_mode() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, -1
+        csrw mcounteren, t0
+        csrr s2, mcounteren
+        li t0, 0b100
+        csrw mcounteren, t0
+        la t0, user
+        csrw mepc, t0
+        li t0, 0x200000
+        csrw mstatus, t0
+        mret
+    user:
+        mret
+        csrr a0, mstatus
+        wfi
+        csrr a1, cycle
+        csrr a2, instret
+        csrr a3, instreth
+        csrw instret, zero
+        ecall
+        .p2align 2
+    trap:
+        slli s1, s1, 4
+        csrr t5, mcause
+        add s1, s1, t5
+        li t6, 8
+        beq t5, t6, done
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+    done:
+        j .
+        "
+    ));
+    machine.allow_illegal = true;
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    assert_eq!(machine.cpu.x(18), 0b111, "mcounteren keeps CY, TM and IR");
+    // MRET, mstatus, WFI, cycle and the write are illegal, then ECALL.
+    assert_eq!(machine.cpu.x(9), 0x22_2228);
+}
+
+/// In U-mode, interrupts are taken only with mstatus.MIE set.
+///
+/// Erratum RP2350-E7, RP2350 datasheet f6dffdf503a8, appendix D.6.3. The
+/// RISC-V privileged architecture 20211203, section 3.1.6.1, has M-mode's
+/// interrupts always enabled in U-mode, whatever MIE is.
+#[test]
+fn u_mode_takes_interrupts_only_with_mie_set() {
+    for (mstatus, taken) in [(0, false), (0x80, true)] {
+        let mut machine = machine(riscv_asm!(
+            march = "rv32i_zicsr",
+            "
+            la t0, trap
+            csrw mtvec, t0
+            li t0, 0x80
+            csrw mie, t0
+            la t0, user
+            csrw mepc, t0
+            csrw mstatus, a0
+            mret
+        user:
+            j .
+            .p2align 2
+        trap:
+            csrr t5, mcause
+            j .
+            "
+        ));
+        machine.cpu.set_x(A0, mstatus);
+        machine.cpu.set_timer_interrupt(true);
+        assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+        assert_eq!(machine.cpu.x(T5) == 0x8000_0007, taken, "mstatus {mstatus:#x}");
+    }
+}
+
+/// The PMP's registers keep only what the RP2350 implements: regions 0 to
+/// 7 take writes, with A only off or NAPOT and the address's top two bits
+/// zero. Regions 8 to 10 are hardwired, 11 to 15 read as zero, and
+/// PMPCFGM0 has a bit for each of regions 0 to 7.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.3, 3.8.3.1 and 3.8.8.1.
+#[test]
+fn pmp_registers_keep_only_what_the_rp2350_implements() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t0, -1
+        csrw pmpaddr0, t0
+        csrr a0, pmpaddr0
+        csrw pmpaddr8, zero
+        csrr a1, pmpaddr8
+        csrw pmpaddr11, t0
+        csrr a2, pmpaddr11
+        csrw pmpcfg2, zero
+        csrr a3, pmpcfg2
+        csrw pmpcfg3, t0
+        csrr a4, pmpcfg3
+        li t0, 0x7f7f1008
+        csrw pmpcfg1, t0
+        csrr a5, pmpcfg1
+        li t0, -1
+        csrw 0xbd0, t0
+        csrr a6, 0xbd0
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x3FFF_FFFF);
+    assert_eq!(machine.cpu.x(A1), 0x01FF_FFFF, "ROM, hardwired");
+    assert_eq!(machine.cpu.x(A2), 0);
+    assert_eq!(machine.cpu.x(A3), 0x001F_1F1F, "NAPOT, RWX and unlocked");
+    assert_eq!(machine.cpu.x(A4), 0);
+    assert_eq!(machine.cpu.x(A5), 0x1F1F_0000, "TOR and NA4 turn the region off");
+    assert_eq!(machine.cpu.x(A6), 0xFF);
+}
+
+/// A PMP address register reads its two bits below the 32-byte grain as
+/// ones while its region is off, and as zeros once it is enabled.
+///
+/// That is Hazard3's hdl/hazard3_pmp.v at commit 86fc4e3, which the
+/// differential tests run. RP2350 datasheet f6dffdf503a8, section 3.8.3.1,
+/// says they are "hardwired to all-ones when the region is enabled". No
+/// test on hardware settles it yet.
+#[test]
+fn an_enabled_regions_address_reads_its_grain_bits_as_zeros() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t0, 0x08000000
+        csrw pmpaddr0, t0
+        csrr a0, pmpaddr0
+        li t0, 0x18
+        csrw pmpcfg0, t0
+        csrr a1, pmpaddr0
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0x0800_0003);
+    assert_eq!(machine.cpu.x(A1), 0x0800_0000);
+}
+
+/// A PMP configuration byte has R, W and X in the order of erratum RP2350-E6:
+/// X in bit 0 and R in bit 2.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.3.2. The RISC-V privileged
+/// architecture 20211203, section 3.7.1, has R in bit 0.
+#[test]
+fn pmp_permissions_are_in_the_order_of_erratum_e6() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x080001ff
+        csrw pmpaddr0, t0
+        li t0, 0x1c
+        csrw pmpcfg0, t0
+        la t0, user
+        csrw mepc, t0
+        csrw mstatus, zero
+        mret
+    user:
+        lui a0, 0x20000
+        lw a1, 0(a0)
+        li a2, 1
+        sw a2, 0(a0)
+        li a3, 1
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!((machine.cpu.x(A2), machine.cpu.x(A3)), (1, 0), "the load, not the store");
+    assert_eq!(machine.cpu.x(T5), 7);
+}
+
+/// U-mode has no permissions where no region matches, but the hardwired
+/// regions give it ROM, here the program, and the peripherals.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.3.2 and 3.8.8.1.
+#[test]
+fn u_mode_has_no_permissions_where_no_region_matches() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        la t0, user
+        csrw mepc, t0
+        csrw mstatus, zero
+        mret
+    user:
+        lw a0, 0(zero)
+        li a1, 1
+        lui a2, 0x20000
+        lw a3, 0(a2)
+        li a4, 1
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!((machine.cpu.x(A1), machine.cpu.x(A4)), (1, 0));
+    assert_eq!(machine.cpu.x(T5), 5);
+}
+
+/// Where regions overlap, the lowest-numbered one decides: here a 32-byte
+/// hole without permissions in a 4 kB region with them.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.3.
+#[test]
+fn the_lowest_numbered_matching_region_decides() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x0800000b
+        csrw pmpaddr0, t0
+        li t0, 0x080001ff
+        csrw pmpaddr1, t0
+        li t0, 0x1e18
+        csrw pmpcfg0, t0
+        la t0, user
+        csrw mepc, t0
+        csrw mstatus, zero
+        mret
+    user:
+        lui a0, 0x20000
+        li a1, 1
+        sw a1, 0x1c(a0)
+        sw a1, 0x40(a0)
+        sw a1, 0x20(a0)
+        li a2, 1
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 0);
+    assert_eq!(machine.cpu.x(T5), 7);
+    assert_eq!(machine.mem.peek(RAM_BASE + 0x40, Size::Word), Some(1));
+    assert_eq!(machine.mem.peek(RAM_BASE + 0x20, Size::Word), Some(0));
+}
+
+/// A region's permissions apply to M-mode only once it is locked or its
+/// PMPCFGM0 bit is set. A locked region ignores writes to its registers.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.3.2.
+#[test]
+fn m_mode_obeys_only_locked_regions_and_those_in_pmpcfgm0() {
+    let cfgm = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x080001ff
+        csrw pmpaddr0, t0
+        li t0, 0x18
+        csrw pmpcfg0, t0
+        lui a0, 0x20000
+        lw a1, 0(a0)
+        li a2, 1
+        csrwi 0xbd0, 1
+        lw a1, 0(a0)
+        li a3, 1
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!((cfgm.cpu.x(A2), cfgm.cpu.x(A3)), (1, 0));
+    assert_eq!(cfgm.cpu.x(T5), 5);
+    let locked = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x080001ff
+        csrw pmpaddr0, t0
+        li t0, 0x98
+        csrw pmpcfg0, t0
+        csrw pmpcfg0, zero
+        csrw pmpaddr0, zero
+        csrr a4, pmpcfg0
+        csrr a5, pmpaddr0
+        lui a0, 0x20000
+        sw a0, 0(a0)
+        li a3, 1
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!((locked.cpu.x(A4), locked.cpu.x(A5)), (0x98, 0x0800_01FC));
+    assert_eq!(locked.cpu.x(A3), 0);
+    assert_eq!(locked.cpu.x(T5), 7);
+}
+
+/// With mstatus.MPRV set, M-mode's loads and stores have the privilege in
+/// mstatus.MPP, but its fetches keep M-mode's.
+///
+/// RP2350 datasheet f6dffdf503a8, table 389, and the RISC-V privileged
+/// architecture 20211203, section 3.1.6.3.
+#[test]
+fn mprv_gives_loads_and_stores_the_privilege_in_mpp() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        lui a0, 0x20000
+        lw a1, 0(a0)
+        li t0, 0x20000
+        csrw mstatus, t0
+        li a2, 1
+        lw a1, 0(a0)
+        li a3, 1
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!((machine.cpu.x(A2), machine.cpu.x(A3)), (1, 0));
+    assert_eq!(machine.cpu.x(T5), 5);
+}
+
+/// A fetch from a region without X raises the instruction access fault
+/// exception, with mepc at the instruction.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.3.2 and 3.8.4.1.
+#[test]
+fn a_fetch_without_execute_permission_faults() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x080001ff
+        csrw pmpaddr0, t0
+        li t0, 0x1e
+        csrw pmpcfg0, t0
+        lui t0, 0x20000
+        csrw mepc, t0
+        csrw mstatus, zero
+        mret
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (1, RAM_BASE));
+}
+
+/// A 16-bit instruction just before a region that matches it with a lower
+/// number than its own faults, if that region does not allow execution:
+/// the check takes the halfword after it too.
+///
+/// That is Hazard3's hdl/hazard3_pmp.v at commit 86fc4e3, which the
+/// differential tests run. RP2350 datasheet f6dffdf503a8, section 3.8.3.3,
+/// does not say. No test on hardware settles it yet.
+#[test]
+fn a_16_bit_instruction_before_a_region_is_checked_against_it() {
+    let machine = run(riscv_asm!(
+        march = "rv32ic_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        la t0, region
+        srli t0, t0, 2
+        ori t0, t0, 3
+        csrw pmpaddr0, t0
+        li t0, 0x18
+        csrw pmpcfg0, t0
+        la t0, edge
+        csrw mepc, t0
+        csrw mstatus, zero
+        mret
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        la t4, edge
+        j .
+        .balign 32
+        .space 30
+    edge:
+        c.nop
+    region:
+        c.j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(T5), 1);
+    assert_eq!(machine.cpu.x(T6), machine.cpu.x(T4), "at the c.nop");
+}
+
+/// A 32-bit instruction that a region only half covers faults, in M-mode
+/// too and though the region and the one after it allow execution.
+///
+/// Region 0 covers bytes 0 to 63, and the instruction is at 62. RP2350
+/// datasheet f6dffdf503a8, section 3.8.3.3.
+#[test]
+fn an_instruction_across_a_region_edge_faults_in_any_mode() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        .option norelax
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 7
+        csrw pmpaddr0, t0
+        li t0, 0x1f
+        csrw pmpcfg0, t0
+        j 1f
+        .org 0x3e
+    1:  li a0, 1
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 0);
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (1, 0x3E));
+}
+
+/// LR.W raises the load access fault exception where the PMP refuses the
+/// read. SC.W raises the store/AMO one where it refuses the write, but
+/// only with a reservation: without one, it makes no access.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.1.13 and 3.8.3.2.
+#[test]
+fn lr_and_sc_fault_where_the_pmp_refuses_them() {
+    let lr = run(riscv_asm!(
+        march = "rv32ia_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        la t0, user
+        csrw mepc, t0
+        csrw mstatus, zero
+        mret
+    user:
+        lui a0, 0x20000
+        sc.w a1, a1, (a0)
+        lr.w a2, (a0)
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!(lr.cpu.x(A1), 1, "the SC.W failed without a fault");
+    assert_eq!(lr.cpu.x(T5), 5);
+    let sc = run(riscv_asm!(
+        march = "rv32ia_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x080001ff
+        csrw pmpaddr0, t0
+        li t0, 0x1c
+        csrw pmpcfg0, t0
+        la t0, user
+        csrw mepc, t0
+        csrw mstatus, zero
+        mret
+    user:
+        lui a0, 0x20000
+        lr.w a2, (a0)
+        li a1, 1
+        sc.w a1, a1, (a0)
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!(sc.cpu.x(T5), 7);
+    assert_eq!(sc.mem.peek(RAM_BASE, Size::Word), Some(0));
+}
+
+/// An AMO whose read or write the PMP refuses locks the core up, and
+/// changes nothing.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.3.2 and 3.8.4.1, has it
+/// raise the store/AMO access fault exception. Hazard3's
+/// hdl/hazard3_core.v at commit 86fc4e3 waits for ever for the access the
+/// PMP stopped, which Hazard3 fixed in commit 7c0c401, after the RP2350's.
+/// The differential tests check it. No test on hardware settles it yet.
+#[test]
+fn an_amo_the_pmp_refuses_locks_the_core_up() {
+    for cfg in [0x18, 0x1C] {
+        let mut machine = machine(riscv_asm!(
+            march = "rv32ia_zicsr",
+            "
+            la t0, trap
+            csrw mtvec, t0
+            li t0, 0x080001ff
+            csrw pmpaddr0, t0
+            csrw pmpcfg0, a0
+            la t0, user
+            csrw mepc, t0
+            csrw mstatus, zero
+            mret
+        user:
+            lui a0, 0x20000
+            li a1, 1
+            amoadd.w a2, a1, (a0)
+            .p2align 2
+        trap:
+            csrr t5, mcause
+            j .
+            "
+        ));
+        machine.cpu.set_x(A0, cfg);
+        let Err(Fault::Lockup { pc, .. }) = machine.run(MAX_STEPS as u64) else {
+            panic!("cfg {cfg:#x}: no lockup");
+        };
+        assert_eq!(machine.mem.peek(pc, Size::Word), Some(0x00B5_262F), "at the AMO");
+        assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(0));
+    }
+}
+
+/// cm.push raises the store/AMO access fault exception at the first store
+/// the PMP refuses, and leaves sp as it was, though earlier stores are
+/// done.
+///
+/// The stores go to 0x38 to 0x44, and region 0 allows writes below 0x40
+/// only. PMPCFGM0 applies the regions to M-mode. Zc v1.0.3-1, section 3.4,
+/// and RP2350 datasheet f6dffdf503a8, section 3.8.3.2.
+#[test]
+fn cm_push_faults_where_the_pmp_refuses_a_store() {
+    let machine = run(riscv_asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x0800000b
+        csrw pmpaddr0, t0
+        li t0, 0x080001ff
+        csrw pmpaddr1, t0
+        li t0, 0x1c1e
+        csrw pmpcfg0, t0
+        csrwi 0xbd0, 3
+        li sp, 0x20000048
+        li ra, 1
+        li s0, 2
+        li s1, 3
+        li s2, 4
+        cm.push {ra, s0-s2}, -16
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(T5), 7);
+    assert_eq!(machine.cpu.x(2), RAM_BASE + 0x48);
+    let stored: Vec<u32> =
+        (0..4).map(|i| machine.mem.peek(RAM_BASE + 0x38 + 4 * i, Size::Word).unwrap()).collect();
+    assert_eq!(stored, [1, 2, 0, 0]);
+}
+
 // ---- interrupts ----
 
 /// The interrupt CSRs reset with every interrupt disabled and none
@@ -3067,12 +3818,15 @@ fn an_external_interrupt_needs_all_three_enables() {
 }
 
 /// An interrupt is taken between instructions, with mepc at the next one.
-/// Its entry takes three cycles and retires nothing.
+/// Its entry takes two cycles, and the instruction in stage 2 as it enters
+/// counts as retired, though it does not run.
 ///
-/// RP2350 datasheet f6dffdf503a8, section 3.8.4. Table 384 gives three
-/// cycles for ECALL and EBREAK, up to the jump to mtvec. Interrupt entry
-/// takes the same here, which the differential tests against Hazard3
-/// check.
+/// RP2350 datasheet f6dffdf503a8, section 3.8.4, does not give the cycles.
+/// They and the count are Hazard3's hdl/hazard3_core.v at commit 86fc4e3,
+/// which the differential tests run: its trap enters in the first cycle,
+/// and "x_instr_ret" does not look at the trap. The RISC-V privileged
+/// architecture 20211203, section 3.3.1, counts only instructions that
+/// retire. No test on hardware settles it yet.
 #[test]
 fn an_interrupt_is_taken_between_instructions() {
     let mut machine = machine(riscv_asm!(
@@ -3097,12 +3851,53 @@ fn an_interrupt_is_taken_between_instructions() {
     let wait = machine.cpu.pc;
     let retired = machine.cpu.x(A0);
     machine.cpu.set_timer_interrupt(true);
-    assert_eq!(machine.step(), Ok(3));
+    assert_eq!(machine.step(), Ok(2));
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (0x8000_0007, wait));
     // The csrr of minstret counts the csrws, the csrs, the csrsi, the li,
-    // one j and two csrrs: the entry does not retire.
-    assert_eq!(machine.cpu.x(A0), retired + 6);
+    // one j and two csrrs, and the j the entry squashed.
+    assert_eq!(machine.cpu.x(A0), retired + 7);
+}
+
+/// An interrupt that an instruction enables is taken in the cycle after the
+/// one it changes the CSR in: after csrsi on mstatus, at once, and after
+/// MRET, before the instruction it returns to reaches stage 2.
+///
+/// Hazard3's hdl/hazard3_csr.v at commit 86fc4e3, which the differential
+/// tests run. RP2350 datasheet f6dffdf503a8, section 3.8.4.2, does not give
+/// the cycles. No test on hardware settles it yet.
+#[test]
+fn an_interrupt_an_instruction_enables_is_taken_the_cycle_after() {
+    let mut csrsi = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0x80
+        csrs mie, t1
+        csrsi mstatus, 8
+        j .
+        "
+    ));
+    csrsi.cpu.set_timer_interrupt(true);
+    let cycles: Vec<_> = (0..4).map(|_| csrsi.step()).collect();
+    assert_eq!(cycles, [Ok(1), Ok(1), Ok(1), Ok(2)], "li, csrs, csrsi, the entry");
+    let mut mret = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0x80
+        csrs mie, t1
+        la t0, back
+        csrw mepc, t0
+        li t0, 0x1880
+        csrw mstatus, t0
+        mret
+    back:
+        j .
+        "
+    ));
+    mret.cpu.set_timer_interrupt(true);
+    let cycles: Vec<_> = (0..10).map(|_| mret.step()).collect();
+    assert_eq!(cycles[8..], [Ok(2), Ok(2)], "MRET, the entry");
+    assert_eq!(mret.cpu.pc, 0x7FFC, "at mtvec");
 }
 
 /// With mtvec vectored, an interrupt goes to 4 times its cause past the
@@ -3475,14 +4270,8 @@ fn wfi_into_a_deep_sleep_state_stops_the_run() {
 /// run, named.
 #[test]
 fn instructions_outside_rv32imac_stop_the_run() {
-    let cases: [(&[u8], &str); 3] = [
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, pmpcfg0"), "a PMP CSR"),
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, 0xbd0"), "a PMP CSR"),
-        (riscv_asm!(march = "rv32i_zicsr", "csrr a0, tselect"), "a trigger CSR (debug)"),
-    ];
-    for (elf, what) in cases {
-        assert_eq!(fault(elf), Fault::Unsupported { pc: 0, what });
-    }
+    let tselect = fault(riscv_asm!(march = "rv32i_zicsr", "csrr a0, tselect"));
+    assert_eq!(tselect, Fault::Unsupported { pc: 0, what: "a trigger CSR (debug)" });
 }
 
 /// h3.block and h3.unblock, which are no-ops on other cores, stop the run

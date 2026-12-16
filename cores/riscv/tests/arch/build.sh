@@ -7,8 +7,7 @@
 # compiler. The suite's Python environment is synced without nix develop's
 # CC and CXX, which name the cross compiler.
 #
-# The PMP suite is left out, as the core does not model the PMP yet. The
-# programs are stripped to keep them small.
+# The programs are stripped to keep them small.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 suite="$here/../../../../vendor/riscv-arch-test"
@@ -28,7 +27,6 @@ sail_riscv_sim --version | grep -qx 0.17.1 || {
 env -u CC -u CXX make -C "$suite" \
     CONFIG_FILES="$here/rp2350/test_config.yaml" \
     WORKDIR="$work" \
-    EXCLUDE_EXTENSIONS=PMP \
     CLEAN_INTERMEDIATES=True
 
 rm -rf "$here/elfs"

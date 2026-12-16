@@ -14,6 +14,7 @@ pub mod cpu;
 mod csr;
 mod frontend;
 mod irq;
+mod pmp;
 
 #[cfg(test)]
 mod tests;

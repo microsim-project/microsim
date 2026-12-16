@@ -6,15 +6,12 @@
 # UDB architecture configuration for the RP2350's Hazard3: Hazard3 at Wren6991/Hazard3
 # commit 86fc4e3f2dbe457ba289921b9985c76bf16d9b8f, with the RP2350's configuration (RP2350
 # datasheet f6dffdf503a8, table 387). Adapted from riscv-arch-test's config/cores/hazard3.
-#
-# The RP2350 has U-mode, but this configuration leaves it out: the suite's start-up code
-# then programs the PMP for U-mode, which Microsim does not model yet.
 ---
 $schema: config_schema.json#
 kind: architecture configuration
 type: fully configured
 name: rp2350
-description: The RP2350's Hazard3 - RV32IMAC_Zba_Zbb_Zbs_Zbkb_Zcb_Zicsr_Zifencei in M-mode
+description: The RP2350's Hazard3 - RV32IMAC_Zba_Zbb_Zbs_Zbkb_Zcb_Zicsr_Zifencei with U-mode and PMP
 
 implemented_extensions:
   - { name: I, version: "= 2.1" }
@@ -41,6 +38,7 @@ implemented_extensions:
   - { name: Zihintntl, version: "= 1.0.0" }
   - { name: Zihintpause, version: "= 2.0.0" }
   - { name: Sm, version: "= 1.12.0" }
+  - { name: U, version: "= 1.0.0" }
 
 params:
   MXLEN: 32
@@ -53,10 +51,14 @@ params:
   MUTABLE_MISA_B: false
   MUTABLE_MISA_C: false
   MUTABLE_MISA_M: false
+  MUTABLE_MISA_U: false
 
   M_MODE_ENDIANNESS: little
+  U_MODE_ENDIANNESS: little
+  UXLEN: [32]
 
   TRAP_ON_ECALL_FROM_M: true
+  TRAP_ON_ECALL_FROM_U: true
   TRAP_ON_EBREAK: true
   TRAP_ON_UNIMPLEMENTED_INSTRUCTION: true
   TRAP_ON_RESERVED_INSTRUCTION: true
@@ -80,7 +82,9 @@ params:
   MSI_INTR_IMPL: true
   MTI_INTR_IMPL: true
 
-  WFI_U_MODE: false
+  # WFI runs in U-mode while mstatus.TW is clear. RP2350 datasheet f6dffdf503a8, section
+  # 3.8.1.23.
+  WFI_U_MODE: true
   WFI_FINITE: false
 
   MISALIGNED_LDST: false
@@ -111,10 +115,12 @@ params:
 
   PMA_GRANULARITY: 2
 
-  # 11 PMP regions, 3 of them hardwired, which appear as 16, with a grain of 32 bytes.
-  # RP2350 datasheet f6dffdf503a8, table 387.
+  # 16 PMP regions, of which 0 to 7 are configurable, with a grain of 32 bytes. Regions 8 to
+  # 10 are hardwired, which neither the suite nor Sail models: they cover none of the test
+  # bench's memory, but read as their configuration, not zero. RP2350 datasheet f6dffdf503a8,
+  # section 3.8.3 and table 387.
   NUM_PMP_ENTRIES: 16
-  NUM_USABLE_PMP_ENTRIES: 11
+  NUM_USABLE_PMP_ENTRIES: 8
   PMP_GRANULARITY: 5
   # NA4 needs a 4-byte grain.
   PMP_NA4_SUPPORTED: false

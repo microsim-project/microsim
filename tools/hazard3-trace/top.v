@@ -173,10 +173,13 @@ hazard3_cpu_2port #(
 assign in_x = !cpu.core.d_starved && !cpu.core.m_trap_enter_soon;
 
 // An instruction leaves X, as it retires or raises an exception: its last
-// micro-op consumes it. One that a trap entry from M squashes is not
-// consumed, though df_cir_use says so: hazard3_core.v turns it into a bubble
-// on m_trap_enter_soon.
-assign finish = |cpu.core.df_cir_use && !cpu.core.m_trap_enter_soon;
+// micro-op consumes it, or an earlier one of Zcmp raises an exception, which
+// passes to M as hazard3_core.v's pipe register lets it. One that a trap
+// entry from M squashes is not consumed, though df_cir_use says so:
+// hazard3_core.v turns it into a bubble on m_trap_enter_soon.
+wire excepts = cpu.core.x_except != 4'hf && !cpu.core.x_stall && !cpu.core.m_stall &&
+	!cpu.core.d_starved;
+assign finish = (|cpu.core.df_cir_use || excepts) && !cpu.core.m_trap_enter_soon;
 // The PC of the instruction in X. Zcmp's cm.popret and cm.popretz jump
 // before their last micro-op, which sees the target here.
 assign pc = cpu.core.d_pc;
