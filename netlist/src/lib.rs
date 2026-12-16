@@ -21,14 +21,15 @@
 //! section". Elements the reader does not use, such as time stamps, are
 //! skipped.
 //!
-//! The manual describes version D. KiCad 10 exports version E, which no
-//! manual describes: the schematic editor's manual for KiCad 10.0 still gives
-//! D. The reader takes E as the same tree as D, on the witness of a netlist
-//! that Eeschema 10.0.8 exported. Its components, library parts and nets have
-//! the elements that D's have and are read the same. What E adds is skipped:
-//! the `fields` and `property` of a component, the `units` of a symbol, and
-//! the `pinfunction` and `pintype` of a node. Every value is quoted in E,
-//! which the S-expressions take either way.
+//! The manual describes version D. KiCad 10 exports version E. The KiCad 10.0
+//! Schematic Editor reference manual, revision 10.0.8, still describes D, in
+//! "Intermediate Netlist File" on pages 269 to 271. It shows E only by
+//! example, in "Netlist examples" on page 151, a listing that stops in its
+//! fourth component. There and in a netlist that Eeschema 10.0.8 exported,
+//! version E has the elements that D has, and the reader reads them the same.
+//! What E adds is skipped: the `fields` and `property` of a component, the
+//! `units` of a symbol, and the `pinfunction` and `pintype` of a node. Every
+//! value is quoted in E, which the S-expressions take either way.
 //!
 //! What the reader cannot be sure of is an error, never a guess:
 //!

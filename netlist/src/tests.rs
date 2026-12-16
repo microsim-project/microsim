@@ -1,7 +1,8 @@
 //! Tests cite the KiCad 5.0 Eeschema reference manual, revision 5.0.2, by section. Its samples
 //! are of the XML form of the netlist, and are written here in the S-expression form that KiCad
-//! exports for its board editor. Version E, which no manual describes, is tested against the
-//! form in which Eeschema 10.0.8 exports it.
+//! exports for its board editor. Version E is tested against the KiCad 10.0 Schematic Editor
+//! reference manual, revision 10.0.8, which shows it only by example, and against the form in
+//! which Eeschema 10.0.8 exports it.
 
 use super::{Component, Error, LibPart, LibPin, Net, Node, Symbol, read_kicad};
 
@@ -190,7 +191,7 @@ fn quoted_names_may_have_spaces() {
 /// Versions D and E are read, and no other.
 ///
 /// Section 15.5.1: "The file content has the delimiter <export>", `<export version ="D">`.
-/// Version E is what Eeschema 10.0.8 exports, which no manual describes.
+/// The 10.0.8 manual, "Netlist examples", page 151: `(export (version "E")`.
 #[test]
 fn only_versions_d_and_e_are_read() {
     assert!(read_kicad("(export (version D))").is_ok());
@@ -349,8 +350,10 @@ const VERSION_D: &str = r#"(export (version D)
 /// fields, properties and units of a component and the function and type of a node's pin, is
 /// skipped.
 ///
-/// Section 15.5 gives version D's components, library parts and nets. Version E has the same
-/// elements in the netlists Eeschema 10.0.8 exports.
+/// Section 15.5 gives version D's components, library parts and nets. The 10.0.8 manual's
+/// example of version E, "Netlist examples", page 151, has the same elements in its components,
+/// with `fields`, `property` and quoted values added. Its listing stops before the library parts
+/// and nets, which are as Eeschema 10.0.8 exports them.
 #[test]
 fn version_e_reads_as_version_d() {
     let e = read_kicad(VERSION_E).expect("version E reads");
