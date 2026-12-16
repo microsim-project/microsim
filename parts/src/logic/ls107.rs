@@ -32,13 +32,12 @@
 //! edge samples it is a finding: TTL inputs left open tend to read high,
 //! but the datasheet gives them no level.
 
-use microsim_core::Finding;
-use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
-use microsim_logic::bits::drive;
-use microsim_logic::check::{check_frequency, check_pulse};
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Sim, Time};
+use microsim_logic::Delays;
 use microsim_logic::package::Package;
-use microsim_logic::{Delays, In, Out};
+
+use super::jk;
 
 /// The nets one flip-flop's pins are on, by the names of the datasheet's
 /// page 1 without the flip-flop's number.
@@ -108,171 +107,72 @@ impl Timing {
 }
 
 /// What findings name each flip-flop's pins and requirements by.
-struct Names {
-    j: &'static str,
-    k: &'static str,
-    clk: &'static str,
-    clr: &'static str,
-    q: &'static str,
-    q_bar: &'static str,
-    clk_high: &'static str,
-    clk_frequency: &'static str,
-    clr_low: &'static str,
-    j_before_clk: &'static str,
-    k_before_clk: &'static str,
-    clr_before_clk: &'static str,
-    j_after_clk: &'static str,
-    k_after_clk: &'static str,
-}
-
-const NAMES: [Names; 2] = [
-    Names {
+const NAMES: [jk::Names; 2] = [
+    jk::Names {
         j: "74LS107 1J",
         k: "74LS107 1K",
         clk: "74LS107 1CLK",
+        pre: "",
         clr: "74LS107 1CLR",
         q: "74LS107 1Q",
         q_bar: "74LS107 1Q̄",
         clk_high: "74LS107 1CLK high",
         clk_frequency: "74LS107 1CLK frequency",
+        pre_low: "",
         clr_low: "74LS107 1CLR low",
         j_before_clk: "74LS107 1J before 1CLK↓",
         k_before_clk: "74LS107 1K before 1CLK↓",
+        pre_before_clk: "",
         clr_before_clk: "74LS107 1CLR inactive before 1CLK↓",
         j_after_clk: "74LS107 1J after 1CLK↓",
         k_after_clk: "74LS107 1K after 1CLK↓",
     },
-    Names {
+    jk::Names {
         j: "74LS107 2J",
         k: "74LS107 2K",
         clk: "74LS107 2CLK",
+        pre: "",
         clr: "74LS107 2CLR",
         q: "74LS107 2Q",
         q_bar: "74LS107 2Q̄",
         clk_high: "74LS107 2CLK high",
         clk_frequency: "74LS107 2CLK frequency",
+        pre_low: "",
         clr_low: "74LS107 2CLR low",
         j_before_clk: "74LS107 2J before 2CLK↓",
         k_before_clk: "74LS107 2K before 2CLK↓",
+        pre_before_clk: "",
         clr_before_clk: "74LS107 2CLR inactive before 2CLK↓",
         j_after_clk: "74LS107 2J after 2CLK↓",
         k_after_clk: "74LS107 2K after 2CLK↓",
     },
 ];
 
-/// What a flip-flop that holds `q` holds after a falling edge of CLK with
-/// `j` and `k`, as the function table says. Where an input is not known,
-/// the result is known only if every level it could have gives the same.
-fn clocked(j: Option<bool>, k: Option<bool>, q: Option<bool>) -> Option<bool> {
-    let levels = |bit: Option<bool>| match bit {
-        Some(bit) => vec![bit],
-        None => vec![false, true],
-    };
-    let mut results = levels(j).into_iter().flat_map(|j| {
-        levels(k).into_iter().flat_map(move |k| {
-            levels(q).into_iter().map(move |q| match (j, k) {
-                (false, false) => q,
-                (true, false) => true,
-                (false, true) => false,
-                (true, true) => !q,
-            })
-        })
-    });
-    let first = results.next().expect("at least one");
-    results.all(|result| result == first).then_some(first)
-}
-
-/// The bit a J or K gives the flip-flop: none for a level nobody knows. A
-/// floating input is a finding, and reads as low.
-fn take(input: In) -> Option<bool> {
-    match input.level() {
-        Level::Unknown => None,
-        _ => Some(input.is_high()),
-    }
-}
-
 /// Put a 74LS107 on the board: flip-flop 1, then flip-flop 2.
 pub fn add(sim: &mut Sim, flip_flops: [Pins; 2], timing: Timing) {
-    for (pins, names) in flip_flops.into_iter().zip(&NAMES) {
-        add_flip_flop(sim, pins, names, timing);
-    }
-}
-
-/// Put one of the chip's flip-flops on the board.
-fn add_flip_flop(sim: &mut Sim, pins: Pins, names: &'static Names, timing: Timing) {
-    let j = In::new(sim, pins.j).named(names.j);
-    let k = In::new(sim, pins.k).named(names.k);
-    let clk = In::new(sim, pins.clk).named(names.clk);
-    let clr = In::new(sim, pins.clr).named(names.clr);
-    let mut q = Out::delayed(sim, pins.q, Time::ZERO).push_pull(sim, names.q);
-    let mut q_bar = Out::delayed(sim, pins.q_bar, Time::ZERO).push_pull(sim, names.q_bar);
-
     let required = timing.requirements;
-    sim.spawn(move |cx| async move {
-        let mut show = |held: Option<bool>, delays: Delays| {
-            for (pin, bit) in [(&mut q, held), (&mut q_bar, held.map(|bit| !bit))] {
-                let level = drive(bit);
-                pin.drive_after(level, delays.to(level));
-            }
+    let required = jk::Requirements {
+        max_clock_hz: required.max_clock_hz,
+        clock_high: required.clock_high,
+        clear_low: required.clear_low,
+        preset_low: Time::ZERO,
+        data_before_clk: required.data_before_clk,
+        clr_before_clk: required.clr_before_clk,
+        pre_before_clk: Time::ZERO,
+        data_after_clk: required.data_after_clk,
+    };
+    for (pins, names) in flip_flops.into_iter().zip(&NAMES) {
+        let pins = jk::Pins {
+            j: pins.j,
+            k: pins.k,
+            clk: pins.clk,
+            pre: None,
+            clr: pins.clr,
+            q: pins.q,
+            q_bar: pins.q_bar,
         };
-        // From power-up, Q and Q̄ are driven, to what CLR says or to levels
-        // nobody knows.
-        let mut held = match clr.bit() {
-            Some(false) => Some(false),
-            _ => None,
-        };
-        show(held, Delays::ns(0, 0));
-        let inputs = [clk, clr, j, k];
-        let mut before = inputs.map(In::level);
-        // When CLK last clocked the flip-flop, for the hold time and the
-        // clock frequency.
-        let mut clocked_at: Option<Time> = None;
-        loop {
-            // Changes are found here rather than waited for one by one, so
-            // that changes at the same instant are all seen.
-            first(inputs.map(In::changed)).await;
-            let now = inputs.map(In::level);
-            let at = cx.now();
-            check_pulse(cx, clk, before[0], None, Some((names.clk_high, required.clock_high)));
-            check_pulse(cx, clr, before[1], Some((names.clr_low, required.clear_low)), None);
-            let soon_after = clocked_at.is_some_and(|edge| at - edge < required.data_after_clk);
-            for (input, by, index) in [(j, names.j_after_clk, 2), (k, names.k_after_clk, 3)] {
-                if before[index] != now[index] && soon_after {
-                    cx.report(Finding::hold_time(input.net(), at, by));
-                }
-            }
-            let clr_changed = before[1] != now[1];
-            let clk_fell = before[0] != Level::Low && now[0] == Level::Low;
-            before = now;
-
-            let was = held;
-            if clr_changed {
-                held = match clr.bit() {
-                    Some(false) => Some(false),
-                    Some(true) => held,
-                    None => None,
-                };
-            }
-            // A clock edge counts only while CLR is high.
-            if clk_fell && clr.is_high() {
-                check_frequency(cx, clk, clocked_at, required.max_clock_hz, names.clk_frequency);
-                let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-                for (input, by) in [(j, names.j_before_clk), (k, names.k_before_clk)] {
-                    if too_soon(input, required.data_before_clk) {
-                        cx.report(Finding::setup_time(input.net(), at, by));
-                    }
-                }
-                if too_soon(clr, required.clr_before_clk) {
-                    cx.report(Finding::setup_time(clr.net(), at, names.clr_before_clk));
-                }
-                held = clocked(take(j), take(k), held);
-                clocked_at = Some(at);
-            }
-            if held != was {
-                show(held, timing.to_q);
-            }
-        }
-    });
+        jk::add(sim, pins, names, timing.to_q, required);
+    }
 }
 
 /// The pins of the SN74LS107A's D and N packages: 14, with VCC on 14 and GND on 7.

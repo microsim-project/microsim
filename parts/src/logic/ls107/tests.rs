@@ -7,7 +7,8 @@ use microsim_core::{Fault, FindingKind};
 use microsim_logic::testing::contenders;
 use std::future::Future;
 
-use super::{Pins, Timing, add, clocked};
+use super::{Pins, Timing, add};
+use crate::logic::jk::clocked;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)

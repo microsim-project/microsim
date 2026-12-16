@@ -11,8 +11,8 @@
 //! [`at28c16()`] makes one to place.
 
 use microsim_parts::logic::{
-    ls00, ls02, ls04, ls08, ls32, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273,
-    ls283,
+    ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245,
+    ls273, ls283,
 };
 use microsim_parts::memory::{at28c16, f189};
 
@@ -35,6 +35,7 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74LS04", part!(ls04));
     catalogue.insert("74LS08", part!(ls08));
     catalogue.insert("74LS32", part!(ls32));
+    catalogue.insert("74LS76", part!(ls76));
     catalogue.insert("74LS86", part!(ls86));
     catalogue.insert("74LS107", part!(ls107));
     catalogue.insert("74LS138", part!(ls138));
