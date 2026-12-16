@@ -10,7 +10,10 @@
 //! machines, which execute JMP, WAIT, IN, OUT, PUSH, PULL, MOV, IRQ and SET
 //! with their delays and side-sets, wrap, autopush and autopull, and
 //! instructions written to SMx_INSTR or executed by OUT EXEC and MOV EXEC.
-//! The IRQ flags between the state machines, with IRQ and IRQ_FORCE. The
+//! The state machines' clock dividers ([`clkdiv`]), with CLKDIV_RESTART.
+//! The IRQ flags between the state machines, with IRQ and IRQ_FORCE, and
+//! the block's two interrupts, IRQ_0 and IRQ_1, from the FIFO levels and
+//! IRQ flags 0 to 3 through INTR and the INTE, INTF and INTS of each. The
 //! OUT, SET, side-set and IN pin mappings, OUT_STICKY and INLINE_OUT_EN, the
 //! output priority between the state machines, and the input synchronisers
 //! and their bypass. The block's output level and output enable for each
@@ -18,22 +21,23 @@
 //! select is the block's (function 6 for PIO0 and 7 for PIO1, table 280)
 //! follows. A block held in reset drives them low.
 //!
-//! A fault when selected: clock dividers other than 1. The interrupt
-//! registers, INTR to IRQ1_INTS, have no model. So do the reserved encodings
-//! of the instructions, what the datasheet leaves undefined or open, such as
-//! a MOV from the OSR with autopull, and the forced instructions whose
-//! outcome it leaves open: one written during a delay, while the instruction
-//! latch is taken, or to a disabled state machine where it stalls. A state machine
-//! that meets one of those stops its block, and the next access to the
-//! block's registers faults.
+//! Not modelled, and faults: the reserved encodings of the instructions,
+//! what the datasheet leaves undefined or open, such as a MOV from the OSR
+//! with autopull or a clock divider with INT 0 and FRAC not 0, and the
+//! forced instructions whose outcome it leaves open: one written during a
+//! delay, while the instruction latch is taken, or to a disabled state
+//! machine where it stalls. A state machine that meets one of those stops
+//! its block, and the next access to the block's registers faults.
 //!
 //! # Timing model
 //!
 //! A state machine executes an instruction in each cycle of the system
-//! clock. An access to a register at the clock edge `c` comes after the
-//! cycles before `c` and before cycle `c`: a word written to a TX FIFO at
-//! `c` can be pulled in cycle `c`, and an instruction written to SMx_INSTR
-//! executes in cycle `c`.
+//! clock in which its clock divider pulses, which with a divisor of 1 is
+//! every cycle. An access to a register at the clock edge `c` comes after
+//! the cycles before `c` and before cycle `c`: a word written to a TX FIFO
+//! at `c` can be pulled in cycle `c`, and an instruction written to
+//! SMx_INSTR executes in cycle `c`, or in the first after it in which the
+//! divider pulses.
 //!
 //! "There is a register stage between each state machine and the pin
 //! mapping logic, and a register stage between the input mapping logic and
@@ -44,16 +48,23 @@
 //! So "a state machine observing its own outputs" sees them two or four
 //! cycles later, as the datasheet says.
 //!
+//! The interrupts follow what the block's registers are at an edge, and
+//! are requested from the next, as the timer's and the UART's are.
+//!
 //! The state machines catch up when a register is accessed, and [`run`]
-//! works out ahead when the pins next change and waits until then, for a
-//! write or for a change of a pin the state machines read. A state machine
-//! that waits in the same state, such as a stalled PULL, is skipped over
-//! rather than executed for every cycle.
+//! works out ahead when the pins or the interrupts next change and waits
+//! until then, for a write or for a change of a pin the state machines
+//! read. A state machine that waits in the same state, such as a stalled
+//! PULL, is skipped over rather than executed for every cycle, and so are
+//! the cycles in which no divider pulses.
+// TODO: an interrupt stays requested when the reset controller puts the
+// block into reset, until the block is next looked at.
 // TODO: check on hardware at which cycle a word written to a TX FIFO, a
 // read of an RX FIFO, a write of IRQ and an instruction written to
 // SMx_INSTR reach the state machines. The model has them at the cycle of
 // the access.
 
+mod clkdiv;
 mod sm;
 #[cfg(test)]
 mod tests;
@@ -67,6 +78,7 @@ use microsim_core::sim::{Clock, Sim, Time};
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pad::{Pad, PioNets};
+use clkdiv::Divider;
 use sm::{DEPTH, Env, FJOIN_RX, FJOIN_TX, GPIOS, INSTRUCTIONS, Pins, StateMachine};
 
 const CTRL: u32 = 0x000;
@@ -82,6 +94,16 @@ const DBG_PADOUT: u32 = 0x03C;
 const DBG_PADOE: u32 = 0x040;
 const DBG_CFGINFO: u32 = 0x044;
 const INSTR_MEM0: u32 = 0x048;
+const INTR: u32 = 0x128;
+const IRQ0_INTE: u32 = 0x12C;
+const IRQ0_INTF: u32 = 0x130;
+const IRQ0_INTS: u32 = 0x134;
+const IRQ1_INTE: u32 = 0x138;
+const IRQ1_INTF: u32 = 0x13C;
+const IRQ1_INTS: u32 = 0x140;
+/// The bits of INTR, IRQx_INTE, IRQx_INTF and IRQx_INTS (tables 408 to
+/// 414).
+const INT_BITS: u32 = 0xFFF;
 /// SM0_CLKDIV. The registers of a state machine are SMx_CLKDIV,
 /// SMx_EXECCTRL, SMx_SHIFTCTRL, SMx_ADDR, SMx_INSTR and SMx_PINCTRL, and
 /// those of the next follow (table 376).
@@ -96,6 +118,10 @@ const PINCTRL: u32 = 0x14;
 
 /// FSTAT after reset, with every FIFO empty (table 378).
 const FSTAT_RESET: u32 = 0x0F00_0F00;
+
+/// INTR after reset, with every TX FIFO not full. Table 408 gives 0, but
+/// INTR is status, and FSTAT's reset in table 378 has the TX FIFOs empty.
+const INTR_RESET: u32 = 0x0F0;
 
 /// What DBG_CFGINFO reads as: IMEM_SIZE, SM_COUNT and FIFO_DEPTH (table
 /// 388), whose reset is "undef". They are the RP2040's, from sections
@@ -179,6 +205,13 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "SM3_ADDR", offset: 0x11c, reset: Some(0) },
     Modelled { name: "SM3_INSTR", offset: 0x120, reset: None },
     Modelled { name: "SM3_PINCTRL", offset: 0x124, reset: Some(sm::PINCTRL_RESET) },
+    Modelled { name: "INTR", offset: 0x128, reset: Some(INTR_RESET) },
+    Modelled { name: "IRQ0_INTE", offset: 0x12c, reset: Some(0) },
+    Modelled { name: "IRQ0_INTF", offset: 0x130, reset: Some(0) },
+    Modelled { name: "IRQ0_INTS", offset: 0x134, reset: Some(0) },
+    Modelled { name: "IRQ1_INTE", offset: 0x138, reset: Some(0) },
+    Modelled { name: "IRQ1_INTF", offset: 0x13c, reset: Some(0) },
+    Modelled { name: "IRQ1_INTS", offset: 0x140, reset: Some(0) },
 ];
 
 // The bits of SMx_EXECCTRL and SMx_SHIFTCTRL that are not reserved, and
@@ -192,8 +225,8 @@ const CLKDIV_BITS: u32 = 0xFFFF_FF00;
 /// they began: the synchroniser's two and the register stage's one.
 const SETTLE: u64 = 3;
 
-/// How far [`run`] looks ahead for a change of the pins, in cycles, before
-/// it looks again.
+/// How far [`run`] looks ahead for a change of the pins, in cycles in
+/// which a state machine executes, before it looks again.
 const LOOKAHEAD: u64 = 4096;
 
 /// A PIO block's output levels and output enables for the GPIOs: nets
@@ -254,6 +287,16 @@ pub(crate) struct Pio {
     out: u32,
     oe: u32,
     fdebug: u32,
+    /// The clock dividers of the state machines.
+    dividers: [Divider; 4],
+    /// The numbers of the block's interrupts, IRQ_0 and IRQ_1, among the
+    /// chip's.
+    interrupts: [u32; 2],
+    /// IRQ0_INTE and IRQ1_INTE.
+    inte: [u32; 2],
+    /// IRQ0_INTF and IRQ1_INTF.
+    intf: [u32; 2],
+    requests: Requests,
     /// The next cycle the state machines execute.
     cycle: u64,
     /// How often RESETS had put the block into reset when the registers
@@ -264,7 +307,9 @@ pub(crate) struct Pio {
 }
 
 impl Pio {
-    pub(crate) fn new(index: usize, outputs: Outputs) -> Pio {
+    /// PIO`index` as after reset, with `outputs` and the interrupts
+    /// `interrupts`, IRQ_0 and IRQ_1.
+    pub(crate) fn new(index: usize, outputs: Outputs, interrupts: [u32; 2]) -> Pio {
         Pio {
             index,
             outputs,
@@ -276,6 +321,11 @@ impl Pio {
             out: 0,
             oe: 0,
             fdebug: 0,
+            dividers: [Divider::restarted(0); 4],
+            interrupts,
+            inte: [0; 2],
+            intf: [0; 2],
+            requests: Requests::default(),
             cycle: 0,
             resets: 0,
             failed: None,
@@ -309,23 +359,52 @@ impl Pio {
             self.failed.get_or_insert(what);
         }
         self.publish(cx);
+        self.request(cx.cycle);
         self.failed.map_or(Ok(()), |what| Err(Refused::Unmodelled(what)))
     }
 
     /// Execute the cycles up to `until`, reading the pins from `pins`.
     ///
-    /// A cycle that changes nothing, after the levels sampled before the
-    /// first have passed the synchronisers, would change nothing again
-    /// until a register access or a change of a pin it reads. Either comes
-    /// at `until` or later, so the cycles up to it are skipped.
+    /// Only the cycles in which a state machine's clock divider pulses
+    /// are executed: in the others nothing happens. A state machine whose
+    /// cycle changes nothing, once the levels sampled before the first
+    /// have passed the synchronisers, would change nothing again until
+    /// something else changes: a register access, a change of a pin it
+    /// reads, or what another state machine does. Once that holds for
+    /// every state machine that executes, the cycles up to `until` are
+    /// skipped.
     fn advance(&mut self, until: u64, pins: &mut dyn Pins) {
-        let start = self.cycle;
-        while self.cycle < until && self.failed.is_none() {
-            let changed = self.step(pins);
-            if !changed && self.cycle > start + SETTLE {
-                self.cycle = until;
+        let (start, mut quiet) = (self.cycle, 0);
+        while self.failed.is_none() && self.active() & !quiet != 0 {
+            match self.next_cycle() {
+                Some(next) if next < until => self.cycle = next,
+                _ => break,
+            }
+            let (changed, executed) = self.step(pins);
+            if changed {
+                quiet = 0;
+            } else if self.cycle > start + SETTLE {
+                quiet |= executed;
             }
         }
+        if self.failed.is_none() {
+            self.cycle = self.cycle.max(until);
+        }
+    }
+
+    /// The state machines that may execute something: those enabled, and
+    /// those with an instruction written to SMx_INSTR.
+    fn active(&self) -> u8 {
+        let forced = self.sms.iter().enumerate().filter(|(_, sm)| sm.forced.is_some());
+        forced.fold(self.enabled, |active, (index, _)| active | 1 << index)
+    }
+
+    /// The first cycle from [`Pio::cycle`] on in which the clock divider of
+    /// a state machine that may execute pulses.
+    fn next_cycle(&mut self) -> Option<u64> {
+        let (active, cycle) = (self.active(), self.cycle);
+        let pulses = (0..4).filter(|index| active >> index & 1 != 0);
+        pulses.map(|index| self.dividers[index].next(cycle, self.sms[index].clkdiv)).min()
     }
 
     /// Execute one cycle, and say whether it changed anything.
@@ -336,8 +415,16 @@ impl Pio {
     /// or direction, the value does not change" (section 3.5.6.1). "When a
     /// flag is both set and cleared on the same cycle, the set takes
     /// precedence and the clear is ignored" (section 3.2.7).
-    fn step(&mut self, pins: &mut dyn Pins) -> bool {
+    ///
+    /// Only the state machines whose clock divider pulses in the cycle
+    /// execute: "The state machine is completely idle on cycles where clock
+    /// enable is low" (section 3.5.5). Returns whether the cycle changed
+    /// anything, and which state machines executed.
+    // TODO: check on hardware whether an instruction written to SMx_INSTR
+    // waits for the clock enable. The model has it wait.
+    fn step(&mut self, pins: &mut dyn Pins) -> (bool, u8) {
         let before = (self.sms, self.irq, self.out, self.oe, self.fdebug);
+        let (cycle, mut executed) = (self.cycle, 0);
         let mut env = Env {
             instructions: &self.instructions,
             irq: self.irq,
@@ -347,6 +434,10 @@ impl Pio {
         };
         let (mut set, mut clear) = (0, 0);
         for (index, sm) in self.sms.iter_mut().enumerate() {
+            if !self.dividers[index].pulses(cycle, sm.clkdiv) {
+                continue;
+            }
+            executed |= 1 << index;
             match sm.step(self.enabled >> index & 1 != 0, &mut env) {
                 Ok(fx) => {
                     if let Some((mask, levels)) = fx.out {
@@ -366,30 +457,69 @@ impl Pio {
         }
         self.irq = self.irq & !clear | set;
         self.cycle += 1;
-        before != (self.sms, self.irq, self.out, self.oe, self.fdebug)
+        (before != (self.sms, self.irq, self.out, self.oe, self.fdebug), executed)
     }
 
-    /// The edge at which the block next changes its pins, if nothing else
-    /// happens first, and the pins it reads until then.
+    /// The edge at which the block next changes its pins or its
+    /// interrupts, if nothing else happens first, and the pins it reads
+    /// until then. See [`Pio::advance`].
     fn next_change(&self, nets: &Nets, clock: &Clock, pads: &[Pad; 30]) -> (Option<u64>, u32) {
         if self.failed.is_some() {
             return (None, 0);
         }
         let mut pins = Lookahead { nets, clock, pads, read: 0 };
         let mut ahead = self.clone();
-        let start = ahead.cycle;
-        while ahead.cycle < start + LOOKAHEAD {
-            let outputs = (ahead.out, ahead.oe);
-            let changed = ahead.step(&mut pins);
+        let (start, mut quiet) = (ahead.cycle, 0);
+        for _ in 0..LOOKAHEAD {
+            if ahead.active() & !quiet == 0 {
+                return (None, pins.read);
+            }
+            let Some(next) = ahead.next_cycle() else {
+                return (None, pins.read);
+            };
+            ahead.cycle = next;
+            let outputs = (ahead.out, ahead.oe, ahead.lines());
+            let (changed, executed) = ahead.step(&mut pins);
             // A failure, at the edge after it, for the block to meet it.
-            if ahead.failed.is_some() || (ahead.out, ahead.oe) != outputs {
+            if ahead.failed.is_some() || (ahead.out, ahead.oe, ahead.lines()) != outputs {
                 return (Some(ahead.cycle), pins.read);
             }
-            if !changed && ahead.cycle > start + SETTLE {
-                return (None, pins.read);
+            if changed {
+                quiet = 0;
+            } else if ahead.cycle > start + SETTLE {
+                quiet |= executed;
             }
         }
         (Some(ahead.cycle), pins.read)
+    }
+
+    /// INTR: the IRQ flags 0 to 3, TX FIFOs not full and RX FIFOs not
+    /// empty (table 408).
+    fn intr(&self) -> u32 {
+        let fstat = self.fstat();
+        u32::from(self.irq & 0xF) << 8 | (!fstat >> 16 & 0xF) << 4 | (!fstat >> 8 & 0xF)
+    }
+
+    /// IRQ0_INTS or IRQ1_INTS: "Interrupt status after masking & forcing"
+    /// (tables 411 and 414).
+    fn ints(&self, line: usize) -> u32 {
+        self.intr() & self.inte[line] | self.intf[line]
+    }
+
+    /// The interrupts the block requests, one bit per number: IRQ_0 and
+    /// IRQ_1 while their INTS is not 0.
+    fn lines(&self) -> u32 {
+        if self.inte == [0; 2] && self.intf == [0; 2] {
+            return 0;
+        }
+        let lines = (0..2).filter(|&line| self.ints(line) != 0);
+        lines.fold(0, |lines, line| lines | 1 << self.interrupts[line])
+    }
+
+    /// Request the block's interrupts as they are at the edge `cycle`.
+    fn request(&mut self, cycle: u64) {
+        let lines = self.lines();
+        self.requests.set(cycle, lines);
     }
 
     /// Drive the block's outputs.
@@ -414,6 +544,37 @@ impl Pio {
         self.sms.iter().enumerate().fold(0, |flevel, (index, sm)| {
             flevel | ((sm.rx.len() as u32) << 4 | sm.tx.len() as u32) << (8 * index)
         })
+    }
+}
+
+/// The interrupts a block requests, as they change at a clock edge.
+///
+/// A change at one edge is requested from the next, as the timer's and
+/// the UART's are.
+#[derive(Clone, Copy, Default)]
+struct Requests {
+    /// The edge of the latest change.
+    since: u64,
+    /// The interrupts requested up to that edge, and after it.
+    before: u32,
+    after: u32,
+}
+
+impl Requests {
+    /// The interrupts requested at the edge `cycle`.
+    fn at(&self, cycle: u64) -> u32 {
+        if cycle <= self.since { self.before } else { self.after }
+    }
+
+    /// Request `lines` from the edge after `cycle`.
+    fn set(&mut self, cycle: u64, lines: u32) {
+        if lines == self.after {
+            return;
+        }
+        if cycle != self.since {
+            (self.before, self.since) = (self.after, cycle);
+        }
+        self.after = lines;
     }
 }
 
@@ -522,6 +683,13 @@ impl Block for Pio {
             INSTR_MEM0..SM0_CLKDIV => {
                 Err(Refused::Unmodelled("a read of the write-only instruction memory"))
             }
+            INTR => Ok(self.intr()),
+            IRQ0_INTE => Ok(self.inte[0]),
+            IRQ0_INTF => Ok(self.intf[0]),
+            IRQ0_INTS => Ok(self.ints(0)),
+            IRQ1_INTE => Ok(self.inte[1]),
+            IRQ1_INTF => Ok(self.intf[1]),
+            IRQ1_INTS => Ok(self.ints(1)),
             _ => {
                 let (index, register) = sm_register(offset).ok_or(Refused::NoModel)?;
                 let sm = &self.sms[index];
@@ -544,12 +712,13 @@ impl Block for Pio {
         self.catch_up(cx)?;
         match offset {
             CTRL => {
-                // CLKDIV_RESTART restarts the dividers' phase, which a
-                // divider of 1 does not have.
                 self.enabled = (value & 0xF) as u8;
                 for (index, sm) in self.sms.iter_mut().enumerate() {
                     if value >> (4 + index) & 1 != 0 {
                         sm.restart();
+                    }
+                    if value >> (8 + index) & 1 != 0 {
+                        self.dividers[index] = Divider::restarted(cx.cycle);
                     }
                 }
             }
@@ -572,7 +741,19 @@ impl Block for Pio {
             INSTR_MEM0..SM0_CLKDIV => {
                 self.instructions[((offset - INSTR_MEM0) / 4) as usize] = value as u16;
             }
-            FSTAT | FLEVEL | RXF0..IRQ | DBG_PADOUT | DBG_PADOE | DBG_CFGINFO => {
+            IRQ0_INTE => self.inte[0] = value & INT_BITS,
+            IRQ0_INTF => self.intf[0] = value & INT_BITS,
+            IRQ1_INTE => self.inte[1] = value & INT_BITS,
+            IRQ1_INTF => self.intf[1] = value & INT_BITS,
+            FSTAT
+            | FLEVEL
+            | RXF0..IRQ
+            | DBG_PADOUT
+            | DBG_PADOE
+            | DBG_CFGINFO
+            | INTR
+            | IRQ0_INTS
+            | IRQ1_INTS => {
                 return Err(Refused::Unmodelled("a write to a read-only register"));
             }
             _ => {
@@ -580,9 +761,15 @@ impl Block for Pio {
                 let sm = &mut self.sms[index];
                 match register {
                     CLKDIV => {
-                        if value & CLKDIV_BITS != sm::CLKDIV_RESET {
-                            return Err(Refused::Unmodelled("a clock divider other than 1"));
+                        // "If INT is 0, FRAC must also be 0" (table 390).
+                        if value >> 16 == 0 && value >> 8 & 0xFF != 0 {
+                            return Err(Refused::Unmodelled(
+                                "a clock divider with INT 0 and FRAC not 0",
+                            ));
                         }
+                        // The divider runs on from where it is, with the
+                        // new divisor from its next pulse.
+                        self.dividers[index].next(cx.cycle, sm.clkdiv);
                         sm.clkdiv = value & CLKDIV_BITS;
                     }
                     EXECCTRL => sm.execctrl = value & EXECCTRL_BITS,
@@ -612,13 +799,24 @@ impl Block for Pio {
         Ok(())
     }
 
+    /// The dividers restart with the block, and its interrupts change
+    /// when it is next looked at.
     fn reset(&mut self) {
-        *self =
-            Pio { resets: self.resets, cycle: self.cycle, ..Pio::new(self.index, self.outputs) };
+        *self = Pio {
+            resets: self.resets,
+            cycle: self.cycle,
+            dividers: [Divider::restarted(self.cycle); 4],
+            requests: self.requests,
+            ..Pio::new(self.index, self.outputs, self.interrupts)
+        };
     }
 
     fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
         self.reset();
         self.publish(cx);
+    }
+
+    fn interrupts(&self, cycle: u64) -> u32 {
+        self.requests.at(cycle)
     }
 }

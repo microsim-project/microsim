@@ -5,6 +5,7 @@
 //! draws them.
 
 use microsim_arm::mcu::Standalone;
+use microsim_arm::scs::exception::IRQ0;
 use microsim_asm::pio_asm;
 use microsim_core::Fault;
 use microsim_core::peripheral::Size;
@@ -29,6 +30,13 @@ const DBG_PADOUT: u32 = 0x03C;
 const DBG_PADOE: u32 = 0x040;
 const DBG_CFGINFO: u32 = 0x044;
 const INSTR_MEM0: u32 = 0x048;
+const INTR: u32 = 0x128;
+const IRQ0_INTE: u32 = 0x12C;
+const IRQ0_INTF: u32 = 0x130;
+const IRQ0_INTS: u32 = 0x134;
+const IRQ1_INTE: u32 = 0x138;
+const IRQ1_INTF: u32 = 0x13C;
+const IRQ1_INTS: u32 = 0x140;
 const SM0_CLKDIV: u32 = 0x0C8;
 const SM0_EXECCTRL: u32 = 0x0CC;
 const SM0_SHIFTCTRL: u32 = 0x0D0;
@@ -1012,17 +1020,18 @@ fn a_read_of_an_empty_rx_fifo_is_not_modelled() {
     );
 }
 
-/// A clock divider other than 1 faults when selected.
+/// A clock divider with INT 0 and FRAC not 0 faults.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 390: "If INT is 0, FRAC must also be 0".
 #[test]
-fn a_clock_divider_other_than_1_is_not_modelled() {
+fn a_clock_divider_with_int_0_and_a_fraction_is_not_modelled() {
     let (mut chip, _) = chip();
-    for value in [0x0002_0000, 0x0001_8000] {
-        assert_eq!(
-            chip.write(PIO0 + SM0_CLKDIV, Size::Word, value),
-            Err(unmodelled("PIO0", "a clock divider other than 1")),
-            "{value:#x}"
-        );
-    }
+    assert_eq!(
+        chip.write(PIO0 + SM0_CLKDIV, Size::Word, 0x0000_8000),
+        Err(unmodelled("PIO0", "a clock divider with INT 0 and FRAC not 0"))
+    );
+    write(&mut chip, SM0_CLKDIV, 0);
+    assert_eq!(read(&mut chip, SM0_CLKDIV), 0);
 }
 
 /// A reserved encoding stops the block, and the next access to it faults.
@@ -1041,16 +1050,136 @@ fn a_reserved_instruction_faults_at_the_next_access() {
     );
 }
 
-/// The interrupt registers have no model.
+/// INTR reads 0xf0 after reset: every TX FIFO is not full.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 408 gives INTR a reset of 0, but its bits are status,
+/// and table 378 has FSTAT reset to 0x0f000f00, the TX FIFOs empty and not full. Tables 409 to
+/// 414: IRQ0_INTE to IRQ1_INTS reset to 0.
 #[test]
-fn the_interrupt_registers_have_no_model() {
+fn after_reset_intr_has_every_tx_fifo_not_full() {
     let (mut chip, _) = chip();
-    for register in (0x128..=0x140).step_by(4) {
-        assert!(
-            matches!(chip.read(PIO0 + register, Size::Word), Err(Fault::NoModel { .. })),
+    assert_eq!(read(&mut chip, INTR), 0xF0);
+    for register in [IRQ0_INTE, IRQ0_INTF, IRQ0_INTS, IRQ1_INTE, IRQ1_INTF, IRQ1_INTS] {
+        assert_eq!(read(&mut chip, register), 0, "{register:#x}");
+    }
+}
+
+/// INTR gives the RX FIFOs that are not empty, the TX FIFOs that are not full, and the IRQ flags 0
+/// to 3.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 408: SMn_RXNEMPTY are bits 3:0, SMn_TXNFULL 7:4, and
+/// SMn 11:8. Section 3.4.9.2: "IRQ flags 4-7 are visible only to the state machines; IRQ flags
+/// 0-3 can be routed out to system level interrupts".
+#[test]
+fn intr_gives_the_fifos_and_the_irq_flags_0_to_3() {
+    let (mut chip, _) = chip();
+    for word in 0..4 {
+        write(&mut chip, TXF0, word);
+    }
+    assert_eq!(read(&mut chip, INTR), 0xE0);
+    write(&mut chip, IRQ_FORCE, 0b1_0100);
+    assert_eq!(read(&mut chip, INTR), 0x4E0);
+    // PUSH on SM1.
+    write(&mut chip, SM0_INSTR + SM1, 0x8020);
+    run_for(&mut chip, 2);
+    assert_eq!(read(&mut chip, INTR), 0x4E2);
+}
+
+/// IRQ0_INTS and IRQ1_INTS are INTR masked by their INTE, with their INTF forced on. INTR and
+/// INTS are read-only.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f tables 409 to 414: IRQ0_INTE is the "Interrupt Enable for
+/// irq0", IRQ0_INTF the "Interrupt Force for irq0", and IRQ0_INTS the "Interrupt status after
+/// masking & forcing for irq0", and so for irq1. Table 408: INTR is RO.
+#[test]
+fn ints_is_intr_masked_and_forced() {
+    let (mut chip, _) = chip();
+    write(&mut chip, IRQ0_INTE, 0xFFFF_FFFF);
+    assert_eq!(read(&mut chip, IRQ0_INTE), 0xFFF);
+    assert_eq!(read(&mut chip, IRQ0_INTS), 0xF0);
+    write(&mut chip, IRQ1_INTE, 0x110);
+    write(&mut chip, IRQ1_INTF, 0x802);
+    assert_eq!(read(&mut chip, IRQ1_INTF), 0x802);
+    assert_eq!(read(&mut chip, IRQ1_INTS), 0x812);
+    assert_eq!(read(&mut chip, IRQ0_INTF), 0);
+    for register in [INTR, IRQ0_INTS, IRQ1_INTS] {
+        assert_eq!(
+            chip.write(PIO0 + register, Size::Word, 0),
+            Err(unmodelled("PIO0", "a write to a read-only register")),
             "{register:#x}"
         );
     }
+}
+
+/// Each block's IRQ_0 and IRQ_1 are interrupts 7 and 8 for PIO0, and 9 and 10 for PIO1.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 81: PIO0_IRQ_0 is 7, PIO0_IRQ_1 8, PIO1_IRQ_0 9 and
+/// PIO1_IRQ_1 10.
+#[test]
+fn the_blocks_request_interrupts_7_to_10() {
+    for (block, intf, irq) in
+        [(PIO0, IRQ0_INTF, 7), (PIO0, IRQ1_INTF, 8), (PIO1, IRQ0_INTF, 9), (PIO1, IRQ1_INTF, 10)]
+    {
+        let (mut chip, _) = chip();
+        chip.write(block + intf, Size::Word, 0x100).unwrap();
+        run_for(&mut chip, 2);
+        let pending: Vec<u32> = (0..26).filter(|&n| chip.cpu.scs.is_pending(IRQ0 + n)).collect();
+        assert_eq!(pending, [irq], "{block:#x} {intf:#x}");
+    }
+}
+
+/// A state machine requests an interrupt by setting an IRQ flag, without an access to the block.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.6: IRQ flags 0-3 serve for "Asserting system
+/// level interrupts from a state machine program". Table 409: IRQ0_INTE's SM0 enables flag 0.
+#[test]
+fn a_state_machine_requests_an_interrupt_by_its_irq_flag() {
+    let (mut chip, _) = chip();
+    let program = pio_asm!(
+        "
+            nop [20]
+            irq 0
+        hang:
+            jmp hang
+        "
+    );
+    load(&mut chip, &program.instructions);
+    write(&mut chip, IRQ0_INTE, 0x100);
+    let start = enable(&mut chip, 1);
+    run_to(&mut chip, start + 15);
+    assert!(!chip.cpu.scs.is_pending(IRQ0 + 7));
+    run_to(&mut chip, start + 30);
+    assert!(chip.cpu.scs.is_pending(IRQ0 + 7));
+    assert_eq!(read(&mut chip, IRQ0_INTS), 0x100);
+}
+
+/// With SM0_RXNEMPTY enabled, the block requests its interrupt while the RX FIFO holds a word.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.6.4: "If the SM0_RXNEMPTY bit is set in the
+/// IRQ0_INTE register, then PIO will raise its first interrupt request line whenever there is a
+/// character in state machine 0's RX FIFO".
+#[test]
+fn rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word() {
+    let (mut chip, _) = chip();
+    let program = pio_asm!(
+        "
+            set x, 5 [20]
+            in x, 32
+            push
+        hang:
+            jmp hang
+        "
+    );
+    load(&mut chip, &program.instructions);
+    write(&mut chip, IRQ0_INTE, 0x001);
+    let start = enable(&mut chip, 1);
+    run_to(&mut chip, start + 15);
+    assert!(!chip.cpu.scs.is_pending(IRQ0 + 7));
+    run_to(&mut chip, start + 40);
+    assert!(chip.cpu.scs.is_pending(IRQ0 + 7));
+    assert_eq!(read(&mut chip, IRQ0_INTS), 1);
+    assert_eq!(read(&mut chip, RXF0), 5);
+    assert_eq!(read(&mut chip, IRQ0_INTS), 0);
 }
 
 /// JMP branches on !X, X!=Y, Y--, !Y and !OSRE as the datasheet gives them. Each condition here
@@ -1322,18 +1451,22 @@ fn a_forced_instruction_with_an_open_outcome_is_not_modelled() {
     assert_eq!(chip.read(PIO0 + CTRL, Size::Word), Err(unmodelled("PIO0", what)));
 }
 
-/// A reset of the chip leaves the PIO blocks driving nothing.
+/// A reset of the chip leaves the PIO blocks driving nothing and requesting no interrupt.
 #[test]
 fn a_reset_of_the_chip_stops_the_pio_driving() {
     let (mut chip, _) = chip();
+    write(&mut chip, IRQ0_INTF, 0x100);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     // SET PINDIRS, 1.
     write(&mut chip, SM0_INSTR, 0xE081);
     run_for(&mut chip, 2);
     let oe = chip.nets().find("PIO0_OE2").unwrap();
     assert_eq!(chip.nets().level(oe), Level::High);
+    assert!(chip.cpu.scs.is_pending(IRQ0 + 7));
     chip.reset(microsim_core::peripheral::Reset::External).unwrap();
     assert_eq!(chip.nets().level(oe), Level::Low);
+    run_for(&mut chip, 5);
+    assert!(!chip.cpu.scs.is_pending(IRQ0 + 7));
 }
 
 /// Side-set changes a pin in the same cycle as the instruction it comes with: spi_tx_fast puts
@@ -1985,4 +2118,186 @@ fn set_and_mov_to_the_pins_with_inline_out_en_are_not_modelled() {
             "{instruction:#x}"
         );
     }
+}
+
+/// CLKDIV_RESTART of SM0 in CTRL (table 377).
+const CLKDIV_RESTART: u32 = 1 << 8;
+
+/// A square wave on GPIO2 from SM0, with the divisor `clkdiv`: SET PINDIRS, then SET PINS, 1 and
+/// SET PINS, 0 in turn.
+fn squarewave(chip: &mut Standalone, clkdiv: u32) {
+    let program = pio_asm!(
+        "
+            set pindirs, 1
+        .wrap_target
+            set pins, 1
+            set pins, 0
+        .wrap
+        "
+    );
+    load(chip, &program.instructions);
+    write(chip, SM0_EXECCTRL, wrap(program.wrap_bottom, program.wrap_top));
+    write(chip, SM0_PINCTRL, pins(OUT, 1));
+    write(chip, SM0_CLKDIV, clkdiv);
+}
+
+/// The edges from `from + 1` to `from + cycles` at which GPIO2 changes, from `from`.
+fn toggles(chip: &Standalone, from: u64, cycles: u64) -> Vec<u64> {
+    let levels: Vec<char> = wave(chip, OUT, from, cycles + 1).chars().collect();
+    (1..=cycles).filter(|&edge| levels[edge as usize] != levels[edge as usize - 1]).collect()
+}
+
+/// An integer divisor of n runs a state machine one cycle in n, and its delays count its own
+/// cycles.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "an integer clock divisor of n will cause
+/// the state machine to run 1 cycle in every n", and "the clock divider redefines how many system
+/// clock periods are considered to be 'one cycle', for execution purposes". Figure 46. Table 390:
+/// INT is bits 31:16.
+#[test]
+fn an_integer_divisor_runs_a_state_machine_one_cycle_in_n() {
+    let (mut chip, _) = chip();
+    let program = pio_asm!(
+        "
+            set pindirs, 1
+        .wrap_target
+            set pins, 1 [1]
+            set pins, 0
+        .wrap
+        "
+    );
+    load(&mut chip, &program.instructions);
+    write(&mut chip, SM0_EXECCTRL, wrap(program.wrap_bottom, program.wrap_top));
+    write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
+    write(&mut chip, SM0_CLKDIV, 2 << 16);
+    let start = enable(&mut chip, 1 | CLKDIV_RESTART);
+    run_to(&mut chip, start + 16);
+    assert_eq!(wave(&chip, OUT, start, 14), "ZLLHHHHLLHHHHL");
+}
+
+/// A fractional divisor of 2.5 runs a state machine in periods of 2 and 3 cycles in turn.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Fractional division will maintain a steady
+/// state division rate of n + f/256 [...] by selectively extending some division periods from n
+/// cycles to n + 1", and figure 47, with a divisor of 2.5. Table 390: FRAC is bits 15:8.
+#[test]
+fn a_fractional_divisor_extends_some_periods() {
+    let (mut chip, _) = chip();
+    squarewave(&mut chip, 2 << 16 | 0x80 << 8);
+    let start = enable(&mut chip, 1 | CLKDIV_RESTART);
+    run_to(&mut chip, start + 16);
+    assert_eq!(wave(&chip, OUT, start, 14), "ZLLHHHLLHHHLLH");
+}
+
+/// CLKDIV_RESTART restarts a divider in the cycle of the write, whatever its phase.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 377: CLKDIV_RESTART, "Restart a state machine's clock
+/// divider from an initial phase of 0", and "CLKDIV_RESTART can be written to whilst the state
+/// machine is running".
+#[test]
+fn clkdiv_restart_restarts_a_running_divider() {
+    let (mut chip, _) = chip();
+    squarewave(&mut chip, 3 << 16);
+    let start = enable(&mut chip, 1 | CLKDIV_RESTART);
+    run_for(&mut chip, 20);
+    // A restart where the divider would not pulse anyway.
+    while (chip.cycles() - start).is_multiple_of(3) {
+        run_for(&mut chip, 1);
+    }
+    let restart = enable(&mut chip, 1 | CLKDIV_RESTART);
+    run_to(&mut chip, restart + 10);
+    assert_eq!(toggles(&chip, restart, 8), [1, 4, 7]);
+}
+
+/// A divider runs on while its state machine is disabled, so that it keeps its phase.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 377: "setting/clearing SM_ENABLE does not stop the
+/// clock divider from running, so once multiple state machines' clocks are synchronised, it is
+/// safe to disable/reenable a state machine, whilst keeping the clock dividers in sync".
+#[test]
+fn a_divider_runs_on_while_its_state_machine_is_disabled() {
+    let (mut chip, _) = chip();
+    squarewave(&mut chip, 3 << 16);
+    let start = enable(&mut chip, 1 | CLKDIV_RESTART);
+    run_for(&mut chip, 20);
+    enable(&mut chip, 0);
+    run_for(&mut chip, 50);
+    while (chip.cycles() - start).is_multiple_of(3) {
+        run_for(&mut chip, 1);
+    }
+    let again = enable(&mut chip, 1);
+    run_to(&mut chip, again + 12);
+    // The pulses go on every 3 cycles from `start`.
+    let first = start + 3 * (again - start).div_ceil(3) + 1 - again;
+    assert_eq!(toggles(&chip, again, 9), [first, first + 3, first + 6]);
+}
+
+/// A change of the divisor keeps the divider's phase: the pulses go on from the last one, with the
+/// new divisor.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 377: "Clock dividers are free-running", and
+/// CLKDIV_RESTART "is useful to resynchronise clock dividers after the divisors (SMx_CLKDIV) have
+/// been changed on-the-fly".
+// TODO: check on hardware whether a period under way when the divisor changes ends with the old
+// divisor. The model has it so.
+#[test]
+fn a_change_of_the_divisor_keeps_the_phase() {
+    let (mut chip, _) = chip();
+    squarewave(&mut chip, 2 << 16);
+    // Restart the divider without enabling the state machine.
+    let start = enable(&mut chip, CLKDIV_RESTART);
+    run_for(&mut chip, 30);
+    // A change after an odd number of pulses of 2 cycles, so that the phase differs from one of
+    // 4 cycles from `start`.
+    while (chip.cycles() - start).div_ceil(2).is_multiple_of(2) {
+        run_for(&mut chip, 1);
+    }
+    let change = chip.cycles();
+    write(&mut chip, SM0_CLKDIV, 4 << 16);
+    let pulse = start + 2 * (change - start).div_ceil(2);
+    run_for(&mut chip, 30);
+    let again = enable(&mut chip, 1);
+    run_to(&mut chip, again + 14);
+    let first = pulse + 4 * again.saturating_sub(pulse).div_ceil(4) + 1 - again;
+    assert_eq!(toggles(&chip, again, 12), [first, first + 4, first + 8]);
+}
+
+/// A state machine with a slow divider runs on beside one that has stalled.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Each state machine is equipped with a clock
+/// divider", which "can pause and resume execution on a per-system-clock-cycle basis".
+#[test]
+fn a_slow_state_machine_runs_beside_a_stalled_one() {
+    let (mut chip, _) = chip();
+    squarewave(&mut chip, 7 << 16);
+    let stalls = pio_asm!(
+        "
+            wait 1 gpio 3
+        "
+    );
+    load_at(&mut chip, 3, &stalls.instructions);
+    // JMP 3 on SM1.
+    write(&mut chip, SM0_INSTR + SM1, 0x0003);
+    run_for(&mut chip, 1);
+    let start = enable(&mut chip, 0b11 | CLKDIV_RESTART);
+    run_to(&mut chip, start + 40);
+    assert_eq!(toggles(&chip, start, 30), [1, 8, 15, 22, 29]);
+}
+
+/// An instruction written to SMx_INSTR executes in the next cycle in which the divider pulses.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "The state machine is completely idle on
+/// cycles where clock enable is low". Table 390: an INT of 0 is a divisor of 65536.
+// TODO: check on hardware whether an instruction written to SMx_INSTR waits for the clock enable.
+#[test]
+fn an_instruction_written_to_instr_waits_for_the_divider() {
+    let (mut chip, _) = chip();
+    write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
+    write(&mut chip, SM0_CLKDIV, 0);
+    let start = enable(&mut chip, CLKDIV_RESTART);
+    run_for(&mut chip, 10);
+    // SET PINDIRS, 1.
+    write(&mut chip, SM0_INSTR, 0xE081);
+    run_to(&mut chip, start + 65540);
+    assert_eq!(wave(&chip, OUT, start + 65530, 10), "ZZZZZZZLLL");
 }

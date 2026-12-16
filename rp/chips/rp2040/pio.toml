@@ -1,8 +1,9 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
 # From PIO0, and PIO1 is the same. The registers that are marked are
 # checked against the RP2040 datasheet, build 4c5ccacb2c2f: table 376 has
-# their offsets, and tables 377 to 401 their fields and reset values. RXF0
-# to RXF3, DBG_CFGINFO and SM0_INSTR to SM3_INSTR reset to "undef".
+# their offsets, and tables 377 to 395 and 408 to 414 their fields and reset
+# values. RXF0 to RXF3, DBG_CFGINFO and SM0_INSTR to SM3_INSTR reset to
+# "undef".
 
 interrupts = ["IRQ_0", "IRQ_1"]
 
@@ -81,10 +82,13 @@ SM3_SHIFTCTRL = { offset = 0x118, reset = 0x000C_0000, checked = true }
 SM3_ADDR = { offset = 0x11C, reset = 0x0000_0000, checked = true }
 SM3_INSTR = { offset = 0x120, reset = "0xXXXX_XXXX", checked = true }
 SM3_PINCTRL = { offset = 0x124, reset = 0x1400_0000, checked = true }
-INTR = { offset = 0x128, reset = 0x0000_0000 }
-IRQ0_INTE = { offset = 0x12C, reset = 0x0000_0000 }
-IRQ0_INTF = { offset = 0x130, reset = 0x0000_0000 }
-IRQ0_INTS = { offset = 0x134, reset = 0x0000_0000 }
-IRQ1_INTE = { offset = 0x138, reset = 0x0000_0000 }
-IRQ1_INTF = { offset = 0x13C, reset = 0x0000_0000 }
-IRQ1_INTS = { offset = 0x140, reset = 0x0000_0000 }
+# Table 408 gives INTR a reset of 0, but its bits are status: TXNFULL is
+# set while a TX FIFO is not full, and FSTAT's reset in table 378 has the
+# TX FIFOs empty and not full.
+INTR = { offset = 0x128, reset = 0x0000_00F0, checked = true }
+IRQ0_INTE = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+IRQ0_INTF = { offset = 0x130, reset = 0x0000_0000, checked = true }
+IRQ0_INTS = { offset = 0x134, reset = 0x0000_0000, checked = true }
+IRQ1_INTE = { offset = 0x138, reset = 0x0000_0000, checked = true }
+IRQ1_INTF = { offset = 0x13C, reset = 0x0000_0000, checked = true }
+IRQ1_INTS = { offset = 0x140, reset = 0x0000_0000, checked = true }

@@ -272,10 +272,12 @@ fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, bank);
 }
 
-/// Add a PIO block: PIO0, or else PIO1.
+/// Add a PIO block, PIO0 or else PIO1, with its interrupts IRQ_0 and IRQ_1.
 fn add_pio(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "PIO0");
-    let block = Pio::new(index, cx.pio[index]);
+    let interrupts =
+        rules.interrupts[..].try_into().expect("a PIO block's description has two interrupts");
+    let block = Pio::new(index, cx.pio[index], interrupts);
     let pio = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, Async::new(pio, pio::run));
 }
