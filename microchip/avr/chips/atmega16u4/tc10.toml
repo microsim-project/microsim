@@ -1,0 +1,23 @@
+# The 10-bit high speed Timer/Counter4. Atmel-7766J chapter 15.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+# A signal whose name starts with _ is the complement of the one without, as
+# the datasheet writes OC4A with a bar over it.
+interrupts = ["COMPA", "COMPB", "COMPD", "OVF", "FPF"]
+signals = { _OCA = "inout", OCA = "inout", _OCB = "inout", OCB = "inout", _OCD = "inout", OCD = "inout" }
+
+[register]
+"TIFR{n}" = { reset = "0xXX" }
+"TIMSK{n}" = { reset = "0xXX" }
+"TCNT{n}" = { reset = "0xXX" }
+"TC{n}H" = { reset = "0xXX" }
+"TCCR{n}A" = { reset = "0xXX" }
+"TCCR{n}B" = { reset = "0xXX" }
+"TCCR{n}C" = { reset = "0xXX" }
+"TCCR{n}D" = { reset = "0xXX" }
+"TCCR{n}E" = { reset = "0xXX" }
+"OCR{n}A" = { reset = "0xXX" }
+"OCR{n}B" = { reset = "0xXX" }
+"OCR{n}C" = { reset = "0xXX" }
+"OCR{n}D" = { reset = "0xXX" }
+"DT{n}" = { reset = "0xXX" }

@@ -1,0 +1,7 @@
+# The watchdog timer. Atmel-7766J chapter 8.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+interrupts = ["WDT"]
+
+[register]
+WDTCSR = { reset = "0xXX" }

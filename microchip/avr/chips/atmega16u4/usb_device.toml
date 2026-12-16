@@ -1,0 +1,32 @@
+# The USB device controller. Atmel-7766J chapters 21 and 22.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+# Table 9-1: USB General and USB Endpoint. Sections 2.2.8, 2.2.9 and 2.2.13:
+# DM and DP are the datasheet's D- and D+, and VBUS the bus voltage monitor.
+interrupts = ["GEN", "COM"]
+signals = { DM = "inout", DP = "inout", VBUS = "in" }
+
+[register]
+UHWCON = { reset = "0xXX" }
+USBCON = { reset = "0xXX" }
+USBSTA = { reset = "0xXX" }
+USBINT = { reset = "0xXX" }
+UDCON = { reset = "0xXX" }
+UDINT = { reset = "0xXX" }
+UDIEN = { reset = "0xXX" }
+UDADDR = { reset = "0xXX" }
+UDFNUM = { size = 16, reset = "0xXXXX" }
+UDMFN = { reset = "0xXX" }
+UEINTX = { reset = "0xXX" }
+UENUM = { reset = "0xXX" }
+UERST = { reset = "0xXX" }
+UECONX = { reset = "0xXX" }
+UECFG0X = { reset = "0xXX" }
+UECFG1X = { reset = "0xXX" }
+UESTA0X = { reset = "0xXX" }
+UESTA1X = { reset = "0xXX" }
+UEIENX = { reset = "0xXX" }
+UEDATX = { reset = "0xXX" }
+UEBCLX = { reset = "0xXX" }
+UEBCHX = { reset = "0xXX" }
+UEINT = { reset = "0xXX" }

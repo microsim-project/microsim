@@ -1,0 +1,11 @@
+# The EEPROM's registers. Atmel-7766J section 5.3.
+
+# Table 9-1.
+interrupts = ["EE_READY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 5.3.4
+EEDR = { reset = 0x00, checked = true }          # 5.3.3
+# 5.3.2: "The initial value of EEAR is undefined", and bits 15 to 12 read as
+# zero.
+EEAR = { size = 16, reset = "0b0000_XXXX_XXXX_XXXX", checked = true }

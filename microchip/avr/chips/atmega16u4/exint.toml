@@ -1,0 +1,18 @@
+# The external interrupts. Atmel-7766J chapter 11.
+
+# Table 9-1: INT4 and INT5 have no vectors, and PCINT0 is the only pin change
+# interrupt.
+interrupts = ["INT0", "INT1", "INT2", "INT3", "INT6", "PCINT0"]
+
+# Tables 10-3, 10-8 and 10-11: INT0 to INT3 and INT6 are external interrupt
+# inputs, and PCINT0 to PCINT7 pin change interrupt sources.
+signals = { "INT{i}" = "in", "PCINT{i}" = "in" }
+
+[register]
+PCIFR = { reset = 0x00, checked = true }  # 11.1.6
+EIFR = { reset = 0x00, checked = true }   # 11.1.4
+EIMSK = { reset = 0x00, checked = true }  # 11.1.3
+PCICR = { reset = 0x00, checked = true }  # 11.1.5
+EICRA = { reset = 0x00, checked = true }  # 11.1.1
+EICRB = { reset = 0x00, checked = true }  # 11.1.2
+PCMSK0 = { reset = 0x00, checked = true } # 11.1.7

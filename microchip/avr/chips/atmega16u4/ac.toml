@@ -1,0 +1,11 @@
+# The analog comparator. Atmel-7766J chapter 23.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+# Table 9-1.
+interrupts = ["ANALOG_COMP"]
+
+signals = { "AIN{i}" = "inout" }
+
+[register]
+ACSR = { reset = "0xXX" }
+DIDR1 = { reset = "0xXX" }

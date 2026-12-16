@@ -1,0 +1,20 @@
+# The ATmega16U4/32U4. Atmel-7766J.
+
+# Section 5: program memory, data memory and EEPROM are separate spaces.
+spaces = ["prog", "data", "eeprom"]
+registers_in = "data"
+
+# Section 5.2 and figure 5-2: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own, section 14.2.
+register_size = 8
+widths = [8]
+
+# Table 9-1 counts vectors from 1, for RESET.
+interrupt_base = 1
+
+# Sections 10.4.2 to 10.4.16: PORTx, DDRx and PINx, x = B, C, D, E, F.
+port = "PORT{port}"
+
+# The register summary, chapter 31, names a 16-bit register's bytes such as
+# UBRR1L and UBRR1H.
+byte_names = ["L", "H"]

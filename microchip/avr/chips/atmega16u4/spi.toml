@@ -1,0 +1,10 @@
+# The serial peripheral interface. Atmel-7766J chapter 17.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+interrupts = ["STC"]
+signals = { SS = "inout", SCK = "inout", MOSI = "inout", PDI = "inout", MISO = "inout", PDO = "inout" }
+
+[register]
+SPCR = { reset = "0xXX" }
+SPSR = { reset = "0xXX" }
+SPDR = { reset = "0xXX" }

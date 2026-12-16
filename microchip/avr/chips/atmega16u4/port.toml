@@ -1,0 +1,8 @@
+# The I/O ports. Atmel-7766J chapter 10.
+
+[register]
+# 10.4.4 to 10.4.16: the pins' levels, N/A after reset. The bits of the pins
+# that no package has, such as PINC's bits 5 to 0, are given as N/A too.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 10.4.3 to 10.4.15
+"PORT{n}" = { reset = 0x00, checked = true }  # 10.4.2 to 10.4.14

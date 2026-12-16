@@ -1,0 +1,16 @@
+# The USART. Atmel-7766J chapter 18.
+
+# Table 9-1: USART1 RX, USART1 UDRE and USART1 TX.
+interrupts = ["RX", "UDRE", "TX"]
+
+# Table 10-8: TXD is the USART's output, RXD its input, XCK its external clock
+# input or output, and RTS and CTS its flow control signals, section 18.9.
+signals = { TXD = "out", RXD = "in", XCK = "inout", RTS = "out", CTS = "in" }
+
+[register]
+"UCSR{n}A" = { reset = 0x20, checked = true }             # 18.11.2
+"UCSR{n}B" = { reset = 0x00, checked = true }             # 18.11.3
+"UCSR{n}C" = { reset = 0x06, checked = true }             # 18.11.4
+"UCSR{n}D" = { reset = 0x00, checked = true }             # 18.11.5
+"UBRR{n}" = { size = 16, reset = 0x0000, checked = true } # 18.11.6
+"UDR{n}" = { reset = 0x00, checked = true }               # 18.11.1

@@ -1,0 +1,13 @@
+# The 2-wire serial interface. Atmel-7766J chapter 20.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+interrupts = ["TWI"]
+signals = { SDA = "inout", SCL = "inout" }
+
+[register]
+TWBR = { reset = "0xXX" }
+TWSR = { reset = "0xXX" }
+TWAR = { reset = "0xXX" }
+TWDR = { reset = "0xXX" }
+TWCR = { reset = "0xXX" }
+TWAMR = { reset = "0xXX" }

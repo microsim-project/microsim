@@ -1,0 +1,47 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's and self-programming's. Atmel-7766J.
+
+# Table 9-1: SPM READY, which SPMCSR's SPMIE enables, section 27.5.4.
+interrupts = ["SPM_READY"]
+
+# Table 10-6: CLKO is the divided system clock output. Sections 2.2.15 and
+# 2.2.16: XTAL1 is the input of the oscillator's inverting amplifier, or of an
+# external clock, and XTAL2 its output.
+signals = { CLKO = "out", XTAL1 = "in", XTAL2 = "out" }
+
+[register]
+GPIOR0 = { reset = 0x00, checked = true } # 5.4.4
+GPIOR1 = { reset = 0x00, checked = true } # 5.4.3
+GPIOR2 = { reset = 0x00, checked = true } # 5.4.2
+SMCR = { reset = 0x00, checked = true }   # 7.9.1
+# 8.11: the flags say which reset it was. Its table gives bit 5 as read-only
+# and 0 after reset, but the text gives it as USBRF, a flag that a reset sets
+# and a zero written clears, as the other flags. The text decides.
+MCUSR = { reset = "0b00XX_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }          # 9.2.1, 10.4.1 and 26.5.1
+SPMCSR = { reset = 0x00, checked = true }         # 27.5.4
+# 4.6.1 gives RAMPZ eight bits, the register summary, chapter 31, two. Both
+# reset to 0.
+RAMPZ = { reset = 0x00, checked = true }
+# 4.6: the stack pointer starts at the last address of SRAM, which each
+# chip gives. The table there gives 0x20FF, which is no chip's.
+SP = { size = 16, reset = "0xXXXX", checked = true }
+SREG = { reset = 0x00, checked = true }              # 4.4
+# 6.11.4: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+PRR0 = { reset = 0x00, checked = true }           # 7.9.2
+PRR1 = { reset = 0x00, checked = true }           # 7.9.3
+# 6.5.1: a calibration value for each device, section 28.4.
+OSCCAL = { reset = "0xXX", checked = true }
+RCCTRL = { reset = 0x00, checked = true }   # 6.5.2
+# 6.11.1: the table gives bits 7 to 4 as 0, but the text has the SUT fuses
+# copied into RCSUT or EXSUT, as CKSEL selects the RC oscillator or not. RCE,
+# EXTE and CLKS follow CKSEL too. Bit 1 is reserved.
+CLKSEL0 = { reset = "0bXXXX_XX0X", checked = true }
+# 6.11.2: RCCKSEL is 0010 after reset. EXCKSEL takes CKSEL where CKSEL
+# selects the external clock or the low power crystal oscillator. The table
+# gives it as 0000.
+CLKSEL1 = { reset = "0b0010_XXXX", checked = true }
+# 6.11.3: RCON and EXTON say which oscillators run.
+CLKSTA = { reset = "0b0000_00XX", checked = true }

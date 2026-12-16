@@ -1,0 +1,462 @@
+# The ATmega32U4. Atmel-7766J, and the AVR Instruction Set Manual DS40002198B.
+# Addresses are in data memory, as the register summary gives them in
+# brackets, chapter 31.
+
+name = "ATmega32U4"
+
+# Section 2.2.14: RESET is a pin of its own. Sections 27.5.3 and 2.2.6: with
+# the HWBE fuse programmed, PE2 is sampled as HWB as the reset ends, and a low
+# level starts the boot loader.
+signals = ["RESET", "HWB"]
+
+# DS40002198B table 5-1: AVRe+ is AVRe with the multiply instructions, and
+# with ELPM where there is RAMPZ, which chapter 32 gives this chip. Section
+# 28.3: the signature bytes. Table 27-8: the boot loader section's size in
+# words, by BOOTSZ.
+[core.avr]
+instruction_set = "AVRe+"
+signature = [0x1E, 0x95, 0x87]
+boot_words = [2048, 1024, 512, 256]
+checked = true
+
+# Section 5.1: 32K bytes of flash. Section 5.2 and figure 5-2: 2.5K bytes of
+# SRAM, from 0x0100 to 0x0AFF. Section 5.3: 1K bytes of EEPROM.
+[memory]
+flash = { space = "prog", start = 0x0000, size = 0x8000, checked = true }
+sram = { space = "data", start = 0x0100, size = 0x0A00, checked = true }
+eeprom = { space = "eeprom", start = 0x0000, size = 0x0400, checked = true }
+
+# Section 33.2, with the packages' drawing codes. Tables 28-1, 28-3 and 28-5:
+# the RC parts are shipped to run from the internal RC oscillator, without
+# HWBE, and with no lock bit programmed. Section 33.2, note 3: they come with
+# no boot loader.
+[part]
+ATmega32U4-AU = { package = "44ML", checked = true }
+ATmega32U4-MU = { package = "44PW", checked = true }
+
+[part.ATmega32U4RC-AU]
+package = "44ML"
+fuses = { LOW = 0x52, EXTENDED = 0xFB }
+locks = { LOCKBIT = 0xFF }
+checked = true
+
+[part.ATmega32U4RC-MU]
+package = "44PW"
+fuses = { LOW = 0x52, EXTENDED = 0xFB }
+locks = { LOCKBIT = 0xFF }
+checked = true
+
+# Interrupts by vector number, table 9-1. Gates are the bits of PRR0 and PRR1,
+# sections 7.9.2 and 7.9.3, which stop a peripheral's clock when set and are
+# clear after reset.
+
+[peripheral.USART1]
+kind = "usart"
+n = 1
+interrupts = { RX = 26, UDRE = 27, TX = 28 }
+gate = { register = "CPU.PRR1", bit = 0, off_when = 1, reset = true }
+checked = true
+
+[peripheral.USART1.at]
+UCSR1A = 0xC8
+UCSR1B = 0xC9
+UCSR1C = 0xCA
+UCSR1D = 0xCB
+UBRR1 = 0xCC
+UDR1 = 0xCE
+
+[peripheral.TWI]
+kind = "twi"
+interrupts = { TWI = 37 }
+gate = { register = "CPU.PRR0", bit = 7, off_when = 1, reset = true }
+
+[peripheral.TWI.at]
+TWBR = 0xB8
+TWSR = 0xB9
+TWAR = 0xBA
+TWDR = 0xBB
+TWCR = 0xBC
+TWAMR = 0xBD
+
+[peripheral.TC1]
+kind = "tc16"
+n = 1
+interrupts = { CAPT = 17, COMPA = 18, COMPB = 19, COMPC = 20, OVF = 21 }
+gate = { register = "CPU.PRR0", bit = 3, off_when = 1, reset = true }
+
+[peripheral.TC1.at]
+TIFR1 = 0x36
+TIMSK1 = 0x6F
+TCCR1A = 0x80
+TCCR1B = 0x81
+TCCR1C = 0x82
+TCNT1 = 0x84
+ICR1 = 0x86
+OCR1A = 0x88
+OCR1B = 0x8A
+OCR1C = 0x8C
+
+[peripheral.TC3]
+kind = "tc16"
+n = 3
+interrupts = { CAPT = 32, COMPA = 33, COMPB = 34, COMPC = 35, OVF = 36 }
+gate = { register = "CPU.PRR1", bit = 3, off_when = 1, reset = true }
+
+[peripheral.TC3.at]
+TIFR3 = 0x38
+TIMSK3 = 0x71
+TCCR3A = 0x90
+TCCR3B = 0x91
+TCCR3C = 0x92
+TCNT3 = 0x94
+ICR3 = 0x96
+OCR3A = 0x98
+OCR3B = 0x9A
+OCR3C = 0x9C
+
+[peripheral.TC4]
+kind = "tc10"
+n = 4
+interrupts = { COMPA = 39, COMPB = 40, COMPD = 41, OVF = 42, FPF = 43 }
+gate = { register = "CPU.PRR1", bit = 4, off_when = 1, reset = true }
+
+[peripheral.TC4.at]
+TIFR4 = 0x39
+TIMSK4 = 0x72
+TCNT4 = 0xBE
+TC4H = 0xBF
+TCCR4A = 0xC0
+TCCR4B = 0xC1
+TCCR4C = 0xC2
+TCCR4D = 0xC3
+TCCR4E = 0xC4
+OCR4A = 0xCF
+OCR4B = 0xD0
+OCR4C = 0xD1
+OCR4D = 0xD2
+DT4 = 0xD4
+
+[peripheral.ADC]
+kind = "adc"
+interrupts = { ADC = 30 }
+gate = { register = "CPU.PRR0", bit = 0, off_when = 1, reset = true }
+
+[peripheral.ADC.at]
+ADC = 0x78
+ADCSRA = 0x7A
+ADCSRB = 0x7B
+ADMUX = 0x7C
+DIDR2 = 0x7D
+DIDR0 = 0x7E
+
+[peripheral.AC]
+kind = "ac"
+interrupts = { ANALOG_COMP = 29 }
+at = { ACSR = 0x50, DIDR1 = 0x7F }
+
+[peripheral.PORTB]
+kind = "port"
+n = "B"
+at = { PINB = 0x23, DDRB = 0x24, PORTB = 0x25 }
+checked = true
+
+[peripheral.PORTC]
+kind = "port"
+n = "C"
+at = { PINC = 0x26, DDRC = 0x27, PORTC = 0x28 }
+checked = true
+
+[peripheral.PORTD]
+kind = "port"
+n = "D"
+at = { PIND = 0x29, DDRD = 0x2A, PORTD = 0x2B }
+checked = true
+
+[peripheral.PORTE]
+kind = "port"
+n = "E"
+at = { PINE = 0x2C, DDRE = 0x2D, PORTE = 0x2E }
+checked = true
+
+[peripheral.PORTF]
+kind = "port"
+n = "F"
+at = { PINF = 0x2F, DDRF = 0x30, PORTF = 0x31 }
+checked = true
+
+[peripheral.TC0]
+kind = "tc8"
+n = 0
+interrupts = { COMPA = 22, COMPB = 23, OVF = 24 }
+gate = { register = "CPU.PRR0", bit = 5, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC0.at]
+TIFR0 = 0x35
+TCCR0A = 0x44
+TCCR0B = 0x45
+TCNT0 = 0x46
+OCR0A = 0x47
+OCR0B = 0x48
+TIMSK0 = 0x6E
+
+[peripheral.EXINT]
+kind = "exint"
+interrupts = { INT0 = 2, INT1 = 3, INT2 = 4, INT3 = 5, INT6 = 8, PCINT0 = 10 }
+checked = true
+
+[peripheral.EXINT.at]
+PCIFR = 0x3B
+EIFR = 0x3C
+EIMSK = 0x3D
+PCICR = 0x68
+EICRA = 0x69
+EICRB = 0x6A
+PCMSK0 = 0x6B
+
+[peripheral.SPI]
+kind = "spi"
+interrupts = { STC = 25 }
+gate = { register = "CPU.PRR0", bit = 2, off_when = 1, reset = true }
+at = { SPCR = 0x4C, SPSR = 0x4D, SPDR = 0x4E }
+
+[peripheral.WDT]
+kind = "wdt"
+interrupts = { WDT = 13 }
+at = { WDTCSR = 0x60 }
+
+[peripheral.EEPROM]
+kind = "eeprom"
+interrupts = { EE_READY = 31 }
+at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }
+checked = true
+
+[peripheral.JTAG]
+kind = "jtag"
+at = { OCDR = 0x51 }
+
+[peripheral.PLL]
+kind = "pll"
+at = { PLLCSR = 0x49, PLLFRQ = 0x52 }
+
+[peripheral.USB_DEVICE]
+kind = "usb_device"
+interrupts = { GEN = 11, COM = 12 }
+gate = { register = "CPU.PRR1", bit = 7, off_when = 1, reset = true }
+
+[peripheral.USB_DEVICE.at]
+UHWCON = 0xD7
+USBCON = 0xD8
+USBSTA = 0xD9
+USBINT = 0xDA
+UDCON = 0xE0
+UDINT = 0xE1
+UDIEN = 0xE2
+UDADDR = 0xE3
+UDFNUM = 0xE4
+UDMFN = 0xE6
+UEINTX = 0xE8
+UENUM = 0xE9
+UERST = 0xEA
+UECONX = 0xEB
+UECFG0X = 0xEC
+UECFG1X = 0xED
+UESTA0X = 0xEE
+UESTA1X = 0xEF
+UEIENX = 0xF0
+UEDATX = 0xF1
+UEBCLX = 0xF2
+UEBCHX = 0xF3
+UEINT = 0xF4
+
+# Section 4.6 and figure 5-2: SP starts at RAMEND, 0x0AFF.
+[peripheral.CPU]
+kind = "cpu"
+interrupts = { SPM_READY = 38 }
+reset = { SP = 0x0AFF }
+checked = true
+
+[peripheral.CPU.at]
+GPIOR0 = 0x3E
+GPIOR1 = 0x4A
+GPIOR2 = 0x4B
+SMCR = 0x53
+MCUSR = 0x54
+MCUCR = 0x55
+SPMCSR = 0x57
+RAMPZ = 0x5B
+SP = 0x5D
+SREG = 0x5F
+CLKPR = 0x61
+PRR0 = 0x64
+PRR1 = 0x65
+OSCCAL = 0x66
+RCCTRL = 0x67
+CLKSEL0 = 0xC5
+CLKSEL1 = 0xC6
+CLKSTA = 0xC7
+
+# Section 12.4.1: GTCCR's TSM halts the three, and PSRSYNC resets the
+# prescaler that Timer/Counter0, 1 and 3 share.
+[shared]
+GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC3"], checked = true }
+
+# Tables 10-3, 10-6, 10-8, 10-11 and 10-13, and section 2.2 for the pins of
+# no port.
+[pad]
+PB0 = { functions = ["SPI.SS", "EXINT.PCINT0"], checked = true }
+PB1 = { functions = ["SPI.SCK", "EXINT.PCINT1"], checked = true }
+PB2 = { functions = ["SPI.MOSI", "SPI.PDI", "EXINT.PCINT2"], checked = true }
+PB3 = { functions = ["SPI.MISO", "SPI.PDO", "EXINT.PCINT3"], checked = true }
+PB4 = { functions = ["EXINT.PCINT4", "ADC.ADC11"], checked = true }
+PB5 = { functions = [
+  "TC1.OCA",
+  "TC4._OCB",
+  "EXINT.PCINT5",
+  "ADC.ADC12",
+], checked = true }
+PB6 = { functions = [
+  "TC1.OCB",
+  "TC4.OCB",
+  "EXINT.PCINT6",
+  "ADC.ADC13",
+], checked = true }
+PB7 = { functions = [
+  "USART1.RTS",
+  "TC0.OCA",
+  "TC1.OCC",
+  "EXINT.PCINT7",
+], checked = true }
+PC6 = { functions = ["TC3.OCA", "TC4._OCA"], checked = true }
+PC7 = { functions = ["TC3.ICP", "TC4.OCA", "CPU.CLKO"], checked = true }
+PD0 = { functions = ["TC0.OCB", "EXINT.INT0", "TWI.SCL"], checked = true }
+PD1 = { functions = ["EXINT.INT1", "TWI.SDA"], checked = true }
+PD2 = { functions = ["USART1.RXD", "EXINT.INT2"], checked = true }
+PD3 = { functions = ["USART1.TXD", "EXINT.INT3"], checked = true }
+PD4 = { functions = ["TC1.ICP", "ADC.ADC8"], checked = true }
+PD5 = { functions = ["USART1.XCK", "USART1.CTS"], checked = true }
+PD6 = { functions = ["TC1.T", "TC4._OCD", "ADC.ADC9"], checked = true }
+PD7 = { functions = ["TC0.T", "TC4.OCD", "ADC.ADC10"], checked = true }
+PE2 = { functions = ["HWB"], checked = true }
+PE6 = { functions = ["EXINT.INT6", "AC.AIN0"], checked = true }
+PF0 = { functions = ["ADC.ADC0"], checked = true }
+PF1 = { functions = ["ADC.ADC1"], checked = true }
+PF4 = { functions = ["JTAG.TCK", "ADC.ADC4"], checked = true }
+PF5 = { functions = ["JTAG.TMS", "ADC.ADC5"], checked = true }
+PF6 = { functions = ["JTAG.TDO", "ADC.ADC6"], checked = true }
+PF7 = { functions = ["JTAG.TDI", "ADC.ADC7"], checked = true }
+RESET = { functions = ["RESET"], port = false, checked = true }
+XTAL1 = { functions = ["CPU.XTAL1"], port = false, checked = true }
+XTAL2 = { functions = ["CPU.XTAL2"], port = false, checked = true }
+DM = { functions = ["USB_DEVICE.DM"], port = false, checked = true }
+DP = { functions = ["USB_DEVICE.DP"], port = false, checked = true }
+VBUS = { functions = ["USB_DEVICE.VBUS"], port = false, checked = true }
+
+# 44ML: 44-lead TQFP, figure 1-1. Pins 2 and 5 are UVCC and UGND, 6 UCAP, 14
+# and 34 VCC, 15, 23, 35 and 43 GND, 24 and 44 AVCC, and 42 AREF.
+[package.44ML]
+checked = true
+
+[package.44ML.pins]
+1 = "PE6"
+3 = "DM"
+4 = "DP"
+7 = "VBUS"
+8 = "PB0"
+9 = "PB1"
+10 = "PB2"
+11 = "PB3"
+12 = "PB7"
+13 = "RESET"
+16 = "XTAL2"
+17 = "XTAL1"
+18 = "PD0"
+19 = "PD1"
+20 = "PD2"
+21 = "PD3"
+22 = "PD5"
+25 = "PD4"
+26 = "PD6"
+27 = "PD7"
+28 = "PB4"
+29 = "PB5"
+30 = "PB6"
+31 = "PC6"
+32 = "PC7"
+33 = "PE2"
+36 = "PF7"
+37 = "PF6"
+38 = "PF5"
+39 = "PF4"
+40 = "PF1"
+41 = "PF0"
+
+# 44PW: 44-pad QFN, figure 1-1, with the pins of the 44ML.
+[package.44PW]
+checked = true
+
+[package.44PW.pins]
+1 = "PE6"
+3 = "DM"
+4 = "DP"
+7 = "VBUS"
+8 = "PB0"
+9 = "PB1"
+10 = "PB2"
+11 = "PB3"
+12 = "PB7"
+13 = "RESET"
+16 = "XTAL2"
+17 = "XTAL1"
+18 = "PD0"
+19 = "PD1"
+20 = "PD2"
+21 = "PD3"
+22 = "PD5"
+25 = "PD4"
+26 = "PD6"
+27 = "PD7"
+28 = "PB4"
+29 = "PB5"
+30 = "PB6"
+31 = "PC6"
+32 = "PC7"
+33 = "PE2"
+36 = "PF7"
+37 = "PF6"
+38 = "PF5"
+39 = "PF4"
+40 = "PF1"
+41 = "PF0"
+
+# Section 28.2: the fuse bytes, tables 28-5, 28-4 and 28-3, with the values
+# the ATmega32U4-AU and -MU are shipped with: from the low power crystal
+# oscillator, divided by 8, with JTAG, the largest boot section and HWBE. A
+# programmed fuse reads as 0. Table 28-4 sends BOOTSZ to table 28-7, but the
+# boot sizes are in table 27-8. Table 8-1 decodes BODLEVEL.
+[fuse.LOW]
+at = 0
+shipped = 0x5E
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "3:0" }
+checked = true
+
+[fuse.HIGH]
+at = 1
+shipped = 0x99
+fields = { OCDEN = 7, JTAGEN = 6, SPIEN = 5, WDTON = 4, EESAVE = 3, BOOTSZ = "2:1", BOOTRST = 0 }
+checked = true
+
+[fuse.EXTENDED]
+at = 2
+shipped = 0xF3
+fields = { HWBE = 3, BODLEVEL = "2:0" }
+checked = true
+
+# Table 28-1: the lock bits, with the values the ATmega32U4-AU and -MU are
+# shipped with: BLB11, LB2 and LB1 programmed. Table 28-2 groups them into
+# the modes of LB, BLB0 and BLB1.
+[lock.LOCKBIT]
+at = 0
+shipped = 0xEC
+fields = { BLB1 = "5:4", BLB0 = "3:2", LB = "1:0" }
+checked = true

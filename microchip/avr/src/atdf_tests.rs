@@ -1,6 +1,7 @@
 //! The ATDFs that come with the crate, Microchip's descriptions of the
-//! ATmega328P and 168P. They are the witnesses that
-//! `tests/atmega48_description.rs` checks our descriptions against.
+//! ATmega328P, 168P and 32U4. They are the witnesses that
+//! `tests/atmega48_description.rs` and `tests/atmega16u4_description.rs`
+//! check our descriptions against.
 
 use std::path::Path;
 
@@ -14,6 +15,7 @@ fn the_copies_are_the_packs() {
     for (copy, original) in [
         ("atdf/ATmega328P.atdf", "atdf/ATmega328P.atdf"),
         ("atdf/ATmega168P.atdf", "atdf/ATmega168P.atdf"),
+        ("atdf/ATmega32U4.atdf", "atdf/ATmega32U4.atdf"),
         ("atdf/LICENSE.txt", "LICENSE.txt"),
     ] {
         let original = pack.join(original);

@@ -1,0 +1,17 @@
+# The 16-bit Timer/Counter1 and Timer/Counter3. Atmel-7766J chapter 14.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+interrupts = ["CAPT", "COMPA", "COMPB", "COMPC", "OVF"]
+signals = { T = "inout", ICP = "inout", OCA = "inout", OCB = "inout", OCC = "inout" }
+
+[register]
+"TIFR{n}" = { reset = "0xXX" }
+"TIMSK{n}" = { reset = "0xXX" }
+"TCCR{n}A" = { reset = "0xXX" }
+"TCCR{n}B" = { reset = "0xXX" }
+"TCCR{n}C" = { reset = "0xXX" }
+"TCNT{n}" = { size = 16, reset = "0xXXXX" }
+"ICR{n}" = { size = 16, reset = "0xXXXX" }
+"OCR{n}A" = { size = 16, reset = "0xXXXX" }
+"OCR{n}B" = { size = 16, reset = "0xXXXX" }
+"OCR{n}C" = { size = 16, reset = "0xXXXX" }

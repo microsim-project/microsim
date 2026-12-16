@@ -1,0 +1,13 @@
+# The analog-to-digital converter. Atmel-7766J chapter 24.
+# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+
+interrupts = ["ADC"]
+signals = { "ADC{i}" = "inout" }
+
+[register]
+ADC = { size = 16, reset = "0xXXXX" }
+ADCSRA = { reset = "0xXX" }
+ADCSRB = { reset = "0xXX" }
+ADMUX = { reset = "0xXX" }
+DIDR2 = { reset = "0xXX" }
+DIDR0 = { reset = "0xXX" }
