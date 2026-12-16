@@ -120,7 +120,10 @@ pub struct Out {
 
 #[derive(Clone)]
 struct Delayed {
-    delay: Time,
+    /// To high, such as tPLH.
+    rise: Time,
+    /// To low, such as tPHL.
+    fall: Time,
     schedule: State<Schedule>,
     wake: Signal,
 }
@@ -142,12 +145,19 @@ impl Out {
     /// otherwise with [`Out::drive_after`]. See the crate's documentation for
     /// how delays work.
     pub fn delayed(sim: &mut Sim, net: NetId, delay: Time) -> Out {
+        Out::delayed_by_edge(sim, net, delay, delay)
+    }
+
+    /// An output that rises `rise` and falls `fall` after it is told to, as
+    /// tPLH and tPHL say. Any other change, such as to a level nobody
+    /// knows, comes after the shorter of the two.
+    pub fn delayed_by_edge(sim: &mut Sim, net: NetId, rise: Time, fall: Time) -> Out {
         let mut out = Out::new(sim, net);
         let schedule = sim.state(Schedule { driven: Drive::HighZ, next: VecDeque::new() });
         let wake = sim.signal();
         let (driver, applied) = (out.driver, schedule.clone());
         sim.spawn(move |cx| apply(cx, driver, applied, wake));
-        out.delayed = Some(Delayed { delay, schedule, wake });
+        out.delayed = Some(Delayed { rise, fall, schedule, wake });
         out
     }
 
@@ -163,7 +173,14 @@ impl Out {
     /// Drive the output, after its delay if it has one.
     pub fn drive(&mut self, drive: Drive) {
         match &self.delayed {
-            Some(delayed) => self.drive_after(drive, delayed.delay),
+            Some(delayed) => {
+                let delay = match drive {
+                    Drive::High => delayed.rise,
+                    Drive::Low => delayed.fall,
+                    _ => delayed.rise.min(delayed.fall),
+                };
+                self.drive_after(drive, delay);
+            }
             None => self.cx.drive(self.driver, drive),
         }
     }

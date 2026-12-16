@@ -44,6 +44,31 @@ fn a_gate_follows_its_inputs_after_its_delay() {
     );
 }
 
+/// An output made with different delays to high and to low rises and falls after each, and goes
+/// to an unknown level after the shorter.
+///
+/// Datasheets give these as tPLH and tPHL, such as TI's SN74LS00, SDLS025D section 6.9.
+#[test]
+fn an_output_rises_and_falls_after_delays_of_their_own() {
+    let mut sim = Sim::new();
+    let (a, stimulus) = source(&mut sim, "A");
+    let y = sim.add_net("Y");
+    let (input, output) = (In::new(&sim, a), Out::delayed_by_edge(&mut sim, y, ns(15), ns(10)));
+    gate(&mut sim, [input], output, |[a]| !a);
+    sim.schedule_drive(stimulus, Drive::Low, ns(50));
+    sim.schedule_drive(stimulus, Drive::High, ns(200));
+    assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
+    assert_eq!(
+        sim.nets().history(y),
+        [
+            (Time::ZERO, Level::Floating),
+            (ns(10), Level::Unknown),
+            (ns(65), Level::High),
+            (ns(210), Level::Low),
+        ]
+    );
+}
+
 /// A pulse shorter than a gate's delay does not get through, and one as long as it does.
 ///
 /// The delay is inertial.

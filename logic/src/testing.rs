@@ -114,11 +114,21 @@ pub(crate) fn inverter_table(add: impl Fn(&mut Sim, [OneInput; 6])) -> [[Level; 
 /// How long after A of a chip's first gate rises Y changes, with B held at
 /// `b`.
 pub(crate) fn two_input_delay(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool) -> Time {
+    two_input_delay_after(add, b, true)
+}
+
+/// How long after A of a chip's first gate rises, or falls if not
+/// `rises`, Y changes, with B held at `b`.
+pub(crate) fn two_input_delay_after(
+    add: impl Fn(&mut Sim, [TwoInputs; 4]),
+    b: bool,
+    rises: bool,
+) -> Time {
     let mut sim = Sim::new();
     let gates = four_gates(&mut sim);
     add(&mut sim, gates);
     let a = sim.add_driver(gates[0].a);
-    sim.drive(a, Drive::Low);
+    sim.drive(a, if rises { Drive::Low } else { Drive::High });
     drive(&mut sim, gates[0].b, b);
     for pins in &gates[1..] {
         drive(&mut sim, pins.a, false);
@@ -126,7 +136,7 @@ pub(crate) fn two_input_delay(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool) -
     }
     sim.spawn(move |cx| async move {
         cx.delay(SETTLE).await;
-        cx.drive(a, Drive::High);
+        cx.drive(a, if rises { Drive::High } else { Drive::Low });
     });
     assert_eq!(sim.run_until(SETTLE * 2), Ok(Stop::Deadline));
     let (changed, _) = *sim.nets().history(gates[0].y).last().expect("Y changed");

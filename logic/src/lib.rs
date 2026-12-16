@@ -54,7 +54,8 @@
 //!
 //! The 74-series and 4000-series chips are written from their datasheets,
 //! which the documentation and tests of each cite: the gates [`hc00`],
-//! [`hc04`], [`hc08`], [`hc32`] and [`hc86`], the flip-flops [`hc74`], the
+//! [`ls02`], [`hc04`], [`hc08`], [`hc32`] and [`hc86`], the flip-flops
+//! [`hc74`], the
 //! latches [`hc573`], the decoders [`hc138`] and [`hc154`], the buffers
 //! [`hc244`] and transceivers [`hc245`], the shift registers [`hc165`],
 //! parallel in, and [`hc595`], parallel out, and the decade counter
@@ -80,6 +81,7 @@ pub mod hc573;
 pub mod hc595;
 pub mod hc74;
 pub mod hc86;
+pub mod ls02;
 mod pin;
 
 pub use gate::{OneInput, TwoInputs, gate};
