@@ -61,7 +61,8 @@ use gate::{Gate, Gates};
 
 /// What an STM32's peripherals share, owned by the chip and reached
 /// through [`BusCx::shared`]: the clock tree, the clock gates that RCC
-/// opens and closes, the GPIO inputs that EXTI watches, and the LSI.
+/// opens and closes, the GPIO inputs that EXTI watches, the LSI, and the
+/// DMA requests' routes.
 #[derive(Clone, Debug)]
 pub struct Shared {
     pub clocks: Clocks,
@@ -69,6 +70,7 @@ pub struct Shared {
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
     pub lsi: lsi::Oscillator,
+    pub dma: dmamux::Routes,
 }
 
 impl Shared {
@@ -80,6 +82,7 @@ impl Shared {
             gates: Gates::default(),
             inputs: BTreeMap::new(),
             lsi: lsi::Oscillator::new(lsi::Lsi::TYPICAL),
+            dma: dmamux::Routes::default(),
         }
     }
 }

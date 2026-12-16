@@ -581,7 +581,7 @@ fn unmodelled_settings_and_misuse_are_faults() {
     // BRR is 0, below 16.
     refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)");
     // DMA.
-    refuses(reg::CR3, 1 << 7, "this USART_CR3 setting (only EIE is modelled)");
+    refuses(reg::CR3, 1 << 13, "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)");
     refuses(reg::CR2, 0b01 << 12, "USART 0.5 or 1.5 stop bits (smartcard mode)");
     // Break.
     refuses(reg::RQR, 1 << 1, "this USART_RQR request (only RXFRQ is modelled)");

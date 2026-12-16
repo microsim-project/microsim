@@ -33,27 +33,39 @@
 // items is odd (the model: once half or more are done, so after the third of
 // five).
 //!
-//! Only memory-to-memory transfers (MEM2MEM) run, as no peripheral makes DMA
-//! requests yet: each refuses its DMA enable. A channel that waits for
-//! requests waits for ever.
+//! A channel without MEM2MEM serves the request line that its DMAMUX
+//! channel picks when it is enabled, an item for each request. A USART
+//! raises its requests (RM0490 rev 6 section 26.5.19). The other peripherals
+//! refuse their DMA enables, so a channel that waits on them waits for ever.
+//! After an item the request is acknowledged, and the channel serves it
+//! again from the second cycle after the write (AN2548 rev 9 section 5.2).
+//! A peripheral's registers are on the APB: an access to them is a word,
+//! with a narrower item written to every lane of it (section 11.4.6), and
+//! takes two PCLK cycles and one more HCLK cycle if PCLK is slower (AN2548
+//! rev 9 section 5.1.2).
+// TODO: measure on hardware: whether a write to the APB takes as long as a
+// read, as the model has it, and the cycle at which a peripheral's request
+// reaches the arbiter.
 //!
-//! Not modelled, and a fault: a transfer to or from a peripheral's
-//! registers, and a channel disabled while it transfers, or enabled again
-//! without a new DMA_CNDTRx after it was stopped (section 11.4.5 rules out
-//! that resumption). So is a change of DMA_CCRx other than its interrupt
-//! enables and EN while EN is set, of DMA_CNDTRx, DMA_CPARx or DMA_CMARx
-//! while it is set, MEM2MEM with CIRC, the reserved sizes, byte and halfword
-//! accesses, which section 11.6 rules out, and accesses with the clock
-//! disabled in RCC. The CPU and the DMA do not wait for each other on the
-//! bus, as they would when both use the same memory (AN2548 rev 9 section
-//! 5.3).
+//! Not modelled, and a fault: a transfer to or from the registers of a
+//! peripheral off the APB, a channel disabled while it transfers, or enabled
+//! again without a new DMA_CNDTRx after it was stopped (section 11.4.5 rules
+//! out that resumption), and two enabled channels on one request line. So is
+//! a change of DMA_CCRx other than its interrupt enables and EN while EN is
+//! set, of DMA_CNDTRx, DMA_CPARx or DMA_CMARx while it is set, MEM2MEM with
+//! CIRC, the reserved sizes, byte and halfword accesses, which section 11.6
+//! rules out, and accesses with the clock disabled in RCC. The CPU and the
+//! DMA do not wait for each other on the bus, as they would when both use the
+//! same memory (AN2548 rev 9 section 5.3).
 
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, BusError, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Level, NetId, Nets};
 
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
 
 pub mod reg {
     pub const ISR: u32 = 0x00;
@@ -97,6 +109,11 @@ const ARBITRATION: u64 = 2;
 /// AN2548 rev 9 section 5.1.1: tRD, a read, takes a "minimum of two AHB clock
 /// cycles for an AHB peripheral". The model reads memory in as many.
 const READ: u64 = 2;
+/// AN2548 rev 9 section 5.1.1: tWR, a write to SRAM, takes "1 AHB clock cycle".
+const WRITE: u64 = 1;
+/// AN2548 rev 9 section 5.2: tAck, after which the same channel may serve
+/// its peripheral's next request, is "1 AHB clock cycle".
+const ACKNOWLEDGE: u64 = 1;
 
 /// The registers of the DMA of a C011 or C031, with the reset values of
 /// section 11.6.
@@ -126,68 +143,130 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let (3, &[one, two_three]) = (channels.count(), description.interrupts.as_slice()) else {
         panic!("a DMA has a model with three channels and two interrupts only")
     };
-    let regs = Regs::new(description, chip, cx.gate(&description.name), [one, two_three]);
+    let lines = dmamux::request_lines(chip).map(|(line, signal)| (line, cx.signal(&signal)));
+    let lines = lines.collect();
+    let regs = Regs::new(description, chip, cx.gate(&description.name), [one, two_three], lines);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Serve the channels, one item at a time, and wait for a write while none
-/// is active.
+/// Serve the channels, one item at a time, and wait while none requests.
 async fn behaviour(cx: Cx<Regs>) {
     // The cycle at which a masked arbitration's read comes: see the module's
     // documentation.
     let mut masked: Option<u64> = None;
     loop {
-        let (x, read_at) = match masked.take() {
-            Some(read_at) => {
-                let x = cx.regs(|regs| regs.arbitrate()).expect("a masked arbitration has a pick");
-                (x, read_at)
-            }
-            None => match cx.regs(|regs| regs.arbitrate()) {
-                Some(x) => (x, cx.now() + ARBITRATION),
-                None => {
-                    cx.written().await;
-                    continue;
-                }
-            },
-        };
-        let read = cx.regs(|regs| regs.channels[x].source());
-        cx.until(read_at).await;
-        if let Err(what) = cx.regs(|regs| regs.check_reach(read.0)) {
-            cx.access(|regs, bus| bus.fault(regs.names.name(Fault::Unmodelled { what })));
-            return;
-        }
-        let value = match cx.bus_read(read.0, read.1).await {
-            Ok(value) => value,
-            Err(_) => {
-                cx.access(|regs, bus| regs.transfer_error(x, bus.cycle));
-                cx.until(read_at + 1).await;
+        let now = cx.now();
+        let picked = cx.nets(|nets, _| cx.regs(|regs| regs.arbitrate(now, nets)));
+        let (x, read_at) = match (picked, masked.take()) {
+            (Some(x), Some(read_at)) => (x, read_at),
+            (Some(x), None) => (x, now + ARBITRATION),
+            (None, _) => {
+                let (nets, ready) = cx.regs(|regs| regs.waits(now));
+                let mut waits: Vec<_> = nets.into_iter().map(|net| cx.changed(net)).collect();
+                waits.push(cx.written());
+                waits.extend(ready.map(|cycle| cx.until(cycle)));
+                first(waits).await;
                 continue;
             }
         };
-        let write_at = read_at + READ;
+        let read = cx.regs(|regs| {
+            regs.serving = Some(x);
+            regs.channels[x].source()
+        });
+        cx.until(read_at).await;
+        let Some((value, read_cycles)) = item(&cx, read, None).await else { return };
+        let Ok(value) = value else {
+            cx.access(|regs, bus| regs.transfer_error(x, bus.cycle));
+            cx.until(read_at + 1).await;
+            continue;
+        };
+        let write_at = read_at + read_cycles;
         cx.until(write_at).await;
         let write = cx.regs(|regs| regs.channels[x].destination());
-        if let Err(what) = cx.regs(|regs| regs.check_reach(write.0)) {
-            cx.access(|regs, bus| bus.fault(regs.names.name(Fault::Unmodelled { what })));
-            return;
-        }
-        if cx.bus_write(write.0, write.1, value).await.is_err() {
+        let Some((written, write_cycles)) = item(&cx, write, Some(value)).await else { return };
+        if written.is_err() {
             cx.access(|regs, bus| regs.transfer_error(x, bus.cycle));
             cx.until(write_at + 1).await;
             continue;
         }
+        let done = write_at + write_cycles - 1;
+        cx.access(|regs, bus| regs.transferred(x, bus.cycle, done));
+        cx.until(done).await;
         // AN2548 rev 9 section 5.2: "When more than one channel is
         // requesting a DMA transfer, the DMA request arbitration can be
         // performed meanwhile the two last cycles of when the AHB bus is
         // accessed by the DMA."
-        let requesting = cx.access(|regs, bus| regs.transferred(x, bus.cycle));
+        let requesting = cx.nets(|nets, _| cx.regs(|regs| regs.finished(done, nets)));
         if requesting > 1 {
-            masked = Some(write_at + 1);
+            masked = Some(done + 1);
         } else {
-            cx.until(write_at + 1).await;
+            cx.until(done + 1).await;
         }
     }
+}
+
+/// Read an item, or write `value`, at the cycle being processed, as the
+/// bus that `access`'s address is on takes it. Returns what the bus answered
+/// and the cycles the access takes, or None after stopping the run for an
+/// address the model does not reach.
+async fn item(
+    cx: &Cx<Regs>,
+    (addr, size): (u32, Size),
+    value: Option<u32>,
+) -> Option<(Result<u32, BusError>, u64)> {
+    let bus = cx.access(|regs, bus| {
+        let found = regs.bus(addr);
+        if let Err(what) = found {
+            bus.fault(regs.names.name(Fault::Unmodelled { what }));
+        }
+        found.ok().map(|on| (on, bus.shared::<Shared>().clocks.apb_divider()))
+    });
+    let (on, divider) = bus?;
+    Some(match on {
+        Bus::Memory => {
+            let answer = match value {
+                None => cx.bus_read(addr, size).await,
+                Some(value) => cx.bus_write(addr, size, value).await.map(|()| value),
+            };
+            (answer, if value.is_none() { READ } else { WRITE })
+        }
+        Bus::Apb => {
+            // Section 11.4.6: the AHB to APB bridge makes every access a word,
+            // with a narrower item's data "duplicated on the unused lanes".
+            let lane = 8 * (addr & 3);
+            let mask = match size {
+                Size::Byte => 0xFF,
+                Size::Half => 0xFFFF,
+                Size::Word => 0xFFFF_FFFF,
+            };
+            let word = addr & !3;
+            let answer = match value {
+                None => cx.bus_read(word, Size::Word).await.map(|read| read >> lane & mask),
+                Some(value) => {
+                    let lanes = match size {
+                        Size::Byte => (value & 0xFF) * 0x0101_0101,
+                        Size::Half => (value & 0xFFFF) * 0x0001_0001,
+                        Size::Word => value,
+                    };
+                    cx.bus_write(word, Size::Word, lanes).await.map(|()| value)
+                }
+            };
+            // AN2548 rev 9 section 5.1.2: "two APB clock cycles as the base
+            // minimum, one extra AHB cycle for bridge synchronization if the
+            // APB frequency is lower than AHB".
+            (answer, 2 * divider + u64::from(divider > 1))
+        }
+    })
+}
+
+/// Where an address is, as the DMA reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bus {
+    /// Memory, or nothing.
+    Memory,
+    /// A peripheral on the APB.
+    Apb,
 }
 
 /// One channel's registers, and where its transfer is.
@@ -210,6 +289,11 @@ struct Channel {
     raised_at: [u64; 4],
     /// Disabled while it had items left: it may not resume.
     stopped: bool,
+    /// The request it serves, latched when it is enabled: None in
+    /// memory-to-memory mode, and for a line no peripheral drives.
+    request: Option<NetId>,
+    /// The cycle from which it may serve its next request.
+    ready_from: u64,
 }
 
 impl Channel {
@@ -217,10 +301,17 @@ impl Channel {
         self.ccr & EN != 0
     }
 
-    /// Whether the arbiter would serve it: an enabled channel with items left
-    /// that starts on its own.
-    fn requesting(&self) -> bool {
-        self.enabled() && self.ndt != 0 && self.ccr & MEM2MEM != 0
+    fn memory_to_memory(&self) -> bool {
+        self.ccr & MEM2MEM != 0
+    }
+
+    /// Whether the arbiter would serve it at `cycle`: an enabled channel with
+    /// items left that starts on its own, or whose peripheral requests.
+    fn requesting(&self, cycle: u64, nets: &Nets) -> bool {
+        let requested = |net| nets.level(net) == Level::High && cycle >= self.ready_from;
+        self.enabled()
+            && self.ndt != 0
+            && (self.memory_to_memory() || self.request.is_some_and(requested))
     }
 
     fn priority(&self) -> u32 {
@@ -279,6 +370,19 @@ impl Channel {
     }
 }
 
+/// Whether `peripheral` is on the APB, as the RCC register with its clock
+/// enable says: APBENR1 or APBENR2 (RM0490 rev 6 sections 6.4.15 and 6.4.16).
+fn on_apb(chip: &Description, peripheral: &PeripheralDescription) -> bool {
+    let Some(gate) = chip.gates.iter().find(|gate| gate.peripheral == peripheral.name) else {
+        return false;
+    };
+    let rcc = chip.peripherals.iter().find(|rcc| rcc.name == "RCC");
+    let register = rcc.and_then(|rcc| {
+        rcc.registers.iter().find(|register| register.address - rcc.base == gate.register)
+    });
+    register.is_some_and(|register| register.name.starts_with("APB"))
+}
+
 /// `addr` with the bits below `size` cleared. Sections 11.6.5 and 11.6.6:
 /// for 16 bits "bit 0 … is ignored", and for 32 bits "bits 1 and 0".
 fn aligned(addr: u32, size: Size) -> u32 {
@@ -297,8 +401,14 @@ pub struct Regs {
     /// The channel whose item was the last, if it is a memory-to-memory
     /// transfer.
     after_memory: Option<usize>,
-    /// The address ranges of the chip's peripherals, first and last.
-    peripherals: Vec<(u32, u32)>,
+    /// The channel whose item is under way, from its arbitration to its
+    /// last cycle.
+    serving: Option<usize>,
+    /// The address ranges of the chip's peripherals, first and last, and
+    /// whether each is on the APB.
+    peripherals: Vec<(u32, u32, bool)>,
+    /// The nets of the request lines that the chip's peripherals drive.
+    lines: Vec<(u32, NetId)>,
 }
 
 impl Regs {
@@ -307,8 +417,10 @@ impl Regs {
         chip: &Description,
         gate: Gate,
         irqs: [u32; 2],
+        lines: Vec<(u32, NetId)>,
     ) -> Self {
         let peripherals = chip.peripherals.iter();
+        let peripherals = peripherals.map(|p| (p.base, p.base + (p.size - 1), on_apb(chip, p)));
         Regs {
             base: description.base,
             names: Names::new(description),
@@ -316,17 +428,20 @@ impl Regs {
             irqs,
             channels: vec![Channel::default(); 3],
             after_memory: None,
-            peripherals: peripherals.map(|p| (p.base, p.base + (p.size - 1))).collect(),
+            serving: None,
+            peripherals: peripherals.collect(),
+            lines,
         }
     }
 
     /// The channel to serve next: the requesting one with the highest PL,
     /// and of those the lowest number. After an item of a memory-to-memory
     /// transfer, another channel if one requests (section 11.4.4).
-    fn arbitrate(&self) -> Option<usize> {
+    fn arbitrate(&self, cycle: u64, nets: &Nets) -> Option<usize> {
         let best = |passed: Option<usize>| {
             let channels = self.channels.iter().enumerate();
-            let requesting = channels.filter(|&(x, c)| c.requesting() && Some(x) != passed);
+            let requesting =
+                channels.filter(|&(x, c)| c.requesting(cycle, nets) && Some(x) != passed);
             // `max_by_key` takes the last of equals, so the numbers count
             // down.
             requesting.rev().max_by_key(|(_, channel)| channel.priority()).map(|(x, _)| x)
@@ -338,20 +453,34 @@ impl Regs {
         self.after_memory.and_then(|x| best(Some(x))).or_else(|| best(None))
     }
 
-    /// Refuse an address in a peripheral's registers.
-    fn check_reach(&self, addr: u32) -> Result<(), &'static str> {
-        if self.peripherals.iter().any(|&(first, last)| (first..=last).contains(&addr)) {
-            return Err("a DMA transfer to or from a peripheral's registers");
+    /// The bus that `addr` is on. A peripheral elsewhere is refused.
+    fn bus(&self, addr: u32) -> Result<Bus, &'static str> {
+        let found =
+            self.peripherals.iter().find(|&&(first, last, _)| (first..=last).contains(&addr));
+        match found {
+            None => Ok(Bus::Memory),
+            Some(&(.., true)) => Ok(Bus::Apb),
+            Some(_) => Err("a DMA transfer to or from the registers of a peripheral off the APB"),
         }
-        Ok(())
     }
 
-    /// Channel `x` has written its item at `cycle`: count it, raise the
-    /// flags it earns, and start again in circular mode. Returns how many
-    /// channels request now.
-    fn transferred(&mut self, x: usize, cycle: u64) -> usize {
+    /// What to wait for while no channel requests at `cycle`: the request
+    /// lines of the enabled channels, and the cycle from which one may serve
+    /// its next request.
+    fn waits(&self, cycle: u64) -> (Vec<NetId>, Option<u64>) {
+        let enabled = self.channels.iter().filter(|channel| channel.enabled());
+        let nets = enabled.clone().filter_map(|channel| channel.request).collect();
+        let ready = enabled.map(|channel| channel.ready_from).filter(|&from| from > cycle).min();
+        (nets, ready)
+    }
+
+    /// Channel `x` has written its item at `cycle`, and is done with it at
+    /// `done`: count it, raise the flags it earns, and start again in
+    /// circular mode.
+    fn transferred(&mut self, x: usize, cycle: u64, done: u64) {
         let channel = &mut self.channels[x];
-        self.after_memory = (channel.ccr & MEM2MEM != 0).then_some(x);
+        self.after_memory = channel.memory_to_memory().then_some(x);
+        channel.ready_from = done + 1 + ACKNOWLEDGE;
         let (psize, msize) = channel.sizes();
         if channel.ccr & PINC != 0 {
             channel.pa = channel.pa.wrapping_add(psize.bytes());
@@ -375,13 +504,20 @@ impl Regs {
                 channel.restart();
             }
         }
-        self.channels.iter().filter(|channel| channel.requesting()).count()
+    }
+
+    /// The item under way is done at `cycle`. Returns how many channels
+    /// request then.
+    fn finished(&mut self, cycle: u64, nets: &Nets) -> usize {
+        self.serving = None;
+        self.channels.iter().filter(|channel| channel.requesting(cycle, nets)).count()
     }
 
     /// Channel `x`'s read or write found nothing at `cycle`: the channel
     /// is disabled and TEIF rises (section 11.4.7).
     fn transfer_error(&mut self, x: usize, cycle: u64) {
         self.after_memory = None;
+        self.serving = None;
         let channel = &mut self.channels[x];
         channel.ccr &= !EN;
         channel.raise(TEIF, cycle);
@@ -440,7 +576,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ccr(&mut self, x: usize, value: u32) -> Result<(), Fault> {
+    fn write_ccr(&mut self, x: usize, value: u32, cx: &BusCx) -> Result<(), Fault> {
         if value & !0x7FFF != 0 {
             return Err(Fault::Unmodelled { what: "a reserved bit of DMA_CCRx" });
         }
@@ -479,9 +615,12 @@ impl Regs {
                 });
             }
         }
+        let request = if enabling && value & MEM2MEM == 0 { self.request(x, cx)? } else { None };
         let disabling = old & EN != 0 && value & EN == 0;
-        // A memory-to-memory channel transfers until its last item.
-        if disabling && channel.requesting() {
+        let transferring =
+            self.serving == Some(x) || channel.memory_to_memory() && channel.ndt != 0;
+        if disabling && transferring {
+            // A memory-to-memory channel transfers until its last item.
             return Err(Fault::Unmodelled { what: "a DMA channel disabled while it transfers" });
         }
         let channel = &mut self.channels[x];
@@ -490,12 +629,35 @@ impl Regs {
         }
         if enabling {
             channel.restart();
+            channel.request = request;
+            channel.ready_from = 0;
         }
         channel.ccr = value;
         Ok(())
     }
 
-    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    /// The request line that DMAMUX channel x - 1 routes to channel `x`, as
+    /// it is when the channel is enabled.
+    fn request(&self, x: usize, cx: &BusCx) -> Result<Option<NetId>, Fault> {
+        let routes = &cx.shared::<Shared>().dma;
+        let line = routes.lines.get(x).copied().unwrap_or(0);
+        let others = self.channels.iter().enumerate().filter(|&(y, c)| y != x && c.enabled());
+        let serving = |(y, channel): (usize, &Channel)| {
+            !channel.memory_to_memory() && routes.lines.get(y) == Some(&line)
+        };
+        if line != 0 && others.clone().any(serving) {
+            // Section 12.4.4: "A same non-null DMAREQ_ID cannot be programmed
+            // to different x and y DMAMUX channels" unless they are never
+            // active at once.
+            return Err(Fault::Unmodelled {
+                what: "a DMA channel enabled for a request line that another enabled channel \
+                       serves",
+            });
+        }
+        Ok(self.lines.iter().find(|&&(known, _)| known == line).map(|&(_, net)| net))
+    }
+
+    fn write_register(&mut self, offset: u32, value: u32, cx: &BusCx) -> Result<(), Fault> {
         let Some((x, register)) = self.channel_register(offset) else {
             return match offset {
                 // Read-only.
@@ -505,7 +667,7 @@ impl Regs {
             };
         };
         if register == reg::CCR {
-            return self.write_ccr(x, value);
+            return self.write_ccr(x, value, cx);
         }
         let channel = &mut self.channels[x];
         let old = match register {
@@ -571,10 +733,14 @@ impl Registers for Regs {
     /// that disables the last one lets it go at the next write.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let written = self.check_access(size, cx);
-        let written = written.and_then(|()| self.write_register(addr - self.base, value));
+        let written = written.and_then(|()| self.write_register(addr - self.base, value, cx));
         written.map_err(|fault| self.names.name(fault))?;
-        let running = self.channels.iter().any(Channel::enabled);
-        cx.shared_mut::<Shared>().gates.hold(self.gate, running);
+        let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
+        let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);
+        let shared = cx.shared_mut::<Shared>();
+        shared.gates.hold(self.gate, enabled != 0);
+        // The DMAMUX keeps a channel's request line while it is enabled.
+        shared.dma.enabled = enabled;
         Ok(())
     }
 
@@ -585,3 +751,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usart_tests;

@@ -47,6 +47,13 @@
 //! A flag raised at one kernel edge requests the interrupt from the next
 //! edge on. The interrupt is TXE & TXEIE, TC & TCIE, RXNE & RXNEIE, ORE &
 //! (RXNEIE | EIE), or FE & EIE.
+//!
+//! DMA (section 26.5.19): TXE with DMAT requests a write of TDR on the signal
+//! `<name>_TX_DMA`, and RXNE with DMAR a read of RDR on `<name>_RX_DMA`,
+//! which the DMAMUX routes to the DMA (see [`crate::dmamux`]). The write or
+//! read clears the flag, and so the request. With DMAR, a frame with noise
+//! or a framing error sets its flag but not RXNE, so the DMA does not take
+//! it (USART_CR3 DDRE = 0).
 // TODO: measure on hardware: the phase of the transmitter's bit clock
 // against a TDR write or TE being set; when TEACK and REACK follow TE and
 // RE (the model: at once); whether RXNE rises at sample 10 or at the end
@@ -60,8 +67,8 @@
 //! 9-bit words, oversampling by 8, one-bit sampling, the receiver timeout,
 //! idle-line detection (IDLEIE; IDLE always reads 0), character match,
 //! mute mode, break characters, auto baud rate, LIN, IrDA, smartcard,
-//! synchronous, half-duplex and RS-485 modes, hardware flow control, DMA,
-//! inverted or swapped pins, MSB first, wake-up from Stop, a kernel clock
+//! synchronous, half-duplex and RS-485 modes, hardware flow control,
+//! disabling DMA on a reception error (DDRE), inverted or swapped pins, MSB first, wake-up from Stop, a kernel clock
 //! other than PCLK, and disabling the transmitter or the USART while it
 //! is sending.
 
@@ -72,9 +79,9 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Fault, Finding};
 
-use crate::Shared;
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Shared, dmamux};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -124,6 +131,8 @@ const STOP_2: u32 = 0b10 << 12;
 
 // USART_CR3.
 pub const EIE: u32 = 1 << 0;
+pub const DMAR: u32 = 1 << 6;
+pub const DMAT: u32 = 1 << 7;
 
 // USART_ISR, FIFOs disabled.
 pub const FE: u32 = 1 << 1;
@@ -182,8 +191,11 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.add_driver(tx_signal);
     let rx = cx.signal(&format!("{name}_RX"));
+    let tx_dma = cx.signal(&dmamux::request_of(name, "TX"));
+    let rx_dma = cx.signal(&dmamux::request_of(name, "RX"));
+    let requests = [cx.sim.add_driver(tx_dma), cx.sim.add_driver(rx_dma)];
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
-    let regs = Regs::new(description, full, cx.gate(name), irq, tx, rx);
+    let regs = Regs::new(description, full, cx.gate(name), irq, tx, rx, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -208,6 +220,7 @@ async fn transmit(cx: &Cx<Regs>) {
             let Some((byte, bit, stop_bits)) = cx.regs(|regs| regs.load_shifter(now)) else {
                 break;
             };
+            drive_requests(cx);
             sent = true;
             cx.drive(tx, Drive::Low);
             cx.clocks(bit).await;
@@ -299,6 +312,14 @@ async fn receive(cx: &Cx<Regs>) {
             regs.search_from = decided;
             regs.receive(byte, noise, !stop, now);
         });
+        drive_requests(cx);
+    }
+}
+
+/// Drive the DMA requests that changed.
+fn drive_requests(cx: &Cx<Regs>) {
+    for (driver, drive) in cx.regs(Regs::request_changes) {
+        cx.drive(driver, drive);
     }
 }
 
@@ -325,6 +346,9 @@ pub struct Regs {
     irq: u32,
     tx: DriverId,
     rx: NetId,
+    /// The drivers of the DMA requests for TX and RX, and what each last
+    /// drove: None before the first time.
+    requests: [(DriverId, Option<bool>); 2],
     cr1: u32,
     cr2: u32,
     cr3: u32,
@@ -363,6 +387,7 @@ impl Regs {
         irq: u32,
         tx: DriverId,
         rx: NetId,
+        requests: [DriverId; 2],
     ) -> Self {
         Regs {
             base: description.base,
@@ -373,6 +398,7 @@ impl Regs {
             irq,
             tx,
             rx,
+            requests: requests.map(|driver| (driver, None)),
             cr1: 0,
             cr2: 0,
             cr3: 0,
@@ -474,14 +500,34 @@ impl Regs {
             self.raise(Flag::Ore, cycle);
             return;
         }
-        self.rdr = u32::from(byte);
-        self.rxne = true;
-        self.raise(Flag::Rxne, cycle);
         self.ne |= noise;
         if frame_error {
             self.fe = true;
             self.raise(Flag::Fe, cycle);
         }
+        // Section 26.8.3, DDRE = 0: "The corresponding error flag is set but
+        // RXNE is kept 0 preventing from overrun. As a consequence, the DMA
+        // request is not asserted, so the erroneous data is not transferred".
+        if self.cr3 & DMAR != 0 && (noise || frame_error) {
+            return;
+        }
+        self.rdr = u32::from(byte);
+        self.rxne = true;
+        self.raise(Flag::Rxne, cycle);
+    }
+
+    /// The DMA requests whose level changed since they were last driven,
+    /// with their new drives: TXE with DMAT, and RXNE with DMAR.
+    fn request_changes(&mut self) -> Vec<(DriverId, Drive)> {
+        let levels = [self.txe && self.cr3 & DMAT != 0, self.rxne && self.cr3 & DMAR != 0];
+        let mut changes = Vec::new();
+        for ((driver, driven), level) in self.requests.iter_mut().zip(levels) {
+            if *driven != Some(level) {
+                *driven = Some(level);
+                changes.push((*driver, if level { Drive::High } else { Drive::Low }));
+            }
+        }
+        changes
     }
 
     // ---- registers ----
@@ -646,9 +692,9 @@ impl Regs {
                 self.cr2 = value;
             }
             reg::CR3 => {
-                if value & !EIE != 0 {
+                if value & !(EIE | DMAR | DMAT) != 0 {
                     return Err(Fault::Unmodelled {
-                        what: "this USART_CR3 setting (only EIE is modelled)",
+                        what: "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)",
                     });
                 }
                 self.cr3 = value;
@@ -717,13 +763,26 @@ impl Regs {
     }
 }
 
+impl Regs {
+    fn drive_requests(&mut self, cx: &mut BusCx) {
+        for (driver, drive) in self.request_changes() {
+            cx.drive(driver, drive);
+        }
+    }
+}
+
+/// Each access drives the DMA requests that it changes.
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+        let value = self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault));
+        self.drive_requests(cx);
+        value
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+        let written = self.write_register(addr, size, value, cx);
+        self.drive_requests(cx);
+        written.map_err(|fault| self.names.name(fault))
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

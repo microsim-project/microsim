@@ -688,10 +688,11 @@ fn reserved_settings_are_refused() {
     );
 }
 
-/// A transfer to or from a peripheral's registers is a fault, as the model
-/// does not have the timing of a peripheral's bus.
+/// A transfer to or from the registers of a peripheral off the APB, such as
+/// RCC on the AHB, is a fault, as AN2548 rev 9 gives no time for a write to
+/// one.
 #[test]
-fn a_transfer_with_a_peripheral_is_refused() {
+fn a_transfer_with_a_peripheral_off_the_apb_is_refused() {
     let mut b = bench();
     b.at(E).copy(1, 0x4002_1038, DESTINATION, 1, WORDS);
     let time = b.mcu.time_of_cycle(E + 10);
@@ -699,7 +700,7 @@ fn a_transfer_with_a_peripheral_is_refused() {
         b.mcu.run_to(time),
         Err(Fault::UnmodelledIn {
             peripheral: "DMA1".into(),
-            what: "a DMA transfer to or from a peripheral's registers",
+            what: "a DMA transfer to or from the registers of a peripheral off the APB",
         })
     );
 }
@@ -821,4 +822,34 @@ fn firmware_copies_a_table_and_takes_the_interrupt() {
     });
     assert_eq!(shown, 0xA5);
     assert_eq!(mcu.read(0x2000_0400, Size::Word), Ok(0xA533_2211));
+}
+
+/// USART2, on the APB, and its USART_BRR, whose bits 31:16 are reserved.
+const USART2_BRR: u32 = 0x4000_4400 + 0x0C;
+
+/// A byte or halfword written to a peripheral's register is a word with it in
+/// every lane, and a byte read from one is the lane of its address.
+///
+/// RM0490 rev 6 section 11.4.6: "An AHB byte write transfer of 0xB0 to one of
+/// the 0x0, 0x1, 0x2, or 0x3 addresses, is converted to an APB word write
+/// transfer of 0xB0B0B0B0 to the 0x0 address", and the same for a half-word,
+/// and section 2.1: "the bridge duplicates the 16- or 8-bit data to feed the
+/// 32-bit vector".
+#[test]
+fn a_narrow_item_goes_to_every_lane_of_a_peripheral_register() {
+    let mut b = bench();
+    b.mcu.write(0x4002_103C, Size::Word, 1 << 17).unwrap(); // RCC_APBENR1: USART2
+    b.fill(SOURCE, &[0x21]);
+    b.point(1, USART2_BRR + 1, SOURCE, 1).set(reg::CCR, MEM2MEM | DIR | EN);
+    b.at(E);
+    assert_eq!(b.mcu.read(USART2_BRR, Size::Word), Ok(0x2121));
+    b.mcu.write(USART2_BRR, Size::Word, 0x1234).unwrap();
+    b.point(2, USART2_BRR + 1, DESTINATION, 1).set(at_channel(2, reg::CCR), MEM2MEM | EN);
+    b.at(2 * E);
+    assert_eq!(b.bytes(DESTINATION, 1), [0x12]);
+    b.fill(SOURCE, &[0xCD, 0xAB]);
+    b.point(3, USART2_BRR + 2, SOURCE, 1);
+    b.set(at_channel(3, reg::CCR), MEM2MEM | DIR | msize(16) | psize(16) | EN);
+    b.at(3 * E);
+    assert_eq!(b.mcu.read(USART2_BRR, Size::Word), Ok(0xABCD), "the upper half in the lower");
 }

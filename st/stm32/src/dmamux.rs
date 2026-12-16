@@ -1,13 +1,14 @@
 //! The DMA request multiplexer, DMAMUX, as on the STM32C0: RM0490 rev 6
 //! chapter 12. Each of its request line multiplexer channels picks the DMA
-//! request line that the DMA channel of the same number serves.
+//! request line that a DMA channel serves: channel x that of DMA channel x + 1.
 //!
 //! A register file, as nothing in it changes over time. The registers keep
-//! what firmware writes, and a request line is checked
-//! when it is chosen: one that table 49 reserves, or that belongs to a
-//! peripheral the chip does not have, is a fault. No peripheral that the
-//! chip has makes DMA requests in the model yet, as each refuses its DMA
-//! enable, so no request reaches the DMA.
+//! what firmware writes, and a request line is checked when it is chosen:
+//! one that table 49 reserves, or that belongs to a peripheral the chip does
+//! not have, is a fault. The choice goes to the DMA through [`Routes`], and
+//! a peripheral's request reaches it on a signal of its own, such as
+//! `USART1_TX_DMA` (see [`request_signal`]). The USARTs make requests. The
+//! other peripherals refuse their DMA enables.
 //!
 //! Not modelled, and a fault: the synchronisation of requests (SE), event
 //! generation (EGE) and the request generator (GE), and accesses with the
@@ -18,7 +19,7 @@ use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 pub mod reg {
     /// DMAMUX_CxCR is at `C0CR + 4 * x`.
@@ -47,56 +48,97 @@ pub const GE: u32 = 1 << 16;
 pub const GPOL: u32 = 0b11 << 17;
 pub const GNBREQ: u32 = 0x1F << 19;
 
-/// The request lines of table 49 that belong to a peripheral, with the
-/// peripheral's name as RM0490 gives it to the chip's peripherals. Lines 1 to
-/// 4 are the request generator's, and the others are reserved.
-const LINES: &[(u32, &str)] = &[
-    (5, "ADC"),
-    (10, "I2C1"),
-    (11, "I2C1"),
-    (12, "I2C2"),
-    (13, "I2C2"),
-    (16, "SPI1"),
-    (17, "SPI1"),
-    (18, "SPI2"),
-    (19, "SPI2"),
-    (20, "TIM1"),
-    (21, "TIM1"),
-    (22, "TIM1"),
-    (23, "TIM1"),
-    (24, "TIM1"),
-    (25, "TIM1"),
-    (26, "TIM2"),
-    (27, "TIM2"),
-    (28, "TIM2"),
-    (29, "TIM2"),
-    (30, "TIM2"),
-    (31, "TIM2"),
-    (32, "TIM3"),
-    (33, "TIM3"),
-    (34, "TIM3"),
-    (35, "TIM3"),
-    (36, "TIM3"),
-    (37, "TIM3"),
-    (40, "TIM15"),
-    (41, "TIM15"),
-    (42, "TIM15"),
-    (43, "TIM15"),
-    (44, "TIM16"),
-    (45, "TIM16"),
-    (46, "TIM16"),
-    (47, "TIM17"),
-    (48, "TIM17"),
-    (49, "TIM17"),
-    (50, "USART1"),
-    (51, "USART1"),
-    (52, "USART2"),
-    (53, "USART2"),
-    (54, "USART3"),
-    (55, "USART3"),
-    (56, "USART4"),
-    (57, "USART4"),
+/// The request lines of table 49 that belong to a peripheral: the line, the
+/// peripheral's name as RM0490 gives it to the chip's peripherals, and the
+/// request. Lines 1 to 4 are the request generator's, and the others are
+/// reserved.
+const LINES: &[(u32, &str, &str)] = &[
+    (5, "ADC", ""),
+    (10, "I2C1", "RX"),
+    (11, "I2C1", "TX"),
+    (12, "I2C2", "RX"),
+    (13, "I2C2", "TX"),
+    (16, "SPI1", "RX"),
+    (17, "SPI1", "TX"),
+    (18, "SPI2", "RX"),
+    (19, "SPI2", "TX"),
+    (20, "TIM1", "CH1"),
+    (21, "TIM1", "CH2"),
+    (22, "TIM1", "CH3"),
+    (23, "TIM1", "CH4"),
+    (24, "TIM1", "TRGI_COM"),
+    (25, "TIM1", "UP"),
+    (26, "TIM2", "CH1"),
+    (27, "TIM2", "CH2"),
+    (28, "TIM2", "CH3"),
+    (29, "TIM2", "CH4"),
+    (30, "TIM2", "TRGI"),
+    (31, "TIM2", "UP"),
+    (32, "TIM3", "CH1"),
+    (33, "TIM3", "CH2"),
+    (34, "TIM3", "CH3"),
+    (35, "TIM3", "CH4"),
+    (36, "TIM3", "TRGI"),
+    (37, "TIM3", "UP"),
+    (40, "TIM15", "CH1"),
+    (41, "TIM15", "CH2"),
+    (42, "TIM15", "TRGI_COM"),
+    (43, "TIM15", "UP"),
+    (44, "TIM16", "CH1"),
+    (45, "TIM16", "TRGI_COM"),
+    (46, "TIM16", "UP"),
+    (47, "TIM17", "CH1"),
+    (48, "TIM17", "TRGI_COM"),
+    (49, "TIM17", "UP"),
+    (50, "USART1", "RX"),
+    (51, "USART1", "TX"),
+    (52, "USART2", "RX"),
+    (53, "USART2", "TX"),
+    (54, "USART3", "RX"),
+    (55, "USART3", "TX"),
+    (56, "USART4", "RX"),
+    (57, "USART4", "TX"),
 ];
+
+/// The signal that carries DMA request line `line` of table 49 from its
+/// peripheral, such as `"USART1_TX_DMA"` for line 51. None for the request
+/// generator's lines and the reserved ones.
+pub fn request_signal(line: u32) -> Option<String> {
+    let &(_, peripheral, request) = LINES.iter().find(|&&(known, ..)| known == line)?;
+    Some(match request {
+        "" => format!("{peripheral}_DMA"),
+        request => request_of(peripheral, request),
+    })
+}
+
+/// The request lines of table 49 whose peripheral `chip` has, with their
+/// signals.
+pub fn request_lines(chip: &Description) -> impl Iterator<Item = (u32, String)> + '_ {
+    let has = |name: &str| chip.peripherals.iter().any(|peripheral| peripheral.name == name);
+    let lines = LINES.iter().filter(move |&&(_, name, _)| has(name));
+    lines.filter_map(|&(line, ..)| Some((line, request_signal(line)?)))
+}
+
+/// The signal of a peripheral's DMA request, such as `"USART1_TX_DMA"` for
+/// `request_of("USART1", "TX")`.
+pub fn request_of(peripheral: &str, request: &str) -> String {
+    format!("{peripheral}_{request}_DMA")
+}
+
+/// What the DMAMUX and the DMA tell each other, in [`crate::Shared`].
+///
+/// DMAMUX channel x feeds DMA channel x + 1.
+// Not settled: RM0490 rev 6 section 12.4.3 says only that each DMAMUX channel
+// "is connected and dedicated to a single channel of DMA controller", and
+// section 11.3.2, "DMA request mapping", is empty. The model connects them in
+// order, as their numbers suggest.
+#[derive(Clone, Debug, Default)]
+pub struct Routes {
+    /// The request line that each DMAMUX channel picks, its DMAREQ_ID.
+    pub lines: Vec<u32>,
+    /// The DMA channels that are enabled, bit x - 1 for channel x.
+    pub enabled: u32,
+}
 
 /// The request generator's lines, `dmamux_gen0_dma` to `dmamux_gen3_dma`.
 const GENERATORS: std::ops::RangeInclusive<u32> = 1..=4;
@@ -121,6 +163,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// registers.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let dmamux = Dmamux::new(description, chip, cx.gate(&description.name));
+    cx.shared.dma.lines = vec![0; dmamux.channels.len()];
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, dmamux);
 }
@@ -143,7 +186,7 @@ impl Dmamux {
         let count =
             (0..).take_while(|x| description.register(&format!("C{x}CR")).is_some()).count();
         let has = |name: &str| chip.peripherals.iter().any(|peripheral| peripheral.name == name);
-        let lines = LINES.iter().filter(|(_, name)| has(name)).map(|&(line, _)| line);
+        let lines = LINES.iter().filter(|(_, name, _)| has(name)).map(|&(line, ..)| line);
         Dmamux {
             base: description.base,
             names: Names::new(description),
@@ -183,7 +226,7 @@ impl Dmamux {
         (x < self.generators.len()).then_some(x)
     }
 
-    fn write_cxcr(&mut self, x: usize, value: u32) -> Result<(), Fault> {
+    fn write_cxcr(&mut self, x: usize, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let fields = DMAREQ_ID | SOIE | EGE | SE | SPOL | NBREQ | SYNC_ID;
         if value & !fields != 0 {
             return Err(Fault::Unmodelled { what: "a reserved bit of DMAMUX_CxCR" });
@@ -207,6 +250,18 @@ impl Dmamux {
                        peripheral the chip does not have",
             });
         }
+        let routes = &cx.shared::<Shared>().dma;
+        if line != routes.lines[x] {
+            if routes.enabled >> x & 1 != 0 {
+                // Section 12.4.3: the DMAMUX channel is set up before its DMA
+                // channel is enabled.
+                return Err(Fault::Unmodelled {
+                    what: "a change of DMAMUX_CxCR's request line while its DMA channel is \
+                           enabled",
+                });
+            }
+            cx.shared_mut::<Shared>().dma.lines[x] = line;
+        }
         self.channels[x] = value;
         Ok(())
     }
@@ -224,12 +279,12 @@ impl Dmamux {
         Ok(())
     }
 
-    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let clear = |bits: u32, what: &'static str| {
             if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
         };
         if let Some(x) = self.channel(offset) {
-            return self.write_cxcr(x, value);
+            return self.write_cxcr(x, value, cx);
         }
         if let Some(x) = self.generator(offset) {
             return self.write_rgxcr(x, value);
@@ -284,7 +339,7 @@ impl Dmamux {
         // registers read 0, so it leaves their other bits 0.
         let old = self.register(offset)?;
         let value = old & !(mask << shift) | (value & mask) << shift;
-        self.write_register(offset, value)
+        self.write_register(offset, value, cx)
     }
 }
 
