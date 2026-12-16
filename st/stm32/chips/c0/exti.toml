@@ -1,19 +1,23 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From EXTI. Nothing is checked.
+# EXTI, the extended interrupt and event controller of the STM32C0 series.
+# RM0490 rev 6 section 14.
+
+# Section 14.5: "All the registers can be accessed with word (32-bit),
+# half-word (16-bit) and byte (8-bit) access."
+widths = [8, 16, 32]
 
 # RM0490 rev 6 table 56 also gives PVM, the VDDIO2 monitor, which only chips
 # with VDDIO2 have.
 interrupts = ["EXTI0_1", "EXTI2_3", "EXTI4_15"]
 
 [register]
-RTSR1 = { offset = 0x00, reset = 0x0000_0000 }
-FTSR1 = { offset = 0x04, reset = 0x0000_0000 }
-SWIER1 = { offset = 0x08, reset = 0x0000_0000 }
-RPR1 = { offset = 0x0C, reset = 0x0000_0000 }
-FPR1 = { offset = 0x10, reset = 0x0000_0000 }
-EXTICR1 = { offset = 0x60, reset = 0x0000_0000 }
-EXTICR2 = { offset = 0x64, reset = 0x0000_0000 }
-EXTICR3 = { offset = 0x68, reset = 0x0000_0000 }
-EXTICR4 = { offset = 0x6C, reset = 0x0000_0000 }
-IMR1 = { offset = 0x80, reset = 0xFFF8_0000 }
-EMR1 = { offset = 0x84, reset = 0x0000_0000 }
+RTSR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+FTSR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+SWIER1 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+RPR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+FPR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+EXTICR1 = { offset = 0x60, reset = 0x0000_0000, checked = true }
+EXTICR2 = { offset = 0x64, reset = 0x0000_0000, checked = true }
+EXTICR3 = { offset = 0x68, reset = 0x0000_0000, checked = true }
+EXTICR4 = { offset = 0x6C, reset = 0x0000_0000, checked = true }
+IMR1 = { offset = 0x80, reset = 0xFFF8_0000, checked = true }
+EMR1 = { offset = 0x84, reset = 0x0000_0000, checked = true }

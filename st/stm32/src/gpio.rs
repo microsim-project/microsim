@@ -39,7 +39,8 @@ use microsim_core::{Fault, Finding};
 
 use crate::gate::Gate;
 use crate::{
-    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Route,
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, PortInputs,
+    Route, Shared,
 };
 
 mod reg {
@@ -104,6 +105,8 @@ struct Setup {
 pub struct Regs {
     base: u32,
     names: Names,
+    /// The port's letter, such as `'A'`.
+    letter: char,
     gate: Gate,
     setup: Setup,
     ospeedr: u32,
@@ -187,9 +190,12 @@ fn parts(
     let reserved = (0..16)
         .filter(|pin| cx.reserved.contains(&format!("P{letter}{pin}")))
         .fold(0, |reserved, pin| reserved | 1 << pin);
+    let inputs = PortInputs { nets, analog: analog(moder), reserved: reserved as u16 };
+    cx.shared.inputs.insert(letter, inputs);
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
+        letter,
         gate: cx.gate(&description.name),
         setup,
         ospeedr,
@@ -197,6 +203,11 @@ fn parts(
         reserved,
     };
     (regs, pins)
+}
+
+/// The pins that `moder` puts in analog mode, one bit each.
+fn analog(moder: u32) -> u16 {
+    (0..16).filter(|&pin| Setup::field(moder, pin) == ANALOG).fold(0, |mask, pin| mask | 1 << pin)
 }
 
 /// The value of a register of the port's after reset, which the
@@ -443,6 +454,10 @@ impl Regs {
             return Err(Fault::Unmodelled {
                 what: "a GPIO pin that the option bytes make the NRST pin (FLASH_OPTR NRST_MODE)",
             });
+        }
+        if self.setup.moder != setup.moder {
+            let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
+            inputs.expect("the port is in the shared state").analog = analog(self.setup.moder);
         }
         Ok(())
     }

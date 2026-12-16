@@ -36,6 +36,7 @@ use microsim_core::sim::net::NetId;
 
 pub mod c0;
 pub mod clocks;
+pub mod exti;
 pub mod flash;
 pub mod gate;
 pub mod gpio;
@@ -53,19 +54,34 @@ use clocks::Clocks;
 use gate::{Gate, Gates};
 
 /// What an STM32's peripherals share, owned by the chip and reached
-/// through [`BusCx::shared`]: the clock tree, and the clock gates that RCC
-/// opens and closes.
+/// through [`BusCx::shared`]: the clock tree, the clock gates that RCC
+/// opens and closes, and the GPIO inputs that EXTI watches.
 #[derive(Clone, Debug)]
 pub struct Shared {
     pub clocks: Clocks,
     pub gates: Gates,
+    /// The inputs of each GPIO port, by its letter.
+    pub inputs: BTreeMap<char, PortInputs>,
 }
 
 impl Shared {
-    /// The clock tree as after reset, with HCLK at `hclk`, and no gates.
+    /// The clock tree as after reset, with HCLK at `hclk`, no gates and no
+    /// ports.
     pub fn new(hclk: u64) -> Shared {
-        Shared { clocks: Clocks::new(hclk), gates: Gates::default() }
+        Shared { clocks: Clocks::new(hclk), gates: Gates::default(), inputs: BTreeMap::new() }
     }
+}
+
+/// The pins of a GPIO port as the port's inputs see them.
+#[derive(Clone, Copy, Debug)]
+pub struct PortInputs {
+    pub nets: [NetId; 16],
+    /// The pins in analog mode, one bit each, whose input buffer is off:
+    /// they read as 0 (RM0490 rev 6 section 8.3.12).
+    pub analog: u16,
+    /// The pins that are not GPIO pins, as the option bytes make them
+    /// something else, one bit each.
+    pub reserved: u16,
 }
 
 /// A chip: what a model of it is built from.
@@ -499,6 +515,7 @@ pub struct ModelledRegister {
 pub fn model(family: Family, kind: &str) -> Option<Model> {
     use Direction::{In, Out};
     let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
+        (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),
         (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
         (Family::C0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
