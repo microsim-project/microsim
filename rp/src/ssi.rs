@@ -46,6 +46,13 @@
 // the DW_apb_ssi is idle or disabled", and nothing on the output enables.
 // TODO: check on hardware how long the slave select is low before the
 // first clock edge. The model has half a clock period.
+// TODO: check on hardware how long the slave select is high between two
+// transfers, and between two reads for the XIP address window. The
+// datasheet does not say. The model has a period of the serial clock at
+// the least, which a Raspberry Pi Pico needs for its flash: at a system
+// clock of 125 MHz and a BAUDR of 2, as its second stage sets, a period
+// is 16 ns, and the W25Q16JV wants /CS high for 10 ns after a read
+// (tSHSL1).
 // TODO: the SSI samples the pads whatever function their pins have.
 
 use std::collections::VecDeque;
@@ -546,9 +553,24 @@ struct Wires<'a> {
     /// The transmit data on SD0 to SD3.
     data: [Line; 4],
     transfer: Transfer,
+    /// The cycle at which the slave select went high.
+    deselected: u64,
 }
 
 impl Wires<'_> {
+    /// Drive the slave select low for the transfer, once it has been
+    /// high for a period of the transfer's clock.
+    async fn select(&mut self) {
+        self.cx.until(self.deselected + 2 * self.transfer.half).await;
+        self.select.set(Drive::Low, self.cx);
+    }
+
+    /// Drive the slave select high, at the end of a transfer.
+    fn deselect(&mut self) {
+        self.select.set(Drive::High, self.cx);
+        self.deselected = self.cx.now();
+    }
+
     /// One period of the serial clock, with `out` on the data lines.
     /// Returns the receive data of the lines in `sample`, the first of
     /// them in the highest bit.
@@ -701,8 +723,9 @@ impl Wires<'_> {
         let read = cx.regs(|xip| xip.ssi.block.xip()).expect("the access waits for a read");
         cx.regs(|xip| xip.ssi.block.busy = true);
         self.transfer = read.transfer;
-        self.select.set(Drive::Low, cx);
+        self.select().await;
         let data = self.xip(read, miss.word).await;
+        self.deselect();
         let answer = cx.access(|xip, bus| {
             xip.ssi.block.busy = false;
             if let Some(what) = xip.ssi.block.failed {
@@ -736,7 +759,7 @@ impl Wires<'_> {
 pub(crate) async fn shift(cx: Cx<Xip>, outputs: [DriverId; 6]) {
     let [clock, select, data @ ..] = outputs.map(Line::new);
     let idle = Transfer { half: 0, bits: 0, polarity: false, phase: false, delay: 0, read: None };
-    let mut wires = Wires { cx: &cx, clock, select, data, transfer: idle };
+    let mut wires = Wires { cx: &cx, clock, select, data, transfer: idle, deselected: 0 };
     loop {
         // Idle: sclk_out is "held in an inactive state", and "The slave
         // select line is held high" (sections 4.10.4 and 4.10.1).
@@ -752,11 +775,12 @@ pub(crate) async fn shift(cx: Cx<Xip>, outputs: [DriverId; 6]) {
                 (None, None) => cx.written().await,
             }
         };
-        wires.select.set(Drive::Low, &cx);
+        wires.select().await;
         match wires.transfer.read {
             Some(read) => wires.read(read).await,
             None => wires.exchange().await,
         }
+        wires.deselect();
         cx.regs(|xip| xip.ssi.block.busy = false);
     }
 }

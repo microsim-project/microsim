@@ -391,6 +391,29 @@ mod tests {
         assert_eq!(transfers(&chip), 4);
     }
 
+    /// Between two reads of the flash, the slave select is high for a period of the serial clock.
+    ///
+    /// The datasheet does not say how long the SSI deselects the flash between two reads for the
+    /// window. This is the model's choice, and a question for a test on hardware. W25Q16JV
+    /// datasheet revision H section 10.6: /CS has to be high for 10 ns after a read (tSHSL1). With
+    /// a BAUDR of 6 a period is six cycles of the system clock, and the core's next read comes
+    /// sooner.
+    #[test]
+    fn reads_that_follow_each_other_leave_the_flash_deselected_for_a_serial_clock_period() {
+        let addresses = [0x1000_0000, 0x1000_0124, 0x1000_7FFC, 0x1000_2468];
+        let mut chip = chip(READS, addresses);
+        assert_eq!(chip.run(10_000), Ok(Stop::Halted));
+        let history = chip.nets().history(chip.pin("QSPI_SS").unwrap());
+        // In cycles of the system clock of 6.5 MHz, rounded.
+        let highs: Vec<_> = history
+            .windows(2)
+            .filter(|pair| pair[0].1 == Level::High && pair[1].1 == Level::Low)
+            .map(|pair| ((pair[1].0 - pair[0].0).as_ps() * 13 + 1_000_000) / 2_000_000)
+            .collect();
+        // The first is the time from reset to the first read.
+        assert_eq!(highs[1..], [6; 3]);
+    }
+
     /// A read of a byte or a halfword from the window gives the bytes of the flash at its address.
     ///
     /// Section 4.10.3: the byte swap "allows mixed-size accesses by a little-endian busmaster".
