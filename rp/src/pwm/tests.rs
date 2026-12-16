@@ -2,7 +2,8 @@ use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::Fault;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::Level;
+use microsim_core::sim::Sim;
+use microsim_core::sim::net::{Drive, DriverId, Level};
 
 use crate::tests::{release, rom_with};
 
@@ -440,32 +441,230 @@ fn a_reset_drives_the_outputs_low() {
     assert_eq!(read(&mut chip, slice(0, TOP)), 0xFFFF);
 }
 
-/// The B pin as an input is a fault.
+/// A chip as [`chip`] gives, with a host on the board that drives GPIO3, B of slice 1, low to
+/// begin with.
+fn chip_with_host() -> (Standalone, DriverId) {
+    let mut sim = Sim::new();
+    let wire = sim.add_net("HOST");
+    let host = sim.add_driver(wire);
+    sim.drive(host, Drive::Low);
+    let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+    let config = crate::rp2040::Config::new(&rom).pin("GPIO3", wire);
+    let id = crate::rp2040::add_to(&mut sim, config).unwrap();
+    let mut chip = Standalone { sim, id };
+    for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {
+        release(&mut chip, name);
+    }
+    for pin in 0..4 {
+        function(&mut chip, pin, FUNCSEL_PWM);
+    }
+    (chip, host)
+}
+
+/// Have the host drive GPIO3 high from the edge `from` to the edge `to`.
+fn pulse(chip: &mut Standalone, host: DriverId, from: u64, to: u64) {
+    let (high, low) = (chip.time_of_cycle(from), chip.time_of_cycle(to));
+    chip.schedule_drive(host, Drive::High, high);
+    chip.schedule_drive(host, Drive::Low, low);
+}
+
+/// Set slice 1 up to count its B input in mode `divmode`, from 0 up to 0xffff, at a divisor of
+/// `int`.
+fn count_b(chip: &mut Standalone, divmode: u32, int: u32) {
+    write(chip, slice(1, DIV), int << 4);
+    write(chip, slice(1, CSR), divmode << 4 | CSR_EN);
+}
+
+/// In level-sensitive mode the divider counts the cycles in which the B pin is high, here once in
+/// 4.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 538: DIVMODE 1 to 3 have the B pin gate the
-/// divider or advance the counter.
+/// RP2040-datasheet build 4c5ccacb2c2f table 538: DIVMODE 1, "Fractional divider operation is
+/// gated by the PWM B pin". Section 4.5.2.5: "Count continuously when a high level is detected on
+/// the B pin", and the example `measure_duty_cycle` counts "once for every 100 cycles the PWM B
+/// input is high".
 #[test]
-fn the_b_pin_as_an_input_is_not_modelled() {
-    let mut chip = chip();
-    for divmode in 1..4 {
-        assert_eq!(
-            chip.write(slice(0, CSR), Size::Word, divmode << 4),
-            Err(unmodelled("the B pin as an input (DIVMODE)"))
-        );
+fn in_level_mode_the_divider_counts_cycles_with_b_high() {
+    let (mut chip, host) = chip_with_host();
+    count_b(&mut chip, 1, 4);
+    let at = chip.cycles();
+    pulse(&mut chip, host, at + 10, at + 50);
+    pulse(&mut chip, host, at + 100, at + 120);
+    run_to(&mut chip, at + 200);
+    assert_eq!(read(&mut chip, slice(1, CTR)), 15);
+}
+
+/// In the edge-sensitive modes the counter counts the rising or the falling edges of the B pin.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 538: DIVMODE 2, "Counter advances with each rising
+/// edge of the PWM B pin", and 3, "with each falling edge". Section 4.5.2.5: "the low period
+/// and high period of the measured signal must both be strictly greater than the system clock
+/// period".
+#[test]
+fn in_edge_modes_the_counter_counts_the_b_pins_edges() {
+    for divmode in [2, 3] {
+        let (mut chip, host) = chip_with_host();
+        count_b(&mut chip, divmode, 1);
+        let at = chip.cycles();
+        for pulse_at in (0..5).map(|index| at + 10 + 6 * index) {
+            pulse(&mut chip, host, pulse_at, pulse_at + 3);
+        }
+        run_to(&mut chip, at + 25);
+        let counted = read(&mut chip, slice(1, CTR));
+        run_to(&mut chip, at + 100);
+        assert_eq!(read(&mut chip, slice(1, CTR)), 5, "DIVMODE {divmode}");
+        assert_eq!(counted, if divmode == 2 { 3 } else { 2 }, "DIVMODE {divmode}");
     }
 }
 
-/// Phase advance and retard are faults.
+/// The divider divides the edges too.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "The clock divider is still operational
+/// in level-sensitive and edge-sensitive mode [...] once per 256 edges in edge-sensitive mode".
+#[test]
+fn the_divider_divides_the_edges() {
+    let (mut chip, host) = chip_with_host();
+    count_b(&mut chip, 2, 3);
+    let at = chip.cycles();
+    for pulse_at in (0..10).map(|index| at + 10 + 6 * index) {
+        pulse(&mut chip, host, pulse_at, pulse_at + 3);
+    }
+    run_to(&mut chip, at + 100);
+    assert_eq!(read(&mut chip, slice(1, CTR)), 3);
+}
+
+/// With the B pin an input, the slice does not drive it, and output A goes on.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "In free-running mode, the A and B pins
+/// are both outputs. In any other mode, the B pin becomes an input, and controls the operation
+/// of the counter. CC_B is ignored when not in free-running mode."
+#[test]
+fn the_b_pin_is_an_input_outside_free_running_mode() {
+    let (mut chip, host) = chip_with_host();
+    write(&mut chip, slice(1, CSR), 1 << 4);
+    write(&mut chip, slice(1, TOP), 3);
+    write(&mut chip, slice(1, CC), 4 << 16 | 4);
+    let at = chip.cycles();
+    write(&mut chip, slice(1, CSR), 1 << 4 | CSR_EN);
+    pulse(&mut chip, host, at + 5, at + 8);
+    run_to(&mut chip, at + 12);
+    assert_eq!(wave(&chip, 3, at + 2, 8), "LLLHHHLL");
+    assert_eq!(wave(&chip, 2, at + 2, 8), "HHHHHHHH");
+}
+
+/// The B input is the OR of the pins that have it.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2: "If a PWM B pin is used as an input, and
+/// is selected on multiple GPIO pins, then the PWM slice will see the logical OR of those two
+/// GPIO inputs". Table 536: GPIO19 is B of slice 1 too.
+#[test]
+fn the_b_input_is_the_or_of_its_pins() {
+    let (mut chip, host) = chip_with_host();
+    function(&mut chip, 19, FUNCSEL_PWM);
+    count_b(&mut chip, 1, 1);
+    let at = chip.cycles();
+    pulse(&mut chip, host, at + 10, at + 20);
+    run_to(&mut chip, at + 50);
+    assert_eq!(read(&mut chip, slice(1, CTR)), 10);
+}
+
+/// A slice that counts a B input that no pin drives is a fault.
+// The datasheet does not say what the slice sees without a pin.
+#[test]
+fn a_b_input_without_a_pin_is_not_modelled() {
+    let mut chip = chip();
+    write(&mut chip, slice(2, CSR), 1 << 4 | CSR_EN);
+    let stopped = chip.run_to(chip.time_of_cycle(chip.cycles() + 2));
+    let what = "a B input that no pin with its input enabled drives";
+    assert_eq!(stopped, Err(unmodelled(what)));
+}
+
+/// Phase advance counts once more, and phase retard once less, and either bit reads as 1 until
+/// then.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "The CSR_PH_ADV and CSR_PH_RET fields
-/// will advance or retard a slice's output phase by one count".
+/// will advance or retard a slice's output phase by one count, whilst it is running", and "Once
+/// an enable pulse has been inserted or deleted, the PH_ADV or PH_RET register bit will return
+/// to 0". Figure 114 has DIV_INT 2.
 #[test]
-fn phase_advance_and_retard_are_not_modelled() {
+fn phase_advance_and_retard_move_the_counter_by_one() {
+    for (bit, change) in [(PH_ADV, 1), (PH_RET, -1)] {
+        let mut chip = chip();
+        for index in 0..2 {
+            write(&mut chip, slice(index, DIV), 2 << 4);
+        }
+        write(&mut chip, PWM + EN, 0b11);
+        let at = chip.cycles();
+        run_to(&mut chip, at + 11);
+        write(&mut chip, slice(0, CSR), bit | CSR_EN);
+        assert_eq!(read(&mut chip, slice(0, CSR)), bit | CSR_EN);
+        run_to(&mut chip, at + 14);
+        assert_eq!(read(&mut chip, slice(0, CSR)), CSR_EN);
+        run_to(&mut chip, at + 41);
+        let counters = [0, 1].map(|index| i64::from(read(&mut chip, slice(index, CTR))));
+        assert_eq!(counters[0] - counters[1], change, "{bit:#x}");
+    }
+}
+
+/// Phase retard waits while the divider gives no count, as with the B pin low.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "the counter will not start to count
+/// backward if PH_RET is asserted when the clock enable is permanently low", and "PH_RET will
+/// always delete the next available pulse".
+#[test]
+fn phase_retard_waits_for_a_count() {
+    let (mut chip, host) = chip_with_host();
+    count_b(&mut chip, 1, 1);
+    let at = chip.cycles();
+    write(&mut chip, slice(1, CSR), 1 << 4 | PH_RET | CSR_EN);
+    run_to(&mut chip, at + 20);
+    assert_eq!(read(&mut chip, slice(1, CSR)) & PH_RET, PH_RET);
+    pulse(&mut chip, host, at + 30, at + 40);
+    run_to(&mut chip, at + 50);
+    assert_eq!(read(&mut chip, slice(1, CSR)) & PH_RET, 0);
+    assert_eq!(read(&mut chip, slice(1, CTR)), 9);
+}
+
+/// Phase retard that drops the count of a wrap drops the wrap.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f figure 114: "Phase retard forces the clock enable low when
+/// it would be high, holding the counter back by one count."
+#[test]
+fn phase_retard_can_hold_back_a_wrap() {
     let mut chip = chip();
+    write(&mut chip, slice(0, DIV), 4 << 4);
+    let at = start(&mut chip, 0, 2, 0, 0, 0);
+    run_to(&mut chip, at + 9);
+    write(&mut chip, slice(0, CSR), PH_RET | CSR_EN);
+    run_to(&mut chip, at + 13);
+    assert_eq!(read(&mut chip, PWM + INTR), 0);
+    assert_eq!(read(&mut chip, slice(0, CTR)), 2);
+    run_to(&mut chip, at + 17);
+    assert_eq!(read(&mut chip, PWM + INTR), 1);
+}
+
+/// Phase advance at a divisor of 1 while free-running is a fault.
+// Section 4.5.2.8: "The counter can not count faster than once per cycle, so PH_ADV requires
+// DIV_INT > 1 or DIV_FRAC > 0". It does not say what happens otherwise.
+#[test]
+fn phase_advance_at_a_divisor_of_1_is_not_modelled() {
+    let mut chip = chip();
+    start(&mut chip, 0, 3, 0, 0, 0);
+    assert_eq!(
+        chip.write(slice(0, CSR), Size::Word, PH_ADV | CSR_EN),
+        Err(unmodelled("phase advance at a divisor of 1 while free-running"))
+    );
+}
+
+/// Phase advance or retard of a slice that is not running is a fault.
+// Table 538 has PH_ADV and PH_RET "while it is running", and PH_RET: "Counter must be running".
+#[test]
+fn phase_adjustment_of_a_stopped_slice_is_not_modelled() {
+    let mut chip = chip();
+    write(&mut chip, slice(0, DIV), 2 << 4);
     for bit in [PH_ADV, PH_RET] {
         assert_eq!(
-            chip.write(slice(0, CSR), Size::Word, bit | CSR_EN),
-            Err(unmodelled("phase advance or retard (PH_ADV, PH_RET)"))
+            chip.write(slice(0, CSR), Size::Word, bit),
+            Err(unmodelled("phase advance or retard of a slice that is not running"))
         );
     }
 }

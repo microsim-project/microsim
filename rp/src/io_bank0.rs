@@ -11,7 +11,9 @@
 //! GPIOs, the peripheral sees the logical OR of these GPIO inputs"
 //! (section 2.19.2). With no pin, nothing drives the receive data. A pin
 //! with a PIO block as its function follows the block's output for it, and
-//! one with PWM as its function the slice's output.
+//! one with PWM as its function the slice's output. A slice's B input is
+//! the logical OR of the pins with its B as their function, whose pads
+//! have their input enabled. With none, nothing drives it.
 //!
 //! The pins' interrupts for processor 0 are modelled (section 2.19.3):
 //! a pin's levels as they are, and its edges, which INTR holds until they
@@ -37,6 +39,19 @@ use microsim_core::sim::{Time, first};
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pad::{GPIOS, IO_BITS, IO_RESET, Pad};
+use crate::pwm;
+
+/// What reads the PWM's B inputs, for the findings of the pins.
+const B_INPUTS: [&str; 8] = [
+    "PWM0's B input",
+    "PWM1's B input",
+    "PWM2's B input",
+    "PWM3's B input",
+    "PWM4's B input",
+    "PWM5's B input",
+    "PWM6's B input",
+    "PWM7's B input",
+];
 
 /// GPIO0's control register. The others follow, eight bytes apart (table
 /// 284).
@@ -240,21 +255,30 @@ impl IoBank0 {
         self.inte[pin / 8] >> (4 * (pin % 8)) & 0xF != 0
     }
 
-    /// Have the pins and the UARTs' receive data, which `rx` drive, as the
-    /// function selects say, and the interrupts as the pins are. Returns
-    /// the nets to follow: the pins that are receive data or have an
-    /// interrupt enabled, and the PIO blocks' and the PWM's outputs that
-    /// pins have.
-    fn route(&mut self, rx: [DriverId; 2], cx: &mut BusCx) -> Vec<NetId> {
+    /// Have the pins, the UARTs' receive data, which `rx` drive, and the
+    /// PWM's B inputs, which `b` drive, as the function selects say, and
+    /// the interrupts as the pins are. Returns the nets to follow: the pins
+    /// that are receive data or B inputs or have an interrupt enabled, and
+    /// the PIO blocks' and the PWM's outputs that pins have.
+    fn route(&mut self, rx: [DriverId; 2], b: [DriverId; 8], cx: &mut BusCx) -> Vec<NetId> {
         self.sync(cx);
         self.update(cx.cycle);
-        let (mut levels, mut inputs) = ([None; 2], Vec::new());
+        let (mut levels, mut b_levels, mut inputs) = ([None; 2], [None; 8], Vec::new());
         for (pin, pad) in cx.shared::<Shared>().bank0.into_iter().enumerate() {
             pad.settle(cx);
             if let Some(pio) = pad.follows_pio() {
                 inputs.extend([pio.out, pio.oe]);
             }
             inputs.extend(pad.follows_pwm());
+            // A pad with its input disabled gives the B input nothing, which
+            // the PWM refuses if it counts the input.
+            if let (Some(_), Some(slice)) = (pad.follows_pwm(), pwm::b_input_of_gpio(pin))
+                && pad.input_enabled()
+            {
+                inputs.push(pad.net);
+                let level = pad.input(B_INPUTS[slice], cx).unwrap_or(false);
+                b_levels[slice] = Some(b_levels[slice].unwrap_or(false) | level);
+            }
             if self.enabled(pin) {
                 inputs.push(pad.net);
                 // A pin that floats with something connected to it is a
@@ -272,7 +296,8 @@ impl IoBank0 {
             });
             levels[uart] = Some(levels[uart].unwrap_or(false) | level);
         }
-        for (driver, level) in rx.into_iter().zip(levels) {
+        let drivers = rx.into_iter().zip(levels).chain(b.into_iter().zip(b_levels));
+        for (driver, level) in drivers {
             let drive = match level {
                 Some(true) => Drive::High,
                 Some(false) => Drive::Low,
@@ -289,11 +314,17 @@ impl IoBank0 {
 /// Pass the signals between the pins, the UARTs, the PIO blocks and the
 /// PWM, and raise the pins' interrupts. Again whenever a register is
 /// written, a UART's output, one of the nets `tx`, changes, a PIO block's
-/// or the PWM's output that a pin has does, or a pin that is receive data
-/// or has an interrupt enabled does. `rx` drive the UARTs' receive data.
-pub(crate) async fn follow(cx: Cx<Bus<IoBank0>>, tx: [NetId; 2], rx: [DriverId; 2]) {
+/// or the PWM's output that a pin has does, or a pin that is receive data,
+/// a B input or has an interrupt enabled does. `rx` drive the UARTs'
+/// receive data, and `b` the PWM's B inputs.
+pub(crate) async fn follow(
+    cx: Cx<Bus<IoBank0>>,
+    tx: [NetId; 2],
+    rx: [DriverId; 2],
+    b: [DriverId; 8],
+) {
     loop {
-        let inputs = cx.access(|bank, bus| bank.block.route(rx, bus));
+        let inputs = cx.access(|bank, bus| bank.block.route(rx, b, bus));
         let mut waits: Vec<_> = inputs.into_iter().chain(tx).map(|net| cx.changed(net)).collect();
         waits.push(cx.written());
         first(waits).await;

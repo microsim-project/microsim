@@ -268,16 +268,17 @@ fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the function selects of the user bank, which pass the signals
-/// between its pins and the UARTs, and the pins' interrupts.
+/// between its pins and the UARTs and the PWM, and the pins' interrupts.
 fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let tx = cx.uart_tx;
     let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net));
+    let b = cx.pwm.inputs.map(|net| cx.sim.add_driver(net));
     let [interrupt] = rules.interrupts[..] else {
         panic!("the description of IO_BANK0 has one interrupt")
     };
     let block = IoBank0::new(interrupt);
     let bank = Bus { block, names: rules.names, reset: rules.reset };
-    let bank = Async::new(bank, move |cx| io_bank0::follow(cx, tx, rx));
+    let bank = Async::new(bank, move |cx| io_bank0::follow(cx, tx, rx, b));
     cx.builder.peripheral(name, range.0, range.1, bank);
 }
 

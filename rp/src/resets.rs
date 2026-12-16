@@ -129,7 +129,7 @@ impl Block for Resets {
                     outputs.drive(0, 0, cx);
                 }
                 if let Some(pwm) = pwm {
-                    pwm.drive(0, cx);
+                    pwm.drive(0, 0, cx);
                 }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);

@@ -6,29 +6,42 @@
 //! the eight slices, is a net inside the chip, which a pin with PWM as its
 //! function follows (table 536).
 //!
+//! In the modes where the B pin is an input, the slice does not drive B,
+//! and a net inside the chip carries the input, which IO_BANK0 drives from
+//! the pins that have B (see [`crate::io_bank0`]).
+//!
 //! # What is modelled
 //!
-//! Free-running slices: the counter, the wrap value and the compare
-//! values, with their double buffering, trailing-edge and phase-correct
-//! modulation, the inversion of either output, the fractional clock
-//! divider, CTR, the global EN and the wrap interrupt through INTR, INTE,
-//! INTF and INTS.
+//! The counter, the wrap value and the compare values, with their double
+//! buffering, trailing-edge and phase-correct modulation, the inversion of
+//! either output, the fractional clock divider, the B pin's level and
+//! edges as what the divider counts, phase advance and retard, CTR, the
+//! global EN and the wrap interrupt through INTR, INTE, INTF and INTS.
 //!
-//! A fault: the B pin as an input (DIVMODE other than 0), phase advance and
-//! retard (PH_ADV and PH_RET), a divisor with an INT of 0 and a FRAC, a
-//! change of PH_CORRECT while the slice runs, and a counter above the wrap
-//! value while it runs. The DREQs of the wraps have no model, and the DMA
-//! refuses them.
+//! A fault: a divisor with an INT of 0 and a FRAC, a change of PH_CORRECT
+//! while the slice runs, a counter above the wrap value while it runs,
+//! phase advance at a divisor of 1 while free-running, phase advance or
+//! retard of a slice that is not running, and a B input that no pin with
+//! its input enabled drives while the slice counts it. The DREQs of the
+//! wraps have no model, and the DMA refuses them.
 //!
 //! # Timing model
 //!
-//! The counter counts on edges of the system clock. Between two accesses
-//! nothing changes its course, so the model works out where it is from
-//! the number of edges since, and does not count them one by one.
+//! The counter counts on edges of the system clock. Between two accesses,
+//! or two changes of a B input that a slice counts, nothing changes its
+//! course, so the model works out where it is from the number of edges
+//! since, and does not count them one by one.
 //!
 //! The divider is "a first-order delta-sigma type" (section 4.5.2.4). It
-//! adds 16 to a sum at each edge, and the counter counts at each edge at
-//! which the sum reaches the divisor, in 16ths, which the sum then loses.
+//! adds 16 to a sum at each edge at which its event is selected, and the
+//! counter counts at each edge at which the sum reaches the divisor, in
+//! 16ths, which the sum then loses. The event (figure 113) is every edge,
+//! an edge before which the B input was high, or one before which it rose
+//! or fell, from the levels the input had at the two edges before.
+//!
+//! Phase advance counts once more at the next edge at which the counter
+//! would not count, and phase retard drops the next count (figure 114).
+//! Either bit reads as 1 until then.
 //! A write of 1 to EN, or a write of DIV, starts the sum at 0, so that a
 //! divisor of 1 counts at the first edge after the write.
 //!
@@ -45,7 +58,8 @@
 // write of CTR in phase-correct mode (the model: as it was), and whether
 // CC and TOP written while the slice is disabled take effect at once (the
 // model: they do, as the example of section 4.5.2.1 writes them and then
-// enables the slice).
+// enables the slice), and how many cycles the B input takes from the pin
+// to the divider (the model: a level counts at the next edge).
 
 #[cfg(test)]
 mod tests;
@@ -54,7 +68,7 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::Sim;
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
@@ -82,7 +96,12 @@ const INTS: u32 = 0x0B0;
 const CSR_EN: u32 = 1 << 0;
 const PH_CORRECT: u32 = 1 << 1;
 const A_INV: u32 = 1 << 2;
-const DIVMODE: u32 = 3 << 4;
+/// DIVMODE, in bits 5 and 4: free-running, gated by the B pin's level, or
+/// counting its rising or falling edges.
+const DIVMODE: u32 = 4;
+const FREE: u32 = 0;
+const LEVEL: u32 = 1;
+const RISE: u32 = 2;
 const PH_RET: u32 = 1 << 6;
 const PH_ADV: u32 = 1 << 7;
 /// The bits of CSR that hold a value: all but PH_ADV and PH_RET, which
@@ -131,15 +150,17 @@ pub(crate) const REGISTERS: &[Modelled] = &{
     registers
 };
 
-/// The outputs of the slices, nets inside the chip that the pads follow.
+/// The signals of the slices to and from the pads, nets inside the chip.
 #[derive(Clone, Copy)]
 pub(crate) struct Outputs {
     /// A and B of each slice in turn, with the PWM's drivers on them.
     nets: [(NetId, DriverId); CHANNELS],
+    /// The B input of each slice, which IO_BANK0 drives.
+    pub inputs: [NetId; SLICES],
 }
 
 impl Outputs {
-    /// The outputs, low as after reset.
+    /// The outputs, low as after reset, and the inputs.
     pub(crate) fn new(sim: &mut Sim) -> Outputs {
         let nets = std::array::from_fn(|channel| {
             let name = format!("PWM{}_{}", channel / 2, ["A", "B"][channel % 2]);
@@ -148,7 +169,8 @@ impl Outputs {
             sim.drive(driver, Drive::Low);
             (net, driver)
         });
-        Outputs { nets }
+        let inputs = std::array::from_fn(|slice| sim.add_net(format!("PWM{slice}_B_IN")));
+        Outputs { nets, inputs }
     }
 
     /// The net of the output that GPIO `pin` has with PWM as its function.
@@ -159,15 +181,33 @@ impl Outputs {
         self.nets[pin % CHANNELS].0
     }
 
-    /// Drive the outputs to `levels`, a bit each, high for 1.
-    pub(crate) fn drive(&self, levels: u16, cx: &mut BusCx) {
+    /// Drive the outputs to `levels`, a bit each, high for 1, and not
+    /// those in `released`.
+    pub(crate) fn drive(&self, levels: u16, released: u16, cx: &mut BusCx) {
         for (channel, &(_, driver)) in self.nets.iter().enumerate() {
-            let drive = if levels >> channel & 1 != 0 { Drive::High } else { Drive::Low };
+            let drive = match (released >> channel & 1, levels >> channel & 1) {
+                (1, _) => Drive::HighZ,
+                (_, 1) => Drive::High,
+                _ => Drive::Low,
+            };
             if cx.nets.drive_of(driver) != drive {
                 cx.drive(driver, drive);
             }
         }
     }
+}
+
+/// The slice whose B input GPIO `pin` is, with PWM as its function (table
+/// 536): the odd pins.
+pub(crate) fn b_input_of_gpio(pin: usize) -> Option<usize> {
+    (pin % 2 == 1).then_some(pin % CHANNELS / 2)
+}
+
+/// A phase adjustment that is due.
+#[derive(Clone, Copy, PartialEq)]
+enum Adjust {
+    Advance,
+    Retard,
 }
 
 /// A slice.
@@ -191,6 +231,12 @@ struct Slice {
     /// in 16ths of a count.
     from: u64,
     sum: u64,
+    /// The B input at the edge `from`, and at the one before. It stays as
+    /// it was at `from` until the next change, which the model sees.
+    input: bool,
+    before: bool,
+    /// PH_ADV and PH_RET, until they take effect.
+    adjust: u32,
     /// The edge of the wrap that set the slice's bit in INTR.
     wrapped_at: u64,
 }
@@ -207,6 +253,9 @@ impl Slice {
         down: false,
         from: 0,
         sum: 0,
+        input: false,
+        before: false,
+        adjust: 0,
         wrapped_at: 0,
     };
 
@@ -218,6 +267,16 @@ impl Slice {
         self.csr & PH_CORRECT != 0
     }
 
+    fn divmode(&self) -> u32 {
+        self.csr >> DIVMODE & 3
+    }
+
+    /// Whether the B pin is an input: "In any other mode [than
+    /// free-running], the B pin becomes an input" (section 4.5.2.5).
+    fn b_is_input(&self) -> bool {
+        self.divmode() != FREE
+    }
+
     /// The divisor in 16ths: INT and FRAC, where an INT of 0 is 256
     /// (section 4.5.2.5: "At maximum division (writing 0 to DIV_INT)").
     fn divisor(&self) -> u64 {
@@ -226,6 +285,15 @@ impl Slice {
             int => u64::from(int),
         };
         16 * int + u64::from(self.div & 0xF)
+    }
+
+    /// Whether the divider's event comes at every edge from `from` on.
+    fn every_edge(&self) -> bool {
+        match self.divmode() {
+            FREE => true,
+            LEVEL => self.input,
+            _ => false,
+        }
     }
 
     /// The counts in a period of the latched TOP.
@@ -257,15 +325,40 @@ impl Slice {
         (self.ctr < cc) ^ (self.csr & A_INV << channel != 0)
     }
 
+    /// The divider's events from `from` up to the edge `cycle`.
+    ///
+    /// After `from`, the edge-sensitive modes have an event at most at the
+    /// first edge, as the input stays as it is.
+    fn events(&self, cycle: u64) -> u64 {
+        let edges = cycle - self.from;
+        let rose = self.input && !self.before;
+        let fell = !self.input && self.before;
+        match self.divmode() {
+            FREE => edges,
+            LEVEL if self.input => edges,
+            LEVEL => 0,
+            RISE => u64::from(edges > 0 && rose),
+            _ => u64::from(edges > 0 && fell),
+        }
+    }
+
+    /// The edge of the `event`th event of the divider from `from`, if the
+    /// input staying as it is gives one.
+    fn edge_of_event(&self, event: u64) -> Option<u64> {
+        let edge = self.from + event;
+        (self.events(edge) >= event).then_some(edge)
+    }
+
     /// The counts that the divider gives from `from` up to the edge
     /// `cycle`.
     fn counts(&self, cycle: u64) -> u64 {
-        (self.sum + 16 * (cycle - self.from)) / self.divisor()
+        (self.sum + 16 * self.events(cycle)) / self.divisor()
     }
 
-    /// The edge of the `count`th count from `from`.
-    fn edge_of(&self, count: u64) -> u64 {
-        self.from + (count * self.divisor() - self.sum).div_ceil(16)
+    /// The edge of the `count`th count from `from`, if the input staying
+    /// as it is gives it.
+    fn edge_of(&self, count: u64) -> Option<u64> {
+        self.edge_of_event((count * self.divisor() - self.sum).div_ceil(16))
     }
 
     /// Take the copies of CC and TOP.
@@ -273,37 +366,108 @@ impl Slice {
         (self.latched_cc, self.latched_top) = (self.cc, self.top);
     }
 
-    /// Count up to the edge `cycle`. Returns whether the counter wrapped,
-    /// and the edge of the first wrap.
+    /// The counts to the next wrap.
+    fn until_wrap(&self) -> u64 {
+        self.period() - self.position()
+    }
+
+    /// Move `counts` counts on. Returns whether the counter wrapped.
+    fn step(&mut self, counts: u64) -> bool {
+        let to_wrap = self.until_wrap();
+        if counts < to_wrap {
+            self.set_position(self.position() + counts);
+            return false;
+        }
+        self.latch();
+        self.set_position((counts - to_wrap) % self.period());
+        true
+    }
+
+    /// Move `from` on to the edge `cycle`, with the sum less `counts`
+    /// counts.
+    fn rebase(&mut self, cycle: u64, counts: u64) {
+        self.sum = self.sum + 16 * self.events(cycle) - counts * self.divisor();
+        if cycle > self.from {
+            self.before = self.input;
+        }
+        self.from = cycle;
+    }
+
+    /// Count up to the edge `cycle`. Returns the edge of the first wrap,
+    /// if the counter wrapped.
     fn advance(&mut self, cycle: u64) -> Option<u64> {
         if !self.enabled() {
+            if cycle > self.from {
+                self.before = self.input;
+            }
             self.from = cycle;
             return None;
         }
-        let counts = self.counts(cycle);
-        let mut wrapped = None;
-        let (position, period) = (self.position(), self.period());
-        if position + counts < period {
-            self.set_position(position + counts);
-        } else {
-            let first = period - position;
-            wrapped = Some(self.edge_of(first));
-            self.latch();
-            self.set_position((counts - first) % self.period());
-        }
-        self.sum = self.sum + 16 * (cycle - self.from) - counts * self.divisor();
-        self.from = cycle;
-        wrapped
+        let (counts, to_wrap) = (self.counts(cycle), self.until_wrap());
+        let first = (counts >= to_wrap)
+            .then(|| self.edge_of(to_wrap).expect("a count up to the cycle has an edge"));
+        self.step(counts);
+        self.rebase(cycle, counts);
+        first
     }
 
-    /// Start the divider at the edge `cycle`.
-    fn restart(&mut self, cycle: u64) {
-        (self.from, self.sum) = (cycle, 0);
+    /// Start the divider at the edge `cycle`, with the B input `input`.
+    fn restart(&mut self, cycle: u64, input: bool) {
+        (self.from, self.sum, self.input, self.before) = (cycle, 0, input, input);
+    }
+
+    /// The edge at which the counter would not count, from `from` on, if
+    /// the input stays as it is.
+    fn gap(&self) -> Option<u64> {
+        if self.every_edge() && self.divisor() == 16 {
+            return None;
+        }
+        // A divisor above 1 leaves an edge without a count within as many
+        // edges as it has 16ths.
+        let last = self.from + self.divisor() + 1;
+        ((self.from + 1)..=last).find(|&edge| self.counts(edge) == self.counts(edge - 1))
+    }
+
+    /// The phase adjustment that is due next, and its edge, if the input
+    /// staying as it is gives one.
+    fn adjustment(&self) -> Option<(u64, Adjust)> {
+        if !self.enabled() {
+            return None;
+        }
+        let advance = (self.adjust & PH_ADV != 0).then(|| self.gap()).flatten();
+        let retard = (self.adjust & PH_RET != 0).then(|| self.edge_of(1)).flatten();
+        let adjustments = [(advance, Adjust::Advance), (retard, Adjust::Retard)];
+        adjustments
+            .into_iter()
+            .filter_map(|(edge, adjust)| Some((edge?, adjust)))
+            .min_by_key(|a| a.0)
+    }
+
+    /// Make the adjustment `adjust` at the edge `edge`, after counting up
+    /// to it. Returns the edges of the wraps.
+    fn adjust(&mut self, edge: u64, adjust: Adjust) -> [Option<u64>; 2] {
+        match adjust {
+            // "Phase advance forces the clock enable high on cycles where it
+            // is low, causing the counter to jump forward by one count."
+            Adjust::Advance => {
+                let before = self.advance(edge);
+                self.adjust &= !PH_ADV;
+                [before, self.step(1).then_some(edge)]
+            }
+            // "Phase retard forces the clock enable low when it would be
+            // high, holding the counter back by one count."
+            Adjust::Retard => {
+                let before = self.advance(edge - 1);
+                self.rebase(edge, 1);
+                self.adjust &= !PH_RET;
+                [before, None]
+            }
+        }
     }
 
     /// The edge of the next count at which an output changes, or at which
     /// the counter wraps and `wrap` says the wrap is needed or the copies
-    /// of CC and TOP change.
+    /// of CC and TOP change, if the input staying as it is gives one.
     fn next(&self, wrap: bool) -> Option<u64> {
         if !self.enabled() {
             return None;
@@ -314,7 +478,8 @@ impl Slice {
         if wrap || (self.cc, self.top) != (self.latched_cc, self.latched_top) {
             positions.push(0);
         }
-        for channel in 0..2 {
+        let channels = if self.b_is_input() { 1 } else { 2 };
+        for channel in 0..channels {
             let cc = u64::from(self.latched_cc >> (16 * channel) & 0xFFFF);
             if (1..=top).contains(&cc) {
                 positions.push(cc);
@@ -325,7 +490,9 @@ impl Slice {
         let counts = positions
             .into_iter()
             .map(|at| if at > position { at - position } else { at + period - position });
-        counts.min().map(|count| self.edge_of(count))
+        let count = counts.min().and_then(|count| self.edge_of(count));
+        let adjustment = self.adjustment().map(|(edge, _)| edge);
+        count.into_iter().chain(adjustment).min()
     }
 }
 
@@ -338,8 +505,9 @@ pub(crate) struct Pwm {
     intr: u32,
     inte: u32,
     intf: u32,
-    /// The levels the outputs are driven to, a bit each.
-    driven: u16,
+    /// The levels the outputs are driven to, a bit each, and those not
+    /// driven.
+    driven: (u16, u16),
     /// How often RESETS had put the PWM into reset when the registers were
     /// last looked at.
     resets: u32,
@@ -354,73 +522,114 @@ impl Pwm {
             intr: 0,
             inte: 0,
             intf: 0,
-            driven: 0,
+            driven: (0, 0),
             resets: 0,
         }
     }
 
-    /// The levels of the outputs, a bit each.
-    fn levels(&self) -> u16 {
-        let mut levels = 0;
+    /// The levels of the outputs, a bit each, and the outputs that are not
+    /// driven: B of the slices whose B pin is an input.
+    fn levels(&self) -> (u16, u16) {
+        let (mut levels, mut released) = (0, 0);
         for (index, slice) in self.slices.iter().enumerate() {
             for channel in 0..2 {
                 levels |= u16::from(slice.level(channel)) << (2 * index + channel);
             }
+            released |= u16::from(slice.b_is_input()) << (2 * index + 1);
         }
-        levels
+        (levels & !released, released)
     }
 
-    /// Count up to the edge `cx.cycle`, and have the outputs driven as the
-    /// counters say. A slice that wraps sets its bit in INTR.
+    /// The B input of slice `index`, as IO_BANK0 drives it from the pins.
+    fn input(&self, index: usize, cx: &BusCx) -> Option<bool> {
+        match cx.nets.level(self.outputs.inputs[index]) {
+            Level::High => Some(true),
+            Level::Low => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Have slice `index`'s bit in INTR set by a wrap at `edge`, unless it
+    /// is set already.
     ///
     /// Section 4.5.2.7: "A slice generates an interrupt request each time
     /// its counter wraps (or, if CSR_PH_CORRECT is enabled, each time the
     /// counter returns to 0). This sets the flag corresponding to this
     /// slice in the raw interrupt status register, INTR".
-    fn catch_up(&mut self, cx: &mut BusCx) {
+    fn wrapped(&mut self, index: usize, edge: Option<u64>) {
+        if let Some(edge) = edge
+            && self.intr & 1 << index == 0
+        {
+            self.intr |= 1 << index;
+            self.slices[index].wrapped_at = edge;
+        }
+    }
+
+    /// Count up to the edge `cx.cycle`, and have the outputs driven as the
+    /// counters say. A slice that wraps sets its bit in INTR. Fails if a
+    /// slice counts a B input that nothing drives.
+    fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let resets = cx.shared::<Shared>().pwm_resets;
         if resets != self.resets {
             self.reset();
             self.resets = resets;
         }
-        for (index, slice) in self.slices.iter_mut().enumerate() {
-            if let Some(edge) = slice.advance(cx.cycle)
-                && self.intr & 1 << index == 0
+        for index in 0..SLICES {
+            while let Some((edge, adjust)) = self.slices[index].adjustment()
+                && edge <= cx.cycle
             {
-                self.intr |= 1 << index;
-                slice.wrapped_at = edge;
+                for wrap in self.slices[index].adjust(edge, adjust) {
+                    self.wrapped(index, wrap);
+                }
+            }
+            let wrap = self.slices[index].advance(cx.cycle);
+            self.wrapped(index, wrap);
+            let input = self.input(index, cx);
+            let slice = &mut self.slices[index];
+            match input {
+                Some(level) => slice.input = level,
+                None if slice.enabled() && slice.b_is_input() => {
+                    let what = "a B input that no pin with its input enabled drives";
+                    return Err(Refused::Unmodelled(what));
+                }
+                None => slice.input = false,
             }
         }
         self.publish(cx);
+        Ok(())
     }
 
     /// Have the outputs driven as the counters say.
     fn publish(&mut self, cx: &mut BusCx) {
         let levels = self.levels();
         if levels != self.driven {
-            self.outputs.drive(levels, cx);
+            self.outputs.drive(levels.0, levels.1, cx);
             self.driven = levels;
         }
     }
 
-    /// The edge at which [`run`] has next to look at the slices.
+    /// The edge at which [`run`] has next to look at the slices, if the B
+    /// inputs stay as they are, and the inputs that slices count.
     ///
     /// A wrap is needed where it raises the interrupt: the slice's bit in
     /// INTR is clear and in INTE set.
-    fn next(&self) -> Option<u64> {
+    fn next(&self) -> (Option<u64>, Vec<NetId>) {
         let slices = self.slices.iter().enumerate();
         let wrap = |index: usize| (self.inte & !self.intr) & 1 << index != 0;
-        slices.filter_map(|(index, slice)| slice.next(wrap(index))).min()
+        let next = slices.clone().filter_map(|(index, slice)| slice.next(wrap(index))).min();
+        let counted = slices.filter(|(_, slice)| slice.enabled() && slice.b_is_input());
+        (next, counted.map(|(index, _)| self.outputs.inputs[index]).collect())
     }
 
     /// Enable or disable slice `index` at the edge `cycle`.
-    fn set_enabled(&mut self, index: usize, enabled: bool, cycle: u64) -> Result<(), Refused> {
+    fn set_enabled(&mut self, index: usize, enabled: bool, cx: &BusCx) -> Result<(), Refused> {
+        let input = self.input(index, cx).unwrap_or(false);
         let slice = &mut self.slices[index];
         if enabled && !slice.enabled() {
             if slice.ctr > slice.latched_top {
                 return Err(Refused::Unmodelled("a counter above TOP while the slice runs"));
             }
-            slice.restart(cycle);
+            slice.restart(cx.cycle, input);
             slice.csr |= CSR_EN;
         } else if !enabled {
             slice.csr &= !CSR_EN;
@@ -428,38 +637,43 @@ impl Pwm {
         Ok(())
     }
 
-    /// A write of `value` to CSR of slice `index`, at the edge `cycle`.
-    fn write_csr(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), Refused> {
-        if value & (PH_ADV | PH_RET) != 0 {
-            return Err(Refused::Unmodelled("phase advance or retard (PH_ADV, PH_RET)"));
-        }
-        if value & DIVMODE != 0 {
-            return Err(Refused::Unmodelled("the B pin as an input (DIVMODE)"));
-        }
+    /// A write of `value` to CSR of slice `index`.
+    fn write_csr(&mut self, index: usize, value: u32, cx: &BusCx) -> Result<(), Refused> {
         let slice = &mut self.slices[index];
+        let runs = slice.enabled() && value & CSR_EN != 0;
+        let adjust = value & (PH_ADV | PH_RET);
+        if adjust != 0 && !runs {
+            let what = "phase advance or retard of a slice that is not running";
+            return Err(Refused::Unmodelled(what));
+        }
+        // "PH_ADV requires DIV_INT > 1 or DIV_FRAC > 0" (section 4.5.2.8).
+        if adjust & PH_ADV != 0 && value >> DIVMODE & 3 == FREE && slice.divisor() == 16 {
+            return Err(Refused::Unmodelled("phase advance at a divisor of 1 while free-running"));
+        }
         let changed = (slice.csr ^ value) & PH_CORRECT != 0;
-        if changed && slice.enabled() && value & CSR_EN != 0 {
+        if changed && runs {
             return Err(Refused::Unmodelled("a change of PH_CORRECT while the slice runs"));
         }
         if changed {
             slice.down = false;
         }
         slice.csr = slice.csr & CSR_EN | value & CSR_BITS & !CSR_EN;
-        self.set_enabled(index, value & CSR_EN != 0, cycle)
+        slice.adjust |= adjust;
+        self.set_enabled(index, value & CSR_EN != 0, cx)
     }
 
-    /// A write of `value` to register `register` of slice `index`, at the
-    /// edge `cycle`.
+    /// A write of `value` to register `register` of slice `index`.
     fn write_slice(
         &mut self,
         index: usize,
         register: u32,
         value: u32,
-        cycle: u64,
+        cx: &BusCx,
     ) -> Result<(), Refused> {
         if register == CSR {
-            return self.write_csr(index, value, cycle);
+            return self.write_csr(index, value, cx);
         }
+        let input = self.input(index, cx).unwrap_or(false);
         let slice = &mut self.slices[index];
         match register {
             DIV => {
@@ -468,7 +682,7 @@ impl Pwm {
                     return Err(Refused::Unmodelled("a divisor with an INT of 0 and a FRAC"));
                 }
                 slice.div = div;
-                slice.restart(cycle);
+                slice.restart(cx.cycle, input);
             }
             CTR => {
                 let ctr = value & 0xFFFF;
@@ -497,30 +711,39 @@ impl Pwm {
 }
 
 /// Count, drive the outputs and raise the wrap interrupt. Again at the next
-/// edge where something changes, or when a register is written.
+/// edge where something changes, when a register is written, or when a B
+/// input that a slice counts changes. A B input that nothing drives stops
+/// the run.
 pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
     loop {
         let next = cx.access(|pwm, bus| {
             if pwm.in_reset(bus) {
-                return None;
+                return Ok((None, Vec::new()));
             }
-            pwm.block.catch_up(bus);
-            pwm.block.next()
+            match pwm.block.catch_up(bus) {
+                Ok(()) => Ok(pwm.block.next()),
+                Err(Refused::Unmodelled(what)) => {
+                    bus.fault(pwm.names.unmodelled(what));
+                    Err(())
+                }
+                Err(Refused::NoModel) => unreachable!("catching up refuses only what has no model"),
+            }
         });
-        match next {
-            Some(cycle) => drop(first([cx.until(cycle), cx.written()]).await),
-            None => cx.written().await,
-        }
+        let Ok((next, inputs)) = next else { return };
+        let mut waits: Vec<_> = inputs.into_iter().map(|net| cx.changed(net)).collect();
+        waits.push(cx.written());
+        waits.extend(next.map(|cycle| cx.until(cycle)));
+        first(waits).await;
     }
 }
 
 impl Block for Pwm {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.catch_up(cx);
+        self.catch_up(cx)?;
         if offset < EN {
             let slice = &self.slices[(offset / SLICE_REGISTERS) as usize];
             return match offset % SLICE_REGISTERS {
-                CSR => Ok(slice.csr),
+                CSR => Ok(slice.csr | slice.adjust),
                 DIV => Ok(slice.div),
                 CTR => Ok(slice.ctr),
                 CC => Ok(slice.cc),
@@ -539,11 +762,10 @@ impl Block for Pwm {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.catch_up(cx);
-        let cycle = cx.cycle;
+        self.catch_up(cx)?;
         if offset < EN {
             let index = (offset / SLICE_REGISTERS) as usize;
-            self.write_slice(index, offset % SLICE_REGISTERS, value, cycle)?;
+            self.write_slice(index, offset % SLICE_REGISTERS, value, cx)?;
         } else {
             match offset {
                 // "For each channel, there is only one physical EN register bit,
@@ -558,7 +780,7 @@ impl Block for Pwm {
                         return Err(Refused::Unmodelled(what));
                     }
                     for index in 0..SLICES {
-                        self.set_enabled(index, value >> index & 1 != 0, cycle)?;
+                        self.set_enabled(index, value >> index & 1 != 0, cx)?;
                     }
                 }
                 // Write 1 to clear (table 544).

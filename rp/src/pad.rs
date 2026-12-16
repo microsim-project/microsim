@@ -21,7 +21,8 @@
 //! its function follows the block's output level and output enable for it,
 //! two nets inside the chip. A pin with PWM as its function drives the
 //! level of the slice's output for it, a net inside the chip, with its
-//! output enabled.
+//! output enabled. Where the slice does not drive the net, as B of a slice
+//! whose B pin is an input, the output is not enabled.
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled, and nor is the override of the interrupt of a pin of the
