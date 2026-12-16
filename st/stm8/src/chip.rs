@@ -9,8 +9,9 @@
 //! Erased flash and EEPROM read as 0x00, as erasing writes 0x00, RM0016 rev
 //! 14, sections 4.6.2 and 4.6.4. A firmware image goes into flash and the
 //! EEPROM, as a programmer puts it. The core's writes to either go to the
-//! FLASH peripheral, which programs them (see [`crate::flash`]), and a read
-//! of the data EEPROM while it does faults. So does any access to a memory
+//! FLASH peripheral, which programs them (see [`crate::flash`]). A read of
+//! a memory that cannot be read while the FLASH programs faults, and so
+//! does loading a block other than from RAM. So does any access to a memory
 //! whose contents are not modelled, such as the option bytes.
 //!
 //! # Peripherals
@@ -133,6 +134,8 @@ pub struct Processor {
     cfg: PeripheralId,
     /// The FLASH, which programs the flash and the data EEPROM.
     flash: Option<PeripheralId>,
+    /// The instruction being executed was fetched from RAM.
+    from_ram: bool,
     /// Where EXTI's registers start, if the chip has it.
     exti: Option<u32>,
     /// ITC_SPR1 to ITC_SPR8 as the last step took them.
@@ -287,19 +290,28 @@ impl CoreMemory for Memory {
 /// program.
 struct ChipBus<'a> {
     mem: &'a mut Memory,
-    /// The FLASH programs the data EEPROM, which cannot be read then.
-    programming_data: bool,
+    /// What the FLASH keeps the core from.
+    busy: flash::Busy,
+    /// The instruction runs from RAM.
+    from_ram: bool,
 }
 
-/// What a read of the data EEPROM faults with while the FLASH programs it.
-/// RM0016 rev 14 section 4.6.1 lets the core read and execute the program
-/// memory then, and says nothing of the data EEPROM.
-const PROGRAMMING_DATA: Fault =
-    Fault::Unmodelled { what: "a read of the data EEPROM while it is being programmed" };
-
 impl ChipBus<'_> {
-    fn programmed(&self, region: &Region) -> bool {
-        self.programming_data && region.kind == MemoryKind::Eeprom
+    /// What a read of `region` faults with while the FLASH programs. RM0016
+    /// rev 14 section 4.6.1 lets the core read the program memory while it
+    /// programs the data EEPROM with read-while-write, and "Data memory
+    /// cannot be read while writing to the program memory". It says nothing
+    /// of reading the data EEPROM while it is programmed.
+    fn unreadable(&self, region: &Region) -> Option<Fault> {
+        match region.kind {
+            MemoryKind::Flash if self.busy.program => Some(Fault::Unmodelled {
+                what: "a read of the program memory while it cannot be read for programming",
+            }),
+            MemoryKind::Eeprom if self.busy.data => Some(Fault::Unmodelled {
+                what: "a read of the data EEPROM while a memory is being programmed",
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -312,8 +324,10 @@ impl Bus for ChipBus<'_> {
             Some((region, offset)) if !region.written[offset] => Err(Fault::Undefined {
                 what: "an instruction fetched from RAM nothing has written",
             }),
-            Some((region, _)) if self.programmed(region) => Err(PROGRAMMING_DATA),
-            Some((region, offset)) => Ok(region.bytes[offset]),
+            Some((region, offset)) => match self.unreadable(region) {
+                Some(fault) => Err(fault),
+                None => Ok(region.bytes[offset]),
+            },
             None => Err(Fault::BadProgramAddress { word_addr: addr }),
         }
     }
@@ -326,8 +340,10 @@ impl Bus for ChipBus<'_> {
                 Err(Fault::Unmodelled { what })
             }
             Some((region, offset)) if !region.written[offset] => Ok(Answer::Io),
-            Some((region, _)) if self.programmed(region) => Err(PROGRAMMING_DATA),
-            Some((region, offset)) => Ok(Answer::Now(region.bytes[offset])),
+            Some((region, offset)) => match self.unreadable(region) {
+                Some(fault) => Err(fault),
+                None => Ok(Answer::Now(region.bytes[offset])),
+            },
             None => Ok(Answer::Io),
         }
     }
@@ -340,6 +356,15 @@ impl Bus for ChipBus<'_> {
                 region.written[offset] = true;
                 Ok(Answer::Now(()))
             }
+            // RM0016 rev 14 section 4.6.4: "Block program operations to the
+            // main program memory have to be executed totally from RAM", and
+            // "the data loading phase" of the data EEPROM's.
+            MemoryKind::Flash | MemoryKind::Eeprom if self.busy.loading && !self.from_ram => {
+                Err(Fault::Undefined {
+                    what: "loading a block of the flash or data EEPROM other than from RAM, \
+                           which RM0016 rev 14 section 4.6.4 forbids",
+                })
+            }
             MemoryKind::Flash | MemoryKind::Eeprom => Ok(Answer::Io),
             MemoryKind::Unmodelled(what) => Err(Fault::Unmodelled { what }),
         }
@@ -347,20 +372,21 @@ impl Bus for ChipBus<'_> {
 }
 
 impl Processor {
-    /// Whether the FLASH is programming the data EEPROM.
-    fn programming_data(&self, chip: &Chip) -> bool {
-        self.flash.is_some_and(|id| {
-            let flash = chip.io.peripherals.typed::<flash::Flash>(id);
-            flash.regs(flash::Regs::programming_data)
-        })
+    /// What the FLASH keeps the core from now.
+    fn busy(&self, chip: &Chip) -> flash::Busy {
+        let Some(id) = self.flash else { return flash::Busy::default() };
+        chip.io.peripherals.typed::<flash::Flash>(id).regs(flash::Regs::busy)
     }
 
     /// Give the core the interrupt requests `lines`, with the priorities
-    /// and activation level that the chip's registers hold now.
+    /// and activation level that the chip's registers hold now. "During
+    /// block programming, interrupts are masked by hardware" (RM0016 rev 14
+    /// section 4.6.4).
     fn take_inputs(&mut self, lines: u64, chip: &Chip) {
         let peripherals = &chip.io.peripherals;
         self.priorities = peripherals.typed::<Itc>(self.itc).priorities();
         self.cpu.set_al(peripherals.typed::<Cfg>(self.cfg).al());
+        let lines = if self.busy(chip).interrupts { 0 } else { lines };
         let pending = itc_lines(lines);
         self.cpu.set_requests(Requests { pending, priorities: self.priorities });
     }
@@ -680,6 +706,7 @@ impl Core for Processor {
             itc,
             cfg,
             flash: flash_id,
+            from_ram: false,
             exti: exti_base,
             priorities: [0xFF; 8],
         };
@@ -699,8 +726,9 @@ impl Core for Processor {
     fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
         self.take_inputs(lines, chip);
         let before = self.cpu.registers();
-        let programming_data = self.programming_data(chip);
-        let step = self.cpu.step(&mut ChipBus { mem, programming_data })?;
+        self.from_ram = mem.is_ram(before.pc);
+        let (busy, from_ram) = (self.busy(chip), self.from_ram);
+        let step = self.cpu.step(&mut ChipBus { mem, busy, from_ram })?;
         self.ran(step, before, mem)
     }
 
@@ -719,8 +747,8 @@ impl Core for Processor {
         };
         // A step that waited touched a peripheral or reported, so it is
         // never a loop that changes nothing. HALT does not wait.
-        let programming_data = self.programming_data(chip);
-        let step = self.cpu.resume(&mut ChipBus { mem, programming_data }, answer)?;
+        let (busy, from_ram) = (self.busy(chip), self.from_ram);
+        let step = self.cpu.resume(&mut ChipBus { mem, busy, from_ram }, answer)?;
         self.step(step, mem)
     }
 

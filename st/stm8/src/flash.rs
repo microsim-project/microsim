@@ -35,20 +35,41 @@
 //! while it writes the data EEPROM, which the medium and high density
 //! chips can (section 4.6.1, DS5855 rev 16 and DS5839 rev 13 section 4.5).
 //! Then an access to FLASH_CR1 or FLASH_CR2 stalls the core until the end.
+//!
+//! With PRG or FPRG set, and its complement clear, the bytes of a block, 64
+//! bytes on a low density chip and 128 on the others (table 5), are written
+//! in order from its first, and the block is programmed after the last,
+//! erased first with PRG, in tprog, and not with FPRG, in half that (section
+//! 4.6.4). With ERASE, writing 0x00 to the four bytes of a word erases its
+//! block, in terase, also half tprog. The core loads a block from RAM, and
+//! runs on from there, as "Block program operations to the main program
+//! memory have to be executed totally from RAM", and so does loading a
+//! block of the data EEPROM. The hardware masks interrupts while it programs
+//! or erases a block. Then PRG, FPRG or ERASE is cleared, and its complement
+//! set.
+//!
+//! While a memory is programmed the core cannot read the data EEPROM, nor
+//! the program memory, unless the data EEPROM is programmed with
+//! read-while-write: "Data memory cannot be read while writing to the
+//! program memory" (section 4.6.1). Such a read faults (see
+//! [`crate::chip`]).
 // TODO: measure on hardware: the programming times, which the model takes as
 // the datasheets' typical ones; whether word programming of an erased word
-// is faster, as section 4.6.2 says only of bytes; and whether HVOFF reads 1
+// is faster, as section 4.6.2 says only of bytes; whether interrupts are
+// masked while a block is loaded, or only while it is programmed, as the
+// model has it; and whether HVOFF reads 1
 // after reset, as RM0016 rev 14 section 4.8.8 says, or 0, as the datasheets'
 // register maps say.
 //!
 //! The option bytes are as shipped: no user boot code area, so FLASH_FPR
 //! reads 0x00 and FLASH_NFPR 0xFF (section 4.8.4).
 //!
-//! Not modelled, and a fault: block programming and erasing (PRG, FPRG and
-//! ERASE), programming with FLASH_CR2 and FLASH_NCR2 not complementary, a
-//! word written out of order, writing either memory while one is being
-//! programmed, reading the data EEPROM then (see [`crate::chip`]), reserved
-//! bits, and accesses wider than a byte. A reset while a memory is
+//! Not modelled, and a fault: programming with FLASH_CR2 and FLASH_NCR2 not
+//! complementary, or with more than one of their modes, a word or a block
+//! written out of order, a block erased with a word other than 0x00000000,
+//! fast block programming of a block that is not erased, whose contents
+//! "are not guaranteed", writing either memory while one is being
+//! programmed, reserved bits, and accesses wider than a byte. A reset while a memory is
 //! programmed leaves it as it was, which the hardware need not.
 
 use std::ops::Range;
@@ -112,7 +133,9 @@ const DATA_KEYS: [u8; 2] = [0xAE, 0x56];
 /// 15 table 37, DS5855 rev 16 table 36.
 const TPROG: Time = Time::from_ms(6);
 
-/// Half tprog, for a byte whose word is erased. Section 4.8.1, FIX.
+/// Half tprog, for a byte whose word is erased (section 4.8.1, FIX), and
+/// the typical times of fast block programming and of erasing a block
+/// (DS6120 rev 15 table 37, DS5855 rev 16 table 36).
 const FAST: Time = Time::from_ms(3);
 
 /// The density of the chip, which a variant of the kind file names.
@@ -144,6 +167,14 @@ impl Density {
     fn read_while_write(self) -> bool {
         self != Density::Low
     }
+
+    /// The bytes of a block. Table 5.
+    fn block(self) -> u32 {
+        match self {
+            Density::Low => 64,
+            Density::Medium | Density::High => 128,
+        }
+    }
 }
 
 /// The memories the FLASH programs.
@@ -165,15 +196,47 @@ enum Keys {
     Locked,
 }
 
+/// What an operation does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Byte,
+    Word,
+    /// Standard block programming, PRG.
+    Block,
+    /// Fast block programming, FPRG.
+    FastBlock,
+    /// Block erasing, ERASE.
+    Erase,
+}
+
+impl Kind {
+    /// Whether it is one of the block operations, which run from RAM.
+    fn block(self) -> bool {
+        matches!(self, Kind::Block | Kind::FastBlock | Kind::Erase)
+    }
+}
+
 /// A write that is to be programmed.
 #[derive(Clone, Debug)]
 struct Operation {
     /// The bytes, each with its address.
     bytes: Vec<(u32, u8)>,
-    /// A word, rather than a byte.
-    word: bool,
+    kind: Kind,
     /// FIX was set.
     fix: bool,
+}
+
+/// What the core cannot do while the FLASH works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Busy {
+    /// Read the program memory.
+    pub program: bool,
+    /// Read the data EEPROM.
+    pub data: bool,
+    /// Take an interrupt.
+    pub interrupts: bool,
+    /// Load a block other than from RAM.
+    pub loading: bool,
 }
 
 /// An access that waits for programming to end.
@@ -202,12 +265,12 @@ pub struct Regs {
     iapsr: u8,
     pukr: Keys,
     dukr: Keys,
-    /// The bytes of a word written so far.
-    word: Vec<(u32, u8)>,
+    /// The bytes of a word or a block written so far.
+    latch: Vec<(u32, u8)>,
     /// A write that is to be timed and programmed.
     operation: Option<Operation>,
-    /// The memory being programmed.
-    busy: Option<Area>,
+    /// The memory being programmed, and how.
+    busy: Option<(Area, Kind)>,
     /// The access that waits for the end.
     waiting: Option<Waiting>,
     /// The cycle at which EOP or WR_PG_DIS was last set.
@@ -231,7 +294,7 @@ pub fn new(base: u32, density: Density, irq: u32, program: Range<u32>, data: Ran
         iapsr: 0,
         pukr: Keys::First,
         dukr: Keys::First,
-        word: Vec::new(),
+        latch: Vec::new(),
         operation: None,
         busy: None,
         waiting: None,
@@ -249,20 +312,27 @@ async fn behaviour(cx: Cx<Regs>) {
             continue;
         };
         let &(addr, _) = operation.bytes.first().expect("an operation programs bytes");
-        // Section 4.6.2: "If the word (4 bytes) containing the byte to be
-        // programmed is not empty, the whole word is automatically erased
-        // before the program operation."
-        let mut erased = true;
-        if !operation.word && !operation.fix {
-            for addr in addr & !3..(addr & !3) + 4 {
-                let byte = cx.bus_read(addr, Size::Byte).await;
-                erased &= byte.expect("the FLASH reads its own memories") == 0;
+        let time = match operation.kind {
+            // Section 4.6.2: "If the word (4 bytes) containing the byte to
+            // be programmed is not empty, the whole word is automatically
+            // erased before the program operation." Section 4.8.1, FIX:
+            // "Standard programming time of (1/2 tprog) if the memory is
+            // already erased and tprog otherwise."
+            Kind::Byte if !operation.fix && erased(&cx, addr & !3..(addr & !3) + 4).await => FAST,
+            Kind::Byte | Kind::Word | Kind::Block => TPROG,
+            Kind::FastBlock => {
+                let block = addr..addr + operation.bytes.len() as u32;
+                if !erased(&cx, block).await {
+                    cx.fault(Fault::Undefined {
+                        what: "fast block programming of a block that is not erased, whose \
+                               contents RM0016 rev 14 section 4.6.4 does not guarantee",
+                    });
+                    return;
+                }
+                FAST
             }
-        }
-        // Section 4.8.1, FIX: "Standard programming time of (1/2 tprog) if
-        // the memory is already erased and tprog otherwise."
-        let fast = erased && !operation.word && !operation.fix;
-        let time = if fast { FAST } else { TPROG };
+            Kind::Erase => FAST,
+        };
         let end = cx.access(|_, bus| bus.clock.time_of_edge(bus.cycle) + time);
         loop {
             let cycle = cx.nets(|_, clock| clock.edge_at_or_after(end));
@@ -283,19 +353,31 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
+/// Whether the bytes at `addrs` are all erased, 0x00.
+async fn erased(cx: &Cx<Regs>, addrs: Range<u32>) -> bool {
+    let mut erased = true;
+    for addr in addrs {
+        let byte = cx.bus_read(addr, Size::Byte).await;
+        erased &= byte.expect("the FLASH reads its own memories") == 0;
+    }
+    erased
+}
+
 impl Regs {
-    /// Whether the data EEPROM is being programmed, which it cannot be read
-    /// while (section 4.6.1).
-    pub fn programming_data(&self) -> bool {
-        self.busy == Some(Area::Data)
+    /// What the core cannot do now. Sections 4.6.1 and 4.6.4.
+    pub fn busy(&self) -> Busy {
+        let loading = self.cr2 & (PRG | FPRG | ERASE) != 0;
+        let Some((area, kind)) = self.busy else { return Busy { loading, ..Busy::default() } };
+        let program = area == Area::Program || !self.density.read_while_write();
+        Busy { program, data: true, interrupts: kind.block(), loading }
     }
 
     /// The end of programming at `cx.cycle`: EOP is set, and so are WPRG
     /// and NWPRG back. The answer to the access that waits for it.
     fn finish(&mut self, cx: &mut BusCx) -> Option<Result<u32, Fault>> {
         self.busy = None;
-        self.cr2 &= !WPRG;
-        self.ncr2 |= WPRG;
+        self.cr2 &= !MODES;
+        self.ncr2 |= MODES;
         self.raise(EOP, cx.cycle);
         Some(match self.waiting.take()? {
             Waiting::Memory => Ok(0),
@@ -358,11 +440,18 @@ impl Regs {
             });
         }
         let mode = self.mode()?;
-        if mode & (ERASE | FPRG | PRG) != 0 {
-            return Err(Fault::Unmodelled {
-                what: "block programming and erasing of the flash (PRG, FPRG and ERASE)",
-            });
-        }
+        let (kind, size) = match mode {
+            0 => (Kind::Byte, 1),
+            WPRG => (Kind::Word, 4),
+            ERASE => (Kind::Erase, 4),
+            FPRG => (Kind::FastBlock, self.density.block()),
+            PRG => (Kind::Block, self.density.block()),
+            _ => {
+                return Err(Fault::Unmodelled {
+                    what: "programming with more than one mode of FLASH_CR2 set",
+                });
+            }
+        };
         let unlocked = match area {
             Area::Program => PUL,
             Area::Data => DUL,
@@ -374,36 +463,46 @@ impl Regs {
             self.raise(WR_PG_DIS, cx.cycle);
             return Ok(());
         }
-        let bytes = if mode & WPRG != 0 {
-            // Section 4.6.3: "the 4 bytes of the word to be programmed must
-            // be loaded starting with the first address."
-            let next = self.word.last().map_or(addr & !3, |&(last, _)| last + 1);
-            if addr != next {
-                return Err(Fault::Unmodelled {
-                    what: "a word of the flash written other than in order from its first byte",
-                });
-            }
-            self.word.push((addr, value));
-            if self.word.len() < 4 {
-                return Ok(());
-            }
-            std::mem::take(&mut self.word)
-        } else {
-            vec![(addr, value)]
-        };
-        // Sections 4.6.2 and 4.6.3: the application stops while the program
-        // memory is programmed, and while the data EEPROM is without
-        // read-while-write.
-        if area == Area::Program || !self.density.read_while_write() {
+        // Section 4.6.3: "the 4 bytes of the word to be programmed must be
+        // loaded starting with the first address", and section 4.6.4: "the
+        // block of data to be programmed must be loaded sequentially".
+        let next = self.latch.last().map_or(addr & !(size - 1), |&(last, _)| last + 1);
+        if addr != next {
+            return Err(Fault::Unmodelled {
+                what: "a word or block of the flash written other than in order from its \
+                       first byte",
+            });
+        }
+        // Section 4.6.4: "The block is then erased by writing '0x00 00 00
+        // 00' to any word inside the block."
+        if kind == Kind::Erase && value != 0 {
+            return Err(Fault::Unmodelled {
+                what: "erasing a block of the flash with a word other than 0x00000000",
+            });
+        }
+        self.latch.push((addr, value));
+        if self.latch.len() < size as usize {
+            return Ok(());
+        }
+        let mut bytes = std::mem::take(&mut self.latch);
+        if kind == Kind::Erase {
+            let block = addr & !(self.density.block() - 1);
+            bytes = (block..block + self.density.block()).map(|addr| (addr, 0)).collect();
+        }
+        // Sections 4.6.2 and 4.6.3: the application stops while a byte or a
+        // word of the program memory is programmed, and of the data EEPROM
+        // without read-while-write. A block is loaded from RAM, which the
+        // core runs on from.
+        let stalls = area == Area::Program || !self.density.read_while_write();
+        if !kind.block() && stalls {
             cx.defer()?;
             self.waiting = Some(Waiting::Memory);
         }
         // Section 4.8.8, EOP: "cleared ... when a new write/erase operation
         // starts".
         self.iapsr &= !EOP;
-        self.busy = Some(area);
-        let (word, fix) = (mode & WPRG != 0, self.cr1 & FIX != 0);
-        self.operation = Some(Operation { bytes, word, fix });
+        self.busy = Some((area, kind));
+        self.operation = Some(Operation { bytes, kind, fix: self.cr1 & FIX != 0 });
         Ok(())
     }
 

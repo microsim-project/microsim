@@ -40,8 +40,9 @@ const TPROG: Time = Time::from_ms(6);
 const HALF: Time = Time::from_ms(3);
 
 /// The longest a program takes beside programming, between two moments it
-/// marks: a few instructions at 0.5 µs a cycle.
-const SLACK: Time = Time::from_us(5);
+/// marks, or before the programming it marks starts: a few instructions,
+/// or an interrupt, at 0.5 µs a cycle.
+const SLACK: Time = Time::from_us(20);
 
 /// A chip of `device` running `hex`, starting at once.
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
@@ -70,7 +71,7 @@ fn marks(mcu: &Standalone) -> Vec<Time> {
 
 /// Whether `time` is `expected`, give or take the program's own time.
 fn about(time: Time, expected: Time) -> bool {
-    time >= expected && time <= expected + SLACK
+    time + SLACK >= expected && time <= expected + SLACK
 }
 
 /// Unlocks the data EEPROM, marks a moment, writes 0x55 to 0x4000, whose
@@ -357,8 +358,8 @@ fn an_access_to_cr1_stalls_the_core_while_the_eeprom_is_programmed() {
 }
 
 /// RM0016 rev 14 section 4.6.1 lets the core read the program memory while
-/// the data EEPROM is programmed, "The opposite operation is not allowed",
-/// and says nothing of reading the data EEPROM then, which faults.
+/// the data EEPROM is programmed with read-while-write, and says nothing of
+/// reading the data EEPROM then, which faults.
 #[test]
 fn reading_the_eeprom_while_it_is_programmed_faults() {
     let mut mcu = chip_of(
@@ -376,7 +377,9 @@ fn reading_the_eeprom_while_it_is_programmed_faults() {
     );
     assert_eq!(
         mcu.run_to(Time::from_ms(1)),
-        Err(Fault::Unmodelled { what: "a read of the data EEPROM while it is being programmed" })
+        Err(Fault::Unmodelled {
+            what: "a read of the data EEPROM while a memory is being programmed"
+        })
     );
 }
 
@@ -409,19 +412,13 @@ fn programming_the_program_memory_stalls_the_core() {
     assert_eq!(read(&mut mcu, IAPSR), HVOFF | EOP | PUL);
 }
 
-/// What the model leaves out faults: block programming and erasing (RM0016
-/// rev 14 section 4.6.4), FLASH_CR2 and FLASH_NCR2 not complementary, a
-/// word out of order, and a write while a memory is programmed.
+/// What the model leaves out faults: FLASH_CR2 and FLASH_NCR2 not
+/// complementary, a word out of order, and a write while a memory is
+/// programmed.
 #[test]
 fn what_is_not_modelled_faults() {
     let unmodelled = |what| Err(Fault::Unmodelled { what });
     for (hex, what) in [
-        (
-            stm8_asm!(
-                "mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x505B, #0x01\n mov 0x505C, #0xFE\n mov 0x4000, #0\n loop: jra loop"
-            ),
-            "block programming and erasing of the flash (PRG, FPRG and ERASE)",
-        ),
         (
             stm8_asm!(
                 "mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x505B, #0x40\n mov 0x4000, #0\n loop: jra loop"
@@ -432,7 +429,7 @@ fn what_is_not_modelled_faults() {
             stm8_asm!(
                 "mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x505B, #0x40\n mov 0x505C, #0xBF\n mov 0x4001, #0\n loop: jra loop"
             ),
-            "a word of the flash written other than in order from its first byte",
+            "a word or block of the flash written other than in order from its first byte",
         ),
     ] {
         let mut mcu = chip_of(stm8s103::device(), hex);
@@ -487,4 +484,322 @@ fn firmware_writes_the_eeprom_and_reads_it_back_after_a_reset() {
     run(&mut mcu, HALF + Time::from_us(100));
     assert_eq!(mcu.nets().level(mcu.pin("PD3").unwrap()), Level::High);
     assert_eq!(mcu.mem.peek(0x4000), Some(0x42));
+}
+
+// ---- blocks ----
+
+/// A chip of `device` running `hex` from flash, with `routine`, assembled
+/// for 0x0100, put into RAM there by the debugger.
+fn chip_with_routine(device: &'static Description, hex: &str, routine: &str) -> Standalone {
+    let mut mcu = chip_of(device, hex);
+    for segment in parse_ihex(routine).unwrap() {
+        for (addr, &byte) in (segment.addr..).zip(&segment.data) {
+            mcu.write(addr, Size::Byte, byte.into()).unwrap();
+        }
+    }
+    mcu
+}
+
+/// Makes PD3 an output, unlocks the data EEPROM, and runs the routine in
+/// RAM.
+const TO_RAM: &str = stm8_asm!(
+    "
+        mov 0x5011, #0x08
+        mov 0x5012, #0x08
+        mov 0x5064, #0xAE
+        mov 0x5064, #0x56
+        jp 0x0100
+    "
+);
+
+/// Sets PRG, loads the 64 bytes 0 to 63 into the block at 0x4040, marks a
+/// moment, polls EOP and marks one.
+const BLOCK: &str = stm8_asm!(
+    base = "0x0100",
+    "
+        mov 0x505B, #0x01   ; FLASH_CR2: PRG
+        mov 0x505C, #0xFE   ; FLASH_NCR2: NPRG clear
+        ldw x, #0x4040
+        clr a
+    fill:
+        ld (x), a
+        inc a
+        incw x
+        cp a, #64
+        jrne fill
+        bset 0x500F, #3
+    wait:
+        btjf 0x505F, #2, wait
+        bres 0x500F, #3
+        jra .
+    "
+);
+
+/// RM0016 rev 14 section 4.6.4: with PRG set and NPRG clear, "the block of
+/// data to be programmed must be loaded sequentially", and "When the last
+/// byte of the target block is loaded, the programming starts
+/// automatically. It is preceded by an automatic erase operation of the
+/// whole block", in tprog (DS6120 rev 15 table 37). A block is 64 bytes on
+/// the low density STM8S103 (table 5). PRG is "cleared by hardware when
+/// the operation is completed", and NPRG set (sections 4.8.2 and 4.8.3).
+#[test]
+fn a_block_is_programmed_after_its_last_byte() {
+    let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, BLOCK);
+    mcu.load(&[microsim_loader::Segment { addr: 0x4040, data: vec![0xFF; 64] }]).unwrap();
+    run(&mut mcu, Time::from_ms(8));
+    let marks = marks(&mcu);
+    assert!(marks.len() == 2 && about(marks[1], TPROG), "{marks:?}");
+    let block: Vec<_> = (0x4040..0x4080).map(|addr| mcu.mem.peek(addr).unwrap()).collect();
+    assert_eq!(block, (0..64).collect::<Vec<u8>>());
+    assert_eq!((read(&mut mcu, CR2), read(&mut mcu, NCR2)), (0x00, 0xFF));
+    assert_eq!(read(&mut mcu, IAPSR), HVOFF | DUL);
+}
+
+/// RM0016 rev 14 section 4.6.4: fast block programming, FPRG, "allows
+/// programming without first erasing the memory contents", in half tprog
+/// (DS6120 rev 15 table 37). "The data programmed in the block are not
+/// guaranteed when the block is not blank", which faults.
+#[test]
+fn fast_block_programming_takes_half_tprog_and_needs_an_erased_block() {
+    let fast = stm8_asm!(
+        base = "0x0100",
+        "
+            mov 0x505B, #0x10   ; FLASH_CR2: FPRG
+            mov 0x505C, #0xEF   ; FLASH_NCR2: NFPRG clear
+            ldw x, #0x4040
+            clr a
+        fill:
+            ld (x), a
+            inc a
+            incw x
+            cp a, #64
+            jrne fill
+            bset 0x500F, #3
+        wait:
+            btjf 0x505F, #2, wait
+            bres 0x500F, #3
+            jra .
+        "
+    );
+    let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, fast);
+    run(&mut mcu, Time::from_ms(5));
+    let marks = marks(&mcu);
+    assert!(marks.len() == 2 && about(marks[1], HALF), "{marks:?}");
+    assert_eq!(mcu.mem.peek(0x407F), Some(63));
+
+    let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, fast);
+    mcu.load(&[microsim_loader::Segment { addr: 0x4050, data: vec![1] }]).unwrap();
+    assert_eq!(
+        mcu.run_to(Time::from_ms(1)),
+        Err(Fault::Undefined {
+            what: "fast block programming of a block that is not erased, whose contents RM0016 \
+                   rev 14 section 4.6.4 does not guarantee"
+        })
+    );
+}
+
+/// RM0016 rev 14 section 4.6.4: with ERASE set, "The block is then erased
+/// by writing '0x00 00 00 00' to any word inside the block", in terase, 3
+/// ms (DS6120 rev 15 table 37).
+#[test]
+fn writing_a_word_of_0x00_erases_its_block() {
+    let erase = stm8_asm!(
+        base = "0x0100",
+        "
+            mov 0x505B, #0x20   ; FLASH_CR2: ERASE
+            mov 0x505C, #0xDF   ; FLASH_NCR2: NERASE clear
+            clr 0x4048
+            clr 0x4049
+            clr 0x404A
+            bset 0x500F, #3
+            clr 0x404B
+        wait:
+            btjf 0x505F, #2, wait
+            bres 0x500F, #3
+            jra .
+        "
+    );
+    let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, erase);
+    mcu.load(&[microsim_loader::Segment { addr: 0x403F, data: vec![0xAA; 66] }]).unwrap();
+    run(&mut mcu, Time::from_ms(5));
+    let marks = marks(&mcu);
+    assert!(marks.len() == 2 && about(marks[1], HALF), "{marks:?}");
+    let peek = |addr| mcu.mem.peek(addr).unwrap();
+    assert!((0x4040..0x4080).all(|addr| peek(addr) == 0));
+    assert_eq!((peek(0x403F), peek(0x4080)), (0xAA, 0xAA), "the blocks either side");
+}
+
+/// RM0016 rev 14 section 4.6.4: "Block program operations to the main
+/// program memory have to be executed totally from RAM", and the data
+/// loading phase of the data EEPROM's too. Loading from flash faults.
+#[test]
+fn loading_a_block_from_flash_faults() {
+    let mut mcu = chip_of(
+        stm8s105::device(),
+        stm8_asm!(
+            "
+            mov 0x5064, #0xAE
+            mov 0x5064, #0x56
+            mov 0x505B, #0x01
+            mov 0x505C, #0xFE
+            mov 0x4000, #0x01
+        loop:
+            jra loop
+            "
+        ),
+    );
+    assert_eq!(
+        mcu.run_to(Time::from_ms(1)),
+        Err(Fault::Undefined {
+            what: "loading a block of the flash or data EEPROM other than from RAM, which RM0016 \
+                   rev 14 section 4.6.4 forbids"
+        })
+    );
+}
+
+/// RM0016 rev 14 section 4.6.1: without read-while-write, as on the
+/// STM8S103, the program memory cannot be read while the data EEPROM is
+/// programmed, "Data memory cannot be read while writing to the program
+/// memory", and so neither can be.
+#[test]
+fn reading_the_flash_while_a_block_is_programmed_without_rww_faults() {
+    let read_flash = stm8_asm!(
+        base = "0x0100",
+        "
+            mov 0x505B, #0x01
+            mov 0x505C, #0xFE
+            ldw x, #0x4040
+            clr a
+        fill:
+            ld (x), a
+            inc a
+            incw x
+            cp a, #64
+            jrne fill
+            ld a, 0x8000
+            jra .
+        "
+    );
+    let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, read_flash);
+    assert_eq!(
+        mcu.run_to(Time::from_ms(1)),
+        Err(Fault::Unmodelled {
+            what: "a read of the program memory while it cannot be read for programming"
+        })
+    );
+}
+
+/// TIM4 overflows every 2 ms (PSCR 4 and ARR 249 at 2 MHz, RM0016 rev 14
+/// section 19.6) and requests IRQ 23 (DS5855 rev 16 table 11), whose
+/// handler toggles PD2. The program unlocks the data EEPROM and runs the
+/// routine in RAM.
+const TICKING: &str = stm8_asm!(
+    "
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int start
+        int tick
+    start:
+        mov 0x5011, #0x0C   ; PD_DDR: PD2 and PD3 outputs
+        mov 0x5012, #0x0C
+        mov 0x5064, #0xAE
+        mov 0x5064, #0x56
+        mov 0x5345, #0x04   ; TIM4_PSCR: 16
+        mov 0x5346, #0xF9   ; TIM4_ARR: 249
+        mov 0x5341, #0x01   ; TIM4_IER: UIE
+        mov 0x5340, #0x01   ; TIM4_CR1: CEN
+        jp 0x0100
+    tick:
+        bcpl 0x500F, #2
+        bres 0x5342, #0     ; TIM4_SR: UIF
+        iret
+    "
+);
+
+/// Loads a block of 128 bytes into 0x4080, marks a moment, takes
+/// interrupts, polls EOP and marks one.
+const BLOCK_128: &str = stm8_asm!(
+    base = "0x0100",
+    "
+        mov 0x505B, #0x01
+        mov 0x505C, #0xFE
+        ldw x, #0x4080
+        clr a
+    fill:
+        ld (x), a
+        inc a
+        incw x
+        cp a, #128
+        jrne fill
+        bset 0x500F, #3
+        rim
+    wait:
+        btjf 0x505F, #2, wait
+        bres 0x500F, #3
+        jra .
+    "
+);
+
+/// RM0016 rev 14 section 4.6.4: "During block programming, interrupts are
+/// masked by hardware." TIM4's interrupt, due every 2 ms, comes only once
+/// the 6 ms of programming end. A block is 128 bytes on the medium density
+/// STM8S105 (table 5).
+#[test]
+fn interrupts_wait_while_a_block_is_programmed() {
+    let mut mcu = chip_with_routine(stm8s105::device(), TICKING, BLOCK_128);
+    run(&mut mcu, Time::from_ms(8));
+    let level = |pin| {
+        let net = mcu.pin(pin).unwrap();
+        let history = mcu.nets().history(net);
+        history.iter().filter(|&&(_, level)| level != Level::Floating).copied().collect::<Vec<_>>()
+    };
+    let (pd3, pd2) = (level("PD3"), level("PD2"));
+    assert_eq!(pd3.len(), 3, "{pd3:?}");
+    let (loaded, done) = (pd3[1].0, pd3[2].0);
+    assert!(about(done - loaded, TPROG), "{pd3:?}");
+    let ticks: Vec<_> = pd2.iter().map(|&(time, _)| time).filter(|&time| time > loaded).collect();
+    assert!(!ticks.is_empty() && ticks[0] + SLACK >= done && ticks[0] <= done, "{ticks:?}");
+    assert_eq!(mcu.mem.peek(0x40FF), Some(127));
+}
+
+/// RM0016 rev 14 section 4.8.2: one mode of FLASH_CR2 at a time. More
+/// than one faults.
+#[test]
+fn more_than_one_mode_faults() {
+    let both = stm8_asm!(
+        base = "0x0100",
+        "
+            mov 0x505B, #0x41   ; FLASH_CR2: WPRG and PRG
+            mov 0x505C, #0xBE
+            mov 0x4040, #0x01
+            jra .
+        "
+    );
+    let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, both);
+    assert_eq!(
+        mcu.run_to(Time::from_ms(1)),
+        Err(Fault::Unmodelled { what: "programming with more than one mode of FLASH_CR2 set" })
+    );
 }
