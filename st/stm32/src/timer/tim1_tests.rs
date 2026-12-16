@@ -2,8 +2,8 @@
 //! and writes registers at chosen cycles, as a debugger would.
 //!
 //! HCLK is 12 MHz and the APB prescaler 1, so a CK_PSC cycle is an HCLK cycle.
-//! CH1 to CH4 are on PA8 to PA11 (AF2), and CH1N to CH3N on PA7, PB0 and PB1
-//! (AF2). Expected cycle numbers are worked out
+//! CH1 to CH4 are on PA8 to PA11 (AF2), CH1N to CH3N on PA7, PB0 and PB1
+//! (AF2), BKIN on PA6 (AF2) and BKIN2 on PB12 (AF1). Expected cycle numbers are worked out
 //! by hand from the timing model in `timer.rs`: a counter enabled at cycle 100
 //! with PSC = 0 steps at 101, 102 and so on. What TIM1 shares with TIM3 and
 //! TIM16 is tested in `tim3_tests.rs` and `tim16_tests.rs`.
@@ -36,10 +36,14 @@ struct Bench {
     /// Drivers on the four pins from outside, undriven until a test drives
     /// them.
     drivers: [DriverId; 4],
+    /// Drivers on PA6 and PB12, BKIN and BKIN2, undriven until a test drives
+    /// them.
+    breaks: [DriverId; 2],
 }
 
 /// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM1 clocked and the
-/// four channels and three complementary outputs on their pins.
+/// four channels, three complementary outputs and two break inputs on their
+/// pins.
 fn bench() -> Bench {
     let mut mcu = crate::Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
@@ -56,17 +60,22 @@ fn bench() -> Bench {
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 0b11); // IOPENR: GPIOA, GPIOB
     w(&mut mcu, 0x4002_1040, 1 << 11); // APBENR2: TIM1
-    w(&mut mcu, 0x5000_0020, 2 << 28); // GPIOA_AFRL: PA7 AF2
+    w(&mut mcu, 0x5000_0020, 2 << 28 | 2 << 24); // GPIOA_AFRL: PA6 and PA7 AF2
     w(&mut mcu, 0x5000_0024, 0x2222); // GPIOA_AFRH: PA8 to PA11 AF2
     w(&mut mcu, 0x5000_0420, 0x22); // GPIOB_AFRL: PB0 and PB1 AF2
+    w(&mut mcu, 0x5000_0424, 1 << 16); // GPIOB_AFRH: PB12 AF1
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
-    w(&mut mcu, 0x5000_0000, moder & !(0x3FF << 14) | 0b10_1010_1010 << 14);
+    w(&mut mcu, 0x5000_0000, moder & !(0xFFF << 12) | 0b1010_1010_1010 << 12);
     let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
-    w(&mut mcu, 0x5000_0400, moder & !0xF | 0b1010);
+    w(&mut mcu, 0x5000_0400, moder & !(0b11 << 24 | 0xF) | 0b10 << 24 | 0b1010);
     let pins = ["PA8", "PA9", "PA10", "PA11"].map(|pin| mcu.pin(pin).unwrap());
     let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
     let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin));
-    Bench { mcu, pins, complements, drivers }
+    let breaks = ["PA6", "PB12"].map(|pin| {
+        let net = mcu.pin(pin).unwrap();
+        mcu.nets_mut().add_driver(net)
+    });
+    Bench { mcu, pins, complements, drivers, breaks }
 }
 
 impl Bench {
@@ -125,6 +134,14 @@ impl Bench {
     fn drive(&mut self, n: usize, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         self.mcu.schedule_drive(self.drivers[n - 1], drive, time);
+        self
+    }
+
+    /// Drive BKIN (`which` = 0) or BKIN2 (1) from outside at the edge of
+    /// `cycle`.
+    fn drive_break(&mut self, which: usize, drive: Drive, cycle: u64) -> &mut Self {
+        let time = self.mcu.time_of_cycle(cycle);
+        self.mcu.schedule_drive(self.breaks[which], drive, time);
         self
     }
 
@@ -270,6 +287,71 @@ fn ossi_holds_each_complementary_output_at_its_own_idle_level() {
     assert_eq!(b.levels(), ([Low; 3], [High, Low, High]));
 }
 
+/// RM0490 rev 6 sections 17.3.16 and 17.4.20: BKE, bit 12 of TIM1_BDTR,
+/// enables the break, whose input is active low with BKP clear. A break
+/// clears MOE and sets BIF, and BIE requests TIM1_BRK_UP_TRG_COM (table 56).
+#[test]
+fn bkin_breaks_and_requests_the_first_interrupt_line() {
+    let mut b = bench();
+    b.drive_break(0, Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    b.set(reg::CCER, cce(1)).set(reg::DIER, BIE).set(reg::BDTR, MOE | 1 << 12);
+    b.drive_break(0, Drive::Low, 100).at(100);
+    assert_eq!((b.level(1), b.read(reg::SR)), (Level::Floating, BIF));
+    assert!(b.at(101).requested(IRQ_TIM1_BRK_UP_TRG_COM, 101));
+    assert!(!b.requested(IRQ_TIM1_CC, 101));
+}
+
+/// RM0490 rev 6 sections 17.3.16, 17.4.5 and 17.4.20: break 2, enabled by
+/// BK2E at bit 24, clears MOE and sets B2IF, bit 8 of TIM1_SR, which BIE
+/// enables. With OSSI set the output goes to its inactive level, as BRK2 "can
+/// only disable (inactive state) the PWM outputs" (table 78).
+#[test]
+fn bkin2_clears_moe_and_sets_b2if() {
+    let mut b = bench();
+    b.drive_break(1, Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    b.set(reg::CCER, cce(1)).set(reg::DIER, BIE).set(reg::BDTR, MOE | OSSI | OSSR | 1 << 24);
+    b.drive_break(1, Drive::Low, 100).at(100);
+    assert_eq!((b.level(1), b.read(reg::SR)), (Level::Low, 1 << 8));
+    assert_eq!(b.read(reg::BDTR), OSSI | OSSR | 1 << 24);
+    assert!(!b.requested(IRQ_TIM1_BRK_UP_TRG_COM, 100));
+    assert!(b.at(101).requested(IRQ_TIM1_BRK_UP_TRG_COM, 101));
+    b.set(reg::SR, 0);
+    assert_eq!(b.read(reg::SR), 1 << 8, "B2IF cannot be cleared while BKIN2 is active");
+}
+
+/// RM0490 rev 6 sections 17.4.20 and 17.4.27: BK2P, bit 25 of TIM1_BDTR, makes
+/// break 2 active high, and BK2INP, bit 9 of TIM1_AF2, inverts BKIN2 before
+/// it (figure 100).
+#[test]
+fn bk2inp_and_bk2p_select_the_active_level_of_bkin2() {
+    for (bk2inp, bk2p, active) in [(0, 0, Drive::Low), (0, 1 << 25, Drive::High)]
+        .into_iter()
+        .chain([(1 << 9, 0, Drive::High), (1 << 9, 1 << 25, Drive::Low)])
+    {
+        let inactive = if active == Drive::High { Drive::Low } else { Drive::High };
+        let mut b = bench();
+        b.drive_break(1, inactive, 40).at(50).set(reg::AF2, 1 | bk2inp);
+        b.set(reg::BDTR, OSSI | OSSR | 1 << 24 | bk2p).drive_break(1, active, 100);
+        let case = format!("BK2INP {bk2inp:#x} BK2P {bk2p:#x}");
+        assert_eq!(b.at(99).read(reg::SR), 0, "{case}");
+        assert_eq!(b.at(100).read(reg::SR), 1 << 8, "{case}");
+    }
+}
+
+/// RM0490 rev 6 section 17.4.6: B2G, bit 8 of TIM1_EGR: "A break 2 event is
+/// generated. MOE bit is cleared and B2IF flag is set."
+#[test]
+fn b2g_makes_a_break_2_event() {
+    let mut b = bench();
+    b.set(reg::BDTR, MOE | OSSI | OSSR).at(10).set(reg::EGR, 1 << 8);
+    assert_eq!((b.read(reg::BDTR), b.read(reg::SR)), (OSSI | OSSR, 1 << 8));
+    assert!(!b.at(12).requested(IRQ_TIM1_BRK_UP_TRG_COM, 12), "BIE is clear");
+    b.set(reg::DIER, BIE);
+    assert!(b.requested(IRQ_TIM1_BRK_UP_TRG_COM, 12));
+    b.set(reg::SR, 0).set(reg::BDTR, MOE | OSSI | OSSR);
+    assert_eq!((b.at(20).read(reg::BDTR), b.read(reg::SR)), (MOE | OSSI | OSSR, 0), "a pulse");
+}
+
 /// RM0490 rev 6 section 17.3.7: a channel captures the counter on an active
 /// edge of its input, and table 56: the capture/compare flags request TIM1_CC.
 #[test]
@@ -326,11 +408,30 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::CR2, 0b0001 << 20), refused("timer master mode 2 (MMS2)"));
     assert_eq!(b.write(reg::CR2, 1 << 16 | 1 << 18 | 1 << 13), Ok(()), "OIS5, OIS6, OIS3N");
     assert_eq!(b.write(reg::CR2, 1 << 15), refused("a reserved bit of TIMx_CR2"));
-    assert_eq!(b.write(reg::EGR, B2G), refused("the timer break 2 event (B2G)"));
+    // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
+    let without = "the timer break 2 input (BK2E) without OSSI and OSSR set";
+    assert_eq!(b.write(reg::BDTR, BK2E), refused(without));
+    assert_eq!(b.write(reg::BDTR, BK2E | OSSI), refused(without));
+    assert_eq!(b.write(reg::BDTR, BK2E | OSSR), refused(without));
+    b.set(reg::BDTR, OSSI);
     assert_eq!(
-        b.write(reg::BDTR, BK2E),
-        refused("the timer break 2 input (BK2E, BK2F, BK2DSRM, BK2BID)")
+        b.write(reg::EGR, B2G),
+        refused("the timer break 2 event (B2G) without OSSI and OSSR set")
     );
+    b.set(reg::BDTR, OSSI | OSSR | MOE).set(reg::CCER, cce(1)).set(reg::CR2, OIS1);
+    assert_eq!(
+        b.write(reg::EGR, B2G),
+        refused("a timer output idle level (OISx, OISxN) other than the inactive level")
+    );
+    b.set(reg::CR2, 0).set(reg::CCER, 0).set(reg::BDTR, 0);
+    assert_eq!(
+        b.write(reg::BDTR, 0b0001 << 20),
+        refused("the timer break input filters (BKF, BK2F)"),
+        "BK2F"
+    );
+    let bidirectional = "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)";
+    assert_eq!(b.write(reg::BDTR, 1 << 27), refused(bidirectional), "BK2DSRM");
+    assert_eq!(b.write(reg::BDTR, 1 << 29), refused(bidirectional), "BK2BID");
     assert_eq!(
         b.write(reg::AF1, 0b0011 << 14),
         refused("timer ETR sources other than the pin (ETRSEL)")

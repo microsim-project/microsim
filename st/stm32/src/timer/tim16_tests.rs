@@ -2,14 +2,15 @@
 //! test reads and writes registers at chosen cycles, as a debugger would.
 //!
 //! HCLK is 12 MHz and the APB prescaler 1, so a CK_PSC cycle is an HCLK cycle.
-//! TIM16's CH1 is on PA6 and TIM17's on PA7 (AF5), and their CH1N on PA2 (AF2)
-//! and PA4 (AF5). Expected cycle numbers are
+//! TIM16's CH1 is on PA6 and TIM17's on PA7 (AF5), their CH1N on PA2 (AF2)
+//! and PA4 (AF5), and their BKIN on PB5 (AF2) and PA10 (AF5). Expected cycle numbers are
 //! worked out by hand from the timing model in `timer.rs`: a counter enabled
 //! at cycle 100 with PSC = 0 steps at 101, 102 and so on. What TIM16 shares
 //! with TIM14 and TIM3 is tested in `tim14_tests.rs` and `tim3_tests.rs`.
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -36,15 +37,19 @@ struct Bench {
     complement: NetId,
     /// A driver on the pin from outside, undriven until a test drives it.
     driver: DriverId,
+    /// A driver on the break input's pin from outside, undriven until a test
+    /// drives it.
+    brk_driver: DriverId,
 }
 
-/// A C031 sleeping in a WFI loop, with GPIOA and TIM16 clocked, its CH1 on
-/// PA6 and its CH1N on PA2.
+/// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM16 clocked, its
+/// CH1 on PA6, its CH1N on PA2 and its BKIN on PB5.
 fn bench() -> Bench {
     bench_of(TIM16)
 }
 
-/// The bench with TIM16, or TIM17 with its CH1 on PA7 and its CH1N on PA4.
+/// The bench with TIM16, or TIM17 with its CH1 on PA7, its CH1N on PA4 and its
+/// BKIN on PA10.
 fn bench_of(base: u32) -> Bench {
     let mut mcu = crate::Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
@@ -60,16 +65,29 @@ fn bench_of(base: u32) -> Bench {
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     let (gate, pin, complement, af_n) = if base == TIM16 { (17, 6, 2, 2) } else { (18, 7, 4, 5) };
-    w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
+    w(&mut mcu, 0x4002_1034, 0b11); // IOPENR: GPIOA, GPIOB
     w(&mut mcu, 0x4002_1040, 1 << gate); // APBENR2: TIM16 or TIM17
     w(&mut mcu, 0x5000_0020, 5 << (4 * pin) | af_n << (4 * complement)); // GPIOA_AFRL
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
-    let mask = 0b11 << (2 * pin) | 0b11 << (2 * complement);
-    w(&mut mcu, 0x5000_0000, moder & !mask | 0b10 << (2 * pin) | 0b10 << (2 * complement));
+    let mut mask = 0b11 << (2 * pin) | 0b11 << (2 * complement);
+    let mut af = 0b10 << (2 * pin) | 0b10 << (2 * complement);
+    let brk = if base == TIM16 {
+        w(&mut mcu, 0x5000_0420, 2 << 20); // GPIOB_AFRL: PB5 AF2
+        let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
+        w(&mut mcu, 0x5000_0400, moder & !(0b11 << 10) | 0b10 << 10);
+        "PB5"
+    } else {
+        w(&mut mcu, 0x5000_0024, 5 << 8); // GPIOA_AFRH: PA10 AF5
+        (mask, af) = (mask | 0b11 << 20, af | 0b10 << 20);
+        "PA10"
+    };
+    w(&mut mcu, 0x5000_0000, moder & !mask | af);
     let pin = mcu.pin(&format!("PA{pin}")).unwrap();
     let complement = mcu.pin(&format!("PA{complement}")).unwrap();
+    let brk = mcu.pin(brk).unwrap();
     let driver = mcu.nets_mut().add_driver(pin);
-    Bench { mcu, base, pin, complement, driver }
+    let brk_driver = mcu.nets_mut().add_driver(brk);
+    Bench { mcu, base, pin, complement, driver, brk_driver }
 }
 
 impl Bench {
@@ -132,6 +150,13 @@ impl Bench {
     fn drive(&mut self, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         self.mcu.schedule_drive(self.driver, drive, time);
+        self
+    }
+
+    /// Drive the break input's pin from outside at the edge of `cycle`.
+    fn drive_break(&mut self, drive: Drive, cycle: u64) -> &mut Self {
+        let time = self.mcu.time_of_cycle(cycle);
+        self.mcu.schedule_drive(self.brk_driver, drive, time);
         self
     }
 
@@ -423,7 +448,7 @@ fn aoe_sets_moe_at_the_next_update_event() {
 #[test]
 fn reading_bdtr_right_after_setting_moe_or_changing_bkp_is_refused() {
     let mut b = bench();
-    let refusal = "reading TIMx_BDTR before a write that sets MOE or changes BKP shows";
+    let refusal = "reading TIMx_BDTR before a write that sets MOE or changes BKE or BKP shows";
     b.at(50).set(reg::BDTR, MOE);
     assert_eq!(b.at(51).try_read(reg::BDTR), refused(refusal));
     assert_eq!(b.at(52).try_read(reg::BDTR), Ok(MOE));
@@ -432,6 +457,154 @@ fn reading_bdtr_right_after_setting_moe_or_changing_bkp_is_refused() {
     assert_eq!(b.at(62).try_read(reg::BDTR), Ok(MOE | BKP));
     b.at(70).set(reg::BDTR, MOE | BKP | OSSR | 0x40);
     assert_eq!(b.try_read(reg::BDTR), Ok(MOE | BKP | OSSR | 0x40), "OSSR and DTG at once");
+}
+
+// ---- the break ----
+
+/// RM0490 rev 6 section 20.4.13: when "a break occurs (selected level on the
+/// break input): The MOE bit is cleared asynchronously", and "The break status
+/// flag (SBIF, BIF and B2IF bits in the TIMx_SR register) is set. An interrupt
+/// is generated if the BIE bit in the TIMx_DIER register is set." BKP clear
+/// makes the input active low (section 20.6.14), and BKINE, set after reset,
+/// connects the pin (section 20.6.17).
+#[test]
+fn a_break_input_at_its_active_level_clears_moe_and_sets_bif() {
+    let mut b = bench();
+    b.drive_break(Drive::High, 40).pwm(5, MOE | BKE).set(reg::DIER, BIE);
+    b.at(100).set(reg::CR1, CEN).drive_break(Drive::Low, 103).at(103);
+    assert_eq!((b.read(reg::BDTR), b.read(reg::SR)), (BKE, BIF));
+    assert!(!b.requested(103));
+    assert!(b.requested(104));
+    b.at(112);
+    assert_eq!(b.history(), [(50, Level::High), (103, Level::Floating)], "OSSI is clear");
+}
+
+/// RM0490 rev 6 section 20.4.13: "The break inputs are active on level. Thus,
+/// the MOE cannot be set while the break input is active (neither
+/// automatically nor by software). In the meantime, the status flag BIF and
+/// B2IF cannot be cleared." Section 20.6.5: BIF "can be cleared by software
+/// if the break input is not active".
+#[test]
+fn moe_cannot_be_set_nor_bif_cleared_while_the_break_is_requested() {
+    let mut b = bench();
+    b.drive_break(Drive::Low, 40).at(50).set(reg::BDTR, BKE).at(60);
+    assert_eq!(b.read(reg::SR), BIF, "requested since BKE took effect");
+    b.set(reg::BDTR, BKE | MOE).set(reg::SR, 0).set(reg::DIER, BIE);
+    assert_eq!(b.at(70).read(reg::BDTR), BKE);
+    assert_eq!(b.read(reg::SR), BIF);
+    b.set(reg::AF1, BKINE);
+    assert!(b.requested(70), "BIF stays set, not set again");
+    b.drive_break(Drive::High, 80).at(80).set(reg::SR, 0).set(reg::BDTR, BKE | MOE);
+    assert_eq!(b.read(reg::SR), 0);
+    assert_eq!(b.at(90).read(reg::BDTR), BKE | MOE);
+}
+
+/// RM0490 rev 6 section 20.6.14: with AOE set, MOE is set "automatically at
+/// the next update event (if the break input is not be active)".
+#[test]
+fn aoe_sets_moe_again_at_the_first_update_event_after_the_break_ends() {
+    let mut b = bench();
+    b.drive_break(Drive::High, 40).counting(0).pwm(5, MOE | AOE | BKE);
+    b.at(100).set(reg::CR1, CEN).drive_break(Drive::Low, 112).drive_break(Drive::High, 125);
+    b.at(136);
+    assert_eq!(
+        b.history(),
+        [
+            (50, Level::High),
+            (105, Level::Low),
+            (110, Level::High),
+            (112, Level::Floating),
+            (130, Level::High),
+            (135, Level::Low)
+        ],
+        "the update event at 120 finds the break requested, the one at 130 not"
+    );
+}
+
+/// RM0490 rev 6 figure 207: the BKIN input goes through BKINP and then BKP, so
+/// BKINP inverts the level that BKP selects, as section 17.4.26 says for TIM1:
+/// "BKIN input polarity is inverted (active high if BKP=0, active low if
+/// BKP=1)". Section 20.6.17 instead says of TIM16's BKINP "0: BKIN input is
+/// active low, 1: BKIN input is active high", without BKP. The two agree with
+/// BKP clear. The model follows figure 207.
+#[test]
+fn bkinp_inverts_the_break_input_before_bkp_selects_its_active_level() {
+    for (bkinp, bkp, active) in [(0, 0, Drive::Low), (0, BKP, Drive::High)]
+        .into_iter()
+        .chain([(BKINP, 0, Drive::High), (BKINP, BKP, Drive::Low)])
+    {
+        let inactive = if active == Drive::High { Drive::Low } else { Drive::High };
+        let mut b = bench();
+        b.drive_break(inactive, 40).at(50).set(reg::AF1, BKINE | bkinp);
+        b.set(reg::BDTR, BKE | bkp).drive_break(active, 100);
+        assert_eq!(b.at(99).read(reg::SR), 0, "BKINP {bkinp:#x} BKP {bkp:#x}");
+        assert_eq!(b.at(100).read(reg::SR), BIF, "BKINP {bkinp:#x} BKP {bkp:#x}");
+    }
+}
+
+/// RM0490 rev 6 section 20.6.17: with BKINE clear, "BKIN input disabled".
+#[test]
+fn bkine_clear_disconnects_the_break_input() {
+    let mut b = bench();
+    b.drive_break(Drive::Low, 40).at(50).set(reg::AF1, 0).set(reg::BDTR, BKE | MOE);
+    assert_eq!(b.at(60).read(reg::SR), 0);
+    b.set(reg::AF1, BKINE);
+    assert_eq!(b.read(reg::SR), BIF, "at once");
+    assert_eq!(b.read(reg::BDTR), BKE);
+}
+
+/// RM0490 rev 6 section 20.4.13: "When the BKE and BKP bits are written, a
+/// delay of 1 APB clock cycle is applied before the writing is effective." The
+/// model has the write take effect where a read shows it, as reading TIMx_BDTR
+/// in the APB clock cycle after the write is refused. With HCLK / 4 on APB, an
+/// APB clock cycle is four HCLK cycles.
+#[test]
+fn a_write_of_bke_takes_effect_one_apb_clock_cycle_later() {
+    for (ppre, apb) in [(0b000, 1), (0b101, 4)] {
+        // The input is active before the write, and then from within the
+        // APB clock cycle after it.
+        for (low, high) in [(40, 1000), (61, 40)] {
+            let case = format!("PPRE {ppre:#b}, the input low from {low}");
+            let mut b = bench();
+            b.mcu.write(0x4002_1008, Size::Word, ppre << 12).unwrap(); // RCC_CFGR
+            b.drive_break(Drive::High, high).drive_break(Drive::Low, low);
+            b.at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE)).set(reg::CCER, CC1E);
+            b.set(reg::BDTR, MOE).at(60).set(reg::BDTR, MOE | BKE);
+            assert_eq!(b.at(60 + apb).level(), Level::High, "{case}");
+            assert_eq!(b.at(61 + apb).level(), Level::Floating, "{case}");
+            assert_eq!(b.read(reg::SR), BIF, "{case}");
+        }
+    }
+}
+
+/// RM0490 rev 6 table 94: with MOE clear and OSSI set, OCx and OCxN go to
+/// their inactive levels, CCxP and CCxNP, "Asynchronously" when the break is
+/// triggered. The model keeps OISx and OISxN, which follow after a dead-time,
+/// at the same levels.
+#[test]
+fn a_break_holds_both_outputs_of_a_pair_at_their_inactive_levels_with_ossi() {
+    let mut b = bench();
+    b.drive_break(Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    b.set(reg::CR2, OIS1N).set(reg::CCER, CC1E | CC1NE | CC1NP);
+    b.set(reg::BDTR, MOE | OSSI | BKE).at(60);
+    assert_eq!(b.levels(), (Level::High, Level::High), "OC1 active, OC1N inactive");
+    b.drive_break(Drive::Low, 70).at(70);
+    assert_eq!(b.levels(), (Level::Low, Level::High), "both inactive");
+}
+
+/// A break input that floats while the break is enabled is a finding: on
+/// hardware, it could break at any time.
+#[test]
+fn a_floating_break_input_is_a_finding() {
+    let mut b = bench();
+    b.at(50).set(reg::BDTR, BKE);
+    let finding = Fault::Finding {
+        kind: FindingKind::FloatingInput,
+        net: Some("TIM16_BKIN".into()),
+        time: b.mcu.time_of_cycle(52),
+        by: "a timer break",
+    };
+    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(60)), Err(finding));
 }
 
 // ---- input capture ----
@@ -452,7 +625,8 @@ fn the_channel_captures_its_pin_without_moe() {
 // ---- TIM17 and the registers ----
 
 /// RM0490 rev 6 chapter 20 describes TIM16 and TIM17 as one: TIM17 drives its
-/// own CH1, here on PA7 (DS13867 rev 4 table 13).
+/// own CH1 and CH1N, here on PA7 and PA4, and reads its own BKIN, here on PA10
+/// (DS13867 rev 4 table 13).
 #[test]
 fn tim17_is_the_same_timer_on_its_own_pins() {
     let mut b = bench_of(TIM17);
@@ -471,6 +645,8 @@ fn tim17_is_the_same_timer_on_its_own_pins() {
     b.set(reg::CCER, CC1E | CC1NE);
     assert_eq!(b.levels(), (Level::High, Level::Low), "CH1N on PA4, and the dead-time is 0");
     assert_eq!(b.at(125).levels(), (Level::Low, Level::High));
+    b.drive_break(Drive::High, 125).set(reg::BDTR, MOE | BKE).drive_break(Drive::Low, 130);
+    assert_eq!(b.at(130).levels(), (Level::Floating, Level::Floating), "BKIN on PA10");
 }
 
 /// RM0490 rev 6 section 20.6: "The peripheral registers can be accessed by
@@ -502,11 +678,14 @@ fn unmodelled_settings_and_misuse_are_faults() {
     b.set(reg::CCMR1, 0b01);
     assert_eq!(b.write(reg::CCER, CC1NE), refused("TIMx_CCER CCxNE on a channel that captures"));
     b.set(reg::CCMR1, 0);
-    assert_eq!(b.write(reg::BDTR, BKE), refused("the timer break input (BKE, BKF, BKDSRM, BKBID)"));
     assert_eq!(
         b.write(reg::BDTR, 0b0001 << 16),
-        refused("the timer break input (BKE, BKF, BKDSRM, BKBID)")
+        refused("the timer break input filters (BKF, BK2F)")
     );
+    let bidirectional = "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)";
+    assert_eq!(b.write(reg::BDTR, 1 << 26), refused(bidirectional), "BKDSRM");
+    assert_eq!(b.write(reg::BDTR, 1 << 28), refused(bidirectional), "BKBID");
+    assert_eq!(b.write(reg::BDTR, 1 << 24), refused("a reserved bit of TIMx_BDTR"), "BK2E");
     assert_eq!(b.write(reg::BDTR, 1 << 8), refused("timer register locking (LOCK)"));
     assert_eq!(b.write(reg::BDTR, 1 << 20), refused("a reserved bit of TIMx_BDTR"));
     assert_eq!(b.write(reg::EGR, COMG), refused("the timer commutation event (COMG)"));
@@ -629,4 +808,109 @@ fn firmware_drives_pwm_and_takes_every_third_update_interrupt() {
         assert_eq!(*toggle, start + (index as u64 + 1) * 600 + latency, "{index}");
     }
     assert!(toggles.len() >= 6, "{toggles:?}");
+}
+
+/// Firmware sets up PWM at 60 kHz on TIM16's CH1 (PA6) with a duty cycle of
+/// 25 %, the break on BKIN (PB5), active low, and automatic output enable. Its
+/// break interrupt toggles PA5 and masks itself, as BIF cannot be cleared
+/// while the break input is active.
+const PWM_WITH_A_BREAK: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .fill 35, 4, 0
+        .word tim16 @ IRQ 21
+        .thumb_func
+    main:
+        ldr r0, =0x40021034 @ RCC_IOPENR: GPIOA, GPIOB
+        movs r1, #3
+        str r1, [r0]
+        ldr r0, =0x40021040 @ RCC_APBENR2: TIM16
+        ldr r1, =0x20000
+        str r1, [r0]
+        ldr r0, =0x50000020 @ GPIOA_AFRL: PA6 AF5
+        ldr r1, =0x05000000
+        str r1, [r0]
+        ldr r0, =0x50000000 @ GPIOA_MODER: PA5 output, PA6 AF
+        ldr r1, =0xEBFFE7FF
+        str r1, [r0]
+        ldr r0, =0x50000420 @ GPIOB_AFRL: PB5 AF2
+        ldr r1, =0x00200000
+        str r1, [r0]
+        ldr r0, =0x50000400 @ GPIOB_MODER: PB5 AF
+        ldr r1, [r0]
+        ldr r2, =0x400
+        bics r1, r2
+        str r1, [r0]
+        ldr r0, =0x40014400 @ TIM16
+        movs r1, #199 @ ARR
+        str r1, [r0, #0x2C]
+        movs r1, #50 @ CCR1
+        str r1, [r0, #0x34]
+        movs r1, #0x68 @ CCMR1: PWM mode 1, OC1PE
+        str r1, [r0, #0x18]
+        movs r1, #1 @ CCER: CC1E
+        str r1, [r0, #0x20]
+        ldr r1, =0xD000 @ BDTR: MOE, AOE, BKE
+        str r1, [r0, #0x44]
+        movs r1, #1 @ EGR: UG
+        str r1, [r0, #0x14]
+        movs r1, #0 @ SR
+        str r1, [r0, #0x10]
+        movs r1, #0x80 @ DIER: BIE
+        str r1, [r0, #0x0C]
+        ldr r2, =0xE000E100 @ NVIC_ISER
+        ldr r1, =0x200000
+        str r1, [r2]
+        movs r1, #0x81 @ CR1: ARPE, CEN
+        str r1, [r0]
+    spin:
+        wfi
+        b spin
+        .thumb_func
+    tim16:
+        ldr r0, =0x40014400
+        movs r1, #0
+        str r1, [r0, #0x0C] @ DIER
+        ldr r0, =0x50000014 @ GPIOA_ODR
+        ldr r1, [r0]
+        movs r2, #0x20
+        eors r1, r2
+        str r1, [r0]
+        bx lr
+    "
+);
+
+/// RM0490 rev 6 section 20.4.13: a break clears MOE at once and sets BIF,
+/// which requests the interrupt (table 56). With AOE set, MOE is set again at
+/// the first update event after the break input is no longer active.
+#[test]
+fn firmware_takes_a_break_and_resumes_after_it() {
+    let mut mcu = crate::Standalone::new(device()).unwrap();
+    mcu.load(&parse_elf(PWM_WITH_A_BREAK, EM_ARM).unwrap()).unwrap();
+    let pb5 = mcu.pin("PB5").unwrap();
+    let fault = mcu.nets_mut().add_driver(pb5);
+    mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(0));
+    mcu.schedule_drive(fault, Drive::Low, mcu.time_of_cycle(6_000));
+    mcu.schedule_drive(fault, Drive::High, mcu.time_of_cycle(7_000));
+    let pins = ["PA5", "PA6"].map(|pin| mcu.pin(pin).unwrap());
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+    let [pa5, pa6] = pins.map(|net| history(&mcu, net));
+    // PA6 falls first 50 cycles after the counter starts, and the period is
+    // 200 cycles.
+    let start = pa6[1].0 - 50;
+    let resume = start + (7_000 - start) / 200 * 200 + 200;
+    let mut expected = vec![(pa6[0].0, Level::High)];
+    for period in (start..resume).step_by(200) {
+        expected.extend([(period + 50, Level::Low), (period + 200, Level::High)]);
+    }
+    expected.retain(|&(cycle, _)| cycle < 6_000);
+    expected.push((6_000, Level::Floating));
+    for period in (resume..12_000).step_by(200) {
+        expected.extend([(period, Level::High), (period + 50, Level::Low)]);
+    }
+    expected.retain(|&(cycle, _)| cycle <= 12_000);
+    assert_eq!(pa6, expected);
+    assert_eq!(pa5.len(), 2, "one toggle: {pa5:?}");
+    assert!((6_001..6_050).contains(&pa5[1].0), "{pa5:?}");
 }

@@ -204,8 +204,9 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
 
 /// The pads route only the signals that models use: USART TX and RX, TIM1 and
 /// TIM3 CH1 to CH4, TIM1 CH1N to CH3N, TIM14 CH1, TIM16 and TIM17 CH1 and
-/// CH1N, I2C1 SCL and SDA, and SPI1 SCK, MOSI,
-/// MISO and NSS, which DS13867 rev 4 tables 13 to 20 give these pads.
+/// CH1N, the break inputs of TIM1, TIM16 and TIM17, I2C1 SCL and SDA, and
+/// SPI1 SCK, MOSI, MISO and NSS, which DS13867 rev 4 tables 13 to 20 give
+/// these pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
     let mut routes: Vec<_> = device()
@@ -263,6 +264,12 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA8 AF10 TIM1_CH3N Out",
         "PB1 AF2 TIM1_CH3N Out",
         "PB15 AF2 TIM1_CH3N Out",
+        "PA6 AF2 TIM1_BKIN In",
+        "PB12 AF2 TIM1_BKIN In",
+        "PC13 AF2 TIM1_BKIN In",
+        "PA11 AF5 TIM1_BKIN2 In",
+        "PB12 AF1 TIM1_BKIN2 In",
+        "PC14 AF2 TIM1_BKIN2 In",
         "PA6 AF1 TIM3_CH1 Both",
         "PB4 AF1 TIM3_CH1 Both",
         "PB6 AF12 TIM3_CH1 Both",
@@ -303,6 +310,11 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PB6 AF2 TIM16_CH1N Out",
         "PA4 AF5 TIM17_CH1N Out",
         "PB7 AF2 TIM17_CH1N Out",
+        "PB5 AF2 TIM16_BKIN In",
+        "PB6 AF14 TIM16_BKIN In",
+        "PA10 AF5 TIM17_BKIN In",
+        "PB4 AF5 TIM17_BKIN In",
+        "PB6 AF15 TIM17_BKIN In",
         "PA9 AF6 I2C1_SCL Both",
         "PB6 AF6 I2C1_SCL Both",
         "PB7 AF14 I2C1_SCL Both",

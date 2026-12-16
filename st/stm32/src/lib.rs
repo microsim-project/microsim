@@ -552,9 +552,8 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
             (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
         }
         // TIM1's channels drive their pins for compare and read them for
-        // capture, and CH1N to CH3N are their complementary outputs. BKIN and
-        // BKIN2 are the break inputs, which the model refuses, as it does
-        // ETR's uses.
+        // capture, CH1N to CH3N are their complementary outputs, and BKIN and
+        // BKIN2 the break inputs. The model refuses ETR's uses.
         (Family::C0, "tim1") => (
             timer::add_tim1,
             timer::TIM1_REGISTERS,
@@ -566,6 +565,8 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
                 ("CH1N", Out),
                 ("CH2N", Out),
                 ("CH3N", Out),
+                ("BKIN", In),
+                ("BKIN2", In),
             ],
         ),
         // TIM3's channels drive their pins for compare and read them for
@@ -578,11 +579,12 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         // The model uses TIM14's channel as an output only: input capture is
         // a fault.
         (Family::C0, "tim14") => (timer::add_tim14, timer::TIM14_REGISTERS, &[("CH1", Out)]),
-        // CH1N is the complementary output. BKIN is the break input, which
-        // the model refuses.
-        (Family::C0, "tim16") => {
-            (timer::add_tim16, timer::TIM16_REGISTERS, &[("CH1", Both), ("CH1N", Out)])
-        }
+        // CH1N is the complementary output and BKIN the break input.
+        (Family::C0, "tim16") => (
+            timer::add_tim16,
+            timer::TIM16_REGISTERS,
+            &[("CH1", Both), ("CH1N", Out), ("BKIN", In)],
+        ),
         (Family::C0, "usart") => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
         _ => return None,
     };

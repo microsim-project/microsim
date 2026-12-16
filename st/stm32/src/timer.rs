@@ -79,7 +79,23 @@
 //! With MOE clear, both outputs of a channel are at their idle levels OISx and
 //! OISxN while OSSI and either of CCxE and CCxNE are set, and not driven
 //! otherwise. MOE is clear after reset, and BG in TIMx_EGR clears it and sets
-//! BIF. With AOE set, the next update event sets it again (section 20.4.13).
+//! BIF, as B2G does on TIM1 with B2IF. With AOE set, the next update event
+//! sets it again (section 20.4.13).
+//!
+//! TIM1, TIM16 and TIM17 read the break input BKIN, and TIM1 also BKIN2,
+//! through the signals `<TIMx>_BKIN` and `<TIMx>_BKIN2`. A break is enabled by
+//! BKE or BK2E in TIMx_BDTR and BKINE or BK2INE in TIMx_AF1 or TIM1_AF2, and
+//! requested while its input is at its active level. That is high when one of
+//! BKINP and BKP is set, or of BK2INP and BK2P, and low when neither or both
+//! are, as BKINP inverts the input before BKP selects (figures 100 and 207). A
+//! break that becomes requested clears MOE and sets BIF or B2IF at the edge
+//! where the GPIO port passes the change. While it is requested, MOE cannot
+//! be set, by software or by AOE, and BIF or B2IF cannot be cleared (section
+//! 17.3.16). BIE enables the interrupt of both flags. A write of BKE, BKP,
+//! BK2E or BK2P acts from the cycle at which a read shows it, one APB clock
+//! cycle after the write. Neither break forces another level on the outputs
+//! than MOE clear does, as the model keeps OISx and OISxN at the inactive
+//! levels that break 2 forces.
 //!
 //! A channel with CCxS = 01 captures from its own input, and with 10 from its
 //! neighbour's: channels 1 and 2 share TI1 and TI2, 3 and 4 TI3 and TI4
@@ -119,27 +135,35 @@
 // (the model: refused for one APB clock cycle, which section 20.4.13 gives
 // BKP); whether the dead-time also delays an output that turns active because
 // CCxE, CCxNE or MOE was set rather than because OCxREF changed (the model: it
-// counts from the last change of OCxREF only); and where the dead-time starts
+// counts from the last change of OCxREF only); where the dead-time starts
 // against tDTS when CKD divides (the model: at the HCLK cycle where OCxREF
-// changes).
+// changes); whether TIM16's and TIM17's BKINP inverts the input before BKP,
+// as figure 207 and TIM1_AF1 have it and the model does, or sets the active
+// level alone, as section 20.6.17 reads; at which cycle a write of BKE or BKP
+// takes effect (the model: when a read shows it); how long a break input takes
+// from the pin to the outputs (the model: none after the GPIO port's); and
+// whether a complementary output with OSSI clear is inactive for a dead-time
+// before the timer releases it when MOE falls, as figure 103 shows, or
+// released at once, as table 82 has it and the model does.
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
 //! one-pulse mode, the slave modes, encoder mode, the external clocks, the
 //! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
 //! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA,
-//! CCxNE on a channel that captures, the break inputs (BKE, BK2E) and their
-//! filters and bidirectional modes, the break 2 event (B2G), the commutation
-//! event and preloaded control (COMG, CCPC), register locking (LOCK), TIM1's
-//! channel 5 grouped with channels 1 to 3 (GC5Cx), TIM16's and TIM17's inputs
-//! other than the pin (TISEL), an idle level OISx or OISxN other than the
-//! inactive level CCxP or CCxNP, which the output reaches through that level
-//! after a dead-time (tables 82 and 94), CNT written above ARR, ARR written
-//! below CNT without preload, ARR = 0, which blocks the counter, CCxNP on an
-//! output without a complementary output, changing CCxS while CCxE is set,
-//! changing the direction or the counting mode while the counter runs, writing
-//! CNT while centre-aligned counting runs, which the hints under figure 148
-//! advise against, reserved settings, and the accesses sections 17.4, 18.4,
+//! CCxNE on a channel that captures, the break input filters (BKF, BK2F) and
+//! bidirectional modes (BKBID, BKDSRM), break 2 without OSSI and OSSR set
+//! (BK2E, B2G), the system break sources, which SYSCFG and RCC refuse, the
+//! commutation event and preloaded control (COMG, CCPC), register locking
+//! (LOCK), TIM1's channel 5 grouped with channels 1 to 3 (GC5Cx), TIM16's and
+//! TIM17's inputs other than the pin (TISEL), an idle level OISx or OISxN other
+//! than the inactive level CCxP or CCxNP, which the output reaches through that
+//! level after a dead-time (tables 82 and 94), CNT written above ARR, ARR
+//! written below CNT without preload, ARR = 0, which blocks the counter, CCxNP
+//! on an output without a complementary output, changing CCxS while CCxE is
+//! set, changing the direction or the counting mode while the counter runs,
+//! writing CNT while centre-aligned counting runs, which the hints under figure
+//! 148 advise against, reserved settings, and the accesses sections 17.4, 18.4,
 //! 19.4 and 20.6 rule out.
 
 use std::iter;
@@ -371,6 +395,8 @@ pub const BKDSRM: u32 = 1 << 26;
 pub const BK2DSRM: u32 = 1 << 27;
 pub const BKBID: u32 = 1 << 28;
 pub const BK2BID: u32 = 1 << 29;
+/// The bits of TIMx_BDTR whose writes take an APB clock cycle to act.
+const BREAK_BITS: u32 = BKE | BKP | BK2E | BK2P;
 
 // TIMx_AF1 and TIM1_AF2, sections 17.4.26, 17.4.27, 20.6.17 and 20.6.19.
 pub const BKINE: u32 = 1 << 0;
@@ -446,6 +472,15 @@ impl Kind {
     /// register, complementary outputs and TIMx_CR2's output idle states.
     fn breaks(self) -> bool {
         matches!(self, Kind::Tim1 | Kind::Tim16)
+    }
+
+    /// How many break inputs it has: BKIN, and on TIM1 BKIN2.
+    fn break_inputs(self) -> usize {
+        match self {
+            Kind::Tim1 => 2,
+            Kind::Tim16 => 1,
+            Kind::Tim3 | Kind::Tim14 => 0,
+        }
     }
 
     /// Whether channel `index`, from 0, has a complementary output.
@@ -556,8 +591,8 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
 
 pub type Timer = Async<Regs>;
 
-/// Add TIM1, with its CH1 to CH4 and CH1N to CH3N signals. ETR, BKIN and
-/// BKIN2 are not modelled.
+/// Add TIM1, with its CH1 to CH4, CH1N to CH3N, BKIN and BKIN2 signals. ETR
+/// is not modelled.
 pub fn add_tim1(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add(Kind::Tim1, description, cx);
 }
@@ -572,7 +607,7 @@ pub fn add_tim3(description: &PeripheralDescription, _chip: &Description, cx: &m
     add(Kind::Tim3, description, cx);
 }
 
-/// Add TIM16 or TIM17, with its CH1 and CH1N signals. BKIN is not modelled.
+/// Add TIM16 or TIM17, with its CH1, CH1N and BKIN signals.
 pub fn add_tim16(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add(Kind::Tim16, description, cx);
 }
@@ -598,10 +633,14 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
     } else {
         Vec::new()
     };
+    let breaks = ["BKIN", "BKIN2"][..kind.break_inputs()]
+        .iter()
+        .map(|signal| cx.signal(&format!("{name}_{signal}")))
+        .collect();
     let lines = if kind == Kind::Tim1 { 2 } else { 1 };
     assert_eq!(description.interrupts.len(), lines, "{name}'s interrupts");
     let irqs = description.interrupts.clone();
-    let pins = Pins { outputs, complements, inputs };
+    let pins = Pins { outputs, complements, inputs, breaks };
     let regs = Regs::new(kind, description, cx.gate(name), irqs, pins);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -632,6 +671,21 @@ struct Pins {
     complements: Vec<Option<DriverId>>,
     /// The inputs, for a kind that captures.
     inputs: Vec<NetId>,
+    /// The break inputs BKIN and BKIN2, for a kind with them.
+    breaks: Vec<NetId>,
+}
+
+/// A break input, BKIN or BKIN2, and the break it requests.
+#[derive(Clone)]
+struct Break {
+    net: NetId,
+    /// How many entries of the input's history are seen, as for a channel's
+    /// input, and the level after them.
+    seen: usize,
+    level: Level,
+    /// Whether the break was enabled and requested at the last look.
+    enabled: bool,
+    active: bool,
 }
 
 /// A channel, as an output or an input.
@@ -708,6 +762,14 @@ pub struct Regs {
     repetitions: u32,
     /// The cycle from which a read of TIMx_BDTR shows the last write.
     bdtr_settled: u64,
+    /// The break inputs, by break.
+    breaks: Vec<Break>,
+    /// BKE, BKP, BK2E and BK2P as they act until `breaks_at`, the cycle at
+    /// which the last write of them takes effect, and whether that write
+    /// is still to take effect.
+    breaks_before: u32,
+    breaks_at: u64,
+    breaks_pending: bool,
     cnt: u32,
     /// Whether the counter counts down.
     down: bool,
@@ -738,7 +800,17 @@ impl Regs {
         irqs: Vec<u32>,
         pins: Pins,
     ) -> Self {
-        let Pins { outputs, complements, inputs } = pins;
+        let Pins { outputs, complements, inputs, breaks } = pins;
+        let breaks = breaks
+            .into_iter()
+            .map(|net| Break {
+                net,
+                seen: 0,
+                level: Level::Floating,
+                enabled: false,
+                active: false,
+            })
+            .collect();
         let channels = (0..kind.channels())
             .map(|index| Channel {
                 output: outputs.get(index).copied(),
@@ -777,6 +849,10 @@ impl Regs {
             af2: if kind == Kind::Tim1 { BK2INE } else { 0 },
             repetitions: 0,
             bdtr_settled: 0,
+            breaks,
+            breaks_before: 0,
+            breaks_at: 0,
+            breaks_pending: false,
             cnt: 0,
             down: false,
             psc: 0,
@@ -846,7 +922,7 @@ impl Regs {
     /// Catch up with every change of the inputs and every tick at or before
     /// the cycle being processed.
     pub fn catch_up(&mut self, cx: &mut BusCx) {
-        self.capture(cx);
+        self.follow_inputs(cx);
         self.sync(cx.cycle);
     }
 
@@ -987,14 +1063,16 @@ impl Regs {
     }
 
     /// An update event: the active registers take the preload values.
-    /// Without preload, ARR and CCRx already hold them. With AOE set, MOE
-    /// is set (section 20.6.14).
+    /// Without preload, ARR and CCRx already hold them. With AOE set and no
+    /// break requested, MOE is set (section 20.6.14).
     fn update(&mut self) {
         (self.psc_now, self.arr_now) = (self.psc, self.arr);
         for channel in &mut self.channels {
             channel.ccr_now = channel.ccr;
         }
-        if self.bdtr & AOE != 0 {
+        // Section 20.6.14: AOE sets MOE "if the break input is not be
+        // active".
+        if self.bdtr & AOE != 0 && !self.breaking() {
             self.bdtr |= MOE;
         }
     }
@@ -1034,29 +1112,138 @@ impl Regs {
         }
     }
 
-    /// The inputs whose changes the channels capture.
+    /// The inputs whose changes the channels capture, and the break inputs.
     fn watched(&self) -> Vec<NetId> {
-        self.capturing().map(|index| self.input_of(index)).collect()
+        let breaks = self.breaks.iter().map(|brk| brk.net);
+        self.capturing().map(|index| self.input_of(index)).chain(breaks).collect()
     }
 
-    /// Capture on every active edge of the inputs that reached the timer at
-    /// or before the cycle being processed. The counter catches up to each
-    /// edge first, so that CCRx takes CNT as it is at that cycle.
-    fn capture(&mut self, cx: &mut BusCx) {
+    /// Follow every change of the inputs that reached the timer at or before
+    /// the cycle being processed, and a write of the break bits that takes
+    /// effect by then, in the order of their times. The counter catches up to
+    /// each first, so that a capture takes CNT as it is at that cycle and a
+    /// break clears MOE before the update events after it.
+    fn follow_inputs(&mut self, cx: &mut BusCx) {
+        enum Event {
+            Capture(usize, NetId, Level),
+            Break(usize, Level),
+            Settle,
+        }
         let now = cx.clock.time_of_edge(cx.cycle);
+        let mut events = Vec::new();
+        let nets = cx.nets;
+        let unseen = |seen: &mut usize, net: NetId| {
+            let history = nets.history(net);
+            let end = *seen + history[*seen..].partition_point(|&(time, _)| time <= now);
+            let entries = &history[*seen..end];
+            *seen = end;
+            entries
+        };
         for index in self.capturing().collect::<Vec<_>>() {
             let net = self.input_of(index);
-            let nets = cx.nets;
-            let history = nets.history(net);
-            let start = self.channels[index].seen;
-            let end = start + history[start..].partition_point(|&(time, _)| time <= now);
-            for &(time, level) in &history[start..end] {
-                let cycle = cx.clock.edge_at_or_after(time);
-                self.sync(cycle);
-                self.input_changed(index, net, time, level, cycle, cx);
+            for &(time, level) in unseen(&mut self.channels[index].seen, net) {
+                events.push((time, Event::Capture(index, net, level)));
             }
-            self.channels[index].seen = end;
         }
+        for (which, brk) in self.breaks.iter_mut().enumerate() {
+            for &(time, level) in unseen(&mut brk.seen, brk.net) {
+                events.push((time, Event::Break(which, level)));
+            }
+        }
+        if self.breaks_pending && self.breaks_at <= cx.cycle {
+            self.breaks_pending = false;
+            events.push((cx.clock.time_of_edge(self.breaks_at), Event::Settle));
+        }
+        events.sort_by_key(|&(time, _)| time);
+        for (time, event) in events {
+            let cycle = cx.clock.edge_at_or_after(time);
+            self.sync(cycle);
+            match event {
+                Event::Capture(index, net, level) => {
+                    self.input_changed(index, net, time, level, cycle, cx);
+                }
+                Event::Break(which, level) => {
+                    self.breaks[which].level = level;
+                    self.look_at_break(which, cycle, time, true, cx);
+                }
+                Event::Settle => {
+                    for which in 0..self.breaks.len() {
+                        self.look_at_break(which, cycle, time, false, cx);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- the break ----
+
+    /// BKE, BKP, BK2E and BK2P as they act at `cycle`: a write of them takes
+    /// "1 APB clock cycle" to become effective (sections 17.3.16 and
+    /// 20.4.13).
+    fn break_bits(&self, cycle: u64) -> u32 {
+        if cycle < self.breaks_at { self.breaks_before } else { self.bdtr & BREAK_BITS }
+    }
+
+    /// Whether break `which`, 0 for BRK and 1 for BRK2, is enabled at
+    /// `cycle`, and the level of its input at which it is requested: its
+    /// input enabled by BKINE in TIMx_AF1 or BK2INE in TIM1_AF2, inverted by
+    /// BKINP or BK2INP, and active high with BKP or BK2P set (figures 100 and
+    /// 207).
+    fn break_setting(&self, which: usize, cycle: u64) -> (bool, bool) {
+        let bits = self.break_bits(cycle);
+        let (af, enable, polarity) =
+            if which == 0 { (self.af1, BKE, BKP) } else { (self.af2, BK2E, BK2P) };
+        // BKINE and BK2INE, and BKINP and BK2INP, share their bits.
+        let enabled = bits & enable != 0 && af & BKINE != 0;
+        (enabled, (af & BKINP != 0) != (bits & polarity != 0))
+    }
+
+    /// Look at break `which` at `cycle`, the edge of `time`, after its input
+    /// changed if `edge`, or after its setting did. A break that becomes
+    /// requested clears MOE and sets BIF or B2IF (section 17.3.16). An input
+    /// that floats or is at a level nobody knows while it is enabled is a
+    /// finding, and reads as low.
+    fn look_at_break(&mut self, which: usize, cycle: u64, time: Time, edge: bool, cx: &mut BusCx) {
+        let (enabled, active_high) = self.break_setting(which, cycle);
+        let brk = &self.breaks[which];
+        if enabled
+            && (edge || !brk.enabled)
+            && let Some(finding) = Finding::unclear_input(brk.level, brk.net, time, "a timer break")
+        {
+            cx.report(finding);
+        }
+        let active = enabled && (brk.level == Level::High) == active_high;
+        if active && !brk.active {
+            self.bdtr &= !MOE;
+            self.raise(if which == 0 { BIF } else { B2IF }, cycle);
+        }
+        let brk = &mut self.breaks[which];
+        (brk.enabled, brk.active) = (enabled, active);
+    }
+
+    /// Look at the breaks after a write of TIMx_AF1 or TIM1_AF2, which acts
+    /// at once.
+    fn look_at_breaks(&mut self, cx: &mut BusCx) {
+        let time = cx.clock.time_of_edge(cx.cycle);
+        for which in 0..self.breaks.len() {
+            self.look_at_break(which, cx.cycle, time, false, cx);
+        }
+    }
+
+    /// Whether a break input requests the break, which keeps MOE clear.
+    fn breaking(&self) -> bool {
+        self.breaks.iter().any(|brk| brk.active)
+    }
+
+    /// The flags of the breaks whose inputs request them, which "can be
+    /// cleared by software if the break input is not active" only (section
+    /// 17.4.5).
+    fn held_flags(&self) -> u32 {
+        let flag = |which: usize, bit: u32| match self.breaks.get(which) {
+            Some(brk) if brk.active => bit,
+            _ => 0,
+        };
+        flag(0, BIF) | flag(1, B2IF)
     }
 
     /// Channel `index`'s input `net` changed to `level` at `time`, the edge
@@ -1131,8 +1318,8 @@ impl Regs {
     /// access. The counter must be synced to `cycle`.
     fn next_wake(&self, cycle: u64) -> Option<u64> {
         let event = self.next_tick.map(|next| next + (self.ticks_to_event() - 1) * self.period());
-        let pending = (0..8)
-            .filter(|&bit| self.sr & self.dier & INTERRUPT_FLAGS & 1 << bit != 0)
+        let pending = (0..9)
+            .filter(|&bit| self.pending() & 1 << bit != 0)
             .map(|bit| self.raised_at[bit])
             .filter(|&raised| raised >= cycle)
             .map(|raised| raised + 1)
@@ -1144,7 +1331,8 @@ impl Regs {
             .map(|index| self.channels[index].ref_at + self.dead_time)
             .filter(|&at| at > cycle)
             .min();
-        event.into_iter().chain(pending).chain(settled).min()
+        let breaks = self.breaks_pending.then_some(self.breaks_at);
+        event.into_iter().chain(pending).chain(settled).chain(breaks).min()
     }
 
     /// The dead-time in HCLK cycles, with `ck_int` HCLK cycles per timer
@@ -1341,7 +1529,7 @@ impl Regs {
             }
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
             // firmware commonly clears a flag by writing its complement.
-            reg::SR => self.sr &= value,
+            reg::SR => self.sr &= value | self.held_flags(),
             reg::EGR => {
                 let mut known = UG | self.per_channel(CC1G, 1);
                 if general {
@@ -1357,10 +1545,13 @@ impl Regs {
                 if value & COMG != 0 {
                     return Err(Fault::Unmodelled { what: "the timer commutation event (COMG)" });
                 }
-                if value & B2G != 0 {
-                    return Err(Fault::Unmodelled { what: "the timer break 2 event (B2G)" });
+                // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
+                if value & B2G != 0 && self.bdtr & (OSSI | OSSR) != OSSI | OSSR {
+                    return Err(Fault::Unmodelled {
+                        what: "the timer break 2 event (B2G) without OSSI and OSSR set",
+                    });
                 }
-                if value & BG != 0 {
+                if value & (BG | B2G) != 0 {
                     self.check_idle(self.cr2, self.ccer, self.bdtr & !MOE)?;
                 }
                 if value & UG != 0 {
@@ -1382,9 +1573,14 @@ impl Regs {
                     self.raise(TIF, cx.cycle);
                 }
                 // Section 20.6.5: "MOE bit is cleared and BIF flag is set."
+                // Section 17.4.6: B2G does the same with B2IF.
                 if value & BG != 0 {
                     self.bdtr &= !MOE;
                     self.raise(BIF, cx.cycle);
+                }
+                if value & B2G != 0 {
+                    self.bdtr &= !MOE;
+                    self.raise(B2IF, cx.cycle);
                 }
             }
             reg::CCMR1 => self.write_ccmr(0, value)?,
@@ -1473,8 +1669,6 @@ impl Regs {
                 return Err(Fault::Unmodelled { what: "timer DMA bursts (TIMx_DMAR)" });
             }
             reg::AF1 if breaks => {
-                // BKINE and BKINP act only on the break, which BKE enables
-                // and the model refuses.
                 reserved(
                     BKINE | BKINP | if general { ETRSEL } else { 0 },
                     "a reserved bit of TIMx_AF1",
@@ -1485,16 +1679,16 @@ impl Regs {
                     });
                 }
                 self.af1 = value;
+                self.look_at_breaks(cx);
             }
             reg::AF1 if general => {
                 // Section 18.4.23: ETRSEL values but 0000 are reserved.
                 reserved(0, "a reserved TIMx_AF1 value")?;
             }
             reg::AF2 if self.kind == Kind::Tim1 => {
-                // BK2INE and BK2INP act only on break 2, which BK2E enables
-                // and the model refuses.
                 reserved(BK2INE | BK2INP, "a reserved bit of TIMx_AF2")?;
                 self.af2 = value;
+                self.look_at_breaks(cx);
             }
             reg::TISEL => {
                 if general {
@@ -1585,24 +1779,37 @@ impl Regs {
         if value & LOCK != 0 {
             return Err(Fault::Unmodelled { what: "timer register locking (LOCK)" });
         }
-        if value & (BKE | BKF | BKDSRM | BKBID) != 0 {
+        if value & (BKF | BK2F) != 0 {
+            return Err(Fault::Unmodelled { what: "the timer break input filters (BKF, BK2F)" });
+        }
+        if value & (BKDSRM | BKBID | BK2DSRM | BK2BID) != 0 {
             return Err(Fault::Unmodelled {
-                what: "the timer break input (BKE, BKF, BKDSRM, BKBID)",
+                what: "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)",
             });
         }
-        if value & (BK2E | BK2F | BK2DSRM | BK2BID) != 0 {
+        // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
+        if value & BK2E != 0 && value & (OSSI | OSSR) != OSSI | OSSR {
             return Err(Fault::Unmodelled {
-                what: "the timer break 2 input (BK2E, BK2F, BK2DSRM, BK2BID)",
+                what: "the timer break 2 input (BK2E) without OSSI and OSSR set",
             });
         }
         self.check_idle(self.cr2, self.ccer, value)?;
-        // Sections 17.4.20 and 20.4.13: a write of BKP or BK2P takes "1 APB
-        // clock cycle" to show in a read, and one that sets MOE needs "a
-        // delay" too. BKP and BK2P act only on the breaks.
+        // Section 17.3.16: "the MOE cannot be set while the break input is
+        // active (neither automatically nor by software)."
+        let value = if self.breaking() { value & !MOE } else { value };
+        // Sections 17.3.16 and 20.4.13: a write of BKE, BKP, BK2E or BK2P
+        // takes "1 APB clock cycle" to become effective and to show in a
+        // read, and one that sets MOE needs "a delay" before a read too.
+        let cycle = cx.cycle;
+        let apb = cx.shared::<Shared>().clocks.apb_divider();
+        let before = self.break_bits(cycle);
         let old = std::mem::replace(&mut self.bdtr, value);
-        if (old ^ value) & (BKP | BK2P) != 0 || value & !old & MOE != 0 {
-            let apb = cx.shared::<Shared>().clocks.apb_divider();
-            self.bdtr_settled = cx.cycle + apb + 1;
+        if (old ^ value) & BREAK_BITS != 0 {
+            (self.breaks_before, self.breaks_at) = (before, cycle + apb + 1);
+            self.breaks_pending = true;
+        }
+        if (old ^ value) & BREAK_BITS != 0 || value & !old & MOE != 0 {
+            self.bdtr_settled = cycle + apb + 1;
         }
         Ok(())
     }
@@ -1895,17 +2102,24 @@ impl Regs {
 
     // ---- interrupts ----
 
+    /// The flags of TIMx_SR that are set with their interrupts enabled. BIE
+    /// enables both BIF and B2IF (section 17.4.5).
+    fn pending(&self) -> u32 {
+        let b2ie = if self.dier & BIE != 0 { B2IF } else { 0 };
+        self.sr & (self.dier & INTERRUPT_FLAGS | b2ie)
+    }
+
     /// The interrupt lines requested at `cycle`. TIM1 requests CC for the
     /// capture/compare flags and BRK_UP_TRG_COM for the others.
     pub fn interrupts(&self, cycle: u64) -> u64 {
-        let pending = self.sr & self.dier & INTERRUPT_FLAGS;
+        let pending = self.pending();
         let requested = |flags: u32| {
-            (0..8).any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
+            (0..9).any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
         };
         let line = |irq: u32, flags: u32| if requested(flags) { 1 << irq } else { 0 };
         match self.irqs[..] {
-            [irq] => line(irq, INTERRUPT_FLAGS),
-            [other, cc] => line(other, INTERRUPT_FLAGS & !CC_FLAGS) | line(cc, CC_FLAGS),
+            [irq] => line(irq, u32::MAX),
+            [other, cc] => line(other, !CC_FLAGS) | line(cc, CC_FLAGS),
             _ => unreachable!("a timer has one or two interrupt lines"),
         }
     }
@@ -1933,7 +2147,7 @@ impl Regs {
         let offset = addr - self.base;
         if offset & !3 == reg::BDTR && self.kind.breaks() && cx.cycle < self.bdtr_settled {
             return Err(Fault::Unmodelled {
-                what: "reading TIMx_BDTR before a write that sets MOE or changes BKP shows",
+                what: "reading TIMx_BDTR before a write that sets MOE or changes BKE or BKP shows",
             });
         }
         let shift = 8 * (offset & 3);
