@@ -101,6 +101,37 @@ pub(crate) fn check(
     Ok(())
 }
 
+/// The interrupts a block requests, as they change at a clock edge.
+///
+/// A change at one edge is requested from the next, as the timer's and
+/// the UART's are.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Requests {
+    /// The edge of the latest change.
+    since: u64,
+    /// The interrupts requested up to that edge, and after it.
+    before: u32,
+    after: u32,
+}
+
+impl Requests {
+    /// The interrupts requested at the edge `cycle`.
+    pub(crate) fn at(&self, cycle: u64) -> u32 {
+        if cycle <= self.since { self.before } else { self.after }
+    }
+
+    /// Request `lines` from the edge after `cycle`.
+    pub(crate) fn set(&mut self, cycle: u64, lines: u32) {
+        if lines == self.after {
+            return;
+        }
+        if cycle != self.since {
+            (self.before, self.since) = (self.after, cycle);
+        }
+        self.after = lines;
+    }
+}
+
 /// Why a block of registers refuses an access.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {

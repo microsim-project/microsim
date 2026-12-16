@@ -58,6 +58,7 @@ use microsim_core::sim::{Id, Sim};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
+use crate::dma::{self, Dma};
 use crate::io_bank0::{self, IoBank0};
 use crate::io_qspi::{self, IoQspi};
 use crate::pad;
@@ -282,6 +283,14 @@ fn add_pio(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, Async::new(pio, pio::run));
 }
 
+/// Add the DMA, with its interrupts IRQ_0 and IRQ_1.
+fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let interrupts =
+        rules.interrupts[..].try_into().expect("the DMA's description has two interrupts");
+    let dma = Bus { block: Dma::new(interrupts), names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, Async::new(dma, dma::run));
+}
+
 /// Add a PLL: the system PLL, or else the USB PLL.
 fn add_pll(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Pll::new(usize::from(name != "PLL_SYS"));
@@ -312,6 +321,7 @@ fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
         "clocks" => model(clocks::REGISTERS, add::<Clocks>),
+        "dma" => model(dma::REGISTERS, add_dma),
         "io_bank0" => model(io_bank0::REGISTERS, add_io_bank0),
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),

@@ -76,7 +76,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Sim, Time};
 
 use crate::Shared;
-use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::pad::{Pad, PioNets};
 use clkdiv::Divider;
 use sm::{DEPTH, Env, FJOIN_RX, FJOIN_TX, GPIOS, INSTRUCTIONS, Pins, StateMachine};
@@ -544,37 +544,6 @@ impl Pio {
         self.sms.iter().enumerate().fold(0, |flevel, (index, sm)| {
             flevel | ((sm.rx.len() as u32) << 4 | sm.tx.len() as u32) << (8 * index)
         })
-    }
-}
-
-/// The interrupts a block requests, as they change at a clock edge.
-///
-/// A change at one edge is requested from the next, as the timer's and
-/// the UART's are.
-#[derive(Clone, Copy, Default)]
-struct Requests {
-    /// The edge of the latest change.
-    since: u64,
-    /// The interrupts requested up to that edge, and after it.
-    before: u32,
-    after: u32,
-}
-
-impl Requests {
-    /// The interrupts requested at the edge `cycle`.
-    fn at(&self, cycle: u64) -> u32 {
-        if cycle <= self.since { self.before } else { self.after }
-    }
-
-    /// Request `lines` from the edge after `cycle`.
-    fn set(&mut self, cycle: u64, lines: u32) {
-        if lines == self.after {
-            return;
-        }
-        if cycle != self.since {
-            (self.before, self.since) = (self.after, cycle);
-        }
-        self.after = lines;
     }
 }
 

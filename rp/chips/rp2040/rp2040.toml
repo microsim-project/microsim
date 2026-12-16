@@ -247,11 +247,14 @@ base = 0x4006_C000
 size = 0x1000
 checked = true
 
+# Section 2.2.2 gives DMA_BASE, section 2.1.2 the 4 kB, and table 81 the
+# interrupts.
 [peripheral.DMA]
 kind = "dma"
 base = 0x5000_0000
 size = 0x1000
 interrupts = { IRQ_0 = 11, IRQ_1 = 12 }
+checked = true
 
 [peripheral.USBCTRL_REGS]
 kind = "usbctrl_regs"

@@ -5,6 +5,7 @@
 mod bus;
 mod chip_reset;
 mod clocks;
+mod dma;
 mod io_bank0;
 mod io_qspi;
 mod pad;
@@ -64,6 +65,8 @@ struct Shared {
     uart_resets: [u32; 2],
     /// How often RESETS has put PIO0 and PIO1 into reset.
     pio_resets: [u32; 2],
+    /// How often RESETS has put the DMA into reset.
+    dma_resets: u32,
     /// The outputs of PIO0 and PIO1 to the user bank's pads.
     pio: [pio::Outputs; 2],
     /// The power-on state machine holds the SIO in reset.
@@ -120,6 +123,7 @@ impl Shared {
             uarts_enabled: 0,
             uart_resets: [0; 2],
             pio_resets: [0; 2],
+            dma_resets: 0,
             pio,
             sio_held: false,
             sio_resets: 0,

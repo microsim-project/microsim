@@ -111,6 +111,9 @@ impl Block for Resets {
                         quiet.push(shared.pio[pio]);
                     }
                 }
+                if !shared.held & value & bit("DMA").expect("RESETS has the DMA") != 0 {
+                    shared.dma_resets += 1;
+                }
                 // The pins' edges count from when IO_BANK0 leaves reset.
                 if shared.held & !value & bit("IO_BANK0").expect("RESETS has IO_BANK0") != 0 {
                     shared.bank0_released = now;
