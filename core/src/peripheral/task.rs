@@ -84,6 +84,12 @@ pub trait Registers: Send + 'static {
     fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) -> bool {
         false
     }
+
+    /// The core asks the chip for a reset, at `cx.cycle`. Returns whether
+    /// the peripheral takes the request. See [`Peripheral::reset_requested`].
+    fn reset_requested(&mut self, _cx: &mut BusCx) -> bool {
+        false
+    }
 }
 
 /// What the peripheral shares with its `async` function.
@@ -192,6 +198,12 @@ impl<R> Cx<R> {
     /// The cycle of the chip's clock being processed.
     pub fn now(&self) -> u64 {
         self.with_bus(|bus| bus.cycle)
+    }
+
+    /// The chip's last reset, its cause and the cycle it began, if it had
+    /// one since power-on. See [`BusCx::last_reset`].
+    pub fn last_reset(&self) -> Option<(Reset, u64)> {
+        self.with_bus(|bus| bus.last_reset())
     }
 
     /// Look at the nets, with the chip's clock to tell when its cycles
@@ -522,6 +534,10 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
                 this.shared.wrote();
             }
         });
+    }
+
+    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
+        self.noting(cx, |this, cx| this.shared.regs.reset_requested(cx))
     }
 
     fn set_waker(&mut self, waker: Waker) {

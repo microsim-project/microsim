@@ -59,10 +59,11 @@ impl Block for ChipReset {
             // started up" (section 2.10.4), which is before the core
             // runs.
             VREG => Ok(ROK | VREG_RESET),
-            CHIP_RESET => Ok(match self.last {
-                Reset::PowerOn => HAD_POR,
-                Reset::External => HAD_RUN,
-            }),
+            CHIP_RESET => match self.last {
+                Reset::PowerOn => Ok(HAD_POR),
+                Reset::External => Ok(HAD_RUN),
+                Reset::Software => Err(Refused::Unmodelled("CHIP_RESET after a software reset")),
+            },
             _ => Err(Refused::NoModel),
         }
     }

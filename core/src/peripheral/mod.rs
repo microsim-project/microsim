@@ -43,6 +43,8 @@ pub struct BusCx<'a> {
     /// The access is not the core's: see [`BusCx::from_outside`].
     outside: bool,
     reset: Option<ResetRequest>,
+    /// See [`BusCx::last_reset`].
+    last_reset: Option<(Reset, u64)>,
 }
 
 /// What a peripheral asks of the chip's reset, as a reset pin does.
@@ -85,6 +87,7 @@ impl<'a> BusCx<'a> {
             answer: None,
             outside: false,
             reset: None,
+            last_reset: None,
         }
     }
 
@@ -100,6 +103,23 @@ impl<'a> BusCx<'a> {
     pub fn with_shared(mut self, shared: &'a mut (dyn Any + Send)) -> Self {
         self.shared = Some(shared);
         self
+    }
+
+    /// With the chip's last reset, its cause and cycle, if it had one
+    /// since power-on.
+    pub fn with_last_reset(mut self, last_reset: Option<(Reset, u64)>) -> Self {
+        self.last_reset = last_reset;
+        self
+    }
+
+    /// The chip's last reset, its cause and the cycle it began, if it had
+    /// one since power-on.
+    ///
+    /// A peripheral that a reset starts again, but that goes on through the
+    /// reset on the chip, such as reset logic that drives a pulse on the
+    /// reset pin, works out from it what is left to do.
+    pub fn last_reset(&self) -> Option<(Reset, u64)> {
+        self.last_reset
     }
 
     /// What the chip's peripherals share, such as a clock tree that one
@@ -401,6 +421,9 @@ pub enum Reset {
     PowerOn,
     /// The reset pin was held low.
     External,
+    /// The software asked for it, as a Cortex-M core does when firmware
+    /// writes AIRCR.SYSRESETREQ.
+    Software,
 }
 
 pub trait Peripheral: MemoryMapped + Any + Send {
@@ -436,6 +459,16 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// peripheral that clears a flag then catches up first, so that a flag
     /// raised while the CPU was on its way is cleared too.
     fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
+
+    /// The core asks the chip for a reset, at `cx.cycle`. Returns whether
+    /// the peripheral takes the request, as the chip's reset logic does:
+    /// then it sees to the reset, such as with [`BusCx::hold_in_reset`].
+    ///
+    /// A chip whose peripherals all refuse faults, so that a reset whose
+    /// effect is not modelled stops the run.
+    fn reset_requested(&mut self, _cx: &mut BusCx) -> bool {
+        false
+    }
 
     /// The chip hands over the peripheral's waker, once, before it first
     /// polls it. Waking it has the chip poll the peripheral. A peripheral

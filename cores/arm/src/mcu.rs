@@ -402,6 +402,10 @@ impl Core for Cpu {
     }
 
     fn advance(&mut self, lines: u32, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
+        if std::mem::take(&mut self.reset_requested) {
+            let what = "a system reset request (AIRCR.SYSRESETREQ)";
+            return Ok(Step::Waiting(Cpu::now(self), Request::Reset(what)));
+        }
         self.set_irq_lines(lines);
         let (pc, sp, ipsr, start) = (self.pc, self.sp(), self.ipsr, Cpu::now(self));
         let mut bus = InstructionBus { mem, chip, start };

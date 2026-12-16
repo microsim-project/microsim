@@ -183,6 +183,10 @@ pub struct Cpu {
     sleep: Option<Sleep>,
     /// The event register of WFE and SEV.
     event: bool,
+    /// AIRCR.SYSRESETREQ was written: the chip is to be asked for a reset
+    /// after the instruction. A reset clears it, as the bit (DDI 0419E
+    /// table B3-8).
+    pub(crate) reset_requested: bool,
     /// The System Control Space: NVIC, SysTick, System Control Block.
     pub scs: Scs,
     config: Config,
@@ -565,6 +569,7 @@ impl Cpu {
             npriv: false,
             sleep: None,
             event: false,
+            reset_requested: false,
             scs: Scs::new(config),
             config,
             now: 0,
@@ -782,12 +787,12 @@ impl Cpu {
             let offset = self.ppb_access(addr, size)?;
             let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
             self.event |= requests.event;
-            if requests.reset {
-                return Err(Fault::Unmodelled {
-                    what: "a system reset request (AIRCR.SYSRESETREQ)",
-                }
-                .into());
-            }
+            // The instruction completes, and the chip is asked for the reset
+            // before the next one.
+            //
+            // DDI 0419E section B1.5.16: "Setting the SYSRESETREQ bit to 1
+            // does not guarantee that the reset takes place immediately."
+            self.reset_requested |= requests.reset;
             return Ok(Answer::Now(()));
         }
         Ok(bus.write(addr, size, value, cycle)?)

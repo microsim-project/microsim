@@ -225,9 +225,42 @@ async fn count(cx: Cx<TimerRegs>) {
     }
 }
 
+/// Reset logic that takes the core's requests for a reset, and holds the
+/// chip in reset for 10 cycles.
+#[derive(Clone, Default)]
+struct ResetLogic;
+
+impl Registers for ResetLogic {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(Fault::Unmodelled { what: "a read of the reset logic" })
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        Err(Fault::Unmodelled { what: "a write to the reset logic" })
+    }
+
+    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
+        cx.hold_in_reset(Reset::Software);
+        true
+    }
+}
+
+async fn release_after_10_cycles(cx: Cx<ResetLogic>) {
+    if let Some((Reset::Software, at)) = cx.last_reset() {
+        cx.until(at + 10).await;
+        cx.access(|_, bus| bus.release_reset());
+    }
+    std::future::pending::<()>().await;
+}
+
 /// A chip with the LED and the timer, and a program from `thumb_asm!` in
 /// its flash, reset. Returns it and the LED's net.
 fn chip(elf: &[u8]) -> (Standalone, NetId) {
+    chip_with(elf, false)
+}
+
+/// The chip of [`chip`], with [`ResetLogic`] if `reset_logic`.
+fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
@@ -247,6 +280,9 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
     ] {
         let code = Code { slow, peeks };
         builder.peripheral(name, base, base + 15, Async::new(code, answer_fetches_slowly));
+    }
+    if reset_logic {
+        builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
     }
     builder.pin("LED", net);
     builder.shared(0u32);
@@ -393,6 +429,62 @@ fn a_reset_ends_the_wait_for_an_answer() {
     // it asks, in cycle 11.
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[2], 36);
+}
+
+/// Counts its starts in RAM, and asks for a reset through AIRCR.SYSRESETREQ
+/// until it has started three times.
+const RESETS_ITSELF_TWICE: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r0, =0x20000000
+        ldr r1, [r0]
+        adds r1, #1
+        str r1, [r0]
+        cmp r1, #3
+        beq done
+        ldr r2, =0xE000ED0C
+        ldr r3, =0x05FA0004
+        str r3, [r2]
+        str r3, [r0]
+    done:
+        b .
+    "
+);
+
+/// How often [`RESETS_ITSELF_TWICE`] started, from the first word of RAM.
+fn starts(mcu: &Standalone) -> u32 {
+    let ram = mcu.mem.region("ram").unwrap();
+    u32::from_le_bytes(ram[..4].try_into().unwrap())
+}
+
+/// A reset request is served between instructions: the instruction after
+/// the write does not run.
+///
+/// DDI 0419E section B1.5.16: "Setting the AIRCR.SYSRESETREQ control bit to 1
+/// requests a reset by an external system resource. The system components
+/// that are reset by this request are IMPLEMENTATION DEFINED." The chip's
+/// reset logic decides, here by holding the chip for 10 cycles. The section
+/// adds that the reset need not take place immediately. The model has it
+/// take place before the next instruction.
+#[test]
+fn a_reset_request_restarts_the_program_once_the_chip_takes_it() {
+    let (mut mcu, _) = chip_with(RESETS_ITSELF_TWICE, true);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(starts(&mcu), 3);
+}
+
+/// A chip whose reset logic does not take the request faults, rather than
+/// going on as if nothing had been asked.
+#[test]
+fn a_reset_request_that_no_peripheral_takes_is_unmodelled() {
+    let (mut mcu, _) = chip(RESETS_ITSELF_TWICE);
+    assert_eq!(
+        mcu.run(1_000),
+        Err(Fault::Unmodelled { what: "a system reset request (AIRCR.SYSRESETREQ)" })
+    );
+    assert_eq!(starts(&mcu), 1);
 }
 
 /// Refused before anything happens: the peripheral's function hears

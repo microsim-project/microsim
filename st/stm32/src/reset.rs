@@ -17,11 +17,13 @@
 //! resets the chip and holds it in reset until NRST rises, and the pin has
 //! its pull-up, RPU (DS13867 rev 4 section 5.3.14).
 //!
+//! The reset logic takes the core's request for a software reset, which
+//! firmware makes through AIRCR.SYSRESETREQ: a system reset (section 6.1.2).
 //! In the bidirectional mode, the chip drives a pulse of 20 µs at least on
-//! NRST for each internal reset. No internal reset is modelled: a software
-//! reset is a fault, and so are the watchdogs. So the pulse, and the option
-//! IRHEN that stretches it, are not modelled either.
-// TODO: drive the pulse when an internal reset is modelled.
+//! NRST for each internal reset, and the pulse holds the chip in reset as a
+//! low level from outside does. With the option IRHEN, the chip holds NRST
+//! low until it reads low. In the other modes, NRST does not show the
+//! reset. The watchdogs, the other internal resets, are not modelled.
 //!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
@@ -59,6 +61,14 @@ pub const LOAD_CYCLES: u64 = 4;
 /// any pulse, and a shorter one than this is a finding, as the chip may
 /// miss it.
 pub const MIN_PULSE: Time = Time::from_ns(350);
+
+/// How long the chip drives NRST low for an internal reset in the
+/// bidirectional mode.
+///
+/// RM0490 rev 6 section 6.1.2: "The pulse generator guarantees a minimum reset
+/// pulse duration of 20 µs". Not settled: no document gives how much
+/// longer the pulse may be. The model takes the minimum.
+pub const PULSE: Time = Time::from_us(20);
 
 /// What a finding of the reset logic names as having noticed it.
 const BY: &str = "the NRST pin";
@@ -107,18 +117,19 @@ impl NrstMode {
 }
 
 /// The reset logic: the pin that carries NRST and the chip's driver on it,
-/// if a pin does, what NRST_MODE makes of it, and how long the chip stays
-/// in reset after power-on, if at all.
+/// if a pin does, what NRST_MODE makes of it, whether IRHEN is set, and
+/// how long the chip stays in reset after power-on, if at all.
 #[derive(Clone)]
 pub(crate) struct Logic {
     nrst: Option<(NetId, DriverId)>,
     mode: NrstMode,
+    irhen: bool,
     temporization: Option<Time>,
 }
 
 /// Add the reset logic to the chip being built, with the pin on `nrst` if a
-/// pin carries NRST, in `mode`, holding the chip in reset for
-/// `temporization` after power-on if that is given.
+/// pin carries NRST, in `mode`, with IRHEN set if `irhen`, holding the chip
+/// in reset for `temporization` after power-on if that is given.
 ///
 /// The pin has its pull-up from the moment the chip is built if it is the
 /// reset pin. A reset puts the reset logic's drive back to that, as it does
@@ -129,11 +140,9 @@ pub(crate) fn add(
     builder: &mut Builder,
     nrst: Option<NetId>,
     mode: NrstMode,
+    irhen: bool,
     temporization: Option<Time>,
 ) {
-    if nrst.is_none() && temporization.is_none() {
-        return;
-    }
     let nrst = nrst.map(|net| {
         let driver = sim.add_driver(net);
         if mode.resets() {
@@ -142,7 +151,8 @@ pub(crate) fn add(
         }
         (net, driver)
     });
-    builder.unmapped("RESET", Async::new(Logic { nrst, mode, temporization }, behaviour));
+    let logic = Logic { nrst, mode, irhen, temporization };
+    builder.unmapped("RESET", Async::new(logic, behaviour));
 }
 
 /// The reset logic has no registers, so the chip never maps an address to
@@ -154,6 +164,15 @@ impl Registers for Logic {
 
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
         unreachable!("the reset logic has no registers")
+    }
+
+    /// A software reset: the chip is reset at once, and the function sees
+    /// it through when the reset starts it again.
+    ///
+    /// RM0490 rev 6 section 6.1.2: a software reset is a system reset.
+    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
+        cx.hold_in_reset(Reset::Software);
+        true
     }
 }
 
@@ -226,8 +245,8 @@ fn seen(
 }
 
 async fn behaviour(cx: Cx<Logic>) {
-    let (nrst, mode, temporization) =
-        cx.regs(|logic| (logic.nrst, logic.mode, logic.temporization));
+    let (nrst, mode, irhen, temporization) =
+        cx.regs(|logic| (logic.nrst, logic.mode, logic.irhen, logic.temporization));
     let loaded = temporization.map(|temporization| {
         cx.nets(|_, clock| {
             clock.edge_at_or_after(clock.time_of_edge(0) + temporization) + LOAD_CYCLES
@@ -247,6 +266,9 @@ async fn behaviour(cx: Cx<Logic>) {
         if let Some((_, driver)) = nrst {
             cx.drive(driver, Drive::PullUp);
         }
+    }
+    if let Some((Reset::Software, at)) = cx.last_reset() {
+        internal(&cx, nrst.filter(|_| mode == NrstMode::Bidirectional), irhen, at).await;
     }
     let Some((net, driver)) = nrst else {
         cx.access(|_, bus| bus.release_reset());
@@ -292,6 +314,44 @@ async fn behaviour(cx: Cx<Logic>) {
             }
         }
     }
+}
+
+/// See through an internal reset that began at cycle `at`, with the pin
+/// and the chip's driver on it if the reset shows on NRST, and with IRHEN
+/// set if `irhen`.
+///
+/// On NRST, the pulse holds the chip in reset until NRST rises, which the
+/// rest of the reset logic sees to. Otherwise the chip is let go after a
+/// cycle. Not settled: no document gives how long an internal reset that
+/// does not show on NRST lasts.
+async fn internal(cx: &Cx<Logic>, nrst: Option<(NetId, DriverId)>, irhen: bool, at: u64) {
+    // A reset from outside the chip's own logic, such as a test's, does not
+    // hold the chip. This one holds it, from the cycle it began.
+    cx.access(|_, bus| bus.hold_in_reset(Reset::Software));
+    let Some((net, driver)) = nrst else {
+        cx.until(at + 1).await;
+        cx.access(|_, bus| bus.release_reset());
+        return;
+    };
+    let began = cx.nets(|_, clock| clock.time_of_edge(at));
+    let end = cx.nets(|_, clock| clock.edge_at_or_after(began + PULSE));
+    if cx.now() < end {
+        cx.drive(driver, Drive::Low);
+        cx.until(end).await;
+    }
+    // RM0490 rev 6 section 4.7.6, IRHEN: "Internal resets drives NRST pin low
+    // until it is seen as low level".
+    let seen_low = || {
+        cx.nets(|nets, _| {
+            let history = nets.history(net);
+            let since = history.partition_point(|&(time, _)| time <= began).saturating_sub(1);
+            history[since..].iter().any(|&(_, level)| level == Level::Low)
+        })
+    };
+    while irhen && !seen_low() {
+        cx.changed(net).await;
+    }
+    cx.drive(driver, Drive::PullUp);
 }
 
 #[cfg(test)]

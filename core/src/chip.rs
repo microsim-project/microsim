@@ -440,6 +440,14 @@ impl Io {
         (result, Also::One(id))
     }
 
+    /// Offer every peripheral the core's request for a reset, until one
+    /// takes it. Whether one did.
+    fn reset_requested(&mut self, cx: &mut BusCx) -> (bool, Also) {
+        let taken =
+            self.peripherals.ids().any(|id| self.peripherals.get_mut(id).reset_requested(cx));
+        (taken, Also::All)
+    }
+
     /// Tell every peripheral that the core has entered the handler for
     /// `vector`, for those that clear their flag then.
     fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> ((), Also) {
@@ -534,6 +542,8 @@ pub struct Chip {
     watch: Vec<NetId>,
     /// A peripheral holds the chip in reset: the core does not run.
     held: bool,
+    /// The cause and cycle of the last reset since power-on, if any.
+    last_reset: Option<(Reset, u64)>,
     /// The chip was reset since the machine last looked, so its core has
     /// to be reset too.
     core_reset: bool,
@@ -558,6 +568,7 @@ impl Chip {
             outside: false,
             watch: Vec::new(),
             held: false,
+            last_reset: None,
             core_reset: false,
             fault: None,
         }
@@ -599,7 +610,8 @@ impl Chip {
         let mut watch = std::mem::take(&mut self.watch);
         self.io.wake_through(cx.waker());
         let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
-            .with_shared(&mut *self.shared.value);
+            .with_shared(&mut *self.shared.value)
+            .with_last_reset(self.last_reset);
         if self.outside {
             bus = bus.from_outside();
         }
@@ -661,6 +673,7 @@ impl Chip {
         self.deferred = false;
         self.answer = None;
         self.core_reset = true;
+        self.last_reset = Some((cause, cycle));
         if self.clock.hz() != self.hz {
             self.clock.set_frequency(cycle, self.hz);
         }
@@ -709,6 +722,12 @@ pub enum Request {
     /// reserved opcode, at the cycle: a finding of this kind, by this. The
     /// answer is 0.
     Report(FindingKind, &'static str),
+    /// The core asks the chip for a reset, between two instructions, as
+    /// the firmware told it to: this says how, such as "a system reset
+    /// request (AIRCR.SYSRESETREQ)". It is a fault if no peripheral takes
+    /// the request. The core does not resume: it carries on after the
+    /// reset, or with its next instruction if the reset is still to come.
+    Reset(&'static str),
 }
 
 /// A CPU core, as a [`Machine`] needs it.
@@ -1084,6 +1103,13 @@ impl<C: Core> Device for Machine<C> {
 
     fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, Fault> {
         let (cycle, request) = self.waiting.take().expect("the core waits for the chip");
+        if let Request::Reset(what) = request {
+            if !self.chip.perform(cx, cycle, |io, bus| io.reset_requested(bus)) {
+                return Err(Fault::Unmodelled { what });
+            }
+            self.follow_chip_reset();
+            return self.advance();
+        }
         let answer = match request {
             Request::Access(access) => self.access(cx, cycle, access),
             Request::Acknowledge(vector) => {
@@ -1095,6 +1121,7 @@ impl<C: Core> Device for Machine<C> {
                 cx.report(Finding { kind, net: None, time, by });
                 Ok(0)
             }
+            Request::Reset(_) => unreachable!("a reset request is served above"),
         };
         // A reset that the access set off ends the instruction.
         if self.follow_chip_reset() {

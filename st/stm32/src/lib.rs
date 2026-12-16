@@ -514,8 +514,7 @@ pub struct Config {
 
 /// The options whose effect is modelled.
 ///
-/// The others have to be as shipped. IRHEN changes only what an internal
-/// reset does to NRST, and an internal reset is a fault.
+/// The others have to be as shipped.
 const MODELLED_OPTIONS: [&str; 2] = ["NRST_MODE", "IRHEN"];
 
 impl Config {
@@ -616,8 +615,9 @@ impl Describe for Config {
     fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
+        let irhen = self.device.nrst.is_some() && self.option_value("IRHEN") == 1;
         let Config { device, pins, start_up, .. } = *self;
-        describe(sim, device, pins, start_up, nrst_mode)
+        describe(sim, device, pins, start_up, (nrst_mode, irhen))
     }
 }
 
@@ -632,7 +632,7 @@ fn describe(
     chip: &Description,
     board: BTreeMap<String, NetId>,
     start_up: StartUp,
-    nrst_mode: reset::NrstMode,
+    (nrst_mode, irhen): (reset::NrstMode, bool),
 ) -> Result<Builder, BuildError> {
     let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
@@ -673,7 +673,8 @@ fn describe(
     let nrst = chip.nrst.as_ref().map(|pad| cx.pins[pad]);
     let shared = cx.shared;
     builder.shared(shared);
-    reset::add(sim, &mut builder, nrst, nrst_mode, reset::temporization(start_up));
+    let temporization = reset::temporization(start_up);
+    reset::add(sim, &mut builder, nrst, nrst_mode, irhen, temporization);
     Ok(builder)
 }
 

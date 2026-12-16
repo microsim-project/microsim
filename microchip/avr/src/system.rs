@@ -183,6 +183,11 @@ impl Peripheral for System {
         let mcusr = match cause {
             Reset::PowerOn => MCUSR_PORF,
             Reset::External => self.mcusr | MCUSR_EXTRF,
+            Reset::Software => {
+                return Err(Fault::Unmodelled {
+                    what: "a software reset, which an AVR cannot have",
+                });
+            }
         };
         *self = System::placed(self.clock, self.layout.clone());
         self.mcusr = mcusr;
