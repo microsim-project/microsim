@@ -222,6 +222,7 @@ dependencies = [
  "microsim-loader",
  "proc-macro2",
  "quote",
+ "serde_json",
  "syn",
 ]
 

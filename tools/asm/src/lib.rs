@@ -16,14 +16,18 @@
 //! ");
 //! ```
 //!
+//! [`pio_asm!`] takes a program of the RP2040's or the RP2350's PIO, and
+//! gives its instructions and configuration, made with the Pico SDK's
+//! pioasm.
+//!
 //! # The cache
 //!
 //! Tests must build without the toolchain, so each crate keeps what the
 //! macros assembled for it in `tests/asm`, one file per program: an ELF
-//! file, or Intel HEX for [`w65c02_asm!`] and [`stm8_asm!`]. A file is
-//! named by a hash of the macro, its options and the assembly. The
-//! toolchain's version is not part of the hash, so a cached file stays in
-//! use when the toolchain changes.
+//! file, Intel HEX for [`w65c02_asm!`] and [`stm8_asm!`], or pioasm's JSON
+//! for [`pio_asm!`]. A file is named by a hash of the macro, its options
+//! and the assembly. The toolchain's version is not part of the hash, so a
+//! cached file stays in use when the toolchain changes.
 //!
 //! What a macro does when the cache has no file for its program depends on
 //! the environment variable `MICROSIM_ASM`:
@@ -45,6 +49,7 @@ use std::{env, fs};
 
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
+use serde_json::Value;
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, Ident, LitStr, Token};
 
@@ -323,6 +328,167 @@ pub fn stm8_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     result.unwrap_or_else(Error::into_compile_error).into()
 }
 
+/// PIO assembly, assembled by the Pico SDK's pioasm.
+///
+/// Takes the assembly of one program as a string, without its `.program`
+/// line, after an optional `version = "..."` that names the PIO version,
+/// `0` for the RP2040's PIO by default and `1` for the RP2350's. Gives the
+/// program as a struct with these fields, named after the registers they go
+/// in:
+///
+/// - `instructions: [u16; N]`, for INSTR_MEM0 onwards.
+/// - `origin: Option<u8>`, the address `.origin` puts the program at.
+/// - `wrap_bottom: u8` and `wrap_top: u8`, for EXECCTRL, from `.wrap_target`
+///   and `.wrap`: the program's first and last instruction without them.
+/// - `sideset_count: u8`, for PINCTRL, from `.side_set`: the bits of the
+///   delay field side-set takes, its enable bit included.
+/// - `side_en: bool` and `side_pindir: bool`, for EXECCTRL, from
+///   `.side_set` with `opt` and with `pindirs`.
+///
+/// ```ignore
+/// let program = pio_asm!("
+///     .side_set 1 opt
+/// .wrap_target
+///     set pins, 1 side 0 [3]
+///     set pins, 0
+/// .wrap
+/// ");
+/// ```
+///
+/// A jump's address is from the start of the program, as INSTR_MEM0 is with
+/// the program there: a program loaded elsewhere has its jumps moved, as
+/// the SDK does. `.define PUBLIC` and `public` labels give nothing. `.in`,
+/// `.out`, `.set`, `.fifo`, `.mov_status` and `.clock_div` set registers
+/// this macro does not give, and fail it.
+///
+/// RP2040 datasheet 4c5ccacb2c2f, section 3.3, and section 3.7, EXECCTRL
+/// and PINCTRL.
+#[proc_macro]
+pub fn pio_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(input as Input);
+    let result = input.options("pio_asm", &[("version", "0")]).and_then(|options| {
+        let [version] = options;
+        if version != "0" && version != "1" {
+            let message = format!("pio_asm! takes the version \"0\" or \"1\", not \"{version}\"");
+            return Err(Error::new(input.source.span(), message));
+        }
+        let toolchain = Toolchain {
+            name: "pio_asm",
+            gcc: "pioasm",
+            also: &[],
+            flags: vec!["-v".into(), version, "-o".into(), "json".into()],
+            prelude: ".program pio_asm\n",
+            link: Link::Pioasm,
+        };
+        expand(&toolchain, &input.source)
+    });
+    result.unwrap_or_else(Error::into_compile_error).into()
+}
+
+/// A program as [`pio_asm!`] gives it, read from pioasm's JSON.
+#[derive(Debug, PartialEq)]
+struct PioProgram {
+    instructions: Vec<u16>,
+    origin: Option<u8>,
+    wrap_bottom: u8,
+    wrap_top: u8,
+    sideset_count: u8,
+    side_en: bool,
+    side_pindir: bool,
+}
+
+impl PioProgram {
+    /// The program in the JSON pioasm writes with `-o json`.
+    fn parse(json: &[u8]) -> Result<Self, String> {
+        let malformed = |what: &str| format!("pioasm wrote JSON this macro cannot read: {what}");
+        let root: Value = serde_json::from_slice(json).map_err(|e| malformed(&e.to_string()))?;
+        let [program] = root["programs"].as_array().map(Vec::as_slice).unwrap_or_default() else {
+            return Err("pio_asm! takes one program, without a `.program` line".into());
+        };
+        let unsupported = ["in", "out", "setCount", "fifoConfig", "movStatus", "clockDiv"];
+        if let Some(key) = unsupported.iter().find(|key| !program[**key].is_null()) {
+            return Err(format!("pio_asm! does not give the configuration `{key}` sets"));
+        }
+        let byte = |key: &str| {
+            let value = program[key].as_i64().ok_or_else(|| malformed(key))?;
+            u8::try_from(value).map_err(|_| malformed(key))
+        };
+        let instructions =
+            program["instructions"].as_array().ok_or_else(|| malformed("instructions"))?;
+        let instructions = instructions
+            .iter()
+            .map(|instruction| {
+                let hex = instruction["hex"].as_str().ok_or_else(|| malformed("hex"))?;
+                u16::from_str_radix(hex, 16).map_err(|_| malformed(hex))
+            })
+            .collect::<Result<_, _>>()?;
+        let origin = match program["origin"].as_i64().ok_or_else(|| malformed("origin"))? {
+            -1 => None,
+            _ => Some(byte("origin")?),
+        };
+        // Null without `.side_set`.
+        let side_set = &program["sideset"];
+        let (sideset_count, side_en, side_pindir) = if side_set.is_null() {
+            (0, false, false)
+        } else {
+            let flag = |key: &str| side_set[key].as_bool().ok_or_else(|| malformed(key));
+            let count = side_set["size"].as_u64().ok_or_else(|| malformed("size"))?;
+            let count = u8::try_from(count).map_err(|_| malformed("size"))?;
+            (count, flag("optional")?, flag("pindirs")?)
+        };
+        Ok(PioProgram {
+            instructions,
+            origin,
+            wrap_bottom: byte("wrapTarget")?,
+            wrap_top: byte("wrap")?,
+            sideset_count,
+            side_en,
+            side_pindir,
+        })
+    }
+
+    /// The expression a macro gives for the program: a struct of a type of
+    /// its own.
+    fn tokens(&self) -> TokenStream {
+        let PioProgram {
+            instructions,
+            origin,
+            wrap_bottom,
+            wrap_top,
+            sideset_count,
+            side_en,
+            side_pindir,
+        } = self;
+        let n = instructions.len();
+        let origin = match origin {
+            Some(origin) => quote!(::core::option::Option::Some(#origin)),
+            None => quote!(::core::option::Option::None),
+        };
+        quote! {{
+            // A program pio_asm! assembled.
+            #[allow(dead_code)]
+            struct PioProgram {
+                instructions: [u16; #n],
+                origin: ::core::option::Option<u8>,
+                wrap_bottom: u8,
+                wrap_top: u8,
+                sideset_count: u8,
+                side_en: bool,
+                side_pindir: bool,
+            }
+            PioProgram {
+                instructions: [#(#instructions),*],
+                origin: #origin,
+                wrap_bottom: #wrap_bottom,
+                wrap_top: #wrap_top,
+                sideset_count: #sideset_count,
+                side_en: #side_en,
+                side_pindir: #side_pindir,
+            }
+        }}
+    }
+}
+
 /// The configuration ld65 links a [`w65c02_asm!`] program with: the code
 /// from `base` up to the vectors, and the vectors, in the "atari" format,
 /// which gives each block its addresses.
@@ -455,6 +621,8 @@ enum Link {
     Ld65 { config: String },
     /// By sdldstm8, with the area `CODE` at `base`, into Intel HEX.
     Sdld { base: u32 },
+    /// Not at all: pioasm gives JSON, which the macro reads.
+    Pioasm,
 }
 
 impl Toolchain {
@@ -464,7 +632,7 @@ impl Toolchain {
         let mut parts = vec![self.name, self.gcc, self.prelude, source];
         parts.extend(self.flags.iter().map(String::as_str));
         match &self.link {
-            Link::Gcc => {}
+            Link::Gcc | Link::Pioasm => {}
             Link::Ld65 { config } => parts.push(config),
             Link::Sdld { base: addr } => {
                 base = format!("{addr:#x}");
@@ -479,14 +647,18 @@ impl Toolchain {
         format!("{:032x}", fnv1a_128(&bytes))
     }
 
-    /// Whether it gives Intel HEX, as text, rather than an ELF file.
+    /// Whether it gives text, Intel HEX or JSON, rather than an ELF file.
     fn gives_text(&self) -> bool {
         !matches!(self.link, Link::Gcc)
     }
 
     /// The extension of its cache files.
     fn extension(&self) -> &'static str {
-        if self.gives_text() { "hex" } else { "elf" }
+        match self.link {
+            Link::Gcc => "elf",
+            Link::Ld65 { .. } | Link::Sdld { .. } => "hex",
+            Link::Pioasm => "json",
+        }
     }
 
     /// Assemble and link `source`, and return the ELF file or the Intel
@@ -517,6 +689,7 @@ impl Toolchain {
             Link::Gcc => self.assemble_with_gcc(dir, source),
             Link::Ld65 { config } => self.assemble_with_cc65(dir, source, config),
             Link::Sdld { base } => self.assemble_with_sdas(dir, source, *base),
+            Link::Pioasm => self.assemble_with_pioasm(dir, source),
         }
     }
 
@@ -560,6 +733,18 @@ impl Toolchain {
         let link = ["-n", "-i", "-b", &area, "prog.ihx", "prog.rel"];
         run(dir, &["sdldstm8"], &[], &link)?;
         fs::read(dir.join("prog.ihx")).map_err(|e| e.to_string())
+    }
+
+    /// pioasm exits with an error on an error, and the JSON it writes is
+    /// read here too, so that the cache only has programs the macro takes.
+    fn assemble_with_pioasm(&self, dir: &Path, source: &str) -> Result<Vec<u8>, String> {
+        let file = format!("{}.pio", self.name);
+        fs::write(dir.join(&file), format!("{}{source}\n", self.prelude))
+            .map_err(|e| e.to_string())?;
+        run(dir, &self.programs(), &self.flags, &[&file, "prog.json"])?;
+        let json = fs::read(dir.join("prog.json")).map_err(|e| e.to_string())?;
+        PioProgram::parse(&json)?;
+        Ok(json)
     }
 }
 
@@ -609,25 +794,26 @@ fn cache_dir() -> Result<PathBuf, String> {
     Ok(Path::new(&manifest).join("tests").join("asm"))
 }
 
+/// Where a macro found its program.
+enum Found {
+    /// In the cache, in this file.
+    Cached(String),
+    /// Nowhere: the toolchain assembled it.
+    Assembled(Vec<u8>),
+}
+
 fn expand(toolchain: &Toolchain, source: &LitStr) -> syn::Result<TokenStream> {
     let error = |message: String| Error::new(source.span(), message);
     let text = source.value();
     let key = toolchain.key(&text);
     let dir = cache_dir().map_err(error)?;
     let path = dir.join(format!("{key}.{}", toolchain.extension()));
-    let text_output = toolchain.gives_text();
     let mode = mode().map_err(error)?;
+    let cached =
+        |path: &Path| Found::Cached(path.to_str().expect("the cache's path is UTF-8").to_string());
 
-    let include = |path: &Path| {
-        let path = path.to_str().expect("the cache's path is UTF-8");
-        if text_output {
-            quote!(::core::include_str!(#path))
-        } else {
-            quote!(::core::include_bytes!(#path))
-        }
-    };
-    let elf = if path.exists() {
-        include(&path)
+    let found = if path.exists() {
+        cached(&path)
     } else if mode == Mode::Offline {
         return Err(error(format!(
             "the cache has no entry for this assembly, {}. Build with the toolchain installed \
@@ -640,22 +826,56 @@ fn expand(toolchain: &Toolchain, source: &LitStr) -> syn::Result<TokenStream> {
             fs::create_dir_all(&dir)
                 .and_then(|()| fs::write(&path, &output))
                 .map_err(|e| error(format!("cannot write {}: {e}", path.display())))?;
-            include(&path)
-        } else if text_output {
-            let text = Literal::string(std::str::from_utf8(&output).expect("Intel HEX is ASCII"));
-            quote!(#text)
+            cached(&path)
         } else {
-            let bytes = Literal::byte_string(&output);
-            quote!(#bytes)
+            Found::Assembled(output)
         }
     };
-    let ty = if text_output { quote!(&str) } else { quote!(&[u8]) };
+
+    let program = if let Link::Pioasm = toolchain.link {
+        let (json, track) = match found {
+            Found::Cached(path) => {
+                let json =
+                    fs::read(&path).map_err(|e| error(format!("cannot read {path}: {e}")))?;
+                // The macro reads the file itself, so it includes it as well,
+                // to expand again when it changes.
+                (
+                    json,
+                    Some(quote!(
+                        const _: &str = ::core::include_str!(#path);
+                    )),
+                )
+            }
+            Found::Assembled(json) => (json, None),
+        };
+        let program = PioProgram::parse(&json).map_err(error)?.tokens();
+        quote!({ #track #program })
+    } else {
+        let text_output = toolchain.gives_text();
+        let output = match found {
+            Found::Cached(path) if text_output => quote!(::core::include_str!(#path)),
+            Found::Cached(path) => quote!(::core::include_bytes!(#path)),
+            Found::Assembled(output) if text_output => {
+                let text = std::str::from_utf8(&output).expect("Intel HEX is ASCII");
+                let text = Literal::string(text);
+                quote!(#text)
+            }
+            Found::Assembled(output) => {
+                let bytes = Literal::byte_string(&output);
+                quote!(#bytes)
+            }
+        };
+        let ty = if text_output { quote!(&str) } else { quote!(&[u8]) };
+        quote!({
+            const OUTPUT: #ty = #output;
+            OUTPUT
+        })
+    };
     Ok(quote! {{
         // Expand again when MICROSIM_ASM changes: rustc tracks the
         // variables `option_env!` reads.
         const _: ::core::option::Option<&str> = ::core::option_env!("MICROSIM_ASM");
-        const OUTPUT: #ty = #elf;
-        OUTPUT
+        #program
     }})
 }
 
@@ -757,6 +977,74 @@ mod tests {
              :02FFFA003412BF\n\
              :00000001FF\n"
         );
+    }
+
+    /// A program as pioasm 2.3.1 writes it, with `extra` in its object.
+    fn pio_json(extra: &str) -> String {
+        format!(
+            r#"{{"pioASMVersion": "2.3.1", "publicSymbols": {{}}, "programs": [{{
+                "name": "pio_asm", "pioVersion": 0, "wrapTarget": 1, "wrap": 2,
+                "origin": -1, "in": null, "out": null, "setCount": null,
+                "sideset": {{"size": 2, "optional": true, "pindirs": false}},
+                "movStatus": null, "fifoConfig": null, "clockDiv": null,
+                "instructions": [{{"hex": "F301"}}, {{"hex": "A02B"}}, {{"hex": "0042"}}]
+                {extra}
+            }}]}}"#
+        )
+    }
+
+    #[test]
+    fn pioasm_json_gives_the_program() {
+        assert_eq!(
+            PioProgram::parse(pio_json("").as_bytes()).unwrap(),
+            PioProgram {
+                instructions: vec![0xF301, 0xA02B, 0x0042],
+                origin: None,
+                wrap_bottom: 1,
+                wrap_top: 2,
+                sideset_count: 2,
+                side_en: true,
+                side_pindir: false,
+            }
+        );
+    }
+
+    #[test]
+    fn pioasm_json_without_side_set_gives_none() {
+        let json = pio_json(r#", "sideset": null"#);
+        let program = PioProgram::parse(json.as_bytes()).unwrap();
+        assert_eq!(
+            (program.sideset_count, program.side_en, program.side_pindir),
+            (0, false, false)
+        );
+    }
+
+    /// serde_json takes the last of two keys that are the same.
+    #[test]
+    fn pioasm_json_gives_the_origin_if_there_is_one() {
+        let program = PioProgram::parse(pio_json(r#", "origin": 7"#).as_bytes()).unwrap();
+        assert_eq!(program.origin, Some(7));
+    }
+
+    #[test]
+    fn configuration_the_macro_does_not_give_is_an_error() {
+        let error = PioProgram::parse(pio_json(r#", "clockDiv": 2.5"#).as_bytes()).unwrap_err();
+        assert!(error.contains("clockDiv"), "{error}");
+    }
+
+    #[test]
+    fn more_than_one_program_is_an_error() {
+        let one = pio_json("");
+        let program = &one[one.find("{\n").unwrap()..one.rfind(']').unwrap()];
+        let two = one.replace(program, &format!("{program}, {program}"));
+        let error = PioProgram::parse(two.as_bytes()).unwrap_err();
+        assert!(error.contains("one program"), "{error}");
+    }
+
+    #[test]
+    fn json_without_a_field_is_an_error() {
+        let json = pio_json("").replace(r#""wrap": 2,"#, "");
+        assert!(PioProgram::parse(json.as_bytes()).is_err());
     }
 
     #[test]
