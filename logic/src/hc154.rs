@@ -14,7 +14,7 @@
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time};
 
-use crate::decoder::{Delays, Enable, decoder};
+use crate::decoder::{Enable, Input, decoder};
 use crate::{In, Out};
 
 /// The nets the chip's pins are on, by the names of the datasheet's
@@ -81,8 +81,10 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         let name = names.next().expect("a name for each output");
         Out::delayed(sim, net, timing.address_to_y).push_pull(sim, name)
     });
-    let delays = Delays { select: timing.address_to_y, enable: timing.enable_to_y };
-    decoder(sim, address, enables, outputs, delays);
+    decoder(sim, address, enables, outputs, move |input, _, _| match input {
+        Input::Select(_) => timing.address_to_y,
+        Input::Enable(_) => timing.enable_to_y,
+    });
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Sim, Time, first};
 
-use crate::{In, Out, TwoInputs};
+use crate::{Delays, In, Out, TwoInputs};
 
 /// The propagation delays, from the datasheet's switching characteristics
 /// at VCC = 5 V and 25 °C, the only conditions it gives them for.
@@ -27,36 +27,14 @@ pub struct Timing {
     pub other_high: Delays,
 }
 
-/// tPLH and tPHL.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Delays {
-    /// tPLH, to Y rising.
-    pub rise: Time,
-    /// tPHL, to Y falling.
-    pub fall: Time,
-}
-
-impl Delays {
-    /// The delay to `drive`: to a level nobody knows, the shorter.
-    fn to(self, drive: Drive) -> Time {
-        match drive {
-            Drive::High => self.rise,
-            Drive::Low => self.fall,
-            _ => self.rise.min(self.fall),
-        }
-    }
-}
-
-const fn delays(rise: u64, fall: u64) -> Delays {
-    Delays { rise: Time::from_ns(rise), fall: Time::from_ns(fall) }
-}
-
 impl Timing {
     /// Typical.
-    pub const TYPICAL_5V: Timing = Timing { other_low: delays(12, 10), other_high: delays(20, 13) };
+    pub const TYPICAL_5V: Timing =
+        Timing { other_low: Delays::ns(12, 10), other_high: Delays::ns(20, 13) };
 
     /// The maximum.
-    pub const MAX_5V: Timing = Timing { other_low: delays(23, 17), other_high: delays(30, 22) };
+    pub const MAX_5V: Timing =
+        Timing { other_low: Delays::ns(23, 17), other_high: Delays::ns(30, 22) };
 }
 
 /// What contention findings name the outputs by.

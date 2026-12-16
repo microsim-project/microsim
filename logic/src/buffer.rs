@@ -9,12 +9,34 @@ use crate::{In, Out};
 /// The delays of a buffer's output.
 #[derive(Clone, Copy)]
 pub(crate) struct Delays {
-    /// After the input changes, while the output is enabled.
-    pub(crate) propagation: Time,
-    /// After the output is enabled.
-    pub(crate) enable: Time,
-    /// After the output is disabled.
-    pub(crate) disable: Time,
+    /// tPLH and tPHL, after the input changes, while the output is
+    /// enabled.
+    pub(crate) propagation: crate::Delays,
+    /// tPZH and tPZL, after the output is enabled, to high or to low.
+    pub(crate) enable: crate::Delays,
+    /// tPHZ and tPLZ, after the output is disabled.
+    pub(crate) disable: Disable,
+}
+
+/// The disable times of a buffer's output, by the level it leaves.
+#[derive(Clone, Copy)]
+pub(crate) struct Disable {
+    /// tPHZ.
+    pub(crate) from_high: Time,
+    /// tPLZ.
+    pub(crate) from_low: Time,
+}
+
+impl Delays {
+    /// The same delays to and from either level, for datasheets that give
+    /// one of each.
+    pub(crate) fn same(propagation: Time, enable: Time, disable: Time) -> Delays {
+        Delays {
+            propagation: crate::Delays { rise: propagation, fall: propagation },
+            enable: crate::Delays { rise: enable, fall: enable },
+            disable: Disable { from_high: disable, from_low: disable },
+        }
+    }
 }
 
 /// Put a buffer on the board: `output` shows `input` while `enabled` of the
@@ -24,7 +46,10 @@ pub(crate) struct Delays {
 /// While the output is enabled, an input that is not a plain 0 or 1 drives
 /// the output to a level nobody knows. So does a control that leaves it
 /// unknown whether the output is enabled: `enabled` gives `None`. From
-/// power-up, the output is driven at once.
+/// power-up, the output is driven at once. A disable from a level nobody
+/// knows takes the shorter disable time. A change of the input while the
+/// output is still being enabled or disabled takes effect once that is
+/// done, if its own delay is shorter.
 pub(crate) fn buffer<const N: usize>(
     sim: &mut Sim,
     input: In,
@@ -33,24 +58,36 @@ pub(crate) fn buffer<const N: usize>(
     mut output: Out,
     delays: Delays,
 ) {
-    sim.spawn(move |_| async move {
+    sim.spawn(move |cx| async move {
+        let drives = |enabled: Option<bool>| match enabled {
+            Some(true) => drive(input.bit()),
+            Some(false) => Drive::HighZ,
+            None => Drive::Unknown,
+        };
         let mut was = enabled(controls.map(In::level));
-        let mut delay = Time::ZERO;
+        let mut driven = drives(was);
+        output.drive_after(driven, Time::ZERO);
+        // When the last enable or disable is done.
+        let mut switched = Time::ZERO;
         loop {
-            let drives = match was {
-                Some(true) => drive(input.bit()),
-                Some(false) => Drive::HighZ,
-                None => Drive::Unknown,
-            };
-            output.drive_after(drives, delay);
             first(controls.into_iter().chain([input]).map(In::changed)).await;
             let is = enabled(controls.map(In::level));
-            delay = match (was == is, is) {
-                (true, _) => delays.propagation,
-                (false, Some(false)) => delays.disable,
-                (false, _) => delays.enable,
+            let drive = drives(is);
+            let now = cx.now();
+            let delay = match (was == is, is) {
+                (true, _) => delays.propagation.to(drive).max(switched.max(now) - now),
+                (false, Some(false)) => match driven {
+                    Drive::High => delays.disable.from_high,
+                    Drive::Low => delays.disable.from_low,
+                    _ => delays.disable.from_high.min(delays.disable.from_low),
+                },
+                (false, _) => delays.enable.to(drive),
             };
-            was = is;
+            if was != is {
+                switched = now + delay;
+            }
+            output.drive_after(drive, delay);
+            (was, driven) = (is, drive);
         }
     });
 }

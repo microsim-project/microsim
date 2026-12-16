@@ -110,6 +110,32 @@ impl Future for Edge {
     }
 }
 
+/// The propagation delays of an output: tPLH to high and tPHL to low.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Delays {
+    /// tPLH, to high.
+    pub rise: Time,
+    /// tPHL, to low.
+    pub fall: Time,
+}
+
+impl Delays {
+    /// Delays of `rise` and `fall` nanoseconds.
+    pub const fn ns(rise: u64, fall: u64) -> Delays {
+        Delays { rise: Time::from_ns(rise), fall: Time::from_ns(fall) }
+    }
+
+    /// The delay to `drive`: to high or low its own, and to anything else,
+    /// such as a level nobody knows, the shorter.
+    pub fn to(self, drive: Drive) -> Time {
+        match drive {
+            Drive::High => self.rise,
+            Drive::Low => self.fall,
+            _ => self.rise.min(self.fall),
+        }
+    }
+}
+
 /// An output pin: a driver on a net, with or without a delay.
 #[derive(Clone)]
 pub struct Out {
@@ -174,11 +200,7 @@ impl Out {
     pub fn drive(&mut self, drive: Drive) {
         match &self.delayed {
             Some(delayed) => {
-                let delay = match drive {
-                    Drive::High => delayed.rise,
-                    Drive::Low => delayed.fall,
-                    _ => delayed.rise.min(delayed.fall),
-                };
+                let delay = Delays { rise: delayed.rise, fall: delayed.fall }.to(drive);
                 self.drive_after(drive, delay);
             }
             None => self.cx.drive(self.driver, drive),

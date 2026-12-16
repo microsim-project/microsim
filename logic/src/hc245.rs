@@ -105,8 +105,7 @@ fn enabled([oe, dir]: [Level; 2], towards: bool) -> Option<bool> {
 
 /// Put a 74HC245 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let delays =
-        Delays { propagation: timing.propagation, enable: timing.enable, disable: timing.disable };
+    let delays = Delays::same(timing.propagation, timing.enable, timing.disable);
     let controls = [In::new(sim, pins.oe), In::new(sim, pins.dir)];
     for channel in 0..8 {
         let (a, b) = (pins.a[channel], pins.b[channel]);

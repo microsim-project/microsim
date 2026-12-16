@@ -69,8 +69,7 @@ const Y: [[&str; 4]; 2] = [
 
 /// Put a 74HC244 on the board: bank 1, then bank 2.
 pub fn add(sim: &mut Sim, banks: [Bank; 2], timing: Timing) {
-    let delays =
-        Delays { propagation: timing.propagation, enable: timing.enable, disable: timing.disable };
+    let delays = Delays::same(timing.propagation, timing.enable, timing.disable);
     for (bank, names) in banks.into_iter().zip(Y) {
         let oe = In::new(sim, bank.oe);
         for ((a, y), name) in bank.a.into_iter().zip(bank.y).zip(names) {

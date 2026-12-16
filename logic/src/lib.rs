@@ -56,11 +56,11 @@
 //! which the documentation and tests of each cite: the gates [`hc00`],
 //! [`hc04`], [`hc08`], [`hc32`] and [`hc86`], and [`ls00`], [`ls02`],
 //! [`ls04`], [`ls08`], [`ls32`] and [`ls86`], the flip-flops [`hc74`], the
-//! latches [`hc573`], the decoders [`hc138`] and [`hc154`], the buffers
-//! [`hc244`] and transceivers [`hc245`], the shift registers [`hc165`],
-//! parallel in, and [`hc595`], parallel out, and the decade counter
-//! [`cd4017`]. Other parts, such as memories and sensors, are in
-//! `microsim-parts`.
+//! latches [`hc573`], the decoders [`hc138`], [`hc154`] and [`ls138`], the
+//! buffers [`hc244`] and transceivers [`hc245`] and [`ls245`], the shift
+//! registers [`hc165`], parallel in, and [`hc595`], parallel out, and the
+//! decade counter [`cd4017`]. Other parts, such as memories and sensors,
+//! are in `microsim-parts`.
 
 mod bits;
 mod buffer;
@@ -85,12 +85,14 @@ pub mod ls00;
 pub mod ls02;
 pub mod ls04;
 pub mod ls08;
+pub mod ls138;
+pub mod ls245;
 pub mod ls32;
 pub mod ls86;
 mod pin;
 
 pub use gate::{OneInput, TwoInputs, gate};
-pub use pin::{Edge, In, Out};
+pub use pin::{Delays, Edge, In, Out};
 
 #[cfg(test)]
 mod testing;

@@ -12,13 +12,11 @@ pub(crate) struct Enable {
     pub(crate) active: bool,
 }
 
-/// The delays of a decoder's outputs.
-#[derive(Clone, Copy)]
-pub(crate) struct Delays {
-    /// After a select input changes.
-    pub(crate) select: Time,
-    /// After an enable input changes.
-    pub(crate) enable: Time,
+/// An input of a decoder: a select input or an enable, by its index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Input {
+    Select(usize),
+    Enable(usize),
 }
 
 /// How a decoder drives its outputs.
@@ -50,34 +48,40 @@ fn decode<const S: usize, const E: usize, const Y: usize>(
 
 /// Put a decoder on the board, with its outputs on `outputs`.
 ///
-/// An output follows the select inputs after `delays.select` and the enable
-/// inputs after `delays.enable`. When both change at the same instant, it
-/// follows after the longer.
+/// An output follows a change of an input after `delay` of the input, the
+/// output's index and what the output is to drive. When several inputs
+/// change at the same instant, it follows after the longest of their
+/// delays. At power-on, the outputs follow as if every select input had
+/// changed.
 pub(crate) fn decoder<const S: usize, const E: usize, const Y: usize>(
     sim: &mut Sim,
     select: [In; S],
     enables: [Enable; E],
     outputs: [Out; Y],
-    delays: Delays,
+    delay: impl Fn(Input, usize, Drive) -> Time + Send + 'static,
 ) {
     assert_eq!(Y, 1 << S, "a decoder has an output for each value of its select inputs");
     let mut outputs = outputs;
+    let inputs: Vec<(Input, In)> = (0..S)
+        .map(|index| (Input::Select(index), select[index]))
+        .chain((0..E).map(|index| (Input::Enable(index), enables[index].input)))
+        .collect();
     sim.spawn(move |_| async move {
-        let mut delay = delays.select;
+        let mut changed: Vec<Input> = (0..S).map(Input::Select).collect();
         loop {
-            for (output, drive) in outputs.iter_mut().zip(decode::<S, E, Y>(select, enables)) {
-                output.drive_after(drive, delay);
+            let drives = decode::<S, E, Y>(select, enables);
+            for (index, (output, drive)) in outputs.iter_mut().zip(drives).enumerate() {
+                let by = changed.iter().map(|&input| delay(input, index, drive));
+                output.drive_after(drive, by.max().unwrap_or(Time::ZERO));
             }
-            let before = (select.map(In::level), enables.map(|enable| enable.input.level()));
-            let changes = select.into_iter().chain(enables.map(|enable| enable.input));
-            first(changes.map(In::changed)).await;
-            let selected = select.map(In::level) != before.0;
-            let enabled = enables.map(|enable| enable.input.level()) != before.1;
-            delay = match (selected, enabled) {
-                (_, false) => delays.select,
-                (false, true) => delays.enable,
-                (true, true) => delays.select.max(delays.enable),
-            };
+            let before: Vec<_> = inputs.iter().map(|(_, pin)| pin.level()).collect();
+            first(inputs.iter().map(|(_, pin)| pin.changed())).await;
+            changed = inputs
+                .iter()
+                .zip(before)
+                .filter(|((_, pin), was)| pin.level() != *was)
+                .map(|((input, _), _)| *input)
+                .collect();
         }
     });
 }

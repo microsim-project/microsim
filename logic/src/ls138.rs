@@ -1,0 +1,116 @@
+//! The 74LS138: a 3-to-8 line decoder with three enable inputs.
+//!
+//! Written from Texas Instruments' SN54LS138/SN74LS138 datasheet, SDLS014,
+//! revised March 1988, a scan. Other makers' parts behave the same, with
+//! their own timing.
+//!
+//! While G1 is high and G2A and G2B are low, the output that C, B and A
+//! name is low, and the others are high. While any enable is inactive,
+//! every output is high, whatever the select inputs do (page 2, function
+//! table).
+//!
+//! As with a [`gate`](crate::gate), an output is driven to a level nobody
+//! knows while an input it depends on is not a plain 0 or 1: a select or
+//! enable input, unless another enable is inactive. That includes an open
+//! input: TTL inputs left open tend to read high, but the datasheet gives
+//! them no level.
+//!
+//! # Timing
+//!
+//! The datasheet gives the delays by the levels of logic between an input
+//! and an output (page 4), and its logic diagram shows which path has which
+//! (page 2). Each select input is inverted once for the outputs that decode
+//! it as 0, two levels, and twice for those that decode it as 1, three
+//! levels. G2A and G2B reach the outputs through two levels, and G1 through
+//! three, with an inverter of its own. When several inputs change at once,
+//! an output follows after the longest of their delays.
+
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Sim, Time};
+
+use crate::decoder::{Enable, Input, decoder};
+use crate::{Delays, In, Out};
+
+/// The nets the chip's pins are on, by the names of the datasheet's page 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    /// A, B and C, A the least significant.
+    pub select: [NetId; 3],
+    /// G1, active high.
+    pub g1: NetId,
+    /// G2A, active low.
+    pub g2a: NetId,
+    /// G2B, active low.
+    pub g2b: NetId,
+    /// Y0 to Y7, active low.
+    pub y: [NetId; 8],
+}
+
+/// The propagation delays, from the datasheet's switching characteristics
+/// at VCC = 5 V and 25 °C, the only conditions it gives them for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// From A, B or C to an output that decodes it as 0: two levels.
+    pub select_2: Delays,
+    /// From A, B or C to an output that decodes it as 1: three levels.
+    pub select_3: Delays,
+    /// From G2A or G2B: two levels.
+    pub enable_2: Delays,
+    /// From G1: three levels.
+    pub enable_3: Delays,
+}
+
+impl Timing {
+    /// Typical.
+    pub const TYPICAL_5V: Timing = Timing {
+        select_2: Delays::ns(11, 18),
+        select_3: Delays::ns(21, 20),
+        enable_2: Delays::ns(12, 20),
+        enable_3: Delays::ns(14, 13),
+    };
+
+    /// The maximum.
+    pub const MAX_5V: Timing = Timing {
+        select_2: Delays::ns(20, 41),
+        select_3: Delays::ns(27, 39),
+        enable_2: Delays::ns(18, 32),
+        enable_3: Delays::ns(26, 38),
+    };
+}
+
+/// What contention findings name the outputs by.
+const Y: [&str; 8] = [
+    "74LS138 Y0",
+    "74LS138 Y1",
+    "74LS138 Y2",
+    "74LS138 Y3",
+    "74LS138 Y4",
+    "74LS138 Y5",
+    "74LS138 Y6",
+    "74LS138 Y7",
+];
+
+/// Put a 74LS138 on the board.
+pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+    let select = pins.select.map(|net| In::new(sim, net));
+    let enable = |net, active| Enable { input: In::new(sim, net), active };
+    let enables = [enable(pins.g1, true), enable(pins.g2a, false), enable(pins.g2b, false)];
+    let mut names = Y.into_iter();
+    let outputs = pins.y.map(|net| {
+        let name = names.next().expect("a name for each output");
+        Out::delayed(sim, net, Time::ZERO).push_pull(sim, name)
+    });
+    decoder(sim, select, enables, outputs, move |input, output, drive| {
+        let delays = match input {
+            Input::Select(bit) if output >> bit & 1 == 0 => timing.select_2,
+            Input::Select(_) => timing.select_3,
+            // G1.
+            Input::Enable(0) => timing.enable_3,
+            Input::Enable(_) => timing.enable_2,
+        };
+        delays.to(drive)
+    });
+}
+
+#[cfg(test)]
+mod tests;
