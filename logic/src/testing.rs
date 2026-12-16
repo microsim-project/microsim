@@ -318,7 +318,7 @@ pub fn pin_number(net: NetId) -> u8 {
 /// `package` but the supply pins, each on one.
 pub fn check_pinout(package: Package, nets: impl IntoIterator<Item = NetId>) {
     let mut used: Vec<u8> = nets.into_iter().map(pin_number).collect();
-    used.push(package.vcc);
+    used.extend(package.vcc_pins());
     used.extend(package.gnd_pins());
     used.sort_unstable();
     let all: Vec<u8> = (1..=package.pins).collect();

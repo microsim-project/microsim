@@ -4,10 +4,11 @@
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_netlist::{Netlist, read_kicad};
+use microsim_parts::io::um245r;
 use microsim_parts::memory::{at27c1024, at28c16};
 
 use crate::catalogue::{self, standard};
-use crate::{Board, Builder, Error};
+use crate::{Board, Builder, Error, Part};
 
 /// Longer than any part's delay.
 const SETTLE: Time = Time::from_us(1);
@@ -248,6 +249,31 @@ fn a_second_gnd_pin_off_gnd_is_an_error() {
         reference: "U1".into(),
         pin: 30,
         supply: "GND".into(),
+        net: Some("/X".into()),
+    };
+    assert_eq!(error, expected);
+}
+
+#[test]
+fn a_second_vcc_pin_off_vcc_is_an_error() {
+    let netlist = netlist(
+        &[("U1", "UM245R")],
+        &[("VCC", &[("U1", 15)]), ("GND", &[("U1", 7), ("U1", 24)]), ("/X", &[("U1", 21)])],
+    );
+    let catalogue = standard();
+    let mut sim = Sim::new();
+    let module = Part::new(um245r::PACKAGE, |sim, pin| {
+        um245r::add(sim, um245r::pinout(pin), um245r::Timing::UM245R);
+    });
+    let error = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .place("U1", module)
+        .build(&mut sim)
+        .map(|_| ())
+        .unwrap_err();
+    let expected = Error::Supply {
+        reference: "U1".into(),
+        pin: 21,
+        supply: "VCC".into(),
         net: Some("/X".into()),
     };
     assert_eq!(error, expected);

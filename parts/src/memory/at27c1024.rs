@@ -131,7 +131,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, words: Vec<u16>) {
 
 /// The pins of the AT27C1024's 40-lead PDIP: VCC on 40, GND on 11 and 30.
 /// The model does not use VPP on 1, NC on 38 and PGM on 39.
-pub const PACKAGE: Package = Package { pins: 40, vcc: 40, gnd: 11, second_gnd: Some(30) };
+pub const PACKAGE: Package =
+    Package { pins: 40, vcc: 40, gnd: 11, second_vcc: None, second_gnd: Some(30) };
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
 pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {

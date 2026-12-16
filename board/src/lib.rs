@@ -276,8 +276,7 @@ impl<'a> Builder<'a> {
             };
             nets.push(net);
         }
-        let supplies = [(package.vcc, &self.vcc)]
-            .into_iter()
+        let supplies = (package.vcc_pins().map(|pin| (pin, &self.vcc)))
             .chain(package.gnd_pins().map(|pin| (pin, &self.gnd)));
         for (pin, supply) in supplies {
             let net = nets[usize::from(pin) - 1];

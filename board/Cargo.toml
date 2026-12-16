@@ -11,4 +11,4 @@ license.workspace = true
 microsim-core.workspace = true
 microsim-logic.workspace = true
 microsim-netlist.workspace = true
-microsim-parts = { workspace = true, features = ["logic", "memory"] }
+microsim-parts = { workspace = true, features = ["io", "logic", "memory"] }
