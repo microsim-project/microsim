@@ -1,0 +1,625 @@
+//! The AT28C256: a 32K × 8 paged parallel EEPROM, read like a static RAM.
+//!
+//! Written from Microchip's AT28C256 datasheet, DS20006386B, 2022, by
+//! section. Other makers' 28C256 behave much the same, with their own
+//! timing.
+//!
+//! # Reads
+//!
+//! While CE and OE are low and WE is high, the outputs show the byte at
+//! A0 to A14. While CE or OE is high, they are at high impedance (section
+//! 6, table 6-1). The datasheet gives only the longest times of a read
+//! (table 6-2), so the model is as slow as it allows, and shows what it
+//! does not know as levels nobody knows:
+//!
+//! - When the address, CE or OE changes, the outputs are at once at levels
+//!   nobody knows, as tOH, how long the old data holds, is 0. They show the
+//!   byte once tACC has passed since the address last changed, tCE since CE
+//!   fell and tOE since OE fell.
+//! - When CE or OE rises, the outputs are at levels nobody knows until tDF
+//!   has passed, and float from then. On hardware they float somewhere in
+//!   that time.
+//! - When the outputs are enabled, they leave high impedance at once.
+//! - With CE and OE low and WE low as well, or while CE, OE or WE floats or
+//!   is at a level nobody knows, the datasheet does not say what the
+//!   outputs do: they are driven to levels nobody knows.
+//! - While an address input floats or is at a level nobody knows, so is
+//!   the byte that the outputs show.
+//!
+//! # Writes
+//!
+//! A byte is loaded by a low pulse on WE or CE, while the other is low and
+//! OE is high: the address is latched when the pulse starts and the data
+//! when it ends (section 6). Up to 64 bytes of one page, the bytes whose
+//! A6 to A14 are the same, may follow, each within tBLC of the one before,
+//! counted from the start of its pulse. When tBLC passes with no byte, the
+//! chip stops taking bytes and writes them, which takes tWC. The datasheet
+//! gives only the longest tWC, so the model takes it: 10 ms for the
+//! AT28C256 and 3 ms for the AT28C256F (table 6-4).
+//!
+//! From the first byte loaded until the write ends, a read is a polling
+//! operation (section 6):
+//!
+//! - DATA polling: a read of the last byte loaded shows the complement of
+//!   its bit 7 on I/O7. At any other address, I/O7 is at a level nobody
+//!   knows.
+//! - Toggle bit: each read, started by CE or OE falling, shows I/O6 the
+//!   other way from the read before. The datasheet says its first level
+//!   "will vary" (section 6.17), so the model takes it to be low. A read
+//!   whose OE falls less than the toggle bit's tOEH after a byte was loaded,
+//!   or after OE was high for less than tOEHP (table 6-6), shows I/O6 at a
+//!   level nobody knows, and so does every read after it until the write
+//!   ends.
+//! - I/O0 to I/O5 are at levels nobody knows. The datasheet does not say
+//!   what they show.
+//!
+//! What a write asks of its inputs (tables 6-3 and 6-4) is checked, and
+//! what misses it is reported as a
+//! [`SetupTime`](microsim_core::FindingKind::SetupTime),
+//! [`HoldTime`](microsim_core::FindingKind::HoldTime) or
+//! [`PulseDuration`](microsim_core::FindingKind::PulseDuration) finding:
+//! tAH, tWP, tWPH and tDS. tAS, tOES, tCS, tCH, tDH and tOEH are 0, so they
+//! cannot be missed. A byte of a page write whose A6 to A14 differ from the
+//! page's first byte is a hold time missed, as the page address must stay
+//! the same "for each WE high-to-low transition" (section 6). A byte loaded
+//! while the chip writes is a [`Busy`](microsim_core::FindingKind::Busy)
+//! finding, and is ignored. So is a byte in the first 5 ms, as the chip
+//! waits for that long after power-up before it allows writes: the
+//! datasheet gives 5 ms as typical and no maximum, so the model takes it,
+//! and takes power-up to be at time zero. An address or data input that
+//! floats or is at a level nobody knows when a write latches it is a
+//! finding, as is a CE, OE or WE that floats or is at a level nobody knows
+//! while the others would make a write of it.
+//!
+//! # Software data protection
+//!
+//! The chip is shipped with software data protection (SDP) off, and the
+//! model starts so (section 6). The bytes of one load are taken as a
+//! command when they start with one of the sequences of sections 6.11 and
+//! 6.12, each byte at its address:
+//!
+//! - AA to 5555, 55 to 2AAA, A0 to 5555 turns SDP on once the write ends.
+//! - AA to 5555, 55 to 2AAA, 80 to 5555, AA to 5555, 55 to 2AAA, 20 to 5555
+//!   turns SDP off once the write ends.
+//!
+//! The command's bytes are not written, and the bytes that follow it are,
+//! whether SDP is on or not. While SDP is on, a load that is not a command
+//! writes nothing, but the chip is busy for tWC as for a write. The bytes
+//! of a command need not be in one page, and only the bytes after it must
+//! be.
+//!
+//! Chip erase and the 64 bytes for device identification need 12 V on OE
+//! or A9 (sections 6 and 6.10). The simulation has only logic levels, so
+//! they cannot happen. Section 6 also names a 6-byte software code for
+//! chip erase, but gives it only in an application note: the model does
+//! not know it, and loads its bytes as any others.
+
+use microsim_core::Finding;
+use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::task::Wait;
+use microsim_core::sim::{Sim, State, TaskCx, Time, first};
+use microsim_logic::bits::drive;
+use microsim_logic::package::Package;
+use microsim_logic::{In, Out};
+
+/// How many bytes the chip holds.
+pub const BYTES: usize = 1 << 15;
+
+/// The nets the chip's pins are on, by the names of table 2-1.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    /// A0 to A14, A0 the least significant.
+    pub address: [NetId; 15],
+    /// I/O0 to I/O7, I/O0 the least significant.
+    pub data: [NetId; 8],
+    /// CE, chip enable, active low.
+    pub ce: NetId,
+    /// OE, output enable, active low.
+    pub oe: NetId,
+    /// WE, write enable, active low.
+    pub we: NetId,
+}
+
+/// The times of reads and writes, from tables 6-2 and 6-4, and what the
+/// chip asks of its inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// tACC, address to output delay, at most.
+    pub address_to_output: Time,
+    /// tCE, CE to output delay, at most.
+    pub ce_to_output: Time,
+    /// tOE, OE to output delay, at most.
+    pub oe_to_output: Time,
+    /// tDF, CE or OE to output float, at most.
+    pub output_float: Time,
+    /// tWC, write cycle time, at most.
+    pub write_cycle: Time,
+    /// What is checked on the inputs. Inputs that do not meet it are
+    /// findings.
+    pub requirements: Requirements,
+}
+
+/// What a write asks of the inputs, from tables 6-3, 6-4 and 6-6, and the
+/// delay before writes are allowed after power-up (section 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Requirements {
+    /// tAH, the address steady after the write pulse starts.
+    pub address_after_write: Time,
+    /// tWP, the shortest write pulse.
+    pub write_pulse: Time,
+    /// tWPH, the shortest time between the write pulses of a page write.
+    pub write_pulse_high: Time,
+    /// tDS, the data steady before the write pulse ends.
+    pub data_before_end: Time,
+    /// tBLC, the longest time from one byte of a page write to the next.
+    pub byte_load_cycle: Time,
+    /// tOEH of the toggle bit: from the end of a write pulse to OE falling
+    /// for a read of the toggle bit.
+    pub oe_after_end_toggle: Time,
+    /// tOEHP: OE high before a read of the toggle bit.
+    pub oe_high_toggle: Time,
+    /// How long after power-up writes are inhibited, typically.
+    pub power_on_delay: Time,
+}
+
+impl Requirements {
+    /// The AT28C256's and the AT28C256F's.
+    pub const AT28C256: Requirements = Requirements {
+        address_after_write: Time::from_ns(50),
+        write_pulse: Time::from_ns(100),
+        write_pulse_high: Time::from_ns(50),
+        data_before_end: Time::from_ns(50),
+        byte_load_cycle: Time::from_us(150),
+        oe_after_end_toggle: Time::from_ns(10),
+        oe_high_toggle: Time::from_ns(150),
+        power_on_delay: Time::from_ms(5),
+    };
+}
+
+impl Timing {
+    /// The AT28C256-15.
+    pub const AT28C256_15: Timing = Timing {
+        address_to_output: Time::from_ns(150),
+        ce_to_output: Time::from_ns(150),
+        oe_to_output: Time::from_ns(70),
+        output_float: Time::from_ns(50),
+        write_cycle: Time::from_ms(10),
+        requirements: Requirements::AT28C256,
+    };
+
+    /// The AT28C256F-15, with its faster write cycle.
+    pub const AT28C256F_15: Timing =
+        Timing { write_cycle: Time::from_ms(3), ..Timing::AT28C256_15 };
+}
+
+/// What findings name the address inputs by.
+const ADDRESS: [&str; 15] = [
+    "AT28C256 A0",
+    "AT28C256 A1",
+    "AT28C256 A2",
+    "AT28C256 A3",
+    "AT28C256 A4",
+    "AT28C256 A5",
+    "AT28C256 A6",
+    "AT28C256 A7",
+    "AT28C256 A8",
+    "AT28C256 A9",
+    "AT28C256 A10",
+    "AT28C256 A11",
+    "AT28C256 A12",
+    "AT28C256 A13",
+    "AT28C256 A14",
+];
+
+/// What findings name the data inputs and outputs by.
+const DATA: [&str; 8] = [
+    "AT28C256 I/O0",
+    "AT28C256 I/O1",
+    "AT28C256 I/O2",
+    "AT28C256 I/O3",
+    "AT28C256 I/O4",
+    "AT28C256 I/O5",
+    "AT28C256 I/O6",
+    "AT28C256 I/O7",
+];
+
+/// The command that turns software data protection on, as bytes at their
+/// addresses (section 6.11).
+const SDP_ON: [(usize, u8); 3] = [(0x5555, 0xaa), (0x2aaa, 0x55), (0x5555, 0xa0)];
+
+/// The command that turns software data protection off (section 6.12).
+const SDP_OFF: [(usize, u8); 6] = [
+    (0x5555, 0xaa),
+    (0x2aaa, 0x55),
+    (0x5555, 0x80),
+    (0x5555, 0xaa),
+    (0x2aaa, 0x55),
+    (0x5555, 0x20),
+];
+
+/// The address bits that select a page, A6 to A14.
+const PAGE: usize = !0x3f;
+
+/// What the chip holds.
+#[derive(Clone, Debug)]
+struct Memory {
+    bytes: Vec<u8>,
+    protected: bool,
+}
+
+/// An AT28C256 on the board, as seen by a test.
+#[derive(Clone, Debug)]
+pub struct Eeprom {
+    memory: State<Memory>,
+}
+
+impl Eeprom {
+    /// What the memory holds. Bytes still being written are not in it yet.
+    pub fn memory(&self, sim: &mut Sim) -> Vec<u8> {
+        sim.with_state(&self.memory, |memory| memory.bytes.clone())
+    }
+
+    /// Whether software data protection is on.
+    pub fn protected(&self, sim: &mut Sim) -> bool {
+        sim.with_state(&self.memory, |memory| memory.protected)
+    }
+}
+
+/// What the outputs do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outputs {
+    /// CE or OE is high.
+    Disabled,
+    /// CE and OE are low, and WE is high.
+    Enabled,
+    /// The datasheet does not say.
+    Unclear,
+}
+
+/// A write the chip is busy with: from the first byte loaded until it has
+/// written them.
+#[derive(Clone, Debug)]
+struct Cycle {
+    /// The bytes loaded, in order, each at its address.
+    loads: Vec<(usize, u8)>,
+    /// When the pulse of the last byte loaded started.
+    last_load: Time,
+    /// When the chip stopped taking bytes and the write ends, once it has.
+    ends: Option<Time>,
+    /// What I/O6 shows to a read, if anybody knows.
+    toggle: Option<bool>,
+}
+
+impl Cycle {
+    /// When the chip next does something by itself: stops taking bytes, or
+    /// ends the write.
+    fn due(&self, timing: Timing) -> Time {
+        self.ends.unwrap_or(self.last_load + timing.requirements.byte_load_cycle)
+    }
+}
+
+/// What a load does once the chip stops taking bytes: the bytes it writes,
+/// and whether it turns software data protection on or off.
+fn command(loads: &[(usize, u8)], protected: bool) -> (&[(usize, u8)], Option<bool>) {
+    if loads.starts_with(&SDP_ON) {
+        (&loads[SDP_ON.len()..], Some(true))
+    } else if loads.starts_with(&SDP_OFF) {
+        (&loads[SDP_OFF.len()..], Some(false))
+    } else if protected {
+        (&[], None)
+    } else {
+        (loads, None)
+    }
+}
+
+/// The bytes of a load that must be in one page: those after a command, or
+/// none while the load may still become one.
+fn page_bytes(loads: &[(usize, u8)]) -> &[(usize, u8)] {
+    if SDP_ON.starts_with(loads) || SDP_OFF.starts_with(loads) {
+        &[]
+    } else if loads.starts_with(&SDP_ON) {
+        &loads[SDP_ON.len()..]
+    } else if loads.starts_with(&SDP_OFF) {
+        &loads[SDP_OFF.len()..]
+    } else {
+        loads
+    }
+}
+
+/// Put an AT28C256 on the board, holding `bytes`, with software data
+/// protection off.
+///
+/// The datasheet does not say what a new chip holds, so the test says.
+///
+/// # Panics
+///
+/// If `bytes` is not [`BYTES`] long.
+pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eeprom {
+    assert_eq!(bytes.len(), BYTES, "an AT28C256 holds {BYTES} bytes");
+    let memory = sim.state(Memory { bytes, protected: false });
+    let address = std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit]));
+    let data: [In; 8] = std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit]));
+    let mut outputs: Vec<Out> = (0..8)
+        .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
+        .collect();
+    let ce = In::new(sim, pins.ce).named("AT28C256 CE");
+    let oe = In::new(sim, pins.oe).named("AT28C256 OE");
+    let we = In::new(sim, pins.we).named("AT28C256 WE");
+    let required = timing.requirements;
+
+    let mut stored = memory.clone();
+    sim.spawn(move |cx| async move {
+        let controls = [ce, oe, we];
+        let mut shown = Outputs::Disabled;
+        // The write pulse: when it started, and the address it latched, if
+        // the byte is not ignored.
+        let mut pulse: Option<(Time, Option<usize>)> = None;
+        let mut started_at: Option<Time> = None;
+        let mut ended_at: Option<Time> = None;
+        let mut cycle: Option<Cycle> = None;
+        let mut before = (address.map(In::level), data.map(In::level), controls.map(In::level));
+        let mut first_pass = true;
+        loop {
+            if !first_pass {
+                let mut waits: Vec<Wait> = address
+                    .iter()
+                    .chain(&data)
+                    .chain(&controls)
+                    .map(|input| input.changed())
+                    .collect();
+                if let Some(cycle) = &cycle {
+                    waits.push(cx.until(cycle.due(timing)));
+                }
+                first(waits).await;
+            }
+            let at = cx.now();
+            let now = (address.map(In::level), data.map(In::level), controls.map(In::level));
+            let address_changed = before.0 != now.0;
+            let [ce_changed, oe_changed, we_changed] =
+                std::array::from_fn(|index| before.2[index] != now.2[index]);
+            let mut refresh =
+                first_pass || address_changed || ce_changed || oe_changed || we_changed;
+            first_pass = false;
+
+            // The chip stops taking bytes once tBLC has passed since the
+            // last, and ends the write tWC later.
+            if let Some(current) = &mut cycle
+                && current.ends.is_none()
+                && current.due(timing) <= at
+            {
+                current.ends = Some(at + timing.write_cycle);
+            }
+            if let Some(done) = cycle.take_if(|cycle| cycle.ends.is_some_and(|ends| ends <= at)) {
+                stored.with(|memory| {
+                    let (writes, protect) = command(&done.loads, memory.protected);
+                    for &(address, byte) in writes {
+                        memory.bytes[address] = byte;
+                    }
+                    if let Some(protect) = protect {
+                        memory.protected = protect;
+                    }
+                });
+                refresh = true;
+            }
+
+            // Hold times: a change soon after the start of the pulse.
+            if address_changed
+                && started_at.is_some_and(|edge| at - edge < required.address_after_write)
+            {
+                for (input, (was, is)) in address.iter().zip(before.0.iter().zip(&now.0)) {
+                    if was != is {
+                        let by = "AT28C256 tAH, address after the write pulse starts";
+                        cx.report(Finding::hold_time(input.net(), at, by));
+                    }
+                }
+            }
+
+            // The write pulse: CE and WE low with OE high.
+            let writing = write_pulse(ce, oe, we);
+            match (pulse, writing) {
+                (None, true) => {
+                    let started_by = if we_changed { we } else { ce };
+                    if cycle.as_ref().is_some_and(|cycle| cycle.ends.is_none())
+                        && let Some(ended) = ended_at
+                        && at - ended < required.write_pulse_high
+                    {
+                        let by = "AT28C256 tWPH, write pulse high";
+                        cx.report(Finding::pulse_duration(started_by.net(), at, by));
+                    }
+                    started_at = Some(at);
+                    pulse = Some((at, start_load(cx, at, &address, cycle.as_ref(), timing)));
+                }
+                (Some((started, latched)), false) => {
+                    pulse = None;
+                    ended_at = Some(at);
+                    if at - started < required.write_pulse {
+                        let ended_by = if we_changed {
+                            we
+                        } else if ce_changed {
+                            ce
+                        } else {
+                            oe
+                        };
+                        let by = "AT28C256 tWP, write pulse";
+                        cx.report(Finding::pulse_duration(ended_by.net(), at, by));
+                    }
+                    for input in data {
+                        if at - input.changed_at() < required.data_before_end {
+                            let by = "AT28C256 tDS, data before the write pulse ends";
+                            cx.report(Finding::setup_time(input.net(), at, by));
+                        }
+                    }
+                    let byte = data
+                        .iter()
+                        .enumerate()
+                        .fold(0, |byte, (bit, input)| byte | u8::from(input.is_high()) << bit);
+                    if let Some(latched) = latched {
+                        let current = cycle.get_or_insert_with(|| Cycle {
+                            loads: Vec::new(),
+                            last_load: started,
+                            ends: None,
+                            toggle: Some(true),
+                        });
+                        current.loads.push((latched, byte));
+                        current.last_load = started;
+                        check_page(cx, at, &address, &current.loads);
+                        refresh = true;
+                    }
+                }
+                _ => {}
+            }
+            before = now;
+
+            if !refresh {
+                continue;
+            }
+            let showing = match (ce.bit(), oe.bit(), we.bit()) {
+                (Some(true), _, _) | (_, Some(true), _) => Outputs::Disabled,
+                (Some(false), Some(false), Some(true)) => Outputs::Enabled,
+                _ => Outputs::Unclear,
+            };
+            match showing {
+                Outputs::Disabled if shown != Outputs::Disabled => {
+                    for output in &mut outputs {
+                        output.drive_after(Drive::Unknown, Time::ZERO);
+                        output.drive_after(Drive::HighZ, timing.output_float);
+                    }
+                }
+                Outputs::Disabled => {}
+                Outputs::Unclear => {
+                    for output in &mut outputs {
+                        output.drive_after(Drive::Unknown, Time::ZERO);
+                    }
+                }
+                Outputs::Enabled => {
+                    let reading = read_address(&address);
+                    let bits = match &mut cycle {
+                        Some(current) => {
+                            if shown != Outputs::Enabled {
+                                // A new read: the toggle bit turns, if the
+                                // read meets what the toggle bit asks.
+                                let too_soon = ended_at
+                                    .is_some_and(|ended| at - ended < required.oe_after_end_toggle);
+                                let oe_high = oe.previous().map(|(since, _)| at - since);
+                                let too_short = oe.changed_at() == at
+                                    && oe_high.is_some_and(|high| high < required.oe_high_toggle);
+                                current.toggle = if too_soon || too_short {
+                                    None
+                                } else {
+                                    current.toggle.map(|toggle| !toggle)
+                                };
+                            }
+                            let &(last, byte) = current.loads.last().expect("a byte loaded");
+                            let mut bits = [None; 8];
+                            bits[6] = current.toggle;
+                            bits[7] = (reading == Some(last)).then_some(byte & 0x80 == 0);
+                            bits
+                        }
+                        None => match reading {
+                            Some(address) => {
+                                let byte = stored.get(|memory| memory.bytes[address]);
+                                std::array::from_fn(|bit| Some(byte >> bit & 1 != 0))
+                            }
+                            None => [None; 8],
+                        },
+                    };
+                    let changed_at = |inputs: &[In]| {
+                        inputs.iter().map(|input| input.changed_at()).max().expect("not empty")
+                    };
+                    let valid_at = (changed_at(&address) + timing.address_to_output)
+                        .max(ce.changed_at() + timing.ce_to_output)
+                        .max(oe.changed_at() + timing.oe_to_output);
+                    for (output, bit) in outputs.iter_mut().zip(bits) {
+                        if valid_at > at {
+                            output.drive_after(Drive::Unknown, Time::ZERO);
+                            output.drive_after(drive(bit), valid_at - at);
+                        } else {
+                            output.drive_after(drive(bit), Time::ZERO);
+                        }
+                    }
+                }
+            }
+            shown = showing;
+        }
+    });
+    Eeprom { memory }
+}
+
+/// Whether CE, OE and WE make a write pulse: CE and WE low with OE high.
+/// Where one of them floats or is at a level nobody knows while the others
+/// would make a write of it, it is sampled, which is a finding.
+fn write_pulse(ce: In, oe: In, we: In) -> bool {
+    let active = [(ce, false), (oe, true), (we, false)];
+    if active.iter().any(|&(input, level)| input.bit() == Some(!level)) {
+        return false;
+    }
+    let mut writing = true;
+    for (input, level) in active {
+        writing &= input.sample() == Some(level);
+    }
+    writing
+}
+
+/// Start loading a byte at `at`: latch the address, unless the byte is to
+/// be ignored.
+fn start_load(
+    cx: TaskCx,
+    at: Time,
+    address: &[In; 15],
+    cycle: Option<&Cycle>,
+    timing: Timing,
+) -> Option<usize> {
+    if cycle.is_some_and(|cycle| cycle.ends.is_some()) {
+        cx.report(Finding::busy(at, "AT28C256 write cycle"));
+        return None;
+    }
+    if at < timing.requirements.power_on_delay {
+        cx.report(Finding::busy(at, "AT28C256 power-on delay"));
+        return None;
+    }
+    let mut latched = 0;
+    for (bit, input) in address.iter().enumerate() {
+        latched |= usize::from(input.is_high()) << bit;
+    }
+    Some(latched)
+}
+
+/// Check that the last byte loaded is in the page of the bytes before it
+/// that must share one.
+fn check_page(cx: TaskCx, at: Time, address: &[In; 15], loads: &[(usize, u8)]) {
+    let page = page_bytes(loads);
+    if let (Some(&(first, _)), Some(&(last, _))) = (page.first(), page.last()) {
+        let differs = (first ^ last) & PAGE;
+        if differs != 0 {
+            let bit = differs.trailing_zeros() as usize;
+            let by = "AT28C256 A6 to A14, the page of a page write";
+            cx.report(Finding::hold_time(address[bit].net(), at, by));
+        }
+    }
+}
+
+/// The address A0 to A14 give, if every one is a plain 0 or 1.
+fn read_address(address: &[In; 15]) -> Option<usize> {
+    address
+        .iter()
+        .enumerate()
+        .try_fold(0, |latched, (bit, input)| Some(latched | usize::from(input.bit()?) << bit))
+}
+
+/// The pins of the AT28C256's 28-lead PDIP and SOIC: VCC on 28 and GND on
+/// 14.
+pub const PACKAGE: Package = Package::dip(28);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        address: [10, 9, 8, 7, 6, 5, 4, 3, 25, 24, 21, 23, 2, 26, 1].map(&pin),
+        data: [11, 12, 13, 15, 16, 17, 18, 19].map(&pin),
+        ce: pin(20),
+        oe: pin(22),
+        we: pin(27),
+    }
+}
+
+#[cfg(test)]
+mod tests;
