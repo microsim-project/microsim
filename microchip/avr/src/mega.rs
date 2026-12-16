@@ -862,7 +862,7 @@ impl Core for Cpu {
         Cpu::reset(self);
     }
 
-    fn advance(&mut self, lines: u32, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
+    fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
         let io = &chip.io;
         let entry = if lines != 0 && self.can_interrupt() {
             Some(lines.trailing_zeros())
@@ -913,7 +913,7 @@ impl Core for Cpu {
         self.performed(result, replay)
     }
 
-    fn has_work(&mut self, lines: u32) -> bool {
+    fn has_work(&mut self, lines: u64) -> bool {
         lines != 0 && self.flag(flag::I)
     }
 

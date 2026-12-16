@@ -596,7 +596,7 @@ impl Block for Uart {
     ///
     /// "The combined UART interrupt is asserted if any of the individual
     /// interrupts are asserted and enabled" (section 4.2.6.6).
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         let fresh = if self.raised_at == cycle { self.fresh } else { 0 };
         if self.ris & self.imsc & !fresh != 0 { 1 << self.interrupt } else { 0 }
     }

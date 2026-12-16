@@ -388,7 +388,7 @@ impl Registers for Regs {
         self.write_register(addr, value as u8, cx)
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         if self.uif && self.ier & UIE != 0 && self.raised_at < cycle { 1 << self.irq } else { 0 }
     }
 }

@@ -1897,7 +1897,7 @@ impl Regs {
 
     /// The interrupt lines requested at `cycle`. TIM1 requests CC for the
     /// capture/compare flags and BRK_UP_TRG_COM for the others.
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let pending = self.sr & self.dier & INTERRUPT_FLAGS;
         let requested = |flags: u32| {
             (0..8).any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
@@ -1983,7 +1983,7 @@ impl Registers for Regs {
         self.write_sized(addr, size, value, cx).map_err(|fault| self.names.name(fault))
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }
 }

@@ -263,7 +263,7 @@ impl Timer0 {
     /// the next edge on.
     // TODO: the one-cycle delay follows from the logic being synchronous but
     // is not stated in the datasheet. Measure it on hardware.
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let mut vectors = 0;
         let Vectors { compa, compb, ovf } = self.vectors;
         for (bit, vector) in [(0, ovf), (1, compa), (2, compb)] {
@@ -415,7 +415,7 @@ impl Registers for Timer0 {
         Timer0::write_bit(self, addr as u16, bit, value, cx.cycle)
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         Timer0::interrupts(self, cycle)
     }
 

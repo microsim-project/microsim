@@ -73,7 +73,7 @@ pub trait Registers: Send + 'static {
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
     /// vector number.
-    fn interrupts(&self, _cycle: u64) -> u32 {
+    fn interrupts(&self, _cycle: u64) -> u64 {
         0
     }
 
@@ -552,7 +552,7 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         self.noting(cx, Self::run);
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         self.shared.regs.interrupts(cycle)
     }
 

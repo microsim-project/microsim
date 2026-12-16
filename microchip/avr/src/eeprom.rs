@@ -192,7 +192,7 @@ impl Peripheral for Eeprom {
     fn poll(&mut self, _: &mut BusCx) {}
 
     /// EEPROM Ready, while EERIE is set: no write is ever in progress.
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         if self.eerie(cycle) { 1 << self.vector } else { 0 }
     }
 

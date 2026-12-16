@@ -140,7 +140,7 @@ pub(crate) trait Block: Send + 'static {
 
     /// The interrupts requested at the clock edge `cycle`. See
     /// [`Peripheral::interrupts`].
-    fn interrupts(&self, _cycle: u64) -> u32 {
+    fn interrupts(&self, _cycle: u64) -> u64 {
         0
     }
 }
@@ -255,7 +255,7 @@ impl<B: Block> Peripheral for Bus<B> {
         }
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         self.block.interrupts(cycle)
     }
 
@@ -276,7 +276,7 @@ impl<B: Block> Registers for Bus<B> {
         MemoryMapped::write(self, address, size, value, cx)
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         self.block.interrupts(cycle)
     }
 }

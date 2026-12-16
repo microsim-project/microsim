@@ -401,12 +401,12 @@ impl Core for Cpu {
         Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable")
     }
 
-    fn advance(&mut self, lines: u32, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
+    fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
         if std::mem::take(&mut self.reset_requested) {
             let what = "a system reset request (AIRCR.SYSRESETREQ)";
             return Ok(Step::Waiting(Cpu::now(self), Request::Reset(what)));
         }
-        self.set_irq_lines(lines);
+        self.set_irq_lines(nvic_lines(lines));
         let (pc, sp, ipsr, start) = (self.pc, self.sp(), self.ipsr, Cpu::now(self));
         let mut bus = InstructionBus { mem, chip, start };
         let cycles = match self.begin(&mut bus) {
@@ -445,8 +445,8 @@ impl Core for Cpu {
         }
     }
 
-    fn has_work(&mut self, lines: u32) -> bool {
-        self.set_irq_lines(lines);
+    fn has_work(&mut self, lines: u64) -> bool {
+        self.set_irq_lines(nvic_lines(lines));
         Cpu::has_work(self)
     }
 
@@ -458,4 +458,13 @@ impl Core for Cpu {
     fn skip_until(&mut self, cycle: u64) {
         Cpu::skip_until(self, cycle)
     }
+}
+
+/// The chip's interrupt request lines as the NVIC takes them, IRQ0 to IRQ31.
+///
+/// DDI 0419E section B3.4: "The ARMv6-M NVIC architecture supports up to 32
+/// discrete interrupts, IRQ[31:0]". A chip whose peripherals request more
+/// is built wrong.
+fn nvic_lines(lines: u64) -> u32 {
+    u32::try_from(lines).expect("an ARMv6-M NVIC has no IRQ past IRQ31")
 }

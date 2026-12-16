@@ -148,7 +148,7 @@ impl Registers for Regs {
         Ok(())
     }
 
-    fn interrupts(&self, _: u64) -> u32 {
+    fn interrupts(&self, _: u64) -> u64 {
         let mut lines = 0;
         for (port, irq) in self.irqs.iter().enumerate() {
             let Some(irq) = irq else { continue };

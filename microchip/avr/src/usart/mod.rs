@@ -394,7 +394,7 @@ impl Regs {
         ]
     }
 
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let mut vectors = 0;
         for (index, (active, vector)) in self.requests().into_iter().enumerate() {
             if active && self.raised_at[index] < cycle {
@@ -518,7 +518,7 @@ impl Registers for Regs {
         Ok(())
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }
 

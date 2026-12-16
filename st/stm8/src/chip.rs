@@ -306,11 +306,12 @@ impl Bus for ChipBus<'_> {
 impl Processor {
     /// Give the core the interrupt requests `lines`, with the priorities
     /// and activation level that the chip's registers hold now.
-    fn take_inputs(&mut self, lines: u32, chip: &Chip) {
+    fn take_inputs(&mut self, lines: u64, chip: &Chip) {
         let peripherals = &chip.io.peripherals;
         self.priorities = peripherals.typed::<Itc>(self.itc).priorities();
         self.cpu.set_al(peripherals.typed::<Cfg>(self.cfg).al());
-        self.cpu.set_requests(Requests { pending: lines, priorities: self.priorities });
+        let pending = itc_lines(lines);
+        self.cpu.set_requests(Requests { pending, priorities: self.priorities });
     }
 
     /// Whether a write to `addr` is to EXTI_CR1 or EXTI_CR2 while the core
@@ -501,7 +502,7 @@ impl Core for Processor {
         self.cpu.reset();
     }
 
-    fn advance(&mut self, lines: u32, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
+    fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
         self.take_inputs(lines, chip);
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut ChipBus { mem })?;
@@ -529,8 +530,8 @@ impl Core for Processor {
 
     /// With the priorities that the last step took: only an access
     /// changes them, and an access by the core ends its idling.
-    fn has_work(&mut self, lines: u32) -> bool {
-        self.cpu.set_requests(Requests { pending: lines, priorities: self.priorities });
+    fn has_work(&mut self, lines: u64) -> bool {
+        self.cpu.set_requests(Requests { pending: itc_lines(lines), priorities: self.priorities });
         self.cpu.next_interrupt().is_some()
     }
 
@@ -541,3 +542,13 @@ impl Core for Processor {
 
 #[cfg(test)]
 mod tests;
+
+/// The chip's interrupt request lines as the interrupt controller takes
+/// them, one bit an IRQ.
+///
+/// RM0016 rev 14 section 6.1: "Up to 32 interrupt vectors fixed by
+/// hardware", of which IRQ n has vector n + 2. A chip whose peripherals
+/// request a line past 31 is built wrong.
+fn itc_lines(lines: u64) -> u32 {
+    u32::try_from(lines).expect("the STM8's interrupt controller has no IRQ past 31")
+}

@@ -209,8 +209,8 @@ impl Registers for TimerRegs {
     }
 
     /// A flag raised at one edge requests its interrupt from the next.
-    fn interrupts(&self, cycle: u64) -> u32 {
-        u32::from(self.flag_at.is_some_and(|at| cycle > at))
+    fn interrupts(&self, cycle: u64) -> u64 {
+        u64::from(self.flag_at.is_some_and(|at| cycle > at))
     }
 }
 

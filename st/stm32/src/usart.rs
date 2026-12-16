@@ -586,7 +586,7 @@ impl Regs {
 
     // ---- interrupts ----
 
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let on = |set: bool, enabled: bool, flag: Flag| {
             set && enabled && self.raised_at[flag as usize] < cycle
         };
@@ -726,7 +726,7 @@ impl Registers for Regs {
         self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }
 }

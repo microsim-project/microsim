@@ -372,7 +372,7 @@ impl Block for IoBank0 {
     ///
     /// "All interrupts are ORed together per-bank per-destination"
     /// (section 2.19.3).
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         let fresh = if self.raised_at == cycle { self.fresh } else { [0; 4] };
         let requested = (0..4).any(|register| self.ints[register] & !fresh[register] != 0);
         if requested { 1 << self.interrupt } else { 0 }

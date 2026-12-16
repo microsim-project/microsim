@@ -366,7 +366,7 @@ impl Regs {
 
     // ---- interrupts ----
 
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let pending = self.rpr | self.fpr;
         let visible = (0..16)
             .filter(|&line| pending >> line & 1 != 0 && self.raised_at[line] < cycle)
@@ -422,7 +422,7 @@ impl Registers for Regs {
         self.write_sized(addr, size, value, cx).map_err(|fault| self.names.name(fault))
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }
 }

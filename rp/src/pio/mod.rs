@@ -816,7 +816,7 @@ impl Block for Pio {
         self.publish(cx);
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
-        self.requests.at(cycle)
+    fn interrupts(&self, cycle: u64) -> u64 {
+        u64::from(self.requests.at(cycle))
     }
 }

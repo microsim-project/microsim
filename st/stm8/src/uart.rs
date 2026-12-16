@@ -901,7 +901,7 @@ impl Registers for Regs {
             .map_err(|fault| self.named(fault))
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         let on = |set: bool, enabled: u8, flag: Flag| {
             set && self.cr2 & enabled != 0 && self.raised_at[flag as usize] < cycle
         };
@@ -910,7 +910,7 @@ impl Registers for Regs {
         let receiver = on(self.rxne, RIEN, Flag::Rxne)
             || on(self.or, RIEN, Flag::Or)
             || on(self.idle, ILIEN, Flag::Idle);
-        u32::from(transmitter) << tx | u32::from(receiver) << rx
+        u64::from(transmitter) << tx | u64::from(receiver) << rx
     }
 }
 

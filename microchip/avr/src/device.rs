@@ -665,12 +665,12 @@ impl<'a> Planner<'a> {
             return unsupported(format!("{} is not checked", peripheral.name));
         }
         match peripheral.interrupts.iter().find(|interrupt| interrupt.name == name) {
-            // The core takes the interrupt requests as one bit a vector.
-            Some(interrupt) if interrupt.number >= u32::BITS => unsupported(format!(
-                "{}'s {name} is vector {}, past the core's {}",
+            // The chip passes the interrupt requests as one bit a vector.
+            Some(interrupt) if interrupt.number >= u64::BITS => unsupported(format!(
+                "{}'s {name} is vector {}, past the chip's {}",
                 peripheral.name,
                 interrupt.number,
-                u32::BITS
+                u64::BITS
             )),
             Some(interrupt) => Ok(interrupt.number),
             None => unsupported(format!("{} has no interrupt {name}", peripheral.name)),

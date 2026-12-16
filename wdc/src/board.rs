@@ -45,8 +45,8 @@ use crate::{w65c22, w65c51n};
 const BY: &str = "a W65C02S";
 
 /// The interrupt lines, as the chip's interrupt requests number them.
-const IRQ_LINE: u32 = 1 << 0;
-const NMI_LINE: u32 = 1 << 1;
+const IRQ_LINE: u64 = 1 << 0;
+const NMI_LINE: u64 = 1 << 1;
 
 /// A board with a W65C02S.
 pub type Board = Machine<Processor>;
@@ -243,7 +243,7 @@ impl Bus for BoardBus<'_> {
 }
 
 /// The interrupt inputs that the interrupt lines `lines` assert.
-fn inputs(lines: u32) -> Inputs {
+fn inputs(lines: u64) -> Inputs {
     Inputs { irq: lines & IRQ_LINE != 0, nmi: lines & NMI_LINE != 0 }
 }
 
@@ -405,7 +405,7 @@ impl Core for Processor {
         self.cpu.reset();
     }
 
-    fn advance(&mut self, _: u32, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
+    fn advance(&mut self, _: u64, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
         let io = &chip.io;
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut BoardBus { mem, io })?;
@@ -436,7 +436,7 @@ impl Core for Processor {
         }
     }
 
-    fn has_work(&mut self, lines: u32) -> bool {
+    fn has_work(&mut self, lines: u64) -> bool {
         self.cpu.is_woken_by(inputs(lines))
     }
 
@@ -458,7 +458,7 @@ fn interrupt_pins(irqb: NetId, nmib: NetId) -> Async<Lines> {
 // TODO: the datasheet of 2022-04-08 gives no set-up time for IRQB and NMIB
 // before the core samples them. This takes a change at the start of a cycle
 // as in time for a sample in that cycle.
-async fn follow(cx: &Cx<Lines>, net: NetId, line: u32) {
+async fn follow(cx: &Cx<Lines>, net: NetId, line: u64) {
     loop {
         let level = cx.level(net);
         let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
@@ -476,15 +476,15 @@ async fn follow(cx: &Cx<Lines>, net: NetId, line: u32) {
 #[derive(Clone, Debug, Default)]
 struct Lines {
     /// The lines requested after the last change.
-    lines: u32,
+    lines: u64,
     /// The cycle of the last change, and the lines before it.
     changed: u64,
-    before: u32,
+    before: u64,
 }
 
 impl Lines {
     /// Request `line`, or not, from the cycle after `cycle`.
-    fn set(&mut self, cycle: u64, line: u32, on: bool) {
+    fn set(&mut self, cycle: u64, line: u64, on: bool) {
         self.before = self.interrupts(cycle);
         self.changed = cycle;
         self.lines = if on { self.lines | line } else { self.lines & !line };
@@ -501,7 +501,7 @@ impl Registers for Lines {
         Err(Fault::BadDataAddress { addr })
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         if cycle > self.changed { self.lines } else { self.before }
     }
 }

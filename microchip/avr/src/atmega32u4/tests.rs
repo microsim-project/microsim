@@ -384,3 +384,37 @@ fn setting_jtd_faults() {
     let fault = Fault::Unmodelled { what: "the JTAG interface disable (JTD)" };
     assert_eq!(mcu.run(100), Err(fault));
 }
+
+/// The core enters the handlers of vectors past 31. Table 9-1 has the 43rd
+/// and last, Timer/Counter4's fault protection interrupt, at 0x0054.
+///
+/// No model raises it yet, so the test hands the core the request itself.
+#[test]
+fn the_core_takes_an_interrupt_past_vector_31() {
+    use microsim_core::chip::{Core, Request, Step};
+
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        main:
+            sei
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    // TIMER4_FPF_vect_num, counted from 0 as the core counts.
+    let vector = 42;
+    let lines = 1 << vector;
+    // The core asks the chip to acknowledge the vector, and the machine
+    // answers, as it does for a request from a model.
+    let machine = &mut *mcu;
+    let step = machine.cpu.advance(lines, &mut machine.mem, &machine.chip).unwrap();
+    assert!(matches!(step, Step::Waiting(_, Request::Acknowledge(42))), "{step:?}");
+    let machine = &mut *mcu;
+    machine.cpu.resume(Ok(0), &mut machine.mem, &machine.chip).unwrap();
+    assert_eq!(mcu.cpu.pc, 2 * vector);
+}

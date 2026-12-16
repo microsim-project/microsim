@@ -512,11 +512,11 @@ fn atmega32u4_unsupported(from: &str, to: &str) -> String {
     }
 }
 
-/// The core takes interrupt requests as one bit a vector, of 32.
+/// The chip passes interrupt requests as one bit a vector, of 64.
 #[test]
-fn a_modelled_interrupt_has_a_vector_below_32() {
-    let why = atmega32u4_unsupported("RX = 26, UDRE = 27, TX = 28", "RX = 34, UDRE = 27, TX = 28");
-    assert_eq!(why, "USART1's RX is vector 33, past the core's 32");
+fn a_modelled_interrupt_has_a_vector_below_64() {
+    let why = atmega32u4_unsupported("RX = 26, UDRE = 27, TX = 28", "RX = 66, UDRE = 27, TX = 28");
+    assert_eq!(why, "USART1's RX is vector 65, past the chip's 64");
 }
 
 /// RSTDISBL gives a port the pin that carries RESET. It means nothing

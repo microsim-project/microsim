@@ -506,7 +506,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// the poll from the next: a flag raised at one edge requests its
     /// interrupt from the next. A request that changes later needs a poll
     /// at that cycle, which a wait for the cycle brings.
-    fn interrupts(&self, _cycle: u64) -> u32 {
+    fn interrupts(&self, _cycle: u64) -> u64 {
         0
     }
 

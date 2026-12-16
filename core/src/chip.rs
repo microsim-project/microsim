@@ -86,7 +86,7 @@ pub struct Io {
     // TODO: check on Cortex-M0+ hardware how many cycles pass between a
     // peripheral raising its flag and the NVIC seeing the request. The
     // model makes it one, as on the AVR.
-    lines: (u64, u32, u32),
+    lines: (u64, u64, u64),
     /// The peripherals to poll, a bit for each. Kept between polls to
     /// avoid allocating.
     due: Vec<u64>,
@@ -167,13 +167,13 @@ struct Requests {
     /// The cycle of that poll.
     polled: u64,
     /// The requests at that cycle, one bit per line.
-    now: u32,
+    now: u64,
     /// The requests from the cycle after, until it is polled again.
-    next: u32,
+    next: u64,
 }
 
 impl Requests {
-    fn at(self, cycle: u64) -> u32 {
+    fn at(self, cycle: u64) -> u64 {
         if cycle <= self.polled { self.now } else { self.next }
     }
 }
@@ -393,7 +393,7 @@ impl Io {
     }
 
     /// The interrupt requests at `cycle`, asking every peripheral.
-    fn ask(&self, cycle: u64) -> u32 {
+    fn ask(&self, cycle: u64) -> u64 {
         let ids = self.peripherals.ids();
         ids.fold(0, |lines, id| lines | self.peripherals.get(id).interrupts(cycle))
     }
@@ -441,7 +441,7 @@ impl Io {
     }
 
     /// The interrupt requests visible at `cycle`, one bit per line.
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let (polled, now, next) = self.lines;
         if cycle <= polled { now } else { next }
     }
@@ -820,7 +820,7 @@ pub trait Core: Sized + Send + 'static {
     /// `lines` are the interrupt requests at the current cycle. `chip` is
     /// there to look at, not to access: an access is a [`Step::Waiting`].
     /// Only a read that [`Chip::peek`] answers needs none.
-    fn advance(&mut self, lines: u32, mem: &mut Self::Memory, chip: &Chip) -> Result<Step, Fault>;
+    fn advance(&mut self, lines: u64, mem: &mut Self::Memory, chip: &Chip) -> Result<Step, Fault>;
 
     /// Carry on with the instruction that [`Core::advance`], or this,
     /// left waiting, with what the request came to.
@@ -833,7 +833,7 @@ pub trait Core: Sized + Send + 'static {
 
     /// Whether an idle core has something to do with these interrupt
     /// requests.
-    fn has_work(&mut self, lines: u32) -> bool;
+    fn has_work(&mut self, lines: u64) -> bool;
 
     /// The next cycle at which the core itself has something to do, such
     /// as a timer of its own, while it is idle.
@@ -1380,8 +1380,9 @@ mod tests {
         wake: Option<u64>,
         /// The net to wait for a change of.
         watch: Option<NetId>,
-        /// Requests interrupt 0 after this cycle.
+        /// Requests interrupt `line` after this cycle.
         raised: Option<u64>,
+        line: u32,
         acknowledged: Vec<u32>,
         waker: Option<Waker>,
     }
@@ -1428,8 +1429,8 @@ mod tests {
             self.waker = Some(waker);
         }
 
-        fn interrupts(&self, cycle: u64) -> u32 {
-            u32::from(self.raised.is_some_and(|raised| cycle > raised))
+        fn interrupts(&self, cycle: u64) -> u64 {
+            u64::from(self.raised.is_some_and(|raised| cycle > raised)) << self.line
         }
 
         fn acknowledge(&mut self, vector: u32, _: &mut BusCx) {
@@ -1609,6 +1610,16 @@ mod tests {
         bench.write(9, 0x20, 0);
         assert_eq!(bench.polls(), [&[0, 5][..], &[0, 9]]);
         assert_eq!((bench.io.interrupts(9), bench.io.interrupts(10)), (1, 1));
+    }
+
+    /// Requests reach the core on lines past 31, for chips with more than 32
+    /// vectors, such as the ATmega32U4 with 43.
+    #[test]
+    fn interrupt_requests_reach_past_line_31() {
+        let raises = Probe { wake: Some(5), raised: Some(5), line: 42, ..Probe::default() };
+        let mut bench = Bench::new(raises, Probe::default());
+        bench.poll(5);
+        assert_eq!((bench.io.interrupts(5), bench.io.interrupts(6)), (0, 1 << 42));
     }
 
     /// The chip wakes the core for a request that starts at the cycle

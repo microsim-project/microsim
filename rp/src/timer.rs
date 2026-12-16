@@ -261,7 +261,7 @@ impl Block for Timer {
 
     /// An alarm that fires at one clock edge requests its interrupt from
     /// the next.
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         let requested = (0..4).filter(|&index| {
             let bit = 1 << index;
             self.intr & self.inte & bit != 0 && self.fired_at[index] < cycle || self.intf & bit != 0

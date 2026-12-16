@@ -441,7 +441,7 @@ impl Exint {
     /// `cycle`, as a bit mask of vector numbers. As for Timer0, a flag
     /// raised at one clock edge requests its interrupt from the next edge
     /// on, and so does a low level.
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let mut vectors = 0;
         for &int in self.ints.iter().filter(|&&int| self.eimsk & 1 << int != 0) {
             let requested = if self.mode(int, cycle, 1) == 0 {
@@ -585,7 +585,7 @@ impl Registers for Exint {
         Ok(())
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         Exint::interrupts(self, cycle)
     }
 

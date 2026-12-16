@@ -717,7 +717,7 @@ impl Regs {
         result
     }
 
-    pub fn interrupts(&self, cycle: u64) -> u32 {
+    pub fn interrupts(&self, cycle: u64) -> u64 {
         let requested =
             if cycle > self.changed_at { self.request() } else { self.requested_before };
         if requested { 1 << self.irq } else { 0 }
@@ -934,7 +934,7 @@ impl Registers for Regs {
         result.map_err(|fault| self.names.name(fault))
     }
 
-    fn interrupts(&self, cycle: u64) -> u32 {
+    fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }
 }
