@@ -17,7 +17,7 @@ use microsim_parts::logic::{
     hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173,
     ls245, ls273, ls283, ls593,
 };
-use microsim_parts::memory::{at27c1024, at28c16, f189, m27c322};
+use microsim_parts::memory::{as6c62256, at27c1024, at28c16, f189, m27c322};
 
 use crate::{Catalogue, Part};
 
@@ -69,6 +69,12 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74LS283", part!(ls283));
     catalogue.insert("74LS593", part!(ls593));
     catalogue.insert("74F189", part!(f189));
+    catalogue.insert(
+        "AS6C62256",
+        Part::new(as6c62256::PACKAGE, |sim, pin| {
+            as6c62256::add(sim, as6c62256::pinout(pin), as6c62256::Timing::AS6C62256_55);
+        }),
+    );
     catalogue
 }
 

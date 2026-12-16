@@ -1,5 +1,6 @@
 //! Memories.
 
+pub mod as6c62256;
 pub mod at27c1024;
 pub mod at28c16;
 pub mod eeprom_24xx;
