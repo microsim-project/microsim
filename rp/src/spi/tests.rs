@@ -720,3 +720,114 @@ fn the_fifos_ends_and_the_read_only_registers_are_not_modelled() {
     let what = "a read of the write-only SSPICR";
     assert_eq!(chip.read(SPI0 + ICR, Size::Word), Err(unmodelled(what)));
 }
+
+const DMA: u32 = 0x5000_0000;
+const SRAM: u32 = 0x2000_0000;
+const FROM: u32 = SRAM + 0x1000;
+const TO: u32 = SRAM + 0x2000;
+/// A DMA channel's registers (table 119), those of channel n 0x40 apart.
+const READ_ADDR: u32 = 0x00;
+const WRITE_ADDR: u32 = 0x04;
+const TRANS_COUNT: u32 = 0x08;
+const CTRL_TRIG: u32 = 0x0C;
+/// CTRL: EN, DATA_SIZE of a word, INCR_READ and INCR_WRITE (table 125).
+const EN: u32 = 1 << 0;
+const SIZE_WORD: u32 = 2 << 2;
+const INCR_READ: u32 = 1 << 4;
+const INCR_WRITE: u32 = 1 << 5;
+/// DREQ_SPI0_TX and DREQ_SPI0_RX (table 120).
+const DREQ_SPI0_TX: u32 = 16;
+const DREQ_SPI0_RX: u32 = 17;
+// SSPDMACR (table 527).
+const TXDMAE: u32 = 1 << 1;
+const RXDMAE: u32 = 1 << 0;
+
+/// Start DMA channel `channel` to transfer `count` words from `from` to
+/// `to`, with `ctrl` besides, its pacing among it, chaining to nothing.
+fn dma(chip: &mut Standalone, channel: u32, (from, to): (u32, u32), count: u32, ctrl: u32) {
+    let base = DMA + 0x40 * channel;
+    write(chip, base + READ_ADDR, from);
+    write(chip, base + WRITE_ADDR, to);
+    write(chip, base + TRANS_COUNT, count);
+    write(chip, base + CTRL_TRIG, EN | SIZE_WORD | channel << 11 | ctrl);
+}
+
+/// The DMA sends from SRAM and receives into it, paced by DREQ_SPI0_TX and
+/// DREQ_SPI0_RX, here from a board that wires TX to RX.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 120: DREQ_SPI0_TX is 16 and
+/// DREQ_SPI0_RX 17. Section 4.4.3.16: SSPTXDMASREQ "is asserted when there
+/// is at least one empty location in the transmit FIFO", and SSPRXDMASREQ
+/// "when the receive FIFO contains at least one character".
+#[test]
+fn the_dma_sends_and_receives_through_the_dreqs() {
+    let mut chip = looped();
+    release(&mut chip, "DMA");
+    let data: Vec<u32> = (0..20).map(|word| (0x31 * word) & 0xFF).collect();
+    for (addr, &word) in (FROM..).step_by(4).zip(&data) {
+        write(&mut chip, addr, word);
+    }
+    write(&mut chip, SPI0 + DMACR, TXDMAE | RXDMAE);
+    enable(&mut chip, BITS8);
+    dma(&mut chip, 1, (SPI0 + DR, TO), 20, INCR_WRITE | DREQ_SPI0_RX << 15);
+    dma(&mut chip, 0, (FROM, SPI0 + DR), 20, INCR_READ | DREQ_SPI0_TX << 15);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 20 * 40 + 20);
+    let received: Vec<u32> = (TO..).step_by(4).take(20).map(|addr| read(&mut chip, addr)).collect();
+    assert_eq!(received, data);
+    assert_eq!(read(&mut chip, SPI0 + RIS) & ROR, 0);
+}
+
+/// The DREQs request nothing while the SPI is disabled or its DMA for the
+/// FIFO is.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.16: "All request
+/// signals are deasserted if the PrimeCell SSP is disabled, or the DMA
+/// enable signal is cleared." Table 527: TXDMAE is bit 1.
+#[test]
+fn the_dreqs_request_only_with_the_spi_and_its_dma_enabled() {
+    let mut chip = chip();
+    release(&mut chip, "DMA");
+    dma(&mut chip, 0, (FROM, SPI0 + DR), 4, INCR_READ | DREQ_SPI0_TX << 15);
+    write(&mut chip, SPI0 + DMACR, TXDMAE);
+    let at = chip.cycles();
+    run_to(&mut chip, at + 10);
+    assert_eq!(read(&mut chip, DMA + TRANS_COUNT), 4, "the SPI disabled");
+    write(&mut chip, SPI0 + DMACR, 0);
+    enable(&mut chip, BITS8);
+    run_to(&mut chip, at + 20);
+    assert_eq!(read(&mut chip, DMA + TRANS_COUNT), 4, "its DMA disabled");
+    write(&mut chip, SPI0 + DMACR, TXDMAE);
+    run_to(&mut chip, at + 30);
+    assert_eq!(read(&mut chip, DMA + TRANS_COUNT), 0, "both enabled");
+}
+
+/// A core's access to a FIFO whose DREQ paces a busy DMA channel faults.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: "the user must not
+/// access a FIFO which is currently being serviced by the DMA."
+#[test]
+fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
+    // Wait for a word at the start of SRAM, and write it to the address
+    // it gives.
+    let mut chip = crate::tests::chip_running(&crate::tests::code(microsim_asm::thumb_asm!(
+        "
+            ldr r0, 2f
+        1:  ldr r1, [r0]
+            cmp r1, #0
+            beq 1b
+            str r1, [r1]
+            b .
+            .p2align 2
+        2:  .word 0x20000000
+        "
+    )));
+    for name in ["DMA", "SPI0"] {
+        release(&mut chip, name);
+    }
+    dma(&mut chip, 0, (FROM, SPI0 + DR), 4, INCR_READ | DREQ_SPI0_TX << 15);
+    write(&mut chip, SRAM, SPI0 + DR);
+    let at = chip.cycles();
+    let stopped = chip.run_to(chip.time_of_cycle(at + 20));
+    assert_eq!(stopped, Err(unmodelled("a core's access to an SPI FIFO that the DMA serves")));
+}

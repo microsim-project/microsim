@@ -11,7 +11,10 @@
 //! The master in the Motorola SPI frame format, with each clock polarity
 //! and phase and data of 4 to 16 bits, through the FIFOs, and the
 //! transmit, receive, receive timeout and receive overrun interrupts.
-//! SSPDMACR keeps its bits: the DMA refuses to be paced by the SPI's DREQs.
+//! The DREQs of the FIFOs pace the DMA (see [`crate::dreq`]): TX carries
+//! the words the transmit FIFO has room for, and RX those the receive FIFO
+//! holds, while the SPI and the DMA for the FIFO are enabled. A core's
+//! access to a FIFO while a busy DMA channel is paced by its DREQ faults.
 //!
 //! A fault when selected: slave mode, loopback, the TI and Microwire frame
 //! formats, the reserved data sizes, a clock prescale divisor of less than
@@ -52,6 +55,7 @@ use microsim_core::sim::{Sim, Time, first};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::dreq::Dreq;
 
 const SSPCR0: u32 = 0x000;
 const SSPCR1: u32 = 0x004;
@@ -114,6 +118,10 @@ const SPO: u32 = 1 << 6;
 const FRF: u32 = 3 << 4;
 const DSS: u32 = 0xF;
 
+// SSPDMACR (table 527).
+const TXDMAE: u32 = 1 << 1;
+const RXDMAE: u32 = 1 << 0;
+
 // SSPCR1 (table 519).
 const MS: u32 = 1 << 2;
 const SSE: u32 = 1 << 1;
@@ -141,17 +149,20 @@ const TIMEOUT: u64 = 64;
 /// Picoseconds in a second.
 const PS: u128 = 1_000_000_000_000;
 
-/// An SPI's outputs to the pads: nets inside the chip, with the SPI's
-/// drivers on them.
+/// An SPI's outputs to the pads, nets inside the chip with the SPI's
+/// drivers on them, and its DREQs.
 #[derive(Clone, Copy)]
 pub(crate) struct Outputs {
     sck: (NetId, DriverId),
     csn: (NetId, DriverId),
     tx: (NetId, DriverId),
+    /// DREQ_SPIn_TX and DREQ_SPIn_RX (table 120).
+    pub dreqs: [Dreq; 2],
 }
 
 impl Outputs {
-    /// The outputs of SPI `index`, idle as after reset.
+    /// The outputs of SPI `index`, idle as after reset, and its DREQs,
+    /// with no words.
     pub(crate) fn new(sim: &mut Sim, index: usize) -> Outputs {
         let mut output = |name: &str, high: bool| {
             let net = sim.add_net(format!("SPI{index}_{name}"));
@@ -159,7 +170,9 @@ impl Outputs {
             sim.drive(driver, if high { Drive::High } else { Drive::Low });
             (net, driver)
         };
-        Outputs { sck: output("SCK", false), csn: output("CSN", true), tx: output("TX", false) }
+        let (sck, csn, tx) = (output("SCK", false), output("CSN", true), output("TX", false));
+        let dreqs = ["TX", "RX"].map(|fifo| Dreq::new(sim, &format!("DREQ_SPI{index}_{fifo}"), 0));
+        Outputs { sck, csn, tx, dreqs }
     }
 
     /// The net of SCK, CSn or TX, for the pin whose role in table 280 is
@@ -169,12 +182,17 @@ impl Outputs {
     }
 
     /// Drive the outputs idle, as after reset: SCK low, CSn high and TX
-    /// low (section 4.4.3.10).
+    /// low (section 4.4.3.10). The DREQs have no words.
     pub(crate) fn quiet(&self, cx: &mut BusCx) {
         for ((_, driver), high) in [(self.sck, false), (self.csn, true), (self.tx, false)] {
             let drive = if high { Drive::High } else { Drive::Low };
             if cx.nets.drive_of(driver) != drive {
                 cx.drive(driver, drive);
+            }
+        }
+        for dreq in &self.dreqs {
+            if dreq.words(cx.nets) != 0 {
+                dreq.offer(0, cx);
             }
         }
     }
@@ -230,6 +248,8 @@ pub(crate) struct Spi {
     raised_at: u64,
     tx: VecDeque<u16>,
     rx: VecDeque<u16>,
+    /// The words the DREQs last carried, TX's and RX's.
+    offered: [usize; 2],
     /// A frame is on the line, from CSn going low to it going high.
     sending: bool,
     /// The cycle at which the receive timeout ends.
@@ -255,6 +275,7 @@ impl Spi {
             raised_at: 0,
             tx: VecDeque::new(),
             rx: VecDeque::new(),
+            offered: [0; 2],
             sending: false,
             timeout_at: None,
             resets: 0,
@@ -292,13 +313,38 @@ impl Spi {
         self.ris |= new;
     }
 
-    /// Have the transmit and receive interrupts as the FIFOs are at
-    /// `cycle`.
-    fn update(&mut self, cycle: u64) {
+    /// Have the transmit and receive interrupts, and the DREQs, as the
+    /// FIFOs are at this cycle.
+    fn update(&mut self, cx: &mut BusCx) {
         let flag = |set: bool, flag: u32| if set { flag } else { 0 };
         let levels = flag(self.tx.len() <= HALF, TX) | flag(self.rx.len() >= HALF, RX);
-        self.raise(levels, cycle);
+        self.raise(levels, cx.cycle);
         self.ris = self.ris & !(TX | RX) | levels;
+        // "All request signals are deasserted if the PrimeCell SSP is
+        // disabled, or the DMA enable signal is cleared" (section
+        // 4.4.3.16).
+        let enabled = |dmae: u32| self.cr1 & SSE != 0 && self.dmacr & dmae != 0;
+        let words = [
+            if enabled(TXDMAE) { DEPTH - self.tx.len() } else { 0 },
+            if enabled(RXDMAE) { self.rx.len() } else { 0 },
+        ];
+        for (index, dreq) in self.outputs.dreqs.iter().enumerate() {
+            if words[index] != self.offered[index] {
+                dreq.offer(words[index], cx);
+            }
+        }
+        self.offered = words;
+    }
+
+    /// Refuse a core's access to the FIFO with the DREQ `dreq`, 0 for TX
+    /// and 1 for RX, while a busy DMA channel is paced by it: "the user
+    /// must not access a FIFO which is currently being serviced by the
+    /// DMA" (section 2.5.3.2).
+    fn check_served(&self, dreq: usize, cx: &BusCx) -> Result<(), Refused> {
+        if !cx.outside() && self.outputs.dreqs[dreq].served(cx.nets) {
+            return Err(Refused::Unmodelled("a core's access to an SPI FIFO that the DMA serves"));
+        }
+        Ok(())
     }
 
     /// Whether the model has the SPI as `cr0`, `cr1` and `cpsr` set it
@@ -338,13 +384,13 @@ impl Spi {
 
     /// The frame of the next word of the transmit FIFO, starting at this
     /// cycle, if the SPI is enabled and has one.
-    fn next(&mut self, cx: &BusCx) -> Option<Frame> {
+    fn next(&mut self, cx: &mut BusCx) -> Option<Frame> {
         self.sync(cx);
         if self.cr1 & SSE == 0 {
             return None;
         }
         let data = self.tx.pop_front()?;
-        self.update(cx.cycle);
+        self.update(cx);
         (self.sending, self.timeout_at) = (true, None);
         let start = cx.clock.time_of_edge(cx.cycle);
         let hz = cx.shared::<Shared>().clocks.peri_hz(start).expect("checked when it was enabled");
@@ -381,18 +427,18 @@ impl Spi {
     }
 
     /// Take in the word `data`, received at its last capture.
-    fn received(&mut self, data: u16, cycle: u64) {
+    fn received(&mut self, data: u16, cx: &mut BusCx) {
         // The receive timeout "is deasserted [...] if new data is
         // received" (DDI0194H section 3.4.4).
         self.ris &= !RT;
         if self.rx.len() == DEPTH {
             // "Data is over-written in the receive shift register, but
             // not the FIFO" (DDI0194H section 3.4.3).
-            self.raise(ROR, cycle);
+            self.raise(ROR, cx.cycle);
         } else {
             self.rx.push_back(data);
         }
-        self.update(cycle);
+        self.update(cx);
     }
 
     /// End the frame `frame`, whose CSn goes high at this cycle.
@@ -486,7 +532,7 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
         }
         let last = 2 * u64::from(bits);
         let next = cx.access(|spi, bus| {
-            spi.block.received(data, bus.cycle);
+            spi.block.received(data, bus);
             // "For continuous back-to-back transfers, the SSPFSSOUT pin
             // is held LOW between successive data words" with SPH 1
             // (section 4.4.3.11).
@@ -525,6 +571,7 @@ impl Block for Spi {
             SSPCR0 => Ok(self.cr0),
             SSPCR1 => Ok(self.cr1),
             SSPDR => {
+                self.check_served(1, cx)?;
                 // The reset value of the data is "undef" (table 520), and
                 // nothing says what an empty FIFO reads as.
                 let empty = "a read of SSPDR with the receive FIFO empty";
@@ -535,7 +582,7 @@ impl Block for Spi {
                 if self.rx.is_empty() {
                     self.ris &= !RT;
                 }
-                self.update(cx.cycle);
+                self.update(cx);
                 Ok(u32::from(data))
             }
             SSPSR => {
@@ -590,8 +637,10 @@ impl Block for Spi {
                 Spi::check(self.cr0, cr1, self.cpsr, cx)?;
                 self.cr1 = cr1;
                 self.share(cx);
+                self.update(cx);
             }
             SSPDR => {
+                self.check_served(0, cx)?;
                 if self.tx.len() == DEPTH {
                     let full = "a write to SSPDR with the transmit FIFO full";
                     return Err(Refused::Unmodelled(full));
@@ -599,7 +648,7 @@ impl Block for Spi {
                 // "Unused bits at the top are ignored by transmit logic"
                 // (table 520).
                 self.tx.push_back(value as u16);
-                self.update(cx.cycle);
+                self.update(cx);
             }
             SSPCPSR => {
                 // "The least significant bit always returns zero on reads"
@@ -611,7 +660,10 @@ impl Block for Spi {
             }
             SSPIMSC => self.imsc = value & INTERRUPTS,
             SSPICR => self.ris &= !(value & (RT | ROR)),
-            SSPDMACR => self.dmacr = value & 3,
+            SSPDMACR => {
+                self.dmacr = value & (TXDMAE | RXDMAE);
+                self.update(cx);
+            }
             // Read-only in tables 521, 524, 525 and 528 to 535, which do
             // not say what a write does.
             SSPSR | SSPRIS | SSPMIS => {
@@ -627,6 +679,12 @@ impl Block for Spi {
 
     fn reset(&mut self) {
         *self = Spi { resets: self.resets, ..Spi::new(self.index, self.interrupt, self.outputs) };
+    }
+
+    /// The outputs are idle and the DREQs have no words, as after reset.
+    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
+        self.reset();
+        self.outputs.quiet(cx);
     }
 
     /// An interrupt raised at one clock edge is requested from the next.

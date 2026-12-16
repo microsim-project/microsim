@@ -1,6 +1,6 @@
-//! The DREQs of the PIO blocks' FIFOs and of the PWM's wraps, which pace
-//! the DMA's channels: nets inside the chip (RP2040-datasheet build
-//! 4c5ccacb2c2f section 2.5.3).
+//! The DREQs of the FIFOs of the PIO blocks and the SPIs, and of the PWM's
+//! wraps, which pace the DMA's channels: nets inside the chip
+//! (RP2040-datasheet build 4c5ccacb2c2f section 2.5.3).
 //!
 //! The DMA keeps a counter for each channel, which "Each 1-clock pulse on
 //! the dreq signal will increment", and spends one count on each transfer
@@ -39,8 +39,8 @@ use crate::pio::just_before;
 /// of eight.
 const BITS: usize = 4;
 
-/// A DREQ of a PIO block's FIFO, and whether a busy DMA channel is paced by
-/// it.
+/// A DREQ of a FIFO of a PIO block or an SPI, and whether a busy DMA
+/// channel is paced by it.
 #[derive(Clone, Copy)]
 pub(crate) struct Dreq {
     /// The number of words, a bit on each, the lowest first. The block
