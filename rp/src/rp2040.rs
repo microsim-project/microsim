@@ -73,6 +73,7 @@ use crate::rosc::{self, Rosc};
 use crate::sio::{self, Sio};
 use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
+use crate::sysinfo::{self, Sysinfo};
 use crate::tbman::{self, Tbman};
 use crate::timer::{self, Timer};
 use crate::uart::{self, Uart};
@@ -343,6 +344,7 @@ fn model(kind: &str) -> Option<Model> {
         "uart" => model(uart::REGISTERS, add_uart),
         "timer" => model(timer::REGISTERS, add_timer),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
+        "sysinfo" => model(sysinfo::REGISTERS, add::<Sysinfo>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),

@@ -21,6 +21,7 @@ pub mod rp2040;
 mod sio;
 mod ssi;
 mod syscfg;
+mod sysinfo;
 mod tbman;
 mod timer;
 mod uart;

@@ -59,10 +59,12 @@ base = 0x1800_0000
 size = 0x100
 checked = true
 
+# Section 2.2.2 gives SYSINFO_BASE, and section 2.1.2 the 4 kB.
 [peripheral.SYSINFO]
 kind = "sysinfo"
 base = 0x4000_0000
 size = 0x1000
+checked = true
 
 # Section 2.2.2 gives SYSCFG_BASE, and section 2.1.2 the 4 kB.
 [peripheral.SYSCFG]

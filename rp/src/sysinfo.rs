@@ -1,0 +1,168 @@
+//! The system information block: RP2040 datasheet section 2.20.
+//!
+//! CHIP_ID says which chip, and which revision of it, the firmware runs on.
+//! The model is of a B2 chip, the revision the datasheet's build describes.
+//! RESETS holds SYSINFO in reset from power-up, as it does the other
+//! peripherals, and a read before it is released is a fault.
+//!
+//! PLATFORM and GITREF_RP2040 are faults when read. The datasheet gives no
+//! value for GITREF_RP2040, and disagrees with itself on PLATFORM: section
+//! 2.20.1 says it "will always read as 1 on the device", and table 359 that
+//! both of its fields, ASIC and FPGA, reset to 0. Neither is what the RP2350
+//! datasheet says of its own PLATFORM, which "Post-production" is "always
+//! ASIC". The SDK reads the testbench manager's PLATFORM instead.
+
+use microsim_core::peripheral::BusCx;
+
+use crate::bus::{Block, Modelled, Refused};
+
+const CHIP_ID: u32 = 0x000;
+const PLATFORM: u32 = 0x004;
+const GITREF_RP2040: u32 = 0x040;
+
+/// CHIP_ID of a B2 chip (table 358): REVISION, bits 31 to 28, is 2, PART,
+/// bits 27 to 12, is 2, and MANUFACTURER, bits 11 to 0, is 0x926.
+const B2: u32 = 0x2 << 28 | 0x0002 << 12 | 0x926;
+
+/// The register the model implements. Reads of the others are faults.
+pub(crate) const REGISTERS: &[Modelled] =
+    &[Modelled { name: "CHIP_ID", offset: CHIP_ID, reset: Some(B2) }];
+
+#[derive(Default)]
+pub(crate) struct Sysinfo;
+
+impl Block for Sysinfo {
+    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+        match offset {
+            CHIP_ID => Ok(B2),
+            PLATFORM => {
+                Err(Refused::Unmodelled("a read of PLATFORM, on which the datasheet disagrees"))
+            }
+            GITREF_RP2040 => Err(Refused::Unmodelled(
+                "a read of GITREF_RP2040, whose value the datasheet does not give",
+            )),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn write(&mut self, offset: u32, _: u32, _: &mut BusCx) -> Result<(), Refused> {
+        // Each register is read-only (tables 358 to 360), and the datasheet does not say what a
+        // write does.
+        match offset {
+            CHIP_ID => Err(Refused::Unmodelled("a write to the read-only CHIP_ID")),
+            PLATFORM => Err(Refused::Unmodelled("a write to the read-only PLATFORM")),
+            GITREF_RP2040 => Err(Refused::Unmodelled("a write to the read-only GITREF_RP2040")),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn reset(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_core::Fault;
+    use microsim_core::peripheral::Size;
+
+    const CHIP_ID: u32 = 0x4000_0000;
+    const PLATFORM: u32 = 0x4000_0004;
+    const GITREF_RP2040: u32 = 0x4000_0040;
+
+    fn unmodelled(what: &'static str) -> Fault {
+        Fault::UnmodelledIn { peripheral: "SYSINFO".into(), what }
+    }
+
+    /// CHIP_ID names a B2 chip of Raspberry Pi's: revision 2 of part 2.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 358: REVISION, bits 31 to 28, reads 0x2, PART,
+    /// bits 27 to 12, 0x0002 and MANUFACTURER, bits 11 to 0, 0x926.
+    #[test]
+    fn chip_id_names_revision_2_of_part_2() {
+        let mut chip = crate::tests::chip();
+        crate::tests::release(&mut chip, "SYSINFO");
+        assert_eq!(chip.read(CHIP_ID, Size::Word), Ok(0x2000_2926));
+    }
+
+    /// A narrow read of CHIP_ID picks its bytes out of the register.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.4: registers "ignore the width of bus
+    /// read/write accesses".
+    #[test]
+    fn a_narrow_read_of_chip_id_picks_its_bytes() {
+        let mut chip = crate::tests::chip();
+        crate::tests::release(&mut chip, "SYSINFO");
+        assert_eq!(chip.read(CHIP_ID + 3, Size::Byte), Ok(0x20));
+        assert_eq!(chip.read(CHIP_ID, Size::Half), Ok(0x2926));
+    }
+
+    /// CHIP_ID is a fault while RESETS holds SYSINFO in reset, as it does from power-up.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 203: SYSINFO, bit 19 of RESET, resets to 1.
+    /// The datasheet does not say what a read of a peripheral held in reset gives.
+    #[test]
+    fn chip_id_is_not_read_while_held_in_reset() {
+        let mut chip = crate::tests::chip();
+        assert_eq!(
+            chip.read(CHIP_ID, Size::Word),
+            Err(unmodelled("a read while RESETS holds it in reset"))
+        );
+    }
+
+    /// A read of PLATFORM is a fault, as the datasheet gives it two values.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.20.1 says it "will always read as 1 on the
+    /// device", and table 359 has its fields ASIC, bit 1, and FPGA, bit 0, reset to 0.
+    /// RP2350-datasheet build f6dffdf503a8 section 12.15.1, of the RP2350's own SYSINFO, says that
+    /// "Post-production, the PLATFORM is always ASIC". No test on hardware settles it.
+    #[test]
+    fn a_read_of_platform_is_not_modelled() {
+        let mut chip = crate::tests::chip();
+        crate::tests::release(&mut chip, "SYSINFO");
+        assert_eq!(
+            chip.read(PLATFORM, Size::Word),
+            Err(unmodelled("a read of PLATFORM, on which the datasheet disagrees"))
+        );
+    }
+
+    /// A read of GITREF_RP2040 is a fault, as the datasheet does not give its value.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 360 has a reset of "-".
+    #[test]
+    fn a_read_of_gitref_is_not_modelled() {
+        let mut chip = crate::tests::chip();
+        crate::tests::release(&mut chip, "SYSINFO");
+        assert_eq!(
+            chip.read(GITREF_RP2040, Size::Word),
+            Err(unmodelled("a read of GITREF_RP2040, whose value the datasheet does not give"))
+        );
+    }
+
+    /// A write to any of the registers is a fault.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 358 to 360 have every field read-only.
+    #[test]
+    fn a_write_to_a_read_only_register_is_not_modelled() {
+        let mut chip = crate::tests::chip();
+        crate::tests::release(&mut chip, "SYSINFO");
+        assert_eq!(
+            chip.write(CHIP_ID, Size::Word, 0),
+            Err(unmodelled("a write to the read-only CHIP_ID"))
+        );
+        assert_eq!(
+            chip.write(PLATFORM, Size::Word, 0),
+            Err(unmodelled("a write to the read-only PLATFORM"))
+        );
+        assert_eq!(
+            chip.write(GITREF_RP2040, Size::Word, 0),
+            Err(unmodelled("a write to the read-only GITREF_RP2040"))
+        );
+    }
+
+    /// The registers between those of table 357 are faults.
+    #[test]
+    fn a_read_between_the_registers_has_no_model() {
+        let mut chip = crate::tests::chip();
+        crate::tests::release(&mut chip, "SYSINFO");
+        assert!(matches!(chip.read(0x4000_0008, Size::Word), Err(Fault::NoModel { .. })));
+    }
+}
