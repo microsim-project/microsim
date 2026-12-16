@@ -191,9 +191,8 @@ impl<'a> BusCx<'a> {
             .expect("the chip shares state of this type with its peripherals")
     }
 
-    /// What the chip's peripherals share, to change it. Only a register
-    /// access may: the chip then polls every peripheral, because any of
-    /// them may depend on it.
+    /// What the chip's peripherals share, to change it. The chip then
+    /// polls every peripheral, because any of them may depend on it.
     ///
     /// Panics if the chip shares nothing of type `T`.
     pub fn shared_mut<T: Any>(&mut self) -> &mut T {

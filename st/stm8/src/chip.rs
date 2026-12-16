@@ -34,7 +34,8 @@
 //! own, named `NRST`, which the reset logic drives: see [`crate::reset`].
 //! Other pins of no port have none. A peripheral's output that the model drives, such as
 //! UART1's TX, has a net of its own, named like `UART1.TX`, which the port
-//! of its pin passes on. A peripheral's input reads its pin.
+//! of its pin passes on. A peripheral's input reads its pin. Which pin
+//! carries a function, the AFR bits of OPT2 decide: see [`crate::remap`].
 //!
 //! # Clock and reset
 //!
@@ -67,6 +68,7 @@ use crate::description::{Description, MemoryKind, PeripheralDescription, VECTORS
 use crate::flag::{I0, I1};
 use crate::itc::Itc;
 use crate::lsi::Lsi;
+use crate::remap::{Remap, Route};
 use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
@@ -505,6 +507,7 @@ impl Core for Processor {
         let delay = reset::delay(start_up).map_err(refuse)?;
         lsi.check().map_err(refuse)?;
 
+        let remap = Remap::new(&device.pads);
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         let (mut itc, mut cfg, mut flash_id) = (None, None, None);
@@ -559,14 +562,8 @@ impl Core for Processor {
             device.peripherals.iter().partition(|peripheral| peripheral.kind == "gpio");
         for peripheral in ports.into_iter().chain(others) {
             let name = &peripheral.name;
-            let carrying = |function: &str| {
-                let mut pads =
-                    device.pads.iter().filter(|pad| pad.functions.iter().any(|f| f == function));
-                match (pads.next(), pads.next()) {
-                    (pad, None) => Ok(pad),
-                    _ => Err(refuse(format!("{function} is on more than one pin"))),
-                }
-            };
+            // The pins that can carry a function, by the AFR bits.
+            let route = |function: &str| remap.route(function, |pad| pins[pad]).map_err(refuse);
             if let Some(kind) = timer(peripheral) {
                 let (Some(gate), Some(update), Some(capture_compare)) = (
                     peripheral.gate,
@@ -576,11 +573,11 @@ impl Core for Processor {
                     return Err(refuse(format!("{name} needs a gate and two interrupts")));
                 };
                 let mut drivers = Vec::new();
-                let mut inputs = [None; 4];
+                let mut inputs: [Route; 4] = Default::default();
                 for (index, input) in inputs.iter_mut().enumerate().take(kind.channels()) {
                     let signal = tim2::Kind::signal(name, index);
                     drivers.push(sim.add_driver(outputs[&signal]));
-                    *input = carrying(&signal)?.map(|pad| pins[&pad.name]);
+                    *input = route(&signal)?;
                 }
                 let drivers_n: Vec<_> = (0..kind.complementary())
                     .map(|index| {
@@ -588,8 +585,8 @@ impl Core for Processor {
                     })
                     .collect();
                 let bkin = match kind.complementary() {
-                    0 => None,
-                    _ => carrying(&format!("{name}.BKIN"))?.map(|pad| pins[&pad.name]),
+                    0 => Route::default(),
+                    _ => route(&format!("{name}.BKIN"))?,
                 };
                 let irqs = [update, capture_compare];
                 let reads = tim2::Pins { inputs, bkin };
@@ -610,24 +607,19 @@ impl Core for Processor {
                     else {
                         return Err(refuse(format!("{name} needs a gate and an interrupt")));
                     };
-                    // The pin that carries a signal, if one does.
-                    let pin = |signal: &str| {
-                        let function = format!("{name}.{signal}");
-                        Ok::<_, BuildError>(carrying(&function)?.map(|pad| pins[&pad.name]))
-                    };
                     let mut output = |signal: &str| {
                         let function = format!("{name}.{signal}");
-                        let Some(net) = pin(signal)? else {
-                            return Err(refuse(format!("{function} is on no pin")));
-                        };
-                        Ok((sim.add_driver(outputs[&function]), net))
+                        Ok::<_, BuildError>((sim.add_driver(outputs[&function]), route(&function)?))
                     };
                     let (sck, sck_pin) = output("SCK")?;
                     let (mosi, mosi_pin) = output("MOSI")?;
                     let (miso, miso_pin) = output("MISO")?;
-                    let nss_pin = pin("NSS")?;
+                    let nss_pin = route(&format!("{name}.NSS"))?;
                     let pins = spi::Pins { sck, mosi, miso, sck_pin, mosi_pin, miso_pin, nss_pin };
-                    peripherals.push(name, spi::new(peripheral.base, gate, irq, pins))
+                    let Some(spi) = spi::new(peripheral.base, gate, irq, pins) else {
+                        return Err(refuse(format!("{name}'s SCK, MOSI or MISO is on no pin")));
+                    };
+                    peripherals.push(name, spi)
                 }
                 ("i2c", _) => {
                     let (Some(gate), Some(irq), Some(pec)) = (
@@ -641,20 +633,21 @@ impl Core for Processor {
                     };
                     let mut line = |signal: &str| {
                         let function = format!("{name}.{signal}");
-                        let Some(pad) = carrying(&function)? else {
-                            return Err(refuse(format!("{function} is on no pin")));
-                        };
-                        Ok((sim.add_driver(outputs[&function]), pins[&pad.name]))
+                        Ok::<_, BuildError>((sim.add_driver(outputs[&function]), route(&function)?))
                     };
                     let (scl, scl_pin) = line("SCL")?;
                     let (sda, sda_pin) = line("SDA")?;
                     let pins = i2c::Pins { scl, sda, scl_pin, sda_pin };
-                    peripherals.push(name, i2c::new(peripheral.base, pec, gate, irq, pins))
+                    let Some(i2c) = i2c::new(peripheral.base, pec, gate, irq, pins) else {
+                        return Err(refuse(format!("{name}'s SCL or SDA is on no pin")));
+                    };
+                    peripherals.push(name, i2c)
                 }
                 ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
                 ("gpio", _) => {
                     let line = line(name);
-                    let port = gpio::new(peripheral, &device.pads, line, &outputs, sim, &mut pins);
+                    let pads = &device.pads;
+                    let port = gpio::new(peripheral, pads, &remap, line, &outputs, sim, &mut pins);
                     peripherals.push(name, port.map_err(refuse)?)
                 }
                 ("tim4", _) => {
@@ -711,8 +704,8 @@ impl Core for Processor {
                     let ranges = [program.clone(), data.clone(), option.clone()];
                     let options = device.options.clone();
                     let memories = flash::Memories { program, data, option, options };
-                    let id =
-                        peripherals.push(name, flash::new(peripheral.base, density, irq, memories));
+                    let flash = flash::new(peripheral.base, density, irq, memories, remap.clone());
+                    let id = peripherals.push(name, flash);
                     // The core's writes to the memories go to the FLASH.
                     for memory in ranges {
                         map.claim(memory.start, memory.end - 1, id);

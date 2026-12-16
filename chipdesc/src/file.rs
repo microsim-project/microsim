@@ -274,6 +274,8 @@ pub struct Fuse {
     pub shipped: u32,
     pub fields: BTreeMap<String, Bits>,
     #[serde(default)]
+    pub forbidden: Vec<Vec<String>>,
+    #[serde(default)]
     pub checked: bool,
 }
 

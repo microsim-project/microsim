@@ -5,7 +5,9 @@
 //! registers are [`Regs`]. The SPI drives the nets `SPI.SCK`, `SPI.MOSI`
 //! and `SPI.MISO`, which the ports give the pins that carry them (see
 //! [`crate::gpio`]), and reads those pins and NSS's, whatever their ports
-//! do with them. While SPE is clear it drives none of them. As master it
+//! do with them. Which pins those are, the AFR bits of OPT2 decide (see
+//! [`crate::remap`]): enabling the SPI with SCK, MOSI or MISO on no pin is not
+//! modelled, and a fault. While SPE is clear it drives none of them. As master it
 //! drives SCK and MOSI and reads MISO. As slave it reads SCK and MOSI, and
 //! drives MISO while it is selected (section 20.3.2, note).
 //!
@@ -87,6 +89,7 @@ use microsim_core::{Fault, Finding};
 
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
+use crate::remap::Route;
 
 const CR1: u32 = 0x00;
 const CR2: u32 = 0x01;
@@ -147,19 +150,32 @@ const RXNE: u8 = 1 << 0;
 /// What the SPI reports itself as, in findings.
 const BY: &str = "the SPI";
 
-/// The SPI's drivers on its output nets, and the nets of the pins it reads.
-#[derive(Clone, Copy, Debug)]
+/// The SPI's drivers on its output nets, and the pins it reads, by the AFR
+/// bits of OPT2: see [`crate::remap`].
+#[derive(Clone, Debug)]
 pub struct Pins {
     pub sck: DriverId,
     pub mosi: DriverId,
     pub miso: DriverId,
-    /// The pins that carry SPI_SCK, SPI_MOSI and SPI_MISO.
-    pub sck_pin: NetId,
-    pub mosi_pin: NetId,
-    pub miso_pin: NetId,
-    /// The pin that carries SPI_NSS, if one does with the option bytes as
-    /// shipped.
-    pub nss_pin: Option<NetId>,
+    /// The pins that carry SPI_SCK, SPI_MOSI and SPI_MISO, and SPI_NSS.
+    pub sck_pin: Route,
+    pub mosi_pin: Route,
+    pub miso_pin: Route,
+    pub nss_pin: Route,
+}
+
+/// The SPI's drivers, and the nets of the pins it reads with the AFR bits
+/// the FLASH loaded.
+#[derive(Clone, Copy, Debug)]
+struct Wires {
+    sck: DriverId,
+    mosi: DriverId,
+    miso: DriverId,
+    sck_pin: NetId,
+    mosi_pin: NetId,
+    miso_pin: NetId,
+    /// The pin that carries SPI_NSS, if one does.
+    nss_pin: Option<NetId>,
 }
 
 /// What a slave is doing.
@@ -189,7 +205,10 @@ pub struct Regs {
     base: u32,
     gate: Gate,
     irq: u32,
-    pins: Pins,
+    routes: Pins,
+    pins: Wires,
+    /// The AFR bits put SPI_SCK, SPI_MOSI or SPI_MISO on no pin.
+    unrouted: bool,
     cr1: u8,
     cr2: u8,
     icr: u8,
@@ -223,8 +242,19 @@ pub struct Regs {
 
 pub type Spi = Async<Regs>;
 
-/// The SPI at `base`, behind `gate`, requesting IRQ `irq`, on `pins`.
-pub fn new(base: u32, gate: Gate, irq: u32, pins: Pins) -> Spi {
+/// The SPI at `base`, behind `gate`, requesting IRQ `irq`, on `pins`. None
+/// if SPI_SCK, SPI_MOSI or SPI_MISO is on no pin with the option bytes as
+/// shipped.
+pub fn new(base: u32, gate: Gate, irq: u32, pins: Pins) -> Option<Spi> {
+    let wires = Wires {
+        sck: pins.sck,
+        mosi: pins.mosi,
+        miso: pins.miso,
+        sck_pin: pins.sck_pin.at(0)?,
+        mosi_pin: pins.mosi_pin.at(0)?,
+        miso_pin: pins.miso_pin.at(0)?,
+        nss_pin: pins.nss_pin.at(0),
+    };
     let slave = Slave {
         edges: 0,
         out: None,
@@ -239,7 +269,9 @@ pub fn new(base: u32, gate: Gate, irq: u32, pins: Pins) -> Spi {
         base,
         gate,
         irq,
-        pins,
+        routes: pins,
+        pins: wires,
+        unrouted: false,
         cr1: 0,
         cr2: 0,
         icr: 0,
@@ -259,7 +291,7 @@ pub fn new(base: u32, gate: Gate, irq: u32, pins: Pins) -> Spi {
         requested_before: false,
         changed_at: 0,
     };
-    Async::new(regs, behaviour)
+    Some(Async::new(regs, behaviour))
 }
 
 /// What the SPI is set to be.
@@ -311,7 +343,7 @@ struct Shifter<'a> {
     cx: &'a Cx<Regs>,
     /// [`Regs::enabled`] when the run began.
     enabled: u64,
-    pins: Pins,
+    pins: Wires,
     nss: Option<NetId>,
     /// Half a period of SCK, in cycles of fMASTER.
     half: u64,
@@ -450,6 +482,19 @@ impl Regs {
             (true, true) => Mode::Master,
             (true, false) => Mode::Slave,
         }
+    }
+
+    /// Look up the pins with the AFR bits the FLASH loaded. One on no pin
+    /// keeps its last, which [`Regs::unrouted`] keeps the SPI from using.
+    fn wire(&mut self, cx: &BusCx) {
+        let [sck, mosi, miso] =
+            [&self.routes.sck_pin, &self.routes.mosi_pin, &self.routes.miso_pin]
+                .map(|route| route.now(cx));
+        self.unrouted = sck.is_none() || mosi.is_none() || miso.is_none();
+        self.pins.sck_pin = sck.unwrap_or(self.pins.sck_pin);
+        self.pins.mosi_pin = mosi.unwrap_or(self.pins.mosi_pin);
+        self.pins.miso_pin = miso.unwrap_or(self.pins.miso_pin);
+        self.pins.nss_pin = self.routes.nss_pin.now(cx);
     }
 
     /// The NSS pin, while the SPI is enabled and takes its internal NSS
@@ -763,6 +808,12 @@ impl Regs {
                 value &= !(SPE | MSTR);
             }
         }
+        if value & SPE != 0 && self.unrouted {
+            return Err(Fault::Unmodelled {
+                what: "the SPI enabled with SPI_SCK, SPI_MOSI or SPI_MISO on no pin, as the AFR \
+                       bits of OPT2 have it",
+            });
+        }
         if value & SPE != 0 && self.cr2 & SSM == 0 && self.pins.nss_pin.is_none() {
             return Err(Fault::Undefined {
                 what: "the SPI enabled with hardware NSS (SSM clear) on a chip whose option \
@@ -927,8 +978,10 @@ impl Registers for Regs {
     }
 
     /// A write that sets up what is not modelled faults, and changes
-    /// nothing.
+    /// nothing. The pins are looked up again, as a write is what makes the
+    /// SPI use them.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.wire(cx);
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;

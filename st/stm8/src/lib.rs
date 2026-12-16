@@ -37,6 +37,7 @@ pub mod i2c;
 pub mod itc;
 pub mod iwdg;
 pub mod lsi;
+pub mod remap;
 pub mod reset;
 pub mod rst;
 mod shared;

@@ -279,6 +279,9 @@ pub struct Fuse {
     /// The fuses in it, in the order of their bits, the lowest first. Bits
     /// in none are unused.
     pub fields: Vec<Field>,
+    /// Sets of its fields that the datasheet forbids setting together, by
+    /// name.
+    pub forbidden: Vec<Vec<String>>,
     pub checked: bool,
 }
 
@@ -1059,12 +1062,23 @@ impl Loader<'_> {
                 fields.push(field);
             }
             fields.sort_by_key(|field| field.bit);
+            for set in &fuse.forbidden {
+                if let Some(unknown) =
+                    set.iter().find(|field| !fields.iter().any(|known| known.name == **field))
+                {
+                    return invalid(
+                        CHIP,
+                        format!("{what} {name} forbids {unknown}, not its field"),
+                    );
+                }
+            }
             fuses.push(Fuse {
                 name: name.clone(),
                 address: fuse.at,
                 size,
                 shipped: fuse.shipped,
                 fields,
+                forbidden: fuse.forbidden.clone(),
                 checked: fuse.checked,
             });
         }

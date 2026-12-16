@@ -998,6 +998,18 @@ fn fuses_do_not_overlap() {
 }
 
 #[test]
+fn a_fuse_forbids_sets_of_its_own_fields() {
+    let fields = "fields = { CKDIV8 = 7, CKOUT = 6, SUT = \"5:4\", CKSEL = \"3:0\" }";
+    let forbidding = |set: &str| format!("{fields}\nforbidden = [{set}]");
+    let chip = with(AVR_CHIP, fields, &forbidding(r#"["CKDIV8", "CKOUT"]"#));
+    let chip = load(AVR_FAMILY, &avr_kinds(), &chip).unwrap();
+    assert_eq!(chip.fuse("LOW").unwrap().forbidden, [["CKDIV8", "CKOUT"]]);
+    assert!(avr().fuse("LOW").unwrap().forbidden.is_empty());
+    let message = avr_error(fields, &forbidding(r#"["CKDIV8", "BOOTRST"]"#));
+    assert_eq!(message, "fuse LOW forbids BOOTRST, not its field");
+}
+
+#[test]
 fn an_avr_core_has_its_signature_and_boot_sizes() {
     let Core::Avr(core) = avr().core else { panic!("not an AVR") };
     assert_eq!(core.signature, [0x1E, 0x95, 0x0F]);

@@ -15,13 +15,17 @@ pub struct Shared {
     pub held: [u8; 2],
     /// The LSI, see [`crate::lsi`].
     pub lsi: Oscillator,
+    /// The AFR bits of OPT2, which the FLASH loads at reset: see
+    /// [`crate::remap`].
+    pub afr: u8,
 }
 
 impl Shared {
     /// As after reset, with the LSI `lsi`: SWIM has its pin, every gate is
-    /// open, and the LSI is off. RM0016 rev 14, sections 1.3.3, 9.5 and
-    /// 9.9.1.
+    /// open, the LSI is off, and no AFR bit is set until the FLASH loads
+    /// them. RM0016 rev 14, sections 1.3.3, 9.5 and 9.9.1.
     pub fn new(lsi: Lsi) -> Shared {
-        Shared { swim_disabled: false, gates: [0xFF; 2], held: [0; 2], lsi: Oscillator::new(lsi) }
+        let lsi = Oscillator::new(lsi);
+        Shared { swim_disabled: false, gates: [0xFF; 2], held: [0; 2], lsi, afr: 0 }
     }
 }

@@ -224,8 +224,10 @@ checked = true
 # Each byte has its address among the fuses, its value as the chip is shipped
 # and its fields, one bit by number or several as "high:low". size defaults to
 # the family's register size. A programmed fuse bit reads as 0, as the
-# datasheets have it. The option bytes of an STM8 are its fuses: each is at its
-# offset in the memory `option`, and the program can write them too.
+# datasheets have it. Optional: forbidden lists sets of its fields that the
+# datasheet forbids setting together. The option bytes of an STM8 are its fuses:
+# each is at its offset in the memory `option`, and the program can write them
+# too.
 [fuse.LOW]
 at = 0
 shipped = 0x62

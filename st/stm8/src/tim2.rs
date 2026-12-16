@@ -130,6 +130,7 @@ use microsim_core::{Fault, Finding};
 
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
+use crate::remap::Route;
 use crate::tim4::Layout;
 use output::{Control, Output};
 
@@ -538,9 +539,12 @@ pub struct Regs {
     /// MOE as the outputs last took it.
     moe_was: bool,
     channels: Vec<Channel>,
-    /// The pins of TI1 to TI4, which the channels' inputs read.
+    /// The pins of TI1 to TI4, which the channels' inputs read, and of
+    /// BKIN, by the AFR bits.
+    routes: Pins,
+    /// The pins of TI1 to TI4 with the AFR bits the FLASH loaded.
     pins: [Option<NetId>; 4],
-    /// The pin of BKIN.
+    /// The pin of BKIN with them.
     bkin: Option<NetId>,
     /// The cycle at which each flag of TIMx_SR1 was last set.
     raised_at: [u64; 8],
@@ -556,12 +560,13 @@ pub struct Regs {
 
 pub type Timer = Async<Regs>;
 
-/// The pins a timer reads.
+/// The pins a timer reads, by the AFR bits of OPT2: see [`crate::remap`].
+#[derive(Clone, Debug, Default)]
 pub struct Pins {
     /// Those of TI1 to TI4, which the channels' inputs read.
-    pub inputs: [Option<NetId>; 4],
+    pub inputs: [Route; 4],
     /// That of TIM1's BKIN.
-    pub bkin: Option<NetId>,
+    pub bkin: Route,
 }
 
 /// The timer `kind` at `base`, behind `gate`, requesting the update and
@@ -619,8 +624,9 @@ pub fn new(
         breaking: false,
         moe_was: false,
         channels: main.iter().enumerate().map(channel).collect(),
-        pins: pins.inputs,
-        bkin: pins.bkin,
+        routes: pins,
+        pins: [None; 4],
+        bkin: None,
         raised_at: [0; 8],
         next_tick: None,
         prescaled: 0,
@@ -1558,9 +1564,13 @@ impl Registers for Regs {
         Ok(self.read_register(register).into())
     }
 
+    /// The pins are looked up again, as a write is what makes the timer use
+    /// them.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let register = self.register(addr, size, cx)?;
         self.sync(cx.cycle, cx.nets, cx.clock);
+        self.pins = self.routes.inputs.each_ref().map(|route| route.now(cx));
+        self.bkin = self.routes.bkin.now(cx);
         self.write_register(register, value as u8, cx)?;
         self.refresh(cx.cycle);
         self.check_pins()?;

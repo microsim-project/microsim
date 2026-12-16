@@ -5,7 +5,9 @@
 //! registers are [`Regs`]. While PE is set, the interface drives the nets
 //! `I2C.SCL` and `I2C.SDA`, which the ports give the pins that carry them
 //! (see [`crate::gpio`]): low, or released high, which a true open-drain pad
-//! leaves to the bus's pull-up. It reads the lines at those pins.
+//! leaves to the bus's pull-up. It reads the lines at those pins. Which
+//! pins those are, the AFR bits of OPT2 decide (see [`crate::remap`]):
+//! setting PE with SCL or SDA on no pin is not modelled, and a fault.
 //!
 //! # Timing
 //!
@@ -98,6 +100,7 @@ use microsim_core::{Fault, Finding};
 
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
+use crate::remap::Route;
 
 const CR1: u32 = 0x00;
 const CR2: u32 = 0x01;
@@ -189,14 +192,25 @@ const OARH_RESERVED: u8 = 0b0011_1001;
 /// What the I2C reports itself as, in findings.
 const BY: &str = "an I2C master";
 
-/// The I2C's drivers on its output nets, and the nets of the pins it reads.
-#[derive(Clone, Copy, Debug)]
+/// The I2C's drivers on its output nets, and the pins it reads, by the AFR
+/// bits of OPT2: see [`crate::remap`].
+#[derive(Clone, Debug)]
 pub struct Pins {
     pub scl: DriverId,
     pub sda: DriverId,
     /// The pins that carry I2C_SCL and I2C_SDA.
-    pub scl_pin: NetId,
-    pub sda_pin: NetId,
+    pub scl_pin: Route,
+    pub sda_pin: Route,
+}
+
+/// The I2C's drivers, and the nets of the pins it reads with the AFR bits
+/// the FLASH loaded.
+#[derive(Clone, Copy, Debug)]
+struct Wires {
+    scl: DriverId,
+    sda: DriverId,
+    scl_pin: NetId,
+    sda_pin: NetId,
 }
 
 /// The I2C's registers and flags.
@@ -207,7 +221,10 @@ pub struct Regs {
     pec: bool,
     gate: Gate,
     irq: u32,
-    pins: Pins,
+    routes: Pins,
+    pins: Wires,
+    /// The AFR bits put I2C_SCL or I2C_SDA on no pin.
+    unrouted: bool,
     cr1: u8,
     cr2: u8,
     freqr: u8,
@@ -263,14 +280,23 @@ pub struct Regs {
 pub type I2c = Async<Regs>;
 
 /// The I2C at `base`, with PECR if `pec`, behind `gate`, requesting IRQ
-/// `irq`, on `pins`.
-pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> I2c {
+/// `irq`, on `pins`. None if I2C_SCL or I2C_SDA is on no pin with the option
+/// bytes as shipped.
+pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> Option<I2c> {
+    let wires = Wires {
+        scl: pins.scl,
+        sda: pins.sda,
+        scl_pin: pins.scl_pin.at(0)?,
+        sda_pin: pins.sda_pin.at(0)?,
+    };
     let regs = Regs {
         base,
         pec,
         gate,
         irq,
-        pins,
+        routes: pins,
+        pins: wires,
+        unrouted: false,
         cr1: 0,
         cr2: 0,
         freqr: 0,
@@ -305,7 +331,7 @@ pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> I2c {
         requested_before: false,
         changed_at: 0,
     };
-    Async::new(regs, behaviour)
+    Some(Async::new(regs, behaviour))
 }
 
 async fn behaviour(cx: Cx<Regs>) {
@@ -314,9 +340,11 @@ async fn behaviour(cx: Cx<Regs>) {
 
 /// Follow the bus for BUSY.
 async fn monitor(cx: &Cx<Regs>) {
-    let pins = cx.regs(|regs| regs.pins);
+    // Every pin either line can be on: which it is, the AFR bits decide.
+    let nets: Vec<_> =
+        cx.regs(|regs| regs.routes.scl_pin.nets().chain(regs.routes.sda_pin.nets()).collect());
     loop {
-        first([cx.changed(pins.scl_pin), cx.changed(pins.sda_pin)]).await;
+        first(nets.iter().map(|&net| cx.changed(net))).await;
         cx.access(|regs, bus| {
             if let Err(fault) = regs.watch_bus(bus) {
                 bus.fault(fault);
@@ -843,6 +871,7 @@ impl Regs {
     /// Take the changes of the lines up to now: BUSY, and a START by
     /// another device.
     fn watch_bus(&mut self, cx: &mut BusCx) -> Result<(), Fault> {
+        self.wire(cx);
         let now = cx.time();
         let mut changes = Vec::new();
         for (net, sda) in [(self.pins.scl_pin, false), (self.pins.sda_pin, true)] {
@@ -1170,6 +1199,18 @@ fn named(fault: Fault) -> Fault {
     }
 }
 
+impl Regs {
+    /// Look up the pins with the AFR bits the FLASH loaded. One on no pin
+    /// keeps its last, which [`Regs::unrouted`] keeps the interface from
+    /// using.
+    fn wire(&mut self, cx: &BusCx) {
+        let (scl, sda) = (self.routes.scl_pin.now(cx), self.routes.sda_pin.now(cx));
+        self.unrouted = scl.is_none() || sda.is_none();
+        self.pins.scl_pin = scl.unwrap_or(self.pins.scl_pin);
+        self.pins.sda_pin = sda.unwrap_or(self.pins.sda_pin);
+    }
+}
+
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         let cycle = cx.cycle;
@@ -1181,11 +1222,19 @@ impl Registers for Regs {
     }
 
     /// A write that sets up what is not modelled faults, and changes
-    /// nothing.
+    /// nothing. The pins are looked up again, as a write is what makes the
+    /// interface use them.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.wire(cx);
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;
+            if offset == CR1 && value as u8 & PE != 0 && regs.unrouted {
+                return Err(Fault::Unmodelled {
+                    what: "the I2C enabled with I2C_SCL or I2C_SDA on no pin, as the AFR bits of \
+                           OPT2 have it",
+                });
+            }
             regs.write_register(offset, value as u8, cx)
         });
         self.hold_gate(cx);

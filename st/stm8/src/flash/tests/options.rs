@@ -216,8 +216,9 @@ fn the_stm8s105s_user_boot_code_area_counts_pages_of_512_bytes() {
 /// RM0016 rev 14 section 8.3.6: complementary values that do not match
 /// cause an EMC reset, which is not modelled. DS5855 rev 16 table 12
 /// reserves UBC past 0x3E. Any other option byte other than as shipped
-/// faults too, as what it selects is not modelled, but OPT0, ROP, which
-/// keeps SWIM out and not the program (section 4.5.1).
+/// faults too, as what it selects is not modelled, such as IWDG_HW in OPT3
+/// (DS6120 rev 15 table 12), but OPT0, ROP, which keeps SWIM out and not the
+/// program (section 4.5.1), and OPT2 (see [`crate::remap`]).
 #[test]
 fn option_bytes_the_model_does_not_cover_fault_at_reset() {
     let flash = |what| Err(Fault::UnmodelledIn { peripheral: "FLASH".into(), what });
@@ -227,8 +228,8 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
             stm8s103::device(),
             [(UBC, 0x02), (NUBC, 0xFF)],
             flash(
-                "UBC and NUBC not complementary, which RM0016 rev 14 section 8.3.6 says causes \
-                 an EMC reset",
+                "an option byte and its complement not complementary, which RM0016 rev 14 \
+                 section 8.3.6 says causes an EMC reset",
             ),
         ),
         (
@@ -238,8 +239,8 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
         ),
         (
             stm8s103::device(),
-            [(0x4803, 0x01), (0x4804, 0xFE)],
-            flash("alternate function remapping with OPT2"),
+            [(0x4805, 0x04), (0x4806, 0xFB)],
+            flash("OPT3 or NOPT3 other than as shipped"),
         ),
         (
             stm8s105::device(),

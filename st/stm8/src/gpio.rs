@@ -19,8 +19,10 @@
 //! net, it takes the pin over from ODR and DDR, and CR1 makes the output
 //! push-pull or pseudo-open-drain (section 11.8.1): without CR1 set, a high
 //! leaves the pin floating. While the peripheral leaves its net undriven,
-//! the pin is the port's again. A peripheral's input needs no route, as it
-//! reads the pin, whatever the port does with it (section 11.7.1).
+//! the pin is the port's again. Which pin carries an output, the AFR bits of
+//! OPT2 decide, as the FLASH loaded them at reset: see [`crate::remap`]. A
+//! peripheral's input needs no route, as it reads the pin, whatever the port
+//! does with it (section 11.7.1).
 // TODO: check on hardware whether UART1's TX is push-pull with PD_CR1
 // clear. RM0016 rev 14 section 11.8.1 says CR1 decides, and ST's library
 // leaves PD5 as a floating input.
@@ -49,6 +51,7 @@ use microsim_core::sim::{Sim, first};
 use microsim_core::{Fault, Finding};
 
 use crate::description::{ModelledRegister, PadDescription, PeripheralDescription};
+use crate::remap::{self, Remap, When};
 use crate::shared::Shared;
 
 const ODR: u32 = 0x00;
@@ -91,8 +94,9 @@ pub struct Regs {
 /// A port's drivers on its pins, and on its line to EXTI.
 #[derive(Clone)]
 struct Pins {
-    /// The nets of the peripheral outputs the pins can carry, by pin.
-    outputs: [Option<NetId>; 8],
+    /// The nets of the peripheral outputs the pins can carry, by pin, each
+    /// with when it does.
+    outputs: [Vec<(When, NetId)>; 8],
     drivers: [Option<DriverId>; 8],
     /// What each driver was last asked to do.
     driven: [Drive; 8],
@@ -107,11 +111,13 @@ pub type Port = Async<Regs>;
 /// its bits, added to `pins`. `line` is its line to EXTI, if EXTI has an
 /// interrupt for the port. `outputs` are the nets of the peripheral
 /// outputs that a modelled peripheral drives, by function, such as
-/// `UART1.TX`. Refused if the description does not define CR1's reset
-/// value, or if a pad has two of `outputs`.
+/// `UART1.TX`, which a pad carries as `remap` says. Refused if the
+/// description does not define CR1's reset value, or if a pad can carry
+/// two of `outputs` at once.
 pub fn new(
     description: &PeripheralDescription,
     pads: &[PadDescription],
+    remap: &Remap,
     line: Option<NetId>,
     outputs: &BTreeMap<String, NetId>,
     sim: &mut Sim,
@@ -134,13 +140,18 @@ pub fn new(
         swim: 0,
     };
     let mut drivers = [None; 8];
-    let mut routes = [None; 8];
+    let mut routes: [Vec<(When, NetId)>; 8] = Default::default();
     for pad in pads.iter().filter(|pad| pad.port == *name) {
-        let mut carried = pad.functions.iter().filter_map(|function| outputs.get(function));
-        routes[pad.bit as usize] = carried.next().copied();
-        if carried.next().is_some() {
-            return Err(format!("pad {} carries two peripheral outputs", pad.name));
+        let carried = remap
+            .functions(pad)
+            .filter_map(|(function, when)| outputs.get(function).map(|&net| (when, net)));
+        let carried: Vec<_> = carried.collect();
+        for (index, &(when, _)) in carried.iter().enumerate() {
+            if carried[..index].iter().any(|&(other, _)| other.overlaps(when)) {
+                return Err(format!("pad {} carries two peripheral outputs", pad.name));
+            }
         }
+        routes[pad.bit as usize] = carried;
         let bit = 1 << pad.bit;
         let net = sim.add_net(&pad.name);
         pins.insert(pad.name.clone(), net);
@@ -179,8 +190,10 @@ pub fn new(
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
         // The outputs that their peripheral drives, which take their pins.
-        let taken: [Option<Level>; 8] = pins.outputs.map(|net| {
-            let level = cx.level(net?);
+        let afr = cx.access(|_, bus| remap::afr(bus));
+        let taken: [Option<Level>; 8] = std::array::from_fn(|pin| {
+            let (_, net) = pins.outputs[pin].iter().find(|(when, _)| when.holds(afr))?;
+            let level = cx.level(*net);
             (level != Level::Floating).then_some(level)
         });
         let drives: [Drive; 8] =
@@ -205,7 +218,8 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
                 cx.drive(line, drive);
             }
         }
-        let watched = enabled.into_iter().chain(pins.outputs.iter().flatten().copied());
+        let outputs = pins.outputs.iter().flatten().map(|&(_, net)| net);
+        let watched = enabled.into_iter().chain(outputs);
         first(iter::once(cx.written()).chain(watched.map(|net| cx.changed(net)))).await;
     }
 }

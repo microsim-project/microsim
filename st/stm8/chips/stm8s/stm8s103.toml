@@ -336,10 +336,12 @@ shipped = 0xFF
 fields = { NUBC = "7:0" }
 checked = true
 
+# DS6120 rev 15 table 14, note: "It is forbidden to enable both AFR1 and AFR0."
 [fuse.OPT2]
 at = 3
 shipped = 0x00
 fields = { AFR7 = 7, AFR6 = 6, AFR5 = 5, AFR4 = 4, AFR3 = 3, AFR2 = 2, AFR1 = 1, AFR0 = 0 }
+forbidden = [["AFR0", "AFR1"]]
 checked = true
 
 [fuse.NOPT2]

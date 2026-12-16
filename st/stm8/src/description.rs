@@ -1,6 +1,7 @@
 //! What an STM8 chip is built from: one part of a chip, as its description
 //! files give it, checked against what the models implement.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Register};
@@ -41,6 +42,8 @@ pub struct OptionByte {
     pub addr: u32,
     /// Its value as the chip is shipped.
     pub shipped: u8,
+    /// Sets of its bits that the datasheet forbids setting together.
+    pub forbidden: Vec<u8>,
 }
 
 /// A pad of a port that the part's package bonds to a pin.
@@ -55,9 +58,11 @@ pub struct PadDescription {
     /// pull-up.
     pub open_drain: bool,
     /// What it carries with the option bytes as shipped, such as
-    /// `"SWIM.SWIM"`. A function that an AFR bit of OPT2 moves here is not
-    /// among them: see [`microsim_chipdesc::Function::af`].
+    /// `"SWIM.SWIM"`.
     pub functions: Vec<String>,
+    /// What an AFR bit of OPT2 moves here, by the bit: see
+    /// [`crate::remap`].
+    pub remapped: BTreeMap<u8, String>,
 }
 
 /// A memory of a part, with its size for the part.
@@ -336,7 +341,13 @@ fn options(fuses: &[Fuse], memories: &[MemoryDescription]) -> Result<Vec<OptionB
         let (8, Ok(shipped)) = (fuse.size, u8::try_from(fuse.shipped)) else {
             return error(format!("option byte {name} is not a byte"));
         };
-        options.push(OptionByte { name: name.clone(), addr: memory.start + fuse.address, shipped });
+        let mask = |set: &Vec<String>| {
+            let fields = fuse.fields.iter().filter(|field| set.contains(&field.name));
+            fields.fold(0, |mask, field| mask | field.mask() as u8)
+        };
+        let forbidden = fuse.forbidden.iter().map(mask).collect();
+        let addr = memory.start + fuse.address;
+        options.push(OptionByte { name: name.clone(), addr, shipped, forbidden });
     }
     Ok(options)
 }
@@ -395,12 +406,14 @@ fn pads(chip: &Chip, package: &str) -> Result<(Vec<PadDescription>, Option<Strin
         if !pad.checked {
             return error(format!("pad {name} is not checked"));
         }
-        // The option bytes are as shipped, with every AFR bit clear.
-        let shipped = pad.functions.iter().filter(|function| function.af.is_none());
-        let mut functions = shipped.map(|function| {
+        let name_of = |function: &microsim_chipdesc::Function| {
             let peripheral = function.peripheral.as_deref().unwrap_or("");
             format!("{peripheral}.{}", function.signal)
-        });
+        };
+        let shipped = pad.functions.iter().filter(|function| function.af.is_none());
+        let mut functions = shipped.map(name_of);
+        let remapped =
+            pad.functions.iter().filter_map(|function| Some((function.af?, name_of(function))));
         let Some(port) = &pad.port else {
             if functions.any(|function| function == "RST.NRST") {
                 nrst = Some(name.clone());
@@ -413,6 +426,7 @@ fn pads(chip: &Chip, package: &str) -> Result<(Vec<PadDescription>, Option<Strin
             bit: port.bit,
             open_drain: pad.open_drain,
             functions: functions.collect(),
+            remapped: remapped.collect(),
         });
     }
     Ok((pads, nrst))

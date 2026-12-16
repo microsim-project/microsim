@@ -84,10 +84,15 @@
 // EEPROM does, and whether FLASH_FPR holds all of UBC, as the model has it,
 // or its six low bits, WPB[5:0] of section 4.8.4.
 //!
-//! Not modelled, and a fault, at reset: UBC and NUBC not complementary,
-//! which section 8.3.6 says causes an EMC reset; a value of UBC that the
-//! datasheet reserves; and any other option byte, or its complement, other
-//! than as shipped. Not modelled, and a fault, from the program: writing an
+//! OPT2's AFR bits go to what the peripherals share, which pads carry their
+//! alternate functions by: see [`crate::remap`].
+//!
+//! Not modelled, and a fault, at reset: UBC and NUBC, or AFR and NAFR, not
+//! complementary, which section 8.3.6 says causes an EMC reset; a value of
+//! UBC that the datasheet reserves; AFR bits that [`crate::remap`] does not
+//! cover; and any other option byte, or its complement, other than as
+//! shipped. Option bits that the datasheet forbids setting together are
+//! undefined, and a fault. Not modelled, and a fault, from the program: writing an
 //! option byte without OPT, other than a byte at a time, or ROP, which the
 //! datasheets leave to SWIM; and writing the flash or the data EEPROM with
 //! OPT set.
@@ -108,6 +113,8 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionByte};
+use crate::remap::Remap;
+use crate::shared::Shared;
 
 const CR1: u32 = 0x00;
 const CR2: u32 = 0x01;
@@ -323,6 +330,8 @@ pub struct Regs {
     irq: u32,
     density: Density,
     memories: Memories,
+    /// Which pads OPT2's AFR bits give the alternate functions.
+    remap: Remap,
     /// The user boot code area, which the option bytes give.
     boot: Range<u32>,
     /// FLASH_FPR and FLASH_NFPR, from the option bytes.
@@ -350,14 +359,15 @@ pub struct Regs {
 pub type Flash = Async<Regs>;
 
 /// The FLASH at `base` of a chip of `density`, requesting IRQ `irq`, which
-/// programs `memories`.
-pub fn new(base: u32, density: Density, irq: u32, memories: Memories) -> Flash {
+/// programs `memories`, and checks the AFR bits it loads with `remap`.
+pub fn new(base: u32, density: Density, irq: u32, memories: Memories, remap: Remap) -> Flash {
     let start = memories.program.start;
     let regs = Regs {
         base,
         irq,
         density,
         memories,
+        remap,
         boot: start..start,
         fpr: 0x00,
         nfpr: 0xFF,
@@ -440,26 +450,50 @@ async fn behaviour(cx: Cx<Regs>) {
 /// Load the option bytes, as the chip does at reset.
 async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
     let options = cx.regs(|regs| regs.memories.options.clone());
-    let (mut ubc, mut nubc) = (0x00, 0xFF);
+    let (mut ubc, mut nubc, mut afr, mut nafr) = (0x00, 0xFF, 0x00, 0xFF);
     for option in options {
         let value = cx.bus_read(option.addr, Size::Byte).await;
         let value = value.expect("the FLASH reads the option bytes") as u8;
+        if option.forbidden.iter().any(|&set| value & set == set) {
+            return Err(Fault::Undefined {
+                what: "option bits that the datasheet forbids setting together",
+            });
+        }
         match &option.name[..] {
             "OPT0" => {}
             "OPT1" => ubc = value,
             "NOPT1" => nubc = value,
+            "OPT2" => afr = value,
+            "NOPT2" => nafr = value,
             name if value != option.shipped => return Err(unshipped(name)),
             _ => {}
         }
     }
-    cx.regs(|regs| regs.load(ubc, nubc))
+    complementary(ubc, nubc)?;
+    complementary(afr, nafr)?;
+    cx.regs(|regs| regs.remap.check(afr))?;
+    cx.access(|regs, bus| {
+        bus.shared_mut::<Shared>().afr = afr;
+        regs.load(ubc, nubc)
+    })
+}
+
+/// Check that an option byte, `value`, and its complement, `complement`,
+/// are complementary.
+fn complementary(value: u8, complement: u8) -> Result<(), Fault> {
+    match value == !complement {
+        true => Ok(()),
+        false => Err(Fault::Unmodelled {
+            what: "an option byte and its complement not complementary, which RM0016 rev 14 \
+                   section 8.3.6 says causes an EMC reset",
+        }),
+    }
 }
 
 /// What an option byte called `name`, or its complement, other than as
 /// shipped faults with.
 fn unshipped(name: &str) -> Fault {
     let what = match name.strip_prefix('N').unwrap_or(name) {
-        "OPT2" => "alternate function remapping with OPT2",
         "OPT3" => "OPT3 or NOPT3 other than as shipped",
         "OPT4" => "OPT4 or NOPT4 other than as shipped",
         "OPT5" => "OPT5 or NOPT5 other than as shipped",
@@ -492,12 +526,6 @@ impl Regs {
 
     /// Take UBC and NUBC, the option bytes of the user boot code area.
     fn load(&mut self, ubc: u8, nubc: u8) -> Result<(), Fault> {
-        if ubc != !nubc {
-            return Err(Fault::Unmodelled {
-                what: "UBC and NUBC not complementary, which RM0016 rev 14 section 8.3.6 says \
-                       causes an EMC reset",
-            });
-        }
         let Some(pages) = self.density.ubc_pages(ubc) else {
             return Err(Fault::Undefined { what: "a value of UBC that the datasheet reserves" });
         };

@@ -331,6 +331,11 @@ impl Io {
                     bits &= bits - 1;
                     cx.set_woken(woken[word] >> bit & 1 != 0);
                     self.poll_one(PeripheralId::from_index(64 * word + bit), cx, watch);
+                    // A poll that changed what the peripherals share makes
+                    // them all due, as an access that did does.
+                    if cx.take_shared_changed() {
+                        self.peripherals.ids().for_each(|id| mark(&mut due, id));
+                    }
                 }
             }
         }
@@ -563,10 +568,6 @@ impl Io {
         assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
         assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
         assert!(!cx.take_deferred(), "only a register access is deferred");
-        assert!(
-            !cx.take_shared_changed(),
-            "only a register access changes what the peripherals share"
-        );
         let answer = cx.take_answer();
         let (reset, fault) = (cx.take_reset(), self.fault.take());
         Performed { result, frequency, halt, deferred, answer, reset, fault }
@@ -1847,6 +1848,19 @@ mod tests {
         bench.write(7, 0x10, SHARE);
         assert_eq!(bench.shared, 1);
         assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
+    }
+
+    #[test]
+    fn a_poll_that_changes_what_the_peripherals_share_polls_them_all() {
+        let mut bench = Bench::with_function(|cx, _| async move {
+            cx.until(4).await;
+            cx.access(|_, bus| *bus.shared_mut::<u32>() += 1);
+            std::future::pending::<()>().await;
+        });
+        bench.poll(4);
+        assert_eq!(bench.shared, 1);
+        let probe = bench.io.peripherals.typed::<Probe>(bench.ids[1]);
+        assert_eq!(probe.polls, [0, 4]);
     }
 
     #[test]
