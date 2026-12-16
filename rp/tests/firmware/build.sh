@@ -5,9 +5,10 @@
 set -eu
 cd "$(dirname "$0")"
 
-# Programs for a Raspberry Pi Pico, with embassy-rs: its LED blinking, and
-# UART0 echoing in upper case, from interrupts.
+# Programs for a Raspberry Pi Pico, with embassy-rs: its LED blinking, UART0
+# echoing in upper case, from interrupts, and a button that toggles the LED,
+# from the pin's interrupt.
 (cd pico && cargo build --release --locked --target-dir ../../../../target/rp-firmware)
-for program in blink echo; do
+for program in blink echo button; do
     cp "../../../target/rp-firmware/thumbv6m-none-eabi/release/$program" "$program.elf"
 done

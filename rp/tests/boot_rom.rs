@@ -8,7 +8,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Fault, FindingKind};
 use microsim_devices::serial::SerialPort;
@@ -74,7 +74,11 @@ fn code(elf: &[u8]) -> Vec<u8> {
 /// does the same with the flash's DO, on SD1, through the SSI while the
 /// flash takes in an instruction. The board allows that.
 fn pico(image: &[u8]) -> Standalone {
-    let mut sim = Sim::new();
+    pico_with(Sim::new(), image, &[])
+}
+
+/// A Pico as [`pico`] makes it, in `sim`, with the nets of `sim` that `wired` names on its pins.
+fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)]) -> Standalone {
     let nets = rp2040::PINS.map(|name| sim.add_net(name));
     let [clk, cs, di, r#do, wp, hold] = nets;
     let pins = Pins { cs, clk, di, r#do, wp, hold };
@@ -84,6 +88,9 @@ fn pico(image: &[u8]) -> Standalone {
     }
     let mut config = Config::new(&boot_rom()).crystal(12_000_000);
     for (name, net) in rp2040::PINS.into_iter().zip(nets) {
+        config = config.pin(name, net);
+    }
+    for &(name, net) in wired {
         config = config.pin(name, net);
     }
     let id = rp2040::add_to(&mut sim, config).unwrap();
@@ -260,4 +267,45 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
     assert_eq!(chip.sim.take_result(&session).as_deref(), Some(&b"HELLO, PICO! 123"[..]));
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
+}
+
+/// Firmware written with embassy-rs, unchanged, toggles the Pico's LED at each press of a button.
+///
+/// The firmware, `firmware/pico/src/bin/button.rs`, has the pad of GPIO15 pull the pin up and
+/// waits for a falling edge on it, asleep. The button connects the pin to ground while it is
+/// pressed. Embassy enables the pin's interrupt for the edge, and the handler of IO_IRQ_BANK0
+/// disables it again and wakes the task, which toggles the LED on GPIO25.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.19.3: "Edge Low: the GPIO has transitioned from
+/// a logical 1 to a logical 0". The releases, which are rising edges, do nothing.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button() {
+    let mut sim = Sim::new();
+    let wire = sim.add_net("BUTTON");
+    let button = sim.add_driver(wire);
+    let image = flash_image(include_bytes!("firmware/button.elf"));
+    let mut chip = pico_with(sim, &image, &[("GPIO15", wire)]);
+    let led = chip.pin("GPIO25").unwrap();
+    // The firmware needs 128 ms for the crystal oscillator alone.
+    let presses = [150, 160, 170].map(Time::from_ms);
+    for press in presses {
+        chip.schedule_drive(button, Drive::Low, press);
+        chip.schedule_drive(button, Drive::HighZ, press + Time::from_ms(5));
+    }
+    chip.sim.run_to(Time::from_ms(180)).unwrap();
+    let findings = chip.sim.findings();
+    assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
+    // The pad pulls the pin down until the firmware takes the pull away, and then drives the
+    // pin low.
+    let history = chip.nets().history(led);
+    let levels: Vec<Level> = history.iter().map(|&(_, level)| level).collect();
+    assert_eq!(
+        levels,
+        [Level::Low, Level::Floating, Level::Low, Level::High, Level::Low, Level::High]
+    );
+    // The first press takes the longest, 35 us, and the others 10 us.
+    for (&(toggle, _), press) in history[3..].iter().zip(presses) {
+        assert!(toggle > press && toggle - press < Time::from_us(50), "{:?}", toggle - press);
+    }
 }
