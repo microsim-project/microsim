@@ -15,6 +15,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
+use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
 /// The nets the chip's pins are on, by the names of the datasheet's
@@ -85,6 +86,20 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         Input::Select(_) => timing.address_to_y,
         Input::Enable(_) => timing.enable_to_y,
     });
+}
+
+/// The pins of the CD74HC154's PDIP and SOIC packages: 24, with VCC on 24
+/// and GND on 12.
+pub const PACKAGE: Package = Package::dip(24);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        address: [23, 22, 21, 20].map(&pin),
+        e1: pin(18),
+        e2: pin(19),
+        y: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17].map(&pin),
+    }
 }
 
 #[cfg(test)]

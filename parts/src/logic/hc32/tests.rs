@@ -35,3 +35,22 @@ fn another_driver_on_an_output_is_a_contention() {
     let contenders = two_input_contenders(|sim, gates| add(sim, gates, Timing::TYPICAL_4V5));
     assert_eq!(contenders, ["74HC32 1Y", "74HC32 2Y", "74HC32 3Y", "74HC32 4Y"]);
 }
+
+/// The SN74HC32's D, DB, N, NS and PW packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A, 2B and
+/// 2Y on 4, 5 and 6, 3A, 3B and 3Y on 9, 10 and 8, and 4A, 4B and 4Y on 12, 13 and 11, with GND
+/// on 7 and VCC on 14.
+///
+/// Section 5, figure 5-1 and the pin functions table.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let gates = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(
+        gates.map(|gate| [gate.a, gate.b, gate.y].map(pin_number)),
+        [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]]
+    );
+    check_pinout(PACKAGE, gates.iter().flat_map(|gate| [gate.a, gate.b, gate.y]));
+}

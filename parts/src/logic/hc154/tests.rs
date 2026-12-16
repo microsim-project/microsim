@@ -94,3 +94,20 @@ fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::MAX_25C_4V5), [L; 6]);
     assert_eq!(contenders, std::array::from_fn(|y| format!("74HC154 Y{y}")));
 }
+
+/// The CD74HC154's PDIP and SOIC packages put Y0 to Y10 on pins 1 to 11, Y11 to Y15 on 13 to
+/// 17, E1 and E2 on 18 and 19, and A3 to A0 on 20 to 23, with GND on 12 and VCC on 24.
+///
+/// Page 1, the pinout of the CD74HC154's PDIP and SOIC packages, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(pins.address.map(pin_number), [23, 22, 21, 20]);
+    assert_eq!([pins.e1, pins.e2].map(pin_number), [18, 19]);
+    assert_eq!(pins.y.map(pin_number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17]);
+    check_pinout(PACKAGE, pins.address.into_iter().chain([pins.e1, pins.e2]).chain(pins.y));
+}

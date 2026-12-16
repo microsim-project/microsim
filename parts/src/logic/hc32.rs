@@ -8,8 +8,10 @@
 //! [`gate`], while an input is not a plain 0 or 1, Y is driven to a level
 //! nobody knows.
 
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time};
 
+use microsim_logic::package::Package;
 use microsim_logic::{In, Out, TwoInputs, gate};
 
 /// The propagation delay, from the datasheet's section 6.8.
@@ -37,6 +39,19 @@ pub fn add(sim: &mut Sim, gates: [TwoInputs; 4], timing: Timing) {
         let output = Out::delayed(sim, pins.y, timing.propagation).push_pull(sim, name);
         gate(sim, inputs, output, |[a, b]| a || b);
     }
+}
+
+/// The pins of the SN74HC32's D, DB, N, NS and PW packages: 14, with VCC
+/// on 14 and GND on 7.
+pub const PACKAGE: Package = Package::dip(14);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> [TwoInputs; 4] {
+    [(1, 2, 3), (4, 5, 6), (9, 10, 8), (12, 13, 11)].map(|(a, b, y)| TwoInputs {
+        a: pin(a),
+        b: pin(b),
+        y: pin(y),
+    })
 }
 
 #[cfg(test)]

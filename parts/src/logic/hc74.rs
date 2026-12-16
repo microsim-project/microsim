@@ -32,6 +32,7 @@ use microsim_core::sim::{Sim, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::check::check_pulse;
+use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
 /// The nets one flip-flop's pins are on. Pin names as in the datasheet's
@@ -264,6 +265,19 @@ fn add_flip_flop(sim: &mut Sim, pins: Pins, names: &'static Names, timing: Timin
             q_bar.drive_after(drive(held.map(|bit| !bit)), timing.clock_to_q);
         }
     });
+}
+
+/// The pins of the SN74HC74's D, DB, N, NS and PW packages: 14, with VCC
+/// on 14 and GND on 7.
+pub const PACKAGE: Package = Package::dip(14);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin:
+/// flip-flop 1, then flip-flop 2.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Pins; 2] {
+    [
+        Pins { clr: pin(1), d: pin(2), clk: pin(3), pre: pin(4), q: pin(5), q_bar: pin(6) },
+        Pins { q_bar: pin(8), q: pin(9), pre: pin(10), clk: pin(11), d: pin(12), clr: pin(13) },
+    ]
 }
 
 #[cfg(test)]

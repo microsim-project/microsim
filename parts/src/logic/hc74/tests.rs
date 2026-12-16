@@ -601,3 +601,23 @@ fn another_driver_on_an_output_is_a_contention() {
     }
     assert_eq!(contenders, ["74HC74 1Q", "74HC74 1Q̄", "74HC74 2Q", "74HC74 2Q̄"]);
 }
+
+/// The SN74HC74's D, DB, N, NS and PW packages put 1CLR, 1D, 1CLK, 1PRE, 1Q and 1Q̄ on pins 1
+/// to 6, and 2Q̄, 2Q, 2PRE, 2CLK, 2D and 2CLR on 8 to 13, with GND on 7 and VCC on 14.
+///
+/// Section 5, figure 5-1 and the pin functions table, whose descriptions tell the inverted
+/// outputs from the others.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let flip_flops = pinout(package_nets(PACKAGE.pins));
+    let pins = |pins: Pins| [pins.clr, pins.d, pins.clk, pins.pre, pins.q, pins.q_bar];
+    assert_eq!(
+        flip_flops.map(|flip_flop| pins(flip_flop).map(pin_number)),
+        [[1, 2, 3, 4, 5, 6], [13, 12, 11, 10, 9, 8]]
+    );
+    check_pinout(PACKAGE, flip_flops.into_iter().flat_map(pins));
+}
