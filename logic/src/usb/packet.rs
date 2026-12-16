@@ -185,6 +185,14 @@ pub enum DataPid {
 }
 
 impl DataPid {
+    /// The other value of the toggle.
+    pub fn other(self) -> DataPid {
+        match self {
+            DataPid::Data0 => DataPid::Data1,
+            DataPid::Data1 => DataPid::Data0,
+        }
+    }
+
     pub fn pid(self) -> Pid {
         match self {
             DataPid::Data0 => Pid::Data0,
