@@ -9,7 +9,7 @@ use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
-use super::{ILLOPF, IWDGF};
+use super::{ILLOPF, IWDGF, WWDGF};
 use crate::chip::{Config, Standalone};
 use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
 
@@ -105,6 +105,16 @@ fn a_watchdog_reset_sets_iwdgf() {
     mcu.reset(Reset::Watchdog).unwrap();
     assert_eq!(IWDGF, 1 << 1);
     assert_eq!(rst_sr(&mut mcu), Ok((ILLOPF | IWDGF).into()));
+}
+
+/// RM0016 rev 14 section 8.4.1: WWDGF, bit 0, is set for a window
+/// watchdog reset, and the other flags stay as they are.
+#[test]
+fn a_window_watchdog_reset_sets_wwdgf() {
+    let mut mcu = after_illegal_opcode();
+    mcu.reset(Reset::WindowWatchdog).unwrap();
+    assert_eq!(WWDGF, 1 << 0);
+    assert_eq!(rst_sr(&mut mcu), Ok((ILLOPF | WWDGF).into()));
 }
 
 #[test]

@@ -17,9 +17,10 @@
 //!
 //! RCC_CSR2 has the reset flags, which tell firmware what caused the last
 //! reset, and which only a power reset clears (section 6.4.23). The resets
-//! the model has set PWRRSTF, PINRSTF, SFTRSTF and IWDGRSTF. The window
-//! watchdog, the low-power mode security reset and the option byte loader
-//! reset are not modelled, so their flags stay clear. RCC_CSR2 also switches
+//! the model has set PWRRSTF, PINRSTF, SFTRSTF, IWDGRSTF and WWDGRSTF,
+//! though the window watchdog itself is not modelled. The low-power mode
+//! security reset and the option byte loader reset are not modelled, so
+//! their flags stay clear. RCC_CSR2 also switches
 //! the LSI on and off, and tells when it is ready: see [`crate::lsi`].
 // TODO: on hardware, what RMVF reads after it is written, and the wait
 // states on successive accesses to RCC_CSR2 ("Up to three wait states are
@@ -90,6 +91,7 @@ const PINRSTF: u32 = 1 << 26;
 const PWRRSTF: u32 = 1 << 27;
 const SFTRSTF: u32 = 1 << 28;
 const IWDGRSTF: u32 = 1 << 29;
+const WWDGRSTF: u32 = 1 << 30;
 /// The reset flags, LPWRRSTF to OBLRSTF.
 const RESET_FLAGS: u32 = 0b111_1111 << 25;
 const CSR2_BITS: u32 = RESET_FLAGS | RMVF | LSIRDY | LSION;
@@ -195,15 +197,17 @@ fn enables(chip: &Description, cx: &Context) -> Vec<Enable> {
 ///
 /// RM0490 rev 6 section 6.4.23: PWRRSTF is set "when a BOR or POR/PDR
 /// occurs", SFTRSTF "when a software reset occurs", IWDGRSTF "when an
-/// independent watchdog reset domain occurs", and PINRSTF "when a system
-/// reset from PF2-NRST pin or from any other source occurs". Section 6.1.2
-/// lists the power-on reset among the sources of a system reset.
+/// independent watchdog reset domain occurs", WWDGRSTF "when a window
+/// watchdog reset occurs", and PINRSTF "when a system reset from PF2-NRST
+/// pin or from any other source occurs". Section 6.1.2 lists the power-on
+/// reset among the sources of a system reset.
 fn flags(cause: Reset) -> u32 {
     match cause {
         Reset::PowerOn => PWRRSTF | PINRSTF,
         Reset::External => PINRSTF,
         Reset::Software => SFTRSTF | PINRSTF,
         Reset::Watchdog => IWDGRSTF | PINRSTF,
+        Reset::WindowWatchdog => WWDGRSTF | PINRSTF,
     }
 }
 
@@ -601,7 +605,8 @@ mod tests {
     ///
     /// RM0490 rev 6 section 6.4.23: the register "is reset upon system reset,
     /// except for reset flags that are only reset upon power reset". SFTRSTF,
-    /// bit 28, is set "when a software reset occurs".
+    /// bit 28, is set "when a software reset occurs", and WWDGRSTF, bit 30,
+    /// "when a window watchdog reset occurs".
     #[test]
     fn a_reset_adds_its_flags_until_a_power_reset() {
         let mut b = bench();
@@ -610,6 +615,8 @@ mod tests {
         assert_eq!(b.read(CSR2, Size::Word), Ok(PINRSTF));
         reset(&mut b, Reset::Software);
         assert_eq!(b.read(CSR2, Size::Word), Ok(SFTRSTF | PINRSTF));
+        reset(&mut b, Reset::WindowWatchdog);
+        assert_eq!(b.read(CSR2, Size::Word), Ok(WWDGRSTF | SFTRSTF | PINRSTF));
         reset(&mut b, Reset::PowerOn);
         assert_eq!(b.read(CSR2, Size::Word), Ok(PWRRSTF | PINRSTF));
     }

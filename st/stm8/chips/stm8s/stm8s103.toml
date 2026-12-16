@@ -88,6 +88,7 @@ checked = true
 [peripheral.WWDG]
 kind = "wwdg"
 base = 0x50D1
+checked = true
 
 [peripheral.IWDG]
 kind = "iwdg"

@@ -6,12 +6,14 @@
 //! identify the last reset source". A reset on NRST has no flag, and leaves
 //! them as they are.
 //!
-//! Two internal resets are modelled. For the illegal opcode reset (section
+//! Three internal resets are modelled. For the illegal opcode reset (section
 //! 8.3.5), the core asks the chip for a reset, RST takes the request, and the
 //! reset sets ILLOPF. The independent watchdog's reset, a watchdog reset,
-//! sets IWDGF (see [`crate::iwdg`]). See [`crate::reset`] for how long the
-//! chip stays in reset. The window watchdog, SWIM and EMC resets are not
-//! modelled, and their flags stay clear.
+//! sets IWDGF (see [`crate::iwdg`]). The window watchdog's reset, which is
+//! also the software reset (section 8.3.3), sets WWDGF (see
+//! [`crate::wwdg`]). See [`crate::reset`] for how long the chip stays in
+//! reset. The SWIM and EMC resets are not modelled, and their flags stay
+//! clear.
 //!
 //! Not settled: the datasheets give RST_SR's reset value as 0xXX, which
 //! "Depends on the previous reset source" (DS6120 rev 15 table 8 note 1).
@@ -35,6 +37,9 @@ pub const ILLOPF: u8 = 1 << 2;
 
 /// IWDGF, the independent watchdog's flag. Section 8.4.1.
 pub const IWDGF: u8 = 1 << 1;
+
+/// WWDGF, the window watchdog's flag. Section 8.4.1.
+pub const WWDGF: u8 = 1 << 0;
 
 /// EMCF, SWIMF, ILLOPF, IWDGF and WWDGF: the flags, which are rc_w1.
 /// Section 8.4.1.
@@ -85,18 +90,20 @@ impl MemoryMapped for Rst {
 impl Peripheral for Rst {
     fn poll(&mut self, _: &mut BusCx) {}
 
-    /// Power-on clears the flags, NRST keeps them, the independent
-    /// watchdog sets IWDGF, and an internal reset that RST asked for sets
-    /// its flag.
+    /// Power-on clears the flags, NRST keeps them, the watchdogs set IWDGF
+    /// and WWDGF, and an internal reset that RST asked for sets its flag.
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
         match cause {
             Reset::PowerOn => self.sr = 0,
             Reset::External => {}
             Reset::Software if self.pending != 0 => self.sr |= std::mem::take(&mut self.pending),
             Reset::Software => {
-                return Err(Fault::Unmodelled { what: "a software reset (RST_SR.WWDGF)" });
+                return Err(Fault::Unmodelled {
+                    what: "a software reset that RST did not ask for",
+                });
             }
             Reset::Watchdog => self.sr |= IWDGF,
+            Reset::WindowWatchdog => self.sr |= WWDGF,
         }
         Ok(())
     }

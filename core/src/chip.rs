@@ -580,6 +580,8 @@ pub struct Chip {
     held: bool,
     /// The cause and cycle of the last reset since power-on, if any.
     last_reset: Option<(Reset, u64)>,
+    /// The cycle from which the chip runs, unless it is held in reset.
+    running_since: Option<u64>,
     /// The chip was reset since the machine last looked, so its core has
     /// to be reset too.
     core_reset: bool,
@@ -605,6 +607,7 @@ impl Chip {
             watch: Vec::new(),
             held: false,
             last_reset: None,
+            running_since: Some(0),
             core_reset: false,
             fault: None,
         }
@@ -647,7 +650,8 @@ impl Chip {
         self.io.wake_through(cx.waker());
         let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
             .with_shared(&mut *self.shared.value)
-            .with_last_reset(self.last_reset);
+            .with_last_reset(self.last_reset)
+            .with_running_since(self.running_since);
         if self.outside {
             bus = bus.from_outside();
         }
@@ -665,7 +669,8 @@ impl Chip {
             // another clock sees at which cycles that clock's edges now fall.
             let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
                 .with_shared(&mut *self.shared.value)
-                .with_last_reset(self.last_reset);
+                .with_last_reset(self.last_reset)
+                .with_running_since(self.running_since);
             if self.outside {
                 bus = bus.from_outside();
             }
@@ -697,7 +702,10 @@ impl Chip {
                     self.fault.get_or_insert(fault);
                 }
             }
-            Some(ResetRequest::Release) => self.held = false,
+            Some(ResetRequest::Release) if self.held => {
+                self.held = false;
+                self.running_since = Some(cycle);
+            }
             _ => {}
         }
         result
@@ -720,6 +728,12 @@ impl Chip {
         self.held
     }
 
+    /// The cycle from which the chip runs, or `None` while it is held in
+    /// reset. See [`BusCx::running_since`].
+    pub fn running_since(&self) -> Option<u64> {
+        self.running_since
+    }
+
     /// Reset the peripherals at `cycle`, after `cause`. The clock and what
     /// the peripherals share go back to what they were at power-on.
     fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
@@ -728,6 +742,7 @@ impl Chip {
         self.answer = None;
         self.core_reset = true;
         self.last_reset = Some((cause, cycle));
+        self.running_since = (!self.held).then_some(cycle);
         if self.clock.hz() != self.hz {
             self.clock.set_frequency(cycle, self.hz);
         }

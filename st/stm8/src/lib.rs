@@ -46,6 +46,7 @@ pub mod stm8s207;
 pub mod tim4;
 pub mod uart;
 pub mod unmodelled;
+pub mod wwdg;
 
 #[cfg(test)]
 mod tests;

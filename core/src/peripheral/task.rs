@@ -206,6 +206,12 @@ impl<R> Cx<R> {
         self.with_bus(|bus| bus.last_reset())
     }
 
+    /// The cycle from which the chip runs, or `None` while it is held in
+    /// reset. See [`BusCx::running_since`].
+    pub fn running_since(&self) -> Option<u64> {
+        self.with_bus(|bus| bus.running_since())
+    }
+
     /// Look at the nets, with the chip's clock to tell when its cycles
     /// were.
     pub fn nets<T>(&self, read: impl FnOnce(&Nets, &Clock) -> T) -> T {

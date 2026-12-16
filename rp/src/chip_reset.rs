@@ -64,6 +64,9 @@ impl Block for ChipReset {
                 Reset::External => Ok(HAD_RUN),
                 Reset::Software => Err(Refused::Unmodelled("CHIP_RESET after a software reset")),
                 Reset::Watchdog => Err(Refused::Unmodelled("CHIP_RESET after a watchdog reset")),
+                Reset::WindowWatchdog => {
+                    Err(Refused::Unmodelled("CHIP_RESET after a window watchdog reset"))
+                }
             },
             _ => Err(Refused::NoModel),
         }

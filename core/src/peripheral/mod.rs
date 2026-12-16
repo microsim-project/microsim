@@ -47,6 +47,8 @@ pub struct BusCx<'a> {
     fault: Option<Fault>,
     /// See [`BusCx::last_reset`].
     last_reset: Option<(Reset, u64)>,
+    /// See [`BusCx::running_since`].
+    running_since: Option<u64>,
 }
 
 /// What a peripheral asks of the chip's reset, as a reset pin does.
@@ -95,6 +97,7 @@ impl<'a> BusCx<'a> {
             reset: None,
             fault: None,
             last_reset: None,
+            running_since: Some(0),
         }
     }
 
@@ -127,6 +130,23 @@ impl<'a> BusCx<'a> {
     /// reset pin, works out from it what is left to do.
     pub fn last_reset(&self) -> Option<(Reset, u64)> {
         self.last_reset
+    }
+
+    /// With the cycle from which the chip runs, or `None` while it is held
+    /// in reset.
+    pub fn with_running_since(mut self, running_since: Option<u64>) -> Self {
+        self.running_since = running_since;
+        self
+    }
+
+    /// The cycle from which the chip runs: the one at which it left its
+    /// last reset, or power-on's. `None` while a peripheral holds it in
+    /// reset.
+    ///
+    /// For a peripheral that counts from the end of the reset, as the
+    /// chip's logic is held while the reset lasts.
+    pub fn running_since(&self) -> Option<u64> {
+        self.running_since
     }
 
     /// What the chip's peripherals share, such as a clock tree that one
@@ -454,6 +474,11 @@ pub enum Reset {
     Software,
     /// A watchdog was not refreshed in time, or was refreshed too early.
     Watchdog,
+    /// A window watchdog, which a chip has beside its other watchdog and
+    /// which keeps a flag of its own, such as an STM32's or an STM8's
+    /// WWDG, was not refreshed in time, was refreshed too early, or was
+    /// told to reset the chip.
+    WindowWatchdog,
 }
 
 pub trait Peripheral: MemoryMapped + Any + Send {

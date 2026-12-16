@@ -165,7 +165,9 @@ async fn behaviour(cx: Cx<Logic>) {
         cx.until(powered).await;
         cx.drive(driver, Drive::PullUp);
     }
-    if let Some((cause @ (Reset::Software | Reset::Watchdog), at)) = cx.last_reset() {
+    if let Some((cause @ (Reset::Software | Reset::Watchdog | Reset::WindowWatchdog), at)) =
+        cx.last_reset()
+    {
         internal(&cx, cause, driver, at).await;
     }
     loop {

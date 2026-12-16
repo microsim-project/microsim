@@ -68,7 +68,8 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, tim4, uart,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, tim4,
+    uart, wwdg,
 };
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
@@ -425,6 +426,7 @@ impl Core for Processor {
                 ("cfg", _) => *cfg.insert(peripherals.push(name, Cfg::new())),
                 ("rst", _) => peripherals.push(name, Rst::new(peripheral.base)),
                 ("iwdg", _) => peripherals.push(name, iwdg::new(peripheral.base)),
+                ("wwdg", _) => peripherals.push(name, wwdg::new(peripheral.base)),
                 ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
                 ("gpio", _) => {
                     let line = line(name);

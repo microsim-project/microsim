@@ -269,7 +269,9 @@ async fn behaviour(cx: Cx<Logic>) {
             cx.drive(driver, Drive::PullUp);
         }
     }
-    if let Some((cause @ (Reset::Software | Reset::Watchdog), at)) = cx.last_reset() {
+    if let Some((cause @ (Reset::Software | Reset::Watchdog | Reset::WindowWatchdog), at)) =
+        cx.last_reset()
+    {
         let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
         internal(&cx, cause, shown, irhen, at).await;
     }

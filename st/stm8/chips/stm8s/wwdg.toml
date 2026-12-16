@@ -1,5 +1,6 @@
-# The window watchdog. DS6120 rev 15 table 8, not compared with RM0016.
+# The window watchdog. RM0016 rev 14 table 32, as DS6120 rev 15, DS7147 rev
+# 10, DS5855 rev 16 and DS5839 rev 13 have it.
 
 [register]
-CR = { offset = 0x00, reset = 0x7F }
-WR = { offset = 0x01, reset = 0x7F }
+CR = { offset = 0x00, reset = 0x7F, checked = true }
+WR = { offset = 0x01, reset = 0x7F, checked = true }

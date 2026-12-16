@@ -1062,6 +1062,26 @@ fn a_chip_held_in_reset_runs_once_it_is_let_go() {
     assert!(matches!(history.last(), Some(&(at, Level::High)) if at > us(60)), "{history:?}");
 }
 
+/// A chip runs from power-on, and after a reset from the cycle it was let
+/// go, or from the reset's if nothing held it. It does not run while held.
+#[test]
+fn a_chip_runs_from_the_cycle_it_was_let_go() {
+    let (mut mcu, _, nrst) = chip_with_reset_pin(|_, _| {});
+    assert_eq!(mcu.chip.running_since(), Some(0));
+
+    mcu.schedule_drive(nrst, Drive::Low, us(30));
+    assert_eq!(mcu.run_to(us(50)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.running_since(), None);
+
+    mcu.schedule_drive(nrst, Drive::High, us(60));
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.chip.running_since(), Some(60));
+
+    let cycle = mcu.cycles();
+    mcu.reset(Reset::Software).unwrap();
+    assert_eq!(mcu.chip.running_since(), Some(cycle));
+}
+
 /// A reset that a peripheral asks for fails, as any reset does, if another
 /// peripheral cannot reset. The run stops with the fault.
 #[test]
