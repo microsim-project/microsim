@@ -103,6 +103,10 @@ impl Block for Resets {
                         shared.uart_resets[uart] += 1;
                     }
                 }
+                // The pins' edges count from when IO_BANK0 leaves reset.
+                if shared.held & !value & bit("IO_BANK0").expect("RESETS has IO_BANK0") != 0 {
+                    shared.bank0_released = now;
+                }
                 shared.hold(value & ALL);
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);

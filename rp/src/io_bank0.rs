@@ -11,16 +11,30 @@
 //! GPIOs, the peripheral sees the logical OR of these GPIO inputs"
 //! (section 2.19.2). With no pin, nothing drives the receive data.
 //!
-//! The status registers and the pins' interrupts have no model.
+//! The pins' interrupts for processor 0 are modelled (section 2.19.3):
+//! a pin's levels as they are, and its edges, which INTR holds until they
+//! are cleared. The edges are those the pin's net has had since IO_BANK0
+//! came out of reset, whether an interrupt is enabled or not. A pin that
+//! is neither high nor low counts as low.
+//!
+//! The status registers, the interrupts for processor 1 and the wake from
+//! dormant mode have no model.
+// TODO: check on hardware how long after a change of a pin the interrupt
+// is requested. The model has the level of the cycle the change falls
+// into, and requests the interrupt from the next, without the delay of
+// the synchroniser inputs have on the chip.
+// TODO: a pad whose input is disabled has its pin's edges all the same.
+// Reading them, or enabling an interrupt of the pin, is a fault while the
+// input is disabled, but not once it is enabled again.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Time, first};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
-use crate::pad::{GPIOS, IO_BITS, IO_RESET};
+use crate::pad::{GPIOS, IO_BITS, IO_RESET, Pad};
 
 /// GPIO0's control register. The others follow, eight bytes apart (table
 /// 284).
@@ -59,31 +73,188 @@ const NAMES: [&str; GPIOS.len()] = [
     "GPIO29_CTRL",
 ];
 
+/// INTR0, the raw interrupts of GPIO0 to GPIO7. INTR1 to INTR3 follow for
+/// the other pins, and then four registers each with processor 0's
+/// enables, its forces and its status (table 284).
+const INTR0: u32 = 0x0F0;
+const PROC0_INTE0: u32 = 0x100;
+const PROC0_INTF0: u32 = 0x110;
+const PROC0_INTS3: u32 = 0x12C;
+
+const INTERRUPTS: [&str; 16] = [
+    "INTR0",
+    "INTR1",
+    "INTR2",
+    "INTR3",
+    "PROC0_INTE0",
+    "PROC0_INTE1",
+    "PROC0_INTE2",
+    "PROC0_INTE3",
+    "PROC0_INTF0",
+    "PROC0_INTF1",
+    "PROC0_INTF2",
+    "PROC0_INTF3",
+    "PROC0_INTS0",
+    "PROC0_INTS1",
+    "PROC0_INTS2",
+    "PROC0_INTS3",
+];
+
+/// A pin's four bits in each of those registers (table 287), which the
+/// registers have for eight pins each, from the lowest bits on.
+const LEVEL_LOW: u32 = 1 << 0;
+const LEVEL_HIGH: u32 = 1 << 1;
+const EDGE_LOW: u32 = 1 << 2;
+const EDGE_HIGH: u32 = 1 << 3;
+/// The edges of eight pins.
+const EDGES: u32 = 0xCCCC_CCCC;
+/// The bits each of the four registers has: the last is for GPIO24 to
+/// GPIO29 (table 290).
+const BITS: [u32; 4] = [!0, !0, !0, 0x00FF_FFFF];
+
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; NAMES.len()];
+    let mut registers =
+        [Modelled { name: "", offset: 0, reset: None }; NAMES.len() + INTERRUPTS.len()];
     let mut pad = 0;
     while pad < NAMES.len() {
         let offset = GPIO0_CTRL + 8 * pad as u32;
         registers[pad] = Modelled { name: NAMES[pad], offset, reset: Some(IO_RESET) };
         pad += 1;
     }
+    let mut register = 0;
+    while register < INTERRUPTS.len() {
+        // The raw interrupts and the status have the pins' levels.
+        let reset = if register < 4 || register >= 12 { None } else { Some(0) };
+        let offset = INTR0 + 4 * register as u32;
+        registers[NAMES.len() + register] = Modelled { name: INTERRUPTS[register], offset, reset };
+        register += 1;
+    }
     registers
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct IoBank0 {
+    /// The number of its interrupt for processor 0.
+    interrupt: u32,
+    /// The time up to which the pins' changes are in `levels` and
+    /// `edges`, if any are since IO_BANK0 came out of reset.
+    synced: Option<Time>,
+    /// Whether each pin was high then, one bit each.
+    levels: u32,
+    /// The edges that INTR0 to INTR3 hold.
+    edges: [u32; 4],
+    /// Processor 0's enables and forces.
+    inte: [u32; 4],
+    intf: [u32; 4],
+    /// Its status when the pins were last looked at, and what of it was
+    /// raised at the cycle `raised_at`.
+    ints: [u32; 4],
+    fresh: [u32; 4],
+    raised_at: u64,
     /// What a pin met that has no model.
     failed: Option<&'static str>,
 }
 
 impl IoBank0 {
+    pub(crate) fn new(interrupt: u32) -> IoBank0 {
+        IoBank0 {
+            interrupt,
+            synced: None,
+            levels: 0,
+            edges: [0; 4],
+            inte: [0; 4],
+            intf: [0; 4],
+            ints: [0; 4],
+            fresh: [0; 4],
+            raised_at: 0,
+            failed: None,
+        }
+    }
+
+    /// Take in what the pins have done up to this cycle.
+    ///
+    /// The edges come from the history of the pins' nets, so that no pin
+    /// has to be watched for them. If RESETS has had IO_BANK0 in reset
+    /// since the pins were last looked at, they count from its release.
+    fn sync(&mut self, cx: &BusCx) {
+        let (now, shared) = (cx.time(), cx.shared::<Shared>());
+        let from = match self.synced {
+            Some(synced) if synced >= shared.bank0_released => synced,
+            _ => {
+                self.reset();
+                let high =
+                    |pad: &Pad| cx.nets.level_at(pad.net, shared.bank0_released) == Level::High;
+                let pins = shared.bank0.iter().enumerate();
+                self.levels =
+                    pins.fold(0, |levels, (pin, pad)| levels | u32::from(high(pad)) << pin);
+                shared.bank0_released
+            }
+        };
+        for (pin, pad) in shared.bank0.iter().enumerate() {
+            let history = cx.nets.history(pad.net);
+            let first = history.partition_point(|&(time, _)| time <= from);
+            let end = history.partition_point(|&(time, _)| time <= now);
+            for &(_, level) in &history[first..end] {
+                let high = level == Level::High;
+                if high != (self.levels >> pin & 1 != 0) {
+                    self.levels ^= 1 << pin;
+                    let edge = if high { EDGE_HIGH } else { EDGE_LOW };
+                    self.edges[pin / 8] |= edge << (4 * (pin % 8));
+                }
+            }
+        }
+        self.synced = Some(now);
+    }
+
+    /// The raw interrupts of the eight pins of INTR0 to INTR3: the edges
+    /// that are held, and the levels as they are.
+    ///
+    /// "The level interrupts are not latched", and "The edge interrupts
+    /// are stored in the INTR register" (section 2.19.3).
+    fn raw(&self, register: usize) -> u32 {
+        let levels = (0..8).fold(0, |levels, pin| {
+            let high = self.levels >> (8 * register + pin) & 1 != 0;
+            levels | (if high { LEVEL_HIGH } else { LEVEL_LOW }) << (4 * pin)
+        });
+        (self.edges[register] | levels) & BITS[register]
+    }
+
+    /// Work processor 0's status out anew, at `cycle`.
+    fn update(&mut self, cycle: u64) {
+        for register in 0..4 {
+            let ints = self.raw(register) & self.inte[register] | self.intf[register];
+            let new = ints & !self.ints[register];
+            if new != 0 && self.raised_at != cycle {
+                (self.fresh, self.raised_at) = ([0; 4], cycle);
+            }
+            self.fresh[register] |= new;
+            self.ints[register] = ints;
+        }
+    }
+
+    /// Whether GPIO `pin` has an interrupt enabled.
+    fn enabled(&self, pin: usize) -> bool {
+        self.inte[pin / 8] >> (4 * (pin % 8)) & 0xF != 0
+    }
+
     /// Have the pins and the UARTs' receive data, which `rx` drive, as the
-    /// function selects say. Returns the pins that are receive data.
+    /// function selects say, and the interrupts as the pins are. Returns
+    /// the pins that are receive data or have an interrupt enabled.
     fn route(&mut self, rx: [DriverId; 2], cx: &mut BusCx) -> Vec<NetId> {
+        self.sync(cx);
+        self.update(cx.cycle);
         let (mut levels, mut inputs) = ([None; 2], Vec::new());
-        for pad in cx.shared::<Shared>().bank0 {
+        for (pin, pad) in cx.shared::<Shared>().bank0.into_iter().enumerate() {
             pad.settle(cx);
+            if self.enabled(pin) {
+                inputs.push(pad.net);
+                // A pin that floats with something connected to it is a
+                // finding.
+                if pad.input("IO_BANK0's interrupts", cx).is_err() {
+                    self.failed = Some("an interrupt of a pad with its input disabled");
+                }
+            }
             let Some(uart) = pad.receives_for() else { continue };
             inputs.push(pad.net);
             let by = ["UART0's receive data", "UART1's receive data"][uart];
@@ -107,10 +278,10 @@ impl IoBank0 {
     }
 }
 
-/// Pass the signals between the pins and the UARTs, and again whenever a
-/// function select is written, a UART's output, one of the nets `tx`,
-/// changes, or a pin that is receive data does. `rx` drive the UARTs'
-/// receive data.
+/// Pass the signals between the pins and the UARTs, and raise the pins'
+/// interrupts. Again whenever a register is written, a UART's output, one
+/// of the nets `tx`, changes, or a pin that is receive data or has an
+/// interrupt enabled does. `rx` drive the UARTs' receive data.
 pub(crate) async fn follow(cx: Cx<Bus<IoBank0>>, tx: [NetId; 2], rx: [DriverId; 2]) {
     loop {
         let inputs = cx.access(|bank, bus| bank.block.route(rx, bus));
@@ -134,12 +305,47 @@ impl Block for IoBank0 {
         if let Some(what) = self.failed {
             return Err(Refused::Unmodelled(what));
         }
-        Ok(cx.shared::<Shared>().bank0[pad(offset)?].io)
+        if !(INTR0..=PROC0_INTS3).contains(&offset) {
+            return Ok(cx.shared::<Shared>().bank0[pad(offset)?].io);
+        }
+        self.sync(cx);
+        self.update(cx.cycle);
+        let register = (offset as usize / 4) % 4;
+        match offset & !0xC {
+            INTR0 => {
+                let pads = cx.shared::<Shared>().bank0.iter().skip(8 * register).take(8);
+                if pads.into_iter().any(|pad| !pad.input_enabled()) {
+                    let disabled = "a read of INTR for a pad with its input disabled";
+                    return Err(Refused::Unmodelled(disabled));
+                }
+                Ok(self.raw(register))
+            }
+            PROC0_INTE0 => Ok(self.inte[register]),
+            PROC0_INTF0 => Ok(self.intf[register]),
+            // "Interrupt status after masking & forcing" (table 299).
+            _ => Ok(self.ints[register]),
+        }
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         if let Some(what) = self.failed {
             return Err(Refused::Unmodelled(what));
+        }
+        if (INTR0..=PROC0_INTS3).contains(&offset) {
+            self.sync(cx);
+            let register = (offset as usize / 4) % 4;
+            match offset & !0xC {
+                // The edges are cleared by a write of 1, and the levels
+                // are read-only (table 287).
+                INTR0 => self.edges[register] &= !(value & EDGES),
+                PROC0_INTE0 => self.inte[register] = value & BITS[register],
+                PROC0_INTF0 => self.intf[register] = value & BITS[register],
+                // Read-only in table 299, which does not say what a write
+                // does.
+                _ => return Err(Refused::Unmodelled("a write to a read-only register")),
+            }
+            self.update(cx.cycle);
+            return Ok(());
         }
         let pad = pad(offset)?;
         let io = value & IO_BITS;
@@ -153,7 +359,17 @@ impl Block for IoBank0 {
 
     /// The pads are the chip's, which resets them. See [`Shared::hold`].
     fn reset(&mut self) {
-        self.failed = None;
+        *self = IoBank0::new(self.interrupt);
+    }
+
+    /// An interrupt raised at one clock edge is requested from the next.
+    ///
+    /// "All interrupts are ORed together per-bank per-destination"
+    /// (section 2.19.3).
+    fn interrupts(&self, cycle: u64) -> u32 {
+        let fresh = if self.raised_at == cycle { self.fresh } else { [0; 4] };
+        let requested = (0..4).any(|register| self.ints[register] & !fresh[register] != 0);
+        if requested { 1 << self.interrupt } else { 0 }
     }
 }
 
@@ -312,13 +528,12 @@ mod tests {
 
     /// The reserved bits of a pin's control register read as 0 whatever is written.
     ///
-    /// Table 286: bits 31, 30, 27 to 18, 15, 14, 11, 10 and 7 to 5 are reserved, and IRQOVER is
-    /// bits 29 and 28.
+    /// Table 286: bits 31, 30, 27 to 18, 15, 14, 11, 10 and 7 to 5 are reserved.
     #[test]
     fn the_reserved_bits_of_a_control_register_stay_clear() {
         let mut chip = chip();
-        chip.write(GPIO25_CTRL, Size::Word, 0xFFFC_FFFF).unwrap();
-        assert_eq!(chip.read(GPIO25_CTRL, Size::Word), Ok(0x3000_331F));
+        chip.write(GPIO25_CTRL, Size::Word, 0xCFFC_FFFF).unwrap();
+        assert_eq!(chip.read(GPIO25_CTRL, Size::Word), Ok(0x0000_331F));
     }
 
     /// A pin with a UART's transmit data as its function is driven with it, and one with its
@@ -431,19 +646,250 @@ mod tests {
         assert_eq!(chip.read(GPIO_OE, Size::Word), Ok(0));
     }
 
-    /// The pins' status registers and the interrupt registers fault, naming the register.
+    /// An override of a pin's interrupt faults.
     ///
-    /// Table 284: each pin's status register is before its control register, and INTR0 follows
-    /// the last, at 0x0f0.
+    /// Table 286: IRQOVER, bits 29 and 28, inverts or forces "the interrupt".
     #[test]
-    fn the_status_and_interrupt_registers_have_no_model() {
+    fn an_override_of_the_interrupt_is_not_modelled() {
         let mut chip = chip();
-        for (offset, name) in [(0x00, "GPIO0_STATUS"), (0xF0, "INTR0")] {
+        assert_eq!(
+            chip.write(GPIO25_CTRL, Size::Word, 1 << 28 | NULL),
+            Err(unmodelled("an override of a pin's interrupt"))
+        );
+    }
+
+    /// The pins' status registers and the interrupt registers of processor 1 and of the wake from
+    /// dormant mode fault, naming the register.
+    ///
+    /// Table 284: each pin's status register is before its control register, PROC1_INTE0 is at
+    /// 0x130 and DORMANT_WAKE_INTE0 at 0x160.
+    #[test]
+    fn the_status_registers_and_the_other_interrupt_registers_have_no_model() {
+        let mut chip = chip();
+        for (offset, name) in
+            [(0x00, "GPIO0_STATUS"), (0x130, "PROC1_INTE0"), (0x160, "DORMANT_WAKE_INTE0")]
+        {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(IO_BANK0 + offset, Size::Word),
                 Err(Fault::NoModel { peripheral: "IO_BANK0".into(), register, offset })
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod interrupt_tests {
+    use microsim_arm::mcu::Standalone;
+    use microsim_arm::scs::exception::IRQ0;
+    use microsim_core::peripheral::Size;
+    use microsim_core::sim::net::{Drive, DriverId};
+    use microsim_core::sim::{Sim, Time};
+    use microsim_core::{Fault, FindingKind};
+
+    use crate::rp2040::{self, Config};
+    use crate::tests::{release, rom_with};
+
+    const IO_BANK0: u32 = 0x4001_4000;
+    /// The registers that have GPIO15, in their bits 31 to 28, and those that have GPIO24 to
+    /// GPIO29 (table 284).
+    const INTR1: u32 = IO_BANK0 + 0xF4;
+    const INTR3: u32 = IO_BANK0 + 0xFC;
+    const INTE1: u32 = IO_BANK0 + 0x104;
+    const INTE3: u32 = IO_BANK0 + 0x10C;
+    const INTF1: u32 = IO_BANK0 + 0x114;
+    const INTF3: u32 = IO_BANK0 + 0x11C;
+    const INTS1: u32 = IO_BANK0 + 0x124;
+    const INTS3: u32 = IO_BANK0 + 0x12C;
+    const GPIO15_PAD: u32 = 0x4001_C040;
+    const RESET_SET: u32 = 0x4000_C000 + 0x2000;
+
+    /// GPIO15's bits (table 288).
+    const LEVEL_LOW: u32 = 1 << 28;
+    const LEVEL_HIGH: u32 = 1 << 29;
+    const EDGE_LOW: u32 = 1 << 30;
+    const EDGE_HIGH: u32 = 1 << 31;
+    const GPIO15: u32 = 0xF << 28;
+
+    /// A chip whose ROM loops, so that time passes, with a host on GPIO15 that drives it high,
+    /// and the user bank's pads out of reset.
+    fn chip() -> (Standalone, DriverId) {
+        let mut sim = Sim::new();
+        let wire = sim.add_net("HOST");
+        let host = sim.add_driver(wire);
+        sim.drive(host, Drive::High);
+        // nop, and a branch back to it.
+        let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+        let id = rp2040::add_to(&mut sim, Config::new(&rom).pin("GPIO15", wire)).unwrap();
+        let mut chip = Standalone { sim, id };
+        release(&mut chip, "IO_BANK0");
+        release(&mut chip, "PADS_BANK0");
+        (chip, host)
+    }
+
+    /// Have the host drive the pin, and let it take effect.
+    fn drive(chip: &mut Standalone, host: DriverId, drive: Drive) {
+        let now = chip.now();
+        chip.schedule_drive(host, drive, now + Time::from_us(1));
+        chip.run_to(now + Time::from_us(2)).unwrap();
+    }
+
+    fn read(chip: &mut Standalone, register: u32) -> u32 {
+        chip.read(register, Size::Word).unwrap()
+    }
+
+    fn unmodelled(what: &'static str) -> Fault {
+        Fault::UnmodelledIn { peripheral: "IO_BANK0".into(), what }
+    }
+
+    /// A pin's level is a raw interrupt for as long as it lasts.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.19.3: "Level High: the GPIO pin is a logical
+    /// 1", "Level Low: the GPIO pin is a logical 0", and "The level interrupts are not latched".
+    /// Table 288: GPIO15_LEVEL_LOW is bit 28 of INTR1 and GPIO15_LEVEL_HIGH bit 29, both
+    /// read-only. The other pins are pulled down (table 346).
+    #[test]
+    fn a_pins_level_is_a_raw_interrupt_for_as_long_as_it_lasts() {
+        let (mut chip, host) = chip();
+        assert_eq!(read(&mut chip, INTR1), LEVEL_HIGH | 0x0111_1111);
+        drive(&mut chip, host, Drive::Low);
+        assert_eq!(read(&mut chip, INTR1) & (LEVEL_HIGH | LEVEL_LOW), LEVEL_LOW);
+        chip.write(INTR1, Size::Word, LEVEL_LOW).unwrap();
+        assert_eq!(read(&mut chip, INTR1) & (LEVEL_HIGH | LEVEL_LOW), LEVEL_LOW);
+    }
+
+    /// An edge of a pin is held until it is cleared, whether an interrupt is enabled or not.
+    ///
+    /// Section 2.19.3: "Edge High: the GPIO has transitioned from a logical 0 to a logical 1",
+    /// "Edge Low: the GPIO has transitioned from a logical 1 to a logical 0", and "The edge
+    /// interrupts are stored in the INTR register and can be cleared by writing to the INTR
+    /// register." Table 288: GPIO15_EDGE_LOW is bit 30 of INTR1 and GPIO15_EDGE_HIGH bit 31, both
+    /// cleared by a write of 1.
+    #[test]
+    fn an_edge_is_held_until_it_is_cleared() {
+        let (mut chip, host) = chip();
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+        drive(&mut chip, host, Drive::Low);
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_LOW | LEVEL_LOW);
+        drive(&mut chip, host, Drive::High);
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | EDGE_LOW | LEVEL_HIGH);
+        chip.write(INTR1, Size::Word, EDGE_LOW).unwrap();
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
+        chip.write(INTR1, Size::Word, EDGE_HIGH).unwrap();
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+    }
+
+    /// Processor 0's status is the raw interrupts that are enabled, and those that are forced.
+    ///
+    /// Section 2.19.3: "For proc 0 the registers are enable (PROC0_INTE0), status (PROC0_INTS0),
+    /// and force (PROC0_INTF0)". Table 300: PROC0_INTS1 is the "Interrupt status after masking &
+    /// forcing for proc0". Tables 292 and 296: the enables and forces of GPIO15 are bits 31 to 28
+    /// of PROC0_INTE1 and PROC0_INTF1.
+    #[test]
+    fn the_status_is_the_enabled_and_the_forced_interrupts() {
+        let (mut chip, host) = chip();
+        drive(&mut chip, host, Drive::Low);
+        assert_eq!(read(&mut chip, INTS1), 0);
+        chip.write(INTE1, Size::Word, EDGE_LOW | EDGE_HIGH | LEVEL_HIGH).unwrap();
+        assert_eq!(read(&mut chip, INTE1), EDGE_LOW | EDGE_HIGH | LEVEL_HIGH);
+        assert_eq!(read(&mut chip, INTS1), EDGE_LOW);
+        chip.write(INTF1, Size::Word, LEVEL_HIGH | 1).unwrap();
+        assert_eq!(read(&mut chip, INTF1), LEVEL_HIGH | 1);
+        assert_eq!(read(&mut chip, INTS1), EDGE_LOW | LEVEL_HIGH | 1);
+        let read_only = "a write to a read-only register";
+        assert_eq!(chip.write(INTS1, Size::Word, 0), Err(unmodelled(read_only)));
+    }
+
+    /// The interrupt of the bank is requested while any pin's interrupt is in the status.
+    ///
+    /// Section 2.19.3: "All interrupts are ORed together per-bank per-destination". Table 81:
+    /// IO_IRQ_BANK0 is interrupt 13.
+    #[test]
+    fn the_banks_interrupt_is_requested_while_the_status_has_an_interrupt() {
+        let (mut chip, host) = chip();
+        chip.write(INTE1, Size::Word, EDGE_LOW).unwrap();
+        chip.run(4).unwrap();
+        assert!(!chip.cpu.scs.is_pending(IRQ0 + 13));
+        drive(&mut chip, host, Drive::Low);
+        assert!(chip.cpu.scs.is_pending(IRQ0 + 13));
+        assert_eq!(read(&mut chip, INTS1), EDGE_LOW);
+    }
+
+    /// A level interrupt is over when the pin leaves the level.
+    ///
+    /// Section 2.19.3: "if the pin is a logical 1 and the level high interrupt is active, it will
+    /// become inactive as soon as the pin changes to a logical 0".
+    #[test]
+    fn a_level_interrupt_is_over_when_the_pin_leaves_the_level() {
+        let (mut chip, host) = chip();
+        chip.write(INTE1, Size::Word, LEVEL_HIGH).unwrap();
+        assert_eq!(read(&mut chip, INTS1), LEVEL_HIGH);
+        drive(&mut chip, host, Drive::Low);
+        assert_eq!(read(&mut chip, INTS1), 0);
+    }
+
+    /// The last of the four registers has six pins.
+    ///
+    /// Tables 290, 294, 298 and 302: INTR3, PROC0_INTE3, PROC0_INTF3 and PROC0_INTS3 have GPIO24
+    /// to GPIO29 in bits 23 to 0, and bits 31 to 24 are reserved.
+    #[test]
+    fn the_last_register_of_each_four_has_six_pins() {
+        let (mut chip, _) = chip();
+        chip.write(INTE3, Size::Word, 0xFFFF_FFFF).unwrap();
+        chip.write(INTF3, Size::Word, 0xFFFF_FFFF).unwrap();
+        assert_eq!(read(&mut chip, INTE3), 0x00FF_FFFF);
+        assert_eq!(read(&mut chip, INTF3), 0x00FF_FFFF);
+        assert_eq!(read(&mut chip, INTS3), 0x00FF_FFFF);
+        assert_eq!(read(&mut chip, INTR3), 0x0011_1111, "pulled down");
+    }
+
+    /// The edges count from when IO_BANK0 comes out of reset, and the enables are clear then.
+    ///
+    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is in reset". Table 203:
+    /// IO_BANK0 is bit 5. Tables 288 and 292 give the registers after reset.
+    #[test]
+    fn the_interrupts_come_out_of_reset_with_no_edge_and_none_enabled() {
+        let (mut chip, host) = chip();
+        chip.write(INTE1, Size::Word, GPIO15).unwrap();
+        drive(&mut chip, host, Drive::Low);
+        chip.write(RESET_SET, Size::Word, 1 << 5).unwrap();
+        drive(&mut chip, host, Drive::High);
+        release(&mut chip, "IO_BANK0");
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+        assert_eq!(read(&mut chip, INTE1), 0);
+        drive(&mut chip, host, Drive::Low);
+        assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_LOW | LEVEL_LOW);
+    }
+
+    /// The interrupts of a pad whose input is disabled fault.
+    ///
+    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What the pin's level is to the
+    /// interrupts without it, the datasheet does not say.
+    #[test]
+    fn the_interrupts_of_a_pad_with_its_input_disabled_are_not_modelled() {
+        let (mut chip, _) = chip();
+        chip.write(GPIO15_PAD, Size::Word, 0x16).unwrap();
+        let disabled = "a read of INTR for a pad with its input disabled";
+        assert_eq!(chip.read(INTR1, Size::Word), Err(unmodelled(disabled)));
+        assert_eq!(chip.read(INTR3, Size::Word), Ok(0x0011_1111));
+        chip.write(INTE1, Size::Word, EDGE_LOW).unwrap();
+        let enabled = "an interrupt of a pad with its input disabled";
+        assert_eq!(chip.read(INTS1, Size::Word), Err(unmodelled(enabled)));
+    }
+
+    /// An interrupt enabled on a pin that floats with something connected to it is a finding.
+    ///
+    /// A floating input is noise on hardware, and so are its edges.
+    #[test]
+    fn an_interrupt_of_a_floating_pin_that_something_is_connected_to_is_a_finding() {
+        let (mut chip, host) = chip();
+        chip.write(GPIO15_PAD, Size::Word, 0x52).unwrap();
+        drive(&mut chip, host, Drive::HighZ);
+        let Err(Fault::Finding { kind, net, by, .. }) = chip.write(INTE1, Size::Word, EDGE_LOW)
+        else {
+            panic!("no finding");
+        };
+        assert_eq!(kind, FindingKind::FloatingInput);
+        assert_eq!((net.as_deref(), by), (Some("HOST"), "IO_BANK0's interrupts"));
     }
 }

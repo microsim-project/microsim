@@ -27,8 +27,8 @@ mod xip_ctrl;
 mod xosc;
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Sim, Time};
 
 /// The address space each peripheral's registers have (RP2040 datasheet
 /// section 2.1.2): "Each peripheral register block is allocated 4 kB of
@@ -54,6 +54,8 @@ struct Shared {
     timer_armed: bool,
     /// How often RESETS has put the timer into reset.
     timer_resets: u32,
+    /// When RESETS last took IO_BANK0 out of reset.
+    bank0_released: Time,
     /// The UARTs that were enabled when their registers were last
     /// written, one bit each.
     uarts_enabled: u32,
@@ -97,6 +99,7 @@ impl Shared {
             timer_zero: 0,
             timer_armed: false,
             timer_resets: 0,
+            bank0_released: Time::ZERO,
             uarts_enabled: 0,
             uart_resets: [0; 2],
             sio_held: false,

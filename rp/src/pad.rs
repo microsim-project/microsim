@@ -20,9 +20,9 @@
 //! passes on to the UART.
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
-//! not modelled. The
-//! override of the interrupt is held and does nothing, as the pins'
-//! interrupts have no model. Drive strength, slew rate and the Schmitt
+//! not modelled, and nor is the override of the interrupt of a pin of the
+//! user bank. That of a pin of the QSPI bank is held and does nothing, as
+//! those pins' interrupts have no model. Drive strength, slew rate and the Schmitt
 //! trigger change nothing here, as a net has a level and no voltage.
 // TODO: check on hardware what a pad with its input disabled reads as.
 // The datasheet does not say, so reading one is a fault.
@@ -70,8 +70,9 @@ pub(crate) const IO_RESET: u32 = FUNCSEL_NULL;
 
 /// The bits of a pad's register in IO_BANK0 or IO_QSPI that are not
 /// reserved: IRQOVER, INOVER, OEOVER, OUTOVER and FUNCSEL.
-pub(crate) const IO_BITS: u32 = 3 << 28 | INOVER | 3 << OEOVER | 3 << OUTOVER | FUNCSEL;
+pub(crate) const IO_BITS: u32 = IRQOVER | INOVER | 3 << OEOVER | 3 << OUTOVER | FUNCSEL;
 
+const IRQOVER: u32 = 3 << 28;
 const INOVER: u32 = 3 << 16;
 /// Where OEOVER and OUTOVER start. Each has two bits.
 const OEOVER: u32 = 12;
@@ -181,9 +182,12 @@ impl Pad {
                 ));
             }
         }
-        match io & INOVER {
-            0 => Ok(()),
-            _ => Err(Refused::Unmodelled("an override of a pin's input")),
+        if io & INOVER != 0 {
+            return Err(Refused::Unmodelled("an override of a pin's input"));
+        }
+        match (io & IRQOVER, self.signal) {
+            (0, _) | (_, Signal::Xip(_)) => Ok(()),
+            _ => Err(Refused::Unmodelled("an override of a pin's interrupt")),
         }
     }
 
@@ -242,6 +246,11 @@ impl Pad {
             (FUNCSEL_UART, Signal::UartRx(uart)) => Some(uart),
             _ => None,
         }
+    }
+
+    /// Whether the pad's input is enabled.
+    pub fn input_enabled(&self) -> bool {
+        self.control & IE != 0
     }
 
     /// Have the pin driven as the control says.

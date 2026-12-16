@@ -1,7 +1,10 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From IO_BANK0. The pins' control registers are checked against the RP2040
-# datasheet, build 4c5ccacb2c2f: table 284 has their offsets, and table 286
-# their fields and reset value.
+# From IO_BANK0. The pins' control registers and the interrupt registers of
+# processor 0 are checked against the RP2040 datasheet, build 4c5ccacb2c2f:
+# table 284 has their offsets, table 286 the fields and reset value of the
+# control registers, and tables 287 to 302 those of the interrupt registers.
+# Bits 31 to 24 of INTR3 and of the three registers like it are reserved. The
+# level bits of INTR0 to INTR3 and of the status are the pins'.
 
 interrupts = ["IO_IRQ_BANK0"]
 
@@ -66,22 +69,22 @@ GPIO28_STATUS = { offset = 0xE0, reset = 0x0000_0000 }
 GPIO28_CTRL = { offset = 0xE4, reset = 0x0000_001F, checked = true }
 GPIO29_STATUS = { offset = 0xE8, reset = 0x0000_0000 }
 GPIO29_CTRL = { offset = 0xEC, reset = 0x0000_001F, checked = true }
-INTR0 = { offset = 0xF0, reset = 0x0000_0000 }
-INTR1 = { offset = 0xF4, reset = 0x0000_0000 }
-INTR2 = { offset = 0xF8, reset = 0x0000_0000 }
-INTR3 = { offset = 0xFC, reset = 0x0000_0000 }
-PROC0_INTE0 = { offset = 0x100, reset = 0x0000_0000 }
-PROC0_INTE1 = { offset = 0x104, reset = 0x0000_0000 }
-PROC0_INTE2 = { offset = 0x108, reset = 0x0000_0000 }
-PROC0_INTE3 = { offset = 0x10C, reset = 0x0000_0000 }
-PROC0_INTF0 = { offset = 0x110, reset = 0x0000_0000 }
-PROC0_INTF1 = { offset = 0x114, reset = 0x0000_0000 }
-PROC0_INTF2 = { offset = 0x118, reset = 0x0000_0000 }
-PROC0_INTF3 = { offset = 0x11C, reset = 0x0000_0000 }
-PROC0_INTS0 = { offset = 0x120, reset = 0x0000_0000 }
-PROC0_INTS1 = { offset = 0x124, reset = 0x0000_0000 }
-PROC0_INTS2 = { offset = 0x128, reset = 0x0000_0000 }
-PROC0_INTS3 = { offset = 0x12C, reset = 0x0000_0000 }
+INTR0 = { offset = 0xF0, reset = 0x0000_0000, checked = true }
+INTR1 = { offset = 0xF4, reset = 0x0000_0000, checked = true }
+INTR2 = { offset = 0xF8, reset = 0x0000_0000, checked = true }
+INTR3 = { offset = 0xFC, reset = 0x0000_0000, checked = true }
+PROC0_INTE0 = { offset = 0x100, reset = 0x0000_0000, checked = true }
+PROC0_INTE1 = { offset = 0x104, reset = 0x0000_0000, checked = true }
+PROC0_INTE2 = { offset = 0x108, reset = 0x0000_0000, checked = true }
+PROC0_INTE3 = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+PROC0_INTF0 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+PROC0_INTF1 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+PROC0_INTF2 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+PROC0_INTF3 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+PROC0_INTS0 = { offset = 0x120, reset = 0x0000_0000, checked = true }
+PROC0_INTS1 = { offset = 0x124, reset = 0x0000_0000, checked = true }
+PROC0_INTS2 = { offset = 0x128, reset = 0x0000_0000, checked = true }
+PROC0_INTS3 = { offset = 0x12C, reset = 0x0000_0000, checked = true }
 PROC1_INTE0 = { offset = 0x130, reset = 0x0000_0000 }
 PROC1_INTE1 = { offset = 0x134, reset = 0x0000_0000 }
 PROC1_INTE2 = { offset = 0x138, reset = 0x0000_0000 }
