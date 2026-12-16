@@ -88,3 +88,17 @@ fn the_reserved_bits_read_as_zero() {
     assert_eq!(write_mcusr(&mut mcu, 0xF1), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }
+
+/// MCUCR's bit 7 is read-only on the ATmega328P, which has no JTAG
+/// interface, and reads as zero.
+///
+/// DS40002061B section 10.11.2: bit 7 is "R", with an initial value of 0.
+#[test]
+fn mcucr_bit_7_reads_as_zero_on_the_atmega328p() {
+    let mut mcu = chip();
+    let mcucr = u32::from(MCUCR);
+    for _ in 0..2 {
+        assert_eq!(mcu.write(mcucr, Size::Byte, u32::from(MCUCR_JTD)), Ok(()));
+    }
+    assert_eq!(mcu.read(mcucr, Size::Byte), Ok(0));
+}

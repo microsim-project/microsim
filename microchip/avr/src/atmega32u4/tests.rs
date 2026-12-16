@@ -12,8 +12,9 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::{Fault, Finding, FindingKind};
 
-/// An ATmega32U4 on a 16 MHz crystal, undivided, with JTAG off, which is
-/// not modelled, and the hardware boot entry off. Many boards ship it so.
+/// An ATmega32U4 on a 16 MHz crystal, undivided, with the JTAG interface
+/// and the hardware boot entry off, so that port F is the firmware's. Many
+/// boards ship it so.
 fn board() -> Config {
     Config::new(device())
         .crystal(16_000_000)
@@ -95,20 +96,11 @@ fn reset_is_a_pin_of_its_own() {
     assert_eq!(device().reset_pin, Some(ResetPin::Dedicated));
 }
 
-/// Table 28-4: the JTAG interface is enabled as the chip is shipped, which
-/// is not modelled.
-#[test]
-fn a_shipped_atmega32u4_is_refused_for_its_jtag_interface() {
-    let shipped = Config::new(device()).crystal(16_000_000);
-    let why = "JTAGEN is programmed, and the JTAG interface is not modelled";
-    assert_eq!(clock(shipped), Err(why.into()));
-}
-
 /// Table 28-5 and section 6.2.1: the chip is shipped with the low power
 /// crystal oscillator for 8 to 16 MHz and CKDIV8 programmed.
 #[test]
 fn a_shipped_atmega32u4_runs_from_its_crystal_divided_by_8() {
-    let config = Config::new(device()).crystal(16_000_000).unprogram("JTAGEN");
+    let config = Config::new(device()).crystal(16_000_000);
     let clock = config.system_clock().unwrap();
     assert_eq!(clock, SystemClock { source_hz: 16_000_000, clkps: 0b0011 });
 }
@@ -118,7 +110,7 @@ fn a_shipped_atmega32u4_runs_from_its_crystal_divided_by_8() {
 /// clock". Table 28-3: their hardware boot entry is off.
 #[test]
 fn a_shipped_rc_part_runs_from_the_internal_rc_oscillator_at_1_mhz() {
-    let config = Config::new(other("ATmega32U4RC-AU")).unprogram("JTAGEN");
+    let config = Config::new(other("ATmega32U4RC-AU"));
     assert_eq!(clock(config), Ok(1_000_000));
 }
 
@@ -356,25 +348,6 @@ fn registers_without_a_model_fault() {
     assert_eq!(mcu.read(0x67, Size::Byte), Err(Fault::Unmodelled { what: "RCCTRL" }));
 }
 
-/// Section 26.5.1: JTD in MCUCR disables the JTAG interface, which is not
-/// modelled.
-#[test]
-fn setting_jtd_faults() {
-    let program = avr_asm!(
-        mcu = "atmega32u4",
-        "
-            ldi r16, 1 << JTD
-            out MCUCR, r16
-            out MCUCR, r16
-        done:
-            rjmp done
-        "
-    );
-    let mut mcu = load_elf_for(board(), program);
-    let fault = Fault::Unmodelled { what: "the JTAG interface disable (JTD)" };
-    assert_eq!(mcu.run(100), Err(fault));
-}
-
 /// The core enters the handlers of vectors past 31. Table 9-1 has the 43rd
 /// and last, Timer/Counter4's fault protection interrupt, at 0x0054.
 ///
@@ -425,13 +398,12 @@ const BOOTS: &[u8] = avr_asm!(
     "
 );
 
-/// The chip as shipped but for JTAG, which is not modelled, with HWBE
-/// programmed (table 28-3) and BOOTRST not (table 28-4), so that it starts
-/// the application unless HWB says otherwise. SUT = 10 has it start 14 CK
-/// after a reset (table 6-4), so that a reset is over within a
-/// microsecond.
+/// The chip as shipped, with HWBE programmed (table 28-3) and BOOTRST not
+/// (table 28-4), so that it starts the application unless HWB says
+/// otherwise. SUT = 10 has it start 14 CK after a reset (table 6-4), so
+/// that a reset is over within a microsecond.
 fn hwbe() -> Config {
-    let config = Config::new(device()).crystal(16_000_000).unprogram("JTAGEN");
+    let config = Config::new(device()).crystal(16_000_000);
     config.fuse("SUT", 0b10).start_up(StartUp::Skip)
 }
 
@@ -546,4 +518,238 @@ fn a_low_hwb_as_a_power_on_reset_ends_is_not_modelled() {
     let what = "a low HWB as a power-on reset ends";
     let fault = Fault::UnmodelledIn { peripheral: "RESET".into(), what };
     assert_eq!(mcu.run_to(us(10)), Err(fault));
+}
+
+/// [`board`] with the JTAG interface enabled, as the chip is shipped
+/// (table 28-4).
+fn with_jtag() -> Config {
+    board().program("JTAGEN")
+}
+
+/// The levels of PF4 to PF7: TCK, TMS, TDO and TDI.
+fn jtag_pins(mcu: &Standalone) -> [Level; 4] {
+    ["PF4", "PF5", "PF6", "PF7"].map(|name| mcu.nets().level(mcu.pin(name).unwrap()))
+}
+
+/// Drivers on `pins`, driving them high.
+fn drive_high(mcu: &mut Standalone, pins: &[&str]) -> Vec<DriverId> {
+    let mut drivers = Vec::new();
+    for name in pins {
+        let net = mcu.pin(name).unwrap();
+        let driver = mcu.nets_mut().add_driver(net);
+        mcu.drive(driver, Drive::High);
+        drivers.push(driver);
+    }
+    drivers
+}
+
+/// Makes PF4 to PF7 outputs, low.
+const PORT_F_LOW: &[u8] = avr_asm!(
+    mcu = "atmega32u4",
+    "
+        ldi r16, 0xF0
+        out DDRF, r16
+        ldi r16, 0
+        out PORTF, r16
+    done:
+        rjmp done
+    "
+);
+
+/// Sets JTD with two writes four cycles apart, reads MCUCR into r21, and
+/// makes PF4 to PF7 outputs, low.
+const JTD_SET: &[u8] = avr_asm!(
+    mcu = "atmega32u4",
+    "
+        ldi r16, 1 << JTD
+        out MCUCR, r16
+        nop
+        nop
+        nop
+        out MCUCR, r16
+        in r21, MCUCR
+        ldi r16, 0xF0
+        out DDRF, r16
+        ldi r16, 0
+        out PORTF, r16
+    done:
+        rjmp done
+    "
+);
+
+/// Section 10.3.5: "If the JTAG interface is enabled, the pull-up resistors
+/// on pins PF7(TDI), PF5(TMS), and PF4(TCK) will be activated". Table 10-14
+/// has the port's outputs off on all four, and section 10.3.5 TDO
+/// "tri-stated unless TAP states that shift out data are entered".
+#[test]
+fn the_jtag_interface_pulls_tck_tms_and_tdi_up_and_leaves_tdo_floating() {
+    let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
+    assert_eq!([tck, tms, tdi], [Level::High; 3]);
+    assert_eq!(tdo, Level::Floating);
+}
+
+/// Table 10-14: DIEOV is 0 for PF4 to PF7 while the JTAG interface is
+/// enabled, so their bits of PINF read 0. PF0 and PF1 are the port's.
+#[test]
+fn pinf_reads_0_in_the_bits_of_the_jtag_pins() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            in r20, PINF
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(with_jtag(), program);
+    drive_high(&mut mcu, &["PF0", "PF1", "PF4", "PF5", "PF6", "PF7"]);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 0b0000_0011);
+}
+
+/// Section 26.5.1: JTD set disables the JTAG interface. "The application
+/// software must write this bit to the desired value twice within four
+/// cycles to change its value." The pins are then the port's.
+#[test]
+fn jtd_written_twice_within_four_cycles_gives_the_port_its_pins() {
+    let mut mcu = load_elf_for(with_jtag(), JTD_SET);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[21], 0x80);
+    assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
+}
+
+/// Section 26.5.1: a second write more than four cycles after the first
+/// does not change JTD.
+#[test]
+fn jtd_written_twice_five_cycles_apart_does_not_change() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            ldi r16, 1 << JTD
+            out MCUCR, r16
+            nop
+            nop
+            nop
+            nop
+            out MCUCR, r16
+            in r21, MCUCR
+            ldi r16, 0xF0
+            out DDRF, r16
+            ldi r16, 0
+            out PORTF, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(with_jtag(), program);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[21], 0);
+    let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
+    assert_eq!([tck, tms, tdo, tdi], [Level::High, Level::High, Level::Floating, Level::High]);
+}
+
+/// Section 26.5.1: clearing JTD takes two writes too, after which the JTAG
+/// interface has its pins again.
+#[test]
+fn clearing_jtd_takes_two_writes_and_enables_the_jtag_interface_again() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            ldi r16, 1 << JTD
+            out MCUCR, r16
+            out MCUCR, r16
+            ldi r16, 0
+            out MCUCR, r16
+            in r21, MCUCR
+            out MCUCR, r16
+            in r22, MCUCR
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(with_jtag(), program);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[21], mcu.cpu.r[22]), (0x80, 0));
+    let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
+    assert_eq!([tck, tms, tdo, tdi], [Level::High, Level::High, Level::Floating, Level::High]);
+}
+
+/// Section 26.5.1: JTD's initial value is 0, so a reset enables the JTAG
+/// interface again. Section 10.3.5: its pull-ups are on "even if a Reset
+/// occurs".
+#[test]
+fn a_reset_clears_jtd_and_the_jtag_pull_ups_are_on_during_it() {
+    let mut mcu = load_elf_for(with_jtag(), JTD_SET);
+    let reset = mcu.pin("RESET").unwrap();
+    let reset = mcu.nets_mut().add_driver(reset);
+    assert_eq!(mcu.run_to(us(5)), Ok(Stop::Deadline));
+    assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
+    mcu.schedule_drive(reset, Drive::Low, us(10));
+    assert_eq!(mcu.run_to(us(15)), Ok(Stop::Deadline));
+    let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
+    assert_eq!([tck, tms, tdo, tdi], [Level::High, Level::High, Level::Floating, Level::High]);
+}
+
+/// Section 25.3: the TAP controller starts in Test-Logic-Reset, and
+/// figure 25-2 has it stay there while TMS is high at the rising edges of
+/// TCK. TMS has its pull-up.
+#[test]
+fn tck_with_tms_high_keeps_the_tap_controller_in_test_logic_reset() {
+    let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
+    let tck = mcu.pin("PF4").unwrap();
+    let tck = mcu.nets_mut().add_driver(tck);
+    for edge in 0..10 {
+        let drive = if edge % 2 == 0 { Drive::Low } else { Drive::High };
+        mcu.schedule_drive(tck, drive, us(1 + edge));
+    }
+    assert_eq!(mcu.run_to(us(15)), Ok(Stop::Deadline));
+}
+
+/// Figure 25-2: TMS low at a rising edge of TCK leaves Test-Logic-Reset,
+/// for states that are not modelled.
+#[test]
+fn tck_rising_with_tms_low_faults() {
+    let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
+    let [tck, tms] = ["PF4", "PF5"].map(|name| mcu.pin(name).unwrap());
+    let (tck, tms) = (mcu.nets_mut().add_driver(tck), mcu.nets_mut().add_driver(tms));
+    mcu.drive(tck, Drive::Low);
+    mcu.drive(tms, Drive::Low);
+    mcu.schedule_drive(tck, Drive::High, us(2));
+    let what = "the JTAG TAP controller leaving Test-Logic-Reset";
+    let fault = Fault::UnmodelledIn { peripheral: "JTAG".into(), what };
+    assert_eq!(mcu.run_to(us(5)), Err(fault));
+}
+
+/// Section 26.5.1: with JTD set the JTAG interface is disabled, and TCK and
+/// TMS are port pins like any other.
+#[test]
+fn with_jtd_set_tck_and_tms_are_port_pins() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            ldi r16, 1 << JTD
+            out MCUCR, r16
+            out MCUCR, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(with_jtag(), program);
+    let [tck, tms] = ["PF4", "PF5"].map(|name| mcu.pin(name).unwrap());
+    let (tck, tms) = (mcu.nets_mut().add_driver(tck), mcu.nets_mut().add_driver(tms));
+    mcu.drive(tck, Drive::Low);
+    mcu.drive(tms, Drive::Low);
+    mcu.schedule_drive(tck, Drive::High, us(2));
+    assert_eq!(mcu.run_to(us(5)), Ok(Stop::Deadline));
+}
+
+/// Section 26.5.1: JTD is there with JTAGEN unprogrammed too, and changes
+/// as it does with the interface enabled. The pins stay the port's.
+#[test]
+fn with_jtagen_unprogrammed_jtd_still_takes_two_writes() {
+    let mut mcu = load_elf_for(board(), JTD_SET);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[21], 0x80);
+    assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
 }

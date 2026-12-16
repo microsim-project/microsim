@@ -2,8 +2,9 @@
 //! from their descriptions. The ATmega328P and the ATmega168P come with the
 //! crate, described in `chips/atmega48` from their datasheets, and the
 //! ATmega32U4, described in `chips/atmega16u4`. The ATmega32U4 has its
-//! ports, external interrupts, EEPROM, Timer/Counter0 and USART modelled,
-//! and its other peripherals fault when the firmware touches them.
+//! ports, external interrupts, EEPROM, Timer/Counter0, USART and JTAG pins
+//! modelled, and its other peripherals fault when the firmware touches
+//! them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -27,6 +28,7 @@ pub mod exint;
 pub mod fuses;
 pub mod gpio;
 pub mod gpior;
+pub mod jtag;
 pub mod layout;
 pub mod mega;
 pub mod reset;

@@ -4,8 +4,8 @@
 //! with its PORT bit set pulls it up, and a plain input leaves it alone.
 //!
 //! A peripheral can take a pin over, as the USART does with its TXD and RXD
-//! pins, through a net of the chip's own that the port follows. See
-//! [`Takeover`].
+//! pins and the JTAG interface with its four, through a net of the chip's
+//! own that the port follows. See [`Takeover`].
 //!
 //! The registers are [`Regs`]. An `async` function drives the pins from
 //! them: it runs after a write, and when a takeover's net changes.
@@ -34,6 +34,20 @@ pub enum Takeover {
     /// While this net is high, the pin is an input whatever DDRx says: only
     /// the pull-up remains.
     Input(NetId),
+    /// While this net is high, the pin is the JTAG interface's: the port
+    /// neither drives it nor reads it, and its bit of PINx reads 0. The pin
+    /// has a pull-up if `pull_up`, whatever PORTx says. Atmel-7766J table
+    /// 10-14.
+    Jtag { enabled: NetId, pull_up: bool },
+}
+
+impl Takeover {
+    /// The net the takeover follows.
+    fn net(self) -> NetId {
+        let (Takeover::Output(net) | Takeover::Input(net) | Takeover::Jtag { enabled: net, .. }) =
+            self;
+        net
+    }
 }
 
 /// A port's registers.
@@ -46,6 +60,9 @@ pub struct Regs {
     ddr: u8,
     port: u8,
     nets: [NetId; 8],
+    /// For each pin the JTAG interface can take, the net that is high while
+    /// it does.
+    jtag: [Option<NetId>; 8],
 }
 
 /// A port's side of its pins.
@@ -65,7 +82,11 @@ pub type Port = Async<Regs>;
 
 /// A port with its registers at `base`, driving `pins`.
 pub fn port(pins: Pins, base: u16) -> Port {
-    let regs = Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets };
+    let jtag = pins.takeovers.map(|takeover| match takeover {
+        Some(Takeover::Jtag { enabled, .. }) => Some(enabled),
+        _ => None,
+    });
+    let regs = Regs { base, mask: pins.mask, ddr: 0, port: 0, nets: pins.nets, jtag };
     Async::new(regs, move |cx| behaviour(cx, pins.clone()))
 }
 
@@ -86,10 +107,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
         let (ddr, port) = cx.regs(|regs| (regs.ddr, regs.port));
         pins.drive(ddr, port, &cx);
-        let taken = pins.takeovers.into_iter().flatten().map(|takeover| {
-            let (Takeover::Output(net) | Takeover::Input(net)) = takeover;
-            cx.changed(net)
-        });
+        let taken = pins.takeovers.into_iter().flatten().map(|takeover| cx.changed(takeover.net()));
         first(iter::once(cx.written()).chain(taken)).await;
     }
 }
@@ -125,13 +143,18 @@ impl Pins {
         cx.nets(|nets, _| {
             for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
                 let mut output = ddr & (1 << bit) != 0;
+                let mut high = port & (1 << bit) != 0;
                 let mut taken = None;
                 match self.takeovers[bit] {
                     Some(Takeover::Output(net)) => taken = Some(nets.level(net)),
                     Some(Takeover::Input(net)) => output &= nets.level(net) != Level::High,
-                    None => {}
+                    Some(Takeover::Jtag { enabled, pull_up })
+                        if nets.level(enabled) == Level::High =>
+                    {
+                        (output, high) = (false, pull_up);
+                    }
+                    Some(Takeover::Jtag { .. }) | None => {}
                 }
-                let high = port & (1 << bit) != 0;
                 let drive = match (taken, output, high) {
                     (Some(Level::High), ..) => Drive::High,
                     (Some(Level::Low), ..) => Drive::Low,
@@ -164,6 +187,11 @@ impl Regs {
                 let sample = sample_time(cx.clock, cx.cycle);
                 let mut value = 0;
                 for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
+                    let jtag = self.jtag[bit];
+                    if jtag.is_some_and(|enabled| cx.nets.level_at(enabled, sample) == Level::High)
+                    {
+                        continue;
+                    }
                     let net = self.nets[bit];
                     match cx.nets.level_at(net, sample) {
                         Level::High => value |= 1 << bit,

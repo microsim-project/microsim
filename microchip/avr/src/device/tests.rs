@@ -544,3 +544,32 @@ fn hwbe_goes_with_a_pin_that_carries_hwb() {
 fn the_atmega32u4s_hwb_is_pe2() {
     assert_eq!(crate::atmega32u4::device().hwb, Some(Pin { port: 'E', bit: 2 }));
 }
+
+/// Atmel-7766J section 26.5.1: the JTAGEN fuse enables the JTAG interface.
+/// One goes with the other.
+#[test]
+fn jtagen_goes_with_a_jtag_interface() {
+    let why = atmega32u4_unsupported("JTAGEN = 6, ", "");
+    assert_eq!(why, "there is a JTAG interface, but no fuse JTAGEN");
+    use crate::atmega16u4::{self, ATMEGA32U4};
+    let jtag = "[peripheral.JTAG]\nkind = \"jtag\"\nat = { OCDR = 0x51 }\nchecked = true\n";
+    assert_eq!(ATMEGA32U4.matches(jtag).count(), 1);
+    let mut without = ATMEGA32U4.replace(jtag, "");
+    for signal in ["TCK", "TMS", "TDO", "TDI"] {
+        without = without.replace(&format!("\"JTAG.{signal}\", "), "");
+    }
+    let chip = atmega16u4::chip(&without).unwrap();
+    let why = match Device::new(&chip, crate::atmega32u4::PART) {
+        Err(Error::Unsupported(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(why, "there is a fuse JTAGEN, but no JTAG interface");
+}
+
+/// Atmel-7766J table 10-13: the JTAG interface's pins are PF4 to PF7.
+#[test]
+fn the_atmega32u4s_jtag_interface_is_on_pf4_to_pf7() {
+    let pin = |bit| Pin { port: 'F', bit };
+    let expected = JtagPins { tck: pin(4), tms: pin(5), tdo: pin(6), tdi: pin(7) };
+    assert_eq!(crate::atmega32u4::device().jtag, Some(expected));
+}

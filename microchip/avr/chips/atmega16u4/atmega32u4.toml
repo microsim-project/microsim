@@ -234,6 +234,7 @@ checked = true
 [peripheral.JTAG]
 kind = "jtag"
 at = { OCDR = 0x51 }
+checked = true
 
 [peripheral.PLL]
 kind = "pll"

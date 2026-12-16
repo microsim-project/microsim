@@ -4,10 +4,11 @@
 //! Modelled peripherals: the I/O ports, the external and pin change
 //! interrupts, the EEPROM, Timer/Counter0, USART0, the general purpose I/O
 //! registers, the system registers for sleep, MCU control and the clock
-//! prescaler, and the reset logic: the start-up time after power-on and the
-//! RESET pin. An access to any other I/O register is a fault that names the
-//! register: a register without a model that acted as plain memory could
-//! make broken firmware look like it works.
+//! prescaler, the JTAG interface's pins with its TAP controller held in
+//! Test-Logic-Reset, and the reset logic: the start-up time after power-on
+//! and the RESET pin. An access to any other I/O register is a fault that
+//! names the register: a register without a model that acted as plain
+//! memory could make broken firmware look like it works.
 //!
 //! The chip is a device in a [`Sim`], run by [`microsim_core::chip`] like
 //! every other chip. Peripherals read the nets and change their own
@@ -24,9 +25,9 @@ use super::exint;
 use super::fuses::{self, Place};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
-use super::system::System;
+use super::system::{Jtd, System};
 use super::{Bus, Cycles, Fault};
-use super::{reset, timer0, usart};
+use super::{jtag, reset, timer0, usart};
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
 use microsim_core::chip::{
@@ -792,6 +793,24 @@ impl Core for Cpu {
             usarts.insert(name, (txd_driver, rxen, rxd_net));
         }
 
+        // Atmel-7766J section 26.5.1: the JTAG interface is enabled while
+        // JTAGEN is programmed and JTD is clear, as it is after a reset. It
+        // takes its pins over through a net of the chip's own, which the
+        // system model drives.
+        let jtag = device.jtag.filter(|_| fuses::programmed(device, &fuses, "JTAGEN")).map(|on| {
+            let enabled = nets.add("JTAG_ENABLED");
+            let driver = nets.add_driver(enabled);
+            // Table 10-14: TDI, TMS and TCK have their pull-ups, and TDO is
+            // tri-stated.
+            let pull_ups = [(on.tck, true), (on.tms, true), (on.tdi, true), (on.tdo, false)];
+            for (pin, pull_up) in pull_ups {
+                let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+                port.take_over(pin.bit, Takeover::Jtag { enabled, pull_up });
+            }
+            let net = |pin: Pin| pins[&pin.port].net(pin.bit);
+            (enabled, driver, net(on.tck), net(on.tms))
+        });
+
         let pin_nets: BTreeMap<char, [NetId; 8]> = pins
             .iter()
             .map(|(&letter, port)| (letter, std::array::from_fn(|bit| port.net(bit as u8))))
@@ -814,7 +833,13 @@ impl Core for Cpu {
                     peripherals.push(name, usart)
                 }
                 Model::System { layout } => {
-                    peripherals.push(name, System::placed(clock, layout.clone()))
+                    let system = System::placed(clock, layout.clone());
+                    let enabled = jtag.map(|(_, driver, ..)| driver);
+                    let system = match device.jtag {
+                        Some(_) => system.with_jtd(Jtd { enabled }),
+                        None => system,
+                    };
+                    peripherals.push(name, system)
                 }
                 Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
                 Model::Eeprom { layout, vector, size, eear_bits } => {
@@ -844,6 +869,9 @@ impl Core for Cpu {
             peripherals.push("RESET", reset::logic(reset_net, delay, power_on, hwb));
         }
         let pull_up = reset_net.map(|net| nets.add_driver(net));
+        if let Some((enabled, _, tck, tms)) = jtag {
+            peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
+        }
 
         let chip = Chip::new(Io::new(peripherals, map), clock.hz());
         let config = cpu::Config {
@@ -856,6 +884,9 @@ impl Core for Cpu {
         // Figure 11-1: the RESET pin's pull-up, which no reset changes.
         if let Some(driver) = pull_up {
             sim.drive(driver, Drive::PullUp);
+        }
+        if let Some((_, driver, ..)) = jtag {
+            sim.drive(driver, Drive::High);
         }
         Ok(Machine::new(&device.name[..], Cpu::new(config), memory, chip, names))
     }

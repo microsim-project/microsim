@@ -1,6 +1,10 @@
 //! The ATmega328P's system registers: sleep mode (SMCR), the MCU's status
 //! (MCUSR) and control (MCUCR), and the clock prescaler (CLKPR).
 //!
+//! On a chip with a JTAG interface, MCUCR has JTD, which disables it. The
+//! model drives a net of the chip's own high while the interface is enabled
+//! (`jtag.rs`).
+//!
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
 
@@ -8,6 +12,7 @@ use super::Fault;
 use crate::fuses::SystemClock;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -26,14 +31,21 @@ pub const MCUSR_EXTRF: u8 = 1 << 1;
 /// The flags: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
-/// MCU control register. Three of its bits change behaviour that is
+/// MCU control register. Two of its bits change behaviour that is
 /// modelled as fixed, so setting them is a fault.
 pub const MCUCR: u16 = 0x55;
 const MCUCR_IVSEL: u8 = 1 << 1;
 const MCUCR_PUD: u8 = 1 << 4;
 /// JTD, which disables the JTAG interface, Atmel-7766J section 26.5.1.
-/// Reserved on the ATmega328P.
-const MCUCR_JTD: u8 = 1 << 7;
+/// On the ATmega328P bit 7 is reserved and reads 0 (DS40002061B section
+/// 10.11.2).
+///
+/// Section 26.5.1: "The application software must write this bit to the
+/// desired value twice within four cycles to change its value." A write
+/// that does not change it starts the four cycles anew.
+pub const MCUCR_JTD: u8 = 1 << 7;
+/// Cycles after a write to JTD within which the second has to come.
+const JTD_CYCLES: u64 = 4;
 
 /// Clock prescaler register.
 ///
@@ -63,6 +75,20 @@ pub struct System {
     /// While CLKPCE is set: the first cycle in which it is clear again.
     clkpce_until: Option<u64>,
     layout: Layout,
+    /// What JTD does, on a chip that has it.
+    jtd: Option<Jtd>,
+    /// The value last written to JTD, and the last cycle in which writing
+    /// it again changes JTD to it.
+    jtd_written: Option<(bool, u64)>,
+}
+
+/// What JTD does on a chip with a JTAG interface.
+#[derive(Clone, Copy, Debug)]
+pub struct Jtd {
+    /// The driver on the net that is high while the interface is enabled,
+    /// if the JTAGEN fuse is programmed. Without it, JTD is a bit that does
+    /// nothing.
+    pub enabled: Option<DriverId>,
 }
 
 impl System {
@@ -77,7 +103,24 @@ impl System {
     pub(crate) fn placed(clock: SystemClock, layout: Layout) -> Self {
         let SystemClock { source_hz, clkps } = clock;
         let mcusr = MCUSR_PORF;
-        System { clock, smcr: 0, mcusr, mcucr: 0, source_hz, clkps, clkpce_until: None, layout }
+        System {
+            clock,
+            smcr: 0,
+            mcusr,
+            mcucr: 0,
+            source_hz,
+            clkps,
+            clkpce_until: None,
+            layout,
+            jtd: None,
+            jtd_written: None,
+        }
+    }
+
+    /// The model of a chip with a JTAG interface, which has JTD.
+    pub(crate) fn with_jtd(mut self, jtd: Jtd) -> Self {
+        self.jtd = Some(jtd);
+        self
     }
 
     /// The registers the model implements. MCUSR's flags say which resets
@@ -99,6 +142,24 @@ impl System {
             return Err(Fault::Unmodelled { what: "sleep modes other than idle" });
         }
         Ok(true)
+    }
+
+    /// Write MCUCR's JTD bit: `jtd` is the value written, as part of a
+    /// write to MCUCR.
+    fn write_jtd(&mut self, jtd: bool, cx: &mut BusCx) {
+        let Some(Jtd { enabled }) = self.jtd else { return };
+        let cycle = cx.cycle;
+        let set = self.mcucr & MCUCR_JTD != 0;
+        let again = self.jtd_written.is_some_and(|(value, until)| value == jtd && cycle <= until);
+        if jtd != set && again {
+            self.mcucr ^= MCUCR_JTD;
+            self.jtd_written = None;
+            if let Some(driver) = enabled {
+                cx.drive(driver, if jtd { Drive::Low } else { Drive::High });
+            }
+        } else {
+            self.jtd_written = Some((jtd, cycle + JTD_CYCLES));
+        }
     }
 
     fn write_clkpr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
@@ -160,13 +221,13 @@ impl MemoryMapped for System {
             MCUCR if value & MCUCR_PUD != 0 => {
                 return Err(Fault::Unmodelled { what: "the global pull-up disable (PUD)" });
             }
-            MCUCR if value & MCUCR_JTD != 0 => {
-                return Err(Fault::Unmodelled { what: "the JTAG interface disable (JTD)" });
-            }
             MCUCR if value & MCUCR_IVSEL != 0 => {
                 return Err(Fault::Unmodelled { what: "moving the interrupt vectors (IVSEL)" });
             }
-            MCUCR => self.mcucr = value,
+            MCUCR => {
+                self.mcucr = value & !MCUCR_JTD | self.mcucr & MCUCR_JTD;
+                self.write_jtd(value & MCUCR_JTD != 0, cx);
+            }
             CLKPR => self.write_clkpr(value, cx)?,
             _ => unreachable!("not a system register: {addr:#x}"),
         }
@@ -185,7 +246,10 @@ impl Peripheral for System {
     ///
     /// MCUSR keeps its flags, section 11.9.1, and sets the one of the
     /// reset's cause. A power-on reset clears the others.
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    ///
+    /// JTD is cleared, Atmel-7766J section 26.5.1, which enables the JTAG
+    /// interface again if JTAGEN is programmed.
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
         let mcusr = match cause {
             Reset::PowerOn => MCUSR_PORF,
             Reset::External => self.mcusr | MCUSR_EXTRF,
@@ -203,7 +267,14 @@ impl Peripheral for System {
                 });
             }
         };
+        let jtd = self.jtd;
+        if let Some(Jtd { enabled: Some(driver) }) = jtd
+            && self.mcucr & MCUCR_JTD != 0
+        {
+            cx.drive(driver, Drive::High);
+        }
         *self = System::placed(self.clock, self.layout.clone());
+        self.jtd = jtd;
         self.mcusr = mcusr;
         Ok(())
     }

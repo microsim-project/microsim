@@ -70,6 +70,8 @@ pub struct Device {
     /// The port pin that carries HWB, which selects the boot loader as a
     /// reset ends while the HWBE fuse is programmed, if a pin does.
     pub(crate) hwb: Option<Pin>,
+    /// The pins of the JTAG interface, if the chip has one.
+    pub(crate) jtag: Option<JtagPins>,
     /// The clock sources its CKSEL fuses select from.
     pub(crate) clocks: fuses::Clocks,
 }
@@ -81,6 +83,16 @@ pub(crate) enum ResetPin {
     Port(Pin),
     /// A pin of its own, named `RESET`.
     Dedicated,
+}
+
+/// The pins of a JTAG interface, which it takes from their port while it
+/// is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct JtagPins {
+    pub tck: Pin,
+    pub tms: Pin,
+    pub tdi: Pin,
+    pub tdo: Pin,
 }
 
 /// A pin, by its port and bit.
@@ -204,8 +216,9 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 6] = [
+const MODELS: [(&str, Plan); 7] = [
     ("port", plan_port),
+    ("jtag", plan_jtag),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
     ("tc8", plan_timer0),
@@ -240,6 +253,22 @@ fn plan_port(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result
         pins |= 1 << port.bit;
     }
     planner.ports.push(PlannedPort { name: name.clone(), letter, pinx, pins });
+    Ok(())
+}
+
+/// The JTAG interface, of which only the TAP controller's Test-Logic-Reset
+/// state is modelled (`jtag.rs`). It claims no registers: OCDR, which the
+/// on-chip debug system has, stays a fault.
+fn plan_jtag(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    if !peripheral.checked {
+        return unsupported(format!("peripheral {} is not checked", peripheral.name));
+    }
+    if planner.jtag.is_some() {
+        return unsupported("there are two JTAG interfaces");
+    }
+    let [tck, tms, tdi, tdo] =
+        ["TCK", "TMS", "TDI", "TDO"].map(|signal| planner.signal(peripheral, signal));
+    planner.jtag = Some(JtagPins { tck: tck?, tms: tms?, tdi: tdi?, tdo: tdo? });
     Ok(())
 }
 
@@ -462,6 +491,7 @@ struct Planner<'a> {
     clocks: fuses::Clocks,
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
+    jtag: Option<JtagPins>,
 }
 
 impl<'a> Planner<'a> {
@@ -512,6 +542,7 @@ impl<'a> Planner<'a> {
             clocks: fuses::ATMEGA328P_CLOCKS,
             ports: Vec::new(),
             models: Vec::new(),
+            jtag: None,
         };
         let (start, size) = planner.memory("flash", "prog")?;
         if start != 0 || !(size / 2).is_power_of_two() {
@@ -790,6 +821,14 @@ impl<'a> Planner<'a> {
             None if hwbe => return unsupported("there is a fuse HWBE, but no pin carries HWB"),
             _ => {}
         }
+        let jtagen = self.fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == "JTAGEN");
+        match self.jtag {
+            Some(_) if !jtagen => {
+                return unsupported("there is a JTAG interface, but no fuse JTAGEN");
+            }
+            None if jtagen => return unsupported("there is a fuse JTAGEN, but no JTAG interface"),
+            _ => {}
+        }
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
@@ -805,6 +844,7 @@ impl<'a> Planner<'a> {
             models: self.models,
             reset_pin,
             hwb,
+            jtag: self.jtag,
             clocks: self.clocks,
         })
     }

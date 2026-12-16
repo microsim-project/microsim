@@ -1,7 +1,8 @@
-# The JTAG interface's on-chip debug register. Atmel-7766J chapter 25.
-# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+# The JTAG interface. Atmel-7766J chapters 25 and 26.
 
-signals = { TCK = "inout", TMS = "inout", TDO = "inout", TDI = "inout" }
+# Section 10.3.5: TCK, TMS and TDI are inputs, and TDO is an output, which
+# is tri-stated unless the TAP controller shifts data out.
+signals = { TCK = "in", TMS = "in", TDI = "in", TDO = "out" }
 
 [register]
-OCDR = { reset = "0xXX" }
+OCDR = { reset = 0x00, checked = true } # 25.7.1

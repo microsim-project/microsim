@@ -77,7 +77,7 @@ pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
     ("CKOUT", 1, Effect::Unmodelled("the clock output on CLKO")),
     ("WDTON", 1, Effect::Unmodelled("the watchdog always on")),
     ("DWEN", 1, Effect::Unmodelled("debugWIRE")),
-    ("JTAGEN", 1, Effect::Unmodelled("the JTAG interface")),
+    ("JTAGEN", 1, Effect::Optional),
     ("OCDEN", 1, Effect::Unmodelled("on-chip debugging")),
     ("HWBE", 1, Effect::Optional),
     ("SPIEN", 1, Effect::Inert),
