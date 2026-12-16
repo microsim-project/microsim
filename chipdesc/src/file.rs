@@ -44,13 +44,21 @@ pub enum Direction {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Register {
-    pub offset: Option<u32>,
+    pub offset: Option<Offset>,
     pub size: Option<u32>,
     pub reset: Reset,
     pub widths: Option<Vec<u32>>,
     pub variants: Option<Vec<String>>,
     #[serde(default)]
     pub checked: bool,
+}
+
+/// A register's offset: one for every variant, or one for each.
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Offset {
+    All(u32),
+    ByVariant(BTreeMap<String, u32>),
 }
 
 #[derive(Clone, Deserialize)]

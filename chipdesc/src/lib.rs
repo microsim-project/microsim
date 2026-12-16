@@ -442,6 +442,35 @@ impl Family {
                     return invalid(name, format!("{register} is in {variant}, not a variant"));
                 }
             }
+            if let Some(file::Offset::ByVariant(offsets)) = &entry.offset {
+                if file.variants.is_empty() {
+                    return invalid(
+                        name,
+                        format!("{register} has an offset by variant, but the kind has none"),
+                    );
+                }
+                if let Some(variant) = offsets.keys().find(|v| !file.variants.contains(*v)) {
+                    return invalid(
+                        name,
+                        format!("{register} has an offset in {variant}, not a variant"),
+                    );
+                }
+                let in_variant = |variant: &String| {
+                    entry.variants.as_ref().is_none_or(|vs| vs.contains(variant))
+                };
+                if let Some(variant) = offsets.keys().find(|variant| !in_variant(variant)) {
+                    return invalid(
+                        name,
+                        format!("{register} has an offset in {variant}, which it is not in"),
+                    );
+                }
+                let mut variants = file.variants.iter();
+                if let Some(variant) =
+                    variants.find(|variant| in_variant(variant) && !offsets.contains_key(*variant))
+                {
+                    return invalid(name, format!("{register} has no offset in {variant}"));
+                }
+            }
         }
         Ok(Kind { file, widths })
     }
@@ -741,7 +770,16 @@ impl Loader<'_> {
             } else {
                 pattern.clone()
             };
-            let address = match entry.offset {
+            let offset = match (&entry.offset, &peripheral.variant) {
+                (None, _) => None,
+                (Some(file::Offset::All(offset)), _) => Some(*offset),
+                // The kind file is checked to give an offset in every variant of the register.
+                (Some(file::Offset::ByVariant(offsets)), Some(variant)) => Some(offsets[variant]),
+                (Some(file::Offset::ByVariant(_)), None) => {
+                    unreachable!("a kind with offsets by variant has variants")
+                }
+            };
+            let address = match offset {
                 Some(offset) => {
                     let Some(base) = peripheral.base else {
                         return invalid(CHIP, format!("{name} has no base for {register}"));

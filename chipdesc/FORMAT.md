@@ -103,9 +103,12 @@ signals = { TX = "out", RX = "in" }
 # the kind's registers are not in one block, none, and the chip places it.
 # size, widths and variants are optional: size and widths default to the
 # family's and the kind's, and a register without variants is in all of them.
+# Where the variants place a register differently, its offset is a table with
+# one for each variant the register is in.
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
 ISR = { offset = 0x1C, reset = "0x0X80_00C0" }
+ICR = { offset = { full = 0x20, basic = 0x18 }, reset = 0x0000_0000 }
 PRESC = { offset = 0x2C, reset = 0x0000_0000, variants = ["full"] }
 LCKR = { offset = 0x1C, reset = 0x0000_0000, widths = [32], checked = true }
 "UBRR{n}" = { offset = 4, size = 16, reset = 0x0000, checked = true }

@@ -353,6 +353,53 @@ fn a_register_outside_its_variant_is_left_out() {
     assert_eq!(names, ["CR1", "ISR"]);
 }
 
+/// The Arm sample with `old` in its USART kind file replaced by `new`.
+fn with_usart(old: &str, new: &str) -> Result<Chip, Error> {
+    let usart = with(USART, old, new);
+    let kinds = [("usart", &usart[..]), ("gpio", GPIO), ("rcc", RCC)];
+    load(ARM_FAMILY, &kinds, ARM_CHIP)
+}
+
+/// The message of the error that the Arm sample gives with `old` in its USART
+/// kind file replaced by `new`.
+fn usart_error(old: &str, new: &str) -> String {
+    let error = with_usart(old, new).unwrap_err();
+    assert_eq!(error.file, "kind file usart");
+    error.message
+}
+
+#[test]
+fn a_register_may_have_an_offset_in_each_variant() {
+    let chip = with_usart("offset = 0x1C", "offset = { full = 0x1C, basic = 0x18 }").unwrap();
+    assert_eq!(register(&chip, "USART1", "ISR").address, 0x4001_381C);
+    assert_eq!(register(&chip, "USART2", "ISR").address, 0x4000_4418);
+}
+
+#[test]
+fn a_register_in_some_variants_needs_an_offset_in_those_only() {
+    let chip = with_usart("offset = 0x2C", "offset = { full = 0x28 }").unwrap();
+    assert_eq!(register(&chip, "USART1", "PRESC").address, 0x4001_3828);
+}
+
+#[test]
+fn an_offset_by_variant_is_given_in_each_variant_of_the_register_and_no_other() {
+    let message = usart_error("offset = 0x1C", "offset = { full = 0x1C }");
+    assert!(message.contains("ISR has no offset in basic"), "{message}");
+    let message = usart_error("offset = 0x2C", "offset = { full = 0x2C, basic = 0x28 }");
+    assert!(message.contains("PRESC has an offset in basic, which it is not in"), "{message}");
+    let message = usart_error("offset = 0x1C", "offset = { full = 0x1C, basic = 0x18, fast = 0 }");
+    assert!(message.contains("ISR has an offset in fast, not a variant"), "{message}");
+}
+
+#[test]
+fn a_kind_without_variants_has_no_offsets_by_variant() {
+    let gpio = with(GPIO, "offset = 0x10", "offset = {}");
+    let kinds = [("usart", USART), ("gpio", &gpio[..]), ("rcc", RCC)];
+    let error = load(ARM_FAMILY, &kinds, ARM_CHIP).unwrap_err();
+    assert_eq!(error.file, "kind file gpio");
+    assert!(error.message.contains("IDR has an offset by variant, but the kind has none"));
+}
+
 #[test]
 fn a_reset_value_may_leave_digits_undefined() {
     let chip = arm();
