@@ -1,51 +1,52 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From PWM. Nothing is checked.
+# From PWM. Checked against the RP2040 datasheet, build 4c5ccacb2c2f, tables
+# 537 to 547. Reserved bits have no reset value.
 
 interrupts = ["IRQ_WRAP"]
 
 [register]
-CH0_CSR = { offset = 0x00, reset = 0x0000_0000 }
-CH0_DIV = { offset = 0x04, reset = 0x0000_0010 }
-CH0_CTR = { offset = 0x08, reset = 0x0000_0000 }
-CH0_CC = { offset = 0x0C, reset = 0x0000_0000 }
-CH0_TOP = { offset = 0x10, reset = 0x0000_FFFF }
-CH1_CSR = { offset = 0x14, reset = 0x0000_0000 }
-CH1_DIV = { offset = 0x18, reset = 0x0000_0010 }
-CH1_CTR = { offset = 0x1C, reset = 0x0000_0000 }
-CH1_CC = { offset = 0x20, reset = 0x0000_0000 }
-CH1_TOP = { offset = 0x24, reset = 0x0000_FFFF }
-CH2_CSR = { offset = 0x28, reset = 0x0000_0000 }
-CH2_DIV = { offset = 0x2C, reset = 0x0000_0010 }
-CH2_CTR = { offset = 0x30, reset = 0x0000_0000 }
-CH2_CC = { offset = 0x34, reset = 0x0000_0000 }
-CH2_TOP = { offset = 0x38, reset = 0x0000_FFFF }
-CH3_CSR = { offset = 0x3C, reset = 0x0000_0000 }
-CH3_DIV = { offset = 0x40, reset = 0x0000_0010 }
-CH3_CTR = { offset = 0x44, reset = 0x0000_0000 }
-CH3_CC = { offset = 0x48, reset = 0x0000_0000 }
-CH3_TOP = { offset = 0x4C, reset = 0x0000_FFFF }
-CH4_CSR = { offset = 0x50, reset = 0x0000_0000 }
-CH4_DIV = { offset = 0x54, reset = 0x0000_0010 }
-CH4_CTR = { offset = 0x58, reset = 0x0000_0000 }
-CH4_CC = { offset = 0x5C, reset = 0x0000_0000 }
-CH4_TOP = { offset = 0x60, reset = 0x0000_FFFF }
-CH5_CSR = { offset = 0x64, reset = 0x0000_0000 }
-CH5_DIV = { offset = 0x68, reset = 0x0000_0010 }
-CH5_CTR = { offset = 0x6C, reset = 0x0000_0000 }
-CH5_CC = { offset = 0x70, reset = 0x0000_0000 }
-CH5_TOP = { offset = 0x74, reset = 0x0000_FFFF }
-CH6_CSR = { offset = 0x78, reset = 0x0000_0000 }
-CH6_DIV = { offset = 0x7C, reset = 0x0000_0010 }
-CH6_CTR = { offset = 0x80, reset = 0x0000_0000 }
-CH6_CC = { offset = 0x84, reset = 0x0000_0000 }
-CH6_TOP = { offset = 0x88, reset = 0x0000_FFFF }
-CH7_CSR = { offset = 0x8C, reset = 0x0000_0000 }
-CH7_DIV = { offset = 0x90, reset = 0x0000_0010 }
-CH7_CTR = { offset = 0x94, reset = 0x0000_0000 }
-CH7_CC = { offset = 0x98, reset = 0x0000_0000 }
-CH7_TOP = { offset = 0x9C, reset = 0x0000_FFFF }
-EN = { offset = 0xA0, reset = 0x0000_0000 }
-INTR = { offset = 0xA4, reset = 0x0000_0000 }
-INTE = { offset = 0xA8, reset = 0x0000_0000 }
-INTF = { offset = 0xAC, reset = 0x0000_0000 }
-INTS = { offset = 0xB0, reset = 0x0000_0000 }
+CH0_CSR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CH0_DIV = { offset = 0x04, reset = 0x0000_0010, checked = true }
+CH0_CTR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+CH0_CC = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+CH0_TOP = { offset = 0x10, reset = 0x0000_FFFF, checked = true }
+CH1_CSR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+CH1_DIV = { offset = 0x18, reset = 0x0000_0010, checked = true }
+CH1_CTR = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+CH1_CC = { offset = 0x20, reset = 0x0000_0000, checked = true }
+CH1_TOP = { offset = 0x24, reset = 0x0000_FFFF, checked = true }
+CH2_CSR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+CH2_DIV = { offset = 0x2C, reset = 0x0000_0010, checked = true }
+CH2_CTR = { offset = 0x30, reset = 0x0000_0000, checked = true }
+CH2_CC = { offset = 0x34, reset = 0x0000_0000, checked = true }
+CH2_TOP = { offset = 0x38, reset = 0x0000_FFFF, checked = true }
+CH3_CSR = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+CH3_DIV = { offset = 0x40, reset = 0x0000_0010, checked = true }
+CH3_CTR = { offset = 0x44, reset = 0x0000_0000, checked = true }
+CH3_CC = { offset = 0x48, reset = 0x0000_0000, checked = true }
+CH3_TOP = { offset = 0x4C, reset = 0x0000_FFFF, checked = true }
+CH4_CSR = { offset = 0x50, reset = 0x0000_0000, checked = true }
+CH4_DIV = { offset = 0x54, reset = 0x0000_0010, checked = true }
+CH4_CTR = { offset = 0x58, reset = 0x0000_0000, checked = true }
+CH4_CC = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+CH4_TOP = { offset = 0x60, reset = 0x0000_FFFF, checked = true }
+CH5_CSR = { offset = 0x64, reset = 0x0000_0000, checked = true }
+CH5_DIV = { offset = 0x68, reset = 0x0000_0010, checked = true }
+CH5_CTR = { offset = 0x6C, reset = 0x0000_0000, checked = true }
+CH5_CC = { offset = 0x70, reset = 0x0000_0000, checked = true }
+CH5_TOP = { offset = 0x74, reset = 0x0000_FFFF, checked = true }
+CH6_CSR = { offset = 0x78, reset = 0x0000_0000, checked = true }
+CH6_DIV = { offset = 0x7C, reset = 0x0000_0010, checked = true }
+CH6_CTR = { offset = 0x80, reset = 0x0000_0000, checked = true }
+CH6_CC = { offset = 0x84, reset = 0x0000_0000, checked = true }
+CH6_TOP = { offset = 0x88, reset = 0x0000_FFFF, checked = true }
+CH7_CSR = { offset = 0x8C, reset = 0x0000_0000, checked = true }
+CH7_DIV = { offset = 0x90, reset = 0x0000_0010, checked = true }
+CH7_CTR = { offset = 0x94, reset = 0x0000_0000, checked = true }
+CH7_CC = { offset = 0x98, reset = 0x0000_0000, checked = true }
+CH7_TOP = { offset = 0x9C, reset = 0x0000_FFFF, checked = true }
+EN = { offset = 0xA0, reset = 0x0000_0000, checked = true }
+INTR = { offset = 0xA4, reset = 0x0000_0000, checked = true }
+INTE = { offset = 0xA8, reset = 0x0000_0000, checked = true }
+INTF = { offset = 0xAC, reset = 0x0000_0000, checked = true }
+INTS = { offset = 0xB0, reset = 0x0000_0000, checked = true }

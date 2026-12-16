@@ -19,7 +19,9 @@
 //! QSPI bank's pins do the SSI's. A pin that is its receive data is an
 //! input, which IO_BANK0 passes on to the UART. A pin with PIO0 or PIO1 as
 //! its function follows the block's output level and output enable for it,
-//! two nets inside the chip.
+//! two nets inside the chip. A pin with PWM as its function drives the
+//! level of the slice's output for it, a net inside the chip, with its
+//! output enabled.
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled, and nor is the override of the interrupt of a pin of the
@@ -82,10 +84,12 @@ const OUTOVER: u32 = 8;
 const FUNCSEL: u32 = 0x1F;
 /// The functions with a model, by their numbers in FUNCSEL. A pin of the
 /// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
-/// has the SIO as its function 5 too, a UART as its function 2, PIO0 and
-/// PIO1 as its functions 6 and 7, and no XIP (table 280).
+/// has the SIO as its function 5 too, a UART as its function 2, PWM as its
+/// function 4, PIO0 and PIO1 as its functions 6 and 7, and no XIP (table
+/// 280).
 const FUNCSEL_XIP: u32 = 0;
 const FUNCSEL_UART: u32 = 2;
+const FUNCSEL_PWM: u32 = 4;
 const FUNCSEL_SIO: u32 = 5;
 const FUNCSEL_PIO0: u32 = 6;
 const FUNCSEL_PIO1: u32 = 7;
@@ -155,6 +159,9 @@ pub(crate) struct Pad {
     /// The nets of PIO0's and PIO1's output level and output enable for
     /// the pin, which only the user bank's pins have.
     pub pio: Option<[PioNets; 2]>,
+    /// The net of the PWM's output for the pin, which only the user bank's
+    /// pins have.
+    pub pwm: Option<NetId>,
     /// What the pin is besides the SIO's.
     pub signal: Signal,
 }
@@ -164,8 +171,8 @@ impl Pad {
     /// reset, pulling its pin as that says.
     pub fn new(sim: &mut Sim, net: NetId, control: u8, signal: Signal) -> Pad {
         let driver = sim.add_driver(net);
-        let pad =
-            Pad { net, driver, control, io: IO_RESET, out: false, oe: false, pio: None, signal };
+        let (out, oe, pio, pwm) = (false, false, None, None);
+        let pad = Pad { net, driver, control, io: IO_RESET, out, oe, pio, pwm, signal };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver, drive, now);
         pad
@@ -185,7 +192,7 @@ impl Pad {
         match (io & FUNCSEL, self.signal) {
             (FUNCSEL_SIO | FUNCSEL_NULL, _)
             | (
-                FUNCSEL_PIO0 | FUNCSEL_PIO1,
+                FUNCSEL_PWM | FUNCSEL_PIO0 | FUNCSEL_PIO1,
                 Signal::UartTx(_) | Signal::UartRx(_) | Signal::UartFlow,
             )
             | (FUNCSEL_XIP, Signal::Xip(_))
@@ -198,7 +205,7 @@ impl Pad {
             }
             _ => {
                 return Err(Refused::Unmodelled(
-                    "a function of a pin other than the SIO, a UART and PIO",
+                    "a function of a pin other than the SIO, a UART, PWM and PIO",
                 ));
             }
         }
@@ -231,6 +238,11 @@ impl Pad {
                 }
             }
             (FUNCSEL_SIO, _) => (Some(self.out), self.oe),
+            (FUNCSEL_PWM, _) => match self.follows_pwm().map(|net| nets.level(net)) {
+                Some(Level::High) => (Some(true), true),
+                Some(Level::Low) => (Some(false), true),
+                _ => (None, false),
+            },
             (FUNCSEL_PIO0 | FUNCSEL_PIO1, _) => match self.follows_pio() {
                 Some(pio) => {
                     let out = match nets.level(pio.out) {
@@ -280,6 +292,15 @@ impl Pad {
             _ => return None,
         };
         self.pio.map(|pio| pio[block])
+    }
+
+    /// The net of the PWM's output that the pin follows, if it has PWM as
+    /// its function.
+    pub fn follows_pwm(&self) -> Option<NetId> {
+        match self.io & FUNCSEL {
+            FUNCSEL_PWM => self.pwm,
+            _ => None,
+        }
     }
 
     /// The UART whose receive data the pin is, if it has that function.

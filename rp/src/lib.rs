@@ -15,6 +15,7 @@ mod pads_qspi;
 mod pio;
 mod pll;
 mod psm;
+mod pwm;
 mod resets;
 mod rosc;
 pub mod rp2040;
@@ -69,8 +70,12 @@ struct Shared {
     pio_resets: [u32; 2],
     /// How often RESETS has put the DMA into reset.
     dma_resets: u32,
+    /// How often RESETS has put the PWM into reset.
+    pwm_resets: u32,
     /// The outputs of PIO0 and PIO1 to the user bank's pads.
     pio: [pio::Outputs; 2],
+    /// The PWM's outputs to the user bank's pads.
+    pwm: pwm::Outputs,
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -89,6 +94,8 @@ struct Outputs {
     uart_tx: [NetId; 2],
     /// The PIO blocks' output levels and output enables.
     pio: [pio::Outputs; 2],
+    /// The PWM's outputs.
+    pwm: pwm::Outputs,
 }
 
 impl Shared {
@@ -104,14 +111,15 @@ impl Shared {
         rosc_hz: u64,
         crystal_hz: Option<u64>,
     ) -> Shared {
-        let Outputs { xip, uart_tx, pio } = outputs;
+        let Outputs { xip, uart_tx, pio, pwm } = outputs;
         let qspi = std::array::from_fn(|pin| {
             pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], pad::Signal::Xip(xip[pin]))
         });
         let bank0 = std::array::from_fn(|pin| {
             let signal = pad::Signal::of_gpio(pin, uart_tx);
             let pad = pad::Pad::new(sim, gpios[pin], pad::GPIO_RESET, signal);
-            pad::Pad { pio: Some(pio.map(|outputs| outputs.nets(pin))), ..pad }
+            let pio = Some(pio.map(|outputs| outputs.nets(pin)));
+            pad::Pad { pio, pwm: Some(pwm.of_gpio(pin)), ..pad }
         });
         Shared {
             held: resets::ALL,
@@ -126,7 +134,9 @@ impl Shared {
             uart_resets: [0; 2],
             pio_resets: [0; 2],
             dma_resets: 0,
+            pwm_resets: 0,
             pio,
+            pwm,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),

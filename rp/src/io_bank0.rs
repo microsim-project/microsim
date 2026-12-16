@@ -10,7 +10,8 @@
 //! function. "If the same peripheral input is connected to multiple
 //! GPIOs, the peripheral sees the logical OR of these GPIO inputs"
 //! (section 2.19.2). With no pin, nothing drives the receive data. A pin
-//! with a PIO block as its function follows the block's output for it.
+//! with a PIO block as its function follows the block's output for it, and
+//! one with PWM as its function the slice's output.
 //!
 //! The pins' interrupts for processor 0 are modelled (section 2.19.3):
 //! a pin's levels as they are, and its edges, which INTR holds until they
@@ -242,7 +243,8 @@ impl IoBank0 {
     /// Have the pins and the UARTs' receive data, which `rx` drive, as the
     /// function selects say, and the interrupts as the pins are. Returns
     /// the nets to follow: the pins that are receive data or have an
-    /// interrupt enabled, and the PIO blocks' outputs that pins have.
+    /// interrupt enabled, and the PIO blocks' and the PWM's outputs that
+    /// pins have.
     fn route(&mut self, rx: [DriverId; 2], cx: &mut BusCx) -> Vec<NetId> {
         self.sync(cx);
         self.update(cx.cycle);
@@ -252,6 +254,7 @@ impl IoBank0 {
             if let Some(pio) = pad.follows_pio() {
                 inputs.extend([pio.out, pio.oe]);
             }
+            inputs.extend(pad.follows_pwm());
             if self.enabled(pin) {
                 inputs.push(pad.net);
                 // A pin that floats with something connected to it is a
@@ -283,11 +286,11 @@ impl IoBank0 {
     }
 }
 
-/// Pass the signals between the pins, the UARTs and the PIO blocks, and
-/// raise the pins' interrupts. Again whenever a register is written, a
-/// UART's output, one of the nets `tx`, changes, a PIO block's output that
-/// a pin has does, or a pin that is receive data or has an interrupt
-/// enabled does. `rx` drive the UARTs' receive data.
+/// Pass the signals between the pins, the UARTs, the PIO blocks and the
+/// PWM, and raise the pins' interrupts. Again whenever a register is
+/// written, a UART's output, one of the nets `tx`, changes, a PIO block's
+/// or the PWM's output that a pin has does, or a pin that is receive data
+/// or has an interrupt enabled does. `rx` drive the UARTs' receive data.
 pub(crate) async fn follow(cx: Cx<Bus<IoBank0>>, tx: [NetId; 2], rx: [DriverId; 2]) {
     loop {
         let inputs = cx.access(|bank, bus| bank.block.route(rx, bus));
@@ -590,18 +593,18 @@ mod tests {
         assert_eq!(chip.read(IO_BANK0 + 0x0C, Size::Word), Err(unmodelled(what)));
     }
 
-    /// Selecting a function other than the SIO, a UART, PIO and none faults.
+    /// Selecting a function other than the SIO, a UART, PWM, PIO and none faults.
     ///
-    /// Table 280 has the functions of the user bank's pins: SPI, I2C, PWM, the clocks and USB
-    /// besides the UART, function 2, the SIO, function 5, and PIO0 and PIO1, functions 6 and 7.
-    /// Table 286 has function 0 as JTAG.
+    /// Table 280 has the functions of the user bank's pins: SPI, I2C, the clocks and USB besides
+    /// the UART, function 2, PWM, function 4, the SIO, function 5, and PIO0 and PIO1, functions 6
+    /// and 7. Table 286 has function 0 as JTAG.
     #[test]
-    fn a_function_other_than_the_sio_a_uart_and_pio_is_not_modelled() {
+    fn a_function_other_than_the_sio_a_uart_pwm_and_pio_is_not_modelled() {
         let mut chip = chip();
-        for function in (0..31).filter(|function| ![2, SIO, 6, 7].contains(function)) {
+        for function in (0..31).filter(|function| ![2, 4, SIO, 6, 7].contains(function)) {
             assert_eq!(
                 chip.write(GPIO25_CTRL, Size::Word, function),
-                Err(unmodelled("a function of a pin other than the SIO, a UART and PIO")),
+                Err(unmodelled("a function of a pin other than the SIO, a UART, PWM and PIO")),
                 "function {function}"
             );
         }

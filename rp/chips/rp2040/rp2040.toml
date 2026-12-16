@@ -200,11 +200,14 @@ base = 0x4004_C000
 size = 0x1000
 interrupts = { IRQ_FIFO = 22 }
 
+# Section 2.2.2 gives PWM_BASE, and section 2.1.2 the 4 kB. Table 81 gives the
+# interrupt.
 [peripheral.PWM]
 kind = "pwm"
 base = 0x4005_0000
 size = 0x1000
 interrupts = { IRQ_WRAP = 4 }
+checked = true
 
 # Section 2.2.2 gives TIMER_BASE, and section 2.1.2 the 4 kB. Table 81 gives
 # the interrupts.
