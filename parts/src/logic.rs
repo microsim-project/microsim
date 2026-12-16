@@ -11,7 +11,7 @@
 //! | Registers       | [`ls173`], 3-state                                          |
 //! | Latches         | [`hc573`]                                                   |
 //! | Decoders        | [`hc138`], [`hc154`], [`ls138`], [`ls139`]                  |
-//! | Data selectors  | [`ls157`]                                                   |
+//! | Data selectors  | [`hc153`], [`ls157`]                                        |
 //! | Adders          | [`ls283`]                                                   |
 //! | Buffers         | [`hc244`]                                                   |
 //! | Transceivers    | [`hc245`], [`ls245`]                                        |
@@ -24,6 +24,7 @@ pub mod hc04;
 pub mod hc08;
 pub mod hc10;
 pub mod hc138;
+pub mod hc153;
 pub mod hc154;
 pub mod hc165;
 pub mod hc244;
