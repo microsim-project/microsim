@@ -4,7 +4,8 @@
 //! it, and [`thumb_asm!`] does the same for Thumb with arm-none-eabi-gcc
 //! and [`riscv_asm!`] for RV32 with riscv32-none-elf-gcc.
 //! [`w65c02_asm!`] takes W65C02S assembly and gives Intel HEX, made with
-//! cc65's ca65 and ld65:
+//! cc65's ca65 and ld65, and [`stm8_asm!`] does the same for the STM8 with
+//! SDCC's sdasstm8 and sdldstm8:
 //!
 //! ```ignore
 //! let elf: &[u8] = avr_asm!("
@@ -19,7 +20,8 @@
 //!
 //! Tests must build without the toolchain, so each crate keeps what the
 //! macros assembled for it in `tests/asm`, one file per program: an ELF
-//! file, or Intel HEX for [`w65c02_asm!`]. A file is named by a hash of the macro, its options and the assembly. The
+//! file, or Intel HEX for [`w65c02_asm!`] and [`stm8_asm!`]. A file is
+//! named by a hash of the macro, its options and the assembly. The
 //! toolchain's version is not part of the hash, so a cached file stays in
 //! use when the toolchain changes.
 //!
@@ -257,6 +259,70 @@ pub fn w65c02_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     result.unwrap_or_else(Error::into_compile_error).into()
 }
 
+/// Where [`stm8_asm!`] puts a program by default: the start of flash, where
+/// the vector table is.
+///
+/// PM0044 rev 3 section 4.1, DS7147 rev 10 table 7.
+const STM8_BASE: u32 = 0x8000;
+
+/// STM8 assembly, assembled by SDCC's sdasstm8 and sdldstm8 into Intel HEX.
+///
+/// Takes the assembly as a string, after an optional `base = "..."` that
+/// says where the program starts, `0x8000` by default, the start of flash.
+/// Gives Intel HEX as `&'static str`, which `microsim_loader::parse_ihex`
+/// reads.
+///
+/// The assembly is in sdas's syntax and goes in the area `CODE`, which is
+/// linked at the base. The vector table is at the start of flash, so a
+/// program at the default base starts with its vectors: `int start` is the
+/// reset vector, 0x82 and the 24-bit address.
+///
+/// ```ignore
+/// let hex = stm8_asm!("
+///     int start
+/// start:
+///     ld a, #0x2A
+///     jra start
+/// ");
+/// ```
+///
+/// sdas takes an operand under 0x100 as a short address, as PM0044 calls
+/// it: `ld a, 0x0010` is `B6 10`, the short direct form. `.` is the address
+/// of the instruction, so `jra .` jumps to itself. An immediate that does
+/// not fit is cut down without an error: `ld a, #0x1FF` is `A6 FF`. Only
+/// what the program puts somewhere is in the output: `.ds` reserves space
+/// without a record.
+///
+/// Assembler and linker errors fail the macro, and so does an undefined
+/// symbol.
+#[proc_macro]
+pub fn stm8_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = syn::parse_macro_input!(input as Input);
+    let default = format!("{STM8_BASE:#x}");
+    let result = input.options("stm8_asm", &[("base", default.as_str())]).and_then(|options| {
+        let [base] = options;
+        let parsed = base.strip_prefix("0x").and_then(|hex| u32::from_str_radix(hex, 16).ok());
+        // The program space is 16 Mbyte. PM0044 rev 3 section 4.1.
+        let Some(base) = parsed.filter(|&base| base < 0x100_0000) else {
+            let message = format!(
+                "stm8_asm! takes a base in hexadecimal, such as \"0x8000\", below 0x1000000, \
+                 not \"{base}\""
+            );
+            return Err(Error::new(input.source.span(), message));
+        };
+        let toolchain = Toolchain {
+            name: "stm8_asm",
+            gcc: "sdasstm8",
+            also: &[],
+            flags: vec![],
+            prelude: "\t.area CODE\n",
+            link: Link::Sdld { base },
+        };
+        expand(&toolchain, &input.source)
+    });
+    result.unwrap_or_else(Error::into_compile_error).into()
+}
+
 /// The configuration ld65 links a [`w65c02_asm!`] program with: the code
 /// from `base` up to the vectors, and the vectors, in the "atari" format,
 /// which gives each block its addresses.
@@ -367,7 +433,8 @@ impl Input {
 /// the text put before the assembly, and how the result is linked.
 struct Toolchain {
     name: &'static str,
-    /// The program that assembles: gcc, or ca65 for [`Link::Ld65`].
+    /// The program that assembles: gcc, ca65 for [`Link::Ld65`], or
+    /// sdasstm8 for [`Link::Sdld`].
     gcc: &'static str,
     /// Other names of a program that does the same as `gcc`, tried in turn
     /// when it is not installed.
@@ -386,15 +453,23 @@ enum Link {
     Gcc,
     /// By ld65 with this configuration, into Intel HEX.
     Ld65 { config: String },
+    /// By sdldstm8, with the area `CODE` at `base`, into Intel HEX.
+    Sdld { base: u32 },
 }
 
 impl Toolchain {
     /// The name of the cache file for `source`.
     fn key(&self, source: &str) -> String {
+        let base;
         let mut parts = vec![self.name, self.gcc, self.prelude, source];
         parts.extend(self.flags.iter().map(String::as_str));
-        if let Link::Ld65 { config } = &self.link {
-            parts.push(config);
+        match &self.link {
+            Link::Gcc => {}
+            Link::Ld65 { config } => parts.push(config),
+            Link::Sdld { base: addr } => {
+                base = format!("{addr:#x}");
+                parts.push(&base);
+            }
         }
         let mut bytes = Vec::new();
         for part in parts {
@@ -404,12 +479,14 @@ impl Toolchain {
         format!("{:032x}", fnv1a_128(&bytes))
     }
 
+    /// Whether it gives Intel HEX, as text, rather than an ELF file.
+    fn gives_text(&self) -> bool {
+        !matches!(self.link, Link::Gcc)
+    }
+
     /// The extension of its cache files.
     fn extension(&self) -> &'static str {
-        match self.link {
-            Link::Gcc => "elf",
-            Link::Ld65 { .. } => "hex",
-        }
+        if self.gives_text() { "hex" } else { "elf" }
     }
 
     /// Assemble and link `source`, and return the ELF file or the Intel
@@ -439,6 +516,7 @@ impl Toolchain {
         match &self.link {
             Link::Gcc => self.assemble_with_gcc(dir, source),
             Link::Ld65 { config } => self.assemble_with_cc65(dir, source, config),
+            Link::Sdld { base } => self.assemble_with_sdas(dir, source, *base),
         }
     }
 
@@ -469,6 +547,19 @@ impl Toolchain {
         warned(run(dir, &["ld65"], &[], &["-C", "prog.cfg", "-o", "prog.xex", "prog.o"])?)?;
         let xex = fs::read(dir.join("prog.xex")).map_err(|e| e.to_string())?;
         atari_to_ihex(&xex).map(String::into_bytes)
+    }
+
+    /// sdasstm8 and sdldstm8 exit with an error on an error, an undefined
+    /// symbol included, and write nothing to stderr otherwise.
+    fn assemble_with_sdas(&self, dir: &Path, source: &str, base: u32) -> Result<Vec<u8>, String> {
+        let file = format!("{}.s", self.name);
+        fs::write(dir.join(&file), format!("{}{source}\n", self.prelude))
+            .map_err(|e| e.to_string())?;
+        run(dir, &self.programs(), &self.flags, &["-o", "prog.rel", &file])?;
+        let area = format!("CODE={base:#x}");
+        let link = ["-n", "-i", "-b", &area, "prog.ihx", "prog.rel"];
+        run(dir, &["sdldstm8"], &[], &link)?;
+        fs::read(dir.join("prog.ihx")).map_err(|e| e.to_string())
     }
 }
 
@@ -524,7 +615,7 @@ fn expand(toolchain: &Toolchain, source: &LitStr) -> syn::Result<TokenStream> {
     let key = toolchain.key(&text);
     let dir = cache_dir().map_err(error)?;
     let path = dir.join(format!("{key}.{}", toolchain.extension()));
-    let text_output = matches!(toolchain.link, Link::Ld65 { .. });
+    let text_output = toolchain.gives_text();
     let mode = mode().map_err(error)?;
 
     let include = |path: &Path| {
@@ -642,6 +733,13 @@ mod tests {
             |config: &str| Toolchain { link: Link::Ld65 { config: config.into() }, ..toolchain() };
         assert_ne!(ld65("a").key("nop"), ld65("b").key("nop"));
         assert_ne!(ld65("").key("nop"), toolchain().key("nop"));
+    }
+
+    #[test]
+    fn the_key_changes_with_the_base_sdld_links_at() {
+        let sdld = |base| Toolchain { link: Link::Sdld { base }, ..toolchain() };
+        assert_ne!(sdld(0x8000).key("nop"), sdld(0x9000).key("nop"));
+        assert_ne!(sdld(0x8000).key("nop"), toolchain().key("nop"));
     }
 
     /// Each block becomes records of up to 16 bytes at its addresses, and

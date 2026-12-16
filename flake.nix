@@ -140,12 +140,13 @@
               pkgs.cargo-deny
 
               # Test firmware: avr-gcc with avr-libc, arm-none-eabi-gcc
-              # with newlib, riscv32-none-elf-gcc with newlib, and cc65
-              # for the W65C02S.
+              # with newlib, riscv32-none-elf-gcc with newlib, cc65 for the
+              # W65C02S, and SDCC for the STM8.
               pkgs.pkgsCross.avr.buildPackages.gcc
               pkgs.gcc-arm-embedded
               pkgs.pkgsCross.riscv32-embedded.buildPackages.gcc
               pkgs.cc65
+              pkgs.sdcc
 
               # The differential tests' reference tracers, and what it
               # takes to rebuild them with the Makefiles in tools/.
