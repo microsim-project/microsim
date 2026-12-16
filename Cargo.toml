@@ -16,6 +16,7 @@ members = [
   "tools/svd",
   "chipdesc",
   "netlist",
+  "board",
   "tools/svd2chipdesc",
   "tools/atdf2chipdesc",
   "devices",
@@ -51,6 +52,8 @@ microsim-chipdesc = { path = "chipdesc" }
 microsim-wdc = { path = "wdc" }
 microsim-logic = { path = "logic" }
 microsim-parts = { path = "parts" }
+microsim-netlist = { path = "netlist" }
+microsim-board = { path = "board" }
 futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
 ] }

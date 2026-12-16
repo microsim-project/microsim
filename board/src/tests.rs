@@ -1,0 +1,356 @@
+//! Tests build boards from small netlists of their own, written as KiCad
+//! exports them, with parts from the standard catalogue.
+
+use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::sim::{Sim, Stop, Time};
+use microsim_netlist::{Netlist, read_kicad};
+use microsim_parts::memory::at28c16;
+
+use crate::catalogue::{self, standard};
+use crate::{Board, Builder, Error};
+
+/// Longer than any part's delay.
+const SETTLE: Time = Time::from_us(1);
+
+/// A netlist of `components`, each a reference and a value, and of `nets`,
+/// each a name and the pins on it.
+fn netlist(components: &[(&str, &str)], nets: &[(&str, &[(&str, u8)])]) -> Netlist {
+    let components: String = components
+        .iter()
+        .map(|(reference, value)| format!("(comp (ref {reference}) (value {value}))"))
+        .collect();
+    let nets: String = nets
+        .iter()
+        .enumerate()
+        .map(|(code, (name, nodes))| {
+            let nodes: String = nodes
+                .iter()
+                .map(|(reference, pin)| format!("(node (ref {reference}) (pin {pin}))"))
+                .collect();
+            format!("(net (code {}) (name \"{name}\") {nodes})", code + 1)
+        })
+        .collect();
+    read_kicad(&format!("(export (version D) (components {components}) (nets {nets}))")).unwrap()
+}
+
+/// A 74LS00 whose first gate has its inputs on /A and /B and its output on
+/// /Y, with the rest of its pins unconnected.
+fn nand() -> Netlist {
+    netlist(
+        &[("U1", "74LS00")],
+        &[
+            ("VCC", &[("U1", 14)]),
+            ("GND", &[("U1", 7)]),
+            ("/A", &[("U1", 1)]),
+            ("/B", &[("U1", 2)]),
+            ("/Y", &[("U1", 3)]),
+        ],
+    )
+}
+
+/// Drive `net` from the bench.
+fn drive(sim: &mut Sim, net: NetId, drive: Drive) {
+    let driver = sim.add_driver(net);
+    sim.drive(driver, drive);
+}
+
+/// Build `netlist` with the standard catalogue on a simulation of its own.
+fn build(netlist: &Netlist) -> Result<(Sim, Board), Error> {
+    let mut sim = Sim::new();
+    let catalogue = standard();
+    let board = Builder::new(netlist, &catalogue, "VCC", "GND").build(&mut sim)?;
+    Ok((sim, board))
+}
+
+/// Why `netlist` does not build with the standard catalogue.
+fn build_error(netlist: &Netlist) -> Error {
+    match build(netlist) {
+        Ok(_) => panic!("the board built"),
+        Err(error) => error,
+    }
+}
+
+/// The level of `net` once the board has settled.
+fn settled(mut sim: Sim, net: NetId) -> Level {
+    assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
+    sim.nets().level_at(net, SETTLE)
+}
+
+#[test]
+fn parts_run_on_the_nets_of_the_netlist() {
+    for (a, b, y) in
+        [(Drive::High, Drive::High, Level::Low), (Drive::High, Drive::Low, Level::High)]
+    {
+        let (mut sim, board) = build(&nand()).unwrap();
+        drive(&mut sim, board.net("/A").unwrap(), a);
+        drive(&mut sim, board.net("/B").unwrap(), b);
+        assert_eq!(settled(sim, board.net("/Y").unwrap()), y);
+    }
+}
+
+#[test]
+fn nets_keep_the_netlists_names() {
+    let netlist = netlist(
+        &[("U1", "74LS00")],
+        &[("VCC", &[("U1", 14)]), ("GND", &[("U1", 7)]), ("", &[("U1", 3)])],
+    );
+    let (sim, board) = build(&netlist).unwrap();
+    assert_eq!(sim.nets().name(board.net("VCC").unwrap()), "VCC");
+    assert_eq!(sim.nets().name(board.pin("U1", "3").unwrap()), "net 3");
+    assert_eq!(board.net(""), None);
+}
+
+#[test]
+fn inputs_tied_to_the_supply_read_as_its_levels() {
+    let netlist = netlist(
+        &[("U1", "74LS04")],
+        &[
+            ("VCC", &[("U1", 14), ("U1", 1)]),
+            ("GND", &[("U1", 7), ("U1", 3)]),
+            ("/1Y", &[("U1", 2)]),
+            ("/2Y", &[("U1", 4)]),
+        ],
+    );
+    let (sim, board) = build(&netlist).unwrap();
+    let (y1, y2) = (board.net("/1Y").unwrap(), board.net("/2Y").unwrap());
+    assert_eq!(sim.nets().level(board.net("VCC").unwrap()), Level::High);
+    assert_eq!(sim.nets().level(board.net("GND").unwrap()), Level::Low);
+    let mut sim = sim;
+    assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
+    assert_eq!([y1, y2].map(|net| sim.nets().level_at(net, SETTLE)), [Level::Low, Level::High]);
+}
+
+#[test]
+fn an_unconnected_pin_floats_on_a_net_of_its_own() {
+    let netlist = netlist(
+        &[("U1", "74LS04")],
+        &[("VCC", &[("U1", 14)]), ("GND", &[("U1", 7)]), ("/1Y", &[("U1", 2)])],
+    );
+    let (sim, board) = build(&netlist).unwrap();
+    let a = board.pin("U1", "1").unwrap();
+    assert_eq!(sim.nets().name(a), "U1 pin 1");
+    assert_eq!(sim.nets().level(a), Level::Floating);
+    assert_eq!(settled(sim, board.net("/1Y").unwrap()), Level::Unknown);
+}
+
+#[test]
+fn a_component_the_catalogue_does_not_have_is_an_error() {
+    let netlist = netlist(
+        &[("U1", "74LS00"), ("D1", "RED")],
+        &[("VCC", &[("U1", 14)]), ("GND", &[("U1", 7)])],
+    );
+    let error = build_error(&netlist);
+    assert_eq!(error, Error::Unknown { reference: "D1".into(), value: "RED".into() });
+    assert_eq!(error.to_string(), "D1 is a RED, which the catalogue does not have");
+}
+
+#[test]
+fn a_left_out_component_keeps_its_reason_and_its_nets() {
+    let netlist = netlist(
+        &[("U1", "74LS00"), ("D1", "RED"), ("D2", "RED"), ("R1", "220")],
+        &[
+            ("VCC", &[("U1", 14)]),
+            ("GND", &[("U1", 7), ("D1", 1)]),
+            ("/Y", &[("U1", 3), ("R1", 1)]),
+            ("", &[("R1", 2), ("D1", 2)]),
+        ],
+    );
+    let catalogue = standard();
+    let mut sim = Sim::new();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .leave_out("R1", "the LED's resistor")
+        .leave_out_value("RED", "an LED")
+        .build(&mut sim)
+        .unwrap();
+    let left_out = [("D1", "an LED"), ("D2", "an LED"), ("R1", "the LED's resistor")];
+    let left_out = left_out.map(|(reference, reason)| (reference.to_owned(), reason.to_owned()));
+    assert_eq!(board.left_out(), left_out);
+    assert_eq!(board.pin("R1", "1"), board.net("/Y"));
+    assert_eq!(board.pin("R1", "2"), board.pin("D1", "2"));
+    assert_eq!(board.pin("D2", "1"), None);
+}
+
+#[test]
+fn a_placed_component_takes_its_own_part() {
+    let netlist = netlist(
+        &[("U1", "NAND")],
+        &[
+            ("VCC", &[("U1", 14)]),
+            ("GND", &[("U1", 7)]),
+            ("/A", &[("U1", 1)]),
+            ("/B", &[("U1", 2)]),
+            ("/Y", &[("U1", 3)]),
+        ],
+    );
+    let catalogue = standard();
+    let mut sim = Sim::new();
+    let nand = catalogue.get("74LS00").unwrap().clone();
+    let board =
+        Builder::new(&netlist, &catalogue, "VCC", "GND").place("U1", nand).build(&mut sim).unwrap();
+    drive(&mut sim, board.net("/A").unwrap(), Drive::High);
+    drive(&mut sim, board.net("/B").unwrap(), Drive::High);
+    assert_eq!(settled(sim, board.net("/Y").unwrap()), Level::Low);
+}
+
+#[test]
+fn an_alias_places_a_value_as_another() {
+    let netlist = netlist(
+        &[("U1", "7400")],
+        &[("VCC", &[("U1", 14)]), ("GND", &[("U1", 7)]), ("/Y", &[("U1", 3)])],
+    );
+    let mut catalogue = standard();
+    assert!(catalogue.get("7400").is_none());
+    catalogue.alias("7400", "74LS00");
+    let mut sim = Sim::new();
+    let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
+    // The gate's inputs float, so the gate drives Y unknown: the 74LS00 is there.
+    assert_eq!(settled(sim, board.net("/Y").unwrap()), Level::Unknown);
+}
+
+#[test]
+fn a_supply_pin_off_its_supply_is_an_error() {
+    let netlist = netlist(&[("U1", "74LS00")], &[("VCC", &[("U1", 7)]), ("GND", &[("U1", 14)])]);
+    let error = build_error(&netlist);
+    let expected = Error::Supply {
+        reference: "U1".into(),
+        pin: 14,
+        supply: "VCC".into(),
+        net: Some("GND".into()),
+    };
+    assert_eq!(error, expected);
+    assert_eq!(error.to_string(), "pin 14 of U1 is on GND, not on VCC");
+}
+
+#[test]
+fn an_unconnected_supply_pin_is_an_error() {
+    let netlist = netlist(&[("U1", "74LS00")], &[("VCC", &[("U1", 14)]), ("GND", &[])]);
+    let error = build_error(&netlist);
+    let expected =
+        Error::Supply { reference: "U1".into(), pin: 7, supply: "GND".into(), net: None };
+    assert_eq!(error, expected);
+}
+
+#[test]
+fn a_netlist_without_a_supply_net_is_an_error() {
+    let netlist = netlist(&[("U1", "74LS00")], &[("+5V", &[("U1", 14)]), ("GND", &[("U1", 7)])]);
+    assert_eq!(build_error(&netlist), Error::NoSupply { name: "VCC".into() });
+}
+
+#[test]
+fn a_pin_that_the_package_does_not_have_is_an_error() {
+    for pin in [0, 15] {
+        let netlist = netlist(
+            &[("U1", "74LS00")],
+            &[("VCC", &[("U1", 14)]), ("GND", &[("U1", 7)]), ("/X", &[("U1", pin)])],
+        );
+        let expected = Error::NoSuchPin { reference: "U1".into(), pin: pin.to_string() };
+        assert_eq!(build_error(&netlist), expected);
+    }
+}
+
+#[test]
+fn a_name_that_the_netlist_does_not_have_is_an_error() {
+    let netlist = nand();
+    let catalogue = standard();
+    let builder = || Builder::new(&netlist, &catalogue, "VCC", "GND");
+    let part = catalogue.get("74LS00").unwrap().clone();
+    let errors = [
+        builder().leave_out("U2", "not there").build(&mut Sim::new()).unwrap_err(),
+        builder().place("U2", part).build(&mut Sim::new()).unwrap_err(),
+        builder().leave_out_value("RED", "not there").build(&mut Sim::new()).unwrap_err(),
+    ];
+    assert_eq!(
+        errors,
+        [
+            Error::NotInNetlist { reference: "U2".into() },
+            Error::NotInNetlist { reference: "U2".into() },
+            Error::NoSuchValue { value: "RED".into() },
+        ]
+    );
+}
+
+#[test]
+fn a_component_both_placed_and_left_out_is_an_error() {
+    let netlist = nand();
+    let catalogue = standard();
+    let part = catalogue.get("74LS00").unwrap().clone();
+    let error = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .place("U1", part)
+        .leave_out("U1", "both")
+        .build(&mut Sim::new())
+        .unwrap_err();
+    assert_eq!(error, Error::PlacedAndLeftOut { reference: "U1".into() });
+}
+
+#[test]
+fn two_nets_of_one_name_are_an_error() {
+    let netlist = netlist(
+        &[("U1", "74LS00")],
+        &[
+            ("VCC", &[("U1", 14)]),
+            ("GND", &[("U1", 7)]),
+            ("/A", &[("U1", 1)]),
+            ("/A", &[("U1", 2)]),
+        ],
+    );
+    assert_eq!(build_error(&netlist), Error::TwoNets { name: "/A".into() });
+}
+
+#[test]
+fn the_standard_catalogue_has_each_part_with_a_package() {
+    let values: Vec<_> = standard().values().map(str::to_owned).collect();
+    assert_eq!(
+        values,
+        [
+            "74F189", "74LS00", "74LS02", "74LS04", "74LS08", "74LS107", "74LS138", "74LS139",
+            "74LS157", "74LS161", "74LS173", "74LS245", "74LS273", "74LS283", "74LS32", "74LS86",
+        ]
+    );
+}
+
+#[test]
+fn each_part_of_the_standard_catalogue_goes_on_a_board_by_its_supply_pins() {
+    let catalogue = standard();
+    for value in catalogue.values() {
+        let package = catalogue.get(value).unwrap().package;
+        let netlist = netlist(
+            &[("U1", value)],
+            &[("VCC", &[("U1", package.vcc)]), ("GND", &[("U1", package.gnd)])],
+        );
+        let board = build(&netlist).unwrap_or_else(|error| panic!("{value}: {error}")).1;
+        assert!(board.pin("U1", &package.pins.to_string()).is_some(), "{value}");
+    }
+}
+
+/// An AT28C16 placed with its contents reads them back. Its pins are as
+/// in Atmel's datasheet 0540B: A0 on 8, A1 to A10 on 7 to 1, 23, 22 and 19,
+/// D0 on 9, CE on 18, OE on 20 and WE on 21.
+#[test]
+fn an_at28c16_is_placed_with_its_contents() {
+    let grounded = [12, 7, 6, 5, 4, 3, 2, 1, 23, 22, 19].map(|pin| ("U1", pin));
+    let netlist = netlist(
+        &[("U1", "28C16")],
+        &[
+            ("VCC", &[("U1", 24)]),
+            ("GND", &grounded),
+            ("/A0", &[("U1", 8)]),
+            ("/CE", &[("U1", 18)]),
+            ("/OE", &[("U1", 20)]),
+            ("/WE", &[("U1", 21)]),
+            ("/D0", &[("U1", 9)]),
+        ],
+    );
+    let catalogue = standard();
+    let mut contents = vec![0; 2048];
+    contents[1] = 1;
+    let part = catalogue::at28c16(at28c16::Timing::AT28C16_15, contents);
+    let mut sim = Sim::new();
+    let board =
+        Builder::new(&netlist, &catalogue, "VCC", "GND").place("U1", part).build(&mut sim).unwrap();
+    let bench =
+        [("/A0", Drive::High), ("/CE", Drive::Low), ("/OE", Drive::Low), ("/WE", Drive::High)];
+    for (name, level) in bench {
+        drive(&mut sim, board.net(name).unwrap(), level);
+    }
+    assert_eq!(settled(sim, board.net("/D0").unwrap()), Level::High);
+}

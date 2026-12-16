@@ -63,6 +63,7 @@ flowchart TD
         parts["parts<br>real parts"] --> logic["logic<br>primitives and protocols"]
         devices["devices<br>test equipment"]
         netlist["netlist<br>KiCad netlists"]
+        boards["board<br>boards from netlists"] --> parts & netlist
     end
 
     stm32 & rp --> arm
@@ -106,6 +107,12 @@ The `microsim-netlist` crate reads the netlists that boards are built from:
 which components a board has and which of their pins each net connects. It
 reads the netlists that [KiCad][kicad] exports, and holds them as plain data,
 knowing nothing of what the components do.
+
+The `microsim-board` crate builds a board from its netlist, with no code of
+its own. A catalogue says which part of `microsim-parts` each component's value
+stands for, and the board's nets keep the netlist's names. A component the
+catalogue does not know, or a chip whose supply pins are not on the supply,
+is an error. Components such as LEDs are left out by name, with a reason.
 
 The `microsim-devices` crate has test equipment, for example serial ports. It
 is idealised and designed to be driven by a test.

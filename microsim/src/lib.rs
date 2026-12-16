@@ -21,8 +21,9 @@
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `logic`   | `logic`     | pins, gates and other building blocks of parts |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
+//! | `board`   | `board`     | boards built from their KiCad netlists (turns on `parts`) |
 //!
-//! `devices`, `logic` and `parts` are on by default. The architectures are not, so
+//! `devices`, `logic`, `parts` and `board` are on by default. The architectures are not, so
 //! a build compiles only the chips it needs. `full` turns everything on.
 
 pub use microsim_core::*;
@@ -106,3 +107,8 @@ pub use microsim_logic as logic;
 /// [`microsim_parts`].
 #[cfg(feature = "parts")]
 pub use microsim_parts as parts;
+
+/// Boards built from their netlists, with parts from a catalogue. See
+/// [`microsim_board`].
+#[cfg(feature = "board")]
+pub use microsim_board as board;

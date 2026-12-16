@@ -8,7 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["devices", "logic", "parts"]
+default = ["devices", "logic", "parts", "board"]
 # Every architecture, chip family and part library.
 full = [
   "avr",
@@ -21,6 +21,7 @@ full = [
   "devices",
   "logic",
   "parts",
+  "board",
 ]
 avr = ["dep:microsim-avr"]
 arm = ["dep:microsim-arm"]
@@ -34,6 +35,8 @@ wdc = ["dep:microsim-wdc"]
 devices = ["dep:microsim-devices"]
 logic = ["dep:microsim-logic"]
 parts = ["dep:microsim-parts"]
+# Boards built from their netlists. Brings `parts` along.
+board = ["parts", "dep:microsim-board"]
 
 [dependencies]
 microsim-core.workspace = true
@@ -48,3 +51,4 @@ microsim-wdc = { workspace = true, optional = true }
 microsim-devices = { workspace = true, optional = true }
 microsim-logic = { workspace = true, optional = true }
 microsim-parts = { workspace = true, optional = true }
+microsim-board = { workspace = true, optional = true }

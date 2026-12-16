@@ -194,6 +194,7 @@ version = "0.1.0"
 dependencies = [
  "microsim-arm",
  "microsim-avr",
+ "microsim-board",
  "microsim-core",
  "microsim-devices",
  "microsim-loader",
@@ -243,6 +244,16 @@ dependencies = [
  "microsim-core",
  "microsim-devices",
  "microsim-loader",
+]
+
+[[package]]
+name = "microsim-board"
+version = "0.1.0"
+dependencies = [
+ "microsim-core",
+ "microsim-logic",
+ "microsim-netlist",
+ "microsim-parts",
 ]
 
 [[package]]

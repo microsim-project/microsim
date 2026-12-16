@@ -1,0 +1,375 @@
+//! Boards built from their netlists, with no code of their own.
+//!
+//! A [`Builder`] takes a board's [`Netlist`] and a [`Catalogue`], which says
+//! how to put a part of each value, such as `74LS00`, on a board: its
+//! [`Package`] and the model to add, given the net on each pin. It makes a
+//! net in the simulation for each of the netlist's nets, under the same
+//! name, and adds each component's model on them. The [`Board`] it gives
+//! back finds the nets by name or by pin.
+//!
+//! [`catalogue::standard`] has every part in `microsim-parts` that has a
+//! package. A component can also be placed with a part of its own, such as
+//! a memory with contents, or left out, such as an LED or a resistor that
+//! the test reads or drives around.
+//!
+//! What the builder cannot be sure of is an [`Error`], never a guess:
+//!
+//! - A component whose value the catalogue does not know, unless it is
+//!   placed or left out. Leaving it out takes a reason, which the board
+//!   keeps.
+//! - A pin the netlist puts a placed component's pin on that its package
+//!   does not have.
+//! - A chip whose VCC or GND pin is not on the supply net of that name.
+//! - A name in the builder that the netlist does not have, such as a
+//!   component to leave out that is not on the board.
+//! - Two nets of one name, as the board finds nets by their names.
+//!
+//! The supply nets are driven high and low from the start, so an input tied
+//! to VCC reads high. A pin the netlist leaves unconnected is on a net of
+//! its own that nothing drives, so it floats, and the part's model reports
+//! it where its datasheet needs a level.
+//!
+//! ```
+//! use microsim_board::{Builder, catalogue, netlist};
+//! use microsim_core::sim::Sim;
+//!
+//! // A 74LS00 with an LED on its first gate's output.
+//! let netlist = netlist::read_kicad(
+//!     "(export (version D)
+//!        (components (comp (ref U1) (value 74LS00)) (comp (ref D1) (value RED)))
+//!        (nets
+//!          (net (code 1) (name VCC) (node (ref U1) (pin 14)))
+//!          (net (code 2) (name GND) (node (ref U1) (pin 7)) (node (ref D1) (pin 1)))
+//!          (net (code 3) (name /Y) (node (ref U1) (pin 3)) (node (ref D1) (pin 2)))))",
+//! )?;
+//! let catalogue = catalogue::standard();
+//! let mut sim = Sim::new();
+//! let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
+//!     .leave_out("D1", "an LED: the test reads its net")
+//!     .build(&mut sim)?;
+//! assert_eq!(board.net("/Y"), board.pin("D1", "2"));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+
+use microsim_core::sim::Sim;
+use microsim_core::sim::net::{Drive, NetId};
+use microsim_logic::package::Package;
+use microsim_netlist::Netlist;
+
+pub mod catalogue;
+
+pub use microsim_netlist as netlist;
+
+/// Adds a part's model to a simulation, given the net on each of its pins.
+type Add = dyn Fn(&mut Sim, &dyn Fn(u8) -> NetId);
+
+/// How to put one kind of part on a board.
+#[derive(Clone)]
+pub struct Part {
+    /// Its pins, by number.
+    pub package: Package,
+    add: Rc<Add>,
+}
+
+impl Part {
+    /// A part in `package`, added by `add` from the net on each of its pins.
+    pub fn new(package: Package, add: impl Fn(&mut Sim, &dyn Fn(u8) -> NetId) + 'static) -> Part {
+        Part { package, add: Rc::new(add) }
+    }
+}
+
+impl fmt::Debug for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Part").field("package", &self.package).finish_non_exhaustive()
+    }
+}
+
+/// The parts that components are placed with, by their value.
+#[derive(Clone, Debug, Default)]
+pub struct Catalogue {
+    parts: BTreeMap<String, Part>,
+}
+
+impl Catalogue {
+    /// A catalogue with no parts.
+    pub fn new() -> Catalogue {
+        Catalogue::default()
+    }
+
+    /// Place components of value `value` with `part`, instead of whatever the
+    /// catalogue had for it.
+    pub fn insert(&mut self, value: impl Into<String>, part: Part) {
+        self.parts.insert(value.into(), part);
+    }
+
+    /// Place components of value `value` as those of value `part` are, such
+    /// as `74189` as `74F189`. It panics if the catalogue has no `part`.
+    pub fn alias(&mut self, value: impl Into<String>, part: &str) {
+        let part = self.parts.get(part).unwrap_or_else(|| panic!("no part {part}")).clone();
+        self.parts.insert(value.into(), part);
+    }
+
+    /// The part for components of value `value`.
+    pub fn get(&self, value: &str) -> Option<&Part> {
+        self.parts.get(value)
+    }
+
+    /// The values it has parts for, in order.
+    pub fn values(&self) -> impl Iterator<Item = &str> {
+        self.parts.keys().map(String::as_str)
+    }
+}
+
+/// Puts a board together from its netlist. See the [crate] documentation.
+#[derive(Debug)]
+pub struct Builder<'a> {
+    netlist: &'a Netlist,
+    catalogue: &'a Catalogue,
+    vcc: String,
+    gnd: String,
+    placed: BTreeMap<String, Part>,
+    left_out: BTreeMap<String, String>,
+    left_out_values: BTreeMap<String, String>,
+}
+
+impl<'a> Builder<'a> {
+    /// A builder for the board of `netlist`, with parts from `catalogue`, and
+    /// with the supply on the nets named `vcc` and `gnd`.
+    pub fn new(
+        netlist: &'a Netlist,
+        catalogue: &'a Catalogue,
+        vcc: impl Into<String>,
+        gnd: impl Into<String>,
+    ) -> Builder<'a> {
+        Builder {
+            netlist,
+            catalogue,
+            vcc: vcc.into(),
+            gnd: gnd.into(),
+            placed: BTreeMap::new(),
+            left_out: BTreeMap::new(),
+            left_out_values: BTreeMap::new(),
+        }
+    }
+
+    /// Place the component `reference` with `part`, whatever its value.
+    pub fn place(mut self, reference: impl Into<String>, part: Part) -> Self {
+        self.placed.insert(reference.into(), part);
+        self
+    }
+
+    /// Leave the component `reference` off the board, for `reason`. Its pins'
+    /// nets are still on the board.
+    pub fn leave_out(mut self, reference: impl Into<String>, reason: impl Into<String>) -> Self {
+        self.left_out.insert(reference.into(), reason.into());
+        self
+    }
+
+    /// Leave every component of value `value` off the board, for `reason`,
+    /// unless it is placed.
+    pub fn leave_out_value(mut self, value: impl Into<String>, reason: impl Into<String>) -> Self {
+        self.left_out_values.insert(value.into(), reason.into());
+        self
+    }
+
+    /// Put the board on `sim`.
+    pub fn build(self, sim: &mut Sim) -> Result<Board, Error> {
+        let netlist = self.netlist;
+        for reference in self.placed.keys().chain(self.left_out.keys()) {
+            if netlist.component(reference).is_none() {
+                return Err(Error::NotInNetlist { reference: reference.clone() });
+            }
+            if self.placed.contains_key(reference) && self.left_out.contains_key(reference) {
+                return Err(Error::PlacedAndLeftOut { reference: reference.clone() });
+            }
+        }
+        for value in self.left_out_values.keys() {
+            if !netlist.components.iter().any(|component| &component.value == value) {
+                return Err(Error::NoSuchValue { value: value.clone() });
+            }
+        }
+
+        let mut board = Board::default();
+        let mut codes = BTreeMap::new();
+        for net in &netlist.nets {
+            let name = match net.name.as_str() {
+                "" => format!("net {}", net.code),
+                name => name.to_owned(),
+            };
+            let id = sim.add_net(name);
+            codes.insert(net.code, id);
+            if !net.name.is_empty() && board.nets.insert(net.name.clone(), id).is_some() {
+                return Err(Error::TwoNets { name: net.name.clone() });
+            }
+            for node in &net.nodes {
+                board.pins.insert((node.reference.clone(), node.pin.clone()), id);
+            }
+        }
+        for (name, drive, by) in [(&self.vcc, Drive::High, "VCC"), (&self.gnd, Drive::Low, "GND")] {
+            let Some(&net) = board.nets.get(name) else {
+                return Err(Error::NoSupply { name: name.clone() });
+            };
+            let driver = sim.add_driver(net);
+            sim.push_pull(driver, by);
+            sim.drive(driver, drive);
+        }
+
+        for component in &netlist.components {
+            let reference = &component.reference;
+            let part = match self.placed.get(reference) {
+                Some(part) => part,
+                None => {
+                    let reason = self
+                        .left_out
+                        .get(reference)
+                        .or_else(|| self.left_out_values.get(&component.value));
+                    if let Some(reason) = reason {
+                        board.left_out.push((reference.clone(), reason.clone()));
+                        continue;
+                    }
+                    match self.catalogue.get(&component.value) {
+                        Some(part) => part,
+                        None => {
+                            return Err(Error::Unknown {
+                                reference: reference.clone(),
+                                value: component.value.clone(),
+                            });
+                        }
+                    }
+                }
+            };
+            let nets = self.pins(sim, &mut board, reference, part.package)?;
+            (part.add)(sim, &|pin| nets[usize::from(pin) - 1]);
+        }
+        Ok(board)
+    }
+
+    /// The nets of a placed component's pins, by number from 1, with a net
+    /// of its own for each unconnected pin.
+    fn pins(
+        &self,
+        sim: &mut Sim,
+        board: &mut Board,
+        reference: &str,
+        package: Package,
+    ) -> Result<Vec<NetId>, Error> {
+        for (on, pin) in board.pins.keys() {
+            let in_package = pin.parse::<u8>().is_ok_and(|pin| (1..=package.pins).contains(&pin));
+            if on == reference && !in_package {
+                return Err(Error::NoSuchPin { reference: reference.to_owned(), pin: pin.clone() });
+            }
+        }
+        let mut nets = Vec::with_capacity(package.pins.into());
+        for pin in 1..=package.pins {
+            let key = (reference.to_owned(), pin.to_string());
+            let net = match board.pins.get(&key) {
+                Some(&net) => net,
+                None => {
+                    let net = sim.add_net(format!("{reference} pin {pin}"));
+                    board.pins.insert(key, net);
+                    net
+                }
+            };
+            nets.push(net);
+        }
+        for (pin, supply) in [(package.vcc, &self.vcc), (package.gnd, &self.gnd)] {
+            let net = nets[usize::from(pin) - 1];
+            if Some(&net) != board.nets.get(supply) {
+                let on =
+                    self.netlist.net_of(reference, &pin.to_string()).map(|net| net.name.clone());
+                return Err(Error::Supply {
+                    reference: reference.to_owned(),
+                    pin,
+                    supply: supply.clone(),
+                    net: on,
+                });
+            }
+        }
+        Ok(nets)
+    }
+}
+
+/// A board on a simulation: its nets, by name and by pin.
+#[derive(Clone, Debug, Default)]
+pub struct Board {
+    nets: BTreeMap<String, NetId>,
+    pins: BTreeMap<(String, String), NetId>,
+    left_out: Vec<(String, String)>,
+}
+
+impl Board {
+    /// The net of the netlist named `name`, such as `"/Clock/HLT"`.
+    pub fn net(&self, name: &str) -> Option<NetId> {
+        self.nets.get(name).copied()
+    }
+
+    /// The net that pin `pin` of component `reference` is on. That of a
+    /// placed component's unconnected pin is its own.
+    pub fn pin(&self, reference: &str, pin: &str) -> Option<NetId> {
+        self.pins.get(&(reference.to_owned(), pin.to_owned())).copied()
+    }
+
+    /// The components left off the board and why, in the netlist's order.
+    pub fn left_out(&self) -> &[(String, String)] {
+        &self.left_out
+    }
+}
+
+/// Why a board could not be built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The catalogue has no part of the component's value, and it is neither
+    /// placed nor left out.
+    Unknown { reference: String, value: String },
+    /// The netlist puts a pin of the component on a net that its package
+    /// does not have.
+    NoSuchPin { reference: String, pin: String },
+    /// A supply pin of the component is not on the supply net: it is on
+    /// `net`, or on none.
+    Supply { reference: String, pin: u8, supply: String, net: Option<String> },
+    /// The netlist has no supply net of this name.
+    NoSupply { name: String },
+    /// The builder names a component that the netlist does not have.
+    NotInNetlist { reference: String },
+    /// The builder leaves out a value that no component has.
+    NoSuchValue { value: String },
+    /// The builder both places the component and leaves it out.
+    PlacedAndLeftOut { reference: String },
+    /// The netlist has two nets of this name.
+    TwoNets { name: String },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Unknown { reference, value } => {
+                write!(f, "{reference} is a {value}, which the catalogue does not have")
+            }
+            Error::NoSuchPin { reference, pin } => {
+                write!(f, "{reference} has no pin {pin} in its package")
+            }
+            Error::Supply { reference, pin, supply, net: Some(net) } => {
+                write!(f, "pin {pin} of {reference} is on {net}, not on {supply}")
+            }
+            Error::Supply { reference, pin, supply, net: None } => {
+                write!(f, "pin {pin} of {reference} is not connected, not on {supply}")
+            }
+            Error::NoSupply { name } => write!(f, "the netlist has no net {name}"),
+            Error::NotInNetlist { reference } => write!(f, "the netlist has no {reference}"),
+            Error::NoSuchValue { value } => write!(f, "no component is a {value}"),
+            Error::PlacedAndLeftOut { reference } => {
+                write!(f, "{reference} is both placed and left out")
+            }
+            Error::TwoNets { name } => write!(f, "two nets are named {name}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests;

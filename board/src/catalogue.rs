@@ -1,0 +1,57 @@
+//! The parts of `microsim-parts` that a board can be built from.
+//!
+//! [`standard`] has each part with a package under the part number its
+//! datasheet gives, such as `74LS00`, at the datasheet's maximum delays: a
+//! board that only works with faster parts than those is not one to rely
+//! on. A netlist that names a part more loosely, such as `74189` for a
+//! 74F189, says nothing of its family or maker, so the catalogue does not
+//! guess. [`Catalogue::alias`] says which part it is.
+//!
+//! Memories with contents are not in it, as their contents are the board's.
+//! [`at28c16()`] makes one to place.
+
+use microsim_parts::logic::{
+    ls00, ls02, ls04, ls08, ls32, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273,
+    ls283,
+};
+use microsim_parts::memory::{at28c16, f189};
+
+use crate::{Catalogue, Part};
+
+/// The part of module `$module`, at its maximum delays.
+macro_rules! part {
+    ($module:ident) => {
+        Part::new($module::PACKAGE, |sim, pin| {
+            $module::add(sim, $module::pinout(pin), $module::Timing::MAX_5V)
+        })
+    };
+}
+
+/// Each part of `microsim-parts` that has a package, by its part number.
+pub fn standard() -> Catalogue {
+    let mut catalogue = Catalogue::new();
+    catalogue.insert("74LS00", part!(ls00));
+    catalogue.insert("74LS02", part!(ls02));
+    catalogue.insert("74LS04", part!(ls04));
+    catalogue.insert("74LS08", part!(ls08));
+    catalogue.insert("74LS32", part!(ls32));
+    catalogue.insert("74LS86", part!(ls86));
+    catalogue.insert("74LS107", part!(ls107));
+    catalogue.insert("74LS138", part!(ls138));
+    catalogue.insert("74LS139", part!(ls139));
+    catalogue.insert("74LS157", part!(ls157));
+    catalogue.insert("74LS161", part!(ls161));
+    catalogue.insert("74LS173", part!(ls173));
+    catalogue.insert("74LS245", part!(ls245));
+    catalogue.insert("74LS273", part!(ls273));
+    catalogue.insert("74LS283", part!(ls283));
+    catalogue.insert("74F189", part!(f189));
+    catalogue
+}
+
+/// An AT28C16 of `timing`, holding `contents`, to place on a board.
+pub fn at28c16(timing: at28c16::Timing, contents: Vec<u8>) -> Part {
+    Part::new(at28c16::PACKAGE, move |sim, pin| {
+        at28c16::add(sim, at28c16::pinout(pin), timing, contents.clone());
+    })
+}
