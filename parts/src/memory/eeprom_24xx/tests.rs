@@ -8,8 +8,8 @@ use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Eeprom, Pins, Size, Timing, add};
-use crate::i2c;
-use crate::i2c::testing::{Controller, QUARTER};
+use microsim_logic::i2c;
+use microsim_logic::i2c::testing::{Controller, QUARTER};
 
 const fn us(us: u64) -> Time {
     Time::from_us(us)

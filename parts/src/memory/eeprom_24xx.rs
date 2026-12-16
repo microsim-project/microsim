@@ -95,7 +95,7 @@ use microsim_core::sim::{Sim, State, TaskCx, Time};
 use microsim_core::{Fault, Finding};
 use microsim_logic::In;
 
-use crate::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
+use microsim_logic::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
 
 /// Which of the sizes a chip is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

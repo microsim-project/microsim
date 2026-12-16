@@ -6,8 +6,8 @@ use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{Part, Pins, SIZE, Timing, UNMODELLED, add};
-use crate::spi;
-use crate::spi::testing::{Controller, HALF};
+use microsim_logic::spi;
+use microsim_logic::spi::testing::{Controller, HALF};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)

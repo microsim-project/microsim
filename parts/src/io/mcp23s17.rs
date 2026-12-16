@@ -51,7 +51,7 @@ use microsim_core::{Fault, Finding};
 use microsim_logic::In;
 
 use super::mcp23x17::{self, Expander, Variant};
-use crate::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
+use microsim_logic::spi::{self, Clock, ClockLabels, Labels, Requirements, Target};
 
 /// The nets the chip's pins are on, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]

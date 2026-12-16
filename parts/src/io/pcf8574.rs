@@ -67,7 +67,7 @@ use microsim_core::sim::{Sim, State, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 use microsim_logic::{In, Out};
 
-use crate::i2c::{self, Interrupted, Labels, Requirements, Target};
+use microsim_logic::i2c::{self, Interrupted, Labels, Requirements, Target};
 
 /// The nets the chip's pins are on, by their names in table 3.
 #[derive(Clone, Copy, Debug)]

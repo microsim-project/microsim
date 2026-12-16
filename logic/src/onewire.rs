@@ -37,10 +37,10 @@
 //! timing: tRSTH after a reset, tSLOT and tREC between slots, the low time
 //! of a slot, and lows too long for a slot and too short for a reset.
 
+use crate::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, TaskCx, Time};
 use microsim_core::{Fault, Finding};
-use microsim_logic::{In, Out};
 
 /// The ROM commands (DS18B20 section ROM Commands).
 const SEARCH_ROM: u8 = 0xF0;
@@ -481,8 +481,7 @@ impl Target {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod testing;
+pub mod testing;
 
 #[cfg(test)]
 mod tests;

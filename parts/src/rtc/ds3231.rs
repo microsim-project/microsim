@@ -96,8 +96,8 @@ use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Quantity, Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::{In, Out};
 
-use crate::i2c::registers::{self, Byte, RegisterMap};
-use crate::i2c::{self, Labels, Requirements, Target};
+use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
+use microsim_logic::i2c::{self, Labels, Requirements, Target};
 
 /// The nets the chip's pins are on, by their names in Pin Description.
 #[derive(Clone, Copy, Debug)]

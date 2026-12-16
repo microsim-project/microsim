@@ -9,18 +9,23 @@ use super::Pins;
 /// A quarter of the period of SCL, unless a test says otherwise: 100 kHz,
 /// within the Fast-mode limits of UM10204 rev 7 table 11. Not within
 /// Standard-mode's, as a START is held for only a quarter.
-pub(crate) const QUARTER: Time = Time::from_ps(2_500_000);
+pub const QUARTER: Time = Time::from_ps(2_500_000);
 
 /// The controller of the bus, with open-drain outputs on SCL and SDA. It
 /// makes the bit and byte timing of UM10204 rev 7 sections 3.1.3 to 3.1.6
 /// from quarters of the period of SCL.
 #[derive(Clone, Copy)]
-pub(crate) struct Controller {
-    pub(crate) cx: TaskCx,
-    pub(crate) scl: DriverId,
-    pub(crate) sda: DriverId,
-    pub(crate) sda_net: NetId,
-    pub(crate) quarter: Time,
+pub struct Controller {
+    /// The task the controller acts in.
+    pub cx: TaskCx,
+    /// Its driver on SCL.
+    pub scl: DriverId,
+    /// Its driver on SDA.
+    pub sda: DriverId,
+    /// SDA, which it reads back.
+    pub sda_net: NetId,
+    /// A quarter of the period of SCL.
+    pub quarter: Time,
 }
 
 /// Drive an open-drain output: low, or let the pull-up have it.
@@ -30,7 +35,7 @@ fn open_drain(high: bool) -> Drive {
 
 impl Controller {
     /// Put pull-ups on the bus, and a controller that leaves it idle.
-    pub(crate) fn on(sim: &mut Sim, pins: Pins) -> Controller {
+    pub fn on(sim: &mut Sim, pins: Pins) -> Controller {
         for net in [pins.scl, pins.sda] {
             let pull_up = sim.add_driver(net);
             sim.drive(pull_up, Drive::PullUp);
@@ -44,20 +49,23 @@ impl Controller {
         }
     }
 
-    pub(crate) async fn wait(self) {
+    /// Wait a quarter of the period of SCL.
+    pub async fn wait(self) {
         self.cx.delay(self.quarter).await;
     }
 
-    pub(crate) fn scl(self, high: bool) {
+    /// Pull SCL low, or let it go high.
+    pub fn scl(self, high: bool) {
         self.cx.drive(self.scl, open_drain(high));
     }
 
-    pub(crate) fn sda(self, high: bool) {
+    /// Pull SDA low, or let it go high.
+    pub fn sda(self, high: bool) {
         self.cx.drive(self.sda, open_drain(high));
     }
 
     /// A START, or a repeated START from the end of a byte.
-    pub(crate) async fn start(self) {
+    pub async fn start(self) {
         self.sda(true);
         self.wait().await;
         self.scl(true);
@@ -68,7 +76,8 @@ impl Controller {
         self.wait().await;
     }
 
-    pub(crate) async fn stop(self) {
+    /// A STOP, from the end of a byte.
+    pub async fn stop(self) {
         self.sda(false);
         self.wait().await;
         self.scl(true);
@@ -79,7 +88,7 @@ impl Controller {
 
     /// One clock with `bit` on SDA. Returns the level of SDA in the middle
     /// of the clock's high time.
-    pub(crate) async fn clock(self, bit: bool) -> Level {
+    pub async fn clock(self, bit: bool) -> Level {
         self.sda(bit);
         self.wait().await;
         self.scl(true);
@@ -92,7 +101,7 @@ impl Controller {
     }
 
     /// Send a byte. Returns whether the target acknowledged it.
-    pub(crate) async fn send(self, byte: u8) -> bool {
+    pub async fn send(self, byte: u8) -> bool {
         for bit in (0..8).rev() {
             self.clock(byte >> bit & 1 != 0).await;
         }
@@ -100,7 +109,7 @@ impl Controller {
     }
 
     /// Take a byte, and acknowledge it or not.
-    pub(crate) async fn receive(self, acknowledge: bool) -> u8 {
+    pub async fn receive(self, acknowledge: bool) -> u8 {
         let levels = self.receive_levels(acknowledge).await;
         levels
             .into_iter()
@@ -109,7 +118,7 @@ impl Controller {
 
     /// Take a byte as the levels of its bits, the most significant first,
     /// and acknowledge it or not.
-    pub(crate) async fn receive_levels(self, acknowledge: bool) -> [Level; 8] {
+    pub async fn receive_levels(self, acknowledge: bool) -> [Level; 8] {
         let mut levels = [Level::Floating; 8];
         for level in &mut levels {
             *level = self.clock(true).await;
@@ -119,7 +128,7 @@ impl Controller {
     }
 
     /// Take `count` bytes, acknowledging all but the last, then STOP.
-    pub(crate) async fn receive_all(self, count: usize) -> Vec<u8> {
+    pub async fn receive_all(self, count: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
         for left in (0..count).rev() {
             bytes.push(self.receive(left > 0).await);

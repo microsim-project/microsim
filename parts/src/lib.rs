@@ -21,19 +21,17 @@
 //! | [`rtc`]    | [`rtc::ds3231`]: I²C real-time clock                                    |
 //! | [`sensor`] | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
 //!
-//! Parts on a bus share its protocol: [`i2c`] for I²C, [`onewire`] for
-//! 1-Wire and [`spi`] for SPI.
+//! Parts on a bus share its protocol, which is in `microsim-logic`:
+//! [`i2c`](microsim_logic::i2c) for I²C, [`onewire`](microsim_logic::onewire)
+//! for 1-Wire and [`spi`](microsim_logic::spi) for SPI.
 
-pub mod i2c;
 #[cfg(feature = "io")]
 pub mod io;
 #[cfg(feature = "logic")]
 pub mod logic;
 #[cfg(feature = "memory")]
 pub mod memory;
-pub mod onewire;
 #[cfg(feature = "rtc")]
 pub mod rtc;
 #[cfg(feature = "sensor")]
 pub mod sensor;
-pub mod spi;

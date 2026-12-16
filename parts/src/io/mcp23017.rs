@@ -47,8 +47,8 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time};
 
 use super::mcp23x17::{self, Expander, Variant};
-use crate::i2c::registers::{self, Byte, RegisterMap};
-use crate::i2c::{self, Labels, Requirements, Target};
+use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
+use microsim_logic::i2c::{self, Labels, Requirements, Target};
 
 /// The nets the chip's pins are on, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]

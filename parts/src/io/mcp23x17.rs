@@ -9,7 +9,7 @@ use microsim_core::sim::{Sim, State, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 use microsim_logic::{In, Out};
 
-use crate::i2c::registers::Byte;
+use microsim_logic::i2c::registers::Byte;
 
 /// The nets of the pins the parts share, by their names in table 2-1.
 #[derive(Clone, Copy, Debug)]

@@ -6,8 +6,8 @@ use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::{DateTime, Pins, Rtc, Timing, add};
-use crate::i2c;
-use crate::i2c::testing::Controller;
+use microsim_logic::i2c;
+use microsim_logic::i2c::testing::Controller;
 
 const SECONDS: u8 = 0x00;
 const HOURS: u8 = 0x02;

@@ -8,8 +8,8 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
 
 use super::{Ds18b20, Memory, Setup, Timing, add};
-use crate::onewire::testing::{Controller, search};
-use crate::onewire::{self, crc};
+use microsim_logic::onewire::testing::{Controller, search};
+use microsim_logic::onewire::{self, crc};
 
 const READ_ROM: u8 = 0x33;
 const MATCH_ROM: u8 = 0x55;

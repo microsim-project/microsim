@@ -89,8 +89,9 @@ instant has run, as with everything else in the simulation (see
 [Time](time.md)).
 
 Off the chip, parts are written the same way. `logic` has the building
-blocks: pins, gates, decoders and buffers, as `async` tasks that wait for
-edges on their input pins and drive their outputs, as a VHDL process does.
+blocks: pins, gates, decoders, buffers and the targets of I²C, SPI and
+1-Wire buses, as `async` tasks that wait for edges on their input pins and
+drive their outputs, as a VHDL process does.
 `parts` has the parts made of them, grouped by what they are for, such as
 logic chips like the 74HC595 and memories like the W25Q16JV flash.
 `devices` has what a test bench has, such as a serial port.

@@ -55,7 +55,7 @@ use microsim_core::Fault;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Quantity, Sim, State, TaskCx, Time};
 
-use crate::onewire::{self, Labels, Reset, Target};
+use microsim_logic::onewire::{self, Labels, Reset, Target};
 
 /// The family code of the ROM code (64-Bit Lasered ROM Code).
 pub const FAMILY: u8 = 0x28;

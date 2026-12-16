@@ -8,24 +8,30 @@ use super::Pins;
 
 /// How long the controller holds each level of the clock, unless a test
 /// says otherwise: 5 MHz.
-pub(crate) const HALF: Time = Time::from_ns(100);
+pub const HALF: Time = Time::from_ns(100);
 
 /// The controller of the bus, in SPI mode 0 or 3.
 #[derive(Clone, Copy)]
-pub(crate) struct Controller {
-    pub(crate) cx: TaskCx,
-    pub(crate) pins: Pins,
-    pub(crate) cs: DriverId,
-    pub(crate) clk: DriverId,
-    pub(crate) di: DriverId,
-    pub(crate) half: Time,
+pub struct Controller {
+    /// The task the controller acts in.
+    pub cx: TaskCx,
+    /// The bus.
+    pub pins: Pins,
+    /// Its driver on /CS.
+    pub cs: DriverId,
+    /// Its driver on CLK.
+    pub clk: DriverId,
+    /// Its driver on DI.
+    pub di: DriverId,
+    /// How long it holds each level of the clock.
+    pub half: Time,
     /// SPI mode 3, where the clock idles high, rather than mode 0.
-    pub(crate) mode_3: bool,
+    pub mode_3: bool,
 }
 
 impl Controller {
     /// A controller in SPI mode 0 that holds /CS high and CLK and DI low.
-    pub(crate) fn on(sim: &mut Sim, pins: Pins) -> Controller {
+    pub fn on(sim: &mut Sim, pins: Pins) -> Controller {
         let controller = Controller {
             cx: sim.cx(),
             pins,
@@ -42,17 +48,19 @@ impl Controller {
     }
 
     /// The same controller in SPI mode 3. Call it before the run starts.
-    pub(crate) fn in_mode_3(self, sim: &mut Sim) -> Controller {
+    pub fn in_mode_3(self, sim: &mut Sim) -> Controller {
         sim.drive(self.clk, Drive::High);
         Controller { mode_3: true, ..self }
     }
 
-    pub(crate) async fn select(self) {
+    /// Select the part: /CS low after a while.
+    pub async fn select(self) {
         self.cx.delay(HALF).await;
         self.cx.drive(self.cs, Drive::Low);
     }
 
-    pub(crate) async fn deselect(self) {
+    /// Deselect the part: /CS high, then a while before anything else.
+    pub async fn deselect(self) {
         self.cx.delay(self.half).await;
         self.cx.drive(self.cs, Drive::High);
         self.cx.delay(HALF).await;
@@ -61,7 +69,7 @@ impl Controller {
     /// One clock cycle with `bit` on DI.
     ///
     /// Returns what DO shows at the rising edge.
-    pub(crate) async fn clock(self, bit: bool) -> Level {
+    pub async fn clock(self, bit: bool) -> Level {
         if self.mode_3 {
             self.cx.drive(self.clk, Drive::Low);
         }
@@ -76,7 +84,8 @@ impl Controller {
         level
     }
 
-    pub(crate) async fn send(self, bytes: &[u8]) {
+    /// Clock `bytes` out on DI, the most significant bit first.
+    pub async fn send(self, bytes: &[u8]) {
         for byte in bytes {
             for bit in (0..8).rev() {
                 self.clock(byte >> bit & 1 != 0).await;
@@ -87,7 +96,7 @@ impl Controller {
     /// The next byte on DO.
     ///
     /// `None` if DO is not a plain 0 or 1 at one of its bits.
-    pub(crate) async fn receive(self) -> Option<u8> {
+    pub async fn receive(self) -> Option<u8> {
         let mut byte = 0;
         for _ in 0..8 {
             byte = byte << 1 | u8::from(self.clock(false).await.bit()?);
@@ -97,7 +106,7 @@ impl Controller {
 
     /// One whole transfer: what the part answers to `bytes` with, for
     /// `count` bytes.
-    pub(crate) async fn ask(self, bytes: &[u8], count: usize) -> Vec<Option<u8>> {
+    pub async fn ask(self, bytes: &[u8], count: usize) -> Vec<Option<u8>> {
         self.select().await;
         self.send(bytes).await;
         let mut answer = Vec::new();

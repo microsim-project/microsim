@@ -68,7 +68,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, TaskCx, Time};
 use microsim_logic::In;
 
-use crate::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
+use microsim_logic::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
 
 /// The size of the memory: 16 Mbit.
 pub const SIZE: usize = 2 * 1024 * 1024;
