@@ -11,8 +11,10 @@
 //! to read high, but the datasheet gives them no level. Note 3 on page 6 asks
 //! for "all unused inputs" to be held at VCC or GND.
 
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time};
 
+use microsim_logic::package::Package;
 use microsim_logic::{In, OneInput, Out, gate};
 
 /// The propagation delays, from the datasheet's switching characteristics
@@ -44,6 +46,15 @@ pub fn add(sim: &mut Sim, inverters: [OneInput; 6], timing: Timing) {
             Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall).push_pull(sim, name);
         gate(sim, inputs, output, |[a]| !a);
     }
+}
+
+/// The pins of the SN74LS04's D, DB, N and NS packages: 14, with VCC on 14 and GND on 7.
+pub const PACKAGE: Package = Package::dip(14);
+
+/// The nets of the inverters in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> [OneInput; 6] {
+    [(1, 2), (3, 4), (5, 6), (9, 8), (11, 10), (13, 12)]
+        .map(|(a, y)| OneInput { a: pin(a), y: pin(y) })
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Fault, FindingKind};
 
+use crate::package::Package;
 use crate::{OneInput, TwoInputs};
 
 /// How long a bench waits for outputs to settle: longer than any delay.
@@ -295,4 +296,30 @@ pub fn contenders<const I: usize, const O: usize>(
         }
         contender(sim, outputs[output])
     })
+}
+
+/// The net on each pin of a package of `pins` pins, for tests of a pinout:
+/// [`pin_number`] gives back the pin a net is on.
+pub fn package_nets(pins: u8) -> impl Fn(u8) -> NetId {
+    let mut sim = Sim::new();
+    let nets: Vec<NetId> = (1..=pins).map(|pin| sim.add_net(format!("pin {pin}"))).collect();
+    move |pin| match usize::from(pin).checked_sub(1).and_then(|index| nets.get(index)) {
+        Some(&net) => net,
+        None => panic!("a package of {pins} pins has no pin {pin}"),
+    }
+}
+
+/// The pin a net from [`package_nets`] is on.
+pub fn pin_number(net: NetId) -> u8 {
+    u8::try_from(net.index() + 1).expect("a package has at most 255 pins")
+}
+
+/// Check that a pinout puts `nets`, from [`package_nets`], on every pin of
+/// `package` but the supply pins, each on one.
+pub fn check_pinout(package: Package, nets: impl IntoIterator<Item = NetId>) {
+    let mut used: Vec<u8> = nets.into_iter().map(pin_number).collect();
+    used.extend([package.vcc, package.gnd]);
+    used.sort_unstable();
+    let all: Vec<u8> = (1..=package.pins).collect();
+    assert_eq!(used, all, "the pinout and supply should use each pin once");
 }

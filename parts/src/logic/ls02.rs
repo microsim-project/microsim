@@ -11,8 +11,10 @@
 //! input: TTL inputs left open tend to read high, but the datasheet gives
 //! them no level.
 
+use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time};
 
+use microsim_logic::package::Package;
 use microsim_logic::{In, Out, TwoInputs, gate};
 
 /// The propagation delays, from the datasheet's switching characteristics
@@ -44,6 +46,18 @@ pub fn add(sim: &mut Sim, gates: [TwoInputs; 4], timing: Timing) {
             Out::delayed_by_edge(sim, pins.y, timing.rise, timing.fall).push_pull(sim, name);
         gate(sim, inputs, output, |[a, b]| !(a || b));
     }
+}
+
+/// The pins of the SN74LS02's D and N packages: 14, with VCC on 14 and GND on 7.
+pub const PACKAGE: Package = Package::dip(14);
+
+/// The nets of the gates in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> [TwoInputs; 4] {
+    [(2, 3, 1), (5, 6, 4), (8, 9, 10), (11, 12, 13)].map(|(a, b, y)| TwoInputs {
+        a: pin(a),
+        b: pin(b),
+        y: pin(y),
+    })
 }
 
 #[cfg(test)]

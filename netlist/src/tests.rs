@@ -1,6 +1,6 @@
-//! Tests cite the KiCad 5.0 Eeschema reference manual by section. Its samples are of the XML
-//! form of the netlist, and are written here in the S-expression form that KiCad exports for its
-//! board editor.
+//! Tests cite the KiCad 5.0 Eeschema reference manual, revision 5.0.2, by section. Its samples
+//! are of the XML form of the netlist, and are written here in the S-expression form that KiCad
+//! exports for its board editor.
 
 use super::{Component, Error, LibPart, LibPin, Net, Node, Symbol, read_kicad};
 

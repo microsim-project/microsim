@@ -8,12 +8,12 @@
 //!
 //! [`read_kicad`] reads the netlist that KiCad's schematic editor, Eeschema,
 //! exports for its board editor. It is written from the Eeschema 5.0
-//! reference manual, section 15.5, "Intermediate Netlist structure", which
-//! describes the netlist's XML form. The netlist read here is the same tree
-//! written as S-expressions instead: KiCad's source documents its writer,
-//! `NETLIST_EXPORTER_KICAD`, as "basically the XML netlist just formatted
-//! slightly different". Element `<comp ref="U1">` is `(comp (ref U1) …)`,
-//! and an attribute is a list of its own.
+//! reference manual, revision 5.0.2, section 15.5, "Intermediate Netlist
+//! structure", which describes the netlist's XML form. The netlist read here
+//! is the same tree written as S-expressions instead: KiCad's source
+//! documents its writer, `NETLIST_EXPORTER_KICAD`, as "basically the XML
+//! netlist just formatted slightly different". Element `<comp ref="U1">` is
+//! `(comp (ref U1) …)`, and an attribute is a list of its own.
 //!
 //! Of the manual's five sections, the components, the library parts and
 //! the nets are read. The header and the libraries are comments for the

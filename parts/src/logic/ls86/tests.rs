@@ -98,3 +98,20 @@ fn another_driver_on_an_output_is_a_contention() {
     let contenders = two_input_contenders(|sim, gates| add(sim, gates, Timing::TYPICAL_5V));
     assert_eq!(contenders, ["74LS86 1Y", "74LS86 2Y", "74LS86 3Y", "74LS86 4Y"]);
 }
+
+/// The SN74LS86A's D and N packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A, 2B and 2Y on pins 4, 5 and 6, 3A, 3B and 3Y on pins 9, 10 and 8, 4A, 4B and 4Y on pins 12, 13 and 11, with GND on pin 7 and VCC on pin 14.
+///
+/// SDLS124 page 1, the SN74LS86A's D or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let gates = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(
+        gates.map(|gate| [gate.a, gate.b, gate.y].map(pin_number)),
+        [[1, 2, 3], [4, 5, 6], [9, 10, 8], [12, 13, 11]]
+    );
+    check_pinout(PACKAGE, gates.iter().flat_map(|gate| [gate.a, gate.b, gate.y]));
+}

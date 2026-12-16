@@ -67,6 +67,7 @@ pub mod decoder;
 mod gate;
 pub mod i2c;
 pub mod onewire;
+pub mod package;
 mod pin;
 pub mod spi;
 pub mod testing;

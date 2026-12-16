@@ -40,3 +40,20 @@ fn another_driver_on_an_output_is_a_contention() {
         ["74LS04 1Y", "74LS04 2Y", "74LS04 3Y", "74LS04 4Y", "74LS04 5Y", "74LS04 6Y"]
     );
 }
+
+/// The SN74LS04's D, DB, N and NS packages put 1A and 1Y on pins 1 and 2, 2A and 2Y on pins 3 and 4, 3A and 3Y on pins 5 and 6, 4A and 4Y on pins 9 and 8, 5A and 5Y on pins 11 and 10, 6A and 6Y on pins 13 and 12, with GND on pin 7 and VCC on pin 14.
+///
+/// SDLS029C page 1, the SN74LS04's D, DB, N or NS package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let inverters = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(
+        inverters.map(|inverter| [inverter.a, inverter.y].map(pin_number)),
+        [[1, 2], [3, 4], [5, 6], [9, 8], [11, 10], [13, 12]]
+    );
+    check_pinout(PACKAGE, inverters.iter().flat_map(|inverter| [inverter.a, inverter.y]));
+}
