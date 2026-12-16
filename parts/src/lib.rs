@@ -16,6 +16,7 @@
 //! |------------|-------------------------------------------------------------------------|
 //! | [`logic`]  | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
 //! | [`memory`] | [`memory::w25q16jv`]: serial flash. [`memory::eeprom_24xx`]: I²C EEPROMs |
+//! |            | [`memory::at28c16`]: parallel EEPROM                                    |
 //! | [`io`]     | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
 //! |            | [`io::pca9685`]: I²C PWM                                                |
 //! | [`rtc`]    | [`rtc::ds3231`]: I²C real-time clock                                    |
