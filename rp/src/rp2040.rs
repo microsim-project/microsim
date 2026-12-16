@@ -63,6 +63,7 @@ use crate::io_qspi::{self, IoQspi};
 use crate::pad;
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
+use crate::pio::{self, Pio};
 use crate::pll::{self, Pll};
 use crate::psm::{self, Psm};
 use crate::resets::{self, Resets};
@@ -77,7 +78,7 @@ use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Shared};
+use crate::{BLOCK, Outputs, Shared};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2040/family.toml");
@@ -219,6 +220,8 @@ struct Context<'a> {
     /// UART1.
     uart_tx: [NetId; 2],
     uart_rx: [NetId; 2],
+    /// The outputs of PIO0 and PIO1 to the pads.
+    pio: [pio::Outputs; 2],
     /// The start and size of the XIP address window, and of the XIP cache
     /// as SRAM.
     windows: [(u32, u32); 2],
@@ -269,6 +272,14 @@ fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, bank);
 }
 
+/// Add a PIO block: PIO0, or else PIO1.
+fn add_pio(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let index = usize::from(name != "PIO0");
+    let block = Pio::new(index, cx.pio[index]);
+    let pio = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, Async::new(pio, pio::run));
+}
+
 /// Add a PLL: the system PLL, or else the USB PLL.
 fn add_pll(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Pll::new(usize::from(name != "PLL_SYS"));
@@ -303,6 +314,7 @@ fn model(kind: &str) -> Option<Model> {
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
         "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
+        "pio" => model(pio::REGISTERS, add_pio),
         "pll" => model(pll::REGISTERS, add_pll),
         "psm" => model(psm::REGISTERS, add::<Psm>),
         "resets" => model(resets::REGISTERS, add::<Resets>),
@@ -363,7 +375,8 @@ impl Describe for Config {
         let windows = [memory("xip")?, memory("xip_cache")?];
         let uart_tx = ["UART0_TX", "UART1_TX"].map(|name| sim.add_net(name));
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.add_net(name));
-        let mut cx = Context { builder, sim, xip, uart_tx, uart_rx, windows };
+        let pio = [0, 1].map(|block| pio::Outputs::new(sim, block));
+        let mut cx = Context { builder, sim, xip, uart_tx, uart_rx, pio, windows };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
@@ -394,7 +407,9 @@ impl Describe for Config {
             let pins = PINS.iter().chain(&GPIOS).map(|&name| name.into()).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        builder.shared(Shared::new(sim, nets, xip, gpios, uart_tx, core.reset_hz, self.crystal_hz));
+        let outputs = Outputs { xip, uart_tx, pio };
+        let shared = Shared::new(sim, nets, gpios, outputs, core.reset_hz, self.crystal_hz);
+        builder.shared(shared);
         Ok(builder)
     }
 }

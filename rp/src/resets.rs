@@ -103,11 +103,22 @@ impl Block for Resets {
                         shared.uart_resets[uart] += 1;
                     }
                 }
+                // A PIO block in reset drives nothing.
+                let mut quiet = Vec::new();
+                for (pio, name) in ["PIO0", "PIO1"].into_iter().enumerate() {
+                    if !shared.held & value & bit(name).expect("RESETS has the PIO blocks") != 0 {
+                        shared.pio_resets[pio] += 1;
+                        quiet.push(shared.pio[pio]);
+                    }
+                }
                 // The pins' edges count from when IO_BANK0 leaves reset.
                 if shared.held & !value & bit("IO_BANK0").expect("RESETS has IO_BANK0") != 0 {
                     shared.bank0_released = now;
                 }
                 shared.hold(value & ALL);
+                for outputs in quiet {
+                    outputs.drive(0, 0, cx);
+                }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);
                 Ok(())

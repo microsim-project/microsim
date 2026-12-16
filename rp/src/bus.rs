@@ -362,7 +362,9 @@ mod tests {
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
             let nets = crate::pad::QSPI.map(|name| sim.add_net(name));
             let gpios = crate::pad::GPIOS.map(|name| sim.add_net(name));
-            let mut shared = Shared::new(sim, nets, nets, gpios, [nets[0]; 2], 6_500_000, None);
+            let pio = [0, 1].map(|block| crate::pio::Outputs::new(sim, block));
+            let outputs = crate::Outputs { xip: nets, uart_tx: [nets[0]; 2], pio };
+            let mut shared = Shared::new(sim, nets, gpios, outputs, 6_500_000, None);
             shared.held = u32::from(self.held);
             builder.shared(shared);
             Ok(builder)

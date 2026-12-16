@@ -1,0 +1,63 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "pio_asm",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 28,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "E021", "instruction": "set    x, 1"},
+				{"hex": "E041", "instruction": "set    y, 1"},
+				{"hex": "A0EB", "instruction": "mov    osr, ~null"},
+				{"hex": "0026", "instruction": "jmp    !x, 6"},
+				{"hex": "4061", "instruction": "in     null, 1"},
+				{"hex": "0007", "instruction": "jmp    7"},
+				{"hex": "4021", "instruction": "in     x, 1"},
+				{"hex": "00AA", "instruction": "jmp    x != y, 10"},
+				{"hex": "4061", "instruction": "in     null, 1"},
+				{"hex": "000B", "instruction": "jmp    11"},
+				{"hex": "4021", "instruction": "in     x, 1"},
+				{"hex": "008E", "instruction": "jmp    y--, 14"},
+				{"hex": "4061", "instruction": "in     null, 1"},
+				{"hex": "000F", "instruction": "jmp    15"},
+				{"hex": "4021", "instruction": "in     x, 1"},
+				{"hex": "0072", "instruction": "jmp    !y, 18"},
+				{"hex": "4061", "instruction": "in     null, 1"},
+				{"hex": "0013", "instruction": "jmp    19"},
+				{"hex": "4021", "instruction": "in     x, 1"},
+				{"hex": "00F6", "instruction": "jmp    !osre, 22"},
+				{"hex": "4061", "instruction": "in     null, 1"},
+				{"hex": "0017", "instruction": "jmp    23"},
+				{"hex": "4021", "instruction": "in     x, 1"},
+				{"hex": "6060", "instruction": "out    null, 32"},
+				{"hex": "00FB", "instruction": "jmp    !osre, 27"},
+				{"hex": "4061", "instruction": "in     null, 1"},
+				{"hex": "001C", "instruction": "jmp    28"},
+				{"hex": "4021", "instruction": "in     x, 1"},
+				{"hex": "8020", "instruction": "push   block"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

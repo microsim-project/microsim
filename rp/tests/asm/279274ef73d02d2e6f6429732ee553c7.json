@@ -1,0 +1,42 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "pio_asm",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 7,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "E021", "instruction": "set    x, 1"},
+				{"hex": "A0C9", "instruction": "mov    isr, ~x"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "A0D1", "instruction": "mov    isr, ::x"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "A0C5", "instruction": "mov    isr, status"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "0007", "instruction": "jmp    7"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

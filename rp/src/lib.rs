@@ -10,6 +10,7 @@ mod io_qspi;
 mod pad;
 mod pads_bank0;
 mod pads_qspi;
+mod pio;
 mod pll;
 mod psm;
 mod resets;
@@ -61,6 +62,10 @@ struct Shared {
     uarts_enabled: u32,
     /// How often RESETS has put each UART into reset.
     uart_resets: [u32; 2],
+    /// How often RESETS has put PIO0 and PIO1 into reset.
+    pio_resets: [u32; 2],
+    /// The outputs of PIO0 and PIO1 to the user bank's pads.
+    pio: [pio::Outputs; 2],
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -69,27 +74,39 @@ struct Shared {
     cache: xip_ctrl::Cache,
 }
 
+/// The outputs of peripherals that the pads follow, nets inside the chip.
+#[derive(Clone, Copy)]
+struct Outputs {
+    /// The SSI's outputs for the QSPI bank's pads, in the order of
+    /// [`pad::QSPI`].
+    xip: [NetId; 6],
+    /// The UARTs' transmit data.
+    uart_tx: [NetId; 2],
+    /// The PIO blocks' output levels and output enables.
+    pio: [pio::Outputs; 2],
+}
+
 impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets` and the
-    /// user bank's on `gpios`, pulling as after reset. `xip` are the nets
-    /// of the SSI's outputs for the QSPI bank's, and `uart_tx` those of
-    /// the UARTs' outputs. The ring oscillator runs at `rosc_hz` after
-    /// reset, and the board's crystal, if it has one, at `crystal_hz`.
+    /// user bank's on `gpios`, pulling as after reset, and following
+    /// `outputs`. The ring oscillator runs at `rosc_hz` after reset, and
+    /// the board's crystal, if it has one, at `crystal_hz`.
     fn new(
         sim: &mut Sim,
         nets: [NetId; 6],
-        xip: [NetId; 6],
         gpios: [NetId; 30],
-        uart_tx: [NetId; 2],
+        outputs: Outputs,
         rosc_hz: u64,
         crystal_hz: Option<u64>,
     ) -> Shared {
+        let Outputs { xip, uart_tx, pio } = outputs;
         let qspi = std::array::from_fn(|pin| {
             pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], pad::Signal::Xip(xip[pin]))
         });
         let bank0 = std::array::from_fn(|pin| {
             let signal = pad::Signal::of_gpio(pin, uart_tx);
-            pad::Pad::new(sim, gpios[pin], pad::GPIO_RESET, signal)
+            let pad = pad::Pad::new(sim, gpios[pin], pad::GPIO_RESET, signal);
+            pad::Pad { pio: Some(pio.map(|outputs| outputs.nets(pin))), ..pad }
         });
         Shared {
             held: resets::ALL,
@@ -102,6 +119,8 @@ impl Shared {
             bank0_released: Time::ZERO,
             uarts_enabled: 0,
             uart_resets: [0; 2],
+            pio_resets: [0; 2],
+            pio,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),

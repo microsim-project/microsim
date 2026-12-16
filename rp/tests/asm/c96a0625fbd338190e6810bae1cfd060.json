@@ -1,0 +1,40 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "pio_asm",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 5,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "E081", "instruction": "set    pindirs, 1"},
+				{"hex": "20C6", "instruction": "wait   1 irq, 6"},
+				{"hex": "E001", "instruction": "set    pins, 1"},
+				{"hex": "0003", "instruction": "jmp    3"},
+				{"hex": "C006", "instruction": "irq    nowait 6"},
+				{"hex": "0004", "instruction": "jmp    4"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

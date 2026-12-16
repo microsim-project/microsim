@@ -13,11 +13,13 @@
 //! with the output enabled, and released, the output is not enabled. The
 //! pads' own peripheral, PADS_QSPI, follows those nets.
 //!
-//! Of the functions of the user bank's pins (table 280), the SIO and the
-//! UARTs' data have a model. A pin that is a UART's transmit data follows
-//! the UART's output, a net inside the chip, as the QSPI bank's pins do
-//! the SSI's. A pin that is its receive data is an input, which IO_BANK0
-//! passes on to the UART.
+//! Of the functions of the user bank's pins (table 280), the SIO, the
+//! UARTs' data and the PIO blocks have a model. A pin that is a UART's
+//! transmit data follows the UART's output, a net inside the chip, as the
+//! QSPI bank's pins do the SSI's. A pin that is its receive data is an
+//! input, which IO_BANK0 passes on to the UART. A pin with PIO0 or PIO1 as
+//! its function follows the block's output level and output enable for it,
+//! two nets inside the chip.
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled, and nor is the override of the interrupt of a pin of the
@@ -34,8 +36,8 @@
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
+use microsim_core::sim::{Sim, Time};
 
 use crate::bus::Refused;
 
@@ -80,11 +82,13 @@ const OUTOVER: u32 = 8;
 const FUNCSEL: u32 = 0x1F;
 /// The functions with a model, by their numbers in FUNCSEL. A pin of the
 /// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
-/// has the SIO as its function 5 too, a UART as its function 2, and no
-/// XIP (table 280).
+/// has the SIO as its function 5 too, a UART as its function 2, PIO0 and
+/// PIO1 as its functions 6 and 7, and no XIP (table 280).
 const FUNCSEL_XIP: u32 = 0;
 const FUNCSEL_UART: u32 = 2;
 const FUNCSEL_SIO: u32 = 5;
+const FUNCSEL_PIO0: u32 = 6;
+const FUNCSEL_PIO1: u32 = 7;
 const FUNCSEL_NULL: u32 = 31;
 
 /// OD: "Output disable. Has priority over output enable from peripherals".
@@ -126,6 +130,14 @@ impl Signal {
     }
 }
 
+/// The nets that carry a PIO block's output level and output enable for a
+/// pin, inside the chip.
+#[derive(Clone, Copy)]
+pub(crate) struct PioNets {
+    pub out: NetId,
+    pub oe: NetId,
+}
+
 /// A pad, with the net of its pin.
 #[derive(Clone, Copy)]
 pub(crate) struct Pad {
@@ -140,6 +152,9 @@ pub(crate) struct Pad {
     /// The SIO's output level and output enable for the pin.
     pub out: bool,
     pub oe: bool,
+    /// The nets of PIO0's and PIO1's output level and output enable for
+    /// the pin, which only the user bank's pins have.
+    pub pio: Option<[PioNets; 2]>,
     /// What the pin is besides the SIO's.
     pub signal: Signal,
 }
@@ -149,7 +164,8 @@ impl Pad {
     /// reset, pulling its pin as that says.
     pub fn new(sim: &mut Sim, net: NetId, control: u8, signal: Signal) -> Pad {
         let driver = sim.add_driver(net);
-        let pad = Pad { net, driver, control, io: IO_RESET, out: false, oe: false, signal };
+        let pad =
+            Pad { net, driver, control, io: IO_RESET, out: false, oe: false, pio: None, signal };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver, drive, now);
         pad
@@ -168,6 +184,10 @@ impl Pad {
     pub fn check_io(&self, io: u32) -> Result<(), Refused> {
         match (io & FUNCSEL, self.signal) {
             (FUNCSEL_SIO | FUNCSEL_NULL, _)
+            | (
+                FUNCSEL_PIO0 | FUNCSEL_PIO1,
+                Signal::UartTx(_) | Signal::UartRx(_) | Signal::UartFlow,
+            )
             | (FUNCSEL_XIP, Signal::Xip(_))
             | (FUNCSEL_UART, Signal::UartTx(_) | Signal::UartRx(_)) => {}
             (_, Signal::Xip(_)) => {
@@ -178,7 +198,7 @@ impl Pad {
             }
             _ => {
                 return Err(Refused::Unmodelled(
-                    "a function of a pin other than the SIO and a UART",
+                    "a function of a pin other than the SIO, a UART and PIO",
                 ));
             }
         }
@@ -211,6 +231,17 @@ impl Pad {
                 }
             }
             (FUNCSEL_SIO, _) => (Some(self.out), self.oe),
+            (FUNCSEL_PIO0 | FUNCSEL_PIO1, _) => match self.follows_pio() {
+                Some(pio) => {
+                    let out = match nets.level(pio.out) {
+                        Level::High => Some(true),
+                        Level::Low => Some(false),
+                        _ => None,
+                    };
+                    (out, nets.level(pio.oe) == Level::High)
+                }
+                None => (None, false),
+            },
             _ => (None, false),
         };
         let oe = match self.io >> OEOVER & 3 {
@@ -238,6 +269,17 @@ impl Pad {
             // Both is bus keeper mode, which no control gets to hold.
             _ => Drive::HighZ,
         }
+    }
+
+    /// The nets of the PIO block whose output the pin follows, if it has
+    /// PIO0 or PIO1 as its function.
+    pub fn follows_pio(&self) -> Option<PioNets> {
+        let block = match self.io & FUNCSEL {
+            FUNCSEL_PIO0 => 0,
+            FUNCSEL_PIO1 => 1,
+            _ => return None,
+        };
+        self.pio.map(|pio| pio[block])
     }
 
     /// The UART whose receive data the pin is, if it has that function.
@@ -269,10 +311,15 @@ impl Pad {
     /// at, although it reads the whole register. A pin driven to a level
     /// nobody knows reads as 0 and is always a finding.
     pub fn input(&self, by: &'static str, cx: &mut BusCx) -> Result<bool, Refused> {
+        self.input_at(by, cx.time(), cx)
+    }
+
+    /// The level the chip saw on the pin at `time`, which is not in the
+    /// future, read by `by` as [`Pad::input`] reads it.
+    pub fn input_at(&self, by: &'static str, time: Time, cx: &mut BusCx) -> Result<bool, Refused> {
         if self.control & IE == 0 {
             return Err(Refused::Unmodelled("a read of a pin whose pad has its input disabled"));
         }
-        let time = cx.time();
         match cx.nets.level_at(self.net, time) {
             Level::High => return Ok(true),
             Level::Low => {}
