@@ -1,0 +1,505 @@
+//! Tests cite Texas Instruments' SN74LS161A datasheet, SDLS060, by page, as it has no section
+//! numbers.
+
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Sim, Stop, TaskCx, Time};
+use microsim_core::{Fault, FindingKind};
+use microsim_logic::testing::contenders;
+use std::future::Future;
+
+use super::{Pins, Timing, add};
+
+const fn ns(ns: u64) -> Time {
+    Time::from_ns(ns)
+}
+
+/// How long the bench holds each level: well over every minimum and delay on pages 14 and 15.
+const HALF: Time = ns(100);
+
+/// The bench's inputs.
+#[derive(Clone, Copy)]
+enum Pin {
+    Clr,
+    Clk,
+    Load,
+    Enp,
+    Ent,
+    Data(usize),
+}
+
+/// The drivers a bench holds on a chip's inputs.
+#[derive(Clone, Copy)]
+struct Controls {
+    clr: DriverId,
+    clk: DriverId,
+    load: DriverId,
+    enp: DriverId,
+    ent: DriverId,
+    data: [DriverId; 4],
+}
+
+impl Controls {
+    fn driver(self, pin: Pin) -> DriverId {
+        match pin {
+            Pin::Clr => self.clr,
+            Pin::Clk => self.clk,
+            Pin::Load => self.load,
+            Pin::Enp => self.enp,
+            Pin::Ent => self.ent,
+            Pin::Data(bit) => self.data[bit],
+        }
+    }
+}
+
+/// A 74LS161 with `timing`, its inputs driven from a bench: CLR, LOAD, ENP and ENT high and CLK
+/// low from the start, and A to D as `data` gives, bit 0 on A.
+fn bench(sim: &mut Sim, timing: Timing, data: u8) -> (Controls, Pins) {
+    let mut net = |name: &str| sim.add_net(name);
+    let pins = Pins {
+        clr: net("CLR"),
+        clk: net("CLK"),
+        load: net("LOAD"),
+        enp: net("ENP"),
+        ent: net("ENT"),
+        data: ["A", "B", "C", "D"].map(&mut net),
+        q: ["QA", "QB", "QC", "QD"].map(&mut net),
+        rco: net("RCO"),
+    };
+    add(sim, pins, timing);
+    let mut driver = |net, drive| {
+        let driver = sim.add_driver(net);
+        sim.drive(driver, drive);
+        driver
+    };
+    let controls = Controls {
+        clr: driver(pins.clr, Drive::High),
+        clk: driver(pins.clk, Drive::Low),
+        load: driver(pins.load, Drive::High),
+        enp: driver(pins.enp, Drive::High),
+        ent: driver(pins.ent, Drive::High),
+        data: std::array::from_fn(|bit| driver(pins.data[bit], level(data >> bit & 1 != 0))),
+    };
+    (controls, pins)
+}
+
+fn level(high: bool) -> Drive {
+    if high { Drive::High } else { Drive::Low }
+}
+
+/// One clock pulse: CLK rises after `HALF`, and falls after another.
+async fn pulse(cx: TaskCx, controls: Controls) {
+    cx.delay(HALF).await;
+    cx.drive(controls.clk, Drive::High);
+    cx.delay(HALF).await;
+    cx.drive(controls.clk, Drive::Low);
+}
+
+/// Load `nibble`: drive A to D to it, and pulse CLK with LOAD low.
+async fn load(cx: TaskCx, controls: Controls, nibble: u8) {
+    for (bit, driver) in controls.data.into_iter().enumerate() {
+        cx.drive(driver, level(nibble >> bit & 1 != 0));
+    }
+    cx.drive(controls.load, Drive::Low);
+    pulse(cx, controls).await;
+    cx.drive(controls.load, Drive::High);
+}
+
+/// What QA to QD show at `at`, bit 0 from QA, or `None` while any is not a plain 0 or 1.
+fn count(sim: &Sim, pins: Pins, at: Time) -> Option<u8> {
+    pins.q.iter().enumerate().try_fold(0, |nibble, (bit, &net)| {
+        Some(nibble | u8::from(sim.nets().level_at(net, at).bit()?) << bit)
+    })
+}
+
+/// When `net` last changed, and to what.
+fn last_change(sim: &Sim, net: NetId) -> (Time, Level) {
+    *sim.nets().history(net).last().expect("never empty")
+}
+
+fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
+}
+
+const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
+
+/// Until the counter is loaded or cleared, its outputs are driven to levels nobody knows.
+///
+/// The datasheet does not say what the counter holds after power-up.
+#[test]
+fn nobody_knows_the_count_until_loaded_or_cleared() {
+    let mut sim = Sim::new();
+    let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    assert_eq!(sim.run_until(Time::from_us(1)), OK);
+    for net in pins.q.into_iter().chain([pins.rco]) {
+        assert_eq!(sim.nets().level_at(net, Time::from_us(1)), Level::Unknown);
+    }
+}
+
+/// With LOAD, ENP and ENT high, each rising edge of CLK counts up, from 15 back to 0, after the
+/// delays from CLK.
+///
+/// Page 1: the 'LS161A is a 4-bit binary counter, and "A buffered clock input triggers the four
+/// flip-flops on the rising edge". Page 2: "Both count-enable inputs (P and T) must be high to
+/// count". Page 15, switching characteristics at VCC = 5 V and 25 °C, from CLK to any Q: tPLH
+/// 13 ns typical and 24 ns at most, tPHL 18 ns and 27 ns.
+#[test]
+fn each_rising_edge_counts_up() {
+    for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [13, 18]), (Timing::MAX_5V, [24, 27])] {
+        let mut sim = Sim::new();
+        let (controls, pins) = bench(&mut sim, timing, 0);
+        sim.spawn(move |cx| async move {
+            load(cx, controls, 0).await;
+            for _ in 0..17 {
+                pulse(cx, controls).await;
+            }
+        });
+        assert_eq!(sim.run_until(Time::from_us(5)), OK);
+        // The load's edge is at 100 ns, and count n's at 100 + 200 n ns.
+        for n in 1..=17u64 {
+            let edge = ns(100 + 200 * n);
+            assert_eq!(count(&sim, pins, edge + ns(199)), Some((n % 16) as u8), "count {n}");
+        }
+        // Count 1: QA rises. Count 2: QA falls.
+        assert_eq!(sim.nets().history(pins.q[0])[2], (ns(300 + rise), Level::High));
+        assert_eq!(sim.nets().history(pins.q[0])[3], (ns(500 + fall), Level::Low));
+    }
+}
+
+/// While ENP or ENT is low, a rising edge of CLK leaves the count as it is.
+///
+/// Page 2: "Both count-enable inputs (P and T) must be high to count."
+#[test]
+fn either_count_enable_low_holds() {
+    for pin in [Pin::Enp, Pin::Ent] {
+        let mut sim = Sim::new();
+        let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+        sim.spawn(move |cx| async move {
+            load(cx, controls, 5).await;
+            cx.drive(controls.driver(pin), Drive::Low);
+            pulse(cx, controls).await;
+            pulse(cx, controls).await;
+        });
+        assert_eq!(sim.run_until(Time::from_us(1)), OK);
+        assert_eq!(count(&sim, pins, Time::from_us(1)), Some(5));
+    }
+}
+
+/// With LOAD low, a rising edge of CLK loads A to D, whatever ENP and ENT are.
+///
+/// Page 1: "setting up a low level at the load input disables the counter and causes the
+/// outputs to agree with the setup data after the next clock pulse regardless of the levels of
+/// the enable inputs." Page 15: from CLK with LOAD low, tPLH 13 ns typical, tPHL 18 ns.
+#[test]
+fn load_low_loads_whatever_the_count_enables() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    sim.spawn(move |cx| async move {
+        load(cx, controls, 0xf).await;
+        cx.drive(controls.enp, Drive::Low);
+        cx.drive(controls.ent, Drive::Low);
+        load(cx, controls, 0x6).await;
+    });
+    assert_eq!(sim.run_until(Time::from_us(1)), OK);
+    assert_eq!(count(&sim, pins, ns(299)), Some(0xf));
+    assert_eq!(count(&sim, pins, Time::from_us(1)), Some(0x6));
+    // The second load's edge is at 300 ns: QA falls, QB stays high.
+    assert_eq!(last_change(&sim, pins.q[0]), (ns(318), Level::Low));
+}
+
+/// CLR low clears the counter at once, whatever CLK, LOAD and the enables do, after the delay
+/// from CLR.
+///
+/// Page 1: "The clear function for the '160, '161, 'LS160A, and 'LS161A is asynchronous and a
+/// low level at the clear input sets all four of the flip-flop outputs low regardless of the
+/// levels of clock, load, or enable inputs." Page 15: tPHL from CLR to any Q, 20 ns typical and
+/// 28 ns at most.
+#[test]
+fn clear_acts_at_once() {
+    for (timing, delay) in [(Timing::TYPICAL_5V, 20), (Timing::MAX_5V, 28)] {
+        let mut sim = Sim::new();
+        let (controls, pins) = bench(&mut sim, timing, 0);
+        sim.spawn(move |cx| async move {
+            load(cx, controls, 0xf).await;
+            cx.delay(HALF).await;
+            cx.drive(controls.clr, Drive::Low);
+            // A clock edge while CLR is low does nothing.
+            pulse(cx, controls).await;
+            cx.delay(HALF).await;
+            cx.drive(controls.clr, Drive::High);
+        });
+        assert_eq!(sim.run_until(Time::from_us(1)), OK);
+        // CLR falls at 300 ns.
+        for net in pins.q {
+            assert_eq!(last_change(&sim, net), (ns(300 + delay), Level::Low));
+        }
+        assert_eq!(last_change(&sim, pins.rco), (ns(300 + delay), Level::Low));
+    }
+}
+
+/// RCO is high while ENT is high and the count is 15, and follows CLK and ENT after their
+/// delays.
+///
+/// Page 2: "input T is fed forward to enable the ripple carry output". Page 2's logic symbol:
+/// RCO is G3 (ENT) and a count of 15. Page 15, switching characteristics at VCC = 5 V and
+/// 25 °C: from CLK to RCO, tPLH 20 ns typical and 35 ns at most, tPHL 18 ns and 35 ns. From ENT
+/// to RCO, tPLH and tPHL 9 ns typical and 14 ns at most.
+#[test]
+fn rco_shows_a_count_of_15_while_ent_is_high() {
+    for (timing, [clock_rise, clock_fall, ent]) in
+        [(Timing::TYPICAL_5V, [20, 18, 9]), (Timing::MAX_5V, [35, 35, 14])]
+    {
+        let mut sim = Sim::new();
+        let (controls, pins) = bench(&mut sim, timing, 0);
+        sim.spawn(move |cx| async move {
+            // Load 14 at 100 ns, count to 15 at 300 ns.
+            load(cx, controls, 14).await;
+            pulse(cx, controls).await;
+            // ENT low at 500 ns, and high again at 600 ns, ENP low to hold the count.
+            cx.drive(controls.enp, Drive::Low);
+            cx.delay(HALF).await;
+            cx.drive(controls.ent, Drive::Low);
+            cx.delay(HALF).await;
+            cx.drive(controls.ent, Drive::High);
+            cx.drive(controls.enp, Drive::High);
+            // Count to 0 at 700 ns.
+            pulse(cx, controls).await;
+        });
+        assert_eq!(sim.run_until(Time::from_us(1)), OK);
+        let rco = sim.nets().history(pins.rco).to_vec();
+        let expected = [
+            (ns(100 + clock_fall), Level::Low),
+            (ns(300 + clock_rise), Level::High),
+            (ns(500 + ent), Level::Low),
+            (ns(600 + ent), Level::High),
+            (ns(700 + clock_fall), Level::Low),
+        ];
+        assert_eq!(rco[rco.len() - 5..], expected);
+    }
+}
+
+/// A count that is partly unknown still counts: a bit whose carry in is known stays known.
+///
+/// A data input driven to a level nobody knows is loaded as a bit nobody knows. Page 7, logic
+/// diagram: each flip-flop toggles while every lower one is high.
+#[test]
+fn a_partly_unknown_count_counts_where_it_can() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    sim.spawn(move |cx| async move {
+        // Load 1 with B unknown: 0b00?1.
+        cx.drive(controls.data[0], Drive::High);
+        cx.drive(controls.data[1], Drive::Unknown);
+        cx.drive(controls.load, Drive::Low);
+        pulse(cx, controls).await;
+        cx.drive(controls.load, Drive::High);
+        pulse(cx, controls).await;
+    });
+    assert_eq!(sim.run_until(Time::from_us(1)), OK);
+    let at = Time::from_us(1);
+    let levels = pins.q.map(|net| sim.nets().level_at(net, at));
+    // QA toggles to 0. QB and QC depend on B. QD's carry in is 0, as C was 0.
+    assert_eq!(levels, [Level::Low, Level::Unknown, Level::Unknown, Level::Low]);
+}
+
+/// An input that floats when an edge samples it is a finding.
+///
+/// Page 15 gives an input a level only below 0.8 V or above 2 V. A TTL input left open tends to
+/// read high, but the datasheet does not say so.
+#[test]
+fn a_floating_input_at_a_clock_edge_is_a_finding() {
+    let cases = [
+        (Pin::Load, None, "LOAD", "74LS161 LOAD"),
+        (Pin::Enp, None, "ENP", "74LS161 ENP"),
+        (Pin::Ent, None, "ENT", "74LS161 ENT"),
+        (Pin::Data(2), Some(Drive::Low), "C", "74LS161 C"),
+    ];
+    for (pin, load, net, by) in cases {
+        let mut sim = Sim::new();
+        let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+        sim.drive(controls.driver(pin), Drive::HighZ);
+        if let Some(drive) = load {
+            sim.drive(controls.load, drive);
+        }
+        sim.spawn(move |cx| pulse(cx, controls));
+        assert_eq!(
+            sim.run_until(Time::from_us(1)),
+            found(FindingKind::FloatingInput, net, HALF, by)
+        );
+    }
+}
+
+/// While CLR floats, nobody knows the count, and a clock edge then is a finding.
+///
+/// Nobody knows whether CLR clears the counter. The datasheet does not describe a floating
+/// input.
+#[test]
+fn a_floating_clr_loses_the_count() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    sim.spawn(move |cx| async move {
+        load(cx, controls, 9).await;
+        cx.drive(controls.clr, Drive::HighZ);
+        cx.delay(HALF).await;
+        assert_eq!(cx.level(pins.q[0]), Level::Unknown);
+        cx.drive(controls.clk, Drive::High);
+    });
+    let result = sim.run_until(Time::from_us(1));
+    assert_eq!(result, found(FindingKind::FloatingInput, "CLR", ns(300), "74LS161 CLR"));
+}
+
+/// Another driver on an output is a contention, as the outputs drive both levels.
+///
+/// Page 14, schematics of inputs and outputs: each output is a totem pole, which drives high
+/// and low.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let chip = |sim: &mut Sim,
+                [clr, clk, load, enp, ent]: [NetId; 5],
+                [qa, qb, qc, qd, rco]: [NetId; 5]| {
+        let data = std::array::from_fn(|index| sim.add_net(format!("D{index}")));
+        add(
+            sim,
+            Pins { clr, clk, load, enp, ent, data, q: [qa, qb, qc, qd], rco },
+            Timing::TYPICAL_5V,
+        );
+    };
+    // CLR low, so that every output is driven low.
+    let contenders = contenders(chip, [Drive::Low; 5]);
+    assert_eq!(contenders, ["QA", "QB", "QC", "QD", "RCO"].map(|name| format!("74LS161 {name}")));
+}
+
+// ---- timing requirements: page 14 ----
+
+/// The edge every timing test clocks at.
+const EDGE: Time = ns(300);
+
+/// Run a script against a bench with typical timing, A to D low, until 2 us.
+fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut sim = Sim::new();
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0);
+    sim.spawn(move |cx| script(cx, controls));
+    sim.run_until(Time::from_us(2))
+}
+
+/// Drive the bench's inputs at the times given, in order of time.
+fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
+    run_bench(move |cx, controls| async move {
+        let mut events = events;
+        events.sort_by_key(|&(at, _, _)| at);
+        for (at, pin, drive) in events {
+            cx.delay(at - cx.now()).await;
+            cx.drive(controls.driver(pin), drive);
+        }
+    })
+}
+
+/// A CLK pulse, high or low, shorter than 25 ns, or a CLR pulse shorter than 20 ns, is a
+/// finding.
+///
+/// Page 14, recommended operating conditions of the SN74LS161A: tw(clock) 25 ns, tw(clear)
+/// 20 ns.
+#[test]
+fn clock_and_clear_pulses_must_last() {
+    use Drive::{High, Low};
+    let kind = FindingKind::PulseDuration;
+    let high = |width| events(vec![(EDGE, Pin::Clk, High), (EDGE + ns(width), Pin::Clk, Low)]);
+    assert_eq!(high(25), OK);
+    assert_eq!(high(24), found(kind, "CLK", EDGE + ns(24), "74LS161 CLK high"));
+    let low = |width| {
+        let fall = EDGE + ns(50);
+        events(vec![
+            (EDGE, Pin::Clk, High),
+            (fall, Pin::Clk, Low),
+            (fall + ns(width), Pin::Clk, High),
+        ])
+    };
+    assert_eq!(low(25), OK);
+    assert_eq!(low(24), found(kind, "CLK", EDGE + ns(74), "74LS161 CLK low"));
+    let clear = |width| events(vec![(EDGE, Pin::Clr, Low), (EDGE + ns(width), Pin::Clr, High)]);
+    assert_eq!(clear(20), OK);
+    assert_eq!(clear(19), found(kind, "CLR", EDGE + ns(19), "74LS161 CLR low"));
+}
+
+/// A to D must be steady 20 ns before and 3 ns after an edge that loads, and may change around
+/// one that does not.
+///
+/// Page 14: tsu, data inputs A, B, C, D, 20 ns. th at any input, 3 ns.
+#[test]
+fn data_must_be_steady_around_a_loading_edge() {
+    use Drive::{High, Low};
+    let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
+    let loading =
+        |at| events(vec![(HALF, Pin::Load, Low), (EDGE, Pin::Clk, High), (at, Pin::Data(1), High)]);
+    assert_eq!(loading(EDGE - ns(20)), OK);
+    let by = "74LS161 B before CLK↑";
+    assert_eq!(loading(EDGE - ns(19)), found(setup, "B", EDGE, by));
+    let by = "74LS161 B after CLK↑";
+    assert_eq!(loading(EDGE + ns(2)), found(hold, "B", EDGE + ns(2), by));
+    assert_eq!(loading(EDGE + ns(3)), OK);
+    let counting = |at| events(vec![(EDGE, Pin::Clk, High), (at, Pin::Data(1), High)]);
+    assert_eq!(counting(EDGE), OK);
+    assert_eq!(counting(EDGE + ns(1)), OK);
+}
+
+/// ENP and ENT must be steady 20 ns before and 3 ns after an edge with LOAD high, and may
+/// change around one that loads.
+///
+/// Page 14: tsu, ENP or ENT, 20 ns. th at any input, 3 ns. Page 1: a load is "regardless of the
+/// levels of the enable inputs".
+#[test]
+fn the_count_enables_must_be_steady_around_a_counting_edge() {
+    use Drive::{High, Low};
+    let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
+    for (pin, name) in [(Pin::Enp, "ENP"), (Pin::Ent, "ENT")] {
+        let counting = |at| events(vec![(EDGE, Pin::Clk, High), (at, pin, Low)]);
+        assert_eq!(counting(EDGE - ns(20)), OK);
+        let before =
+            if name == "ENP" { "74LS161 ENP before CLK↑" } else { "74LS161 ENT before CLK↑" };
+        assert_eq!(counting(EDGE - ns(19)), found(setup, name, EDGE, before));
+        let after =
+            if name == "ENP" { "74LS161 ENP after CLK↑" } else { "74LS161 ENT after CLK↑" };
+        assert_eq!(counting(EDGE + ns(2)), found(hold, name, EDGE + ns(2), after));
+        assert_eq!(counting(EDGE + ns(3)), OK);
+        let loading =
+            |at| events(vec![(HALF, Pin::Load, Low), (EDGE, Pin::Clk, High), (at, pin, Low)]);
+        assert_eq!(loading(EDGE), OK);
+    }
+}
+
+/// LOAD must be steady 20 ns before and 3 ns after every edge, either way.
+///
+/// Page 14: tsu, LOAD and LOAD inactive state, 20 ns each. th at any input, 3 ns.
+#[test]
+fn load_must_be_steady_around_every_edge() {
+    use Drive::{High, Low};
+    let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
+    let load = |at, drive| events(vec![(EDGE, Pin::Clk, High), (at, Pin::Load, drive)]);
+    assert_eq!(load(EDGE - ns(20), Low), OK);
+    assert_eq!(load(EDGE - ns(19), Low), found(setup, "LOAD", EDGE, "74LS161 LOAD before CLK↑"));
+    let release =
+        |at| events(vec![(HALF, Pin::Load, Low), (at, Pin::Load, High), (EDGE, Pin::Clk, High)]);
+    assert_eq!(release(EDGE - ns(20)), OK);
+    assert_eq!(release(EDGE - ns(19)), found(setup, "LOAD", EDGE, "74LS161 LOAD before CLK↑"));
+    assert_eq!(
+        load(EDGE + ns(2), Low),
+        found(hold, "LOAD", EDGE + ns(2), "74LS161 LOAD after CLK↑")
+    );
+    assert_eq!(load(EDGE + ns(3), Low), OK);
+}
+
+/// CLR that returns high less than 25 ns before CLK rises is a finding.
+///
+/// Page 14: tsu, CLR inactive state, 25 ns.
+#[test]
+fn clr_must_be_inactive_before_the_clock_edge() {
+    use Drive::{High, Low};
+    let clear = |release| {
+        events(vec![(HALF, Pin::Clr, Low), (release, Pin::Clr, High), (EDGE, Pin::Clk, High)])
+    };
+    assert_eq!(clear(EDGE - ns(25)), OK);
+    let by = "74LS161 CLR inactive before CLK↑";
+    assert_eq!(clear(EDGE - ns(24)), found(FindingKind::SetupTime, "CLR", EDGE, by));
+}
