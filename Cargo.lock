@@ -308,6 +308,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "microsim-netlist"
+version = "0.1.0"
+
+[[package]]
 name = "microsim-parts"
 version = "0.1.0"
 dependencies = [

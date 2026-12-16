@@ -15,6 +15,7 @@ members = [
   "rp",
   "tools/svd",
   "chipdesc",
+  "netlist",
   "tools/svd2chipdesc",
   "tools/atdf2chipdesc",
   "devices",

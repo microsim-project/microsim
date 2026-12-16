@@ -1,0 +1,8 @@
+[package]
+name = "microsim-netlist"
+description = "Netlists that boards are built from, read from KiCad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true

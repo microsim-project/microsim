@@ -62,6 +62,7 @@ flowchart TD
     subgraph board [Off the chip]
         parts["parts<br>real parts"] --> logic["logic<br>primitives and protocols"]
         devices["devices<br>test equipment"]
+        netlist["netlist<br>KiCad netlists"]
     end
 
     stm32 & rp --> arm
@@ -100,6 +101,11 @@ and held to their datasheets. This includes [74-series][7400] and
 controller][pwm], a [real-time clock][rtc] and a temperature sensor, each group
 behind a feature. If the parts are driven in a way that violates the
 specification, they generate findings.
+
+The `microsim-netlist` crate reads the netlists that boards are built from:
+which components a board has and which of their pins each net connects. It
+reads the netlists that [KiCad][kicad] exports, and holds them as plain data,
+knowing nothing of what the components do.
 
 The `microsim-devices` crate has test equipment, for example serial ports. It
 is idealised and designed to be driven by a test.
@@ -197,6 +203,7 @@ not depend on them.
 [decoder]: https://en.wikipedia.org/wiki/Binary_decoder
 [spi]: https://en.wikipedia.org/wiki/Serial_Peripheral_Interface
 [vcd]: https://en.wikipedia.org/wiki/Value_change_dump
+[kicad]: https://www.kicad.org/
 [elf]: https://en.wikipedia.org/wiki/Executable_and_Linkable_Format
 [ihex]: https://en.wikipedia.org/wiki/Intel_HEX
 [life]: https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life
