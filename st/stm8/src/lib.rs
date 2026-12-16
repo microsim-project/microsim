@@ -29,6 +29,7 @@ pub mod cpu;
 mod decode;
 pub mod description;
 mod execute;
+pub mod exti;
 pub mod gpio;
 pub mod itc;
 pub mod power;

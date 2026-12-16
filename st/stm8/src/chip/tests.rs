@@ -385,18 +385,6 @@ fn a_bit_of_a_pad_the_package_does_not_bond_reads_as_0() {
     assert_eq!(mcu.mem.peek(0x0000), Some(0x0E));
 }
 
-/// RM0016 rev 14 section 11.7.2: CR2 enables the external interrupt of an
-/// input, which is not modelled. On an output it sets the speed.
-#[test]
-fn enabling_an_external_interrupt_faults() {
-    assert_eq!(
-        fault(stm8_asm!("mov 0x500E, #0x08\n jra .")),
-        Fault::Unmodelled { what: "an external interrupt on a GPIO pin (Px_CR2 on an input)" }
-    );
-    let mut mcu = chip(stm8_asm!("mov 0x500C, #0x08\n mov 0x500E, #0x08\n jra ."));
-    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
-}
-
 /// RM0016 rev 14 section 5.3: until CFG_GCR.SWD is set, "The SWIM pin
 /// cannot be used by the application as an I/O", and DS6120 rev 15 table
 /// 6 has SWIM on PD1.
@@ -446,6 +434,234 @@ fn a_reset_lets_go_of_the_pins() {
     mcu.reset(Reset::External).unwrap();
     assert_eq!(level(&mcu, "PD5"), Level::Floating);
     assert_eq!(level(&mcu, "PD1"), Level::High);
+}
+
+// ---- external interrupts ----
+//
+// The programs start with the vectors of reset, TRAP and IRQ 0 to 6, at
+// 0x8000 to 0x8020: IRQ 6 is port D's, DS6120 rev 15 table 10. Its handler
+// counts in RAM at 0x0000. Most enable the interrupt of PD3 with its
+// pull-up, keeping PD1's, and set EXTI_CR1's PDIS, bits 7:6.
+
+/// Run `mcu` until it waits, with PD3 driven by `pd3` to each of `levels`
+/// in turn, and give the count of interrupts after each.
+fn count_interrupts(mcu: &mut Standalone, levels: &[Drive]) -> Vec<u8> {
+    let pd3 = driver(mcu, "PD3");
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let mut counts = Vec::new();
+    for &drive in levels {
+        mcu.drive(pd3, drive);
+        assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+        counts.push(mcu.mem.peek(0x0000).unwrap());
+    }
+    counts
+}
+
+/// RM0016 rev 14 section 6.9.3: PDIS = 10 is "Falling edge only".
+#[test]
+fn a_falling_edge_requests_its_ports_interrupt() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5012, #0x0A\n\
+         mov 0x5013, #0x08\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    let levels = [Drive::Low, Drive::High, Drive::Low, Drive::HighZ];
+    assert_eq!(count_interrupts(&mut mcu, &levels), [1, 1, 2, 2]);
+}
+
+/// RM0016 rev 14 section 6.9.3: PDIS = 01 is "Rising edge only".
+#[test]
+fn a_rising_edge_requests_its_ports_interrupt() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x40\n mov 0x5012, #0x0A\n\
+         mov 0x5013, #0x08\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    let levels = [Drive::Low, Drive::High, Drive::Low, Drive::HighZ];
+    assert_eq!(count_interrupts(&mut mcu, &levels), [0, 1, 1, 2]);
+}
+
+/// RM0016 rev 14 section 6.9.3: PDIS = 11 is "Rising and falling edge".
+#[test]
+fn both_edges_request_their_ports_interrupt() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0xC0\n mov 0x5012, #0x0A\n\
+         mov 0x5013, #0x08\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    let levels = [Drive::Low, Drive::High, Drive::Low, Drive::HighZ];
+    assert_eq!(count_interrupts(&mut mcu, &levels), [1, 2, 3, 4]);
+}
+
+/// RM0016 rev 14 sections 6.9.3 and 6.2: PDIS = 00 is "Falling edge and
+/// low level", and "if the given level is still present at the end of the
+/// interrupt routine, the interrupt remains activated".
+#[test]
+fn a_low_level_requests_its_ports_interrupt_for_as_long_as_it_lasts() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x00\n mov 0x5012, #0x0A\n\
+         mov 0x5013, #0x08\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    let pd3 = driver(&mut mcu, "PD3");
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu.drive(pd3, Drive::Low);
+    assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
+    let count = mcu.mem.peek(0x0000).unwrap();
+    assert!(count > 10, "{count} interrupts");
+    mcu.drive(pd3, Drive::HighZ);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+}
+
+/// RM0016 rev 14 section 6.2: the interrupt of a low level stays
+/// requested "except if it has been inactivated in the routine", here by
+/// clearing PD_CR2.
+#[test]
+fn a_low_level_stops_requesting_once_its_interrupt_is_disabled() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x5012, #0x0A\n mov 0x5013, #0x08\n rim\n jra .\n\
+         pd: inc 0x0000\n clr 0x5013\n iret"
+    ));
+    assert_eq!(count_interrupts(&mut mcu, &[Drive::Low, Drive::HighZ]), [1, 1]);
+}
+
+/// RM0016 rev 14 sections 6.2 and 6.9.3: an interrupt that is masked is
+/// latched and remains pending. A low pulse while the core is at level 3
+/// is taken once it unmasks interrupts.
+#[test]
+fn an_edge_is_latched_until_its_handler_runs() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5012, #0x0A\n\
+         mov 0x5013, #0x08\n ldw x, #1000\n wait: decw x\n jrne wait\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    let pd3 = driver(&mut mcu, "PD3");
+    mcu.schedule_drive(pd3, Drive::Low, Time::from_us(100));
+    mcu.schedule_drive(pd3, Drive::HighZ, Time::from_us(200));
+    assert_eq!(mcu.run_until(Time::from_us(150)), Ok(Stop::Deadline));
+    assert_eq!(mcu.mem.peek(0x0000), Some(0));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0000), Some(1));
+}
+
+/// RM0016 rev 14 table 22: "External interrupts cause the device to exit
+/// from Wait mode".
+#[test]
+fn an_external_interrupt_wakes_the_core_from_wfi() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5012, #0x0A\n\
+         mov 0x5013, #0x08\n rim\n wfi\n mov 0x0001, #0x42\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    assert_eq!(count_interrupts(&mut mcu, &[Drive::Low]), [1]);
+    assert_eq!(mcu.mem.peek(0x0001), Some(0x42));
+}
+
+/// RM0016 rev 14 section 11.7.2: the interrupt needs CR2 set on an input.
+/// CR2 on an output sets its speed.
+#[test]
+fn a_pin_requests_nothing_without_cr2_or_as_an_output() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0xC0\n mov 0x5012, #0x0A\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    assert_eq!(count_interrupts(&mut mcu, &[Drive::Low, Drive::HighZ]), [0, 0]);
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0xC0\n bset 0x500F, #3\n mov 0x5011, #0x08\n\
+         mov 0x5013, #0x08\n rim\n jra .\n\
+         pd: inc 0x0000\n iret"
+    ));
+    assert_eq!(count_interrupts(&mut mcu, &[Drive::Low, Drive::HighZ]), [0, 0]);
+}
+
+/// DS6120 rev 15 table 6 gives the STM8S103F3's PB4 no external interrupt,
+/// and DS7147 rev 10 table 6 gives the STM8S003F3's one. IRQ 4 is port B's,
+/// DS6120 rev 15 table 10.
+///
+/// Not settled: RM0016 rev 14 section 6.6 has interrupts on PB[7:0]. The
+/// model follows each datasheet.
+#[test]
+fn pb4_has_an_external_interrupt_on_the_stm8s003_only() {
+    let hex = stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n int pb\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x08\n mov 0x5009, #0x10\n rim\n jra .\n\
+         pb: inc 0x0000\n iret"
+    );
+    for (device, count) in [(stm8s103::device(), 0), (stm8s003::device(), 1)] {
+        let mut mcu = chip_of(device, hex);
+        let pb4 = driver(&mut mcu, "PB4");
+        mcu.drive(pb4, Drive::High);
+        assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+        mcu.drive(pb4, Drive::Low);
+        assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+        assert_eq!(mcu.mem.peek(0x0000), Some(count), "{}", device.name);
+    }
+}
+
+/// RM0016 rev 14 section 6.2: the pins of a port "are logically ORed", but
+/// not whether their levels or their edges.
+#[test]
+fn enabling_the_external_interrupts_of_two_pins_of_a_port_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x5013, #0x0C\n jra .")),
+        Fault::Unmodelled {
+            what: "the external interrupts of two pins of a port, which RM0016 rev 14 ORs \
+                   without saying how"
+        }
+    );
+}
+
+/// A floating pin with its interrupt enabled would interrupt on noise.
+#[test]
+fn enabling_the_interrupt_of_a_floating_pin_is_a_finding() {
+    let mut mcu = chip(stm8_asm!("nop\n nop\n mov 0x5013, #0x08\n jra ."));
+    mcu.sim.allow(FindingKind::FloatingInput);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let findings = mcu.sim.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::FloatingInput);
+    assert!(findings[0].time > Time::ZERO, "{findings:?}");
+}
+
+/// RM0016 rev 14 section 6.9.3: the sensitivity bits "can only be written
+/// when I1 and I0 in the CCR register are both set to 1 (level 3)". RIM
+/// sets level 0.
+#[test]
+fn writing_the_sensitivity_below_interrupt_level_3_faults() {
+    assert_eq!(
+        fault(stm8_asm!("rim\n mov 0x50A0, #0x80\n jra .")),
+        Fault::Undefined {
+            what: "a write to EXTI_CR1 or EXTI_CR2 below interrupt level 3, which RM0016 rev \
+                   14 forbids"
+        }
+    );
+}
+
+/// RM0016 rev 14 section 6.9.4: bits 7:3 of EXTI_CR2 are reserved.
+#[test]
+fn setting_a_reserved_bit_of_exti_cr2_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x50A1, #0x08\n jra .")),
+        Fault::Unmodelled { what: "setting a reserved bit of EXTI_CR2" }
+    );
 }
 
 // ---- the core ----

@@ -19,7 +19,10 @@
 //! of a kind with a model work, and touching any other faults, naming the
 //! register. The interrupt controller's priorities and CFG_GCR's AL bit are
 //! peripherals' registers that the core takes before each step, as the
-//! chip's interrupt requests are. The peripherals request IRQ n on line n.
+//! chip's interrupt requests are. The peripherals request IRQ n on line n,
+//! and hear when the core enters its handler, as EXTI clears a latched edge
+//! then. The core refuses to write EXTI_CR1 or EXTI_CR2 below interrupt
+//! level 3, which RM0016 forbids, as the registers cannot tell.
 //!
 //! # Pins
 //!
@@ -48,15 +51,17 @@ use microsim_core::chip::{
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Sim;
+use microsim_core::sim::net::NetId;
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::Clk;
 use crate::description::{Description, MemoryKind, VECTORS};
+use crate::flag::{I0, I1};
 use crate::itc::Itc;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, gpio, power};
+use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, power};
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
@@ -109,6 +114,8 @@ pub struct Processor {
     waiting: Option<Waiting>,
     itc: PeripheralId,
     cfg: PeripheralId,
+    /// Where EXTI's registers start, if the chip has it.
+    exti: Option<u32>,
     /// ITC_SPR1 to ITC_SPR8 as the last step took them.
     priorities: [u8; 8],
 }
@@ -121,6 +128,8 @@ enum Waiting {
     /// The finding of a read of RAM at the address that nothing has
     /// written: the core carries on with what the RAM holds.
     Unwritten(u32),
+    /// The peripherals hearing that the core entered a handler.
+    Entered,
 }
 
 /// A memory the core reaches at once.
@@ -287,17 +296,40 @@ impl Processor {
         self.cpu.set_requests(Requests { pending: lines, priorities: self.priorities });
     }
 
+    /// Whether a write to `addr` is to EXTI_CR1 or EXTI_CR2 while the core
+    /// is below interrupt level 3, I1 and I0 both 1. RM0016 rev 14,
+    /// sections 6.9.3 and 6.9.4: the sensitivity bits "can only be written"
+    /// at level 3. TLIS can be written at any level, but TLI is not
+    /// modelled.
+    fn writes_exti_early(&self, addr: u32) -> bool {
+        let level_3 = I1 | I0;
+        self.exti.is_some_and(|base| (base..=base + 1).contains(&addr))
+            && self.cpu.registers().cc & level_3 != level_3
+    }
+
     /// What a step of the core comes to for the chip. A step that waits
     /// to read RAM waits for the finding of a read of RAM that nothing has
     /// written.
     fn step(&mut self, step: Step, mem: &Memory) -> Result<CoreStep, Fault> {
         Ok(match step {
-            Step::Ran(_) | Step::Entered { .. } => CoreStep::Running,
+            Step::Ran(_) => CoreStep::Running,
+            Step::Entered { irq, .. } => {
+                self.waiting = Some(Waiting::Entered);
+                CoreStep::Waiting(self.cpu.now(), Request::Acknowledge(irq))
+            }
             Step::Asleep => CoreStep::Idle(1),
             Step::Illegal { pc, opcode } => return Err(Fault::InvalidOpcode { pc, opcode }),
             Step::Waiting { cycle, access: Access::Read(addr) } if mem.is_ram(addr) => {
                 self.waiting = Some(Waiting::Unwritten(addr));
                 CoreStep::Waiting(cycle, Request::Report(FindingKind::UnwrittenMemory, BY))
+            }
+            Step::Waiting { access: Access::Write(addr, _), .. }
+                if self.writes_exti_early(addr) =>
+            {
+                return Err(Fault::Undefined {
+                    what: "a write to EXTI_CR1 or EXTI_CR2 below interrupt level 3, \
+                           which RM0016 rev 14 forbids",
+                });
             }
             Step::Waiting { cycle, access } => {
                 self.waiting = Some(Waiting::Cpu);
@@ -344,7 +376,18 @@ impl Core for Processor {
         let mut map = AddressMap::new();
         let (mut itc, mut cfg) = (None, None);
         let mut pins = BTreeMap::new();
+        // The line of each port that EXTI has an interrupt for, from the port
+        // to EXTI.
         let exti = device.peripherals.iter().find(|peripheral| peripheral.kind == "exti");
+        let irqs = exti::PORTS.map(|port| exti.and_then(|exti| exti.interrupt(port)));
+        let lines: [Option<NetId>; 5] = std::array::from_fn(|port| {
+            irqs[port].map(|_| sim.add_net(format!("EXTI.{}", exti::PORTS[port])))
+        });
+        let line = |name: &str| {
+            let port = exti::PORTS.iter().position(|port| *port == name)?;
+            lines[port]
+        };
+        let mut exti_base = None;
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
             let id = match &peripheral.kind[..] {
@@ -352,9 +395,12 @@ impl Core for Processor {
                 "cfg" => *cfg.insert(peripherals.push(name, Cfg::new())),
                 "clk" => peripherals.push(name, Clk::new(peripheral.base)),
                 "gpio" => {
-                    let interrupts = exti.is_some_and(|exti| exti.interrupt(name).is_some());
-                    let port = gpio::new(peripheral, &device.pads, interrupts, sim, &mut pins);
+                    let port = gpio::new(peripheral, &device.pads, line(name), sim, &mut pins);
                     peripherals.push(name, port.map_err(refuse)?)
+                }
+                "exti" => {
+                    exti_base = Some(peripheral.base);
+                    peripherals.push(name, exti::new(peripheral.base, irqs, lines))
                 }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
@@ -368,7 +414,8 @@ impl Core for Processor {
         let chip = Chip::new(Io::new(peripherals, map), RESET_HZ)
             .with_shared(SharedState::new(Shared::default()));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
-        let processor = Processor { cpu, waiting: None, itc, cfg, priorities: [0xFF; 8] };
+        let processor =
+            Processor { cpu, waiting: None, itc, cfg, exti: exti_base, priorities: [0xFF; 8] };
         let memory = Memory::new(device);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
@@ -396,6 +443,7 @@ impl Core for Processor {
         _: &Chip,
     ) -> Result<CoreStep, Fault> {
         let answer = match self.waiting.take().expect("the core waits for the chip") {
+            Waiting::Entered => return answer.map(|_| CoreStep::Running),
             Waiting::Cpu => answer.map(|value| value as u8),
             Waiting::Unwritten(addr) => {
                 Ok(mem.find(addr).map(|(r, offset)| r.bytes[offset]).unwrap())

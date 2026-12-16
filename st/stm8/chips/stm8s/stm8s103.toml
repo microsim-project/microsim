@@ -171,32 +171,54 @@ base = 0x7F90
 # in brackets there need an option bit of OPT2, table 14: AFR0 for PC5 to PC7,
 # AFR1 for PA3 and PD2, AFR3 for PC3's TLI, AFR4 for PB4 and PB5 and AFR7 for
 # PC3's and PC4's TIM1 complementary outputs. PB4 and PB5 are true open drain,
-# "T" in table 6.
+# "T" in table 6. EXTI.Px marks a pad with an external interrupt, "Ext.
+# interrupt" in table 6.
+#
+# Not settled: table 6 gives PB4 and PB5 no external interrupt, but DS7147 rev
+# 10 table 6 gives the STM8S003F3's one, and RM0016 rev 14 section 6.6 has
+# interrupts on PB[7:0]. RM0016 has them on PA[6:2] only, but table 6 gives
+# PA1 one. The description follows table 6.
 [pad]
-PA1 = { functions = ["CLK.OSCIN"], checked = true }
-PA2 = { functions = ["CLK.OSCOUT"], checked = true }
-PA3 = { functions = ["TIM2.CH3", "SPI.NSS"], checked = true }
+PA1 = { functions = ["CLK.OSCIN", "EXTI.PA"], checked = true }
+PA2 = { functions = ["CLK.OSCOUT", "EXTI.PA"], checked = true }
+PA3 = { functions = ["TIM2.CH3", "SPI.NSS", "EXTI.PA"], checked = true }
 PB4 = { functions = ["I2C.SCL", "ADC1.ETR"], open_drain = true, checked = true }
 PB5 = { functions = [
   "I2C.SDA",
   "TIM1.BKIN",
 ], open_drain = true, checked = true }
-PC3 = { functions = ["TIM1.CH3", "EXTI.TLI", "TIM1.CH1N"], checked = true }
+PC3 = { functions = [
+  "TIM1.CH3",
+  "EXTI.TLI",
+  "TIM1.CH1N",
+  "EXTI.PC",
+], checked = true }
 PC4 = { functions = [
   "CLK.CCO",
   "TIM1.CH4",
   "ADC1.AIN2",
   "TIM1.CH2N",
+  "EXTI.PC",
 ], checked = true }
-PC5 = { functions = ["SPI.SCK", "TIM2.CH1"], checked = true }
-PC6 = { functions = ["SPI.MOSI", "TIM1.CH1"], checked = true }
-PC7 = { functions = ["SPI.MISO", "TIM1.CH2"], checked = true }
-PD1 = { functions = ["SWIM.SWIM"], checked = true }
-PD2 = { functions = ["ADC1.AIN3", "TIM2.CH3"], checked = true }
-PD3 = { functions = ["ADC1.AIN4", "TIM2.CH2", "ADC1.ETR"], checked = true }
-PD4 = { functions = ["BEEP.BEEP", "TIM2.CH1", "UART1.CK"], checked = true }
-PD5 = { functions = ["ADC1.AIN5", "UART1.TX"], checked = true }
-PD6 = { functions = ["ADC1.AIN6", "UART1.RX"], checked = true }
+PC5 = { functions = ["SPI.SCK", "TIM2.CH1", "EXTI.PC"], checked = true }
+PC6 = { functions = ["SPI.MOSI", "TIM1.CH1", "EXTI.PC"], checked = true }
+PC7 = { functions = ["SPI.MISO", "TIM1.CH2", "EXTI.PC"], checked = true }
+PD1 = { functions = ["SWIM.SWIM", "EXTI.PD"], checked = true }
+PD2 = { functions = ["ADC1.AIN3", "TIM2.CH3", "EXTI.PD"], checked = true }
+PD3 = { functions = [
+  "ADC1.AIN4",
+  "TIM2.CH2",
+  "ADC1.ETR",
+  "EXTI.PD",
+], checked = true }
+PD4 = { functions = [
+  "BEEP.BEEP",
+  "TIM2.CH1",
+  "UART1.CK",
+  "EXTI.PD",
+], checked = true }
+PD5 = { functions = ["ADC1.AIN5", "UART1.TX", "EXTI.PD"], checked = true }
+PD6 = { functions = ["ADC1.AIN6", "UART1.RX", "EXTI.PD"], checked = true }
 NRST = { functions = ["RST.NRST"], port = false, checked = true }
 
 # Table 6 and figures 5 and 6.

@@ -257,7 +257,7 @@ fn the_20_pin_packages_carry_the_same_pads() {
 }
 
 // DS6120 rev 15 tables 6 and 14: PC3 carries TIM1_CH3, and TLI and TIM1_CH1N
-// with AFR3 and AFR7.
+// with AFR3 and AFR7, and has an external interrupt.
 #[test]
 fn a_pad_carries_its_remapped_functions_too() {
     for (_, chip) in chips() {
@@ -269,10 +269,31 @@ fn a_pad_carries_its_remapped_functions_too() {
                 format!("{}.{}", function.peripheral.as_ref().unwrap(), function.signal)
             })
             .collect();
-        assert_eq!(functions, ["TIM1.CH3", "EXTI.TLI", "TIM1.CH1N"]);
+        assert_eq!(functions, ["TIM1.CH3", "EXTI.TLI", "TIM1.CH1N", "EXTI.PC"]);
         assert_eq!(
             pad.port.as_ref().map(|port| (port.peripheral.as_str(), port.bit)),
             Some(("PC", 3))
         );
+    }
+}
+
+// DS6120 rev 15 and DS7147 rev 10, table 6: every pad of a port has an
+// external interrupt, but for the STM8S103F3's PB4 and PB5.
+//
+// Not settled: DS7147 gives the STM8S003F3's PB4 and PB5 an external
+// interrupt, and DS6120 does not. RM0016 rev 14 section 6.6 has them on
+// PB[7:0], and on PA[6:2] only, without PA1.
+#[test]
+fn the_pads_with_an_external_interrupt_are_those_of_the_pin_description() {
+    for (name, chip) in chips() {
+        let pads: Vec<_> = chip
+            .pads
+            .iter()
+            .filter(|pad| pad.port.is_some())
+            .filter(|pad| !pad.functions.iter().any(|function| function.signal == pad.name[..2]))
+            .map(|pad| &pad.name[..])
+            .collect();
+        let without: &[&str] = if name == "DS6120" { &["PB4", "PB5"] } else { &[] };
+        assert_eq!(pads, without, "{name}");
     }
 }

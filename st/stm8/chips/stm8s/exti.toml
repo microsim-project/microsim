@@ -2,11 +2,12 @@
 # and table 12.
 #
 # It raises TLI and an interrupt for each port, A to E, from section 6.4 and
-# the datasheets' interrupt tables. TLI is a pad's function, the others are
-# the ports' pins.
+# the datasheets' interrupt tables. TLI is a pad's function. So is each
+# port's, PA to PE, on the pads of the port that have an external interrupt,
+# as the datasheets' pin descriptions give them.
 
 interrupts = ["TLI", "PA", "PB", "PC", "PD", "PE"]
-signals = { TLI = "in" }
+signals = { TLI = "in", PA = "in", PB = "in", PC = "in", PD = "in", PE = "in" }
 
 [register]
 CR1 = { offset = 0x00, reset = 0x00, checked = true }

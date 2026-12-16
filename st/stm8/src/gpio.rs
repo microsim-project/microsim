@@ -14,19 +14,27 @@
 //! The SWIM pin is the port's only once CFG_GCR.SWD is set: until then
 //! SWIM has it, and making it an output faults (section 1.3.3).
 //!
-//! Not modelled: the external interrupts that CR2 enables on an input,
-//! which fault, and the output speed that CR2 sets for an output, which
-//! has no effect.
+//! CR2 enables the external interrupt of an input, on a pad that has one
+//! (section 11.7.2). The port passes EXTI the level of that pin over a line
+//! of its own, and nothing while no interrupt is enabled: see
+//! [`crate::exti`]. A floating pin with its interrupt enabled is a finding.
+//! RM0016 says that the pins of one port "are logically ORed" (section 6.2),
+//! but not whether that is their levels or their edges, which differ, so
+//! enabling the interrupts of two pins of a port faults.
+//!
+//! Not modelled: the output speed that CR2 sets for an output, which has no
+//! effect.
 // TODO: check on hardware how old the level is that a read of IDR
 // returns. The model reads the level at the start of the reading cycle,
 // without the input's synchroniser.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
-use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Sim, first};
 use microsim_core::{Fault, Finding};
 
 use crate::description::{ModelledRegister, PadDescription, PeripheralDescription};
@@ -69,24 +77,27 @@ pub struct Regs {
     swim: u8,
 }
 
-/// A port's drivers on its pins.
+/// A port's drivers on its pins, and on its line to EXTI.
 #[derive(Clone)]
 struct Pins {
     drivers: [Option<DriverId>; 8],
     /// What each driver was last asked to do.
     driven: [Drive; 8],
+    line: Option<DriverId>,
+    /// What the driver on the line was last asked to do.
+    line_driven: Drive,
 }
 
 pub type Port = Async<Regs>;
 
 /// The port `description`, with a net for each of `pads` that is one of
-/// its bits, added to `pins`. `interrupts` says whether EXTI has an
+/// its bits, added to `pins`. `line` is its line to EXTI, if EXTI has an
 /// interrupt for the port. Refused if the description does not define
 /// CR1's reset value.
 pub fn new(
     description: &PeripheralDescription,
     pads: &[PadDescription],
-    interrupts: bool,
+    line: Option<NetId>,
     sim: &mut Sim,
     pins: &mut BTreeMap<String, NetId>,
 ) -> Result<Port, String> {
@@ -116,7 +127,9 @@ pub fn new(
         if pad.open_drain {
             regs.open_drain |= bit;
         }
-        if interrupts {
+        // Such as EXTI.PD on a pad of PD.
+        let interrupt = format!("EXTI.{name}");
+        if line.is_some() && pad.functions.contains(&interrupt) {
             regs.interrupts |= bit;
         }
         if pad.functions.iter().any(|function| function == SWIM) {
@@ -133,11 +146,14 @@ pub fn new(
             sim.nets_mut().drive(driver, drive, now);
         }
     }
-    let pins = Pins { drivers, driven };
+    let line = line.map(|net| sim.add_driver(net));
+    let pins = Pins { drivers, driven, line, line_driven: Drive::HighZ };
     Ok(Async::new(regs, move |cx| behaviour(cx, pins.clone())))
 }
 
-/// Drive the pins as the registers say, again after each write.
+/// Drive the pins as the registers say, and the line to EXTI as the pin
+/// whose interrupt is enabled does: again after each write, and when that
+/// pin changes.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
         let drives: [Drive; 8] = cx.regs(|regs| std::array::from_fn(|pin| regs.drive_of(pin)));
@@ -148,7 +164,38 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
                 cx.drive(driver, drive);
             }
         }
-        cx.written().await;
+        let enabled = cx.regs(|regs| regs.enabled());
+        if let Some(line) = pins.line {
+            let drive = match enabled {
+                Some(net) => line_drive(&cx, net),
+                None => Drive::HighZ,
+            };
+            if drive != pins.line_driven {
+                pins.line_driven = drive;
+                cx.drive(line, drive);
+            }
+        }
+        first(iter::once(cx.written()).chain(enabled.map(|net| cx.changed(net)))).await;
+    }
+}
+
+/// What the line to EXTI passes on of the pin on `net`, whose interrupt is
+/// enabled. A pin at no plain level is a finding.
+fn line_drive(cx: &Cx<Regs>, net: NetId) -> Drive {
+    let level = cx.level(net);
+    let now = cx.now();
+    let time = cx.nets(|_, clock| clock.time_of_edge(now));
+    match level {
+        Level::High => Drive::High,
+        Level::Low => Drive::Low,
+        Level::Floating => {
+            cx.report(Finding::floating_input(net, time, "an external interrupt"));
+            Drive::HighZ
+        }
+        Level::Unknown | Level::Conflict => {
+            cx.report(Finding::unknown_input(net, time, "an external interrupt"));
+            Drive::Unknown
+        }
     }
 }
 
@@ -192,12 +239,25 @@ impl Regs {
         value
     }
 
+    /// The pins whose external interrupt is enabled, one bit each: inputs
+    /// with CR2 set, on a pad that has an interrupt. RM0016 rev 14, section
+    /// 11.7.2.
+    fn interrupts_enabled(&self) -> u8 {
+        !self.ddr & self.cr2 & self.interrupts
+    }
+
+    /// The net of the pin whose external interrupt is enabled, if any.
+    fn enabled(&self) -> Option<NetId> {
+        let enabled = self.interrupts_enabled();
+        (enabled != 0).then(|| self.nets[enabled.trailing_zeros() as usize])?
+    }
+
     /// Check what the registers set up, before it takes effect.
     fn check(&self, cx: &BusCx) -> Result<(), Fault> {
-        let inputs = !self.ddr;
-        if inputs & self.cr2 & self.interrupts != 0 {
+        if self.interrupts_enabled().count_ones() > 1 {
             return Err(Fault::Unmodelled {
-                what: "an external interrupt on a GPIO pin (Px_CR2 on an input)",
+                what: "the external interrupts of two pins of a port, which RM0016 rev 14 \
+                       ORs without saying how",
             });
         }
         if self.ddr & self.swim != 0 && !cx.shared::<Shared>().swim_disabled {
