@@ -241,6 +241,7 @@ checked = true
 [peripheral.PLL]
 kind = "pll"
 at = { PLLCSR = 0x49, PLLFRQ = 0x52 }
+checked = true
 
 [peripheral.USB_DEVICE]
 kind = "usb_device"

@@ -82,6 +82,8 @@ pub(crate) struct ClockSwitch {
     rcctrl: u8,
     /// While the RC oscillator is enabled: from when it runs.
     rc: Option<Time>,
+    /// Whether the PLL holds the RC oscillator running, whatever RCE says.
+    held: bool,
     /// While the external clock or crystal oscillator is enabled: from when
     /// it runs, and its frequency.
     ext: Option<(Time, u64)>,
@@ -120,6 +122,7 @@ impl ClockSwitch {
             clksel1,
             rcctrl: 0,
             rc: rc.then_some(Time::ZERO),
+            held: false,
             ext: (!rc).then_some((Time::ZERO, fused.source_hz)),
         }
     }
@@ -138,7 +141,7 @@ impl ClockSwitch {
     }
 
     /// The frequency the RC oscillator runs at, as RCFREQ selects.
-    fn rc_hz(&self) -> u64 {
+    pub fn rc_hz(&self) -> u64 {
         if self.rcctrl & RCCTRL_RCFREQ != 0 { RC_1MHZ_HZ } else { RC_HZ }
     }
 
@@ -234,9 +237,11 @@ impl ClockSwitch {
         let rc = match (value & CLKSEL0_RCE != 0, self.rc) {
             (true, None) => Some(now + start_time(START_CK, self.rc_hz())),
             (true, running) => running,
+            (false, _) if self.held => self.rc,
             (false, _) => None,
         };
-        let stopped = if value & CLKSEL0_CLKS != 0 { ext.is_none() } else { rc.is_none() };
+        let stopped =
+            if value & CLKSEL0_CLKS != 0 { ext.is_none() } else { value & CLKSEL0_RCE == 0 };
         if stopped {
             return Err(Fault::Undefined {
                 what: "stopping the clock source the CPU runs on (CLKSEL0)",
@@ -244,6 +249,17 @@ impl ClockSwitch {
         }
         (self.clksel0, self.rc, self.ext) = (value, rc, ext);
         Ok(())
+    }
+
+    /// Hold the RC oscillator running for the PLL, or let it go: it then
+    /// runs only if RCE is set. Holding it starts it if it was stopped.
+    pub fn hold_rc(&mut self, held: bool, now: Time) {
+        self.held = held;
+        if held && self.rc.is_none() {
+            self.rc = Some(now + start_time(START_CK, self.rc_hz()));
+        } else if !held && self.clksel0 & CLKSEL0_RCE == 0 {
+            self.rc = None;
+        }
     }
 
     /// Start the clock that EXCKSEL selects, with the start-up time that it

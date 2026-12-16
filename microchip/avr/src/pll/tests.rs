@@ -1,0 +1,246 @@
+//! The PLL, Atmel-7766J sections 6.9 and 6.11.5 to 6.11.6.
+
+use super::*;
+use crate::atmega32u4;
+use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
+use crate::fuses::{ATMEGA32U4_CLOCKS, Board};
+use crate::mega::{Config, Standalone, StartUp, Stop};
+use crate::testing::build_for;
+use microsim_core::peripheral::{Reset, Size};
+
+/// CLKSTA's RCON, section 6.11.3.
+const RCON: u8 = 1 << 1;
+
+/// The clock switch running from a crystal of `hz`, the low power crystal
+/// oscillator, as after a reset.
+fn on_a_crystal(hz: u64) -> ClockSwitch {
+    let board = Board { crystal: Some(hz), external: None };
+    let cksel = if hz > 8_000_000 { 0b1111 } else { 0b1101 };
+    ClockSwitch::new(Fused { cksel, sut: 0b01, source_hz: hz, clocks: ATMEGA32U4_CLOCKS, board })
+}
+
+/// A PLL after a reset, and a clock switch on a 16 MHz crystal.
+fn pll() -> (Pll, ClockSwitch) {
+    (Pll::new(), on_a_crystal(16_000_000))
+}
+
+fn at_us(us: u64) -> Time {
+    Time::from_us(us)
+}
+
+/// Sections 6.11.5 and 6.11.6: PLLCSR is 0 after a reset, and PLLFRQ
+/// 0000 0100, PDIV for 48 MHz.
+#[test]
+fn after_a_reset_the_pll_is_off_and_set_for_48_mhz() {
+    let (pll, _) = pll();
+    assert_eq!(pll.read(PLLCSR, Time::ZERO), 0);
+    assert_eq!(pll.read(PLLFRQ, Time::ZERO), 0b0000_0100);
+    assert_eq!(output_hz(0b0100), Some(48_000_000));
+}
+
+/// PLOCK is set 1 ms after PLLE.
+///
+/// Section 6.11.5: "After the PLL is enabled, it takes about several ms for
+/// the PLL to lock." Section 15.3.1 has firmware wait 100 µs and then poll
+/// PLOCK. Neither gives a number to test against: the model takes 1 ms.
+#[test]
+fn plock_is_set_1_ms_after_plle() {
+    let (mut pll, mut switch) = pll();
+    let enable = PLLCSR_PINDIV | PLLCSR_PLLE;
+    assert_eq!(pll.write(PLLCSR, enable, at_us(10), &mut switch), Ok(()));
+    assert_eq!(pll.read(PLLCSR, at_us(10)), enable);
+    assert_eq!(pll.read(PLLCSR, at_us(1_010) - Time::from_ps(1)), enable);
+    assert_eq!(pll.read(PLLCSR, at_us(1_010)), enable | PLLCSR_PLOCK);
+}
+
+/// Section 6.11.5: "To clear PLOCK, clear PLLE."
+#[test]
+fn clearing_plle_clears_plock() {
+    let (mut pll, mut switch) = pll();
+    let enable = PLLCSR_PINDIV | PLLCSR_PLLE;
+    assert_eq!(pll.write(PLLCSR, enable, Time::ZERO, &mut switch), Ok(()));
+    assert_eq!(pll.write(PLLCSR, PLLCSR_PINDIV, at_us(2_000), &mut switch), Ok(()));
+    assert_eq!(pll.read(PLLCSR, at_us(2_000)), PLLCSR_PINDIV);
+    // Enabled again, it locks anew.
+    assert_eq!(pll.write(PLLCSR, enable, at_us(3_000), &mut switch), Ok(()));
+    assert_eq!(pll.read(PLLCSR, at_us(3_999)), enable);
+    assert_eq!(pll.read(PLLCSR, at_us(4_000)), enable | PLLCSR_PLOCK);
+}
+
+/// Section 6.11.5: bits 7 to 5, 3 and 2 are reserved and "always read as
+/// zero", and PLOCK is read-only.
+#[test]
+fn pllcsrs_reserved_bits_and_plock_are_read_only() {
+    let (mut pll, mut switch) = pll();
+    assert_eq!(pll.write(PLLCSR, 0b1111_1111, Time::ZERO, &mut switch), Ok(()));
+    assert_eq!(pll.read(PLLCSR, Time::ZERO), PLLCSR_PINDIV | PLLCSR_PLLE);
+}
+
+/// The PLL takes an 8 MHz input: from a 16 MHz source with PINDIV set, and
+/// from an 8 MHz one with it clear. Any other is a fault.
+///
+/// Section 6.11.5: PINDIV "must be set to 0" for an 8 MHz clock source and
+/// "must be set to 1" for a 16 MHz one. Section 6.1.5: "The PLL requires a
+/// 8MHz input."
+#[test]
+fn the_pll_takes_an_8_mhz_input_through_pindiv() {
+    let enable = |hz: u64, pindiv: u8| {
+        let mut switch = on_a_crystal(hz);
+        Pll::new().write(PLLCSR, pindiv | PLLCSR_PLLE, Time::ZERO, &mut switch)
+    };
+    let fault =
+        Fault::Undefined { what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)" };
+    assert_eq!(enable(16_000_000, PLLCSR_PINDIV), Ok(()));
+    assert_eq!(enable(8_000_000, 0), Ok(()));
+    assert_eq!(enable(16_000_000, 0), Err(fault.clone()));
+    assert_eq!(enable(8_000_000, PLLCSR_PINDIV), Err(fault.clone()));
+    assert_eq!(enable(12_000_000, PLLCSR_PINDIV), Err(fault));
+}
+
+/// With PINMUX set, the PLL runs from the RC oscillator, which it starts
+/// and holds running while PLLE is set.
+///
+/// Section 6.11.6: with PINMUX set, "the PLL input is directly connected to
+/// the Internal Calibrated 8MHz RC Oscillator". Section 6.11.5: the RC
+/// oscillator "is automatically enabled when the PLLE bit is set and with
+/// PINMUX ... is set".
+#[test]
+fn with_pinmux_the_pll_runs_from_the_rc_oscillator_and_holds_it_running() {
+    let (mut pll, mut switch) = pll();
+    assert_eq!(pll.write(PLLFRQ, PLLFRQ_PINMUX | 0b0100, Time::ZERO, &mut switch), Ok(()));
+    assert_eq!(pll.write(PLLCSR, PLLCSR_PLLE, Time::ZERO, &mut switch), Ok(()));
+    assert_eq!(switch.read(CLKSTA, at_us(1)).unwrap() & RCON, RCON);
+    // RCE is clear: clearing PLLE lets the RC oscillator stop.
+    assert_eq!(pll.write(PLLCSR, 0, at_us(2), &mut switch), Ok(()));
+    assert_eq!(switch.read(CLKSTA, at_us(2)).unwrap() & RCON, 0);
+}
+
+/// With PINMUX set, the RC oscillator at 1 MHz, as RCFREQ selects, is not
+/// an input the PLL takes.
+#[test]
+fn the_rc_oscillator_at_1_mhz_is_no_input_for_the_pll() {
+    let (mut pll, mut switch) = pll();
+    assert_eq!(switch.write(RCCTRL, 1, Time::ZERO), Ok(()));
+    assert_eq!(pll.write(PLLFRQ, PLLFRQ_PINMUX | 0b0100, Time::ZERO, &mut switch), Ok(()));
+    let fault =
+        Fault::Undefined { what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)" };
+    assert_eq!(pll.write(PLLCSR, PLLCSR_PLLE, Time::ZERO, &mut switch), Err(fault));
+}
+
+/// Section 6.11.6: PDIV selects 40, 48, 56, 72, 80, 88 or 96 MHz. The
+/// other values are "Not allowed", and enabling the PLL with one is a
+/// fault.
+#[test]
+fn pdiv_selects_the_frequencies_the_table_allows() {
+    let allowed = [(0b0011, 40), (0b0100, 48), (0b0101, 56), (0b0111, 72)].into_iter().chain([
+        (0b1000, 80),
+        (0b1001, 88),
+        (0b1010, 96),
+    ]);
+    for (pdiv, mhz) in allowed {
+        assert_eq!(output_hz(pdiv), Some(mhz * 1_000_000), "PDIV {pdiv:04b}");
+    }
+    let fault =
+        Fault::Undefined { what: "a PLL output frequency that is not allowed (PLLFRQ PDIV)" };
+    for pdiv in [0b0000, 0b0001, 0b0010, 0b0110, 0b1011, 0b1100, 0b1101, 0b1110, 0b1111] {
+        let (mut pll, mut switch) = pll();
+        // Writing it with the PLL off is fine.
+        assert_eq!(pll.write(PLLFRQ, pdiv, Time::ZERO, &mut switch), Ok(()));
+        let enable = PLLCSR_PINDIV | PLLCSR_PLLE;
+        let result = pll.write(PLLCSR, enable, Time::ZERO, &mut switch);
+        assert_eq!(result, Err(fault.clone()), "PDIV {pdiv:04b}");
+    }
+}
+
+/// Changing PINDIV, PINMUX or PDIV while the PLL runs is not modelled. The
+/// postscalers, PLLUSB and PLLTM, change freely.
+///
+/// Sections 6.11.5 and 6.11.6 say to set the input up before enabling the
+/// PLL, and not what changing it after does.
+#[test]
+fn changing_the_plls_input_or_frequency_while_it_runs_is_unmodelled() {
+    let fault = Fault::Unmodelled {
+        what: "changing the PLL's input or frequency while it runs (PLLCSR, PLLFRQ)",
+    };
+    let running = || {
+        let (mut pll, mut switch) = pll();
+        pll.write(PLLCSR, PLLCSR_PINDIV | PLLCSR_PLLE, Time::ZERO, &mut switch).unwrap();
+        (pll, switch)
+    };
+    let (mut pll, mut switch) = running();
+    assert_eq!(pll.write(PLLCSR, PLLCSR_PLLE, Time::ZERO, &mut switch), Err(fault.clone()));
+    for pllfrq in [0b1000_0100, 0b0000_1010] {
+        let (mut pll, mut switch) = running();
+        assert_eq!(pll.write(PLLFRQ, pllfrq, Time::ZERO, &mut switch), Err(fault.clone()));
+    }
+    let (mut pll, mut switch) = running();
+    assert_eq!(pll.write(PLLFRQ, 0b0111_0100, Time::ZERO, &mut switch), Ok(()));
+    assert_eq!(pll.read(PLLFRQ, Time::ZERO), 0b0111_0100);
+}
+
+// ---- on the chip ----
+
+/// An ATmega32U4 on a 16 MHz crystal, undivided, with what `program`
+/// writes.
+fn chip(program: impl FnOnce(&mut crate::asm::Asm)) -> Standalone {
+    let config = Config::new(atmega32u4::device())
+        .crystal(16_000_000)
+        .unprogram("CKDIV8")
+        .unprogram("JTAGEN")
+        .unprogram("HWBE")
+        .start_up(StartUp::Skip);
+    build_for(config, program)
+}
+
+/// Section 6.10.1 disables the PLL before switching away from the clock it
+/// runs on. Switching with the PLL running is not modelled, nor is changing
+/// the RC oscillator's frequency while the PLL runs from it.
+#[test]
+fn changing_the_plls_input_through_the_clock_switch_is_unmodelled() {
+    let fault =
+        Fault::Unmodelled { what: "changing the PLL's input while it runs (CLKSEL0, RCCTRL)" };
+    // From the crystal to the RC oscillator.
+    let mut mcu = chip(|p| {
+        p.ldi(16, PLLCSR_PINDIV | PLLCSR_PLLE).sts(PLLCSR, 16);
+        p.ldi(16, 0b0001_1101).sts(CLKSEL0, 16);
+        let wait = p.here();
+        p.lds(17, CLKSTA).cpi(17, 0b11).brne(wait);
+        p.ldi(16, 0b0001_1100).sts(CLKSEL0, 16).halt();
+    });
+    assert_eq!(mcu.run(1000), Err(fault.clone()));
+    // RCFREQ with PINMUX.
+    let mut mcu = chip(|p| {
+        p.ldi(16, PLLFRQ_PINMUX | 0b0100).sts(PLLFRQ, 16);
+        p.ldi(16, PLLCSR_PLLE).sts(PLLCSR, 16);
+        p.ldi(16, 1).sts(RCCTRL, 16).halt();
+    });
+    assert_eq!(mcu.run(1000), Err(fault));
+}
+
+/// Firmware that enables the PLL and polls PLOCK, as section 21.12 has it,
+/// waits for the lock time.
+#[test]
+fn firmware_that_polls_plock_waits_for_the_lock() {
+    let mut mcu = chip(|p| {
+        p.ldi(16, PLLCSR_PINDIV | PLLCSR_PLLE).sts(PLLCSR, 16);
+        let wait = p.here();
+        p.lds(17, PLLCSR).cpi(17, PLLCSR_PINDIV | PLLCSR_PLLE | PLLCSR_PLOCK).brne(wait);
+        p.halt();
+    });
+    assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
+    let now = mcu.now();
+    assert!(now >= LOCK_TIME && now < LOCK_TIME + Time::from_us(1), "{now}");
+}
+
+/// A reset disables the PLL, section 6.11.5.
+#[test]
+fn a_reset_disables_the_pll() {
+    let mut mcu = chip(|p| {
+        p.ldi(16, PLLCSR_PINDIV | PLLCSR_PLLE).sts(PLLCSR, 16).halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.read(u32::from(PLLCSR), Size::Byte), Ok(u32::from(PLLCSR_PINDIV | PLLCSR_PLLE)));
+    assert_eq!(mcu.reset(Reset::External), Ok(()));
+    assert_eq!(mcu.read(u32::from(PLLCSR), Size::Byte), Ok(0));
+    assert_eq!(mcu.chip.clock().hz(), 16_000_000);
+}

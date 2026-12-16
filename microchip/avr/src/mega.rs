@@ -863,10 +863,11 @@ impl Core for Cpu {
                     let usart = usart::placed(txd_driver, rxen, rxd_net, layout.clone(), *vectors);
                     peripherals.push(name, usart)
                 }
-                Model::System { layout, clock_switch } => {
+                Model::System { layout, clock_switch, pll } => {
                     let system = System::placed(clock, layout.clone());
                     let system =
                         if *clock_switch { system.with_clock_switch(fused) } else { system };
+                    let system = if *pll { system.with_pll() } else { system };
                     let enabled = jtag.map(|(_, driver, ..)| driver);
                     let system = match device.jtag {
                         Some(_) => system.with_jtd(Jtd { enabled }),

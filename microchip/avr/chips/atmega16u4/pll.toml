@@ -1,6 +1,5 @@
-# The PLL. Atmel-7766J chapter 6.
-# Drafted from Microchip's ATmega32U4.atdf, and not checked.
+# The PLL. Atmel-7766J sections 6.9 and 6.11.
 
 [register]
-PLLCSR = { reset = "0xXX" }
-PLLFRQ = { reset = "0xXX" }
+PLLCSR = { reset = 0x00, checked = true }        # 6.11.5
+PLLFRQ = { reset = 0b0000_0100, checked = true } # 6.11.6

@@ -23,6 +23,7 @@ use crate::eeprom::Eeprom;
 use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
+use crate::pll::Pll;
 use crate::system::System;
 use crate::{exint, timer0, timer16, usart};
 
@@ -148,6 +149,8 @@ pub(crate) enum Model {
         /// Whether the chip has a clock switch, whose registers the layout
         /// has too.
         clock_switch: bool,
+        /// Whether the chip has a PLL, whose registers the layout has too.
+        pll: bool,
     },
     Gpior {
         layout: Layout,
@@ -230,7 +233,7 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 8] = [
+const MODELS: [(&str, Plan); 9] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("exint", plan_exint),
@@ -238,6 +241,7 @@ const MODELS: [(&str, Plan); 8] = [
     ("tc8", plan_timer0),
     ("tc16", plan_timer16),
     ("usart", plan_usart),
+    ("pll", plan_pll),
     ("cpu", plan_cpu),
 ];
 
@@ -396,8 +400,21 @@ fn plan_usart(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
     Ok(())
 }
 
+/// The PLL, whose registers the system model has, as the PLL takes its
+/// input from the clock switch (Atmel-7766J section 6.9.1).
+fn plan_pll(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    if !peripheral.checked {
+        return unsupported(format!("peripheral {} is not checked", peripheral.name));
+    }
+    if planner.pll.is_some() {
+        return unsupported("there are two PLLs");
+    }
+    planner.pll = Some(peripheral.name.clone());
+    Ok(())
+}
+
 /// The CPU's registers are the core's own, and some that our [`System`] and
-/// [`Gpior`] models have.
+/// [`Gpior`] models have. The system model has the PLL's too.
 fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
     let (layout, _) = planner.layout(peripheral, "the CPU core", &CORE_REGISTERS)?;
     if layout != Layout::as_on_the_atmega328p() {
@@ -419,8 +436,20 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
         planner.clocks = fuses::ATMEGA32U4_CLOCKS;
         registers.extend(ClockSwitch::REGISTERS);
     }
-    let (layout, addresses) = planner.layout(peripheral, "SYSTEM", &registers)?;
-    planner.add("SYSTEM", addresses, Model::System { layout, clock_switch });
+    let chip = planner.chip;
+    let pll = planner.pll.as_ref().map(|name| {
+        chip.peripherals.iter().find(|p| &p.name == name).expect("the PLL was planned")
+    });
+    let mut parts: Vec<(&chipdesc::Peripheral, &[ModelledRegister])> =
+        vec![(peripheral, &registers)];
+    match pll {
+        Some(_) if !clock_switch => return unsupported("a PLL without the clock switch"),
+        Some(pll) => parts.push((pll, &Pll::REGISTERS)),
+        None => {}
+    }
+    let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
+    let model = Model::System { layout, clock_switch, pll: pll.is_some() };
+    planner.add("SYSTEM", addresses, model);
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
     Ok(())
@@ -541,6 +570,9 @@ struct Planner<'a> {
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
     jtag: Option<JtagPins>,
+    /// The name of the PLL, which the system model takes with the CPU's
+    /// registers.
+    pll: Option<String>,
 }
 
 impl<'a> Planner<'a> {
@@ -592,6 +624,7 @@ impl<'a> Planner<'a> {
             ports: Vec::new(),
             models: Vec::new(),
             jtag: None,
+            pll: None,
         };
         let (start, size) = planner.memory("flash", "prog")?;
         if start != 0 || !(size / 2).is_power_of_two() {
@@ -689,6 +722,35 @@ impl<'a> Planner<'a> {
         by: &str,
         registers: &[ModelledRegister],
     ) -> Result<(Layout, Vec<u16>), Error> {
+        self.layout_of(by, &[(peripheral, registers)])
+    }
+
+    /// Claim the registers a model has in several peripherals, as
+    /// [`Planner::layout`] does in one.
+    fn layout_of(
+        &mut self,
+        by: &str,
+        parts: &[(&chipdesc::Peripheral, &[ModelledRegister])],
+    ) -> Result<(Layout, Vec<u16>), Error> {
+        let mut pairs = Vec::new();
+        for &(peripheral, registers) in parts {
+            pairs.extend(self.pairs(peripheral, registers)?);
+        }
+        let addresses: Vec<u16> = pairs.iter().map(|&(address, _)| address).collect();
+        for &address in &addresses {
+            self.take(address, by)?;
+        }
+        Ok((Layout::new(pairs), addresses))
+    }
+
+    /// The pairs of the address on the device and the address the model
+    /// knows it by, for every byte of a peripheral's registers that a model
+    /// has.
+    fn pairs(
+        &self,
+        peripheral: &chipdesc::Peripheral,
+        registers: &[ModelledRegister],
+    ) -> Result<Vec<(u16, u16)>, Error> {
         let mut pairs = Vec::new();
         for &ModelledRegister { name, bytes, reset } in registers {
             let name = match (&peripheral.n, name.contains("{n}")) {
@@ -713,11 +775,7 @@ impl<'a> Planner<'a> {
             }
             pairs.extend((register.address as u16..).zip(bytes.iter().copied()));
         }
-        let addresses: Vec<u16> = pairs.iter().map(|&(address, _)| address).collect();
-        for &address in &addresses {
-            self.take(address, by)?;
-        }
-        Ok((Layout::new(pairs), addresses))
+        Ok(pairs)
     }
 
     /// A peripheral's register, which has to be checked.

@@ -32,6 +32,7 @@ pub mod gpior;
 pub mod jtag;
 pub mod layout;
 pub mod mega;
+pub mod pll;
 pub mod reset;
 pub mod system;
 pub mod timer0;

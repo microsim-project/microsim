@@ -6,7 +6,8 @@
 //! (`jtag.rs`).
 //!
 //! On a chip with a clock switch, the model has its registers too
-//! (`clock_switch.rs`), which select the clock source.
+//! (`clock_switch.rs`), which select the clock source, and the PLL's
+//! (`pll.rs`), which runs from it.
 //!
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
@@ -15,6 +16,7 @@ use super::Fault;
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::SystemClock;
 use crate::layout::{Layout, ModelledRegister};
+use crate::pll::{self, Pll};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 
@@ -86,6 +88,8 @@ pub struct System {
     jtd_written: Option<(bool, u64)>,
     /// The clock switch, on a chip that has one.
     switch: Option<ClockSwitch>,
+    /// The PLL, on a chip that has one, which has a clock switch too.
+    pll: Option<Pll>,
 }
 
 /// What JTD does on a chip with a JTAG interface.
@@ -121,6 +125,7 @@ impl System {
             jtd: None,
             jtd_written: None,
             switch: None,
+            pll: None,
         }
     }
 
@@ -130,6 +135,14 @@ impl System {
         let switch = ClockSwitch::new(fused);
         debug_assert_eq!(switch.source_hz(), self.source_hz, "the fuses select one clock");
         self.switch = Some(switch);
+        self
+    }
+
+    /// The model of a chip with a PLL, after
+    /// [`with_clock_switch`](System::with_clock_switch).
+    pub(crate) fn with_pll(mut self) -> Self {
+        assert!(self.switch.is_some(), "the PLL runs from the clock switch");
+        self.pll = Some(Pll::new());
         self
     }
 
@@ -221,13 +234,27 @@ impl System {
     fn write_switch(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
         let switch =
             self.switch.as_mut().expect("only a chip with a clock switch has its registers");
+        let pll = self.pll.as_ref().filter(|pll| pll.enabled());
+        let input_hz = pll.map(|pll| pll.input_hz(switch));
         switch.write(addr, value, cx.time())?;
+        // Section 6.10.1 disables the PLL before switching from the clock
+        // it runs on, and 6.10.2 enables it after.
+        if pll.map(|pll| pll.input_hz(switch)) != input_hz {
+            return Err(Fault::Unmodelled {
+                what: "changing the PLL's input while it runs (CLKSEL0, RCCTRL)",
+            });
+        }
         let source_hz = switch.source_hz();
         if source_hz != self.source_hz {
             self.source_hz = source_hz;
             self.retime(cx)?;
         }
         Ok(())
+    }
+
+    /// The clock switch, which a chip with its registers has.
+    fn switch(&mut self) -> &mut ClockSwitch {
+        self.switch.as_mut().expect("only a chip with a clock switch has its registers")
     }
 }
 
@@ -245,12 +272,10 @@ impl MemoryMapped for System {
             addr @ (clock_switch::RCCTRL
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
-            | clock_switch::CLKSTA) => {
-                let switch = self
-                    .switch
-                    .as_ref()
-                    .expect("only a chip with a clock switch has its registers");
-                switch.read(addr, cx.time())?
+            | clock_switch::CLKSTA) => self.switch().read(addr, cx.time())?,
+            addr @ (pll::PLLCSR | pll::PLLFRQ) => {
+                let pll = self.pll.as_ref().expect("only a chip with a PLL has its registers");
+                pll.read(addr, cx.time())
             }
             _ => unreachable!("not a system register: {addr:#x}"),
         }))
@@ -284,6 +309,12 @@ impl MemoryMapped for System {
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
             | clock_switch::CLKSTA) => self.write_switch(addr, value, cx)?,
+            addr @ (pll::PLLCSR | pll::PLLFRQ) => {
+                let switch =
+                    self.switch.as_mut().expect("only a chip with a PLL has a clock switch");
+                let pll = self.pll.as_mut().expect("only a chip with a PLL has its registers");
+                pll.write(addr, value, cx.time(), switch)?;
+            }
             _ => unreachable!("not a system register: {addr:#x}"),
         }
         Ok(())
@@ -304,7 +335,7 @@ impl Peripheral for System {
     ///
     /// JTD is cleared, Atmel-7766J section 26.5.1, which enables the JTAG
     /// interface again if JTAGEN is programmed. The clock switch starts
-    /// again as the fuses select.
+    /// again as the fuses select, and the PLL disabled.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
         let mcusr = match cause {
             Reset::PowerOn => MCUSR_PORF,
@@ -323,7 +354,7 @@ impl Peripheral for System {
                 });
             }
         };
-        let (jtd, switch) = (self.jtd, self.switch.take());
+        let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.is_some());
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
         {
@@ -332,6 +363,7 @@ impl Peripheral for System {
         *self = System::placed(self.clock, self.layout.clone());
         self.jtd = jtd;
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
+        self.pll = pll.then(Pll::new);
         self.mcusr = mcusr;
         Ok(())
     }
