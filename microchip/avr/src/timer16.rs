@@ -9,22 +9,26 @@
 //! changes a compare output on its pin. The input capture catches up the
 //! same way, from the history of the ICPn pin.
 //!
-//! Modelled: normal mode and the two CTC modes, the internal prescaler, the
-//! 16-bit registers through the shared TEMP byte, the compare outputs with
-//! their forced compares, the input capture from the ICPn pin, and the
-//! interrupt flags. Not modelled, and a fault when selected: the PWM modes,
-//! the input capture's noise canceler, and the external clock input.
+//! Modelled: every waveform generation mode of table 16-4, with the compare
+//! registers buffered in the PWM modes, the internal prescaler, the 16-bit
+//! registers through the shared TEMP byte, the compare outputs with their
+//! forced compares, the input capture from the ICPn pin, and the interrupt
+//! flags. Not modelled, and a fault when selected: the input capture's noise
+//! canceler, and the external clock input.
 //!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx is not 0 and leaves alone
 //! otherwise. The port follows it as `gpio::Takeover::PortValue` says.
 //!
 //! The timing follows Timer/Counter0's, from the timing diagrams of section
-//! 16.10: a compare flag is raised by the count after the match, the
-//! overflow flag by the count from MAX to 0, and ICFn, where ICRn is TOP, by
-//! the count from TOP to 0. Writing TCNTn blocks a compare match, and the
-//! match with TOP, on the count that follows (section 16.7.2), as reset
-//! does. A compare match changes OCnx on the count that raises its flag.
+//! 16.10: a flag is raised by the count that leaves the value that raises
+//! it. A compare flag is raised by the count after the match, TOVn by the
+//! count from MAX, from TOP or from BOTTOM as table 16-4 says, and ICFn,
+//! where ICRn is TOP, by the count from TOP. The compare registers take their
+//! buffers with the count from TOP or BOTTOM. Writing TCNTn blocks a compare
+//! match, and the match with TOP, on the count that follows (section
+//! 16.7.2), as reset does. A compare match changes OCnx on the count that
+//! raises its flag.
 //!
 //! Where the datasheet says nothing, the model follows Microchip's simulator
 //! core for the ATmega168P (see the `microsim-mchp` crate), as noted where it
@@ -129,92 +133,244 @@ impl Vectors {
 /// edge, that is two edges more.
 const CAPTURE_DELAY: u64 = 2;
 
-/// Which value the counter counts up to before it starts again from 0.
+/// Where the counter's TOP comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Top {
     /// MAX, 0xFFFF: normal mode.
     Max,
-    /// OCRnA: CTC mode 4.
+    /// 0x00FF, 0x01FF or 0x03FF: the PWM modes of 8, 9 and 10 bits.
+    Fixed(u16),
+    /// OCRnA.
     OcrA,
-    /// ICRn: CTC mode 12, where the input capture is off.
+    /// ICRn, where the input capture is off.
     Icr,
 }
+
+/// How the counter counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slope {
+    /// Up to TOP, then from BOTTOM again.
+    Single,
+    /// Up to TOP and down to BOTTOM: the phase correct modes.
+    Dual,
+}
+
+/// When the compare registers take the values in their buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Update {
+    /// They are not buffered: the modes other than PWM.
+    Immediate,
+    /// With the count that leaves TOP.
+    Top,
+    /// With the count that leaves BOTTOM, or that clears the counter from
+    /// TOP in fast PWM mode.
+    Bottom,
+}
+
+/// Where TOVn is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overflow {
+    /// With the count from MAX to 0.
+    Max,
+    /// With the count from TOP to BOTTOM.
+    Top,
+    /// With the count that leaves BOTTOM.
+    Bottom,
+}
+
+/// A waveform generation mode, a row of table 16-4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mode {
+    /// WGMn3:0.
+    wgm: u8,
+    top: Top,
+    slope: Slope,
+    update: Update,
+    overflow: Overflow,
+}
+
+impl Mode {
+    /// The mode WGMn3:0 selects (table 16-4). Mode 13 is reserved.
+    fn of(wgm: u8) -> Result<Mode, Fault> {
+        use {Overflow as O, Slope::*, Top::*, Update as U};
+        let fixed = |bits: u8| Fixed((1u16 << bits) - 1);
+        let (top, slope, update, overflow) = match wgm {
+            0 => (Max, Single, U::Immediate, O::Max),
+            1..=3 => (fixed(7 + wgm), Dual, U::Top, O::Bottom),
+            4 => (OcrA, Single, U::Immediate, O::Max),
+            5..=7 => (fixed(3 + wgm), Single, U::Bottom, O::Top),
+            8 => (Icr, Dual, U::Bottom, O::Bottom),
+            9 => (OcrA, Dual, U::Bottom, O::Bottom),
+            10 => (Icr, Dual, U::Top, O::Bottom),
+            11 => (OcrA, Dual, U::Top, O::Bottom),
+            12 => (Icr, Single, U::Immediate, O::Max),
+            14 => (Icr, Single, U::Bottom, O::Top),
+            15 => (OcrA, Single, U::Bottom, O::Top),
+            _ => {
+                return Err(Fault::Undefined {
+                    what: "the reserved waveform generation mode 13 (WGMn)",
+                });
+            }
+        };
+        Ok(Mode { wgm, top, slope, update, overflow })
+    }
+
+    /// Whether this is a PWM mode, with the compare registers buffered.
+    fn pwm(self) -> bool {
+        self.update != Update::Immediate
+    }
+
+    /// Whether COMnA1:0 = 1 toggles OCnA on a compare match in this PWM
+    /// mode, where TOP is not fixed (tables 16-2 and 16-3).
+    fn toggles_a(self) -> bool {
+        matches!(self.wgm, 9 | 11 | 14 | 15)
+    }
+}
+
+// What a count does besides raising flags, in the bits above them.
+/// The count clears the counter from TOP in fast PWM mode, which sets or
+/// clears the outputs (table 16-2).
+const BOTTOM: u16 = 1 << 8;
+/// The count goes down.
+const DOWN: u16 = 1 << 9;
+/// The counter of a PWM mode, past TOP, wrapped from MAX to 0.
+const WRAPPED: u16 = 1 << 10;
+/// The counter of a dual-slope mode is at BOTTOM where TOP is 0 too.
+const TOP_AT_BOTTOM: u16 = 1 << 11;
 
 /// The counter itself, separate from the bookkeeping, so that the same code
 /// advances the real timer and predicts its future.
 #[derive(Clone, Copy, Debug)]
 struct Counter {
     tcnt: u16,
+    /// The compare registers the counter is compared with.
     ocr: [u16; 3],
+    /// The compare registers' buffers, which the CPU writes in PWM modes.
+    buffer: [u16; 3],
     /// The compare units there are.
     channels: usize,
     icr: u16,
-    top: Top,
-    /// TCNTn was written, so the next count ignores compare matches.
+    mode: Mode,
+    /// The counter counts down.
+    down: bool,
+    /// TCNTn was written, or the timer reset, so the next count ignores
+    /// compare matches. It does not ignore BOTTOM, as in Microchip's
+    /// simulator.
     block_compare: bool,
 }
 
 impl Counter {
     /// TOP, where it is not MAX.
     fn top(&self) -> Option<u16> {
-        match self.top {
+        match self.mode.top {
             Top::Max => None,
+            Top::Fixed(top) => Some(top),
             Top::OcrA => Some(self.ocr[0]),
             Top::Icr => Some(self.icr),
         }
     }
 
-    /// Count once and return the flags this count raises.
-    fn tick(&mut self) -> u8 {
+    /// Count once and return what the count does: the flags it raises, and
+    /// [`BOTTOM`], [`DOWN`] and [`WRAPPED`].
+    fn tick(&mut self) -> u16 {
         let value = self.tcnt;
         let compare = !std::mem::take(&mut self.block_compare);
-        let mut raised = 0;
+        let mut events = 0;
         if compare {
             for (x, &ocr) in self.ocr[..self.channels].iter().enumerate() {
                 if value == ocr {
-                    raised |= OCFA << x;
+                    events |= u16::from(OCFA << x);
                 }
             }
         }
         let at_top = compare && self.top() == Some(value);
-        if at_top && self.top == Top::Icr {
-            raised |= ICF;
+        if at_top && self.mode.top == Top::Icr {
+            events |= u16::from(ICF);
         }
-        if value == 0xFFFF {
-            raised |= TOV;
+        let mode = self.mode;
+        let mut update = false;
+        match mode.slope {
+            Slope::Single => {
+                self.tcnt = if at_top { 0 } else { value.wrapping_add(1) };
+                if at_top && mode.pwm() {
+                    events |= BOTTOM;
+                    update = mode.update == Update::Bottom;
+                    if mode.overflow == Overflow::Top {
+                        events |= u16::from(TOV);
+                    }
+                }
+            }
+            Slope::Dual => {
+                if value == 0 {
+                    if self.top() == Some(0) {
+                        events |= TOP_AT_BOTTOM;
+                    }
+                    self.down = false;
+                    events |= u16::from(TOV);
+                    update = mode.update == Update::Bottom;
+                } else if !self.down && at_top {
+                    self.down = true;
+                    update = mode.update == Update::Top;
+                }
+                self.tcnt = if self.down { value.wrapping_sub(1) } else { value.wrapping_add(1) };
+                if self.down {
+                    events |= DOWN;
+                }
+            }
         }
-        self.tcnt = if at_top { 0 } else { value.wrapping_add(1) };
-        raised
+        if update {
+            self.ocr = self.buffer;
+        }
+        if value == 0xFFFF && self.tcnt == 0 {
+            if mode.overflow == Overflow::Max {
+                events |= u16::from(TOV);
+            } else if !at_top {
+                events |= WRAPPED;
+            }
+        }
+        events
     }
 
     /// Counts until the counter holds a value at which the following count
-    /// does something other than add one.
+    /// does something other than add or take away one.
     fn quiet(&self) -> u64 {
-        if self.block_compare {
+        let value = self.tcnt;
+        // BOTTOM, in the dual-slope modes, counts in either direction.
+        if self.block_compare || value == 0 && self.mode.slope == Slope::Dual {
             return 0;
         }
-        let value = self.tcnt;
-        let targets = self.ocr[..self.channels].iter().copied().chain(self.top());
-        let quiet = targets.filter(|&target| target >= value).map(|target| target - value);
-        u64::from(quiet.fold(0xFFFF - value, u16::min))
+        let ocr = self.ocr[..self.channels].iter().copied();
+        let quiet = if self.down {
+            let below = ocr.filter(|&target| target <= value).map(|target| value - target);
+            below.fold(value, u16::min)
+        } else {
+            let targets = ocr.chain(self.top());
+            let above = targets.filter(|&target| target >= value).map(|target| target - value);
+            above.fold(0xFFFF - value, u16::min)
+        };
+        u64::from(quiet)
     }
 
-    /// Count `ticks` times, calling `raise(flags, n)` for the n-th count
-    /// (starting at 1) whenever it raises flags. Stops early when `raise`
-    /// returns false. Runs of counts where nothing happens are skipped in
-    /// one step.
-    fn advance(&mut self, ticks: u64, mut raise: impl FnMut(u8, u64) -> bool) {
+    /// Count `ticks` times, calling `act(events, n)` for the n-th count
+    /// (starting at 1) whenever it does more than count. Stops early when
+    /// `act` returns false. Runs of counts where nothing happens are
+    /// skipped in one step.
+    fn advance(&mut self, ticks: u64, mut act: impl FnMut(u16, u64) -> bool) {
         let mut done = 0;
         while done < ticks {
             let quiet = self.quiet();
             if quiet > 0 {
                 let skip = quiet.min(ticks - done);
-                self.tcnt += skip as u16;
+                if self.down {
+                    self.tcnt -= skip as u16;
+                } else {
+                    self.tcnt += skip as u16;
+                }
                 done += skip;
             } else {
-                let raised = self.tick();
+                let events = self.tick();
                 done += 1;
-                if raised != 0 && !raise(raised, done) {
+                if events & !DOWN != 0 && !act(events, done) {
                     return;
                 }
             }
@@ -246,6 +402,9 @@ pub struct Timer16 {
     outputs: [Option<DriverId>; 3],
     /// What each output's driver was last asked to do.
     driven: [Drive; 3],
+    /// What the counter did that the datasheet does not cover, for the next
+    /// catch-up to fault with.
+    undefined: Option<Fault>,
     /// The input capture pin.
     icp: NetId,
     /// ICPn's level as the edge detector last saw it, at edge `detected`.
@@ -270,8 +429,16 @@ impl Timer16 {
         outputs: [Option<DriverId>; 3],
     ) -> Self {
         assert!(matches!(channels, 2 | 3), "a 16-bit timer has two or three compare units");
-        let counter =
-            Counter { tcnt: 0, ocr: [0; 3], channels, icr: 0, top: Top::Max, block_compare: true };
+        let counter = Counter {
+            tcnt: 0,
+            ocr: [0; 3],
+            buffer: [0; 3],
+            channels,
+            icr: 0,
+            mode: Mode::of(0).expect("mode 0 is normal mode"),
+            down: false,
+            block_compare: true,
+        };
         let compare_flags = (0..channels).fold(0, |flags, x| flags | OCFA << x);
         Timer16 {
             counter,
@@ -287,6 +454,7 @@ impl Timer16 {
             oc: 0,
             outputs,
             driven: [Drive::HighZ; 3],
+            undefined: None,
             icp,
             icp_high: false,
             detected: 0,
@@ -315,16 +483,28 @@ impl Timer16 {
             let first = self.synced / division;
             let ticks = cycle / division - first;
             let (tifr, raised_at, oc) = (&mut self.tifr, &mut self.raised_at, &mut self.oc);
-            let tccra = self.tccra;
-            self.counter.advance(ticks, |raised, n| {
+            let undefined = &mut self.undefined;
+            let (tccra, mode, channels) = (self.tccra, self.counter.mode, self.counter.channels);
+            self.counter.advance(ticks, |events, n| {
+                let raised = events as u8;
                 for (bit, raised_at) in raised_at.iter_mut().enumerate() {
                     if raised & !*tifr & (1 << bit) != 0 {
                         *raised_at = (first + n) * division;
                     }
                 }
                 *tifr |= raised;
-                for x in (0..3).filter(|x| raised & OCFA << x != 0) {
-                    *oc = compare_output(tccra, x, *oc);
+                for x in 0..channels {
+                    *oc = compare_output(mode, tccra, x, *oc, events);
+                }
+                if events & WRAPPED != 0 {
+                    undefined.get_or_insert(Fault::Undefined {
+                        what: "a 16-bit timer's PWM counter wrapping from MAX past TOP",
+                    });
+                }
+                if events & TOP_AT_BOTTOM != 0 {
+                    undefined.get_or_insert(Fault::Undefined {
+                        what: "a 16-bit timer counting up and down with TOP at 0",
+                    });
                 }
                 true
             });
@@ -335,7 +515,7 @@ impl Timer16 {
     /// Whether ICPn's edges are captured: not where ICRn is TOP (section
     /// 16.11.2).
     fn capturing(&self) -> bool {
-        self.counter.top != Top::Icr
+        self.counter.mode.top != Top::Icr
     }
 
     /// The first edge at which the synchroniser has the level a net took at
@@ -398,7 +578,15 @@ impl Timer16 {
 
     /// Catch up with everything at or before `cycle`: the edge detector,
     /// the counts and the captures, in their order.
-    pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) {
+    ///
+    /// Two things the datasheet does not cover are faults. The counter of a
+    /// PWM mode that passes TOP counts on to MAX and wraps to 0 (section
+    /// 16.9.3), but the datasheet does not say what the flags and outputs
+    /// do then. And the dual-slope modes take a TOP of 3 at least (sections
+    /// 16.9.4 and 16.9.5): with TOP at 0 the counter turns at TOP and at
+    /// BOTTOM at once. That happens where OCRnA is TOP and was written in a
+    /// PWM mode, into its buffer, before the timer started.
+    pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), Fault> {
         self.detect(cycle, cx);
         let mut captures = std::mem::take(&mut self.captures);
         captures.retain(|&at| {
@@ -416,6 +604,7 @@ impl Timer16 {
         self.captures = captures;
         self.count(cycle);
         self.drive_outputs(cx);
+        self.undefined.take().map_or(Ok(()), Err)
     }
 
     /// Bits 7 to 2 of TCCRnA: COMnx for each compare unit x (section
@@ -424,15 +613,27 @@ impl Timer16 {
         self.tccra >> (6 - 2 * x) & 0b11
     }
 
+    /// Whether COMnx connects unit x's output to its pin: not where it is 0,
+    /// nor where it is 1 in a PWM mode, except for OCnA in the modes that
+    /// toggle it (tables 16-1 to 16-3).
+    fn connects(&self, x: usize) -> bool {
+        let mode = self.counter.mode;
+        match self.com_mode(x) {
+            0 => false,
+            1 => !mode.pwm() || x == 0 && mode.toggles_a(),
+            _ => true,
+        }
+    }
+
     /// Drive each output pin with OCnx while COMnx connects it, and leave it
     /// to the port otherwise (section 16.8). The change is at `cx.cycle`.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
         for x in 0..self.counter.channels {
             let Some(driver) = self.outputs[x] else { continue };
-            let drive = match (self.com_mode(x), self.oc & 1 << x != 0) {
-                (0, _) => Drive::HighZ,
-                (_, true) => Drive::High,
-                (_, false) => Drive::Low,
+            let drive = match (self.connects(x), self.oc & 1 << x != 0) {
+                (false, _) => Drive::HighZ,
+                (true, true) => Drive::High,
+                (true, false) => Drive::Low,
             };
             if drive != self.driven[x] {
                 self.driven[x] = drive;
@@ -441,26 +642,33 @@ impl Timer16 {
         }
     }
 
-    /// The compare flags whose matches change an output on a pin: those of
-    /// the units whose COMnx is not 0.
-    fn connected(&self) -> u8 {
-        let connected = |&x: &usize| self.outputs[x].is_some() && self.com_mode(x) != 0;
-        (0..self.counter.channels).filter(connected).fold(0, |flags, x| flags | OCFA << x)
+    /// The events of a count that can change an output on a pin, or that the
+    /// timer has to fault for: the compare matches of the units connected
+    /// to a pin, the clearing of a fast PWM counter, and a PWM counter's
+    /// wrap.
+    fn watched(&self) -> u16 {
+        let connected = |&x: &usize| self.outputs[x].is_some() && self.connects(x);
+        let matches = (0..self.counter.channels).filter(connected).map(|x| u16::from(OCFA << x));
+        let matches = matches.fold(0, |events, x| events | x);
+        let mode = self.counter.mode;
+        let bottom = if matches != 0 && mode.slope == Slope::Single { BOTTOM } else { 0 };
+        let undefined = if mode.pwm() { WRAPPED | TOP_AT_BOTTOM } else { 0 };
+        matches | bottom | undefined
     }
 
-    /// The cycle at which a flag in `wanted` is next raised by a count,
+    /// The cycle at which a count next does one of the `wanted` events,
     /// assuming no register is written before then.
-    fn next_raise(&self, wanted: u8) -> Option<u64> {
+    fn next_raise(&self, wanted: u16) -> Option<u64> {
         let division = self.division()?;
         if wanted == 0 {
             return None;
         }
         let mut counter = self.counter;
         let mut found = None;
-        // Any flag that can be raised at all is raised within two trips
-        // around the counter.
-        counter.advance(2 << 16, |raised, n| {
-            if raised & wanted != 0 {
+        // Any event that can happen at all happens within two trips around
+        // the counter, after it has come back from past TOP.
+        counter.advance(3 << 16, |events, n| {
+            if events & wanted != 0 {
                 found = Some((self.synced / division + n) * division);
             }
             found.is_none()
@@ -490,9 +698,9 @@ impl Timer16 {
         let pending = (0..6)
             .filter(|&bit| self.tifr & enabled & (1 << bit) != 0 && self.raised_at[bit] >= cycle)
             .map(|bit| self.raised_at[bit] + 1);
-        let upcoming = self.next_raise(enabled & !self.tifr).map(|raised| raised + 1);
+        let upcoming = self.next_raise(u16::from(enabled & !self.tifr)).map(|raised| raised + 1);
         // A match changes a connected output at the count itself.
-        let output = self.next_raise(self.connected());
+        let output = self.next_raise(self.watched());
         let mut wakes: Vec<u64> = pending.chain(upcoming).chain(output).collect();
         if enabled & ICF != 0 {
             wakes.extend(self.captures.iter().map(|&at| at + 1));
@@ -513,10 +721,13 @@ impl Timer16 {
     }
 
     /// Read the register at `addr` during `cx.cycle`.
-    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> u8 {
-        self.catch_up(cx.cycle, cx);
-        let [ocr_a, ocr_b, ocr_c] = self.counter.ocr;
-        match self.layout.model(addr) {
+    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, Fault> {
+        self.catch_up(cx.cycle, cx)?;
+        // Section 16.7: "When the double buffering is enabled, the CPU has
+        // access to the OCR1x Buffer Register".
+        let counter = &self.counter;
+        let [ocr_a, ocr_b, ocr_c] = if counter.mode.pwm() { counter.buffer } else { counter.ocr };
+        Ok(match self.layout.model(addr) {
             TIFR1 => self.tifr,
             TIMSK1 => self.timsk,
             TCCR1A => self.tccra,
@@ -537,7 +748,7 @@ impl Timer16 {
             OCR1CL => ocr_c as u8,
             OCR1CH => (ocr_c >> 8) as u8,
             _ => unreachable!("not a 16-bit timer register: {addr:#x}"),
-        }
+        })
     }
 
     /// The low byte of `value`, with its high byte copied to TEMP.
@@ -556,7 +767,7 @@ impl Timer16 {
     /// `cx.cycle`. A count at that same edge still sees the old value, and a
     /// write to TCNTn wins over it (section 16.5).
     pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
-        self.catch_up(cx.cycle, cx);
+        self.catch_up(cx.cycle, cx)?;
         match self.layout.model(addr) {
             // Flags are cleared by writing 1 to them.
             TIFR1 => self.tifr &= !(value & self.flags),
@@ -579,25 +790,45 @@ impl Timer16 {
                 self.set_mode(self.tccra, value & !(1 << 5))?;
             }
             // Section 16.7.1: a forced compare changes OCnx as COMnx says,
-            // without a flag or clearing the counter. Its bits are strobes.
-            TCCR1C => {
+            // without a flag or clearing the counter, in the modes other than
+            // PWM (section 16.11.3). Its bits are strobes.
+            TCCR1C if !self.counter.mode.pwm() => {
                 for x in (0..self.counter.channels).filter(|x| value & 0x80 >> x != 0) {
-                    self.oc = compare_output(self.tccra, x, self.oc);
+                    let matched = u16::from(OCFA << x);
+                    self.oc = compare_output(self.counter.mode, self.tccra, x, self.oc, matched);
                 }
             }
+            TCCR1C => {}
             TCNT1H | ICR1H | OCR1AH | OCR1BH | OCR1CH => self.temp = value,
             TCNT1L => {
                 self.counter.tcnt = self.word(value);
                 self.counter.block_compare = true;
             }
             ICR1L => self.write_icr(value)?,
-            OCR1AL => self.counter.ocr[0] = self.word(value),
-            OCR1BL => self.counter.ocr[1] = self.word(value),
-            OCR1CL => self.counter.ocr[2] = self.word(value),
+            OCR1AL => self.write_ocr(0, value),
+            OCR1BL => self.write_ocr(1, value),
+            OCR1CL => self.write_ocr(2, value),
             _ => unreachable!("not a 16-bit timer register: {addr:#x}"),
         }
         self.drive_outputs(cx);
         Ok(())
+    }
+
+    /// Write OCRnx of unit `x`, with its high byte from TEMP. In a PWM mode
+    /// the write goes to the buffer, and the compare register takes it at
+    /// TOP or BOTTOM as table 16-4 says (section 16.7). "When using fixed TOP
+    /// values the unused bits are masked to zero when any of the OCR1x
+    /// Registers are written" (section 16.9.3).
+    fn write_ocr(&mut self, x: usize, low: u8) {
+        let counter = &mut self.counter;
+        let mut value = u16::from(self.temp) << 8 | u16::from(low);
+        if let Top::Fixed(top) = counter.mode.top {
+            value &= top;
+        }
+        counter.buffer[x] = value;
+        if !counter.mode.pwm() {
+            counter.ocr[x] = value;
+        }
     }
 
     /// Section 16.6: "The ICR1 Register can only be written when using a
@@ -624,37 +855,60 @@ impl Timer16 {
         self.write(addr, if value { 1 << bit } else { 0 }, cx)
     }
 
-    /// Table 16-4: WGMn 0 is normal mode, 4 and 12 are CTC with TOP from
-    /// OCRnA and ICRn, 13 is reserved, and the others are PWM modes.
+    /// Set the waveform generation mode from WGMn3:0 in TCCRnA and TCCRnB
+    /// (table 16-4). A single-slope mode counts up.
     fn set_mode(&mut self, tccra: u8, tccrb: u8) -> Result<(), Fault> {
         let wgm = tccra & 0b11 | (tccrb >> 1) & 0b1100;
-        self.counter.top = match wgm {
-            0 => Top::Max,
-            4 => Top::OcrA,
-            12 => Top::Icr,
-            13 => {
-                return Err(Fault::Undefined {
-                    what: "the reserved waveform generation mode 13 (WGMn)",
-                });
-            }
-            _ => return Err(Fault::Unmodelled { what: "the 16-bit timer's PWM modes (WGMn)" }),
-        };
+        let mode = Mode::of(wgm)?;
+        self.counter.mode = mode;
+        if mode.slope == Slope::Single {
+            self.counter.down = false;
+        }
         self.tccra = tccra;
         self.tccrb = tccrb;
         Ok(())
     }
 }
 
-/// The OCnx bits `oc` after a compare match of unit `x`, as its COMnx bits
-/// in `tccra` say in a mode other than PWM: no change, toggle, clear or set
-/// (table 16-1).
-fn compare_output(tccra: u8, x: usize, oc: u8) -> u8 {
+/// The OCnx bits `oc` after a count that did `events`, for unit `x` with
+/// its COMnx bits in `tccra`, in `mode`.
+///
+/// Outside PWM a compare match toggles, clears or sets OCnx (table 16-1).
+/// In fast PWM mode COMnx = 2 clears it on a match and sets it at BOTTOM,
+/// and 3 the other way round (table 16-2). In the dual-slope modes 2 clears
+/// it on a match counting up and sets it on one counting down, and 3 the
+/// other way round (table 16-3). There COMnx = 1 toggles OCnA on a match
+/// where [`Mode::toggles_a`] says.
+///
+/// A match acts in the direction of the count that leaves the matched
+/// value, and a fast PWM counter's set or clear at BOTTOM comes after the
+/// match. That gives the special cases of sections 16.9.3 and 16.9.4: in
+/// fast PWM OCRnx at TOP gives a constant output, and in the dual-slope
+/// modes OCRnx at BOTTOM gives a constant low output and at TOP a constant
+/// high one, for COMnx = 2.
+fn compare_output(mode: Mode, tccra: u8, x: usize, oc: u8, events: u16) -> u8 {
     let bit = 1 << x;
-    match tccra >> (6 - 2 * x) & 0b11 {
-        0 => oc,
-        1 => oc ^ bit,
-        2 => oc & !bit,
-        _ => oc | bit,
+    let to = |oc: u8, high: bool| if high { oc | bit } else { oc & !bit };
+    let matched = events & u16::from(OCFA << x) != 0;
+    match (mode.pwm(), tccra >> (6 - 2 * x) & 0b11) {
+        (_, 0) => oc,
+        (false, 1) if matched => oc ^ bit,
+        (false, 2) if matched => oc & !bit,
+        (false, 3) if matched => oc | bit,
+        (false, _) => oc,
+        (true, 1) if matched && x == 0 && mode.toggles_a() => oc ^ bit,
+        (true, 1) => oc,
+        (true, com) => {
+            let inverting = com == 3;
+            match mode.slope {
+                Slope::Single => {
+                    let oc = if matched { to(oc, inverting) } else { oc };
+                    if events & BOTTOM != 0 { to(oc, !inverting) } else { oc }
+                }
+                Slope::Dual if matched => to(oc, (events & DOWN != 0) != inverting),
+                Slope::Dual => oc,
+            }
+        }
     }
 }
 
@@ -686,7 +940,9 @@ async fn behaviour(cx: Cx<Timer16>) {
     loop {
         let (wake, icp) = cx.access(|timer, bus| {
             let cycle = bus.cycle.max(timer.synced);
-            timer.catch_up(cycle, bus);
+            if let Err(fault) = timer.catch_up(cycle, bus) {
+                bus.fault(fault);
+            }
             let icp = (timer.timsk & ICF != 0).then_some(timer.icp);
             (timer.next_wake(cycle, bus), icp)
         });
@@ -700,7 +956,7 @@ async fn behaviour(cx: Cx<Timer16>) {
 impl Registers for Timer16 {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Ok(u32::from(Timer16::read(self, addr as u16, cx)))
+        Timer16::read(self, addr as u16, cx).map(u32::from)
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
@@ -717,7 +973,9 @@ impl Registers for Timer16 {
     }
 
     fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> bool {
-        self.catch_up(cx.cycle.max(self.synced), cx);
+        if let Err(fault) = self.catch_up(cx.cycle.max(self.synced), cx) {
+            cx.fault(fault);
+        }
         let before = self.tifr;
         Timer16::acknowledge(self, vector);
         self.tifr != before

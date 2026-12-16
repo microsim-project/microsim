@@ -135,7 +135,7 @@ The chips that are currently implemented are:
 
 - The [ATmega328P][atmega328p] and [ATmega168P][atmega168p], in the
   `microsim-avr` crate, and the [ATmega32U4][atmega32u4] without its USB,
-  PLL and timer 4. Their 16-bit timers run in the normal and CTC modes only.
+  PLL and timer 4.
 - The [STM32C031][stm32c031], in the `microsim-stm32` crate.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and

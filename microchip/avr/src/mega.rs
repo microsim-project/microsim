@@ -1,15 +1,15 @@
 //! A megaAVR chip, built from a [`Device`]: memories, peripherals and the
 //! top-level machine.
 //!
-//! Modelled peripherals: the I/O ports, the external and pin change
-//! interrupts, the EEPROM, Timer/Counter0, the 16-bit Timer/Counters in their
-//! normal and CTC modes with compare outputs and input capture, USART0, the
-//! general purpose I/O registers, the system registers for sleep, MCU
-//! control and the clock prescaler, the JTAG interface's pins with its TAP
-//! controller held in Test-Logic-Reset, and the reset logic: the start-up
-//! time after power-on and the RESET pin. An access to any other I/O register is a fault that
-//! names the register: a register without a model that acted as plain
-//! memory could make broken firmware look like it works.
+//! Modelled peripherals: the I/O ports, the external and pin change interrupts,
+//! the EEPROM, Timer/Counter0, the 16-bit Timer/Counters with their PWM modes,
+//! compare outputs and input capture, USART0, the general purpose I/O
+//! registers, the system registers for sleep, MCU control and the clock
+//! prescaler, the JTAG interface's pins with its TAP controller held in
+//! Test-Logic-Reset, and the reset logic: the start-up time after power-on and
+//! the RESET pin. An access to any other I/O register is a fault that names the
+//! register: a register without a model that acted as plain memory could make
+//! broken firmware look like it works.
 //!
 //! The chip is a device in a [`Sim`], run by [`microsim_core::chip`] like
 //! every other chip. Peripherals read the nets and change their own

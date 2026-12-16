@@ -55,7 +55,7 @@ impl Bench {
     }
 
     fn read(&mut self, addr: u16, cycle: u64) -> u8 {
-        self.at(cycle, |timer, cx| timer.read(addr, cx))
+        self.at(cycle, |timer, cx| timer.read(addr, cx)).unwrap()
     }
 
     fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
@@ -69,11 +69,13 @@ impl Bench {
             let synced = self.timer.synced;
             let wake = self.at(synced, |timer, cx| timer.next_wake(synced, cx));
             match wake {
-                Some(wake) if wake <= cycle => self.at(wake, |timer, cx| timer.catch_up(wake, cx)),
+                Some(wake) if wake <= cycle => {
+                    self.at(wake, |timer, cx| timer.catch_up(wake, cx)).unwrap();
+                }
                 _ => break,
             }
         }
-        self.at(cycle, |timer, cx| timer.catch_up(cycle, cx));
+        self.at(cycle, |timer, cx| timer.catch_up(cycle, cx)).unwrap();
     }
 
     /// The changes of compare output `x`'s net, each with the clock edge
@@ -376,23 +378,16 @@ fn writing_icr1_where_it_is_not_top_is_undefined() {
     assert_eq!(bench.write(ICR1L, 0x34, 0), Err(Fault::Undefined { what }));
 }
 
-/// The modes the model does not have fault: the PWM modes of table 16-4,
-/// the reserved mode 13, the noise canceler of section 16.6.2 and the
-/// external clock of table 16-5.
+/// What the model does not have faults: the noise canceler of section
+/// 16.6.2 and the external clock of table 16-5. The reserved mode 13 of
+/// table 16-4 is undefined.
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = bench();
-    let pwm = Fault::Unmodelled { what: "the 16-bit timer's PWM modes (WGMn)" };
-    for tccr1a in 1..=3 {
-        assert_eq!(bench.write(TCCR1A, tccr1a, 0), Err(pwm.clone()), "WGM1 = {tccr1a}");
-    }
-    for tccr1b in [WGM13, WGM13 | 1] {
-        assert_eq!(bench.write(TCCR1B, tccr1b, 0), Err(pwm.clone()));
-    }
     assert_eq!(bench.write(TCCR1B, WGM13 | WGM12, 0), Ok(()));
     let reserved = Fault::Undefined { what: "the reserved waveform generation mode 13 (WGMn)" };
     assert_eq!(bench.write(TCCR1A, 1, 0), Err(reserved));
-    assert_eq!(bench.write(TCCR1A, 2, 0), Err(pwm));
+    bench.write(TCCR1B, 0, 0).unwrap();
     let icnc = Fault::Unmodelled { what: "the input capture noise canceler (ICNCn)" };
     assert_eq!(bench.write(TCCR1B, 1 << 7, 0), Err(icnc));
     let external = Fault::Unmodelled { what: "the 16-bit timer's external clock on pin Tn" };
@@ -555,6 +550,317 @@ fn an_enabled_flag_requests_its_vector_until_the_handler_clears_it() {
     assert_eq!((bench.timer.interrupts(2), bench.timer.interrupts(3)), (0, ovf));
     bench.timer.acknowledge(13);
     assert_eq!((bench.read(TIFR1, 3), bench.timer.interrupts(4)), (0, 0));
+}
+
+impl Bench {
+    /// Select waveform generation mode `wgm` at `cycle`, with the COM1x bits
+    /// `com` and clock select `cs`.
+    fn mode(&mut self, wgm: u8, com: u8, cs: u8, cycle: u64) {
+        self.write(TCCR1A, com | wgm & 0b11, cycle).unwrap();
+        self.write(TCCR1B, (wgm >> 2) << 3 | cs, cycle).unwrap();
+    }
+
+    /// Select mode `wgm`, which takes TOP from ICR1, with the timer stopped,
+    /// and set ICR1 to `top`.
+    fn icr_top(&mut self, wgm: u8, top: u16) {
+        self.mode(wgm, 0, 0, 0);
+        self.write16(ICR1L, top, 0).unwrap();
+    }
+
+    /// TCNT1 at each cycle from `from` to `to`.
+    fn counts(&mut self, from: u64, to: u64) -> Vec<u16> {
+        (from..=to).map(|cycle| self.read16(TCNT1L, cycle)).collect()
+    }
+}
+
+/// Section 16.9.3: in fast PWM mode "the counter is incremented until the
+/// counter value matches" TOP, and "is then cleared at the following timer
+/// clock cycle". Table 16-4 and figure 16-12 have TOV1 set and, where ICR1
+/// is TOP, ICF1 too, with that count.
+#[test]
+fn fast_pwm_counts_to_top_and_sets_tov1_and_icf1_there() {
+    let started = || {
+        let mut bench = bench();
+        bench.write16(OCR1AL, 0x8000, 0).unwrap();
+        bench.write16(OCR1BL, 0x8000, 0).unwrap();
+        bench.icr_top(14, 4);
+        bench.mode(14, 0, 1, 0);
+        bench
+    };
+    let (mut bench, mut flags) = (started(), started());
+    assert_eq!(bench.counts(1, 10), [1, 2, 3, 4, 0, 1, 2, 3, 4, 0]);
+    assert_eq!(flags.read(TIFR1, 4), 0);
+    assert_eq!(flags.read(TIFR1, 5), TOV | ICF);
+}
+
+/// Section 16.9.3: "the OC1A or ICF1 Flag is set at the same timer clock
+/// cycle as TOV1 is set when either OCR1A or ICR1 is used for defining the
+/// TOP value."
+#[test]
+fn fast_pwm_with_top_from_ocr1a_sets_ocf1a_with_tov1() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 4, 0).unwrap();
+    bench.write16(OCR1BL, 0x8000, 0).unwrap();
+    bench.mode(15, 0, 1, 0);
+    assert_eq!(bench.read(TIFR1, 4), 0);
+    assert_eq!(bench.read(TIFR1, 5), TOV | OCFA);
+}
+
+/// Table 16-4: modes 5, 6 and 7 are fast PWM with TOP at 0x00FF, 0x01FF and
+/// 0x03FF, and modes 1, 2 and 3 phase correct with the same TOPs.
+#[test]
+fn the_fixed_top_modes_count_to_8_9_and_10_bits() {
+    for (fast, correct, top) in [(5, 1, 0x00FF), (6, 2, 0x01FF), (7, 3, 0x03FF)] {
+        let mut single = bench();
+        single.write16(TCNT1L, top - 1, 0).unwrap();
+        single.mode(fast, 0, 1, 0);
+        assert_eq!(single.counts(1, 3), [top, 0, 1], "mode {fast}");
+        let mut dual = bench();
+        dual.write16(TCNT1L, top - 1, 0).unwrap();
+        dual.mode(correct, 0, 1, 0);
+        assert_eq!(dual.counts(1, 3), [top, top - 1, top - 2], "mode {correct}");
+    }
+}
+
+/// Section 16.9.3: "when using fixed TOP values the unused bits are masked
+/// to zero when any of the OCR1x Registers are written."
+#[test]
+fn ocr1x_writes_are_masked_to_a_fixed_top() {
+    for (wgm, masked) in [(5, 0x0034), (6, 0x0034), (7, 0x0234), (1, 0x0034), (3, 0x0234)] {
+        let mut bench = bench();
+        bench.mode(wgm, 0, 0, 0);
+        bench.write16(OCR1BL, 0x1234, 0).unwrap();
+        assert_eq!(bench.read16(OCR1BL, 1), masked, "mode {wgm}");
+    }
+}
+
+/// Section 16.9.3: in non-inverting fast PWM mode "the Output Compare
+/// (OC1x) is cleared on the compare match between TCNT1 and OCR1x, and set
+/// at BOTTOM. In inverting Compare Output mode output is set on compare
+/// match and cleared at BOTTOM" (table 16-2). The output changes with the
+/// count that sets the flag.
+#[test]
+fn fast_pwm_clears_or_sets_oc1x_on_a_match_and_the_other_at_bottom() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 3, 0).unwrap();
+    bench.write16(OCR1BL, 3, 0).unwrap();
+    bench.icr_top(14, 9);
+    bench.mode(14, com(0, COM_CLEAR) | com(1, COM_SET), 1, 0);
+    bench.run_to(25);
+    let low = |cycle| (cycle, Level::Low);
+    let high = |cycle| (cycle, Level::High);
+    assert_eq!(bench.output(0), [low(0), high(10), low(14), high(20), low(24)]);
+    assert_eq!(bench.output(1), [low(0), high(4), low(10), high(14), low(20), high(24)]);
+}
+
+/// Section 16.9.3: "If the OCR1x is set equal to BOTTOM (0x0000) the output
+/// will be a narrow spike for each TOP+1 timer clock cycle. Setting the
+/// OCR1x equal to TOP will result in a constant high or low output". Table
+/// 16-2, note 1: with OCR1x at TOP "the compare match is ignored, but the
+/// set or clear is done at BOTTOM".
+#[test]
+fn fast_pwm_with_ocr1x_at_bottom_spikes_and_at_top_stays() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 0, 0).unwrap();
+    bench.write16(OCR1BL, 9, 0).unwrap();
+    bench.icr_top(14, 9);
+    bench.mode(14, com(0, COM_CLEAR) | com(1, COM_CLEAR), 1, 0);
+    bench.run_to(45);
+    let low = |cycle| (cycle, Level::Low);
+    let high = |cycle| (cycle, Level::High);
+    let spikes =
+        [low(0), high(10), low(11), high(20), low(21), high(30), low(31), high(40), low(41)];
+    assert_eq!(bench.output(0), spikes);
+    assert_eq!(bench.output(1), [low(0), high(10)]);
+}
+
+/// Section 16.7: in PWM modes a write to OCR1x goes to its buffer, which
+/// reads back, and table 16-4 has fast PWM update OCR1x at BOTTOM: with the
+/// count that clears the counter from TOP (figure 16-12).
+#[test]
+fn fast_pwm_takes_a_new_ocr1x_at_bottom() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 3, 0).unwrap();
+    bench.icr_top(14, 9);
+    bench.mode(14, com(0, COM_CLEAR), 1, 0);
+    bench.run_to(21);
+    bench.write16(OCR1AL, 7, 21).unwrap();
+    assert_eq!(bench.read16(OCR1AL, 21), 7);
+    bench.run_to(39);
+    let low = |cycle| (cycle, Level::Low);
+    let high = |cycle| (cycle, Level::High);
+    let changes = [low(0), high(10), low(14), high(20), low(24), high(30), low(38)];
+    assert_eq!(bench.output(0), changes);
+}
+
+/// Section 16.9.4: in phase correct PWM mode "the counter counts repeatedly
+/// from BOTTOM (0x0000) to TOP and then from TOP to BOTTOM", and "will be
+/// equal to TOP for one timer clock cycle". "The Timer/Counter Overflow Flag
+/// (TOV1) is set each time the counter reaches BOTTOM", and ICF1, where
+/// ICR1 is TOP, at TOP. Figure 16-12 has them with the count that leaves
+/// the value.
+///
+/// Microchip's simulator core sets TOV1 with the first count from 0 as the
+/// timer starts too. The datasheet does not say: the model follows the
+/// core.
+#[test]
+fn phase_correct_counts_up_and_down_and_sets_tov1_at_bottom() {
+    let started = || {
+        let mut bench = bench();
+        bench.write16(OCR1AL, 0x8000, 0).unwrap();
+        bench.write16(OCR1BL, 0x8000, 0).unwrap();
+        bench.icr_top(10, 8);
+        bench.mode(10, 0, 1, 0);
+        bench
+    };
+    let (mut bench, mut flags) = (started(), started());
+    assert_eq!(bench.counts(1, 18), [1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2]);
+    assert_eq!(flags.read(TIFR1, 1), TOV);
+    flags.write(TIFR1, TOV, 1).unwrap();
+    assert_eq!((flags.read(TIFR1, 8), flags.read(TIFR1, 9)), (0, ICF));
+    assert_eq!((flags.read(TIFR1, 16), flags.read(TIFR1, 17)), (ICF, ICF | TOV));
+}
+
+/// Section 16.9.4: in phase correct mode with COM1x = 2, OC1x "is cleared
+/// on the compare match between TCNT1 and OCR1x while upcounting, and set
+/// on the compare match while downcounting", and inverted with COM1x = 3
+/// (table 16-3).
+#[test]
+fn phase_correct_clears_on_a_match_counting_up_and_sets_counting_down() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 3, 0).unwrap();
+    bench.write16(OCR1BL, 3, 0).unwrap();
+    bench.icr_top(10, 8);
+    bench.mode(10, com(0, COM_CLEAR) | com(1, COM_SET), 1, 0);
+    bench.run_to(30);
+    let low = |cycle| (cycle, Level::Low);
+    let high = |cycle| (cycle, Level::High);
+    assert_eq!(bench.output(0), [low(0), high(14), low(20), high(30)]);
+    assert_eq!(bench.output(1), [low(0), high(4), low(14), high(20), low(30)]);
+}
+
+/// Section 16.9.4: "If the OCR1x is set equal to BOTTOM the output will be
+/// continuously low and if set equal to TOP the output will be
+/// continuously high for non-inverted PWM mode."
+#[test]
+fn phase_correct_with_ocr1x_at_bottom_stays_low_and_at_top_stays_high() {
+    let mut bench = bench();
+    // OC1A high to start with, set by a forced compare in normal mode.
+    bench.write(TCCR1A, com(0, COM_SET), 0).unwrap();
+    bench.write(TCCR1C, 0x80, 0).unwrap();
+    bench.write16(OCR1AL, 0, 0).unwrap();
+    bench.write16(OCR1BL, 8, 0).unwrap();
+    bench.icr_top(10, 8);
+    bench.mode(10, com(0, COM_CLEAR) | com(1, COM_CLEAR), 1, 0);
+    bench.run_to(100);
+    assert_eq!(bench.output(0), [(0, Level::High), (17, Level::Low)]);
+    assert_eq!(bench.output(1), [(0, Level::Low), (9, Level::High)]);
+}
+
+/// Table 16-4: phase correct PWM mode updates OCR1x at TOP, and phase and
+/// frequency correct PWM mode at BOTTOM. Section 16.9.5: "the OCR1x
+/// Registers are updated with the double buffer value (at BOTTOM)".
+#[test]
+fn phase_correct_takes_a_new_ocr1x_at_top_and_frequency_correct_at_bottom() {
+    for (wgm, changes) in [(10, [14, 20, 28]), (8, [14, 22, 28])] {
+        let mut bench = bench();
+        bench.write16(OCR1AL, 3, 0).unwrap();
+        bench.icr_top(wgm, 8);
+        bench.mode(wgm, com(0, COM_CLEAR), 1, 0);
+        bench.write16(OCR1AL, 5, 10).unwrap();
+        bench.run_to(30);
+        let [high, low, high_again] = changes;
+        let expected =
+            [(0, Level::Low), (high, Level::High), (low, Level::Low), (high_again, Level::High)];
+        assert_eq!(bench.output(0), expected, "mode {wgm}");
+    }
+}
+
+/// Tables 16-2 and 16-3: in a PWM mode COM1x = 1 toggles OC1A on a compare
+/// match where TOP is OCR1A or ICR1 in fast PWM mode (14 and 15), and OCR1A
+/// in the dual-slope modes (9 and 11). Elsewhere, and always for OC1B, it
+/// leaves the pin to the port.
+#[test]
+fn in_pwm_modes_com1x_1_toggles_oc1a_only_where_the_tables_say() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 3, 0).unwrap();
+    bench.write16(OCR1BL, 3, 0).unwrap();
+    bench.icr_top(14, 9);
+    bench.mode(14, com(0, COM_TOGGLE) | com(1, COM_TOGGLE), 1, 0);
+    bench.run_to(25);
+    let changes = [(0, Level::Low), (4, Level::High), (14, Level::Low), (24, Level::High)];
+    assert_eq!(bench.output(0), changes);
+    assert_eq!(bench.output(1), [(0, Level::Floating)]);
+    for wgm in [1, 2, 3, 5, 6, 7, 8, 10] {
+        let mut other = self::bench();
+        if matches!(wgm, 8 | 10) {
+            other.icr_top(wgm, 100);
+        }
+        other.mode(wgm, com(0, COM_TOGGLE), 1, 0);
+        other.run_to(2000);
+        assert_eq!(other.output(0), [(0, Level::Floating)], "mode {wgm}");
+    }
+}
+
+/// Section 16.11.3: "The FOC1A/FOC1B bits are only active when the WGM13:0
+/// bits specifies a non-PWM mode."
+#[test]
+fn a_forced_compare_does_nothing_in_a_pwm_mode() {
+    let mut bench = bench();
+    bench.icr_top(14, 9);
+    bench.mode(14, com(0, COM_SET), 0, 0);
+    bench.write(TCCR1C, 0x80, 5).unwrap();
+    assert_eq!(bench.output(0), [(0, Level::Low)]);
+}
+
+/// Section 16.6: ICR1 can be written in the modes where it sets TOP, which
+/// table 16-4 has as 8, 10, 12 and 14, and there the input capture is off
+/// (section 16.11.2).
+#[test]
+fn icr1_is_written_in_the_modes_where_it_is_top() {
+    for wgm in 0..16 {
+        let mut bench = bench();
+        if wgm == 13 {
+            continue;
+        }
+        bench.mode(wgm, 0, 0, 0);
+        bench.write(ICR1H, 0, 0).unwrap();
+        let written = bench.write(ICR1L, 0x40, 0).is_ok();
+        assert_eq!(written, matches!(wgm, 8 | 10 | 12 | 14), "mode {wgm}");
+    }
+}
+
+/// Section 16.9.3: if ICR1 "is changed to a low value when the counter is
+/// running", the counter "will miss the compare match at the TOP value"
+/// and "have to count to the MAX value (0xFFFF) and wrap around starting at
+/// 0x0000". What the flags and the outputs do at that wrap is not said, so
+/// it is a fault.
+#[test]
+fn a_pwm_counter_wrapping_past_top_is_undefined() {
+    let mut bench = bench();
+    bench.icr_top(14, 9);
+    bench.write16(TCNT1L, 0xFFFE, 0).unwrap();
+    bench.mode(14, 0, 1, 0);
+    let what = "a 16-bit timer's PWM counter wrapping from MAX past TOP";
+    let caught = bench.at(5, |timer, cx| timer.catch_up(5, cx));
+    assert_eq!(caught, Err(Fault::Undefined { what }));
+}
+
+/// Sections 16.9.4 and 16.9.5: the dual-slope modes take a TOP of 0x0003 at
+/// least. With OCR1A written in a PWM mode it waits in its buffer, so that
+/// TOP is still 0 as the counter starts at BOTTOM: that is a fault.
+///
+/// Microchip's simulator core stays at 0 for a count there, taking the
+/// buffered OCR1A.
+#[test]
+fn a_dual_slope_counter_with_top_at_bottom_is_undefined() {
+    let mut bench = bench();
+    bench.mode(3, 0, 0, 0);
+    bench.write16(OCR1AL, 0x11, 0).unwrap();
+    bench.mode(11, 0, 1, 0);
+    let what = "a 16-bit timer counting up and down with TOP at 0";
+    let caught = bench.at(1, |timer, cx| timer.catch_up(1, cx));
+    assert_eq!(caught, Err(Fault::Undefined { what }));
 }
 
 mod at_the_pins {
@@ -725,5 +1031,88 @@ mod at_the_pins {
         // The SBI starts at cycle 8. Until then the pin is not driven.
         let changes = changes(&mcu, "PB2", 1);
         assert!(matches!(changes[..], [(cycle, Level::High)] if cycle > 8), "{changes:?}");
+    }
+
+    /// The cycles at which a pin rose, from `from` on.
+    fn rises(mcu: &crate::atmega328p::Standalone, pin: &str, from: u64) -> Vec<u64> {
+        let rising = changes(mcu, pin, from).into_iter().filter(|&(_, level)| level == Level::High);
+        rising.map(|(cycle, _)| cycle).collect()
+    }
+
+    /// DS40002061B section 16.9.3: fast PWM runs at fclk_I/O / (N (1 + TOP)),
+    /// and section 16.9.4: phase correct PWM at fclk_I/O / (2 N TOP). Here
+    /// OC1A on PB1 runs in fast PWM with TOP from ICR1 = 99 at clk/8, a
+    /// period of 800 cycles high for 8 (1 + OCR1A) = 200, and OC1B on PB2
+    /// is off.
+    #[test]
+    fn fast_pwm_on_pb1_runs_at_the_frequency_top_sets() {
+        let program = avr_asm!(
+            mcu = "atmega328p",
+            "
+                ldi r16, (1 << COM1A1) | (1 << WGM11)
+                sts TCCR1A, r16
+                ldi r16, (1 << WGM13) | (1 << WGM12)
+                sts TCCR1B, r16
+                ldi r16, 0
+                sts ICR1H, r16
+                sts OCR1AH, r16
+                ldi r16, 99
+                sts ICR1L, r16
+                ldi r16, 24
+                sts OCR1AL, r16
+                ldi r16, (1 << WGM13) | (1 << WGM12) | (1 << CS11)
+                sts TCCR1B, r16
+                sbi DDRB, 1
+            done:
+                rjmp done
+            "
+        );
+        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        assert_eq!(mcu.run(5000), Ok(Stop::Deadline));
+        let changes = changes(&mcu, "PB1", 1000);
+        assert!(changes.len() > 6, "{changes:?}");
+        for pair in changes.windows(2) {
+            let expected = if pair[0].1 == Level::High { 200 } else { 600 };
+            assert_eq!(pair[1].0 - pair[0].0, expected, "{changes:?}");
+        }
+    }
+
+    /// DS40002061B section 16.9.4: phase correct PWM runs at fclk_I/O /
+    /// (2 N TOP). Here OC1B on PB2 runs with TOP from ICR1 = 100 at clk/1, a
+    /// period of 200 cycles. Non-inverting, it is set on the match counting
+    /// down and cleared on the match counting up, so high while the counter
+    /// is below OCR1B = 25.
+    #[test]
+    fn phase_correct_pwm_on_pb2_runs_at_the_frequency_top_sets() {
+        let program = avr_asm!(
+            mcu = "atmega328p",
+            "
+                ldi r16, (1 << COM1B1) | (1 << WGM11)
+                sts TCCR1A, r16
+                ldi r16, 1 << WGM13
+                sts TCCR1B, r16
+                ldi r16, 0
+                sts ICR1H, r16
+                sts OCR1BH, r16
+                ldi r16, 100
+                sts ICR1L, r16
+                ldi r16, 25
+                sts OCR1BL, r16
+                ldi r16, (1 << WGM13) | (1 << CS10)
+                sts TCCR1B, r16
+                sbi DDRB, 2
+            done:
+                rjmp done
+            "
+        );
+        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        assert_eq!(mcu.run(2000), Ok(Stop::Deadline));
+        let rises = rises(&mcu, "PB2", 300);
+        assert!(rises.len() > 4, "{rises:?}");
+        assert!(rises.windows(2).all(|pair| pair[1] - pair[0] == 200), "{rises:?}");
+        // From 25 down to BOTTOM and back up to 25: 50 counts.
+        let changes = changes(&mcu, "PB2", 300);
+        let high = changes.windows(2).find(|pair| pair[0].1 == Level::High).unwrap();
+        assert_eq!(high[1].0 - high[0].0, 50, "{changes:?}");
     }
 }

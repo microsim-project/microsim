@@ -922,3 +922,132 @@ fn oc1a_toggles_pb1_as_in_microchips_core() {
     let pb1: Vec<u8> = r[21..32].iter().map(|pinb| pinb >> 1 & 1).collect();
     assert!(pb1.contains(&0) && pb1.contains(&1), "PB1 does not toggle: {pb1:?}");
 }
+
+/// Timer/Counter1's PWM modes (DS40002061B section 16.9): fast PWM with
+/// TOP from ICR1, phase correct with TOP from ICR1, phase and frequency
+/// correct with TOP from OCR1A, and the fixed 8-bit modes, with OC1A and
+/// OC1B on PB1 and PB2, the flags, the count and the buffered OCR1x
+/// sampled into registers as the counter runs at clk/1.
+///
+/// The I/O registers are compared at the end only, as for
+/// `oc1a_toggles_pb1_as_in_microchips_core`.
+#[test]
+fn timer1_pwm_runs_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            jmp main
+            .org _VECTORS_SIZE, 0xff
+        ; Sample PINB, TIFR1, clearing it, and TCNT1, 0x40 times.
+        sample:
+            ldi r24, 0x40
+        1:
+            in r20, PINB
+            in r21, TIFR1
+            out TIFR1, r21
+            lds r22, TCNT1L
+            lds r23, TCNT1H
+            dec r24
+            brne 1b
+            ret
+        ; Stop the timer and clear its count.
+        stop:
+            sts TCCR1B, r1
+            sts TCNT1H, r1
+            sts TCNT1L, r1
+            ldi r16, 0x27
+            out TIFR1, r16
+            ret
+        main:
+            ldi r16, 0b110
+            out DDRB, r16
+            ; Fast PWM, TOP from ICR1 = 0x12, OC1A non-inverting at 5, and
+            ; OC1B inverting at TOP.
+            ldi r16, (1 << COM1A1) | (1 << COM1B1) | (1 << COM1B0) | (1 << WGM11)
+            sts TCCR1A, r16
+            ldi r16, (1 << WGM13) | (1 << WGM12)
+            sts TCCR1B, r16
+            sts ICR1H, r1
+            ldi r16, 0x12
+            sts ICR1L, r16
+            sts OCR1BH, r1
+            sts OCR1BL, r16
+            sts OCR1AH, r1
+            ldi r16, 5
+            sts OCR1AL, r16
+            ldi r16, (1 << WGM13) | (1 << WGM12) | (1 << CS10)
+            sts TCCR1B, r16
+            rcall sample
+            ; A new OCR1A waits in its buffer for BOTTOM.
+            ldi r16, 9
+            sts OCR1AL, r16
+            lds r25, OCR1AL
+            rcall sample
+            rcall stop
+            ; Phase correct, TOP from ICR1 = 0x10, OC1A non-inverting at 4,
+            ; OC1B non-inverting at BOTTOM.
+            ldi r16, (1 << COM1A1) | (1 << COM1B1) | (1 << WGM11)
+            sts TCCR1A, r16
+            ldi r16, 1 << WGM13
+            sts TCCR1B, r16
+            ldi r16, 0x10
+            sts ICR1L, r16
+            ldi r16, 4
+            sts OCR1AL, r16
+            sts OCR1BL, r1
+            ldi r16, (1 << WGM13) | (1 << CS10)
+            sts TCCR1B, r16
+            rcall sample
+            ldi r16, 7
+            sts OCR1AL, r16
+            rcall sample
+            rcall stop
+            ; Phase and frequency correct, TOP from OCR1A = 0x11, OC1A
+            ; toggling, OC1B inverting at 6.
+            ldi r16, (1 << COM1A0) | (1 << COM1B1) | (1 << COM1B0) | (1 << WGM10)
+            sts TCCR1A, r16
+            ldi r16, 0x11
+            sts OCR1AL, r16
+            ldi r16, 6
+            sts OCR1BL, r16
+            ldi r16, (1 << WGM13) | (1 << CS10)
+            sts TCCR1B, r16
+            rcall sample
+            rcall stop
+            ; Fast PWM, 8-bit, where an OCR1A write is masked to 8 bits.
+            ldi r16, (1 << COM1A1) | (1 << WGM10)
+            sts TCCR1A, r16
+            ldi r16, 0x12
+            sts OCR1AH, r16
+            ldi r16, 0x80
+            sts OCR1AL, r16
+            lds r26, OCR1AL
+            lds r27, OCR1AH
+            ldi r16, (1 << WGM12) | (1 << CS10)
+            sts TCCR1B, r16
+            rcall sample
+            rcall stop
+            ; Phase correct, 8-bit, OC1A at 0x40.
+            ldi r16, (1 << COM1A1) | (1 << WGM10)
+            sts TCCR1A, r16
+            ldi r16, 0x40
+            sts OCR1AL, r16
+            ldi r16, 1 << CS10
+            sts TCCR1B, r16
+            rcall sample
+            rcall sample
+            rcall sample
+            rcall sample
+            rcall sample
+            rcall sample
+            rcall stop
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("timer1 pwm", elf);
+    pair.io_every_step = false;
+    assert!(pair.compare(u64::MAX) > 2000);
+    let r = pair.ours.cpu.r;
+    assert_eq!((r[25], r[26], r[27]), (9, 0x80, 0));
+}
