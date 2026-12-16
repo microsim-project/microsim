@@ -55,7 +55,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
             }
-            Model::System { layout } | Model::Gpior { layout } => {
+            Model::System { layout, .. } | Model::Gpior { layout } => {
                 assert_eq!(layout, &Layout::default());
             }
             Model::Eeprom { layout, vector, size, eear_bits } => {

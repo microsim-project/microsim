@@ -1,0 +1,311 @@
+//! The ATmega16U4 and ATmega32U4's clock switch, Atmel-7766J section 6.7:
+//! CLKSEL0, CLKSEL1 and CLKSTA, which start and stop the RC oscillator and
+//! the external clock or crystal oscillator and select one as the CPU's
+//! clock, and RCCTRL, which runs the RC oscillator at 8 or 1 MHz.
+//!
+//! The [`System`](crate::system::System) model holds it, as the clock
+//! switch feeds the clock prescaler. It works out which clock source runs
+//! and at what frequency, and the system model asks the chip to change.
+//!
+//! The model does not say when an oscillator stops: it can be started again
+//! at once. Nothing on the chip can tell.
+
+use super::Fault;
+use crate::fuses::{self, Board, Clocks, RC_HZ, Source};
+use crate::layout::ModelledRegister;
+use microsim_core::sim::Time;
+
+/// Oscillator control register, section 6.5.2.
+pub const RCCTRL: u16 = 0x67;
+/// RC Oscillator Frequency Select: the RC oscillator runs at 1 MHz when
+/// set, and at 8 MHz when clear.
+const RCCTRL_RCFREQ: u8 = 1 << 0;
+
+/// Clock selection register 0, section 6.11.1. The ATmega328P has no clock
+/// switch, so the model knows its registers at the ATmega32U4's addresses.
+///
+/// Bits 7 and 6 are RCSUT, SUT for the RC oscillator. Writing them "will
+/// not have any effect because this additional start-up time is only used
+/// after a reset".
+pub const CLKSEL0: u16 = 0xC5;
+/// SUT for the external clock or low power crystal oscillator.
+const CLKSEL0_EXSUT: u8 = 0b11 << 4;
+/// Enable the RC oscillator.
+const CLKSEL0_RCE: u8 = 1 << 3;
+/// Enable the external clock or low power crystal oscillator.
+const CLKSEL0_EXTE: u8 = 1 << 2;
+/// Clock Selector: the external clock or low power crystal oscillator when
+/// set, the RC oscillator when clear.
+const CLKSEL0_CLKS: u8 = 1 << 0;
+/// The bits other than bit 1, which is read-only.
+const CLKSEL0_WRITABLE: u8 = !(1 << 1);
+
+/// Clock selection register 1, section 6.11.2.
+pub const CLKSEL1: u16 = 0xC6;
+/// CKSEL for the RC oscillator, 0010.
+const CLKSEL1_RCCKSEL: u8 = 0b0010 << 4;
+
+/// Clock status register, section 6.11.3.
+pub const CLKSTA: u16 = 0xC7;
+/// RC Oscillator On.
+const CLKSTA_RCON: u8 = 1 << 1;
+/// External Clock / Low Power Crystal Oscillator On.
+const CLKSTA_EXTON: u8 = 1 << 0;
+
+/// The frequency of the RC oscillator with RCFREQ set, section 6.5.2.
+pub const RC_1MHZ_HZ: u64 = 1_000_000;
+
+/// Cycles of the RC oscillator or of an external clock from enabling it to
+/// its running: tables 6-8 and 6-9 give 6 CK from power-down.
+const START_CK: u64 = 6;
+
+/// What the clock switch starts from after a reset: the clock the fuses
+/// select, and what the board has.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fused {
+    /// The CKSEL fuses.
+    pub cksel: u8,
+    /// The SUT fuses.
+    pub sut: u8,
+    /// The frequency of the clock source they select.
+    pub source_hz: u64,
+    pub clocks: Clocks,
+    pub board: Board,
+}
+
+/// The clock switch's registers and the oscillators it controls.
+#[derive(Clone, Debug)]
+pub(crate) struct ClockSwitch {
+    fused: Fused,
+    clksel0: u8,
+    clksel1: u8,
+    rcctrl: u8,
+    /// While the RC oscillator is enabled: from when it runs.
+    rc: Option<Time>,
+    /// While the external clock or crystal oscillator is enabled: from when
+    /// it runs, and its frequency.
+    ext: Option<(Time, u64)>,
+}
+
+impl ClockSwitch {
+    /// The registers the clock switch adds to the system model's. CLKSEL0,
+    /// CLKSEL1 and CLKSTA start as the fuses select.
+    pub const REGISTERS: [ModelledRegister; 4] = [
+        ModelledRegister { name: "RCCTRL", bytes: &[RCCTRL], reset: Some(0) },
+        ModelledRegister { name: "CLKSEL0", bytes: &[CLKSEL0], reset: None },
+        ModelledRegister { name: "CLKSEL1", bytes: &[CLKSEL1], reset: None },
+        ModelledRegister { name: "CLKSTA", bytes: &[CLKSTA], reset: None },
+    ];
+
+    /// The clock switch after a reset, running the clock the fuses select.
+    ///
+    /// Section 6.11.1: the SUT fuses are copied into RCSUT if CKSEL selects
+    /// the RC oscillator, and into EXSUT if it selects the external clock or
+    /// the low power crystal oscillator, and CLKS "is set by hardware if the
+    /// External Clock / Low Power Crystal Oscillator is selected". Section
+    /// 6.11.2: RCCKSEL is 0010 after a reset, and EXCKSEL "is loaded with
+    /// the fuse configuration" if CKSEL selects one of those. The section
+    /// does not say how RCE and EXTE start. The model has the selected
+    /// source's set, as it runs.
+    pub fn new(fused: Fused) -> Self {
+        let rc = fused.clocks.sources[usize::from(fused.cksel)] == Source::Rc;
+        let (clksel0, clksel1) = if rc {
+            (fused.sut << 6 | CLKSEL0_RCE, CLKSEL1_RCCKSEL)
+        } else {
+            (fused.sut << 4 | CLKSEL0_EXTE | CLKSEL0_CLKS, CLKSEL1_RCCKSEL | fused.cksel)
+        };
+        ClockSwitch {
+            fused,
+            clksel0,
+            clksel1,
+            rcctrl: 0,
+            rc: rc.then_some(Time::ZERO),
+            ext: (!rc).then_some((Time::ZERO, fused.source_hz)),
+        }
+    }
+
+    /// What the clock switch starts from after a reset.
+    pub fn fused(&self) -> Fused {
+        self.fused
+    }
+
+    /// The frequency of the clock source the switch selects.
+    pub fn source_hz(&self) -> u64 {
+        match self.ext {
+            Some((_, hz)) if self.clksel0 & CLKSEL0_CLKS != 0 => hz,
+            _ => self.rc_hz(),
+        }
+    }
+
+    /// The frequency the RC oscillator runs at, as RCFREQ selects.
+    fn rc_hz(&self) -> u64 {
+        if self.rcctrl & RCCTRL_RCFREQ != 0 { RC_1MHZ_HZ } else { RC_HZ }
+    }
+
+    /// Section 6.7: "The Low Frequency Crystal Oscillator must not be used
+    /// with this feature." With it selected, CLKSEL0, CLKSEL1 and CLKSTA
+    /// are not described, so an access to them is a fault.
+    fn usable(&self) -> Result<(), Fault> {
+        match self.fused.clocks.sources[usize::from(self.fused.cksel)] {
+            Source::LowFrequencyCrystal => Err(Fault::Undefined {
+                what: "the clock switch with the low-frequency crystal oscillator (CLKSEL0)",
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Read one of the clock switch's registers at `now`.
+    pub fn read(&self, addr: u16, now: Time) -> Result<u8, Fault> {
+        if addr == RCCTRL {
+            return Ok(self.rcctrl);
+        }
+        self.usable()?;
+        Ok(match addr {
+            CLKSEL0 => self.clksel0,
+            CLKSEL1 => self.clksel1,
+            CLKSTA => {
+                let rcon = self.rc.is_some_and(|from| from <= now);
+                let exton = self.ext.is_some_and(|(from, _)| from <= now);
+                (if rcon { CLKSTA_RCON } else { 0 }) | if exton { CLKSTA_EXTON } else { 0 }
+            }
+            _ => unreachable!("not a clock switch register: {addr:#x}"),
+        })
+    }
+
+    /// Write one of the clock switch's registers at `now`. The source it
+    /// selects may change, which [`ClockSwitch::source_hz`] then gives.
+    pub fn write(&mut self, addr: u16, value: u8, now: Time) -> Result<(), Fault> {
+        match addr {
+            RCCTRL => self.write_rcctrl(value),
+            CLKSEL0 => {
+                self.usable()?;
+                self.write_clksel0(value & CLKSEL0_WRITABLE, now)
+            }
+            // Section 6.11.2: "Modifying this value by firmware before
+            // switching to RC oscillator is prohibited because the RC clock
+            // will not start."
+            CLKSEL1 if value & 0xF0 != CLKSEL1_RCCKSEL => {
+                Err(Fault::Undefined { what: "an RCCKSEL other than 0010 (CLKSEL1)" })
+            }
+            CLKSEL1 => {
+                self.usable()?;
+                self.clksel1 = value;
+                Ok(())
+            }
+            // Section 6.11.3: every bit is read-only.
+            CLKSTA => self.usable(),
+            _ => unreachable!("not a clock switch register: {addr:#x}"),
+        }
+    }
+
+    /// Section 6.5.2: bits 7 to 1 are reserved, "Do not set these bits".
+    /// The section does not say when a new RCFREQ takes effect. The model
+    /// changes the frequency at once, as the clock prescaler does.
+    fn write_rcctrl(&mut self, value: u8) -> Result<(), Fault> {
+        if value & !RCCTRL_RCFREQ != 0 {
+            return Err(Fault::Undefined { what: "setting a reserved bit of RCCTRL" });
+        }
+        self.rcctrl = value;
+        Ok(())
+    }
+
+    /// Select a source, then start or stop the oscillators. Section
+    /// 6.11.1: "The firmware has to check if the clock is correctly started
+    /// before selected it". Selecting one that is not running, or stopping
+    /// the one selected, is a fault.
+    fn write_clksel0(&mut self, value: u8, now: Time) -> Result<(), Fault> {
+        if (value ^ self.clksel0) & CLKSEL0_CLKS != 0 {
+            let running = if value & CLKSEL0_CLKS != 0 {
+                self.ext.is_some_and(|(from, _)| from <= now)
+            } else {
+                self.rc.is_some_and(|from| from <= now)
+            };
+            if !running {
+                return Err(Fault::Undefined {
+                    what: "selecting a clock source that is not running (CLKSEL0 CLKS)",
+                });
+            }
+        }
+        let ext = match (value & CLKSEL0_EXTE != 0, self.ext) {
+            (true, None) => Some(self.start_ext(value, now)?),
+            (true, running) => running,
+            (false, _) => None,
+        };
+        let rc = match (value & CLKSEL0_RCE != 0, self.rc) {
+            (true, None) => Some(now + start_time(START_CK, self.rc_hz())),
+            (true, running) => running,
+            (false, _) => None,
+        };
+        let stopped = if value & CLKSEL0_CLKS != 0 { ext.is_none() } else { rc.is_none() };
+        if stopped {
+            return Err(Fault::Undefined {
+                what: "stopping the clock source the CPU runs on (CLKSEL0)",
+            });
+        }
+        (self.clksel0, self.rc, self.ext) = (value, rc, ext);
+        Ok(())
+    }
+
+    /// Start the clock that EXCKSEL selects, with the start-up time that it
+    /// and EXSUT, from `clksel0`, select: when it runs, and its frequency.
+    ///
+    /// Section 6.11.2: "Only Low Power Crystal Oscillator, Calibrated
+    /// Internal RC Oscillator, and External Clock modes are allowed". The
+    /// RC oscillator as the external clock is not modelled.
+    fn start_ext(&self, clksel0: u8, now: Time) -> Result<(Time, u64), Fault> {
+        let excksel = self.clksel1 & 0x0F;
+        let exsut = (clksel0 & CLKSEL0_EXSUT) >> 4;
+        let Board { crystal, external } = self.fused.board;
+        let no_clock = Fault::Undefined {
+            what: "starting a clock that the board does not have (CLKSEL0 EXTE)",
+        };
+        let (ck, hz) = match self.fused.clocks.sources[usize::from(excksel)] {
+            // Table 6-9: SUT 11 is reserved.
+            Source::External if exsut == 0b11 => {
+                return Err(Fault::Undefined { what: "a reserved EXSUT, 11 (CLKSEL0)" });
+            }
+            Source::External => {
+                let max = self.fused.clocks.external_max_hz;
+                let hz = external.filter(|&hz| hz <= max).ok_or(no_clock)?;
+                (START_CK, hz)
+            }
+            // Table 6-4, the start-up time from power-down, by CKSEL0 and
+            // SUT.
+            Source::LowPowerCrystal => {
+                let (low, high) = fuses::low_power_crystal_range(excksel);
+                let hz = crystal.ok_or(no_clock)?;
+                if !(low..=high).contains(&hz) {
+                    return Err(Fault::Undefined {
+                        what: "a crystal outside the range EXCKSEL selects (CLKSEL1)",
+                    });
+                }
+                let ck = match (excksel & 1, exsut) {
+                    (0, 0b00 | 0b01) => 258,
+                    (0, _) | (1, 0b00) => 1024,
+                    _ => 16 * 1024,
+                };
+                (ck, hz)
+            }
+            Source::Rc => {
+                return Err(Fault::Unmodelled {
+                    what: "the RC oscillator as the external clock (CLKSEL1 EXCKSEL)",
+                });
+            }
+            _ => {
+                return Err(Fault::Undefined {
+                    what: "an EXCKSEL that the clock switch cannot start (CLKSEL1)",
+                });
+            }
+        };
+        Ok((now + start_time(ck, hz), hz))
+    }
+}
+
+/// The time `ck` cycles of a clock of `hz` take, rounded down to the
+/// picosecond.
+fn start_time(ck: u64, hz: u64) -> Time {
+    Time::from_ps(ck * 1_000_000_000_000 / hz)
+}
+
+#[cfg(test)]
+mod tests;

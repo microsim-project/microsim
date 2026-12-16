@@ -5,10 +5,14 @@
 //! model drives a net of the chip's own high while the interface is enabled
 //! (`jtag.rs`).
 //!
+//! On a chip with a clock switch, the model has its registers too
+//! (`clock_switch.rs`), which select the clock source.
+//!
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
 
 use super::Fault;
+use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::SystemClock;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -80,6 +84,8 @@ pub struct System {
     /// The value last written to JTD, and the last cycle in which writing
     /// it again changes JTD to it.
     jtd_written: Option<(bool, u64)>,
+    /// The clock switch, on a chip that has one.
+    switch: Option<ClockSwitch>,
 }
 
 /// What JTD does on a chip with a JTAG interface.
@@ -114,7 +120,17 @@ impl System {
             layout,
             jtd: None,
             jtd_written: None,
+            switch: None,
         }
+    }
+
+    /// The model of a chip with a clock switch, which starts as `fused`
+    /// says.
+    pub(crate) fn with_clock_switch(mut self, fused: Fused) -> Self {
+        let switch = ClockSwitch::new(fused);
+        debug_assert_eq!(switch.source_hz(), self.source_hz, "the fuses select one clock");
+        self.switch = Some(switch);
+        self
     }
 
     /// The model of a chip with a JTAG interface, which has JTD.
@@ -174,17 +190,42 @@ impl System {
                     what: "a reserved clock prescaler setting (CLKPS)",
                 });
             }
-            let division = 1 << clkps;
-            if !self.source_hz.is_multiple_of(division) {
-                return Err(Fault::Unmodelled {
-                    what: "a prescaled clock that is not a whole number of hertz",
-                });
-            }
             self.clkps = clkps;
             self.clkpce_until = None;
-            // The cycle that starts at the edge of the write is the last
-            // one at the old frequency.
-            cx.set_frequency(cycle + 1, self.source_hz / division);
+            self.retime(cx)?;
+        }
+        Ok(())
+    }
+
+    /// Ask the chip to run at the source's frequency divided as CLKPS
+    /// says, from the edge after the access.
+    fn retime(&mut self, cx: &mut BusCx) -> Result<(), Fault> {
+        let division = 1 << self.clkps;
+        if !self.source_hz.is_multiple_of(division) {
+            return Err(Fault::Unmodelled {
+                what: "a prescaled clock that is not a whole number of hertz",
+            });
+        }
+        // The cycle that starts at the edge of the write is the last one
+        // at the old frequency.
+        cx.set_frequency(cx.cycle + 1, self.source_hz / division);
+        Ok(())
+    }
+
+    /// Write a register of the clock switch, and change to the source it
+    /// selects then.
+    ///
+    /// Section 6.7 of Atmel-7766J does not say how long the switch takes.
+    /// The model switches from the edge after the write, as the clock
+    /// prescaler does.
+    fn write_switch(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        let switch =
+            self.switch.as_mut().expect("only a chip with a clock switch has its registers");
+        switch.write(addr, value, cx.time())?;
+        let source_hz = switch.source_hz();
+        if source_hz != self.source_hz {
+            self.source_hz = source_hz;
+            self.retime(cx)?;
         }
         Ok(())
     }
@@ -200,6 +241,16 @@ impl MemoryMapped for System {
             CLKPR => {
                 let armed = self.clkpce_until.is_some_and(|until| cx.cycle < until);
                 self.clkps | if armed { CLKPR_CLKPCE } else { 0 }
+            }
+            addr @ (clock_switch::RCCTRL
+            | clock_switch::CLKSEL0
+            | clock_switch::CLKSEL1
+            | clock_switch::CLKSTA) => {
+                let switch = self
+                    .switch
+                    .as_ref()
+                    .expect("only a chip with a clock switch has its registers");
+                switch.read(addr, cx.time())?
             }
             _ => unreachable!("not a system register: {addr:#x}"),
         }))
@@ -229,6 +280,10 @@ impl MemoryMapped for System {
                 self.write_jtd(value & MCUCR_JTD != 0, cx);
             }
             CLKPR => self.write_clkpr(value, cx)?,
+            addr @ (clock_switch::RCCTRL
+            | clock_switch::CLKSEL0
+            | clock_switch::CLKSEL1
+            | clock_switch::CLKSTA) => self.write_switch(addr, value, cx)?,
             _ => unreachable!("not a system register: {addr:#x}"),
         }
         Ok(())
@@ -248,7 +303,8 @@ impl Peripheral for System {
     /// reset's cause. A power-on reset clears the others.
     ///
     /// JTD is cleared, Atmel-7766J section 26.5.1, which enables the JTAG
-    /// interface again if JTAGEN is programmed.
+    /// interface again if JTAGEN is programmed. The clock switch starts
+    /// again as the fuses select.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
         let mcusr = match cause {
             Reset::PowerOn => MCUSR_PORF,
@@ -267,7 +323,7 @@ impl Peripheral for System {
                 });
             }
         };
-        let jtd = self.jtd;
+        let (jtd, switch) = (self.jtd, self.switch.take());
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
         {
@@ -275,6 +331,7 @@ impl Peripheral for System {
         }
         *self = System::placed(self.clock, self.layout.clone());
         self.jtd = jtd;
+        self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.mcusr = mcusr;
         Ok(())
     }

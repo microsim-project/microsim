@@ -21,6 +21,7 @@ pub mod atmega16u4;
 pub mod atmega328p;
 pub mod atmega32u4;
 pub mod atmega48;
+pub mod clock_switch;
 pub mod cpu;
 pub mod device;
 pub mod eeprom;

@@ -358,13 +358,13 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
 }
 
 /// What the model does not have faults, naming the register: here UCSR1D,
-/// the USART's flow control (section 18.11.5), and RCCTRL, the RC
-/// oscillator's 1 MHz option (section 6.5.2).
+/// the USART's flow control (section 18.11.5), and OSCCAL, the RC
+/// oscillator's calibration (section 6.5.1).
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
     assert_eq!(mcu.read(0xCB, Size::Byte), Err(Fault::Unmodelled { what: "UCSR1D" }));
-    assert_eq!(mcu.read(0x67, Size::Byte), Err(Fault::Unmodelled { what: "RCCTRL" }));
+    assert_eq!(mcu.read(0x66, Size::Byte), Err(Fault::Unmodelled { what: "OSCCAL" }));
 }
 
 /// The core enters the handlers of vectors past 31. Table 9-1 has the 43rd

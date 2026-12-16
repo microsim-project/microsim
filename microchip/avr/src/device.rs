@@ -18,6 +18,7 @@ use std::fmt;
 use microsim_chipdesc as chipdesc;
 use microsim_chipdesc::Chip;
 
+use crate::clock_switch::ClockSwitch;
 use crate::eeprom::Eeprom;
 use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
@@ -144,6 +145,9 @@ pub(crate) enum Model {
     },
     System {
         layout: Layout,
+        /// Whether the chip has a clock switch, whose registers the layout
+        /// has too.
+        clock_switch: bool,
     },
     Gpior {
         layout: Layout,
@@ -409,11 +413,14 @@ fn plan_cpu(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<
     }
     // Atmel-7766J section 6.7: the chips with the clock switch, CLKSEL0,
     // have the clock sources of table 6-1.
-    if peripheral.registers.iter().any(|register| register.name == "CLKSEL0") {
+    let clock_switch = peripheral.registers.iter().any(|register| register.name == "CLKSEL0");
+    let mut registers = System::REGISTERS.to_vec();
+    if clock_switch {
         planner.clocks = fuses::ATMEGA32U4_CLOCKS;
+        registers.extend(ClockSwitch::REGISTERS);
     }
-    let (layout, addresses) = planner.layout(peripheral, "SYSTEM", &System::REGISTERS)?;
-    planner.add("SYSTEM", addresses, Model::System { layout });
+    let (layout, addresses) = planner.layout(peripheral, "SYSTEM", &registers)?;
+    planner.add("SYSTEM", addresses, Model::System { layout, clock_switch });
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
     Ok(())

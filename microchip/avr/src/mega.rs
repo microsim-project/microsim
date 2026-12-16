@@ -29,6 +29,7 @@ use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, Cycles, Fault};
 use super::{jtag, reset, timer0, timer16, usart};
+use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
 use microsim_core::chip::{
@@ -729,6 +730,13 @@ impl Core for Cpu {
         let reset_vector = config.reset_vector();
         let rstdisbl = fuses::programmed(config.device, &config.fuses, "RSTDISBL");
         let reset_pin = config.device.reset_pin.filter(|_| !rstdisbl);
+        let fused = Fused {
+            cksel: fuses::value(config.device, &config.fuses, "CKSEL"),
+            sut: fuses::value(config.device, &config.fuses, "SUT"),
+            source_hz: clock.source_hz,
+            clocks: config.device.clocks,
+            board: config.board,
+        };
         let Config { device, fuses, pins: mut board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
@@ -855,8 +863,10 @@ impl Core for Cpu {
                     let usart = usart::placed(txd_driver, rxen, rxd_net, layout.clone(), *vectors);
                     peripherals.push(name, usart)
                 }
-                Model::System { layout } => {
+                Model::System { layout, clock_switch } => {
                     let system = System::placed(clock, layout.clone());
+                    let system =
+                        if *clock_switch { system.with_clock_switch(fused) } else { system };
                     let enabled = jtag.map(|(_, driver, ..)| driver);
                     let system = match device.jtag {
                         Some(_) => system.with_jtd(Jtd { enabled }),

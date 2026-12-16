@@ -280,21 +280,26 @@ pub(crate) fn system_clock(
         Source::FullSwingCrystal => {
             crystal((400_000, 20_000_000), "full swing crystal oscillator")?
         }
-        // DS40002061B table 9-3 and Atmel-7766J table 6-3, by CKSEL3..1.
         Source::LowPowerCrystal => {
-            let range = match cksel >> 1 {
-                0b100 => (400_000, 900_000),
-                0b101 => (900_000, 3_000_000),
-                0b110 => (3_000_000, 8_000_000),
-                _ => (8_000_000, 16_000_000),
-            };
-            crystal(range, "low power crystal oscillator")?
+            crystal(low_power_crystal_range(cksel), "low power crystal oscillator")?
         }
     };
     // DS40002061B section 9.12.2: CLKPS resets to 0011 with CKDIV8
     // programmed, and to 0000 without.
     let clkps = if value(device, bytes, "CKDIV8") == 0 { 0b0011 } else { 0 };
     Ok(SystemClock { source_hz, clkps })
+}
+
+/// The lowest and highest frequency in hertz of a crystal for the low power
+/// crystal oscillator, as CKSEL3..1 select them: DS40002061B table 9-3 and
+/// Atmel-7766J table 6-3.
+pub(crate) fn low_power_crystal_range(cksel: u8) -> (u64, u64) {
+    match cksel >> 1 {
+        0b100 => (400_000, 900_000),
+        0b101 => (900_000, 3_000_000),
+        0b110 => (3_000_000, 8_000_000),
+        _ => (8_000_000, 16_000_000),
+    }
 }
 
 /// How long a chip stays in reset after a reset, as SUT and CKSEL select
