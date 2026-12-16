@@ -2,7 +2,8 @@
 //! top-level machine.
 //!
 //! Modelled peripherals: the I/O ports, the external and pin change
-//! interrupts, the EEPROM, Timer/Counter0, USART0, the general purpose I/O
+//! interrupts, the EEPROM, Timer/Counter0, the 16-bit Timer/Counters in their
+//! normal and CTC modes with input capture, USART0, the general purpose I/O
 //! registers, the system registers for sleep, MCU control and the clock
 //! prescaler, the JTAG interface's pins with its TAP controller held in
 //! Test-Logic-Reset, and the reset logic: the start-up time after power-on
@@ -27,7 +28,7 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, Cycles, Fault};
-use super::{jtag, reset, timer0, usart};
+use super::{jtag, reset, timer0, timer16, usart};
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
 use microsim_core::chip::{
@@ -826,6 +827,11 @@ impl Core for Cpu {
             let id = match &planned.model {
                 Model::Timer0 { layout, vectors } => {
                     peripherals.push(name, timer0::placed(layout.clone(), *vectors))
+                }
+                Model::Timer16 { layout, vectors, channels, icp } => {
+                    let icp = pin_nets[&icp.port][usize::from(icp.bit)];
+                    let timer = timer16::placed(layout.clone(), *vectors, *channels, icp);
+                    peripherals.push(name, timer)
                 }
                 Model::Usart { layout, vectors, .. } => {
                     let (txd_driver, rxen, rxd_net) = usarts[name];

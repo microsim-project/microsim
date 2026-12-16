@@ -23,7 +23,7 @@ use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::system::System;
-use crate::{exint, timer0, usart};
+use crate::{exint, timer0, timer16, usart};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -126,6 +126,13 @@ pub(crate) enum Model {
         layout: Layout,
         vectors: timer0::Vectors,
     },
+    Timer16 {
+        layout: Layout,
+        vectors: timer16::Vectors,
+        /// The compare units, two or three.
+        channels: usize,
+        icp: Pin,
+    },
     Usart {
         layout: Layout,
         vectors: usart::Vectors,
@@ -216,12 +223,13 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 7] = [
+const MODELS: [(&str, Plan); 8] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("exint", plan_exint),
     ("eeprom", plan_eeprom),
     ("tc8", plan_timer0),
+    ("tc16", plan_timer16),
     ("usart", plan_usart),
     ("cpu", plan_cpu),
 ];
@@ -336,6 +344,29 @@ fn plan_timer0(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resu
         timer0::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = timer0::Vectors { compa: compa?, compb: compb?, ovf: ovf? };
     planner.add(name, addresses, Model::Timer0 { layout, vectors });
+    Ok(())
+}
+
+/// A 16-bit timer, with a third compare unit where the description has
+/// OCRnC.
+fn plan_timer16(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let n = peripheral.n.as_deref().unwrap_or_default();
+    let has = |register: &str| peripheral.registers.iter().any(|r| r.name == register);
+    let channels = if has(&format!("OCR{n}C")) { 3 } else { 2 };
+    let registers = timer16::registers(channels);
+    let (layout, addresses) = planner.layout(peripheral, name, registers)?;
+    let vector = |vector| planner.vector(peripheral, vector);
+    let compc = if channels == 3 { Some(vector("COMPC")?) } else { None };
+    let vectors = timer16::Vectors {
+        capt: vector("CAPT")?,
+        compa: vector("COMPA")?,
+        compb: vector("COMPB")?,
+        compc,
+        ovf: vector("OVF")?,
+    };
+    let icp = planner.signal(peripheral, "ICP")?;
+    planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp });
     Ok(())
 }
 

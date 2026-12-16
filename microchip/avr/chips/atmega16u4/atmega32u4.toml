@@ -83,6 +83,7 @@ kind = "tc16"
 n = 1
 interrupts = { CAPT = 17, COMPA = 18, COMPB = 19, COMPC = 20, OVF = 21 }
 gate = { register = "CPU.PRR0", bit = 3, off_when = 1, reset = true }
+checked = true
 
 [peripheral.TC1.at]
 TIFR1 = 0x36
@@ -101,6 +102,7 @@ kind = "tc16"
 n = 3
 interrupts = { CAPT = 32, COMPA = 33, COMPB = 34, COMPC = 35, OVF = 36 }
 gate = { register = "CPU.PRR1", bit = 3, off_when = 1, reset = true }
+checked = true
 
 [peripheral.TC3.at]
 TIFR3 = 0x38

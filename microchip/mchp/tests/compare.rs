@@ -20,8 +20,10 @@ use microsim_mchp::{Model, Space};
 /// The I/O registers that Microsim models, by data-space address. Not
 /// UDR0: reading it takes a byte from the receiver. Not EEARL and EEARH:
 /// they are undefined until written, and reading them before then is a
-/// fault. Firmware reads them back instead.
-const IO: [(u16, &str); 38] = [
+/// fault. Not TCNT1 and ICR1: reading their low byte changes TEMP. Firmware
+/// reads them instead. Not TCCR1C, whose strobes Microchip's core shows as
+/// 0xFF to a peek.
+const IO: [(u16, &str); 46] = [
     (0x23, "PINB"),
     (0x24, "DDRB"),
     (0x25, "PORTB"),
@@ -32,6 +34,7 @@ const IO: [(u16, &str); 38] = [
     (0x2A, "DDRD"),
     (0x2B, "PORTD"),
     (0x35, "TIFR0"),
+    (0x36, "TIFR1"),
     (0x3B, "PCIFR"),
     (0x3C, "EIFR"),
     (0x3D, "EIMSK"),
@@ -55,6 +58,13 @@ const IO: [(u16, &str); 38] = [
     (0x6C, "PCMSK1"),
     (0x6D, "PCMSK2"),
     (0x6E, "TIMSK0"),
+    (0x6F, "TIMSK1"),
+    (0x80, "TCCR1A"),
+    (0x81, "TCCR1B"),
+    (0x88, "OCR1AL"),
+    (0x89, "OCR1AH"),
+    (0x8A, "OCR1BL"),
+    (0x8B, "OCR1BH"),
     (0xC0, "UCSR0A"),
     (0xC1, "UCSR0B"),
     (0xC2, "UCSR0C"),
@@ -740,4 +750,124 @@ fn known_disagreement_waking_from_idle_takes_two_cycles_more() {
         (Some(4), Some(6)),
         "cycles more asleep"
     );
+}
+
+/// Timer/Counter1 (DS40002061B chapter 16): TCNT1 read through TEMP, the
+/// compare and overflow interrupts in normal mode, and CTC mode with TOP
+/// from OCR1A and from ICR1, where ICF1 marks TOP, all at clk/1.
+///
+/// Not at a prescaled clock: Microchip's core counts N cycles after each
+/// timer is started, where DS40002061B section 17.2 has one prescaler that
+/// runs freely from reset for Timer/Counter0 and 1, so that the first count
+/// comes 1 to N + 1 cycles after the start. The models follow the
+/// datasheet.
+///
+/// Not the input capture from ICP1: Microchip's core raises ICF1 a cycle
+/// after a value poked into PINB, where DS40002061B section 16.6.1 has the
+/// pin sampled as T1 is, which section 17.3 has taking 2.5 to 3.5 cycles.
+/// The core has no pins, so the poke may not go through the synchroniser
+/// as a pin would. The model follows the datasheet, and its own tests
+/// check that.
+#[test]
+fn timer1_runs_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            jmp main
+            .org TIMER1_CAPT_vect_num * 4
+            rjmp capt
+            .org TIMER1_COMPA_vect_num * 4
+            rjmp compa
+            .org TIMER1_COMPB_vect_num * 4
+            rjmp compb
+            .org TIMER1_OVF_vect_num * 4
+            rjmp ovf
+            .org _VECTORS_SIZE
+        capt:
+            inc r5
+            lds r6, ICR1L
+            lds r7, ICR1H
+            reti
+        compa:
+            inc r2
+            reti
+        compb:
+            inc r3
+            reti
+        ovf:
+            inc r4
+            reti
+        wait:
+            ldi r24, 0x80
+            ldi r25, 0
+        1:
+            sbiw r24, 1
+            brne 1b
+            ret
+        main:
+            ; Normal mode at clk/1: TCNT1, then the compare and overflow
+            ; interrupts.
+            ldi r16, 1 << CS10
+            sts TCCR1B, r16
+            in r20, TCNT0
+            lds r21, TCNT1H
+            lds r22, TCNT1L
+            lds r23, TCNT1H
+            ldi r16, 0x00
+            sts OCR1AH, r16
+            ldi r16, 0x40
+            sts OCR1AL, r16
+            ldi r16, 0x01
+            sts OCR1BH, r16
+            ldi r16, 0x80
+            sts OCR1BL, r16
+            ldi r16, (1 << OCIE1A) | (1 << OCIE1B) | (1 << TOIE1)
+            sts TIMSK1, r16
+            sei
+            rcall wait
+            cli
+            ldi r16, 0xFF
+            sts TCNT1H, r16
+            ldi r16, 0xF0
+            sts TCNT1L, r16
+            sei
+            rcall wait
+            ; CTC mode with TOP from OCR1A.
+            cli
+            sts TCNT1H, r1
+            sts TCNT1L, r1
+            ldi r16, 0x00
+            sts OCR1AH, r16
+            ldi r16, 0x20
+            sts OCR1AL, r16
+            ldi r16, (1 << WGM12) | (1 << CS10)
+            sts TCCR1B, r16
+            sei
+            rcall wait
+            ; CTC mode with TOP from ICR1, at clk/1, and its ICF1.
+            cli
+            sts TCNT1H, r1
+            sts TCNT1L, r1
+            ldi r16, (1 << WGM13) | (1 << WGM12) | (1 << CS10)
+            sts TCCR1B, r16
+            ldi r16, 0x00
+            sts ICR1H, r16
+            ldi r16, 0x30
+            sts ICR1L, r16
+            ldi r16, 1 << ICIE1
+            sts TIMSK1, r16
+            sei
+            rcall wait
+            cli
+            in r8, TIFR1
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("timer1", elf);
+    assert!(pair.compare(u64::MAX) > 500);
+    let r = pair.ours.cpu.r;
+    for (count, name) in [(2, "COMPA"), (3, "COMPB"), (4, "OVF"), (5, "CAPT")] {
+        assert!(r[count] > 0, "{name} taken {} times", r[count]);
+    }
 }

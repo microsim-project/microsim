@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::device::{Model, Pin, ResetPin};
-use crate::exint;
 use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::load_elf_for;
+use crate::{exint, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
@@ -78,6 +78,23 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             Model::Timer0 { vectors, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
             }
+            // Table 9-1 has the vectors, and tables 10-6 and 10-9 ICP1 on
+            // PD4 and ICP3 on PC7. Both timers have three compare units,
+            // section 14.1.
+            Model::Timer16 { vectors, channels, icp, .. } => {
+                let (first, pin) = match &planned.name[..] {
+                    "TC1" => (16, pin('D', 4)),
+                    _ => (31, pin('C', 7)),
+                };
+                let expected = timer16::Vectors {
+                    capt: first,
+                    compa: first + 1,
+                    compb: first + 2,
+                    compc: Some(first + 3),
+                    ovf: first + 4,
+                };
+                assert_eq!((*vectors, *channels, *icp), (expected, 3, pin));
+            }
             // Section 5.3.2: EEAR11 to 0 can be written, of which 1 KB
             // takes ten.
             Model::Eeprom { vector, size, eear_bits, .. } => {
@@ -87,7 +104,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "USART1", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "TC3", "USART1", "SYSTEM", "GPIOR"]);
 }
 
 /// Section 2.2.14: RESET is a pin of its own, not a port's.
@@ -752,4 +769,74 @@ fn with_jtagen_unprogrammed_jtd_still_takes_two_writes() {
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[21], 0x80);
     assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
+}
+
+/// Section 14.10.14 and table 9-1: Timer/Counter3 has a third compare unit,
+/// whose flag OCF3C (section 14.10.20) requests TIMER3_COMPC. Its registers
+/// are at the addresses of section 31.
+#[test]
+fn timer3_compare_c_interrupts_at_its_own_addresses() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            jmp main
+            .org TIMER3_COMPC_vect_num * 4, 0xff
+            jmp compc
+            .org _VECTORS_SIZE, 0xff
+        compc:
+            inc r20
+            reti
+        main:
+            ldi r16, 0
+            sts OCR3AH, r16
+            sts OCR3CH, r16
+            ldi r16, 0x40
+            sts OCR3AL, r16
+            ldi r16, 0x10
+            sts OCR3CL, r16
+            ldi r16, (1 << WGM32) | (1 << CS30)
+            sts TCCR3B, r16         ; CTC to OCR3A at clk/1
+            ldi r16, 1 << OCIE3C
+            sts TIMSK3, r16
+            sei
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    // The counter runs from cycle 18, 0x41 cycles a period, so OCF3C is set
+    // in cycles 35, 100, 165 and 230.
+    assert_eq!(mcu.run(20 + 4 * 0x41), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.r[20], 4);
+}
+
+/// Section 14.5: an event on ICPn captures the counter into ICRn. ICP1 is
+/// PD4 (section 10.3.3) and ICP3 is PC7 (section 10.3.2), each its own
+/// timer's.
+#[test]
+fn icp1_on_pd4_and_icp3_on_pc7_capture_into_their_own_timers() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            ldi r16, (1 << ICES1) | (1 << CS10)
+            sts TCCR1B, r16
+            ldi r16, (1 << ICES3) | (1 << CS30)
+            sts TCCR3B, r16
+        wait:
+            sbis TIFR3, ICF3
+            rjmp wait
+            in r20, TIFR1
+            in r21, TIFR3
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let [pd4, pc7] = ["PD4", "PC7"].map(|name| mcu.pin(name).unwrap());
+    let (icp1, icp3) = (mcu.nets_mut().add_driver(pd4), mcu.nets_mut().add_driver(pc7));
+    mcu.drive(icp1, Drive::Low);
+    mcu.drive(icp3, Drive::Low);
+    mcu.schedule_drive(icp3, Drive::High, mcu.time_of_cycle(50));
+    assert_eq!(mcu.run(200), Ok(Stop::Halted));
+    assert_eq!([mcu.cpu.r[20] & 0x20, mcu.cpu.r[21] & 0x20], [0, 0x20]);
 }

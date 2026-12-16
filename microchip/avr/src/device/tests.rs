@@ -3,7 +3,7 @@ use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
 use crate::testing::{crystal, crystal_for, load_elf_for};
-use crate::{Fault, atmega168p};
+use crate::{Fault, atmega168p, timer16};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Level;
@@ -42,6 +42,13 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::Timer0 { layout, vectors } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &timer0::Vectors::default()));
             }
+            // DS40002061B table 12-6 has the vectors, and table 14-3 ICP1
+            // on PB0.
+            Model::Timer16 { layout, vectors, channels, icp } => {
+                let expected = timer16::Vectors::as_on_the_atmega328p();
+                assert_eq!((layout, vectors), (&Layout::default(), &expected));
+                assert_eq!((*channels, *icp), (2, Pin { port: 'B', bit: 0 }));
+            }
             Model::Usart { layout, vectors, txd, rxd } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
@@ -71,7 +78,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
         }
     }
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "USART0", "SYSTEM", "GPIOR"]);
 }
 
 /// The names in faults are those of the datasheet's register summary
@@ -108,7 +115,7 @@ fn the_atmega168p_has_half_the_memory() {
     });
     assert_eq!(eeprom, Some(512));
     let names: Vec<_> = device.models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "USART0", "SYSTEM", "GPIOR"]);
+    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "USART0", "SYSTEM", "GPIOR"]);
 }
 
 /// The pins of the three ports that the TQFP has, and no others: ADC6 and
