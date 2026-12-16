@@ -831,3 +831,59 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
     let stopped = chip.run_to(chip.time_of_cycle(at + 20));
     assert_eq!(stopped, Err(unmodelled("a core's access to an SPI FIFO that the DMA serves")));
 }
+
+/// A board with a 74HC595 on SPI0: TX to SER, SCK to SRCLK, CSn to RCLK and
+/// QH′ to RX, with OE low. SRCLR is high, and the test clears the shift
+/// register with the driver this returns. Also the nets of QA to QH.
+fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
+    use microsim_parts::logic::hc595::{self, Pins, Timing};
+    let mut sim = Sim::new();
+    let mut tied = |name: &str, drive: Drive| {
+        let net = sim.add_net(name);
+        let driver = sim.add_driver(net);
+        sim.drive(driver, drive);
+        (net, driver)
+    };
+    let ((srclr, clear), (oe, _)) = (tied("SRCLR", Drive::High), tied("OE", Drive::Low));
+    let [ser, srclk, rclk, qh_serial] =
+        ["SER", "SRCLK", "RCLK", "QH_SERIAL"].map(|name| sim.add_net(name));
+    let q = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.add_net(name));
+    let pins = Pins { ser, srclk, srclr, rclk, oe, q, qh_serial };
+    hc595::add(&mut sim, pins, Timing::TYPICAL_4V5);
+    let board = [("GPIO0", qh_serial), ("GPIO1", rclk), ("GPIO2", srclk), ("GPIO3", ser)];
+    (chip_with(sim, &board), clear, q)
+}
+
+/// SPI0 shifts a byte into a 74HC595, MSB first, which latches it as CSn
+/// rises, and receives the byte shifted out of it.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.10: with SPO 0 and
+/// SPH 0 data is "captured on the rising and propagated on the falling
+/// edges", and CSn returns high after the last capture. SCLS041J table
+/// 8-1: at a rising edge of SRCLK the 74HC595's "First stage of the shift
+/// register" takes SER and the "Other stages store the data of previous
+/// stage", and at one of RCLK "Shift-register data is stored in the
+/// storage register". Section 8.2: QH′ is the last stage.
+#[test]
+fn an_spi_shifts_bytes_through_a_74hc595() {
+    let (mut chip, clear, q) = chip_with_hc595();
+    // Clear the shift register, so that QH′ has a level from the start.
+    let at = chip.cycles();
+    chip.sim.drive(clear, Drive::Low);
+    run_to(&mut chip, at + 2);
+    chip.sim.drive(clear, Drive::High);
+    run_to(&mut chip, at + 4);
+    enable(&mut chip, BITS8);
+    let shown = |chip: &Standalone| {
+        q.iter().enumerate().fold(0, |byte, (bit, &net)| {
+            byte | u32::from(chip.nets().level(net) == Level::High) << bit
+        })
+    };
+    for (byte, before) in [(0xA5, 0x00), (0x3C, 0xA5)] {
+        let at = send(&mut chip, byte);
+        run_to(&mut chip, at + 60);
+        assert_eq!(shown(&chip), byte, "{byte:#04x} latched");
+        assert_eq!(read(&mut chip, SPI0 + DR), before, "the byte before {byte:#04x} received");
+    }
+    assert!(chip.sim.findings().is_empty(), "{:?}", chip.sim.findings());
+}
