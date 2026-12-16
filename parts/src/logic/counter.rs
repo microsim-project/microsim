@@ -1,5 +1,5 @@
-//! The synchronous 4-bit binary counter with direct clear that the 74LS161
-//! and 74HC161 share.
+//! The synchronous 4-bit binary counter with direct clear that the 74LS161,
+//! 74HC161 and 74HCT161 share.
 //!
 //! Each chip's module says what its datasheet gives. This is what they
 //! have in common:
@@ -13,9 +13,10 @@
 //! - The inputs are checked around the edges at which they decide anything:
 //!   LOAD at every edge, A to D at an edge that loads, and ENP and ENT at an
 //!   edge that does not. Pulse durations, setup and hold times and a clock
-//!   frequency that are missed are findings. The frequency is that between
-//!   the edges that clock the counter while CLR is high. The model still acts on such an input as if it
-//!   had been met.
+//!   frequency that are missed are findings. A width for CLK high is
+//!   checked only where the chip's datasheet gives one. The frequency is
+//!   that between the edges that clock the counter while CLR is high. The
+//!   model still acts on such an input as if it had been met.
 //! - The outputs are driven from power-up, to levels nobody knows until the
 //!   counter is loaded or cleared. A count that is partly unknown still
 //!   counts: a bit whose carry in is known stays known. A data input at a
@@ -66,8 +67,10 @@ pub(crate) struct Timing {
 pub(crate) struct Requirements {
     /// The clock frequency, at most.
     pub max_clock_hz: u64,
-    /// CLK high or low.
-    pub clock_pulse: Time,
+    /// CLK low.
+    pub clock_low: Time,
+    /// CLK high, if the datasheet gives it.
+    pub clock_high: Option<Time>,
     /// CLR low.
     pub clear_pulse: Time,
     /// A to D before CLK↑.
@@ -78,8 +81,12 @@ pub(crate) struct Requirements {
     pub load_before_clk: Time,
     /// CLR in its inactive state before CLK↑.
     pub clr_before_clk: Time,
-    /// Any input after CLK↑.
-    pub after_clk: Time,
+    /// A to D after CLK↑.
+    pub data_after_clk: Time,
+    /// ENP or ENT after CLK↑.
+    pub enable_after_clk: Time,
+    /// LOAD after CLK↑.
+    pub load_after_clk: Time,
 }
 
 /// What findings name the counter's pins and requirements by.
@@ -195,27 +202,27 @@ pub(crate) fn add(
             let now = levels();
             let at = cx.now();
             check_pulse(cx, clr, before.0, Some((names.clr_low, required.clear_pulse)), None);
-            let clock = required.clock_pulse;
-            let (low, high) = ((names.clk_low, clock), (names.clk_high, clock));
-            check_pulse(cx, clk, before.1, Some(low), Some(high));
+            let low = (names.clk_low, required.clock_low);
+            let high = required.clock_high.map(|high| (names.clk_high, high));
+            check_pulse(cx, clk, before.1, Some(low), high);
 
             // Hold times: a change soon after the edge it decided.
             let soon_after =
-                |edge: Option<Time>| edge.is_some_and(|edge| at - edge < required.after_clk);
-            if before.2 != now.2 && soon_after(clocked_at) {
+                |edge: Option<Time>, hold: Time| edge.is_some_and(|edge| at - edge < hold);
+            if before.2 != now.2 && soon_after(clocked_at, required.load_after_clk) {
                 cx.report(Finding::hold_time(load.net(), at, names.load_after_clk));
             }
             for ((input, [_, _, after]), (was, is)) in
                 enables.iter().zip(names.enables).zip(before.3.iter().zip(&now.3))
             {
-                if was != is && soon_after(enabled_at) {
+                if was != is && soon_after(enabled_at, required.enable_after_clk) {
                     cx.report(Finding::hold_time(input.net(), at, after));
                 }
             }
             for ((input, [_, _, after, _]), (was, is)) in
                 data.iter().zip(names.data).zip(before.4.iter().zip(&now.4))
             {
-                if was != is && soon_after(loaded_at) {
+                if was != is && soon_after(loaded_at, required.data_after_clk) {
                     cx.report(Finding::hold_time(input.net(), at, after));
                 }
             }

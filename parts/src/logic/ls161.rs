@@ -185,13 +185,16 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let required = timing.requirements;
     let required = counter::Requirements {
         max_clock_hz: required.max_clock_hz,
-        clock_pulse: required.clock_pulse,
+        clock_low: required.clock_pulse,
+        clock_high: Some(required.clock_pulse),
         clear_pulse: required.clear_pulse,
         data_before_clk: required.data_before_clk,
         enable_before_clk: required.enable_before_clk,
         load_before_clk: required.load_before_clk,
         clr_before_clk: required.clr_before_clk,
-        after_clk: required.after_clk,
+        data_after_clk: required.after_clk,
+        enable_after_clk: required.after_clk,
+        load_after_clk: required.after_clk,
     };
     let timing = counter::Timing {
         clock_to_q: timing.clock_to_q,
