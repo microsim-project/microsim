@@ -6,15 +6,20 @@
 //! a register is accessed, and can say at which cycle it will next raise
 //! an interrupt flag. Its `async` function waits for that cycle.
 //!
-//! Modelled: normal mode, counting from BOTTOM to TOP in OCR4C, on the
-//! system clock through the timer's own prescaler. The 10-bit registers
-//! through TC4H, the compare matches of units A, B and D, and the overflow
-//! and compare interrupt flags.
+//! Modelled: normal mode, counting from BOTTOM to TOP in OCR4C, through
+//! the timer's own prescaler from the system clock CK or from the PLL's
+//! PCK. The 10-bit registers through TC4H, the compare matches of units A,
+//! B and D, and the overflow and compare interrupt flags.
 //!
 //! Not modelled, and a fault when selected: the PWM modes (PWM4x), the
-//! compare outputs (COM4x), the fault protection unit (TCCR4D), the
-//! register update lock and enhanced mode (TCCR4E), and the PLL as the
-//! timer's clock (PLLTM in PLLFRQ, which the system model faults for).
+//! compare outputs (COM4x), the fault protection unit (TCCR4D), and the
+//! register update lock and enhanced mode (TCCR4E).
+//!
+//! The PLL's PLLTM selects the clock (section 15.3), which the system model
+//! has. It shares the choice as a [`TimerClock`], and the timer takes it up
+//! when it next catches up: the chip polls every peripheral when what they
+//! share changes. On PCK the counts fall on PCK's edges, and a flag raised
+//! by one is seen from the CPU's edge at or after it.
 //!
 //! The timing follows the 16-bit timers', from the timing diagrams of
 //! section 15.9: a flag is raised by the count that leaves the value that
@@ -30,12 +35,13 @@
 //! accessed, as the 16-bit timers' do.
 // TODO: measure the synchronisers' delays on hardware.
 
-use super::Fault;
+use super::{Fault, Shared};
 use crate::layout::Layout;
 use crate::layout::ModelledRegister;
+use crate::pll::TimerClock;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
-use microsim_core::sim::first;
+use microsim_core::sim::{Clock, first};
 
 // Data-space addresses, of Timer/Counter4 on the ATmega32U4. The ATmega328P
 // has no such timer.
@@ -243,8 +249,10 @@ pub struct Timer10 {
     raised_at: [u64; 8],
     /// The cycle up to which the counter has been advanced.
     synced: u64,
-    /// The cycle from which the prescaler counts, where PSR4 last reset
-    /// it.
+    /// The clock the timer counts on, as it last took it up.
+    clock: TimerClock,
+    /// The edge of that clock from which the prescaler counts, where PSR4
+    /// or a change of clock last reset it.
     prescaled_from: u64,
     /// What the counter did that the datasheet does not cover, for the next
     /// catch-up to fault with.
@@ -271,6 +279,7 @@ impl Timer10 {
             dt: 0,
             raised_at: [0; 8],
             synced: 0,
+            clock: TimerClock::System,
             prescaled_from: 0,
             undefined: None,
             layout,
@@ -278,8 +287,9 @@ impl Timer10 {
         }
     }
 
-    /// CPU cycles per count, or `None` while the timer is stopped. Table
-    /// 15-14: CS43:0 from 1 to 15 divide the clock by 1 to 16384.
+    /// Edges of the timer's clock per count, or `None` while the timer is
+    /// stopped. Table 15-14: CS43:0 from 1 to 15 divide CK or PCK by 1 to
+    /// 16384.
     fn division(&self) -> Option<u64> {
         match self.tccrb & TCCR4B_CS {
             0 => None,
@@ -287,21 +297,44 @@ impl Timer10 {
         }
     }
 
+    /// The edges of the timer's clock up to and including the CPU's edge
+    /// `cycle`: the CPU's own on CK, PCK's since it started on PCK.
+    fn edges_by(&self, cycle: u64, clock: &Clock) -> u64 {
+        match self.clock {
+            TimerClock::System => cycle,
+            TimerClock::Pll(Some(pck)) => pck.edges_by(clock.time_of_edge(cycle)),
+            TimerClock::Pll(None) => 0,
+        }
+    }
+
+    /// The CPU's edge at or after edge `edge` of the timer's clock.
+    fn cycle_of(timer_clock: TimerClock, edge: u64, clock: &Clock) -> u64 {
+        match timer_clock {
+            TimerClock::System => edge,
+            TimerClock::Pll(Some(pck)) => clock.edge_at_or_after(pck.time_of(edge)),
+            TimerClock::Pll(None) => unreachable!("PCK has no edges while the PLL is disabled"),
+        }
+    }
+
     /// Catch up with every count at or before `cycle`. The counts fall on
-    /// the cycles a whole number of divisions after the prescaler's reset.
-    fn count(&mut self, cycle: u64) {
+    /// the edges of the timer's clock a whole number of divisions after the
+    /// prescaler's reset.
+    fn count(&mut self, cycle: u64, clock: &Clock) {
         debug_assert!(cycle >= self.synced, "timer asked to go backwards");
-        if let Some(division) = self.division() {
+        let ticking = self.clock != TimerClock::Pll(None);
+        if let Some(division) = self.division().filter(|_| ticking) {
             let from = self.prescaled_from;
-            let first = (self.synced - from) / division;
-            let ticks = (cycle - from) / division - first;
+            let first = (self.edges_by(self.synced, clock) - from) / division;
+            let ticks = (self.edges_by(cycle, clock) - from) / division - first;
             let (tifr, raised_at) = (&mut self.tifr, &mut self.raised_at);
             let undefined = &mut self.undefined;
+            let timer_clock = self.clock;
             self.counter.advance(ticks, |events, n| {
                 let raised = events as u8;
+                let edge = from + (first + n) * division;
                 for (bit, raised_at) in raised_at.iter_mut().enumerate() {
                     if raised & !*tifr & (1 << bit) != 0 {
-                        *raised_at = from + (first + n) * division;
+                        *raised_at = Self::cycle_of(timer_clock, edge, clock);
                     }
                 }
                 *tifr |= raised;
@@ -316,37 +349,80 @@ impl Timer10 {
         self.synced = cycle;
     }
 
-    /// Catch up with every count at or before `cycle`.
+    /// Catch up with every count at or before `cycle`, then take up the
+    /// clock the PLL's PLLTM selects.
     ///
     /// The datasheet does not cover a counter past TOP. In normal mode it
     /// reaches TOP and "restarts from BOTTOM" (section 15.8.1), but where
     /// TCNT4 was written past OCR4C, or OCR4C below TCNT4, it does not say
     /// what the counter does. The model counts on to MAX and faults as the
     /// counter wraps.
-    pub fn catch_up(&mut self, cycle: u64, _cx: &mut BusCx) -> Result<(), Fault> {
-        self.count(cycle);
+    ///
+    /// Nor does it say what changing the clock does to a running timer.
+    /// Section 15.3.1 sets PLLTM up before the timer starts. The model
+    /// faults, and restarts the prescaler on the new clock of a stopped
+    /// timer.
+    pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), Fault> {
+        self.count(cycle, cx.clock);
+        let timer_clock = cx.shared::<Shared>().timer_clock;
+        if timer_clock != self.clock {
+            if self.division().is_some() {
+                self.undefined.get_or_insert(Fault::Unmodelled {
+                    what: "changing Timer/Counter4's clock while it counts (PLLFRQ PLLTM)",
+                });
+            }
+            self.clock = timer_clock;
+            self.prescaled_from = self.edges_by(cycle, cx.clock);
+        }
+        if self.division().is_some() {
+            self.check_clock(cycle, cx.clock);
+        }
         self.undefined.take().map_or(Ok(()), Err)
+    }
+
+    /// Fault where the timer counts on a PCK the datasheet does not cover:
+    /// one that does not run, one from a PLL that has not locked, and one
+    /// too slow for the system clock.
+    fn check_clock(&mut self, cycle: u64, clock: &Clock) {
+        let TimerClock::Pll(pck) = self.clock else { return };
+        let what = match pck {
+            None => "Timer/Counter4 counting on the PLL while it is disabled (PLLCSR PLLE)",
+            // Section 15.3.1: firmware polls PLOCK before it selects PCK.
+            Some(pck) if clock.time_of_edge(cycle) < pck.from => {
+                "Timer/Counter4 counting on the PLL before it locks (PLLCSR PLOCK)"
+            }
+            // Section 15.2.4: "The system clock frequency must be lower
+            // than half of the PCK frequency ... If the frequency of the
+            // system clock is too high, it is a risk that data or control
+            // values are lost."
+            Some(pck) if !pck.outruns(clock.hz()) => {
+                "Timer/Counter4 on a PCK not faster than twice the system clock (PLLFRQ PLLTM)"
+            }
+            Some(_) => return,
+        };
+        self.undefined.get_or_insert(Fault::Undefined { what });
     }
 
     /// The cycle at which a count next raises one of the `wanted` flags or
     /// wraps, assuming no register is written before then.
-    fn next_raise(&self, wanted: u16) -> Option<u64> {
+    fn next_raise(&self, wanted: u16, clock: &Clock) -> Option<u64> {
         let division = self.division()?;
-        if wanted == 0 {
+        if wanted == 0 || self.clock == TimerClock::Pll(None) {
             return None;
         }
         let mut counter = self.counter;
         let mut found = None;
-        let first = (self.synced - self.prescaled_from) / division;
+        let from = self.prescaled_from;
+        let first = (self.edges_by(self.synced, clock) - from) / division;
         // Any event that can happen at all happens within two trips around
         // the counter.
         counter.advance(2 << 10, |events, n| {
             if events & wanted != 0 {
-                found = Some(self.prescaled_from + (first + n) * division);
+                found = Some(from + (first + n) * division);
             }
             found.is_none()
         });
-        found
+        found.map(|edge| Self::cycle_of(self.clock, edge, clock))
     }
 
     /// Interrupt requests visible to the CPU at the instruction boundary at
@@ -363,15 +439,16 @@ impl Timer10 {
     /// The next cycle after `cycle` at which [`Timer10::interrupts`] can
     /// change without a register access, or at which the counter wraps
     /// past TOP, which faults. The timer must have caught up to `cycle`.
-    fn next_wake(&self, cycle: u64) -> Option<u64> {
+    fn next_wake(&self, cycle: u64, clock: &Clock) -> Option<u64> {
         debug_assert_eq!(self.synced, cycle);
         let enabled = self.timsk & FLAGS;
         // Flags already raised but not yet visible.
         let pending = (0..8)
             .filter(|&bit| self.tifr & enabled & (1 << bit) != 0 && self.raised_at[bit] >= cycle)
             .map(|bit| self.raised_at[bit] + 1);
-        let upcoming = self.next_raise(u16::from(enabled & !self.tifr)).map(|raised| raised + 1);
-        let wrap = self.next_raise(WRAPPED);
+        let upcoming =
+            self.next_raise(u16::from(enabled & !self.tifr), clock).map(|raised| raised + 1);
+        let wrap = self.next_raise(WRAPPED, clock);
         pending.chain(upcoming).chain(wrap).min()
     }
 
@@ -461,7 +538,7 @@ impl Timer10 {
             }
             TCCR4B => {
                 if value & TCCR4B_PSR != 0 {
-                    self.prescaled_from = cx.cycle;
+                    self.prescaled_from = self.edges_by(cx.cycle, cx.clock);
                 }
                 // Section 15.12.2: the prescaler reset "will always read as
                 // zero".
@@ -544,7 +621,7 @@ async fn behaviour(cx: Cx<Timer10>) {
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
-            timer.next_wake(cycle)
+            timer.next_wake(cycle, bus.clock)
         });
         let waits = std::iter::once(cx.written()).chain(wake.map(|cycle| cx.until(cycle)));
         first(waits).await;

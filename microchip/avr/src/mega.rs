@@ -33,7 +33,7 @@ use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
 use microsim_core::chip::{
-    self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, Step,
+    self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, SharedState, Step,
 };
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
 use microsim_core::sim::Sim;
@@ -910,7 +910,8 @@ impl Core for Cpu {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }
 
-        let chip = Chip::new(Io::new(peripherals, map), clock.hz());
+        let chip = Chip::new(Io::new(peripherals, map), clock.hz())
+            .with_shared(SharedState::new(crate::Shared::default()));
         let config = cpu::Config {
             pc_mask: device.flash_words - 1,
             sp_reset: device.ram_end,

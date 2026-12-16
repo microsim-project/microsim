@@ -54,6 +54,14 @@ pub use cpu::{Cpu, Cycles};
 pub use microsim_core::Fault;
 use microsim_core::FindingKind;
 
+/// What an AVR chip's peripherals share, through
+/// [`BusCx::shared`](microsim_core::peripheral::BusCx::shared).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shared {
+    /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
+    pub timer_clock: pll::TimerClock,
+}
+
 /// What the CPU core needs from the rest of the chip.
 ///
 /// AVR has two address spaces: program memory, addressed in 16-bit words, and

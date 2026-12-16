@@ -12,7 +12,7 @@
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
 
-use super::Fault;
+use super::{Fault, Shared};
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::SystemClock;
 use crate::layout::{Layout, ModelledRegister};
@@ -314,6 +314,12 @@ impl MemoryMapped for System {
                     self.switch.as_mut().expect("only a chip with a PLL has a clock switch");
                 let pll = self.pll.as_mut().expect("only a chip with a PLL has its registers");
                 pll.write(addr, value, cx.time(), switch)?;
+                // Timer/Counter4 hears of a change to its clock through what
+                // the peripherals share.
+                let timer_clock = pll.timer_clock();
+                if cx.shared::<Shared>().timer_clock != timer_clock {
+                    cx.shared_mut::<Shared>().timer_clock = timer_clock;
+                }
             }
             _ => unreachable!("not a system register: {addr:#x}"),
         }

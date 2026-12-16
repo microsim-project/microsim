@@ -178,18 +178,37 @@ fn changing_the_plls_input_or_frequency_while_it_runs_is_unmodelled() {
     assert_eq!(pll.read(PLLFRQ, Time::ZERO), 0b0100_0100);
 }
 
-/// Section 6.11.6: PLLTM1:0 other than 0 connects the PLL to
-/// Timer/Counter4, which section 15.3.1 calls its asynchronous mode. The
-/// timer's model runs on the system clock only, so that faults.
+/// Section 6.11.6: PLLTM1:0 at 0 leaves Timer/Counter4 disconnected from
+/// the PLL, on the system clock (section 15.3), and 1, 2 and 3 divide the
+/// PLL's output by 1, 1.5 and 2 for it: 96 MHz gives 96, 64 and 48 MHz.
 #[test]
-fn the_pll_as_timer_counter4s_clock_is_unmodelled() {
-    let fault = Fault::Unmodelled { what: "Timer/Counter4's clock from the PLL (PLLFRQ PLLTM)" };
-    for plltm in 1..4u8 {
-        let (mut pll, mut switch) = pll();
-        let value = plltm << 4 | 0b0100;
-        assert_eq!(pll.write(PLLFRQ, value, Time::ZERO, &mut switch), Err(fault.clone()));
-        assert_eq!(pll.read(PLLFRQ, Time::ZERO), 0b0100);
+fn plltm_divides_the_plls_output_for_timer_counter4() {
+    let (mut pll, mut switch) = pll();
+    assert_eq!(pll.timer_clock(), TimerClock::System);
+    pll.write(PLLFRQ, 0b1010, Time::ZERO, &mut switch).unwrap();
+    pll.write(PLLCSR, PLLCSR_PINDIV | PLLCSR_PLLE, Time::ZERO, &mut switch).unwrap();
+    for (plltm, mhz) in [(1, 96), (2, 64), (3, 48)] {
+        let at = LOCK_TIME + at_us(plltm);
+        pll.write(PLLFRQ, (plltm as u8) << 4 | 0b1010, at, &mut switch).unwrap();
+        let TimerClock::Pll(Some(pck)) = pll.timer_clock() else { panic!("PCK runs") };
+        assert_eq!(pck.from, at, "PLLTM = {plltm}");
+        assert_eq!(pck.edges_by(at + at_us(1)), mhz, "PLLTM = {plltm}");
     }
+}
+
+/// Section 6.11.5: the PLL takes time to lock, and section 15.3.1 has
+/// firmware poll PLOCK before it selects PCK. The datasheet does not say
+/// what PCK does before then. The model starts it at the lock.
+#[test]
+fn pck_starts_as_the_pll_locks() {
+    let (mut pll, mut switch) = pll();
+    pll.write(PLLFRQ, 0b10 << 4 | 0b1010, Time::ZERO, &mut switch).unwrap();
+    assert_eq!(pll.timer_clock(), TimerClock::Pll(None), "the PLL is disabled");
+    pll.write(PLLCSR, PLLCSR_PINDIV | PLLCSR_PLLE, at_us(5), &mut switch).unwrap();
+    let TimerClock::Pll(Some(pck)) = pll.timer_clock() else { panic!("PCK runs") };
+    assert_eq!(pck.from, at_us(5) + LOCK_TIME);
+    pll.write(PLLCSR, PLLCSR_PINDIV, at_us(10), &mut switch).unwrap();
+    assert_eq!(pll.timer_clock(), TimerClock::Pll(None));
 }
 
 // ---- on the chip ----

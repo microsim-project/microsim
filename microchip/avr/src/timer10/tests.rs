@@ -1,28 +1,45 @@
 //! Timer/Counter4 at its registers, from Atmel-7766J chapter 15.
 
-use microsim_core::sim::Clock;
+use microsim_core::sim::Time;
 use microsim_core::sim::net::Nets;
 
 use super::*;
+use crate::pll::Pck;
 
-/// Timer/Counter4 as on the ATmega32U4 at 16 MHz.
+/// Timer/Counter4 as on the ATmega32U4 at 16 MHz, with what the chip's
+/// peripherals share.
 struct Bench {
     nets: Nets,
     clock: Clock,
+    shared: Shared,
     timer: Timer10,
 }
 
 fn bench() -> Bench {
     let timer = Timer10::placed(Layout::as_on_the_atmega328p(), Vectors::as_on_the_atmega32u4());
-    Bench { nets: Nets::new(), clock: Clock::new(16_000_000), timer }
+    let (nets, clock, shared) = (Nets::new(), Clock::new(16_000_000), Shared::default());
+    Bench { nets, clock, shared, timer }
+}
+
+/// PCK at `mhz` MHz, running from `from`.
+fn pck(mhz: u64, from: Time) -> TimerClock {
+    TimerClock::Pll(Some(Pck { numerator: mhz * 1_000_000, denominator: 1, from }))
 }
 
 impl Bench {
     /// Act on the timer at `cycle`.
     fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Timer10, &mut BusCx) -> T) -> T {
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
+        let mut cx =
+            BusCx::new(cycle, &self.nets, &self.clock, &mut effects).with_shared(&mut self.shared);
         act(&mut self.timer, &mut cx)
+    }
+
+    /// Have the PLL select `timer_clock` at `cycle`, and poll the timer as
+    /// the chip does when what the peripherals share changes.
+    fn select(&mut self, timer_clock: TimerClock, cycle: u64) -> Result<(), Fault> {
+        self.shared.timer_clock = timer_clock;
+        self.at(cycle, |timer, cx| timer.catch_up(cycle, cx))
     }
 
     fn read(&mut self, addr: u16, cycle: u64) -> u8 {
@@ -55,7 +72,7 @@ impl Bench {
     fn run_to(&mut self, cycle: u64) -> Result<(), Fault> {
         loop {
             let synced = self.timer.synced;
-            match self.timer.next_wake(synced) {
+            match self.timer.next_wake(synced, &self.clock) {
                 Some(wake) if wake <= cycle => {
                     self.at(wake, |timer, cx| timer.catch_up(wake, cx))?
                 }
@@ -281,12 +298,12 @@ fn an_enabled_flag_requests_its_vector_until_the_handler_clears_it() {
     bench.write10(OCR4D, 0x80, 0).unwrap();
     bench.write(TIMSK4, OCFA | TOV, 0).unwrap();
     bench.start(1, 0);
-    assert_eq!(bench.timer.next_wake(0), Some(4), "OCF4A, raised at 3, is seen at 4");
+    assert_eq!(bench.timer.next_wake(0, &bench.clock), Some(4), "OCF4A, raised at 3, is seen at 4");
     assert_eq!(bench.read(TIFR4, 3), OCFA);
     assert_eq!((bench.timer.interrupts(3), bench.timer.interrupts(4)), (0, 1 << 38));
     bench.timer.acknowledge(38);
     assert_eq!((bench.read(TIFR4, 4), bench.timer.interrupts(5)), (0, 0));
-    assert_eq!(bench.timer.next_wake(4), Some(257), "TOV4, raised at 256");
+    assert_eq!(bench.timer.next_wake(4, &bench.clock), Some(257), "TOV4, raised at 256");
     assert_eq!(bench.read(TIFR4, 256), OCFB | OCFD | TOV);
     assert_eq!(bench.timer.interrupts(257), 1 << 41);
     bench.write(TIMSK4, OCFB | OCFD, 257).unwrap();
@@ -356,4 +373,95 @@ fn the_bits_of_the_pwm_modes_are_kept_in_normal_mode() {
     assert_eq!(bench.read(DT4, 0), 0xA5);
     assert_eq!(bench.read(TCCR4B, 0), 0b1011_0001);
     assert_eq!(bench.read10(TCNT4, 0x100), 0, "it still restarts after OCR4C");
+}
+
+/// Section 15.3: with PLLTM1:0 other than 0 the timer counts on "an
+/// asynchronous PLL clock", PCK, which table 15-14 divides as it does CK.
+/// Section 6.11.6: the optimal 96 MHz divided by 1.5 gives 64 MHz, four
+/// counts a cycle at 16 MHz.
+#[test]
+fn on_pck_the_clock_select_divides_pck() {
+    let mut bench = bench();
+    bench.write10(OCR4C, 0x3FF, 0).unwrap();
+    let optimal = Pck { numerator: 2 * 96_000_000, denominator: 3, from: Time::ZERO };
+    bench.select(TimerClock::Pll(Some(optimal)), 0).unwrap();
+    bench.start(1, 0);
+    assert_eq!(bench.read10(TCNT4, 10), 40);
+    bench.start(0, 10);
+    bench.write10(TCNT4, 0, 10).unwrap();
+    bench.start(4, 10);
+    assert_eq!(bench.read10(TCNT4, 30), 10, "PCK/8, a count every two cycles");
+}
+
+/// Section 15.4 sets a compare flag at the count after the match, here on
+/// an edge of PCK. The CPU sees it as it sees a flag of its own clock: from
+/// its edge at or after the count, at the next. At 40 MHz the sixth edge
+/// of PCK is at 150 ns, between the CPU's edges 2 and 3.
+#[test]
+fn a_flag_raised_on_pck_is_seen_from_the_cpus_edge_after() {
+    let mut bench = bench();
+    bench.write10(OCR4A, 5, 0).unwrap();
+    bench.write(TIMSK4, OCFA, 0).unwrap();
+    bench.select(pck(40, Time::ZERO), 0).unwrap();
+    bench.start(1, 0);
+    assert_eq!(bench.timer.next_wake(0, &bench.clock), Some(4));
+    assert_eq!((bench.read10(TCNT4, 2), bench.read(TIFR4, 2)), (5, 0));
+    assert_eq!(bench.read(TIFR4, 3), OCFA);
+    assert_eq!((bench.timer.interrupts(3), bench.timer.interrupts(4)), (0, 1 << 38));
+}
+
+/// The datasheet does not say what a change of clock does to the
+/// prescaler. The model restarts it on the new clock of a stopped timer.
+#[test]
+fn a_stopped_timer_takes_a_new_clock_with_its_prescaler_restarted() {
+    let mut bench = bench();
+    bench.select(pck(64, Time::ZERO), 13).unwrap();
+    bench.start(4, 13);
+    assert_eq!(bench.read10(TCNT4, 14), 0);
+    assert_eq!(bench.read10(TCNT4, 15), 1, "eight edges of PCK after the change");
+    bench.start(0, 15);
+    bench.select(TimerClock::System, 20).unwrap();
+    bench.start(1, 20);
+    assert_eq!(bench.read10(TCNT4, 25), 6);
+}
+
+/// Section 15.3.1 sets PLLTM up before the timer runs, and the datasheet
+/// does not say what changing the clock of a running timer does.
+#[test]
+fn changing_the_clock_of_a_running_timer_is_unmodelled() {
+    let mut bench = bench();
+    bench.start(1, 0);
+    let fault = Fault::Unmodelled {
+        what: "changing Timer/Counter4's clock while it counts (PLLFRQ PLLTM)",
+    };
+    assert_eq!(bench.select(pck(64, Time::ZERO), 10), Err(fault));
+    assert_eq!(bench.read10(TCNT4, 10), 10, "it counted on CK up to the change");
+}
+
+/// What the datasheet does not cover of PCK faults: a timer counting on a
+/// PLL that is disabled, or before it locks (section 15.3.1 polls PLOCK
+/// first), or on a PCK not faster than twice the system clock (section
+/// 15.2.4).
+#[test]
+fn counting_on_a_pck_the_datasheet_does_not_cover_is_undefined() {
+    let undefined = |what| Err(Fault::Undefined { what });
+    let running_on = |timer_clock| {
+        let mut bench = bench();
+        bench.select(timer_clock, 0).unwrap();
+        bench.start(1, 0);
+        bench
+    };
+    let disabled =
+        undefined("Timer/Counter4 counting on the PLL while it is disabled (PLLCSR PLLE)");
+    assert_eq!(running_on(TimerClock::Pll(None)).run_to(1), disabled);
+
+    let mut unlocked_bench = running_on(pck(64, Time::from_us(1)));
+    let unlocked = undefined("Timer/Counter4 counting on the PLL before it locks (PLLCSR PLOCK)");
+    assert_eq!(unlocked_bench.run_to(1), unlocked);
+    assert_eq!(unlocked_bench.run_to(16), Ok(()), "1 µs is cycle 16 at 16 MHz");
+
+    let slow =
+        undefined("Timer/Counter4 on a PCK not faster than twice the system clock (PLLFRQ PLLTM)");
+    assert_eq!(running_on(pck(32, Time::ZERO)).run_to(1), slow);
+    assert_eq!(running_on(pck(40, Time::ZERO)).run_to(1), Ok(()));
 }

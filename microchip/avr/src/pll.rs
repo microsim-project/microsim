@@ -4,8 +4,9 @@
 //! MHz.
 //!
 //! The [`System`](crate::system::System) model holds it, as its input is
-//! the clock switch's. Nothing runs on its output yet: USB is not
-//! modelled, and Timer/Counter4 runs on the system clock only.
+//! the clock switch's. Timer/Counter4 runs from its output, which the
+//! system model shares with the timer as a [`TimerClock`]. USB is not
+//! modelled.
 
 use super::Fault;
 use crate::clock_switch::ClockSwitch;
@@ -30,6 +31,7 @@ const PLLFRQ_PINMUX: u8 = 1 << 7;
 /// PLL Postcaler for High Speed Timer: Timer/Counter4's clock from the
 /// PLL, disconnected while 0.
 const PLLFRQ_PLLTM: u8 = 0b11 << 4;
+const PLLFRQ_PLLTM_SHIFT: u8 = 4;
 /// PLL Lock Frequency.
 const PLLFRQ_PDIV: u8 = 0b1111;
 /// PLLFRQ after a reset: PDIV 0100, 48 MHz.
@@ -48,6 +50,63 @@ const INPUT_HZ: u64 = 8_000_000;
 // TODO: measure on hardware.
 pub const LOCK_TIME: Time = Time::from_ms(1);
 
+/// The clock Timer/Counter4 counts on, which PLLTM selects (Atmel-7766J
+/// figure 15-2): CK, the system clock, or PCK, the PLL's output through its
+/// postscaler.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimerClock {
+    /// PLLTM is 0: the synchronous mode of section 15.2.4.
+    #[default]
+    System,
+    /// PLLTM is not 0: the asynchronous mode, on PCK. `None` while the PLL
+    /// is disabled, as PCK does not run then.
+    Pll(Option<Pck>),
+}
+
+/// The fast peripheral clock PCK, which runs from `from` at
+/// `numerator / denominator` Hz.
+///
+/// Its edges are evenly spaced at that frequency. Section 6.11.6: the
+/// division by 1.5 "will introduce some jitter in the clock, but keeping
+/// the error null since the average duty cycle is 50%". Figure 6-7 has it
+/// use both edges of the PLL's output, so that the jitter depends on that
+/// clock's duty cycle, which the datasheet does not give. The model leaves
+/// it out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pck {
+    pub numerator: u64,
+    pub denominator: u64,
+    /// When PCK starts: as the PLL locks, or PLLTM is written after.
+    pub from: Time,
+}
+
+/// Picoseconds in a second.
+const PS_PER_SECOND: u128 = 1_000_000_000_000;
+
+impl Pck {
+    /// The edges of PCK after `from` up to and including `time`.
+    pub fn edges_by(&self, time: Time) -> u64 {
+        let Some(elapsed) = time.as_ps().checked_sub(self.from.as_ps()) else { return 0 };
+        let edges = u128::from(elapsed) * u128::from(self.numerator)
+            / (u128::from(self.denominator) * PS_PER_SECOND);
+        edges as u64
+    }
+
+    /// The time of edge `edge`, the first after `from` being 1.
+    pub fn time_of(&self, edge: u64) -> Time {
+        let numerator = u128::from(self.numerator);
+        let ps =
+            (u128::from(edge) * u128::from(self.denominator) * PS_PER_SECOND).div_ceil(numerator);
+        self.from + Time::from_ps(ps as u64)
+    }
+
+    /// Whether the system clock at `hz` is "lower than half of the PCK
+    /// frequency", as section 15.2.4 asks.
+    pub fn outruns(&self, hz: u64) -> bool {
+        u128::from(hz) * 2 * u128::from(self.denominator) < u128::from(self.numerator)
+    }
+}
+
 /// The PLL's registers and whether it has locked.
 #[derive(Clone, Debug)]
 pub(crate) struct Pll {
@@ -56,6 +115,8 @@ pub(crate) struct Pll {
     pllfrq: u8,
     /// While PLLE is set: from when the PLL is locked.
     lock: Option<Time>,
+    /// When PLLTM was last changed, which starts the postscaler.
+    postscaled_from: Time,
 }
 
 impl Pll {
@@ -68,7 +129,7 @@ impl Pll {
 
     /// The PLL after a reset, disabled.
     pub fn new() -> Self {
-        Pll { pllcsr: 0, pllfrq: PLLFRQ_RESET, lock: None }
+        Pll { pllcsr: 0, pllfrq: PLLFRQ_RESET, lock: None, postscaled_from: Time::ZERO }
     }
 
     /// Whether PLLE is set.
@@ -114,14 +175,12 @@ impl Pll {
         match addr {
             // Bits 7 to 5, 3, 2 and 0 are read-only.
             PLLCSR => next.pllcsr = value & (PLLCSR_PINDIV | PLLCSR_PLLE),
-            // Section 15.3.1: PLLTM other than 0 runs Timer/Counter4 from
-            // the PLL, which the timer's model does not have.
-            PLLFRQ if value & PLLFRQ_PLLTM != 0 => {
-                return Err(Fault::Unmodelled {
-                    what: "Timer/Counter4's clock from the PLL (PLLFRQ PLLTM)",
-                });
+            PLLFRQ => {
+                next.pllfrq = value;
+                if (value ^ self.pllfrq) & PLLFRQ_PLLTM != 0 {
+                    next.postscaled_from = now;
+                }
             }
-            PLLFRQ => next.pllfrq = value,
             _ => unreachable!("not a PLL register: {addr:#x}"),
         }
         let setup =
@@ -153,6 +212,31 @@ impl Pll {
         switch.hold_rc(next.enabled() && next.pllfrq & PLLFRQ_PINMUX != 0, now);
         *self = next;
         Ok(())
+    }
+}
+
+impl Pll {
+    /// The clock Timer/Counter4 counts on, which PLLTM selects (section
+    /// 6.11.6): the PLL's output divided by 1, 1.5 or 2.
+    ///
+    /// PCK runs from when the PLL locks, or from the write to PLLTM after.
+    /// Section 15.3.1 has firmware poll PLOCK before writing PLLTM, so
+    /// the datasheet does not say what PCK does before the lock.
+    pub fn timer_clock(&self) -> TimerClock {
+        // Half-periods of the PLL's output per period of PCK.
+        let halves = match (self.pllfrq & PLLFRQ_PLLTM) >> PLLFRQ_PLLTM_SHIFT {
+            0 => return TimerClock::System,
+            1 => 2,
+            2 => 3,
+            _ => 4,
+        };
+        let Some(lock) = self.lock else { return TimerClock::Pll(None) };
+        let hz = output_hz(self.pllfrq & PLLFRQ_PDIV).expect("the PLL runs at an allowed PDIV");
+        TimerClock::Pll(Some(Pck {
+            numerator: 2 * hz,
+            denominator: halves,
+            from: lock.max(self.postscaled_from),
+        }))
     }
 }
 

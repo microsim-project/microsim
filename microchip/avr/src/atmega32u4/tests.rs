@@ -449,6 +449,57 @@ fn timer_counter4_overflows_every_ocr4c_plus_one_cycles() {
     assert!(periods.iter().all(|&period| period == 100), "{edges:?}");
 }
 
+/// Timer/Counter4 on the PLL set up as section 15.3.1 says, at the optimal
+/// 96 MHz divided by 1.5 of section 6.11.6: PCK at 64 MHz. With TOP at 255
+/// the overflow handler toggles PB0 every 256 counts of PCK, 64 cycles at
+/// 16 MHz.
+#[test]
+fn timer_counter4_counts_on_the_pll_at_64_mhz() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            jmp main
+            .org TIMER4_OVF_vect_num * 4, 0xff
+            jmp overflow
+            .org _VECTORS_SIZE, 0xff
+        overflow:
+            sbi PINB, 0
+            reti
+        main:
+            sbi DDRB, 0
+            ldi r16, (1 << PDIV3) | (1 << PDIV1)
+            out PLLFRQ, r16         ; 96 MHz
+            ldi r16, (1 << PINDIV) | (1 << PLLE)
+            out PLLCSR, r16         ; from the 16 MHz crystal
+        wait:
+            in r16, PLLCSR
+            sbrs r16, PLOCK
+            rjmp wait
+            ldi r16, (1 << PLLTM1) | (1 << PDIV3) | (1 << PDIV1)
+            out PLLFRQ, r16         ; PCK at 96 / 1.5 MHz
+            ldi r16, 1 << TOIE4
+            sts TIMSK4, r16
+            sei
+            ldi r16, 1 << CS40
+            sts TCCR4B, r16
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let lock = mcu.time_of_cycle(0) + crate::pll::LOCK_TIME;
+    assert_eq!(mcu.run_until(lock + Time::from_us(30)), Ok(Stop::Deadline));
+    let pb0 = mcu.pin("PB0").unwrap();
+    let history = mcu.nets().history(pb0);
+    let edges: Vec<u64> =
+        history.iter().map(|&(time, _)| mcu.chip.clock().edge_at_or_after(time)).collect();
+    // The first change is PB0 becoming an output, the second the first
+    // overflow's.
+    let periods: Vec<u64> = edges.windows(2).skip(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(periods.len() >= 5, "{edges:?}");
+    assert!(periods.iter().all(|&period| period == 64), "{edges:?}");
+}
+
 /// Puts 1 in r20 from the application at address 0, and 2 from the boot
 /// loader at the start of the boot section of 2048 words that BOOTSZ = 00
 /// selects (table 27-8), word 0x3800.
