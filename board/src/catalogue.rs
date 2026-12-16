@@ -10,14 +10,14 @@
 //! guess. [`Catalogue::alias`] says which part it is.
 //!
 //! Memories with contents are not in it, as their contents are the board's.
-//! [`at28c16()`] makes one to place.
+//! [`at27c1024()`], [`at28c16()`] and [`m27c322()`] make one to place.
 
 use microsim_parts::logic::{
     hc10, hc32, hc74, hc153, hc154, hc161, hc283, hc540, hct04, hct138, hct139, hct151, hct161,
     hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173,
     ls245, ls273, ls283, ls593,
 };
-use microsim_parts::memory::{at28c16, f189};
+use microsim_parts::memory::{at27c1024, at28c16, f189, m27c322};
 
 use crate::{Catalogue, Part};
 
@@ -72,9 +72,23 @@ pub fn standard() -> Catalogue {
     catalogue
 }
 
+/// An AT27C1024 of `timing`, holding `words`, to place on a board.
+pub fn at27c1024(timing: at27c1024::Timing, words: Vec<u16>) -> Part {
+    Part::new(at27c1024::PACKAGE, move |sim, pin| {
+        at27c1024::add(sim, at27c1024::pinout(pin), timing, words.clone());
+    })
+}
+
 /// An AT28C16 of `timing`, holding `contents`, to place on a board.
 pub fn at28c16(timing: at28c16::Timing, contents: Vec<u8>) -> Part {
     Part::new(at28c16::PACKAGE, move |sim, pin| {
         at28c16::add(sim, at28c16::pinout(pin), timing, contents.clone());
+    })
+}
+
+/// An M27C322 of `timing`, holding `words`, to place on a board.
+pub fn m27c322(timing: m27c322::Timing, words: Vec<u16>) -> Part {
+    Part::new(m27c322::PACKAGE, move |sim, pin| {
+        m27c322::add(sim, m27c322::pinout(pin), timing, words.clone());
     })
 }

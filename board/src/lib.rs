@@ -19,7 +19,7 @@
 //!   keeps.
 //! - A pin the netlist puts a placed component's pin on that its package
 //!   does not have.
-//! - A chip whose VCC or GND pin is not on the supply net of that name.
+//! - A chip whose VCC or GND pins are not on the supply nets of those names.
 //! - A name in the builder that the netlist does not have, such as a
 //!   component to leave out that is not on the board.
 //! - Two nets of one name, as the board finds nets by their names.
@@ -276,7 +276,10 @@ impl<'a> Builder<'a> {
             };
             nets.push(net);
         }
-        for (pin, supply) in [(package.vcc, &self.vcc), (package.gnd, &self.gnd)] {
+        let supplies = [(package.vcc, &self.vcc)]
+            .into_iter()
+            .chain(package.gnd_pins().map(|pin| (pin, &self.gnd)));
+        for (pin, supply) in supplies {
             let net = nets[usize::from(pin) - 1];
             if Some(&net) != board.nets.get(supply) {
                 let on =

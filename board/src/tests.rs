@@ -4,7 +4,7 @@
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_netlist::{Netlist, read_kicad};
-use microsim_parts::memory::at28c16;
+use microsim_parts::memory::{at27c1024, at28c16};
 
 use crate::catalogue::{self, standard};
 use crate::{Board, Builder, Error};
@@ -227,6 +227,29 @@ fn an_unconnected_supply_pin_is_an_error() {
     let error = build_error(&netlist);
     let expected =
         Error::Supply { reference: "U1".into(), pin: 7, supply: "GND".into(), net: None };
+    assert_eq!(error, expected);
+}
+
+#[test]
+fn a_second_gnd_pin_off_gnd_is_an_error() {
+    let netlist = netlist(
+        &[("U1", "27C1024")],
+        &[("VCC", &[("U1", 40)]), ("GND", &[("U1", 11)]), ("/X", &[("U1", 30)])],
+    );
+    let catalogue = standard();
+    let mut sim = Sim::new();
+    let eprom = catalogue::at27c1024(at27c1024::Timing::AT27C1024_45, vec![0; at27c1024::WORDS]);
+    let error = Builder::new(&netlist, &catalogue, "VCC", "GND")
+        .place("U1", eprom)
+        .build(&mut sim)
+        .map(|_| ())
+        .unwrap_err();
+    let expected = Error::Supply {
+        reference: "U1".into(),
+        pin: 30,
+        supply: "GND".into(),
+        net: Some("/X".into()),
+    };
     assert_eq!(error, expected);
 }
 

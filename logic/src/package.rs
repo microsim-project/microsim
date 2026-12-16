@@ -13,12 +13,19 @@ pub struct Package {
     pub vcc: u8,
     /// The pin that GND goes to.
     pub gnd: u8,
+    /// A second pin that GND goes to, for a package that has one.
+    pub second_gnd: Option<u8>,
 }
 
 impl Package {
     /// A dual in-line package of `pins` pins, with VCC on the last and GND
     /// on the last of the first row, as 74-series logic has it.
     pub const fn dip(pins: u8) -> Package {
-        Package { pins, vcc: pins, gnd: pins / 2 }
+        Package { pins, vcc: pins, gnd: pins / 2, second_gnd: None }
+    }
+
+    /// The pins that GND goes to.
+    pub fn gnd_pins(self) -> impl Iterator<Item = u8> {
+        [self.gnd].into_iter().chain(self.second_gnd)
     }
 }
