@@ -491,3 +491,108 @@ checked = true
 30 = "PD0"
 31 = "PD1"
 32 = "PD2"
+
+# DS5855 rev 16 table 11: the option bytes, each at its offset from 0x4800, with its
+# factory default. Each but OPT0 is followed by its complement.
+# OPT6 and OPT7 are reserved.
+[fuse.OPT0]
+at = 0
+shipped = 0x00
+fields = { ROP = "7:0" }
+checked = true
+
+[fuse.OPT1]
+at = 1
+shipped = 0x00
+fields = { UBC = "7:0" }
+checked = true
+
+[fuse.NOPT1]
+at = 2
+shipped = 0xFF
+fields = { NUBC = "7:0" }
+checked = true
+
+[fuse.OPT2]
+at = 3
+shipped = 0x00
+fields = { AFR7 = 7, AFR6 = 6, AFR5 = 5, AFR4 = 4, AFR3 = 3, AFR2 = 2, AFR1 = 1, AFR0 = 0 }
+checked = true
+
+[fuse.NOPT2]
+at = 4
+shipped = 0xFF
+fields = { NAFR7 = 7, NAFR6 = 6, NAFR5 = 5, NAFR4 = 4, NAFR3 = 3, NAFR2 = 2, NAFR1 = 1, NAFR0 = 0 }
+checked = true
+
+[fuse.OPT3]
+at = 5
+shipped = 0x00
+fields = { HSITRIM = 4, LSI_EN = 3, IWDG_HW = 2, WWDG_HW = 1, WWDG_HALT = 0 }
+checked = true
+
+[fuse.NOPT3]
+at = 6
+shipped = 0xFF
+fields = { NHSITRIM = 4, NLSI_EN = 3, NIWDG_HW = 2, NWWDG_HW = 1, NWWDG_HALT = 0 }
+checked = true
+
+[fuse.OPT4]
+at = 7
+shipped = 0x00
+fields = { EXTCLK = 3, CKAWUSEL = 2, PRSC = "1:0" }
+checked = true
+
+[fuse.NOPT4]
+at = 8
+shipped = 0xFF
+fields = { NEXTCLK = 3, NCKAWUSEL = 2, NPRSC = "1:0" }
+checked = true
+
+[fuse.OPT5]
+at = 9
+shipped = 0x00
+fields = { HSECNT = "7:0" }
+checked = true
+
+[fuse.NOPT5]
+at = 10
+shipped = 0xFF
+fields = { NHSECNT = "7:0" }
+checked = true
+
+[fuse.OPT6]
+at = 11
+shipped = 0x00
+fields = {}
+checked = true
+
+[fuse.NOPT6]
+at = 12
+shipped = 0xFF
+fields = {}
+checked = true
+
+[fuse.OPT7]
+at = 13
+shipped = 0x00
+fields = {}
+checked = true
+
+[fuse.NOPT7]
+at = 14
+shipped = 0xFF
+fields = {}
+checked = true
+
+[fuse.OPTBL]
+at = 0x7E
+shipped = 0x00
+fields = { BL = "7:0" }
+checked = true
+
+[fuse.NOPTBL]
+at = 0x7F
+shipped = 0xFF
+fields = { NBL = "7:0" }
+checked = true

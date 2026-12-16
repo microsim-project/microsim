@@ -3,16 +3,18 @@
 //!
 //! # Memories
 //!
-//! RAM, flash and the data EEPROM are memories the core reaches at once.
-//! SRAM holds no known value at power-on, so a read of a byte of RAM that
-//! nothing has written is a finding, and so is a fetch of one a fault.
-//! Erased flash and EEPROM read as 0x00, as erasing writes 0x00, RM0016 rev
-//! 14, sections 4.6.2 and 4.6.4. A firmware image goes into flash and the
-//! EEPROM, as a programmer puts it. The core's writes to either go to the
-//! FLASH peripheral, which programs them (see [`crate::flash`]). A read of
-//! a memory that cannot be read while the FLASH programs faults, and so
-//! does loading a block other than from RAM. So does any access to a memory
-//! whose contents are not modelled, such as the option bytes.
+//! RAM, flash, the data EEPROM and the option bytes are memories the core
+//! reaches at once. SRAM holds no known value at power-on, so a read of a
+//! byte of RAM that nothing has written is a finding, and so is a fetch of
+//! one a fault. Erased flash and EEPROM read as 0x00, as erasing writes
+//! 0x00, RM0016 rev 14, sections 4.6.2 and 4.6.4. The option bytes are as
+//! the chip is shipped, and an access to a reserved byte among them faults.
+//! A firmware image goes into flash, the EEPROM and the option bytes, as a
+//! programmer puts it. The core's writes to them go to the FLASH
+//! peripheral, which programs them (see [`crate::flash`]). A read of a
+//! memory that cannot be read while the FLASH programs faults, and so does
+//! loading a block other than from RAM. So does any access to a memory
+//! whose contents are not modelled, such as the unique ID.
 //!
 //! # Peripherals
 //!
@@ -161,7 +163,7 @@ struct Region {
     start: u32,
     bytes: Vec<u8>,
     /// Which bytes hold a known value: for RAM, those written since
-    /// power-on.
+    /// power-on, and among the option bytes, those that are not reserved.
     written: Vec<bool>,
 }
 
@@ -172,16 +174,25 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// The memories of `device`: RAM that nothing has written, and flash
-    /// and EEPROM erased.
+    /// The memories of `device`: RAM that nothing has written, flash and
+    /// EEPROM erased, and the option bytes as shipped.
     fn new(device: &Description) -> Memory {
         let regions = device.memories.iter().map(|memory| Region {
             kind: memory.kind,
             start: memory.start,
             bytes: vec![0; memory.size as usize],
-            written: vec![memory.kind != MemoryKind::Ram; memory.size as usize],
+            written: vec![
+                matches!(memory.kind, MemoryKind::Flash | MemoryKind::Eeprom);
+                memory.size as usize
+            ],
         });
-        Memory { regions: regions.collect() }
+        let mut memory = Memory { regions: regions.collect() };
+        for option in &device.options {
+            let (region, offset) = memory.find_mut(option.addr).expect("an option byte is memory");
+            region.bytes[offset] = option.shipped;
+            region.written[offset] = true;
+        }
+        memory
     }
 
     /// The memory that has `addr`, and the offset in it.
@@ -200,19 +211,21 @@ impl Memory {
         })
     }
 
-    /// Read RAM, flash or EEPROM without side effects, for tests and
-    /// debuggers. `None` where there is none.
+    /// Read RAM, flash, EEPROM or an option byte without side effects, for
+    /// tests and debuggers. `None` where there is none.
     pub fn peek(&self, addr: u32) -> Option<u8> {
         match self.find(addr)? {
             (Region { kind: MemoryKind::Unmodelled(_), .. }, _) => None,
+            (region, offset) if reserved(region, offset) => None,
             (region, offset) => Some(region.bytes[offset]),
         }
     }
 
-    /// Whether `addr` is in flash or the data EEPROM.
+    /// Whether `addr` is in flash, the data EEPROM or an option byte.
     fn programmable(&self, addr: u32) -> bool {
-        self.find(addr).is_some_and(|(region, _)| {
-            matches!(region.kind, MemoryKind::Flash | MemoryKind::Eeprom)
+        self.find(addr).is_some_and(|(region, offset)| {
+            matches!(region.kind, MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option)
+                && !reserved(region, offset)
         })
     }
 
@@ -221,24 +234,34 @@ impl Memory {
         self.find(addr).is_some_and(|(region, _)| region.kind == MemoryKind::Ram)
     }
 
-    /// The addresses of `size` from `addr`, if all of them are RAM, flash
-    /// or EEPROM.
+    /// The addresses of `size` from `addr`, if all of them are RAM, flash,
+    /// EEPROM or option bytes.
     fn span(&self, addr: u32, size: Size) -> Option<std::ops::Range<u32>> {
         let span = addr..addr.checked_add(size.bytes())?;
         span.clone().all(|addr| self.peek(addr).is_some()).then_some(span)
     }
 }
 
+/// Whether the byte at `offset` in `region` is a reserved option byte.
+fn reserved(region: &Region, offset: usize) -> bool {
+    region.kind == MemoryKind::Option && !region.written[offset]
+}
+
+/// What an access to a reserved option byte faults with.
+const RESERVED: Fault = Fault::Unmodelled { what: "an access to a reserved option byte" };
+
 impl CoreMemory for Memory {
-    /// Put the segments into flash or the EEPROM. A segment that falls on
-    /// anything else, or on both, does not fit.
+    /// Put the segments into flash, the EEPROM or the option bytes. A
+    /// segment that falls on anything else, on a reserved option byte, or
+    /// on more than one memory, does not fit.
     fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
         for segment in segments {
             let out = LoadError::OutOfRange { addr: segment.addr, len: segment.data.len() };
             let Some((region, offset)) = self.find_mut(segment.addr) else { return Err(out) };
             let span = offset..offset + segment.data.len();
-            if !matches!(region.kind, MemoryKind::Flash | MemoryKind::Eeprom)
+            if !matches!(region.kind, MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option)
                 || span.end > region.bytes.len()
+                || span.clone().any(|offset| reserved(region, offset))
             {
                 return Err(out);
             }
@@ -254,7 +277,8 @@ impl CoreMemory for Memory {
         Some(span.fold(0, |value, addr| value << 8 | u32::from(self.peek(addr).unwrap())))
     }
 
-    /// The FLASH reads flash and the data EEPROM, which it programs.
+    /// The FLASH reads flash, the data EEPROM and the option bytes, which
+    /// it programs.
     fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, Fault>> {
         let value = self.debug_read(addr, size)?;
         Some(match self.programmable(addr) {
@@ -263,7 +287,8 @@ impl CoreMemory for Memory {
         })
     }
 
-    /// The FLASH writes flash and the data EEPROM, as it programs them.
+    /// The FLASH writes flash, the data EEPROM and the option bytes, as it
+    /// programs them.
     fn master_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
         self.span(addr, size)?;
         if !self.programmable(addr) {
@@ -272,7 +297,8 @@ impl CoreMemory for Memory {
         self.debug_write(addr, size, value)
     }
 
-    /// A debugger writes flash and EEPROM too, as a programmer does.
+    /// A debugger writes flash, EEPROM and the option bytes too, as a
+    /// programmer does.
     fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
         let span = self.span(addr, size)?;
         let last = span.end - 1;
@@ -286,8 +312,8 @@ impl CoreMemory for Memory {
 }
 
 /// The core's bus on the chip: memory answers at once, and the rest is
-/// left to the chip. A write to flash or the data EEPROM is the FLASH's to
-/// program.
+/// left to the chip. A write to flash, the data EEPROM or an option byte is
+/// the FLASH's to program.
 struct ChipBus<'a> {
     mem: &'a mut Memory,
     /// What the FLASH keeps the core from.
@@ -301,14 +327,16 @@ impl ChipBus<'_> {
     /// rev 14 section 4.6.1 lets the core read the program memory while it
     /// programs the data EEPROM with read-while-write, and "Data memory
     /// cannot be read while writing to the program memory". It says nothing
-    /// of reading the data EEPROM while it is programmed.
+    /// of reading the data EEPROM while it is programmed, nor the option
+    /// bytes, which are in its array (section 4.4.1).
     fn unreadable(&self, region: &Region) -> Option<Fault> {
         match region.kind {
             MemoryKind::Flash if self.busy.program => Some(Fault::Unmodelled {
                 what: "a read of the program memory while it cannot be read for programming",
             }),
-            MemoryKind::Eeprom if self.busy.data => Some(Fault::Unmodelled {
-                what: "a read of the data EEPROM while a memory is being programmed",
+            MemoryKind::Eeprom | MemoryKind::Option if self.busy.data => Some(Fault::Unmodelled {
+                what: "a read of the data EEPROM or the option bytes while a memory is being \
+                       programmed",
             }),
             _ => None,
         }
@@ -321,6 +349,7 @@ impl Bus for ChipBus<'_> {
             Some((Region { kind: MemoryKind::Unmodelled(what), .. }, _)) => {
                 Err(Fault::Unmodelled { what })
             }
+            Some((region, offset)) if reserved(region, offset) => Err(RESERVED),
             Some((region, offset)) if !region.written[offset] => Err(Fault::Undefined {
                 what: "an instruction fetched from RAM nothing has written",
             }),
@@ -339,6 +368,7 @@ impl Bus for ChipBus<'_> {
             Some((Region { kind: MemoryKind::Unmodelled(what), .. }, _)) => {
                 Err(Fault::Unmodelled { what })
             }
+            Some((region, offset)) if reserved(region, offset) => Err(RESERVED),
             Some((region, offset)) if !region.written[offset] => Ok(Answer::Io),
             Some((region, offset)) => match self.unreadable(region) {
                 Some(fault) => Err(fault),
@@ -350,6 +380,9 @@ impl Bus for ChipBus<'_> {
 
     fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, Fault> {
         let Some((region, offset)) = self.mem.find_mut(addr) else { return Ok(Answer::Io) };
+        if reserved(region, offset) {
+            return Err(RESERVED);
+        }
         match region.kind {
             MemoryKind::Ram => {
                 region.bytes[offset] = value;
@@ -359,13 +392,15 @@ impl Bus for ChipBus<'_> {
             // RM0016 rev 14 section 4.6.4: "Block program operations to the
             // main program memory have to be executed totally from RAM", and
             // "the data loading phase" of the data EEPROM's.
-            MemoryKind::Flash | MemoryKind::Eeprom if self.busy.loading && !self.from_ram => {
+            MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option
+                if self.busy.loading && !self.from_ram =>
+            {
                 Err(Fault::Undefined {
                     what: "loading a block of the flash or data EEPROM other than from RAM, \
                            which RM0016 rev 14 section 4.6.4 forbids",
                 })
             }
-            MemoryKind::Flash | MemoryKind::Eeprom => Ok(Answer::Io),
+            MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option => Ok(Answer::Io),
             MemoryKind::Unmodelled(what) => Err(Fault::Unmodelled { what }),
         }
     }
@@ -664,16 +699,22 @@ impl Core for Processor {
                         let memory = device.memory(kind)?;
                         Some(memory.start..memory.start + memory.size)
                     };
-                    let (Some(program), Some(data)) =
-                        (range(MemoryKind::Flash), range(MemoryKind::Eeprom))
-                    else {
-                        return Err(refuse(format!("{name} needs flash and a data EEPROM")));
+                    let (Some(program), Some(data), Some(option)) = (
+                        range(MemoryKind::Flash),
+                        range(MemoryKind::Eeprom),
+                        range(MemoryKind::Option),
+                    ) else {
+                        return Err(refuse(format!(
+                            "{name} needs flash, a data EEPROM and option bytes"
+                        )));
                     };
-                    let memories = [program.clone(), data.clone()];
-                    let id = peripherals
-                        .push(name, flash::new(peripheral.base, density, irq, program, data));
+                    let ranges = [program.clone(), data.clone(), option.clone()];
+                    let options = device.options.clone();
+                    let memories = flash::Memories { program, data, option, options };
+                    let id =
+                        peripherals.push(name, flash::new(peripheral.base, density, irq, memories));
                     // The core's writes to the memories go to the FLASH.
-                    for memory in memories {
+                    for memory in ranges {
                         map.claim(memory.start, memory.end - 1, id);
                     }
                     *flash_id.insert(id)

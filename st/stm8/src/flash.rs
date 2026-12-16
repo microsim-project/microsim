@@ -61,8 +61,36 @@
 // after reset, as RM0016 rev 14 section 4.8.8 says, or 0, as the datasheets'
 // register maps say.
 //!
-//! The option bytes are as shipped: no user boot code area, so FLASH_FPR
-//! reads 0x00 and FLASH_NFPR 0xFF (section 4.8.4).
+//! # Option bytes
+//!
+//! At reset the FLASH loads the option bytes (section 4.4.6). UBC, OPT1,
+//! gives the user boot code area, and goes to FLASH_FPR, and NUBC, NOPT1,
+//! to FLASH_NFPR (sections 4.8.4 and 4.8.5). The area is the first UBC
+//! pages of the program memory on a low density chip, from 0x80 the 128 of
+//! 8 Kbytes, and the first UBC + 2 on the others, two for 0x01 (figures 9
+//! to 11, and table 11 or 12 of the datasheets). A page is a block of 64
+//! bytes on a low density chip and four of 128 on the others (section
+//! 4.4.1). It "is always write protected": a write to it sets WR_PG_DIS
+//! like one to a locked memory (section 4.4.3). OPT0, ROP, protects the
+//! memories from SWIM alone, and the program runs as it would without it
+//! (section 4.5.1).
+//!
+//! With OPT set in FLASH_CR2 and NOPT clear in FLASH_NCR2, and the data
+//! EEPROM unlocked with DUL, the core writes an option byte as it writes a
+//! byte of the data EEPROM (sections 4.5.3 and 4.6.5). It takes effect at
+//! the next reset.
+// TODO: measure on hardware whether an option byte takes tprog, as the model
+// has it, or half that where its word is erased, as a byte of the data
+// EEPROM does, and whether FLASH_FPR holds all of UBC, as the model has it,
+// or its six low bits, WPB[5:0] of section 4.8.4.
+//!
+//! Not modelled, and a fault, at reset: UBC and NUBC not complementary,
+//! which section 8.3.6 says causes an EMC reset; a value of UBC that the
+//! datasheet reserves; and any other option byte, or its complement, other
+//! than as shipped. Not modelled, and a fault, from the program: writing an
+//! option byte without OPT, other than a byte at a time, or ROP, which the
+//! datasheets leave to SWIM; and writing the flash or the data EEPROM with
+//! OPT set.
 //!
 //! Not modelled, and a fault: programming with FLASH_CR2 and FLASH_NCR2 not
 //! complementary, or with more than one of their modes, a word or a block
@@ -79,7 +107,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::{Time, first};
 
-use crate::description::ModelledRegister;
+use crate::description::{ModelledRegister, OptionByte};
 
 const CR1: u32 = 0x00;
 const CR2: u32 = 0x01;
@@ -175,6 +203,43 @@ impl Density {
             Density::Medium | Density::High => 128,
         }
     }
+
+    /// The bytes of a page, which the user boot code area is counted in.
+    /// Section 4.4.1.
+    fn page(self) -> u32 {
+        match self {
+            Density::Low => 64,
+            Density::Medium | Density::High => 4 * 128,
+        }
+    }
+
+    /// The pages of the user boot code area that `ubc` gives, unless the
+    /// datasheet reserves it. RM0016 rev 14 figures 9 to 11, DS6120 rev 15
+    /// and DS5855 rev 16 table 12, and DS7147 rev 10 and DS5839 rev 13
+    /// table 13.
+    fn ubc_pages(self, ubc: u8) -> Option<u32> {
+        let ubc = u32::from(ubc);
+        match self {
+            // "Other values: Pages 0 to 127 defined as UBC".
+            Density::Low => Some(ubc.min(128)),
+            Density::Medium if ubc > 0x3E => None,
+            Density::High if ubc == 0xFF => None,
+            // "0x01: Pages 0 to 1 defined as UBC".
+            Density::Medium | Density::High if ubc == 1 => Some(2),
+            Density::Medium | Density::High if ubc == 0 => Some(0),
+            Density::Medium | Density::High => Some(ubc + 2),
+        }
+    }
+}
+
+/// The memories the FLASH programs, and the option bytes it loads at reset.
+#[derive(Clone, Debug)]
+pub struct Memories {
+    pub program: Range<u32>,
+    pub data: Range<u32>,
+    /// The memory the option bytes are in.
+    pub option: Range<u32>,
+    pub options: Vec<OptionByte>,
 }
 
 /// The memories the FLASH programs.
@@ -182,6 +247,7 @@ impl Density {
 pub enum Area {
     Program,
     Data,
+    Option,
 }
 
 /// Where a MASS key register is in its sequence.
@@ -256,8 +322,12 @@ pub struct Regs {
     base: u32,
     irq: u32,
     density: Density,
-    program: Range<u32>,
-    data: Range<u32>,
+    memories: Memories,
+    /// The user boot code area, which the option bytes give.
+    boot: Range<u32>,
+    /// FLASH_FPR and FLASH_NFPR, from the option bytes.
+    fpr: u8,
+    nfpr: u8,
     cr1: u8,
     cr2: u8,
     ncr2: u8,
@@ -280,14 +350,17 @@ pub struct Regs {
 pub type Flash = Async<Regs>;
 
 /// The FLASH at `base` of a chip of `density`, requesting IRQ `irq`, which
-/// programs the program memory at `program` and the data EEPROM at `data`.
-pub fn new(base: u32, density: Density, irq: u32, program: Range<u32>, data: Range<u32>) -> Flash {
+/// programs `memories`.
+pub fn new(base: u32, density: Density, irq: u32, memories: Memories) -> Flash {
+    let start = memories.program.start;
     let regs = Regs {
         base,
         irq,
         density,
-        program,
-        data,
+        memories,
+        boot: start..start,
+        fpr: 0x00,
+        nfpr: 0xFF,
         cr1: 0,
         cr2: 0,
         ncr2: 0xFF,
@@ -303,9 +376,14 @@ pub fn new(base: u32, density: Density, irq: u32, program: Range<u32>, data: Ran
     Async::new(regs, behaviour)
 }
 
-/// Program each write: time it, wait for the time, write the memory, and
-/// answer the access that waits for the end.
+/// Load the option bytes, and then program each write: time it, wait for
+/// the time, write the memory, and answer the access that waits for the
+/// end.
 async fn behaviour(cx: Cx<Regs>) {
+    if let Err(fault) = load(&cx).await {
+        cx.fault(fault);
+        return;
+    }
     loop {
         let Some(operation) = cx.regs(|regs| regs.operation.take()) else {
             cx.written().await;
@@ -318,7 +396,13 @@ async fn behaviour(cx: Cx<Regs>) {
             // erased before the program operation." Section 4.8.1, FIX:
             // "Standard programming time of (1/2 tprog) if the memory is
             // already erased and tprog otherwise."
-            Kind::Byte if !operation.fix && erased(&cx, addr & !3..(addr & !3) + 4).await => FAST,
+            Kind::Byte
+                if !operation.fix
+                    && !cx.regs(|regs| regs.memories.option.contains(&addr))
+                    && erased(&cx, addr & !3..(addr & !3) + 4).await =>
+            {
+                FAST
+            }
             Kind::Byte | Kind::Word | Kind::Block => TPROG,
             Kind::FastBlock => {
                 let block = addr..addr + operation.bytes.len() as u32;
@@ -353,6 +437,40 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
+/// Load the option bytes, as the chip does at reset.
+async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
+    let options = cx.regs(|regs| regs.memories.options.clone());
+    let (mut ubc, mut nubc) = (0x00, 0xFF);
+    for option in options {
+        let value = cx.bus_read(option.addr, Size::Byte).await;
+        let value = value.expect("the FLASH reads the option bytes") as u8;
+        match &option.name[..] {
+            "OPT0" => {}
+            "OPT1" => ubc = value,
+            "NOPT1" => nubc = value,
+            name if value != option.shipped => return Err(unshipped(name)),
+            _ => {}
+        }
+    }
+    cx.regs(|regs| regs.load(ubc, nubc))
+}
+
+/// What an option byte called `name`, or its complement, other than as
+/// shipped faults with.
+fn unshipped(name: &str) -> Fault {
+    let what = match name.strip_prefix('N').unwrap_or(name) {
+        "OPT2" => "alternate function remapping with OPT2",
+        "OPT3" => "OPT3 or NOPT3 other than as shipped",
+        "OPT4" => "OPT4 or NOPT4 other than as shipped",
+        "OPT5" => "OPT5 or NOPT5 other than as shipped",
+        "OPT6" => "OPT6 or NOPT6 other than as shipped",
+        "OPT7" => "OPT7 or NOPT7 other than as shipped",
+        "OPTBL" => "the bootloader, which OPTBL and NOPTBL other than as shipped can enable",
+        _ => "an option byte other than as shipped",
+    };
+    Fault::Unmodelled { what }
+}
+
 /// Whether the bytes at `addrs` are all erased, 0x00.
 async fn erased(cx: &Cx<Regs>, addrs: Range<u32>) -> bool {
     let mut erased = true;
@@ -370,6 +488,25 @@ impl Regs {
         let Some((area, kind)) = self.busy else { return Busy { loading, ..Busy::default() } };
         let program = area == Area::Program || !self.density.read_while_write();
         Busy { program, data: true, interrupts: kind.block(), loading }
+    }
+
+    /// Take UBC and NUBC, the option bytes of the user boot code area.
+    fn load(&mut self, ubc: u8, nubc: u8) -> Result<(), Fault> {
+        if ubc != !nubc {
+            return Err(Fault::Unmodelled {
+                what: "UBC and NUBC not complementary, which RM0016 rev 14 section 8.3.6 says \
+                       causes an EMC reset",
+            });
+        }
+        let Some(pages) = self.density.ubc_pages(ubc) else {
+            return Err(Fault::Undefined { what: "a value of UBC that the datasheet reserves" });
+        };
+        let program = &self.memories.program;
+        let end = program.start + (pages * self.density.page()).min(program.len() as u32);
+        self.boot = program.start..end;
+        self.fpr = ubc;
+        self.nfpr = nubc;
+        Ok(())
     }
 
     /// The end of programming at `cx.cycle`: EOP is set, and so are WPRG
@@ -393,9 +530,11 @@ impl Regs {
 
     /// The memory that has `addr`, if one does.
     fn area(&self, addr: u32) -> Option<Area> {
+        let memories = &self.memories;
         match addr {
-            _ if self.program.contains(&addr) => Some(Area::Program),
-            _ if self.data.contains(&addr) => Some(Area::Data),
+            _ if memories.program.contains(&addr) => Some(Area::Program),
+            _ if memories.data.contains(&addr) => Some(Area::Data),
+            _ if memories.option.contains(&addr) => Some(Area::Option),
             _ => None,
         }
     }
@@ -415,15 +554,40 @@ impl Regs {
         unlocked
     }
 
-    /// Whether FLASH_CR2 and FLASH_NCR2 select the same mode, and which.
+    /// Whether FLASH_CR2 and FLASH_NCR2 select the same mode, and which,
+    /// with OPT.
     fn mode(&self) -> Result<u8, Fault> {
-        let mode = self.cr2 & MODES;
-        if mode != !self.ncr2 & MODES {
+        let mode = self.cr2 & (OPT | MODES);
+        if mode != !self.ncr2 & (OPT | MODES) {
             return Err(Fault::Unmodelled {
                 what: "programming with FLASH_CR2 and FLASH_NCR2 not complementary",
             });
         }
         Ok(mode)
+    }
+
+    /// Whether a write of `area` at `addr` with `mode` is one the model
+    /// has. Sections 4.4.6 and 4.6.5.
+    fn check_option(&self, area: Area, addr: u32, mode: u8) -> Result<(), Fault> {
+        let what = match (area, mode & OPT != 0) {
+            (Area::Option, false) => "a write to the option bytes without OPT in FLASH_CR2",
+            (Area::Option, true) if mode != OPT => {
+                "programming the option bytes other than a byte at a time"
+            }
+            (Area::Option, true) if self.is_rop(addr) => {
+                "a write to ROP by the program, which the datasheets leave to SWIM"
+            }
+            (Area::Program | Area::Data, true) => {
+                "a write to the flash or the data EEPROM with OPT in FLASH_CR2"
+            }
+            _ => return Ok(()),
+        };
+        Err(Fault::Unmodelled { what })
+    }
+
+    /// Whether `addr` is OPT0, ROP.
+    fn is_rop(&self, addr: u32) -> bool {
+        self.memories.options.iter().any(|option| option.name == "OPT0" && option.addr == addr)
     }
 
     /// A write of `value` to `addr` in `area`, the memory: program it.
@@ -440,7 +604,8 @@ impl Regs {
             });
         }
         let mode = self.mode()?;
-        let (kind, size) = match mode {
+        self.check_option(area, addr, mode)?;
+        let (kind, size) = match mode & MODES {
             0 => (Kind::Byte, 1),
             WPRG => (Kind::Word, 4),
             ERASE => (Kind::Erase, 4),
@@ -452,11 +617,13 @@ impl Regs {
                 });
             }
         };
+        // Table 6, note 5: "The option bytes are write protected (locked)
+        // until the correct MASS key is written in the FLASH_DUKR".
         let unlocked = match area {
             Area::Program => PUL,
-            Area::Data => DUL,
+            Area::Data | Area::Option => DUL,
         };
-        if self.iapsr & unlocked == 0 {
+        if self.iapsr & unlocked == 0 || self.boot.contains(&addr) {
             // Section 4.6.2: "WR_PG_DIS is set when the software has tried
             // to write to a protected page. In this case, the write
             // procedure is not performed."
@@ -558,8 +725,8 @@ impl Regs {
             CR1 => self.cr1,
             CR2 => self.cr2,
             NCR2 => self.ncr2,
-            FPR => 0x00,
-            NFPR => 0xFF,
+            FPR => self.fpr,
+            NFPR => self.nfpr,
             IAPSR => {
                 let hvoff = if self.busy.is_none() { HVOFF } else { 0 };
                 let value = self.iapsr | hvoff;

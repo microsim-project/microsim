@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use microsim_chipdesc::{Chip, Core, Interrupt, Register};
+use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Register};
 
 use crate::gate::Gate;
 use crate::{cfg, clk, exti, flash, gpio, i2c, itc, iwdg, rst, spi, tim2, tim4, uart, wwdg};
@@ -27,6 +27,20 @@ pub struct Description {
     /// The pad that carries NRST, such as `"NRST"`, if the package bonds
     /// it to a pin.
     pub nrst: Option<String>,
+    /// The option bytes, in the memory `option`. Its other bytes are
+    /// reserved.
+    pub options: Vec<OptionByte>,
+}
+
+/// An option byte: a setting the chip loads at reset, which a programmer
+/// or the program writes. RM0016 rev 14 section 4.4.6.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptionByte {
+    /// Such as `"OPT1"`, or `"NOPT1"` for its complement.
+    pub name: String,
+    pub addr: u32,
+    /// Its value as the chip is shipped.
+    pub shipped: u8,
 }
 
 /// A pad of a port that the part's package bonds to a pin.
@@ -65,8 +79,10 @@ pub enum MemoryKind {
     Flash,
     /// `eeprom`, the data EEPROM.
     Eeprom,
-    /// A memory whose contents are not modelled, such as `option`, the
-    /// option bytes: touching it faults with this.
+    /// `option`, the option bytes.
+    Option,
+    /// A memory whose contents are not modelled, such as `uid`, the
+    /// unique ID: touching it faults with this.
     Unmodelled(&'static str),
 }
 
@@ -77,7 +93,7 @@ impl MemoryKind {
             "ram" => MemoryKind::Ram,
             "flash" => MemoryKind::Flash,
             "eeprom" => MemoryKind::Eeprom,
-            "option" => MemoryKind::Unmodelled("access to the option bytes"),
+            "option" => MemoryKind::Option,
             "uid" => MemoryKind::Unmodelled("access to the unique ID"),
             "boot" => MemoryKind::Unmodelled("access to the boot ROM"),
             _ => return None,
@@ -255,6 +271,7 @@ impl Description {
             peripherals.push(description);
         }
         let (pads, nrst) = pads(chip, &part.package)?;
+        let options = options(&chip.fuses_of(part), &memories)?;
         let description = Description {
             name: part.name.clone(),
             sp_reset: core.sp_reset,
@@ -262,6 +279,7 @@ impl Description {
             peripherals,
             pads,
             nrst,
+            options,
         };
         description.check_overlaps()?;
         Ok(description)
@@ -300,6 +318,27 @@ impl Description {
         }
         Ok(())
     }
+}
+
+/// The option bytes that `fuses` describe, each in the memory `option` at
+/// its offset. Each has to be checked, as the FLASH loads them.
+fn options(fuses: &[Fuse], memories: &[MemoryDescription]) -> Result<Vec<OptionByte>, Error> {
+    let memory = memories.iter().find(|memory| memory.kind == MemoryKind::Option);
+    let mut options = Vec::new();
+    for fuse in fuses {
+        let name = &fuse.name;
+        if !fuse.checked {
+            return error(format!("option byte {name} is not checked"));
+        }
+        let Some(memory) = memory.filter(|memory| fuse.address < memory.size) else {
+            return error(format!("option byte {name} is not in the memory option"));
+        };
+        let (8, Ok(shipped)) = (fuse.size, u8::try_from(fuse.shipped)) else {
+            return error(format!("option byte {name} is not a byte"));
+        };
+        options.push(OptionByte { name: name.clone(), addr: memory.start + fuse.address, shipped });
+    }
+    Ok(options)
 }
 
 /// Check that `description` gives each of a model's `registers` at the same

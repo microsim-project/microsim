@@ -846,3 +846,66 @@ fn the_stm8s207s_pads_with_an_external_interrupt_are_those_table_2_counts() {
         assert_eq!(pins, count, "{package}");
     }
 }
+
+/// The option bytes of `chip`: each one's name, offset from 0x4800 and
+/// factory default.
+fn option_bytes(chip: &Chip) -> Vec<(&str, u32, u32)> {
+    let mut options: Vec<_> =
+        chip.fuses.iter().map(|fuse| (fuse.name.as_str(), fuse.address, fuse.shipped)).collect();
+    options.sort_by_key(|&(_, address, _)| address);
+    options
+}
+
+/// The option bytes of OPT0 to NOPT5, which every STM8S has.
+const OPT0_TO_NOPT5: [(&str, u32, u32); 11] = [
+    ("OPT0", 0, 0x00),
+    ("OPT1", 1, 0x00),
+    ("NOPT1", 2, 0xFF),
+    ("OPT2", 3, 0x00),
+    ("NOPT2", 4, 0xFF),
+    ("OPT3", 5, 0x00),
+    ("NOPT3", 6, 0xFF),
+    ("OPT4", 7, 0x00),
+    ("NOPT4", 8, 0xFF),
+    ("OPT5", 9, 0x00),
+    ("NOPT5", 10, 0xFF),
+];
+
+// DS6120 rev 15 table 11 and DS7147 rev 10 table 12: the option bytes from
+// 0x4800 to 0x480A, OPT0 to NOPT5, with their factory defaults. DS5855 rev 16
+// table 11 and DS5839 rev 13 table 12 add OPT6 and OPT7 with their
+// complements, and OPTBL and NOPTBL at 0x487E and 0x487F.
+#[test]
+fn the_option_bytes_are_where_the_datasheets_put_them() {
+    for chip in [stm8s103().unwrap(), stm8s003().unwrap()] {
+        assert_eq!(option_bytes(&chip), OPT0_TO_NOPT5, "{}", chip.name);
+    }
+    let more = [
+        ("OPT6", 11, 0x00),
+        ("NOPT6", 12, 0xFF),
+        ("OPT7", 13, 0x00),
+        ("NOPT7", 14, 0xFF),
+        ("OPTBL", 0x7E, 0x00),
+        ("NOPTBL", 0x7F, 0xFF),
+    ];
+    let expected: Vec<_> = OPT0_TO_NOPT5.iter().chain(&more).copied().collect();
+    for chip in [stm8s105().unwrap(), stm8s207().unwrap()] {
+        assert_eq!(option_bytes(&chip), expected, "{}", chip.name);
+    }
+}
+
+// DS5839 rev 13 table 12: the STM8S207's OPT3 has no HSITRIM, which the
+// others' have at bit 4 (DS6120 rev 15 table 11), and its OPT7 has the flash
+// wait state at bit 0.
+#[test]
+fn the_stm8s207s_option_bytes_have_its_own_fields() {
+    let fields = |chip: &Chip, name: &str| -> Vec<(String, u32)> {
+        let fuse = chip.fuse(name).unwrap();
+        fuse.fields.iter().map(|field| (field.name.clone(), field.bit)).collect()
+    };
+    let s207 = stm8s207().unwrap();
+    assert!(!fields(&s207, "OPT3").iter().any(|(name, _)| name == "HSITRIM"));
+    assert_eq!(fields(&s207, "OPT7"), [("WAITSTATE".to_owned(), 0)]);
+    let s103 = stm8s103().unwrap();
+    assert!(fields(&s103, "OPT3").contains(&("HSITRIM".to_owned(), 4)));
+}

@@ -15,6 +15,8 @@ use crate::Description;
 use crate::chip::{Config, Standalone};
 use crate::{stm8s103, stm8s105};
 
+mod options;
+
 /// The FLASH's registers. DS6120 rev 15 table 8.
 const CR1: u32 = 0x505A;
 const CR2: u32 = 0x505B;
@@ -378,7 +380,8 @@ fn reading_the_eeprom_while_it_is_programmed_faults() {
     assert_eq!(
         mcu.run_to(Time::from_ms(1)),
         Err(Fault::Unmodelled {
-            what: "a read of the data EEPROM while a memory is being programmed"
+            what: "a read of the data EEPROM or the option bytes while a memory is being \
+                   programmed"
         })
     );
 }

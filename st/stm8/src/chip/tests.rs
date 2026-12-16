@@ -103,14 +103,10 @@ fn erased_flash_reads_as_0x00() {
     assert_eq!(mcu.mem.peek(0x0000), Some(0x00));
 }
 
-/// DS6120 rev 15 section 6.1: the option bytes at 0x4800 and the unique ID
-/// at 0x4865. DS7147 rev 10 figure 6 gives the STM8S003 no unique ID.
+/// DS6120 rev 15 section 6.1: the unique ID at 0x4865. DS7147 rev 10 figure
+/// 6 gives the STM8S003 none.
 #[test]
-fn the_option_bytes_and_the_unique_id_fault_when_touched() {
-    assert_eq!(
-        fault(stm8_asm!("ld a, 0x4800\n jra .")),
-        Fault::Unmodelled { what: "access to the option bytes" }
-    );
+fn the_unique_id_faults_when_touched() {
     assert_eq!(
         fault(stm8_asm!("ld a, 0x4865\n jra .")),
         Fault::Unmodelled { what: "access to the unique ID" }
@@ -134,12 +130,65 @@ fn the_stm8s105s_stack_starts_at_the_top_of_its_2_kbytes_of_ram() {
     assert_eq!(mcu.mem.peek(0x0800), None);
 }
 
-/// DS5855 rev 16 figure 7 and tables 11 and 14: the STM8S105's option bytes
-/// at 0x4800 to 0x487F, its unique ID at 0x48CD and its boot ROM at 0x6000.
+/// DS6120 rev 15 table 11: the option bytes from 0x4800, as shipped. The
+/// firmware copies them to RAM.
 #[test]
-fn the_stm8s105s_boot_rom_option_bytes_and_unique_id_fault_when_touched() {
+fn the_option_bytes_read_as_shipped() {
+    let mut mcu = chip(stm8_asm!(
+        "
+        clrw x
+    copy:
+        ld a, (0x4800, x)
+        ld (0x0000, x), a
+        incw x
+        cpw x, #11
+        jrne copy
+        jra .
+        "
+    ));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let copied: Vec<_> = (0..11).map(|addr| mcu.mem.peek(addr).unwrap()).collect();
+    let shipped = [0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF];
+    assert_eq!(copied, shipped);
+}
+
+/// DS5839 rev 13 table 12: the STM8S207's OPT7, of the flash wait state, and
+/// OPTBL, of the bootloader, with their complements, as shipped.
+#[test]
+fn the_stm8s207s_wait_state_and_bootloader_option_bytes_read_as_shipped() {
+    let mut mcu = chip_of(
+        stm8s207::device(),
+        stm8_asm!(
+            "
+            ldw x, 0x480D
+            ldw 0x0000, x
+            ldw x, 0x487E
+            ldw 0x0002, x
+            jra .
+            "
+        ),
+    );
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let copied: Vec<_> = (0..4).map(|addr| mcu.mem.peek(addr).unwrap()).collect();
+    assert_eq!(copied, [0x00, 0xFF, 0x00, 0xFF]);
+}
+
+/// DS5855 rev 16 table 11: the STM8S105's option bytes from 0x480F to 0x487D
+/// are reserved, and a read or a write of one faults.
+#[test]
+fn a_reserved_option_byte_faults_when_touched() {
+    for program in [stm8_asm!("ld a, 0x480F\n jra ."), stm8_asm!("mov 0x487D, #0x00\n jra .")] {
+        let mut mcu = chip_of(stm8s105::device(), program);
+        let what = "an access to a reserved option byte";
+        assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::Unmodelled { what }));
+    }
+}
+
+/// DS5855 rev 16 figure 7 and table 14: the STM8S105's unique ID at 0x48CD
+/// and its boot ROM at 0x6000.
+#[test]
+fn the_stm8s105s_boot_rom_and_unique_id_fault_when_touched() {
     for (program, what) in [
-        (stm8_asm!("ld a, 0x487E\n jra ."), "access to the option bytes"),
         (stm8_asm!("ld a, 0x48CD\n jra ."), "access to the unique ID"),
         (stm8_asm!("ld a, 0x6000\n jra ."), "access to the boot ROM"),
     ] {
