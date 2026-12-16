@@ -1,0 +1,69 @@
+# Tasks for working on Microsim. Most need the tools of `nix develop`.
+
+# The oldest supported Rust, from rust-version in Cargo.toml.
+msrv := `sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml`
+
+# List available targets
+list:
+  @just --list
+
+# Run the tests, as CI does
+test *args:
+  cargo test --workspace --all-features --locked --no-fail-fast {{args}}
+
+# Run the tests of one crate, such as `microsim-stm32`
+test-crate crate *args:
+  cargo test -p {{crate}} --all-features {{args}}
+
+# Run the tests with the ignored ones: the differential tests, and the RP2040 boot ROM's
+test-all:
+  cargo test --workspace --all-features --no-fail-fast -- --include-ignored
+
+# Run every check before handing over a change, as CI does
+check:
+  scripts/pre-commit.sh
+
+# Format the Rust and TOML files
+fmt:
+  cargo fmt --all
+  taplo fmt $(git ls-files '*.toml')
+
+# Lint with clippy, with warnings denied
+clippy:
+  cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
+
+# Build the docs, with warnings denied
+doc *args:
+  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features {{args}}
+
+# Build with the oldest supported Rust
+msrv:
+  cargo +{{msrv}} check --workspace --all-targets --all-features --locked
+
+# Check the dependencies: advisories, licences, bans and sources
+deny:
+  cargo deny check all
+
+# Assemble the inline test programs of one crate into its cache, such as `microsim-stm32`
+asm crate:
+  MICROSIM_ASM=update cargo test -p {{crate}} --all-targets --all-features --no-run
+
+# Rebuild every crate's cache of test programs, dropping unused ones
+asm-cache:
+  scripts/asm-cache.sh
+
+# Rebuild the test firmware in a directory with a build.sh, such as `st/stm32/tests/firmware`
+firmware dir:
+  {{dir}}/build.sh
+
+# Fetch the submodules: the Microchip packs and the test suites by others
+submodules:
+  git submodule update --init resources vendor
+
+# Run the command-line frontend, such as `just run run --chip stm32c031 firmware.elf`
+run *args:
+  cargo run -p microsim-cli -- {{args}}
+
+# Run the benchmarks of one crate, such as `microsim-stm32`
+bench crate *args:
+  cargo bench -p {{crate}} {{args}}
