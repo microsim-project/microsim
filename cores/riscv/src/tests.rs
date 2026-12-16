@@ -1116,6 +1116,163 @@ fn a_loop_of_one_misaligned_16_bit_instruction_is_predicted() {
     assert_eq!(iterations, [3, 2, 2, 3]);
 }
 
+/// A predicted loop takes a cycle more per iteration when the frontend
+/// cannot fetch it as fast as it runs. Its two misaligned 32-bit
+/// instructions and branch run in three cycles but span four words, which
+/// take four cycles to fetch.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.7.10, does not describe it.
+/// Hazard3's hdl/hazard3_frontend.v at commit 86fc4e3 fetches a word a
+/// cycle, which the differential tests run.
+#[test]
+fn a_loop_the_frontend_cannot_keep_up_with_takes_a_cycle_more() {
+    let trace = trace(riscv_asm!(
+        "
+            .option norvc
+            li a0, 3
+            .2byte 0x0001 # c.nop
+        1:  addi a1, a1, 1
+            addi a0, a0, -1
+            bgez a0, 1b
+            j .
+        "
+    ));
+    assert_eq!(trace[2].0, 6, "the loop is not 32-bit aligned");
+    let iterations: Vec<Cycles> =
+        trace[2..].chunks(3).map(|run| run.iter().map(|&(_, c)| c).sum()).collect();
+    assert_eq!(iterations, [5, 4, 4, 5]);
+}
+
+/// FENCE.I just after a loop clears the branch target buffer while the
+/// loop runs, as the frontend fetches it ahead: the loop's branch is
+/// predicted only every other time. A no-op there leaves it predicted.
+///
+/// Hazard3's hdl/hazard3_decode.v at commit 86fc4e3 decodes FENCE.I from
+/// whatever the current instruction register holds, and
+/// hdl/hazard3_core.v clears the buffer on it. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.1.21, says only that FENCE.I clears it.
+#[test]
+fn a_fence_i_just_after_a_loop_keeps_its_branch_from_being_predicted() {
+    let branch = |after: &[u8]| -> Vec<Cycles> {
+        let trace = trace(after);
+        trace.iter().filter(|&&(at, _)| at == 12).map(|&(_, cycles)| cycles).collect()
+    };
+    let fence_i = branch(riscv_asm!(
+        march = "rv32i_zifencei",
+        "
+            li a0, 4
+            nop
+        1:  addi a0, a0, -1
+            bgez a0, 1b
+            fence.i
+            j .
+        "
+    ));
+    let nop = branch(riscv_asm!(
+        march = "rv32i_zifencei",
+        "
+            li a0, 4
+            nop
+        1:  addi a0, a0, -1
+            bgez a0, 1b
+            nop
+            j .
+        "
+    ));
+    assert_eq!(fence_i, [2, 1, 2, 1, 1]);
+    assert_eq!(nop, [2, 1, 1, 1, 2]);
+}
+
+/// An instruction stored over a predicted branch, and fetched without
+/// FENCE.I, goes on at the branch's target, whatever it is.
+///
+/// The loop in RAM runs once to put its branch in the branch target
+/// buffer. With the branch replaced by an addi, the addi runs once per
+/// pass, and the loop goes round until its exit, where it would otherwise
+/// fall through to the exit at once. Hazard3's hdl/hazard3_decode.v at
+/// commit 86fc4e3 sends any instruction marked as a predicted branch to
+/// the target. RP2350 datasheet f6dffdf503a8, section 3.8.1.21, asks for
+/// FENCE.I after changing code.
+#[test]
+fn an_instruction_stored_over_a_predicted_branch_goes_to_its_target() {
+    let machine = run(riscv_asm!(
+        "
+        .option norvc
+        li s0, 0x20000100
+        la t0, template
+        lw t1, 0(t0)
+        sw t1, 0(s0)
+        lw t1, 4(t0)
+        sw t1, 4(s0)
+        lw t1, 8(t0)
+        sw t1, 8(s0)
+        lw t1, 12(t0)
+        sw t1, 12(s0)
+        lw t1, 16(t0)
+        sw t1, 16(s0)
+        li a0, 2
+        jalr s0
+        lw t1, 20(t0)
+        sw t1, 8(s0)
+        li a0, 5
+        jalr s0
+        j .
+
+        .balign 4
+    template:
+        addi a0, a0, -1
+        beqz a0, 1f
+        bgez a0, template
+        nop
+    1:  ret
+        addi a1, a1, 5
+        "
+    ));
+    assert_eq!(machine.cpu.x(A1), 4 * 5);
+}
+
+/// A 32-bit instruction whose second halfword is the first of a predicted
+/// 32-bit branch jumps to itself, to be fetched anew, and the frontend
+/// marks the halfword again: it jumps to itself for ever, in three cycles
+/// each time.
+///
+/// Hazard3's hdl/hazard3_decode.v at commit 86fc4e3 jumps to itself on a
+/// "partial_predicted_branch", and the differential tests against its RTL
+/// show it going round. It takes running code at two alignments. RP2350
+/// datasheet f6dffdf503a8, section 3.8.7.10, does not mention it. No test
+/// on hardware settles it yet.
+#[test]
+fn an_instruction_over_half_a_predicted_branch_jumps_to_itself_for_ever() {
+    let mut machine = machine(riscv_asm!(
+        "
+        .option norvc
+            li t2, -2
+            jal overlap
+            la t0, overlap + 2
+            jr t0
+
+            .balign 4
+            nop
+        1:  bgez t2, 2f
+        overlap:
+            addi t2, t2, 1
+            beq zero, zero, 1b
+        2:  ret
+        "
+    ));
+    for _ in 0..MAX_STEPS {
+        if machine.cpu.pc == 0x1E {
+            break;
+        }
+        machine.step().unwrap();
+    }
+    assert_eq!(machine.cpu.pc, 0x1E, "the program reached the overlapping instruction");
+    for _ in 0..5 {
+        assert_eq!(machine.step(), Ok(3));
+        assert_eq!(machine.cpu.pc, 0x1E);
+    }
+}
+
 // ---- bit manipulation ----
 
 /// sh1add, sh2add and sh3add add rs2 to rs1 shifted left by 1, 2 or 3.
@@ -2502,10 +2659,50 @@ fn ecall_and_ebreak_count_as_retired() {
         mret
         "
     ));
-    // Each trap, its handler's four instructions, and the csrr after.
-    assert_eq!(machine.cpu.x(A0), 5);
-    assert_eq!(machine.cpu.x(A1), 5 + 1 + 5);
-    assert_eq!(machine.cpu.x(A2), 11 + 1 + 4);
+    // Each trap, the csrr after it, which the trap counts though it throws
+    // it away, its handler's four instructions, and the csrr when it runs.
+    // The handler's MRET is followed by erased flash, which is illegal and
+    // not counted.
+    assert_eq!(machine.cpu.x(A0), 6);
+    assert_eq!(machine.cpu.x(A1), 6 + 1 + 6);
+    assert_eq!(machine.cpu.x(A2), 13 + 1 + 5);
+}
+
+/// A trap counts the instruction after the one that raised it as retired,
+/// though it throws it away, unless that one stays longer in stage 2, as a
+/// division does.
+///
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
+/// run: hdl/hazard3_core.v counts an instruction as it leaves stage 2, and
+/// the next one leaves it as the trap enters. RISC-V privileged
+/// architecture 20211203, section 3.3.1, counts only instructions that
+/// retire. No test on hardware settles it yet.
+#[test]
+fn a_trap_counts_the_instruction_after_it_unless_that_one_stays() {
+    let machine = run(riscv_asm!(
+        march = "rv32im_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        ecall
+        csrr a0, minstret
+        ecall
+        div a1, a1, a1
+        csrr a1, minstret
+        j .
+        .p2align 2
+    trap:
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        "
+    ));
+    // ECALL, the csrr it throws away, and the handler.
+    assert_eq!(machine.cpu.x(A0), 6);
+    // The csrr, ECALL, the handler, and the division once it runs.
+    assert_eq!(machine.cpu.x(A1), 6 + 1 + 5 + 1);
 }
 
 /// A write to a read-only CSR is an illegal instruction, and so is an
@@ -3331,9 +3528,13 @@ impl Bus for Deferred {
     /// The access: its address, size, and the value of a write.
     type Io = (u32, Size, Option<u32>);
 
+    /// The code, from address 0. A fetch past it fails.
     fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
         let at = addr as usize;
-        Ok(u16::from_le_bytes([self.code[at], self.code[at + 1]]))
+        match self.code.get(at..at + 2) {
+            Some(half) => Ok(u16::from_le_bytes([half[0], half[1]])),
+            None => Err(Fault::BadProgramAddress { word_addr: addr }),
+        }
     }
 
     fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Self::Io>, Fault> {
@@ -3373,7 +3574,7 @@ fn a_load_waits_for_an_access_the_bus_leaves_to_others() {
     let mut cpu = Cpu::new(CONFIG);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((3, Size::Byte, None))));
     assert_eq!(cpu.now(), 0, "the load has not finished");
-    assert_eq!(cpu.resume(Ok(0x80)), Ok(1));
+    assert_eq!(cpu.resume(&mut bus, Ok(0x80)), Ok(1));
     assert_eq!(cpu.x(A0), 0xFFFF_FF80);
     assert_eq!(cpu.now(), 1);
     assert_eq!(cpu.pc, 4);
@@ -3393,10 +3594,10 @@ fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
     ));
     let mut cpu = Cpu::new(CONFIG);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((8, Size::Word, Some(0)))));
-    assert_eq!(cpu.resume(Ok(0)), Ok(1));
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(1));
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((12, Size::Word, Some(0)))));
     let fault = Fault::BadDataAddress { addr: 12 };
-    assert_eq!(cpu.resume(Err(fault.clone())), Err(fault));
+    assert_eq!(cpu.resume(&mut bus, Err(fault.clone())), Err(fault));
 }
 
 /// LR.W and SC.W wait for accesses the bus leaves to whoever runs the
@@ -3413,11 +3614,11 @@ fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
     cpu.set_x(A1, 7);
     cpu.set_x(A2, 9);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, None))));
-    assert_eq!(cpu.resume(Ok(3)), Ok(1));
+    assert_eq!(cpu.resume(&mut bus, Ok(3)), Ok(1));
     assert_eq!(cpu.x(A0), 3);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, Some(9)))));
     assert_eq!(cpu.x(A1), 0, "success");
-    assert_eq!(cpu.resume(Ok(0)), Ok(2), "after LR.W");
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(2), "after LR.W");
 }
 
 /// An AMO does not wait for an access: one the bus leaves to whoever runs

@@ -167,12 +167,8 @@ fn arithmetic_loads_and_branches_run_as_on_hazard3() {
 }
 
 /// Exceptions, each skipped by its handler, and the CSRs the handler
-/// reads. The handler returns to 16-bit and to misaligned 32-bit
-/// instructions.
-///
-/// The program does not read minstret. At a trap or MRET, Hazard3 counts
-/// the instruction it fetched next as retired, unless that is illegal,
-/// which the model does not follow yet.
+/// reads, minstret among them. The handler returns to 16-bit and to
+/// misaligned 32-bit instructions.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
 fn exceptions_and_their_returns_run_as_on_hazard3() {
@@ -200,6 +196,8 @@ fn exceptions_and_their_returns_run_as_on_hazard3() {
         csrr t1, mcause
         csrr t2, mepc
         csrr t3, mstatus
+        csrr t5, minstret
+        add a1, a1, t5
         add a2, a2, t1
         xor a3, a3, t3
         lhu t4, 0(t2)
@@ -213,6 +211,92 @@ fn exceptions_and_their_returns_run_as_on_hazard3() {
         "
     );
     assert!(compare("exceptions", &flash_image(elf)) > 50);
+}
+
+/// Loops whose timing depends on how the frontend fetches them: one of
+/// misaligned 32-bit instructions, one followed by FENCE.I, which the
+/// frontend decodes as it fetches ahead, an instruction stored over a
+/// predicted branch, and a 32-bit instruction that overlaps a predicted
+/// branch's first halfword, which jumps to itself for ever and so ends the
+/// comparison.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn frontend_quirks_run_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        .option norvc
+        li a0, 3
+        .2byte 0x0001 # c.nop
+    1:  addi a1, a1, 1
+        addi a0, a0, -1
+        bgez a0, 1b
+
+        li a0, 3
+    2:  addi a0, a0, -1
+        bgez a0, 2b
+        fence.i
+
+        li s0, 0x20000100
+        la t0, template
+        lw t1, 0(t0)
+        sw t1, 0(s0)
+        lw t1, 4(t0)
+        sw t1, 4(s0)
+        lw t1, 8(t0)
+        sw t1, 8(s0)
+        lw t1, 12(t0)
+        sw t1, 12(s0)
+        lw t1, 16(t0)
+        sw t1, 16(s0)
+        li a0, 2
+        jalr s0
+        lw t1, 20(t0)
+        sw t1, 8(s0)
+        li a0, 5
+        jalr s0
+
+        li t2, -2
+        jal overlap
+        la t0, overlap + 2
+        jalr t0
+        j .
+
+        .balign 4
+    template:
+        addi a0, a0, -1
+        beqz a0, 3f
+        bgez a0, template
+        nop
+    3:  ret
+        addi a1, a1, 5
+
+        .balign 4
+        nop
+    4:  bgez t2, 5f
+    overlap:
+        addi t2, t2, 1
+        beq zero, zero, 4b
+    5:  ret
+        "
+    );
+    assert!(compare("frontend", &flash_image(elf)) > 50);
+    // The loops of the core's unit tests, after FENCE.I and a no-op.
+    let elf = riscv_asm!(
+        march = "rv32i_zifencei",
+        "
+            li a0, 4
+            nop
+        1:  addi a0, a0, -1
+            bgez a0, 1b
+            fence.i
+            li a0, 4
+        2:  addi a0, a0, -1
+            bgez a0, 2b
+            nop
+            j .
+        "
+    );
+    assert!(compare("fence-i-after-a-loop", &flash_image(elf)) > 20);
 }
 
 /// Zcmp's pushes, pops and returns, called from and returning to 16-bit
@@ -525,9 +609,6 @@ fn li(rd: u32, value: u32) -> Vec<u16> {
 enum Item {
     /// Instructions emitted as one unit, which branches never split.
     Code(Vec<u16>),
-    /// Instructions emitted as one unit at a 32-bit aligned address, after
-    /// a c.nop if need be.
-    Aligned(Vec<u16>),
     /// A branch or jump over the next `skip` items.
     Forward { kind: Jump, skip: usize },
 }
@@ -584,7 +665,7 @@ impl Item {
     /// Its length, without the c.nop an aligned item may need.
     fn halfwords(&self) -> usize {
         match self {
-            Item::Code(code) | Item::Aligned(code) => code.len(),
+            Item::Code(code) => code.len(),
             Item::Forward { kind, .. } => kind.halfwords(),
         }
     }
@@ -692,34 +773,39 @@ fn random_item(rng: &mut Rng) -> Item {
             }
         }
         // A loop that counts down, which the branch predictor learns, of
-        // 32-bit instructions at 32-bit aligned addresses.
-        //
-        // The model does not yet follow how Hazard3's frontend fetches a
-        // loop of 16-bit or misaligned 32-bit instructions, nor how the
-        // instructions it fetches past the loop affect the predictor.
+        // 16-bit and 32-bit instructions at any alignment, with a 16-bit or
+        // 32-bit count and branch.
         87..=91 => {
             let counter = rng.pick(&[9, 10, 11, 12, 13, 14, 15]);
             let mut code = halves(i_type(1 + rng.below(4) as i32, 0, 0, counter, 0x13));
             let start = code.len();
-            for _ in 0..rng.below(3) {
-                let op = loop {
-                    let pattern = ALU[rng.below(10) as usize];
-                    let op = alu(rng, pattern);
-                    // The body may not change the counter.
-                    if op >> 7 & 0x1F != counter {
-                        break op;
+            for _ in 0..rng.below(4) {
+                // The body may not change the counter.
+                loop {
+                    let body = match rng.below(2) {
+                        0 => {
+                            let pattern = rng.pick(&ALU);
+                            halves(alu(rng, pattern))
+                        }
+                        _ => vec![compressed(rng)],
+                    };
+                    if !writes(&body, counter) {
+                        code.extend(body);
+                        break;
                     }
-                };
-                code.extend(halves(op));
+                }
             }
-            code.extend(halves(i_type(-1, counter, 0, counter, 0x13)));
+            match rng.below(2) {
+                // c.addi counter, -1.
+                0 => code.push((1 << 12 | counter << 7 | 0x1F << 2 | 0b01) as u16),
+                _ => code.extend(halves(i_type(-1, counter, 0, counter, 0x13))),
+            }
             let back = -2 * (code.len() - start) as i32;
-            code.extend(halves(b_type(back, 0, counter, 1)));
-            // A FENCE.I after the loop clears the branch target buffer
-            // while the loop runs: the frontend decodes it as it fetches
-            // ahead. A NOP keeps it out of the way.
-            code.extend(halves(0x13));
-            Item::Aligned(code)
+            match rng.below(2) {
+                0 => code.push(c_branch(back, counter - 8, true)),
+                _ => code.extend(halves(b_type(back, 0, counter, 1))),
+            }
+            Item::Code(code)
         }
         // Zcmp: a push and the pop that undoes it, with some work between.
         92..=94 => {
@@ -755,6 +841,17 @@ fn random_item(rng: &mut Rng) -> Item {
     }
 }
 
+/// Whether the instruction `code` may write register `reg`: for a 16-bit
+/// one, whether any of its register fields names it.
+fn writes(code: &[u16], reg: u32) -> bool {
+    let low = u32::from(code[0]);
+    if code.len() == 2 {
+        low >> 7 & 0x1F == reg
+    } else {
+        low >> 7 & 0x1F == reg || 8 + (low >> 2 & 7) == reg || 8 + (low >> 7 & 7) == reg
+    }
+}
+
 /// A random program as a flash image: a prologue that sets every register,
 /// the random instructions, and a jump to itself at the end.
 fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
@@ -773,23 +870,14 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
     }
 
     let items: Vec<Item> = (0..instructions).map(|_| random_item(&mut rng)).collect();
-    // Where each item starts, in halfwords, and where the code ends: an
-    // aligned item starts at its c.nop, if it has one.
+    // Where each item starts, in halfwords, and where the code ends.
     let mut starts = vec![code.len()];
     for item in &items {
-        let start = *starts.last().unwrap();
-        let pad = matches!(item, Item::Aligned(_)) && start % 2 == 1;
-        starts.push(start + usize::from(pad) + item.halfwords());
+        starts.push(starts.last().unwrap() + item.halfwords());
     }
     for (i, item) in items.iter().enumerate() {
         match *item {
             Item::Code(ref halfwords) => code.extend(halfwords),
-            Item::Aligned(ref halfwords) => {
-                if code.len() % 2 == 1 {
-                    code.push(0x0001);
-                }
-                code.extend(halfwords);
-            }
             // An indirect jump counts from its AUIPC.
             Item::Forward { kind, skip } => {
                 let target = starts[(i + 1 + skip).min(items.len())];

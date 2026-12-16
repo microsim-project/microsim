@@ -24,6 +24,7 @@ use crate::csr::{
     Csrs, MIP_MEIP, MIP_MSIP, MIP_MTIP, MSLEEP_DEEPSLEEP, MSLEEP_POWERDOWN, MSTATUS_MIE,
     MSTATUS_MPIE, MSTATUS_MPP, Refused, Update,
 };
+use crate::frontend::{Btb, Frontend, Inputs};
 use crate::{Answer, Bus, Exclusive, Size};
 
 /// CPU cycles taken by an instruction.
@@ -96,14 +97,6 @@ impl Exception {
 /// RP2350 datasheet f6dffdf503a8, table 378.
 const ILLEGAL_INSTRUCTION: u32 = 2;
 
-/// The cycles an instruction takes that raises an exception, up to the
-/// jump to mtvec.
-///
-/// RP2350 datasheet f6dffdf503a8, table 384, gives them for ECALL and
-/// EBREAK. The other exceptions take them too, but for an AMO's, as the
-/// differential tests against Hazard3's RTL check.
-const TRAP_CYCLES: Cycles = 3;
-
 /// The bit of mcause that marks an interrupt.
 const INTERRUPT: u32 = 1 << 31;
 
@@ -126,8 +119,40 @@ impl From<Fault> for Trap {
     }
 }
 
+/// When an instruction jumps, counting the cycles it stays in stage 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    /// In its last cycle there, as jumps and branches do.
+    Last,
+    /// In the cycle before its last, keeping the instruction in the current
+    /// instruction register, as cm.popret does: it adjusts sp while the
+    /// target is fetched.
+    BeforeLast,
+    /// From stage 3, in the cycle after its last in stage 2, as a trap
+    /// enters and MRET returns. The next instruction is in stage 2 then, and
+    /// is thrown away.
+    Stage3,
+}
+
+/// A jump the frontend makes for an instruction.
+#[derive(Clone, Copy, Debug)]
+struct Jump {
+    target: u32,
+    when: When,
+}
+
+/// How the instruction being executed steers the frontend.
+#[derive(Clone, Copy, Debug, Default)]
+struct Flow {
+    jump: Option<Jump>,
+    /// Set the branch target buffer with the jump.
+    btb_set: Option<Btb>,
+    /// Clear the branch target buffer with the jump.
+    btb_clear: bool,
+}
+
 /// The access of a load or store that the bus left to whoever runs the
-/// core, and the cycles the instruction takes.
+/// core, and the cycles the instruction stays in stage 2.
 #[derive(Clone, Copy, Debug)]
 enum Pending {
     Load { rd: usize, size: Size, signed: bool, cycles: Cycles },
@@ -253,7 +278,7 @@ fn sign_extend(value: u32, bits: u32) -> u32 {
 }
 
 /// A Hazard3 core.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Cpu {
     /// x0 to x31. x0 stays zero: writes to it go nowhere.
     x: [u32; 32],
@@ -271,12 +296,21 @@ pub struct Cpu {
     exclusive: bool,
     /// The local monitor: the core holds a reservation from an LR.W.
     reserved: bool,
-    /// The branch target buffer: the address of the last taken backward
-    /// branch, which is predicted taken when it comes again.
-    btb: Option<u32>,
-    /// The instruction jumped, branched, or did not take a branch the
-    /// predictor expected it to, so the next one is fetched anew.
-    jumped: bool,
+    /// The frontend, which fetches instructions, once the core has run.
+    frontend: Option<Frontend>,
+    /// The address the frontend fetches the next instruction from. When pc
+    /// is set to another one, the frontend starts again there.
+    fetching: u32,
+    /// How the instruction being executed steers the frontend.
+    flow: Flow,
+    /// The instruction being executed is marked as a branch predicted
+    /// taken.
+    predicted: bool,
+    /// The halfwords of the instruction being executed.
+    used: u8,
+    /// A trap entered while the instruction after the one that raised it
+    /// was leaving stage 2, which counts it as retired.
+    squashed: bool,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
     /// WFI put the core to sleep.
@@ -298,8 +332,12 @@ impl Cpu {
             loaded: None,
             exclusive: false,
             reserved: false,
-            btb: None,
-            jumped: false,
+            frontend: None,
+            fetching: config.reset_vector,
+            flow: Flow::default(),
+            predicted: false,
+            used: 0,
+            squashed: false,
             pending: None,
             asleep: false,
             csrs: Csrs::new(config.mtvec_reset, config.hart_id, config.irqs),
@@ -399,22 +437,40 @@ impl Cpu {
         self.at = self.pc;
         // WFI sleeps until an interrupt is pending and enabled in mie,
         // whatever mstatus.MIE says. RP2350 datasheet f6dffdf503a8, section
-        // 3.8.1.23.
+        // 3.8.1.23. The frontend fetches on meanwhile.
         if self.asleep {
             if self.csrs.ready() == 0 {
                 return Ok(Progress::Asleep);
             }
             self.asleep = false;
+            self.frontend.as_mut().expect("the frontend has started").idle(bus, u64::MAX);
         }
+        self.start_fetching(bus);
+        self.flow = Flow::default();
+        self.predicted = false;
+        self.used = 0;
         // An interrupt is taken between instructions: mepc is the next one.
         if let Some(cause) = self.interrupt() {
             self.take_trap(cause);
-            return Ok(Progress::Done(self.finish(TRAP_CYCLES, false)));
+            let cycles = self.advance(bus, 1);
+            return Ok(Progress::Done(self.finish(cycles, false)));
         }
-        self.jumped = false;
-        match self.execute(bus) {
-            Ok(Progress::Done(cycles)) => {
-                let cycles = cycles + self.misaligned_target(bus);
+        let result = self.execute(bus);
+        // An instruction marked as a predicted branch goes on at the
+        // prediction's target, which the frontend fetches from, unless it
+        // jumps. A jump clears the prediction.
+        //
+        // That is any instruction, not only the branch the prediction was
+        // made for, as in Hazard3's hdl/hazard3_decode.v at commit 86fc4e3.
+        if self.predicted && result.is_ok() {
+            match self.flow.jump {
+                None => self.pc = self.frontend().btb_target(),
+                Some(_) => self.flow.btb_clear = true,
+            }
+        }
+        match result {
+            Ok(Progress::Done(busy)) => {
+                let cycles = self.advance(bus, busy);
                 Ok(Progress::Done(self.finish(cycles, true)))
             }
             Ok(progress) => Ok(progress),
@@ -429,34 +485,112 @@ impl Cpu {
             // hardware settles it yet.
             Err(Trap::Exception(exception)) => {
                 self.take_trap(exception.cause());
+                let cycles = self.advance(bus, 1);
                 let retired = matches!(exception, Exception::MachineCall | Exception::Breakpoint);
-                Ok(Progress::Done(self.finish(TRAP_CYCLES, retired)))
+                Ok(Progress::Done(self.finish(cycles, retired)))
             }
             Err(Trap::LateException(exception, later)) => {
                 self.take_trap(exception.cause());
-                Ok(Progress::Done(self.finish(TRAP_CYCLES + later, false)))
+                let cycles = self.advance(bus, 1 + later);
+                Ok(Progress::Done(self.finish(cycles, false)))
             }
             Err(Trap::Illegal(opcode)) => {
                 self.take_trap(ILLEGAL_INSTRUCTION);
-                let cycles = self.finish(TRAP_CYCLES, false);
+                let cycles = self.advance(bus, 1);
+                let cycles = self.finish(cycles, false);
                 Ok(Progress::Illegal { pc: self.at, opcode, cycles })
             }
         }
     }
 
-    /// The cycle a jump or branch takes more to a 32-bit instruction that
-    /// is not 32-bit aligned, which is fetched in two halves.
-    ///
-    /// The cycle is the jump's: the instruction at the target starts a cycle
-    /// later. RP2350 datasheet f6dffdf503a8, section 3.8.7.9, footnote 1.
-    /// Where the target cannot be fetched, the next step reports it.
-    fn misaligned_target<B: Bus>(&mut self, bus: &mut B) -> Cycles {
-        if !self.jumped || self.pc & 2 == 0 {
-            return 0;
+    /// Have the frontend fetch from pc, starting again if pc was set to
+    /// another address than the one it fetches from.
+    fn start_fetching<B: Bus>(&mut self, bus: &mut B) {
+        match &mut self.frontend {
+            Some(_) if self.fetching == self.pc => {}
+            Some(frontend) => frontend.restart(bus, self.pc),
+            None => self.frontend = Some(Frontend::new(bus, self.pc)),
         }
-        match bus.fetch(self.pc) {
-            Ok(low) if low & 3 == 3 => 1,
-            _ => 0,
+        self.fetching = self.pc;
+    }
+
+    fn frontend(&self) -> &Frontend {
+        self.frontend.as_ref().expect("the frontend has started")
+    }
+
+    /// Run the frontend through the instruction being executed, and on
+    /// until the next one is in the current instruction register, and
+    /// return the cycles from the instruction's first cycle in stage 2 to
+    /// the next one's.
+    ///
+    /// The instruction stays `busy` cycles in stage 2, and takes its
+    /// halfwords from the register in the last. A jump starts the fetch
+    /// again at its target: the bus returns the target's word a cycle later,
+    /// so a jump in the last cycle costs one more, and two for a 32-bit
+    /// target that is not 32-bit aligned, which takes two words. RP2350
+    /// datasheet f6dffdf503a8, section 3.8.7.9 and its footnote 1.
+    fn advance<B: Bus>(&mut self, bus: &mut B, busy: Cycles) -> Cycles {
+        let flow = std::mem::take(&mut self.flow);
+        let jump_at = flow.jump.map(|jump| match jump.when {
+            When::Last => busy,
+            When::BeforeLast => busy - 1,
+            When::Stage3 => busy + 1,
+        });
+        let mut cycle = 0;
+        loop {
+            cycle += 1;
+            let jump = flow.jump.filter(|_| jump_at == Some(cycle));
+            if jump.is_some_and(|jump| jump.when == When::Stage3) && self.used != 0 {
+                self.squashed = self.squashed_retires();
+            }
+            let used = if cycle == busy { self.used } else { 0 };
+            let frontend = self.frontend.as_mut().expect("the frontend has started");
+            frontend.cycle(
+                bus,
+                Inputs {
+                    jump: jump.map(|jump| jump.target),
+                    flush_behind: jump.is_some_and(|jump| jump.when == When::BeforeLast),
+                    used,
+                    btb_set: flow.btb_set.filter(|_| jump.is_some()),
+                    btb_clear: flow.btb_clear && jump.is_some(),
+                },
+            );
+            if cycle >= busy && jump_at.is_none_or(|at| cycle >= at) && frontend.ready() {
+                return cycle;
+            }
+        }
+    }
+
+    /// Whether the instruction in stage 2 when a trap enters from stage 3
+    /// counts as retired, though the trap throws it away.
+    ///
+    /// It counts if it leaves stage 2 in that cycle without an exception of
+    /// its own: if it is there, and neither a division nor a Zcmp
+    /// instruction, which stay longer. That is Hazard3's hdl/hazard3_core.v
+    /// at commit 86fc4e3, whose "x_instr_ret" does not look at the trap.
+    /// The RISC-V privileged architecture 20211203, section 3.3.1, counts
+    /// only instructions that retire. No test on hardware settles it yet.
+    fn squashed_retires(&self) -> bool {
+        let frontend = self.frontend();
+        if !frontend.ready() {
+            return false;
+        }
+        let (low, high) = frontend.instruction();
+        let op = u32::from(high) << 16 | u32::from(low);
+        let divides = low & 3 == 3 && op & 0xFE00_407F == 0x0200_4033;
+        let zcmp = low & 3 != 3 && matches!(compressed::expand(low), Err(NoExpansion::Zcmp(_)));
+        if divides || zcmp {
+            return false;
+        }
+        let mut trial = self.clone();
+        trial.loaded = None;
+        trial.exclusive = false;
+        match trial.execute(&mut TrialBus) {
+            Ok(_) => true,
+            Err(Trap::Exception(exception)) => {
+                matches!(exception, Exception::MachineCall | Exception::Breakpoint)
+            }
+            Err(_) => false,
         }
     }
 
@@ -467,7 +601,9 @@ impl Cpu {
     /// EBREAK.
     fn finish(&mut self, cycles: Cycles, retired: bool) -> Cycles {
         self.now += u64::from(cycles);
+        let retired = u32::from(retired) + u32::from(std::mem::take(&mut self.squashed));
         self.csrs.count(cycles, retired);
+        self.fetching = self.pc;
         cycles
     }
 
@@ -495,7 +631,12 @@ impl Cpu {
         let vectored = cause & INTERRUPT != 0 && csrs.mtvec & 1 != 0;
         let vector = if vectored { (cause & 0xF) << 2 } else { 0 };
         let target = csrs.mtvec & !3 | vector;
-        self.jump(target);
+        self.flow = Flow {
+            jump: Some(Jump { target, when: When::Stage3 }),
+            btb_set: None,
+            btb_clear: true,
+        };
+        self.pc = target;
         self.reserved = false;
         self.exclusive = false;
         self.loaded = None;
@@ -521,7 +662,14 @@ impl Cpu {
         let mie = if mstatus & MSTATUS_MPIE != 0 { MSTATUS_MIE } else { 0 };
         self.csrs.mstatus = mstatus & !(MSTATUS_MIE | MSTATUS_MPP) | MSTATUS_MPIE | mie;
         self.csrs.irq.mret();
-        self.jump(self.csrs.mepc);
+        // MRET returns as a trap enters, from stage 3, and clears the branch
+        // target buffer too. Hazard3's hdl/hazard3_csr.v at commit 86fc4e3.
+        self.pc = self.csrs.mepc;
+        self.flow = Flow {
+            jump: Some(Jump { target: self.pc, when: When::Stage3 }),
+            btb_set: None,
+            btb_clear: true,
+        };
         self.reserved = false;
         self.exclusive = false;
         Ok(())
@@ -573,16 +721,21 @@ impl Cpu {
     ///
     /// `answer` is what its access came to: the value read, or anything for
     /// a write. Panics if no instruction waits.
-    pub fn resume(&mut self, answer: Result<u32, Fault>) -> Result<Cycles, Fault> {
+    pub fn resume<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        answer: Result<u32, Fault>,
+    ) -> Result<Cycles, Fault> {
         let pending = self.pending.take().expect("an instruction waits for its access");
         let value = answer?;
-        let cycles = match pending {
+        let busy = match pending {
             Pending::Load { rd, size, signed, cycles } => {
                 self.set_x(rd, Self::extend(value, size, signed));
                 cycles
             }
             Pending::Store { cycles } => cycles,
         };
+        let cycles = self.advance(bus, busy);
         Ok(self.finish(cycles, true))
     }
 
@@ -595,12 +748,35 @@ impl Cpu {
     }
 
     fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Trap> {
+        // The instruction is what the frontend fetched, which a store since
+        // may have changed: FENCE.I fetches anew. A halfword the frontend
+        // could not fetch is fetched again here, for the bus to report.
+        //
+        // RP2350 datasheet f6dffdf503a8, section 3.8.1.21.
+        let frontend = self.frontend();
+        let (low, high) = frontend.instruction();
+        let (low_failed, high_failed) = frontend.errors();
+        let (predicted_low, predicted_high) = frontend.predicted();
+        let low = if low_failed { bus.fetch(self.at)? } else { low };
+        let wide = low & 3 == 3;
+        self.used = if wide { 2 } else { 1 };
+        // A 32-bit instruction with only one halfword marked as a predicted
+        // branch was fetched with another alignment than the branch's. It
+        // does nothing but jump to itself, to fetch it anew, and counts as
+        // retired. Hazard3's hdl/hazard3_decode.v at commit 86fc4e3 calls it
+        // a "partial_predicted_branch".
+        if wide && predicted_low != predicted_high {
+            self.flow.btb_clear = predicted_low;
+            self.jump(self.at);
+            return Ok(Progress::Done(1));
+        }
+        self.predicted = predicted_low;
+
         // A 16-bit instruction runs as the 32-bit one it stands for, with
         // the next instruction two bytes on. One of Zcmp stands for a
         // sequence of them.
-        let low = bus.fetch(self.at)?;
-        let (decoded, len) = if low & 3 == 3 {
-            let high = bus.fetch(self.at.wrapping_add(2))?;
+        let (decoded, len) = if wide {
+            let high = if high_failed { bus.fetch(self.at.wrapping_add(2))? } else { high };
             (Ok(u32::from(high) << 16 | u32::from(low)), 4)
         } else {
             match compressed::expand(low) {
@@ -641,7 +817,6 @@ impl Cpu {
             opcode::JAL => {
                 self.set_x(rd, self.pc);
                 self.jump(self.at.wrapping_add(imm_j(op)));
-                cycles += 1;
             }
             opcode::JALR if funct3(op) == 0 => {
                 // The target comes from rs1 before rd is written.
@@ -650,7 +825,6 @@ impl Cpu {
                 let target = rs1.wrapping_add(imm_i(op)) & !1;
                 self.set_x(rd, self.pc);
                 self.jump(target);
-                cycles += 1;
             }
             opcode::BRANCH => {
                 let taken = match funct3(op) {
@@ -662,7 +836,7 @@ impl Cpu {
                     0b111 => rs1 >= rs2,
                     _ => return Err(self.invalid(op)),
                 };
-                cycles += self.branch(op, taken);
+                self.branch(op, taken);
             }
             opcode::LOAD => {
                 let (size, signed) = match funct3(op) {
@@ -768,17 +942,13 @@ impl Cpu {
                 return Err(self.invalid(op));
             }
             opcode::MISC_MEM if funct3(op) == 0b000 => {}
-            // FENCE.I clears the branch target buffer and jumps to the next
-            // instruction, to refetch it.
+            // FENCE.I jumps to the next instruction, to fetch it anew. The
+            // frontend clears the branch target buffer while it holds it.
             //
             // RP2350 datasheet f6dffdf503a8, section 3.8.1.21. Table 384 does
             // not give its cycles. It takes a jump's here, which the
             // differential tests against Hazard3 check.
-            opcode::MISC_MEM if funct3(op) == 0b001 => {
-                self.btb = None;
-                self.jump(self.pc);
-                cycles += 1;
-            }
+            opcode::MISC_MEM if funct3(op) == 0b001 => self.jump(self.pc),
             // MRET takes three cycles, and one more to a misaligned 32-bit
             // instruction. It returns from stage 3, as a trap enters.
             //
@@ -789,10 +959,7 @@ impl Cpu {
             opcode::SYSTEM => match (op, funct3(op)) {
                 (0x0000_0073, _) => return Err(Trap::Exception(Exception::MachineCall)),
                 (0x0010_0073, _) => return Err(Trap::Exception(Exception::Breakpoint)),
-                (0x3020_0073, _) => {
-                    self.mret()?;
-                    cycles += 2;
-                }
+                (0x3020_0073, _) => self.mret()?,
                 (0x1050_0073, _) => {
                     self.wfi()?;
                     cycles += 1;
@@ -1016,6 +1183,9 @@ impl Cpu {
                 }
                 if ret {
                     self.jump(self.x[1] & !1);
+                    if let Some(jump) = &mut self.flow.jump {
+                        jump.when = When::BeforeLast;
+                    }
                 }
                 self.set_x(2, sp.wrapping_add(stack_adj));
                 cycles += match (ret, zero) {
@@ -1047,57 +1217,38 @@ impl Cpu {
     }
 
     /// Continue at `target`, fetched from there rather than as the next
-    /// instruction in sequence.
+    /// instruction in sequence, from the instruction's last cycle in stage 2.
     fn jump(&mut self, target: u32) {
         self.pc = target;
-        self.jumped = true;
+        self.flow.jump = Some(Jump { target, when: When::Last });
     }
 
-    /// Branch or not, and return the cycle a misprediction adds.
+    /// Branch or not, as the frontend predicted or not.
     ///
     /// The branch target buffer holds the last taken backward branch, and
-    /// predicts it taken when it comes again. Every other branch is
-    /// predicted not taken. A predicted branch that is not taken clears the
-    /// buffer. RP2350 datasheet f6dffdf503a8, section 3.8.7.10.
-    ///
-    /// The frontend fetches anew for a taken branch, even a predicted one,
-    /// which it fetches as if it were sequential, and for the next
-    /// instruction after a misprediction. Either fetch costs a cycle more
-    /// for a 32-bit instruction that is not 32-bit aligned. Section
-    /// 3.8.7.9, footnote 1, says so of "a jump or branch to" one.
+    /// the frontend fetches from its target after fetching it again: it
+    /// predicts it taken. Every other branch is predicted not taken. A
+    /// branch that goes against its prediction jumps, and a predicted one
+    /// that is not taken clears the buffer. RP2350 datasheet f6dffdf503a8,
+    /// section 3.8.7.10.
     ///
     /// A backward branch is one with a negative offset. The datasheet does
-    /// not say whether a branch to itself is one. Here it is not, which the
-    /// differential tests against Hazard3 check.
-    ///
-    /// The predictor does not engage for a loop of a single 16-bit
-    /// instruction that is 32-bit aligned, as the buffer is looked up by
-    /// word and the loop's entry and its branch share one. The datasheet
-    /// says this holds until the instruction fetch stalls, which no bus
-    /// does here. RP2350 datasheet f6dffdf503a8, section 3.8.7.10.1.
-    fn branch(&mut self, op: u32, taken: bool) -> Cycles {
+    /// not say whether a branch to itself is one. Here it is not, as in
+    /// Hazard3's hdl/hazard3_core.v at commit 86fc4e3, which the
+    /// differential tests run.
+    fn branch(&mut self, op: u32, taken: bool) {
         let offset = imm_b(op);
         let target = self.at.wrapping_add(offset);
-        let one_halfword_loop = offset as i32 == -2 && target.is_multiple_of(4);
-        let predicted = self.btb == Some(self.at) && !one_halfword_loop;
-        match (taken, predicted) {
-            (true, true) => {
-                self.jump(target);
-                0
-            }
+        match (taken, self.predicted) {
+            (true, true) | (false, false) => {}
             (true, false) => {
                 if (offset as i32) < 0 {
-                    self.btb = Some(self.at);
+                    let wide = self.pc.wrapping_sub(self.at) == 4;
+                    self.flow.btb_set = Some(Btb { src: self.at, wide, target });
                 }
                 self.jump(target);
-                1
             }
-            (false, true) => {
-                self.btb = None;
-                self.jump(self.pc);
-                1
-            }
-            (false, false) => 0,
+            (false, true) => self.jump(self.pc),
         }
     }
 
@@ -1149,5 +1300,39 @@ impl Cpu {
             (Size::Half, true) => sign_extend(value, 16),
             _ => value,
         }
+    }
+}
+
+/// A bus for trying an instruction out: reads give 0, writes go nowhere,
+/// exclusive accesses succeed and fetches fail.
+struct TrialBus;
+
+impl Bus for TrialBus {
+    type Io = Infallible;
+
+    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+        Err(Fault::BadProgramAddress { word_addr: addr })
+    }
+
+    fn read(&mut self, _: u32, _: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
+        Ok(Answer::Now(0))
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        _: u32,
+        _: Cycles,
+    ) -> Result<Answer<(), Infallible>, Fault> {
+        Ok(Answer::Now(()))
+    }
+
+    fn reserve(&mut self, _: u32) -> bool {
+        true
+    }
+
+    fn exclusive_write(&mut self, _: u32) -> Exclusive {
+        Exclusive::Succeeds
     }
 }

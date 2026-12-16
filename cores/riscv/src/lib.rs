@@ -12,6 +12,7 @@ mod bitmanip;
 mod compressed;
 pub mod cpu;
 mod csr;
+mod frontend;
 mod irq;
 
 #[cfg(test)]

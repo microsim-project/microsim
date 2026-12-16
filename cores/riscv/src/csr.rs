@@ -163,8 +163,8 @@ impl Csrs {
         }
     }
 
-    /// Count an instruction that took `cycles`, and that retired if
-    /// `retired`.
+    /// Count an instruction that took `cycles`, and `retired` instructions
+    /// that retired with it.
     ///
     /// mcycle counts cycles and minstret retired instructions, each unless
     /// mcountinhibit stops it. An instruction that wrote one of them is not
@@ -172,13 +172,13 @@ impl Csrs {
     /// the next instruction, as the RTL counts with the register's old value
     /// in the cycle that writes it. Hazard3's hdl/hazard3_csr.v at commit
     /// 86fc4e3.
-    pub fn count(&mut self, cycles: u32, retired: bool) {
+    pub fn count(&mut self, cycles: u32, retired: u32) {
         let inhibit = std::mem::replace(&mut self.inhibit_in_effect, self.mcountinhibit);
         if !std::mem::take(&mut self.wrote_mcycle) && inhibit & COUNT_CY == 0 {
             self.mcycle = self.mcycle.wrapping_add(u64::from(cycles));
         }
-        if !std::mem::take(&mut self.wrote_minstret) && retired && inhibit & COUNT_IR == 0 {
-            self.minstret = self.minstret.wrapping_add(1);
+        if !std::mem::take(&mut self.wrote_minstret) && inhibit & COUNT_IR == 0 {
+            self.minstret = self.minstret.wrapping_add(u64::from(retired));
         }
     }
 
