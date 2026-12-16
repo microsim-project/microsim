@@ -197,10 +197,13 @@ base = 0x4005_0000
 size = 0x1000
 interrupts = { IRQ_WRAP = 4 }
 
+# Section 2.2.2 gives TIMER_BASE, and section 2.1.2 the 4 kB. Table 81 gives
+# the interrupts.
 [peripheral.TIMER]
 kind = "timer"
 base = 0x4005_4000
 size = 0x1000
+checked = true
 interrupts = { IRQ_0 = 0, IRQ_1 = 1, IRQ_2 = 2, IRQ_3 = 3 }
 
 # Section 2.2.2 gives WATCHDOG_BASE, and section 2.1.2 the 4 kB.

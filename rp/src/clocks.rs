@@ -18,6 +18,9 @@
 //! They hold their settings, and an enabled one has to have a source that
 //! gives a clock. Nothing runs from these clocks yet.
 //!
+//! The tree has the watchdog's tick generator too, which counts cycles
+//! of `clk_ref` for the timer.
+//!
 //! Not modelled, and faults: the auxiliary source of `clk_ref`, a clock
 //! on a pin, a source that gives no clock, a `clk_sys` above the 133 MHz
 //! that the chip is made for, a fractional divisor, a change of an
@@ -134,6 +137,28 @@ const GENERATORS: [Generator; 4] = {
     ]
 };
 
+/// The watchdog's TICK (table 571): ENABLE, "start / stop tick
+/// generation", in bit 9, and CYCLES, the "Total number of clk_tick
+/// cycles before the next tick", in bits 8 to 0.
+const TICK_ENABLE: u32 = 1 << 9;
+const TICK_CYCLES: u32 = 0x1FF;
+
+/// Picoseconds in a second.
+const PS: u128 = 1_000_000_000_000;
+
+/// What the tick generator does: it divides `clk_ref` "to generate a tick
+/// (nominally 1 μs)" for the watchdog and the timer (section 4.7.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tick {
+    /// It is disabled, or `clk_ref` does not run.
+    Stopped,
+    /// It is enabled with CYCLES of 0, for which the datasheet has
+    /// nothing.
+    Undefined,
+    /// A tick every `cycles` cycles of a `clk_ref` of `ref_hz` hertz.
+    Every { cycles: u64, ref_hz: u64 },
+}
+
 /// What an INT of a divider divides by: "0 -> divide by 2^16".
 fn divisor(int: u32) -> u64 {
     if int == 0 { 1 << 16 } else { u64::from(int) }
@@ -203,6 +228,12 @@ pub(crate) struct Tree {
     /// CTRL and DIV of each of the [`GENERATORS`].
     ctrl: [u32; 4],
     div: [u32; 4],
+    /// ENABLE and CYCLES of the watchdog's TICK.
+    tick: u32,
+    /// How many ticks the tick generator had made at `ticks_at`, when it
+    /// last changed how it ticks.
+    ticks: u64,
+    ticks_at: Time,
 }
 
 impl Tree {
@@ -223,6 +254,9 @@ impl Tree {
             sys_div: 1 << 8,
             ctrl: [0; 4],
             div: [1 << 8; 4],
+            tick: TICK_ENABLE,
+            ticks: 0,
+            ticks_at: Time::ZERO,
         }
     }
 
@@ -286,20 +320,62 @@ impl Tree {
         }
     }
 
+    /// The frequency of `clk_ref` at `now`, in hertz, or what about the
+    /// tree has no model.
+    fn ref_hz(&self, now: Time) -> Result<u64, &'static str> {
+        let source = match self.ref_ctrl & REF_SRC {
+            REF_SRC_ROSC => Source::Rosc,
+            REF_SRC_XOSC => Source::Xosc,
+            _ => return Err("clk_ref from its auxiliary source"),
+        };
+        Ok(self.source_hz(source, now)? / divisor((self.ref_div & REF_INT) >> 8))
+    }
+
+    /// What the tick generator does at `now`.
+    fn ticking(&self, now: Time) -> Tick {
+        match (self.tick & TICK_ENABLE, u64::from(self.tick & TICK_CYCLES), self.ref_hz(now)) {
+            (0, ..) | (.., Ok(0) | Err(_)) => Tick::Stopped,
+            (_, 0, _) => Tick::Undefined,
+            (_, cycles, Ok(ref_hz)) => Tick::Every { cycles, ref_hz },
+        }
+    }
+
+    /// Whether the datasheet says what the tick generator does with its
+    /// setting. It does not for an enabled one with CYCLES of 0, as after
+    /// reset.
+    pub(crate) fn tick_defined(&self, now: Time) -> bool {
+        self.ticking(now) != Tick::Undefined
+    }
+
+    /// How many ticks the generator has made by `now`.
+    pub(crate) fn tick_count(&self, now: Time) -> u64 {
+        let Tick::Every { cycles, ref_hz } = self.ticking(now) else { return self.ticks };
+        let elapsed = u128::from((now - self.ticks_at).as_ps());
+        self.ticks + (elapsed * u128::from(ref_hz) / (u128::from(cycles) * PS)) as u64
+    }
+
+    /// When the generator makes the tick that brings its count to
+    /// `count`, if it runs and has not made it yet.
+    pub(crate) fn time_of_tick(&self, count: u64, now: Time) -> Option<Time> {
+        let Tick::Every { cycles, ref_hz } = self.ticking(now) else { return None };
+        let ahead = u128::from(count.checked_sub(self.ticks)?);
+        let ps = (ahead * u128::from(cycles) * PS).div_ceil(u128::from(ref_hz));
+        Some(self.ticks_at + Time::from_ps(ps as u64))
+    }
+
+    /// The tree with `tick` as ENABLE and CYCLES of the watchdog's TICK.
+    pub(crate) fn with_tick(self, tick: u32) -> Tree {
+        Tree { tick: tick & (TICK_ENABLE | TICK_CYCLES), ..self }
+    }
+
     /// The frequency of `clk_sys` at `now`, in hertz, or what about the
     /// tree has no model.
     ///
     /// An INT of 0 is a division "by 2^16" (tables 222 and 225). A
     /// frequency that is not a whole number of hertz is rounded down.
     fn sys_hz(&self, now: Time) -> Result<u64, &'static str> {
-        let ref_source = match self.ref_ctrl & REF_SRC {
-            REF_SRC_ROSC => Source::Rosc,
-            REF_SRC_XOSC => Source::Xosc,
-            _ => return Err("clk_ref from its auxiliary source"),
-        };
-        let ref_hz = self.source_hz(ref_source, now)? / divisor((self.ref_div & REF_INT) >> 8);
         let source = match self.sys_ctrl & SYS_SRC {
-            0 => ref_hz,
+            0 => self.ref_hz(now)?,
             _ => self.source_hz(SYS_SOURCES[((self.sys_ctrl & AUXSRC) >> 5) as usize], now)?,
         };
         if self.sys_div & FRAC != 0 {
@@ -327,8 +403,14 @@ impl Tree {
     /// Make this the chip's clocks, if the model has what it asks for,
     /// and change the chip's clock if `clk_sys` is another now. For the
     /// register write that changed an oscillator or a generator.
-    pub(crate) fn set(self, cx: &mut BusCx) -> Result<(), Refused> {
+    pub(crate) fn set(mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let now = cx.clock.time_of_edge(cx.cycle);
+        let shared = cx.shared::<Shared>();
+        let (old, armed) = (shared.clocks, shared.timer_armed);
+        let tick_changes = old.ticking(now) != self.ticking(now);
+        if tick_changes {
+            (self.ticks, self.ticks_at) = (old.tick_count(now), now);
+        }
         let hz = self.sys_hz(now).map_err(Refused::Unmodelled)?;
         self.check_generators(now).map_err(Refused::Unmodelled)?;
         if hz == 0 {
@@ -336,6 +418,13 @@ impl Tree {
         }
         if hz > SYS_MAX_HZ {
             return Err(Refused::Unmodelled("a clk_sys of more than 133 MHz"));
+        }
+        // The timer's wait for its next alarm is for a cycle of the
+        // system clock, worked out from both.
+        if armed && (tick_changes || hz != cx.clock.hz()) {
+            return Err(Refused::Unmodelled(
+                "a change of the system clock or the tick while an alarm of the timer is armed",
+            ));
         }
         cx.shared_mut::<Shared>().clocks = self;
         if hz != cx.clock.hz() {

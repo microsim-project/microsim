@@ -137,6 +137,12 @@ pub(crate) trait Block: Send + 'static {
 
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
+
+    /// The interrupts requested at the clock edge `cycle`. See
+    /// [`Peripheral::interrupts`].
+    fn interrupts(&self, _cycle: u64) -> u32 {
+        0
+    }
 }
 
 /// A peripheral on the RP2040's bus: a [`Block`] with the rules that all
@@ -175,7 +181,7 @@ pub(crate) struct Bus<B> {
 impl<B: Block> Bus<B> {
     /// Whether RESETS holds the peripheral in reset, which resets the
     /// block.
-    fn in_reset(&mut self, cx: &BusCx) -> bool {
+    pub(crate) fn in_reset(&mut self, cx: &BusCx) -> bool {
         let held = self.reset.is_some_and(|bit| cx.shared::<Shared>().held & bit != 0);
         if held {
             self.block.reset();
@@ -249,6 +255,10 @@ impl<B: Block> Peripheral for Bus<B> {
         }
     }
 
+    fn interrupts(&self, cycle: u64) -> u32 {
+        self.block.interrupts(cycle)
+    }
+
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
         self.block.chip_reset(cause, cx);
         Ok(())
@@ -264,6 +274,10 @@ impl<B: Block> Registers for Bus<B> {
 
     fn write(&mut self, address: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         MemoryMapped::write(self, address, size, value, cx)
+    }
+
+    fn interrupts(&self, cycle: u64) -> u32 {
+        self.block.interrupts(cycle)
     }
 }
 

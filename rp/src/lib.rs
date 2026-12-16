@@ -18,6 +18,7 @@ mod sio;
 mod ssi;
 mod syscfg;
 mod tbman;
+mod timer;
 mod watchdog;
 mod xip;
 mod xip_ctrl;
@@ -41,6 +42,13 @@ struct Shared {
     qspi: [pad::Pad; 6],
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
+    /// The tick generator's count at which the timer's time was 0.
+    timer_zero: u64,
+    /// An alarm of the timer was armed when its registers were last
+    /// written.
+    timer_armed: bool,
+    /// How often RESETS has put the timer into reset.
+    timer_resets: u32,
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -74,6 +82,9 @@ impl Shared {
             held: resets::ALL,
             qspi: std::array::from_fn(|_| pads.next().expect("six")),
             clocks: clocks::Tree::new(rosc_hz, crystal_hz),
+            timer_zero: 0,
+            timer_armed: false,
+            timer_resets: 0,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),

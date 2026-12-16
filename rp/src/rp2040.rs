@@ -19,10 +19,9 @@
 //! the reset controller, the pad controls, the watchdog's scratch
 //! registers, the testbench manager's platform, the power-on state
 //! machine's reset of the SIO, the ring oscillator's range and divider,
-//! the start of the crystal oscillator, the PLLs,
-//! the generators of the reference and the system clock on the ring
-//! oscillator, and the clocks' wake enables and
-//! the NMI masks, both only as they are after reset. The pins
+//! the start of the crystal oscillator, the PLLs, the clock generators,
+//! the watchdog's tick generator, the timer, and the clocks' wake enables
+//! and the NMI masks, both only as they are after reset. The pins
 //! of the QSPI bank, [`PINS`], have their pulls, and the SIO drives and
 //! reads them. With the XIP function they are the SSI's, which reads a
 //! flash chip on the board in standard SPI, as the boot ROM does to load
@@ -68,6 +67,7 @@ use crate::sio::{self, Sio};
 use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
 use crate::tbman::{self, Tbman};
+use crate::timer::{self, Timer};
 use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
@@ -185,6 +185,9 @@ fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
 struct Rules {
     names: Names,
     reset: Option<u32>,
+    /// The numbers of the peripheral's interrupts, in the order of its
+    /// description.
+    interrupts: Vec<u32>,
 }
 
 /// The model of a kind of peripheral.
@@ -217,6 +220,15 @@ fn bus<B: Block + Default>(rules: Rules) -> Bus<B> {
 /// Add a peripheral with the registers `B`.
 fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, bus::<B>(rules));
+}
+
+/// Add the timer, with an interrupt for each of its four alarms.
+fn add_timer(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let interrupts: [u32; 4] =
+        rules.interrupts[..].try_into().expect("the timer's description has four interrupts");
+    let block = Timer::new(interrupts);
+    let timer = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, Async::new(timer, timer::run));
 }
 
 /// Add a PLL: the system PLL, or else the USB PLL.
@@ -258,6 +270,7 @@ fn model(kind: &str) -> Option<Model> {
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "xosc" => model(xosc::REGISTERS, add::<Xosc>),
+        "timer" => model(timer::REGISTERS, add_timer),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add::<ChipReset>),
@@ -322,7 +335,9 @@ impl Describe for Config {
             };
             check(peripheral, base, model.registers)?;
             let reset = resets::bit(name);
-            (model.add)(&mut cx, name, (base, last), Rules { names, reset });
+            let interrupts =
+                peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();
+            (model.add)(&mut cx, name, (base, last), Rules { names, reset, interrupts });
         }
         let Context { mut builder, sim, .. } = cx;
         // A pin is on the board's net, if the board gives one.

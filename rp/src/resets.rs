@@ -86,7 +86,17 @@ impl Block for Resets {
             RESET => {
                 // A PLL in reset gives no clock.
                 cx.shared::<Shared>().clocks.without_plls(value).set(cx)?;
+                let now = cx.clock.time_of_edge(cx.cycle);
+                let timer = bit("TIMER").expect("RESETS has the timer");
                 let shared = cx.shared_mut::<Shared>();
+                // The timer counts from 0 once it is out of reset.
+                if shared.held & !value & timer != 0 {
+                    shared.timer_zero = shared.clocks.tick_count(now);
+                }
+                if !shared.held & value & timer != 0 {
+                    shared.timer_armed = false;
+                    shared.timer_resets += 1;
+                }
                 shared.hold(value & ALL);
                 // Pads that are now in reset act as after reset.
                 for pad in shared.qspi {

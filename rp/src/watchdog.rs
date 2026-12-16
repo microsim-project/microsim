@@ -6,11 +6,14 @@
 //!
 //! TICK sets up the tick generator, which divides `clk_ref` down "to
 //! generate a tick (nominally 1 μs)" (section 4.7.2) for the watchdog and
-//! the timer. The register holds its setting. Nothing counts the ticks
-//! yet, as the watchdog's counter and the timer have no model. A read of
-//! TICK is a fault, as its COUNT field is the generator's running count.
+//! the timer. The generator is with the chip's clocks, in
+//! [`Tree`](crate::clocks::Tree). A read of TICK is a fault, as the model
+//! does not have its COUNT field, the generator's count within a tick.
+//! The watchdog's counter has no model.
 
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::BusCx;
+
+use crate::Shared;
 
 use crate::bus::{Block, Modelled, Refused};
 
@@ -18,12 +21,6 @@ use crate::bus::{Block, Modelled, Refused};
 const SCRATCH0: u32 = 0x00C;
 
 const TICK: u32 = 0x02C;
-
-/// TICK (table 571): ENABLE, "start / stop tick generation", in bit 9,
-/// and CYCLES, the "Total number of clk_tick cycles before the next
-/// tick", in bits 8 to 0. The other fields are read-only.
-const TICK_ENABLE: u32 = 1 << 9;
-const TICK_CYCLES: u32 = 0x1FF;
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
@@ -39,16 +36,9 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "TICK", offset: TICK, reset: None },
 ];
 
+#[derive(Default)]
 pub(crate) struct Watchdog {
     scratch: [u32; 8],
-    /// ENABLE and CYCLES of TICK.
-    tick: u32,
-}
-
-impl Default for Watchdog {
-    fn default() -> Self {
-        Watchdog { scratch: [0; 8], tick: TICK_ENABLE }
-    }
 }
 
 impl Watchdog {
@@ -66,10 +56,9 @@ impl Block for Watchdog {
         Ok(*self.scratch(offset)?)
     }
 
-    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         if offset == TICK {
-            self.tick = value & (TICK_ENABLE | TICK_CYCLES);
-            return Ok(());
+            return cx.shared::<Shared>().clocks.with_tick(value).set(cx);
         }
         *self.scratch(offset)? = value;
         Ok(())
@@ -77,12 +66,6 @@ impl Block for Watchdog {
 
     // The reset controller cannot reset the watchdog (table 203).
     fn reset(&mut self) {}
-
-    /// The scratch registers keep their values, and the tick generator
-    /// is as after reset.
-    fn chip_reset(&mut self, _: Reset, _: &mut BusCx) {
-        self.tick = TICK_ENABLE;
-    }
 }
 
 #[cfg(test)]
@@ -120,7 +103,7 @@ mod tests {
         assert_eq!(chip.write(WATCHDOG + 0x2C, Size::Word, 1 << 9 | 12), Ok(()));
     }
 
-    /// A read of TICK is a fault, as nothing counts its ticks.
+    /// A read of TICK is a fault, as the model does not have the count within a tick.
     ///
     /// Table 571: COUNT, bits 19 to 11 of TICK, is "the remaining number clk_tick cycles before the
     /// next tick is generated", and RUNNING is bit 10. Their reset values are "undef".
