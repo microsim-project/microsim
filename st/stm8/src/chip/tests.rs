@@ -162,14 +162,9 @@ fn the_stm8s105s_boot_rom_option_bytes_and_unique_id_fault_when_touched() {
     }
 }
 
-/// DS5855 rev 16 table 8: UART2 at 0x5240 and TIM3 at 0x5320, which have no
-/// model, and no UART1.
+/// DS5855 rev 16 table 8: TIM3 at 0x5320, which has no model, and no UART1.
 #[test]
-fn the_stm8s105s_uart2_and_tim3_fault_naming_their_registers() {
-    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5240\n jra ."));
-    let no_model =
-        Fault::NoModel { peripheral: "UART2".into(), register: Some("SR".into()), offset: 0 };
-    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+fn the_stm8s105s_tim3_faults_naming_its_register_and_it_has_no_uart1() {
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5320\n jra ."));
     let no_model =
         Fault::NoModel { peripheral: "TIM3".into(), register: Some("CR1".into()), offset: 0 };
@@ -200,14 +195,10 @@ fn the_stm8s207rbs_flash_runs_to_0x27fff() {
     assert_eq!(mcu.mem.peek(0x28000), None);
 }
 
-/// DS5839 rev 13 table 9: UART3 at 0x5240 and ADC2 at 0x5400, which have no
-/// model, and no I2C_PECR, which rev 11 removed (table 58).
+/// DS5839 rev 13 table 9: ADC2 at 0x5400, which has no model, and no
+/// I2C_PECR, which rev 11 removed (table 58).
 #[test]
-fn the_stm8s207s_uart3_and_adc2_fault_naming_their_registers() {
-    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x5240\n jra ."));
-    let no_model =
-        Fault::NoModel { peripheral: "UART3".into(), register: Some("SR".into()), offset: 0 };
-    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+fn the_stm8s207s_adc2_faults_naming_its_register_and_it_has_no_i2c_pecr() {
     let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x5400\n jra ."));
     let no_model =
         Fault::NoModel { peripheral: "ADC2".into(), register: Some("CSR".into()), offset: 0 };

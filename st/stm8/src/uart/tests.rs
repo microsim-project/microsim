@@ -1,4 +1,6 @@
-//! UART1 on an STM8S103F3 at the 2 MHz of reset. Most tests set it up
+//! The UARTs, at the 2 MHz of reset, and most of them UART1 on an
+//! STM8S103F3, which stands for what the kinds have in common. Most tests
+//! set it up
 //! through the debugger, at the core's cycle, while the core sleeps, and
 //! watch PD5, which carries UART1_TX, or drive PD6, which carries UART1_RX
 //! (DS6120 rev 15 table 6).
@@ -11,8 +13,9 @@ use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_loader::parse_ihex;
 
+use super::{Kind, Register};
 use crate::chip::{Config, Standalone};
-use crate::{stm8s103, stm8s207};
+use crate::{stm8s103, stm8s105, stm8s207};
 
 const SR: u32 = 0x5230;
 const DR: u32 = 0x5231;
@@ -42,6 +45,16 @@ const FE: u32 = 1 << 1;
 const TEN: u32 = 1 << 3;
 const REN: u32 = 1 << 2;
 
+/// The fault of UART1's leaving out `what`.
+fn unmodelled(what: &'static str) -> Fault {
+    unmodelled_in("UART1", what)
+}
+
+/// The fault of `peripheral`'s leaving out `what`.
+fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
+    Fault::UnmodelledIn { peripheral: peripheral.into(), what }
+}
+
 /// The bit time of most tests, in cycles: UART_DIV = 0x20, BRR1 = 0x02.
 const DIV: u64 = 32;
 
@@ -59,6 +72,14 @@ fn chip(hex: &str) -> Standalone {
 /// A chip whose core sleeps in WFI, so that it can stop at any cycle.
 fn idle() -> Standalone {
     let mut mcu = chip(stm8_asm!("wfi"));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu
+}
+
+/// A chip made from `config` whose core sleeps in WFI.
+fn idle_with(config: Config) -> Standalone {
+    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     mcu
 }
@@ -675,7 +696,7 @@ fn uart1_with_its_clock_gated_off_faults() {
     write(&mut mcu, CLK_PCKENR1, 0xF7);
     assert_eq!(
         mcu.read(SR, Size::Byte),
-        Err(Fault::Unmodelled { what: "UART1 with its clock gated off in CLK_PCKENR1" })
+        Err(unmodelled("an access with the UART's clock gated off in CLK_PCKENR1"))
     );
 }
 
@@ -683,10 +704,7 @@ fn uart1_with_its_clock_gated_off_faults() {
 /// PA4, and table 3: its clock is PCKEN12, where the STM8S103's is PCKEN13.
 #[test]
 fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
-    let config = Config::new(stm8s207::device()).start_up(StartUp::Skip);
-    let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
-    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let mut mcu = idle_with(Config::new(stm8s207::device()));
     // PA_CR1 makes PA5 push-pull. RM0016 rev 14 section 11.8.1.
     write(&mut mcu, 0x5003, 0x20);
     write(&mut mcu, CLK_PCKENR1, 0xF7);
@@ -694,7 +712,7 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
     write(&mut mcu, CLK_PCKENR1, 0xFB);
     assert_eq!(
         mcu.read(SR, Size::Byte),
-        Err(Fault::Unmodelled { what: "UART1 with its clock gated off in CLK_PCKENR1" })
+        Err(unmodelled("an access with the UART's clock gated off in CLK_PCKENR1"))
     );
     write(&mut mcu, CLK_PCKENR1, 0xFF);
     let ten = mcu.cycles();
@@ -734,32 +752,32 @@ fn gating_off_the_clock_of_an_enabled_uart1_faults() {
 /// rev 14 sections 22.7.5 to 22.7.9, and table 61 for the reserved bits.
 #[test]
 fn what_is_not_modelled_faults() {
-    let unmodelled = |what| Err(Fault::Unmodelled { what });
     let mut mcu = idle();
     for (addr, value, what) in [
-        (CR1, 1 << 5, "the UART1 low-power stop (UART1_CR1.UARTD)"),
-        (CR1, 1 << 4, "UART1 9-bit words (UART1_CR1.M)"),
-        (CR1, 1 << 2, "UART1 parity (UART1_CR1.PCEN)"),
-        (CR2, 1 << 1, "UART1 mute mode (UART1_CR2.RWU)"),
-        (CR2, 1 << 0, "UART1 break characters (UART1_CR2.SBK)"),
-        (CR3, 1 << 7, "setting a reserved bit of UART1_CR3"),
-        (CR3, 1 << 6, "UART1 LIN mode (UART1_CR3.LINEN)"),
-        (CR3, 0b11 << 4, "UART1 1.5 stop bits (smartcard)"),
-        (CR3, 0b01 << 4, "the reserved UART1 STOP value"),
-        (CR3, 1 << 3, "UART1 synchronous mode (UART1_CR3.CLKEN)"),
-        (CR4, 1 << 7, "setting a reserved bit of UART1_CR4"),
-        (CR4, 1 << 5, "UART1 LIN break detection (UART1_CR4.LBDIEN, LBDL, LBDF)"),
-        (CR5, 1 << 0, "setting a reserved bit of UART1_CR5"),
-        (CR5, 1 << 5, "UART1 smartcard, half-duplex or IrDA mode (UART1_CR5)"),
-        (CR5, 1 << 3, "UART1 smartcard, half-duplex or IrDA mode (UART1_CR5)"),
+        (CR1, 1 << 5, "the low-power stop (CR1.UARTD)"),
+        (CR1, 1 << 4, "9-bit words (CR1.M)"),
+        (CR1, 1 << 2, "parity (CR1.PCEN)"),
+        (CR2, 1 << 1, "mute mode (CR2.RWU)"),
+        (CR2, 1 << 0, "break characters (CR2.SBK)"),
+        (CR3, 1 << 7, "setting a reserved bit of CR3"),
+        (CR3, 1 << 6, "LIN mode (CR3.LINEN)"),
+        (CR3, 0b11 << 4, "1.5 stop bits (smartcard)"),
+        (CR3, 0b01 << 4, "the reserved STOP value"),
+        (CR3, 1 << 3, "synchronous mode (CR3.CLKEN)"),
+        (CR4, 1 << 7, "setting a reserved bit of CR4"),
+        (CR4, 1 << 5, "LIN break detection (CR4.LBDIEN, LBDL, LBDF)"),
+        (CR5, 1 << 0, "setting a reserved bit of CR5"),
+        (CR5, 1 << 5, "smartcard, half-duplex or IrDA mode (CR5)"),
+        (CR5, 1 << 3, "smartcard, half-duplex or IrDA mode (CR5)"),
     ] {
-        assert_eq!(mcu.write(addr, Size::Byte, value), unmodelled(what), "{addr:#x} {value:#x}");
+        assert_eq!(
+            mcu.write(addr, Size::Byte, value),
+            Err(unmodelled(what)),
+            "{addr:#x} {value:#x}"
+        );
         assert_eq!(read(&mut mcu, addr), 0);
     }
-    assert_eq!(
-        mcu.read(SR, Size::Word),
-        Err(Fault::Unmodelled { what: "an access to UART1 wider than a byte" })
-    );
+    assert_eq!(mcu.read(SR, Size::Word), Err(unmodelled("an access wider than a byte")));
 }
 
 /// RM0016 rev 14 section 22.7.3: "BRR1 = 00h means UART clock is
@@ -771,7 +789,7 @@ fn enabling_uart1_with_brr1_0_faults() {
     write(&mut mcu, BRR1, 0x00);
     assert_eq!(
         mcu.write(CR2, Size::Byte, REN),
-        Err(Fault::Unmodelled { what: "UART1 with its clock disabled by UART1_BRR1 = 0" })
+        Err(unmodelled("the UART's clock disabled by BRR1 = 0"))
     );
     assert_eq!(read(&mut mcu, CR2), 0);
 }
@@ -784,30 +802,186 @@ fn changing_the_baud_rate_or_stopping_the_transmitter_mid_frame_faults() {
     let (mut mcu, ten) = uart(TEN);
     assert_eq!(
         mcu.write(BRR1, Size::Byte, 0x03),
-        Err(Fault::Unmodelled { what: "changing the UART1 baud rate while UART1 is enabled" })
+        Err(unmodelled("changing the baud rate while the UART is enabled"))
     );
     write(&mut mcu, BRR1, 0x02);
     assert_eq!(
         mcu.write(CR3, Size::Byte, 0b10 << 4),
-        Err(Fault::Unmodelled { what: "changing the UART1 stop bits while UART1 is enabled" })
+        Err(unmodelled("changing the stop bits while the UART is enabled"))
     );
     assert_eq!(
         mcu.write(CR2, Size::Byte, 0),
-        Err(Fault::Unmodelled { what: "disabling the UART1 transmitter while it is sending" }),
+        Err(unmodelled("disabling the transmitter while it is sending")),
         "the idle frame"
     );
     run_to(&mut mcu, ten, 11 * DIV);
     write(&mut mcu, DR, 0x55);
     assert_eq!(
         mcu.write(DR, Size::Byte, 0x55).and(mcu.write(DR, Size::Byte, 0x55)),
-        Err(Fault::Unmodelled {
-            what: "writing UART1_DR while TXE is clear, over the byte waiting to be sent",
-        })
+        Err(unmodelled("writing DR while TXE is clear, over the byte waiting to be sent"))
     );
     run_to(&mut mcu, ten, 31 * DIV);
     write(&mut mcu, CR2, 0);
     assert_eq!(
         mcu.write(DR, Size::Byte, 0x55),
-        Err(Fault::Unmodelled { what: "writing UART1_DR while the transmitter is disabled" })
+        Err(unmodelled("writing DR while the transmitter is disabled"))
     );
+}
+
+// ---- UART2 and UART3 ----
+
+// The registers of UART2 on the STM8S105 and UART3 on the STM8S207, both at
+// 0x5240. DS5855 rev 16 table 8, DS5839 rev 13 table 9.
+const X_SR: u32 = 0x5240;
+const X_DR: u32 = 0x5241;
+const X_BRR1: u32 = 0x5242;
+const X_CR2: u32 = 0x5245;
+const X_CR3: u32 = 0x5246;
+const X_CR5: u32 = 0x5248;
+const X_CR6: u32 = 0x5249;
+const UART2_GTR: u32 = 0x524A;
+const UART2_PSCR: u32 = 0x524B;
+
+/// The model finds each register at the offset its kind's table gives,
+/// and nothing anywhere else. RM0016 rev 14 tables 61 to 63.
+#[test]
+fn each_kind_has_its_registers_where_its_table_puts_them() {
+    for kind in [Kind::Uart1, Kind::Uart2, Kind::Uart3] {
+        for offset in 0..0x10 {
+            let listed = kind.registers().iter().find(|register| register.offset == offset);
+            let found = Register::at(kind, offset).map(|register| format!("{register:?}"));
+            assert_eq!(
+                found.map(|name| name.to_uppercase()).as_deref(),
+                listed.map(|register| register.name),
+                "{kind:?} at {offset:#x}"
+            );
+        }
+    }
+}
+
+/// A chip from `config` with the UART at 0x5240 at bits of [`DIV`] cycles,
+/// PD5 push-pull and a serial adapter's TX driving PD6 high.
+fn uart_at_0x5240(config: Config) -> (Standalone, DriverId) {
+    let mut mcu = idle_with(config);
+    let pd_cr1 = read(&mut mcu, PD_CR1);
+    write(&mut mcu, PD_CR1, pd_cr1 | 1 << 5);
+    write(&mut mcu, X_BRR1, 0x02);
+    let driver = line(&mut mcu);
+    (mcu, driver)
+}
+
+/// Send 0x55 on the UART at 0x5240, which carries it on PD5, and receive
+/// 0xA5 from PD6.
+fn send_and_receive_at_0x5240(mcu: &mut Standalone, driver: DriverId) {
+    assert_eq!(read(mcu, X_SR), TXE | TC);
+    let ten = mcu.cycles();
+    write(mcu, X_CR2, TEN | REN);
+    run_to(mcu, ten, 11 * DIV);
+    let write_cycle = mcu.cycles();
+    write(mcu, X_DR, 0x55);
+    run_to(mcu, write_cycle, 10 * DIV + 1);
+    assert_eq!(changes(mcu, "PD5", write_cycle), frame_of_0x55(DIV));
+    let start = mcu.cycles() + DIV;
+    send_bits(mcu, driver, start, DIV, &frame(0xA5, true));
+    run_to(mcu, start, 10 * DIV);
+    assert_eq!(read(mcu, X_SR) & RXNE, RXNE);
+    assert_eq!(read(mcu, X_DR), 0xA5);
+}
+
+/// DS5855 rev 16 tables 5 and 8: the STM8S105's UART2 is at 0x5240, sends
+/// on PD5 and receives on PD6, and table 2: its clock is PCKEN13.
+#[test]
+fn on_the_stm8s105_uart2_is_at_0x5240_on_pd5_and_pd6_behind_pcken13() {
+    let (mut mcu, driver) = uart_at_0x5240(Config::new(stm8s105::device()));
+    write(&mut mcu, CLK_PCKENR1, 0xF7);
+    assert_eq!(
+        mcu.read(X_SR, Size::Byte),
+        Err(unmodelled_in("UART2", "an access with the UART's clock gated off in CLK_PCKENR1"))
+    );
+    write(&mut mcu, CLK_PCKENR1, 0xFF);
+    send_and_receive_at_0x5240(&mut mcu, driver);
+}
+
+/// DS5839 rev 13 tables 6 and 9: the STM8S207's UART3 is at 0x5240, sends
+/// on PD5 and receives on PD6, and table 3: its clock is PCKEN13. UART1's
+/// faults name UART1, and UART3's UART3.
+#[test]
+fn on_the_stm8s207_uart3_is_at_0x5240_on_pd5_and_pd6_behind_pcken13() {
+    let (mut mcu, driver) = uart_at_0x5240(Config::new(stm8s207::device()));
+    write(&mut mcu, CLK_PCKENR1, 0xF3);
+    let gated = "an access with the UART's clock gated off in CLK_PCKENR1";
+    assert_eq!(mcu.read(SR, Size::Byte), Err(unmodelled_in("UART1", gated)));
+    assert_eq!(mcu.read(X_SR, Size::Byte), Err(unmodelled_in("UART3", gated)));
+    write(&mut mcu, CLK_PCKENR1, 0xFB);
+    send_and_receive_at_0x5240(&mut mcu, driver);
+}
+
+/// RM0016 rev 14 section 22.7.1: RXNE "is cleared by a read to the
+/// UART_DR register. In UART2 and UART3, it can also be cleared by writing
+/// 0". The next byte then arrives without an overrun.
+#[test]
+fn on_uart2_and_uart3_writing_0_to_rxne_clears_it() {
+    for device in [stm8s105::device(), stm8s207::device()] {
+        let (mut mcu, driver) = uart_at_0x5240(Config::new(device));
+        let ren = mcu.cycles();
+        write(&mut mcu, X_CR2, REN);
+        send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
+        run_to(&mut mcu, ren, 11 * DIV);
+        assert_eq!(read(&mut mcu, X_SR), TXE | TC | RXNE);
+        // TC is rc_w0 too: writing 1 keeps it.
+        write(&mut mcu, X_SR, TC);
+        assert_eq!(read(&mut mcu, X_SR), TXE | TC);
+        send_bits(&mut mcu, driver, ren + 12 * DIV, DIV, &frame(0x34, true));
+        run_to(&mut mcu, ren, 23 * DIV);
+        assert_eq!(read(&mut mcu, X_SR), TXE | TC | RXNE);
+        assert_eq!(read(&mut mcu, X_DR), 0x34);
+    }
+}
+
+/// RM0016 rev 14 table 62: UART2 has CR6 at 0x09, and GTR and PSCR after
+/// it. Section 22.7.10: CR6 is LIN slave mode's, which faults, with LHDF
+/// and LSF rc_w0 and clear without it. Section 22.7.9: UART2 has no HDSEL.
+#[test]
+fn uart2s_cr5_and_cr6_fault_on_what_is_not_modelled_and_gtr_and_pscr_follow() {
+    let mut mcu = idle_with(Config::new(stm8s105::device()));
+    write(&mut mcu, UART2_GTR, 0x12);
+    write(&mut mcu, UART2_PSCR, 0x34);
+    assert_eq!((read(&mut mcu, UART2_GTR), read(&mut mcu, UART2_PSCR)), (0x12, 0x34));
+    write(&mut mcu, X_CR6, 0b11);
+    for (addr, value, what) in [
+        (X_CR5, 1 << 3, "setting CR5.HDSEL, which UART2 does not have"),
+        (X_CR5, 1 << 5, "smartcard or IrDA mode (CR5)"),
+        (X_CR5, 1 << 1, "smartcard or IrDA mode (CR5)"),
+        (X_CR5, 1 << 0, "setting a reserved bit of CR5"),
+        (X_CR6, 1 << 5, "LIN slave mode (CR6.LDUM, LSLV, LASE, LHDIEN)"),
+        (X_CR6, 1 << 7, "LIN slave mode (CR6.LDUM, LSLV, LASE, LHDIEN)"),
+        (X_CR6, 1 << 6, "setting a reserved bit of CR6"),
+        (X_CR6, 1 << 3, "setting a reserved bit of CR6"),
+    ] {
+        let fault = Err(unmodelled_in("UART2", what));
+        assert_eq!(mcu.write(addr, Size::Byte, value), fault, "{addr:#x} {value:#x}");
+        assert_eq!(read(&mut mcu, addr), 0);
+    }
+}
+
+/// RM0016 rev 14 table 63: UART3 has no CR5, GTR or PSCR, and CR6 at 0x09.
+/// Section 22.7.7: CR3's CLKEN, CPOL, CPHA and LBCL are "not available for
+/// UART3".
+#[test]
+fn uart3_has_no_cr5_gtr_pscr_or_clock_bits() {
+    let mut mcu = idle_with(Config::new(stm8s207::device()));
+    for addr in [X_CR5, UART2_GTR, UART2_PSCR] {
+        assert_eq!(mcu.read(addr, Size::Byte), Err(Fault::BadDataAddress { addr }));
+    }
+    assert_eq!(read(&mut mcu, X_CR6), 0);
+    assert_eq!(
+        mcu.write(X_CR6, Size::Byte, 1 << 5),
+        Err(unmodelled_in("UART3", "LIN slave mode (CR6.LDUM, LSLV, LASE, LHDIEN)"))
+    );
+    let what = "setting CR3.CLKEN, CPOL, CPHA or LBCL, which UART3 does not have";
+    for bit in 0..4 {
+        assert_eq!(mcu.write(X_CR3, Size::Byte, 1 << bit), Err(unmodelled_in("UART3", what)));
+    }
+    write(&mut mcu, X_CR3, 0b10 << 4);
+    assert_eq!(read(&mut mcu, X_CR3), 0b10 << 4);
 }

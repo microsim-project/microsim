@@ -1,12 +1,19 @@
-//! UART1, in asynchronous mode with 8 data bits, no parity, and one or two
-//! stop bits. RM0016 rev 14, chapter 22.
+//! The STM8S's UART1, UART2 and UART3, in asynchronous mode with 8 data
+//! bits, no parity, and one or two stop bits. RM0016 rev 14, chapter 22.
+//!
+//! The three differ in their registers and in what else they can do
+//! (section 22.1, table 52), and each is a [`Kind`]. UART2 adds CR6, for LIN
+//! slave mode, and moves GTR and PSCR up a byte (table 62). UART3 has CR6
+//! too, but no CR5, GTR or PSCR, and no synchronous mode (table 63). On
+//! UART2 and UART3, writing 0 to RXNE clears it (section 22.7.1). In
+//! asynchronous mode they work alike.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter and
-//! a receiver side by side. The transmitter drives the net `UART1.TX`,
-//! which the port gives the pin that carries it (see [`crate::gpio`]). The
-//! receiver reads the pin that carries UART1_RX, whatever its port does
-//! with it (section 11.7.1).
+//! a receiver side by side. The transmitter of UART*n* drives the net
+//! `UARTn.TX`, which the port gives the pin that carries it (see
+//! [`crate::gpio`]). The receiver reads the pin that carries UART*n*_RX,
+//! whatever its port does with it (section 11.7.1).
 //!
 //! # Timing model
 //!
@@ -63,16 +70,16 @@
 // counts; whether an idle frame sets RXNE, as "the same procedure as a data
 // received character" (section 22.3.3) might mean.
 //!
-//! The registers work only while the gate in CLK_PCKENR1 is open, and the
+//! The registers work only while the UART's gate in CLK_PCKENR1 is open, and the
 //! gate stays open while the transmitter or the receiver is enabled: see
 //! [`crate::gate`].
 //!
 //! Not modelled, and a fault when selected: 9-bit words, parity, the
-//! UARTD low-power stop, mute mode, break characters, LIN, smartcard, IrDA, half-duplex and
-//! synchronous modes, 1.5 stop bits, BRR1 = 0, which stops the UART's
-//! clock, changing the baud rate or the stop bits while
-//! the UART is enabled, disabling the transmitter while it sends, and
-//! reserved bits.
+//! UARTD low-power stop, mute mode, break characters, LIN, smartcard, IrDA,
+//! half-duplex and synchronous modes, 1.5 stop bits, BRR1 = 0, which stops
+//! the UART's clock, changing the baud rate or the stop bits while the UART
+//! is enabled, disabling the transmitter while it sends, reserved bits, and
+//! the bits that a kind does not have.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -84,35 +91,131 @@ use microsim_core::{Fault, Finding};
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
 
-const SR: u32 = 0x00;
-const DR: u32 = 0x01;
-const BRR1: u32 = 0x02;
-const BRR2: u32 = 0x03;
-const CR1: u32 = 0x04;
-const CR2: u32 = 0x05;
-const CR3: u32 = 0x06;
-const CR4: u32 = 0x07;
-const CR5: u32 = 0x08;
-const GTR: u32 = 0x09;
-const PSCR: u32 = 0x0A;
+/// A kind of UART: the STM8S's UART1, UART2 or UART3. RM0016 rev 14
+/// section 22.1, table 52.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Uart1,
+    Uart2,
+    Uart3,
+}
 
-/// UART1's registers. RM0016 rev 14, table 61, and DS6120 rev 15 and
-/// DS7147 rev 10, table 8. DR's reset value is undefined.
-pub const REGISTERS: &[ModelledRegister] = &[
-    ModelledRegister { name: "SR", offset: SR, reset: Some(0xC0) },
-    ModelledRegister { name: "DR", offset: DR, reset: None },
-    ModelledRegister { name: "BRR1", offset: BRR1, reset: Some(0x00) },
-    ModelledRegister { name: "BRR2", offset: BRR2, reset: Some(0x00) },
-    ModelledRegister { name: "CR1", offset: CR1, reset: Some(0x00) },
-    ModelledRegister { name: "CR2", offset: CR2, reset: Some(0x00) },
-    ModelledRegister { name: "CR3", offset: CR3, reset: Some(0x00) },
-    ModelledRegister { name: "CR4", offset: CR4, reset: Some(0x00) },
-    ModelledRegister { name: "CR5", offset: CR5, reset: Some(0x00) },
-    ModelledRegister { name: "GTR", offset: GTR, reset: Some(0x00) },
-    ModelledRegister { name: "PSCR", offset: PSCR, reset: Some(0x00) },
+/// UART1's registers. RM0016 rev 14 table 61, and DS6120 rev 15 and DS7147
+/// rev 10 table 8. DR's reset value is undefined.
+const UART1_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "SR", offset: 0x00, reset: Some(0xC0) },
+    ModelledRegister { name: "DR", offset: 0x01, reset: None },
+    ModelledRegister { name: "BRR1", offset: 0x02, reset: Some(0x00) },
+    ModelledRegister { name: "BRR2", offset: 0x03, reset: Some(0x00) },
+    ModelledRegister { name: "CR1", offset: 0x04, reset: Some(0x00) },
+    ModelledRegister { name: "CR2", offset: 0x05, reset: Some(0x00) },
+    ModelledRegister { name: "CR3", offset: 0x06, reset: Some(0x00) },
+    ModelledRegister { name: "CR4", offset: 0x07, reset: Some(0x00) },
+    ModelledRegister { name: "CR5", offset: 0x08, reset: Some(0x00) },
+    ModelledRegister { name: "GTR", offset: 0x09, reset: Some(0x00) },
+    ModelledRegister { name: "PSCR", offset: 0x0A, reset: Some(0x00) },
 ];
 
-// UART1_SR's bits. Section 22.7.1.
+/// UART2's registers. RM0016 rev 14 table 62, and DS5855 rev 16 table 8.
+const UART2_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "SR", offset: 0x00, reset: Some(0xC0) },
+    ModelledRegister { name: "DR", offset: 0x01, reset: None },
+    ModelledRegister { name: "BRR1", offset: 0x02, reset: Some(0x00) },
+    ModelledRegister { name: "BRR2", offset: 0x03, reset: Some(0x00) },
+    ModelledRegister { name: "CR1", offset: 0x04, reset: Some(0x00) },
+    ModelledRegister { name: "CR2", offset: 0x05, reset: Some(0x00) },
+    ModelledRegister { name: "CR3", offset: 0x06, reset: Some(0x00) },
+    ModelledRegister { name: "CR4", offset: 0x07, reset: Some(0x00) },
+    ModelledRegister { name: "CR5", offset: 0x08, reset: Some(0x00) },
+    ModelledRegister { name: "CR6", offset: 0x09, reset: Some(0x00) },
+    ModelledRegister { name: "GTR", offset: 0x0A, reset: Some(0x00) },
+    ModelledRegister { name: "PSCR", offset: 0x0B, reset: Some(0x00) },
+];
+
+/// UART3's registers. RM0016 rev 14 table 63, and DS5839 rev 13 table 9.
+const UART3_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "SR", offset: 0x00, reset: Some(0xC0) },
+    ModelledRegister { name: "DR", offset: 0x01, reset: None },
+    ModelledRegister { name: "BRR1", offset: 0x02, reset: Some(0x00) },
+    ModelledRegister { name: "BRR2", offset: 0x03, reset: Some(0x00) },
+    ModelledRegister { name: "CR1", offset: 0x04, reset: Some(0x00) },
+    ModelledRegister { name: "CR2", offset: 0x05, reset: Some(0x00) },
+    ModelledRegister { name: "CR3", offset: 0x06, reset: Some(0x00) },
+    ModelledRegister { name: "CR4", offset: 0x07, reset: Some(0x00) },
+    ModelledRegister { name: "CR6", offset: 0x09, reset: Some(0x00) },
+];
+
+impl Kind {
+    /// The kind that the kind file `kind` describes, such as `"uart2"`.
+    pub fn of(kind: &str) -> Option<Kind> {
+        match kind {
+            "uart1" => Some(Kind::Uart1),
+            "uart2" => Some(Kind::Uart2),
+            "uart3" => Some(Kind::Uart3),
+            _ => None,
+        }
+    }
+
+    /// The registers that the model implements.
+    pub fn registers(self) -> &'static [ModelledRegister] {
+        match self {
+            Kind::Uart1 => UART1_REGISTERS,
+            Kind::Uart2 => UART2_REGISTERS,
+            Kind::Uart3 => UART3_REGISTERS,
+        }
+    }
+
+    /// The one of `texts`, which name UART1, UART2 and UART3 in turn, that
+    /// names this kind.
+    fn pick(self, texts: [&'static str; 3]) -> &'static str {
+        texts[self as usize]
+    }
+}
+
+/// A UART register, wherever its kind puts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Register {
+    Sr,
+    Dr,
+    Brr1,
+    Brr2,
+    Cr1,
+    Cr2,
+    Cr3,
+    Cr4,
+    Cr5,
+    Cr6,
+    Gtr,
+    Pscr,
+}
+
+impl Register {
+    /// The register at `offset` in a UART of kind `kind`: [`Kind::registers`]
+    /// as a match.
+    fn at(kind: Kind, offset: u32) -> Option<Register> {
+        use Kind::{Uart1, Uart2, Uart3};
+        let register = match (offset, kind) {
+            (0x00, _) => Register::Sr,
+            (0x01, _) => Register::Dr,
+            (0x02, _) => Register::Brr1,
+            (0x03, _) => Register::Brr2,
+            (0x04, _) => Register::Cr1,
+            (0x05, _) => Register::Cr2,
+            (0x06, _) => Register::Cr3,
+            (0x07, _) => Register::Cr4,
+            (0x08, Uart1 | Uart2) => Register::Cr5,
+            (0x09, Uart1) => Register::Gtr,
+            (0x09, Uart2 | Uart3) => Register::Cr6,
+            (0x0A, Uart1) => Register::Pscr,
+            (0x0A, Uart2) => Register::Gtr,
+            (0x0B, Uart2) => Register::Pscr,
+            _ => return None,
+        };
+        Some(register)
+    }
+}
+
+// UART_SR's bits. Section 22.7.1.
 const TXE: u8 = 1 << 7;
 const TC: u8 = 1 << 6;
 const RXNE: u8 = 1 << 5;
@@ -121,49 +224,68 @@ const OR: u8 = 1 << 3;
 const NF: u8 = 1 << 2;
 const FE: u8 = 1 << 1;
 
-/// UART1_CR1's bits that the model does not have, with what they select.
+/// UART_CR1's bits that the model does not have, with what they select.
 /// Section 22.7.5. R8, T8, WAKE, PS and PIEN do nothing without 9-bit
 /// words, mute mode or parity.
 const CR1_UNMODELLED: &[(u8, &str)] = &[
-    (1 << 5, "the UART1 low-power stop (UART1_CR1.UARTD)"),
-    (1 << 4, "UART1 9-bit words (UART1_CR1.M)"),
-    (1 << 2, "UART1 parity (UART1_CR1.PCEN)"),
+    (1 << 5, "the low-power stop (CR1.UARTD)"),
+    (1 << 4, "9-bit words (CR1.M)"),
+    (1 << 2, "parity (CR1.PCEN)"),
 ];
 
-// UART1_CR2's bits. Section 22.7.6.
+// UART_CR2's bits. Section 22.7.6.
 const TIEN: u8 = 1 << 7;
 const TCIEN: u8 = 1 << 6;
 const RIEN: u8 = 1 << 5;
 const ILIEN: u8 = 1 << 4;
 const TEN: u8 = 1 << 3;
 const REN: u8 = 1 << 2;
-const CR2_UNMODELLED: &[(u8, &str)] = &[
-    (1 << 1, "UART1 mute mode (UART1_CR2.RWU)"),
-    (1 << 0, "UART1 break characters (UART1_CR2.SBK)"),
-];
+const CR2_UNMODELLED: &[(u8, &str)] =
+    &[(1 << 1, "mute mode (CR2.RWU)"), (1 << 0, "break characters (CR2.SBK)")];
 
-/// UART1_CR3's STOP field, and its values for one and two stop bits.
+/// UART_CR3's STOP field, and its values for one and two stop bits.
 /// Section 22.7.7. CPOL, CPHA and LBCL do nothing without CLKEN.
 const STOP: u8 = 0b11 << 4;
 const STOP_1: u8 = 0b00 << 4;
 const STOP_2: u8 = 0b10 << 4;
 const CR3_UNMODELLED: &[(u8, &str)] = &[
-    (1 << 7, "setting a reserved bit of UART1_CR3"),
-    (1 << 6, "UART1 LIN mode (UART1_CR3.LINEN)"),
-    (1 << 3, "UART1 synchronous mode (UART1_CR3.CLKEN)"),
+    (1 << 7, "setting a reserved bit of CR3"),
+    (1 << 6, "LIN mode (CR3.LINEN)"),
+    (1 << 3, "synchronous mode (CR3.CLKEN)"),
+];
+/// UART3's CR3, whose bits 3 to 0 are "not available for UART3", section
+/// 22.7.7.
+const UART3_CR3_UNMODELLED: &[(u8, &str)] = &[
+    (1 << 7, "setting a reserved bit of CR3"),
+    (1 << 6, "LIN mode (CR3.LINEN)"),
+    (0b1111, "setting CR3.CLKEN, CPOL, CPHA or LBCL, which UART3 does not have"),
 ];
 
-/// UART1_CR4's bits other than ADD, which does nothing without mute mode.
+/// UART_CR4's bits other than ADD, which does nothing without mute mode.
 /// Section 22.7.8.
 const CR4_UNMODELLED: &[(u8, &str)] = &[
-    (1 << 7, "setting a reserved bit of UART1_CR4"),
-    (0b111 << 4, "UART1 LIN break detection (UART1_CR4.LBDIEN, LBDL, LBDF)"),
+    (1 << 7, "setting a reserved bit of CR4"),
+    (0b111 << 4, "LIN break detection (CR4.LBDIEN, LBDL, LBDF)"),
 ];
 
 /// UART1_CR5's bits. Section 22.7.9.
-const CR5_UNMODELLED: &[(u8, &str)] = &[
-    (0b1100_0001, "setting a reserved bit of UART1_CR5"),
-    (0b0011_1110, "UART1 smartcard, half-duplex or IrDA mode (UART1_CR5)"),
+const UART1_CR5_UNMODELLED: &[(u8, &str)] = &[
+    (0b1100_0001, "setting a reserved bit of CR5"),
+    (0b0011_1110, "smartcard, half-duplex or IrDA mode (CR5)"),
+];
+/// UART2_CR5's bits. Section 22.7.9: HDSEL "is not available for UART2 and
+/// UART3".
+const UART2_CR5_UNMODELLED: &[(u8, &str)] = &[
+    (0b1100_0001, "setting a reserved bit of CR5"),
+    (1 << 3, "setting CR5.HDSEL, which UART2 does not have"),
+    (0b0011_0110, "smartcard or IrDA mode (CR5)"),
+];
+
+/// UART_CR6's bits other than LHDF and LSF, which are rc_w0 and stay clear
+/// without LIN slave mode. Section 22.7.10.
+const CR6_UNMODELLED: &[(u8, &str)] = &[
+    (0b0100_1000, "setting a reserved bit of CR6"),
+    (0b1011_0100, "LIN slave mode (CR6.LDUM, LSLV, LASE, LHDIEN)"),
 ];
 
 /// The first of `unmodelled` that `value` sets, as a fault.
@@ -184,16 +306,19 @@ enum Flag {
     Idle,
 }
 
-/// UART1's registers and flags.
+/// A UART's registers and flags.
 #[derive(Clone, Debug)]
 pub struct Regs {
+    /// The peripheral's name, such as `"UART1"`, for its faults.
+    name: String,
+    kind: Kind,
     base: u32,
     gate: Gate,
     /// The transmitter's IRQ and the receiver's.
     irqs: [u32; 2],
-    /// The driver on the net `UART1.TX`.
+    /// The driver on the net `UARTn.TX`.
     tx: DriverId,
-    /// The net of the pin that carries UART1_RX.
+    /// The net of the pin that carries UARTn_RX.
     rx: NetId,
     cr1: u8,
     cr2: u8,
@@ -240,13 +365,24 @@ pub struct Regs {
     raised_at: [u64; 5],
 }
 
-pub type Uart1 = Async<Regs>;
+pub type Uart = Async<Regs>;
 
-/// UART1 at `base`, behind `gate`, requesting the transmitter's and the
-/// receiver's IRQs `irqs`. It drives `tx`, a driver on the net `UART1.TX`,
-/// and reads `rx`, the net of the pin that carries UART1_RX.
-pub fn new(base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: NetId) -> Uart1 {
+/// The UART `name`, of kind `kind`, at `base`, behind `gate`, requesting
+/// the transmitter's and the receiver's IRQs `irqs`. It drives `tx`, a
+/// driver on the net `UARTn.TX`, and reads `rx`, the net of the pin that
+/// carries UARTn_RX.
+pub fn new(
+    name: &str,
+    kind: Kind,
+    base: u32,
+    gate: Gate,
+    irqs: [u32; 2],
+    tx: DriverId,
+    rx: NetId,
+) -> Uart {
     let regs = Regs {
+        name: name.to_owned(),
+        kind,
         base,
         gate,
         irqs,
@@ -349,7 +485,7 @@ async fn receive(cx: &Cx<Regs>) {
                 let time = clock.time_of_edge(cycle);
                 (time, level_before(nets, rx, time))
             });
-            if let Some(finding) = Finding::unclear_input(level, rx, time, "UART1's receiver") {
+            if let Some(finding) = Finding::unclear_input(level, rx, time, "a UART's receiver") {
                 cx.report(finding);
             }
             level == Level::High
@@ -529,20 +665,26 @@ impl Regs {
 
     fn write_sr(&mut self, value: u8) -> Result<(), Fault> {
         if self.rxne && value & RXNE == 0 {
-            return Err(Fault::Undefined {
-                what: "clearing UART1_SR.RXNE by writing 0, which RM0016 rev 14 section \
-                       22.3.3 allows and section 22.7.1 allows only on UART2 and UART3",
-            });
+            if self.kind == Kind::Uart1 {
+                return Err(Fault::Undefined {
+                    what: "clearing UART1_SR.RXNE by writing 0, which RM0016 rev 14 section \
+                           22.3.3 allows and section 22.7.1 allows only on UART2 and UART3",
+                });
+            }
+            self.rxne = false;
         }
-        // TC is rc_w0, the rest read-only.
+        // TC is rc_w0, and RXNE on UART2 and UART3. The rest are read-only.
         self.tc &= value & TC != 0;
         Ok(())
     }
 
     fn read_dr(&mut self) -> Result<u8, Fault> {
-        let value = self
-            .rdr
-            .ok_or(Fault::Undefined { what: "UART1_DR read before UART1 received a byte" })?;
+        let what = self.kind.pick([
+            "UART1_DR read before UART1 received a byte",
+            "UART2_DR read before UART2 received a byte",
+            "UART3_DR read before UART3 received a byte",
+        ]);
+        let value = self.rdr.ok_or(Fault::Undefined { what })?;
         self.rxne = false;
         let seen = std::mem::take(&mut self.seen);
         self.or &= seen & OR == 0;
@@ -554,13 +696,11 @@ impl Regs {
 
     fn write_dr(&mut self, value: u8) -> Result<(), Fault> {
         if !self.transmitter_on() {
-            return Err(Fault::Unmodelled {
-                what: "writing UART1_DR while the transmitter is disabled",
-            });
+            return Err(Fault::Unmodelled { what: "writing DR while the transmitter is disabled" });
         }
         if !self.txe {
             return Err(Fault::Unmodelled {
-                what: "writing UART1_DR while TXE is clear, over the byte waiting to be sent",
+                what: "writing DR while TXE is clear, over the byte waiting to be sent",
             });
         }
         if self.seen & TC != 0 {
@@ -577,14 +717,18 @@ impl Regs {
     /// 22.3.4 requires, with any BRR1 but 0.
     fn check_baud_rate(&self) -> Result<(), Fault> {
         if self.brr1 == 0 {
-            return Err(Fault::Unmodelled {
-                what: "UART1 with its clock disabled by UART1_BRR1 = 0",
-            });
+            return Err(Fault::Unmodelled { what: "the UART's clock disabled by BRR1 = 0" });
         }
         if self.brr2_after_brr1 {
             return Err(Fault::Undefined {
-                what: "a UART1_BRR2 written after UART1_BRR1, which RM0016 rev 14 says the \
-                       baud counters take only at a write to BRR1",
+                what: self.kind.pick([
+                    "a UART1_BRR2 written after UART1_BRR1, which RM0016 rev 14 says the \
+                     baud counters take only at a write to BRR1",
+                    "a UART2_BRR2 written after UART2_BRR1, which RM0016 rev 14 says the \
+                     baud counters take only at a write to BRR1",
+                    "a UART3_BRR2 written after UART3_BRR1, which RM0016 rev 14 says the \
+                     baud counters take only at a write to BRR1",
+                ]),
             });
         }
         Ok(())
@@ -600,7 +744,7 @@ impl Regs {
         if was_sending && !sending && (self.tx_busy || self.tdr.is_some()) {
             // Note 1 of section 22.3.2: this corrupts the frame being sent.
             return Err(Fault::Unmodelled {
-                what: "disabling the UART1 transmitter while it is sending",
+                what: "disabling the transmitter while it is sending",
             });
         }
         self.cr2 = value;
@@ -635,11 +779,14 @@ impl Regs {
     }
 
     fn write_register(&mut self, offset: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
-        match offset {
-            SR => self.write_sr(value)?,
-            DR => self.write_dr(value)?,
-            BRR1 => {
-                let what = "changing the UART1 baud rate while UART1 is enabled";
+        let Some(register) = Register::at(self.kind, offset) else {
+            return Err(Fault::BadDataAddress { addr: self.base + offset });
+        };
+        match register {
+            Register::Sr => self.write_sr(value)?,
+            Register::Dr => self.write_dr(value)?,
+            Register::Brr1 => {
+                let what = "changing the baud rate while the UART is enabled";
                 self.while_disabled(self.brr1, value, what)?;
                 self.brr1 = value;
                 // Section 22.7.3: a write to BRR1 updates the baud counters.
@@ -648,38 +795,45 @@ impl Regs {
                     | u16::from(self.brr2 & 0x0F);
                 self.brr2_after_brr1 = false;
             }
-            BRR2 => {
-                let what = "changing the UART1 baud rate while UART1 is enabled";
+            Register::Brr2 => {
+                let what = "changing the baud rate while the UART is enabled";
                 self.while_disabled(self.brr2, value, what)?;
                 self.brr2 = value;
                 self.brr2_after_brr1 = true;
             }
-            CR1 => {
+            Register::Cr1 => {
                 refuse(value, CR1_UNMODELLED)?;
                 self.cr1 = value;
             }
-            CR2 => self.write_cr2(value, cx)?,
-            CR3 => {
-                refuse(value, CR3_UNMODELLED)?;
+            Register::Cr2 => self.write_cr2(value, cx)?,
+            Register::Cr3 => {
+                let unmodelled = match self.kind {
+                    Kind::Uart1 | Kind::Uart2 => CR3_UNMODELLED,
+                    Kind::Uart3 => UART3_CR3_UNMODELLED,
+                };
+                refuse(value, unmodelled)?;
                 match value & STOP {
                     STOP_1 | STOP_2 => {}
                     0b11_0000 => {
-                        return Err(Fault::Unmodelled { what: "UART1 1.5 stop bits (smartcard)" });
+                        return Err(Fault::Unmodelled { what: "1.5 stop bits (smartcard)" });
                     }
-                    _ => return Err(Fault::Unmodelled { what: "the reserved UART1 STOP value" }),
+                    _ => return Err(Fault::Unmodelled { what: "the reserved STOP value" }),
                 }
-                let what = "changing the UART1 stop bits while UART1 is enabled";
+                let what = "changing the stop bits while the UART is enabled";
                 self.while_disabled(self.cr3 & STOP, value & STOP, what)?;
                 self.cr3 = value;
             }
-            CR4 => {
+            Register::Cr4 => {
                 refuse(value, CR4_UNMODELLED)?;
                 self.cr4 = value;
             }
-            CR5 => refuse(value, CR5_UNMODELLED)?,
-            GTR => self.gtr = value,
-            PSCR => self.pscr = value,
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            Register::Cr5 => match self.kind {
+                Kind::Uart2 => refuse(value, UART2_CR5_UNMODELLED)?,
+                _ => refuse(value, UART1_CR5_UNMODELLED)?,
+            },
+            Register::Cr6 => refuse(value, CR6_UNMODELLED)?,
+            Register::Gtr => self.gtr = value,
+            Register::Pscr => self.pscr = value,
         }
         Ok(())
     }
@@ -687,46 +841,64 @@ impl Regs {
     /// Check an access, which has to be a byte, with the gate open.
     fn check_access(&self, size: Size, cx: &BusCx) -> Result<(), Fault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to UART1 wider than a byte" });
+            return Err(Fault::Unmodelled { what: "an access wider than a byte" });
         }
         if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled {
-                what: "UART1 with its clock gated off in CLK_PCKENR1",
+                what: "an access with the UART's clock gated off in CLK_PCKENR1",
             });
         }
         Ok(())
+    }
+
+    /// `fault`, naming the UART if it is one of what the model leaves out.
+    fn named(&self, fault: Fault) -> Fault {
+        match fault {
+            Fault::Unmodelled { what } => {
+                Fault::UnmodelledIn { peripheral: self.name.clone(), what }
+            }
+            fault => fault,
+        }
+    }
+
+    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u8, Fault> {
+        self.check_access(size, cx)?;
+        let Some(register) = Register::at(self.kind, addr - self.base) else {
+            return Err(Fault::BadDataAddress { addr });
+        };
+        let value = match register {
+            Register::Sr => {
+                let sr = self.sr();
+                self.seen = sr & (TC | IDLE | OR | NF | FE);
+                sr
+            }
+            Register::Dr => self.read_dr()?,
+            Register::Brr1 => self.brr1,
+            Register::Brr2 => self.brr2,
+            Register::Cr1 => self.cr1,
+            Register::Cr2 => self.cr2,
+            Register::Cr3 => self.cr3,
+            Register::Cr4 => self.cr4,
+            // No bit of CR5 or CR6 is ever set.
+            Register::Cr5 | Register::Cr6 => 0,
+            Register::Gtr => self.gtr,
+            Register::Pscr => self.pscr,
+        };
+        Ok(value)
     }
 }
 
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.check_access(size, cx)?;
-        let value = match addr - self.base {
-            SR => {
-                let sr = self.sr();
-                self.seen = sr & (TC | IDLE | OR | NF | FE);
-                sr
-            }
-            DR => self.read_dr()?,
-            BRR1 => self.brr1,
-            BRR2 => self.brr2,
-            CR1 => self.cr1,
-            CR2 => self.cr2,
-            CR3 => self.cr3,
-            CR4 => self.cr4,
-            CR5 => 0,
-            GTR => self.gtr,
-            PSCR => self.pscr,
-            _ => return Err(Fault::BadDataAddress { addr }),
-        };
-        Ok(value.into())
+        self.read_register(addr, size, cx).map(u32::from).map_err(|fault| self.named(fault))
     }
 
     /// A write that sets up what is not modelled faults, and changes
     /// nothing.
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.check_access(size, cx)?;
-        self.write_register(addr - self.base, value as u8, cx)
+        self.check_access(size, cx)
+            .and_then(|()| self.write_register(addr - self.base, value as u8, cx))
+            .map_err(|fault| self.named(fault))
     }
 
     fn interrupts(&self, cycle: u64) -> u32 {

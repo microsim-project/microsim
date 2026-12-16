@@ -64,7 +64,7 @@ use crate::itc::Itc;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, power, tim4, uart1,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, power, tim4, uart,
 };
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
@@ -394,7 +394,8 @@ impl Core for Processor {
         // The peripheral outputs that a model drives, each on a net of its
         // own that the port of its pin watches.
         let mut outputs = BTreeMap::new();
-        for peripheral in device.peripherals.iter().filter(|p| p.kind == "uart1") {
+        let uarts = device.peripherals.iter().filter(|p| uart::Kind::of(&p.kind).is_some());
+        for peripheral in uarts {
             let name = format!("{}.TX", peripheral.name);
             outputs.insert(name.clone(), sim.add_net(name));
         }
@@ -404,16 +405,16 @@ impl Core for Processor {
             device.peripherals.iter().partition(|peripheral| peripheral.kind == "gpio");
         for peripheral in ports.into_iter().chain(others) {
             let name = &peripheral.name;
-            let id = match &peripheral.kind[..] {
-                "itc" => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
-                "cfg" => *cfg.insert(peripherals.push(name, Cfg::new())),
-                "clk" => peripherals.push(name, Clk::new(peripheral.base)),
-                "gpio" => {
+            let id = match (&peripheral.kind[..], uart::Kind::of(&peripheral.kind)) {
+                ("itc", _) => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
+                ("cfg", _) => *cfg.insert(peripherals.push(name, Cfg::new())),
+                ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
+                ("gpio", _) => {
                     let line = line(name);
                     let port = gpio::new(peripheral, &device.pads, line, &outputs, sim, &mut pins);
                     peripherals.push(name, port.map_err(refuse)?)
                 }
-                "tim4" => {
+                ("tim4", _) => {
                     let Some(layout) = tim4::Layout::of(peripheral.variant.as_deref()) else {
                         return Err(refuse(format!("{name} names no layout of TIM4")));
                     };
@@ -423,7 +424,7 @@ impl Core for Processor {
                     };
                     peripherals.push(name, tim4::new(peripheral.base, layout, gate, irq))
                 }
-                "uart1" => {
+                (_, Some(kind)) => {
                     let irqs = (peripheral.interrupt("tx"), peripheral.interrupt("rx"));
                     let (Some(gate), (Some(tx_irq), Some(rx_irq))) = (peripheral.gate, irqs) else {
                         return Err(refuse(format!("{name} needs a gate and two interrupts")));
@@ -440,10 +441,11 @@ impl Core for Processor {
                     carrying("TX")?;
                     let rx = pins[&carrying("RX")?.name];
                     let tx = sim.add_driver(outputs[&format!("{name}.TX")]);
+                    let irqs = [tx_irq, rx_irq];
                     peripherals
-                        .push(name, uart1::new(peripheral.base, gate, [tx_irq, rx_irq], tx, rx))
+                        .push(name, uart::new(name, kind, peripheral.base, gate, irqs, tx, rx))
                 }
-                "exti" => {
+                ("exti", _) => {
                     exti_base = Some(peripheral.base);
                     peripherals.push(name, exti::new(peripheral.base, irqs, lines))
                 }
