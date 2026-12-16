@@ -2,7 +2,8 @@
 //! and writes registers at chosen cycles, as a debugger would.
 //!
 //! HCLK is 12 MHz and the APB prescaler 1, so a CK_PSC cycle is an HCLK cycle.
-//! CH1 to CH4 are on PA8 to PA11 (AF2). Expected cycle numbers are worked out
+//! CH1 to CH4 are on PA8 to PA11 (AF2), and CH1N to CH3N on PA7, PB0 and PB1
+//! (AF2). Expected cycle numbers are worked out
 //! by hand from the timing model in `timer.rs`: a counter enabled at cycle 100
 //! with PSC = 0 steps at 101, 102 and so on. What TIM1 shares with TIM3 and
 //! TIM16 is tested in `tim3_tests.rs` and `tim16_tests.rs`.
@@ -30,13 +31,15 @@ struct Bench {
     mcu: Standalone,
     /// PA8 to PA11: CH1 to CH4.
     pins: [NetId; 4],
+    /// PA7, PB0 and PB1: CH1N to CH3N.
+    complements: [NetId; 3],
     /// Drivers on the four pins from outside, undriven until a test drives
     /// them.
     drivers: [DriverId; 4],
 }
 
-/// A C031 sleeping in a WFI loop, with GPIOA and TIM1 clocked and the four
-/// channels on their pins.
+/// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM1 clocked and the
+/// four channels and three complementary outputs on their pins.
 fn bench() -> Bench {
     let mut mcu = crate::Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
@@ -51,14 +54,19 @@ fn bench() -> Bench {
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
-    w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
+    w(&mut mcu, 0x4002_1034, 0b11); // IOPENR: GPIOA, GPIOB
     w(&mut mcu, 0x4002_1040, 1 << 11); // APBENR2: TIM1
+    w(&mut mcu, 0x5000_0020, 2 << 28); // GPIOA_AFRL: PA7 AF2
     w(&mut mcu, 0x5000_0024, 0x2222); // GPIOA_AFRH: PA8 to PA11 AF2
+    w(&mut mcu, 0x5000_0420, 0x22); // GPIOB_AFRL: PB0 and PB1 AF2
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
-    w(&mut mcu, 0x5000_0000, moder & !(0xFF << 16) | 0b1010_1010 << 16);
+    w(&mut mcu, 0x5000_0000, moder & !(0x3FF << 14) | 0b10_1010_1010 << 14);
+    let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
+    w(&mut mcu, 0x5000_0400, moder & !0xF | 0b1010);
     let pins = ["PA8", "PA9", "PA10", "PA11"].map(|pin| mcu.pin(pin).unwrap());
+    let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
     let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin));
-    Bench { mcu, pins, drivers }
+    Bench { mcu, pins, complements, drivers }
 }
 
 impl Bench {
@@ -96,6 +104,16 @@ impl Bench {
     /// The level on channel n's pin.
     fn level(&self, n: usize) -> Level {
         self.mcu.nets().level(self.pins[n - 1])
+    }
+
+    /// The levels on the pins of channels 1 to 3 and of their complementary
+    /// outputs.
+    fn levels(&self) -> ([Level; 3], [Level; 3]) {
+        let nets = self.mcu.nets();
+        (
+            [1, 2, 3].map(|n| self.level(n)),
+            self.complements.map(|complement| nets.level(complement)),
+        )
     }
 
     /// The changes on channel n's pin after reset, in cycles.
@@ -212,6 +230,46 @@ fn ossi_holds_each_channel_at_its_own_idle_level() {
     assert_eq!((b.level(1), b.level(2)), (Level::Floating, Level::High));
 }
 
+/// RM0490 rev 6 section 17.3.15 and table 82: CH1N to CH3N are the
+/// complementary outputs of channels 1 to 3, inverted from OCxREF while CCxE
+/// is set too, and OCxREF itself otherwise. Section 17.4.9: CC1NE is bit 2,
+/// CC2NE bit 6 and CC3NE bit 10.
+#[test]
+fn ch1n_to_ch3n_are_the_complementary_outputs_of_channels_1_to_3() {
+    use Level::{Floating, High, Low};
+    let mut b = bench();
+    let active = oc1m(mode::FORCE_ACTIVE);
+    b.set(reg::CCMR1, active | oc1m(mode::FORCE_INACTIVE) << 8).set(reg::CCMR2, active);
+    b.set(reg::BDTR, MOE).set(reg::CCER, 0b0101_0101_0101);
+    assert_eq!(b.levels(), ([High, Low, High], [Low, High, Low]));
+    b.set(reg::CCER, 0b0100_0100_0100);
+    assert_eq!(b.levels(), ([Floating; 3], [High, Low, High]));
+}
+
+/// RM0490 rev 6 section 17.3.15: "The dead-time delay is the same for each of
+/// the channels". DTG = 4 is four HCLK cycles here (section 17.4.20).
+#[test]
+fn each_channel_has_the_dead_time() {
+    use Level::{High, Low};
+    let mut b = bench();
+    b.set(reg::BDTR, MOE | 4).set(reg::CCER, 0b0101_0101_0101).at(50);
+    let active = oc1m(mode::FORCE_ACTIVE);
+    b.set(reg::CCMR1, active | active << 8).set(reg::CCMR2, active);
+    assert_eq!(b.at(53).levels(), ([Low; 3], [Low; 3]));
+    assert_eq!(b.at(54).levels(), ([High; 3], [Low; 3]));
+}
+
+/// RM0490 rev 6 table 82 and section 17.4.2: with MOE clear and OSSI set,
+/// each complementary output holds its own idle level, OIS1N at bit 9, OIS2N
+/// at bit 11 and OIS3N at bit 13.
+#[test]
+fn ossi_holds_each_complementary_output_at_its_own_idle_level() {
+    use Level::{High, Low};
+    let mut b = bench();
+    b.set(reg::CR2, 1 << 9 | 1 << 13).set(reg::CCER, 0b1100_0100_1100).set(reg::BDTR, OSSI);
+    assert_eq!(b.levels(), ([Low; 3], [High, Low, High]));
+}
+
 /// RM0490 rev 6 section 17.3.7: a channel captures the counter on an active
 /// edge of its input, and table 56: the capture/compare flags request TIM1_CC.
 #[test]
@@ -250,11 +308,10 @@ fn af1_and_af2_reset_with_the_break_inputs_enabled() {
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
-    let complementary = "the timer complementary output (CCxNE)";
-    assert_eq!(b.write(reg::CCER, CC1NE), refused(complementary));
-    assert_eq!(b.write(reg::CCER, CC1NE << 8), refused(complementary));
-    assert_eq!(b.write(reg::CCER, CC1NE << 12), refused("a reserved bit of TIMx_CCER"));
-    assert_eq!(b.write(reg::CCER, ccnp(3)), Ok(()), "OC3N's polarity, as CH3N is not routed");
+    assert_eq!(b.write(reg::CCER, 1 << 14), refused("a reserved bit of TIMx_CCER"), "CC4NE");
+    b.set(reg::CCMR1, 0b01 << 8);
+    assert_eq!(b.write(reg::CCER, 1 << 6), refused("TIMx_CCER CCxNE on a channel that captures"));
+    b.set(reg::CCMR1, 0);
     assert_eq!(
         b.write(reg::CCER, ccnp(4)),
         refused("TIMx_CCER CCxNP, which only input capture uses")
@@ -282,13 +339,12 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::TISEL, 1 << 8), refused("a reserved TIMx_TISEL value"));
     assert_eq!(b.write(reg::DIER, COMDE), refused("timer DMA requests"));
 
-    // Table 82: with MOE clear, the pin goes to CCxP and then, after a
-    // dead-time, to OISx. OIS4 is bit 14.
-    b.set(reg::CR2, 0).set(reg::CCER, cce(4)).set(reg::BDTR, OSSI);
-    assert_eq!(
-        b.write(reg::CR2, 1 << 14),
-        refused("a timer output idle level (OISx) other than the inactive level")
-    );
+    // Table 82: with MOE clear, the outputs go to CCxP and CCxNP and then,
+    // after a dead-time, to OISx and OISxN. OIS4 is bit 14.
+    let idle = "a timer output idle level (OISx, OISxN) other than the inactive level";
+    b.set(reg::CR2, 0).set(reg::CCER, cce(4) | 1 << 10).set(reg::BDTR, OSSI);
+    assert_eq!(b.write(reg::CR2, 1 << 14), refused(idle));
+    assert_eq!(b.write(reg::CR2, 1 << 13), refused(idle), "OIS3N");
 }
 
 /// Firmware drives centre-aligned PWM at 30 kHz on CH1 (PA8) with a duty
@@ -398,5 +454,72 @@ fn firmware_drives_centre_aligned_pwm_and_takes_both_interrupts() {
             assert_eq!(*toggle, start + first + index as u64 * 398 + latency, "{index}");
         }
         assert!(toggles.len() > 20, "{toggles:?}");
+    }
+}
+
+/// Firmware drives complementary PWM at 120 kHz on CH1 (PA8) and CH1N (PA7)
+/// with a duty cycle of 30 % and a dead-time of five cycles.
+const COMPLEMENTARY_PWM_WITH_DEAD_TIME: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r0, =0x40021034 @ RCC_IOPENR: GPIOA
+        movs r1, #1
+        str r1, [r0]
+        ldr r0, =0x40021040 @ RCC_APBENR2: TIM1
+        ldr r1, =0x800
+        str r1, [r0]
+        ldr r0, =0x50000020 @ GPIOA_AFRL: PA7 AF2
+        ldr r1, =0x20000000
+        str r1, [r0]
+        ldr r0, =0x50000024 @ GPIOA_AFRH: PA8 AF2
+        movs r1, #2
+        str r1, [r0]
+        ldr r0, =0x50000000 @ GPIOA_MODER: PA7 and PA8 AF
+        ldr r1, =0xEBFEBFFF
+        str r1, [r0]
+        ldr r0, =0x40012C00 @ TIM1
+        movs r1, #99 @ ARR
+        str r1, [r0, #0x2C]
+        movs r1, #30 @ CCR1
+        str r1, [r0, #0x34]
+        movs r1, #0x68 @ CCMR1: PWM mode 1, OC1PE
+        str r1, [r0, #0x18]
+        ldr r1, =0x8005 @ BDTR: MOE, DTG = 5
+        str r1, [r0, #0x44]
+        movs r1, #5 @ CCER: CC1E, CC1NE
+        str r1, [r0, #0x20]
+        movs r1, #1 @ EGR: UG
+        str r1, [r0, #0x14]
+        movs r1, #0x81 @ CR1: ARPE, CEN
+        str r1, [r0]
+    spin:
+        wfi
+        b spin
+    "
+);
+
+/// RM0490 rev 6 section 17.3.15: OCx is OCxREF with its rising edge delayed by
+/// the dead-time, and OCxN the inverse of OCxREF with its rising edge delayed
+/// by the dead-time after OCxREF's falling edge (figure 97). Section 17.4.20:
+/// DTG = 5 is five tDTS, here five HCLK cycles.
+#[test]
+fn firmware_drives_complementary_pwm_with_a_dead_time() {
+    let mut mcu = crate::Standalone::new(device()).unwrap();
+    mcu.load(&parse_elf(COMPLEMENTARY_PWM_WITH_DEAD_TIME, EM_ARM).unwrap()).unwrap();
+    let pins = ["PA8", "PA7"].map(|pin| mcu.pin(pin).unwrap());
+    assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
+    let [pa8, pa7] = pins.map(|net| history(&mcu, net));
+    // OC1REF falls at CNT = 30 and rises at the overflow, 100 steps apart.
+    let falls: Vec<u64> =
+        pa8.iter().filter(|&&(_, level)| level == Level::Low).map(|&(cycle, _)| cycle).collect();
+    assert!(falls.len() > 50, "{falls:?}");
+    for pair in falls.windows(2) {
+        let fall = pair[0];
+        assert_eq!(pair[1], fall + 100, "{falls:?}");
+        assert!(pa7.contains(&(fall + 5, Level::High)), "CH1N rises 5 cycles after {fall}");
+        assert!(pa7.contains(&(fall + 70, Level::Low)), "CH1N falls as OC1REF rises");
+        assert!(pa8.contains(&(fall + 75, Level::High)), "CH1 rises 5 cycles later");
     }
 }

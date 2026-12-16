@@ -2,7 +2,8 @@
 //! test reads and writes registers at chosen cycles, as a debugger would.
 //!
 //! HCLK is 12 MHz and the APB prescaler 1, so a CK_PSC cycle is an HCLK cycle.
-//! TIM16's CH1 is on PA6 and TIM17's on PA7 (AF5). Expected cycle numbers are
+//! TIM16's CH1 is on PA6 and TIM17's on PA7 (AF5), and their CH1N on PA2 (AF2)
+//! and PA4 (AF5). Expected cycle numbers are
 //! worked out by hand from the timing model in `timer.rs`: a counter enabled
 //! at cycle 100 with PSC = 0 steps at 101, 102 and so on. What TIM16 shares
 //! with TIM14 and TIM3 is tested in `tim14_tests.rs` and `tim3_tests.rs`.
@@ -31,17 +32,19 @@ struct Bench {
     base: u32,
     /// The channel's pin.
     pin: NetId,
+    /// The pin of the channel's complementary output.
+    complement: NetId,
     /// A driver on the pin from outside, undriven until a test drives it.
     driver: DriverId,
 }
 
-/// A C031 sleeping in a WFI loop, with GPIOA and TIM16 clocked and its CH1 on
-/// PA6.
+/// A C031 sleeping in a WFI loop, with GPIOA and TIM16 clocked, its CH1 on
+/// PA6 and its CH1N on PA2.
 fn bench() -> Bench {
     bench_of(TIM16)
 }
 
-/// The bench with TIM16, or TIM17 with its CH1 on PA7.
+/// The bench with TIM16, or TIM17 with its CH1 on PA7 and its CH1N on PA4.
 fn bench_of(base: u32) -> Bench {
     let mut mcu = crate::Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
@@ -56,15 +59,17 @@ fn bench_of(base: u32) -> Bench {
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
-    let (gate, pin) = if base == TIM16 { (17, 6) } else { (18, 7) };
+    let (gate, pin, complement, af_n) = if base == TIM16 { (17, 6, 2, 2) } else { (18, 7, 4, 5) };
     w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
     w(&mut mcu, 0x4002_1040, 1 << gate); // APBENR2: TIM16 or TIM17
-    w(&mut mcu, 0x5000_0020, 5 << (4 * pin)); // GPIOA_AFRL: AF5
+    w(&mut mcu, 0x5000_0020, 5 << (4 * pin) | af_n << (4 * complement)); // GPIOA_AFRL
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
-    w(&mut mcu, 0x5000_0000, moder & !(0b11 << (2 * pin)) | 0b10 << (2 * pin));
+    let mask = 0b11 << (2 * pin) | 0b11 << (2 * complement);
+    w(&mut mcu, 0x5000_0000, moder & !mask | 0b10 << (2 * pin) | 0b10 << (2 * complement));
     let pin = mcu.pin(&format!("PA{pin}")).unwrap();
+    let complement = mcu.pin(&format!("PA{complement}")).unwrap();
     let driver = mcu.nets_mut().add_driver(pin);
-    Bench { mcu, base, pin, driver }
+    Bench { mcu, base, pin, complement, driver }
 }
 
 impl Bench {
@@ -108,9 +113,19 @@ impl Bench {
         self.mcu.nets().level(self.pin)
     }
 
+    /// The levels on the channel's pin and its complementary output's pin.
+    fn levels(&self) -> (Level, Level) {
+        (self.level(), self.mcu.nets().level(self.complement))
+    }
+
     /// The changes on the channel's pin after reset, in cycles.
     fn history(&self) -> Vec<(u64, Level)> {
         history(&self.mcu, self.pin)
+    }
+
+    /// The changes on the complementary output's pin after reset, in cycles.
+    fn history_n(&self) -> Vec<(u64, Level)> {
+        history(&self.mcu, self.complement)
     }
 
     /// Drive the pin from outside at the edge of `cycle`.
@@ -224,32 +239,151 @@ fn the_channel_drives_its_pin_only_with_moe_set() {
     assert_eq!(b.history(), [(103, Level::High), (105, Level::Low)]);
 }
 
-/// RM0490 rev 6 table 94: with MOE and OSSR set and CCxE clear, the output is
-/// "Off-State (output enabled with inactive state) OCx=CCxP", and with OSSR
-/// clear "Output Disabled".
+/// RM0490 rev 6 table 94: with MOE and OSSR set and only one of CCxE and
+/// CCxNE set, the other output is "Off-State (output enabled with inactive
+/// state)", OCx=CCxP or OCxN=CCxNP, and with OSSR clear "Output Disabled".
+/// With both clear, both are "Output Disabled" whatever OSSR is.
 #[test]
-fn ossr_holds_a_disabled_channel_at_its_inactive_level() {
+fn ossr_holds_the_disabled_output_of_a_pair_at_its_inactive_level() {
     let mut b = bench();
-    b.at(50).set(reg::BDTR, MOE | OSSR).set(reg::CCER, CC1P);
-    assert_eq!(b.level(), Level::High);
-    b.set(reg::CCER, 0);
-    assert_eq!(b.level(), Level::Low);
-    b.set(reg::BDTR, MOE);
-    assert_eq!(b.level(), Level::Floating);
+    b.at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE)).set(reg::BDTR, MOE | OSSR);
+    b.set(reg::CCER, CC1P | CC1NE);
+    assert_eq!(b.levels(), (Level::High, Level::High), "OC1 at CC1P, OC1N at OC1REF");
+    b.set(reg::CCER, CC1E | CC1NP);
+    assert_eq!(b.levels(), (Level::High, Level::High), "OC1 at OC1REF, OC1N at CC1NP");
+    b.set(reg::CCER, CC1P | CC1NP);
+    assert_eq!(b.levels(), (Level::Floating, Level::Floating), "both disabled");
+    b.set(reg::BDTR, MOE).set(reg::CCER, CC1P | CC1NE);
+    assert_eq!(b.levels(), (Level::Floating, Level::High));
+    b.set(reg::CCER, CC1E | CC1NP);
+    assert_eq!(b.levels(), (Level::High, Level::Floating));
 }
 
-/// RM0490 rev 6 table 94: with MOE clear and OSSI and CCxE set, the output is
-/// OISx, and with OSSI clear "Output disabled". With MOE set it follows OCxREF.
+/// RM0490 rev 6 section 20.4.12: "When only OCxN is enabled (CCxE=0,
+/// CCxNE=1), it is not complemented and becomes active as soon as OCxREF is
+/// high. For example, if CCxNP=0 then OCxN=OCxRef." It is not delayed by the
+/// dead-time either, which needs "both CCxE and CCxNE bits" set.
 #[test]
-fn ossi_holds_the_channel_at_its_idle_level_while_moe_is_clear() {
+fn ch1n_alone_is_oc1ref_not_complemented() {
+    let mut b = bench();
+    b.at(50).set(reg::BDTR, MOE | 100).set(reg::CCER, CC1NE);
+    assert_eq!(b.levels(), (Level::Floating, Level::Low));
+    b.set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    assert_eq!(b.levels(), (Level::Floating, Level::High));
+    b.set(reg::CCER, CC1NE | CC1NP);
+    assert_eq!(b.levels(), (Level::Floating, Level::Low), "inverted by CC1NP");
+}
+
+// ---- dead-time ----
+
+/// RM0490 rev 6 section 20.4.12: with both outputs enabled, "The OCx output
+/// signal is the same as the reference signal except for the rising edge,
+/// which is delayed relative to the reference rising edge", and "The OCxN
+/// output signal is the opposite of the reference signal except for the
+/// rising edge, which is delayed relative to the reference falling edge"
+/// (figure 207). DTG = 3 is three tDTS, here three HCLK cycles (section
+/// 20.6.14).
+#[test]
+fn the_dead_time_delays_the_rising_edge_of_each_output() {
+    let mut b = bench();
+    b.counting(0).at(50).set(reg::CCR1, 5).set(reg::CCMR1, oc1m(mode::PWM1) | OC1PE);
+    b.set(reg::BDTR, MOE | 3).set(reg::CCER, CC1E | CC1NE);
+    b.at(100).set(reg::CR1, CEN).at(124);
+    let expected = [(50, Level::Low), (53, Level::High), (105, Level::Low), (113, Level::High)];
+    assert_eq!(b.history()[..4], expected, "OC1REF rises at 50, 110 and 120");
+    assert_eq!(b.history()[4..], [(115, Level::Low), (123, Level::High)]);
+    assert_eq!(
+        b.history_n(),
+        [
+            (50, Level::Low),
+            (108, Level::High),
+            (110, Level::Low),
+            (118, Level::High),
+            (120, Level::Low)
+        ],
+        "OC1REF falls at 105 and 115"
+    );
+}
+
+/// RM0490 rev 6 section 20.4.12: "If the delay is greater than the width of
+/// the active output (OCx or OCxN) then the corresponding pulse is not
+/// generated" (figures 208 and 209).
+#[test]
+fn a_pulse_shorter_than_the_dead_time_is_lost() {
+    let mut b = bench();
+    b.counting(0).at(50).set(reg::CCR1, 3).set(reg::CCMR1, oc1m(mode::PWM1) | OC1PE);
+    b.set(reg::BDTR, MOE | 5).set(reg::CCER, CC1E | CC1NE);
+    b.at(100).set(reg::CR1, CEN).at(135);
+    assert_eq!(
+        b.history(),
+        [(50, Level::Low), (55, Level::High), (103, Level::Low)],
+        "OC1REF is high for 3 cycles of every 10"
+    );
+    assert_eq!(
+        b.history_n(),
+        [
+            (50, Level::Low),
+            (108, Level::High),
+            (110, Level::Low),
+            (118, Level::High),
+            (120, Level::Low),
+            (128, Level::High),
+            (130, Level::Low)
+        ]
+    );
+}
+
+/// RM0490 rev 6 section 20.6.14: "DTG[7:5] = 0xx => DT = DTG[7:0] x tDTG
+/// with tDTG = tDTS", "10x => DT = (64 + DTG[5:0]) x tDTG with tDTG = 2 x
+/// tDTS", "110 => DT = (32 + DTG[4:0]) x tDTG with tDTG = 8 x tDTS" and "111
+/// => DT = (32 + DTG[4:0]) x tDTG with tDTG = 16 x tDTS". Section 20.6.1: CKD
+/// makes tDTS one, two or four timer clock cycles. Section 6.2.11: the timer
+/// clock is twice PCLK when the APB prescaler divides, so with HCLK / 4 a
+/// timer clock cycle lasts two HCLK cycles.
+#[test]
+fn the_dead_time_follows_dtg_ckd_and_the_timer_clock() {
+    let cases = [
+        // (DTG, CKD, PPRE, the dead-time in HCLK cycles)
+        (0x7F, 0b00, 0b000, 127),
+        (0xA5, 0b00, 0b000, 202),
+        (0xC3, 0b00, 0b000, 280),
+        (0xE1, 0b00, 0b000, 528),
+        (0x0A, 0b01, 0b000, 20),
+        (0x0A, 0b10, 0b000, 40),
+        (0x0A, 0b00, 0b101, 20),
+        (0x0A, 0b10, 0b101, 80),
+    ];
+    for (dtg, ckd, ppre, cycles) in cases {
+        let mut b = bench();
+        b.mcu.write(0x4002_1008, Size::Word, ppre << 12).unwrap(); // RCC_CFGR
+        b.at(50).set(reg::CR1, ckd << 8).set(reg::BDTR, MOE | dtg);
+        b.set(reg::CCER, CC1E | CC1NE).at(1000).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+        let case = format!("DTG {dtg:#x} CKD {ckd:#b} PPRE {ppre:#b}");
+        assert_eq!(b.levels(), (Level::Low, Level::Low), "{case}");
+        assert_eq!(b.at(1000 + cycles - 1).level(), Level::Low, "{case}");
+        assert_eq!(b.at(1000 + cycles).level(), Level::High, "{case}");
+        b.set(reg::CCMR1, oc1m(mode::FORCE_INACTIVE));
+        assert_eq!(b.levels(), (Level::Low, Level::Low), "{case}");
+        assert_eq!(b.at(1000 + 2 * cycles - 1).levels().1, Level::Low, "{case}");
+        assert_eq!(b.at(1000 + 2 * cycles).levels().1, Level::High, "{case}");
+    }
+}
+
+/// RM0490 rev 6 table 94: with MOE clear and OSSI set, both outputs are at
+/// their idle levels OISx and OISxN while either of CCxE and CCxNE is set,
+/// and with OSSI clear "Output disabled". With MOE set they follow OCxREF.
+#[test]
+fn ossi_holds_both_outputs_at_their_idle_levels_while_moe_is_clear() {
     let mut b = bench();
     b.at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE)).set(reg::CR2, OIS1);
     b.set(reg::CCER, CC1E | CC1P).set(reg::BDTR, OSSI);
-    assert_eq!(b.level(), Level::High, "OIS1");
+    assert_eq!(b.levels(), (Level::High, Level::Low), "OIS1 and OIS1N");
     b.set(reg::BDTR, OSSI | MOE);
     assert_eq!(b.level(), Level::Low, "OC1REF, active, inverted by CC1P");
-    b.set(reg::BDTR, OSSI).set(reg::BDTR, 0);
-    assert_eq!(b.level(), Level::Floating);
+    b.set(reg::CR2, OIS1 | OIS1N).set(reg::CCER, CC1NE | CC1NP | CC1P).set(reg::BDTR, OSSI);
+    assert_eq!(b.levels(), (Level::High, Level::High), "CC1NE alone");
+    b.set(reg::BDTR, 0);
+    assert_eq!(b.levels(), (Level::Floating, Level::Floating));
 }
 
 /// RM0490 rev 6 section 20.6.5: BG makes a break event: "MOE bit is cleared
@@ -264,6 +398,7 @@ fn bg_clears_moe_and_sets_bif() {
     assert!(b.requested(104));
     b.at(112);
     assert_eq!(b.history(), [(50, Level::High), (103, Level::Floating)]);
+    assert_eq!(b.history_n(), [], "CC1NE is clear");
     b.set(reg::SR, !BIF);
     assert!(!b.requested(113), "the break input, not modelled, is not active");
 }
@@ -333,6 +468,9 @@ fn tim17_is_the_same_timer_on_its_own_pins() {
         ]
     );
     assert_eq!(b.read(reg::SR) & UIF, UIF, "the update event at 120");
+    b.set(reg::CCER, CC1E | CC1NE);
+    assert_eq!(b.levels(), (Level::High, Level::Low), "CH1N on PA4, and the dead-time is 0");
+    assert_eq!(b.at(125).levels(), (Level::Low, Level::High));
 }
 
 /// RM0490 rev 6 section 20.6: "The peripheral registers can be accessed by
@@ -361,8 +499,9 @@ fn af1_resets_with_bkine_set() {
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
-    assert_eq!(b.write(reg::CCER, CC1NE), refused("the timer complementary output (CCxNE)"));
-    assert_eq!(b.write(reg::CCER, CC1NP), Ok(()), "OC1N's polarity, as CH1N is not routed");
+    b.set(reg::CCMR1, 0b01);
+    assert_eq!(b.write(reg::CCER, CC1NE), refused("TIMx_CCER CCxNE on a channel that captures"));
+    b.set(reg::CCMR1, 0);
     assert_eq!(b.write(reg::BDTR, BKE), refused("the timer break input (BKE, BKF, BKDSRM, BKBID)"));
     assert_eq!(
         b.write(reg::BDTR, 0b0001 << 16),
@@ -386,11 +525,15 @@ fn unmodelled_settings_and_misuse_are_faults() {
     assert_eq!(b.write(reg::CCMR1, oc1m(0b1000)), refused("a reserved TIMx_CCMRx OCxM value"));
     assert_eq!(b.write(reg::CCMR1, OC1CE), refused("a reserved bit of TIMx_CCMRx"));
 
-    // Table 94: with MOE clear, the pin goes to CCxP and then, after a
-    // dead-time, to OISx.
-    let idle = "a timer output idle level (OISx) other than the inactive level";
+    // Table 94: with MOE clear, the outputs go to CCxP and CCxNP and then,
+    // after a dead-time, to OISx and OISxN.
+    let idle = "a timer output idle level (OISx, OISxN) other than the inactive level";
     b.set(reg::CCER, CC1E).set(reg::BDTR, OSSI);
     assert_eq!(b.write(reg::CR2, OIS1), refused(idle));
+    assert_eq!(b.write(reg::CR2, OIS1N), refused(idle));
+    b.set(reg::CCER, CC1NE).set(reg::CR2, 0);
+    assert_eq!(b.write(reg::CR2, OIS1N), refused(idle), "CC1NE alone");
+    assert_eq!(b.write(reg::CCER, CC1NE | CC1P), refused(idle), "OIS1 follows CC1NE too");
     b.set(reg::BDTR, OSSI | MOE).set(reg::CCER, CC1E | CC1P);
     assert_eq!(b.write(reg::EGR, BG), refused(idle));
     assert_eq!(b.write(reg::BDTR, OSSI), refused(idle));

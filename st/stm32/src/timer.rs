@@ -60,14 +60,26 @@
 //! and when the mode switches from frozen to PWM. The pin is OCxREF, inverted
 //! by CCxP, while CCxE is set, and not driven otherwise (table 86).
 //!
-//! TIM1, TIM16 and TIM17 drive a pin as tables 82 and 94 say for a channel
-//! without its complementary output. With MOE set in TIMx_BDTR, the pin is
-//! OCxREF, inverted
-//! by CCxP, while CCxE is set, and otherwise inactive with OSSR set or
-//! not driven without. With MOE clear, it is the idle level OISx while CCxE and
-//! OSSI are set, and not driven otherwise. MOE is clear after reset, and BG in
-//! TIMx_EGR clears it and sets BIF. With AOE set, the next update event sets it
-//! again (section 20.4.13).
+//! TIM1's channels 1 to 3, and TIM16's and TIM17's channel, have a
+//! complementary output OCxN, which drives the signal `<TIMx>_CHnN` and is
+//! enabled by CCxNE. The two outputs follow tables 82 and 94. With MOE set in
+//! TIMx_BDTR and only one of CCxE and CCxNE set, that output is OCxREF,
+//! inverted by CCxP or CCxNP, and the other is inactive with OSSR set or not
+//! driven without. With both set, OCx is OCxREF and OCxN its inverse, each
+//! inverted by its polarity bit, and each output's change to active comes a
+//! dead-time after the change of OCxREF that makes it. A pulse shorter than the
+//! dead-time is lost (sections 17.3.15 and 20.4.12). The dead-time is DTG in
+//! TIMx_BDTR times tDTS, the timer clock times 1, 2 or 4 as CKD says, for DTG
+//! below 128. Above, it is (64 + `DTG[5:0]`) × 2, (32 + `DTG[4:0]`) × 8 or
+//! (32 + `DTG[4:0]`) × 16 times tDTS as `DTG[7:5]` is 10x, 110 or 111 (section
+//! 17.4.20). A channel without a complementary output, on TIM1 or the others,
+//! drives its pin as OCxREF, inverted by CCxP, while CCxE is set, and is not
+//! driven otherwise.
+//!
+//! With MOE clear, both outputs of a channel are at their idle levels OISx and
+//! OISxN while OSSI and either of CCxE and CCxNE are set, and not driven
+//! otherwise. MOE is clear after reset, and BG in TIMx_EGR clears it and sets
+//! BIF. With AOE set, the next update event sets it again (section 20.4.13).
 //!
 //! A channel with CCxS = 01 captures from its own input, and with 10 from its
 //! neighbour's: channels 1 and 2 share TI1 and TI2, 3 and 4 TI3 and TI4
@@ -105,25 +117,30 @@
 // does) and whether UG reloads it with UDIS set (the model: it does); and how
 // long after a write that sets MOE or changes BKP a read of TIMx_BDTR shows it
 // (the model: refused for one APB clock cycle, which section 20.4.13 gives
-// BKP).
+// BKP); whether the dead-time also delays an output that turns active because
+// CCxE, CCxNE or MOE was set rather than because OCxREF changed (the model: it
+// counts from the last change of OCxREF only); and where the dead-time starts
+// against tDTS when CKD divides (the model: at the HCLK cycle where OCxREF
+// changes).
 //!
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
 //! one-pulse mode, the slave modes, encoder mode, the external clocks, the
 //! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
 //! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA,
-//! the complementary outputs (CCxNE), the break inputs (BKE, BK2E) and their
+//! CCxNE on a channel that captures, the break inputs (BKE, BK2E) and their
 //! filters and bidirectional modes, the break 2 event (B2G), the commutation
 //! event and preloaded control (COMG, CCPC), register locking (LOCK), TIM1's
 //! channel 5 grouped with channels 1 to 3 (GC5Cx), TIM16's and TIM17's inputs
-//! other than the pin (TISEL), an idle level OISx other than the inactive level
-//! CCxP, which the pin reaches through CCxP after a dead-time (tables 82 and
-//! 94), CNT written above ARR, ARR written below CNT without preload, ARR = 0,
-//! which blocks the counter, CCxNP on an output without a complementary output,
-//! changing CCxS while CCxE is set, changing the direction or the counting mode
-//! while the counter runs, writing CNT while centre-aligned counting runs,
-//! which the hints under figure 148 advise against, reserved settings, and the
-//! accesses sections 17.4, 18.4, 19.4 and 20.6 rule out.
+//! other than the pin (TISEL), an idle level OISx or OISxN other than the
+//! inactive level CCxP or CCxNP, which the output reaches through that level
+//! after a dead-time (tables 82 and 94), CNT written above ARR, ARR written
+//! below CNT without preload, ARR = 0, which blocks the counter, CCxNP on an
+//! output without a complementary output, changing CCxS while CCxE is set,
+//! changing the direction or the counting mode while the counter runs, writing
+//! CNT while centre-aligned counting runs, which the hints under figure 148
+//! advise against, reserved settings, and the accesses sections 17.4, 18.4,
+//! 19.4 and 20.6 rule out.
 
 use std::iter;
 
@@ -539,8 +556,8 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
 
 pub type Timer = Async<Regs>;
 
-/// Add TIM1, with its CH1 to CH4 signals. CH1N to CH3N, ETR, BKIN and BKIN2
-/// are not modelled.
+/// Add TIM1, with its CH1 to CH4 and CH1N to CH3N signals. ETR, BKIN and
+/// BKIN2 are not modelled.
 pub fn add_tim1(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add(Kind::Tim1, description, cx);
 }
@@ -555,7 +572,7 @@ pub fn add_tim3(description: &PeripheralDescription, _chip: &Description, cx: &m
     add(Kind::Tim3, description, cx);
 }
 
-/// Add TIM16 or TIM17, with its CH1 signal. CH1N and BKIN are not modelled.
+/// Add TIM16 or TIM17, with its CH1 and CH1N signals. BKIN is not modelled.
 pub fn add_tim16(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add(Kind::Tim16, description, cx);
 }
@@ -568,6 +585,14 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
             cx.sim.add_driver(signal)
         })
         .collect();
+    let complements = (1..=kind.pins())
+        .map(|n| {
+            kind.complementary(n - 1).then(|| {
+                let signal = cx.signal(&format!("{name}_CH{n}N"));
+                cx.sim.add_driver(signal)
+            })
+        })
+        .collect();
     let inputs = if kind.captures() {
         (1..=kind.pins()).map(|n| cx.signal(&input_signal(&format!("{name}_CH{n}")))).collect()
     } else {
@@ -576,7 +601,8 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
     let lines = if kind == Kind::Tim1 { 2 } else { 1 };
     assert_eq!(description.interrupts.len(), lines, "{name}'s interrupts");
     let irqs = description.interrupts.clone();
-    let regs = Regs::new(kind, description, cx.gate(name), irqs, outputs, inputs);
+    let pins = Pins { outputs, complements, inputs };
+    let regs = Regs::new(kind, description, cx.gate(name), irqs, pins);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -599,11 +625,22 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
+/// The signals of the channels on pins, by channel.
+struct Pins {
+    outputs: Vec<DriverId>,
+    /// The complementary outputs, for the channels that have one.
+    complements: Vec<Option<DriverId>>,
+    /// The inputs, for a kind that captures.
+    inputs: Vec<NetId>,
+}
+
 /// A channel, as an output or an input.
 #[derive(Clone)]
 struct Channel {
     /// The driver of its pin, for a channel on a pin.
     output: Option<DriverId>,
+    /// The driver of its complementary output's pin, for a channel with one.
+    complement: Option<DriverId>,
     /// The preload register, as firmware reads and writes it. An input
     /// channel captures into it.
     ccr: u32,
@@ -614,8 +651,13 @@ struct Channel {
     /// The last result of the comparison: CNT < CCRx counting up, CNT <=
     /// CCRx counting down.
     compare: bool,
-    /// What the pin is driven with.
+    /// What the pin and the complementary output's pin are driven with.
     driven: Drive,
+    driven_n: Drive,
+    /// OCxREF as the pins last saw it, and the cycle at which it took that
+    /// level, from which the dead-time counts.
+    ref_seen: bool,
+    ref_at: u64,
     /// Input capture: how many entries of the input's history are seen,
     /// whether it was high after them, and the active edges the prescaler
     /// has counted. A count of entries rather than a time, as a change can
@@ -684,6 +726,8 @@ pub struct Regs {
     next_tick: Option<u64>,
     /// CK_PSC cycles the prescaler had counted when the counter stopped.
     prescaled: u64,
+    /// The dead-time in HCLK cycles, as of the last drive of the pins.
+    dead_time: u64,
 }
 
 impl Regs {
@@ -692,17 +736,21 @@ impl Regs {
         description: &PeripheralDescription,
         gate: Gate,
         irqs: Vec<u32>,
-        outputs: Vec<DriverId>,
-        inputs: Vec<NetId>,
+        pins: Pins,
     ) -> Self {
+        let Pins { outputs, complements, inputs } = pins;
         let channels = (0..kind.channels())
             .map(|index| Channel {
                 output: outputs.get(index).copied(),
+                complement: complements.get(index).copied().flatten(),
                 ccr: 0,
                 ccr_now: 0,
                 ocref: false,
                 compare: false,
                 driven: Drive::HighZ,
+                driven_n: Drive::HighZ,
+                ref_seen: false,
+                ref_at: 0,
                 seen: 0,
                 high: false,
                 events: 0,
@@ -739,6 +787,7 @@ impl Regs {
             ck_psc: 1,
             next_tick: None,
             prescaled: 0,
+            dead_time: 0,
         }
     }
 
@@ -1088,49 +1137,104 @@ impl Regs {
             .filter(|&raised| raised >= cycle)
             .map(|raised| raised + 1)
             .min();
-        event.into_iter().chain(pending).min()
+        // A channel with a complementary output may have an output waiting
+        // out the dead-time. Waking when none is changes nothing.
+        let settled = (0..self.kind.pins())
+            .filter(|&index| self.kind.complementary(index))
+            .map(|index| self.channels[index].ref_at + self.dead_time)
+            .filter(|&at| at > cycle)
+            .min();
+        event.into_iter().chain(pending).chain(settled).min()
     }
 
-    /// The level channel `index` drives its pin with, if it does: OCxREF
-    /// inverted by CCxP while CCxE is set, and for a kind with the break, as
-    /// table 94 gives for a channel without its complementary output. An
-    /// input channel does not drive its pin.
-    fn output_level(&self, index: usize) -> Option<bool> {
+    /// The dead-time in HCLK cycles, with `ck_int` HCLK cycles per timer
+    /// clock cycle: DTG and CKD as section 17.4.20 gives them.
+    fn dead_time_of(&self, ck_int: u64) -> u64 {
+        let dtg = u64::from(self.bdtr & DTG);
+        let units = match dtg >> 5 {
+            0..=3 => dtg,
+            4 | 5 => (64 + (dtg & 0x3F)) * 2,
+            6 => (32 + (dtg & 0x1F)) * 8,
+            _ => (32 + (dtg & 0x1F)) * 16,
+        };
+        units * (ck_int << ((self.cr1 & CKD) >> 8))
+    }
+
+    /// The levels channel `index` drives its pin and its complementary
+    /// output's pin with at `now`, where it drives them: OCxREF inverted by
+    /// CCxP while CCxE is set, and for a kind with the break, as tables 82
+    /// and 94 give them. An input channel drives neither.
+    fn output_levels(&self, index: usize, now: u64) -> (Option<bool>, Option<bool>) {
         let n = index + 1;
         let enabled = self.ccer & cce(n) != 0;
-        let polarity = self.ccer & ccp(n) != 0;
-        let active = self.channels[index].ocref != polarity;
+        let enabled_n = self.kind.complementary(index) && self.ccer & CC1NE << (4 * index) != 0;
+        let (polarity, polarity_n) = (self.ccer & ccp(n) != 0, self.ccer & ccnp(n) != 0);
+        let channel = &self.channels[index];
+        let ocref = channel.ocref;
         if self.is_input(index) {
-            None
+            (None, None)
         } else if !self.kind.breaks() {
-            enabled.then_some(active)
+            (enabled.then_some(ocref != polarity), None)
         } else if self.bdtr & MOE != 0 {
-            match (enabled, self.bdtr & OSSR != 0) {
-                (true, _) => Some(active),
-                // Table 94: "Off-State (output enabled with inactive state)
-                // OCx=CCxP".
-                (false, true) => Some(polarity),
-                (false, false) => None,
+            // Tables 82 and 94: OSSR drives the other output of a pair at
+            // its inactive level, "Off-State", when only one is enabled.
+            let ossr = self.bdtr & OSSR != 0;
+            match (enabled, enabled_n) {
+                (false, false) => (None, None),
+                (true, false) => (Some(ocref != polarity), ossr.then_some(polarity_n)),
+                // "When only OCxN is enabled (CCxE=0, CCxNE=1), it is not
+                // complemented" (section 17.3.15).
+                (false, true) => (ossr.then_some(polarity), Some(ocref != polarity_n)),
+                // Section 17.3.15: each output's rising edge is delayed by
+                // the dead-time, and a pulse shorter than it is lost.
+                (true, true) => {
+                    let settled = now >= channel.ref_at + self.dead_time;
+                    let active = ocref && settled;
+                    let active_n = !ocref && settled;
+                    (Some(active != polarity), Some(active_n != polarity_n))
+                }
             }
+        } else if self.bdtr & OSSI != 0 && (enabled || enabled_n) {
+            // Tables 82 and 94 with MOE clear: OISx and OISxN, which the model
+            // keeps at the inactive levels.
+            let idle_n = self.cr2 & oisn(n) != 0;
+            (Some(self.cr2 & ois(n) != 0), self.kind.complementary(index).then_some(idle_n))
         } else {
-            // Table 94 with MOE clear: OISx, which the model keeps at the
-            // inactive level, while CCxE and OSSI are set.
-            (enabled && self.bdtr & OSSI != 0).then_some(self.cr2 & ois(n) != 0)
+            (None, None)
         }
     }
 
-    /// Drive the pins as [`Regs::output_level`] says, where that changed.
+    /// Drive the pins as [`Regs::output_levels`] says, where that changed,
+    /// first noting where OCxREF changed and the dead-time as the clock tree
+    /// has it.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
+        let now = cx.cycle;
+        // RM0490 rev 6 section 6.2.11: TIMPCLK is PCLK with the APB prescaler
+        // at 1, else twice PCLK.
+        let ck_int = (cx.shared::<Shared>().clocks.apb_divider() / 2).max(1);
+        self.dead_time = self.dead_time_of(ck_int);
+        for channel in &mut self.channels[..self.kind.pins()] {
+            if channel.ocref != channel.ref_seen {
+                (channel.ref_seen, channel.ref_at) = (channel.ocref, now);
+            }
+        }
+        let drive = |level: Option<bool>| match level {
+            None => Drive::HighZ,
+            Some(true) => Drive::High,
+            Some(false) => Drive::Low,
+        };
         for index in 0..self.kind.pins() {
-            let drive = match self.output_level(index) {
-                None => Drive::HighZ,
-                Some(true) => Drive::High,
-                Some(false) => Drive::Low,
-            };
+            let (main, complement) = self.output_levels(index, now);
             let channel = &mut self.channels[index];
-            if drive != channel.driven {
-                channel.driven = drive;
-                cx.drive(channel.output.expect("a channel on a pin"), drive);
+            if drive(main) != channel.driven {
+                channel.driven = drive(main);
+                cx.drive(channel.output.expect("a channel on a pin"), channel.driven);
+            }
+            if let Some(output) = channel.complement
+                && drive(complement) != channel.driven_n
+            {
+                channel.driven_n = drive(complement);
+                cx.drive(output, channel.driven_n);
             }
         }
     }
@@ -1297,11 +1401,6 @@ impl Regs {
                     self.per_channel(CC1E | CC1P | CC1NP, 4) | complementary | internal,
                     "a reserved bit of TIMx_CCER",
                 )?;
-                if value & complementary != 0 {
-                    return Err(Fault::Unmodelled {
-                        what: "the timer complementary output (CCxNE)",
-                    });
-                }
                 self.check_channels(self.cr1, self.ccmr, value)?;
                 self.check_idle(self.cr2, value, self.bdtr)?;
                 let old = std::mem::replace(&mut self.ccer, value);
@@ -1467,8 +1566,8 @@ impl Regs {
         } else {
             self.check_idle(value, self.ccer, self.bdtr)?;
             // CCDS only chooses when DMA requests go, and DMA is refused.
-            // CCUS acts only with CCPC, OISxN only on the complementary
-            // outputs, which the model refuses, and OIS5 and OIS6 on no pin.
+            // CCUS acts only with CCPC, OISxN only on channels with a
+            // complementary output, and OIS5 and OIS6 on no pin.
             self.cr2 = value;
             return Ok(());
         };
@@ -1499,30 +1598,34 @@ impl Regs {
         self.check_idle(self.cr2, self.ccer, value)?;
         // Sections 17.4.20 and 20.4.13: a write of BKP or BK2P takes "1 APB
         // clock cycle" to show in a read, and one that sets MOE needs "a
-        // delay" too. DTG acts only on the complementary outputs, which the
-        // model refuses, and BKP and BK2P only on the breaks.
+        // delay" too. BKP and BK2P act only on the breaks.
         let old = std::mem::replace(&mut self.bdtr, value);
         if (old ^ value) & (BKP | BK2P) != 0 || value & !old & MOE != 0 {
-            let apb = cx.shared_mut::<Shared>().clocks.apb_divider();
+            let apb = cx.shared::<Shared>().clocks.apb_divider();
             self.bdtr_settled = cx.cycle + apb + 1;
         }
         Ok(())
     }
 
     /// Whether the pins can be driven as `cr2`, `ccer` and `bdtr` would
-    /// have them: with MOE clear, the model refuses an idle level OISx
-    /// other than CCxP, which table 94 reaches through CCxP after a
-    /// dead-time.
+    /// have them: with MOE clear, the model refuses an idle level OISx other
+    /// than CCxP, or OISxN other than CCxNP, which tables 82 and 94 reach
+    /// through CCxP and CCxNP after a dead-time.
     fn check_idle(&self, cr2: u32, ccer: u32, bdtr: u32) -> Result<(), Fault> {
         if bdtr & (MOE | OSSI) != OSSI {
             return Ok(());
         }
         for index in self.outputs().into_iter().filter(|&index| index < self.kind.pins()) {
             let n = index + 1;
-            let idle = cr2 & ois(n) != 0;
-            if ccer & cce(n) != 0 && idle != (ccer & ccp(n) != 0) {
+            let complementary = self.kind.complementary(index);
+            if ccer & (cce(n) | CC1NE << (4 * index)) == 0 {
+                continue;
+            }
+            let idle = (cr2 & ois(n) != 0) == (ccer & ccp(n) != 0);
+            let idle_n = !complementary || (cr2 & oisn(n) != 0) == (ccer & ccnp(n) != 0);
+            if !(idle && idle_n) {
                 return Err(Fault::Unmodelled {
-                    what: "a timer output idle level (OISx) other than the inactive level",
+                    what: "a timer output idle level (OISx, OISxN) other than the inactive level",
                 });
             }
         }
@@ -1759,6 +1862,11 @@ impl Regs {
                 }
                 0b00 => continue,
                 _ if !self.kind.captures() => "timer input capture (CCxS)",
+                // Section 17.4.11: CCxNE enables the complementary output of
+                // a channel "configured as output".
+                _ if ccer & CC1NE << (4 * index) != 0 => {
+                    "TIMx_CCER CCxNE on a channel that captures"
+                }
                 // Section 20.6.6: CC1S 10 and 11 are reserved.
                 0b10 | 0b11 if !self.kind.general() => "a reserved TIMx_CCMR1 CC1S value",
                 0b11 => "timer input capture from TRC (CCxS = 11)",

@@ -203,7 +203,8 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
 }
 
 /// The pads route only the signals that models use: USART TX and RX, TIM1 and
-/// TIM3 CH1 to CH4, TIM14, TIM16 and TIM17 CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI,
+/// TIM3 CH1 to CH4, TIM1 CH1N to CH3N, TIM14 CH1, TIM16 and TIM17 CH1 and
+/// CH1N, I2C1 SCL and SDA, and SPI1 SCK, MOSI,
 /// MISO and NSS, which DS13867 rev 4 tables 13 to 20 give these pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
@@ -248,6 +249,20 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA11 AF2 TIM1_CH4 Both",
         "PB7 AF1 TIM1_CH4 Both",
         "PF2 AF1 TIM1_CH4 Both",
+        "PA3 AF2 TIM1_CH1N Out",
+        "PA7 AF2 TIM1_CH1N Out",
+        "PB13 AF2 TIM1_CH1N Out",
+        "PD2 AF2 TIM1_CH1N Out",
+        "PA4 AF2 TIM1_CH2N Out",
+        "PA8 AF9 TIM1_CH2N Out",
+        "PB0 AF2 TIM1_CH2N Out",
+        "PB1 AF5 TIM1_CH2N Out",
+        "PB14 AF2 TIM1_CH2N Out",
+        "PD3 AF2 TIM1_CH2N Out",
+        "PA5 AF2 TIM1_CH3N Out",
+        "PA8 AF10 TIM1_CH3N Out",
+        "PB1 AF2 TIM1_CH3N Out",
+        "PB15 AF2 TIM1_CH3N Out",
         "PA6 AF1 TIM3_CH1 Both",
         "PB4 AF1 TIM3_CH1 Both",
         "PB6 AF12 TIM3_CH1 Both",
@@ -284,6 +299,10 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PB9 AF2 TIM17_CH1 Both",
         "PC14 AF10 TIM17_CH1 Both",
         "PD1 AF2 TIM17_CH1 Both",
+        "PA2 AF2 TIM16_CH1N Out",
+        "PB6 AF2 TIM16_CH1N Out",
+        "PA4 AF5 TIM17_CH1N Out",
+        "PB7 AF2 TIM17_CH1N Out",
         "PA9 AF6 I2C1_SCL Both",
         "PB6 AF6 I2C1_SCL Both",
         "PB7 AF14 I2C1_SCL Both",
