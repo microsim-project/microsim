@@ -61,7 +61,7 @@ use crate::flag::{I0, I1};
 use crate::itc::Itc;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, power};
+use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, power, tim4};
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
@@ -397,6 +397,13 @@ impl Core for Processor {
                 "gpio" => {
                     let port = gpio::new(peripheral, &device.pads, line(name), sim, &mut pins);
                     peripherals.push(name, port.map_err(refuse)?)
+                }
+                "tim4" => {
+                    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("update"))
+                    else {
+                        return Err(refuse(format!("{name} needs a gate and an update interrupt")));
+                    };
+                    peripherals.push(name, tim4::new(peripheral.base, gate, irq))
                 }
                 "exti" => {
                     exti_base = Some(peripheral.base);

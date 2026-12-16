@@ -5,7 +5,8 @@ use std::fmt;
 
 use microsim_chipdesc::{Chip, Core, Interrupt, Register};
 
-use crate::{cfg, clk, exti, gpio, itc};
+use crate::gate::Gate;
+use crate::{cfg, clk, exti, gpio, itc, tim4};
 
 /// Where the vector table starts, with reset's vector: the start of flash.
 /// PM0044 rev 3, section 4.1.
@@ -88,6 +89,8 @@ pub struct PeripheralDescription {
     pub base: u32,
     /// Its interrupts, in the order its kind names them.
     pub interrupts: Vec<Interrupt>,
+    /// Its clock gate, if it has one.
+    pub gate: Option<Gate>,
     /// In the order of their addresses.
     pub registers: Vec<Register>,
 }
@@ -156,6 +159,7 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "clk" => Some(clk::REGISTERS),
         "exti" => Some(exti::REGISTERS),
         "itc" => Some(itc::REGISTERS),
+        "tim4" => Some(tim4::REGISTERS),
         _ => None,
     }
 }
@@ -213,6 +217,7 @@ impl Description {
                 kind: peripheral.kind.clone(),
                 base,
                 interrupts: peripheral.interrupts.clone(),
+                gate: gate(chip, peripheral)?,
                 registers: peripheral.registers.clone(),
             };
             if let Some(registers) = model(&peripheral.kind) {
@@ -345,4 +350,27 @@ fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
         });
     }
     Ok(pads)
+}
+
+/// The clock gate of `peripheral`, if it has one: a bit of CLK_PCKENR1 or
+/// CLK_PCKENR2, which is set to run the clock and is after reset. RM0016 rev
+/// 14, section 9.5.
+fn gate(chip: &Chip, peripheral: &microsim_chipdesc::Peripheral) -> Result<Option<Gate>, Error> {
+    let Some(gate) = &peripheral.gate else { return Ok(None) };
+    let name = &peripheral.name;
+    let clk = chip.peripheral(&gate.peripheral).is_some_and(|owner| owner.kind == "clk");
+    let register = match &gate.register[..] {
+        "PCKENR1" if clk => 0,
+        "PCKENR2" if clk => 1,
+        _ => {
+            return error(format!(
+                "{name}'s gate is in {}.{}, not CLK_PCKENR1 or CLK_PCKENR2",
+                gate.peripheral, gate.register
+            ));
+        }
+    };
+    if gate.bit >= 8 || !gate.on_when_set || !gate.on_at_reset {
+        return error(format!("{name}'s gate is not a bit that is set to run, as after reset"));
+    }
+    Ok(Some(Gate { register, bit: gate.bit as u8 }))
 }

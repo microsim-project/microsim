@@ -1,14 +1,14 @@
-# TIM4, the basic timer. DS6120 rev 15 table 8, not compared with RM0016. The
-# offsets are the STM8S103's, which leaves two bytes after CR1.
+# TIM4, the basic timer. RM0016 rev 14 table 43, with the offsets that leave
+# two bytes after CR1, as DS6120 rev 15 and DS7147 rev 10 table 8 have them.
 
 # Update or overflow. DS6120 rev 15 table 10.
 interrupts = ["update"]
 
 [register]
-CR1 = { offset = 0x00, reset = 0x00 }
-IER = { offset = 0x03, reset = 0x00 }
-SR = { offset = 0x04, reset = 0x00 }
-EGR = { offset = 0x05, reset = 0x00 }
-CNTR = { offset = 0x06, reset = 0x00 }
-PSCR = { offset = 0x07, reset = 0x00 }
-ARR = { offset = 0x08, reset = 0xFF }
+CR1 = { offset = 0x00, reset = 0x00, checked = true }
+IER = { offset = 0x03, reset = 0x00, checked = true }
+SR = { offset = 0x04, reset = 0x00, checked = true }
+EGR = { offset = 0x05, reset = 0x00, checked = true }
+CNTR = { offset = 0x06, reset = 0x00, checked = true }
+PSCR = { offset = 0x07, reset = 0x00, checked = true }
+ARR = { offset = 0x08, reset = 0xFF, checked = true }

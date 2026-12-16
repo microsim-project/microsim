@@ -6,8 +6,9 @@
 //! chip's clock is fMASTER: a write to HSIDIV changes its frequency from the
 //! cycle of the write.
 //!
-//! The peripheral clock gates, CLK_PCKENR1 and CLK_PCKENR2, hold what the
-//! firmware writes (section 9.5).
+//! The peripheral clock gates, CLK_PCKENR1 and CLK_PCKENR2, are in what the
+//! peripherals share (section 9.5, see [`crate::gate`]). Closing the gate of
+//! a peripheral that is running faults, as the model would go on running.
 //!
 //! What is not modelled faults: a CPU clock slower than fMASTER, the HSE
 //! and LSI oscillators and switching to them, the clock security system,
@@ -20,6 +21,7 @@ use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::description::ModelledRegister;
+use crate::shared::Shared;
 
 /// The registers the model implements. RM0016 rev 14, table 19. CLK_SWCR
 /// resets to 0xXX, so that reading it before a write faults, and
@@ -102,7 +104,6 @@ pub struct Clk {
     /// CLK_SWCR, once a write has defined it.
     swcr: Option<u8>,
     ckdivr: u8,
-    pckenr: [u8; 2],
     /// CLK_CSSR's CSSDIE, which nothing raises a request for.
     cssr: u8,
     /// CLK_CCOR's CCOSEL, while the clock output is off.
@@ -112,17 +113,12 @@ pub struct Clk {
 impl Clk {
     /// The registers at `base`, as after reset.
     pub fn new(base: u32) -> Clk {
-        Clk { base, ickr: 0, swcr: None, ckdivr: 0x18, pckenr: [0xFF; 2], cssr: 0, ccor: 0 }
+        Clk { base, ickr: 0, swcr: None, ckdivr: 0x18, cssr: 0, ccor: 0 }
     }
 
     /// fMASTER: the HSI divided by HSIDIV.
     pub fn master_hz(&self) -> u64 {
         HSI_HZ >> ((self.ckdivr & HSIDIV) >> 3)
-    }
-
-    /// CLK_PCKENR1 and CLK_PCKENR2.
-    pub fn gates(&self) -> [u8; 2] {
-        self.pckenr
     }
 
     fn offset(&self, addr: u32, size: Size) -> Result<u32, Fault> {
@@ -137,7 +133,7 @@ impl Clk {
 const RESERVED: Fault = Fault::Unmodelled { what: "setting a reserved bit of a CLK register" };
 
 impl MemoryMapped for Clk {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         let value = match self.offset(addr, size)? {
             // The HSI is on and ready: it is the master clock, which is
             // released only once it is ready, section 9.1.2. The reset
@@ -150,8 +146,8 @@ impl MemoryMapped for Clk {
                 what: "CLK_SWCR before it is written, as RM0016 rev 14 resets it to 0xXX",
             })?,
             CKDIVR => self.ckdivr,
-            PCKENR1 => self.pckenr[0],
-            PCKENR2 => self.pckenr[1],
+            PCKENR1 => cx.shared::<Shared>().gates[0],
+            PCKENR2 => cx.shared::<Shared>().gates[1],
             CSSR => self.cssr,
             CCOR => self.ccor,
             HSITRIMR => 0,
@@ -206,8 +202,8 @@ impl MemoryMapped for Clk {
                     cx.set_frequency(cx.cycle, self.master_hz());
                 }
             }
-            PCKENR1 => self.pckenr[0] = value,
-            PCKENR2 => self.pckenr[1] = value,
+            PCKENR1 => set_gates(cx, 0, value)?,
+            PCKENR2 => set_gates(cx, 1, value)?,
             CSSR => {
                 reserved(CSSR_BITS)?;
                 if value & CSSEN != 0 {
@@ -241,6 +237,20 @@ impl MemoryMapped for Clk {
         }
         Ok(())
     }
+}
+
+/// Set the gates of CLK_PCKENR1, `register` 0, or CLK_PCKENR2, 1.
+fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), Fault> {
+    let shared = cx.shared::<Shared>();
+    if shared.held[register] & !value != 0 {
+        return Err(Fault::Unmodelled {
+            what: "stopping the clock of a running peripheral (CLK_PCKENRx)",
+        });
+    }
+    if shared.gates[register] != value {
+        cx.shared_mut::<Shared>().gates[register] = value;
+    }
+    Ok(())
 }
 
 /// CLK_SWIMCCR, which only SWIM uses.

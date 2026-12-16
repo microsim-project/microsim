@@ -137,6 +137,7 @@ kind = "tim4"
 base = 0x5340
 interrupts = { update = 23 }
 gate = { register = "CLK.PCKENR1", bit = 4, reset = true }
+checked = true
 
 [peripheral.ADC1]
 kind = "adc1"

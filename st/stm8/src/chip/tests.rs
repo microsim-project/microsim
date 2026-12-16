@@ -955,3 +955,17 @@ fn the_description_says_which_pads_are_true_open_drain() {
         device.pads.iter().filter(|pad| pad.open_drain).map(|pad| &pad.name[..]).collect();
     assert_eq!(open_drain, ["PB5", "PB4"]);
 }
+
+/// RM0016 rev 14 section 9.5: the clock gates are the bits of CLK_PCKENR1
+/// and CLK_PCKENR2.
+#[test]
+fn a_gate_has_to_be_a_bit_of_clk_pckenr() {
+    let error = edited(|chip| {
+        let tim4 = chip.peripherals.iter_mut().find(|p| p.name == "TIM4").unwrap();
+        tim4.gate.as_mut().unwrap().register = "CKDIVR".into();
+    });
+    assert_eq!(
+        error.unwrap_err().message,
+        "TIM4's gate is in CLK.CKDIVR, not CLK_PCKENR1 or CLK_PCKENR2"
+    );
+}

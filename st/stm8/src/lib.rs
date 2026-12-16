@@ -30,6 +30,7 @@ mod decode;
 pub mod description;
 mod execute;
 pub mod exti;
+pub mod gate;
 pub mod gpio;
 pub mod itc;
 pub mod power;
@@ -37,6 +38,7 @@ mod shared;
 pub mod stm8s;
 pub mod stm8s003;
 pub mod stm8s103;
+pub mod tim4;
 pub mod unmodelled;
 
 #[cfg(test)]
