@@ -50,6 +50,16 @@ pub struct TwoInputs {
     pub y: NetId,
 }
 
+/// The nets of a gate with three inputs, by the names of a 74-series
+/// datasheet without the gate's number.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreeInputs {
+    pub a: NetId,
+    pub b: NetId,
+    pub c: NetId,
+    pub y: NetId,
+}
+
 /// The nets of an inverter, by the names of a 74-series datasheet without
 /// the inverter's number.
 #[derive(Clone, Copy, Debug)]

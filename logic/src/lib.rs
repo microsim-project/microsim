@@ -72,7 +72,7 @@ mod pin;
 pub mod spi;
 pub mod testing;
 
-pub use gate::{OneInput, TwoInputs, gate};
+pub use gate::{OneInput, ThreeInputs, TwoInputs, gate};
 pub use pin::{Delays, Edge, In, Out};
 
 #[cfg(test)]

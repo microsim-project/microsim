@@ -3,7 +3,9 @@
 //! [`standard`] has each part with a package under the part number its
 //! datasheet gives, such as `74LS00`, at the datasheet's maximum delays: a
 //! board that only works with faster parts than those is not one to rely
-//! on. A netlist that names a part more loosely, such as `74189` for a
+//! on. For 74HC parts, those are the SN74 parts' maximum over −40 °C to
+//! 85 °C at VCC = 4.5 V, the slowest the datasheets give near 5 V. A
+//! netlist that names a part more loosely, such as `74189` for a
 //! 74F189, says nothing of its family or maker, so the catalogue does not
 //! guess. [`Catalogue::alias`] says which part it is.
 //!
@@ -11,18 +13,22 @@
 //! [`at28c16()`] makes one to place.
 
 use microsim_parts::logic::{
-    ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245,
-    ls273, ls283,
+    hc10, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173,
+    ls245, ls273, ls283,
 };
 use microsim_parts::memory::{at28c16, f189};
 
 use crate::{Catalogue, Part};
 
-/// The part of module `$module`, at its maximum delays.
+/// The part of module `$module`, at its timing `$timing`, or `MAX_5V` if
+/// none is given.
 macro_rules! part {
     ($module:ident) => {
+        part!($module, MAX_5V)
+    };
+    ($module:ident, $timing:ident) => {
         Part::new($module::PACKAGE, |sim, pin| {
-            $module::add(sim, $module::pinout(pin), $module::Timing::MAX_5V)
+            $module::add(sim, $module::pinout(pin), $module::Timing::$timing)
         })
     };
 }
@@ -30,6 +36,7 @@ macro_rules! part {
 /// Each part of `microsim-parts` that has a package, by its part number.
 pub fn standard() -> Catalogue {
     let mut catalogue = Catalogue::new();
+    catalogue.insert("74HC10", part!(hc10, MAX_SN74_4V5));
     catalogue.insert("74LS00", part!(ls00));
     catalogue.insert("74LS02", part!(ls02));
     catalogue.insert("74LS04", part!(ls04));

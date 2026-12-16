@@ -3,25 +3,26 @@
 //! Each is written from its datasheet, which its documentation and tests
 //! cite. Parts of the 74HC family are named `hc`, of the 74LS family `ls`.
 //!
-//! | Kind            | Chips                                                      |
-//! |-----------------|------------------------------------------------------------|
-//! | Gates           | [`hc00`], [`hc04`], [`hc08`], [`hc32`], [`hc86`],          |
-//! |                 | [`ls00`], [`ls02`], [`ls04`], [`ls08`], [`ls32`], [`ls86`] |
-//! | Flip-flops      | [`hc74`], [`ls76`] and [`ls107`], J-K, [`ls273`]           |
-//! | Registers       | [`ls173`], 3-state                                         |
-//! | Latches         | [`hc573`]                                                  |
-//! | Decoders        | [`hc138`], [`hc154`], [`ls138`], [`ls139`]                 |
-//! | Data selectors  | [`ls157`]                                                  |
-//! | Adders          | [`ls283`]                                                  |
-//! | Buffers         | [`hc244`]                                                  |
-//! | Transceivers    | [`hc245`], [`ls245`]                                       |
-//! | Shift registers | [`hc165`], parallel in, [`hc595`], parallel out            |
-//! | Counters        | [`cd4017`], decade, [`ls161`], binary                      |
+//! | Kind            | Chips                                                       |
+//! |-----------------|-------------------------------------------------------------|
+//! | Gates           | [`hc00`], [`hc04`], [`hc08`], [`hc10`], [`hc32`], [`hc86`], |
+//! |                 | [`ls00`], [`ls02`], [`ls04`], [`ls08`], [`ls32`], [`ls86`]  |
+//! | Flip-flops      | [`hc74`], [`ls76`] and [`ls107`], J-K, [`ls273`]            |
+//! | Registers       | [`ls173`], 3-state                                          |
+//! | Latches         | [`hc573`]                                                   |
+//! | Decoders        | [`hc138`], [`hc154`], [`ls138`], [`ls139`]                  |
+//! | Data selectors  | [`ls157`]                                                   |
+//! | Adders          | [`ls283`]                                                   |
+//! | Buffers         | [`hc244`]                                                   |
+//! | Transceivers    | [`hc245`], [`ls245`]                                        |
+//! | Shift registers | [`hc165`], parallel in, [`hc595`], parallel out             |
+//! | Counters        | [`cd4017`], decade, [`ls161`], binary                       |
 
 pub mod cd4017;
 pub mod hc00;
 pub mod hc04;
 pub mod hc08;
+pub mod hc10;
 pub mod hc138;
 pub mod hc154;
 pub mod hc165;
