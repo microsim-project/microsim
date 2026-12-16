@@ -12,6 +12,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::task::Waker;
 
+use crate::chip::IoAccess;
 use crate::fault::Fault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
@@ -49,6 +50,9 @@ pub struct BusCx<'a> {
     last_reset: Option<(Reset, u64)>,
     /// See [`BusCx::running_since`].
     running_since: Option<u64>,
+    /// The answers to the bus accesses of the peripheral being polled,
+    /// by the number of the wait that asked. See [`BusCx::bus_answer`].
+    bus_answers: Vec<(u64, Result<u32, BusError>)>,
 }
 
 /// What a peripheral asks of the chip's reset, as a reset pin does.
@@ -75,6 +79,28 @@ pub enum WaitRequest {
     ClockChanged(u64, Waker),
     /// The wait for the clock is gone before the clock changed.
     CancelClockChanged(u64),
+    /// Make an access on the chip's bus, as a bus master such as a DMA
+    /// does, and wake the waker with the answer: see [`BusCx::bus_answer`].
+    ///
+    /// The chip makes the access at the cycle of the poll that asks, once
+    /// every peripheral due then has been polled. It goes to memory, or
+    /// else to the peripheral at the address, which is then polled, as
+    /// after an access by the core. An access that is asked for is made,
+    /// even if its wait is gone before it is.
+    ///
+    /// The answer is a value, or a [`BusError`]. An access that faults in
+    /// any other way stops the run, and is not answered.
+    Access(u64, IoAccess, Waker),
+    /// The wait for an access is gone: its answer is not wanted.
+    CancelAccess(u64),
+}
+
+/// An access by a bus master to an address that neither memory nor a
+/// peripheral has, as hardware answers it: a DMA, for one, sets an error
+/// flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusError {
+    pub addr: u32,
 }
 
 impl<'a> BusCx<'a> {
@@ -98,6 +124,7 @@ impl<'a> BusCx<'a> {
             fault: None,
             last_reset: None,
             running_since: Some(0),
+            bus_answers: Vec::new(),
         }
     }
 
@@ -332,6 +359,30 @@ impl<'a> BusCx<'a> {
     pub fn take_waits(&mut self) -> Vec<WaitRequest> {
         std::mem::take(&mut self.waits)
     }
+
+    /// The answer to the bus access that the wait `wait` of the peripheral
+    /// being polled asked for with [`WaitRequest::Access`], once the chip
+    /// has made it: what a read reads, or 0 for a write. It is given once,
+    /// at this poll or a later one.
+    pub fn bus_answer(&mut self, wait: u64) -> Option<Result<u32, BusError>> {
+        let found = self.bus_answers.iter().position(|&(asked, _)| asked == wait)?;
+        Some(self.bus_answers.swap_remove(found).1)
+    }
+
+    /// For the chip: the answers to the bus accesses of the peripheral it
+    /// polls next. Returns those of the last poll that it did not take.
+    pub(crate) fn set_bus_answers(
+        &mut self,
+        answers: Vec<(u64, Result<u32, BusError>)>,
+    ) -> Vec<(u64, Result<u32, BusError>)> {
+        std::mem::replace(&mut self.bus_answers, answers)
+    }
+
+    /// For the chip: whether the access under way is not the core's, and
+    /// so cannot be deferred. Returns what it was.
+    pub(crate) fn set_outside(&mut self, outside: bool) -> bool {
+        std::mem::replace(&mut self.outside, outside)
+    }
 }
 
 /// The waits of a peripheral that is polled by hand, as in a test of it
@@ -369,6 +420,9 @@ impl Waits {
                 WaitRequest::ClockChanged(wait, _) => self.clock.push((wait, cx.clock.changes())),
                 WaitRequest::CancelClockChanged(wait) => {
                     self.clock.retain(|&(left, _)| left != wait);
+                }
+                WaitRequest::Access(..) | WaitRequest::CancelAccess(_) => {
+                    panic!("a peripheral polled by hand has no bus to make an access on")
                 }
             }
         }

@@ -138,6 +138,16 @@ impl chip::Memory for Memory {
     fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
         self.store(addr, size, value)
     }
+
+    /// A bus master reads as the core does.
+    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, Fault>> {
+        self.peek(addr, size).map(Ok)
+    }
+
+    /// A bus master writes as the core does.
+    fn master_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+        self.store(addr, size, value)
+    }
 }
 
 /// A peripheral access, and the clock edge it happens at.

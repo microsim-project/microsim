@@ -20,6 +20,7 @@ const LED: u32 = 0x4000_0000;
 const TIMER: u32 = 0x4000_1000;
 const CLOCK: u32 = 0x4000_2000;
 const SLOW: u32 = 0x4000_3000;
+const COPY: u32 = 0x4000_4000;
 const CODE: u32 = 0x1000_0000;
 const SLOW_CODE: u32 = 0x1100_0000;
 const PEEKED_CODE: u32 = 0x1200_0000;
@@ -225,6 +226,43 @@ async fn count(cx: Cx<TimerRegs>) {
     }
 }
 
+/// A bus master that copies a word: writing the address to copy from to
+/// its first register, then the address to copy to to its second, starts
+/// it. It reads at once, and writes 10 cycles later.
+#[derive(Clone, Default)]
+struct CopyRegs {
+    from: u32,
+    to: Option<u32>,
+}
+
+impl Registers for CopyRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        Err(Fault::Unmodelled { what: "a read of the copier" })
+    }
+
+    fn write(&mut self, addr: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+        match addr - COPY {
+            0 => self.from = value,
+            _ => self.to = Some(value),
+        }
+        Ok(())
+    }
+}
+
+async fn copy(cx: Cx<CopyRegs>) {
+    loop {
+        let (from, to) = loop {
+            if let Some(to) = cx.regs(|regs| regs.to.take()) {
+                break (cx.regs(|regs| regs.from), to);
+            }
+            cx.written().await;
+        };
+        let word = cx.bus_read(from, Size::Word).await.expect("the copier reads");
+        cx.clocks(10).await;
+        cx.bus_write(to, Size::Word, word).await.expect("the copier writes");
+    }
+}
+
 /// Reset logic that takes the core's requests for a reset, and holds the
 /// chip in reset for 10 cycles.
 #[derive(Clone, Default)]
@@ -273,6 +311,7 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
     builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
     builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
     builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+    builder.peripheral("COPY", COPY, COPY + 7, Async::new(CopyRegs::default(), copy));
     for (name, base, slow, peeks) in [
         ("CODE", CODE, false, false),
         ("SLOW_CODE", SLOW_CODE, true, false),
@@ -1096,4 +1135,41 @@ fn a_reset_from_a_peripheral_stops_the_run_if_another_cannot_reset() {
         mcu.run_to(us(50)),
         Err(Fault::UnmodelledIn { peripheral: "I2C".into(), what: "its reset" })
     );
+}
+
+/// Copies the word in r1 to the address in r5 through the copier: it
+/// stores the word at the start of RAM, has the copier copy it from
+/// there, then sleeps.
+const COPIES_A_WORD: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        str r1, [r0] // RAM
+        str r0, [r4] // copy from RAM
+        str r5, [r4, #4] // to r5, at edge 6
+    sleep:
+        wfi
+        b sleep
+    "
+);
+
+/// A peripheral that is a bus master reads what the core stored in memory,
+/// and writes to another peripheral's register, at the cycles it asks.
+#[test]
+fn a_bus_master_reaches_memory_and_the_other_peripherals() {
+    let (mut mcu, led) = chip(COPIES_A_WORD);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4], mcu.cpu.r[5]) = (RAM, 1, COPY, LED);
+    assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(16), Level::High)));
+}
+
+/// A fault in a bus master's access, made while the core sleeps, stops
+/// the run.
+#[test]
+fn a_fault_in_a_bus_masters_access_stops_the_run() {
+    let (mut mcu, _) = chip(COPIES_A_WORD);
+    (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4], mcu.cpu.r[5]) = (RAM, 1, COPY, CLOCK);
+    let what = "a bus master's write that changes the clock";
+    assert_eq!(mcu.run_to(us(30)), Err(Fault::Unmodelled { what }));
 }

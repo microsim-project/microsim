@@ -42,7 +42,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread::LocalKey;
 
-use super::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset, Size, WaitRequest};
+use super::{BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Size, WaitRequest};
+use crate::chip::IoAccess;
 use crate::fault::Fault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -242,6 +243,20 @@ impl<R> Cx<R> {
         self.with_bus(|bus| bus.report(finding));
     }
 
+    /// Read from the chip's bus, as a bus master such as a DMA does:
+    /// memory, or another peripheral's register. The read is made at the
+    /// cycle being processed, and the wait is over at that cycle too. See
+    /// [`WaitRequest::Access`].
+    pub async fn bus_read(&self, addr: u32, size: Size) -> Result<u32, BusError> {
+        BusAccess { cx: self, access: IoAccess::Read(addr, size), wait: None }.await
+    }
+
+    /// Write to the chip's bus, as [`Cx::bus_read`] reads.
+    pub async fn bus_write(&self, addr: u32, size: Size, value: u32) -> Result<(), BusError> {
+        let access = IoAccess::Write(addr, size, value);
+        BusAccess { cx: self, access, wait: None }.await.map(|_| ())
+    }
+
     fn wait(&self, on: On) -> Wait<'_, R> {
         Wait { cx: self, on, registered: None }
     }
@@ -407,6 +422,56 @@ impl<R> Drop for Wait<'_, R> {
         let lent = |part| LoanMut::is_lent_by(part, self.cx.id);
         if self.registered.is_some() && lent(&SHARED) && lent(&BUS) {
             self.cancel();
+        }
+    }
+}
+
+/// A wait for an access on the chip's bus. Created by [`Cx::bus_read`] and
+/// [`Cx::bus_write`].
+struct BusAccess<'a, R> {
+    cx: &'a Cx<R>,
+    access: IoAccess,
+    /// The number of the wait, from when the access is asked for until it
+    /// is answered.
+    wait: Option<u64>,
+}
+
+impl<R> Future for BusAccess<'_, R> {
+    type Output = Result<u32, BusError>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Result<u32, BusError>> {
+        let this = &mut *self;
+        let Some(wait) = this.wait else {
+            let wait = this.cx.with_shared(|shared| {
+                shared.next_wait += 1;
+                shared.next_wait
+            });
+            let request = WaitRequest::Access(wait, this.access, context.waker().clone());
+            this.cx.with_bus(|bus| bus.wait(request));
+            this.wait = Some(wait);
+            return Poll::Pending;
+        };
+        // The chip wakes the waker the access was asked with. A poll with
+        // another before then is for something else.
+        match this.cx.with_bus(|bus| bus.bus_answer(wait)) {
+            Some(answer) => {
+                this.wait = None;
+                Poll::Ready(answer)
+            }
+            None => Poll::Pending,
+        }
+    }
+}
+
+impl<R> Drop for BusAccess<'_, R> {
+    /// Tell the chip that the answer is not wanted, if it is still to come.
+    /// One dropped with its peripheral, when nothing is lent, needs not:
+    /// that is a reset, which forgets the answers.
+    fn drop(&mut self) {
+        if let Some(wait) = self.wait
+            && LoanMut::is_lent_by(&BUS, self.cx.id)
+        {
+            self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelAccess(wait)));
         }
     }
 }

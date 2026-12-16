@@ -16,6 +16,13 @@
 //!   is blocked: time can skip ahead to whatever wakes it.
 //! - A reset of the chip resets the core and every peripheral, at the
 //!   cycle the core has reached. Memory keeps what it holds.
+//! - A peripheral can be a bus master, such as a DMA: it reaches memory
+//!   and the other peripherals through [`WaitRequest::Access`]. The core
+//!   runs ahead of the peripherals by up to a whole instruction, and an
+//!   exception entry, PUSH, POP or STM takes many cycles. So a bus
+//!   master's access to memory can see the core's writes from later in
+//!   the instruction that is under way, and the core's reads late in an
+//!   instruction miss a bus master's writes from earlier in it.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -30,7 +37,8 @@ use microsim_loader::{LoadError, Segment};
 use crate::fault::Fault;
 use crate::finding::{Finding, FindingKind};
 use crate::peripheral::{
-    AddressMap, BusCx, PeekCx, PeripheralId, Peripherals, Reset, ResetRequest, Size, WaitRequest,
+    AddressMap, BusCx, BusError, PeekCx, PeripheralId, Peripherals, Reset, ResetRequest, Size,
+    WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
@@ -103,6 +111,13 @@ pub struct Io {
     /// A wait for a cycle came or went, so `wake` has to be worked out
     /// again.
     timers_changed: bool,
+    /// The bus accesses that peripherals asked for in the poll in
+    /// progress, in the order they asked, each with the waker to wake with
+    /// its answer: none once its wait is gone. See [`WaitRequest::Access`].
+    accesses: Vec<(WaitKey, IoAccess, Option<Waker>)>,
+    /// The answers to those made, until the wait that asked takes its
+    /// answer or is gone.
+    answers: Vec<(WaitKey, Result<u32, BusError>)>,
 }
 
 /// A net that waits are for.
@@ -208,6 +223,8 @@ impl Io {
             woken: vec![0; words],
             requests_changed: true,
             timers_changed: true,
+            accesses: Vec::new(),
+            answers: Vec::new(),
         }
     }
 
@@ -221,19 +238,21 @@ impl Io {
 
     /// Poll the peripherals that are due at `cx.cycle`, and those `also`
     /// names. The contract is with [`Peripheral::poll`]. `watch` collects
-    /// nets the simulation has to start telling the chip about.
+    /// nets the simulation has to start telling the chip about. `mem` is
+    /// what the peripherals' bus accesses reach besides them.
     ///
     /// A peripheral is due when its waker was woken: by a wait of its own
     /// whose cycle or net this is, or by anything else that holds the
     /// waker. A peripheral that is woken while the chip polls is
-    /// polled before the chip is done.
+    /// polled before the chip is done. So is one whose bus access the chip
+    /// made, and one that such an access went to.
     ///
     /// Nothing here asks every peripheral anything, unless all of them are
     /// polled: a chip has dozens, and most of them have nothing to do at
     /// any one time.
     ///
     /// [`Peripheral::poll`]: crate::peripheral::Peripheral::poll
-    fn poll(&mut self, cx: &mut BusCx, also: Also, watch: &mut Vec<NetId>) {
+    fn poll(&mut self, cx: &mut BusCx, also: Also, watch: &mut Vec<NetId>, mem: &mut dyn Memory) {
         let all = also == Also::All || !std::mem::replace(&mut self.started, true);
         let mut due = std::mem::take(&mut self.due);
         let mark =
@@ -278,7 +297,10 @@ impl Io {
         // Until nobody is woken any more, in the order of the peripherals.
         // A future may wake itself to be polled again, but not for ever.
         let mut woken = std::mem::take(&mut self.woken);
-        for round in 0.. {
+        // Rounds of polls since the last bus accesses were made, and the
+        // accesses made at this cycle.
+        let (mut rounds, mut accesses) = (0, 0);
+        loop {
             let mut any = 0;
             for (word, bits) in self.wakes_through.woken.iter().enumerate() {
                 woken[word] = bits.swap(0, Ordering::AcqRel);
@@ -286,9 +308,22 @@ impl Io {
                 any |= due[word];
             }
             if any == 0 {
-                break;
+                // Nobody else is due: the bus accesses asked for are made.
+                if self.accesses.is_empty() {
+                    break;
+                }
+                accesses += self.accesses.len();
+                assert!(
+                    accesses <= MAX_ACCESSES,
+                    "bus masters ask for more than {MAX_ACCESSES} accesses at cycle {}",
+                    cx.cycle
+                );
+                self.make_accesses(cx, mem, &mut due);
+                rounds = 0;
+                continue;
             }
-            assert!(round < 1000, "a peripheral keeps waking itself at cycle {}", cx.cycle);
+            assert!(rounds < 1000, "a peripheral keeps waking itself at cycle {}", cx.cycle);
+            rounds += 1;
             for word in 0..due.len() {
                 let mut bits = std::mem::take(&mut due[word]);
                 while bits != 0 {
@@ -334,8 +369,22 @@ impl Io {
     /// Poll one peripheral, and take in what it says and asks for.
     fn poll_one(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<NetId>) {
         let index = id.index();
+        // The peripheral's answers, for its poll. Those it does not take
+        // stay for a later one.
+        let answered = self.answers.iter().any(|&((asker, _), _)| asker == id);
+        if answered {
+            let (its, others) = std::mem::take(&mut self.answers)
+                .into_iter()
+                .partition(|&((asker, _), _)| asker == id);
+            self.answers = others;
+            cx.set_bus_answers(its.into_iter().map(|((_, wait), answer)| (wait, answer)).collect());
+        }
         let peripheral = self.peripherals.get_mut(id);
         peripheral.poll(cx);
+        if answered {
+            let left = cx.set_bus_answers(Vec::new());
+            self.answers.extend(left.into_iter().map(|(wait, answer)| ((id, wait), answer)));
+        }
         if let Some(fault) = cx.take_fault() {
             let fault = match fault {
                 Fault::Unmodelled { what } => {
@@ -375,6 +424,88 @@ impl Io {
                 WaitRequest::CancelClockChanged(wait) => {
                     self.clock_waits.retain(|&(key, _)| key != (id, wait));
                 }
+                WaitRequest::Access(wait, access, waker) => {
+                    self.accesses.push(((id, wait), access, Some(waker)));
+                }
+                WaitRequest::CancelAccess(wait) => {
+                    let key = (id, wait);
+                    self.answers.retain(|&(asked, _)| asked != key);
+                    for (asked, _, waker) in &mut self.accesses {
+                        if *asked == key {
+                            *waker = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Make the bus accesses that peripherals asked for, in the order they
+    /// asked, and wake each with its answer. A peripheral that an access
+    /// goes to becomes `due`, and so do all of them if it changed what
+    /// they share.
+    ///
+    /// An address that neither memory nor a peripheral has is a bus
+    /// error, which the bus master is answered with. Any other fault
+    /// stops the run, and the bus master is not answered: a register
+    /// without a model, a memory that does not say what a bus master's
+    /// access does, and what the model has no way for a bus master's
+    /// access to do. That is to be answered later, as a peripheral that
+    /// stalls the bus answers the core, to halt the core, or to change the
+    /// clock.
+    ///
+    /// Bus masters do not contend for the bus: every access is made at
+    /// the cycle it is asked for, beside the core's, however many there
+    /// are. On the RP2040 the bus fabric's arbiters give each master its
+    /// turn (RP2040-datasheet build 4c5ccacb2c2f section 2.1.1).
+    fn make_accesses(&mut self, cx: &mut BusCx, mem: &mut dyn Memory, due: &mut [u64]) {
+        let mark =
+            |due: &mut [u64], id: PeripheralId| due[id.index() / 64] |= 1 << (id.index() % 64);
+        for (asker, access, waker) in std::mem::take(&mut self.accesses) {
+            let in_memory = match access {
+                IoAccess::Read(addr, size) => mem.master_read(addr, size),
+                IoAccess::Write(addr, size, value) => {
+                    mem.master_write(addr, size, value).map(|written| written.map(|()| 0))
+                }
+                IoAccess::WriteBit(..) => None,
+            };
+            let answer = in_memory.unwrap_or_else(|| {
+                let outside = cx.set_outside(true);
+                let (answer, also) = self.access(access, cx);
+                cx.set_outside(outside);
+                if let Also::One(id) = also {
+                    mark(due, id);
+                }
+                if cx.take_shared_changed() {
+                    self.peripherals.ids().for_each(|id| mark(due, id));
+                }
+                if cx.take_halt() > 0 {
+                    return Err(Fault::Unmodelled {
+                        what: "a bus master's access that halts the core",
+                    });
+                }
+                if cx.take_frequency().is_some() {
+                    return Err(Fault::Unmodelled {
+                        what: "a bus master's write that changes the clock",
+                    });
+                }
+                match answer? {
+                    Some(value) => Ok(value),
+                    None => mem.unclaimed(access),
+                }
+            });
+            let answer = match answer {
+                Ok(value) => Ok(value),
+                Err(Fault::BadDataAddress { addr }) => Err(BusError { addr }),
+                Err(fault) => {
+                    self.fault.get_or_insert(fault);
+                    continue;
+                }
+            };
+            // Nobody waits for the answer once the wait is gone.
+            if let Some(waker) = waker {
+                self.answers.push((asker, answer));
+                waker.wake();
             }
         }
     }
@@ -403,12 +534,13 @@ impl Io {
     /// are polled if it changed the clock or what they share. Returns what
     /// `act` did, the change of the clock it asked for, the cycles to halt
     /// the core for, whether it deferred its answer, an answer to an
-    /// access deferred before, and what a peripheral asked of the chip's
-    /// reset.
+    /// access deferred before, what a peripheral asked of the chip's
+    /// reset, and the fault a peripheral stopped the run with.
     fn perform<R>(
         &mut self,
         cx: &mut BusCx,
         watch: &mut Vec<NetId>,
+        mem: &mut dyn Memory,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> Performed<R> {
         // A wake from here on is seen before this returns, so the
@@ -419,7 +551,7 @@ impl Io {
         let halt = cx.take_halt();
         let deferred = cx.take_deferred();
         let changed = cx.take_shared_changed() || frequency.is_some();
-        self.poll(cx, if changed { Also::All } else { also }, watch);
+        self.poll(cx, if changed { Also::All } else { also }, watch, mem);
         self.wakes_through.busy.store(false, Ordering::Release);
         // A wake from another thread may have come since the chip last
         // looked: pass it on.
@@ -495,6 +627,7 @@ impl Io {
     /// its name.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> (Result<(), Fault>, Also) {
         self.timers.clear();
+        self.answers.clear();
         for watched in &mut self.watched {
             watched.waits.clear();
         }
@@ -552,7 +685,8 @@ struct Performed<R> {
     deferred: bool,
     answer: Option<Result<u32, Fault>>,
     reset: Option<ResetRequest>,
-    /// A fault a peripheral stopped the machine with from a poll.
+    /// A fault a peripheral stopped the machine with from a poll, or that
+    /// a bus master's access met.
     fault: Option<Fault>,
 }
 
@@ -585,8 +719,11 @@ pub struct Chip {
     /// The chip was reset since the machine last looked, so its core has
     /// to be reset too.
     core_reset: bool,
-    /// A peripheral could not reset when another asked for a reset, or
-    /// stopped the machine from a poll. The machine stops with it.
+    /// A fault found while the peripherals were at work rather than in an
+    /// access by the core: one that a peripheral stopped the machine with
+    /// from a poll, that a bus master's access met, or of a peripheral that
+    /// could not reset when another asked for a reset. The machine stops
+    /// with it.
     fault: Option<Fault>,
 }
 
@@ -639,10 +776,11 @@ impl Chip {
 
     /// Do something to the peripherals at `cycle`, then poll those it
     /// concerns. What they ask for goes into `cx`, as when the chip is
-    /// polled.
+    /// polled. Their bus accesses reach `mem` too.
     fn perform<R>(
         &mut self,
         cx: &mut DeviceCx,
+        mem: &mut dyn Memory,
         cycle: u64,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> R {
@@ -656,7 +794,7 @@ impl Chip {
             bus = bus.from_outside();
         }
         let Performed { result, frequency, halt, deferred, mut answer, mut reset, fault } =
-            self.io.perform(&mut bus, &mut watch, act);
+            self.io.perform(&mut bus, &mut watch, mem, act);
         if let Some(fault) = fault {
             self.fault.get_or_insert(fault);
         }
@@ -674,7 +812,7 @@ impl Chip {
             if self.outside {
                 bus = bus.from_outside();
             }
-            let again = self.io.perform(&mut bus, &mut watch, |_, _| ((), Also::Nothing));
+            let again = self.io.perform(&mut bus, &mut watch, mem, |_, _| ((), Also::Nothing));
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
             if let Some(fault) = again.fault {
@@ -698,7 +836,7 @@ impl Chip {
         match reset {
             Some(ResetRequest::Hold(cause)) if !self.held => {
                 self.held = true;
-                if let Err(fault) = self.reset(cx, cycle, cause) {
+                if let Err(fault) = self.reset(cx, mem, cycle, cause) {
                     self.fault.get_or_insert(fault);
                 }
             }
@@ -736,7 +874,13 @@ impl Chip {
 
     /// Reset the peripherals at `cycle`, after `cause`. The clock and what
     /// the peripherals share go back to what they were at power-on.
-    fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
+    fn reset(
+        &mut self,
+        cx: &mut DeviceCx,
+        mem: &mut dyn Memory,
+        cycle: u64,
+        cause: Reset,
+    ) -> Result<(), Fault> {
         self.halt = 0;
         self.deferred = false;
         self.answer = None;
@@ -747,13 +891,13 @@ impl Chip {
             self.clock.set_frequency(cycle, self.hz);
         }
         self.shared.reset();
-        self.perform(cx, cycle, |io, bus| io.reset(cause, bus))
+        self.perform(cx, mem, cycle, |io, bus| io.reset(cause, bus))
     }
 
     /// Poll the peripherals that are due at `cx.time`.
-    fn poll(&mut self, cx: &mut DeviceCx) {
+    fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
         let cycle = self.clock.edge_at_or_after(cx.time);
-        self.perform(cx, cycle, |_, _| ((), Also::Nothing));
+        self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
     }
 }
 
@@ -859,11 +1003,34 @@ pub trait Memory: Send + 'static {
     /// Write, for a debugger. `None` if no memory is there.
     fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>>;
 
-    /// An access to an address that neither memory nor a peripheral has.
+    /// Read for a bus master other than the core, such as a DMA. `None` if
+    /// no memory is there: then the access goes to the peripherals.
+    ///
+    /// A memory that does not say what a bus master's access does faults.
+    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, Fault>> {
+        self.debug_read(addr, size).map(|_| Err(Fault::Unmodelled { what: MASTER }))
+    }
+
+    /// Write for a bus master other than the core. `None` if no memory is
+    /// there. See [`Memory::master_read`].
+    fn master_write(&mut self, addr: u32, size: Size, _value: u32) -> Option<Result<(), Fault>> {
+        self.debug_read(addr, size).map(|_| Err(Fault::Unmodelled { what: MASTER }))
+    }
+
+    /// An access to an address that neither memory nor a peripheral has,
+    /// by the core or by a bus master.
     fn unclaimed(&mut self, access: IoAccess) -> Result<u32, Fault> {
         Err(Fault::BadDataAddress { addr: access.addr() })
     }
 }
+
+/// The most bus accesses that bus masters may ask for at one cycle. A real
+/// one spends cycles on each, so more is a mistake in a model.
+const MAX_ACCESSES: usize = 1000;
+
+/// What a memory that does not say what a bus master's access does faults
+/// with.
+const MASTER: &str = "a bus master's access to memory";
 
 /// How long a chip stays in reset after power-on, from the values its
 /// datasheet gives.
@@ -1019,7 +1186,7 @@ impl<C: Core> Machine<C> {
     }
 
     fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), Fault> {
-        let reset = self.chip.reset(cx, cycle, cause);
+        let reset = self.chip.reset(cx, &mut self.mem, cycle, cause);
         self.follow_chip_reset();
         reset
     }
@@ -1132,7 +1299,7 @@ impl<C: Core> Machine<C> {
     /// Perform an access to the peripherals at `cycle`, in a round of the
     /// simulation's. An address no peripheral has is up to the memory.
     fn access(&mut self, cx: &mut DeviceCx, cycle: u64, access: IoAccess) -> Result<u32, Fault> {
-        match self.chip.perform(cx, cycle, |io, bus| io.access(access, bus))? {
+        match self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.access(access, bus))? {
             Some(value) => Ok(value),
             None => self.mem.unclaimed(access),
         }
@@ -1141,7 +1308,7 @@ impl<C: Core> Machine<C> {
 
 impl<C: Core> Device for Machine<C> {
     fn poll(&mut self, cx: &mut DeviceCx) {
-        self.chip.poll(cx);
+        self.chip.poll(cx, &mut self.mem);
         self.follow_chip_reset();
         // Polling a blocked core unblocks it, so what is due now needs no
         // wake: the core sees it when it runs.
@@ -1173,7 +1340,8 @@ impl<C: Core> Device for Machine<C> {
     fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, Fault> {
         let (cycle, request) = self.waiting.take().expect("the core waits for the chip");
         if let Request::Reset(what) = request {
-            if !self.chip.perform(cx, cycle, |io, bus| io.reset_requested(bus)) {
+            let mem = &mut self.mem;
+            if !self.chip.perform(cx, mem, cycle, |io, bus| io.reset_requested(bus)) {
                 return Err(Fault::Unmodelled { what });
             }
             self.follow_chip_reset();
@@ -1182,7 +1350,7 @@ impl<C: Core> Device for Machine<C> {
         let answer = match request {
             Request::Access(access) => self.access(cx, cycle, access),
             Request::Acknowledge(vector) => {
-                self.chip.perform(cx, cycle, |io, bus| io.acknowledge(vector, bus));
+                self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.acknowledge(vector, bus));
                 Ok(0)
             }
             Request::Report(kind, by) => {
@@ -1389,18 +1557,23 @@ mod tests {
 
     const SHARE: u32 = 1;
     const CLOCK: u32 = 2;
+    const DEFER: u32 = 3;
+    const HALT: u32 = 4;
 
     impl MemoryMapped for Probe {
         fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
             Ok(0)
         }
 
-        /// Writing [`SHARE`] changes what the peripherals share, and
-        /// writing [`CLOCK`] the clock.
+        /// Writing [`SHARE`] changes what the peripherals share, writing
+        /// [`CLOCK`] the clock, writing [`DEFER`] is answered later, and
+        /// writing [`HALT`] halts the core.
         fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
             match value {
                 SHARE => *cx.shared_mut::<u32>() += 1,
                 CLOCK => cx.set_frequency(cx.cycle, 2_000_000),
+                DEFER => cx.defer()?,
+                HALT => cx.halt_core(2),
                 _ => {}
             }
             Ok(())
@@ -1438,9 +1611,78 @@ mod tests {
         }
     }
 
-    /// Two probes, at addresses 0x10 and 0x20, with a net to watch.
+    /// A peripheral whose registers have no model.
+    struct Unmodelled;
+
+    impl MemoryMapped for Unmodelled {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Err(Fault::Unmodelled { what: "this register" })
+        }
+
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+            Err(Fault::Unmodelled { what: "this register" })
+        }
+    }
+
+    impl Peripheral for Unmodelled {
+        fn poll(&mut self, _: &mut BusCx) {}
+    }
+
+    /// 16 bytes of memory at [`RAM`], which bus masters reach if
+    /// `masters`.
+    struct Ram {
+        bytes: [u8; 16],
+        masters: bool,
+    }
+
+    const RAM: u32 = 0x100;
+
+    impl Ram {
+        fn span(addr: u32, size: Size) -> Option<std::ops::Range<usize>> {
+            let start = addr.checked_sub(RAM)? as usize;
+            let end = start + size.bytes() as usize;
+            (end <= 16).then_some(start..end)
+        }
+    }
+
+    impl Memory for Ram {
+        fn load(&mut self, _: &[Segment], _: &mut Io) -> Result<(), LoadError> {
+            Ok(())
+        }
+
+        fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
+            let bytes = &self.bytes[Self::span(addr, size)?];
+            Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
+        }
+
+        fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+            let span = Self::span(addr, size)?;
+            for (index, byte) in self.bytes[span].iter_mut().enumerate() {
+                *byte = (value >> (8 * index)) as u8;
+            }
+            Some(Ok(()))
+        }
+
+        fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, Fault>> {
+            if !self.masters {
+                return Some(Err(Fault::Unmodelled { what: MASTER }));
+            }
+            self.debug_read(addr, size).map(Ok)
+        }
+
+        fn master_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+            if !self.masters {
+                return Some(Err(Fault::Unmodelled { what: MASTER }));
+            }
+            self.debug_write(addr, size, value)
+        }
+    }
+
+    /// Two probes, at addresses 0x10 and 0x20, with a net to watch, and
+    /// [`Ram`].
     struct Bench {
         io: Io,
+        mem: Ram,
         nets: Nets,
         clock: Clock,
         shared: u32,
@@ -1475,18 +1717,29 @@ mod tests {
             map.claim(0x20, 0x23, ids[1]);
             let io = Io::new(peripherals, map);
             let clock = Clock::new(1_000_000);
-            let mut bench =
-                Bench { io, nets, clock, shared: 0, net, driver, ids, watched: Vec::new() };
+            let mem = Ram { bytes: [0; 16], masters: true };
+            let watched = Vec::new();
+            let mut bench = Bench { io, mem, nets, clock, shared: 0, net, driver, ids, watched };
             bench.at(0, |_, _| ((), Also::Nothing));
             bench
         }
 
         /// Do something to the peripherals at `cycle`, as the chip does.
         fn at<R>(&mut self, cycle: u64, act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also)) -> R {
+            self.performing(cycle, act).result
+        }
+
+        /// Do something to the peripherals at `cycle`, and say all that it
+        /// came to.
+        fn performing<R>(
+            &mut self,
+            cycle: u64,
+            act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
+        ) -> Performed<R> {
             let mut effects = Vec::new();
             let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
-            self.io.perform(&mut cx, &mut self.watched, act).result
+            self.io.perform(&mut cx, &mut self.watched, &mut self.mem, act)
         }
 
         /// Poll at `cycle`, as the chip does when the simulation polls it.
@@ -1579,11 +1832,7 @@ mod tests {
     fn a_write_that_changes_the_clock_polls_them_all() {
         let mut bench = Bench::new(Probe::default(), Probe::default());
         let access = IoAccess::Write(0x10, Size::Word, CLOCK);
-        let mut effects = Vec::new();
-        let mut cx =
-            BusCx::new(7, &bench.nets, &bench.clock, &mut effects).with_shared(&mut bench.shared);
-        let Performed { frequency, .. } =
-            bench.io.perform(&mut cx, &mut bench.watched, |io, cx| io.access(access, cx));
+        let Performed { frequency, .. } = bench.performing(7, |io, cx| io.access(access, cx));
         assert_eq!(frequency, Some((7, 2_000_000)));
         assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
     }
@@ -1654,6 +1903,8 @@ mod tests {
         /// How often the function was polled, where it counts.
         polls: u32,
         done: Vec<(&'static str, u64)>,
+        /// The answers to bus accesses, and the cycle each came at.
+        answers: Vec<(Result<u32, BusError>, u64)>,
     }
 
     impl Registers for Notes {
@@ -1661,7 +1912,11 @@ mod tests {
             Ok(0)
         }
 
-        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        /// Writing [`SHARE`] changes what the peripherals share.
+        fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+            if value == SHARE {
+                *cx.shared_mut::<u32>() += 1;
+            }
             Ok(())
         }
 
@@ -1872,7 +2127,9 @@ mod tests {
         let mut effects = Vec::new();
         let mut cx =
             BusCx::new(5, &bench.nets, &bench.clock, &mut effects).with_shared(&mut bench.shared);
-        let performed = bench.io.perform(&mut cx, &mut bench.watched, |_, _| ((), Also::Nothing));
+        let performed = bench
+            .io
+            .perform(&mut cx, &mut bench.watched, &mut bench.mem, |_, _| ((), Also::Nothing));
         let fault = Fault::UnmodelledIn { peripheral: "FIRST".into(), what: "a second controller" };
         assert_eq!(performed.fault, Some(fault));
     }
@@ -1904,5 +2161,282 @@ mod tests {
         assert_eq!(bench.notes(|notes| notes.done.clone()), [("start", 10)]);
         let watching = bench.io.watched.iter().map(|watched| watched.waits.len()).sum::<usize>();
         assert_eq!(watching, 1, "the net's first wait is gone");
+    }
+
+    // ---- bus masters ----
+
+    impl Bench {
+        /// A bus master at 0x10 that does what `function` says once it is
+        /// written to, and a probe at 0x20.
+        fn with_master<F>(function: impl Fn(Cx<Notes>) -> F + Clone + Send + 'static) -> Bench
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            Bench::with_function(move |cx, _| {
+                let function = function.clone();
+                async move {
+                    cx.written().await;
+                    function(cx).await;
+                }
+            })
+        }
+
+        fn answers(&self) -> Vec<(Result<u32, BusError>, u64)> {
+            self.notes(|notes| notes.answers.clone())
+        }
+
+        fn probe(&self) -> &Probe {
+            self.io.peripherals.typed::<Probe>(self.ids[1])
+        }
+    }
+
+    /// Note what an access by the master came to, and when.
+    fn note(cx: &Cx<Notes>, answer: Result<u32, BusError>) {
+        let cycle = cx.now();
+        cx.regs(|notes| notes.answers.push((answer, cycle)));
+    }
+
+    /// A bus master's access is made at the cycle it is asked for, and
+    /// its answer comes at that cycle: a read after a write reads what
+    /// the write wrote.
+    #[test]
+    fn a_bus_master_reads_and_writes_memory_at_the_cycle_it_asks() {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_write(RAM + 4, Size::Half, 0x1234).await.map(|()| 0));
+            note(&cx, cx.bus_read(RAM + 4, Size::Word).await);
+            cx.clocks(3).await;
+            note(&cx, cx.bus_read(RAM + 5, Size::Byte).await);
+        });
+        bench.write(5, 0x10, 0);
+        assert_eq!(bench.mem.bytes[4..6], [0x34, 0x12]);
+        assert_eq!(bench.answers(), [(Ok(0), 5), (Ok(0x1234), 5)]);
+        assert_eq!(bench.io.wake(), Some(8));
+        bench.poll(8);
+        assert_eq!(bench.answers()[2..], [(Ok(0x12), 8)]);
+    }
+
+    /// An access to a register goes to its peripheral at the cycle, and
+    /// polls it, as an access by the core does.
+    #[test]
+    fn a_bus_masters_access_goes_to_the_peripheral_at_the_address_and_polls_it() {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_write(0x20, Size::Word, 0).await.map(|()| 0));
+        });
+        bench.write(5, 0x10, 0);
+        assert_eq!(bench.answers(), [(Ok(0), 5)]);
+        assert_eq!(bench.probe().polls, [0, 5]);
+    }
+
+    impl Bench {
+        /// Write to the bus master at `cycle` to start it, and say what
+        /// fault that stopped the run with.
+        fn start_master(&mut self, cycle: u64) -> Option<Fault> {
+            let access = IoAccess::Write(0x10, Size::Word, 0);
+            let Performed { result, fault, .. } =
+                self.performing(cycle, |io, cx| io.access(access, cx));
+            assert_eq!(result, Ok(Some(0)));
+            fault
+        }
+    }
+
+    /// An address that neither memory nor a peripheral has is a bus error,
+    /// which hardware answers a bus master with. The memory says what an
+    /// access there is, as for the core.
+    #[test]
+    fn a_bus_masters_access_to_an_address_nobody_has_is_a_bus_error() {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_read(0x40, Size::Word).await);
+        });
+        assert_eq!(bench.start_master(5), None);
+        assert_eq!(bench.answers(), [(Err(BusError { addr: 0x40 }), 5)]);
+    }
+
+    /// A register without a model is not passed off to the bus master as
+    /// a bus error: the run stops.
+    #[test]
+    fn a_fault_other_than_a_bus_error_stops_the_run_and_is_not_answered() {
+        let mut bench = Bench::of(|_| {
+            let master = Async::new(Notes::default(), |cx| async move {
+                cx.written().await;
+                note(&cx, cx.bus_read(0x20, Size::Word).await);
+            });
+            (master, Unmodelled)
+        });
+        let fault = Fault::Unmodelled { what: "this register" };
+        assert_eq!(bench.start_master(5), Some(fault));
+        assert_eq!(bench.answers(), []);
+    }
+
+    /// A core's memory that does not say what a bus master's access to it
+    /// does is not silently read or written.
+    #[test]
+    fn a_memory_that_does_not_say_what_a_bus_masters_access_does_faults() {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_read(RAM, Size::Word).await);
+        });
+        bench.mem.masters = false;
+        assert_eq!(bench.start_master(5), Some(Fault::Unmodelled { what: MASTER }));
+        assert_eq!(bench.answers(), []);
+    }
+
+    /// Only the core can wait for a peripheral to answer later.
+    #[test]
+    fn a_peripheral_cannot_defer_a_bus_masters_access() {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_write(0x20, Size::Word, DEFER).await.map(|()| 0));
+        });
+        let what = "an access from outside the core that is answered later";
+        assert_eq!(bench.start_master(5), Some(Fault::Unmodelled { what }));
+        assert_eq!(bench.answers(), []);
+    }
+
+    #[test]
+    fn a_bus_masters_write_that_changes_what_the_peripherals_share_polls_them_all() {
+        let mut bench = Bench::with_master(|cx| async move {
+            // To its own register: the probe is polled only because what
+            // the peripherals share changed.
+            note(&cx, cx.bus_write(0x10, Size::Word, SHARE).await.map(|()| 0));
+        });
+        bench.write(5, 0x10, 0);
+        assert_eq!(bench.shared, 1);
+        assert_eq!(bench.probe().polls, [0, 5]);
+        assert_eq!(bench.answers(), [(Ok(0), 5)]);
+    }
+
+    /// The model has no way for a bus master's write to change the clock,
+    /// so the run stops.
+    #[test]
+    fn a_bus_masters_write_that_changes_the_clock_is_not_modelled() {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_write(0x20, Size::Word, CLOCK).await.map(|()| 0));
+        });
+        let access = IoAccess::Write(0x10, Size::Word, 0);
+        let Performed { frequency, fault, .. } =
+            bench.performing(5, |io, cx| io.access(access, cx));
+        assert_eq!(frequency, None);
+        let what = "a bus master's write that changes the clock";
+        assert_eq!(fault, Some(Fault::Unmodelled { what }));
+        assert_eq!(bench.answers(), []);
+    }
+
+    /// Only an instruction of the core's can halt the core after it.
+    #[test]
+    fn a_bus_masters_access_that_halts_the_core_is_not_modelled() {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_write(0x20, Size::Word, HALT).await.map(|()| 0));
+        });
+        let access = IoAccess::Write(0x10, Size::Word, 0);
+        let Performed { halt, fault, .. } = bench.performing(5, |io, cx| io.access(access, cx));
+        assert_eq!(halt, 0);
+        let what = "a bus master's access that halts the core";
+        assert_eq!(fault, Some(Fault::Unmodelled { what }));
+        assert_eq!(bench.answers(), []);
+    }
+
+    /// Accesses are made in the order they were asked for, and once asked
+    /// for, an access is made, whatever becomes of its wait.
+    #[test]
+    fn an_access_that_is_asked_for_is_made_even_if_its_wait_is_gone() {
+        let mut bench = Bench::with_master(|cx| async move {
+            let write = |value| cx.bus_write(RAM, Size::Byte, value);
+            let (_, written) = first([Box::pin(write(1)), Box::pin(write(2))]).await;
+            written.unwrap();
+            note(&cx, cx.bus_read(RAM, Size::Byte).await);
+        });
+        bench.write(5, 0x10, 0);
+        assert_eq!(bench.answers(), [(Ok(2), 5)]);
+        assert!(bench.io.answers.is_empty(), "the answer to the lost wait is forgotten");
+    }
+
+    /// Asks for a read of [`RAM`] at its second poll, and takes the answer
+    /// only at its fourth.
+    #[derive(Default)]
+    struct Late {
+        polls: u32,
+        waker: Option<Waker>,
+        answer: Option<Result<u32, BusError>>,
+    }
+
+    impl MemoryMapped for Late {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(0)
+        }
+
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    impl Peripheral for Late {
+        fn poll(&mut self, cx: &mut BusCx) {
+            self.polls += 1;
+            match self.polls {
+                2 => {
+                    let waker = self.waker.clone().unwrap();
+                    cx.wait(WaitRequest::Access(7, IoAccess::Read(RAM, Size::Byte), waker));
+                }
+                4 => self.answer = cx.bus_answer(7),
+                _ => {}
+            }
+        }
+
+        fn set_waker(&mut self, waker: Waker) {
+            self.waker = Some(waker);
+        }
+    }
+
+    /// A wait that is not over yet when its answer comes, as one that its
+    /// peripheral does not poll then, finds it at a later poll.
+    #[test]
+    fn an_answer_waits_for_the_wait_that_asked_for_it() {
+        let mut bench = Bench::of(|_| (Late::default(), Probe::default()));
+        bench.mem.bytes[0] = 0x5A;
+        bench.write(2, 0x10, 0);
+        let late = bench.io.peripherals.typed::<Late>(bench.ids[0]);
+        assert_eq!((late.polls, late.answer), (3, None), "woken at cycle 2 for its answer");
+        bench.write(4, 0x10, 0);
+        let late = bench.io.peripherals.typed::<Late>(bench.ids[0]);
+        assert_eq!((late.polls, late.answer), (4, Some(Ok(0x5A))));
+    }
+
+    /// A model that asks for access after access at one cycle is caught:
+    /// a real bus master spends cycles on each.
+    #[test]
+    #[should_panic(expected = "bus masters ask for more than 1000 accesses at cycle 5")]
+    fn a_bus_master_that_never_lets_a_cycle_pass_is_caught() {
+        let mut bench = Bench::with_master(|cx| async move {
+            loop {
+                let _ = cx.bus_read(RAM, Size::Word).await;
+            }
+        });
+        bench.write(5, 0x10, 0);
+    }
+
+    /// A peripheral that finds several things it does not model while it
+    /// is polled stops the run with the first.
+    #[test]
+    fn a_peripheral_stops_the_run_with_the_first_fault_found_while_polled() {
+        let mut bench = Bench::with_function(|cx, _| async move {
+            cx.until(5).await;
+            cx.fault(Fault::Unmodelled { what: "the first" });
+            cx.fault(Fault::Unmodelled { what: "the second" });
+        });
+        assert_eq!(bench.performing(4, |_, _| ((), Also::Nothing)).fault, None);
+        let fault = bench.performing(5, |_, _| ((), Also::Nothing)).fault;
+        let first = Fault::UnmodelledIn { peripheral: "FIRST".into(), what: "the first" };
+        assert_eq!(fault, Some(first));
+    }
+
+    /// A peripheral polled on its own has no bus: one that asks for an
+    /// access there is told so, rather than left waiting for ever.
+    #[test]
+    #[should_panic(expected = "a peripheral polled by hand has no bus to make an access on")]
+    fn a_peripheral_polled_by_hand_has_no_bus() {
+        let mut master = Async::new(Notes::default(), |cx| async move {
+            let _ = cx.bus_read(RAM, Size::Word).await;
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        crate::peripheral::Waits::default().poll(&mut master, &mut cx);
     }
 }
