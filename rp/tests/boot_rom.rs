@@ -9,7 +9,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
-use microsim_core::sim::{Sim, Stop};
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::w25q16jv::{self, Part, Pins, Timing};
@@ -185,4 +185,44 @@ fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
     assert_eq!(chip.run(200_000), Ok(Stop::Halted));
     assert_eq!(chip.cpu.pc, 0x1000_0106);
     assert_eq!(chip.nets().level(sd3), Level::Low);
+}
+
+/// Firmware written with embassy-rs, unchanged, blinks the LED of a Raspberry Pi Pico.
+///
+/// Pico-datasheet build d9d02bdfeecd section 2.1: GPIO25 is "Connected to user LED". The firmware,
+/// `firmware/blink`, toggles the pin every 100 ms. It comes with embassy's second stage for the
+/// board's flash, and before it gets to the pin it starts the crystal oscillator and the PLLs,
+/// switches the system clock to 125 MHz and sets up the timer, whose alarm wakes it from its
+/// sleep.
+///
+/// The firmware makes the pin an output that is low, turns the LED on, and from there each toggle
+/// is 100 ms after the one before, and the little time the firmware takes to get from one to the
+/// next.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_embassy_blinks_the_picos_led() {
+    let mut image = vec![0xFF; 0x4000];
+    for segment in parse_elf(include_bytes!("firmware/blink.elf"), EM_ARM).unwrap() {
+        let at = (segment.addr - 0x1000_0000) as usize;
+        image[at..at + segment.data.len()].copy_from_slice(&segment.data);
+    }
+    let mut chip = pico(&image);
+    let led = chip.pin("GPIO25").unwrap();
+    chip.sim.run_to(Time::from_ms(700)).unwrap();
+    // Nothing but the reads of floating pins that the board allows.
+    let findings = chip.sim.findings();
+    assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
+    // The pad pulls the pin down until the firmware takes the pull away, and then drives the
+    // pin low.
+    let history = chip.nets().history(led);
+    let levels: Vec<Level> = history.iter().map(|&(_, level)| level).collect();
+    assert_eq!(levels[..4], [Level::Low, Level::Floating, Level::Low, Level::High]);
+    let toggles = &history[3..];
+    assert!(toggles.len() >= 6, "{toggles:?}");
+    for pair in toggles.windows(2) {
+        let [(earlier, before), (later, after)] = pair else { unreachable!() };
+        assert_ne!(before, after);
+        let apart = *later - *earlier;
+        assert!(apart >= Time::from_ms(100) && apart < Time::from_us(100_100), "{apart:?}");
+    }
 }
