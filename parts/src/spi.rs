@@ -11,7 +11,8 @@
 //! [`Target`] follows the bus and checks its timing. A part's task awaits
 //! its methods: [`Target::select`] for a transfer to begin, then
 //! [`Target::receive`] and [`Target::send`] for its bytes. /CS rising in
-//! the middle of one ends it with [`Deselected`].
+//! the middle of one ends it with [`Deselected`]. A part whose byte
+//! depends on when it is loaded sends it with [`Target::transmit_loaded`].
 //!
 //! # Timing
 //!
@@ -235,13 +236,43 @@ impl Target {
     pub async fn transmit(&mut self, byte: u8, unknown: u8) -> Result<(), Deselected> {
         for bit in (0..8).rev() {
             while self.edge().await? != Edge::Fell {}
-            if unknown >> bit & 1 != 0 {
-                self.out.drive(Drive::Unknown);
-            } else {
-                self.out.set(byte >> bit & 1 != 0);
-            }
+            self.shift(byte, unknown, bit);
         }
         Ok(())
+    }
+
+    /// Shift a byte out as [`Target::transmit`] does, loaded only at the
+    /// falling edge of CLK that shifts out its first bit.
+    ///
+    /// `load` gives the byte, the bits of it nobody knows, and what the
+    /// part does once the controller has taken the first bit, which
+    /// `taken` does at the next rising edge. A controller in SPI mode 0
+    /// lets CLK fall after the last bit it wants, and so has a part load a
+    /// byte it never takes.
+    pub async fn transmit_loaded<T>(
+        &mut self,
+        load: impl FnOnce() -> (u8, u8, T),
+        taken: impl FnOnce(T),
+    ) -> Result<(), Deselected> {
+        while self.edge().await? != Edge::Fell {}
+        let (byte, unknown, then) = load();
+        self.shift(byte, unknown, 7);
+        while self.edge().await? != Edge::Rose {}
+        taken(then);
+        for bit in (0..7).rev() {
+            while self.edge().await? != Edge::Fell {}
+            self.shift(byte, unknown, bit);
+        }
+        Ok(())
+    }
+
+    /// Drive one bit of a byte on DO, after the output delay.
+    fn shift(&mut self, byte: u8, unknown: u8, bit: u32) {
+        if unknown >> bit & 1 != 0 {
+            self.out.drive(Drive::Unknown);
+        } else {
+            self.out.set(byte >> bit & 1 != 0);
+        }
     }
 
     /// Take a byte from IO3 to IO0, four bits per clock, the high four

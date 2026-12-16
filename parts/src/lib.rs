@@ -11,12 +11,12 @@
 //! [`microsim_logic`]'s [`In`](microsim_logic::In) and
 //! [`Out`](microsim_logic::Out). Each family is behind a feature:
 //!
-//! | Feature  | Parts                                                              |
-//! |----------|--------------------------------------------------------------------|
-//! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx`]: I²C EEPROMs           |
-//! | `io`     | [`mcp23017`], [`pcf8574`]: I²C I/O expanders. [`pca9685`]: I²C PWM |
-//! | `rtc`    | [`ds3231`]: I²C real-time clock                                    |
-//! | `sensor` | [`ds18b20`]: 1-Wire thermometer                                    |
+//! | Feature  | Parts                                                                        |
+//! |----------|------------------------------------------------------------------------------|
+//! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx`]: I²C EEPROMs                     |
+//! | `io`     | [`mcp23017`], [`mcp23s17`], [`pcf8574`]: I/O expanders. [`pca9685`]: I²C PWM |
+//! | `rtc`    | [`ds3231`]: I²C real-time clock                                              |
+//! | `sensor` | [`ds18b20`]: 1-Wire thermometer                                              |
 //!
 //! Parts on a bus share its protocol: [`i2c`] for I²C, [`onewire`] for
 //! 1-Wire and [`spi`] for SPI.
@@ -30,6 +30,10 @@ pub mod eeprom_24xx;
 pub mod i2c;
 #[cfg(feature = "io")]
 pub mod mcp23017;
+#[cfg(feature = "io")]
+pub mod mcp23s17;
+#[cfg(feature = "io")]
+mod mcp23x17;
 pub mod onewire;
 #[cfg(feature = "io")]
 pub mod pca9685;

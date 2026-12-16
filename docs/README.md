@@ -33,6 +33,7 @@ crate's documentation, which these pages point to rather than repeat.
 │                        │                     │ parts: W25Q16JV,  │
 │                        │                     │   24XX EEPROMs,   │
 │                        │                     │   MCP23017,       │
+│                        │                     │   MCP23S17,       │
 │                        │                     │   PCF8574,        │
 │                        │                     │   PCA9685,        │
 │                        │                     │   DS3231,         │

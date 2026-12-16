@@ -155,6 +155,22 @@ fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
     assert_eq!(finish(&mut sim, &task), [false, true, false, false]);
 }
 
+/// An address pin that floats is a finding.
+///
+/// Table 2-1: A0, A1 and A2 "must be externally biased".
+#[test]
+fn a_floating_address_pin_is_a_finding() {
+    let mut sim = Sim::new();
+    let Bench { controller, a0, .. } = bench(&mut sim);
+    sim.drive(a0, Drive::HighZ);
+    sim.spawn(move |_| write(controller, OLATA, &[0x00]));
+    let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
+    assert!(
+        matches!(fault, Fault::Finding { kind: FindingKind::FloatingInput, by: "MCP23017 A0", .. }),
+        "{fault:?}"
+    );
+}
+
 /// An output pin takes the level of its latch at most 500 ns after the last bit of the byte.
 ///
 /// Section 3.4: "Writing to the OLATn register forces the associated output drivers to drive to the
@@ -529,6 +545,24 @@ fn interrupt_on_change_on_pin_7_as_an_input_is_undefined() {
     let mut sim = Sim::new();
     let controller = bench(&mut sim).controller;
     sim.spawn(move |_| write(controller, GPINTENA, &[0x80]));
+    let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
+    assert!(matches!(fault, Fault::Undefined { what } if what.contains("pin 7")));
+}
+
+/// Pin 7 is still output only after RESET.
+///
+/// Table 2-1: GPA7 and GPB7 are output only on the MCP23017, whatever the registers hold.
+#[test]
+fn pin_7_is_still_output_only_after_reset() {
+    let mut sim = Sim::new();
+    let Bench { controller, reset, .. } = bench(&mut sim);
+    sim.spawn(move |cx| async move {
+        cx.drive(reset, Drive::Low);
+        cx.delay(Time::from_us(2)).await;
+        cx.drive(reset, Drive::High);
+        cx.delay(Time::from_us(10)).await;
+        write(controller, GPINTENA, &[0x80]).await;
+    });
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("pin 7")));
 }

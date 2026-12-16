@@ -355,3 +355,52 @@ fn a_short_deselect_between_transfers_is_a_finding() {
         Some((FindingKind::PulseDuration, "CS".into(), "target /CS high"))
     );
 }
+
+/// A byte sent with `transmit_loaded` is loaded at the falling edge before its first bit, and
+/// taken at the rising edge after it, unless /CS rises in between.
+///
+/// No document describes this. A controller in SPI mode 0 lets CLK fall after its last bit, as
+/// page 9, "Standard SPI Instructions", shows, so a part that loads its next byte there has it
+/// loaded without anyone taking it.
+#[test]
+fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
+    let mut sim = Sim::new();
+    let mut net = |name: &str| sim.add_net(name);
+    let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("DI"), r#do: net("DO") };
+    let mut target = Target::new(&mut sim, pins, TIMING, &LABELS);
+    // When each byte was loaded and taken, by its number.
+    let events = sim.state(Vec::new());
+    let (mut loads, mut takes) = (events.clone(), events.clone());
+    let cx = sim.cx();
+    sim.spawn(move |_| async move {
+        target.select().await;
+        target.receive().await.expect("the controller sends a byte");
+        for number in 0u8.. {
+            let load = || {
+                loads.with(|events| events.push(("loaded", number, cx.now())));
+                (0xC3 ^ number, 0, number)
+            };
+            let taken = |number| takes.with(|events| events.push(("taken", number, cx.now())));
+            if target.transmit_loaded(load, taken).await.is_err() {
+                break;
+            }
+        }
+    });
+    let controller = Controller::on(&mut sim, pins);
+    let task = sim.spawn(move |_| async move { controller.ask(&[0x00], 2).await });
+    assert_eq!(finish(&mut sim, &task), [Some(0xC3), Some(0xC2)]);
+    // /CS falls at HALF. CLK rises at the end of the next HALF, and falls
+    // HALF later, for each bit.
+    let rise = |bit: u64| HALF * (2 * bit + 2);
+    let fall = |bit: u64| rise(bit) + HALF;
+    assert_eq!(
+        sim.with_state(&events, |events| events.clone()),
+        [
+            ("loaded", 0, fall(7)),
+            ("taken", 0, rise(8)),
+            ("loaded", 1, fall(15)),
+            ("taken", 1, rise(16)),
+            ("loaded", 2, fall(23)),
+        ]
+    );
+}
