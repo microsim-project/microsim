@@ -40,7 +40,9 @@ pub struct PadDescription {
     /// The pad can only pull its pin low: it has no P-buffer and no
     /// pull-up.
     pub open_drain: bool,
-    /// Such as `"SWIM.SWIM"`.
+    /// What it carries with the option bytes as shipped, such as
+    /// `"SWIM.SWIM"`. A function that an AFR bit of OPT2 moves here is not
+    /// among them: see [`microsim_chipdesc::Function::af`].
     pub functions: Vec<String>,
 }
 
@@ -350,7 +352,9 @@ fn pads(chip: &Chip, package: &str) -> Result<(Vec<PadDescription>, Option<Strin
         if !pad.checked {
             return error(format!("pad {name} is not checked"));
         }
-        let mut functions = pad.functions.iter().map(|function| {
+        // The option bytes are as shipped, with every AFR bit clear.
+        let shipped = pad.functions.iter().filter(|function| function.af.is_none());
+        let mut functions = shipped.map(|function| {
             let peripheral = function.peripheral.as_deref().unwrap_or("");
             format!("{peripheral}.{}", function.signal)
         });

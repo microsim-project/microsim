@@ -232,7 +232,8 @@ pub struct PortBit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     /// The alternate function number that selects it, where the family has
-    /// them.
+    /// them: on an STM32, the number in GPIOx_AFR. On an STM8, the AFR bit
+    /// of option byte OPT2 that moves it to this pad.
     pub af: Option<u8>,
     /// None for a signal of the chip's own, which belongs to no peripheral.
     pub peripheral: Option<String>,

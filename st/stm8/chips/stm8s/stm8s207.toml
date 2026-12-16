@@ -230,26 +230,47 @@ base = 0x7F80
 kind = "dm"
 base = 0x7F90
 
-# What each pad carries besides its port: table 6. Those in brackets there
-# need an option bit of OPT2, table 13: AFR0 for PD3's ADC_ETR, AFR1 for PA3's
-# TIM3_CH1 and PD2's TIM2_CH3, AFR2 for PD0's CLK_CCO, AFR3 for PD0's
-# TIM1_BKIN, AFR4 for PD7's TIM1_CH4, which only the 44-pin package has (note
-# 5), AFR5 for PB0 to PB3, AFR6 for PB4 and PB5 and AFR7 for PD4's BEEP. PE1
-# and PE2 are true open drain, "T" in table 6. EXTI.Px marks a pad with an
-# external interrupt, "Ext. interrupt" in table 6.
+# What each pad carries besides its port: table 6. Those in brackets there are
+# under af, by the bit of OPT2 that selects them, table 13: AFR0 for PD3's
+# ADC_ETR, AFR1 for PA3's TIM3_CH1 and PD2's TIM2_CH3, AFR2 for PD0's CLK_CCO,
+# AFR3 for PD0's TIM1_BKIN, AFR4 for PD7's TIM1_CH4, which only the 44-pin
+# package has (note 5), AFR5 for PB0 to PB3, AFR6 for PB4 and PB5 and AFR7 for
+# PD4's BEEP. PE1 and PE2 are true open drain, "T" in table 6. EXTI.Px marks a
+# pad with an external interrupt, "Ext. interrupt" in table 6.
 [pad]
 PA1 = { functions = ["CLK.OSCIN"], checked = true }
 PA2 = { functions = ["CLK.OSCOUT", "EXTI.PA"], checked = true }
-PA3 = { functions = ["TIM2.CH3", "TIM3.CH1", "EXTI.PA"], checked = true }
+PA3 = { functions = [
+  "TIM2.CH3",
+  "EXTI.PA",
+], af = { 1 = "TIM3.CH1" }, checked = true }
 PA4 = { functions = ["UART1.RX", "EXTI.PA"], checked = true }
 PA5 = { functions = ["UART1.TX", "EXTI.PA"], checked = true }
 PA6 = { functions = ["UART1.CK", "EXTI.PA"], checked = true }
-PB0 = { functions = ["ADC2.AIN0", "TIM1.CH1N", "EXTI.PB"], checked = true }
-PB1 = { functions = ["ADC2.AIN1", "TIM1.CH2N", "EXTI.PB"], checked = true }
-PB2 = { functions = ["ADC2.AIN2", "TIM1.CH3N", "EXTI.PB"], checked = true }
-PB3 = { functions = ["ADC2.AIN3", "TIM1.ETR", "EXTI.PB"], checked = true }
-PB4 = { functions = ["ADC2.AIN4", "I2C.SCL", "EXTI.PB"], checked = true }
-PB5 = { functions = ["ADC2.AIN5", "I2C.SDA", "EXTI.PB"], checked = true }
+PB0 = { functions = [
+  "ADC2.AIN0",
+  "EXTI.PB",
+], af = { 5 = "TIM1.CH1N" }, checked = true }
+PB1 = { functions = [
+  "ADC2.AIN1",
+  "EXTI.PB",
+], af = { 5 = "TIM1.CH2N" }, checked = true }
+PB2 = { functions = [
+  "ADC2.AIN2",
+  "EXTI.PB",
+], af = { 5 = "TIM1.CH3N" }, checked = true }
+PB3 = { functions = [
+  "ADC2.AIN3",
+  "EXTI.PB",
+], af = { 5 = "TIM1.ETR" }, checked = true }
+PB4 = { functions = [
+  "ADC2.AIN4",
+  "EXTI.PB",
+], af = { 6 = "I2C.SCL" }, checked = true }
+PB5 = { functions = [
+  "ADC2.AIN5",
+  "EXTI.PB",
+], af = { 6 = "I2C.SDA" }, checked = true }
 PB6 = { functions = ["ADC2.AIN6", "EXTI.PB"], checked = true }
 PB7 = { functions = ["ADC2.AIN7", "EXTI.PB"], checked = true }
 PC0 = { functions = ["ADC2.ETR", "EXTI.PC"], checked = true }
@@ -262,17 +283,27 @@ PC6 = { functions = ["SPI.MOSI", "EXTI.PC"], checked = true }
 PC7 = { functions = ["SPI.MISO", "EXTI.PC"], checked = true }
 PD0 = { functions = [
   "TIM3.CH2",
-  "TIM1.BKIN",
-  "CLK.CCO",
   "EXTI.PD",
-], checked = true }
+], af = { 2 = "CLK.CCO", 3 = "TIM1.BKIN" }, checked = true }
 PD1 = { functions = ["SWIM.SWIM", "EXTI.PD"], checked = true }
-PD2 = { functions = ["TIM3.CH1", "TIM2.CH3", "EXTI.PD"], checked = true }
-PD3 = { functions = ["TIM2.CH2", "ADC2.ETR", "EXTI.PD"], checked = true }
-PD4 = { functions = ["TIM2.CH1", "BEEP.BEEP", "EXTI.PD"], checked = true }
+PD2 = { functions = [
+  "TIM3.CH1",
+  "EXTI.PD",
+], af = { 1 = "TIM2.CH3" }, checked = true }
+PD3 = { functions = [
+  "TIM2.CH2",
+  "EXTI.PD",
+], af = { 0 = "ADC2.ETR" }, checked = true }
+PD4 = { functions = [
+  "TIM2.CH1",
+  "EXTI.PD",
+], af = { 7 = "BEEP.BEEP" }, checked = true }
 PD5 = { functions = ["UART3.TX", "EXTI.PD"], checked = true }
 PD6 = { functions = ["UART3.RX", "EXTI.PD"], checked = true }
-PD7 = { functions = ["EXTI.TLI", "TIM1.CH4", "EXTI.PD"], checked = true }
+PD7 = { functions = [
+  "EXTI.TLI",
+  "EXTI.PD",
+], af = { 4 = "TIM1.CH4" }, checked = true }
 PE0 = { functions = ["CLK.CCO", "EXTI.PE"], checked = true }
 PE1 = { functions = ["I2C.SCL", "EXTI.PE"], open_drain = true, checked = true }
 PE2 = { functions = ["I2C.SDA", "EXTI.PE"], open_drain = true, checked = true }

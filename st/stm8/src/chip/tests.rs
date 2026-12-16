@@ -1043,6 +1043,17 @@ fn a_pad_on_a_pin_has_to_be_checked() {
     assert_eq!(error.unwrap_err().message, "pad PD5 is not checked");
 }
 
+/// DS6120 rev 15 tables 6 and 14: a pad carries a function that an AFR bit
+/// of OPT2 moves there only with the bit set, and the option bytes are as
+/// shipped, with every bit clear. PC3's TLI and TIM1_CH1N need AFR3 and
+/// AFR7.
+#[test]
+fn a_pad_carries_what_it_does_with_the_option_bytes_as_shipped() {
+    let device = stm8s103::device();
+    let pad = device.pads.iter().find(|pad| pad.name == "PC3").unwrap();
+    assert_eq!(pad.functions, ["TIM1.CH3", "EXTI.PC"]);
+}
+
 /// DS6120 rev 15 table 6: PB4 and PB5 are true open drain.
 #[test]
 fn the_description_says_which_pads_are_true_open_drain() {

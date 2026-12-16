@@ -256,20 +256,21 @@ fn the_20_pin_packages_carry_the_same_pads() {
     assert_eq!(so20.pins, tssop20.pins);
 }
 
-// DS6120 rev 15 tables 6 and 14: PC3 carries TIM1_CH3, and TLI and TIM1_CH1N
-// with AFR3 and AFR7, and has an external interrupt.
+// DS6120 rev 15 tables 6 and 14, and DS7147 rev 10 tables 6 and 15: PC3
+// carries TIM1_CH3, and TLI and TIM1_CH1N with AFR3 and AFR7, and has an
+// external interrupt. PC5 carries TIM2_CH1 with AFR0, and PD2 TIM2_CH3 with
+// AFR1, which PA3 carries by default.
 #[test]
-fn a_pad_carries_its_remapped_functions_too() {
+fn a_pad_carries_its_remapped_functions_under_their_option_bit() {
     for (_, chip) in chips() {
         let pad = chip.pad("PC3").unwrap();
-        let functions: Vec<_> = pad
-            .functions
-            .iter()
-            .map(|function| {
-                format!("{}.{}", function.peripheral.as_ref().unwrap(), function.signal)
-            })
-            .collect();
-        assert_eq!(functions, ["TIM1.CH3", "EXTI.TLI", "TIM1.CH1N", "EXTI.PC"]);
+        assert_eq!(
+            functions(&chip, "PC3"),
+            ["EXTI.TLI [AFR3]", "TIM1.CH1N [AFR7]", "TIM1.CH3", "EXTI.PC"]
+        );
+        assert_eq!(functions(&chip, "PC5"), ["TIM2.CH1 [AFR0]", "SPI.SCK", "EXTI.PC"]);
+        assert_eq!(functions(&chip, "PD2"), ["TIM2.CH3 [AFR1]", "ADC1.AIN3", "EXTI.PD"]);
+        assert_eq!(functions(&chip, "PA3"), ["SPI.NSS [AFR1]", "TIM2.CH3", "EXTI.PA"]);
         assert_eq!(
             pad.port.as_ref().map(|port| (port.peripheral.as_str(), port.bit)),
             Some(("PC", 3))
@@ -301,10 +302,17 @@ fn the_pads_with_an_external_interrupt_are_those_of_the_pin_description() {
 // ---- the STM8S105 ----
 
 /// The names of the peripherals that `pad` carries, with their signals.
+/// What `pad` carries, those that an AFR bit of OPT2 moves there first,
+/// with the bit, as `"TLI [AFR3]"`.
 fn functions(chip: &Chip, pad: &str) -> Vec<String> {
     let pad = chip.pad(pad).unwrap();
     let functions = pad.functions.iter();
-    functions.map(|f| format!("{}.{}", f.peripheral.as_ref().unwrap(), f.signal)).collect()
+    functions
+        .map(|f| {
+            let afr = f.af.map(|bit| format!(" [AFR{bit}]")).unwrap_or_default();
+            format!("{}.{}{afr}", f.peripheral.as_ref().unwrap(), f.signal)
+        })
+        .collect()
 }
 
 /// The pads of `package`, by pin.
@@ -547,8 +555,13 @@ fn the_stm8s105s_pads_carry_the_functions_of_table_5() {
     assert_eq!(functions(&chip, "PD5"), ["UART2.TX", "EXTI.PD"]);
     assert_eq!(functions(&chip, "PD6"), ["UART2.RX", "EXTI.PD"]);
     assert_eq!(functions(&chip, "PC1"), ["TIM1.CH1", "UART2.CK", "EXTI.PC"]);
-    assert_eq!(functions(&chip, "PD0"), ["TIM3.CH2", "TIM1.BKIN", "CLK.CCO", "EXTI.PD"]);
-    assert_eq!(functions(&chip, "PD7"), ["EXTI.TLI", "TIM1.CH4", "EXTI.PD"]);
+    assert_eq!(
+        functions(&chip, "PD0"),
+        ["CLK.CCO [AFR2]", "TIM1.BKIN [AFR3]", "TIM3.CH2", "EXTI.PD"]
+    );
+    assert_eq!(functions(&chip, "PD7"), ["TIM1.CH4 [AFR4]", "EXTI.TLI", "EXTI.PD"]);
+    assert_eq!(functions(&chip, "PA3"), ["TIM3.CH1 [AFR1]", "TIM2.CH3", "EXTI.PA"]);
+    assert_eq!(functions(&chip, "PD2"), ["TIM2.CH3 [AFR1]", "TIM3.CH1", "EXTI.PD"]);
     assert_eq!(functions(&chip, "PF4"), ["ADC1.AIN12"]);
     let open_drain: Vec<_> =
         chip.pads.iter().filter(|pad| pad.open_drain).map(|pad| &pad.name[..]).collect();
