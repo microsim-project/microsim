@@ -34,10 +34,10 @@
 // five).
 //!
 //! A channel without MEM2MEM serves the request line that its DMAMUX
-//! channel picks when it is enabled, an item for each request. The USARTs
-//! and SPI1 raise their requests (RM0490 rev 6 sections 26.5.19 and 27.5.9).
-//! The other peripherals refuse their DMA enables, so a channel that waits on
-//! them waits for ever.
+//! channel picks when it is enabled, an item for each request. The USARTs,
+//! SPI1 and I2C1 raise their requests (RM0490 rev 6 sections 26.5.19, 27.5.9
+//! and 25.7). The other peripherals refuse their DMA enables, so a channel
+//! that waits on them waits for ever.
 //! After an item the request is acknowledged, and the channel serves it
 //! again from the second cycle after the write (AN2548 rev 9 section 5.2).
 //! A peripheral's registers are on the APB. An access to them is the one the

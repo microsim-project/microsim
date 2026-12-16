@@ -50,16 +50,20 @@
 //! The interrupt is RXNE & RXIE, TXIS & TXIE, STOPF & STOPIE, TC or TCR
 //! with TCIE, and NACKF & NACKIE, from the edge after the flag rises.
 //!
+//! DMA (section 25.7): TXIS with TXDMAEN requests a write of I2C_TXDR on the
+//! signal `<name>_TX_DMA`, and RXNE with RXDMAEN a read of I2C_RXDR on
+//! `<name>_RX_DMA`, which the DMAMUX routes to the DMA (see
+//! [`crate::dmamux`]). Software still sets up each transfer and sets START.
+//!
 //! The registers take words (section 25.9), and a byte or half-word access is
 //! the word that the APB bridge makes of it (see [`crate::apb`]).
 //!
 //! Not modelled, and a fault: target mode (own addresses, general call,
 //! byte control, NOSTRETCH, NACK), 10-bit addressing, SMBus (PEC, alerts,
-//! timeouts, the host and device addresses), DMA requests, wake-up from
-//! Stop, an I2CCLK other than PCLK, which RCC refuses, configuration that
-//! sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that
-//! breaks the clock requirements of section 25.4.3, and setting STOP outside
-//! a transfer. On the bus: another device that pulls SCL low in the high
+//! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
+//! other than PCLK, which RCC refuses, configuration that sections 25.4.5
+//! and 25.9 rule out while PE is set, I2C_TIMINGR that breaks the clock
+//! requirements of section 25.4.3, and setting STOP outside a transfer. On the bus: another device that pulls SCL low in the high
 //! period, or SDA low while the controller sends a 1, which means
 //! arbitration with another controller, and a START or STOP from another
 //! device.
@@ -71,6 +75,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Fault, Finding};
 
 use crate::apb::Word;
+use crate::dmamux::Requests;
 use crate::gate::Gate;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
@@ -162,7 +167,6 @@ const TXDR_RESERVED: u32 = !0xFF;
 /// The bits of I2C_CR1 whose features the model refuses, with what they
 /// are.
 const CR1_REFUSED: &[(u32, &str)] = &[
-    (TXDMAEN | RXDMAEN, "I2C DMA requests (TXDMAEN, RXDMAEN)"),
     (SBC | NOSTRETCH | GCEN, "I2C target mode (SBC, NOSTRETCH, GCEN)"),
     (WUPEN, "I2C wake-up from Stop mode (WUPEN)"),
     (SMBHEN | SMBDEN | ALERTEN | PECEN, "SMBus (SMBHEN, SMBDEN, ALERTEN, PECEN)"),
@@ -203,7 +207,8 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     };
     let (scl, sda) = (line("SCL"), line("SDA"));
     let &[irq] = description.interrupts.as_slice() else { panic!("I2C1 has one interrupt") };
-    let regs = Regs::new(description, cx.gate(name), irq, scl, sda);
+    let requests = Requests::add(name, cx);
+    let regs = Regs::new(description, cx.gate(name), irq, scl, sda, requests);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -419,6 +424,18 @@ impl<'a> Controller<'a> {
         Ok(byte)
     }
 
+    /// Change the registers at the cycle being processed, keeping the
+    /// interrupt request from before for it, and drive the DMA requests that
+    /// the change sets or clears.
+    fn change<T>(&self, change: impl FnOnce(&mut Regs, u64) -> T) -> T {
+        self.cx.access(|regs, bus| {
+            let cycle = bus.cycle;
+            let result = regs.noting(cycle, |regs| change(regs, cycle));
+            regs.drive_requests(bus);
+            result
+        })
+    }
+
     /// A START from an idle bus, after the bus free time.
     async fn start(&mut self) -> Result<(), Stopped> {
         let free = self.cx.regs(|regs| regs.free_at) + self.scll;
@@ -427,7 +444,7 @@ impl<'a> Controller<'a> {
             return Err(self.fault("a START while another device holds the I2C bus"));
         }
         self.drive(self.sda, false);
-        self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.busy = true));
+        self.change(|regs, _| regs.busy = true);
         let start = self.cx.now();
         self.hold_high(start + self.sclh, false).await?;
         self.scl_low();
@@ -454,14 +471,12 @@ impl<'a> Controller<'a> {
         let high_at = self.scl_high(self.cx.now()).await?;
         self.hold_high(high_at + self.sclh, false).await?;
         self.drive(self.sda, true);
-        self.cx.access(|regs, bus| {
-            regs.noting(bus.cycle, |regs| {
-                regs.stopf = true;
-                regs.busy = false;
-                regs.cr2 &= !STOP;
-                regs.writing = false;
-                regs.free_at = bus.cycle;
-            });
+        self.change(|regs, cycle| {
+            regs.stopf = true;
+            regs.busy = false;
+            regs.cr2 &= !STOP;
+            regs.writing = false;
+            regs.free_at = cycle;
         });
         Ok(())
     }
@@ -487,12 +502,10 @@ impl<'a> Controller<'a> {
         let acknowledged = self.send(address).await?;
         // "The START bit is reset by hardware when the target address is
         // sent on the bus, whatever the received acknowledge value."
-        self.cx.access(|regs, bus| {
-            regs.noting(bus.cycle, |regs| {
-                regs.cr2 &= !START;
-                regs.writing = !read && acknowledged;
-                regs.to_load = regs.nbytes();
-            });
+        self.change(|regs, _| {
+            regs.cr2 &= !START;
+            regs.writing = !read && acknowledged;
+            regs.to_load = regs.nbytes();
         });
         if !acknowledged {
             return self.nacked();
@@ -514,21 +527,17 @@ impl<'a> Controller<'a> {
             }
             let cr2 = self.cx.regs(|regs| regs.cr2);
             if cr2 & RELOAD != 0 {
-                self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.tcr = true));
+                self.change(|regs, _| regs.tcr = true);
                 self.stretch(|regs| !regs.tcr).await?;
-                self.cx.access(|regs, bus| {
-                    regs.noting(bus.cycle, |regs| regs.to_load = regs.nbytes());
-                });
+                self.change(|regs, _| regs.to_load = regs.nbytes());
                 continue;
             }
             if cr2 & AUTOEND != 0 {
                 return Ok(Next::Stop);
             }
-            self.cx.access(|regs, bus| {
-                regs.noting(bus.cycle, |regs| {
-                    regs.tc = true;
-                    regs.writing = false;
-                });
+            self.change(|regs, _| {
+                regs.tc = true;
+                regs.writing = false;
             });
             self.stretch(|regs| !regs.tc).await?;
             return Ok(if self.cx.regs(|regs| regs.cr2 & STOP != 0) {
@@ -541,11 +550,9 @@ impl<'a> Controller<'a> {
 
     /// A NACK received: NACKF, and a STOP.
     fn nacked(&self) -> Result<Next, Stopped> {
-        self.cx.access(|regs, bus| {
-            regs.noting(bus.cycle, |regs| {
-                regs.nackf = true;
-                regs.writing = false;
-            });
+        self.change(|regs, _| {
+            regs.nackf = true;
+            regs.writing = false;
         });
         Ok(Next::Stop)
     }
@@ -554,12 +561,10 @@ impl<'a> Controller<'a> {
     /// one, and send it. Returns whether the target acknowledged it.
     async fn send_byte(&mut self) -> Result<bool, Stopped> {
         self.stretch(|regs| !regs.txe).await?;
-        let byte = self.cx.access(|regs, bus| {
-            regs.noting(bus.cycle, |regs| {
-                regs.txe = true;
-                regs.to_load -= 1;
-                regs.txdr
-            })
+        let byte = self.change(|regs, _| {
+            regs.txe = true;
+            regs.to_load -= 1;
+            regs.txdr
         });
         self.send(byte).await
     }
@@ -569,11 +574,9 @@ impl<'a> Controller<'a> {
     async fn receive_byte(&mut self, last: bool) -> Result<(), Stopped> {
         let byte = self.receive().await?;
         self.stretch(|regs| !regs.rxne).await?;
-        self.cx.access(|regs, bus| {
-            regs.noting(bus.cycle, |regs| {
-                regs.rxdr = byte;
-                regs.rxne = true;
-            });
+        self.change(|regs, _| {
+            regs.rxdr = byte;
+            regs.rxne = true;
         });
         let last = last || self.cx.regs(|regs| regs.cr2 & STOP != 0);
         self.clock(last).await?;
@@ -590,6 +593,7 @@ pub struct Regs {
     irq: u32,
     scl: Line,
     sda: Line,
+    requests: Requests,
     cr1: u32,
     cr2: u32,
     oar1: u32,
@@ -611,8 +615,8 @@ pub struct Regs {
     to_load: u32,
     /// HCLK cycles per I2CCLK period, from when PE was set.
     i2cclk: u64,
-    /// Counts PE being set, so that a run of the controller can tell that
-    /// PE was cleared since it began.
+    /// Counts PE being cleared, so that a run of the controller can tell that
+    /// it was since the run began.
     enabled: u64,
     /// When the controller last released SDA in a STOP: the bus free time
     /// counts from there.
@@ -630,6 +634,7 @@ impl Regs {
         irq: u32,
         scl: Line,
         sda: Line,
+        requests: Requests,
     ) -> Self {
         Regs {
             base: description.base,
@@ -638,6 +643,7 @@ impl Regs {
             irq,
             scl,
             sda,
+            requests,
             cr1: 0,
             cr2: 0,
             oar1: 0,
@@ -702,6 +708,16 @@ impl Regs {
             return Some("an SCL high time of one I2CCLK period (RM0490 section 25.4.3)");
         }
         None
+    }
+
+    /// Drive the DMA requests that changed: TXIS with TXDMAEN, and RXNE with
+    /// RXDMAEN (section 25.7).
+    fn drive_requests(&mut self, cx: &mut BusCx) {
+        let on = |bit: u32| self.cr1 & bit != 0;
+        let levels = [self.txis() && on(TXDMAEN), self.rxne && on(RXDMAEN)];
+        for (driver, drive) in self.requests.changes(levels) {
+            cx.drive(driver, drive);
+        }
     }
 
     // ---- interrupts ----
@@ -808,9 +824,7 @@ impl Regs {
             shared.clocks.hold_pclk(on);
             shared.gates.hold(self.gate, on);
             self.i2cclk = shared.clocks.apb_divider();
-            if on {
-                self.enabled += 1;
-            } else {
+            if !on {
                 self.disable(cx);
             }
         }
@@ -934,6 +948,7 @@ impl Regs {
 }
 
 /// A byte or half-word access is the word that the APB bridge makes of it.
+/// Each access drives the DMA requests that it changes.
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         let word = Word::of(addr, size);
@@ -941,6 +956,7 @@ impl Registers for Regs {
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.read_register(word.addr - regs.base, cx))
         });
+        self.drive_requests(cx);
         result.map(|value| word.read(value)).map_err(|fault| self.names.name(fault))
     }
 
@@ -952,6 +968,7 @@ impl Registers for Regs {
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.write_register(offset, value, cx))
         });
+        self.drive_requests(cx);
         result.map_err(|fault| self.names.name(fault))
     }
 

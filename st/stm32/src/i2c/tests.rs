@@ -566,7 +566,6 @@ fn the_registers_need_the_clock() {
 #[test]
 fn unmodelled_settings_are_faults() {
     let mut b = bench();
-    assert_eq!(b.write(reg::CR1, PE | TXDMAEN), refused("I2C DMA requests (TXDMAEN, RXDMAEN)"));
     assert_eq!(
         b.write(reg::CR1, PE | NOSTRETCH),
         refused("I2C target mode (SBC, NOSTRETCH, GCEN)")
@@ -688,4 +687,123 @@ fn firmware_writes_and_reads_the_expander() {
         }
     });
     assert_eq!(shown, 0xA5);
+}
+
+// ---- DMA ----
+
+const DMA: u32 = 0x4002_0000;
+const DMAMUX: u32 = 0x4002_0800;
+/// RM0490 rev 6 table 49.
+const I2C1_RX: u32 = 10;
+const I2C1_TX: u32 = 11;
+const SOURCE: u32 = 0x2000_0100;
+const DESTINATION: u32 = 0x2000_0200;
+
+impl Bench {
+    /// Clock DMA1, route request line `line` to channel `x`, and set the
+    /// channel up to move `count` bytes between I2C1's register `register`
+    /// and memory at `memory`, then enable it with `ccr`.
+    fn channel(&mut self, x: u32, line: u32, register: u32, memory: u32, count: u32, ccr: u32) {
+        use crate::dma::{EN, reg::*};
+        let at = |offset: u32| DMA + offset + STRIDE * (x - 1);
+        let mcu = &mut self.mcu;
+        mcu.write(0x4002_1038, Size::Word, 1 | 1 << 8).unwrap(); // AHBENR: DMA1, FLASH
+        mcu.write(DMAMUX + 4 * (x - 1), Size::Word, line).unwrap();
+        mcu.write(at(CPAR), Size::Word, I2C1 + register).unwrap();
+        mcu.write(at(CMAR), Size::Word, memory).unwrap();
+        mcu.write(at(CNDTR), Size::Word, count).unwrap();
+        mcu.write(at(CCR), Size::Word, ccr | EN).unwrap();
+    }
+
+    fn ndt(&mut self, x: u32) -> u32 {
+        let offset = crate::dma::reg::CNDTR + crate::dma::reg::STRIDE * (x - 1);
+        self.mcu.read(DMA + offset, Size::Word).unwrap()
+    }
+}
+
+/// With TXDMAEN, TXIS requests a write of I2C_TXDR. The DMA writes the byte
+/// four cycles after TXIS rises: two of arbitration and two to read the byte
+/// from SRAM. The bytes go out, and AUTOEND ends the transfer.
+///
+/// RM0490 rev 6 section 25.7.1: "Data is loaded from an SRAM area configured
+/// through the DMA peripheral … to the I2C_TXDR register whenever the TXIS
+/// bit is set." AN2548 rev 9 sections 5.1.1, 5.1.2 and 5.2 for the cycles.
+#[test]
+fn txis_with_txdmaen_requests_a_write() {
+    let mut b = bench();
+    for (i, byte) in (0..).zip([0x12, 0x34, 0x56]) {
+        b.mcu.write(SOURCE + i, Size::Byte, byte).unwrap();
+    }
+    b.channel(1, I2C1_TX, reg::TXDR, SOURCE, 3, crate::dma::DIR | crate::dma::MINC);
+    b.set(reg::CR1, PE | TXDMAEN);
+    b.set(reg::CR2, PCF8574 | 3 << 16 | AUTOEND | START);
+    let txis = b.until(TXIS);
+    assert_eq!(b.at(txis + 3).ndt(1), 3);
+    assert_eq!(b.at(txis + 4).ndt(1), 2, "the DMA wrote I2C_TXDR");
+    // The byte went to the shifter at once, so TXIS rose again, and the
+    // channel served it after the acknowledge: arbitration from txis + 7.
+    assert_eq!(b.read(reg::ISR) & TXIS, TXIS);
+    assert_eq!(b.at(txis + 10).ndt(1), 2);
+    assert_eq!(b.at(txis + 11).ndt(1), 1);
+    b.until(STOPF);
+    assert_eq!((b.ndt(1), b.read(reg::ISR) & NACKF), (0, 0));
+    let later = b.now() + 1000;
+    assert_eq!(b.at(later).port(), 0x56);
+    assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+}
+
+/// With RXDMAEN, RXNE requests a read of I2C_RXDR, two cycles after RXNE
+/// rises, which clears RXNE.
+///
+/// RM0490 rev 6 section 25.7.2: "Data is loaded from the I2C_RXDR register to
+/// an SRAM area … whenever the RXNE bit is set." AN2548 rev 9 section 5.1.1
+/// for the cycles.
+#[test]
+fn rxne_with_rxdmaen_requests_a_read() {
+    let mut b = bench();
+    b.write_byte(0xC3);
+    b.channel(2, I2C1_RX, reg::RXDR, DESTINATION, 2, crate::dma::MINC);
+    b.set(reg::CR1, PE | RXDMAEN);
+    b.set(reg::CR2, PCF8574 | RD_WRN | 2 << 16 | AUTOEND | START);
+    let rxne = b.until(RXNE);
+    assert_eq!(b.at(rxne + 1).read(reg::ISR) & RXNE, RXNE);
+    assert_eq!(b.at(rxne + 2).read(reg::ISR) & RXNE, 0, "the DMA read I2C_RXDR");
+    b.until(STOPF);
+    let received = [0, 1].map(|i| b.mcu.read(DESTINATION + i, Size::Byte).unwrap());
+    assert_eq!((received, b.ndt(2)), ([0xC3, 0xC3], 0));
+    assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+}
+
+/// Writing I2C_CR1 during a transfer with PE kept set, here to enable an
+/// interrupt, leaves the transfer running.
+///
+/// RM0490 rev 6 section 25.9.1: of the bits of I2C_CR1, only NOSTRETCH,
+/// ANFOFF and DNF "can be programmed only when the I2C peripheral is disabled
+/// (PE = 0)".
+#[test]
+fn writing_cr1_with_pe_set_leaves_a_transfer_running() {
+    let mut b = bench();
+    b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
+    b.until(BUSY);
+    b.set(reg::CR1, PE | TXIE);
+    b.until(TXIS);
+    b.set(reg::TXDR, 0x5A);
+    b.until(STOPF);
+    let later = b.now() + 1000;
+    assert_eq!(b.at(later).port(), 0x5A);
+}
+
+/// Without TXDMAEN, TXIS makes no request: the channel moves nothing, and
+/// the controller holds SCL low for the byte.
+///
+/// RM0490 rev 6 section 25.7.1: "DMA … can be enabled for transmission by
+/// setting the TXDMAEN bit of the I2C_CR1 register."
+#[test]
+fn without_txdmaen_txis_makes_no_request() {
+    let mut b = bench();
+    b.channel(1, I2C1_TX, reg::TXDR, SOURCE, 1, crate::dma::DIR);
+    b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
+    let txis = b.until(TXIS);
+    assert_eq!(b.at(txis + 100).read(reg::ISR) & TXIS, TXIS);
+    assert_eq!(b.ndt(1), 1);
 }

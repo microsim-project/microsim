@@ -7,7 +7,7 @@
 //! one that table 49 reserves, or that belongs to a peripheral the chip does
 //! not have, is a fault. The choice goes to the DMA through [`Routes`], and
 //! a peripheral's request reaches it on a signal of its own, such as
-//! `USART1_TX_DMA` (see [`request_signal`]). The USARTs and SPI1 make
+//! `USART1_TX_DMA` (see [`request_signal`]). The USARTs, SPI1 and I2C1 make
 //! requests. The other peripherals refuse their DMA enables.
 //!
 //! Not modelled, and a fault: the synchronisation of requests (SE), event
