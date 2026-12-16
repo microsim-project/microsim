@@ -53,6 +53,7 @@ pub mod spi;
 pub mod stm32c031;
 pub mod timer;
 pub mod usart;
+pub mod wwdg;
 
 pub use microsim_arm::mcu::{Mcu, Standalone};
 pub use microsim_core::chip::StartUp;
@@ -598,6 +599,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
             &[("CH1", Both), ("CH1N", Out), ("BKIN", In)],
         ),
         (Family::C0, "usart") => (usart::add, usart::REGISTERS, &[("TX", Out), ("RX", In)]),
+        (Family::C0, "wwdg") => (wwdg::add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals })

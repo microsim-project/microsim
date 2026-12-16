@@ -76,10 +76,10 @@ impl Clocks {
     /// cycles.
     pub fn set_apb_divider(&mut self, divider: u64) -> Result<(), Fault> {
         if divider != self.apb_divider && self.on_pclk > 0 {
-            // A USART or a timer works out its timing in HCLK cycles from
+            // A USART, a timer or the WWDG works out its timing in HCLK cycles from
             // the divider when it starts, so a change would go unnoticed.
             return Err(Fault::Unmodelled {
-                what: "changing the APB prescaler while a USART or a timer is running",
+                what: "changing the APB prescaler while a peripheral counts PCLK cycles",
             });
         }
         self.apb_divider = divider;
@@ -125,7 +125,7 @@ mod tests {
         let mut clocks = Clocks::new(12_000_000);
         clocks.hold_pclk(true);
         let refusal = Fault::Unmodelled {
-            what: "changing the APB prescaler while a USART or a timer is running",
+            what: "changing the APB prescaler while a peripheral counts PCLK cycles",
         };
         assert_eq!(clocks.set_apb_divider(2), Err(refusal));
         assert_eq!(clocks.set_apb_divider(1), Ok(()), "keeping it is fine");

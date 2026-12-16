@@ -728,7 +728,7 @@ fn accesses_are_words_with_the_clock_on() {
     b.set(reg::CCR, EN);
     let rcc = Err(Fault::UnmodelledIn {
         peripheral: "RCC".into(),
-        what: "stopping the clock of a USART, a timer or a DMA that is running",
+        what: "stopping the clock of a peripheral that is running",
     });
     assert_eq!(b.mcu.write(RCC_AHBENR, Size::Word, FLASHEN), rcc);
     b.set(reg::CCR, 0);

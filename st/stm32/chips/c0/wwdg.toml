@@ -1,9 +1,13 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From WWDG. Nothing is checked.
+# WWDG, the system window watchdog of the STM32C0 series. RM0490 rev 6
+# chapter 23.
 
 interrupts = ["global"]
 
+# Section 23.5: "The peripheral registers can be accessed by halfwords
+# (16-bit) or words (32-bit)."
+widths = [16, 32]
+
 [register]
-CR = { offset = 0x00, reset = 0x0000_007F }
-CFR = { offset = 0x04, reset = 0x0000_007F }
-SR = { offset = 0x08, reset = 0x0000_0000 }
+CR = { offset = 0x00, reset = 0x0000_007F, checked = true }  # 23.5.1
+CFR = { offset = 0x04, reset = 0x0000_007F, checked = true } # 23.5.2
+SR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 23.5.3

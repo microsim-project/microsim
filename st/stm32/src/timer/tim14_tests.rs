@@ -456,11 +456,11 @@ fn the_clock_stays_while_the_counter_runs() {
     let refused_by_rcc = |what| Err(Fault::UnmodelledIn { peripheral: "RCC".into(), what });
     assert_eq!(
         b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12),
-        refused_by_rcc("changing the APB prescaler while a USART or a timer is running")
+        refused_by_rcc("changing the APB prescaler while a peripheral counts PCLK cycles")
     );
     assert_eq!(
         b.mcu.write(RCC_APBENR2, Size::Word, 0),
-        refused_by_rcc("stopping the clock of a USART, a timer or a DMA that is running")
+        refused_by_rcc("stopping the clock of a peripheral that is running")
     );
     b.set(reg::CR1, 0);
     assert_eq!(b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12), Ok(()));
