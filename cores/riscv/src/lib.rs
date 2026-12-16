@@ -2,8 +2,8 @@
 //! a bare machine with only flash and RAM for running programs without a
 //! chip around them.
 //!
-//! The core runs RV32IMAC with Zba, Zbb, Zbs, Zbkb, Zcb, Zcmp and Xh3bextm
-//! so far. See [`cpu`] for what it does with the rest.
+//! The core runs RV32IMAC with Zba, Zbb, Zbs, Zbkb, Zcb, Zcmp, Xh3bextm and
+//! Xh3power so far. See [`cpu`] for what it does with the rest.
 
 pub use microsim_core::peripheral::Size;
 

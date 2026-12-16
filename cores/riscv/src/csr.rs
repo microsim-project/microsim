@@ -95,7 +95,7 @@ pub(crate) const MIP_MEIP: u32 = 1 << 11;
 // msleep's fields. RP2350 datasheet f6dffdf503a8, table 433.
 pub(crate) const MSLEEP_DEEPSLEEP: u32 = 1 << 0;
 pub(crate) const MSLEEP_POWERDOWN: u32 = 1 << 1;
-const MSLEEP_SLEEPONBLOCK: u32 = 1 << 2;
+pub(crate) const MSLEEP_SLEEPONBLOCK: u32 = 1 << 2;
 
 /// The bits of mtvec that software can write: all but bit 1, so that
 /// MODE is direct or vectored.
@@ -131,10 +131,13 @@ pub(crate) struct Csrs {
     inhibit_in_effect: u32,
     mcycle: u64,
     minstret: u64,
-    /// A CSR instruction wrote mcycle or minstret: that counter does not
-    /// count the instruction itself.
-    wrote_mcycle: bool,
-    wrote_minstret: bool,
+    /// A half of mcycle or minstret that the instruction running writes,
+    /// once it is counted: the half's shift and the value.
+    mcycle_write: Option<(u32, u32)>,
+    minstret_write: Option<(u32, u32)>,
+    /// The cycles the CSR instruction running waited in stage 2, which
+    /// mcycle has counted when it reads it at the end of stage 2.
+    pub waited: u32,
     hart_id: u32,
 }
 
@@ -164,8 +167,9 @@ impl Csrs {
             inhibit_in_effect: COUNT_CY | COUNT_IR,
             mcycle: 0,
             minstret: 0,
-            wrote_mcycle: false,
-            wrote_minstret: false,
+            mcycle_write: None,
+            waited: 0,
+            minstret_write: None,
             hart_id,
         }
     }
@@ -174,18 +178,29 @@ impl Csrs {
     /// that retired with it.
     ///
     /// mcycle counts cycles and minstret retired instructions, each unless
-    /// mcountinhibit stops it. An instruction that wrote one of them is not
-    /// counted in it: the write wins. A write to mcountinhibit applies from
-    /// the next instruction, as the RTL counts with the register's old value
-    /// in the cycle that writes it. Hazard3's hdl/hazard3_csr.v at commit
-    /// 86fc4e3.
+    /// mcountinhibit stops it. A half of one that the instruction wrote
+    /// takes the value written, and the other half counts on: the write
+    /// wins over the count, in the same cycle. A write to mcountinhibit
+    /// applies from the next instruction, as the RTL counts with the
+    /// register's old value in the cycle that writes it. Hazard3's
+    /// hdl/hazard3_csr.v at commit 86fc4e3.
     pub fn count(&mut self, cycles: u32, retired: u32) {
         let inhibit = std::mem::replace(&mut self.inhibit_in_effect, self.mcountinhibit);
-        if !std::mem::take(&mut self.wrote_mcycle) && inhibit & COUNT_CY == 0 {
+        if inhibit & COUNT_CY == 0 {
             self.mcycle = self.mcycle.wrapping_add(u64::from(cycles));
         }
-        if !std::mem::take(&mut self.wrote_minstret) && inhibit & COUNT_IR == 0 {
+        if inhibit & COUNT_IR == 0 {
             self.minstret = self.minstret.wrapping_add(u64::from(retired));
+        }
+        self.mcycle = with_half(self.mcycle, self.mcycle_write.take());
+        self.minstret = with_half(self.minstret, self.minstret_write.take());
+    }
+
+    /// mcycle as the CSR instruction running reads it.
+    fn mcycle_now(&self) -> u64 {
+        match self.inhibit_in_effect & COUNT_CY {
+            0 => self.mcycle.wrapping_add(u64::from(self.waited)),
+            _ => self.mcycle,
         }
     }
 
@@ -291,8 +306,8 @@ impl Csrs {
             MIE => self.mie,
             MIP => self.mip(),
             MSLEEP => self.msleep,
-            MCYCLE | CYCLE => self.mcycle as u32,
-            MCYCLEH | CYCLEH => (self.mcycle >> 32) as u32,
+            MCYCLE | CYCLE => self.mcycle_now() as u32,
+            MCYCLEH | CYCLEH => (self.mcycle_now() >> 32) as u32,
             MINSTRET | INSTRET => self.minstret as u32,
             MINSTRETH | INSTRETH => (self.minstret >> 32) as u32,
             // JEP106 bank 10, ID 0x13: Raspberry Pi Ltd. Table 439.
@@ -356,22 +371,10 @@ impl Csrs {
                 self.irq.write(addr, raw, value);
             }
             irq::addr::MEIEA..=irq::addr::MEINEXT => self.irq.write(addr, raw, value),
-            MCYCLE => {
-                self.mcycle = self.mcycle & !0xFFFF_FFFF | u64::from(value);
-                self.wrote_mcycle = true;
-            }
-            MCYCLEH => {
-                self.mcycle = self.mcycle & 0xFFFF_FFFF | u64::from(value) << 32;
-                self.wrote_mcycle = true;
-            }
-            MINSTRET => {
-                self.minstret = self.minstret & !0xFFFF_FFFF | u64::from(value);
-                self.wrote_minstret = true;
-            }
-            MINSTRETH => {
-                self.minstret = self.minstret & 0xFFFF_FFFF | u64::from(value) << 32;
-                self.wrote_minstret = true;
-            }
+            MCYCLE => self.mcycle_write = Some((0, value)),
+            MCYCLEH => self.mcycle_write = Some((32, value)),
+            MINSTRET => self.minstret_write = Some((0, value)),
+            MINSTRETH => self.minstret_write = Some((32, value)),
             // Read-only: the U-mode counters and the IDs.
             CYCLE | CYCLEH | INSTRET | INSTRETH | MVENDORID | MARCHID | MIMPID | MHARTID
             | MCONFIGPTR => return Err(Refused::Illegal),
@@ -391,5 +394,14 @@ impl Csrs {
             // commit 86fc4e3.
             _ => Refused::Illegal,
         }
+    }
+}
+
+/// A 64-bit counter with a half that an instruction wrote, if any: its shift
+/// and value.
+fn with_half(counter: u64, write: Option<(u32, u32)>) -> u64 {
+    match write {
+        Some((shift, value)) => counter & !(0xFFFF_FFFF << shift) | u64::from(value) << shift,
+        None => counter,
     }
 }

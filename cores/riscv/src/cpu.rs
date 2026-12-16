@@ -1,5 +1,5 @@
 //! The Hazard3 core as the RP2350 has it: RV32IMAC with Zba, Zbb, Zbs,
-//! Zbkb, Zcb, Zcmp and Xh3bextm so far.
+//! Zbkb, Zcb, Zcmp, Xh3bextm and Xh3power so far.
 //!
 //! Instruction semantics follow the RISC-V unprivileged ISA, version
 //! 20191213. Cycle counts follow the RP2350 datasheet f6dffdf503a8, section
@@ -24,8 +24,8 @@ use microsim_core::Fault;
 use crate::bitmanip;
 use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
 use crate::csr::{
-    Csrs, MIP_MEIP, MIP_MSIP, MIP_MTIP, MSLEEP_DEEPSLEEP, MSLEEP_POWERDOWN, MSTATUS_MIE,
-    MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_MPRV, MSTATUS_TW, Refused, Update,
+    Csrs, MIP_MEIP, MIP_MSIP, MIP_MTIP, MSLEEP_DEEPSLEEP, MSLEEP_POWERDOWN, MSLEEP_SLEEPONBLOCK,
+    MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_MPRV, MSTATUS_TW, Refused, Update,
 };
 use crate::frontend::{Btb, Frontend, Inputs};
 use crate::{Answer, Bus, Exclusive, Size};
@@ -203,7 +203,8 @@ pub(crate) mod opcode {
     pub const SYSTEM: u32 = 0b111_0011;
 }
 
-/// h3.block and h3.unblock, which are no-ops on other cores.
+/// h3.block and h3.unblock, Xh3power's hints, which are no-ops on other
+/// cores.
 ///
 /// They are `slt x0, x0, x0` and `slt x0, x0, x1`. RP2350 datasheet
 /// f6dffdf503a8, section 3.8.6.3.
@@ -320,8 +321,14 @@ pub struct Cpu {
     /// The last instruction was LR.W or SC.W.
     exclusive: bool,
     /// The cycles the instruction being executed waited before it ran, for
-    /// a load or an exclusive access before it.
+    /// a load, an exclusive access or a sleep before it.
     stalled: Cycles,
+    /// A WFI or h3.block released the pipeline, which it stalls from stage
+    /// 3. What comes next waits a cycle for it.
+    released: bool,
+    /// The cycles the instruction being executed waited in stage 2 for a
+    /// WFI or h3.block. A jump goes out in the first of them.
+    held: Cycles,
     /// The local monitor: the core holds a reservation from an LR.W.
     reserved: bool,
     /// The frontend, which fetches instructions, once the core has run.
@@ -351,8 +358,16 @@ pub struct Cpu {
     squashing: bool,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
-    /// WFI put the core to sleep.
+    /// WFI or h3.block put the core to sleep.
     asleep: bool,
+    /// The core sleeps on h3.block, which an unblock signal also wakes.
+    blocked: bool,
+    /// An unblock signal came since the last h3.block that slept or fell
+    /// through.
+    unblocked: bool,
+    /// The core ran h3.unblock, whose signal whoever runs the core has not
+    /// taken yet.
+    unblocking: bool,
     csrs: Csrs,
 }
 
@@ -370,6 +385,8 @@ impl Cpu {
             loaded: None,
             exclusive: false,
             stalled: 0,
+            released: false,
+            held: 0,
             reserved: false,
             frontend: None,
             fetching: config.reset_vector,
@@ -382,6 +399,9 @@ impl Cpu {
             squashing: false,
             pending: None,
             asleep: false,
+            blocked: false,
+            unblocked: false,
+            unblocking: false,
             csrs: Csrs::new(config.mtvec_reset, config.hart_id, config.irqs),
         }
     }
@@ -426,9 +446,28 @@ impl Cpu {
         self.csrs.msip = high;
     }
 
-    /// Whether WFI put the core to sleep.
+    /// Whether WFI or h3.block put the core to sleep.
     pub fn sleeping(&self) -> bool {
         self.asleep
+    }
+
+    /// Post an unblock signal to the core, as another core's h3.unblock
+    /// does.
+    ///
+    /// The signal is sticky: it wakes an h3.block that sleeps, or makes the
+    /// next h3.block fall through. RP2350 datasheet f6dffdf503a8, sections
+    /// 3.4 and 3.8.6.3.1.
+    pub fn unblock(&mut self) {
+        self.unblocked = true;
+    }
+
+    /// Whether the core ran h3.unblock since the last call: the unblock
+    /// signal it sends.
+    ///
+    /// On the RP2350 each core's signal goes to the other core and back to
+    /// itself. RP2350 datasheet f6dffdf503a8, section 3.4.
+    pub fn take_unblock(&mut self) -> bool {
+        std::mem::take(&mut self.unblocking)
     }
 
     /// Whether the next step takes an interrupt, rather than run an
@@ -492,8 +531,21 @@ impl Cpu {
         // whatever mstatus.MIE says. RP2350 datasheet f6dffdf503a8, section
         // 3.8.1.23. The frontend fetches on meanwhile.
         if self.asleep {
-            if self.csrs.ready() == 0 {
+            let ready = self.csrs.ready() != 0;
+            if !ready && !(self.blocked && self.unblocked) {
                 return Ok(Progress::Asleep);
+            }
+            if self.blocked {
+                // An unblock signal wakes h3.block a cycle later than an
+                // interrupt does, as the core latches it first. Hazard3's
+                // hdl/hazard3_power_ctrl.v at commit 86fc4e3. The
+                // differential tests, with one core, cannot send it to a
+                // core that sleeps.
+                if !ready {
+                    self.skip_until(self.now + 1);
+                }
+                self.blocked = false;
+                self.unblocked = false;
             }
             self.asleep = false;
             self.frontend.as_mut().expect("the frontend has started").idle(bus, u64::MAX);
@@ -514,7 +566,11 @@ impl Cpu {
             self.squashed = self.squashed_retires();
             self.take_trap(cause);
             self.flow.jump = self.flow.jump.map(|jump| Jump { when: When::Last, ..jump });
-            let cycles = self.advance(bus, 1);
+            // After a WFI or h3.block, the trap enters once the pipeline is
+            // released. Hazard3's hdl/hazard3_core.v at commit 86fc4e3 calls
+            // it "m_delay_irq_entry".
+            let released = Cycles::from(std::mem::take(&mut self.released));
+            let cycles = self.advance(bus, 1 + released);
             return Ok(Progress::Done(self.finish(cycles, false)));
         }
         let result = self.execute(bus);
@@ -561,7 +617,7 @@ impl Cpu {
             }
             Err(Trap::Illegal(opcode)) => {
                 self.take_trap(ILLEGAL_INSTRUCTION);
-                let cycles = self.advance(bus, 1);
+                let cycles = self.advance(bus, 1 + self.held);
                 let cycles = self.finish(cycles, false);
                 Ok(Progress::Illegal { pc: self.at, opcode, cycles })
             }
@@ -607,9 +663,10 @@ impl Cpu {
     /// datasheet f6dffdf503a8, section 3.8.7.9 and its footnote 1.
     fn advance<B: Bus>(&mut self, bus: &mut B, busy: Cycles) -> Cycles {
         let flow = std::mem::take(&mut self.flow);
+        let held = std::mem::take(&mut self.held);
         let jump_at = flow.jump.map(|jump| match jump.when {
-            When::Last => busy,
-            When::BeforeLast => busy - 1,
+            When::Last => busy - held,
+            When::BeforeLast => busy - 1 - held,
             When::Stage3 => busy + 1,
         });
         let interrupt_after = self.interrupt().is_some().then_some(match jump_at {
@@ -632,7 +689,8 @@ impl Cpu {
                 bus,
                 Inputs {
                     jump: jump.map(|jump| jump.target),
-                    flush_behind: jump.is_some_and(|jump| jump.when == When::BeforeLast),
+                    // A jump before the instruction's last cycle keeps it.
+                    flush_behind: jump.is_some() && cycle < busy,
                     used,
                     btb_set: flow.btb_set.filter(|_| jump.is_some()),
                     btb_clear: flow.btb_clear && jump.is_some(),
@@ -653,10 +711,11 @@ impl Cpu {
     /// It counts if it leaves stage 2 in that cycle without an exception of
     /// its own: if it is there, and neither a division nor a Zcmp
     /// instruction, which stay longer. After a Zcmp instruction's micro-op,
-    /// the next of its micro-ops is there, and counts if it is the last. That is Hazard3's hdl/hazard3_core.v
-    /// at commit 86fc4e3, whose "x_instr_ret" does not look at the trap.
-    /// The RISC-V privileged architecture 20211203, section 3.3.1, counts
-    /// only instructions that retire. No test on hardware settles it yet.
+    /// the next of its micro-ops is there, and counts if it is the last.
+    /// That is Hazard3's hdl/hazard3_core.v at commit 86fc4e3, whose
+    /// "x_instr_ret" does not look at the trap. The RISC-V privileged
+    /// architecture 20211203, section 3.3.1, counts only instructions that
+    /// retire. No test on hardware settles it yet.
     fn squashed_retires(&self) -> bool {
         let frontend = self.frontend();
         if !frontend.ready() {
@@ -772,8 +831,8 @@ impl Cpu {
     /// WFI: sleep until an interrupt is pending and enabled in mie, or fall
     /// through at once if one is.
     ///
-    /// It takes two cycles, the second a stall, and the sleep adds more.
-    /// msleep's deeper sleep states, which gate the clock or power down,
+    /// It takes a cycle, and what comes next a stall cycle more, after the
+    /// sleep if it sleeps. msleep's deeper sleep states, which gate the clock or power down,
     /// are not modelled, and stop the run. RP2350 datasheet f6dffdf503a8,
     /// sections 3.8.1.23 and 3.8.6.3, and table 384.
     fn wfi(&mut self) -> Result<(), Trap> {
@@ -781,6 +840,31 @@ impl Cpu {
             return Err(self.unsupported("WFI with msleep.DEEPSLEEP or msleep.POWERDOWN"));
         }
         self.asleep = self.csrs.ready() == 0;
+        self.released = true;
+        Ok(())
+    }
+
+    /// h3.block: sleep as WFI does, until an interrupt would end a WFI or
+    /// an unblock signal comes, or fall through at once if one has.
+    ///
+    /// Either way it takes the unblock signal. With msleep.SLEEPONBLOCK
+    /// clear it is a plain stall, whatever the deeper sleep states say.
+    /// Those are not modelled, and stop the run. RP2350 datasheet
+    /// f6dffdf503a8, sections 3.4 and 3.8.6.3.1, and table 433.
+    fn block(&mut self) -> Result<(), Trap> {
+        let deep = self.csrs.msleep & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN) != 0;
+        if deep && self.csrs.msleep & MSLEEP_SLEEPONBLOCK != 0 {
+            return Err(self.unsupported(
+                "h3.block with msleep.SLEEPONBLOCK and msleep.DEEPSLEEP or msleep.POWERDOWN",
+            ));
+        }
+        if self.unblocked || self.csrs.ready() != 0 {
+            self.unblocked = false;
+        } else {
+            self.asleep = true;
+            self.blocked = true;
+        }
+        self.released = true;
         Ok(())
     }
 
@@ -809,6 +893,7 @@ impl Cpu {
             _ => Update::Clear(operand),
         };
         let reads = !(funct3(op) & 3 == 0b01 && rd(op) == 0);
+        self.csrs.waited = self.stalled;
         let old =
             self.csrs.access((op >> 20) as u16, update, reads).map_err(
                 |refused| match refused {
@@ -856,7 +941,16 @@ impl Cpu {
         // could not fetch is fetched again here, for the bus to report.
         //
         // RP2350 datasheet f6dffdf503a8, section 3.8.1.21.
-        self.stalled = 0;
+        // After a WFI or h3.block, the instruction waits a cycle in stage 2
+        // while the stall in stage 3 is released. A jump goes out in that
+        // cycle, as the frontend fetches on meanwhile.
+        //
+        // That is Hazard3's hdl/hazard3_core.v and
+        // hdl/hazard3_power_ctrl.v at commit 86fc4e3, which the
+        // differential tests run. RP2350 datasheet f6dffdf503a8, table 384,
+        // gives WFI two cycles.
+        self.held = Cycles::from(std::mem::take(&mut self.released));
+        self.stalled = self.held;
         self.next_uop_last = None;
         self.found = self.found_now();
         let frontend = self.frontend();
@@ -877,7 +971,7 @@ impl Cpu {
         if wide && predicted_low != predicted_high {
             self.flow.btb_clear = predicted_low;
             self.jump(self.at);
-            return Ok(Progress::Done(1));
+            return Ok(Progress::Done(1 + self.held));
         }
         self.predicted = predicted_low;
 
@@ -896,7 +990,7 @@ impl Cpu {
         };
         self.pc = self.at.wrapping_add(len);
 
-        let mut cycles = 1;
+        let mut cycles = 1 + self.held;
         // An instruction that reads in stage 2 what a load just before it
         // loads waits a cycle for it. So does one with an exclusive access
         // just after LR.W or SC.W, as the bus does not pipeline them.
@@ -912,7 +1006,7 @@ impl Cpu {
         let exclusive_after_exclusive =
             std::mem::take(&mut self.exclusive) && decoded.is_ok_and(|op| op & 0x7F == opcode::AMO);
         if dependent || exclusive_after_exclusive {
-            self.stalled = 1;
+            self.stalled += 1;
             cycles += 1;
         }
         let op = match decoded {
@@ -1010,11 +1104,20 @@ impl Cpu {
                 self.set_x(rd, result);
             }
             opcode::OP => {
-                if op == H3_BLOCK {
-                    return Err(self.unsupported("h3.block (Xh3power)"));
-                }
-                if op == H3_UNBLOCK {
-                    return Err(self.unsupported("h3.unblock (Xh3power)"));
+                // h3.block and h3.unblock are illegal in U-mode with
+                // mstatus.TW set, as WFI is. Hazard3's hdl/hazard3_decode.v
+                // at commit 86fc4e3. RP2350 datasheet f6dffdf503a8, section
+                // 3.8.6.3.
+                if op == H3_BLOCK || op == H3_UNBLOCK {
+                    if self.csrs.user && self.csrs.mstatus & MSTATUS_TW != 0 {
+                        return Err(self.invalid(op));
+                    }
+                    if op == H3_BLOCK {
+                        self.block()?;
+                    } else {
+                        self.unblocking = true;
+                    }
+                    return Ok(Progress::Done(cycles));
                 }
                 let shamt = rs2 & 0x1F;
                 let result = match (funct7(op), funct3(op)) {
@@ -1083,10 +1186,7 @@ impl Cpu {
                 (0x1050_0073, _) if self.csrs.user && self.csrs.mstatus & MSTATUS_TW != 0 => {
                     return Err(self.invalid(op));
                 }
-                (0x1050_0073, _) => {
-                    self.wfi()?;
-                    cycles += 1;
-                }
+                (0x1050_0073, _) => self.wfi()?,
                 (_, 0b000 | 0b100) => return Err(self.invalid(op)),
                 _ => self.csr_instruction(op)?,
             },

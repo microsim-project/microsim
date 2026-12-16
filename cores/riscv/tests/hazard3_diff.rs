@@ -362,7 +362,9 @@ fn zcmp_runs_as_on_hazard3() {
 }
 
 /// The CSRs a program reads and writes in machine mode: the trap CSRs,
-/// the counters, and Xh3irq's.
+/// the counters, either half of which a write leaves the other counting,
+/// and Xh3irq's. A read of mcycle counts the cycles the instruction waited
+/// for a load.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
 fn csrs_run_as_on_hazard3() {
@@ -405,6 +407,15 @@ fn csrs_run_as_on_hazard3() {
         csrr a1, 0xbf0
         csrrsi a2, 0xbf0, 4
         csrr a3, 0xbf0
+        csrw mcycleh, t3
+        csrr a4, mcycle
+        csrr a5, mcycleh
+        csrw minstreth, t3
+        csrr a6, minstret
+        csrr a7, minstreth
+        li s0, 0x20000000
+        lw t0, 0(s0)
+        csrrs s2, mcycle, t0
         j .
         "
     );
@@ -847,6 +858,131 @@ fn interrupts_run_as_on_hazard3() {
     ] {
         assert!(compare(name, &flash_image(elf)) > 10, "{name}");
     }
+}
+
+/// Xh3power's hints where h3.block falls through: after h3.unblock, which
+/// the RTL feeds back to the core as the RP2350 does, after a load and
+/// compressed instructions, with an interrupt ready, taken or not, in
+/// U-mode with mstatus.TW clear and set, and with msleep set. The
+/// instruction after an h3.block waits a cycle, which a read of mcycle
+/// counts.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn power_hints_run_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        .macro h3.block
+        slt x0, x0, x0
+        .endm
+        .macro h3.unblock
+        slt x0, x0, x1
+        .endm
+        la t0, handler
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        li s0, 0x20000000
+        h3.unblock
+        h3.block
+        h3.unblock
+        nop
+        h3.block
+        h3.unblock
+        lw a0, 0(s0)
+        h3.block
+        h3.unblock
+        h3.unblock
+        c.addi a0, 1
+        h3.block
+        j 1f
+    1:  h3.unblock
+        h3.block
+        beqz zero, 1f
+    1:  h3.unblock
+        h3.block
+        bnez zero, 1f
+    1:  h3.unblock
+        h3.block
+        la t0, 1f
+        h3.unblock
+        h3.block
+        jalr zero, 0(t0)
+    1:  h3.unblock
+        h3.block
+        c.j 1f
+    1:  h3.unblock
+        h3.block
+        lw a0, 0(s0)
+        h3.unblock
+        h3.block
+        csrr a1, mcycle
+        csrr a2, minstret
+        li t0, 0x800
+        csrs mie, t0
+        li t0, 0x10000
+        csrw 0xbe0, t0
+        csrw 0xbe2, t0
+        h3.block
+        h3.block
+        csrsi mstatus, 8
+        h3.unblock
+        h3.block
+        csrwi 0xbf0, 3
+        h3.unblock
+        h3.block
+        csrwi 0xbf0, 0
+        csrw mstatus, zero
+        li t0, 0x10000
+        csrw 0xbe2, t0
+        la t0, user
+        csrw mepc, t0
+        mret
+    user:
+        h3.unblock
+        h3.block
+        h3.block
+        ecall
+    tw:
+        li t0, 0x200000
+        csrw mstatus, t0
+        la t0, user2
+        csrw mepc, t0
+        mret
+    user2:
+        h3.unblock
+        h3.block
+        ecall
+    done:
+        csrr a1, mcycle
+        csrr a2, minstret
+        j .
+        .balign 4
+    handler:
+        csrr t1, mcause
+        csrr t2, mepc
+        add a6, a6, t1
+        xor a7, a7, t2
+        bltz t1, irq
+        li t3, 2
+        beq t1, t3, skip
+        addi s1, s1, 1
+        la t2, tw
+        li t3, 1
+        beq s1, t3, back
+        la t2, done
+        j back
+    skip:
+        addi t2, t2, 4
+    back:
+        li t3, 0x1800
+        csrs mstatus, t3
+        csrw mepc, t2
+        mret
+    irq:
+        csrw 0xbe2, zero
+        mret
+        "
+    );
+    assert!(compare("power", &flash_image(elf)) > 60);
 }
 
 // ---- random instruction streams ----
@@ -1409,9 +1545,9 @@ fn random_encodings(seed: u64, words: usize) -> Vec<u8> {
             if rng.below(2) == 0 {
                 op &= rng.next() << 16 ^ rng.next() | 0x7F;
             }
-            // Not Xh3power's h3.block and h3.unblock, which the model does
-            // not have yet: h3.block sleeps until an unblock.
-            if op == 0x0000_2033 || op == 0x0010_2033 { 0x13 } else { op }
+            // Not Xh3power's h3.block, which sleeps until an unblock signal
+            // that may never come.
+            if op == 0x0000_2033 { 0x13 } else { op }
         })
         .collect();
     words.push(0x6F);

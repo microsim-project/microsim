@@ -2629,6 +2629,52 @@ fn mcycle_and_minstret_count_once_allowed() {
     assert_eq!(machine.cpu.x(A5), 0xFFFF_FFFE);
 }
 
+/// A write to one half of mcycle or minstret leaves the other half
+/// counting the instruction that writes.
+///
+/// Hazard3's hdl/hazard3_csr.v at commit 86fc4e3 counts the whole counter
+/// and then sets the half written, in the same cycle. RP2350 datasheet
+/// f6dffdf503a8, tables 435 to 438, does not say.
+#[test]
+fn a_write_to_one_half_of_a_counter_leaves_the_other_counting() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        csrw mcountinhibit, zero
+        csrw mcycleh, zero
+        csrr a0, mcycle
+        csrw minstreth, zero
+        csrr a1, minstret
+        csrw mcycle, zero
+        csrr a2, mcycle
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 1, "the write to mcycleh");
+    assert_eq!(machine.cpu.x(A1), 3, "the csrws after mcountinhibit, and the csrr");
+    assert_eq!(machine.cpu.x(A2), 0, "the write wins over the count");
+}
+
+/// A read of mcycle counts the cycles the instruction reading it waited in
+/// stage 2, which it reads at the end of: here for a load before it.
+///
+/// Hazard3's hdl/hazard3_csr.v at commit 86fc4e3. RP2350 datasheet
+/// f6dffdf503a8, section 3.8.7.9, footnote 2, gives the wait.
+#[test]
+fn a_read_of_mcycle_counts_the_cycles_it_waited_for() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li s0, 0x20000000
+        csrw mcountinhibit, zero
+        lw t0, 0(s0)
+        csrrs a0, mcycle, t0
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 1 + 1, "the lw, and the wait for it");
+}
+
 /// ECALL and EBREAK count in minstret, though they trap. A misaligned load
 /// does not.
 ///
@@ -3135,13 +3181,13 @@ fn mret_enters_u_mode_where_ecall_raises_cause_8() {
     assert_eq!(machine.cpu.x(T4), 0, "MPP in U-mode, MPRV clear");
 }
 
-/// U-mode may not run MRET, access M-mode's CSRs, or run WFI with
-/// mstatus.TW set: each is an illegal instruction. It may read cycle and
-/// instret, and their high halves, only where mcounteren allows, and write
-/// none of them.
+/// U-mode may not run MRET, access M-mode's CSRs, or run WFI, h3.block or
+/// h3.unblock with mstatus.TW set: each is an illegal instruction. It may
+/// read cycle and instret, and their high halves, only where mcounteren
+/// allows, and write none of them.
 ///
-/// RP2350 datasheet f6dffdf503a8, sections 3.8.1.22 and 3.8.1.23, and
-/// tables 389 and 395.
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.1.22, 3.8.1.23 and
+/// 3.8.6.3, and tables 389 and 395.
 #[test]
 fn u_mode_is_refused_what_needs_m_mode() {
     let mut machine = machine(riscv_asm!(
@@ -3163,6 +3209,8 @@ fn u_mode_is_refused_what_needs_m_mode() {
         mret
         csrr a0, mstatus
         wfi
+        slt x0, x0, x0
+        slt x0, x0, x1
         csrr a1, cycle
         csrr a2, instret
         csrr a3, instreth
@@ -3186,8 +3234,9 @@ fn u_mode_is_refused_what_needs_m_mode() {
     machine.allow_illegal = true;
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     assert_eq!(machine.cpu.x(18), 0b111, "mcounteren keeps CY, TM and IR");
-    // MRET, mstatus, WFI, cycle and the write are illegal, then ECALL.
-    assert_eq!(machine.cpu.x(9), 0x22_2228);
+    // MRET, mstatus, WFI, h3.block, h3.unblock, cycle and the write are
+    // illegal, then ECALL.
+    assert_eq!(machine.cpu.x(9), 0x2222_2228);
 }
 
 /// In U-mode, interrupts are taken only with mstatus.MIE set.
@@ -4228,9 +4277,12 @@ fn an_interrupt_that_wakes_wfi_returns_after_it() {
 }
 
 /// WFI with an interrupt already pending and enabled falls through at
-/// once, in two cycles.
+/// once, in two cycles. The second is a stall, in which the instruction
+/// after it waits.
 ///
-/// RP2350 datasheet f6dffdf503a8, section 3.8.1.23 and table 384.
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.23 and table 384. Hazard3's
+/// hdl/hazard3_core.v at commit 86fc4e3 stalls stage 3 while the WFI is
+/// there, and the differential tests check where the cycle falls.
 #[test]
 fn wfi_with_an_interrupt_ready_falls_through_in_two_cycles() {
     let mut machine = machine(riscv_asm!(
@@ -4239,14 +4291,39 @@ fn wfi_with_an_interrupt_ready_falls_through_in_two_cycles() {
         li t1, 0x80
         csrs mie, t1
         wfi
+        addi a0, a0, 1
         j .
         "
     ));
     machine.cpu.set_timer_interrupt(true);
-    let cycles = [machine.step(), machine.step(), machine.step()];
-    assert_eq!(cycles, [Ok(1), Ok(1), Ok(2)]);
+    let cycles = [machine.step(), machine.step(), machine.step(), machine.step()];
+    assert_eq!(cycles, [Ok(1), Ok(1), Ok(1), Ok(2)]);
     assert!(!machine.cpu.sleeping());
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+}
+
+/// A jump just after WFI goes out in the cycle it waits for the WFI, so
+/// that it takes no longer than it would without.
+///
+/// Hazard3's hdl/hazard3_core.v at commit 86fc4e3, which the differential
+/// tests run. RP2350 datasheet f6dffdf503a8, table 384, gives WFI two
+/// cycles, and does not say how they overlap.
+#[test]
+fn a_jump_after_wfi_goes_out_while_it_waits() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0x80
+        csrs mie, t1
+        wfi
+        j 1f
+    1:  j .
+        "
+    ));
+    machine.cpu.set_timer_interrupt(true);
+    let cycles = [machine.step(), machine.step(), machine.step(), machine.step()];
+    assert_eq!(cycles, [Ok(1), Ok(1), Ok(1), Ok(2)]);
+    assert_eq!(machine.cpu.pc, 16);
 }
 
 /// WFI with msleep set to gate the clock or power down stops the run,
@@ -4264,6 +4341,157 @@ fn wfi_into_a_deep_sleep_state_stops_the_run() {
     }
 }
 
+/// h3.block sleeps until an unblock signal comes, which wakes it a cycle
+/// after it comes. mcycle counts while the core sleeps.
+///
+/// h3.block is `slt x0, x0, x0`. RP2350 datasheet f6dffdf503a8, section
+/// 3.8.6.3.1. The cycle is Hazard3's hdl/hazard3_power_ctrl.v at commit
+/// 86fc4e3, which latches the signal before it wakes the core.
+#[test]
+fn h3_block_sleeps_until_an_unblock_signal() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        csrw mcountinhibit, zero
+        slt x0, x0, x0
+        csrr a0, mcycle
+        j .
+        "
+    ));
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
+    assert_eq!(machine.step(), Ok(0));
+    let now = machine.cycles();
+    machine.cpu.skip_until(now + 100);
+    machine.cpu.unblock();
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+    // h3.block's two cycles, the sleep, and the cycle the wake takes.
+    assert_eq!(machine.cpu.x(A0), 2 + 100 + 1);
+    assert_eq!(machine.cpu.pc, 12);
+}
+
+/// h3.block wakes, or falls through, for an interrupt that would end a
+/// WFI: one pending and enabled in mie, whatever mstatus.MIE says.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.1.23 and 3.8.6.3.1.
+#[test]
+fn h3_block_wakes_for_an_interrupt_as_wfi_does() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        li t1, 0x80
+        csrs mie, t1
+        slt x0, x0, x0
+        slt x0, x0, x0
+        j .
+        "
+    ));
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
+    machine.cpu.set_timer_interrupt(true);
+    assert_eq!(machine.step(), Ok(2), "the second h3.block falls through");
+    assert!(!machine.cpu.sleeping());
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+}
+
+/// The unblock signal is sticky: the next h3.block falls through, and
+/// takes the signal, so the one after it sleeps. An h3.block
+/// that an interrupt makes fall through takes it too.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.4 and 3.8.6.3.1.
+#[test]
+fn an_unblock_signal_lets_one_h3_block_through() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        slt x0, x0, x0
+        li t1, 0x80
+        csrs mie, t1
+        slt x0, x0, x0
+        csrc mie, t1
+        slt x0, x0, x0
+        j .
+        "
+    ));
+    machine.cpu.unblock();
+    assert_eq!(machine.step(), Ok(1));
+    assert!(!machine.cpu.sleeping());
+    machine.cpu.unblock();
+    machine.cpu.set_timer_interrupt(true);
+    assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
+    assert_eq!(machine.cpu.pc, 24, "the last h3.block, at 20, sleeps");
+}
+
+/// h3.unblock sends an unblock signal, which the RP2350 feeds back to the
+/// core that sent it, as the bare machine does: the next h3.block falls
+/// through. h3.unblock takes a cycle, and h3.block two as WFI does, the
+/// second while what comes next waits.
+///
+/// h3.unblock is `slt x0, x0, x1`. RP2350 datasheet f6dffdf503a8, sections
+/// 3.4 and 3.8.6.3.2.
+#[test]
+fn h3_unblock_unblocks_the_core_that_runs_it() {
+    let mut machine = machine(riscv_asm!(
+        march = "rv32i",
+        "
+        slt x0, x0, x1
+        slt x0, x0, x0
+        slt x0, x0, x0
+        "
+    ));
+    assert_eq!([machine.step(), machine.step(), machine.step()], [Ok(1), Ok(1), Ok(2)]);
+    assert!(machine.cpu.sleeping(), "the second h3.block sleeps");
+    // A core on its own sends the signal to whoever runs it.
+    let mut cpu = machine.cpu.clone();
+    cpu.reset();
+    assert!(!cpu.take_unblock());
+    let mut mem = machine.mem;
+    assert_eq!(cpu.step(&mut mem), Ok(Progress::Done(1)));
+    assert!(cpu.take_unblock());
+    assert!(!cpu.take_unblock(), "the signal is a pulse");
+}
+
+/// SLTs to x0 other than h3.block and h3.unblock are no-ops.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.6.3.
+#[test]
+fn other_slts_to_x0_are_no_ops() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        slt x0, x1, x0
+        slt x0, x0, x2
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.pc, 8);
+}
+
+/// h3.block is a plain stall unless msleep.SLEEPONBLOCK is set. With it
+/// set, h3.block into a deep sleep state stops the run, until the core
+/// models those.
+///
+/// RP2350 datasheet f6dffdf503a8, table 433.
+#[test]
+fn h3_block_into_a_deep_sleep_state_stops_the_run() {
+    for msleep in [1, 2] {
+        let elf = riscv_asm!(
+            march = "rv32i_zicsr",
+            "
+            csrw 0xbf0, a0
+            slt x0, x0, x1
+            slt x0, x0, x0
+            j .
+            "
+        );
+        let mut stall = machine(elf);
+        stall.cpu.set_x(A0, msleep);
+        assert_eq!(stall.run(MAX_STEPS as u64), Ok(Stop::Halted));
+        let mut deep = machine(elf);
+        deep.cpu.set_x(A0, msleep | 4);
+        let what = "h3.block with msleep.SLEEPONBLOCK and msleep.DEEPSLEEP or msleep.POWERDOWN";
+        assert_eq!(deep.run(MAX_STEPS as u64), Err(Fault::Unsupported { pc: 8, what }));
+    }
+}
+
 // ---- what stops the run ----
 
 /// Instructions and CSRs for hardware the core does not model yet stop the
@@ -4272,28 +4500,6 @@ fn wfi_into_a_deep_sleep_state_stops_the_run() {
 fn instructions_outside_rv32imac_stop_the_run() {
     let tselect = fault(riscv_asm!(march = "rv32i_zicsr", "csrr a0, tselect"));
     assert_eq!(tselect, Fault::Unsupported { pc: 0, what: "a trigger CSR (debug)" });
-}
-
-/// h3.block and h3.unblock, which are no-ops on other cores, stop the run
-/// until the core models them.
-///
-/// They are `slt x0, x0, x0` and `slt x0, x0, x1`. RP2350 datasheet
-/// f6dffdf503a8, section 3.8.6.3.
-#[test]
-fn hazard3s_power_hints_stop_the_run() {
-    let block = fault(riscv_asm!(march = "rv32i", "slt x0, x0, x0"));
-    assert_eq!(block, Fault::Unsupported { pc: 0, what: "h3.block (Xh3power)" });
-    let unblock = fault(riscv_asm!(march = "rv32i", "slt x0, x0, x1"));
-    assert_eq!(unblock, Fault::Unsupported { pc: 0, what: "h3.unblock (Xh3power)" });
-    // Other SLTs to x0 are no-ops.
-    let machine = run(riscv_asm!(
-        march = "rv32i",
-        "
-        slt x0, x1, x0
-        j .
-        "
-    ));
-    assert_eq!(machine.cpu.pc, 4);
 }
 
 /// An encoding that is no instruction stops the run with its opcode.

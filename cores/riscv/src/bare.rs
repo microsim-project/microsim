@@ -5,7 +5,9 @@
 //! where the RP2350's SRAM starts.
 //!
 //! Its global exclusive monitor follows the RP2350's, for one core and no
-//! DMA: RAM has exclusive support and flash has none.
+//! DMA: RAM has exclusive support and flash has none. The core's unblock
+//! signal, which h3.unblock sends, goes back to itself, as on the RP2350.
+//! RP2350 datasheet f6dffdf503a8, section 3.4.
 //!
 //! For running programs and comparing the core against Hazard3 itself.
 
@@ -152,8 +154,9 @@ pub enum Stop {
     Halted,
     /// The instruction limit was reached first.
     Limit,
-    /// The core sleeps in WFI, and nothing on a bare machine wakes it but
-    /// the interrupt lines that whoever runs it sets.
+    /// The core sleeps in WFI or h3.block, and nothing on a bare machine
+    /// wakes it but the interrupt lines that whoever runs it sets, or
+    /// [`Cpu::unblock`].
     Asleep,
 }
 
@@ -210,7 +213,11 @@ impl Machine {
     /// Execute one instruction or take an interrupt. Returns the cycles it
     /// took: 0 if the core is asleep.
     pub fn step(&mut self) -> Result<Cycles, Fault> {
-        match self.cpu.step(&mut self.mem)? {
+        let progress = self.cpu.step(&mut self.mem)?;
+        if self.cpu.take_unblock() {
+            self.cpu.unblock();
+        }
+        match progress {
             Progress::Done(cycles) => Ok(cycles),
             Progress::Asleep => Ok(0),
             Progress::Illegal { cycles, .. } if self.allow_illegal => Ok(cycles),
