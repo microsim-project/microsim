@@ -16,10 +16,11 @@
 //! | Buffers         | [`hc244`]                                                   |
 //! | Transceivers    | [`hc245`], [`ls245`]                                        |
 //! | Shift registers | [`hc165`], parallel in, [`hc595`], parallel out             |
-//! | Counters        | [`cd4017`], decade, [`ls161`], binary                       |
+//! | Counters        | [`cd4017`], decade, [`hc161`], [`ls161`], binary            |
 
 mod adder;
 pub mod cd4017;
+mod counter;
 pub mod hc00;
 pub mod hc04;
 pub mod hc08;
@@ -27,6 +28,7 @@ pub mod hc10;
 pub mod hc138;
 pub mod hc153;
 pub mod hc154;
+pub mod hc161;
 pub mod hc165;
 pub mod hc244;
 pub mod hc245;
