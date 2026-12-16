@@ -349,21 +349,34 @@ pub enum PacketError {
     Length,
     /// Its CRC found an error (section 8.3.5).
     Crc,
+    /// It does not end with SE0 and then J (section 7.1.7.4.1).
+    Eop,
+    /// It has an SE1, which full-speed drivers never send (section 7.1.1).
+    Se1,
     /// A PID that full speed has no use for, which is not modelled.
     Unmodelled(&'static str),
 }
 
-impl fmt::Display for PacketError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl PacketError {
+    /// What the error is, as a finding names it.
+    pub fn describe(self) -> &'static str {
+        match self {
             PacketError::Sync => "a USB packet without its SYNC field",
             PacketError::BitStuff => "a USB packet with a bit stuffing error",
             PacketError::Bytes => "a USB packet of part of a byte",
             PacketError::Pid => "a USB packet whose PID fails its check",
             PacketError::Length => "a USB packet of the wrong length for its PID",
             PacketError::Crc => "a USB packet whose CRC finds an error",
+            PacketError::Eop => "a USB packet that does not end with SE0 and then J",
+            PacketError::Se1 => "a USB packet with an SE1",
             PacketError::Unmodelled(what) => what,
-        })
+        }
+    }
+}
+
+impl fmt::Display for PacketError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.describe())
     }
 }
 

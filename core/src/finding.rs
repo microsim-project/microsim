@@ -63,6 +63,11 @@ pub enum FindingKind {
     /// as a timer's DMA request before the DMA acknowledged it. On hardware
     /// one of them is lost, so the firmware keeps up only by luck.
     Overrun,
+    /// A transmitter on a bus sent what the bus's protocol forbids, such as
+    /// a USB packet whose CRC is wrong or whose bit times are uneven beyond
+    /// what the specification allows. On hardware the receiver ignores or
+    /// misreads it, so a link that works does so by luck.
+    Protocol,
 }
 
 impl fmt::Display for FindingKind {
@@ -80,6 +85,7 @@ impl fmt::Display for FindingKind {
             FindingKind::Busy => "was given new work before it had finished the last",
             FindingKind::UnwrittenMemory => "read RAM that was never written",
             FindingKind::Overrun => "raised a request again before the last was served",
+            FindingKind::Protocol => "broke the protocol of its bus",
         })
     }
 }
@@ -144,6 +150,12 @@ impl Finding {
     /// served.
     pub fn overrun(net: NetId, time: Time, by: &'static str) -> Finding {
         Finding { kind: FindingKind::Overrun, net: Some(net), time, by }
+    }
+
+    /// `by`, a rule of a bus's protocol, was broken by what was sent on
+    /// `net`, noticed at `time`.
+    pub fn protocol(net: NetId, time: Time, by: &'static str) -> Finding {
+        Finding { kind: FindingKind::Protocol, net: Some(net), time, by }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain
