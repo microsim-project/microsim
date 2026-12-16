@@ -106,6 +106,15 @@
             '';
             installPhase = "install -Dm755 unicorn-trace $out/bin/unicorn-trace";
           };
+          # ucsim_stm8 from SDCC, driven by a script.
+          ucsim-trace = pkgs.writeShellApplication {
+            name = "ucsim-trace";
+            runtimeInputs = [
+              pkgs.sdcc
+              pkgs.gawk
+            ];
+            text = builtins.readFile ./tools/ucsim-trace/ucsim-trace;
+          };
           # Hazard3's RTL at the revision in the RP2350, simulated with
           # Verilator.
           hazard3-trace = pkgs.stdenv.mkDerivation {
@@ -154,6 +163,7 @@
               tools.simavr-trace
               tools.unicorn-trace
               tools.hazard3-trace
+              tools.ucsim-trace
               pkgs.gnumake
               pkgs.verilator
 
@@ -163,6 +173,7 @@
             SIMAVR_TRACE = "${tools.simavr-trace}/bin/simavr-trace";
             UNICORN_TRACE = "${tools.unicorn-trace}/bin/unicorn-trace";
             HAZARD3_TRACE = "${tools.hazard3-trace}/bin/hazard3-trace";
+            UCSIM_TRACE = "${tools.ucsim-trace}/bin/ucsim-trace";
           };
         }
       );

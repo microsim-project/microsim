@@ -1,0 +1,92 @@
+#!/bin/sh
+# Single-step an Intel HEX image on ucsim_stm8, SDCC's STM8 simulator, and
+# write the CPU state after every instruction to stdout, for comparison
+# against Microsim.
+#
+# Usage: ucsim-trace <image.ihx> <steps>
+#
+# ucsim simulates an STM8S208, with 6 KiB of RAM at 0 and flash at 0x8000,
+# where the run starts. Its RAM starts out random, so this clears it first.
+# It runs ucsim_stm8 from UCSIM_STM8 if that is set, else from PATH. ucsim
+# prints each register as a character too, any byte, so the output is read
+# as bytes, in the C locale.
+#
+# Output is text, one record per line, numbers in hexadecimal:
+#   step PC A X Y SP CC TICKS      after an instruction, TICKS in decimal
+#   stop PC CODE MESSAGE           when ucsim stops the run instead
+#   ram ADDR B0 .. B15             RAM after the last step, 16 bytes a line
+# ucsim takes a step command after it stops, and stops again, so a run
+# that stops ends with as many stop records as steps were left.
+set -eu
+
+if [ $# -ne 2 ]; then
+    echo "usage: $0 <image.ihx> <steps>" >&2
+    exit 2
+fi
+ucsim=${UCSIM_STM8:-ucsim_stm8}
+
+{
+    echo "fill ram_chip 0 0x17ff 0"
+    i=0
+    while [ "$i" -lt "$2" ]; do
+        echo step
+        i=$((i + 1))
+    done
+    echo "dump /h ram_chip 0 0x17ff 16"
+    echo quit
+} | "$ucsim" -t STM8S208 -q "$1" | LC_ALL=C awk '
+    # ucsim reports each step with "Stop at 0xPC: (CODE) ...". Code 109 is
+    # a step done, followed by the registers. Other codes stop the run,
+    # with the reason on the line or on a warning line before it.
+    /^Stop at 0x[0-9a-f]+: \([0-9]+\)/ {
+        pc = substr($3, 3, length($3) - 3)
+        code = substr($4, 2, length($4) - 2)
+        if (code == 109) {
+            ticks = $6
+            stepping = 1
+            registers = ""
+        } else {
+            reason = $0
+            sub(/^Stop at 0x[0-9a-f]+: \([0-9]+\) /, "", reason)
+            if (reason ~ /^F 0x/ && warning != "") reason = warning
+            print "stop", pc, code, reason
+        }
+        warning = ""
+        next
+    }
+    # The registers come with their value in decimal and as a character,
+    # which may be a space or a line break. A word with a low byte of 0
+    # gets a NUL, which cuts its line short, line break and all. So the
+    # lines up to SP are taken together, and the registers found in them
+    # by name.
+    stepping {
+        registers = registers " " $0
+        if ($0 ~ /(^| )SP= 0x/) {
+            a = value("A"); x = value("X"); y = value("Y")
+            print "step", pc, a, x, y, value("SP"), value("Flags"), ticks
+            stepping = 0
+        }
+        next
+    }
+    /^0x[0-9a-f]+( [0-9a-f][0-9a-f]){16} / {
+        line = "ram " hex($1)
+        for (i = 2; i <= 17; i++) line = line " " $i
+        print line
+        next
+    }
+    # A warning, such as "Stack overflow, PC=0x800e", before a stop.
+    /, PC=0x/ { warning = $0 }
+
+    function hex(s) { sub(/^0x/, "", s); return s }
+
+    # The hexadecimal value after "NAME= 0x" in the registers.
+    function value(name) {
+        if (!match(registers, " " name "= 0x[0-9a-f]+")) {
+            print "ucsim-trace: no " name " in: " registers > "/dev/stderr"
+            exit 1
+        }
+        s = substr(registers, RSTART, RLENGTH)
+        sub(/.*= 0x/, "", s)
+        return s
+    }
+'
