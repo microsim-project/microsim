@@ -23,14 +23,15 @@
 //! the watchdog's tick generator, the timer, and the clocks' wake enables
 //! and the NMI masks, both only as they are after reset. The pins
 //! of the user bank, [`GPIOS`], and of the QSPI bank, [`PINS`], have their
-//! pulls, and the SIO drives and reads them. Of the other functions of
-//! the user bank's pins none has a model. With the XIP function the pins
-//! of the QSPI bank are the SSI's, which reads a
-//! flash chip on the board in standard SPI, as the boot ROM does to load
-//! the second stage of the boot loader, and on four data lines. Once the
-//! second stage has set the SSI up, the flash is memory in the XIP
-//! address window, behind the XIP cache, and the chip runs the code
-//! there.
+//! pulls, and the SIO drives and reads them. The UARTs send
+//! and receive characters of 8 bits on the pins of the user bank that have
+//! them as their function. Of the other functions of those pins none has
+//! a model. With the XIP function the pins of the QSPI bank are the
+//! SSI's, which reads a flash chip on the board in standard SPI, as the
+//! boot ROM does to load the second stage of the boot loader, and on four
+//! data lines. Once the second stage has set the SSI up, the flash is
+//! memory in the XIP address window, behind the XIP cache, and the chip
+//! runs the code there.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -71,6 +72,7 @@ use crate::ssi::{self, Ssi};
 use crate::syscfg::{self, Syscfg};
 use crate::tbman::{self, Tbman};
 use crate::timer::{self, Timer};
+use crate::uart::{self, Uart};
 use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
@@ -213,6 +215,10 @@ struct Context<'a> {
     /// The nets of the SSI's outputs for the pins of the QSPI bank, in
     /// the order of [`pad::QSPI`].
     xip: [NetId; 6],
+    /// The nets of the transmit data and of the receive data of UART0 and
+    /// UART1.
+    uart_tx: [NetId; 2],
+    uart_rx: [NetId; 2],
     /// The start and size of the XIP address window, and of the XIP cache
     /// as SRAM.
     windows: [(u32, u32); 2],
@@ -235,6 +241,27 @@ fn add_timer(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Timer::new(interrupts);
     let timer = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, Async::new(timer, timer::run));
+}
+
+/// Add a UART: UART0, or else UART1.
+fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let index = usize::from(name != "UART0");
+    let [interrupt] = rules.interrupts[..] else {
+        panic!("the UART's description has one interrupt")
+    };
+    let txd = cx.sim.add_driver(cx.uart_tx[index]);
+    let block = Uart::new(index, interrupt, txd, cx.uart_rx[index]);
+    let uart = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, Async::new(uart, uart::run));
+}
+
+/// Add the function selects of the user bank, which pass the signals
+/// between its pins and the UARTs.
+fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let tx = cx.uart_tx;
+    let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net));
+    let bank = Async::new(bus::<IoBank0>(rules), move |cx| io_bank0::follow(cx, tx, rx));
+    cx.builder.peripheral(name, range.0, range.1, bank);
 }
 
 /// Add a PLL: the system PLL, or else the USB PLL.
@@ -267,7 +294,7 @@ fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
         "clocks" => model(clocks::REGISTERS, add::<Clocks>),
-        "io_bank0" => model(io_bank0::REGISTERS, add::<IoBank0>),
+        "io_bank0" => model(io_bank0::REGISTERS, add_io_bank0),
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
         "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
@@ -277,6 +304,7 @@ fn model(kind: &str) -> Option<Model> {
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "xosc" => model(xosc::REGISTERS, add::<Xosc>),
+        "uart" => model(uart::REGISTERS, add_uart),
         "timer" => model(timer::REGISTERS, add_timer),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
@@ -328,7 +356,9 @@ impl Describe for Config {
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         let xip = pad::QSPI.map(|name| sim.add_net(name.replace("QSPI", "XIP")));
         let windows = [memory("xip")?, memory("xip_cache")?];
-        let mut cx = Context { builder, sim, xip, windows };
+        let uart_tx = ["UART0_TX", "UART1_TX"].map(|name| sim.add_net(name));
+        let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.add_net(name));
+        let mut cx = Context { builder, sim, xip, uart_tx, uart_rx, windows };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
@@ -359,7 +389,7 @@ impl Describe for Config {
             let pins = PINS.iter().chain(&GPIOS).map(|&name| name.into()).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        builder.shared(Shared::new(sim, nets, xip, gpios, core.reset_hz, self.crystal_hz));
+        builder.shared(Shared::new(sim, nets, xip, gpios, uart_tx, core.reset_hz, self.crystal_hz));
         Ok(builder)
     }
 }

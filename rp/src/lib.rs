@@ -20,6 +20,7 @@ mod ssi;
 mod syscfg;
 mod tbman;
 mod timer;
+mod uart;
 mod watchdog;
 mod xip;
 mod xip_ctrl;
@@ -53,6 +54,11 @@ struct Shared {
     timer_armed: bool,
     /// How often RESETS has put the timer into reset.
     timer_resets: u32,
+    /// The UARTs that were enabled when their registers were last
+    /// written, one bit each.
+    uarts_enabled: u32,
+    /// How often RESETS has put each UART into reset.
+    uart_resets: [u32; 2],
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -64,21 +70,25 @@ struct Shared {
 impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets` and the
     /// user bank's on `gpios`, pulling as after reset. `xip` are the nets
-    /// of the SSI's outputs for the QSPI bank's. The ring oscillator runs
-    /// at `rosc_hz` after reset, and the board's crystal, if it has one,
-    /// at `crystal_hz`.
+    /// of the SSI's outputs for the QSPI bank's, and `uart_tx` those of
+    /// the UARTs' outputs. The ring oscillator runs at `rosc_hz` after
+    /// reset, and the board's crystal, if it has one, at `crystal_hz`.
     fn new(
         sim: &mut Sim,
         nets: [NetId; 6],
         xip: [NetId; 6],
         gpios: [NetId; 30],
+        uart_tx: [NetId; 2],
         rosc_hz: u64,
         crystal_hz: Option<u64>,
     ) -> Shared {
         let qspi = std::array::from_fn(|pin| {
-            pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], Some(xip[pin]))
+            pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], pad::Signal::Xip(xip[pin]))
         });
-        let bank0 = gpios.map(|net| pad::Pad::new(sim, net, pad::GPIO_RESET, None));
+        let bank0 = std::array::from_fn(|pin| {
+            let signal = pad::Signal::of_gpio(pin, uart_tx);
+            pad::Pad::new(sim, gpios[pin], pad::GPIO_RESET, signal)
+        });
         Shared {
             held: resets::ALL,
             qspi,
@@ -87,6 +97,8 @@ impl Shared {
             timer_zero: 0,
             timer_armed: false,
             timer_resets: 0,
+            uarts_enabled: 0,
+            uart_resets: [0; 2],
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),

@@ -152,17 +152,21 @@ kind = "busctrl"
 base = 0x4003_0000
 size = 0x1000
 
+# Section 2.2.2 gives UART0_BASE and UART1_BASE, section 2.1.2 the 4 kB,
+# and table 81 the interrupts.
 [peripheral.UART0]
 kind = "uart"
 base = 0x4003_4000
 size = 0x1000
 interrupts = { IRQ = 20 }
+checked = true
 
 [peripheral.UART1]
 kind = "uart"
 base = 0x4003_8000
 size = 0x1000
 interrupts = { IRQ = 21 }
+checked = true
 
 [peripheral.SPI0]
 kind = "spi"

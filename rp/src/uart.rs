@@ -1,0 +1,1311 @@
+//! A UART, an Arm PL011: RP2040 datasheet section 4.2.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the
+//! registers are [`Uart`], and what happens over time is a transmitter and
+//! a receiver side by side. The transmit data is a net inside the chip,
+//! which a pin with the UART as its function follows, and so is the
+//! receive data, which IO_BANK0 drives from such a pin (see
+//! [`crate::pad`] and [`crate::io_bank0`]).
+//!
+//! # What is modelled
+//!
+//! Characters of 8 bits without parity and with one stop bit, through the
+//! FIFOs, and the transmit, receive, receive timeout, framing error and
+//! overrun error interrupts.
+//!
+//! A fault when selected: character mode, with the FIFOs disabled, other
+//! word lengths, parity, two stop bits, breaks, sent or received,
+//! hardware flow control, the modem status outputs and interrupts,
+//! loopback, IrDA and DMA. UARTRSR, UARTILPR and the identification
+//! registers have no model. The modem status inputs read as 0 in UARTFR.
+//!
+//! # Timing model
+//!
+//! A bit lasts 16 periods of Baud16, which is `clk_peri` divided by the
+//! baud rate divisor (section 4.2.3.2.1). The divisor is the one that the
+//! last write of UARTLCR_H latched. The model works the edges of the bits
+//! out in time and moves each to the next edge of the system clock, which
+//! is the only clock it can wait for. The system clock and `clk_peri`
+//! cannot change while a UART is enabled.
+//!
+//! Transmitter: a character written while nothing is being sent starts at
+//! the edge of the write. The characters behind it follow without a gap.
+//!
+//! Receiver: a start bit is the receive data going low after it was high.
+//! It is valid if the data is still low half a bit later, and the bits
+//! that follow are sampled a bit apart from there, once each. The
+//! character enters the FIFO at the sample of its stop bit. The timeout
+//! is 32 bits from there, and a start bit ends it.
+// TODO: measure on hardware: the phase of Baud16 against a write of UARTDR
+// and against the start bit's edge (the model: both begin a period), the
+// two samples besides the middle one that the majority is taken of,
+// whether a start bit needs the data to have been high after a framing
+// error, where the 32 bits of the receive timeout begin and whether a read
+// of UARTDR begins them again, the level of the transmit data while the
+// UART is disabled or in reset (the model: high), what the receive data is
+// while no pin has the function (the model: nothing is received), and
+// what the modem status inputs read as.
+
+use std::collections::VecDeque;
+
+use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::task::Cx;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Time, first, join};
+
+use crate::Shared;
+use crate::bus::{Block, Bus, Modelled, Refused};
+
+const UARTDR: u32 = 0x000;
+const UARTFR: u32 = 0x018;
+const UARTIBRD: u32 = 0x024;
+const UARTFBRD: u32 = 0x028;
+const UARTLCR_H: u32 = 0x02C;
+const UARTCR: u32 = 0x030;
+const UARTIFLS: u32 = 0x034;
+const UARTIMSC: u32 = 0x038;
+const UARTRIS: u32 = 0x03C;
+const UARTMIS: u32 = 0x040;
+const UARTICR: u32 = 0x044;
+const UARTDMACR: u32 = 0x048;
+
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "UARTDR", offset: UARTDR, reset: None },
+    Modelled { name: "UARTFR", offset: UARTFR, reset: Some(TXFE | RXFE) },
+    Modelled { name: "UARTIBRD", offset: UARTIBRD, reset: Some(0) },
+    Modelled { name: "UARTFBRD", offset: UARTFBRD, reset: Some(0) },
+    Modelled { name: "UARTLCR_H", offset: UARTLCR_H, reset: Some(0) },
+    Modelled { name: "UARTCR", offset: UARTCR, reset: Some(CR_RESET) },
+    Modelled { name: "UARTIFLS", offset: UARTIFLS, reset: Some(IFLS_RESET) },
+    Modelled { name: "UARTIMSC", offset: UARTIMSC, reset: Some(0) },
+    Modelled { name: "UARTRIS", offset: UARTRIS, reset: Some(0) },
+    Modelled { name: "UARTMIS", offset: UARTMIS, reset: Some(0) },
+    Modelled { name: "UARTICR", offset: UARTICR, reset: None },
+    Modelled { name: "UARTDMACR", offset: UARTDMACR, reset: Some(0) },
+];
+
+/// The FIFOs' depth: "up to 32-bytes" each (section 4.2.1).
+const DEPTH: usize = 32;
+
+// UARTDR, and the receive FIFO (tables 443 and 447).
+const DR_OE: u16 = 1 << 11;
+const DR_FE: u16 = 1 << 8;
+
+// UARTFR (table 449).
+const TXFE: u32 = 1 << 7;
+const RXFF: u32 = 1 << 6;
+const TXFF: u32 = 1 << 5;
+const RXFE: u32 = 1 << 4;
+const BUSY: u32 = 1 << 3;
+
+// UARTLCR_H (table 453).
+const WLEN: u32 = 3 << 5;
+const FEN: u32 = 1 << 4;
+const STP2: u32 = 1 << 3;
+const PEN: u32 = 1 << 1;
+const BRK: u32 = 1 << 0;
+
+// UARTCR (table 454).
+const UARTEN: u32 = 1 << 0;
+const TXE: u32 = 1 << 8;
+const RXE: u32 = 1 << 9;
+const CR_BITS: u32 = 0xFF87;
+const CR_RESET: u32 = TXE | RXE;
+/// What the rest of UARTCR is, for the fault.
+const CR_UNMODELLED: [(u32, &str); 4] = [
+    (3 << 14, "hardware flow control (CTSEN, RTSEN)"),
+    (0xF << 10, "the modem status outputs (OUT2, OUT1, RTS, DTR)"),
+    (1 << 7, "loopback (LBE)"),
+    (3 << 1, "IrDA (SIREN, SIRLP)"),
+];
+
+/// UARTIFLS after reset (table 455): both interrupts at half full.
+const IFLS_RESET: u32 = 0x12;
+
+// The interrupts, as in UARTIMSC, UARTRIS, UARTMIS and UARTICR (tables
+// 456 to 459). Bits 3 to 0 are the modem status interrupts.
+const OE: u32 = 1 << 10;
+const FE: u32 = 1 << 7;
+const RT: u32 = 1 << 6;
+const TX: u32 = 1 << 5;
+const RX: u32 = 1 << 4;
+const INTERRUPTS: u32 = 0x7F0;
+const MODEM: u32 = 0xF;
+
+/// Picoseconds in a second.
+const PS: u128 = 1_000_000_000_000;
+
+/// How many characters a FIFO holds at the trigger point `select` of
+/// UARTIFLS (table 455): an eighth, a quarter, a half, three quarters or
+/// seven eighths of its 32.
+fn trigger(select: u32) -> usize {
+    [4, 8, 16, 24, 28][select as usize]
+}
+
+/// The start of a character on the line, and the clock its bits are
+/// counted with.
+#[derive(Clone, Copy)]
+struct Frame {
+    start: Time,
+    /// The frequency of `clk_peri`, in hertz.
+    hz: u64,
+    /// The baud rate divisor, in 64ths.
+    divisor: u32,
+    /// How often RESETS had put the UART into reset.
+    resets: u32,
+}
+
+#[derive(Clone)]
+pub(crate) struct Uart {
+    /// 0 for UART0 and 1 for UART1.
+    index: usize,
+    /// The number of its interrupt.
+    interrupt: u32,
+    /// Its driver on the net of the transmit data.
+    txd: DriverId,
+    /// The net of the receive data.
+    rxd: NetId,
+    ibrd: u32,
+    fbrd: u32,
+    lcr_h: u32,
+    /// The baud rate divisor that the last write of UARTLCR_H latched, in
+    /// 64ths.
+    divisor: u32,
+    cr: u32,
+    ifls: u32,
+    imsc: u32,
+    /// The raw interrupt status.
+    ris: u32,
+    /// The interrupts among them that were raised at the cycle
+    /// `raised_at`.
+    fresh: u32,
+    raised_at: u64,
+    tx: VecDeque<u8>,
+    /// The received characters, with their error bits as in UARTDR.
+    rx: VecDeque<u16>,
+    /// A character is on its way out, or in.
+    sending: bool,
+    receiving: bool,
+    /// A character was lost to a full receive FIFO since the last one
+    /// that entered it.
+    overrun: bool,
+    /// The cycle at which the receive timeout ends.
+    timeout_at: Option<u64>,
+    /// How often RESETS had put the UART into reset when the registers
+    /// were last looked at.
+    resets: u32,
+    /// What the UART met on the line that has no model.
+    failed: Option<&'static str>,
+}
+
+impl Uart {
+    pub(crate) fn new(index: usize, interrupt: u32, txd: DriverId, rxd: NetId) -> Uart {
+        Uart {
+            index,
+            interrupt,
+            txd,
+            rxd,
+            ibrd: 0,
+            fbrd: 0,
+            lcr_h: 0,
+            divisor: 0,
+            cr: CR_RESET,
+            ifls: IFLS_RESET,
+            imsc: 0,
+            ris: 0,
+            fresh: 0,
+            raised_at: 0,
+            tx: VecDeque::new(),
+            rx: VecDeque::new(),
+            sending: false,
+            receiving: false,
+            overrun: false,
+            timeout_at: None,
+            resets: 0,
+            failed: None,
+        }
+    }
+
+    /// Reset the registers if RESETS has put the UART into reset since
+    /// they were last looked at, and say whether it has.
+    fn sync(&mut self, cx: &BusCx) -> bool {
+        let resets = cx.shared::<Shared>().uart_resets[self.index];
+        let reset = resets != self.resets;
+        if reset {
+            self.reset();
+            self.resets = resets;
+        }
+        reset
+    }
+
+    /// Tell the clocks whether the UART is enabled.
+    fn share(&self, cx: &mut BusCx) {
+        let (bit, shared) = (1 << self.index, cx.shared::<Shared>());
+        let enabled = if self.cr & UARTEN != 0 { bit } else { 0 };
+        if shared.uarts_enabled & bit != enabled {
+            cx.shared_mut::<Shared>().uarts_enabled ^= bit;
+        }
+    }
+
+    /// Raise interrupts in the raw status at `cycle`.
+    fn raise(&mut self, interrupts: u32, cycle: u64) {
+        let new = interrupts & !self.ris;
+        if self.raised_at != cycle {
+            (self.fresh, self.raised_at) = (0, cycle);
+        }
+        self.fresh |= new;
+        self.ris |= new;
+    }
+
+    /// Whether the model has the UART as `cr`, `lcr_h` and `divisor` set
+    /// it up.
+    fn check(cr: u32, lcr_h: u32, divisor: u32, cx: &BusCx) -> Result<(), Refused> {
+        if let Some((_, what)) = CR_UNMODELLED.iter().find(|(bits, _)| cr & bits != 0) {
+            return Err(Refused::Unmodelled(what));
+        }
+        if lcr_h & BRK != 0 {
+            return Err(Refused::Unmodelled("sending a break (BRK)"));
+        }
+        if cr & UARTEN == 0 {
+            return Ok(());
+        }
+        let what = if lcr_h & WLEN != WLEN {
+            "a word length other than 8 bits (WLEN)"
+        } else if lcr_h & PEN != 0 {
+            "parity (PEN)"
+        } else if lcr_h & STP2 != 0 {
+            "two stop bits (STP2)"
+        } else if lcr_h & FEN == 0 {
+            "character mode, with the FIFOs disabled (FEN)"
+        } else if divisor < 64 {
+            // "a maximum baud rate of UARTCLK / 16" (section 4.2.1).
+            "a baud rate divisor of less than 1"
+        } else {
+            let now = cx.clock.time_of_edge(cx.cycle);
+            match cx.shared::<Shared>().clocks.peri_hz(now) {
+                None => "a UART enabled without clk_peri",
+                // "The frequency of UARTCLK must be no more than 5/3
+                // times faster than the frequency of PCLK" (section
+                // 4.2.3.1).
+                Some(hz) if 3 * hz > 5 * cx.clock.hz() => "a clk_peri of more than 5/3 of clk_sys",
+                Some(_) => return Ok(()),
+            }
+        };
+        Err(Refused::Unmodelled(what))
+    }
+
+    /// The character that begins on the line at this cycle.
+    fn frame(&self, cx: &BusCx) -> Frame {
+        let start = cx.clock.time_of_edge(cx.cycle);
+        let hz = cx.shared::<Shared>().clocks.peri_hz(start).expect("checked when it was enabled");
+        Frame { start, hz, divisor: self.divisor, resets: self.resets }
+    }
+
+    /// Take the next character out of the transmit FIFO, if the
+    /// transmitter is enabled and has one.
+    fn send(&mut self, cx: &BusCx) -> Option<(u8, Frame)> {
+        self.sync(cx);
+        self.sending = false;
+        if self.cr & (UARTEN | TXE) != UARTEN | TXE {
+            return None;
+        }
+        let character = self.tx.pop_front()?;
+        // "The transmit interrupt is based on a transition through a
+        // level, rather than on the level itself" (section 4.2.6.3).
+        if self.tx.len() == trigger(self.ifls & 7) {
+            self.raise(TX, cx.cycle);
+        }
+        self.sending = true;
+        Some((character, self.frame(cx)))
+    }
+
+    /// Whether the receiver is enabled, and the cycle its timeout ends
+    /// at. A timeout that has ended raises its interrupt.
+    fn listen(&mut self, cx: &BusCx) -> (bool, Option<u64>) {
+        self.sync(cx);
+        if self.timeout_at.is_some_and(|at| at <= cx.cycle) {
+            self.timeout_at = None;
+            if !self.rx.is_empty() {
+                self.raise(RT, cx.cycle);
+            }
+        }
+        (self.cr & (UARTEN | RXE) == UARTEN | RXE, self.timeout_at)
+    }
+
+    /// The character whose start bit begins at this cycle.
+    fn begin(&mut self, cx: &BusCx) -> Frame {
+        (self.receiving, self.timeout_at) = (true, None);
+        self.frame(cx)
+    }
+
+    /// Take in the character `data` of `frame`, at the sample of its stop
+    /// bit, which was high or not.
+    fn received(&mut self, frame: Frame, data: u8, stop: bool, cx: &BusCx) {
+        if self.sync(cx) || frame.resets != self.resets {
+            return;
+        }
+        self.receiving = false;
+        if !stop && data == 0 {
+            self.failed = Some("a break on the receive data");
+            return;
+        }
+        if self.rx.len() == DEPTH {
+            // "The overrun error is set when the FIFO is full, and the
+            // next character is completely received in the shift
+            // register", and it "is not written into the FIFO" (section
+            // 4.2.3.2.4).
+            self.overrun = true;
+            self.raise(OE, cx.cycle);
+        } else {
+            // "the state of the overrun bit is copied into the receive
+            // FIFO along with the received character. The overrun state
+            // is then cleared."
+            let errors = if stop { 0 } else { DR_FE } | if self.overrun { DR_OE } else { 0 };
+            self.overrun = false;
+            self.rx.push_back(u16::from(data) | errors);
+            let level = if self.rx.len() >= trigger(self.ifls >> 3) { RX } else { 0 };
+            self.raise(level | if stop { 0 } else { FE }, cx.cycle);
+        }
+        self.timeout_at = Some(edge(frame, STOP_SAMPLE + 32 * 16, cx));
+    }
+}
+
+/// The sample of a start bit, in periods of Baud16 from its edge: "the
+/// eighth cycle" (section 4.2.3.2.2). The bits after it are 16 apart.
+const START_SAMPLE: u64 = 8;
+const STOP_SAMPLE: u64 = START_SAMPLE + 9 * 16;
+
+/// The cycle of the system clock at or after `periods` periods of Baud16
+/// from the start of `frame`.
+///
+/// Baud16 has "a frequency of 16 times the baud rate" (section
+/// 4.2.2.3), and the divisor is UARTCLK / (16 × baud rate) (section
+/// 4.2.3.2.1). Worked out from the start each time, so that a period
+/// that is not a whole number of picoseconds does not add up to an
+/// error. Rounded down, as the times of the system clock's edges are, so
+/// that an edge of both clocks is not taken for the one after it.
+fn edge(frame: Frame, periods: u64, cx: &BusCx) -> u64 {
+    let ps = u128::from(periods) * u128::from(frame.divisor) * PS / (64 * u128::from(frame.hz));
+    cx.clock.edge_at_or_after(frame.start + Time::from_ps(ps as u64))
+}
+
+/// Send and receive characters, for as long as the chip runs.
+pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
+    join(transmit(&cx), receive(&cx)).await;
+}
+
+/// Send the characters of the transmit FIFO: a start bit, the data "with
+/// the Least Significant Bit (LSB) first", and the stop bit (section
+/// 4.2.2.6).
+async fn transmit(cx: &Cx<Bus<Uart>>) {
+    let txd = cx.regs(|uart| uart.block.txd);
+    // The marking state.
+    cx.drive(txd, Drive::High);
+    loop {
+        let Some((character, frame)) = cx.access(|uart, bus| uart.block.send(bus)) else {
+            cx.written().await;
+            continue;
+        };
+        let bits = u32::from(character) << 1 | 1 << 9;
+        for bit in 0..10 {
+            cx.drive(txd, if bits >> bit & 1 != 0 { Drive::High } else { Drive::Low });
+            let end = cx.access(|_, bus| edge(frame, 16 * (bit + 1), bus));
+            cx.until(end).await;
+        }
+    }
+}
+
+/// Receive characters into the receive FIFO (section 4.2.3.2.2).
+async fn receive(cx: &Cx<Bus<Uart>>) {
+    let rxd = cx.regs(|uart| uart.block.rxd);
+    // The receive data was high since the receiver was enabled or took
+    // in a character.
+    let mut marking = false;
+    loop {
+        let (enabled, timeout) = cx.access(|uart, bus| uart.block.listen(bus));
+        let level = cx.level(rxd);
+        if !(enabled && marking && level == Level::Low) {
+            marking = enabled && (marking || level == Level::High);
+            let mut waits = vec![cx.changed(rxd), cx.written()];
+            waits.extend(timeout.map(|cycle| cx.until(cycle)));
+            first(waits).await;
+            continue;
+        }
+        marking = false;
+        let frame = cx.access(|uart, bus| uart.block.begin(bus));
+        let sample = async |periods: u64| {
+            let at = cx.access(|_, bus| edge(frame, periods, bus));
+            cx.until(at).await;
+            match cx.level(rxd) {
+                Level::High => true,
+                Level::Low => false,
+                _ => {
+                    let what = "receive data from a pin that lost the function";
+                    cx.regs(|uart| uart.block.failed = Some(what));
+                    false
+                }
+            }
+        };
+        // "The start bit is valid if UARTRXD is still LOW on the eighth
+        // cycle of Baud16, otherwise a false start bit is detected and
+        // it is ignored."
+        if sample(START_SAMPLE).await {
+            cx.regs(|uart| uart.block.receiving = false);
+            continue;
+        }
+        let mut data = 0;
+        for bit in 0..8 {
+            data |= u8::from(sample(START_SAMPLE + 16 * (bit + 1)).await) << bit;
+        }
+        let stop = sample(STOP_SAMPLE).await;
+        cx.access(|uart, bus| uart.block.received(frame, data, stop, bus));
+    }
+}
+
+impl Block for Uart {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        self.sync(cx);
+        if let Some(what) = self.failed {
+            return Err(Refused::Unmodelled(what));
+        }
+        match offset {
+            UARTDR => {
+                // The reset value of the data is "undef" (table 447), and
+                // nothing says what an empty FIFO reads as.
+                let empty = "a read of UARTDR with the receive FIFO empty";
+                let character = self.rx.pop_front().ok_or(Refused::Unmodelled(empty))?;
+                // "The receive interrupt is cleared by reading data from
+                // the receive FIFO until it becomes less than the trigger
+                // level" (section 4.2.6.2).
+                if self.rx.len() < trigger(self.ifls >> 3) {
+                    self.ris &= !RX;
+                }
+                // "The receive timeout interrupt is cleared either when
+                // the FIFO becomes empty through reading all the data"
+                // (section 4.2.6.4).
+                if self.rx.is_empty() {
+                    self.ris &= !RT;
+                }
+                Ok(u32::from(character))
+            }
+            UARTFR => {
+                let flag = |set: bool, flag: u32| if set { flag } else { 0 };
+                // "The BUSY signal goes HIGH as soon as data is written
+                // to the transmit FIFO" and "is negated only when the
+                // transmit FIFO is empty, and the last character has been
+                // transmitted from the shift register, including the stop
+                // bits" (section 4.2.3.2.2).
+                Ok(flag(self.tx.is_empty(), TXFE)
+                    | flag(self.rx.len() == DEPTH, RXFF)
+                    | flag(self.tx.len() == DEPTH, TXFF)
+                    | flag(self.rx.is_empty(), RXFE)
+                    | flag(self.sending || !self.tx.is_empty(), BUSY))
+            }
+            UARTIBRD => Ok(self.ibrd),
+            UARTFBRD => Ok(self.fbrd),
+            UARTLCR_H => Ok(self.lcr_h),
+            UARTCR => Ok(self.cr),
+            UARTIFLS => Ok(self.ifls),
+            UARTIMSC => Ok(self.imsc),
+            UARTRIS => Ok(self.ris),
+            UARTMIS => Ok(self.ris & self.imsc),
+            // Write-only in table 459, which does not say what a read
+            // returns.
+            UARTICR => Err(Refused::Unmodelled("a read of the write-only UARTICR")),
+            UARTDMACR => Ok(0),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        self.sync(cx);
+        if let Some(what) = self.failed {
+            return Err(Refused::Unmodelled(what));
+        }
+        match offset {
+            UARTDR => {
+                if self.tx.len() == DEPTH {
+                    let full = "a write to UARTDR with the transmit FIFO full";
+                    return Err(Refused::Unmodelled(full));
+                }
+                self.tx.push_back(value as u8);
+                // "The transmit interrupt is cleared by writing data to
+                // the transmit FIFO until it becomes greater than the
+                // trigger level" (section 4.2.6.3).
+                if self.tx.len() > trigger(self.ifls & 7) {
+                    self.ris &= !TX;
+                }
+            }
+            UARTIBRD => self.ibrd = value & 0xFFFF,
+            UARTFBRD => self.fbrd = value & 0x3F,
+            UARTLCR_H => {
+                let (lcr_h, divisor) = (value & 0xFF, self.ibrd << 6 | self.fbrd);
+                let changes = lcr_h != self.lcr_h || divisor != self.divisor;
+                if changes && (self.sending || self.receiving) {
+                    return Err(Refused::Unmodelled(
+                        "a change of the line control or the baud rate while a character is on \
+                         the line",
+                    ));
+                }
+                Uart::check(self.cr, lcr_h, divisor, cx)?;
+                (self.lcr_h, self.divisor) = (lcr_h, divisor);
+            }
+            UARTCR => {
+                let cr = value & CR_BITS;
+                Uart::check(cr, self.lcr_h, self.divisor, cx)?;
+                self.cr = cr;
+                self.share(cx);
+            }
+            UARTIFLS => {
+                if value & 7 > 4 || value >> 3 & 7 > 4 {
+                    return Err(Refused::Unmodelled("a reserved trigger point of UARTIFLS"));
+                }
+                self.ifls = value & 0x3F;
+            }
+            UARTIMSC => {
+                if value & MODEM != 0 {
+                    return Err(Refused::Unmodelled("the modem status interrupts"));
+                }
+                self.imsc = value & INTERRUPTS;
+            }
+            // Read-only in tables 449, 457 and 458, which do not say what
+            // a write does.
+            UARTFR | UARTRIS | UARTMIS => {
+                return Err(Refused::Unmodelled("a write to a read-only register"));
+            }
+            UARTICR => self.ris &= !(value & INTERRUPTS),
+            UARTDMACR => {
+                if value & 7 != 0 {
+                    return Err(Refused::Unmodelled("DMA"));
+                }
+            }
+            _ => return Err(Refused::NoModel),
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        *self = Uart {
+            resets: self.resets,
+            ..Uart::new(self.index, self.interrupt, self.txd, self.rxd)
+        };
+    }
+
+    /// An interrupt raised at one clock edge is requested from the next.
+    ///
+    /// "The combined UART interrupt is asserted if any of the individual
+    /// interrupts are asserted and enabled" (section 4.2.6.6).
+    fn interrupts(&self, cycle: u64) -> u32 {
+        let fresh = if self.raised_at == cycle { self.fresh } else { 0 };
+        if self.ris & self.imsc & !fresh != 0 { 1 << self.interrupt } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_arm::mcu::Standalone;
+    use microsim_arm::scs::exception::IRQ0;
+    use microsim_core::Fault;
+    use microsim_core::peripheral::Size;
+    use microsim_core::sim::net::{Drive, DriverId, Level};
+    use microsim_core::sim::{Sim, Time};
+
+    use crate::rp2040::{self, Config};
+    use crate::tests::{release, rom_with};
+
+    const UART0: u32 = 0x4003_4000;
+    const UART1: u32 = 0x4003_8000;
+    const DR: u32 = 0x00;
+    const FR: u32 = 0x18;
+    const IBRD: u32 = 0x24;
+    const FBRD: u32 = 0x28;
+    const LCR_H: u32 = 0x2C;
+    const CR: u32 = 0x30;
+    const IFLS: u32 = 0x34;
+    const IMSC: u32 = 0x38;
+    const RIS: u32 = 0x3C;
+    const MIS: u32 = 0x40;
+    const ICR: u32 = 0x44;
+    const DMACR: u32 = 0x48;
+
+    const TXFE: u32 = 1 << 7;
+    const RXFF: u32 = 1 << 6;
+    const TXFF: u32 = 1 << 5;
+    const RXFE: u32 = 1 << 4;
+    const BUSY: u32 = 1 << 3;
+    /// UARTLCR_H for 8 bits with the FIFOs enabled: WLEN of 3 and FEN.
+    const FORMAT: u32 = 0x70;
+    /// UARTCR with UARTEN, TXE and RXE.
+    const ENABLED: u32 = 0x301;
+    const OE: u32 = 1 << 10;
+    const FE: u32 = 1 << 7;
+    const RT: u32 = 1 << 6;
+    const TX: u32 = 1 << 5;
+    const RX: u32 = 1 << 4;
+
+    const CLK_PERI_CTRL: u32 = 0x4000_8048;
+    const CLK_SYS_DIV: u32 = 0x4000_8040;
+    const IO_BANK0: u32 = 0x4001_4000;
+    const PADS_BANK0: u32 = 0x4001_C000;
+    /// The function of a UART (table 280).
+    const F2: u32 = 2;
+
+    /// The cycles of the 6.5 MHz system clock in a bit, with a divisor
+    /// of 4.
+    const BIT: u64 = 64;
+
+    /// A chip whose ROM loops, so that time passes, with a host on GPIO1
+    /// that drives it high. `clk_peri` is the system clock, of 6.5 MHz,
+    /// and UART0 and the pads are out of reset.
+    fn chip() -> (Standalone, DriverId) {
+        let mut sim = Sim::new();
+        let wire = sim.add_net("HOST");
+        let host = sim.add_driver(wire);
+        sim.drive(host, Drive::High);
+        // nop, and a branch back to it.
+        let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
+        let id = rp2040::add_to(&mut sim, Config::new(&rom).pin("GPIO1", wire)).unwrap();
+        let mut chip = Standalone { sim, id };
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
+        for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0"] {
+            release(&mut chip, name);
+        }
+        (chip, host)
+    }
+
+    /// [`chip`] with UART0 enabled at a divisor of 4, on GPIO0 and GPIO1.
+    fn enabled() -> (Standalone, DriverId) {
+        let (mut chip, host) = chip();
+        chip.write(UART0 + IBRD, Size::Word, 4).unwrap();
+        chip.write(UART0 + LCR_H, Size::Word, FORMAT).unwrap();
+        chip.write(UART0 + CR, Size::Word, ENABLED).unwrap();
+        chip.write(IO_BANK0 + 0x04, Size::Word, F2).unwrap();
+        chip.write(IO_BANK0 + 0x0C, Size::Word, F2).unwrap();
+        (chip, host)
+    }
+
+    fn unmodelled(what: &'static str) -> Fault {
+        Fault::UnmodelledIn { peripheral: "UART0".into(), what }
+    }
+
+    fn read(chip: &mut Standalone, register: u32) -> u32 {
+        chip.read(UART0 + register, Size::Word).unwrap()
+    }
+
+    fn write(chip: &mut Standalone, register: u32, value: u32) {
+        chip.write(UART0 + register, Size::Word, value).unwrap();
+    }
+
+    fn run(chip: &mut Standalone, cycles: u64) {
+        let to = chip.time_of_cycle(chip.cycles() + cycles);
+        chip.run_to(to).unwrap();
+    }
+
+    /// The levels a pin took from `cycle` on, with the cycles they began
+    /// at, counted from `cycle`.
+    fn levels_from(chip: &Standalone, pin: &str, cycle: u64) -> Vec<(u64, Level)> {
+        let net = chip.pin(pin).unwrap();
+        let since = |time: Time| (0..).find(|&ahead| chip.time_of_cycle(cycle + ahead) >= time);
+        let history = chip.nets().history(net).iter();
+        let later = history.filter(|&&(time, _)| time >= chip.time_of_cycle(cycle));
+        later.map(|&(time, level)| (since(time).unwrap(), level)).collect()
+    }
+
+    /// Have the host send a frame with `data`, and a stop bit that is high
+    /// or not, and run to the end of the stop bit.
+    fn send(chip: &mut Standalone, host: DriverId, data: u8, stop: bool) {
+        let start = chip.cycles() + 2;
+        let bits = u32::from(data) << 1 | u32::from(stop) << 9;
+        for bit in 0..10 {
+            let drive = if bits >> bit & 1 != 0 { Drive::High } else { Drive::Low };
+            chip.schedule_drive(host, drive, chip.time_of_cycle(start + BIT * bit));
+        }
+        chip.schedule_drive(host, Drive::High, chip.time_of_cycle(start + BIT * 10));
+        let end = chip.time_of_cycle(start + BIT * 10 + 1);
+        chip.run_to(end).unwrap();
+    }
+
+    /// After reset the UART is disabled, with both FIFOs empty and no interrupt enabled.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 449: UARTFR resets with TXFE and RXFE set.
+    /// Tables 451 to 453: the divisors and UARTLCR_H reset to 0. Table 454: UARTCR resets with RXE
+    /// and TXE set and UARTEN clear. Table 455: both trigger points reset to 2. Tables 456 to 458
+    /// and 460: the interrupt registers and UARTDMACR reset to 0.
+    #[test]
+    fn after_reset_the_uart_is_disabled_with_empty_fifos() {
+        let (mut chip, _) = chip();
+        for uart in [UART0, UART1] {
+            for (register, value) in [
+                (FR, TXFE | RXFE),
+                (IBRD, 0),
+                (FBRD, 0),
+                (LCR_H, 0),
+                (CR, 0x300),
+                (IFLS, 0x12),
+                (IMSC, 0),
+                (RIS, 0),
+                (MIS, 0),
+                (DMACR, 0),
+            ] {
+                assert_eq!(chip.read(uart + register, Size::Word), Ok(value), "{register:#x}");
+            }
+        }
+    }
+
+    /// A character goes out as a start bit, its eight bits from the lowest on, and a stop bit.
+    ///
+    /// Section 4.2.2.6: "the serial bit stream beginning with a start bit, data bits with the
+    /// Least Significant Bit (LSB) first, followed by the parity bit, and then the stop bits".
+    /// Section 4.2.3.2.1: the divisor is UARTCLK / (16 × baud rate), so with a divisor of 4 a bit
+    /// lasts 64 cycles of clk_peri. Section 4.2.3.2.2: "For transmission, data is written into the
+    /// transmit FIFO. If the UART is enabled, it causes a data frame to start transmitting".
+    #[test]
+    fn a_character_is_sent_as_a_start_bit_eight_data_bits_and_a_stop_bit() {
+        let (mut chip, _) = enabled();
+        assert_eq!(chip.nets().level(chip.pin("GPIO0").unwrap()), Level::High, "marking");
+        let start = chip.cycles();
+        write(&mut chip, DR, 0x35);
+        run(&mut chip, 11 * BIT);
+        // 0x35 is 1, 0, 1, 0, 1, 1, 0, 0 from the lowest bit on.
+        let expected = [
+            (0, Level::Low),
+            (BIT, Level::High),
+            (2 * BIT, Level::Low),
+            (3 * BIT, Level::High),
+            (4 * BIT, Level::Low),
+            (5 * BIT, Level::High),
+            (7 * BIT, Level::Low),
+            (9 * BIT, Level::High),
+        ];
+        assert_eq!(levels_from(&chip, "GPIO0", start), expected);
+    }
+
+    /// The divisor has a fraction of 64ths.
+    ///
+    /// Section 4.2.3.2.1: "The baud rate divisor is a 22-bit number consisting of a 16-bit integer
+    /// and a 6-bit fractional part", and the fraction is "m = integer(BRDF × 2^n + 0.5)" with n
+    /// the 6 bits of UARTFBRD. A divisor of 3 and 34/64 makes a bit of 56.5 cycles of clk_peri,
+    /// which the model rounds up to edges of the system clock.
+    #[test]
+    fn the_baud_rate_divisor_has_a_fraction_of_64ths() {
+        let (mut chip, _) = chip();
+        write(&mut chip, IBRD, 3);
+        write(&mut chip, FBRD, 34);
+        write(&mut chip, LCR_H, FORMAT);
+        write(&mut chip, CR, ENABLED);
+        chip.write(IO_BANK0 + 0x04, Size::Word, F2).unwrap();
+        let start = chip.cycles();
+        write(&mut chip, DR, 0x00);
+        run(&mut chip, 600);
+        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (509, Level::High)]);
+        let start = chip.cycles();
+        write(&mut chip, DR, 0xFF);
+        run(&mut chip, 600);
+        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (57, Level::High)]);
+    }
+
+    /// A write of the divisor takes effect with the next write of UARTLCR_H.
+    ///
+    /// Section 4.2.3.2: the line control register "is 30-bits wide internally, but is externally
+    /// accessed through the APB interface by writes to" UARTLCR_H, UARTIBRD and UARTFBRD. Section
+    /// 4.2.7.1, in the Pico SDK's uart_set_baudrate: "PL011 needs a (dummy) LCR_H write to latch in
+    /// the divisors".
+    #[test]
+    fn the_divisor_takes_effect_with_a_write_of_the_line_control() {
+        let (mut chip, _) = enabled();
+        write(&mut chip, IBRD, 8);
+        assert_eq!(read(&mut chip, IBRD), 8);
+        let start = chip.cycles();
+        write(&mut chip, DR, 0xFF);
+        run(&mut chip, 11 * BIT);
+        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (BIT, Level::High)]);
+        write(&mut chip, LCR_H, FORMAT);
+        let start = chip.cycles();
+        write(&mut chip, DR, 0xFF);
+        run(&mut chip, 22 * BIT);
+        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (2 * BIT, Level::High)]);
+    }
+
+    /// Characters wait in the transmit FIFO of 32 and follow each other on the line.
+    ///
+    /// Section 4.2.2.4: "The transmit FIFO is an 8-bit wide, 32 location deep, FIFO memory
+    /// buffer." Table 449: TXFE is set "when the transmit FIFO is empty" and "does not indicate
+    /// if there is data in the transmit shift register", TXFF "when the transmit FIFO is full",
+    /// and BUSY "remains set until the complete byte, including all the stop bits, has been sent
+    /// from the shift register". Section 4.2.3.2.2: "Data continues to be transmitted until there
+    /// is no data left in the transmit FIFO."
+    #[test]
+    fn characters_wait_in_the_transmit_fifo_of_32() {
+        let (mut chip, _) = enabled();
+        let start = chip.cycles();
+        // The first is in the shift register at once.
+        write(&mut chip, DR, 0xFF);
+        assert_eq!(read(&mut chip, FR) & (TXFE | TXFF | BUSY), TXFE | BUSY);
+        for _ in 0..31 {
+            write(&mut chip, DR, 0xFF);
+        }
+        assert_eq!(read(&mut chip, FR) & (TXFE | TXFF | BUSY), BUSY);
+        write(&mut chip, DR, 0xFF);
+        assert_eq!(read(&mut chip, FR) & (TXFE | TXFF | BUSY), TXFF | BUSY);
+        let full = "a write to UARTDR with the transmit FIFO full";
+        assert_eq!(chip.write(UART0 + DR, Size::Word, 0), Err(unmodelled(full)));
+        run(&mut chip, 33 * 10 * BIT - 8);
+        assert_eq!(read(&mut chip, FR) & (TXFE | TXFF | BUSY), TXFE | BUSY);
+        run(&mut chip, 16);
+        assert_eq!(read(&mut chip, FR) & (TXFE | TXFF | BUSY), TXFE);
+        // Each character is a start bit of 64 cycles, 10 bits after the one before.
+        let levels = levels_from(&chip, "GPIO0", start);
+        assert_eq!(levels.len(), 66);
+        for (character, edges) in levels.chunks(2).enumerate() {
+            let at = character as u64 * 10 * BIT;
+            assert_eq!(edges, [(at, Level::Low), (at + BIT, Level::High)]);
+        }
+    }
+
+    /// A character written to a disabled UART waits in the FIFO, with BUSY set, until the UART is
+    /// enabled.
+    ///
+    /// Table 449: BUSY "is set as soon as the transmit FIFO becomes non-empty, regardless of
+    /// whether the UART is enabled or not". Table 454: TXE, bit 8, enables the transmit section,
+    /// and UARTEN, bit 0, the UART.
+    #[test]
+    fn a_character_written_to_a_disabled_uart_waits() {
+        let (mut chip, _) = enabled();
+        for disabled in [0x300, 0x201] {
+            run(&mut chip, 2);
+            write(&mut chip, CR, disabled);
+            let start = chip.cycles();
+            write(&mut chip, DR, 0xFF);
+            run(&mut chip, 20 * BIT);
+            assert_eq!(read(&mut chip, FR) & (TXFE | BUSY), BUSY);
+            assert_eq!(levels_from(&chip, "GPIO0", start), []);
+            write(&mut chip, CR, ENABLED);
+            run(&mut chip, 11 * BIT);
+            assert_eq!(read(&mut chip, FR) & (TXFE | BUSY), TXFE);
+            assert_eq!(levels_from(&chip, "GPIO0", start).len(), 2);
+        }
+    }
+
+    /// A UART disabled while it sends completes the character, and sends no more.
+    ///
+    /// Table 454, UARTEN: "If the UART is disabled in the middle of transmission or reception, it
+    /// completes the current character before stopping."
+    #[test]
+    fn a_uart_disabled_while_it_sends_completes_the_character() {
+        let (mut chip, _) = enabled();
+        let start = chip.cycles();
+        write(&mut chip, DR, 0x7F);
+        write(&mut chip, DR, 0x7F);
+        run(&mut chip, 2 * BIT);
+        write(&mut chip, CR, 0x300);
+        run(&mut chip, 30 * BIT);
+        let expected =
+            [(0, Level::Low), (BIT, Level::High), (8 * BIT, Level::Low), (9 * BIT, Level::High)];
+        assert_eq!(levels_from(&chip, "GPIO0", start), expected);
+        assert_eq!(read(&mut chip, FR) & (TXFE | BUSY), BUSY);
+    }
+
+    /// The transmit interrupt is raised when the FIFO falls to its trigger level, not while it is
+    /// at or below it.
+    ///
+    /// Section 4.2.6.3: "The transmit interrupt is based on a transition through a level, rather
+    /// than on the level itself. When the interrupt and the UART is enabled before any data is
+    /// written to the transmit FIFO the interrupt is not set." It "is cleared by writing data to
+    /// the transmit FIFO until it becomes greater than the trigger level, or by clearing the
+    /// interrupt". Table 455: TXIFLSEL of 0 is "Transmit FIFO becomes <= 1 / 8 full", which is 4
+    /// characters of the 32. Table 459: TXIC is bit 5 of UARTICR.
+    #[test]
+    fn the_transmit_interrupt_is_raised_when_the_fifo_falls_to_its_trigger_level() {
+        let (mut chip, _) = enabled();
+        write(&mut chip, IFLS, 0);
+        assert_eq!(read(&mut chip, RIS) & TX, 0, "an empty FIFO");
+        // One character in the shift register and five in the FIFO.
+        for _ in 0..6 {
+            write(&mut chip, DR, 0xFF);
+        }
+        run(&mut chip, 10 * BIT - 8);
+        assert_eq!(read(&mut chip, RIS) & TX, 0, "five in the FIFO");
+        run(&mut chip, 16);
+        assert_eq!(read(&mut chip, RIS) & TX, TX, "four in the FIFO");
+        write(&mut chip, DR, 0xFF);
+        assert_eq!(read(&mut chip, RIS) & TX, 0, "five again");
+        run(&mut chip, 10 * BIT);
+        assert_eq!(read(&mut chip, RIS) & TX, TX);
+        write(&mut chip, ICR, TX);
+        assert_eq!(read(&mut chip, RIS) & TX, 0);
+        run(&mut chip, 10 * BIT);
+        assert_eq!(read(&mut chip, RIS) & TX, 0, "three, below the level");
+    }
+
+    /// A character on the receive data enters the receive FIFO, and UARTDR reads it out.
+    ///
+    /// Section 4.2.3.2.2: after a valid start bit "successive data bits are sampled on every 16th
+    /// cycle of Baud16 (that is, one bit period later)", and "When a full word is received, the
+    /// data is stored in the receive FIFO". Table 449: RXFE is set "when the receive FIFO is
+    /// empty". Table 447: bits 7 to 0 of UARTDR are the "Receive (read) data character", and its
+    /// reset value is "undef", so a read of an empty FIFO has no model.
+    #[test]
+    fn a_received_character_enters_the_fifo() {
+        let (mut chip, host) = enabled();
+        send(&mut chip, host, 0xA5, true);
+        send(&mut chip, host, 0x3C, true);
+        assert_eq!(read(&mut chip, FR) & (RXFE | RXFF), 0);
+        assert_eq!(read(&mut chip, DR), 0xA5);
+        assert_eq!(read(&mut chip, DR), 0x3C);
+        assert_eq!(read(&mut chip, FR) & (RXFE | RXFF), RXFE);
+        let empty = "a read of UARTDR with the receive FIFO empty";
+        assert_eq!(chip.read(UART0 + DR, Size::Word), Err(unmodelled(empty)));
+    }
+
+    /// A start bit that is over before its middle is ignored.
+    ///
+    /// Section 4.2.3.2.2: "The start bit is valid if UARTRXD is still LOW on the eighth cycle of
+    /// Baud16, otherwise a false start bit is detected and it is ignored." The eighth cycle is half
+    /// a bit, 32 cycles here.
+    #[test]
+    fn a_start_bit_that_is_over_before_its_middle_is_ignored() {
+        let (mut chip, host) = enabled();
+        let start = chip.cycles() + 2;
+        chip.schedule_drive(host, Drive::Low, chip.time_of_cycle(start));
+        chip.schedule_drive(host, Drive::High, chip.time_of_cycle(start + BIT / 4));
+        run(&mut chip, 12 * BIT);
+        assert_eq!(read(&mut chip, FR) & RXFE, RXFE);
+        send(&mut chip, host, 0x5A, true);
+        assert_eq!(read(&mut chip, DR), 0x5A);
+    }
+
+    /// A receiver that is enabled while its data is low takes that for no start bit.
+    ///
+    /// Section 4.2.3.2.2: a start bit is "a LOW" "detected on the data input" "When the receiver
+    /// is idle (UARTRXD continuously 1, in the marking state)".
+    #[test]
+    fn a_start_bit_needs_the_receive_data_to_have_been_high() {
+        let (mut chip, host) = enabled();
+        write(&mut chip, CR, 0x300);
+        chip.sim.drive(host, Drive::Low);
+        run(&mut chip, 2);
+        write(&mut chip, CR, ENABLED);
+        run(&mut chip, 12 * BIT);
+        assert_eq!(read(&mut chip, FR) & RXFE, RXFE);
+        chip.sim.drive(host, Drive::High);
+        run(&mut chip, 2);
+        send(&mut chip, host, 0x5A, true);
+        assert_eq!(read(&mut chip, DR), 0x5A);
+    }
+
+    /// A character without a stop bit enters the FIFO with a framing error, which raises its
+    /// interrupt.
+    ///
+    /// Section 4.2.3.2.2: "a valid stop bit is confirmed if UARTRXD is HIGH, otherwise a framing
+    /// error has occurred". Table 447: FE, bit 8 of UARTDR, says "that the received character did
+    /// not have a valid stop bit". Section 4.2.6.5: "The error interrupt is asserted when an error
+    /// occurs in the reception of data", and table 457 has FERIS as bit 7.
+    #[test]
+    fn a_character_without_a_stop_bit_has_a_framing_error() {
+        let (mut chip, host) = enabled();
+        send(&mut chip, host, 0x81, false);
+        send(&mut chip, host, 0x42, true);
+        assert_eq!(read(&mut chip, RIS) & FE, FE);
+        assert_eq!(read(&mut chip, DR), 1 << 8 | 0x81);
+        assert_eq!(read(&mut chip, DR), 0x42);
+        write(&mut chip, ICR, FE);
+        assert_eq!(read(&mut chip, RIS) & FE, 0);
+    }
+
+    /// A character received while the FIFO is full is lost, and the next one to enter the FIFO
+    /// says so.
+    ///
+    /// Section 4.2.3.2.4: "The overrun error is set when the FIFO is full, and the next character
+    /// is completely received in the shift register", and "it is not written into the FIFO. When
+    /// an empty location is available in the receive FIFO, and another character is received, the
+    /// state of the overrun bit is copied into the receive FIFO along with the received character.
+    /// The overrun state is then cleared." Section 4.2.2.5: the receive FIFO is "32 location
+    /// deep". Table 447: OE is bit 11 of UARTDR. Table 457: OERIS is bit 10. Table 449: RXFF is set
+    /// "when the receive FIFO is full".
+    #[test]
+    fn a_character_received_into_a_full_fifo_is_lost() {
+        let (mut chip, host) = enabled();
+        for character in 0..32 {
+            send(&mut chip, host, character, true);
+        }
+        assert_eq!(read(&mut chip, FR) & RXFF, RXFF);
+        assert_eq!(read(&mut chip, RIS) & OE, 0);
+        send(&mut chip, host, 0xEE, true);
+        assert_eq!(read(&mut chip, RIS) & OE, OE);
+        assert_eq!(read(&mut chip, DR), 0);
+        send(&mut chip, host, 0x77, true);
+        send(&mut chip, host, 0x78, true);
+        for character in 1..32 {
+            assert_eq!(read(&mut chip, DR), character);
+        }
+        assert_eq!(read(&mut chip, DR), 1 << 11 | 0x77);
+        assert_eq!(read(&mut chip, FR) & RXFE, RXFE, "the second one after it was lost too");
+        send(&mut chip, host, 0x79, true);
+        assert_eq!(read(&mut chip, DR), 1 << 11 | 0x79);
+        send(&mut chip, host, 0x7A, true);
+        assert_eq!(read(&mut chip, DR), 0x7A);
+    }
+
+    /// The receive interrupt is raised when the FIFO reaches its trigger level, and cleared by
+    /// reading it to below the level.
+    ///
+    /// Section 4.2.6.2: "If the FIFOs are enabled and the receive FIFO reaches the programmed
+    /// trigger level", "the receive interrupt is asserted HIGH. The receive interrupt is cleared
+    /// by reading data from the receive FIFO until it becomes less than the trigger level, or by
+    /// clearing the interrupt." Table 455: RXIFLSEL of 0, in bits 5 to 3, is "Receive FIFO becomes
+    /// >= 1 / 8 full", which is 4 characters of the 32.
+    #[test]
+    fn the_receive_interrupt_is_raised_at_the_trigger_level() {
+        let (mut chip, host) = enabled();
+        write(&mut chip, IFLS, 0);
+        for _ in 0..3 {
+            send(&mut chip, host, 0x11, true);
+        }
+        assert_eq!(read(&mut chip, RIS) & RX, 0);
+        send(&mut chip, host, 0x11, true);
+        send(&mut chip, host, 0x11, true);
+        assert_eq!(read(&mut chip, RIS) & RX, RX);
+        read(&mut chip, DR);
+        assert_eq!(read(&mut chip, RIS) & RX, RX, "four are left");
+        read(&mut chip, DR);
+        assert_eq!(read(&mut chip, RIS) & RX, 0);
+        send(&mut chip, host, 0x11, true);
+        write(&mut chip, ICR, RX);
+        assert_eq!(read(&mut chip, RIS) & RX, 0);
+    }
+
+    /// The receive timeout is raised when 32 bits have passed since the last character with the
+    /// FIFO not empty, and cleared by emptying the FIFO.
+    ///
+    /// Section 4.2.6.4: "The receive timeout interrupt is asserted when the receive FIFO is not
+    /// empty, and no more data is received during a 32-bit period. The receive timeout interrupt
+    /// is cleared either when the FIFO becomes empty through reading all the data (or by reading
+    /// the holding register), or when a 1 is written to the corresponding bit of the Interrupt
+    /// Clear Register". Table 457: RTRIS is bit 6.
+    #[test]
+    fn the_receive_timeout_is_raised_32_bits_after_the_last_character() {
+        let (mut chip, host) = enabled();
+        send(&mut chip, host, 0x11, true);
+        send(&mut chip, host, 0x22, true);
+        // The stop bit was sampled half a bit before its end.
+        run(&mut chip, 31 * BIT);
+        assert_eq!(read(&mut chip, RIS) & RT, 0);
+        run(&mut chip, BIT);
+        assert_eq!(read(&mut chip, RIS) & RT, RT);
+        read(&mut chip, DR);
+        assert_eq!(read(&mut chip, RIS) & RT, RT, "one is left");
+        read(&mut chip, DR);
+        assert_eq!(read(&mut chip, RIS) & RT, 0);
+        send(&mut chip, host, 0x33, true);
+        run(&mut chip, 33 * BIT);
+        write(&mut chip, ICR, RT);
+        assert_eq!(read(&mut chip, RIS) & RT, 0);
+        // A FIFO that was emptied in time raises nothing.
+        read(&mut chip, DR);
+        send(&mut chip, host, 0x44, true);
+        read(&mut chip, DR);
+        run(&mut chip, 40 * BIT);
+        assert_eq!(read(&mut chip, RIS) & RT, 0);
+    }
+
+    /// The UART requests its interrupt while an interrupt that is raised is enabled.
+    ///
+    /// Section 4.2.6.6: "The combined UART interrupt is asserted if any of the individual
+    /// interrupts are asserted and enabled." Table 456: a mask bit of 1 enables the interrupt.
+    /// Table 458: UARTMIS "Returns the masked interrupt state". Table 81: UART0_IRQ is interrupt
+    /// 20.
+    #[test]
+    fn the_uart_requests_its_interrupt_while_a_raised_interrupt_is_enabled() {
+        let (mut chip, host) = enabled();
+        send(&mut chip, host, 0x81, false);
+        run(&mut chip, 2);
+        assert_eq!(read(&mut chip, RIS), FE);
+        assert_eq!(read(&mut chip, MIS), 0);
+        assert!(!chip.cpu.scs.is_pending(IRQ0 + 20));
+        write(&mut chip, IMSC, 0x7F0);
+        assert_eq!(read(&mut chip, IMSC), 0x7F0);
+        assert_eq!(read(&mut chip, MIS), FE);
+        run(&mut chip, 2);
+        assert!(chip.cpu.scs.is_pending(IRQ0 + 20));
+        assert!(!chip.cpu.scs.is_pending(IRQ0 + 21));
+    }
+
+    /// UART1 is on its own pins, with its own interrupt.
+    ///
+    /// Table 280: function 2 of GPIO4 is UART1 TX and of GPIO5 UART1 RX, as of GPIO8 and GPIO9,
+    /// GPIO20 and GPIO21, and GPIO24 and GPIO25. Of GPIO0, GPIO12, GPIO16 and GPIO28 it is UART0
+    /// TX. Table 81: UART1_IRQ is interrupt 21. Section 4.2.8: UART1 is at 0x40038000.
+    #[test]
+    fn uart1_is_on_its_own_pins() {
+        let (mut chip, _) = chip();
+        chip.write(UART1 + IBRD, Size::Word, 4).unwrap();
+        chip.write(UART1 + LCR_H, Size::Word, FORMAT).unwrap();
+        chip.write(UART1 + IFLS, Size::Word, 0).unwrap();
+        chip.write(UART1 + IMSC, Size::Word, TX).unwrap();
+        chip.write(UART1 + CR, Size::Word, ENABLED).unwrap();
+        for pin in [0, 4, 8, 12, 16, 20, 24, 28] {
+            chip.write(IO_BANK0 + 4 + 8 * pin, Size::Word, F2).unwrap();
+        }
+        run(&mut chip, 2);
+        let start = chip.cycles();
+        for _ in 0..6 {
+            chip.write(UART1 + DR, Size::Word, 0xFF).unwrap();
+        }
+        run(&mut chip, 11 * BIT);
+        for pin in ["GPIO4", "GPIO8", "GPIO20", "GPIO24"] {
+            let levels = levels_from(&chip, pin, start);
+            assert_eq!(levels[..2], [(0, Level::Low), (BIT, Level::High)], "{pin}");
+        }
+        for pin in ["GPIO0", "GPIO12", "GPIO16", "GPIO28"] {
+            assert_eq!(levels_from(&chip, pin, start), [], "{pin}");
+            assert_eq!(chip.nets().level(chip.pin(pin).unwrap()), Level::High, "{pin}");
+        }
+        assert!(chip.cpu.scs.is_pending(IRQ0 + 21));
+        assert!(!chip.cpu.scs.is_pending(IRQ0 + 20));
+    }
+
+    /// A UART whose receive data is on two pins sees either of them high as high.
+    ///
+    /// Section 2.19.2: "If the same peripheral input is connected to multiple GPIOs, the
+    /// peripheral sees the logical OR of these GPIO inputs." Table 280: GPIO1 and GPIO13 are
+    /// UART0 RX. Table 346: PUE is bit 3 of a pad's control.
+    #[test]
+    fn receive_data_on_two_pins_is_high_while_either_is() {
+        let (mut chip, host) = enabled();
+        chip.write(IO_BANK0 + 4 + 8 * 13, Size::Word, F2).unwrap();
+        // GPIO13 is pulled down, as after reset.
+        send(&mut chip, host, 0x5A, true);
+        assert_eq!(read(&mut chip, DR), 0x5A);
+        chip.write(PADS_BANK0 + 4 + 4 * 13, Size::Word, 0x5A).unwrap();
+        chip.write(IO_BANK0 + 4 + 8 * 13, Size::Word, F2).unwrap();
+        send(&mut chip, host, 0x5A, true);
+        assert_eq!(read(&mut chip, FR) & RXFE, RXFE);
+    }
+
+    /// What the model does not have faults when it is selected.
+    ///
+    /// Tables 453 and 454 have the bits of UARTLCR_H and UARTCR, table 455 the reserved trigger
+    /// points, table 456 the modem status interrupts in bits 3 to 0, and table 460 the DMA
+    /// enables.
+    #[test]
+    fn what_the_model_lacks_is_a_fault() {
+        let (mut chip, _) = enabled();
+        for (register, value, what) in [
+            (LCR_H, FORMAT | 1, "sending a break (BRK)"),
+            (LCR_H, FORMAT | 1 << 1, "parity (PEN)"),
+            (LCR_H, FORMAT | 1 << 3, "two stop bits (STP2)"),
+            (LCR_H, 0x50, "a word length other than 8 bits (WLEN)"),
+            (LCR_H, 0x60, "character mode, with the FIFOs disabled (FEN)"),
+            (CR, ENABLED | 1 << 15, "hardware flow control (CTSEN, RTSEN)"),
+            (CR, ENABLED | 1 << 14, "hardware flow control (CTSEN, RTSEN)"),
+            (CR, ENABLED | 1 << 11, "the modem status outputs (OUT2, OUT1, RTS, DTR)"),
+            (CR, ENABLED | 1 << 7, "loopback (LBE)"),
+            (CR, ENABLED | 1 << 1, "IrDA (SIREN, SIRLP)"),
+            (IFLS, 5, "a reserved trigger point of UARTIFLS"),
+            (IFLS, 5 << 3, "a reserved trigger point of UARTIFLS"),
+            (IMSC, 1 << 1, "the modem status interrupts"),
+            (DMACR, 1, "DMA"),
+            (FR, 0, "a write to a read-only register"),
+            (RIS, 0, "a write to a read-only register"),
+        ] {
+            let written = chip.write(UART0 + register, Size::Word, value);
+            assert_eq!(written, Err(unmodelled(what)), "{register:#x} {value:#x}");
+        }
+        assert_eq!(read(&mut chip, LCR_H), FORMAT);
+        assert_eq!(read(&mut chip, CR), ENABLED);
+        let write_only = "a read of the write-only UARTICR";
+        assert_eq!(chip.read(UART0 + ICR, Size::Word), Err(unmodelled(write_only)));
+        for (offset, name) in [(0x04, "UARTRSR"), (0x20, "UARTILPR"), (0xFE0, "UARTPERIPHID0")] {
+            let register = Some(name.into());
+            assert_eq!(
+                chip.read(UART0 + offset, Size::Word),
+                Err(Fault::NoModel { peripheral: "UART0".into(), register, offset })
+            );
+        }
+    }
+
+    /// A UART is enabled only with a divisor of 1 or more and with a peripheral clock that is not
+    /// too fast for the system clock.
+    ///
+    /// Section 4.2.1: the UART "Supports a maximum baud rate of UARTCLK / 16", a divisor of 1.
+    /// Section 4.2.3.1: "The frequency of UARTCLK must be no more than 5/3 times faster than the
+    /// frequency of PCLK". The introduction of section 4.2: "The UARTCLK is driven from clk_peri,
+    /// and PCLK is driven from the system clock". Table 227: AUXSRC of 3 in CLK_PERI_CTRL is the
+    /// ring oscillator, and table 225: bits 31 to 8 of CLK_SYS_DIV divide the system clock.
+    #[test]
+    fn a_uart_is_enabled_only_with_clocks_and_a_divisor_that_work() {
+        let (mut chip, _) = chip();
+        write(&mut chip, LCR_H, FORMAT);
+        let enable = |chip: &mut Standalone| chip.write(UART0 + CR, Size::Word, ENABLED);
+        assert_eq!(enable(&mut chip), Err(unmodelled("a baud rate divisor of less than 1")));
+        write(&mut chip, IBRD, 1);
+        write(&mut chip, LCR_H, FORMAT);
+        chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
+        assert_eq!(enable(&mut chip), Err(unmodelled("a UART enabled without clk_peri")));
+        chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 3 << 5).unwrap();
+        chip.write(CLK_SYS_DIV, Size::Word, 2 << 8).unwrap();
+        assert_eq!(enable(&mut chip), Err(unmodelled("a clk_peri of more than 5/3 of clk_sys")));
+        chip.write(CLK_SYS_DIV, Size::Word, 1 << 8).unwrap();
+        assert_eq!(enable(&mut chip), Ok(()));
+    }
+
+    /// The system clock and the peripheral clock cannot change while a UART is enabled.
+    ///
+    /// The model works the edges of a UART's bits out from both. On the chip the bits would
+    /// follow clk_peri (section 4.2.2.3).
+    #[test]
+    fn the_clocks_cannot_change_while_a_uart_is_enabled() {
+        let (mut chip, _) = enabled();
+        let what = "a change of the system clock or clk_peri while a UART is enabled";
+        let clocks = |what| Fault::UnmodelledIn { peripheral: "CLOCKS".into(), what };
+        assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(clocks(what)));
+        assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Err(clocks(what)));
+        write(&mut chip, CR, 0x300);
+        assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Ok(()));
+    }
+
+    /// The line control and the divisor cannot change while a character is on the line.
+    ///
+    /// What the UART does then, the datasheet does not say.
+    #[test]
+    fn the_line_control_cannot_change_while_a_character_is_on_the_line() {
+        let (mut chip, _) = enabled();
+        write(&mut chip, DR, 0x55);
+        write(&mut chip, IBRD, 8);
+        let what = "a change of the line control or the baud rate while a character is on the line";
+        assert_eq!(chip.write(UART0 + LCR_H, Size::Word, FORMAT), Err(unmodelled(what)));
+        run(&mut chip, 11 * BIT);
+        assert_eq!(chip.write(UART0 + LCR_H, Size::Word, FORMAT), Ok(()));
+    }
+
+    /// A break on the receive data faults at the next access.
+    ///
+    /// Table 447: BE says that "the received data input was held LOW for longer than a full-word
+    /// transmission time (defined as start, data, parity and stop bits)". Breaks have no model.
+    #[test]
+    fn a_break_on_the_receive_data_is_not_modelled() {
+        let (mut chip, host) = enabled();
+        send(&mut chip, host, 0, false);
+        let what = "a break on the receive data";
+        assert_eq!(chip.read(UART0 + FR, Size::Word), Err(unmodelled(what)));
+    }
+
+    /// A UART put into reset stops, and comes out of it with its registers as after reset.
+    ///
+    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is in reset". Table 203:
+    /// UART0 is bit 22.
+    #[test]
+    fn a_uart_comes_out_of_reset_with_its_reset_values() {
+        let (mut chip, host) = enabled();
+        send(&mut chip, host, 0x11, true);
+        write(&mut chip, IMSC, RT);
+        chip.write(0x4000_C000 + 0x2000, Size::Word, 1 << 22).unwrap();
+        release(&mut chip, "UART0");
+        for (register, value) in [(FR, TXFE | RXFE), (CR, 0x300), (LCR_H, 0), (IMSC, 0), (RIS, 0)] {
+            assert_eq!(read(&mut chip, register), value, "{register:#x}");
+        }
+        // The clocks can change again.
+        assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Ok(()));
+    }
+}

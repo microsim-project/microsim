@@ -13,8 +13,11 @@
 //! with the output enabled, and released, the output is not enabled. The
 //! pads' own peripheral, PADS_QSPI, follows those nets.
 //!
-//! Of the functions of the user bank's pins (table 280), only the SIO
-//! has a model.
+//! Of the functions of the user bank's pins (table 280), the SIO and the
+//! UARTs' data have a model. A pin that is a UART's transmit data follows
+//! the UART's output, a net inside the chip, as the QSPI bank's pins do
+//! the SSI's. A pin that is its receive data is an input, which IO_BANK0
+//! passes on to the UART.
 //!
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled. The
@@ -75,9 +78,11 @@ const OEOVER: u32 = 12;
 const OUTOVER: u32 = 8;
 const FUNCSEL: u32 = 0x1F;
 /// The functions with a model, by their numbers in FUNCSEL. A pin of the
-/// QSPI bank has these three (table 282). One of the user bank has the
-/// SIO as its function 5 too (table 280), and no XIP.
+/// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
+/// has the SIO as its function 5 too, a UART as its function 2, and no
+/// XIP (table 280).
 const FUNCSEL_XIP: u32 = 0;
+const FUNCSEL_UART: u32 = 2;
 const FUNCSEL_SIO: u32 = 5;
 const FUNCSEL_NULL: u32 = 31;
 
@@ -89,6 +94,36 @@ const IE: u8 = 1 << 6;
 const PUE: u8 = 1 << 3;
 /// PDE: "Pull down enable".
 const PDE: u8 = 1 << 2;
+
+/// The signal a pin has besides the SIO's.
+#[derive(Clone, Copy)]
+pub(crate) enum Signal {
+    /// The SSI's output for a pin of the QSPI bank, a net.
+    Xip(NetId),
+    /// A UART's transmit data, the net of its output.
+    UartTx(NetId),
+    /// The receive data of UART0 or UART1.
+    UartRx(usize),
+    /// A UART's CTS or RTS, for hardware flow control, which has no
+    /// model.
+    UartFlow,
+}
+
+impl Signal {
+    /// The signal of GPIO `pin` with function 2, where `tx` are the nets
+    /// of the UARTs' outputs.
+    ///
+    /// Table 280: the pins are a UART's TX, RX, CTS and RTS in turn, and
+    /// GPIO0 to GPIO3, GPIO12 to GPIO19, GPIO28 and GPIO29 are UART0's.
+    pub fn of_gpio(pin: usize, tx: [NetId; 2]) -> Signal {
+        let uart = (pin + 4) / 8 % 2;
+        match pin % 4 {
+            0 => Signal::UartTx(tx[uart]),
+            1 => Signal::UartRx(uart),
+            _ => Signal::UartFlow,
+        }
+    }
+}
 
 /// A pad, with the net of its pin.
 #[derive(Clone, Copy)]
@@ -104,17 +139,16 @@ pub(crate) struct Pad {
     /// The SIO's output level and output enable for the pin.
     pub out: bool,
     pub oe: bool,
-    /// The net of the SSI's output for the pin, for a pin of the QSPI
-    /// bank.
-    pub xip: Option<NetId>,
+    /// What the pin is besides the SIO's.
+    pub signal: Signal,
 }
 
 impl Pad {
     /// A pad on `net` with `control` as its control register, as after
     /// reset, pulling its pin as that says.
-    pub fn new(sim: &mut Sim, net: NetId, control: u8, xip: Option<NetId>) -> Pad {
+    pub fn new(sim: &mut Sim, net: NetId, control: u8, signal: Signal) -> Pad {
         let driver = sim.add_driver(net);
-        let pad = Pad { net, driver, control, io: IO_RESET, out: false, oe: false, xip };
+        let pad = Pad { net, driver, control, io: IO_RESET, out: false, oe: false, signal };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver, drive, now);
         pad
@@ -131,12 +165,21 @@ impl Pad {
     /// Whether the model has what a value of the pad's register in
     /// IO_BANK0 or IO_QSPI asks for.
     pub fn check_io(&self, io: u32) -> Result<(), Refused> {
-        match (io & FUNCSEL, self.xip) {
-            (FUNCSEL_SIO | FUNCSEL_NULL, _) | (FUNCSEL_XIP, Some(_)) => {}
-            (_, Some(_)) => {
+        match (io & FUNCSEL, self.signal) {
+            (FUNCSEL_SIO | FUNCSEL_NULL, _)
+            | (FUNCSEL_XIP, Signal::Xip(_))
+            | (FUNCSEL_UART, Signal::UartTx(_) | Signal::UartRx(_)) => {}
+            (_, Signal::Xip(_)) => {
                 return Err(Refused::Unmodelled("a function that the pin does not have"));
             }
-            (_, None) => return Err(Refused::Unmodelled("a function of a pin other than the SIO")),
+            (FUNCSEL_UART, _) => {
+                return Err(Refused::Unmodelled("a pin for a UART's hardware flow control"));
+            }
+            _ => {
+                return Err(Refused::Unmodelled(
+                    "a function of a pin other than the SIO and a UART",
+                ));
+            }
         }
         match io & INOVER {
             0 => Ok(()),
@@ -155,12 +198,14 @@ impl Pad {
     pub fn drive(&self, nets: &Nets) -> Drive {
         // Without a function the output is not enabled, as the pins have
         // only their pulls in reset (table 637). No level is known for it.
-        let (out, oe) = match (self.io & FUNCSEL, self.xip) {
-            (FUNCSEL_XIP, Some(xip)) => match nets.level(xip) {
-                Level::High => (Some(true), true),
-                Level::Low => (Some(false), true),
-                _ => (None, false),
-            },
+        let (out, oe) = match (self.io & FUNCSEL, self.signal) {
+            (FUNCSEL_XIP, Signal::Xip(net)) | (FUNCSEL_UART, Signal::UartTx(net)) => {
+                match nets.level(net) {
+                    Level::High => (Some(true), true),
+                    Level::Low => (Some(false), true),
+                    _ => (None, false),
+                }
+            }
             (FUNCSEL_SIO, _) => (Some(self.out), self.oe),
             _ => (None, false),
         };
@@ -188,6 +233,14 @@ impl Pad {
             (false, true) => Drive::PullDown,
             // Both is bus keeper mode, which no control gets to hold.
             _ => Drive::HighZ,
+        }
+    }
+
+    /// The UART whose receive data the pin is, if it has that function.
+    pub fn receives_for(&self) -> Option<usize> {
+        match (self.io & FUNCSEL, self.signal) {
+            (FUNCSEL_UART, Signal::UartRx(uart)) => Some(uart),
+            _ => None,
         }
     }
 

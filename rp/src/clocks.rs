@@ -384,6 +384,13 @@ impl Tree {
         Ok(source / divisor(self.sys_div >> 8))
     }
 
+    /// The frequency of `clk_peri` at `now`, in hertz, if it is enabled
+    /// and its source gives a clock.
+    pub(crate) fn peri_hz(&self, now: Time) -> Option<u64> {
+        let source = GENERATORS[0].sources.get(((self.ctrl[0] & AUXSRC) >> 5) as usize)?;
+        (self.ctrl[0] & ENABLE != 0).then(|| self.source_hz(*source, now).ok()).flatten()
+    }
+
     /// Whether every generator that is enabled has a source that gives a
     /// clock at `now`, or what about one has no model.
     fn check_generators(&self, now: Time) -> Result<(), &'static str> {
@@ -406,7 +413,7 @@ impl Tree {
     pub(crate) fn set(mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared::<Shared>();
-        let (old, armed) = (shared.clocks, shared.timer_armed);
+        let (old, armed, uarts) = (shared.clocks, shared.timer_armed, shared.uarts_enabled);
         let tick_changes = old.ticking(now) != self.ticking(now);
         if tick_changes {
             (self.ticks, self.ticks_at) = (old.tick_count(now), now);
@@ -424,6 +431,12 @@ impl Tree {
         if armed && (tick_changes || hz != cx.clock.hz()) {
             return Err(Refused::Unmodelled(
                 "a change of the system clock or the tick while an alarm of the timer is armed",
+            ));
+        }
+        // A UART works out the edges of its bits from both clocks.
+        if uarts != 0 && (hz != cx.clock.hz() || self.peri_hz(now) != old.peri_hz(now)) {
+            return Err(Refused::Unmodelled(
+                "a change of the system clock or clk_peri while a UART is enabled",
             ));
         }
         cx.shared_mut::<Shared>().clocks = self;

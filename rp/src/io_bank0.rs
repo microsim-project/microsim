@@ -4,12 +4,22 @@
 //! The registers are those of the pads the peripherals share, see
 //! [`crate::pad`]. A write changes what the pin is driven to at once.
 //!
+//! An `async` function, [`follow`], passes the signals between the pins
+//! and the UARTs: a pin that is a UART's transmit data follows the UART's
+//! output, and a UART's receive data follows the pin that has the
+//! function. "If the same peripheral input is connected to multiple
+//! GPIOs, the peripheral sees the logical OR of these GPIO inputs"
+//! (section 2.19.2). With no pin, nothing drives the receive data.
+//!
 //! The status registers and the pins' interrupts have no model.
 
 use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::task::Cx;
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Drive, DriverId, NetId};
 
 use crate::Shared;
-use crate::bus::{Block, Modelled, Refused};
+use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pad::{GPIOS, IO_BITS, IO_RESET};
 
 /// GPIO0's control register. The others follow, eight bytes apart (table
@@ -61,8 +71,54 @@ pub(crate) const REGISTERS: &[Modelled] = &{
     registers
 };
 
-#[derive(Default)]
-pub(crate) struct IoBank0;
+#[derive(Clone, Default)]
+pub(crate) struct IoBank0 {
+    /// What a pin met that has no model.
+    failed: Option<&'static str>,
+}
+
+impl IoBank0 {
+    /// Have the pins and the UARTs' receive data, which `rx` drive, as the
+    /// function selects say. Returns the pins that are receive data.
+    fn route(&mut self, rx: [DriverId; 2], cx: &mut BusCx) -> Vec<NetId> {
+        let (mut levels, mut inputs) = ([None; 2], Vec::new());
+        for pad in cx.shared::<Shared>().bank0 {
+            pad.settle(cx);
+            let Some(uart) = pad.receives_for() else { continue };
+            inputs.push(pad.net);
+            let by = ["UART0's receive data", "UART1's receive data"][uart];
+            let level = pad.input(by, cx).unwrap_or_else(|_| {
+                self.failed = Some("a UART's receive data from a pad with its input disabled");
+                false
+            });
+            levels[uart] = Some(levels[uart].unwrap_or(false) | level);
+        }
+        for (driver, level) in rx.into_iter().zip(levels) {
+            let drive = match level {
+                Some(true) => Drive::High,
+                Some(false) => Drive::Low,
+                None => Drive::HighZ,
+            };
+            if cx.nets.drive_of(driver) != drive {
+                cx.drive(driver, drive);
+            }
+        }
+        inputs
+    }
+}
+
+/// Pass the signals between the pins and the UARTs, and again whenever a
+/// function select is written, a UART's output, one of the nets `tx`,
+/// changes, or a pin that is receive data does. `rx` drive the UARTs'
+/// receive data.
+pub(crate) async fn follow(cx: Cx<Bus<IoBank0>>, tx: [NetId; 2], rx: [DriverId; 2]) {
+    loop {
+        let inputs = cx.access(|bank, bus| bank.block.route(rx, bus));
+        let mut waits: Vec<_> = inputs.into_iter().chain(tx).map(|net| cx.changed(net)).collect();
+        waits.push(cx.written());
+        first(waits).await;
+    }
+}
 
 /// The place of the pad whose control register is at `offset`.
 fn pad(offset: u32) -> Result<usize, Refused> {
@@ -75,10 +131,16 @@ fn pad(offset: u32) -> Result<usize, Refused> {
 
 impl Block for IoBank0 {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        if let Some(what) = self.failed {
+            return Err(Refused::Unmodelled(what));
+        }
         Ok(cx.shared::<Shared>().bank0[pad(offset)?].io)
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        if let Some(what) = self.failed {
+            return Err(Refused::Unmodelled(what));
+        }
         let pad = pad(offset)?;
         let io = value & IO_BITS;
         cx.shared::<Shared>().bank0[pad].check_io(io)?;
@@ -90,7 +152,9 @@ impl Block for IoBank0 {
     }
 
     /// The pads are the chip's, which resets them. See [`Shared::hold`].
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.failed = None;
+    }
 }
 
 #[cfg(test)]
@@ -257,17 +321,65 @@ mod tests {
         assert_eq!(chip.read(GPIO25_CTRL, Size::Word), Ok(0x3000_331F));
     }
 
-    /// Selecting a function other than the SIO and none faults.
+    /// A pin with a UART's transmit data as its function is driven with it, and one with its
+    /// receive data is not driven.
     ///
-    /// Table 280 has the functions of the user bank's pins: SPI, UART, I2C, PWM, PIO, the clocks
-    /// and USB besides the SIO, function 5. Table 286 has function 0 as JTAG.
+    /// Table 280: function 2 of GPIO0 is UART0 TX, and of GPIO1 UART0 RX. A UART that sends
+    /// nothing has its transmit data high, the marking state. That it is so in reset too is the
+    /// model's.
     #[test]
-    fn a_function_other_than_the_sio_is_not_modelled() {
+    fn a_pin_with_a_uart_as_its_function_is_its_transmit_or_receive_data() {
         let mut chip = chip();
-        for function in (0..31).filter(|&function| function != SIO) {
+        chip.write(IO_BANK0 + 0x04, Size::Word, 2).unwrap();
+        chip.write(IO_BANK0 + 0x0C, Size::Word, 2).unwrap();
+        assert_eq!(level(&chip, "GPIO0"), Level::High);
+        assert_eq!(level(&chip, "GPIO1"), Level::Low, "pulled down");
+        chip.write(IO_BANK0 + 0x04, Size::Word, 1 << OUTOVER | 2).unwrap();
+        assert_eq!(level(&chip, "GPIO0"), Level::Low, "inverted");
+        chip.write(IO_BANK0 + 0x04, Size::Word, NULL).unwrap();
+        assert_eq!(level(&chip, "GPIO0"), Level::Low, "pulled down");
+    }
+
+    /// Selecting a UART on a pin that is its CTS or RTS faults.
+    ///
+    /// Table 280: function 2 of GPIO2 is UART0 CTS and of GPIO3 UART0 RTS. Hardware flow control
+    /// has no model.
+    #[test]
+    fn a_pin_for_hardware_flow_control_is_not_modelled() {
+        let mut chip = chip();
+        for pin in [2, 3, 6, 7, 26, 27] {
+            assert_eq!(
+                chip.write(GPIO0_CTRL + 8 * pin, Size::Word, 2),
+                Err(unmodelled("a pin for a UART's hardware flow control")),
+                "GPIO{pin}"
+            );
+        }
+    }
+
+    /// A UART's receive data from a pad whose input is disabled faults at the next access.
+    ///
+    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What a peripheral gets from a
+    /// pad without it, the datasheet does not say.
+    #[test]
+    fn receive_data_from_a_pad_with_its_input_disabled_is_not_modelled() {
+        let mut chip = chip();
+        chip.write(0x4001_C008, Size::Word, 0x16).unwrap();
+        chip.write(IO_BANK0 + 0x0C, Size::Word, 2).unwrap();
+        let what = "a UART's receive data from a pad with its input disabled";
+        assert_eq!(chip.read(IO_BANK0 + 0x0C, Size::Word), Err(unmodelled(what)));
+    }
+
+    /// Selecting a function other than the SIO, a UART and none faults.
+    ///
+    /// Table 280 has the functions of the user bank's pins: SPI, I2C, PWM, PIO, the clocks and USB
+    /// besides the UART, function 2, and the SIO, function 5. Table 286 has function 0 as JTAG.
+    #[test]
+    fn a_function_other_than_the_sio_and_a_uart_is_not_modelled() {
+        let mut chip = chip();
+        for function in (0..31).filter(|&function| function != SIO && function != 2) {
             assert_eq!(
                 chip.write(GPIO25_CTRL, Size::Word, function),
-                Err(unmodelled("a function of a pin other than the SIO")),
+                Err(unmodelled("a function of a pin other than the SIO and a UART")),
                 "function {function}"
             );
         }

@@ -97,6 +97,12 @@ impl Block for Resets {
                     shared.timer_armed = false;
                     shared.timer_resets += 1;
                 }
+                for (uart, name) in ["UART0", "UART1"].into_iter().enumerate() {
+                    if !shared.held & value & bit(name).expect("RESETS has the UARTs") != 0 {
+                        shared.uarts_enabled &= !(1 << uart);
+                        shared.uart_resets[uart] += 1;
+                    }
+                }
                 shared.hold(value & ALL);
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);

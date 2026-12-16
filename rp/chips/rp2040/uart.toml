@@ -1,23 +1,28 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From UART0, and UART1 is the same. Nothing is checked.
+# From UART0, and UART1 is the same. The registers that are marked are
+# checked against the RP2040 datasheet, build 4c5ccacb2c2f: table 446 has
+# their offsets, and tables 447, 449 and 451 to 460 their fields and reset
+# values. The data of UARTDR and the clear bits of UARTICR reset to "undef".
+# So do the modem status bits of UARTFR, UARTRIS and UARTMIS, bits 8 and 2 to
+# 0 of the first and 3 to 0 of the others, which the model reads as 0.
 
 interrupts = ["IRQ"]
 
 [register]
-UARTDR = { offset = 0x00, reset = 0x0000_0000 }
+UARTDR = { offset = 0x00, reset = "0xXXXX_XXXX", checked = true }
 UARTRSR = { offset = 0x04, reset = 0x0000_0000 }
-UARTFR = { offset = 0x18, reset = 0x0000_0090 }
+UARTFR = { offset = 0x18, reset = 0x0000_0090, checked = true }
 UARTILPR = { offset = 0x20, reset = 0x0000_0000 }
-UARTIBRD = { offset = 0x24, reset = 0x0000_0000 }
-UARTFBRD = { offset = 0x28, reset = 0x0000_0000 }
-UARTLCR_H = { offset = 0x2C, reset = 0x0000_0000 }
-UARTCR = { offset = 0x30, reset = 0x0000_0300 }
-UARTIFLS = { offset = 0x34, reset = 0x0000_0012 }
-UARTIMSC = { offset = 0x38, reset = 0x0000_0000 }
-UARTRIS = { offset = 0x3C, reset = 0x0000_0000 }
-UARTMIS = { offset = 0x40, reset = 0x0000_0000 }
-UARTICR = { offset = 0x44, reset = 0x0000_0000 }
-UARTDMACR = { offset = 0x48, reset = 0x0000_0000 }
+UARTIBRD = { offset = 0x24, reset = 0x0000_0000, checked = true }
+UARTFBRD = { offset = 0x28, reset = 0x0000_0000, checked = true }
+UARTLCR_H = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+UARTCR = { offset = 0x30, reset = 0x0000_0300, checked = true }
+UARTIFLS = { offset = 0x34, reset = 0x0000_0012, checked = true }
+UARTIMSC = { offset = 0x38, reset = 0x0000_0000, checked = true }
+UARTRIS = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+UARTMIS = { offset = 0x40, reset = 0x0000_0000, checked = true }
+UARTICR = { offset = 0x44, reset = "0xXXXX_XXXX", checked = true }
+UARTDMACR = { offset = 0x48, reset = 0x0000_0000, checked = true }
 UARTPERIPHID0 = { offset = 0xFE0, reset = 0x0000_0011 }
 UARTPERIPHID1 = { offset = 0xFE4, reset = 0x0000_0010 }
 UARTPERIPHID2 = { offset = 0xFE8, reset = 0x0000_0034 }
