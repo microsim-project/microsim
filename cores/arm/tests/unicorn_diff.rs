@@ -20,7 +20,7 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 fn tracer() -> PathBuf {
     let path = match std::env::var_os("UNICORN_TRACE") {
         Some(path) => PathBuf::from(path),
-        None => Path::new(ROOT).join("../tools/unicorn-trace/unicorn-trace"),
+        None => Path::new(ROOT).join("../../tools/unicorn-trace/unicorn-trace"),
     };
     assert!(
         path.exists(),

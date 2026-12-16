@@ -14,7 +14,7 @@ use super::*;
 /// checking anything.
 fn st(name: &str) -> Device {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../resources/stm/stm32c0/svd")
+        .join("../../resources/stm/stm32c0/svd")
         .join(format!("{name}.svd"));
     let xml = std::fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(

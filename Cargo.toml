@@ -1,18 +1,18 @@
 [workspace]
 resolver = "3"
 members = [
-  "asm",
+  "tools/asm",
   "core",
   "loader",
   "microchip/atdf",
   "microchip/avr",
   "microchip/mchp",
   "wdc",
-  "arm",
-  "riscv",
-  "stm32",
+  "cores/arm",
+  "cores/riscv",
+  "st/stm32",
   "rp",
-  "svd",
+  "tools/svd",
   "chipdesc",
   "tools/svd2chipdesc",
   "tools/atdf2chipdesc",
@@ -33,17 +33,17 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 microsim = { path = "microsim" }
-microsim-asm = { path = "asm" }
+microsim-asm = { path = "tools/asm" }
 microsim-core = { path = "core" }
 microsim-loader = { path = "loader" }
 microsim-atdf = { path = "microchip/atdf" }
 microsim-avr = { path = "microchip/avr" }
 microsim-devices = { path = "devices" }
-microsim-arm = { path = "arm" }
-microsim-riscv = { path = "riscv" }
-microsim-stm32 = { path = "stm32" }
+microsim-arm = { path = "cores/arm" }
+microsim-riscv = { path = "cores/riscv" }
+microsim-stm32 = { path = "st/stm32" }
 microsim-rp = { path = "rp" }
-microsim-svd = { path = "svd" }
+microsim-svd = { path = "tools/svd" }
 microsim-chipdesc = { path = "chipdesc" }
 microsim-wdc = { path = "wdc" }
 microsim-logic = { path = "logic" }

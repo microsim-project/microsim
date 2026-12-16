@@ -38,6 +38,9 @@ Only what the names do not say:
 
 - `microsim` is the façade crate that users depend on. It re-exports the others
   behind features.
+- Chips are grouped by vendor: `microchip`, `st`, `rp` and `wdc`. A CPU core
+  that more than one vendor's chips use is in `cores`. Other cores stay with
+  their vendor.
 - `microchip/mchp` loads Microchip's simulator from the `resources` submodule.
   It is a reference for tests, not part of the façade.
 - `resources` is a git submodule with the Microchip device packs. Some tests
@@ -49,8 +52,8 @@ Only what the names do not say:
 
 - `vendor` has test suites by others as git submodules: those for the
   W65C02S core's ignored tests, and riscv-arch-test, from which
-  `riscv/tests/arch/build.sh` builds the checked-in programs of the RISC-V
-  core's tests:
+  `cores/riscv/tests/arch/build.sh` builds the checked-in programs of the
+  RISC-V core's tests:
 
   ```sh
   git submodule update --init vendor
@@ -63,8 +66,10 @@ Only what the names do not say:
   `thumb_asm!`, which assemble them with the platform's toolchain. Each crate
   keeps the results in `tests/asm`, so that the tests build without it. After
   changing one, run `scripts/asm-cache.sh` and commit the cache.
-- `tools` has the reference tracers for the differential tests, and the
-  tools that draft chip descriptions from SVD and ATDF.
+- `tools` has what the tests and descriptions are made with, which the
+  product does not depend on: `asm`, the SVD reader `svd`, the reference
+  tracers for the differential tests, and the tools that draft chip
+  descriptions from SVD and ATDF.
 
 ## Datasheets
 

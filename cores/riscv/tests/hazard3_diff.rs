@@ -22,7 +22,7 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 fn tracer() -> PathBuf {
     let path = match std::env::var_os("HAZARD3_TRACE") {
         Some(path) => PathBuf::from(path),
-        None => Path::new(ROOT).join("../tools/hazard3-trace/hazard3-trace"),
+        None => Path::new(ROOT).join("../../tools/hazard3-trace/hazard3-trace"),
     };
     assert!(
         path.exists(),

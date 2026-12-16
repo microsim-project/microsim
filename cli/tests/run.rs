@@ -73,8 +73,12 @@ fn the_pins_are_written_as_a_waveform() {
 
 #[test]
 fn a_fault_ends_the_run_with_its_message() {
-    let output =
-        microsim(&["run", "--chip", "stm32c031", "../stm32/tests/firmware/echo-no-wait-state.elf"]);
+    let output = microsim(&[
+        "run",
+        "--chip",
+        "stm32c031",
+        "../st/stm32/tests/firmware/echo-no-wait-state.elf",
+    ]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("FLASH_ACR LATENCY"), "{}", stderr(&output));
 }
