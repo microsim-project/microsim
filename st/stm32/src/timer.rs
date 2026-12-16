@@ -1,13 +1,14 @@
-//! The general-purpose timers TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6
-//! chapters 18, 19 and 20. A counter with a prescaler, an update interrupt, and
-//! channels as outputs, for output compare and PWM, or as inputs, for input
-//! capture.
+//! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6 chapters 17
+//! to 20. A counter with a prescaler, an update interrupt, and channels as
+//! outputs, for output compare and PWM, or as inputs, for input capture.
 //!
 //! TIM14 counts up and has one channel, an output. TIM3 also counts down, or
 //! up and down (centre-aligned), and has four channels, which capture too.
 //! TIM16 and TIM17 count up and have one channel, which captures, with a
-//! repetition counter and the main output enable of the break. All are the one
-//! model, which takes the registers and settings of its [`Kind`].
+//! repetition counter and the main output enable of the break. TIM1 has what
+//! TIM3 and TIM16 have, on four channels, and channels 5 and 6, which compare
+//! but have no pin, with two interrupt lines. All are the one model, which
+//! takes the registers and settings of its [`Kind`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], which count and capture in [`Regs::catch_up`]
@@ -41,10 +42,10 @@
 //! event unless UDIS is set, which sets UIF unless URS is set too (section
 //! 18.4.6).
 //!
-//! TIM16 and TIM17 make the update event of an overflow only when their
-//! repetition counter is 0, which reloads it from TIMx_RCR. Other overflows
-//! count it down. UG reloads it and is an update event whatever it holds
-//! (section 20.4.3).
+//! TIM1, TIM16 and TIM17 make the update event of an overflow or underflow
+//! only when their repetition counter is 0, which reloads it from TIMx_RCR.
+//! Other overflows and underflows count it down. UG reloads it and is an update
+//! event whatever it holds (sections 17.3.3 and 20.4.3).
 //!
 //! The comparison of a channel (section 18.3.8) matches on the tick that
 //! makes the counter equal to the active CCRx. That sets CCxIF and, in the
@@ -59,10 +60,11 @@
 //! and when the mode switches from frozen to PWM. The pin is OCxREF, inverted
 //! by CCxP, while CCxE is set, and not driven otherwise (table 86).
 //!
-//! TIM16 and TIM17 drive the pin as table 94 says for a channel without its
-//! complementary output. With MOE set in TIMx_BDTR, the pin is OCxREF, inverted
-//! by CCxP, while CCxE is set, and otherwise inactive with OSSR set or not
-//! driven without. With MOE clear, it is the idle level OISx while CCxE and
+//! TIM1, TIM16 and TIM17 drive a pin as tables 82 and 94 say for a channel
+//! without its complementary output. With MOE set in TIMx_BDTR, the pin is
+//! OCxREF, inverted
+//! by CCxP, while CCxE is set, and otherwise inactive with OSSR set or
+//! not driven without. With MOE clear, it is the idle level OISx while CCxE and
 //! OSSI are set, and not driven otherwise. MOE is clear after reset, and BG in
 //! TIMx_EGR clears it and sets BIF. With AOE set, the next update event sets it
 //! again (section 20.4.13).
@@ -108,19 +110,20 @@
 //! Not modelled, and a fault when selected: TIM14's input capture, capture from
 //! TRC, the input filters, capture with CKD dividing the sampling clock,
 //! one-pulse mode, the slave modes, encoder mode, the external clocks, the
-//! trigger and ETR settings, OCREF clear, the combined, asymmetric and
-//! retriggerable one-pulse PWM modes, master mode (TRGO), DMA, the
-//! complementary output (CCxNE), the break input (BKE) and its filter and
-//! bidirectional mode, the commutation event and preloaded control (COMG,
-//! CCPC), register locking (LOCK), TIM16's and TIM17's inputs other than the
-//! pin (TISEL), an idle level OISx other than the inactive level CCxP, which
-//! the pin reaches through CCxP after a dead-time (table 94), CNT written above
-//! ARR, ARR written below CNT without preload, ARR = 0, which blocks the
-//! counter, CCxNP on an output without a complementary output, changing CCxS
-//! while CCxE is set, changing the direction or the counting mode while the
-//! counter runs, writing CNT while centre-aligned counting runs, which the
-//! hints under figure 148 advise against, reserved settings, and the accesses
-//! sections 18.4, 19.4 and 20.6 rule out.
+//! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
+//! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA,
+//! the complementary outputs (CCxNE), the break inputs (BKE, BK2E) and their
+//! filters and bidirectional modes, the break 2 event (B2G), the commutation
+//! event and preloaded control (COMG, CCPC), register locking (LOCK), TIM1's
+//! channel 5 grouped with channels 1 to 3 (GC5Cx), TIM16's and TIM17's inputs
+//! other than the pin (TISEL), an idle level OISx other than the inactive level
+//! CCxP, which the pin reaches through CCxP after a dead-time (tables 82 and
+//! 94), CNT written above ARR, ARR written below CNT without preload, ARR = 0,
+//! which blocks the counter, CCxNP on an output without a complementary output,
+//! changing CCxS while CCxE is set, changing the direction or the counting mode
+//! while the counter runs, writing CNT while centre-aligned counting runs,
+//! which the hints under figure 148 advise against, reserved settings, and the
+//! accesses sections 17.4, 18.4, 19.4 and 20.6 rule out.
 
 use std::iter;
 
@@ -156,17 +159,25 @@ pub mod reg {
     pub const BDTR: u32 = 0x44;
     pub const DCR: u32 = 0x48;
     pub const DMAR: u32 = 0x4C;
+    pub const CCMR3: u32 = 0x54;
+    pub const CCR5: u32 = 0x58;
+    pub const CCR6: u32 = 0x5C;
     pub const AF1: u32 = 0x60;
+    pub const AF2: u32 = 0x64;
     pub const TISEL: u32 = 0x68;
 
-    /// TIMx_CCRn, for channels 1 to 4.
+    /// TIMx_CCRn, for channels 1 to 6.
     pub const fn ccr(n: usize) -> u32 {
-        CCR1 + 4 * (n as u32 - 1)
+        if n <= 4 { CCR1 + 4 * (n as u32 - 1) } else { CCR5 + 4 * (n as u32 - 5) }
     }
 
     /// The TIMx_CCMRx that sets up channel n.
     pub const fn ccmr(n: usize) -> u32 {
-        if n <= 2 { CCMR1 } else { CCMR2 }
+        match n {
+            1 | 2 => CCMR1,
+            3 | 4 => CCMR2,
+            _ => CCMR3,
+        }
     }
 }
 
@@ -192,7 +203,7 @@ pub mod cms {
     pub const CENTRE_3: u32 = 0b11 << 5;
 }
 
-// TIMx_CR2, sections 18.4.2 and 20.6.2.
+// TIMx_CR2, sections 17.4.2, 18.4.2 and 20.6.2.
 pub const CCPC: u32 = 1 << 0;
 pub const CCUS: u32 = 1 << 2;
 pub const CCDS: u32 = 1 << 3;
@@ -200,6 +211,17 @@ pub const MMS: u32 = 0b111 << 4;
 pub const TI1S: u32 = 1 << 7;
 pub const OIS1: u32 = 1 << 8;
 pub const OIS1N: u32 = 1 << 9;
+pub const MMS2: u32 = 0xF << 20;
+
+/// OISn, for channels 1 to 6.
+pub const fn ois(n: usize) -> u32 {
+    OIS1 << (2 * (n - 1))
+}
+
+/// OISnN, for channels 1 to 3.
+pub const fn oisn(n: usize) -> u32 {
+    OIS1N << (2 * (n - 1))
+}
 
 // TIMx_SMCR, section 18.4.3.
 /// `SMS[2:0]`. `SMS[3]` is [`SMS_3`].
@@ -214,6 +236,7 @@ pub const COMIE: u32 = 1 << 5;
 pub const TIE: u32 = 1 << 6;
 pub const BIE: u32 = 1 << 7;
 pub const UDE: u32 = 1 << 8;
+pub const COMDE: u32 = 1 << 13;
 pub const TDE: u32 = 1 << 14;
 
 /// CCnIE, for channels 1 to 4.
@@ -232,10 +255,13 @@ pub const CC1IF: u32 = 1 << 1;
 pub const COMIF: u32 = 1 << 5;
 pub const TIF: u32 = 1 << 6;
 pub const BIF: u32 = 1 << 7;
+pub const B2IF: u32 = 1 << 8;
+pub const SBIF: u32 = 1 << 13;
 
-/// CCnIF, for channels 1 to 4.
+/// CCnIF, for channels 1 to 6. CC5IF and CC6IF are bits 16 and 17 of
+/// TIM1_SR (section 17.4.5).
 pub const fn ccif(n: usize) -> u32 {
-    1 << n
+    if n <= 4 { 1 << n } else { 1 << (11 + n) }
 }
 
 /// CCnOF, for channels 1 to 4.
@@ -249,6 +275,7 @@ pub const CC1G: u32 = 1 << 1;
 pub const COMG: u32 = 1 << 5;
 pub const TG: u32 = 1 << 6;
 pub const BG: u32 = 1 << 7;
+pub const B2G: u32 = 1 << 8;
 
 /// CCnG, for channels 1 to 4.
 pub const fn ccg(n: usize) -> u32 {
@@ -320,12 +347,23 @@ pub const BKP: u32 = 1 << 13;
 pub const AOE: u32 = 1 << 14;
 pub const MOE: u32 = 1 << 15;
 pub const BKF: u32 = 0xF << 16;
+pub const BK2F: u32 = 0xF << 20;
+pub const BK2E: u32 = 1 << 24;
+pub const BK2P: u32 = 1 << 25;
 pub const BKDSRM: u32 = 1 << 26;
+pub const BK2DSRM: u32 = 1 << 27;
 pub const BKBID: u32 = 1 << 28;
+pub const BK2BID: u32 = 1 << 29;
 
-// TIMx_AF1 of TIM16 and TIM17, sections 20.6.17 and 20.6.19.
+// TIMx_AF1 and TIM1_AF2, sections 17.4.26, 17.4.27, 20.6.17 and 20.6.19.
 pub const BKINE: u32 = 1 << 0;
 pub const BKINP: u32 = 1 << 9;
+pub const ETRSEL: u32 = 0xF << 14;
+pub const BK2INE: u32 = 1 << 0;
+pub const BK2INP: u32 = 1 << 9;
+
+/// GC5C1 to GC5C3 in TIM1_CCR5, section 17.4.24.
+pub const GC5C: u32 = 0b111 << 29;
 
 /// OCxM values, section 18.4.8.
 pub mod mode {
@@ -342,6 +380,10 @@ pub mod mode {
 /// A kind of general-purpose timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// Four channels on pins and two more inside, counting up, down or
+    /// centre-aligned, with complementary outputs, the repetition counter,
+    /// the break, the slave mode controller and DMA (chapter 17).
+    Tim1,
     /// One channel, counting up (chapter 19).
     Tim14,
     /// Four channels, counting up, down or centre-aligned, with the slave
@@ -353,10 +395,20 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The channels that compare: those on pins, and TIM1's channels 5 and
+    /// 6, which are not.
     pub fn channels(self) -> usize {
         match self {
+            Kind::Tim1 => 6,
+            _ => self.pins(),
+        }
+    }
+
+    /// The channels on pins.
+    pub fn pins(self) -> usize {
+        match self {
             Kind::Tim14 | Kind::Tim16 => 1,
-            Kind::Tim3 => 4,
+            Kind::Tim1 | Kind::Tim3 => 4,
         }
     }
 
@@ -367,15 +419,25 @@ impl Kind {
     }
 
     /// Whether it has what TIM3 has beyond TIM14: DIR and CMS, SMCR, the
-    /// trigger, OCREF clear and capture from the neighbouring input.
+    /// trigger, OCREF clear, capture from the neighbouring input, and the
+    /// combined, asymmetric and retriggerable one-pulse modes.
     fn general(self) -> bool {
-        self == Kind::Tim3
+        matches!(self, Kind::Tim1 | Kind::Tim3)
     }
 
     /// Whether it has the repetition counter, the break and dead-time
-    /// register, the complementary output and TIMx_CR2's output idle states.
+    /// register, complementary outputs and TIMx_CR2's output idle states.
     fn breaks(self) -> bool {
-        self == Kind::Tim16
+        matches!(self, Kind::Tim1 | Kind::Tim16)
+    }
+
+    /// Whether channel `index`, from 0, has a complementary output.
+    fn complementary(self, index: usize) -> bool {
+        match self {
+            Kind::Tim1 => index < 3,
+            Kind::Tim16 => index == 0,
+            _ => false,
+        }
     }
 
     /// Whether it has TIMx_CR2, DMA and TIMx_AF1.
@@ -424,6 +486,36 @@ pub const TIM3_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
 ];
 
+/// The registers of TIM1, with the reset values of section 17.4.
+pub const TIM1_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SMCR", offset: reg::SMCR, reset: Some(0) },
+    ModelledRegister { name: "DIER", offset: reg::DIER, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "EGR", offset: reg::EGR, reset: Some(0) },
+    ModelledRegister { name: "CCMR1", offset: reg::CCMR1, reset: Some(0) },
+    ModelledRegister { name: "CCMR2", offset: reg::CCMR2, reset: Some(0) },
+    ModelledRegister { name: "CCER", offset: reg::CCER, reset: Some(0) },
+    ModelledRegister { name: "CNT", offset: reg::CNT, reset: Some(0) },
+    ModelledRegister { name: "PSC", offset: reg::PSC, reset: Some(0) },
+    ModelledRegister { name: "ARR", offset: reg::ARR, reset: Some(0xFFFF) },
+    ModelledRegister { name: "RCR", offset: reg::RCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR1, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR3, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR4, reset: Some(0) },
+    ModelledRegister { name: "BDTR", offset: reg::BDTR, reset: Some(0) },
+    ModelledRegister { name: "DCR", offset: reg::DCR, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: reg::DMAR, reset: Some(0) },
+    ModelledRegister { name: "CCMR3", offset: reg::CCMR3, reset: Some(0) },
+    ModelledRegister { name: "CCR5", offset: reg::CCR5, reset: Some(0) },
+    ModelledRegister { name: "CCR6", offset: reg::CCR6, reset: Some(0) },
+    ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(BKINE) },
+    ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(BK2INE) },
+    ModelledRegister { name: "TISEL", offset: reg::TISEL, reset: Some(0) },
+];
+
 /// The registers of TIM16 and TIM17, with the reset values of section 20.6.
 pub const TIM16_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
@@ -447,6 +539,12 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
 
 pub type Timer = Async<Regs>;
 
+/// Add TIM1, with its CH1 to CH4 signals. CH1N to CH3N, ETR, BKIN and BKIN2
+/// are not modelled.
+pub fn add_tim1(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    add(Kind::Tim1, description, cx);
+}
+
 /// Add TIM14, with its CH1 signal.
 pub fn add_tim14(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add(Kind::Tim14, description, cx);
@@ -464,19 +562,21 @@ pub fn add_tim16(description: &PeripheralDescription, _chip: &Description, cx: &
 
 fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
     let name = &description.name;
-    let outputs = (1..=kind.channels())
+    let outputs = (1..=kind.pins())
         .map(|n| {
             let signal = cx.signal(&format!("{name}_CH{n}"));
             cx.sim.add_driver(signal)
         })
         .collect();
     let inputs = if kind.captures() {
-        (1..=kind.channels()).map(|n| cx.signal(&input_signal(&format!("{name}_CH{n}")))).collect()
+        (1..=kind.pins()).map(|n| cx.signal(&input_signal(&format!("{name}_CH{n}")))).collect()
     } else {
         Vec::new()
     };
-    let &[irq] = description.interrupts.as_slice() else { panic!("{name} has one interrupt") };
-    let regs = Regs::new(kind, description, cx.gate(name), irq, outputs, inputs);
+    let lines = if kind == Kind::Tim1 { 2 } else { 1 };
+    assert_eq!(description.interrupts.len(), lines, "{name}'s interrupts");
+    let irqs = description.interrupts.clone();
+    let regs = Regs::new(kind, description, cx.gate(name), irqs, outputs, inputs);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -502,7 +602,8 @@ async fn behaviour(cx: Cx<Regs>) {
 /// A channel, as an output or an input.
 #[derive(Clone)]
 struct Channel {
-    output: DriverId,
+    /// The driver of its pin, for a channel on a pin.
+    output: Option<DriverId>,
     /// The preload register, as firmware reads and writes it. An input
     /// channel captures into it.
     ccr: u32,
@@ -529,6 +630,10 @@ struct Channel {
 /// without a flag refuses its enable.
 const INTERRUPT_FLAGS: u32 = 0xFF;
 
+/// The flags that TIM1 requests its capture/compare interrupt with rather
+/// than the other (RM0490 rev 6 table 56).
+const CC_FLAGS: u32 = 0b1_1110;
+
 /// The registers, the counter and the channels.
 #[derive(Clone)]
 pub struct Regs {
@@ -536,7 +641,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
-    irq: u32,
+    /// The interrupt lines: one, or for TIM1 BRK_UP_TRG_COM and CC.
+    irqs: Vec<u32>,
     channels: Vec<Channel>,
     /// The signals TI1 to TI4 that the channels capture from, for a kind
     /// that captures.
@@ -546,13 +652,15 @@ pub struct Regs {
     cr2: u32,
     dier: u32,
     sr: u32,
-    ccmr: [u32; 2],
+    ccmr: [u32; 3],
     ccer: u32,
     tisel: u32,
-    /// TIMx_BDTR, TIMx_RCR and TIMx_AF1, for a kind that has them.
+    /// TIMx_BDTR, TIMx_RCR, TIMx_AF1 and TIM1_AF2, for a kind that has
+    /// them.
     bdtr: u32,
     rcr: u32,
     af1: u32,
+    af2: u32,
     /// The repetition counter, REP_CNT, which counts the overflows down to
     /// the next update event.
     repetitions: u32,
@@ -568,7 +676,7 @@ pub struct Regs {
     psc_now: u32,
     arr_now: u32,
     /// The cycle at which each flag of TIMx_SR was last set, by bit.
-    raised_at: [u64; 13],
+    raised_at: [u64; 18],
     /// HCLK cycles per CK_PSC cycle, from the clock tree when CEN is set.
     /// The clock tree keeps it while CEN is.
     ck_psc: u64,
@@ -583,14 +691,13 @@ impl Regs {
         kind: Kind,
         description: &PeripheralDescription,
         gate: Gate,
-        irq: u32,
+        irqs: Vec<u32>,
         outputs: Vec<DriverId>,
         inputs: Vec<NetId>,
     ) -> Self {
-        let channels = outputs
-            .into_iter()
-            .map(|output| Channel {
-                output,
+        let channels = (0..kind.channels())
+            .map(|index| Channel {
+                output: outputs.get(index).copied(),
                 ccr: 0,
                 ccr_now: 0,
                 ocref: false,
@@ -606,19 +713,20 @@ impl Regs {
             base: description.base,
             names: Names::new(description),
             gate,
-            irq,
+            irqs,
             channels,
             inputs,
             cr1: 0,
             cr2: 0,
             dier: 0,
             sr: 0,
-            ccmr: [0; 2],
+            ccmr: [0; 3],
             ccer: 0,
             tisel: 0,
             bdtr: 0,
             rcr: 0,
             af1: if kind.breaks() { BKINE } else { 0 },
+            af2: if kind == Kind::Tim1 { BK2INE } else { 0 },
             repetitions: 0,
             bdtr_settled: 0,
             cnt: 0,
@@ -627,7 +735,7 @@ impl Regs {
             arr: 0xFFFF,
             psc_now: 0,
             arr_now: 0xFFFF,
-            raised_at: [0; 13],
+            raised_at: [0; 18],
             ck_psc: 1,
             next_tick: None,
             prescaled: 0,
@@ -1007,13 +1115,13 @@ impl Regs {
         } else {
             // Table 94 with MOE clear: OISx, which the model keeps at the
             // inactive level, while CCxE and OSSI are set.
-            (enabled && self.bdtr & OSSI != 0).then_some(self.cr2 & OIS1 << index != 0)
+            (enabled && self.bdtr & OSSI != 0).then_some(self.cr2 & ois(n) != 0)
         }
     }
 
     /// Drive the pins as [`Regs::output_level`] says, where that changed.
     fn drive_outputs(&mut self, cx: &mut BusCx) {
-        for index in 0..self.channels.len() {
+        for index in 0..self.kind.pins() {
             let drive = match self.output_level(index) {
                 None => Drive::HighZ,
                 Some(true) => Drive::High,
@@ -1022,7 +1130,7 @@ impl Regs {
             let channel = &mut self.channels[index];
             if drive != channel.driven {
                 channel.driven = drive;
-                cx.drive(channel.output, drive);
+                cx.drive(channel.output.expect("a channel on a pin"), drive);
             }
         }
     }
@@ -1041,6 +1149,7 @@ impl Regs {
             reg::SMCR if general => 0,
             reg::DCR if dma => 0,
             reg::AF1 if dma => self.af1,
+            reg::AF2 if self.kind == Kind::Tim1 => self.af2,
             reg::RCR if breaks => self.rcr,
             reg::BDTR if breaks => self.bdtr,
             reg::DIER => self.dier,
@@ -1048,11 +1157,12 @@ impl Regs {
             reg::EGR => 0,
             reg::CCMR1 => self.ccmr[0],
             reg::CCMR2 if self.channels.len() > 2 => self.ccmr[1],
+            reg::CCMR3 if self.channels.len() > 4 => self.ccmr[2],
             reg::CCER => self.ccer,
             reg::CNT => self.cnt | bit(self.sr & UIF != 0 && self.cr1 & UIFREMAP != 0, UIFCPY),
             reg::PSC => self.psc,
             reg::ARR => self.arr,
-            reg::CCR1..=reg::CCR4 if self.channel_of(offset).is_some() => {
+            offset if self.channel_of(offset).is_some() => {
                 self.channels[self.channel_of(offset).unwrap()].ccr
             }
             reg::DMAR if dma => {
@@ -1066,14 +1176,13 @@ impl Regs {
     /// The index of the channel whose TIMx_CCRx is at `offset`, a multiple of
     /// four.
     fn channel_of(&self, offset: u32) -> Option<usize> {
-        let index = (offset.checked_sub(reg::CCR1)? / 4) as usize;
-        (index < self.channels.len()).then_some(index)
+        (0..self.channels.len()).find(|&index| reg::ccr(index + 1) == offset)
     }
 
-    /// All channel bits of a register in which channel n has `bit << (step *
-    /// (n - 1))`.
+    /// The bits of a register in which channel n, of those on pins, has
+    /// `bit << (step * (n - 1))`.
     fn per_channel(&self, bit: u32, step: u32) -> u32 {
-        (0..self.channels.len() as u32).map(|index| bit << (step * index)).fold(0, |a, b| a | b)
+        (0..self.kind.pins() as u32).map(|index| bit << (step * index)).fold(0, |a, b| a | b)
     }
 
     fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
@@ -1084,29 +1193,7 @@ impl Regs {
         };
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
-            reg::CR2 if general => {
-                reserved(CCDS | MMS | TI1S, "a reserved bit of TIMx_CR2")?;
-                if value & TI1S != 0 {
-                    return Err(Fault::Unmodelled { what: "the timer input XOR (TI1S)" });
-                }
-                if value & MMS != 0 {
-                    return Err(Fault::Unmodelled { what: "timer master mode (MMS)" });
-                }
-                // CCDS only chooses when DMA requests go, and DMA is refused.
-                self.cr2 = value;
-            }
-            reg::CR2 if breaks => {
-                reserved(CCPC | CCUS | CCDS | OIS1 | OIS1N, "a reserved bit of TIMx_CR2")?;
-                if value & CCPC != 0 {
-                    return Err(Fault::Unmodelled {
-                        what: "timer preloaded capture/compare control (CCPC)",
-                    });
-                }
-                self.check_idle(value, self.ccer, self.bdtr)?;
-                // CCUS acts only with CCPC, CCDS only on DMA requests and
-                // OIS1N only on CH1N, which the model does not route.
-                self.cr2 = value;
-            }
+            reg::CR2 if dma => self.write_cr2(value)?,
             reg::SMCR if general => {
                 reserved(0xFFFF | 0b11 << 20 | SMS_3, "a reserved bit of TIMx_SMCR")?;
                 let sms = value & SMS | (value & SMS_3) >> 13;
@@ -1128,13 +1215,19 @@ impl Regs {
             reg::DIER => {
                 let mut interrupts = UIE | self.per_channel(CC1IE, 1);
                 let mut requests = 0;
+                if dma {
+                    requests |= UDE | self.per_channel(ccde(1), 1);
+                }
                 if general {
                     interrupts |= TIE;
-                    requests = UDE | self.per_channel(ccde(1), 1) | TDE;
-                } else if breaks {
+                    requests |= TDE;
+                }
+                if breaks {
                     // COMIF is never set, as COMG is refused.
                     interrupts |= COMIE | BIE;
-                    requests = UDE | ccde(1);
+                }
+                if self.kind == Kind::Tim1 {
+                    requests |= COMDE;
                 }
                 reserved(interrupts | requests, "a reserved bit of TIMx_DIER")?;
                 if value & requests != 0 {
@@ -1149,12 +1242,19 @@ impl Regs {
                 let mut known = UG | self.per_channel(CC1G, 1);
                 if general {
                     known |= TG;
-                } else if breaks {
+                }
+                if breaks {
                     known |= COMG | BG;
+                }
+                if self.kind == Kind::Tim1 {
+                    known |= B2G;
                 }
                 reserved(known, "a reserved bit of TIMx_EGR")?;
                 if value & COMG != 0 {
                     return Err(Fault::Unmodelled { what: "the timer commutation event (COMG)" });
+                }
+                if value & B2G != 0 {
+                    return Err(Fault::Unmodelled { what: "the timer break 2 event (B2G)" });
                 }
                 if value & BG != 0 {
                     self.check_idle(self.cr2, self.ccer, self.bdtr & !MOE)?;
@@ -1165,7 +1265,7 @@ impl Regs {
                 // Section 18.4.6: with the channel an output, "CC1IF flag is
                 // set". With it an input, "The current value of the counter is
                 // captured in TIMx_CCR1 register."
-                for index in 0..self.channels.len() {
+                for index in 0..self.kind.pins() {
                     if value & ccg(index + 1) == 0 {
                     } else if self.is_input(index) {
                         self.capture_now(index, cx.cycle);
@@ -1185,10 +1285,16 @@ impl Regs {
             }
             reg::CCMR1 => self.write_ccmr(0, value)?,
             reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value)?,
+            reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value)?,
             reg::CCER => {
-                let complementary = if breaks { CC1NE } else { 0 };
+                let complementary = (0..self.kind.pins())
+                    .filter(|&index| self.kind.complementary(index))
+                    .fold(0, |bits, index| bits | CC1NE << (4 * index));
+                // Section 17.4.11: channels 5 and 6 have CCxE and CCxP.
+                let internal = (self.kind.pins()..self.channels.len())
+                    .fold(0, |bits, index| bits | (CC1E | CC1P) << (4 * index));
                 reserved(
-                    self.per_channel(CC1E | CC1P | CC1NP, 4) | complementary,
+                    self.per_channel(CC1E | CC1P | CC1NP, 4) | complementary | internal,
                     "a reserved bit of TIMx_CCER",
                 )?;
                 if value & complementary != 0 {
@@ -1226,9 +1332,14 @@ impl Regs {
                 }
                 self.arr = value;
             }
-            reg::CCR1..=reg::CCR4 if self.channel_of(offset).is_some() => {
-                reserved(0xFFFF, "a reserved bit of TIMx_CCRx")?;
+            offset if self.channel_of(offset).is_some() => {
                 let index = self.channel_of(offset).unwrap();
+                if index == 4 && value & GC5C != 0 {
+                    return Err(Fault::Unmodelled {
+                        what: "timer channel 5 grouped with channels 1 to 3 (GC5Cx)",
+                    });
+                }
+                reserved(0xFFFF, "a reserved bit of TIMx_CCRx")?;
                 if self.is_input(index) {
                     // Section 18.4.16: "The TIMx_CCR1 register is read-only
                     // and cannot be programmed."
@@ -1246,7 +1357,8 @@ impl Regs {
                 }
             }
             reg::RCR if breaks => {
-                reserved(0xFF, "a reserved bit of TIMx_RCR")?;
+                // Sections 17.4.15 and 20.6.12: 16 bits on TIM1, 8 on TIM16.
+                reserved(if general { 0xFFFF } else { 0xFF }, "a reserved bit of TIMx_RCR")?;
                 // Section 20.6.12: the repetition counter takes the value at
                 // the next update event that it makes.
                 self.rcr = value;
@@ -1261,18 +1373,36 @@ impl Regs {
             reg::DMAR if dma => {
                 return Err(Fault::Unmodelled { what: "timer DMA bursts (TIMx_DMAR)" });
             }
+            reg::AF1 if breaks => {
+                // BKINE and BKINP act only on the break, which BKE enables
+                // and the model refuses.
+                reserved(
+                    BKINE | BKINP | if general { ETRSEL } else { 0 },
+                    "a reserved bit of TIMx_AF1",
+                )?;
+                if value & ETRSEL != 0 {
+                    return Err(Fault::Unmodelled {
+                        what: "timer ETR sources other than the pin (ETRSEL)",
+                    });
+                }
+                self.af1 = value;
+            }
             reg::AF1 if general => {
                 // Section 18.4.23: ETRSEL values but 0000 are reserved.
                 reserved(0, "a reserved TIMx_AF1 value")?;
             }
-            reg::AF1 if breaks => {
-                // BKINE and BKINP act only on the break, which BKE enables
+            reg::AF2 if self.kind == Kind::Tim1 => {
+                // BK2INE and BK2INP act only on break 2, which BK2E enables
                 // and the model refuses.
-                reserved(BKINE | BKINP, "a reserved bit of TIMx_AF1")?;
-                self.af1 = value;
+                reserved(BK2INE | BK2INP, "a reserved bit of TIMx_AF2")?;
+                self.af2 = value;
             }
             reg::TISEL => {
-                if breaks {
+                if general {
+                    // Sections 17.4.28 and 18.4.25: TIxSEL values but 0000
+                    // are reserved.
+                    reserved(0, "a reserved TIMx_TISEL value")?;
+                } else if breaks {
                     reserved(0xF, "a reserved bit of TIMx_TISEL")?;
                     // Sections 20.6.18 and 20.6.20: TI1SEL also selects
                     // clocks, which differ between TIM16 and TIM17.
@@ -1281,9 +1411,6 @@ impl Regs {
                             what: "timer inputs other than the pin (TISEL)",
                         });
                     }
-                } else if general {
-                    // Section 18.4.25: TIxSEL values but 0000 are reserved.
-                    reserved(0, "a reserved TIMx_TISEL value")?;
                 } else {
                     reserved(0xF, "a reserved bit of TIMx_TISEL")?;
                     // Section 19.4.12: values above 0100 are reserved. Input
@@ -1310,8 +1437,49 @@ impl Regs {
         Ok(())
     }
 
+    fn write_cr2(&mut self, value: u32) -> Result<(), Fault> {
+        let mut known = CCDS;
+        if self.kind.general() {
+            known |= MMS | TI1S;
+        }
+        if self.kind.breaks() {
+            known |= CCPC | CCUS;
+            for index in 0..self.channels.len() {
+                known |= ois(index + 1);
+                if self.kind.complementary(index) {
+                    known |= oisn(index + 1);
+                }
+            }
+        }
+        if self.kind == Kind::Tim1 {
+            known |= MMS2;
+        }
+        let what = if value & !known != 0 {
+            "a reserved bit of TIMx_CR2"
+        } else if value & TI1S != 0 {
+            "the timer input XOR (TI1S)"
+        } else if value & MMS != 0 {
+            "timer master mode (MMS)"
+        } else if value & MMS2 != 0 {
+            "timer master mode 2 (MMS2)"
+        } else if value & CCPC != 0 {
+            "timer preloaded capture/compare control (CCPC)"
+        } else {
+            self.check_idle(value, self.ccer, self.bdtr)?;
+            // CCDS only chooses when DMA requests go, and DMA is refused.
+            // CCUS acts only with CCPC, OISxN only on the complementary
+            // outputs, which the model refuses, and OIS5 and OIS6 on no pin.
+            self.cr2 = value;
+            return Ok(());
+        };
+        Err(Fault::Unmodelled { what })
+    }
+
     fn write_bdtr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        let known = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID;
+        let mut known = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID;
+        if self.kind == Kind::Tim1 {
+            known |= BK2F | BK2E | BK2P | BK2DSRM | BK2BID;
+        }
         if value & !known != 0 {
             return Err(Fault::Unmodelled { what: "a reserved bit of TIMx_BDTR" });
         }
@@ -1323,13 +1491,18 @@ impl Regs {
                 what: "the timer break input (BKE, BKF, BKDSRM, BKBID)",
             });
         }
+        if value & (BK2E | BK2F | BK2DSRM | BK2BID) != 0 {
+            return Err(Fault::Unmodelled {
+                what: "the timer break 2 input (BK2E, BK2F, BK2DSRM, BK2BID)",
+            });
+        }
         self.check_idle(self.cr2, self.ccer, value)?;
-        // Section 20.4.13: a write of BKP takes "1 APB clock cycle" to show
-        // in a read, and one that sets MOE needs "a delay" too. DTG acts only
-        // on the complementary output, which the model refuses, and BKP only
-        // on the break.
+        // Sections 17.4.20 and 20.4.13: a write of BKP or BK2P takes "1 APB
+        // clock cycle" to show in a read, and one that sets MOE needs "a
+        // delay" too. DTG acts only on the complementary outputs, which the
+        // model refuses, and BKP and BK2P only on the breaks.
         let old = std::mem::replace(&mut self.bdtr, value);
-        if (old ^ value) & BKP != 0 || value & !old & MOE != 0 {
+        if (old ^ value) & (BKP | BK2P) != 0 || value & !old & MOE != 0 {
             let apb = cx.shared_mut::<Shared>().clocks.apb_divider();
             self.bdtr_settled = cx.cycle + apb + 1;
         }
@@ -1344,9 +1517,9 @@ impl Regs {
         if bdtr & (MOE | OSSI) != OSSI {
             return Ok(());
         }
-        for index in self.outputs() {
+        for index in self.outputs().into_iter().filter(|&index| index < self.kind.pins()) {
             let n = index + 1;
-            let idle = cr2 & OIS1 << index != 0;
+            let idle = cr2 & ois(n) != 0;
             if ccer & cce(n) != 0 && idle != (ccer & ccp(n) != 0) {
                 return Err(Fault::Unmodelled {
                     what: "a timer output idle level (OISx) other than the inactive level",
@@ -1485,7 +1658,7 @@ impl Regs {
         self.compare();
     }
 
-    /// TIMx_CCMR1 or, for `index` 1, TIMx_CCMR2.
+    /// TIMx_CCMR1, or for `index` 1 TIMx_CCMR2 and for 2 TIM1_CCMR3.
     fn write_ccmr(&mut self, index: usize, value: u32) -> Result<(), Fault> {
         let general = self.kind.general();
         let first = 2 * index;
@@ -1493,7 +1666,10 @@ impl Regs {
         let mut known = 0;
         for index in channels.clone() {
             let n = index + 1;
-            known |= if value & ccmr_bit(n, CC1S) != 0 {
+            known |= if index >= self.kind.pins() {
+                // Section 17.4.23: channels 5 and 6 are outputs only.
+                ccmr_bit(n, OC1FE | OC1PE | OC1M | OC1M_3)
+            } else if value & ccmr_bit(n, CC1S) != 0 {
                 // Section 18.4.7: CCxS, ICxPSC and ICxF fill the byte.
                 ccmr_bit(n, 0xFF)
             } else {
@@ -1569,21 +1745,22 @@ impl Regs {
 
     /// Whether the channels can be set up as `cr1`, `ccmr` and `ccer` would
     /// have them.
-    fn check_channels(&self, cr1: u32, ccmr: [u32; 2], ccer: u32) -> Result<(), Fault> {
+    fn check_channels(&self, cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), Fault> {
         for index in 0..self.channels.len() {
             let n = index + 1;
             let bits = ccmr[index / 2] >> ccmr_shift(n);
             let (polarity, negated) = (ccer & ccp(n) != 0, ccer & ccnp(n) != 0);
             let what = match bits & CC1S {
                 // Section 18.4.11: "CC1 channel configured as output: CC1NP
-                // must be kept cleared in this case."
-                0b00 if negated && !self.kind.breaks() => {
+                // must be kept cleared in this case." A channel with a
+                // complementary output takes it as that output's polarity.
+                0b00 if negated && !self.kind.complementary(index) => {
                     "TIMx_CCER CCxNP, which only input capture uses"
                 }
                 0b00 => continue,
                 _ if !self.kind.captures() => "timer input capture (CCxS)",
                 // Section 20.6.6: CC1S 10 and 11 are reserved.
-                0b10 | 0b11 if self.kind.breaks() => "a reserved TIMx_CCMR1 CC1S value",
+                0b10 | 0b11 if !self.kind.general() => "a reserved TIMx_CCMR1 CC1S value",
                 0b11 => "timer input capture from TRC (CCxS = 11)",
                 // Section 18.4.11: "CC1NP=1, CC1P=0: This configuration is
                 // reserved".
@@ -1610,10 +1787,19 @@ impl Regs {
 
     // ---- interrupts ----
 
+    /// The interrupt lines requested at `cycle`. TIM1 requests CC for the
+    /// capture/compare flags and BRK_UP_TRG_COM for the others.
     pub fn interrupts(&self, cycle: u64) -> u32 {
         let pending = self.sr & self.dier & INTERRUPT_FLAGS;
-        let requested = (0..8).any(|bit| pending & 1 << bit != 0 && self.raised_at[bit] < cycle);
-        if requested { 1 << self.irq } else { 0 }
+        let requested = |flags: u32| {
+            (0..8).any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
+        };
+        let line = |irq: u32, flags: u32| if requested(flags) { 1 << irq } else { 0 };
+        match self.irqs[..] {
+            [irq] => line(irq, INTERRUPT_FLAGS),
+            [other, cc] => line(other, INTERRUPT_FLAGS & !CC_FLAGS) | line(cc, CC_FLAGS),
+            _ => unreachable!("a timer has one or two interrupt lines"),
+        }
     }
 }
 
@@ -1698,5 +1884,7 @@ impl Registers for Regs {
 mod tim14_tests;
 #[cfg(test)]
 mod tim16_tests;
+#[cfg(test)]
+mod tim1_tests;
 #[cfg(test)]
 mod tim3_tests;

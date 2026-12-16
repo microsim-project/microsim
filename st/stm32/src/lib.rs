@@ -551,6 +551,15 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "spi") => {
             (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
         }
+        // TIM1's channels drive their pins for compare and read them for
+        // capture. CH1N to CH3N are the complementary outputs, and BKIN and
+        // BKIN2 the break inputs, which the model refuses, as it does ETR's
+        // uses.
+        (Family::C0, "tim1") => (
+            timer::add_tim1,
+            timer::TIM1_REGISTERS,
+            &[("CH1", Both), ("CH2", Both), ("CH3", Both), ("CH4", Both)],
+        ),
         // TIM3's channels drive their pins for compare and read them for
         // capture. ETR's uses are refused.
         (Family::C0, "tim3") => (
@@ -1219,17 +1228,17 @@ TSSOP20 = { pins = {} }
     #[test]
     fn a_peripheral_without_a_model_names_the_register() {
         let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
-        let fault = load_from(&mut mcu, 0x4001_2C04).unwrap_err();
-        let register = Some("CR2".into());
-        assert_eq!(fault, Fault::NoModel { peripheral: "TIM1".into(), register, offset: 4 });
-        assert_eq!(fault.to_string(), "TIM1.CR2 is not modelled yet");
+        let fault = load_from(&mut mcu, 0x4001_2404).unwrap_err();
+        let register = Some("IER".into());
+        assert_eq!(fault, Fault::NoModel { peripheral: "ADC".into(), register, offset: 4 });
+        assert_eq!(fault.to_string(), "ADC.IER is not modelled yet");
     }
 
     #[test]
     fn a_peripheral_without_a_model_names_an_offset_without_a_register() {
         let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
-        let fault = load_from(&mut mcu, 0x4001_2FFC).unwrap_err();
-        let peripheral = "TIM1".into();
+        let fault = load_from(&mut mcu, 0x4001_27FC).unwrap_err();
+        let peripheral = "ADC".into();
         assert_eq!(fault, Fault::NoModel { peripheral, register: None, offset: 0x3FC });
     }
 

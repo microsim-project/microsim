@@ -202,8 +202,8 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
     microsim_stm32::model(Family::C0, &peripheral.kind).is_some()
 }
 
-/// The pads route only the signals that models use: USART TX and RX, TIM3 CH1
-/// to CH4, TIM14, TIM16 and TIM17 CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI,
+/// The pads route only the signals that models use: USART TX and RX, TIM1 and
+/// TIM3 CH1 to CH4, TIM14, TIM16 and TIM17 CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI,
 /// MISO and NSS, which DS13867 rev 4 tables 13 to 20 give these pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
@@ -232,6 +232,22 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA13 AF4 USART2_RX In",
         "PA14 AF9 USART2_RX In",
         "PA15 AF1 USART2_RX In",
+        "PA0 AF5 TIM1_CH1 Both",
+        "PA5 AF5 TIM1_CH1 Both",
+        "PA8 AF2 TIM1_CH1 Both",
+        "PA14 AF10 TIM1_CH1 Both",
+        "PA15 AF2 TIM1_CH1 Both",
+        "PA1 AF5 TIM1_CH2 Both",
+        "PA9 AF2 TIM1_CH2 Both",
+        "PB3 AF1 TIM1_CH2 Both",
+        "PB6 AF11 TIM1_CH2 Both",
+        "PA2 AF5 TIM1_CH3 Both",
+        "PA10 AF2 TIM1_CH3 Both",
+        "PB6 AF1 TIM1_CH3 Both",
+        "PA3 AF5 TIM1_CH4 Both",
+        "PA11 AF2 TIM1_CH4 Both",
+        "PB7 AF1 TIM1_CH4 Both",
+        "PF2 AF1 TIM1_CH4 Both",
         "PA6 AF1 TIM3_CH1 Both",
         "PB4 AF1 TIM3_CH1 Both",
         "PB6 AF12 TIM3_CH1 Both",
