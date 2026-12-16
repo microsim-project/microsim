@@ -104,7 +104,9 @@ kind = "spi"
 base = 0x5200
 interrupts = { global = 10 }
 gate = { register = "CLK.PCKENR1", bit = 1, reset = true }
+# DS7147 rev 10 table 9. See spi.toml.
 reset = { RXCRCR = 0x00, TXCRCR = 0x00 }
+checked = true
 
 [peripheral.I2C]
 kind = "i2c"

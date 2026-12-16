@@ -68,7 +68,7 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, tim2,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, spi, tim2,
     tim4, uart, wwdg,
 };
 
@@ -416,6 +416,13 @@ impl Core for Processor {
             let name = format!("{}.TX", peripheral.name);
             outputs.insert(name.clone(), sim.add_net(name));
         }
+        let spis = device.peripherals.iter().filter(|p| p.kind == "spi");
+        for peripheral in spis {
+            for signal in ["SCK", "MOSI", "MISO"] {
+                let name = format!("{}.{signal}", peripheral.name);
+                outputs.insert(name.clone(), sim.add_net(name));
+            }
+        }
         let timer = |p: &PeripheralDescription| tim2::Kind::of(&p.kind, p.variant.as_deref());
         for peripheral in &device.peripherals {
             let Some(kind) = timer(peripheral) else { continue };
@@ -465,6 +472,30 @@ impl Core for Processor {
                 ("rst", _) => peripherals.push(name, Rst::new(peripheral.base)),
                 ("iwdg", _) => peripherals.push(name, iwdg::new(peripheral.base)),
                 ("wwdg", _) => peripherals.push(name, wwdg::new(peripheral.base)),
+                ("spi", _) => {
+                    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("global"))
+                    else {
+                        return Err(refuse(format!("{name} needs a gate and an interrupt")));
+                    };
+                    // The pin that carries a signal, if one does.
+                    let pin = |signal: &str| {
+                        let function = format!("{name}.{signal}");
+                        Ok::<_, BuildError>(carrying(&function)?.map(|pad| pins[&pad.name]))
+                    };
+                    let mut output = |signal: &str| {
+                        let function = format!("{name}.{signal}");
+                        let Some(net) = pin(signal)? else {
+                            return Err(refuse(format!("{function} is on no pin")));
+                        };
+                        Ok((sim.add_driver(outputs[&function]), net))
+                    };
+                    let (sck, sck_pin) = output("SCK")?;
+                    let (mosi, mosi_pin) = output("MOSI")?;
+                    let (miso, miso_pin) = output("MISO")?;
+                    let nss_pin = pin("NSS")?;
+                    let pins = spi::Pins { sck, mosi, miso, sck_pin, mosi_pin, miso_pin, nss_pin };
+                    peripherals.push(name, spi::new(peripheral.base, gate, irq, pins))
+                }
                 ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
                 ("gpio", _) => {
                     let line = line(name);

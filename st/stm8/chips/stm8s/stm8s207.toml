@@ -150,6 +150,7 @@ kind = "spi"
 base = 0x5200
 interrupts = { global = 10 }
 gate = { register = "CLK.PCKENR1", bit = 1, reset = true }
+checked = true
 
 [peripheral.I2C]
 kind = "i2c"

@@ -38,6 +38,7 @@ pub mod lsi;
 pub mod reset;
 pub mod rst;
 mod shared;
+pub mod spi;
 pub mod stm8s;
 pub mod stm8s003;
 pub mod stm8s103;
