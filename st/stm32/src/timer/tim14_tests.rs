@@ -3,7 +3,7 @@
 //!
 //! HCLK is 12 MHz and the APB prescaler 1, so a CK_PSC cycle is an HCLK cycle
 //! unless a test says otherwise. CH1 is on PA7 (AF4). Expected cycle numbers
-//! are worked out by hand from the timing model in `tim14.rs`: a counter
+//! are worked out by hand from the timing model in `timer.rs`: a counter
 //! enabled at cycle 100 with PSC = 0 steps at 101, 102 and so on.
 
 use microsim_arm::mcu::Standalone;
@@ -465,7 +465,7 @@ fn the_clock_stays_while_the_counter_runs() {
     b.set(reg::CR1, 0);
     assert_eq!(b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12), Ok(()));
     assert_eq!(b.mcu.write(RCC_APBENR2, Size::Word, 0), Ok(()));
-    assert_eq!(b.write(reg::CR1, CEN), refused("TIM14 with its clock disabled in RCC"));
+    assert_eq!(b.write(reg::CR1, CEN), refused("a timer with its clock disabled in RCC"));
 }
 
 /// RM0490 rev 6 section 19.4: "Read accesses can be done by bytes (8 bits),
@@ -480,33 +480,33 @@ fn registers_read_by_byte_and_written_by_halfword() {
     assert_eq!(b.read(reg::CCMR1), oc1m(mode::PWM1), "the other half stays");
     assert_eq!(
         b.mcu.write(TIM14 + reg::PSC, Size::Byte, 1),
-        refused("a byte write to a TIM14 register")
+        refused("a byte access to a timer register")
     );
 }
 
 #[test]
 fn unmodelled_settings_and_misuse_are_faults() {
     let mut b = bench();
-    assert_eq!(b.write(reg::CR1, OPM), refused("TIM14 one-pulse mode (OPM)"));
-    assert_eq!(b.write(reg::CR1, CKD), refused("the reserved TIM14_CR1 CKD value 11"));
-    assert_eq!(b.write(reg::CR1, 1 << 4), refused("a reserved bit of TIM14_CR1"));
-    assert_eq!(b.write(reg::DIER, 1 << 2), refused("a reserved bit of TIM14_DIER"));
-    assert_eq!(b.write(reg::CCMR1, 0b01), refused("TIM14 input capture (CC1S)"));
-    assert_eq!(b.write(reg::CCMR1, oc1m(0b1000)), refused("a reserved TIM14_CCMR1 OC1M value"));
+    assert_eq!(b.write(reg::CR1, OPM), refused("timer one-pulse mode (OPM)"));
+    assert_eq!(b.write(reg::CR1, CKD), refused("the reserved TIMx_CR1 CKD value 11"));
+    assert_eq!(b.write(reg::CR1, 1 << 4), refused("a reserved bit of TIMx_CR1"));
+    assert_eq!(b.write(reg::DIER, 1 << 2), refused("a reserved bit of TIMx_DIER"));
+    assert_eq!(b.write(reg::CCMR1, 0b01), refused("timer input capture (CCxS)"));
+    assert_eq!(b.write(reg::CCMR1, oc1m(0b1000)), refused("a reserved TIMx_CCMRx OCxM value"));
     assert_eq!(b.read(reg::CCMR1), 0, "a refused mode is not taken");
     assert_eq!(
         b.write(reg::CCER, CC1NP),
-        refused("TIM14_CCER CC1NP, which only input capture uses")
+        refused("TIMx_CCER CCxNP, which only input capture uses")
     );
-    assert_eq!(b.write(reg::TISEL, 5), refused("a reserved TIM14_TISEL TI1SEL value"));
+    assert_eq!(b.write(reg::TISEL, 5), refused("a reserved TIMx_TISEL TI1SEL value"));
     assert_eq!(
         b.write(reg::ARR, 0),
-        refused("a TIM14 auto-reload value of 0, which blocks the counter")
+        refused("a timer auto-reload value of 0, which blocks the counter")
     );
     b.set(reg::ARR, 9);
-    assert_eq!(b.write(reg::CNT, 10), refused("TIM14_CNT set above TIM14_ARR"));
+    assert_eq!(b.write(reg::CNT, 10), refused("TIMx_CNT set above TIMx_ARR"));
     b.set(reg::CNT, 5);
-    assert_eq!(b.write(reg::ARR, 4), refused("TIM14_ARR set below TIM14_CNT without preload"));
+    assert_eq!(b.write(reg::ARR, 4), refused("TIMx_ARR set below TIMx_CNT without preload"));
 }
 
 /// Firmware sets up PWM at 1 kHz with a duty cycle of 25 % on PA7, and an

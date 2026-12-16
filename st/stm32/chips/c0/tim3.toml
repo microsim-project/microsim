@@ -1,35 +1,48 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From TIM3. Nothing is checked.
+# TIM3, the general-purpose timer of the STM32C0 series with four channels.
+# RM0490 rev 6 chapter 18, which describes TIM2 and TIM3 together. The C031 has
+# TIM3 alone, whose counter is 16 bits (section 18.2).
+
+# Section 18.4: "The peripheral registers can be accessed by half-words
+# (16-bit) or words (32-bit)." A 16-bit register takes no word access of its
+# own: a word at its offset covers it and the reserved half after it (table
+# 87), so only the 32-bit registers take words.
+widths = [16]
 
 interrupts = ["global"]
 
-# Figure 117.
+# Figure 117: each channel's pin is an input for capture and an output for
+# compare and PWM.
 signals = { CH1 = "inout", CH2 = "inout", CH3 = "inout", CH4 = "inout", ETR = "in" }
 
 [register]
-CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
-CR2 = { offset = 0x04, size = 16, widths = [16], reset = 0x0000 }
-SMCR = { offset = 0x08, reset = 0x0000_0000 }
-DIER = { offset = 0x0C, size = 16, widths = [16], reset = 0x0000 }
-SR = { offset = 0x10, size = 16, widths = [16], reset = 0x0000 }
-EGR = { offset = 0x14, size = 16, widths = [16], reset = 0x0000 }
-# The SVD also gives the view TIM3_CCMR1_output,
-# which resets to 0x0000_0000.
-CCMR1 = { offset = 0x18, reset = 0x0000_0000 }
-# The SVD also gives the view TIM3_CCMR2_output,
-# which resets to 0x0000_0000.
-CCMR2 = { offset = 0x1C, reset = 0x0000_0000 }
-CCER = { offset = 0x20, size = 16, widths = [16], reset = 0x0000 }
-# The SVD also gives the view TIM3_CNT_alternate,
-# which resets to 0x0000_0000.
-CNT = { offset = 0x24, reset = 0x0000_0000 }
-PSC = { offset = 0x28, size = 16, widths = [16], reset = 0x0000 }
-ARR = { offset = 0x2C, reset = 0xFFFF_FFFF }
-CCR1 = { offset = 0x34, reset = 0x0000_0000 }
-CCR2 = { offset = 0x38, reset = 0x0000_0000 }
-CCR3 = { offset = 0x3C, reset = 0x0000_0000 }
-CCR4 = { offset = 0x40, reset = 0x0000_0000 }
-DCR = { offset = 0x48, size = 16, widths = [16], reset = 0x0000 }
-DMAR = { offset = 0x4C, size = 16, widths = [16], reset = 0x0000 }
-AF1 = { offset = 0x60, reset = 0x0000_0000 }
-TISEL = { offset = 0x68, reset = 0x0000_0000 }
+CR1 = { offset = 0x00, size = 16, reset = 0x0000, checked = true } # 18.4.1
+CR2 = { offset = 0x04, size = 16, reset = 0x0000, checked = true } # 18.4.2
+# 18.4.3. SMS[3] is bit 16 and TS[4:3] bits 21:20.
+SMCR = { offset = 0x08, widths = [16, 32], reset = 0, checked = true }
+DIER = { offset = 0x0C, size = 16, reset = 0x0000, checked = true }    # 18.4.4
+SR = { offset = 0x10, size = 16, reset = 0x0000, checked = true }      # 18.4.5
+EGR = { offset = 0x14, size = 16, reset = 0x0000, checked = true }     # 18.4.6
+# 18.4.7 for input capture, 18.4.8 for output compare. OC1M[3] is bit 16 and
+# OC2M[3] bit 24.
+CCMR1 = { offset = 0x18, widths = [16, 32], reset = 0, checked = true }
+# 18.4.9 and 18.4.10, as CCMR1 for channels 3 and 4.
+CCMR2 = { offset = 0x1C, widths = [16, 32], reset = 0, checked = true }
+CCER = { offset = 0x20, size = 16, reset = 0x0000, checked = true }     # 18.4.11
+# 18.4.12 and 18.4.13. Bit 31 is UIFCPY. Table 87 gives bits 30:16 to TIM2
+# only.
+CNT = { offset = 0x24, widths = [16, 32], reset = 0, checked = true }
+PSC = { offset = 0x28, size = 16, reset = 0x0000, checked = true }    # 18.4.14
+# 18.4.15 gives 0xFFFF_FFFF, for TIM2's 32 bits, and table 87 gives ARR[31:16]
+# to TIM2 only.
+ARR = { offset = 0x2C, size = 16, reset = 0xFFFF, checked = true }
+# 18.4.16 to 18.4.19. Table 87 gives bits 31:16 to TIM2 only.
+CCR1 = { offset = 0x34, size = 16, reset = 0x0000, checked = true }
+CCR2 = { offset = 0x38, size = 16, reset = 0x0000, checked = true }
+CCR3 = { offset = 0x3C, size = 16, reset = 0x0000, checked = true }
+CCR4 = { offset = 0x40, size = 16, reset = 0x0000, checked = true }
+DCR = { offset = 0x48, size = 16, reset = 0x0000, checked = true }  # 18.4.20
+DMAR = { offset = 0x4C, size = 16, reset = 0x0000, checked = true } # 18.4.21
+# 18.4.23. ETRSEL is bits 17:14.
+AF1 = { offset = 0x60, widths = [16, 32], reset = 0, checked = true }
+# 18.4.25. TI3SEL is bits 19:16.
+TISEL = { offset = 0x68, widths = [16, 32], reset = 0, checked = true }

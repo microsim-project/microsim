@@ -142,6 +142,20 @@ const DIFFERENCES: &[&str] = &[
     "RCC.IOPSMENR: reset 0x0000002F/0xFFFFFFFF, SVD 0x0000003F/0xFFFFFFFF",
     "RCC.AHBSMENR: reset 0x00001301/0xFFFFFFFF, SVD 0x00051303/0xFFFFFFFF",
     "RCC.APBSMENR1: reset 0x186F7C03/0xFFFFFFFF, SVD 0x18EF7F36/0xFFFFFFFF",
+    // RM0490 rev 6 section 18.2: TIM3's counter is 16 bits, and table 87 gives
+    // the upper halves of ARR and CCR1 to CCR4 to TIM2 only. Section 18.4.15
+    // gives ARR the reset value 0xFFFF_FFFF, TIM2's. What TIM3 reads in the
+    // upper half is not settled. The model reads 0, as in other reserved bits.
+    "TIM3.ARR: reset 0x0000FFFF/0x0000FFFF, SVD 0xFFFFFFFF/0xFFFFFFFF",
+    "TIM3.ARR: 16 bits, SVD 32",
+    "TIM3.CCR1: reset 0x00000000/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM3.CCR1: 16 bits, SVD 32",
+    "TIM3.CCR2: reset 0x00000000/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM3.CCR2: 16 bits, SVD 32",
+    "TIM3.CCR3: reset 0x00000000/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM3.CCR3: 16 bits, SVD 32",
+    "TIM3.CCR4: reset 0x00000000/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
+    "TIM3.CCR4: 16 bits, SVD 32",
     // Not settled: RM0490 rev 6 section 26.8.9 gives 0x0X80_00C0 with the FIFO on,
     // and 26.8.10 0x0000_00C0 with it off. The description leaves the bits
     // on which they differ undefined, unchecked.
@@ -188,8 +202,8 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
     microsim_stm32::model(Family::C0, &peripheral.kind).is_some()
 }
 
-/// The pads route only the signals that models use: USART TX and RX, TIM14
-/// CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI, MISO and NSS, which DS13867
+/// The pads route only the signals that models use: USART TX and RX, TIM3 CH1
+/// to CH4, TIM14 CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI, MISO and NSS, which DS13867
 /// rev 4 tables 13 to 20 give these pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
@@ -218,6 +232,27 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA13 AF4 USART2_RX In",
         "PA14 AF9 USART2_RX In",
         "PA15 AF1 USART2_RX In",
+        "PA6 AF1 TIM3_CH1 Out",
+        "PB4 AF1 TIM3_CH1 Out",
+        "PB6 AF12 TIM3_CH1 Out",
+        "PB7 AF11 TIM3_CH1 Out",
+        "PB8 AF3 TIM3_CH1 Out",
+        "PC6 AF1 TIM3_CH1 Out",
+        "PA7 AF1 TIM3_CH2 Out",
+        "PB3 AF3 TIM3_CH2 Out",
+        "PB5 AF1 TIM3_CH2 Out",
+        "PB6 AF13 TIM3_CH2 Out",
+        "PB9 AF3 TIM3_CH2 Out",
+        "PC7 AF1 TIM3_CH2 Out",
+        "PC14 AF11 TIM3_CH2 Out",
+        "PA8 AF11 TIM3_CH3 Out",
+        "PB0 AF1 TIM3_CH3 Out",
+        "PB5 AF3 TIM3_CH3 Out",
+        "PB6 AF3 TIM3_CH3 Out",
+        "PC15 AF3 TIM3_CH3 Out",
+        "PA8 AF12 TIM3_CH4 Out",
+        "PB1 AF1 TIM3_CH4 Out",
+        "PB7 AF3 TIM3_CH4 Out",
         "PA4 AF4 TIM14_CH1 Out",
         "PA7 AF4 TIM14_CH1 Out",
         "PA8 AF13 TIM14_CH1 Out",
