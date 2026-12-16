@@ -15,7 +15,7 @@
 use microsim_parts::logic::{
     hc10, hc32, hc74, hc153, hc154, hc161, hc283, hc540, hct04, hct138, hct139, hct151, hct161,
     hct574, ls00, ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173,
-    ls245, ls273, ls283,
+    ls245, ls273, ls283, ls593,
 };
 use microsim_parts::memory::{at28c16, f189};
 
@@ -67,6 +67,7 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74LS245", part!(ls245));
     catalogue.insert("74LS273", part!(ls273));
     catalogue.insert("74LS283", part!(ls283));
+    catalogue.insert("74LS593", part!(ls593));
     catalogue.insert("74F189", part!(f189));
     catalogue
 }

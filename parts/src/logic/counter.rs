@@ -111,9 +111,10 @@ pub(crate) struct Names {
 /// A count, bit 0 for QA, each bit `None` if nobody knows it.
 type Count = [Option<bool>; 4];
 
-/// The count after `count`, from 15 to 0. A bit is known while it and its
-/// carry in are, or while its carry in is known to be 0.
-fn next(count: Count) -> Count {
+/// The count after `count`, bit 0 the least significant, from all ones to
+/// 0. A bit is known while it and its carry in are, or while its carry in
+/// is known to be 0.
+pub(crate) fn next<const N: usize>(count: [Option<bool>; N]) -> [Option<bool>; N] {
     let mut carry = Some(true);
     count.map(|bit| {
         let next = match (bit, carry) {

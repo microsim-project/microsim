@@ -20,7 +20,7 @@
 //! | Transceivers    | [`hc245`], [`ls245`]                                        |
 //! | Shift registers | [`hc165`], parallel in, [`hc595`], parallel out             |
 //! | Counters        | [`cd4017`], decade, [`hc161`], [`hct161`], [`ls161`],       |
-//! |                 | binary                                                      |
+//! |                 | binary, [`ls593`], with an input register                   |
 
 mod adder;
 pub mod cd4017;
@@ -64,5 +64,6 @@ pub mod ls245;
 pub mod ls273;
 pub mod ls283;
 pub mod ls32;
+pub mod ls593;
 pub mod ls76;
 pub mod ls86;
