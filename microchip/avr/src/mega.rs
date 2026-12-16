@@ -834,8 +834,14 @@ impl Core for Cpu {
             claim(&mut planned.addresses.iter().copied(), id);
         }
 
+        // Atmel-7766J section 27.5.3: HWB chooses the boot loader only while
+        // HWBE is programmed.
+        let hwb = device.hwb.filter(|_| fuses::programmed(device, &fuses, "HWBE")).map(|pin| {
+            let net = pin_nets[&pin.port][usize::from(pin.bit)];
+            reset::Hwb { net, boot: fuses::boot_reset(device, &fuses) }
+        });
         if reset_net.is_some() || power_on {
-            peripherals.push("RESET", reset::logic(reset_net, delay, power_on));
+            peripherals.push("RESET", reset::logic(reset_net, delay, power_on, hwb));
         }
         let pull_up = reset_net.map(|net| nets.add_driver(net));
 
@@ -860,6 +866,11 @@ impl Core for Cpu {
 
     fn reset(&mut self, _: &mut Memory) {
         Cpu::reset(self);
+    }
+
+    /// A word address, as the boot loader reset is.
+    fn start_from(&mut self, address: u32) {
+        Cpu::start_from(self, address);
     }
 
     fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {

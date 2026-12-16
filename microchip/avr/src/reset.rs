@@ -16,6 +16,14 @@
 //! this model drives from the moment the chip is built: a reset does not
 //! change it.
 //!
+//! On the ATmega32U4, with the HWBE fuse programmed, the HWB pin chooses
+//! where the chip starts as an external reset ends (Atmel-7766J section
+//! 27.5.3): low, the boot loader reset, whatever BOOTRST says. Table 29-6
+//! has it low from when RESET rises (tSHRH, 0) until the start-up time and
+//! time-out have passed (tHHRH). The model takes its level as RESET rises,
+//! which section 27.5.3 says is when it is "sampled", and a change before
+//! the chip is out of reset is a finding.
+//!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
 //! of its own: it works out from the time of power-on and the pin's history
@@ -28,7 +36,7 @@ use microsim_core::Finding;
 use microsim_core::fault::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 
 use crate::fuses::Delay;
@@ -42,20 +50,40 @@ pub const MIN_PULSE: Time = Time::from_ns(2_500);
 /// What a finding of the RESET pin names as having noticed it.
 const BY: &str = "the RESET pin";
 
+/// What a finding of the HWB pin names as having noticed it.
+const BY_HWB: &str = "the HWB pin";
+
 /// The chip's reset logic: its RESET pin, if it has one, how long the chip
-/// stays in reset after a reset, and whether it does so after power-on.
+/// stays in reset after a reset, whether it does so after power-on, and the
+/// HWB pin if it chooses where the chip starts.
 #[derive(Clone)]
 pub(crate) struct Logic {
     pin: Option<NetId>,
     delay: Delay,
     power_on: bool,
+    hwb: Option<Hwb>,
+}
+
+/// The HWB pin, while the HWBE fuse is programmed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hwb {
+    pub net: NetId,
+    /// The word address of the boot loader reset, where a low HWB starts
+    /// the chip.
+    pub boot: u32,
 }
 
 /// The reset logic, which holds the chip in reset while the RESET pin on
 /// `pin` is low and for `delay` after it rises, and for `delay` after
-/// power-on if `power_on`.
-pub(crate) fn logic(pin: Option<NetId>, delay: Delay, power_on: bool) -> Async<Logic> {
-    Async::new(Logic { pin, delay, power_on }, behaviour)
+/// power-on if `power_on`. With `hwb`, that pin chooses where the chip
+/// starts after a reset on the RESET pin.
+pub(crate) fn logic(
+    pin: Option<NetId>,
+    delay: Delay,
+    power_on: bool,
+    hwb: Option<Hwb>,
+) -> Async<Logic> {
+    Async::new(Logic { pin, delay, power_on, hwb }, behaviour)
 }
 
 /// The reset logic has no registers, so the chip never maps an address to
@@ -76,8 +104,9 @@ enum State {
     /// RESET is low: hold the chip in reset after `cause`.
     Low(Reset),
     /// Hold the chip in reset until cycle `release`, after `cause`. After
-    /// an external reset, `pulse` is when RESET fell and rose.
-    Starting { cause: Reset, pulse: Option<(Time, Time)>, release: u64 },
+    /// an external reset, `pulse` is when RESET fell and rose. `rose` is
+    /// when RESET rose, if the reset ends after it did.
+    Starting { cause: Reset, pulse: Option<(Time, Time)>, rose: Option<Time>, release: u64 },
     /// Any reset is over.
     Running,
 }
@@ -99,7 +128,7 @@ fn state(
         if power_on && fell <= powered { Reset::PowerOn } else { Reset::External }
     };
     // When the last reset source went inactive.
-    let mut since = power_on.then_some((powered, Reset::PowerOn, None));
+    let mut since = power_on.then_some((powered, Reset::PowerOn, None, None));
     let mut unclear = None;
     if let Some(history) = pin {
         let &(at, level) = history.last().expect("a net's history is never empty");
@@ -111,8 +140,8 @@ fn state(
                     && since.is_none_or(|(powered, ..)| at > powered)
                 {
                     since = Some(match cause(fell) {
-                        Reset::External => (at, Reset::External, Some((fell, at))),
-                        cause => (at, cause, None),
+                        Reset::External => (at, Reset::External, Some((fell, at)), Some(at)),
+                        cause => (at, cause, None, Some(at)),
                     });
                 }
             }
@@ -120,19 +149,75 @@ fn state(
         }
     }
     let state = match since {
-        Some((at, cause, pulse)) => {
+        Some((at, cause, pulse, rose)) => {
             // The chip is in reset for a cycle at least.
             let release = clock.edge_at_or_after(at + start_up).max(clock.edge_at_or_after(at) + 1);
-            if release > now { State::Starting { cause, pulse, release } } else { State::Running }
+            if release > now {
+                State::Starting { cause, pulse, rose, release }
+            } else {
+                State::Running
+            }
         }
         None => State::Running,
     };
     (state, unclear)
 }
 
+/// Where the chip starts as it comes out of reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    /// From its reset vector, as BOOTRST selects.
+    Application,
+    /// From the boot loader reset.
+    BootLoader,
+}
+
+/// Where the chip starts as it comes out of reset at `released`, by the HWB
+/// pin on `net`, with what to report of it. `rose` is when RESET rose, if
+/// the reset ended with it.
+///
+/// Atmel-7766J section 27.5.3 says HWB is "sampled during reset rising
+/// edge". Neither it nor section 10.3.4, which has HWB "tied to ground
+/// during external reset pulse", says what a power-on reset that RESET does
+/// not hold does with a low HWB. That is a fault, as it is not modelled.
+fn boot(
+    nets: &Nets,
+    net: NetId,
+    rose: Option<Time>,
+    released: Time,
+) -> (Result<Start, Fault>, Option<Finding>) {
+    let Some(rose) = rose else {
+        let level = nets.level_at(net, released);
+        if level == Level::Low {
+            let what = "a low HWB as a power-on reset ends";
+            return (Err(Fault::Unmodelled { what }), None);
+        }
+        let finding = Finding::unclear_input(level, net, released, BY_HWB);
+        return (Ok(Start::Application), finding);
+    };
+    let level = nets.level_at(net, rose);
+    if let Some(finding) = Finding::unclear_input(level, net, rose, BY_HWB) {
+        return (Ok(Start::Application), Some(finding));
+    }
+    // Table 29-6: low from RESET's rise (tSHRH) to the end of the reset
+    // (tHHRH). A low that comes late misses the set-up time, and a high
+    // that comes early the hold time.
+    let changed = nets
+        .history(net)
+        .iter()
+        .find(|&&(at, changed)| at > rose && at <= released && changed != level);
+    if level == Level::Low {
+        let finding = changed.map(|&(at, _)| Finding::hold_time(net, at, BY_HWB));
+        (Ok(Start::BootLoader), finding)
+    } else {
+        let finding = changed.map(|&(at, _)| Finding::setup_time(net, at, BY_HWB));
+        (Ok(Start::Application), finding)
+    }
+}
+
 async fn behaviour(cx: Cx<Logic>) {
-    let (pin, start_up, power_on) =
-        cx.regs(|logic| (logic.pin, logic.delay.time(), logic.power_on));
+    let (pin, start_up, power_on, hwb) =
+        cx.regs(|logic| (logic.pin, logic.delay.time(), logic.power_on, logic.hwb));
     loop {
         let changed = pin.map(|net| cx.changed(net));
         let now = cx.now();
@@ -152,7 +237,7 @@ async fn behaviour(cx: Cx<Logic>) {
                 cx.access(|_, bus| bus.hold_in_reset(cause));
                 changed.expect("RESET is low, so there is a RESET pin").await;
             }
-            State::Starting { cause, pulse, release } => {
+            State::Starting { cause, pulse, rose, release } => {
                 if let (Some(net), Some((fell, rose))) = (pin, pulse)
                     && rose - fell < MIN_PULSE
                 {
@@ -169,7 +254,22 @@ async fn behaviour(cx: Cx<Logic>) {
                     }
                 };
                 if over {
-                    cx.access(|_, bus| bus.release_reset());
+                    let Some(hwb) = hwb else {
+                        cx.access(|_, bus| bus.release_reset());
+                        continue;
+                    };
+                    let (start, finding) = cx
+                        .nets(|nets, clock| boot(nets, hwb.net, rose, clock.time_of_edge(release)));
+                    if let Some(finding) = finding {
+                        cx.report(finding);
+                    }
+                    match start {
+                        Ok(Start::Application) => cx.access(|_, bus| bus.release_reset()),
+                        Ok(Start::BootLoader) => {
+                            cx.access(|_, bus| bus.release_reset_from(hwb.boot));
+                        }
+                        Err(fault) => cx.access(|_, bus| bus.fault(fault)),
+                    }
                 }
             }
             State::Running => match changed {

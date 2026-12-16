@@ -117,6 +117,12 @@ impl Cpu {
         *self = Cpu { cycles: self.cycles, r: self.r, ..Cpu::new(self.config) };
     }
 
+    /// Start from the word address `address`, not the reset vector, as the
+    /// chip comes out of reset.
+    pub fn start_from(&mut self, address: u32) {
+        self.pc = address & self.config.pc_mask;
+    }
+
     /// What an instruction may change, as it is now.
     pub(crate) fn snapshot(&self) -> Snapshot {
         // Every field is named, so that a new one has to be placed.

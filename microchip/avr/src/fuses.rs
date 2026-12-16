@@ -6,7 +6,8 @@
 //! with SUT how long the chip stays in reset after power-on and after an
 //! external reset. They also choose where the chip starts, BOOTRST and
 //! BOOTSZ, and on a chip whose RESET is a port pin, whether it is the RESET
-//! pin, RSTDISBL. A fuse whose effect is not modelled is refused unless it
+//! pin, RSTDISBL. On a chip with an HWB pin, HWBE lets that pin choose the
+//! boot loader as an external reset ends. A fuse whose effect is not modelled is refused unless it
 //! is unprogrammed. Fuses that matter only to a programmer, or to a supply
 //! that is not modelled, are taken as they are: SPIEN, EESAVE and BODLEVEL.
 //! A chip with a fuse that is none of these is not built.
@@ -78,7 +79,7 @@ pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
     ("DWEN", 1, Effect::Unmodelled("debugWIRE")),
     ("JTAGEN", 1, Effect::Unmodelled("the JTAG interface")),
     ("OCDEN", 1, Effect::Unmodelled("on-chip debugging")),
-    ("HWBE", 1, Effect::Unmodelled("the hardware boot entry on HWB")),
+    ("HWBE", 1, Effect::Optional),
     ("SPIEN", 1, Effect::Inert),
     ("EESAVE", 1, Effect::Inert),
     ("BODLEVEL", 3, Effect::Inert),
@@ -397,6 +398,12 @@ pub(crate) fn reset_vector(device: &Device, bytes: &[u8]) -> u32 {
     if value(device, bytes, "BOOTRST") == 1 {
         return 0;
     }
+    boot_reset(device, bytes)
+}
+
+/// The word address of the boot loader reset: the start of the boot section, whose size BOOTSZ
+/// selects (DS40002061B table 27-13, Atmel-7766J table 27-8).
+pub(crate) fn boot_reset(device: &Device, bytes: &[u8]) -> u32 {
     let bootsz = value(device, bytes, "BOOTSZ");
     device.flash_words - device.boot_words[usize::from(bootsz)]
 }

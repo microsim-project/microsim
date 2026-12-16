@@ -719,6 +719,9 @@ pub struct Chip {
     /// The chip was reset since the machine last looked, so its core has
     /// to be reset too.
     core_reset: bool,
+    /// Where the core starts, if a peripheral let the chip out of reset
+    /// with an address of its own. See [`BusCx::release_reset_from`].
+    start_from: Option<u32>,
     /// A fault found while the peripherals were at work rather than in an
     /// access by the core: one that a peripheral stopped the machine with
     /// from a poll, that a bus master's access met, or of a peripheral that
@@ -746,6 +749,7 @@ impl Chip {
             last_reset: None,
             running_since: Some(0),
             core_reset: false,
+            start_from: None,
             fault: None,
         }
     }
@@ -844,6 +848,11 @@ impl Chip {
                 self.held = false;
                 self.running_since = Some(cycle);
             }
+            Some(ResetRequest::ReleaseFrom(address)) if self.held => {
+                self.held = false;
+                self.running_since = Some(cycle);
+                self.start_from = Some(address);
+            }
             _ => {}
         }
         result
@@ -885,6 +894,7 @@ impl Chip {
         self.deferred = false;
         self.answer = None;
         self.core_reset = true;
+        self.start_from = None;
         self.last_reset = Some((cause, cycle));
         self.running_since = (!self.held).then_some(cycle);
         if self.clock.hz() != self.hz {
@@ -959,6 +969,14 @@ pub trait Core: Sized + Send + 'static {
 
     /// Reset the core, with `mem` as it is. Each core says what it keeps.
     fn reset(&mut self, mem: &mut Self::Memory);
+
+    /// Start from `address`, not the reset vector, as the chip comes out of
+    /// reset: a peripheral asked for it with
+    /// [`BusCx::release_reset_from`]. Only a core whose chips have such a
+    /// peripheral takes it.
+    fn start_from(&mut self, address: u32) {
+        panic!("the core cannot start from {address:#x}: it starts from its reset vector");
+    }
 
     /// Do the next thing: take an interrupt, or execute one instruction.
     /// `lines` are the interrupt requests at the current cycle. `chip` is
@@ -1242,6 +1260,9 @@ impl<C: Core> Machine<C> {
         self.follow_chip_reset();
         if self.chip.held {
             return Ok(Activity::Blocked { wake: self.wake_time() });
+        }
+        if let Some(address) = self.chip.start_from.take() {
+            self.cpu.start_from(address);
         }
         if self.parked.is_some() {
             return self.carry_on_parked();

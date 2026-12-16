@@ -67,6 +67,9 @@ pub struct Device {
     pub(crate) models: Vec<Planned>,
     /// The pin that carries the chip's RESET signal, if a pin does.
     pub(crate) reset_pin: Option<ResetPin>,
+    /// The port pin that carries HWB, which selects the boot loader as a
+    /// reset ends while the HWBE fuse is programmed, if a pin does.
+    pub(crate) hwb: Option<Pin>,
     /// The clock sources its CKSEL fuses select from.
     pub(crate) clocks: fuses::Clocks,
 }
@@ -777,6 +780,16 @@ impl<'a> Planner<'a> {
             }
             _ => {}
         }
+        let hwb = self.hwb_pin()?;
+        let hwbe = self.fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == "HWBE");
+        match hwb {
+            Some(pin) if !hwbe => {
+                let pin = format!("P{}{}", pin.port, pin.bit);
+                return unsupported(format!("HWB is on {pin}, but there is no fuse HWBE"));
+            }
+            None if hwbe => return unsupported("there is a fuse HWBE, but no pin carries HWB"),
+            _ => {}
+        }
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
@@ -791,6 +804,7 @@ impl<'a> Planner<'a> {
             ports: self.ports,
             models: self.models,
             reset_pin,
+            hwb,
             clocks: self.clocks,
         })
     }
@@ -798,28 +812,53 @@ impl<'a> Planner<'a> {
     /// The pin that carries the chip's own RESET signal, if a pin of the
     /// part's package does: a port pin, or a pad of no port.
     fn reset_pin(&self) -> Result<Option<ResetPin>, Error> {
+        let Some(pad) = self.chip_signal("RESET")? else {
+            return Ok(None);
+        };
+        if pad.port.is_none() {
+            return Ok(Some(ResetPin::Dedicated));
+        }
+        Ok(Some(ResetPin::Port(self.port_pin(pad, "RESET")?)))
+    }
+
+    /// The port pin that carries the chip's HWB signal, if a pin of the
+    /// part's package does.
+    fn hwb_pin(&self) -> Result<Option<Pin>, Error> {
+        match self.chip_signal("HWB")? {
+            Some(pad) => Ok(Some(self.port_pin(pad, "HWB")?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The checked pad of the part's package that carries the chip's own
+    /// signal `signal`, if one does.
+    fn chip_signal(&self, signal: &str) -> Result<Option<&'a chipdesc::Pad>, Error> {
         let carries = |pad: &&chipdesc::Pad| {
-            pad.functions.iter().any(|f| f.peripheral.is_none() && f.signal == "RESET")
+            pad.functions.iter().any(|f| f.peripheral.is_none() && f.signal == signal)
         };
         let packaged = self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name));
         let pads: Vec<_> = packaged.filter(carries).collect();
         let pad = match pads[..] {
             [] => return Ok(None),
             [pad] => pad,
-            _ => return unsupported("several pins carry RESET"),
+            _ => return unsupported(format!("several pins carry {signal}")),
         };
         if !pad.checked {
             return unsupported(format!("pad {} is not checked", pad.name));
         }
-        let Some(port) = &pad.port else {
-            return Ok(Some(ResetPin::Dedicated));
-        };
-        let pin = self.ports.iter().find(|p| p.name == port.peripheral).and_then(|planned| {
+        Ok(Some(pad))
+    }
+
+    /// The port pin of `pad`, which carries `signal`.
+    fn port_pin(&self, pad: &chipdesc::Pad, signal: &str) -> Result<Pin, Error> {
+        let port = pad.port.as_ref();
+        let pin = port.and_then(|port| {
+            let planned = self.ports.iter().find(|p| p.name == port.peripheral)?;
             Some(Pin { port: planned.letter, bit: u8::try_from(port.bit).ok()? })
         });
         match pin {
-            Some(pin) => Ok(Some(ResetPin::Port(pin))),
-            None => unsupported(format!("RESET is on {}, not a pin of a port", pad.name)),
+            Some(pin) => Ok(pin),
+            None => unsupported(format!("{signal} is on {}, not a pin of a port", pad.name)),
         }
     }
 }

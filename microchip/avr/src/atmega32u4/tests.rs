@@ -7,13 +7,13 @@ use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::load_elf_for;
 use microsim_asm::avr_asm;
-use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::{Fault, Finding, FindingKind};
 
-/// An ATmega32U4 on a 16 MHz crystal, undivided, with JTAG and the hardware
-/// boot entry off, which are not modelled. Many boards ship it so.
+/// An ATmega32U4 on a 16 MHz crystal, undivided, with JTAG off, which is
+/// not modelled, and the hardware boot entry off. Many boards ship it so.
 fn board() -> Config {
     Config::new(device())
         .crystal(16_000_000)
@@ -104,21 +104,11 @@ fn a_shipped_atmega32u4_is_refused_for_its_jtag_interface() {
     assert_eq!(clock(shipped), Err(why.into()));
 }
 
-/// Table 28-3: the hardware boot entry is enabled as the chip is shipped,
-/// which is not modelled.
-#[test]
-fn hwbe_programmed_is_refused() {
-    let config = Config::new(device()).crystal(16_000_000).unprogram("JTAGEN");
-    let why = "HWBE is programmed, and the hardware boot entry on HWB is not modelled";
-    assert_eq!(clock(config), Err(why.into()));
-}
-
 /// Table 28-5 and section 6.2.1: the chip is shipped with the low power
 /// crystal oscillator for 8 to 16 MHz and CKDIV8 programmed.
 #[test]
 fn a_shipped_atmega32u4_runs_from_its_crystal_divided_by_8() {
     let config = Config::new(device()).crystal(16_000_000).unprogram("JTAGEN");
-    let config = config.unprogram("HWBE");
     let clock = config.system_clock().unwrap();
     assert_eq!(clock, SystemClock { source_hz: 16_000_000, clkps: 0b0011 });
 }
@@ -417,4 +407,143 @@ fn the_core_takes_an_interrupt_past_vector_31() {
     let machine = &mut *mcu;
     machine.cpu.resume(Ok(0), &mut machine.mem, &machine.chip).unwrap();
     assert_eq!(mcu.cpu.pc, 2 * vector);
+}
+
+/// Puts 1 in r20 from the application at address 0, and 2 from the boot
+/// loader at the start of the boot section of 2048 words that BOOTSZ = 00
+/// selects (table 27-8), word 0x3800.
+const BOOTS: &[u8] = avr_asm!(
+    mcu = "atmega32u4",
+    "
+        ldi r20, 1
+    application:
+        rjmp application
+        .org 0x3800 * 2
+        ldi r20, 2
+    boot_loader:
+        rjmp boot_loader
+    "
+);
+
+/// The chip as shipped but for JTAG, which is not modelled, with HWBE
+/// programmed (table 28-3) and BOOTRST not (table 28-4), so that it starts
+/// the application unless HWB says otherwise. SUT = 10 has it start 14 CK
+/// after a reset (table 6-4), so that a reset is over within a
+/// microsecond.
+fn hwbe() -> Config {
+    let config = Config::new(device()).crystal(16_000_000).unprogram("JTAGEN");
+    config.fuse("SUT", 0b10).start_up(StartUp::Skip)
+}
+
+/// A chip of `config` running [`BOOTS`], with drivers on RESET and HWB.
+fn with_buttons(config: Config) -> (Standalone, DriverId, DriverId) {
+    let mut mcu = load_elf_for(config, BOOTS);
+    let (reset, hwb) = (mcu.pin("RESET").unwrap(), mcu.pin("PE2").unwrap());
+    let reset = mcu.nets_mut().add_driver(reset);
+    let hwb = mcu.nets_mut().add_driver(hwb);
+    mcu.drive(hwb, Drive::High);
+    (mcu, reset, hwb)
+}
+
+fn us(us: u64) -> Time {
+    Time::from_us(us)
+}
+
+/// Run the chip to 5 µs and clear r20, then reset it with RESET low from 10
+/// to 20 µs, and run it to 40 µs: r20 then says where it started.
+fn reset_pulse(mcu: &mut Standalone, reset: DriverId) -> Result<Stop, Fault> {
+    mcu.run_to(us(5))?;
+    mcu.cpu.r[20] = 0;
+    mcu.schedule_drive(reset, Drive::Low, us(10));
+    mcu.schedule_drive(reset, Drive::HighZ, us(20));
+    mcu.run_to(us(40))
+}
+
+/// Section 27.5.3: "When ALE/HWB pin is ‘0’ during reset rising edge, the
+/// reset vector will be set as the Boot Loader Reset address and the Boot
+/// Loader will be executed". Table 29-6: HWB is low from when RESET rises
+/// until the chip is out of reset.
+#[test]
+fn a_low_hwb_as_an_external_reset_ends_starts_the_boot_loader() {
+    let (mut mcu, reset, hwb) = with_buttons(hwbe());
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 1, "the application starts after power-on");
+    mcu.schedule_drive(hwb, Drive::Low, us(7));
+    assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.r[20], 2);
+    assert_eq!(mcu.cpu.pc, 0x3801);
+}
+
+/// Section 27.5.3: with HWB high as RESET rises, the reset vector is the
+/// one BOOTRST selects (table 27-4), here the application's.
+#[test]
+fn a_high_hwb_as_an_external_reset_ends_starts_the_application() {
+    let (mut mcu, reset, _) = with_buttons(hwbe());
+    assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.r[20], 1);
+}
+
+/// Table 27-5: with HWBE unprogrammed, "ALE/HWB pin can not be used to
+/// force Boot Loader execution after reset". Section 10.3.4: PE2 is then
+/// an ordinary port pin.
+#[test]
+fn hwb_chooses_nothing_with_hwbe_unprogrammed() {
+    let (mut mcu, reset, hwb) = with_buttons(hwbe().unprogram("HWBE"));
+    mcu.drive(hwb, Drive::Low);
+    assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
+    assert_eq!(mcu.cpu.r[20], 1);
+}
+
+/// Table 29-6, tHHRH: HWB stays low until the start-up time and time-out
+/// after RESET rises have passed. One that rises sooner is a finding. The
+/// model has taken its level as RESET rose, as section 27.5.3 says.
+#[test]
+fn hwb_rising_before_the_reset_is_over_is_a_finding() {
+    let (mut mcu, reset, hwb) = with_buttons(hwbe());
+    mcu.sim.allow(FindingKind::HoldTime);
+    mcu.drive(hwb, Drive::Low);
+    let early = us(20) + Time::from_ns(100);
+    mcu.schedule_drive(hwb, Drive::High, early);
+    assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
+    let pe2 = mcu.pin("PE2").unwrap();
+    assert_eq!(mcu.sim.findings(), [Finding::hold_time(pe2, early, "the HWB pin")]);
+    assert_eq!(mcu.cpu.r[20], 2);
+}
+
+/// Table 29-6, tSHRH: HWB is low by the time RESET rises. One that falls
+/// later, before the chip is out of reset, is a finding, and the model has
+/// taken it as high, as RESET rose.
+#[test]
+fn hwb_falling_after_reset_rises_is_a_finding() {
+    let (mut mcu, reset, hwb) = with_buttons(hwbe());
+    mcu.sim.allow(FindingKind::SetupTime);
+    let late = us(20) + Time::from_ns(100);
+    mcu.schedule_drive(hwb, Drive::Low, late);
+    assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
+    let pe2 = mcu.pin("PE2").unwrap();
+    assert_eq!(mcu.sim.findings(), [Finding::setup_time(pe2, late, "the HWB pin")]);
+    assert_eq!(mcu.cpu.r[20], 1);
+}
+
+/// HWB that floats as RESET rises reads as noise: a finding.
+#[test]
+fn a_floating_hwb_as_an_external_reset_ends_is_a_finding() {
+    let (mut mcu, reset, hwb) = with_buttons(hwbe());
+    mcu.drive(hwb, Drive::HighZ);
+    let Err(Fault::Finding { kind, net, .. }) = reset_pulse(&mut mcu, reset) else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, net), (FindingKind::FloatingInput, Some("PE2".into())));
+}
+
+/// Sections 27.5.3 and 10.3.4 do not say whether a power-on reset, with
+/// RESET high, takes a low HWB for the boot loader. The model faults.
+#[test]
+fn a_low_hwb_as_a_power_on_reset_ends_is_not_modelled() {
+    let config = hwbe().start_up(StartUp::Typical);
+    let (mut mcu, _, hwb) = with_buttons(config);
+    mcu.drive(hwb, Drive::Low);
+    let what = "a low HWB as a power-on reset ends";
+    let fault = Fault::UnmodelledIn { peripheral: "RESET".into(), what };
+    assert_eq!(mcu.run_to(us(10)), Err(fault));
 }

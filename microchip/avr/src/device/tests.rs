@@ -528,3 +528,19 @@ fn rstdisbl_goes_with_a_reset_on_a_port_pin() {
     let why = atmega32u4_unsupported("HWBE = 3, ", "RSTDISBL = 7, HWBE = 3, ");
     assert_eq!(why, "there is a fuse RSTDISBL, but RESET is a pin of its own");
 }
+
+/// Atmel-7766J section 27.5.3: HWBE lets the HWB pin choose the boot loader.
+/// One goes with the other.
+#[test]
+fn hwbe_goes_with_a_pin_that_carries_hwb() {
+    let why = atmega32u4_unsupported("HWBE = 3, ", "");
+    assert_eq!(why, "HWB is on PE2, but there is no fuse HWBE");
+    let why = atmega32u4_unsupported(r#"PE2 = { functions = ["HWB"]"#, "PE2 = { functions = []");
+    assert_eq!(why, "there is a fuse HWBE, but no pin carries HWB");
+}
+
+/// The HWB pin is the one that carries the chip's HWB signal.
+#[test]
+fn the_atmega32u4s_hwb_is_pe2() {
+    assert_eq!(crate::atmega32u4::device().hwb, Some(Pin { port: 'E', bit: 2 }));
+}

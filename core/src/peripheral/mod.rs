@@ -62,6 +62,9 @@ pub enum ResetRequest {
     Hold(Reset),
     /// Let the chip out of reset: its core starts from its reset vector.
     Release,
+    /// Let the chip out of reset, its core starting from this address, as
+    /// a boot pin can select.
+    ReleaseFrom(u32),
 }
 
 /// What a wait of a peripheral asks its chip to arrange. The number tells
@@ -283,6 +286,14 @@ impl<'a> BusCx<'a> {
     /// reset vector.
     pub fn release_reset(&mut self) {
         self.reset = Some(ResetRequest::Release);
+    }
+
+    /// Let the chip out of reset at this cycle, its core starting from
+    /// `address`, not from its reset vector: for a pin that selects where
+    /// a chip boots, such as the ATmega32U4's HWB. The core has to take
+    /// [`Core::start_from`](crate::chip::Core::start_from).
+    pub fn release_reset_from(&mut self, address: u32) {
+        self.reset = Some(ResetRequest::ReleaseFrom(address));
     }
 
     /// What a peripheral asked of the chip's reset, the latest if several.
