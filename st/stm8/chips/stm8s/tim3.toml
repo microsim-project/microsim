@@ -1,25 +1,25 @@
-# TIM3, a general purpose timer. RM0016 rev 14 table 41, as DS5855 rev 16
-# table 8 has it.
+# TIM3, a general purpose timer. RM0016 rev 14 table 41, as DS5855 rev 16 and
+# DS5839 rev 13 have it.
 
 # Update or overflow, and capture or compare. DS5855 rev 16 table 10.
 interrupts = ["update", "capture_compare"]
 signals = { CH1 = "inout", CH2 = "inout" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x00 }
-IER = { offset = 0x01, reset = 0x00 }
-SR1 = { offset = 0x02, reset = 0x00 }
-SR2 = { offset = 0x03, reset = 0x00 }
-EGR = { offset = 0x04, reset = 0x00 }
-CCMR1 = { offset = 0x05, reset = 0x00 }
-CCMR2 = { offset = 0x06, reset = 0x00 }
-CCER1 = { offset = 0x07, reset = 0x00 }
-CNTRH = { offset = 0x08, reset = 0x00 }
-CNTRL = { offset = 0x09, reset = 0x00 }
-PSCR = { offset = 0x0A, reset = 0x00 }
-ARRH = { offset = 0x0B, reset = 0xFF }
-ARRL = { offset = 0x0C, reset = 0xFF }
-CCR1H = { offset = 0x0D, reset = 0x00 }
-CCR1L = { offset = 0x0E, reset = 0x00 }
-CCR2H = { offset = 0x0F, reset = 0x00 }
-CCR2L = { offset = 0x10, reset = 0x00 }
+CR1 = { offset = 0x00, reset = 0x00, checked = true }
+IER = { offset = 0x01, reset = 0x00, checked = true }
+SR1 = { offset = 0x02, reset = 0x00, checked = true }
+SR2 = { offset = 0x03, reset = 0x00, checked = true }
+EGR = { offset = 0x04, reset = 0x00, checked = true }
+CCMR1 = { offset = 0x05, reset = 0x00, checked = true }
+CCMR2 = { offset = 0x06, reset = 0x00, checked = true }
+CCER1 = { offset = 0x07, reset = 0x00, checked = true }
+CNTRH = { offset = 0x08, reset = 0x00, checked = true }
+CNTRL = { offset = 0x09, reset = 0x00, checked = true }
+PSCR = { offset = 0x0A, reset = 0x00, checked = true }
+ARRH = { offset = 0x0B, reset = 0xFF, checked = true }
+ARRL = { offset = 0x0C, reset = 0xFF, checked = true }
+CCR1H = { offset = 0x0D, reset = 0x00, checked = true }
+CCR1L = { offset = 0x0E, reset = 0x00, checked = true }
+CCR2H = { offset = 0x0F, reset = 0x00, checked = true }
+CCR2L = { offset = 0x10, reset = 0x00, checked = true }

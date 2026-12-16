@@ -185,12 +185,14 @@ variant = "compact"
 base = 0x5300
 interrupts = { update = 13, capture_compare = 14 }
 gate = { register = "CLK.PCKENR1", bit = 5, reset = true }
+checked = true
 
 [peripheral.TIM3]
 kind = "tim3"
 base = 0x5320
 interrupts = { update = 15, capture_compare = 16 }
 gate = { register = "CLK.PCKENR1", bit = 6, reset = true }
+checked = true
 
 [peripheral.TIM4]
 kind = "tim4"

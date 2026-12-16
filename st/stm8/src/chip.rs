@@ -60,7 +60,7 @@ use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
 use crate::clk::Clk;
-use crate::description::{Description, MemoryKind, VECTORS};
+use crate::description::{Description, MemoryKind, PeripheralDescription, VECTORS};
 use crate::flag::{I0, I1};
 use crate::itc::Itc;
 use crate::lsi::Lsi;
@@ -68,8 +68,8 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, tim4,
-    uart, wwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, iwdg, reset, tim2,
+    tim4, uart, wwdg,
 };
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
@@ -416,12 +416,49 @@ impl Core for Processor {
             let name = format!("{}.TX", peripheral.name);
             outputs.insert(name.clone(), sim.add_net(name));
         }
+        let timer = |p: &PeripheralDescription| tim2::Kind::of(&p.kind, p.variant.as_deref());
+        for peripheral in &device.peripherals {
+            let Some(kind) = timer(peripheral) else { continue };
+            for index in 0..kind.channels() {
+                let name = tim2::Kind::signal(&peripheral.name, index);
+                outputs.insert(name.clone(), sim.add_net(name));
+            }
+        }
         let mut exti_base = None;
         // The ports first, so that the pins have their nets.
         let (ports, others): (Vec<_>, Vec<_>) =
             device.peripherals.iter().partition(|peripheral| peripheral.kind == "gpio");
         for peripheral in ports.into_iter().chain(others) {
             let name = &peripheral.name;
+            let carrying = |function: &str| {
+                let mut pads =
+                    device.pads.iter().filter(|pad| pad.functions.iter().any(|f| f == function));
+                match (pads.next(), pads.next()) {
+                    (pad, None) => Ok(pad),
+                    _ => Err(refuse(format!("{function} is on more than one pin"))),
+                }
+            };
+            if let Some(kind) = timer(peripheral) {
+                let (Some(gate), Some(update), Some(capture_compare)) = (
+                    peripheral.gate,
+                    peripheral.interrupt("update"),
+                    peripheral.interrupt("capture_compare"),
+                ) else {
+                    return Err(refuse(format!("{name} needs a gate and two interrupts")));
+                };
+                let mut drivers = Vec::new();
+                let mut inputs = [None; 3];
+                for (index, input) in inputs.iter_mut().enumerate().take(kind.channels()) {
+                    let signal = tim2::Kind::signal(name, index);
+                    drivers.push(sim.add_driver(outputs[&signal]));
+                    *input = carrying(&signal)?.map(|pad| pins[&pad.name]);
+                }
+                let irqs = [update, capture_compare];
+                let id = peripherals
+                    .push(name, tim2::new(kind, peripheral.base, gate, irqs, &drivers, inputs));
+                map.claim(peripheral.base, peripheral.last(), id);
+                continue;
+            }
             let id = match (&peripheral.kind[..], uart::Kind::of(&peripheral.kind)) {
                 ("itc", _) => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
                 ("cfg", _) => *cfg.insert(peripherals.push(name, Cfg::new())),

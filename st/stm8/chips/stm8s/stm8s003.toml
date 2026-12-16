@@ -133,6 +133,7 @@ variant = "spaced"
 base = 0x5300
 interrupts = { update = 13, capture_compare = 14 }
 gate = { register = "CLK.PCKENR1", bit = 5, reset = true }
+checked = true
 
 [peripheral.TIM4]
 kind = "tim4"

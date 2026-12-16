@@ -1,5 +1,5 @@
-# TIM2, a general purpose timer. DS6120 rev 15 table 8, not compared with
-# RM0016 but for the offsets.
+# TIM2, a general purpose timer. RM0016 rev 14 table 40, as DS6120 rev 15,
+# DS7147 rev 10, DS5855 rev 16 and DS5839 rev 13 have it.
 #
 # The two variants are the layouts of RM0016 rev 14 table 40: "spaced" leaves
 # two bytes reserved after CR1, as DS6120 rev 15 and DS7147 rev 10 table 8
@@ -11,24 +11,24 @@ interrupts = ["update", "capture_compare"]
 signals = { CH1 = "inout", CH2 = "inout", CH3 = "inout" }
 
 [register]
-CR1 = { offset = 0x00, reset = 0x00 }
-IER = { offset = { compact = 0x01, spaced = 0x03 }, reset = 0x00 }
-SR1 = { offset = { compact = 0x02, spaced = 0x04 }, reset = 0x00 }
-SR2 = { offset = { compact = 0x03, spaced = 0x05 }, reset = 0x00 }
-EGR = { offset = { compact = 0x04, spaced = 0x06 }, reset = 0x00 }
-CCMR1 = { offset = { compact = 0x05, spaced = 0x07 }, reset = 0x00 }
-CCMR2 = { offset = { compact = 0x06, spaced = 0x08 }, reset = 0x00 }
-CCMR3 = { offset = { compact = 0x07, spaced = 0x09 }, reset = 0x00 }
-CCER1 = { offset = { compact = 0x08, spaced = 0x0A }, reset = 0x00 }
-CCER2 = { offset = { compact = 0x09, spaced = 0x0B }, reset = 0x00 }
-CNTRH = { offset = { compact = 0x0A, spaced = 0x0C }, reset = 0x00 }
-CNTRL = { offset = { compact = 0x0B, spaced = 0x0D }, reset = 0x00 }
-PSCR = { offset = { compact = 0x0C, spaced = 0x0E }, reset = 0x00 }
-ARRH = { offset = { compact = 0x0D, spaced = 0x0F }, reset = 0xFF }
-ARRL = { offset = { compact = 0x0E, spaced = 0x10 }, reset = 0xFF }
-CCR1H = { offset = { compact = 0x0F, spaced = 0x11 }, reset = 0x00 }
-CCR1L = { offset = { compact = 0x10, spaced = 0x12 }, reset = 0x00 }
-CCR2H = { offset = { compact = 0x11, spaced = 0x13 }, reset = 0x00 }
-CCR2L = { offset = { compact = 0x12, spaced = 0x14 }, reset = 0x00 }
-CCR3H = { offset = { compact = 0x13, spaced = 0x15 }, reset = 0x00 }
-CCR3L = { offset = { compact = 0x14, spaced = 0x16 }, reset = 0x00 }
+CR1 = { offset = 0x00, reset = 0x00, checked = true }
+IER = { offset = { compact = 0x01, spaced = 0x03 }, reset = 0x00, checked = true }
+SR1 = { offset = { compact = 0x02, spaced = 0x04 }, reset = 0x00, checked = true }
+SR2 = { offset = { compact = 0x03, spaced = 0x05 }, reset = 0x00, checked = true }
+EGR = { offset = { compact = 0x04, spaced = 0x06 }, reset = 0x00, checked = true }
+CCMR1 = { offset = { compact = 0x05, spaced = 0x07 }, reset = 0x00, checked = true }
+CCMR2 = { offset = { compact = 0x06, spaced = 0x08 }, reset = 0x00, checked = true }
+CCMR3 = { offset = { compact = 0x07, spaced = 0x09 }, reset = 0x00, checked = true }
+CCER1 = { offset = { compact = 0x08, spaced = 0x0A }, reset = 0x00, checked = true }
+CCER2 = { offset = { compact = 0x09, spaced = 0x0B }, reset = 0x00, checked = true }
+CNTRH = { offset = { compact = 0x0A, spaced = 0x0C }, reset = 0x00, checked = true }
+CNTRL = { offset = { compact = 0x0B, spaced = 0x0D }, reset = 0x00, checked = true }
+PSCR = { offset = { compact = 0x0C, spaced = 0x0E }, reset = 0x00, checked = true }
+ARRH = { offset = { compact = 0x0D, spaced = 0x0F }, reset = 0xFF, checked = true }
+ARRL = { offset = { compact = 0x0E, spaced = 0x10 }, reset = 0xFF, checked = true }
+CCR1H = { offset = { compact = 0x0F, spaced = 0x11 }, reset = 0x00, checked = true }
+CCR1L = { offset = { compact = 0x10, spaced = 0x12 }, reset = 0x00, checked = true }
+CCR2H = { offset = { compact = 0x11, spaced = 0x13 }, reset = 0x00, checked = true }
+CCR2L = { offset = { compact = 0x12, spaced = 0x14 }, reset = 0x00, checked = true }
+CCR3H = { offset = { compact = 0x13, spaced = 0x15 }, reset = 0x00, checked = true }
+CCR3L = { offset = { compact = 0x14, spaced = 0x16 }, reset = 0x00, checked = true }
