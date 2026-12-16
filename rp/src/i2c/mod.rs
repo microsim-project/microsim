@@ -26,10 +26,16 @@
 //! master holds SCL low waiting for a command leaves it so, as section
 //! 4.3.10.3 has it, until a command comes.
 //!
+//! The DREQs of the FIFOs pace the DMA (see [`crate::dreq`]), while the
+//! I2C and the DMA for the FIFO are enabled: TX carries the words the
+//! transmit FIFO can take until it holds more than DMATDL, and RX those the
+//! receive FIFO holds above DMARDL. A core's access to a FIFO while a busy
+//! DMA channel is paced by its DREQ faults.
+//!
 //! A fault when selected: slave mode, 10-bit addresses, General Calls and
 //! START bytes, ABORT, TX_CMD_BLOCK, holding the bus with the receive FIFO
 //! full, a receive hold time, counts below the least of section 4.3.14.1,
-//! a transmit hold time as long as the low period, and the DMA, a reserved
+//! a transmit hold time as long as the low period, a reserved
 //! target address, disabling the I2C during a byte, a transfer with no pin
 //! as SCL or SDA, and another device holding the bus at a START.
 //!
@@ -62,6 +68,7 @@ use microsim_core::sim::net::{Drive, DriverId, NetId};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::dreq::Dreq;
 
 const IC_CON: u32 = 0x00;
 const IC_TAR: u32 = 0x04;
@@ -231,6 +238,10 @@ const ABRT_TXDATA_NOACK: u32 = 1 << 3;
 const ABRT_7B_ADDR_NOACK: u32 = 1 << 0;
 const TX_FLUSH_CNT: u32 = 23;
 
+// IC_DMA_CR (table 505).
+const TDMAE: u32 = 1 << 1;
+const RDMAE: u32 = 1 << 0;
+
 // IC_SDA_HOLD (table 502).
 const SDA_HOLD_BITS: u32 = 0xFF_FFFF;
 
@@ -241,10 +252,13 @@ const SDA_HOLD_BITS: u32 = 0xFF_FFFF;
 pub(crate) struct Outputs {
     scl: (NetId, DriverId),
     sda: (NetId, DriverId),
+    /// DREQ_I2Cn_TX and DREQ_I2Cn_RX (table 120).
+    pub dreqs: [Dreq; 2],
 }
 
 impl Outputs {
-    /// The outputs of I2C `index`, released as after reset.
+    /// The outputs of I2C `index`, released as after reset, and its DREQs,
+    /// with no words.
     pub(crate) fn new(sim: &mut microsim_core::sim::Sim, index: usize) -> Outputs {
         let mut output = |name: &str| {
             let net = sim.add_net(format!("I2C{index}_{name}"));
@@ -252,7 +266,9 @@ impl Outputs {
             sim.drive(driver, Drive::High);
             (net, driver)
         };
-        Outputs { scl: output("SCL"), sda: output("SDA") }
+        let (scl, sda) = (output("SCL"), output("SDA"));
+        let dreqs = ["TX", "RX"].map(|fifo| Dreq::new(sim, &format!("DREQ_I2C{index}_{fifo}"), 0));
+        Outputs { scl, sda, dreqs }
     }
 
     /// The net of SDA, for a pin whose role in table 280 is 0, or SCL, for
@@ -261,11 +277,16 @@ impl Outputs {
         [self.sda, self.scl][role].0
     }
 
-    /// Release both lines, as after reset.
+    /// Release both lines, as after reset. The DREQs have no words.
     pub(crate) fn quiet(&self, cx: &mut BusCx) {
         for (_, driver) in [self.scl, self.sda] {
             if cx.nets.drive_of(driver) != Drive::High {
                 cx.drive(driver, Drive::High);
+            }
+        }
+        for dreq in &self.dreqs {
+            if dreq.words(cx.nets) != 0 {
+                dreq.offer(0, cx);
             }
         }
     }
@@ -314,6 +335,8 @@ pub(crate) struct I2c {
     dma_cr: u32,
     dma_tdlr: u32,
     dma_rdlr: u32,
+    /// The words the DREQs offer, TX and RX.
+    offered: [usize; 2],
     sda_setup: u32,
     ack_general_call: u32,
     spklen: u32,
@@ -367,6 +390,7 @@ impl I2c {
             dma_cr: 0,
             dma_tdlr: 0,
             dma_rdlr: 0,
+            offered: [0; 2],
             sda_setup: SDA_SETUP_RESET,
             ack_general_call: 1,
             spklen: SPKLEN_RESET,
@@ -411,9 +435,9 @@ impl I2c {
         self.raw |= new;
     }
 
-    /// Have TX_EMPTY and RX_FULL as the FIFOs are at `cycle`, and ACTIVITY
-    /// set while the master is active.
-    fn update(&mut self, cycle: u64) {
+    /// Have TX_EMPTY and RX_FULL as the FIFOs are now, ACTIVITY set while
+    /// the master is active, and the DREQs offer what the FIFOs allow.
+    fn update(&mut self, cx: &mut BusCx) {
         // TX_EMPTY: "the transmit buffer is at or below the threshold
         // value", and with TX_EMPTY_CTRL "the transmission of the
         // address/data from the internal shift register for the most
@@ -432,8 +456,39 @@ impl I2c {
         let rx_full = self.enabled() && self.rx.len() > self.rx_tl as usize;
         let flag = |set: bool, flag: u32| if set { flag } else { 0 };
         let levels = flag(tx_empty, TX_EMPTY) | flag(rx_full, RX_FULL);
-        self.raise(levels | flag(self.active, ACTIVITY), cycle);
+        self.raise(levels | flag(self.active, ACTIVITY), cx.cycle);
         self.raw = self.raw & !(TX_EMPTY | RX_FULL) | levels;
+        // DMA transfers are "single transfers on the bus, each initiated by
+        // a request" (section 4.3.15.2): dma_tx_req while the transmit FIFO
+        // holds no more than DMATDL, and dma_rx_req while the receive FIFO
+        // holds DMARDL + 1 or more (tables 506 and 507). So the DMA may move
+        // the words that take a FIFO to the other side of its watermark.
+        // While the I2C is disabled or after an abort the FIFOs are kept
+        // cleared (section 4.3.10.2.1, table 484), and nothing is offered.
+        let open = self.enabled() && !self.flushed;
+        let (tx, rx) = (self.tx.len(), self.rx.len());
+        let (tdl, rdl) = (self.dma_tdlr as usize, self.dma_rdlr as usize);
+        let words = [
+            if open && self.dma_cr & TDMAE != 0 && tx <= tdl { tdl + 1 - tx } else { 0 },
+            if open && self.dma_cr & RDMAE != 0 && rx > rdl { rx - rdl } else { 0 },
+        ];
+        for (index, dreq) in self.outputs.dreqs.iter().enumerate() {
+            if words[index] != self.offered[index] {
+                dreq.offer(words[index], cx);
+            }
+        }
+        self.offered = words;
+    }
+
+    /// Refuse a core's access to the FIFO with the DREQ `dreq`, 0 for TX
+    /// and 1 for RX, while a busy DMA channel is paced by it: "the user
+    /// must not access a FIFO which is currently being serviced by the
+    /// DMA" (section 2.5.3.2).
+    fn check_served(&self, dreq: usize, cx: &BusCx) -> Result<(), Refused> {
+        if !cx.outside() && self.outputs.dreqs[dreq].served(cx.nets) {
+            return Err(Refused::Unmodelled("a core's access to an I2C FIFO that the DMA serves"));
+        }
+        Ok(())
     }
 
     /// Whether the model has the master as the registers set it up, for an
@@ -450,8 +505,6 @@ impl I2c {
             "a General Call or START byte (SPECIAL)"
         } else if self.sda_hold >> 16 != 0 {
             "a receive hold time (IC_SDA_RX_HOLD)"
-        } else if self.dma_cr != 0 {
-            "DMA (IC_DMA_CR)"
         } else {
             let (hcnt, lcnt) = self.counts_of_speed();
             // "IC_SS_SCL_LCNT and IC_FS_SCL_LCNT register values must be
@@ -497,65 +550,65 @@ impl I2c {
 
     /// Take the next command out of the transmit FIFO, if the I2C is
     /// enabled and has one.
-    fn pop(&mut self, cx: &BusCx) -> Option<u16> {
+    fn pop(&mut self, cx: &mut BusCx) -> Option<u16> {
         self.sync(cx);
         if !self.enabled() || self.flushed {
             return None;
         }
         let command = self.tx.pop_front()?;
         (self.active, self.holding, self.done) = (true, false, false);
-        self.update(cx.cycle);
+        self.update(cx);
         Some(command)
     }
 
     /// The command popped last is done.
-    fn finished(&mut self, cycle: u64) {
+    fn finished(&mut self, cx: &mut BusCx) {
         self.done = true;
-        self.update(cycle);
+        self.update(cx);
     }
 
     /// Take in the byte `data` received.
-    fn received(&mut self, data: u8, cycle: u64) {
+    fn received(&mut self, data: u8, cx: &mut BusCx) {
         if self.rx.len() == DEPTH {
             // "any data bytes received after the FIFO is full are lost"
             // (table 484).
-            self.raise(RX_OVER, cycle);
+            self.raise(RX_OVER, cx.cycle);
         } else {
             self.rx.push_back((data, self.first));
         }
         self.first = false;
-        self.update(cycle);
+        self.update(cx);
     }
 
     /// Abort the transfer for `source`: "The DW_apb_i2c flushes/resets/
     /// empties the TX_FIFO and RX_FIFO whenever there is a transmit abort",
     /// and they stay so "until the register IC_CLR_TX_ABRT is read" (table
     /// 484). TX_FLUSH_CNT counts the commands flushed (table 503).
-    fn abort(&mut self, source: u32, cycle: u64) {
+    fn abort(&mut self, source: u32, cx: &mut BusCx) {
         let flushed = self.tx.len() as u32;
         self.abort_source = source | flushed << TX_FLUSH_CNT;
         (self.flushed, self.done) = (true, true);
         self.tx.clear();
         self.rx.clear();
-        self.raise(TX_ABRT, cycle);
-        self.update(cycle);
+        self.raise(TX_ABRT, cx.cycle);
+        self.update(cx);
     }
 
     /// The master went idle, after a STOP or lost arbitration.
-    fn idle(&mut self, cycle: u64) {
+    fn idle(&mut self, cx: &mut BusCx) {
         (self.active, self.holding) = (false, false);
         if !self.enabled() {
-            self.disabled(cycle);
+            self.disabled(cx);
         }
-        self.update(cycle);
+        self.update(cx);
     }
 
     /// The I2C is disabled with the master idle: what "when ic_en goes to
     /// 0" clears (table 484).
-    fn disabled(&mut self, cycle: u64) {
+    fn disabled(&mut self, cx: &mut BusCx) {
         self.raw &= !(TX_OVER | RX_OVER | RX_UNDER | ACTIVITY | GEN_CALL);
         self.abort_source &= !(0x1FF << TX_FLUSH_CNT);
-        self.update(cycle);
+        self.update(cx);
     }
 
     /// The level the pins with the line `line` as their function have: the
@@ -755,7 +808,7 @@ impl Master<'_> {
         self.set(self.outputs.sda, true);
         self.cx.access(|i2c, bus| {
             i2c.block.raise(STOP_DET, bus.cycle);
-            i2c.block.idle(bus.cycle);
+            i2c.block.idle(bus);
         });
         Ok(rose + hcnt + lcnt)
     }
@@ -783,8 +836,8 @@ impl Master<'_> {
         self.set(self.outputs.scl, true);
         self.set(self.outputs.sda, true);
         self.cx.access(|i2c, bus| {
-            i2c.block.abort(ARB_LOST, bus.cycle);
-            i2c.block.idle(bus.cycle);
+            i2c.block.abort(ARB_LOST, bus);
+            i2c.block.idle(bus);
         });
     }
 
@@ -802,7 +855,7 @@ impl Master<'_> {
                     return Ok(self.now());
                 }
                 Some(false) => {
-                    self.cx.access(|i2c, bus| i2c.block.abort(ABRT_7B_ADDR_NOACK, bus.cycle));
+                    self.cx.access(|i2c, bus| i2c.block.abort(ABRT_7B_ADDR_NOACK, bus));
                     return self.stop().await;
                 }
                 Some(true) => {}
@@ -813,8 +866,8 @@ impl Master<'_> {
                 if command & CMD != 0 {
                     let byte = self.receive().await?;
                     self.cx.access(|i2c, bus| {
-                        i2c.block.received(byte, bus.cycle);
-                        i2c.block.finished(bus.cycle);
+                        i2c.block.received(byte, bus);
+                        i2c.block.finished(bus);
                     });
                     // "Master issues NOT ACK as required before RESTART
                     // when operating as receiver" (figure 81), and before
@@ -832,7 +885,7 @@ impl Master<'_> {
                     command = next;
                 } else {
                     let acked = self.send(command as u8).await?;
-                    self.cx.access(|i2c, bus| i2c.block.finished(bus.cycle));
+                    self.cx.access(|i2c, bus| i2c.block.finished(bus));
                     match acked {
                         None => {
                             self.lost();
@@ -840,7 +893,7 @@ impl Master<'_> {
                         }
                         Some(false) => {
                             let source = ABRT_TXDATA_NOACK;
-                            self.cx.access(|i2c, bus| i2c.block.abort(source, bus.cycle));
+                            self.cx.access(|i2c, bus| i2c.block.abort(source, bus));
                             return self.stop().await;
                         }
                         Some(true) => {}
@@ -866,7 +919,7 @@ impl Master<'_> {
                 let free = self.stop().await?;
                 self.cx.access(|i2c, bus| {
                     (i2c.block.active, i2c.block.done) = (true, false);
-                    i2c.block.update(bus.cycle);
+                    i2c.block.update(bus);
                 });
                 self.start(free.max(self.now())).await?;
             }
@@ -934,7 +987,7 @@ impl Block for I2c {
             }
             // "If the I2C module is still active on the bus, the ACTIVITY
             // interrupt bit continues to be set" (table 494).
-            self.update(cx.cycle);
+            self.update(cx);
             return Ok(u32::from(was));
         }
         let flag = |set: bool, flag: u32| if set { flag } else { 0 };
@@ -943,6 +996,7 @@ impl Block for I2c {
             IC_TAR => Ok(self.tar),
             IC_SAR => Ok(self.sar),
             IC_DATA_CMD => {
+                self.check_served(1, cx)?;
                 let Some((data, first)) = self.rx.pop_front() else {
                     // RX_UNDER is "Set if the processor attempts to read the
                     // receive buffer when it is empty" (table 484), and
@@ -951,7 +1005,7 @@ impl Block for I2c {
                     let empty = "a read of IC_DATA_CMD with the receive FIFO empty";
                     return Err(Refused::Unmodelled(empty));
                 };
-                self.update(cx.cycle);
+                self.update(cx);
                 Ok(u32::from(data) | flag(first, FIRST_DATA_BYTE))
             }
             IC_SS_SCL_HCNT => Ok(self.ss_hcnt),
@@ -1026,6 +1080,7 @@ impl Block for I2c {
             | IC_FS_SCL_LCNT | IC_SDA_HOLD | IC_SDA_SETUP | IC_FS_SPKLEN => {}
             IC_SLV_DATA_NACK_ONLY => self.slv_data_nack_only = value & 1,
             IC_DATA_CMD => {
+                self.check_served(0, cx)?;
                 // "If the IC_DATA_CMD register is written before the
                 // DW_apb_i2c is enabled, the data and commands are lost as
                 // the buffers are kept cleared" (section 4.3.10.2.1), as
@@ -1041,7 +1096,7 @@ impl Block for I2c {
                     return Ok(());
                 }
                 self.tx.push_back((value & 0x7FF) as u16);
-                self.update(cx.cycle);
+                self.update(cx);
             }
             IC_INTR_MASK => self.mask = value & INTERRUPTS,
             // "it may not be set to value larger than the depth of the
@@ -1068,14 +1123,25 @@ impl Block for I2c {
                     self.tx.clear();
                     self.rx.clear();
                     if !self.active {
-                        self.disabled(cx.cycle);
+                        self.disabled(cx);
                     }
                 }
-                self.update(cx.cycle);
+                self.update(cx);
             }
-            IC_DMA_CR => self.dma_cr = value & 3,
-            IC_DMA_TDLR => self.dma_tdlr = value & 0xF,
-            IC_DMA_RDLR => self.dma_rdlr = value & 0xF,
+            // IC_DMA_CR "can be programmed regardless of the state of
+            // IC_ENABLE" (section 4.3.17).
+            IC_DMA_CR => {
+                self.dma_cr = value & (TDMAE | RDMAE);
+                self.update(cx);
+            }
+            IC_DMA_TDLR => {
+                self.dma_tdlr = value & 0xF;
+                self.update(cx);
+            }
+            IC_DMA_RDLR => {
+                self.dma_rdlr = value & 0xF;
+                self.update(cx);
+            }
             IC_ACK_GENERAL_CALL => self.ack_general_call = value & 1,
             _ if I2c::clears(offset).is_some() => {
                 return Err(Refused::Unmodelled("a write to a read-only register"));

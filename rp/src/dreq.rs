@@ -1,4 +1,4 @@
-//! The DREQs of the FIFOs of the PIO blocks and the SPIs, and of the PWM's
+//! The DREQs of the FIFOs of the PIO blocks, the SPIs and the I2Cs, and of the PWM's
 //! wraps, which pace the DMA's channels: nets inside the chip
 //! (RP2040-datasheet build 4c5ccacb2c2f section 2.5.3).
 //!
@@ -35,11 +35,11 @@ use microsim_core::sim::{Clock, Sim};
 
 use crate::pio::just_before;
 
-/// The nets that carry a DREQ's number of words: enough for a joined FIFO
-/// of eight.
-const BITS: usize = 4;
+/// The nets that carry a DREQ's number of words: enough for an I2C's FIFO
+/// of 16.
+const BITS: usize = 5;
 
-/// A DREQ of a FIFO of a PIO block or an SPI, and whether a busy DMA
+/// A DREQ of a FIFO of a PIO block, an SPI or an I2C, and whether a busy DMA
 /// channel is paced by it.
 #[derive(Clone, Copy)]
 pub(crate) struct Dreq {

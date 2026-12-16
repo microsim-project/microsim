@@ -901,7 +901,7 @@ fn a_reset_releases_the_bus() {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 474: MASTER_MODE and
 /// IC_SLAVE_DISABLE, IC_10BITADDR_MASTER and RX_FIFO_FULL_HLD_CTRL. Table
-/// 475: SPECIAL. Table 502: IC_SDA_RX_HOLD. Section 4.3.15: the DMA.
+/// 475: SPECIAL. Table 502: IC_SDA_RX_HOLD.
 #[test]
 fn enabling_what_is_not_modelled_faults() {
     let cases = [
@@ -915,7 +915,6 @@ fn enabling_what_is_not_modelled_faults() {
         ),
         (TAR, 1 << 11 | PCF, "a General Call or START byte (SPECIAL)"),
         (SDA_HOLD, 1 << 16 | 1, "a receive hold time (IC_SDA_RX_HOLD)"),
-        (DMA_CR, 3, "DMA (IC_DMA_CR)"),
     ];
     for (register, value, what) in cases {
         let mut chip = chip();
@@ -1036,4 +1035,152 @@ fn a_read_of_an_empty_receive_fifo_is_not_modelled() {
     let what = "a read of IC_DATA_CMD with the receive FIFO empty";
     assert_eq!(chip.read(I2C0 + DATA_CMD, Size::Word), Err(unmodelled(what)));
     assert_eq!(read(&mut chip, I2C0 + STATUS) & RFNE, 0);
+}
+
+const DMA: u32 = 0x5000_0000;
+const SRAM: u32 = 0x2000_0000;
+const FROM: u32 = SRAM + 0x1000;
+const TO: u32 = SRAM + 0x2000;
+/// A DMA channel's registers (table 119), those of channel n 0x40 apart.
+const READ_ADDR: u32 = 0x00;
+const WRITE_ADDR: u32 = 0x04;
+const TRANS_COUNT: u32 = 0x08;
+const CTRL_TRIG: u32 = 0x0C;
+/// CTRL: EN, DATA_SIZE of a word, INCR_READ and INCR_WRITE (table 125).
+const EN: u32 = 1 << 0;
+const SIZE_WORD: u32 = 2 << 2;
+const INCR_READ: u32 = 1 << 4;
+const INCR_WRITE: u32 = 1 << 5;
+/// DREQ_I2C0_TX and DREQ_I2C0_RX (table 120).
+const DREQ_I2C0_TX: u32 = 32;
+const DREQ_I2C0_RX: u32 = 33;
+// IC_DMA_CR (table 505), and the watermark registers (tables 506 and 507).
+const TDMAE: u32 = 1 << 1;
+const RDMAE: u32 = 1 << 0;
+const DMA_TDLR: u32 = 0x8C;
+const DMA_RDLR: u32 = 0x90;
+
+/// Start DMA channel `channel` to transfer `count` words from `from` to
+/// `to`, with `ctrl` besides, its pacing among it, chaining to nothing.
+fn dma(chip: &mut Standalone, channel: u32, (from, to): (u32, u32), count: u32, ctrl: u32) {
+    let base = DMA + 0x40 * channel;
+    write(chip, base + READ_ADDR, from);
+    write(chip, base + WRITE_ADDR, to);
+    write(chip, base + TRANS_COUNT, count);
+    write(chip, base + CTRL_TRIG, EN | SIZE_WORD | channel << 11 | ctrl);
+}
+
+/// The words I2C0's DREQ for `fifo`, TX or RX, offers the DMA, from the
+/// nets inside the chip that carry them.
+fn offered(chip: &Standalone, fifo: &str) -> u32 {
+    (0..5).fold(0, |words, bit| {
+        let net = chip.nets().find(&format!("DREQ_I2C0_{fifo}_{bit}")).unwrap();
+        words | u32::from(chip.nets().level(net) == Level::High) << bit
+    })
+}
+
+/// The DMA writes the commands from SRAM and reads the bytes received into
+/// it, paced by DREQ_I2C0_TX and DREQ_I2C0_RX.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 120: DREQ_I2C0_TX is 32 and
+/// DREQ_I2C0_RX 33. Section 4.3.15.2: "The transfer is broken into single
+/// transfers on the bus, each initiated by a request from the
+/// DW_apb_i2c."
+#[test]
+fn the_dma_writes_commands_and_reads_bytes_through_the_dreqs() {
+    let (mut chip, p) = chip_with_pcf8574();
+    release(&mut chip, "DMA");
+    for (addr, command) in (FROM..).step_by(4).zip([0x3C, READ, READ | STOP]) {
+        write(&mut chip, addr, command);
+    }
+    write(&mut chip, I2C0 + DMA_CR, TDMAE | RDMAE);
+    enable(&mut chip, MASTER, PCF);
+    dma(&mut chip, 1, (I2C0 + DATA_CMD, TO), 2, INCR_WRITE | DREQ_I2C0_RX << 15);
+    let from = chip.cycles();
+    dma(&mut chip, 0, (FROM, I2C0 + DATA_CMD), 3, INCR_READ | DREQ_I2C0_TX << 15);
+    finish(&mut chip);
+    assert_eq!(decode(&chip, from), ["S", "40A", "3CA", "Sr", "41A", "3CA", "3CN", "P"]);
+    assert_eq!(port(&chip, p), 0x3C);
+    assert_eq!([TO, TO + 4].map(|addr| read(&mut chip, addr)), [FIRST_DATA_BYTE | 0x3C, 0x3C]);
+    assert_eq!(read(&mut chip, DMA + 0x40 + TRANS_COUNT), 0);
+    assert!(chip.sim.findings().is_empty(), "{:?}", chip.sim.findings());
+}
+
+/// The DREQs request nothing while the I2C is disabled or its DMA for the
+/// FIFO is.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 506: dma_tx_req is generated
+/// when the transmit FIFO is at or below DMATDL "and TDMAE = 1", and
+/// section 4.3.10.2.1: while the I2C is disabled "the buffers are kept
+/// cleared".
+#[test]
+fn the_dreqs_request_only_with_the_i2c_and_its_dma_enabled() {
+    let mut chip = chip();
+    assert_eq!(offered(&chip, "TX"), 0, "after reset");
+    write(&mut chip, I2C0 + DMA_CR, TDMAE);
+    assert_eq!(offered(&chip, "TX"), 0, "the I2C disabled");
+    write(&mut chip, I2C0 + DMA_CR, 0);
+    enable(&mut chip, MASTER, PCF);
+    assert_eq!(offered(&chip, "TX"), 0, "its DMA disabled");
+    write(&mut chip, I2C0 + DMA_CR, TDMAE);
+    assert_eq!(offered(&chip, "TX"), 1, "both enabled");
+    write(&mut chip, I2C0 + ENABLE, 0);
+    assert_eq!(offered(&chip, "TX"), 0, "disabled again");
+}
+
+/// TX offers the commands that take the transmit FIFO above DMATDL, and RX
+/// the bytes that the receive FIFO holds above DMARDL.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 506: dma_tx_req is generated
+/// "when the number of valid data entries in the transmit FIFO is equal to
+/// or below this field value", and table 507: dma_rx_req "when the number
+/// of valid data entries in the receive FIFO is equal to or more than this
+/// field value + 1".
+#[test]
+fn the_dreqs_follow_the_watermarks() {
+    let (mut chip, _) = chip_with_pcf8574();
+    write(&mut chip, I2C0 + DMA_TDLR, 15);
+    write(&mut chip, I2C0 + DMA_RDLR, 1);
+    write(&mut chip, I2C0 + DMA_CR, TDMAE | RDMAE);
+    enable(&mut chip, MASTER, PCF);
+    assert_eq!(offered(&chip, "TX"), 16, "empty");
+    // The master takes the first command at once.
+    send(&mut chip, &[READ, READ, READ | STOP]);
+    assert_eq!(offered(&chip, "TX"), 14, "two held");
+    assert_eq!(offered(&chip, "RX"), 0, "none received");
+    finish(&mut chip);
+    assert_eq!(offered(&chip, "RX"), 2, "three received, one at the watermark");
+    read(&mut chip, I2C0 + DATA_CMD);
+    read(&mut chip, I2C0 + DATA_CMD);
+    assert_eq!(offered(&chip, "RX"), 0, "one left");
+}
+
+/// A core's access to a FIFO whose DREQ paces a busy DMA channel faults.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: "the user must not
+/// access a FIFO which is currently being serviced by the DMA."
+#[test]
+fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
+    // Wait for a word at the start of SRAM, and write it to the address
+    // it gives.
+    let mut chip = crate::tests::chip_running(&crate::tests::code(microsim_asm::thumb_asm!(
+        "
+            ldr r0, 2f
+        1:  ldr r1, [r0]
+            cmp r1, #0
+            beq 1b
+            str r1, [r1]
+            b .
+            .p2align 2
+        2:  .word 0x20000000
+        "
+    )));
+    for name in ["DMA", "I2C0"] {
+        release(&mut chip, name);
+    }
+    dma(&mut chip, 0, (FROM, I2C0 + DATA_CMD), 4, INCR_READ | DREQ_I2C0_TX << 15);
+    write(&mut chip, SRAM, I2C0 + DATA_CMD);
+    let at = chip.cycles();
+    let stopped = chip.run_to(chip.time_of_cycle(at + 20));
+    assert_eq!(stopped, Err(unmodelled("a core's access to an I2C FIFO that the DMA serves")));
 }

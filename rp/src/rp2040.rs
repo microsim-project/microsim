@@ -337,7 +337,8 @@ fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         rules.interrupts[..].try_into().expect("the DMA's description has two interrupts");
     let dreqs = std::array::from_fn(|dreq| match dreq {
         0..16 => cx.dreqs[dreq / 8][dreq % 8],
-        _ => cx.spi[(dreq - 16) / 2].dreqs[dreq % 2],
+        16..20 => cx.spi[(dreq - 16) / 2].dreqs[dreq % 2],
+        _ => cx.i2c[(dreq - 20) / 2].dreqs[dreq % 2],
     });
     let block = Dma::new(interrupts, dreqs, cx.pwm.wraps);
     let dma = Bus { block, names: rules.names, reset: rules.reset };
