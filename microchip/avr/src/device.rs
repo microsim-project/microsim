@@ -132,6 +132,9 @@ pub(crate) enum Model {
         /// The compare units, two or three.
         channels: usize,
         icp: Pin,
+        /// The pins of the compare units' outputs, OCnA to OCnC, where
+        /// they have one.
+        outputs: [Option<Pin>; 3],
     },
     Usart {
         layout: Layout,
@@ -366,7 +369,15 @@ fn plan_timer16(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Res
         ovf: vector("OVF")?,
     };
     let icp = planner.signal(peripheral, "ICP")?;
-    planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp });
+    let mut outputs = [None; 3];
+    for (x, signal) in ["OCA", "OCB", "OCC"].into_iter().enumerate().take(channels) {
+        outputs[x] = match planner.pins_of(peripheral, signal)?[..] {
+            [] => None,
+            [pin] => Some(pin),
+            _ => return unsupported(format!("several pins carry {name}'s {signal}")),
+        };
+    }
+    planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp, outputs });
     Ok(())
 }
 

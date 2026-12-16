@@ -43,11 +43,13 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((layout, vectors), (&Layout::default(), &timer0::Vectors::default()));
             }
             // DS40002061B table 12-6 has the vectors, and table 14-3 ICP1
-            // on PB0.
-            Model::Timer16 { layout, vectors, channels, icp } => {
+            // on PB0, OC1A on PB1 and OC1B on PB2.
+            Model::Timer16 { layout, vectors, channels, icp, outputs } => {
                 let expected = timer16::Vectors::as_on_the_atmega328p();
                 assert_eq!((layout, vectors), (&Layout::default(), &expected));
                 assert_eq!((*channels, *icp), (2, Pin { port: 'B', bit: 0 }));
+                let pb = |bit| Some(Pin { port: 'B', bit });
+                assert_eq!(*outputs, [pb(1), pb(2), None]);
             }
             Model::Usart { layout, vectors, txd, rxd } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));

@@ -5,21 +5,26 @@
 //! As Timer/Counter0 (`timer0.rs`), the timer is not stepped every cycle. It
 //! records the cycle up to which it has counted, catches up when a register
 //! is accessed, and can say at which cycle it will next raise an interrupt
-//! flag. Its `async` function waits for that cycle. The input capture
-//! catches up the same way, from the history of the ICPn pin.
+//! flag. Its `async` function waits for that cycle, and for each count that
+//! changes a compare output on its pin. The input capture catches up the
+//! same way, from the history of the ICPn pin.
 //!
 //! Modelled: normal mode and the two CTC modes, the internal prescaler, the
-//! 16-bit registers through the shared TEMP byte, the input capture from the
-//! ICPn pin, and the interrupt flags. Not modelled, and a fault when
-//! selected: the PWM modes, the compare output pins, the input capture's
-//! noise canceler, and the external clock input.
+//! 16-bit registers through the shared TEMP byte, the compare outputs with
+//! their forced compares, the input capture from the ICPn pin, and the
+//! interrupt flags. Not modelled, and a fault when selected: the PWM modes,
+//! the input capture's noise canceler, and the external clock input.
+//!
+//! A compare output reaches its pin through a net of the chip's own, which
+//! the timer drives with OCnx while COMnx is not 0 and leaves alone
+//! otherwise. The port follows it as `gpio::Takeover::PortValue` says.
 //!
 //! The timing follows Timer/Counter0's, from the timing diagrams of section
 //! 16.10: a compare flag is raised by the count after the match, the
 //! overflow flag by the count from MAX to 0, and ICFn, where ICRn is TOP, by
 //! the count from TOP to 0. Writing TCNTn blocks a compare match, and the
 //! match with TOP, on the count that follows (section 16.7.2), as reset
-//! does.
+//! does. A compare match changes OCnx on the count that raises its flag.
 //!
 //! Where the datasheet says nothing, the model follows Microchip's simulator
 //! core for the ATmega168P (see the `microsim-mchp` crate), as noted where it
@@ -35,7 +40,7 @@ use microsim_core::Finding;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
 // Data-space addresses, of Timer/Counter1 on the ATmega328P. OCR1C is where
 // the ATmega32U4 has it.
@@ -234,6 +239,13 @@ pub struct Timer16 {
     raised_at: [u64; 6],
     /// The cycle up to which the counter has been advanced.
     synced: u64,
+    /// The OCnx registers, one bit per compare unit (section 16.8).
+    oc: u8,
+    /// The driver of each compare unit's net to its pin, for those that
+    /// have a pin.
+    outputs: [Option<DriverId>; 3],
+    /// What each output's driver was last asked to do.
+    driven: [Drive; 3],
     /// The input capture pin.
     icp: NetId,
     /// ICPn's level as the edge detector last saw it, at edge `detected`.
@@ -248,8 +260,15 @@ pub struct Timer16 {
 
 impl Timer16 {
     /// A timer with `channels` compare units, its registers and vectors
-    /// where a device has them, and its input capture on `icp`.
-    pub fn placed(layout: Layout, vectors: Vectors, channels: usize, icp: NetId) -> Self {
+    /// where a device has them, its input capture on `icp`, and its compare
+    /// outputs driven by `outputs`.
+    pub fn placed(
+        layout: Layout,
+        vectors: Vectors,
+        channels: usize,
+        icp: NetId,
+        outputs: [Option<DriverId>; 3],
+    ) -> Self {
         assert!(matches!(channels, 2 | 3), "a 16-bit timer has two or three compare units");
         let counter =
             Counter { tcnt: 0, ocr: [0; 3], channels, icr: 0, top: Top::Max, block_compare: true };
@@ -265,6 +284,9 @@ impl Timer16 {
             com: (0..channels).fold(0, |com, x| com | 0b11 << (6 - 2 * x)),
             raised_at: [0; 6],
             synced: 0,
+            oc: 0,
+            outputs,
+            driven: [Drive::HighZ; 3],
             icp,
             icp_high: false,
             detected: 0,
@@ -292,7 +314,8 @@ impl Timer16 {
         if let Some(division) = self.division() {
             let first = self.synced / division;
             let ticks = cycle / division - first;
-            let (tifr, raised_at) = (&mut self.tifr, &mut self.raised_at);
+            let (tifr, raised_at, oc) = (&mut self.tifr, &mut self.raised_at, &mut self.oc);
+            let tccra = self.tccra;
             self.counter.advance(ticks, |raised, n| {
                 for (bit, raised_at) in raised_at.iter_mut().enumerate() {
                     if raised & !*tifr & (1 << bit) != 0 {
@@ -300,6 +323,9 @@ impl Timer16 {
                     }
                 }
                 *tifr |= raised;
+                for x in (0..3).filter(|x| raised & OCFA << x != 0) {
+                    *oc = compare_output(tccra, x, *oc);
+                }
                 true
             });
         }
@@ -389,6 +415,37 @@ impl Timer16 {
         });
         self.captures = captures;
         self.count(cycle);
+        self.drive_outputs(cx);
+    }
+
+    /// Bits 7 to 2 of TCCRnA: COMnx for each compare unit x (section
+    /// 16.11.1).
+    fn com_mode(&self, x: usize) -> u8 {
+        self.tccra >> (6 - 2 * x) & 0b11
+    }
+
+    /// Drive each output pin with OCnx while COMnx connects it, and leave it
+    /// to the port otherwise (section 16.8). The change is at `cx.cycle`.
+    fn drive_outputs(&mut self, cx: &mut BusCx) {
+        for x in 0..self.counter.channels {
+            let Some(driver) = self.outputs[x] else { continue };
+            let drive = match (self.com_mode(x), self.oc & 1 << x != 0) {
+                (0, _) => Drive::HighZ,
+                (_, true) => Drive::High,
+                (_, false) => Drive::Low,
+            };
+            if drive != self.driven[x] {
+                self.driven[x] = drive;
+                cx.drive(driver, drive);
+            }
+        }
+    }
+
+    /// The compare flags whose matches change an output on a pin: those of
+    /// the units whose COMnx is not 0.
+    fn connected(&self) -> u8 {
+        let connected = |&x: &usize| self.outputs[x].is_some() && self.com_mode(x) != 0;
+        (0..self.counter.channels).filter(connected).fold(0, |flags, x| flags | OCFA << x)
     }
 
     /// The cycle at which a flag in `wanted` is next raised by a count,
@@ -434,7 +491,9 @@ impl Timer16 {
             .filter(|&bit| self.tifr & enabled & (1 << bit) != 0 && self.raised_at[bit] >= cycle)
             .map(|bit| self.raised_at[bit] + 1);
         let upcoming = self.next_raise(enabled & !self.tifr).map(|raised| raised + 1);
-        let mut wakes: Vec<u64> = pending.chain(upcoming).collect();
+        // A match changes a connected output at the count itself.
+        let output = self.next_raise(self.connected());
+        let mut wakes: Vec<u64> = pending.chain(upcoming).chain(output).collect();
         if enabled & ICF != 0 {
             wakes.extend(self.captures.iter().map(|&at| at + 1));
             let sampled = sample_time(cx.clock, cycle);
@@ -502,14 +561,9 @@ impl Timer16 {
             // Flags are cleared by writing 1 to them.
             TIFR1 => self.tifr &= !(value & self.flags),
             TIMSK1 => self.timsk = value & self.flags,
-            TCCR1A => {
-                if value & self.com != 0 {
-                    return Err(Fault::Unmodelled {
-                        what: "the 16-bit timer's compare output pins (COMnx)",
-                    });
-                }
-                self.set_mode(value & 0b11, self.tccrb)?;
-            }
+            // Reserved COMnx bits, of a compare unit there is not, read as
+            // 0.
+            TCCR1A => self.set_mode(value & (self.com | 0b11), self.tccrb)?,
             TCCR1B => {
                 if value & ICNC != 0 {
                     return Err(Fault::Unmodelled {
@@ -524,9 +578,13 @@ impl Timer16 {
                 // Bit 5 is reserved and reads as 0.
                 self.set_mode(self.tccra, value & !(1 << 5))?;
             }
-            // The force output compare strobes act only on the compare
-            // output pins, which are disconnected while COMnx is 0.
-            TCCR1C => {}
+            // Section 16.7.1: a forced compare changes OCnx as COMnx says,
+            // without a flag or clearing the counter. Its bits are strobes.
+            TCCR1C => {
+                for x in (0..self.counter.channels).filter(|x| value & 0x80 >> x != 0) {
+                    self.oc = compare_output(self.tccra, x, self.oc);
+                }
+            }
             TCNT1H | ICR1H | OCR1AH | OCR1BH | OCR1CH => self.temp = value,
             TCNT1L => {
                 self.counter.tcnt = self.word(value);
@@ -538,6 +596,7 @@ impl Timer16 {
             OCR1CL => self.counter.ocr[2] = self.word(value),
             _ => unreachable!("not a 16-bit timer register: {addr:#x}"),
         }
+        self.drive_outputs(cx);
         Ok(())
     }
 
@@ -586,19 +645,40 @@ impl Timer16 {
     }
 }
 
+/// The OCnx bits `oc` after a compare match of unit `x`, as its COMnx bits
+/// in `tccra` say in a mode other than PWM: no change, toggle, clear or set
+/// (table 16-1).
+fn compare_output(tccra: u8, x: usize, oc: u8) -> u8 {
+    let bit = 1 << x;
+    match tccra >> (6 - 2 * x) & 0b11 {
+        0 => oc,
+        1 => oc ^ bit,
+        2 => oc & !bit,
+        _ => oc | bit,
+    }
+}
+
 /// What reports ICPn at an unclear level.
 const BY_ICP: &str = "an input capture";
 
 /// A 16-bit timer with `channels` compare units, its registers and vectors
-/// where a device has them, and its input capture on `icp`.
-pub fn placed(layout: Layout, vectors: Vectors, channels: usize, icp: NetId) -> Async<Timer16> {
-    Async::new(Timer16::placed(layout, vectors, channels, icp), behaviour)
+/// where a device has them, its input capture on `icp`, and its compare
+/// outputs driven by `outputs`.
+pub fn placed(
+    layout: Layout,
+    vectors: Vectors,
+    channels: usize,
+    icp: NetId,
+    outputs: [Option<DriverId>; 3],
+) -> Async<Timer16> {
+    Async::new(Timer16::placed(layout, vectors, channels, icp, outputs), behaviour)
 }
 
-/// Catch up, and again whenever an interrupt request can change: at the
-/// cycle a flag that is enabled becomes visible, after a write or a handler
-/// entry, which can move that cycle, and, while the capture interrupt is
-/// enabled, when ICPn changes.
+/// Catch up, and again whenever an interrupt request or an output pin can
+/// change: at the cycle a flag that is enabled becomes visible, at a count
+/// that changes a connected output, after a write or a handler entry, which
+/// can move those cycles, and, while the capture interrupt is enabled, when
+/// ICPn changes.
 ///
 /// The work itself is in [`Timer16::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.

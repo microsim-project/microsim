@@ -4,8 +4,9 @@
 //! with its PORT bit set pulls it up, and a plain input leaves it alone.
 //!
 //! A peripheral can take a pin over, as the USART does with its TXD and RXD
-//! pins and the JTAG interface with its four, through a net of the chip's
-//! own that the port follows. See [`Takeover`].
+//! pins, a timer with its compare outputs and the JTAG interface with its
+//! four, through a net of the chip's own that the port follows. See
+//! [`Takeover`].
 //!
 //! The registers are [`Regs`]. An `async` function drives the pins from
 //! them: it runs after a write, and when a takeover's net changes.
@@ -34,6 +35,11 @@ pub enum Takeover {
     /// While this net is high, the pin is an input whatever DDRx says: only
     /// the pull-up remains.
     Input(NetId),
+    /// While the peripheral drives this net, an output pin drives its level
+    /// in place of PORTx's bit. DDRx still decides whether the pin is an
+    /// output, and PORTx still whether an input has its pull-up. This is
+    /// the port value override, PVOE and PVOV, of DS40002061B table 14-2.
+    PortValue(NetId),
     /// While this net is high, the pin is the JTAG interface's: the port
     /// neither drives it nor reads it, and its bit of PINx reads 0. The pin
     /// has a pull-up if `pull_up`, whatever PORTx says. Atmel-7766J table
@@ -44,8 +50,10 @@ pub enum Takeover {
 impl Takeover {
     /// The net the takeover follows.
     fn net(self) -> NetId {
-        let (Takeover::Output(net) | Takeover::Input(net) | Takeover::Jtag { enabled: net, .. }) =
-            self;
+        let (Takeover::Output(net)
+        | Takeover::Input(net)
+        | Takeover::PortValue(net)
+        | Takeover::Jtag { enabled: net, .. }) = self;
         net
     }
 }
@@ -122,9 +130,10 @@ impl Pins {
         Pins { mask, nets, drivers, driven: [Drive::HighZ; 8], takeovers: [None; 8] }
     }
 
-    /// Let a peripheral take over a pin.
+    /// Let a peripheral take over a pin. Only one can.
     pub fn take_over(&mut self, bit: u8, takeover: Takeover) {
-        self.takeovers[usize::from(bit)] = Some(takeover);
+        let taken = self.takeovers[usize::from(bit)].replace(takeover);
+        assert!(taken.is_none(), "two peripherals take over bit {bit} of a port");
     }
 
     /// The net a pin is connected to.
@@ -148,12 +157,17 @@ impl Pins {
                 match self.takeovers[bit] {
                     Some(Takeover::Output(net)) => taken = Some(nets.level(net)),
                     Some(Takeover::Input(net)) => output &= nets.level(net) != Level::High,
+                    Some(Takeover::PortValue(net)) if output => match nets.level(net) {
+                        Level::High => high = true,
+                        Level::Low => high = false,
+                        _ => {}
+                    },
                     Some(Takeover::Jtag { enabled, pull_up })
                         if nets.level(enabled) == Level::High =>
                     {
                         (output, high) = (false, pull_up);
                     }
-                    Some(Takeover::Jtag { .. }) | None => {}
+                    Some(Takeover::Jtag { .. } | Takeover::PortValue(_)) | None => {}
                 }
                 let drive = match (taken, output, high) {
                     (Some(Level::High), ..) => Drive::High,
@@ -313,5 +327,42 @@ mod tests {
         assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101));
         port.write_bit(0x29, 0, false, &mut cx).unwrap();
         assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101), "clearing does nothing");
+    }
+
+    /// DS40002061B table 14-2: with the port value overridden, an output
+    /// drives PVOV in place of PORTxn, while DDxn still enables the output
+    /// driver and an input keeps its pull-up as PORTxn says.
+    #[test]
+    fn a_port_value_override_sets_what_an_output_drives() {
+        let mut nets = Nets::new();
+        let on = std::array::from_fn(|bit| nets.add(format!("PD{bit}")));
+        let value = nets.add("OC0A");
+        let timer = nets.add_driver(value);
+        let mut pins = Pins::new(&mut nets, on, 0xFF);
+        pins.take_over(6, Takeover::PortValue(value));
+        let pd6 = pins.drivers[6];
+        let mut port = port(pins, 0x29);
+        let clock = Clock::new(16_000_000);
+        let mut drives = Vec::new();
+        let mut step = |nets: &Nets, ddr: u8, portd: u8| {
+            let mut effects = Vec::new();
+            let mut cx = BusCx::new(0, nets, &clock, &mut effects);
+            port.write(0x2A, Size::Byte, ddr.into(), &mut cx).unwrap();
+            port.write(0x2B, Size::Byte, portd.into(), &mut cx).unwrap();
+            port.poll(&mut cx);
+            for effect in effects {
+                if let Effect::Drive { driver, drive, .. } = effect
+                    && driver == pd6
+                {
+                    drives.push(drive);
+                }
+            }
+        };
+        step(&nets, 1 << 6, 1 << 6); // not overridden: PORTD6
+        nets.drive(timer, Drive::Low, Time::ZERO);
+        step(&nets, 1 << 6, 1 << 6); // overridden low
+        step(&nets, 0, 1 << 6); // an input with its pull-up
+        step(&nets, 0, 0); // an input without
+        assert_eq!(drives, [Drive::High, Drive::Low, Drive::PullUp, Drive::HighZ]);
     }
 }

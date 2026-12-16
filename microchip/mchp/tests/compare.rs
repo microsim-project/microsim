@@ -871,3 +871,54 @@ fn timer1_runs_as_in_microchips_core() {
         assert!(r[count] > 0, "{name} taken {} times", r[count]);
     }
 }
+
+/// Timer/Counter1's compare output OC1A on PB1 (DS40002061B section 16.8),
+/// toggled by its compare matches in CTC mode at clk/1 and by a forced
+/// compare, read back through PINB in every cycle.
+///
+/// The I/O registers are compared at the end only. Microchip's core shows
+/// a pin's new level in PINB as the instruction that drives it ends, where
+/// DS40002061B section 14.2.4 has it pass the input synchroniser first.
+/// The reads by IN agree.
+#[test]
+fn oc1a_toggles_pb1_as_in_microchips_core() {
+    let elf = avr_asm!(
+        mcu = "atmega168p",
+        "
+            ldi r16, 1 << COM1A0
+            sts TCCR1A, r16
+            ldi r16, 1 << FOC1A
+            sts TCCR1C, r16         ; OC1A high
+            sbi DDRB, 1
+            ldi r16, 0
+            sts OCR1AH, r16
+            ldi r16, 2
+            sts OCR1AL, r16
+            ldi r16, (1 << WGM12) | (1 << CS10)
+            sts TCCR1B, r16
+            in r20, PINB
+            in r21, PINB
+            in r22, PINB
+            in r23, PINB
+            in r24, PINB
+            in r25, PINB
+            in r26, PINB
+            in r27, PINB
+            ldi r16, 1 << FOC1A
+            sts TCCR1C, r16
+            in r28, PINB
+            in r29, PINB
+            in r30, PINB
+            in r31, PINB
+            in r20, TIFR1
+        done:
+            rjmp done
+        "
+    );
+    let mut pair = Pair::from_elf("oc1a", elf);
+    pair.io_every_step = false;
+    pair.compare(u64::MAX);
+    let r = pair.ours.cpu.r;
+    let pb1: Vec<u8> = r[21..32].iter().map(|pinb| pinb >> 1 & 1).collect();
+    assert!(pb1.contains(&0) && pb1.contains(&1), "PB1 does not toggle: {pb1:?}");
+}

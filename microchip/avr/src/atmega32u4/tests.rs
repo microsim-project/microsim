@@ -80,12 +80,14 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             // Table 9-1 has the vectors, and tables 10-6 and 10-9 ICP1 on
             // PD4 and ICP3 on PC7. Both timers have three compare units,
-            // section 14.1.
-            Model::Timer16 { vectors, channels, icp, .. } => {
-                let (first, pin) = match &planned.name[..] {
-                    "TC1" => (16, pin('D', 4)),
-                    _ => (31, pin('C', 7)),
+            // section 14.1. Tables 10-3 and 10-6 have OC1A to OC1C on PB5 to
+            // PB7, and OC3A on PC6. OC3B and OC3C have no pin.
+            Model::Timer16 { vectors, channels, icp, outputs, .. } => {
+                let (first, pin, expected_outputs) = match &planned.name[..] {
+                    "TC1" => (16, pin('D', 4), [5, 6, 7].map(|bit| Some(pin('B', bit)))),
+                    _ => (31, pin('C', 7), [Some(pin('C', 6)), None, None]),
                 };
+                assert_eq!(*outputs, expected_outputs);
                 let expected = timer16::Vectors {
                     capt: first,
                     compa: first + 1,
@@ -839,4 +841,41 @@ fn icp1_on_pd4_and_icp3_on_pc7_capture_into_their_own_timers() {
     mcu.schedule_drive(icp3, Drive::High, mcu.time_of_cycle(50));
     assert_eq!(mcu.run(200), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20] & 0x20, mcu.cpu.r[21] & 0x20], [0, 0x20]);
+}
+
+/// Tables 10-3 and 10-6: OC1C is on PB7 and OC3A on PC6. Table 14-1: with
+/// COMnx1:0 = 1 each toggles on its compare matches, here in CTC mode with
+/// TOP at OCRnA = 9, once every 10 cycles.
+#[test]
+fn oc1c_drives_pb7_and_oc3a_drives_pc6() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            ldi r16, 9
+            sts OCR1AL, r16
+            sts OCR1CL, r16
+            sts OCR3AL, r16
+            ldi r16, 1 << COM1C0
+            sts TCCR1A, r16
+            ldi r16, 1 << COM3A0
+            sts TCCR3A, r16
+            ldi r16, (1 << WGM12) | (1 << CS10)
+            sts TCCR1B, r16
+            ldi r16, (1 << WGM32) | (1 << CS30)
+            sts TCCR3B, r16
+            sbi DDRB, 7
+            sbi DDRC, 6
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    assert_eq!(mcu.run(200), Ok(Stop::Deadline));
+    for pin in ["PB7", "PC6"] {
+        let net = mcu.pin(pin).unwrap();
+        let times: Vec<Time> = mcu.nets().history(net).iter().map(|&(time, _)| time).collect();
+        assert!(times.len() > 10, "{pin}: {times:?}");
+        let ten = mcu.time_of_cycle(10) - mcu.time_of_cycle(0);
+        assert!(times[2..].windows(2).all(|pair| pair[1] - pair[0] == ten), "{pin}: {times:?}");
+    }
 }

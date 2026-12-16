@@ -3,11 +3,11 @@
 //!
 //! Modelled peripherals: the I/O ports, the external and pin change
 //! interrupts, the EEPROM, Timer/Counter0, the 16-bit Timer/Counters in their
-//! normal and CTC modes with input capture, USART0, the general purpose I/O
-//! registers, the system registers for sleep, MCU control and the clock
-//! prescaler, the JTAG interface's pins with its TAP controller held in
-//! Test-Logic-Reset, and the reset logic: the start-up time after power-on
-//! and the RESET pin. An access to any other I/O register is a fault that
+//! normal and CTC modes with compare outputs and input capture, USART0, the
+//! general purpose I/O registers, the system registers for sleep, MCU
+//! control and the clock prescaler, the JTAG interface's pins with its TAP
+//! controller held in Test-Logic-Reset, and the reset logic: the start-up
+//! time after power-on and the RESET pin. An access to any other I/O register is a fault that
 //! names the register: a register without a model that acted as plain
 //! memory could make broken firmware look like it works.
 //!
@@ -794,6 +794,22 @@ impl Core for Cpu {
             usarts.insert(name, (txd_driver, rxen, rxd_net));
         }
 
+        // A 16-bit timer's compare outputs override their pins' PORTx bits
+        // through nets of the chip's own.
+        let mut timer_outputs = BTreeMap::new();
+        for planned in &device.models {
+            let Model::Timer16 { outputs, .. } = &planned.model else { continue };
+            let name = &planned.name[..];
+            let drivers: [_; 3] = std::array::from_fn(|x| {
+                let pin = outputs[x]?;
+                let net = nets.add(format!("{name}_OC{}", ['A', 'B', 'C'][x]));
+                let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+                port.take_over(pin.bit, Takeover::PortValue(net));
+                Some(nets.add_driver(net))
+            });
+            timer_outputs.insert(name, drivers);
+        }
+
         // Atmel-7766J section 26.5.1: the JTAG interface is enabled while
         // JTAGEN is programmed and JTD is clear, as it is after a reset. It
         // takes its pins over through a net of the chip's own, which the
@@ -828,9 +844,10 @@ impl Core for Cpu {
                 Model::Timer0 { layout, vectors } => {
                     peripherals.push(name, timer0::placed(layout.clone(), *vectors))
                 }
-                Model::Timer16 { layout, vectors, channels, icp } => {
+                Model::Timer16 { layout, vectors, channels, icp, .. } => {
                     let icp = pin_nets[&icp.port][usize::from(icp.bit)];
-                    let timer = timer16::placed(layout.clone(), *vectors, *channels, icp);
+                    let outputs = timer_outputs[name];
+                    let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, outputs);
                     peripherals.push(name, timer)
                 }
                 Model::Usart { layout, vectors, .. } => {

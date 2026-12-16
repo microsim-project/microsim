@@ -2,16 +2,18 @@
 //! chapter 16.
 
 use microsim_core::sim::net::{Drive, DriverId, Nets};
-use microsim_core::sim::{Clock, Time};
+use microsim_core::sim::{Clock, Effect, Time};
 
 use super::*;
 
-/// Timer/Counter1 as on the ATmega328P at 16 MHz, with a driver on ICP1.
+/// Timer/Counter1 as on the ATmega328P at 16 MHz, with a driver on ICP1
+/// and a net for each compare output.
 struct Bench {
     nets: Nets,
     clock: Clock,
     timer: Timer16,
     icp: DriverId,
+    outputs: Vec<NetId>,
 }
 
 fn bench() -> Bench {
@@ -29,21 +31,56 @@ fn bench_with(channels: usize) -> Bench {
     if channels == 3 {
         vectors.compc = Some(20);
     }
-    let timer = Timer16::placed(layout, vectors, channels, net);
-    Bench { nets, clock: Clock::new(16_000_000), timer, icp }
+    let outputs: Vec<NetId> = (0..channels).map(|x| nets.add(format!("OC1{x}"))).collect();
+    let mut drivers = [None; 3];
+    for (x, &output) in outputs.iter().enumerate() {
+        drivers[x] = Some(nets.add_driver(output));
+    }
+    let timer = Timer16::placed(layout, vectors, channels, net, drivers);
+    Bench { nets, clock: Clock::new(16_000_000), timer, icp, outputs }
 }
 
 impl Bench {
-    fn read(&mut self, addr: u16, cycle: u64) -> u8 {
+    /// Act on the timer at `cycle`, and drive the nets as it asks.
+    fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Timer16, &mut BusCx) -> T) -> T {
         let mut effects = Vec::new();
         let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
-        self.timer.read(addr, &mut cx)
+        let result = act(&mut self.timer, &mut cx);
+        for effect in effects {
+            if let Effect::Drive { driver, drive, time } = effect {
+                self.nets.drive(driver, drive, time);
+            }
+        }
+        result
+    }
+
+    fn read(&mut self, addr: u16, cycle: u64) -> u8 {
+        self.at(cycle, |timer, cx| timer.read(addr, cx))
     }
 
     fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
-        let mut effects = Vec::new();
-        let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
-        self.timer.write(addr, value, &mut cx)
+        self.at(cycle, |timer, cx| timer.write(addr, value, cx))
+    }
+
+    /// Run the timer to `cycle` as its `async` function does: catching up
+    /// at each cycle it wakes for.
+    fn run_to(&mut self, cycle: u64) {
+        loop {
+            let synced = self.timer.synced;
+            let wake = self.at(synced, |timer, cx| timer.next_wake(synced, cx));
+            match wake {
+                Some(wake) if wake <= cycle => self.at(wake, |timer, cx| timer.catch_up(wake, cx)),
+                _ => break,
+            }
+        }
+        self.at(cycle, |timer, cx| timer.catch_up(cycle, cx));
+    }
+
+    /// The changes of compare output `x`'s net, each with the clock edge
+    /// it came at.
+    fn output(&self, x: usize) -> Vec<(u64, Level)> {
+        let history = self.nets.history(self.outputs[x]);
+        history.iter().map(|&(time, level)| (self.clock.edge_at_or_after(time), level)).collect()
     }
 
     /// Write a 16-bit register at `low`, the high byte first (section
@@ -340,8 +377,8 @@ fn writing_icr1_where_it_is_not_top_is_undefined() {
 }
 
 /// The modes the model does not have fault: the PWM modes of table 16-4,
-/// the reserved mode 13, the compare outputs of section 16.8, the noise
-/// canceler of section 16.6.2 and the external clock of table 16-5.
+/// the reserved mode 13, the noise canceler of section 16.6.2 and the
+/// external clock of table 16-5.
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = bench();
@@ -356,9 +393,6 @@ fn what_the_model_does_not_have_faults() {
     let reserved = Fault::Undefined { what: "the reserved waveform generation mode 13 (WGMn)" };
     assert_eq!(bench.write(TCCR1A, 1, 0), Err(reserved));
     assert_eq!(bench.write(TCCR1A, 2, 0), Err(pwm));
-    let com = Fault::Unmodelled { what: "the 16-bit timer's compare output pins (COMnx)" };
-    assert_eq!(bench.write(TCCR1A, 1 << 6, 0), Err(com.clone()));
-    assert_eq!(bench.write(TCCR1A, 1 << 4, 0), Err(com));
     let icnc = Fault::Unmodelled { what: "the input capture noise canceler (ICNCn)" };
     assert_eq!(bench.write(TCCR1B, 1 << 7, 0), Err(icnc));
     let external = Fault::Unmodelled { what: "the 16-bit timer's external clock on pin Tn" };
@@ -366,14 +400,143 @@ fn what_the_model_does_not_have_faults() {
     assert_eq!(bench.write(TCCR1B, 7, 0), Err(external));
 }
 
-/// Section 16.11.3: "The FOC1A/FOC1B bits are always read as zero." They
-/// act on the compare outputs only, so with those disconnected they do
-/// nothing.
+/// Section 16.11.3: "The FOC1A/FOC1B bits are always read as zero."
 #[test]
-fn the_force_output_compare_strobes_read_zero_and_raise_no_flag() {
+fn the_force_output_compare_strobes_read_zero() {
     let mut bench = bench();
     bench.write(TCCR1C, 0xC0, 0).unwrap();
-    assert_eq!((bench.read(TCCR1C, 1), bench.read(TIFR1, 1)), (0, 0));
+    assert_eq!(bench.read(TCCR1C, 1), 0);
+}
+
+// Bits of TCCR1A, section 16.11.1: COM1A and COM1B, and on the ATmega32U4
+// COM1C (Atmel-7766J section 14.10.1).
+const COM_TOGGLE: u8 = 0b01;
+const COM_CLEAR: u8 = 0b10;
+const COM_SET: u8 = 0b11;
+
+/// TCCR1A with COMnx of unit `x` set to `com`.
+fn com(x: usize, com: u8) -> u8 {
+    com << (6 - 2 * x)
+}
+
+/// Section 16.8: while both COM1x bits are 0 the output is disconnected:
+/// the timer leaves the pin to its port.
+#[test]
+fn a_disconnected_output_leaves_its_pin_alone() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 9, 0).unwrap();
+    bench.start(1, WGM12, 0);
+    bench.run_to(100);
+    assert_eq!(bench.output(0), [(0, Level::Floating)]);
+}
+
+/// Table 16-1: with COM1A1:0 = 1, OC1A toggles on each compare match. The
+/// timer drives it as it is connected, with OC1A at 0 as reset leaves it
+/// (section 16.8). Figure 16-6 has the toggle with the count that sets
+/// OCF1A, the count after the match, so that "the waveform generated will
+/// have a maximum frequency of fOC1A = fclk_I/O/2 when OCR1A is set to
+/// zero" (section 16.9.2).
+#[test]
+fn com1a_1_toggles_oc1a_with_each_compare_match() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 9, 0).unwrap();
+    bench.write(TCCR1A, com(0, COM_TOGGLE), 0).unwrap();
+    bench.start(1, WGM12, 0);
+    bench.run_to(35);
+    let changes = [(0, Level::Low), (10, Level::High), (20, Level::Low), (30, Level::High)];
+    assert_eq!(bench.output(0), changes);
+}
+
+/// Section 16.9.2: with OCR1A at 0, OC1A toggles at half the clock. Reset
+/// blocks the compare match of the first count, so the counter starts from
+/// a TOP of 1 here.
+#[test]
+fn oc1a_toggles_at_half_the_clock_with_ocr1a_at_zero() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 1, 0).unwrap();
+    bench.write(TCCR1A, com(0, COM_TOGGLE), 0).unwrap();
+    bench.start(1, WGM12, 0);
+    bench.run_to(2);
+    bench.write16(OCR1AL, 0, 2).unwrap();
+    bench.run_to(6);
+    let cycles: Vec<_> = bench.output(0).iter().map(|&(cycle, _)| cycle).collect();
+    assert_eq!(cycles, [0, 2, 3, 4, 5, 6]);
+}
+
+/// Table 16-1: COM1x1:0 = 2 clears OC1x on a compare match and 3 sets it.
+/// Section 14.7.1 of Atmel-7766J: "A change of the COMnx1:0 bits state will
+/// have effect at the first compare match after the bits are written."
+#[test]
+fn com1x_2_clears_and_3_sets_oc1x_on_a_compare_match() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 0x8000, 0).unwrap();
+    bench.write16(OCR1BL, 9, 0).unwrap();
+    bench.write(TCCR1A, com(1, COM_SET), 0).unwrap();
+    bench.start(1, 0, 0);
+    bench.run_to(15);
+    assert_eq!(bench.output(1), [(0, Level::Low), (10, Level::High)]);
+    bench.write(TCCR1A, com(1, COM_CLEAR), 15).unwrap();
+    bench.write16(TCNT1L, 0, 15).unwrap();
+    bench.run_to(100);
+    assert_eq!(bench.output(1), [(0, Level::Low), (10, Level::High), (25, Level::Low)]);
+}
+
+/// Section 16.7.2: a TCNT1 write blocks the compare match of the next count,
+/// and with it the output's change.
+#[test]
+fn a_blocked_compare_match_leaves_oc1x_as_it_is() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 9, 0).unwrap();
+    bench.write(TCCR1A, com(0, COM_TOGGLE), 0).unwrap();
+    bench.start(1, 0, 0);
+    bench.write16(TCNT1L, 9, 5).unwrap();
+    bench.run_to(100);
+    assert_eq!(bench.output(0), [(0, Level::Low)]);
+    bench.write16(TCNT1L, 8, 100).unwrap();
+    bench.run_to(200);
+    assert_eq!(bench.output(0), [(0, Level::Low), (102, Level::High)]);
+}
+
+/// Section 16.7.1: writing FOC1x changes OC1x as COM1x says, at once, but
+/// "will not set the OCF1x Flag or reload/clear the timer".
+#[test]
+fn a_forced_compare_changes_oc1x_and_nothing_else() {
+    let mut bench = bench();
+    bench.write16(OCR1AL, 9, 0).unwrap();
+    bench.write(TCCR1A, com(0, COM_TOGGLE) | com(1, COM_SET), 0).unwrap();
+    bench.start(1, WGM12, 0);
+    bench.write(TCCR1C, 0xC0, 5).unwrap();
+    assert_eq!(bench.output(0), [(0, Level::Low), (5, Level::High)]);
+    assert_eq!(bench.output(1), [(0, Level::Low), (5, Level::High)]);
+    assert_eq!((bench.read16(TCNT1L, 8), bench.read(TIFR1, 8)), (8, 0));
+}
+
+/// Section 16.7.3: "The OCnx Register keeps its value even when changing
+/// between Waveform Generation modes", and the design "allows
+/// initialization of the OCnx state before the output is enabled" (section
+/// 16.8). Disconnecting the output keeps OC1x, and connecting it again
+/// shows it at once.
+#[test]
+fn oc1x_keeps_its_value_while_disconnected() {
+    let mut bench = bench();
+    bench.write(TCCR1A, com(0, COM_SET), 0).unwrap();
+    bench.write(TCCR1C, 0x80, 0).unwrap();
+    bench.write(TCCR1A, 0, 3).unwrap();
+    bench.write(TCCR1A, com(0, COM_CLEAR), 6).unwrap();
+    let changes = [(0, Level::High), (3, Level::Floating), (6, Level::High)];
+    assert_eq!(bench.output(0), changes);
+}
+
+/// Atmel-7766J table 14-1: the third compare unit's OCnC works as the
+/// others.
+#[test]
+fn a_third_compare_unit_drives_ocnc() {
+    let mut bench = bench_with(3);
+    bench.write16(OCR1CL, 4, 0).unwrap();
+    bench.write(TCCR1A, com(2, COM_TOGGLE), 0).unwrap();
+    bench.start(1, 0, 0);
+    bench.run_to(10);
+    assert_eq!(bench.output(2), [(0, Level::Low), (5, Level::High)]);
 }
 
 /// Section 16.11.8: an enabled flag requests its interrupt, and entering
@@ -490,5 +653,77 @@ mod at_the_pins {
         let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(1000) else { panic!("no finding") };
         let finding = (kind, net.as_deref(), by);
         assert_eq!(finding, (FindingKind::FloatingInput, Some("PB0"), "an input capture"));
+    }
+
+    /// The changes of a pin from `from` on, in cycles.
+    fn changes(mcu: &crate::atmega328p::Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
+        let net = mcu.pin(pin).unwrap();
+        let history = mcu.nets().history(net);
+        let cycle = |time| (0..).find(|&cycle| mcu.time_of_cycle(cycle) >= time).unwrap();
+        history
+            .iter()
+            .map(|&(time, level)| (cycle(time), level))
+            .filter(|&(c, _)| c >= from)
+            .collect()
+    }
+
+    /// DS40002061B section 16.9.2: in CTC mode with COM1A1:0 = 1, OC1A on
+    /// PB1 toggles at fOC1A = fclk_I/O / (2 N (1 + OCR1A)), once it is an
+    /// output (DDR_OC1A = 1).
+    #[test]
+    fn oc1a_toggles_pb1_at_the_frequency_ocr1a_sets() {
+        let program = avr_asm!(
+            mcu = "atmega328p",
+            "
+                ldi r16, 0
+                sts OCR1AH, r16
+                ldi r16, 4
+                sts OCR1AL, r16
+                ldi r16, 1 << COM1A0
+                sts TCCR1A, r16
+                ldi r16, (1 << WGM12) | (1 << CS11)
+                sts TCCR1B, r16         ; CTC at clk/8
+                sbi DDRB, 1
+            done:
+                rjmp done
+            "
+        );
+        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
+        let changes = changes(&mcu, "PB1", 0);
+        assert!(changes.len() > 10, "{changes:?}");
+        // From the first toggle on, after the pin became an output, half a
+        // period apart: N (1 + OCR1A) = 8 * 5 cycles.
+        for pair in changes[2..].windows(2) {
+            assert_eq!((pair[1].0 - pair[0].0, pair[0].1 != pair[1].1), (40, true));
+        }
+    }
+
+    /// DS40002061B section 16.7.3: "The setup of the OC1x should be performed
+    /// before setting the Data Direction Register for the port pin to
+    /// output. The easiest way of setting the OC1x value is to use the Force
+    /// Output Compare (FOC1x) strobe bits in Normal mode." Until DDRB2 is
+    /// set, PB2 is a plain input.
+    #[test]
+    fn a_forced_oc1b_shows_on_pb2_once_it_is_an_output() {
+        let program = avr_asm!(
+            mcu = "atmega328p",
+            "
+                ldi r16, (1 << COM1B1) | (1 << COM1B0)
+                sts TCCR1A, r16
+                ldi r16, 1 << FOC1B
+                sts TCCR1C, r16
+                nop
+                nop
+                sbi DDRB, 2
+            done:
+                rjmp done
+            "
+        );
+        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        assert_eq!(mcu.run(100), Ok(Stop::Halted));
+        // The SBI starts at cycle 8. Until then the pin is not driven.
+        let changes = changes(&mcu, "PB2", 1);
+        assert!(matches!(changes[..], [(cycle, Level::High)] if cycle > 8), "{changes:?}");
     }
 }
