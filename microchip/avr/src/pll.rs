@@ -1,7 +1,8 @@
 //! The ATmega16U4 and ATmega32U4's PLL, Atmel-7766J sections 6.9 and
-//! 6.11.5 to 6.11.6: PLLCSR and PLLFRQ, which take an 8 MHz input from the
-//! clock switch or the RC oscillator and lock to a frequency of 40 to 96
-//! MHz.
+//! 6.11.5 to 6.11.6.
+//!
+//! PLLCSR and PLLFRQ take an 8 MHz input from the clock switch or the RC
+//! oscillator and lock it to a frequency of 40 to 96 MHz.
 //!
 //! The [`System`](crate::system::System) model holds it, as its input is
 //! the clock switch's. Timer/Counter4 runs from its output, which the

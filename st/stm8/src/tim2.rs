@@ -1,7 +1,8 @@
 //! TIM1, the 16-bit advanced control timer, and TIM2 and TIM3, the 16-bit
-//! general purpose timers. RM0016 rev 14, chapters 17 and 18. Chapter 18
-//! refers to TIM1's chapter 17 for the details, and TIM2 and TIM3 have a
-//! subset of TIM1.
+//! general purpose timers: RM0016 rev 14, chapters 17 and 18.
+//!
+//! Chapter 18 refers to TIM1's chapter 17 for the details, and TIM2 and TIM3
+//! have a subset of TIM1.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], which catch up in [`Regs::sync`] before every
@@ -570,9 +571,10 @@ pub struct Pins {
 }
 
 /// The timer `kind` at `base`, behind `gate`, requesting the update and
-/// capture/compare IRQs `irqs`. It drives `drivers`: one on the net of each
-/// channel's output, then one on the net of each complementary output. It
-/// reads `pins`.
+/// capture/compare IRQs `irqs`.
+///
+/// It drives `drivers`: one on the net of each channel's output, then one on
+/// the net of each complementary output. It reads `pins`.
 pub fn new(
     kind: Kind,
     base: u32,

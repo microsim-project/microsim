@@ -260,10 +260,12 @@ const WAKE_UP_CYCLES: u64 = 4;
 // TODO: confirm on hardware.
 const UNSEEN: u64 = 1;
 
-/// A program for a megaAVR, built once from the segments of an ELF file:
-/// what its flash and EEPROM hold. Chips loaded from one image share its
-/// flash, so a board of thousands of chips running the same firmware keeps
-/// one copy. A chip that writes to its flash gets a copy of its own first.
+/// A program for a megaAVR: what its flash and EEPROM hold.
+///
+/// It is built once from the segments of an ELF file. Chips loaded from one
+/// image share its flash, so a board of thousands of chips running the same
+/// firmware keeps one copy. A chip that writes to its flash gets a copy of its
+/// own first.
 #[derive(Clone, Debug)]
 pub struct Image {
     device: &'static Device,

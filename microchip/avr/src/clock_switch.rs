@@ -1,7 +1,8 @@
-//! The ATmega16U4 and ATmega32U4's clock switch, Atmel-7766J section 6.7:
-//! CLKSEL0, CLKSEL1 and CLKSTA, which start and stop the RC oscillator and
-//! the external clock or crystal oscillator and select one as the CPU's
-//! clock, and RCCTRL, which runs the RC oscillator at 8 or 1 MHz.
+//! The ATmega16U4 and ATmega32U4's clock switch, Atmel-7766J section 6.7.
+//!
+//! CLKSEL0, CLKSEL1 and CLKSTA start and stop the RC oscillator and the
+//! external clock or crystal oscillator, and select one as the CPU's clock.
+//! RCCTRL runs the RC oscillator at 8 or 1 MHz.
 //!
 //! The [`System`](crate::system::System) model holds it, as the clock
 //! switch feeds the clock prescaler. It works out which clock source runs

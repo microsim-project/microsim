@@ -1,6 +1,8 @@
 //! The system window watchdog, WWDG, as on the STM32C0: RM0490 rev 6 chapter
-//! 23. A 7-bit downcounter, clocked by PCLK through a prescaler, that resets
-//! the chip unless firmware reloads it in a window of its values.
+//! 23.
+//!
+//! A 7-bit downcounter, clocked by PCLK through a prescaler, resets the chip
+//! unless firmware reloads it in a window of its values.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], which work out the counter from the cycles of the

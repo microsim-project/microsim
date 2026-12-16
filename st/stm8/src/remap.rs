@@ -1,7 +1,8 @@
 //! Alternate function remapping: which pad carries which alternate function,
-//! by the AFR bits of the option byte OPT2. DS6120 rev 15 section 5.3, DS7147
-//! rev 10 section 5.3, DS5855 rev 16 section 5.2 and DS5839 rev 13 section
-//! 5.2.
+//! by the AFR bits of the option byte OPT2.
+//!
+//! DS6120 rev 15 section 5.3, DS7147 rev 10 section 5.3, DS5855 rev 16
+//! section 5.2 and DS5839 rev 13 section 5.2 give the remappings.
 //!
 //! The FLASH loads OPT2 at reset into what the peripherals share (see
 //! [`crate::flash`]), and the ports and the peripherals look up their pads

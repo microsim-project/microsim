@@ -1,9 +1,11 @@
-//! The external interrupts: INT0 to INT7, and the pin change interrupts in
-//! groups of eight, PCINT0 to PCINT23, of which a device has some. The
-//! ATmega328P has INT0 and INT1 and three groups (DS40002061B section 13),
-//! the ATmega32U4 INT0 to INT3, INT6 and one group (Atmel-7766J chapter 11).
-//! The sense control of INT0 to INT3 is in EICRA, and of INT4 to INT7 in
-//! EICRB, two bits each, as INTn's bit in EIMSK and EIFR is bit n.
+//! The external interrupts INT0 to INT7 and the pin change interrupts.
+//!
+//! The pin change interrupts come in groups of eight, PCINT0 to PCINT23, of
+//! which a device has some. The ATmega328P has INT0 and INT1 and three groups
+//! (DS40002061B section 13), the ATmega32U4 INT0 to INT3, INT6 and one group
+//! (Atmel-7766J chapter 11). The sense control of INT0 to INT3 is in EICRA, and
+//! of INT4 to INT7 in EICRB, two bits each, as INTn's bit in EIMSK and EIFR is
+//! bit n.
 //!
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:

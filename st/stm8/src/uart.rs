@@ -368,9 +368,10 @@ pub struct Regs {
 pub type Uart = Async<Regs>;
 
 /// The UART `name`, of kind `kind`, at `base`, behind `gate`, requesting
-/// the transmitter's and the receiver's IRQs `irqs`. It drives `tx`, a
-/// driver on the net `UARTn.TX`, and reads `rx`, the net of the pin that
-/// carries UARTn_RX.
+/// the transmitter's and the receiver's IRQs `irqs`.
+///
+/// It drives `tx`, a driver on the net `UARTn.TX`, and reads `rx`, the net
+/// of the pin that carries UARTn_RX.
 pub fn new(
     name: &str,
     kind: Kind,

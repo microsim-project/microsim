@@ -1,7 +1,9 @@
 //! The chip's reset logic, DS40002061B section 11: the power-on reset and
-//! the RESET pin. Section 11.1: "After all reset sources have gone inactive,
-//! a delay counter is invoked, stretching the internal reset." The delay is
-//! the start-up time that SUT and CKSEL select.
+//! the RESET pin.
+//!
+//! Section 11.1: "After all reset sources have gone inactive, a delay
+//! counter is invoked, stretching the internal reset." The delay is the
+//! start-up time that SUT and CKSEL select.
 //!
 //! After power-on the chip stays in reset for the start-up time (section
 //! 11.3). A chip powers on when it is built or added to a simulation, at
@@ -41,8 +43,9 @@ use microsim_core::sim::{Clock, Time, first};
 
 use crate::fuses::Delay;
 
-/// tRST, DS40002061B table 29-11: the minimum pulse width on RESET. Section
-/// 11.4: "Reset pulses longer than the minimum pulse width ... will
+/// tRST, the minimum pulse width on RESET: DS40002061B table 29-11.
+///
+/// Section 11.4: "Reset pulses longer than the minimum pulse width ... will
 /// generate a reset ... Shorter pulses are not ensured to generate a
 /// reset."
 pub const MIN_PULSE: Time = Time::from_ns(2_500);

@@ -122,10 +122,12 @@ const DONE: usize = 2;
 /// USART0 as a peripheral of the chip.
 pub type Usart0 = Async<Regs>;
 
-/// Create USART0. It sends with `txd`, a driver on a net that the port
-/// passes on to the TXD pin while the USART drives it. It drives `rxen` high
-/// while the receiver is on, which makes the port turn the RXD pin into an
-/// input, and it receives from `rxd`, the pin.
+/// Create USART0.
+///
+/// It sends with `txd`, a driver on a net that the port passes on to the TXD
+/// pin while the USART drives it. It drives `rxen` high while the receiver
+/// is on, which makes the port turn the RXD pin into an input, and it
+/// receives from `rxd`, the pin.
 pub fn usart0(txd: DriverId, rxen: DriverId, rxd: NetId) -> Usart0 {
     placed(txd, rxen, rxd, Layout::as_on_the_atmega328p(), Vectors::default())
 }

@@ -100,10 +100,11 @@ const CRCPR: u32 = 0x05;
 const RXCRCR: u32 = 0x06;
 const TXCRCR: u32 = 0x07;
 
-/// The SPI's registers. RM0016 rev 14 section 20.4 and table 47, and
-/// DS6120 rev 15, DS7147 rev 10, DS5855 rev 16 and DS5839 rev 13 table 8 or
-/// 9. RM0016 has RXCRCR and TXCRCR reset to 0x00 (sections 20.4.7 and
-/// 20.4.8), the datasheets to 0xFF.
+/// The SPI's registers, from RM0016 rev 14 section 20.4 and table 47.
+///
+/// DS6120 rev 15, DS7147 rev 10, DS5855 rev 16 and DS5839 rev 13 give them in
+/// table 8 or 9. RM0016 has RXCRCR and TXCRCR reset to 0x00 (sections 20.4.7
+/// and 20.4.8), the datasheets to 0xFF.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: CR1, reset: Some(0x00) },
     ModelledRegister { name: "CR2", offset: CR2, reset: Some(0x00) },

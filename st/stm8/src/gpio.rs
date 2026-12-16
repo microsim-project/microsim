@@ -108,11 +108,12 @@ struct Pins {
 pub type Port = Async<Regs>;
 
 /// The port `description`, with a net for each of `pads` that is one of
-/// its bits, added to `pins`. `line` is its line to EXTI, if EXTI has an
-/// interrupt for the port. `outputs` are the nets of the peripheral
-/// outputs that a modelled peripheral drives, by function, such as
-/// `UART1.TX`, which a pad carries as `remap` says. Refused if the
-/// description does not define CR1's reset value, or if a pad can carry
+/// its bits, added to `pins`.
+///
+/// `line` is its line to EXTI, if EXTI has an interrupt for the port. `outputs`
+/// are the nets of the peripheral outputs that a modelled peripheral drives, by
+/// function, such as `UART1.TX`, which a pad carries as `remap` says. Refused
+/// if the description does not define CR1's reset value, or if a pad can carry
 /// two of `outputs` at once.
 pub fn new(
     description: &PeripheralDescription,

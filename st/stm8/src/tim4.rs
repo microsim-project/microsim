@@ -53,10 +53,11 @@ const CNTR: u32 = 0x06;
 const PSCR: u32 = 0x07;
 const ARR: u32 = 0x08;
 
-/// Where a product places TIM4's registers, as RM0016 rev 14 section 19.6.10 has it: "In some
-/// STM8S and STM8AF devices, TIM4 register locations at offset 0x01 and 0x02 are reserved. In
-/// this case the TIM4_IER and subsequent registers in the TIM4 block are offset by 2 more bytes."
-/// A variant of the kind file names it.
+/// Where a product places TIM4's registers, which a variant of the kind file names.
+///
+/// RM0016 rev 14 section 19.6.10: "In some STM8S and STM8AF devices, TIM4 register locations at
+/// offset 0x01 and 0x02 are reserved. In this case the TIM4_IER and subsequent registers in the
+/// TIM4 block are offset by 2 more bytes."
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     /// TIM4_IER follows TIM4_CR1, as on the STM8S105 (DS5855 rev 16 table 8).

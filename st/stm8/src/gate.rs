@@ -1,6 +1,8 @@
-//! Peripheral clock gates: the bits of CLK_PCKENR1 and CLK_PCKENR2, which
-//! CLK sets and the peripheral behind each one checks. RM0016 rev 14,
-//! section 9.5. The chip owns them, in what the peripherals share.
+//! Peripheral clock gates, the bits of CLK_PCKENR1 and CLK_PCKENR2: RM0016
+//! rev 14, section 9.5.
+//!
+//! CLK sets them, and the peripheral behind each one checks it. The chip
+//! owns them, in what the peripherals share.
 
 use microsim_core::peripheral::BusCx;
 

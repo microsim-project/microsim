@@ -199,10 +199,11 @@ pub fn settled<const I: usize, const O: usize>(
     outputs.map(|net| sim.nets().level_at(net, SETTLE))
 }
 
-/// The rows of a function table, as a datasheet writes them: the inputs,
-/// each H, L or X, then the outputs, each H, L or Z, all apart by spaces.
-/// Each X stands for both levels, and the rows give back every
-/// combination.
+/// The rows of a function table, as a datasheet writes them.
+///
+/// Each row has the inputs, each H, L or X, then the outputs, each H, L or
+/// Z, all apart by spaces. Each X stands for both levels, and the rows give
+/// back every combination.
 pub fn function_table<const I: usize, const O: usize>(
     rows: &[&str],
 ) -> Vec<([bool; I], [Level; O])> {

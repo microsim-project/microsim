@@ -1,5 +1,7 @@
 //! The timers TIM1, TIM3, TIM14, TIM16 and TIM17: RM0490 rev 6 chapters 17
-//! to 20. A counter with a prescaler, an update interrupt, and channels as
+//! to 20.
+//!
+//! Each is a counter with a prescaler, an update interrupt, and channels as
 //! outputs, for output compare and PWM, or as inputs, for input capture.
 //!
 //! TIM14 counts up and has one channel, an output. TIM3 also counts down, or

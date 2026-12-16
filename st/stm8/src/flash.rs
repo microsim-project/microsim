@@ -125,10 +125,11 @@ const IAPSR: u32 = 0x05;
 const PUKR: u32 = 0x08;
 const DUKR: u32 = 0x0A;
 
-/// The registers the model implements. RM0016 rev 14 table 7. FLASH_IAPSR
-/// resets to 0x40 there and in section 4.8.8, with HVOFF set, and to 0x00
-/// in the register maps of DS6120 rev 15, DS7147 rev 10, DS5855 rev 16 and
-/// DS5839 rev 13.
+/// The registers the model implements, from RM0016 rev 14 table 7.
+///
+/// FLASH_IAPSR resets to 0x40 there and in section 4.8.8, with HVOFF set, and
+/// to 0x00 in the register maps of DS6120 rev 15, DS7147 rev 10, DS5855 rev 16
+/// and DS5839 rev 13.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: CR1, reset: Some(0x00) },
     ModelledRegister { name: "CR2", offset: CR2, reset: Some(0x00) },

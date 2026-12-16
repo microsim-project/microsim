@@ -1,6 +1,8 @@
 //! The DMA request multiplexer, DMAMUX, as on the STM32C0: RM0490 rev 6
-//! chapter 12. Each of its request line multiplexer channels picks the DMA
-//! request line that a DMA channel serves: channel x that of DMA channel x + 1.
+//! chapter 12.
+//!
+//! Each of its request line multiplexer channels picks the DMA request line
+//! that a DMA channel serves: channel x that of DMA channel x + 1.
 //!
 //! A register file, as nothing in it changes over time. The registers keep
 //! what firmware writes, and a request line is checked when it is chosen:

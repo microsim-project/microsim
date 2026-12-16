@@ -63,9 +63,10 @@ use clocks::Clocks;
 use gate::{Gate, Gates};
 
 /// What an STM32's peripherals share, owned by the chip and reached
-/// through [`BusCx::shared`]: the clock tree, the clock gates that RCC
-/// opens and closes, the GPIO inputs that EXTI watches, the LSI, and the
-/// DMA requests' routes.
+/// through [`BusCx::shared`].
+///
+/// That is the clock tree, the clock gates that RCC opens and closes, the
+/// GPIO inputs that EXTI watches, the LSI, and the DMA requests' routes.
 #[derive(Clone, Debug)]
 pub struct Shared {
     pub clocks: Clocks,
