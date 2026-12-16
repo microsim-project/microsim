@@ -80,6 +80,8 @@ pub struct Io {
     watched: Vec<Watched>,
     /// The waits for a change of the clock, each with the waker it left.
     clock_waits: Vec<(WaitKey, Waker)>,
+    /// The waits for the chip to leave reset, each with the waker it left.
+    running_waits: Vec<(WaitKey, Waker)>,
     /// The clock's change count at the last poll.
     clock_seen: usize,
     /// A fault a peripheral stopped the machine with from a poll.
@@ -217,6 +219,7 @@ impl Io {
             due: vec![0; words],
             timers: Vec::new(),
             clock_waits: Vec::new(),
+            running_waits: Vec::new(),
             clock_seen: 0,
             fault: None,
             wakes_through,
@@ -276,6 +279,12 @@ impl Io {
         // The waits for the clock, if it has changed since the last poll.
         if std::mem::replace(&mut self.clock_seen, cx.clock.changes()) != cx.clock.changes() {
             for (_, waker) in self.clock_waits.drain(..) {
+                waker.wake();
+            }
+        }
+        // The waits for the chip to leave reset, if it runs.
+        if cx.running_since().is_some() {
+            for (_, waker) in self.running_waits.drain(..) {
                 waker.wake();
             }
         }
@@ -428,6 +437,12 @@ impl Io {
                 }
                 WaitRequest::CancelClockChanged(wait) => {
                     self.clock_waits.retain(|&(key, _)| key != (id, wait));
+                }
+                WaitRequest::Running(wait, waker) => {
+                    self.running_waits.push(((id, wait), waker));
+                }
+                WaitRequest::CancelRunning(wait) => {
+                    self.running_waits.retain(|&(key, _)| key != (id, wait));
                 }
                 WaitRequest::Access(wait, access, waker) => {
                     self.accesses.push(((id, wait), access, Some(waker)));
@@ -633,6 +648,7 @@ impl Io {
             watched.waits.clear();
         }
         self.clock_waits.clear();
+        self.running_waits.clear();
         self.timers_changed = true;
         self.requests_changed = true;
         for id in self.peripherals.ids() {
@@ -845,18 +861,28 @@ impl Chip {
                     self.fault.get_or_insert(fault);
                 }
             }
-            Some(ResetRequest::Release) if self.held => {
-                self.held = false;
-                self.running_since = Some(cycle);
-            }
+            Some(ResetRequest::Release) if self.held => self.release(cx, mem, cycle, None),
             Some(ResetRequest::ReleaseFrom(address)) if self.held => {
-                self.held = false;
-                self.running_since = Some(cycle);
-                self.start_from = Some(address);
+                self.release(cx, mem, cycle, Some(address));
             }
             _ => {}
         }
         result
+    }
+
+    /// Let the chip out of reset at `cycle`, its core starting from
+    /// `start_from` if given, and poll the peripherals that wait for that.
+    fn release(
+        &mut self,
+        cx: &mut DeviceCx,
+        mem: &mut dyn Memory,
+        cycle: u64,
+        start_from: Option<u32>,
+    ) {
+        self.held = false;
+        self.running_since = Some(cycle);
+        self.start_from = start_from;
+        self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
     }
 
     /// What a read at `cycle` will read, if the peripheral there can
@@ -1713,6 +1739,9 @@ mod tests {
         ids: [PeripheralId; 2],
         /// The nets the simulation was asked to tell the chip about.
         watched: Vec<NetId>,
+        /// The cycle from which the chip runs, `None` while it is held in
+        /// reset.
+        running_since: Option<u64>,
     }
 
     impl Bench {
@@ -1741,7 +1770,10 @@ mod tests {
             let clock = Clock::new(1_000_000);
             let mem = Ram { bytes: [0; 16], masters: true };
             let watched = Vec::new();
-            let mut bench = Bench { io, mem, nets, clock, shared: 0, net, driver, ids, watched };
+            let running_since = Some(0);
+            let shared = 0;
+            let mut bench =
+                Bench { io, mem, nets, clock, shared, net, driver, ids, watched, running_since };
             bench.at(0, |_, _| ((), Also::Nothing));
             bench
         }
@@ -1760,7 +1792,8 @@ mod tests {
         ) -> Performed<R> {
             let mut effects = Vec::new();
             let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
-                .with_shared(&mut self.shared);
+                .with_shared(&mut self.shared)
+                .with_running_since(self.running_since);
             self.io.perform(&mut cx, &mut self.watched, &mut self.mem, act)
         }
 
@@ -2196,6 +2229,31 @@ mod tests {
         assert_eq!(bench.notes(|notes| notes.done.clone()), [("start", 10)]);
         let watching = bench.io.watched.iter().map(|watched| watched.waits.len()).sum::<usize>();
         assert_eq!(watching, 1, "the net's first wait is gone");
+    }
+
+    /// A function that waits for the chip to run is woken once a poll
+    /// finds it out of reset, and goes on at once if it runs.
+    #[test]
+    fn a_function_waiting_for_the_chip_to_run_is_woken_when_it_does() {
+        let function = |cx: Cx<Notes>| async move {
+            cx.running().await;
+            cx.regs(|notes| notes.done.push(("running", cx.now())));
+            cx.until(cx.now() + 1).await;
+            cx.running().await;
+            cx.regs(|notes| notes.done.push(("still", cx.now())));
+        };
+        let mut bench = Bench::of(|_| {
+            let idle = Async::new(Notes::default(), |_| std::future::pending());
+            (Async::new(Notes::default(), function), idle)
+        });
+        bench.running_since = None;
+        assert_eq!(bench.at(3, |io, cx| io.reset(Reset::External, cx)), Ok(()));
+        bench.poll(5);
+        assert_eq!(bench.notes(|notes| notes.done.clone()), []);
+        bench.running_since = Some(8);
+        bench.poll(8);
+        bench.poll(9);
+        assert_eq!(bench.notes(|notes| notes.done.clone()), [("running", 8), ("still", 9)]);
     }
 
     // ---- bus masters ----

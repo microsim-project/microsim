@@ -27,13 +27,28 @@ const MAX_CYCLES: u64 = 10_000;
 /// reset shows.
 const COUNTS: &str = stm8_asm!("ld a, 0x0001\n inc a\n ld 0x0001, a\n loop: jra loop");
 
+/// OPT3 and NOPT3. DS6120 rev 15 table 11.
+const OPT3: u32 = 0x4805;
+const NOPT3: u32 = 0x4806;
+
 /// A chip from `config`, starting at once, whose program has run once and
 /// loops.
 fn chip_with(config: Config) -> Standalone {
+    chip_with_options(config, &[])
+}
+
+/// A chip from `config` with the option bytes `options`, each with its
+/// address, as a programmer writes them, as [`chip_with`].
+fn chip_with_options(config: Config, options: &[(u32, u8)]) -> Standalone {
     let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
+    for &(addr, value) in options {
+        mcu.write(addr, Size::Byte, value.into()).unwrap();
+    }
     mcu.write(0x0001, Size::Byte, 0).unwrap();
-    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    // The run ends at the loop, or after MAX_CYCLES while a watchdog runs.
+    let stop = mcu.run(MAX_CYCLES);
+    assert!(matches!(stop, Ok(Stop::Halted | Stop::Deadline)), "{stop:?}");
     assert_eq!(runs(&mcu), Some(1));
     mcu
 }
@@ -105,6 +120,28 @@ fn the_iwdg_resets_the_chip_unless_refreshed() {
     assert_eq!(mcu.read(RST_SR, Size::Byte), Ok(IWDGF.into()));
     run_to(&mut mcu, started + Time::from_ms(50));
     assert_eq!(runs(&mcu), Some(2), "the reset stopped the watchdog");
+}
+
+/// DS6120 rev 15 table 12: IWDG_HW in OPT3 has the IWDG "activated by
+/// hardware", and RM0016 rev 14 section 14.2: it "is automatically enabled
+/// at power-on, and generates a reset unless the key register is written by
+/// the software before the counter reaches end of count". With IWDG_PR and
+/// IWDG_RLR as after reset, D is 16.05 ms from when the chip runs, and the
+/// watchdog starts again as the chip leaves the reset it caused.
+#[test]
+fn iwdg_hw_starts_the_watchdog_as_the_chip_leaves_reset() {
+    let config = Config::new(stm8s103::device());
+    let mut mcu = chip_with_options(config, &[(OPT3, 0x04), (NOPT3, 0xFB)]);
+    run_to(&mut mcu, Time::from_ms(17));
+    assert_reset_after(&mcu, Time::ZERO, 128_000, 4, 256, true);
+    assert_eq!((runs(&mcu), mcu.read(RST_SR, Size::Byte)), (Some(2), Ok(IWDGF.into())));
+    let reset = reset_at(&mcu, Time::ZERO).unwrap();
+    let history = mcu.nets().history(mcu.pin("NRST").unwrap());
+    let rose = history.iter().find(|&&(time, level)| time > reset && level == Level::High);
+    let released = rose.expect("the chip left reset").0;
+    run_to(&mut mcu, released + Time::from_ms(17));
+    assert_reset_after(&mcu, released, 128_000, 4, 256, true);
+    assert_eq!(runs(&mcu), Some(3));
 }
 
 /// RM0016 rev 14 section 14.2: 0xAA reloads the counter with IWDG_RLR, and

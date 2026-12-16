@@ -289,6 +289,12 @@ impl<R> Cx<R> {
         self.wait(On::Clock(self.nets(|_, clock| clock.changes())))
     }
 
+    /// Wait for the chip to leave reset: for a peripheral that starts as
+    /// the chip runs. Returns at once if it runs.
+    pub fn running(&self) -> Wait<'_, R> {
+        self.wait(On::Running)
+    }
+
     /// Answer the access that the registers deferred with
     /// [`BusCx::defer`], at this cycle: what a read reads, or anything
     /// for a write. The instruction that waits for it carries on.
@@ -326,6 +332,8 @@ enum On {
     Written(u64),
     /// The clock's change count when the wait began.
     Clock(usize),
+    /// The chip running, out of reset.
+    Running,
 }
 
 /// A wait for one thing. Created by the methods of [`Cx`].
@@ -351,6 +359,7 @@ impl<R> Wait<'_, R> {
             On::Clock(_) => {
                 self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelClockChanged(id)));
             }
+            On::Running => self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelRunning(id))),
             On::Written(_) => {
                 // The waker is dropped after the use of what is shared
                 // ends: dropping it may run code of its own.
@@ -385,6 +394,9 @@ impl<R> Wait<'_, R> {
             On::Clock(_) => {
                 self.cx.with_bus(|bus| bus.wait(WaitRequest::ClockChanged(id, left.clone())));
             }
+            On::Running => {
+                self.cx.with_bus(|bus| bus.wait(WaitRequest::Running(id, left.clone())));
+            }
             On::Written(_) => {}
         }
         self.registered = Some((id, left));
@@ -401,6 +413,7 @@ impl<R> Future for Wait<'_, R> {
             On::Net(net, seen) => this.cx.with_bus(|bus| bus.nets.changes(net) != seen),
             On::Written(seen) => this.cx.with_shared(|shared| shared.writes != seen),
             On::Clock(seen) => this.cx.with_bus(|bus| bus.clock.changes() != seen),
+            On::Running => this.cx.with_bus(|bus| bus.running_since().is_some()),
         };
         if done {
             // The chip takes the wakers that were left with an event

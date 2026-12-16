@@ -44,6 +44,24 @@ pub struct OptionByte {
     pub shipped: u8,
     /// Sets of its bits that the datasheet forbids setting together.
     pub forbidden: Vec<u8>,
+    /// Its fields, by name, each with the bits it takes. The other bits
+    /// are reserved.
+    pub fields: Vec<(String, u8)>,
+}
+
+impl OptionByte {
+    /// The bits that its fields take, which the datasheet does not reserve.
+    pub fn defined(&self) -> u8 {
+        self.fields.iter().fold(0, |defined, &(_, mask)| defined | mask)
+    }
+}
+
+/// A bit of an option byte, which a model reads at reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OptionBit {
+    /// The option byte's address.
+    pub addr: u32,
+    pub mask: u8,
 }
 
 /// A pad of a port that the part's package bonds to a pin.
@@ -295,6 +313,14 @@ impl Description {
         self.peripherals.iter().find(|peripheral| peripheral.name == name)
     }
 
+    /// The option bit `field`, such as `"IWDG_HW"`, if the chip has it.
+    pub fn option_bit(&self, field: &str) -> Option<OptionBit> {
+        self.options.iter().find_map(|option| {
+            let (_, mask) = option.fields.iter().find(|(name, _)| name == field)?;
+            Some(OptionBit { addr: option.addr, mask: *mask })
+        })
+    }
+
     /// The memory of kind `kind`, the first if there are several.
     pub fn memory(&self, kind: MemoryKind) -> Option<&MemoryDescription> {
         self.memories.iter().find(|memory| memory.kind == kind)
@@ -347,7 +373,9 @@ fn options(fuses: &[Fuse], memories: &[MemoryDescription]) -> Result<Vec<OptionB
         };
         let forbidden = fuse.forbidden.iter().map(mask).collect();
         let addr = memory.start + fuse.address;
-        options.push(OptionByte { name: name.clone(), addr, shipped, forbidden });
+        let fields = fuse.fields.iter().map(|field| (field.name.clone(), field.mask() as u8));
+        let fields = fields.collect();
+        options.push(OptionByte { name: name.clone(), addr, shipped, forbidden, fields });
     }
     Ok(options)
 }

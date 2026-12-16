@@ -18,6 +18,15 @@
 //! RST_SR.IWDGF, and pulls NRST low as every internal reset does (see
 //! [`crate::reset`]). A reset stops the watchdog.
 //!
+//! With IWDG_HW set in OPT3, the watchdog starts by itself as the chip
+//! leaves reset, as if 0xCC were written then: it "is automatically enabled
+//! at power-on, and generates a reset unless the key register is written by
+//! the software before the counter reaches end of count" (section 14.2), so
+//! after every reset. DS6120 rev 15 table 12: "IWDG Independent watchdog
+//! activated by hardware".
+// TODO: measure on hardware where the counter starts with IWDG_HW: as the
+// chip leaves reset, as the model has it, or while it is held in reset.
+//!
 //! IWDG_PR and IWDG_RLR take writes only after 0x55 in IWDG_KR, until 0xAA
 //! (section 14.2): other writes do nothing, as on the chip. A new prescaler
 //! counts from the first LSI edge after the write, and a new reload value
@@ -31,15 +40,14 @@
 //!
 //! Not modelled, and a fault: writing IWDG_PR or IWDG_RLR before the
 //! watchdog is started, the reserved prescaler value and bits, and accesses
-//! wider than a byte. The option bytes are as shipped, so IWDG_HW is off,
-//! and Halt mode does not exist in the model.
+//! wider than a byte. Halt mode does not exist in the model.
 
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::{Time, first};
 
-use crate::description::ModelledRegister;
+use crate::description::{ModelledRegister, OptionBit};
 use crate::lsi::Oscillator;
 use crate::shared::Shared;
 
@@ -71,6 +79,8 @@ const LATENCY: u64 = 6;
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    /// IWDG_HW in OPT3, if the chip has it.
+    hardware: Option<OptionBit>,
     started: bool,
     /// 0x55 was written since the last 0xAA: IWDG_PR and IWDG_RLR take
     /// writes.
@@ -84,16 +94,26 @@ pub struct Regs {
 
 pub type Iwdg = Async<Regs>;
 
-/// The IWDG at `base`, stopped, as after reset.
-pub fn new(base: u32) -> Iwdg {
-    let regs = Regs { base, started: false, unlocked: false, pr: 0, rlr: 0xFF, from: None };
+/// The IWDG at `base`, stopped, as after reset, which IWDG_HW at
+/// `hardware` starts as the chip leaves reset.
+pub fn new(base: u32, hardware: Option<OptionBit>) -> Iwdg {
+    let regs =
+        Regs { base, hardware, started: false, unlocked: false, pr: 0, rlr: 0xFF, from: None };
     Async::new(regs, behaviour)
 }
 
-/// Reset the chip when the counter runs out. Wake for that, after a write,
-/// and when the chip's clock changes, which moves the cycle at which an LSI
+/// Start the watchdog as the chip leaves reset if IWDG_HW is set, and reset
+/// the chip when the counter runs out. Wake for that, after a write, and
+/// when the chip's clock changes, which moves the cycle at which an LSI
 /// edge falls.
 async fn behaviour(cx: Cx<Regs>) {
+    if let Some(bit) = cx.regs(|regs| regs.hardware) {
+        let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
+        if opt3.expect("the IWDG reads the option bytes") as u8 & bit.mask != 0 {
+            cx.running().await;
+            cx.access(|regs, bus| regs.start(bus));
+        }
+    }
     loop {
         let wake = cx.access(|regs, bus| {
             if regs.expired(bus) {
@@ -152,14 +172,17 @@ impl Regs {
         Some(cx.clock.edge_at_or_after(time))
     }
 
+    /// Start the watchdog, and the LSI with it.
+    fn start(&mut self, cx: &mut BusCx) {
+        self.started = true;
+        let now = Regs::now(cx);
+        cx.shared_mut::<Shared>().lsi.start(now);
+        self.from = Some((Regs::next_edge(cx), START));
+    }
+
     fn write_kr(&mut self, key: u8, cx: &mut BusCx) {
         match key {
-            ENABLE if !self.started => {
-                self.started = true;
-                let now = Regs::now(cx);
-                cx.shared_mut::<Shared>().lsi.start(now);
-                self.from = Some((Regs::next_edge(cx), START));
-            }
+            ENABLE if !self.started => self.start(cx),
             REFRESH => {
                 self.unlocked = false;
                 if self.started {

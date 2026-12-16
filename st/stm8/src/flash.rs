@@ -85,17 +85,24 @@
 // or its six low bits, WPB[5:0] of section 4.8.4.
 //!
 //! OPT2's AFR bits go to what the peripherals share, which pads carry their
-//! alternate functions by: see [`crate::remap`].
+//! alternate functions by: see [`crate::remap`]. The watchdogs read
+//! IWDG_HW and WWDG_HW of OPT3 themselves, see [`crate::iwdg`] and
+//! [`crate::wwdg`]. OPT3's other bits select what faults whatever they are:
+//! LSI_EN lets the LSI be the master clock, and switching the master clock
+//! faults (see [`crate::clk`]); HSITRIM gives CLK_HSITRIMR 3 or 4 bits, and
+//! trimming the HSI faults; and WWDG_HALT has the WWDG reset the chip for
+//! HALT, which faults (see [`crate::chip`]). DS6120 rev 15 table 12, DS7147
+//! rev 10 table 13, DS5855 rev 16 table 12 and DS5839 rev 13 table 13.
 //!
-//! Not modelled, and a fault, at reset: UBC and NUBC, or AFR and NAFR, not
-//! complementary, which section 8.3.6 says causes an EMC reset; a value of
-//! UBC that the datasheet reserves; AFR bits that [`crate::remap`] does not
-//! cover; and any other option byte, or its complement, other than as
-//! shipped. Option bits that the datasheet forbids setting together are
-//! undefined, and a fault. Not modelled, and a fault, from the program: writing an
-//! option byte without OPT, other than a byte at a time, or ROP, which the
-//! datasheets leave to SWIM; and writing the flash or the data EEPROM with
-//! OPT set.
+//! Not modelled, and a fault, at reset: an option byte and its complement
+//! not complementary, which section 8.3.6 says causes an EMC reset; a value
+//! of UBC that the datasheet reserves; AFR bits that [`crate::remap`] does
+//! not cover; and any option byte from OPT4 on, or its complement, other
+//! than as shipped. Option bits that the datasheet reserves, or forbids
+//! setting together, are undefined, and a fault. Not modelled, and a fault,
+//! from the program: writing an option byte without OPT, other than a byte
+//! at a time, or ROP, which the datasheets leave to SWIM; and writing the
+//! flash or the data EEPROM with OPT set.
 //!
 //! Not modelled, and a fault: programming with FLASH_CR2 and FLASH_NCR2 not
 //! complementary, or with more than one of their modes, a word or a block
@@ -452,6 +459,7 @@ async fn behaviour(cx: Cx<Regs>) {
 async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
     let options = cx.regs(|regs| regs.memories.options.clone());
     let (mut ubc, mut nubc, mut afr, mut nafr) = (0x00, 0xFF, 0x00, 0xFF);
+    let (mut opt3, mut nopt3) = (0x00, 0xFF);
     for option in options {
         let value = cx.bus_read(option.addr, Size::Byte).await;
         let value = value.expect("the FLASH reads the option bytes") as u8;
@@ -466,12 +474,18 @@ async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
             "NOPT1" => nubc = value,
             "OPT2" => afr = value,
             "NOPT2" => nafr = value,
+            "OPT3" if value & !option.defined() != 0 => {
+                return Err(Fault::Undefined { what: "an option bit that the datasheet reserves" });
+            }
+            "OPT3" => opt3 = value,
+            "NOPT3" => nopt3 = value,
             name if value != option.shipped => return Err(unshipped(name)),
             _ => {}
         }
     }
     complementary(ubc, nubc)?;
     complementary(afr, nafr)?;
+    complementary(opt3, nopt3)?;
     cx.regs(|regs| regs.remap.check(afr))?;
     cx.access(|regs, bus| {
         bus.shared_mut::<Shared>().afr = afr;
@@ -495,7 +509,6 @@ fn complementary(value: u8, complement: u8) -> Result<(), Fault> {
 /// shipped faults with.
 fn unshipped(name: &str) -> Fault {
     let what = match name.strip_prefix('N').unwrap_or(name) {
-        "OPT3" => "OPT3 or NOPT3 other than as shipped",
         "OPT4" => "OPT4 or NOPT4 other than as shipped",
         "OPT5" => "OPT5 or NOPT5 other than as shipped",
         "OPT6" => "OPT6 or NOPT6 other than as shipped",

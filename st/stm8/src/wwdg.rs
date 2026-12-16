@@ -21,6 +21,14 @@
 //! clears T6, which is the software reset (section 8.3.3). Each sets
 //! RST_SR.WWDGF, and pulls NRST low as every internal reset does (see
 //! [`crate::reset`]). A reset stops the watchdog.
+//!
+//! With WWDG_HW set in OPT3, "the watchdog is always active and the WDGA bit
+//! in the WWDG_CR register is not used" (section 15.6): it runs from the
+//! cycle the chip leaves reset, after every reset. WDGA reads as the program
+//! last set it, which does nothing.
+// TODO: measure on hardware what WDGA reads with WWDG_HW, which section 15.6
+// leaves open: the model has it as the program set it.
+//
 // TODO: measure on hardware: where the prescaler stands when the chip
 // leaves reset; whether the counter wraps from 0x00 to 0x7F while the
 // watchdog is stopped; and whether a write that sets WDGA resets the chip
@@ -28,16 +36,16 @@
 //!
 //! Not modelled, and a fault: a write that sets WDGA while the counter is
 //! above the window, WWDG_WR's reserved bit, accesses wider than a byte, and
-//! accesses while the chip is held in reset. The option bytes are as
-//! shipped, so the hardware watchdog and WWDG_HALT are off, and Halt mode
-//! does not exist in the model.
+//! accesses while the chip is held in reset. Halt mode does not exist in
+//! the model, so WWDG_HALT has nothing to act on.
 
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::first;
+use std::iter;
 
-use crate::description::ModelledRegister;
+use crate::description::{ModelledRegister, OptionBit};
 
 const CR: u32 = 0x00;
 const WR: u32 = 0x01;
@@ -68,8 +76,12 @@ const PRESCALER: u64 = 12288;
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
-    /// WDGA: the watchdog runs.
+    /// WWDG_HW in OPT3, if the chip has it.
+    hardware: Option<OptionBit>,
+    /// The watchdog runs: WDGA is set, or WWDG_HW.
     active: bool,
+    /// WDGA as the program set it.
+    wdga: bool,
     wr: u8,
     /// The counter's value at a cycle, from which it steps down at each
     /// step of the prescaler. `None` for [`START`] from the cycle the chip
@@ -79,15 +91,22 @@ pub struct Regs {
 
 pub type Wwdg = Async<Regs>;
 
-/// The WWDG at `base`, as after reset.
-pub fn new(base: u32) -> Wwdg {
-    let regs = Regs { base, active: false, wr: START, loaded: None };
+/// The WWDG at `base`, as after reset, which WWDG_HW at `hardware` starts.
+pub fn new(base: u32, hardware: Option<OptionBit>) -> Wwdg {
+    let regs = Regs { base, hardware, active: false, wdga: false, wr: START, loaded: None };
     Async::new(regs, behaviour)
 }
 
-/// Reset the chip when the counter runs out. Wake for that, and after a
-/// write.
+/// Start the watchdog if WWDG_HW is set, and reset the chip when the
+/// counter runs out. Wake for that, after a write, and as the chip leaves
+/// reset, from which the counter counts.
 async fn behaviour(cx: Cx<Regs>) {
+    if let Some(bit) = cx.regs(|regs| regs.hardware) {
+        let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
+        if opt3.expect("the WWDG reads the option bytes") as u8 & bit.mask != 0 {
+            cx.regs(|regs| regs.active = true);
+        }
+    }
     loop {
         let wake = cx.access(|regs, bus| {
             let timeout = regs.timeout(bus)?;
@@ -97,13 +116,9 @@ async fn behaviour(cx: Cx<Regs>) {
             }
             Some(timeout)
         });
-        let written = cx.written();
-        match wake {
-            Some(cycle) => {
-                first([written, cx.until(cycle)]).await;
-            }
-            None => written.await,
-        }
+        let held = cx.running_since().is_none().then(|| cx.running());
+        let waits = iter::once(cx.written()).chain(held);
+        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
 
@@ -160,7 +175,8 @@ impl Regs {
                 what: "starting the WWDG while its counter is above WWDG_WR",
             });
         }
-        self.active |= value & WDGA != 0;
+        self.wdga |= value & WDGA != 0;
+        self.active |= self.wdga;
         self.loaded = Some((cx.cycle, value & COUNTER));
         if self.active && value & T6 == 0 {
             cx.hold_in_reset(Reset::WindowWatchdog);
@@ -176,7 +192,7 @@ impl Registers for Regs {
         }
         let value = match addr - self.base {
             CR => {
-                let wdga = if self.active { WDGA } else { 0 };
+                let wdga = if self.wdga { WDGA } else { 0 };
                 wdga | self.count_at(Regs::since(cx)?, cx.cycle)
             }
             WR => self.wr,

@@ -82,6 +82,10 @@ pub enum WaitRequest {
     ClockChanged(u64, Waker),
     /// The wait for the clock is gone before the clock changed.
     CancelClockChanged(u64),
+    /// Wake the waker when the chip leaves reset.
+    Running(u64, Waker),
+    /// The wait for the chip to leave reset is gone before it did.
+    CancelRunning(u64),
     /// Make an access on the chip's bus, as a bus master such as a DMA
     /// does, and wake the waker with the answer: see [`BusCx::bus_answer`].
     ///
@@ -413,6 +417,8 @@ pub struct Waits {
     /// The waits for a change of the clock: their number, and the clock's
     /// change count when the wait was left.
     clock: Vec<(u64, usize)>,
+    /// The waits for the chip to leave reset: their number.
+    running: Vec<u64>,
 }
 
 impl Waits {
@@ -422,6 +428,9 @@ impl Waits {
         self.cycles.retain(|&(_, cycle)| cycle > cx.cycle);
         self.nets.retain(|&(_, net, seen)| cx.nets.changes(net) == seen);
         self.clock.retain(|&(_, seen)| cx.clock.changes() == seen);
+        if cx.running_since().is_some() {
+            self.running.clear();
+        }
         peripheral.poll(cx);
         for request in cx.take_waits() {
             match request {
@@ -437,6 +446,8 @@ impl Waits {
                 WaitRequest::CancelClockChanged(wait) => {
                     self.clock.retain(|&(left, _)| left != wait);
                 }
+                WaitRequest::Running(wait, _) => self.running.push(wait),
+                WaitRequest::CancelRunning(wait) => self.running.retain(|&left| left != wait),
                 WaitRequest::Access(..) | WaitRequest::CancelAccess(_) => {
                     panic!("a peripheral polled by hand has no bus to make an access on")
                 }

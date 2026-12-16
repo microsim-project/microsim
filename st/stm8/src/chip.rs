@@ -600,8 +600,14 @@ impl Core for Processor {
                 ("itc", _) => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
                 ("cfg", _) => *cfg.insert(peripherals.push(name, Cfg::new())),
                 ("rst", _) => peripherals.push(name, Rst::new(peripheral.base)),
-                ("iwdg", _) => peripherals.push(name, iwdg::new(peripheral.base)),
-                ("wwdg", _) => peripherals.push(name, wwdg::new(peripheral.base)),
+                ("iwdg", _) => {
+                    let hardware = device.option_bit("IWDG_HW");
+                    peripherals.push(name, iwdg::new(peripheral.base, hardware))
+                }
+                ("wwdg", _) => {
+                    let hardware = device.option_bit("WWDG_HW");
+                    peripherals.push(name, wwdg::new(peripheral.base, hardware))
+                }
                 ("spi", _) => {
                     let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("global"))
                     else {

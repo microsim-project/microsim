@@ -11,11 +11,15 @@ use super::{
     DUL, EOP, FPR, HVOFF, IAPSR, NFPR, PUL, TPROG, WR_PG_DIS, about, chip_of, marks, read, run,
 };
 use crate::chip::Standalone;
-use crate::{Description, stm8s103, stm8s105};
+use crate::{Description, stm8s103, stm8s105, stm8s207};
 
 /// UBC and NUBC, OPT1 and NOPT1. DS6120 rev 15 table 11.
 const UBC: u32 = 0x4801;
 const NUBC: u32 = 0x4802;
+
+/// OPT3 and NOPT3. DS6120 rev 15 table 11, DS5839 rev 13 table 12.
+const OPT3: u32 = 0x4805;
+const NOPT3: u32 = 0x4806;
 
 /// A chip of `device` running `hex`, with the option bytes `options`, each
 /// with its address, as a programmer writes them.
@@ -215,10 +219,9 @@ fn the_stm8s105s_user_boot_code_area_counts_pages_of_512_bytes() {
 
 /// RM0016 rev 14 section 8.3.6: complementary values that do not match
 /// cause an EMC reset, which is not modelled. DS5855 rev 16 table 12
-/// reserves UBC past 0x3E. Any other option byte other than as shipped
-/// faults too, as what it selects is not modelled, such as IWDG_HW in OPT3
-/// (DS6120 rev 15 table 12), but OPT0, ROP, which keeps SWIM out and not the
-/// program (section 4.5.1), and OPT2 (see [`crate::remap`]).
+/// reserves UBC past 0x3E. An option byte from OPT4 on other than as
+/// shipped faults too, as what it selects is not modelled, such as EXTCLK
+/// in OPT4 (DS6120 rev 15 table 12).
 #[test]
 fn option_bytes_the_model_does_not_cover_fault_at_reset() {
     let flash = |what| Err(Fault::UnmodelledIn { peripheral: "FLASH".into(), what });
@@ -239,8 +242,8 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
         ),
         (
             stm8s103::device(),
-            [(0x4805, 0x04), (0x4806, 0xFB)],
-            flash("OPT3 or NOPT3 other than as shipped"),
+            [(0x4807, 0x08), (0x4808, 0xF7)],
+            flash("OPT4 or NOPT4 other than as shipped"),
         ),
         (
             stm8s105::device(),
@@ -251,8 +254,43 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
         let mut mcu = chip_with_options(device, program, &options);
         assert_eq!(mcu.run_to(Time::from_ms(1)), fault);
     }
-    let mut mcu = chip_with_options(stm8s103::device(), program, &[(0x4800, 0xAA)]);
+}
+
+/// DS6120 rev 15 table 12: OPT3 holds HSITRIM, LSI_EN, IWDG_HW, WWDG_HW and
+/// WWDG_HALT, and NOPT3 their complements. What LSI_EN, HSITRIM and
+/// WWDG_HALT select, the LSI as the master clock, trimming the HSI with 4
+/// bits and a reset for HALT, faults whatever they are, so the program runs
+/// with them set. OPT0, ROP, keeps SWIM out and not the program (RM0016 rev
+/// 14 section 4.5.1), and OPT2 holds the AFR bits (see [`crate::remap`]).
+#[test]
+fn opt0_to_opt3_load_with_any_documented_value() {
+    let program = stm8_asm!("jra .");
+    let options = [(0x4800, 0xAA), (OPT3, 0x19), (NOPT3, 0xE6)];
+    let mut mcu = chip_with_options(stm8s103::device(), program, &options);
     run(&mut mcu, Time::from_ms(1));
+}
+
+/// DS6120 rev 15 table 11 gives OPT3 bits 4:0, and DS5839 rev 13 table 12
+/// bits 3:0, as the STM8S207 has no HSITRIM: the others are reserved. RM0016
+/// rev 14 section 8.3.6: OPT3 and NOPT3 not complementary cause an EMC
+/// reset, which is not modelled.
+#[test]
+fn opt3_with_a_reserved_bit_or_not_complementary_faults() {
+    let reserved = Err(Fault::Undefined { what: "an option bit that the datasheet reserves" });
+    let complement = Err(Fault::UnmodelledIn {
+        peripheral: "FLASH".into(),
+        what: "an option byte and its complement not complementary, which RM0016 rev 14 section \
+               8.3.6 says causes an EMC reset",
+    });
+    let program = stm8_asm!("jra .");
+    for (device, options, fault) in [
+        (stm8s103::device(), [(OPT3, 0x20), (NOPT3, 0xDF)], reserved.clone()),
+        (stm8s207::device(), [(OPT3, 0x10), (NOPT3, 0xEF)], reserved),
+        (stm8s103::device(), [(OPT3, 0x04), (NOPT3, 0xFF)], complement),
+    ] {
+        let mut mcu = chip_with_options(device, program, &options);
+        assert_eq!(mcu.run_to(Time::from_ms(1)), fault);
+    }
 }
 
 /// Unless FLASH_FPR is 0x02, unlocks the data EEPROM, writes UBC 0x02 and

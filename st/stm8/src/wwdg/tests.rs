@@ -30,13 +30,27 @@ const COUNTS: &str = stm8_asm!("ld a, 0x0001\n inc a\n ld 0x0001, a\n loop: jra 
 /// 15.9.1.
 const STEP: Time = Time::from_us(6144);
 
+/// OPT3 and NOPT3, with WWDG_HW set. DS6120 rev 15 tables 11 and 12.
+const WWDG_HW: [(u32, u8); 2] = [(0x4805, 0x02), (0x4806, 0xFD)];
+
 /// An STM8S103F3, starting at once, whose program has run once and loops.
 fn chip() -> Standalone {
+    chip_with_options(&[])
+}
+
+/// An STM8S103F3 with the option bytes `options`, each with its address,
+/// as a programmer writes them, as [`chip`].
+fn chip_with_options(options: &[(u32, u8)]) -> Standalone {
     let config = Config::new(stm8s103::device()).start_up(StartUp::Skip);
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
+    for &(addr, value) in options {
+        mcu.write(addr, Size::Byte, value.into()).unwrap();
+    }
     mcu.write(0x0001, Size::Byte, 0).unwrap();
-    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    // The run ends at the loop, or after MAX_CYCLES while a watchdog runs.
+    let stop = mcu.run(MAX_CYCLES);
+    assert!(matches!(stop, Ok(Stop::Halted | Stop::Deadline)), "{stop:?}");
     assert_eq!(runs(&mcu), Some(1));
     mcu
 }
@@ -250,4 +264,40 @@ fn an_access_wider_than_a_byte_faults() {
         mcu.read(CR, Size::Half),
         Err(Fault::Unmodelled { what: "an access to the WWDG wider than a byte" })
     );
+}
+
+/// RM0016 rev 14 section 15.6: with WWDG_HW in OPT3, "the watchdog is always
+/// active and the WDGA bit in the WWDG_CR register is not used". The
+/// counter, from 0x7F as the chip leaves reset (table 32), resets the chip
+/// as it rolls over from 0x40 to 0x3F, 64 steps on (section 15.9.1), with
+/// WDGA clear, and again after that reset. DS6120 rev 15 table 12: "WWDG
+/// window watchdog activated by hardware".
+#[test]
+fn wwdg_hw_runs_the_watchdog_from_reset() {
+    let mut mcu = chip_with_options(&WWDG_HW);
+    assert_eq!(read(&mut mcu, CR), 0x7F, "WDGA clear");
+    let first = Time::from_ps(STEP.as_ps() * 64);
+    run_to(&mut mcu, first + Time::from_ms(1));
+    assert_reset_after(&mut mcu, Time::ZERO, 64, STEP);
+    assert_eq!(runs(&mcu), Some(2));
+    let reset = reset_at(&mcu, Time::ZERO).unwrap();
+    let history = mcu.nets().history(mcu.pin("NRST").unwrap());
+    let rose = history.iter().find(|&&(time, level)| time > reset && level == Level::High);
+    let released = rose.expect("the chip left reset").0;
+    run_to(&mut mcu, released + first + Time::from_ms(1));
+    assert_reset_after(&mut mcu, released, 64, STEP);
+    assert_eq!(runs(&mcu), Some(3));
+}
+
+/// RM0016 rev 14 section 15.6: with WWDG_HW the watchdog is always active,
+/// so a write that clears T6 resets the chip at once, as the software reset
+/// of section 15.3 does with WDGA set.
+#[test]
+fn with_wwdg_hw_clearing_t6_resets_the_chip_at_once() {
+    let mut mcu = chip_with_options(&WWDG_HW);
+    let written = write(&mut mcu, CR, 0x3F);
+    run_to(&mut mcu, written + Time::from_us(100));
+    let reset = reset_at(&mcu, written - Time::from_us(1)).expect("the chip was reset");
+    assert!(reset <= written + Time::from_us(1), "reset {} after the write", reset - written);
+    assert_eq!(read(&mut mcu, RST_SR), u32::from(WWDGF));
 }
