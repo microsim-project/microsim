@@ -50,16 +50,19 @@
 //! The interrupt is RXNE & RXIE, TXIS & TXIE, STOPF & STOPIE, TC or TCR
 //! with TCIE, and NACKF & NACKIE, from the edge after the flag rises.
 //!
+//! The registers take words (section 25.9), and a byte or half-word access is
+//! the word that the APB bridge makes of it (see [`crate::apb`]).
+//!
 //! Not modelled, and a fault: target mode (own addresses, general call,
 //! byte control, NOSTRETCH, NACK), 10-bit addressing, SMBus (PEC, alerts,
 //! timeouts, the host and device addresses), DMA requests, wake-up from
 //! Stop, an I2CCLK other than PCLK, which RCC refuses, configuration that
 //! sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that
-//! breaks the clock requirements of section 25.4.3, setting STOP outside
-//! a transfer, and accesses other than by words (section 25.9). On the
-//! bus: another device that pulls SCL low in the high period, or SDA low
-//! while the controller sends a 1, which means arbitration with another
-//! controller, and a START or STOP from another device.
+//! breaks the clock requirements of section 25.4.3, and setting STOP outside
+//! a transfer. On the bus: another device that pulls SCL low in the high
+//! period, or SDA low while the controller sends a 1, which means
+//! arbitration with another controller, and a START or STOP from another
+//! device.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -67,6 +70,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Fault, Finding};
 
+use crate::apb::Word;
 use crate::gate::Gate;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
@@ -146,8 +150,14 @@ pub const ALERTCF: u32 = 1 << 13;
 const OA_EN: u32 = 1 << 15;
 /// TIMOUTEN and TEXTEN in I2C_TIMEOUTR (section 25.9.6).
 const TIMEOUT_EN: u32 = 1 << 15 | 1 << 31;
-/// The reserved bits of I2C_TIMINGR, 27:24 (section 25.9.5).
+// The reserved bits of the registers that have them, sections 25.9.1,
+// 25.9.2, 25.9.5, 25.9.8 and 25.9.11.
+const CR1_RESERVED: u32 = 0xFF00_2000;
+const CR2_RESERVED: u32 = 0xF800_0000;
 const TIMINGR_RESERVED: u32 = 0xF << 24;
+const ICR_RESERVED: u32 =
+    !(ADDRCF | NACKCF | STOPCF | BERRCF | ARLOCF | OVRCF | PECCF | TIMOUTCF | ALERTCF);
+const TXDR_RESERVED: u32 = !0xFF;
 
 /// The bits of I2C_CR1 whose features the model refuses, with what they
 /// are.
@@ -725,17 +735,25 @@ impl Regs {
 
     // ---- registers ----
 
-    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check_access(&self, cx: &mut BusCx) -> Result<(), Fault> {
         if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled {
                 what: "an I2C interface with its clock disabled in RCC",
             });
         }
-        if size != Size::Word {
-            // Section 25.9: "The registers are accessed by words (32-bit)."
-            return Err(Fault::Unmodelled { what: "a byte or halfword access to an I2C register" });
-        }
         Ok(())
+    }
+
+    /// The reserved bits of the register at `offset`.
+    fn reserved(offset: u32) -> u32 {
+        match offset {
+            reg::CR1 => CR1_RESERVED,
+            reg::CR2 => CR2_RESERVED,
+            reg::TIMINGR => TIMINGR_RESERVED,
+            reg::ICR => ICR_RESERVED,
+            reg::TXDR => TXDR_RESERVED,
+            _ => 0,
+        }
     }
 
     fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Fault> {
@@ -770,7 +788,7 @@ impl Regs {
     }
 
     fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        if value & 0xFF00_2000 != 0 {
+        if value & CR1_RESERVED != 0 {
             return Err(Fault::Unmodelled { what: "a reserved bit of I2C_CR1" });
         }
         if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
@@ -817,7 +835,7 @@ impl Regs {
     }
 
     fn write_cr2(&mut self, value: u32) -> Result<(), Fault> {
-        if value & 0xF800_0000 != 0 {
+        if value & CR2_RESERVED != 0 {
             return Err(Fault::Unmodelled { what: "a reserved bit of I2C_CR2" });
         }
         if value & (ADD10 | HEAD10R) != 0 {
@@ -890,9 +908,7 @@ impl Regs {
                 }
             }
             reg::ICR => {
-                let known =
-                    ADDRCF | NACKCF | STOPCF | BERRCF | ARLOCF | OVRCF | PECCF | TIMOUTCF | ALERTCF;
-                if value & !known != 0 {
+                if value & ICR_RESERVED != 0 {
                     return Err(Fault::Unmodelled { what: "a reserved bit of I2C_ICR" });
                 }
                 self.nackf &= value & NACKCF == 0;
@@ -900,7 +916,7 @@ impl Regs {
             }
             reg::PECR | reg::RXDR => {}
             reg::TXDR => {
-                if value & !0xFF != 0 {
+                if value & TXDR_RESERVED != 0 {
                     return Err(Fault::Unmodelled { what: "a reserved bit of I2C_TXDR" });
                 }
                 if !self.txe {
@@ -917,19 +933,24 @@ impl Regs {
     }
 }
 
+/// A byte or half-word access is the word that the APB bridge makes of it.
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        let result = self.check_access(size, cx).and_then(|()| {
+        let word = Word::of(addr, size);
+        let result = self.check_access(cx).and_then(|()| {
             let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.read_register(addr - regs.base, cx))
+            self.noting(cycle, |regs| regs.read_register(word.addr - regs.base, cx))
         });
-        result.map_err(|fault| self.names.name(fault))
+        result.map(|value| word.read(value)).map_err(|fault| self.names.name(fault))
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        let result = self.check_access(size, cx).and_then(|()| {
+        let word = Word::of(addr, size);
+        let offset = word.addr - self.base;
+        let value = word.written_but(value, Regs::reserved(offset));
+        let result = self.check_access(cx).and_then(|()| {
             let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.write_register(addr - regs.base, value, cx))
+            self.noting(cycle, |regs| regs.write_register(offset, value, cx))
         });
         result.map_err(|fault| self.names.name(fault))
     }

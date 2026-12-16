@@ -509,11 +509,58 @@ fn a_line_without_a_pull_up_is_a_finding() {
     assert_eq!(result, Err(fault("I2C1_SCL_IN")));
 }
 
+/// A byte or half-word write is the word that the APB bridge makes of it,
+/// with its data in every lane, and a narrow read gives the lanes of its
+/// address. The copies that land in reserved bits are dropped, so a byte
+/// written to I2C_TXDR, as the DMA does, is no fault.
+///
+/// Sources disagree, and no hardware test settles it: RM0490 rev 6 section
+/// 25.9 says "The registers are accessed by words (32-bit)", and section 2.1
+/// that "when a 16- or 8-bit access is performed on an APB register, the
+/// access is transformed into a 32-bit access: the bridge duplicates the 16-
+/// or 8-bit data to feed the 32-bit vector". The model follows section 2.1.
+#[test]
+fn a_narrow_access_is_the_bridges_word() {
+    let mut b = board(SLEEP, true);
+    assert_eq!(b.mcu.write(I2C1 + reg::TIMINGR, Size::Half, 0x1213), Ok(()));
+    assert_eq!(b.read(reg::TIMINGR), 0x1013_1213, "bits 27:24 are reserved");
+    assert_eq!(b.mcu.read(I2C1 + reg::TIMINGR + 3, Size::Byte), Ok(0x10));
+    assert_eq!(b.mcu.read(I2C1 + reg::TIMINGR + 2, Size::Half), Ok(0x1013));
+    b.set(reg::CR1, PE);
+    assert_eq!(b.mcu.write(I2C1 + reg::TXDR, Size::Byte, 0xAB), Ok(()));
+    assert_eq!(b.read(reg::TXDR), 0xAB);
+    assert_eq!(b.mcu.write(I2C1 + reg::ICR, Size::Byte, STOPCF), Ok(()), "bits 29 and 21");
+    assert_eq!(
+        b.mcu.write(I2C1 + reg::CR1 + 3, Size::Byte, 0x01),
+        refused("a reserved bit of I2C_CR1"),
+        "bits 31:24 are reserved, and the access's own"
+    );
+    assert_eq!(
+        b.mcu.write(I2C1 + reg::CR1, Size::Byte, STOPIE),
+        refused("SMBus (SMBHEN, SMBDEN, ALERTEN, PECEN)"),
+        "the copy in reserved bit 13 is dropped, and the one in SMBDEN is refused"
+    );
+    // START, with copies in SADD, NBYTES and reserved bit 29.
+    assert_eq!(b.mcu.write(I2C1 + reg::CR2 + 1, Size::Byte, START >> 8), Ok(()));
+    assert_eq!(b.read(reg::CR2), 0x20 << 16 | START | 0x20);
+}
+
+/// RM0490 rev 6 section 6.4.14: I2C1EN in RCC_APBENR1 clocks I2C1, whose
+/// registers the model refuses while it is off.
+#[test]
+fn the_registers_need_the_clock() {
+    let mut b = board(SLEEP, true);
+    b.mcu.write(RCC_APBENR1, Size::Word, 0).unwrap();
+    assert_eq!(
+        b.mcu.read(I2C1 + reg::CR1, Size::Word),
+        refused("an I2C interface with its clock disabled in RCC")
+    );
+}
+
 /// Settings the model does not cover are faults, and so are the changes
 /// sections 25.4.5 and 25.9 allow only while PE is clear.
 ///
-/// RM0490 rev 6 section 25.9: "The registers are accessed by words
-/// (32-bit)." Section 25.9.5: I2C_TIMINGR "must be configured when the I2C
+/// RM0490 rev 6 section 25.9.5: I2C_TIMINGR "must be configured when the I2C
 /// peripheral is disabled (PE = 0)." Section 25.9.11: TXDATA "can be written
 /// only when TXE = 1."
 #[test]
@@ -533,10 +580,6 @@ fn unmodelled_settings_are_faults() {
     assert_eq!(b.write(reg::TIMINGR, 0), refused("changing I2C_TIMINGR while PE is set"));
     assert_eq!(b.write(reg::TIMEOUTR, 1 << 15), refused("SMBus timeouts (TIMOUTEN, TEXTEN)"));
     assert_eq!(b.write(reg::CR2, STOP), refused("setting STOP outside an I2C transfer"));
-    assert_eq!(
-        b.mcu.write(I2C1 + reg::CR1, Size::Half, PE),
-        refused("a byte or halfword access to an I2C register")
-    );
     b.set(reg::TXDR, 1);
     assert_eq!(b.write(reg::TXDR, 2), refused("writing I2C_TXDR while TXE is clear"));
     b.set(reg::ISR, TXE);

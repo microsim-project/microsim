@@ -435,6 +435,15 @@ fn routes_stay_while_their_channels_run() {
         )
     );
     b.set(DMA + reg::CCR, RECEIVE).set(DMAMUX, USART2_TX);
+    b.set(DMA + at_channel(2, reg::CCR), RECEIVE | EN);
+    assert_eq!(
+        b.mcu.write(DMAMUX + 4, Size::Word, USART2_TX),
+        refused(
+            "DMAMUX",
+            "a change of DMAMUX_CxCR's request line while its DMA channel is enabled"
+        ),
+        "and for channel 2"
+    );
 }
 
 /// Disabling a channel while it serves a request is a fault, and between

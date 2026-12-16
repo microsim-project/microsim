@@ -594,8 +594,6 @@ fn unmodelled_settings_and_misuse_are_faults() {
     b.at(300).set(reg::TDR, 1).set(reg::TDR, 2);
     let refusal = refused("USART2", "writing USART_TDR while TXE is clear");
     assert_eq!(b.write(reg::TDR, 3), refusal);
-    let refusal = refused("USART2", "a byte or halfword access to a USART register");
-    assert_eq!(b.mcu.read(USART2, Size::Half), refusal);
     // Past the last register.
     let no_model = Fault::NoModel { peripheral: "USART2".into(), register: None, offset: 0x30 };
     assert_eq!(b.mcu.write(USART2 + 0x30, Size::Word, 0), Err(no_model));
@@ -603,6 +601,33 @@ fn unmodelled_settings_and_misuse_are_faults() {
     b.mcu.write(0x4002_103C, Size::Word, 0).unwrap();
     let refusal = refused("USART2", "a USART with its clock disabled in RCC");
     assert_eq!(b.mcu.read(USART2, Size::Word), refusal);
+}
+
+/// A byte or half-word write is the word that the APB bridge makes of it,
+/// with its data in every lane, and a narrow read gives the lanes of its
+/// address. A byte written to USART_TDR, as the DMA writes one, sends that
+/// byte, and copies in reserved bits of USART_ICR are dropped.
+///
+/// Sources disagree, and no hardware test settles it: RM0490 rev 6 section
+/// 26.8 says "The peripheral registers have to be accessed by words (32
+/// bits)", and section 2.1 that "when a 16- or 8-bit access is performed on
+/// an APB register, the access is transformed into a 32-bit access: the
+/// bridge duplicates the 16- or 8-bit data to feed the 32-bit vector". The
+/// model follows section 2.1.
+#[test]
+fn a_narrow_access_is_the_bridges_word() {
+    let mut b = bench();
+    assert_eq!(b.mcu.write(USART2 + reg::BRR, Size::Byte, 0x10), Ok(()));
+    assert_eq!(b.read(reg::BRR), 0x1010, "bits 31:16 are reserved");
+    assert_eq!(b.mcu.read(USART2 + reg::BRR + 1, Size::Byte), Ok(0x10));
+    assert_eq!(b.mcu.read(USART2 + reg::BRR, Size::Half), Ok(0x1010));
+    assert_eq!(b.mcu.write(USART2 + reg::ICR, Size::Byte, ORE), Ok(()));
+    b.enable(100, TE).at(300);
+    b.mcu.write(USART2 + reg::TDR, Size::Byte, 0xA5).unwrap();
+    b.at(1000);
+    let mut expected = vec![(100, Level::High)];
+    expected.extend(frame(300, 0xA5, BIT));
+    assert_eq!(b.tx_history(), expected);
 }
 
 // ---- clocks ----

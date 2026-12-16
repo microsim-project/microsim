@@ -54,6 +54,9 @@
 //! read clears the flag, and so the request. With DMAR, a frame with noise
 //! or a framing error sets its flag but not RXNE, so the DMA does not take
 //! it (USART_CR3 DDRE = 0).
+//!
+//! The registers take words (section 26.8), and a byte or half-word access is
+//! the word that the APB bridge makes of it (see [`crate::apb`]).
 // TODO: measure on hardware: the phase of the transmitter's bit clock
 // against a TDR write or TE being set; when TEACK and REACK follow TE and
 // RE (the model: at once); whether RXNE rises at sample 10 or at the end
@@ -68,9 +71,9 @@
 //! idle-line detection (IDLEIE; IDLE always reads 0), character match,
 //! mute mode, break characters, auto baud rate, LIN, IrDA, smartcard,
 //! synchronous, half-duplex and RS-485 modes, hardware flow control,
-//! disabling DMA on a reception error (DDRE), inverted or swapped pins, MSB first, wake-up from Stop, a kernel clock
-//! other than PCLK, and disabling the transmitter or the USART while it
-//! is sending.
+//! disabling DMA on a reception error (DDRE), inverted or swapped pins, MSB
+//! first, wake-up from Stop, a kernel clock other than PCLK, and disabling
+//! the transmitter or the USART while it is sending.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -79,9 +82,9 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Fault, Finding};
 
+use crate::apb::Word;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
-use crate::{Shared, dmamux};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -616,16 +619,9 @@ impl Regs {
         Ok(())
     }
 
-    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check_access(&self, cx: &mut BusCx) -> Result<(), Fault> {
         if !self.gate.is_on(cx) {
             return Err(Fault::Unmodelled { what: "a USART with its clock disabled in RCC" });
-        }
-        if size != Size::Word {
-            // RM0490 rev 6 section 26.8: "The peripheral registers have to be
-            // accessed by words (32 bits)."
-            return Err(Fault::Unmodelled {
-                what: "a byte or halfword access to a USART register",
-            });
         }
         Ok(())
     }
@@ -648,8 +644,8 @@ impl Regs {
 }
 
 impl Regs {
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.check_access(size, cx)?;
+    fn read_register(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.check_access(cx)?;
         Ok(match addr - self.base {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -667,14 +663,8 @@ impl Regs {
         })
     }
 
-    fn write_register(
-        &mut self,
-        addr: u32,
-        size: Size,
-        value: u32,
-        cx: &mut BusCx,
-    ) -> Result<(), Fault> {
-        self.check_access(size, cx)?;
+    fn write_register(&mut self, addr: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.check_access(cx)?;
         match addr - self.base {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => {
@@ -771,16 +761,20 @@ impl Regs {
     }
 }
 
-/// Each access drives the DMA requests that it changes.
+/// Each access drives the DMA requests that it changes. A byte or half-word
+/// access is the word that the APB bridge makes of it.
 impl Registers for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        let value = self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault));
+        let word = Word::of(addr, size);
+        let value = self.read_register(word.addr, cx).map(|value| word.read(value));
         self.drive_requests(cx);
-        value
+        value.map_err(|fault| self.names.name(fault))
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        let written = self.write_register(addr, size, value, cx);
+        let word = Word::of(addr, size);
+        let reserved = if word.addr - self.base == reg::ICR { !ICR_BITS } else { 0 };
+        let written = self.write_register(word.addr, word.written_but(value, reserved), cx);
         self.drive_requests(cx);
         written.map_err(|fault| self.names.name(fault))
     }

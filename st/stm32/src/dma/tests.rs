@@ -827,8 +827,9 @@ fn firmware_copies_a_table_and_takes_the_interrupt() {
 /// USART2, on the APB, and its USART_BRR, whose bits 31:16 are reserved.
 const USART2_BRR: u32 = 0x4000_4400 + 0x0C;
 
-/// A byte or halfword written to a peripheral's register is a word with it in
-/// every lane, and a byte read from one is the lane of its address.
+/// A byte or halfword that the DMA writes to a register that takes words, as
+/// USART_BRR does, is a word with it in every lane, and a byte read from one
+/// is the lane of its address: the DMA's access is the CPU's.
 ///
 /// RM0490 rev 6 section 11.4.6: "An AHB byte write transfer of 0xB0 to one of
 /// the 0x0, 0x1, 0x2, or 0x3 addresses, is converted to an APB word write

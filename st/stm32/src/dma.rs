@@ -39,10 +39,11 @@
 //! refuse their DMA enables, so a channel that waits on them waits for ever.
 //! After an item the request is acknowledged, and the channel serves it
 //! again from the second cycle after the write (AN2548 rev 9 section 5.2).
-//! A peripheral's registers are on the APB: an access to them is a word,
-//! with a narrower item written to every lane of it (section 11.4.6), and
-//! takes two PCLK cycles and one more HCLK cycle if PCLK is slower (AN2548
-//! rev 9 section 5.1.2).
+//! A peripheral's registers are on the APB. An access to them is the one the
+//! CPU would make, with the item's size, and the bridge makes a narrow one a
+//! word where the peripheral takes words (section 11.4.6 and [`crate::apb`]).
+//! It takes two PCLK cycles and one more HCLK cycle if PCLK is slower
+//! (AN2548 rev 9 section 5.1.2).
 // TODO: measure on hardware: whether a write to the APB takes as long as a
 // read, as the model has it, and the cycle at which a peripheral's request
 // reaches the arbiter.
@@ -207,7 +208,7 @@ async fn behaviour(cx: Cx<Regs>) {
 }
 
 /// Read an item, or write `value`, at the cycle being processed, as the
-/// bus that `access`'s address is on takes it. Returns what the bus answered
+/// bus that `addr` is on takes it. Returns what the bus answered
 /// and the cycles the access takes, or None after stopping the run for an
 /// address the model does not reach.
 async fn item(
@@ -223,41 +224,21 @@ async fn item(
         found.ok().map(|on| (on, bus.shared::<Shared>().clocks.apb_divider()))
     });
     let (on, divider) = bus?;
-    Some(match on {
-        Bus::Memory => {
-            let answer = match value {
-                None => cx.bus_read(addr, size).await,
-                Some(value) => cx.bus_write(addr, size, value).await.map(|()| value),
-            };
-            (answer, if value.is_none() { READ } else { WRITE })
-        }
-        Bus::Apb => {
-            // Section 11.4.6: the AHB to APB bridge makes every access a word,
-            // with a narrower item's data "duplicated on the unused lanes".
-            let lane = 8 * (addr & 3);
-            let mask = match size {
-                Size::Byte => 0xFF,
-                Size::Half => 0xFFFF,
-                Size::Word => 0xFFFF_FFFF,
-            };
-            let word = addr & !3;
-            let answer = match value {
-                None => cx.bus_read(word, Size::Word).await.map(|read| read >> lane & mask),
-                Some(value) => {
-                    let lanes = match size {
-                        Size::Byte => (value & 0xFF) * 0x0101_0101,
-                        Size::Half => (value & 0xFFFF) * 0x0001_0001,
-                        Size::Word => value,
-                    };
-                    cx.bus_write(word, Size::Word, lanes).await.map(|()| value)
-                }
-            };
-            // AN2548 rev 9 section 5.1.2: "two APB clock cycles as the base
-            // minimum, one extra AHB cycle for bridge synchronization if the
-            // APB frequency is lower than AHB".
-            (answer, 2 * divider + u64::from(divider > 1))
-        }
-    })
+    // The access is the one the CPU would make. The bridge makes a narrow one
+    // to the APB a word where the peripheral takes words (see `crate::apb`).
+    let answer = match value {
+        None => cx.bus_read(addr, size).await,
+        Some(value) => cx.bus_write(addr, size, value).await.map(|()| value),
+    };
+    let cycles = match (on, value) {
+        (Bus::Memory, None) => READ,
+        (Bus::Memory, Some(_)) => WRITE,
+        // AN2548 rev 9 section 5.1.2: "two APB clock cycles as the base
+        // minimum, one extra AHB cycle for bridge synchronization if the APB
+        // frequency is lower than AHB".
+        (Bus::Apb, _) => 2 * divider + u64::from(divider > 1),
+    };
+    Some((answer, cycles))
 }
 
 /// Where an address is, as the DMA reaches it.
@@ -371,7 +352,7 @@ impl Channel {
 }
 
 /// Whether `peripheral` is on the APB, as the RCC register with its clock
-/// enable says: APBENR1 or APBENR2 (RM0490 rev 6 sections 6.4.15 and 6.4.16).
+/// enable says: APBENR1 or APBENR2 (RM0490 rev 6 sections 6.4.14 and 6.4.15).
 fn on_apb(chip: &Description, peripheral: &PeripheralDescription) -> bool {
     let Some(gate) = chip.gates.iter().find(|gate| gate.peripheral == peripheral.name) else {
         return false;

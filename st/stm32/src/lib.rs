@@ -34,6 +34,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
 
+pub mod apb;
 pub mod c0;
 pub mod clocks;
 pub mod dma;
