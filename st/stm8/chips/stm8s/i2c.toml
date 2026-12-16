@@ -1,4 +1,9 @@
 # The I2C interface. DS6120 rev 15 table 8, not compared with RM0016.
+#
+# PECR, at 0x0E, is in DS6120 rev 15, DS7147 rev 10 and DS5855 rev 16 table 8,
+# but not in RM0016 rev 14, and DS5839 rev 13 removed it from its table 9 in
+# rev 11 (table 58). "with_pec" has it and "without_pec" does not.
+variants = ["with_pec", "without_pec"]
 
 interrupts = ["global"]
 signals = { SDA = "inout", SCL = "inout" }
@@ -17,4 +22,4 @@ ITR = { offset = 0x0A, reset = 0x00 }
 CCRL = { offset = 0x0B, reset = 0x00 }
 CCRH = { offset = 0x0C, reset = 0x00 }
 TRISER = { offset = 0x0D, reset = 0x02 }
-PECR = { offset = 0x0E, reset = 0x00 }
+PECR = { offset = 0x0E, reset = 0x00, variants = ["with_pec"] }

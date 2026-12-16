@@ -110,6 +110,7 @@ gate = { register = "CLK.PCKENR1", bit = 1, reset = true }
 
 [peripheral.I2C]
 kind = "i2c"
+variant = "with_pec"
 base = 0x5210
 interrupts = { global = 19 }
 gate = { register = "CLK.PCKENR1", bit = 0, reset = true }

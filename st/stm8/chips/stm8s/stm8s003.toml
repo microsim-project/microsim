@@ -105,6 +105,7 @@ reset = { RXCRCR = 0x00, TXCRCR = 0x00 }
 
 [peripheral.I2C]
 kind = "i2c"
+variant = "with_pec"
 base = 0x5210
 interrupts = { global = 19 }
 gate = { register = "CLK.PCKENR1", bit = 0, reset = true }

@@ -39,6 +39,7 @@ pub mod stm8s;
 pub mod stm8s003;
 pub mod stm8s103;
 pub mod stm8s105;
+pub mod stm8s207;
 pub mod tim4;
 pub mod uart1;
 pub mod unmodelled;

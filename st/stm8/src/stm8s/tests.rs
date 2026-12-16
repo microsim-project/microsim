@@ -2,7 +2,7 @@
 
 use microsim_chipdesc::{Chip, Core, Register, Reset, Stm8Core};
 
-use super::{stm8s003, stm8s103, stm8s105};
+use super::{stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The chips described, each with its datasheet.
 fn chips() -> [(&'static str, Chip); 2] {
@@ -579,5 +579,257 @@ fn the_stm8s105s_pads_without_an_external_interrupt_are_those_of_table_5() {
             .filter(|(_, pads)| pads[0] != "NRST" && !without.contains(&&pads[0][..]))
             .count();
         assert_eq!(with, count, "{package}");
+    }
+}
+
+// ---- the STM8S207 ----
+
+/// What the models use is checked on the STM8S207 too.
+#[test]
+fn what_the_models_use_on_the_stm8s207_is_checked() {
+    let chip = stm8s207().unwrap();
+    let unchecked = chip.unchecked();
+    let modelled = ["PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH", "PI", "EXTI", "CLK", "CFG"];
+    for modelled in modelled.into_iter().chain(["ITC", "TIM4", "UART1"]) {
+        let peripheral = format!("peripheral {modelled}");
+        let registers = format!("register {modelled}.");
+        assert!(
+            !unchecked.iter().any(|line| *line == peripheral || line.starts_with(&registers)),
+            "{modelled} is unchecked"
+        );
+    }
+    assert!(unchecked.iter().all(|line| line.starts_with("peripheral ")), "{unchecked:?}");
+}
+
+// DS5839 rev 13 figure 8 and table 7: 6 Kbytes of RAM, the option bytes from
+// 0x4800 to 0x487F and the boot ROM from 0x6000 to 0x67FF. Table 14: the
+// unique ID from 0x48CD to 0x48D8. Table 10: SPH 0x17 and SPL 0xFF.
+#[test]
+fn the_stm8s207s_memories_are_where_ds5839_puts_them() {
+    let chip = stm8s207().unwrap();
+    let memories: Vec<_> = chip
+        .memories
+        .iter()
+        .map(|memory| (memory.name.as_str(), memory.start, memory.size))
+        .collect();
+    assert_eq!(
+        memories,
+        [
+            ("boot", 0x6000, Some(0x800)),
+            ("eeprom", 0x4000, None),
+            ("flash", 0x8000, None),
+            ("option", 0x4800, Some(0x80)),
+            ("ram", 0x0000, Some(0x1800)),
+            ("uid", 0x48CD, Some(12)),
+        ]
+    );
+    assert_eq!(chip.core, Core::Stm8(Stm8Core { sp_reset: 0x17FF, checked: true }));
+    assert_eq!(at(&chip, 0x7F08).1.reset, defined(0x17));
+}
+
+// DS5839 rev 13 table 2: each part's program memory and data EEPROM, which
+// does not follow the program memory, and figure 59: the letter after 207
+// gives the pins, M for 80, R for 64, C for 48, S for 44 and K for 32, the
+// one after it the program memory, and T the LQFP.
+#[test]
+fn each_stm8s207_part_has_the_memory_of_table_2() {
+    let expected = [
+        ("STM8S207MBT", "LQFP80", 128, 2048),
+        ("STM8S207M8T", "LQFP80", 64, 2048),
+        ("STM8S207RBT", "LQFP64", 128, 2048),
+        ("STM8S207R8T", "LQFP64", 64, 1536),
+        ("STM8S207R6T", "LQFP64", 32, 1024),
+        ("STM8S207CBT", "LQFP48", 128, 2048),
+        ("STM8S207C8T", "LQFP48", 64, 1536),
+        ("STM8S207C6T", "LQFP48", 32, 1024),
+        ("STM8S207SBT", "LQFP44", 128, 1536),
+        ("STM8S207S8T", "LQFP44", 64, 1536),
+        ("STM8S207S6T", "LQFP44", 32, 1024),
+        ("STM8S207K8T", "LQFP32", 64, 1024),
+        ("STM8S207K6T", "LQFP32", 32, 1024),
+    ];
+    let chip = stm8s207().unwrap();
+    let parts: Vec<_> = chip
+        .parts
+        .iter()
+        .map(|part| {
+            let flash = part.memory["flash"] / 1024;
+            (part.name.as_str(), part.package.as_str(), flash, part.memory["eeprom"])
+        })
+        .collect();
+    let mut expected = expected.to_vec();
+    expected.sort();
+    assert_eq!(parts, expected);
+}
+
+// DS5839 rev 13 table 11: the IRQ numbers, without the STM8S208's beCAN at 8
+// and 9.
+#[test]
+fn the_stm8s207s_interrupts_are_numbered_as_table_11_has_them() {
+    let expected = [
+        ("EXTI", "TLI", 0),
+        ("AWU", "global", 1),
+        ("CLK", "global", 2),
+        ("EXTI", "PA", 3),
+        ("EXTI", "PB", 4),
+        ("EXTI", "PC", 5),
+        ("EXTI", "PD", 6),
+        ("EXTI", "PE", 7),
+        ("SPI", "global", 10),
+        ("TIM1", "update", 11),
+        ("TIM1", "capture_compare", 12),
+        ("TIM2", "update", 13),
+        ("TIM2", "capture_compare", 14),
+        ("TIM3", "update", 15),
+        ("TIM3", "capture_compare", 16),
+        ("UART1", "tx", 17),
+        ("UART1", "rx", 18),
+        ("I2C", "global", 19),
+        ("UART3", "tx", 20),
+        ("UART3", "rx", 21),
+        ("ADC2", "global", 22),
+        ("TIM4", "update", 23),
+        ("FLASH", "global", 24),
+    ];
+    let chip = stm8s207().unwrap();
+    let mut interrupts: Vec<_> = chip
+        .peripherals
+        .iter()
+        .flat_map(|peripheral| {
+            peripheral.interrupts.iter().map(move |interrupt| {
+                (peripheral.name.as_str(), interrupt.name.as_str(), interrupt.number)
+            })
+        })
+        .collect();
+    interrupts.sort_by_key(|interrupt| interrupt.2);
+    assert_eq!(interrupts, expected);
+}
+
+// DS5839 rev 13 table 3: the peripheral clock gates. UART1 has PCKEN12 and
+// UART3 PCKEN13.
+#[test]
+fn each_stm8s207_gate_is_the_bit_table_3_gives() {
+    let expected = [
+        ("TIM1", "PCKENR1", 7),
+        ("TIM3", "PCKENR1", 6),
+        ("TIM2", "PCKENR1", 5),
+        ("TIM4", "PCKENR1", 4),
+        ("UART3", "PCKENR1", 3),
+        ("UART1", "PCKENR1", 2),
+        ("SPI", "PCKENR1", 1),
+        ("I2C", "PCKENR1", 0),
+        ("ADC2", "PCKENR2", 3),
+        ("AWU", "PCKENR2", 2),
+    ];
+    let chip = stm8s207().unwrap();
+    for (name, register, bit) in expected {
+        let gate = chip.peripheral(name).unwrap().gate.as_ref().unwrap();
+        assert_eq!((gate.peripheral.as_str(), gate.register.as_str()), ("CLK", register));
+        assert_eq!(gate.bit, bit, "{name}");
+        assert!(gate.on_when_set && gate.on_at_reset, "{name}");
+    }
+}
+
+// DS5839 rev 13 table 9: UART3 without CR5, GTR and PSCR, ADC2 at 0x5400, I2C
+// without PECR, removed in rev 11 (table 58), and no CLK_CANCCR, which is the
+// STM8S208's.
+#[test]
+fn the_stm8s207s_registers_are_where_table_9_puts_them() {
+    let chip = stm8s207().unwrap();
+    let expected = [
+        (0x5230, "UART1", "SR", 0xC0),
+        (0x523A, "UART1", "PSCR", 0x00),
+        (0x5240, "UART3", "SR", 0xC0),
+        (0x5247, "UART3", "CR4", 0x00),
+        (0x5249, "UART3", "CR6", 0x00),
+        (0x5219, "I2C", "SR3", 0x00),
+        (0x521D, "I2C", "TRISER", 0x02),
+        (0x5301, "TIM2", "IER", 0x00),
+        (0x5341, "TIM4", "IER", 0x00),
+        (0x5400, "ADC2", "CSR", 0x00),
+        (0x5406, "ADC2", "TDRH", 0x00),
+        (0x5407, "ADC2", "TDRL", 0x00),
+    ];
+    for (address, name, register, reset) in expected {
+        let (peripheral, found) = at(&chip, address);
+        assert_eq!((peripheral, found.name.as_str()), (name, register), "{address:#06X}");
+        assert_eq!(found.reset, defined(reset), "{address:#06X}");
+    }
+    assert_eq!(at(&chip, 0x5404).1.reset.defined, 0x00);
+    let registers = chip.peripherals.iter().flat_map(|peripheral| &peripheral.registers);
+    let addresses: Vec<_> = registers.map(|register| register.address).collect();
+    for address in [0x5248, 0x524A, 0x521E, 0x50CB] {
+        assert!(!addresses.contains(&address), "{address:#06X}");
+    }
+}
+
+// DS5839 rev 13 table 2: 68 ports in the 80-pin package, 52 in the 64-pin, 38
+// in the 48-pin, 34 in the 44-pin and 25 in the 32-pin. Table 6 and figures 3
+// to 7: the pins.
+#[test]
+fn the_stm8s207s_packages_carry_the_ports_table_2_counts() {
+    let chip = stm8s207().unwrap();
+    for (package, ports) in
+        [("LQFP80", 68), ("LQFP64", 52), ("LQFP48", 38), ("LQFP44", 34), ("LQFP32", 25)]
+    {
+        let pins = pins(&chip, package);
+        assert_eq!(pins.len(), ports + 1, "{package}");
+        assert!(pins.iter().any(|(_, pads)| pads == &["NRST"]), "{package}");
+    }
+    let pin = |package, pin: u32| {
+        let pins = pins(&chip, package);
+        pins.iter().find(|(number, _)| *number == pin).map(|(_, pads)| pads[0].clone())
+    };
+    assert_eq!(pin("LQFP80", 13).as_deref(), Some("PH0"));
+    assert_eq!(pin("LQFP80", 72).as_deref(), Some("PI7"));
+    assert_eq!(pin("LQFP64", 48).as_deref(), Some("PI0"));
+    assert_eq!(pin("LQFP64", 52).as_deref(), Some("PE4"));
+    assert_eq!(pin("LQFP48", 37).as_deref(), Some("PE3"));
+    assert_eq!(pin("LQFP44", 27).as_deref(), Some("PC5"));
+    assert_eq!(pin("LQFP32", 8).as_deref(), Some("PF4"));
+    assert_eq!(pin("LQFP32", 32).as_deref(), Some("PD7"));
+}
+
+// DS5839 rev 13 table 6: UART1 on PA4 to PA6 and UART3 on PD5 and PD6, the
+// STM8S208's CAN_TX and CAN_RX left off PG0 and PG1, TIM1's complementary
+// outputs on port H, and PE1 and PE2 true open drain.
+#[test]
+fn the_stm8s207s_pads_carry_the_functions_of_table_6() {
+    let chip = stm8s207().unwrap();
+    assert_eq!(functions(&chip, "PA4"), ["UART1.RX", "EXTI.PA"]);
+    assert_eq!(functions(&chip, "PA5"), ["UART1.TX", "EXTI.PA"]);
+    assert_eq!(functions(&chip, "PA6"), ["UART1.CK", "EXTI.PA"]);
+    assert_eq!(functions(&chip, "PD5"), ["UART3.TX", "EXTI.PD"]);
+    assert_eq!(functions(&chip, "PD6"), ["UART3.RX", "EXTI.PD"]);
+    assert_eq!(functions(&chip, "PC0"), ["ADC2.ETR", "EXTI.PC"]);
+    assert_eq!(functions(&chip, "PF7"), ["ADC2.AIN15"]);
+    assert_eq!(functions(&chip, "PH7"), ["TIM1.CH1N"]);
+    assert!(functions(&chip, "PG0").is_empty());
+    assert!(functions(&chip, "PG1").is_empty());
+    let open_drain: Vec<_> =
+        chip.pads.iter().filter(|pad| pad.open_drain).map(|pad| &pad.name[..]).collect();
+    assert_eq!(open_drain, ["PE1", "PE2"]);
+}
+
+// DS5839 rev 13 table 6: ports A to E have external interrupts, but for PA1,
+// and table 2 counts 37, 36, 35, 31 and 23 of them by package. RM0016 rev 14
+// section 6.6 has them on PA[6:2] too.
+#[test]
+fn the_stm8s207s_pads_with_an_external_interrupt_are_those_table_2_counts() {
+    let chip = stm8s207().unwrap();
+    let with: Vec<_> = chip
+        .pads
+        .iter()
+        .filter(|pad| pad.functions.iter().any(|function| function.signal == pad.name[..2]))
+        .map(|pad| &pad.name[..])
+        .collect();
+    assert!(!with.contains(&"PA1") && with.contains(&"PA2"));
+    assert!(with.iter().all(|pad| ["PA", "PB", "PC", "PD", "PE"].contains(&&pad[..2])));
+    for (package, count) in
+        [("LQFP80", 37), ("LQFP64", 36), ("LQFP48", 35), ("LQFP44", 31), ("LQFP32", 23)]
+    {
+        let pins = pins(&chip, package).iter();
+        let pins = pins.filter(|(_, pads)| with.contains(&&pads[0][..])).count();
+        assert_eq!(pins, count, "{package}");
     }
 }

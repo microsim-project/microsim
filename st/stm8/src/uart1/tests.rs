@@ -12,7 +12,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
-use crate::stm8s103;
+use crate::{stm8s103, stm8s207};
 
 const SR: u32 = 0x5230;
 const DR: u32 = 0x5231;
@@ -523,6 +523,42 @@ fn uart1_with_its_clock_gated_off_faults() {
         mcu.read(SR, Size::Byte),
         Err(Fault::Unmodelled { what: "UART1 with its clock gated off in CLK_PCKENR1" })
     );
+}
+
+/// DS5839 rev 13 table 6: the STM8S207's UART1 sends on PA5 and receives on
+/// PA4, and table 3: its clock is PCKEN12, where the STM8S103's is PCKEN13.
+#[test]
+fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
+    let config = Config::new(stm8s207::device()).start_up(StartUp::Skip);
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    // PA_CR1 makes PA5 push-pull. RM0016 rev 14 section 11.8.1.
+    write(&mut mcu, 0x5003, 0x20);
+    write(&mut mcu, CLK_PCKENR1, 0xF7);
+    write(&mut mcu, BRR1, 0x02);
+    write(&mut mcu, CLK_PCKENR1, 0xFB);
+    assert_eq!(
+        mcu.read(SR, Size::Byte),
+        Err(Fault::Unmodelled { what: "UART1 with its clock gated off in CLK_PCKENR1" })
+    );
+    write(&mut mcu, CLK_PCKENR1, 0xFF);
+    let ten = mcu.cycles();
+    write(&mut mcu, CR2, TEN);
+    run_to(&mut mcu, ten, 11 * DIV);
+    let write_cycle = mcu.cycles();
+    write(&mut mcu, DR, 0x55);
+    run_to(&mut mcu, write_cycle, 10 * DIV + 1);
+    assert_eq!(changes(&mcu, "PA5", write_cycle), frame_of_0x55(DIV));
+    let pa4 = mcu.pin("PA4").unwrap();
+    let driver = mcu.nets_mut().add_driver(pa4);
+    mcu.drive(driver, Drive::High);
+    write(&mut mcu, CR2, TEN | REN);
+    let start = mcu.cycles() + DIV;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0xA5, true));
+    run_to(&mut mcu, start, 10 * DIV);
+    assert_eq!(read(&mut mcu, SR) & RXNE, RXNE);
+    assert_eq!(read(&mut mcu, DR), 0xA5);
 }
 
 /// RM0016 rev 14 section 9.5: "you have to disable properly the peripheral

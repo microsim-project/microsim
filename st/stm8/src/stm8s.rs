@@ -12,6 +12,7 @@ const FAMILY: &str = include_str!("../chips/stm8s/family.toml");
 /// Every kind of peripheral in the series, by name.
 const KINDS: &[(&str, &str)] = &[
     ("adc1", include_str!("../chips/stm8s/adc1.toml")),
+    ("adc2", include_str!("../chips/stm8s/adc2.toml")),
     ("awu", include_str!("../chips/stm8s/awu.toml")),
     ("beep", include_str!("../chips/stm8s/beep.toml")),
     ("cfg", include_str!("../chips/stm8s/cfg.toml")),
@@ -33,12 +34,14 @@ const KINDS: &[(&str, &str)] = &[
     ("tim4", include_str!("../chips/stm8s/tim4.toml")),
     ("uart1", include_str!("../chips/stm8s/uart1.toml")),
     ("uart2", include_str!("../chips/stm8s/uart2.toml")),
+    ("uart3", include_str!("../chips/stm8s/uart3.toml")),
     ("wwdg", include_str!("../chips/stm8s/wwdg.toml")),
 ];
 
 const STM8S103_FILE: &str = include_str!("../chips/stm8s/stm8s103.toml");
 const STM8S003_FILE: &str = include_str!("../chips/stm8s/stm8s003.toml");
 const STM8S105_FILE: &str = include_str!("../chips/stm8s/stm8s105.toml");
+const STM8S207_FILE: &str = include_str!("../chips/stm8s/stm8s207.toml");
 
 /// The STM8S103F2 and STM8S103F3, as their description files give them.
 pub fn stm8s103() -> Result<Chip, Error> {
@@ -53,6 +56,11 @@ pub fn stm8s003() -> Result<Chip, Error> {
 /// The STM8S105C4/6, STM8S105S4/6 and STM8S105K4/6, as their description files give them.
 pub fn stm8s105() -> Result<Chip, Error> {
     microsim_chipdesc::load(FAMILY, KINDS, STM8S105_FILE)
+}
+
+/// The STM8S207xx, as its description files give it.
+pub fn stm8s207() -> Result<Chip, Error> {
+    microsim_chipdesc::load(FAMILY, KINDS, STM8S207_FILE)
 }
 
 #[cfg(test)]

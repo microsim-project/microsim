@@ -14,7 +14,7 @@ use microsim_loader::{Segment, parse_ihex};
 use super::{Config, RESET_HZ, Standalone};
 use crate::description::Description;
 use crate::flag::I0;
-use crate::{Error, Sleep, stm8s, stm8s003, stm8s103, stm8s105};
+use crate::{Error, Sleep, stm8s, stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The most cycles a test program runs.
 const MAX_CYCLES: u64 = 10_000;
@@ -176,6 +176,44 @@ fn the_stm8s105s_uart2_and_tim3_fault_naming_their_registers() {
     assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5230\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x5230 }));
+}
+
+/// DS5839 rev 13 table 10: SP is 0x17FF after reset, the end of the 6 Kbytes
+/// of RAM of figure 8.
+#[test]
+fn the_stm8s207s_stack_starts_at_the_top_of_its_6_kbytes_of_ram() {
+    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, #0x42\n push a\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x17FF), Some(0x42));
+    assert_eq!(mcu.cpu.cpu.registers().sp, 0x17FE);
+    assert_eq!(mcu.mem.peek(0x1800), None);
+}
+
+/// DS5839 rev 13 table 7: the STM8S207RB's 128 Kbytes of program memory run
+/// from 0x8000 to 0x27FFF, which LDF reaches. PM0044 rev 3 section 7.4, LDF.
+#[test]
+fn the_stm8s207rbs_flash_runs_to_0x27fff() {
+    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ldf a, 0x027FFF\n ld 0x0000, a\n jra ."));
+    mcu.load(&[Segment { addr: 0x27FFF, data: vec![0x5A] }]).unwrap();
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0000), Some(0x5A));
+    assert_eq!(mcu.mem.peek(0x28000), None);
+}
+
+/// DS5839 rev 13 table 9: UART3 at 0x5240 and ADC2 at 0x5400, which have no
+/// model, and no I2C_PECR, which rev 11 removed (table 58).
+#[test]
+fn the_stm8s207s_uart3_and_adc2_fault_naming_their_registers() {
+    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x5240\n jra ."));
+    let no_model =
+        Fault::NoModel { peripheral: "UART3".into(), register: Some("SR".into()), offset: 0 };
+    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x5400\n jra ."));
+    let no_model =
+        Fault::NoModel { peripheral: "ADC2".into(), register: Some("CSR".into()), offset: 0 };
+    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+    let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x521E\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x521E }));
 }
 
 /// PM0044 rev 3 section 4.2: the most significant byte of a word is at the
