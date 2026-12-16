@@ -13,3 +13,6 @@ microsim-loader.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
+
+[lints]
+workspace = true

@@ -52,3 +52,6 @@ microsim-devices = { workspace = true, optional = true }
 microsim-logic = { workspace = true, optional = true }
 microsim-parts = { workspace = true, optional = true }
 microsim-board = { workspace = true, optional = true }
+
+[lints]
+workspace = true

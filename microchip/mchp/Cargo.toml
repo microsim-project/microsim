@@ -12,3 +12,6 @@ microsim-asm.workspace = true
 microsim-avr.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
+
+[lints]
+workspace = true

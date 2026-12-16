@@ -68,3 +68,6 @@ opt-level = 1
 # overflows with checks on.
 [profile.test.package.w65c02s]
 overflow-checks = false
+
+[workspace.lints.clippy]
+too_long_first_doc_paragraph = "warn"

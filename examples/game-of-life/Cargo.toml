@@ -13,3 +13,6 @@ microsim = { workspace = true, features = ["avr"] }
 [[bench]]
 name = "board"
 harness = false
+
+[lints]
+workspace = true

@@ -23,3 +23,6 @@ microsim-svd.workspace = true
 [[bench]]
 name = "cores"
 harness = false
+
+[lints]
+workspace = true

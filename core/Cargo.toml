@@ -12,3 +12,6 @@ microsim-loader.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+
+[lints]
+workspace = true

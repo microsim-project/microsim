@@ -12,3 +12,6 @@ microsim-atdf.workspace = true
 
 [dev-dependencies]
 microsim-chipdesc.workspace = true
+
+[lints]
+workspace = true

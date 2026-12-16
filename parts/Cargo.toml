@@ -31,3 +31,6 @@ microsim-loader.workspace = true
 [[test]]
 name = "avr_hc595"
 required-features = ["logic"]
+
+[lints]
+workspace = true
