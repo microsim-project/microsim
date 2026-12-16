@@ -37,6 +37,7 @@ use microsim_core::sim::net::NetId;
 pub mod apb;
 pub mod c0;
 pub mod clocks;
+pub mod crc;
 pub mod dma;
 pub mod dmamux;
 pub mod exti;
@@ -547,6 +548,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
     let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
         // The peripherals' DMA requests reach the DMA through the DMAMUX, and
         // no pin.
+        (Family::C0, "crc") => (crc::add, crc::REGISTERS, &[]),
         (Family::C0, "dma") => (dma::add, dma::REGISTERS, &[]),
         (Family::C0, "dmamux") => (dmamux::add, dmamux::REGISTERS, &[]),
         (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),
