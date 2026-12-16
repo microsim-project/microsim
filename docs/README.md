@@ -39,25 +39,35 @@ firmware and electronic circuits like ordinary software.
 
 ## Layers
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│ Frontends: the CLI                                         cli   │
-├──────────────────────────────────────────────────────────────────┤
-│ The façade users depend on                            microsim   │
-├───────────────────────────┬──────────────────────┬───────────────┤
-│ Chips                     │ Cores                │ Off the chip  │
-│ st/stm32: STM32C031       │ cores/arm: Cortex-M0+│ devices       │
-│ rp: RP2040                │ cores/riscv: Hazard3 │ logic         │
-│ microchip/avr: ATmega328P,│ microchip/avr: AVR   │ parts         │
-│   ATmega168P              │ st/stm8: STM8        │               │
-│ wdc: a W65C02S board      │ wdc: W65C02S         │               │
-├───────────────────────────┴──────────────────────┴───────────────┤
-│ Descriptions: chipdesc, with drafts from tools/svd and           │
-│ microchip/atdf                                                   │
-├──────────────────────────────────────────────────────────────────┤
-│ core: time, nets, tasks, devices, chips, faults, findings, VCD   │
-│ loader: ELF and Intel HEX                                        │
-└──────────────────────────────────────────────────────────────────┘
+An arrow points from a crate to a crate it depends on.
+
+```mermaid
+flowchart TD
+    cli["cli<br>the command line"] --> microsim["microsim<br>the façade"]
+    microsim --> chips & cores & board
+
+    subgraph chips [Chips]
+        stm32["st/stm32<br>STM32C031"]
+        rp["rp<br>RP2040"]
+        avr["microchip/avr<br>ATmega328P, ATmega168P<br>and the AVR core"]
+        wdc["wdc<br>a W65C02S board<br>and its core"]
+    end
+
+    subgraph cores [Cores]
+        arm["cores/arm<br>Cortex-M0+"]
+        riscv["cores/riscv<br>Hazard3"]
+        stm8["st/stm8<br>STM8"]
+    end
+
+    subgraph board [Off the chip]
+        parts["parts<br>real parts"] --> logic["logic<br>primitives and protocols"]
+        devices["devices<br>test equipment"]
+    end
+
+    stm32 & rp --> arm
+    chips --> chipdesc["chipdesc<br>chip descriptions"]
+    chips & cores & board --> core["core<br>time, nets, tasks, chips,<br>faults, findings, VCD"]
+    core --> loader["loader<br>ELF and Intel HEX"]
 ```
 
 ### Command-line Interface
