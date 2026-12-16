@@ -461,3 +461,18 @@ fn edges_while_clear_is_low_do_not_count_towards_the_frequency() {
     ]);
     assert_eq!(result, OK);
 }
+
+/// The SN74LS107A's D and N packages put 1J, 1Q̄, 1Q and 1K on pins 1 to 4, 2Q and 2Q̄ on 5 and 6, 2J, 2CLK, 2CLR and 2K on 8 to 11, and 1CLK and 1CLR on 12 and 13, with GND on 7 and VCC on 14.
+///
+/// SDLS036 page 1, the SN74LS107A's D or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let flip_flops = pinout(package_nets(PACKAGE.pins));
+    let numbers = flip_flops.map(|f| [f.j, f.k, f.clk, f.clr, f.q, f.q_bar].map(pin_number));
+    assert_eq!(numbers, [[1, 4, 12, 13, 3, 2], [8, 11, 9, 10, 5, 6]]);
+    check_pinout(PACKAGE, flip_flops.iter().flat_map(|f| [f.j, f.k, f.clk, f.clr, f.q, f.q_bar]));
+}

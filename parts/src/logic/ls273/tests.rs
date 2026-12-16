@@ -383,3 +383,19 @@ fn clr_must_be_inactive_before_the_clock_edge() {
         assert_eq!(clear(EDGE - ns(24)), found(kind, "CLR", EDGE, by));
     }
 }
+
+/// The SN74LS273's DW and N packages put CLR on pin 1, 1D to 8D on 3, 4, 7, 8, 13, 14, 17 and 18, 1Q to 8Q on 2, 5, 6, 9, 12, 15, 16 and 19, and CLK on 11, with GND on 10 and VCC on 20.
+///
+/// SDLS090 page 1, the SN74LS273's DW or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!([pins.clr, pins.clk].map(pin_number), [1, 11]);
+    assert_eq!(pins.d.map(pin_number), [3, 4, 7, 8, 13, 14, 17, 18]);
+    assert_eq!(pins.q.map(pin_number), [2, 5, 6, 9, 12, 15, 16, 19]);
+    check_pinout(PACKAGE, [pins.clr, pins.clk].into_iter().chain(pins.d).chain(pins.q));
+}

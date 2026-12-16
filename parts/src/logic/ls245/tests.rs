@@ -174,3 +174,19 @@ fn both_sides_driving_a_bus_is_a_contention() {
     let found = contention("A1", SETTLE + ns(25), "74LS245 A1");
     assert_eq!(turned.sim.run_until(SETTLE * 2), found);
 }
+
+/// The SN74LS245's DB, DW, N and NS packages put DIR on pin 1, A1 to A8 on 2 to 9, B8 to B1 on 11 to 18 and OE on 19, with GND on 10 and VCC on 20.
+///
+/// SDLS146B section 6, the pin configuration of the J, W, DB, DW, N and NS packages.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!([pins.dir, pins.oe].map(pin_number), [1, 19]);
+    assert_eq!(pins.a.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(pins.b.map(pin_number), [18, 17, 16, 15, 14, 13, 12, 11]);
+    check_pinout(PACKAGE, [pins.dir, pins.oe].into_iter().chain(pins.a).chain(pins.b));
+}

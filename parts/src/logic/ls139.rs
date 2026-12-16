@@ -27,6 +27,7 @@ use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
+use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 /// The nets of one decoder's pins, by the names of the datasheet's page 1
@@ -94,6 +95,17 @@ pub fn add(sim: &mut Sim, decoders: [Decoder; 2], timing: Timing) {
             delays.to(drive)
         });
     }
+}
+
+/// The pins of the SN74LS139A's D and N packages: 16, with VCC on 16 and GND on 8.
+pub const PACKAGE: Package = Package::dip(16);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Decoder; 2] {
+    [
+        Decoder { select: [pin(2), pin(3)], g: pin(1), y: [4, 5, 6, 7].map(&pin) },
+        Decoder { select: [pin(14), pin(13)], g: pin(15), y: [12, 11, 10, 9].map(&pin) },
+    ]
 }
 
 #[cfg(test)]

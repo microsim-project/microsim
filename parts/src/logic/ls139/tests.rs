@@ -151,3 +151,22 @@ fn the_outputs_settle_at_power_on() {
     // Y0 falls through two levels from both: 22 ns.
     assert_eq!(sim.nets().history(y2_0).last(), Some(&(ns(22), Level::Low)));
 }
+
+/// The SN74LS139A's D and N packages put 1G, 1A and 1B on pins 1 to 3, 1Y0 to 1Y3 on 4 to 7, 2Y3 to 2Y0 on 9 to 12, and 2B, 2A and 2G on 13 to 15, with GND on 8 and VCC on 16.
+///
+/// SDLS013A page 1, the SN74LS139A's D or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let decoders = pinout(package_nets(PACKAGE.pins));
+    let numbers =
+        decoders.map(|d| (d.select.map(pin_number), pin_number(d.g), d.y.map(pin_number)));
+    assert_eq!(numbers, [([2, 3], 1, [4, 5, 6, 7]), ([14, 13], 15, [12, 11, 10, 9])]);
+    check_pinout(
+        PACKAGE,
+        decoders.iter().flat_map(|d| d.select.into_iter().chain([d.g]).chain(d.y)),
+    );
+}

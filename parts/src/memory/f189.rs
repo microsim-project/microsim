@@ -48,6 +48,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::Disable;
+use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
@@ -334,6 +335,20 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
             was = is;
         }
     });
+}
+
+/// The pins of the 74F189's SOIC, SOP and PDIP packages: 16, with VCC on 16 and GND on 8.
+pub const PACKAGE: Package = Package::dip(16);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        a: [1, 15, 14, 13].map(&pin),
+        cs: pin(2),
+        we: pin(3),
+        d: [4, 6, 10, 12].map(&pin),
+        o: [5, 7, 9, 11].map(&pin),
+    }
 }
 
 #[cfg(test)]

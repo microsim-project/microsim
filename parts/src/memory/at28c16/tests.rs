@@ -601,3 +601,22 @@ fn the_contents_must_be_2048_bytes() {
     };
     add(&mut sim, pins, Timing::AT28C16_15, vec![0; 1024]);
 }
+
+/// The AT28C16's PDIP and SOIC packages put A7 to A0 on pins 1 to 8, I/O0 to I/O2 on 9 to 11, I/O3 to I/O7 on 13 to 17, CE on 18, A10 on 19, OE on 20, WE on 21, and A9 and A8 on 22 and 23, with GND on 12 and VCC on 24.
+///
+/// 0540B page 1, the PDIP and SOIC pin configuration.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(pins.address.map(pin_number), [8, 7, 6, 5, 4, 3, 2, 1, 23, 22, 19]);
+    assert_eq!(pins.data.map(pin_number), [9, 10, 11, 13, 14, 15, 16, 17]);
+    assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [18, 20, 21]);
+    check_pinout(
+        PACKAGE,
+        pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
+    );
+}

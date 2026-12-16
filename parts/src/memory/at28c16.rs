@@ -66,6 +66,7 @@ use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
+use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
 
 /// How many bytes the chip holds.
@@ -468,6 +469,20 @@ fn read_address(address: &[In; 11]) -> Option<usize> {
         .iter()
         .enumerate()
         .try_fold(0, |latched, (bit, input)| Some(latched | usize::from(input.bit()?) << bit))
+}
+
+/// The pins of the AT28C16's PDIP and SOIC packages: 24, with VCC on 24 and GND on 12.
+pub const PACKAGE: Package = Package::dip(24);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        address: [8, 7, 6, 5, 4, 3, 2, 1, 23, 22, 19].map(&pin),
+        data: [9, 10, 11, 13, 14, 15, 16, 17].map(&pin),
+        ce: pin(18),
+        oe: pin(20),
+        we: pin(21),
+    }
 }
 
 #[cfg(test)]

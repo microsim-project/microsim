@@ -249,3 +249,23 @@ fn the_outputs_settle_at_power_on() {
     // Σ1 rises after the longest tPLH into it, 16 ns from C0.
     assert_eq!(sim.nets().history(s1).last(), Some(&(ns(16), Level::High)));
 }
+
+/// The SN74LS283's D and N packages put Σ2, B2 and A2 on pins 1 to 3, Σ1, A1, B1 and C0 on 4 to 7, C4 and Σ4 on 9 and 10, B4, A4 and Σ3 on 11 to 13, and A3 and B3 on 14 and 15, with GND on 8 and VCC on 16.
+///
+/// SDLS095A page 1, the SN74LS283's D or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(pins.a.map(pin_number), [5, 3, 14, 12]);
+    assert_eq!(pins.b.map(pin_number), [6, 2, 15, 11]);
+    assert_eq!(pins.sum.map(pin_number), [4, 1, 13, 10]);
+    assert_eq!([pins.c0, pins.c4].map(pin_number), [7, 9]);
+    check_pinout(
+        PACKAGE,
+        pins.a.into_iter().chain(pins.b).chain(pins.sum).chain([pins.c0, pins.c4]),
+    );
+}

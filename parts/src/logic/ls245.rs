@@ -24,6 +24,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, Time};
 
 use microsim_logic::buffer::{self, Disable, buffer};
+use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 /// The nets the chip's pins are on, by the names of the datasheet's
@@ -121,6 +122,19 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         buffer(sim, In::new(sim, a), controls, |levels| enabled(levels, true), to_b, delays);
         let to_a = Out::delayed(sim, a, Time::ZERO).push_pull(sim, A[channel]);
         buffer(sim, In::new(sim, b), controls, |levels| enabled(levels, false), to_a, delays);
+    }
+}
+
+/// The pins of the SN74LS245's DB, DW, N and NS packages: 20, with VCC on 20 and GND on 10.
+pub const PACKAGE: Package = Package::dip(20);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        dir: pin(1),
+        oe: pin(19),
+        a: [2, 3, 4, 5, 6, 7, 8, 9].map(&pin),
+        b: [18, 17, 16, 15, 14, 13, 12, 11].map(&pin),
     }
 }
 

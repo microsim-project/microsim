@@ -182,3 +182,24 @@ fn the_outputs_settle_at_power_on() {
     assert_eq!(sim.nets().history(y1).last(), Some(&(ns(15), Level::High)));
     assert_eq!(sim.nets().history(y2).last(), Some(&(ns(18), Level::Low)));
 }
+
+/// The SN74LS157's D and N packages put A/B on pin 1, 1A, 1B and 1Y on 2 to 4, 2A, 2B and 2Y on 5 to 7, 3Y, 3B and 3A on 9 to 11, 4Y, 4B and 4A on 12 to 14, and G on 15, with GND on 8 and VCC on 16.
+///
+/// SDLS058 page 1, the SN74LS157's D or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!([pins.select, pins.g].map(pin_number), [1, 15]);
+    let selectors = pins.selectors.map(|s| [s.a, s.b, s.y].map(pin_number));
+    assert_eq!(selectors, [[2, 3, 4], [5, 6, 7], [11, 10, 9], [14, 13, 12]]);
+    check_pinout(
+        PACKAGE,
+        [pins.select, pins.g]
+            .into_iter()
+            .chain(pins.selectors.iter().flat_map(|s| [s.a, s.b, s.y])),
+    );
+}

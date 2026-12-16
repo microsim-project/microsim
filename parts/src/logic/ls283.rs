@@ -27,6 +27,7 @@
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Sim, Time, first};
 
+use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
@@ -164,6 +165,20 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
             first(inputs.iter().map(|(_, pin)| pin.changed())).await;
         }
     });
+}
+
+/// The pins of the SN74LS283's D and N packages: 16, with VCC on 16 and GND on 8.
+pub const PACKAGE: Package = Package::dip(16);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        a: [5, 3, 14, 12].map(&pin),
+        b: [6, 2, 15, 11].map(&pin),
+        c0: pin(7),
+        sum: [4, 1, 13, 10].map(&pin),
+        c4: pin(9),
+    }
 }
 
 #[cfg(test)]

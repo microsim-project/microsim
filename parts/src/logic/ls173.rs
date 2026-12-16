@@ -43,6 +43,7 @@ use microsim_core::sim::{Sim, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::{self, Disable, buffer};
 use microsim_logic::check::check_pulse;
+use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 /// The nets the chip's pins are on, by the names of the datasheet's page 1.
@@ -307,6 +308,23 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
             }
         }
     });
+}
+
+/// The pins of the SN74LS173A's D and N packages: 16, with VCC on 16 and GND on 8.
+pub const PACKAGE: Package = Package::dip(16);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        m: pin(1),
+        n: pin(2),
+        g1: pin(9),
+        g2: pin(10),
+        clk: pin(7),
+        clr: pin(15),
+        d: [14, 13, 12, 11].map(&pin),
+        q: [3, 4, 5, 6].map(&pin),
+    }
 }
 
 #[cfg(test)]

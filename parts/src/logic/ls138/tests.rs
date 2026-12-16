@@ -146,3 +146,22 @@ fn the_outputs_settle_at_power_on() {
     // Y1 falls through three levels from A, and two from B and C: the longest, 20 ns.
     assert_eq!(sim.nets().history(y[1]).last(), Some(&(ns(20), Level::Low)));
 }
+
+/// The SN74LS138's D and N packages put A, B and C on pins 1 to 3, G2A, G2B and G1 on 4 to 6, Y7 on 7 and Y6 to Y0 on 9 to 15, with GND on 8 and VCC on 16.
+///
+/// SDLS014 page 1, the SN74LS138's D or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(pins.select.map(pin_number), [1, 2, 3]);
+    assert_eq!([pins.g1, pins.g2a, pins.g2b].map(pin_number), [6, 4, 5]);
+    assert_eq!(pins.y.map(pin_number), [15, 14, 13, 12, 11, 10, 9, 7]);
+    check_pinout(
+        PACKAGE,
+        pins.select.into_iter().chain([pins.g1, pins.g2a, pins.g2b]).chain(pins.y),
+    );
+}

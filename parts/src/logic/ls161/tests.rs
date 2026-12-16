@@ -503,3 +503,20 @@ fn clr_must_be_inactive_before_the_clock_edge() {
     let by = "74LS161 CLR inactive before CLK↑";
     assert_eq!(clear(EDGE - ns(24)), found(FindingKind::SetupTime, "CLR", EDGE, by));
 }
+
+/// The SN74LS161A's D and N packages put CLR and CLK on pins 1 and 2, A to D on 3 to 6, ENP on 7, LOAD on 9, ENT on 10, QD to QA on 11 to 14 and RCO on 15, with GND on 8 and VCC on 16.
+///
+/// SDLS060 page 1, the 74LS' series' D or N package, top view.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    let controls = [pins.clr, pins.clk, pins.load, pins.enp, pins.ent, pins.rco];
+    assert_eq!(controls.map(pin_number), [1, 2, 9, 7, 10, 15]);
+    assert_eq!(pins.data.map(pin_number), [3, 4, 5, 6]);
+    assert_eq!(pins.q.map(pin_number), [14, 13, 12, 11]);
+    check_pinout(PACKAGE, controls.into_iter().chain(pins.data).chain(pins.q));
+}

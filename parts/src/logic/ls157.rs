@@ -26,6 +26,7 @@
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Sim, Time, first};
 
+use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 /// The nets of one selector's pins, by the names of the datasheet's page 1
@@ -111,6 +112,22 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
                 first([g, s, a, b].map(In::changed)).await;
             }
         });
+    }
+}
+
+/// The pins of the SN74LS157's D and N packages: 16, with VCC on 16 and GND on 8.
+pub const PACKAGE: Package = Package::dip(16);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> Pins {
+    Pins {
+        select: pin(1),
+        g: pin(15),
+        selectors: [(2, 3, 4), (5, 6, 7), (11, 10, 9), (14, 13, 12)].map(|(a, b, y)| Selector {
+            a: pin(a),
+            b: pin(b),
+            y: pin(y),
+        }),
     }
 }
 

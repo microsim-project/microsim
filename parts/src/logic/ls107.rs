@@ -37,6 +37,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
+use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
 
 /// The nets one flip-flop's pins are on, by the names of the datasheet's
@@ -272,6 +273,17 @@ fn add_flip_flop(sim: &mut Sim, pins: Pins, names: &'static Names, timing: Timin
             }
         }
     });
+}
+
+/// The pins of the SN74LS107A's D and N packages: 14, with VCC on 14 and GND on 7.
+pub const PACKAGE: Package = Package::dip(14);
+
+/// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.
+pub fn pinout(pin: impl Fn(u8) -> NetId) -> [Pins; 2] {
+    [
+        Pins { j: pin(1), k: pin(4), clk: pin(12), clr: pin(13), q: pin(3), q_bar: pin(2) },
+        Pins { j: pin(8), k: pin(11), clk: pin(9), clr: pin(10), q: pin(5), q_bar: pin(6) },
+    ]
 }
 
 #[cfg(test)]

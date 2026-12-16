@@ -492,3 +492,20 @@ fn a_write_pulse_must_last_6_ns() {
     let by = "74F189 WE low";
     assert_eq!(pulse(ps(5_999)), found(FindingKind::PulseDuration, "WE", FALL + ps(5_999), by));
 }
+
+/// The 74F189's SOIC, SOP and PDIP packages put A0, CS and WE on pins 1 to 3, D0, Ō0, D1 and Ō1 on 4 to 7, Ō2, D2, Ō3 and D3 on 9 to 12, and A3 to A1 on 13 to 15, with GND on 8 and VCC on 16.
+///
+/// DS009493 page 1, the connection diagram.
+#[test]
+fn the_pinout_follows_the_datasheet() {
+    use microsim_logic::testing::{check_pinout, package_nets, pin_number};
+
+    use super::{PACKAGE, pinout};
+
+    let pins = pinout(package_nets(PACKAGE.pins));
+    assert_eq!(pins.a.map(pin_number), [1, 15, 14, 13]);
+    assert_eq!([pins.cs, pins.we].map(pin_number), [2, 3]);
+    assert_eq!(pins.d.map(pin_number), [4, 6, 10, 12]);
+    assert_eq!(pins.o.map(pin_number), [5, 7, 9, 11]);
+    check_pinout(PACKAGE, pins.a.into_iter().chain([pins.cs, pins.we]).chain(pins.d).chain(pins.o));
+}
