@@ -27,7 +27,7 @@ use std::fmt;
 
 use microsim_arm::Config as CoreConfig;
 use microsim_arm::mcu::{Builder, Describe};
-use microsim_chipdesc::{Chip, Core, Register};
+use microsim_chipdesc::{Chip, Core, Field, Fuse, Register};
 use microsim_core::Fault;
 use microsim_core::chip::{BuildError, NoSuchPin};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -88,6 +88,11 @@ pub struct Description {
     /// The pads on the pins of the part's package, such as `"PA5"`. Ports
     /// connect only these to the chip's pins.
     pub pins: Vec<String>,
+    /// The pad that can be the reset pin NRST, such as `"PF2"`, if a pin of
+    /// the part's package carries it.
+    pub nrst: Option<String>,
+    /// The option bytes as the chip is shipped, each a word of fields.
+    pub options: Vec<Fuse>,
 }
 
 /// An RCC clock enable bit.
@@ -223,6 +228,7 @@ impl Description {
             }
             peripherals.push(description);
         }
+        let pins = pins(chip, &part.package)?;
         Ok(Description {
             name: part.name.clone(),
             family,
@@ -232,7 +238,9 @@ impl Description {
             ram: memory("sram")?,
             gates: gates(chip, &peripherals)?,
             routes: routes(family, chip)?,
-            pins: pins(chip, &part.package)?,
+            nrst: nrst(chip, &pins)?,
+            options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
+            pins,
             peripherals,
         })
     }
@@ -336,6 +344,32 @@ fn pins(chip: &Chip, name: &str) -> Result<Vec<String>, Error> {
     Ok(pins)
 }
 
+/// The pad among `pins` that carries NRST, if any.
+///
+/// The option bytes have to say what the pad is, with NRST_MODE.
+fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
+    let carries = |pad: &&microsim_chipdesc::Pad| {
+        let nrst = |function: &microsim_chipdesc::Function| {
+            function.peripheral.is_none() && function.signal == "NRST"
+        };
+        pins.contains(&pad.name) && pad.functions.iter().any(nrst)
+    };
+    let pads: Vec<_> = chip.pads.iter().filter(carries).collect();
+    match pads[..] {
+        [] => Ok(None),
+        [pad] if !pad.checked => error(format!("pad {} is not checked", pad.name)),
+        [pad] if pad.port.is_none() => error(format!("NRST is on {}, not a port pin", pad.name)),
+        [pad] => {
+            let checked = chip.fuses.iter().filter(|fuse| fuse.checked);
+            if !checked.flat_map(|fuse| &fuse.fields).any(|field| field.name == "NRST_MODE") {
+                return error(format!("NRST is on {}, but no checked option NRST_MODE", pad.name));
+            }
+            Ok(Some(pad.name.clone()))
+        }
+        _ => error("several pins carry NRST"),
+    }
+}
+
 /// The signals `chip`'s pads can carry that a model uses.
 fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
     let mut routes = Vec::new();
@@ -377,6 +411,11 @@ pub struct Context<'a> {
     /// The nets of the board that pins are on, by pin name, until a port
     /// takes them.
     board: BTreeMap<String, NetId>,
+    /// The nets of the pins that ports have taken, by pin name.
+    pins: HashMap<String, NetId>,
+    /// Pads that are not GPIO pins, as the option bytes make them
+    /// something else, such as `"PF2"` as NRST.
+    pub(crate) reserved: Vec<String>,
 }
 
 impl<'a> Context<'a> {
@@ -388,8 +427,8 @@ impl<'a> Context<'a> {
             .iter()
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
             .collect();
-        let (signals, board) = (HashMap::new(), BTreeMap::new());
-        Context { sim, builder, shared, gates, signals, board }
+        let (signals, board, pins) = (HashMap::new(), BTreeMap::new(), HashMap::new());
+        Context { sim, builder, shared, gates, signals, board, pins, reserved: Vec::new() }
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
@@ -401,7 +440,9 @@ impl<'a> Context<'a> {
     /// The net of a pin, such as `"PA5"`: the board's, if the config puts
     /// the pin on one, else a net of its own.
     pub fn pin(&mut self, name: &str) -> NetId {
-        self.board.remove(name).unwrap_or_else(|| self.sim.add_net(name))
+        let net = self.board.remove(name).unwrap_or_else(|| self.sim.add_net(name));
+        self.pins.insert(name.into(), net);
+        net
     }
 
     /// The net of a peripheral signal, such as `"USART2_TX"`, between the
@@ -467,13 +508,86 @@ pub struct Config {
     /// their own.
     pins: BTreeMap<String, NetId>,
     start_up: StartUp,
+    /// Each word of the option bytes, in the order of the description's.
+    options: Vec<u32>,
 }
+
+/// The options whose effect is modelled.
+///
+/// The others have to be as shipped. IRHEN changes only what an internal
+/// reset does to NRST, and an internal reset is a fault.
+const MODELLED_OPTIONS: [&str; 2] = ["NRST_MODE", "IRHEN"];
 
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
-    /// of their own. It waits the typical tRSTTEMPO after power-on.
+    /// of their own and its option bytes as shipped. It waits the typical
+    /// tRSTTEMPO after power-on.
     pub fn new(device: &'static Description) -> Self {
-        Config { device, pins: BTreeMap::new(), start_up: StartUp::Typical }
+        let options = device.options.iter().map(|word| word.shipped).collect();
+        Config { device, pins: BTreeMap::new(), start_up: StartUp::Typical, options }
+    }
+
+    /// Set the option `name`, such as `"NRST_MODE"`, to `value`, as a
+    /// programmer sets the option bytes.
+    ///
+    /// The value is in the bits as the reference manual writes them.
+    /// Building the chip refuses an option whose effect is not modelled
+    /// unless it is as shipped.
+    #[track_caller]
+    pub fn option(mut self, name: &str, value: u32) -> Self {
+        let (index, field) = self.field(name);
+        assert!(
+            u64::from(value) >> field.width == 0,
+            "option {name} has {} bits, too few for {value:#b}",
+            field.width
+        );
+        self.options[index] = self.options[index] & !field.mask() | value << field.bit;
+        self
+    }
+
+    /// The value of the option `name`, such as `"NRST_MODE"`.
+    #[track_caller]
+    pub fn option_value(&self, name: &str) -> u32 {
+        let (index, field) = self.field(name);
+        (self.options[index] & field.mask()) >> field.bit
+    }
+
+    /// The word of the option bytes that has the option `name`, and the
+    /// option.
+    #[track_caller]
+    fn field(&self, name: &str) -> (usize, &'static Field) {
+        let device = self.device;
+        let found = device.options.iter().enumerate().find_map(|(index, word)| {
+            Some((index, word.fields.iter().find(|field| field.name == name)?))
+        });
+        found.unwrap_or_else(|| panic!("the {} has no option {name}", device.name))
+    }
+
+    /// What NRST_MODE makes of the pin that carries NRST, or why the chip
+    /// would not run as the options ask.
+    fn nrst_mode(&self) -> Result<reset::NrstMode, String> {
+        let device = self.device;
+        for (word, &value) in device.options.iter().zip(&self.options) {
+            for field in &word.fields {
+                let mask = field.mask();
+                if MODELLED_OPTIONS.contains(&field.name.as_str())
+                    || (value ^ word.shipped) & mask == 0
+                {
+                    continue;
+                }
+                return Err(format!(
+                    "option {} is {:#b}, not {:#b} as shipped, and what it does is not modelled",
+                    field.name,
+                    (value & mask) >> field.bit,
+                    (word.shipped & mask) >> field.bit
+                ));
+            }
+        }
+        match device.nrst {
+            Some(_) => reset::NrstMode::from_option(self.option_value("NRST_MODE")),
+            // No pin, so nothing to choose.
+            None => Ok(reset::NrstMode::Bidirectional),
+        }
     }
 
     /// How long the chip stays in reset after power-on: tRSTTEMPO, see
@@ -500,8 +614,10 @@ impl From<&'static Description> for Config {
 
 impl Describe for Config {
     fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
-        let Config { device, pins, start_up } = *self;
-        describe(sim, device, pins, start_up)
+        let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
+        let nrst_mode = self.nrst_mode().map_err(refused)?;
+        let Config { device, pins, start_up, .. } = *self;
+        describe(sim, device, pins, start_up, nrst_mode)
     }
 }
 
@@ -516,19 +632,27 @@ fn describe(
     chip: &Description,
     board: BTreeMap<String, NetId>,
     start_up: StartUp,
+    nrst_mode: reset::NrstMode,
 ) -> Result<Builder, BuildError> {
     let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
     // Booting from main flash shows it at address 0 too.
-    // TODO: other boot modes (system memory, SRAM), chosen by BOOT0 and
-    // the option bytes.
+    //
+    // The option bytes as shipped, nBOOT_SEL and nBOOT0 at 1, boot from
+    // main flash whatever BOOT0 is (RM0490 rev 6 table 9). The config
+    // refuses other values.
+    // TODO: the other boot modes (system memory, SRAM).
     builder
         .memory("flash", flash, flash_size, false, 0xFF)
         .alias(0, "flash")
         .memory("ram", ram, ram_size, true, 0);
     let mut cx = Context::new(sim, &mut builder, &chip.gates);
     cx.board = board;
+    // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
+    if nrst_mode != reset::NrstMode::Gpio {
+        cx.reserved.extend(chip.nrst.clone());
+    }
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
             Some(model) => (model.add)(peripheral, chip, &mut cx),
@@ -546,11 +670,10 @@ fn describe(
             pins: chip.pins.clone(),
         }));
     }
+    let nrst = chip.nrst.as_ref().map(|pad| cx.pins[pad]);
     let shared = cx.shared;
     builder.shared(shared);
-    if let Some(temporization) = reset::temporization(start_up) {
-        builder.unmapped("RESET", reset::power_on(temporization));
-    }
+    reset::add(sim, &mut builder, nrst, nrst_mode, reset::temporization(start_up));
     Ok(builder)
 }
 

@@ -1,10 +1,12 @@
-//! The power-on reset, at the pins: RM0490 rev 6 section 5.2.1 and
-//! DS13867 rev 4 table 26.
+//! The reset logic, at the pins: the power-on reset and NRST, RM0490 rev 6
+//! sections 5.2.1, 6.1.2 and 8.3.15, and DS13867 rev 4 tables 26 and 53.
 
 use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
+use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::Level;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -30,11 +32,40 @@ const PA5_ON: &[u8] = thumb_asm!(
     "
 );
 
+/// Enables GPIOF, drives PF2 high and spins.
+const PF2_ON: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r0, =0x40021034 @ RCC_IOPENR
+        movs r1, #0x20
+        str r1, [r0]
+        ldr r0, =0x50001400 @ GPIOF_MODER: PF2 an output
+        ldr r1, =0xFFFFFFDF
+        str r1, [r0]
+        ldr r0, =0x50001418 @ GPIOF_BSRR
+        movs r1, #0x04
+        str r1, [r0]
+    spin:
+        b spin
+    "
+);
+
+fn us(us: u64) -> Time {
+    Time::from_us(us)
+}
+
+/// The chip built as `config`, running `firmware`.
+fn with(config: Config, firmware: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
 /// The chip built as `config`, running [`PA5_ON`].
 fn chip(config: Config) -> Standalone {
-    let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(PA5_ON, EM_ARM).unwrap()).unwrap();
-    mcu
+    with(config, PA5_ON)
 }
 
 /// When PA5 first went high, running `mcu` for a millisecond.
@@ -46,9 +77,43 @@ fn pa5_high(mut mcu: Standalone) -> Time {
     high.expect("PA5 went high").0
 }
 
+/// How long the firmware takes from its start to PA5 going high.
+fn to_pa5() -> Time {
+    pa5_high(chip(Config::new(device()).start_up(StartUp::Skip)))
+}
+
+/// What PA5 does from the start of [`PA5_ON`], low and then high, at
+/// cycles from the start.
+fn pa5_start() -> [(u64, Level); 2] {
+    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
+    let clock = mcu.chip.clock();
+    let pa5 = mcu.pin("PA5").unwrap();
+    let history = mcu.nets().history(pa5);
+    let [_, low, high] = history else { panic!("PA5 did {history:?}") };
+    [low, high].map(|&(time, level)| (clock.edge_at_or_after(time), level))
+}
+
+/// What PA5 does when [`PA5_ON`] starts at `cycle` of `mcu`.
+fn pa5_from(mcu: &Standalone, cycle: u64) -> [(Time, Level); 2] {
+    pa5_start().map(|(start, level)| (mcu.time_of_cycle(cycle + start), level))
+}
+
+/// The cycle of `mcu` at or after `time`.
+fn cycle(mcu: &Standalone, time: Time) -> u64 {
+    mcu.chip.clock().edge_at_or_after(time)
+}
+
+/// When the option bytes are loaded after a temporization of
+/// `temporization`: at the fourth cycle after it, at 12 MHz.
+fn loaded(mcu: &Standalone, temporization: Time) -> Time {
+    let clock = mcu.chip.clock();
+    clock.time_of_edge(clock.edge_at_or_after(temporization) + LOAD_CYCLES)
+}
+
 /// The chip is held in reset until `release`, and not after.
 fn held_until(mut mcu: Standalone, release: Time) {
-    let before = release - Time::from_ns(100);
+    let before = release - Time::from_ns(10);
     assert_eq!(mcu.run_to(before), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset(), "held at {before}");
     let pa5 = mcu.pin("PA5").unwrap();
@@ -57,53 +122,313 @@ fn held_until(mut mcu: Standalone, release: Time) {
     assert!(!mcu.chip.held_in_reset(), "let go at {release}");
 }
 
-/// DS13867 rev 4 table 26: tRSTTEMPO is 270 µs typical.
-#[test]
-fn a_chip_stays_in_reset_for_270_us_after_power_on() {
-    held_until(chip(Config::new(device())), Time::from_us(270));
+/// A driver of the board's on NRST, which is PF2's pin.
+fn nrst_button(mcu: &mut Standalone) -> (NetId, DriverId) {
+    let nrst = mcu.pin("PF2").unwrap();
+    (nrst, mcu.nets_mut().add_driver(nrst))
 }
 
-/// The firmware starts after tRSTTEMPO, a few instructions before PA5
-/// goes high.
+/// Press `button` from `from` to `to`.
+fn press(mcu: &mut Standalone, button: DriverId, from: Time, to: Time) {
+    mcu.schedule_drive(button, Drive::Low, from);
+    mcu.schedule_drive(button, Drive::HighZ, to);
+}
+
+/// PA5's changes after `from`.
+fn pa5_since(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
+    let pa5 = mcu.pin("PA5").unwrap();
+    mcu.nets().history(pa5).iter().copied().filter(|&(time, _)| time > from).collect()
+}
+
+/// The chip stays in reset for tRSTTEMPO after power-on, and until the
+/// option bytes are loaded four cycles later.
+///
+/// DS13867 rev 4 table 26: tRSTTEMPO is 270 µs typical. RM0490 rev 6 section
+/// 6.1.2: the option bytes are loaded "in the fourth clock cycle after the
+/// end of tRSTTEMPO", and NRST is driven low until then.
+#[test]
+fn a_chip_stays_in_reset_until_the_option_bytes_load_after_270_us() {
+    let mcu = chip(Config::new(device()));
+    let release = loaded(&mcu, TYPICAL);
+    assert_eq!(release.as_ps(), 270_333_333);
+    held_until(mcu, release);
+}
+
+/// The firmware starts once the chip is let go, a few instructions before
+/// PA5 goes high.
 #[test]
 fn the_firmware_starts_after_the_temporization() {
     let high = pa5_high(chip(Config::new(device())));
-    assert!(high > TYPICAL && high < TYPICAL + Time::from_us(2), "PA5 high at {high}");
+    assert!(high > TYPICAL && high < TYPICAL + us(2), "PA5 high at {high}");
 }
 
-/// DS13867 rev 4 table 26: tRSTTEMPO is 500 µs at most.
+/// The maximum tRSTTEMPO is 500 µs.
+///
+/// DS13867 rev 4 table 26.
 #[test]
 fn the_maximum_temporization_is_500_us() {
-    held_until(chip(Config::new(device()).start_up(StartUp::Maximum)), Time::from_us(500));
+    let mcu = chip(Config::new(device()).start_up(StartUp::Maximum));
+    let release = loaded(&mcu, MAXIMUM);
+    held_until(mcu, release);
 }
 
 /// A temporization measured on hardware takes the place of the
 /// datasheet's.
 #[test]
 fn a_measured_temporization_replaces_the_datasheets() {
-    let measured = Time::from_us(312);
-    held_until(chip(Config::new(device()).start_up(StartUp::Exactly(measured))), measured);
+    let measured = us(312);
+    let mcu = chip(Config::new(device()).start_up(StartUp::Exactly(measured)));
+    let release = loaded(&mcu, measured);
+    held_until(mcu, release);
 }
 
 /// Skipping the wait runs the first instruction at power-on.
 #[test]
 fn a_chip_that_skips_the_wait_runs_at_once() {
     let high = pa5_high(chip(Config::new(device()).start_up(StartUp::Skip)));
-    assert!(high < Time::from_us(2), "PA5 high at {high}");
+    assert!(high < us(2), "PA5 high at {high}");
 }
 
-/// RM0490 rev 6 section 5.2.1: tRSTTEMPO starts when VDD crosses VPOR, so
-/// a later reset does not wait for it again. The firmware starts at once,
-/// as on a chip that skips the wait at power-on.
+/// A later reset does not wait for tRSTTEMPO again.
+///
+/// RM0490 rev 6 section 5.2.1: tRSTTEMPO starts when VDD crosses VPOR. The
+/// firmware starts at once, as on a chip that skips the wait at power-on.
 #[test]
 fn a_reset_after_power_on_does_not_wait_again() {
-    let at_once = pa5_high(chip(Config::new(device()).start_up(StartUp::Skip)));
+    let at_once = to_pa5();
     let mut mcu = chip(Config::new(device()));
     let reset = Time::from_ms(1);
     assert_eq!(mcu.run_to(reset), Ok(Stop::Deadline));
     mcu.reset(Reset::External).unwrap();
     let pa5 = mcu.pin("PA5").unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::Floating);
-    assert_eq!(mcu.run_to(reset + Time::from_us(2)), Ok(Stop::Deadline));
+    assert_eq!(mcu.run_to(reset + us(2)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().history(pa5).last(), Some(&(reset + at_once, Level::High)));
+}
+
+/// The chip drives NRST low after power-on until the option bytes are
+/// loaded, and the pull-up holds it high after.
+///
+/// RM0490 rev 6 section 6.1.2: "Upon power reset ... the NRST pin is
+/// configured as Reset input/output and driven low by the system until it
+/// is reconfigured to the expected mode when the option bytes are loaded".
+/// DS13867 rev 4 section 5.3.14: the pin "is connected to a permanent
+/// pull-up resistor, RPU".
+#[test]
+fn nrst_is_driven_low_after_power_on_and_pulled_up_after() {
+    let mut mcu = chip(Config::new(device()));
+    let release = loaded(&mcu, TYPICAL);
+    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    let nrst = mcu.pin("PF2").unwrap();
+    assert_eq!(mcu.nets().history(nrst), [(Time::ZERO, Level::Low), (release, Level::High)]);
+}
+
+/// A low level on NRST resets the chip at once and holds it in reset until
+/// NRST rises. The firmware starts again then.
+///
+/// RM0490 rev 6 section 6.1.2: system reset is generated by a "low level on
+/// NRST (external reset)", and "sets all registers to their reset values".
+#[test]
+fn a_low_level_on_nrst_resets_the_chip_and_holds_it() {
+    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let (_, button) = nrst_button(&mut mcu);
+    press(&mut mcu, button, us(20), us(40));
+    assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert!(!mcu.chip.held_in_reset());
+    let [low, high] = pa5_from(&mcu, cycle(&mcu, us(40)));
+    assert_eq!(pa5_since(&mcu, us(10)), [(us(20), Level::Floating), low, high]);
+}
+
+/// NRST held low at power-on keeps the chip in reset after the option bytes
+/// are loaded, until it rises.
+///
+/// RM0490 rev 6 section 8.3.15: upon power-on, unless "the level on the NRST
+/// pin can exceed the minimum VIH(NRST) level ... the device does not exit
+/// the power-on reset."
+#[test]
+fn nrst_held_low_at_power_on_keeps_the_chip_in_reset_until_it_rises() {
+    let mut mcu = chip(Config::new(device()));
+    let (_, button) = nrst_button(&mut mcu);
+    mcu.drive(button, Drive::Low);
+    mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(1));
+    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    let started = pa5_from(&mcu, cycle(&mcu, Time::from_ms(1)));
+    assert_eq!(pa5_since(&mcu, Time::ZERO), started);
+}
+
+/// The same holds with PF2-NRST as a GPIO pin.
+///
+/// RM0490 rev 6 section 8.3.15: "This applies to any NRST configuration set
+/// through the NRST_MODE[1:0] bitfield, the GPIO mode inclusive."
+#[test]
+fn in_gpio_mode_nrst_held_low_at_power_on_keeps_the_chip_in_reset() {
+    let mut mcu = chip(Config::new(device()).option("NRST_MODE", 0b10));
+    let (_, button) = nrst_button(&mut mcu);
+    mcu.drive(button, Drive::Low);
+    mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(1));
+    assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
+    let started = pa5_from(&mcu, cycle(&mcu, Time::from_ms(1)));
+    assert_eq!(pa5_since(&mcu, Time::ZERO), started);
+}
+
+/// In reset input mode, a low level on NRST resets the chip as well.
+///
+/// RM0490 rev 6 section 4.7.6, NRST_MODE 01: "a low level on the NRST pin
+/// generates system reset".
+#[test]
+fn in_reset_input_mode_a_low_level_on_nrst_resets_the_chip() {
+    let mut mcu = chip(Config::new(device()).option("NRST_MODE", 0b01).start_up(StartUp::Skip));
+    let (_, button) = nrst_button(&mut mcu);
+    press(&mut mcu, button, us(20), us(40));
+    assert_eq!(mcu.run_to(us(30)), Ok(Stop::Deadline));
+    assert!(mcu.chip.held_in_reset());
+}
+
+/// In GPIO mode a low level on PF2 resets nothing, once the chip runs.
+///
+/// RM0490 rev 6 section 6.1.2: "The reset function of the pin is not
+/// available."
+#[test]
+fn in_gpio_mode_a_low_level_on_pf2_resets_nothing() {
+    let mut mcu = chip(Config::new(device()).option("NRST_MODE", 0b10));
+    let (_, button) = nrst_button(&mut mcu);
+    press(&mut mcu, button, Time::from_ms(1), Time::from_ms(2));
+    assert_eq!(mcu.run_to(Time::from_ms(3)), Ok(Stop::Deadline));
+    assert_eq!(pa5_since(&mcu, Time::from_ms(1)), []);
+}
+
+/// In GPIO mode, PF2 is the GPIO port's once the chip runs: it loses the
+/// pull-up and the firmware drives it.
+///
+/// RM0490 rev 6 section 6.1.2: "In this mode, the pin can be used as PF2
+/// GPIO." DS13867 rev 4 table 12, note 1: the pin has the "FT I/O structure
+/// when the PF2-NRST pin is configured as GPIO", which has no pull-up of its
+/// own.
+#[test]
+fn in_gpio_mode_pf2_is_a_gpio_pin() {
+    let mut mcu = with(Config::new(device()).option("NRST_MODE", 0b10), PA5_ON);
+    let release = loaded(&mcu, TYPICAL);
+    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    let pf2 = mcu.pin("PF2").unwrap();
+    assert_eq!(mcu.nets().history(pf2), [(Time::ZERO, Level::Low), (release, Level::Floating)]);
+
+    let mut mcu = with(Config::new(device()).option("NRST_MODE", 0b10), PF2_ON);
+    assert_eq!(mcu.run_to(Time::from_ms(1)), Ok(Stop::Deadline));
+    assert_eq!(mcu.nets().level(pf2), Level::High);
+}
+
+/// As the reset pin, PF2 is no GPIO pin: setting it up in GPIOF is a fault.
+///
+/// RM0490 rev 6 section 6.1.2, in the reset modes: "The GPIO functionality
+/// (PF2) is not available."
+#[test]
+fn as_the_reset_pin_pf2_is_no_gpio_pin() {
+    let what = "a GPIO pin that the option bytes make the NRST pin (FLASH_OPTR NRST_MODE)";
+    for mode in [0b01, 0b11] {
+        let mut mcu = with(Config::new(device()).option("NRST_MODE", mode), PF2_ON);
+        assert_eq!(
+            mcu.run_to(Time::from_ms(1)),
+            Err(Fault::UnmodelledIn { peripheral: "GPIOF".into(), what }),
+            "NRST_MODE {mode:#04b}"
+        );
+    }
+}
+
+/// A pulse on NRST shorter than VNF(NRST) is a finding, and one of that
+/// length is not.
+///
+/// DS13867 rev 4 table 53: an "NRST input not filtered pulse" is 350 ns at
+/// least, and a filtered one 70 ns at most. In between, the chip may or may
+/// not reset.
+#[test]
+fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
+    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let (_, button) = nrst_button(&mut mcu);
+    let rose = us(20) + Time::from_ns(349);
+    press(&mut mcu, button, us(20), rose);
+    let fault = Fault::Finding {
+        kind: FindingKind::PulseDuration,
+        net: Some("PF2".into()),
+        time: rose,
+        by: BY,
+    };
+    assert_eq!(mcu.run_to(us(100)), Err(fault));
+
+    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let (_, button) = nrst_button(&mut mcu);
+    press(&mut mcu, button, us(20), us(20) + MIN_PULSE);
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+}
+
+/// A pulse that comes and goes between two cycles of the chip resets it
+/// for a cycle, and is a finding once.
+#[test]
+fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
+    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let (nrst, button) = nrst_button(&mut mcu);
+    mcu.sim.allow(FindingKind::PulseDuration);
+    // Cycles of 83.3 ns, at 20 µs and 20.083 µs.
+    let rose = us(20) + Time::from_ns(50);
+    press(&mut mcu, button, us(20) + Time::from_ns(10), rose);
+    assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
+    assert_eq!(mcu.sim.findings(), [Finding::pulse_duration(nrst, rose, BY)]);
+    let seen = cycle(&mcu, rose);
+    let [low, high] = pa5_from(&mcu, seen + 1);
+    assert_eq!(pa5_since(&mcu, us(10)), [(mcu.time_of_cycle(seen), Level::Floating), low, high]);
+}
+
+/// NRST at a level nobody knows is a finding.
+///
+/// It may or may not reset the chip.
+#[test]
+fn nrst_at_a_level_nobody_knows_is_a_finding() {
+    let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
+    let (_, button) = nrst_button(&mut mcu);
+    mcu.schedule_drive(button, Drive::Unknown, us(20));
+    let fault = Fault::Finding {
+        kind: FindingKind::UnknownInput,
+        net: Some("PF2".into()),
+        time: us(20),
+        by: BY,
+    };
+    assert_eq!(mcu.run_to(us(100)), Err(fault));
+}
+
+/// The options are as the chip is shipped: NRST_MODE bidirectional.
+///
+/// RM0490 rev 6 table 18 gives the factory value of FLASH_OPTR, and section
+/// 6.1.2 has the reset input/output mode as the "default at device
+/// delivery".
+#[test]
+fn the_options_are_as_shipped() {
+    let config = Config::new(device());
+    assert_eq!(config.option_value("NRST_MODE"), 0b11);
+    assert_eq!(config.option_value("IRHEN"), 1);
+    assert_eq!(config.option_value("RDP"), 0xAA);
+    assert_eq!(config.option_value("BOR_EN"), 0);
+}
+
+/// NRST_MODE 00 is refused.
+///
+/// RM0490 rev 6 section 4.7.6: "00: Reserved".
+#[test]
+fn a_reserved_nrst_mode_is_refused() {
+    let error = Standalone::new(Config::new(device()).option("NRST_MODE", 0b00)).err();
+    let why = "option NRST_MODE is 0b00, which RM0490 reserves".to_owned();
+    assert_eq!(error, Some(BuildError::Config { chip: device().name.clone(), why }));
+}
+
+/// An option whose effect is not modelled is refused unless it is as
+/// shipped. IRHEN is taken, as it changes only what an internal reset does
+/// to NRST, and no internal reset is modelled.
+#[test]
+fn an_option_that_is_not_modelled_is_refused_unless_as_shipped() {
+    let error = Standalone::new(Config::new(device()).option("BOR_EN", 1)).err();
+    let why = "option BOR_EN is 0b1, not 0b0 as shipped, and what it does is not modelled";
+    let refused = BuildError::Config { chip: device().name.clone(), why: why.into() };
+    assert_eq!(error, Some(refused));
+    assert!(Standalone::new(Config::new(device()).option("BOR_EN", 0)).is_ok());
+    assert!(Standalone::new(Config::new(device()).option("IRHEN", 0)).is_ok());
 }

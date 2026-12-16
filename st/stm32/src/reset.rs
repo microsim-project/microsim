@@ -1,4 +1,4 @@
-//! The reset logic of an STM32C0: the power-on reset.
+//! The reset logic of an STM32C0: the power-on reset and the reset pin NRST.
 //!
 //! RM0490 rev 6 section 5.2.1: the chip stays in reset for the POR temporization
 //! tRSTTEMPO after VDD crosses VPOR, "indifferently from the configuration
@@ -7,21 +7,61 @@
 //! at edge 0 of its clock. [`StartUp`] chooses the time, or lets the chip
 //! run at once.
 //!
+//! The pad PF2-NRST is the reset pin or a GPIO pin, as the option NRST_MODE
+//! says (RM0490 rev 6 section 6.1.2). Whatever it says, the chip drives the
+//! pin low after power-on "until it is reconfigured to the expected mode when
+//! the option bytes are loaded, in the fourth clock cycle after the end of
+//! tRSTTEMPO", and the pin "keeps acting as reset I/O" until the chip is let
+//! go (section 8.3.15). So a board that holds NRST low keeps the chip in
+//! reset after power-on in every mode. As the reset pin, a low level on NRST
+//! resets the chip and holds it in reset until NRST rises, and the pin has
+//! its pull-up, RPU (DS13867 rev 4 section 5.3.14).
+//!
+//! In the bidirectional mode, the chip drives a pulse of 20 µs at least on
+//! NRST for each internal reset. No internal reset is modelled: a software
+//! reset is a fault, and so are the watchdogs. So the pulse, and the option
+//! IRHEN that stretches it, are not modelled either.
+// TODO: drive the pulse when an internal reset is modelled.
+//!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
-//! of its own: it works out from the time of power-on what is left to do.
+//! of its own: it works out from the time of power-on and the pin's history
+//! what is left to do. A low pulse that rose since the cycle before is one
+//! it has still to see through. This also catches a pulse that came and
+//! went between two of its polls, which is one shorter than a cycle of the
+//! chip.
 
+use microsim_arm::mcu::Builder;
+use microsim_core::Finding;
 use microsim_core::chip::StartUp;
 use microsim_core::fault::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
-use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Clock, Sim, Time, first};
 
 /// tRSTTEMPO, typical, DS13867 rev 4 table 26.
 pub const TYPICAL: Time = Time::from_us(270);
 
 /// tRSTTEMPO, at most, DS13867 rev 4 table 26.
 pub const MAXIMUM: Time = Time::from_us(500);
+
+/// The cycles after tRSTTEMPO until the option bytes are loaded.
+///
+/// RM0490 rev 6 section 6.1.2: "in the fourth clock cycle after the end of
+/// tRSTTEMPO". The model takes it as the fourth clock edge after it.
+pub const LOAD_CYCLES: u64 = 4;
+
+/// VNF(NRST), the shortest pulse on NRST that is not filtered.
+///
+/// DS13867 rev 4 table 53: pulses of up to 70 ns, VF(NRST), are filtered,
+/// and pulses of 350 ns or longer are not. The model resets the chip for
+/// any pulse, and a shorter one than this is a finding, as the chip may
+/// miss it.
+pub const MIN_PULSE: Time = Time::from_ns(350);
+
+/// What a finding of the reset logic names as having noticed it.
+const BY: &str = "the NRST pin";
 
 /// How long the chip stays in reset after power-on, if at all.
 pub fn temporization(start_up: StartUp) -> Option<Time> {
@@ -33,22 +73,81 @@ pub fn temporization(start_up: StartUp) -> Option<Time> {
     }
 }
 
-/// The power-on reset, which holds the chip in reset for its temporization
-/// after power-on.
-#[derive(Clone)]
-pub(crate) struct PowerOn {
-    temporization: Time,
+/// What the pad that carries NRST is, once the chip is let go after
+/// power-on: the option NRST_MODE.
+///
+/// RM0490 rev 6 section 4.7.6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NrstMode {
+    /// 0b01: "a low level on the NRST pin generates system reset; internal
+    /// RESET is not propagated to the NRST pin."
+    Input,
+    /// 0b10: "PF2 GPIO: only internal RESET is possible".
+    Gpio,
+    /// 0b11: "the NRST pin is configured in reset input/output (legacy)
+    /// mode", as the chip is shipped.
+    Bidirectional,
 }
 
-/// The power-on reset, holding the chip in reset for `temporization` after
-/// power-on.
-pub(crate) fn power_on(temporization: Time) -> Async<PowerOn> {
-    Async::new(PowerOn { temporization }, behaviour)
+impl NrstMode {
+    /// The mode that NRST_MODE `value` selects, or why there is none.
+    pub fn from_option(value: u32) -> Result<NrstMode, String> {
+        match value {
+            0b01 => Ok(NrstMode::Input),
+            0b10 => Ok(NrstMode::Gpio),
+            0b11 => Ok(NrstMode::Bidirectional),
+            _ => Err(format!("option NRST_MODE is {value:#04b}, which RM0490 reserves")),
+        }
+    }
+
+    /// Whether a low level on the pin resets the chip.
+    fn resets(self) -> bool {
+        self != NrstMode::Gpio
+    }
+}
+
+/// The reset logic: the pin that carries NRST and the chip's driver on it,
+/// if a pin does, what NRST_MODE makes of it, and how long the chip stays
+/// in reset after power-on, if at all.
+#[derive(Clone)]
+pub(crate) struct Logic {
+    nrst: Option<(NetId, DriverId)>,
+    mode: NrstMode,
+    temporization: Option<Time>,
+}
+
+/// Add the reset logic to the chip being built, with the pin on `nrst` if a
+/// pin carries NRST, in `mode`, holding the chip in reset for
+/// `temporization` after power-on if that is given.
+///
+/// The pin has its pull-up from the moment the chip is built if it is the
+/// reset pin. A reset puts the reset logic's drive back to that, as it does
+/// every `async` peripheral's, and the reset logic drives the pin low after
+/// power-on itself.
+pub(crate) fn add(
+    sim: &mut Sim,
+    builder: &mut Builder,
+    nrst: Option<NetId>,
+    mode: NrstMode,
+    temporization: Option<Time>,
+) {
+    if nrst.is_none() && temporization.is_none() {
+        return;
+    }
+    let nrst = nrst.map(|net| {
+        let driver = sim.add_driver(net);
+        if mode.resets() {
+            let now = sim.now();
+            sim.nets_mut().drive(driver, Drive::PullUp, now);
+        }
+        (net, driver)
+    });
+    builder.unmapped("RESET", Async::new(Logic { nrst, mode, temporization }, behaviour));
 }
 
 /// The reset logic has no registers, so the chip never maps an address to
 /// it.
-impl Registers for PowerOn {
+impl Registers for Logic {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
         unreachable!("the reset logic has no registers")
     }
@@ -58,19 +157,141 @@ impl Registers for PowerOn {
     }
 }
 
-async fn behaviour(cx: Cx<PowerOn>) {
-    let temporization = cx.regs(|power_on| power_on.temporization);
-    // The chip is in reset for a cycle at least.
-    let release =
-        cx.nets(|_, clock| clock.edge_at_or_after(clock.time_of_edge(0) + temporization).max(1));
-    if cx.now() < release {
+/// What is to be done.
+#[derive(Debug, PartialEq, Eq)]
+enum State {
+    /// NRST is low: hold the chip in reset after `cause`.
+    Low(Reset),
+    /// Hold the chip in reset until cycle `release`, after `cause`.
+    Starting { cause: Reset, release: u64 },
+    /// Any reset is over.
+    Running,
+}
+
+/// What the reset logic sees at cycle `now` of `clock`.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    state: State,
+    /// A low pulse on NRST, when it fell and rose, that rose since the
+    /// cycle before, and that reset the chip after power-on.
+    pulse: Option<(Time, Time)>,
+    /// A level of NRST that nobody knows, and since when.
+    unclear: Option<(Level, Time)>,
+}
+
+/// What is to be done at cycle `now` of `clock`, with `history` the
+/// history of the pin's net, the option bytes loaded at cycle `loaded`
+/// unless the chip skipped the wait after power-on, and `resets` whether a
+/// low level on the pin resets the chip once it has been let go.
+fn seen(
+    history: &[(Time, Level)],
+    clock: &Clock,
+    loaded: Option<u64>,
+    resets: bool,
+    now: u64,
+) -> Seen {
+    let loaded = loaded.map(|cycle| clock.time_of_edge(cycle));
+    // NRST low since before the option bytes were loaded holds the
+    // power-on reset, whatever the mode.
+    //
+    // RM0490 rev 6 section 8.3.15.
+    let power_on = |fell: Time| loaded.is_some_and(|loaded| fell <= loaded);
+    let mut seen = Seen { state: State::Running, pulse: None, unclear: None };
+    let &(at, level) = history.last().expect("a net's history is never empty");
+    match level {
+        Level::Low if power_on(at) => seen.state = State::Low(Reset::PowerOn),
+        Level::Low if resets => seen.state = State::Low(Reset::External),
+        Level::High => {
+            let before = history.len().checked_sub(2).map(|before| history[before]);
+            let Some((fell, Level::Low)) = before else { return seen };
+            let cause = if power_on(fell) { Reset::PowerOn } else { Reset::External };
+            if cause == Reset::External && !resets {
+                return seen;
+            }
+            // The chip is in reset for a cycle at least.
+            let release = clock.edge_at_or_after(at).max(clock.edge_at_or_after(fell) + 1);
+            if release > now {
+                seen.state = State::Starting { cause, release };
+            }
+            if cause == Reset::External && at > clock.time_of_edge(now.saturating_sub(1)) {
+                seen.pulse = Some((fell, at));
+            }
+        }
+        Level::Floating | Level::Unknown | Level::Conflict if resets => {
+            seen.unclear = Some((level, at));
+        }
+        _ => {}
+    }
+    seen
+}
+
+async fn behaviour(cx: Cx<Logic>) {
+    let (nrst, mode, temporization) =
+        cx.regs(|logic| (logic.nrst, logic.mode, logic.temporization));
+    let loaded = temporization.map(|temporization| {
+        cx.nets(|_, clock| {
+            clock.edge_at_or_after(clock.time_of_edge(0) + temporization) + LOAD_CYCLES
+        })
+    });
+    if let Some(loaded) = loaded
+        && cx.now() < loaded
+    {
         // Holding the chip resets it, and this model with it, which then
         // finds it held already.
+        if let Some((_, driver)) = nrst {
+            cx.drive(driver, Drive::Low);
+        }
         cx.access(|_, bus| bus.hold_in_reset(Reset::PowerOn));
-        cx.until(release).await;
-        cx.access(|_, bus| bus.release_reset());
+        cx.until(loaded).await;
+        // The reset pin's pull-up, in every mode until the chip is let go.
+        if let Some((_, driver)) = nrst {
+            cx.drive(driver, Drive::PullUp);
+        }
     }
-    std::future::pending().await
+    let Some((net, driver)) = nrst else {
+        cx.access(|_, bus| bus.release_reset());
+        return std::future::pending().await;
+    };
+    loop {
+        let changed = cx.changed(net);
+        let now = cx.now();
+        let seen =
+            cx.nets(|nets, clock| seen(nets.history(net), clock, loaded, mode.resets(), now));
+        if let Some((level, at)) = seen.unclear
+            && let Some(finding) = Finding::unclear_input(level, net, at, BY)
+        {
+            cx.report(finding);
+        }
+        if let Some((fell, rose)) = seen.pulse
+            && rose - fell < MIN_PULSE
+        {
+            cx.report(Finding::pulse_duration(net, rose, BY));
+        }
+        match seen.state {
+            State::Low(cause) => {
+                // RM0490 rev 6 section 6.1.2: "System reset sets all registers
+                // to their reset values".
+                cx.access(|_, bus| bus.hold_in_reset(cause));
+                changed.await;
+            }
+            State::Starting { cause, release } => {
+                // Resets the chip if a pulse came and went unseen.
+                cx.access(|_, bus| bus.hold_in_reset(cause));
+                if first([cx.until(release), changed]).await.0 == 0 {
+                    cx.access(|_, bus| bus.release_reset());
+                }
+            }
+            State::Running => {
+                cx.access(|_, bus| bus.release_reset());
+                if mode == NrstMode::Gpio {
+                    // The pin is the GPIO port's now.
+                    cx.drive(driver, Drive::HighZ);
+                    return std::future::pending().await;
+                }
+                changed.await;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

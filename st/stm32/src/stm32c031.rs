@@ -52,6 +52,22 @@ mod tests {
         assert_eq!(device().flash, (0x0800_0000, 0x8000));
     }
 
+    /// PF2 carries NRST on every package, and FLASH_OPTR is shipped as
+    /// RM0490 gives it.
+    ///
+    /// DS13867 rev 4 table 12: pin PF2-NRST, with NRST as an additional
+    /// function. RM0490 rev 6 table 18: the factory value of FLASH_OPTR,
+    /// bits 31 to 0, is 0 0 1 1 1 1 1 1 1 1 1 X 1 1 1 1 1 1 1 1 1 1 1 0 1 0
+    /// 1 0 1 0 1 0.
+    #[test]
+    fn pf2_carries_nrst_and_the_option_bytes_are_as_shipped() {
+        for name in ["STM32C031F6P", "STM32C031G6U", "STM32C031K6T", "STM32C031C6T"] {
+            assert_eq!(part(name).unwrap().nrst.as_deref(), Some("PF2"), "{name}");
+        }
+        let [optr] = &device().options[..] else { panic!("one word of options") };
+        assert_eq!(optr.shipped & !(1 << 20), 0x3FEF_FEAA);
+    }
+
     #[test]
     fn a_part_the_chip_does_not_have_is_refused() {
         let error = part("STM32C031F8P").unwrap_err();

@@ -763,14 +763,29 @@ fn a_family_without_ports_has_no_pads_that_are_a_ports_bits() {
 }
 
 #[test]
-fn a_pad_has_either_alternate_functions_or_a_list() {
+fn a_pad_has_alternate_functions_or_a_list() {
     let message = arm_error("PB7 = { af = { 0 = \"USART1.RX\" } }", "PB7 = {}");
     assert!(message.contains("neither af nor functions"), "{message}");
-    let message = arm_error(
+}
+
+/// A pad with alternate functions can carry a signal that no number
+/// selects, after them.
+#[test]
+fn a_pad_can_have_alternate_functions_and_a_list() {
+    let chip = with(
+        ARM_CHIP,
         "PB7 = { af = { 0 = \"USART1.RX\" } }",
-        "PB7 = { af = { 0 = \"USART1.RX\" }, functions = [] }",
+        "PB7 = { af = { 0 = \"USART1.RX\" }, functions = [\"EVENTOUT\"] }",
     );
-    assert!(message.contains("or both"), "{message}");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &chip).unwrap();
+    let signals: Vec<_> = chip
+        .pad("PB7")
+        .unwrap()
+        .functions
+        .iter()
+        .map(|function| (function.af, function.signal.as_str()))
+        .collect();
+    assert_eq!(signals, [(Some(0), "RX"), (None, "EVENTOUT")]);
 }
 
 #[test]

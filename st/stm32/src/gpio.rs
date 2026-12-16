@@ -108,6 +108,9 @@ pub struct Regs {
     setup: Setup,
     ospeedr: u32,
     nets: [NetId; 16],
+    /// The pins that are not GPIO pins, as the option bytes make them
+    /// something else, one bit each.
+    reserved: u32,
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -181,6 +184,9 @@ fn parts(
             cx.sim.nets_mut().drive(drivers[pin], drive, now);
         }
     }
+    let reserved = (0..16)
+        .filter(|pin| cx.reserved.contains(&format!("P{letter}{pin}")))
+        .fold(0, |reserved, pin| reserved | 1 << pin);
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -188,6 +194,7 @@ fn parts(
         setup,
         ospeedr,
         nets,
+        reserved,
     };
     (regs, pins)
 }
@@ -429,7 +436,35 @@ impl Regs {
         self.check_clock(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
-        self.set_register(offset & !3, value << shift, size_mask(size) << shift)
+        let (setup, ospeedr) = (self.setup, self.ospeedr);
+        self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
+        if self.changes_reserved(setup, ospeedr) {
+            (self.setup, self.ospeedr) = (setup, ospeedr);
+            return Err(Fault::Unmodelled {
+                what: "a GPIO pin that the option bytes make the NRST pin (FLASH_OPTR NRST_MODE)",
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether the registers set up a reserved pin otherwise than `setup`
+    /// and `ospeedr` did.
+    ///
+    /// RM0490 rev 6 section 6.1.2: as the reset pin, "The GPIO functionality
+    /// (PF2) is not available."
+    fn changes_reserved(&self, setup: Setup, ospeedr: u32) -> bool {
+        let new = &self.setup;
+        let af = |afr: [u32; 2], pin: usize| afr[pin / 8] >> (4 * (pin % 8)) & 0xF;
+        (0..16).filter(|pin| self.reserved & 1 << pin != 0).any(|pin| {
+            let two = |a, b| Setup::field(a, pin) != Setup::field(b, pin);
+            let one = |a: u32, b: u32| (a ^ b) >> pin & 1 != 0;
+            two(new.moder, setup.moder)
+                || two(new.pupdr, setup.pupdr)
+                || two(self.ospeedr, ospeedr)
+                || one(new.otyper, setup.otyper)
+                || one(new.odr, setup.odr)
+                || af(new.afr, pin) != af(setup.afr, pin)
+        })
     }
 }
 

@@ -8,8 +8,9 @@ name = "STM32C031"
 
 # Signals of no peripheral with registers. RM0490 rev 6 section 8.3.2 gives the
 # core's EVENTOUT, chapter 21 the IRTIM's IR_OUT and table 171 the debug port's
-# SWDIO and SWCLK. OSC32_EN is in DS13867 table 17 only.
-signals = ["EVENTOUT", "IR_OUT", "SWDIO", "SWCLK", "OSC32_EN"]
+# SWDIO and SWCLK. OSC32_EN is in DS13867 table 17 only. NRST is the reset pin,
+# RM0490 rev 6 section 6.1.2.
+signals = ["EVENTOUT", "IR_OUT", "SWDIO", "SWCLK", "OSC32_EN", "NRST"]
 
 # Not checked. DDI0484 C section 4.2.1 gives a Cortex-M0+ CPUID of
 # 0x410C_C60 and the minor revision, but no document at hand says which
@@ -377,9 +378,12 @@ checked = true
 af.0 = "RCC.OSC_EN"
 checked = true
 
+# DS13867 rev 4 table 12 gives PF2-NRST the additional function NRST, which
+# FLASH_OPTR's NRST_MODE selects.
 [pad.PF2]
 af.0 = "RCC.MCO"
 af.1 = "TIM1.CH4"
+functions = ["NRST"]
 checked = true
 
 [pad.PF3]
@@ -829,3 +833,33 @@ size = 0x400
 interrupts = { global = 0 }
 gate = { register = "RCC.APBENR1", bit = 11 }
 checked = true
+
+# The user option bytes, as FLASH_OPTR shows them. RM0490 rev 6 section 4.7.6
+# gives the fields, and table 18 the factory value, but for bit 20, reserved,
+# which it gives as X: taken as 0 here. FDCAN_BL_CK, bits 31 and 30, is
+# "reserved on the other products" than the STM32C092.
+[fuse.OPTR]
+at = 0
+shipped = 0x3FEF_FEAA
+checked = true
+
+[fuse.OPTR.fields]
+IRHEN = 29
+NRST_MODE = "28:27"
+NBOOT0 = 26
+NBOOT1 = 25
+NBOOT_SEL = 24
+SECURE_MUXING_EN = 23
+RAM_PARITY_CHECK = 22
+HSE_NOT_REMAPPED = 21
+WWDG_SW = 19
+IWDG_STDBY = 18
+IWDG_STOP = 17
+IWDG_SW = 16
+NRST_SHDW = 15
+NRST_STDBY = 14
+NRST_STOP = 13
+BORF_LEV = "12:11"
+BORR_LEV = "10:9"
+BOR_EN = 8
+RDP = "7:0"

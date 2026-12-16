@@ -986,21 +986,17 @@ impl Loader<'_> {
             } else {
                 None
             };
-            let written: Vec<(Option<u8>, &String)> = match (&pad.af, &pad.functions) {
-                (Some(af), None) => af
-                    .iter()
-                    .flat_map(|(&number, names)| {
-                        names.names().iter().map(move |n| (Some(number), n))
-                    })
-                    .collect(),
-                (None, Some(functions)) => functions.iter().map(|f| (None, f)).collect(),
-                _ => {
-                    return invalid(
-                        CHIP,
-                        format!("pad {name} has neither af nor functions, or both"),
-                    );
-                }
-            };
+            // A pad of a family with alternate functions may carry signals
+            // that no number selects too, such as a reset pin that the
+            // option bytes select.
+            if pad.af.is_none() && pad.functions.is_none() {
+                return invalid(CHIP, format!("pad {name} has neither af nor functions"));
+            }
+            let selected = pad.af.iter().flatten().flat_map(|(&number, names)| {
+                names.names().iter().map(move |name| (Some(number), name))
+            });
+            let other = pad.functions.iter().flatten().map(|name| (None, name));
+            let written: Vec<(Option<u8>, &String)> = selected.chain(other).collect();
             let mut functions = Vec::new();
             for (af, function) in written {
                 functions.push(self.function(chip, name, af, function)?);
