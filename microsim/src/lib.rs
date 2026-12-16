@@ -14,7 +14,7 @@
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
 //! | `arm`     | `arm`       | the Cortex-M0+ core and a bare machine        |
 //! | `riscv`   | `riscv`     | the RP2350's Hazard3 core and a bare machine  |
-//! | `stm8`    | `stm8`      | the STM8 core and a bare machine              |
+//! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
@@ -56,8 +56,9 @@ pub use microsim_arm as arm;
 #[cfg(feature = "riscv")]
 pub use microsim_riscv as riscv;
 
-/// STM8: the CPU core of ST's 8-bit microcontrollers, and a bare machine
-/// with only flash and RAM. See [`microsim_stm8`].
+/// STM8: the CPU core of ST's 8-bit microcontrollers, a bare machine with
+/// only flash and RAM, and the STM8S103 and STM8S003. See
+/// [`microsim_stm8`].
 #[cfg(feature = "stm8")]
 pub use microsim_stm8 as stm8;
 

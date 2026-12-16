@@ -1,21 +1,45 @@
 //! STM8 support for Microsim: the STM8 CPU core, a bare machine with only
 //! flash and RAM for running programs without a chip around it, and the
-//! descriptions of the STM8S chips.
+//! STM8S chips, built from their descriptions.
 //!
 //! The core follows the STM8 CPU programming manual, PM0044 rev 3, and the
 //! STM8S reference manual, RM0016 rev 14, where that says more. See [`cpu`]
 //! for what it does and what it leaves to the chip.
+//!
+//! A chip is built from a [`Description`] of one of its parts: its
+//! memories, its core's configuration, and its peripherals. Each kind of
+//! peripheral with a model is registered in [`description::model`]. A
+//! peripheral whose kind has none is still on the bus, and touching it
+//! stops the run with a fault naming the register. [`stm8s`] has the
+//! descriptions of the STM8S chips, and each chip has a module, such as
+//! [`stm8s103`], with its parts:
+//!
+//! ```
+//! use microsim_stm8::stm8s103::*;
+//!
+//! let mcu = Standalone::new(device()).unwrap();
+//! assert_eq!(mcu.name(), "STM8S103F3P");
+//! ```
 
 pub mod bare;
+pub mod cfg;
+pub mod chip;
 pub mod cpu;
 mod decode;
+pub mod description;
 mod execute;
+pub mod itc;
+pub mod power;
 pub mod stm8s;
+pub mod stm8s003;
+pub mod stm8s103;
+pub mod unmodelled;
 
 #[cfg(test)]
 mod tests;
 
 pub use cpu::{Access, Config, Cpu, Registers, Requests, Sleep, Step, flag};
+pub use description::{Description, Error};
 
 use microsim_core::Fault;
 

@@ -1,0 +1,274 @@
+//! What an STM8 chip is built from: one part of a chip, as its description
+//! files give it, checked against what the models implement.
+
+use std::fmt;
+
+use microsim_chipdesc::{Chip, Core, Register};
+
+use crate::{cfg, itc};
+
+/// Where the vector table starts, with reset's vector: the start of flash.
+/// PM0044 rev 3, section 4.1.
+pub const VECTORS: u32 = 0x8000;
+
+/// A part, such as the STM8S103F3P: what a model of it is built from.
+#[derive(Clone, Debug)]
+pub struct Description {
+    /// The part, such as `"STM8S103F3P"`.
+    pub name: String,
+    /// SP after reset, the top of RAM.
+    pub sp_reset: u16,
+    pub memories: Vec<MemoryDescription>,
+    /// In the order of the description's.
+    pub peripherals: Vec<PeripheralDescription>,
+}
+
+/// A memory of a part, with its size for the part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryDescription {
+    /// Such as `"flash"`.
+    pub name: String,
+    pub kind: MemoryKind,
+    pub start: u32,
+    pub size: u32,
+}
+
+/// What a memory is, by its name in the description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryKind {
+    /// `ram`.
+    Ram,
+    /// `flash`, the program memory.
+    Flash,
+    /// `eeprom`, the data EEPROM.
+    Eeprom,
+    /// A memory whose contents are not modelled, such as `option`, the
+    /// option bytes: touching it faults with this.
+    Unmodelled(&'static str),
+}
+
+impl MemoryKind {
+    /// The kind of the memory called `name`, if it has one.
+    fn of(name: &str) -> Option<MemoryKind> {
+        Some(match name {
+            "ram" => MemoryKind::Ram,
+            "flash" => MemoryKind::Flash,
+            "eeprom" => MemoryKind::Eeprom,
+            "option" => MemoryKind::Unmodelled("access to the option bytes"),
+            "uid" => MemoryKind::Unmodelled("access to the unique ID"),
+            _ => return None,
+        })
+    }
+}
+
+/// One peripheral of a part.
+#[derive(Clone, Debug)]
+pub struct PeripheralDescription {
+    /// Such as `"UART1"`.
+    pub name: String,
+    /// The name of its kind file, such as `"uart1"`.
+    pub kind: String,
+    pub base: u32,
+    /// Its IRQ numbers, in the order its kind names them.
+    pub interrupts: Vec<u32>,
+    /// In the order of their addresses.
+    pub registers: Vec<Register>,
+}
+
+impl PeripheralDescription {
+    /// The register named `name`, such as `"ODR"`.
+    pub fn register(&self, name: &str) -> Option<&Register> {
+        self.registers.iter().find(|register| register.name == name)
+    }
+
+    /// The address of its last register's last byte.
+    pub fn last(&self) -> u32 {
+        let ends = self.registers.iter().map(|register| register.address + register.size / 8 - 1);
+        ends.max().unwrap_or(self.base)
+    }
+}
+
+/// Why a description cannot be built into a chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub message: String,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<microsim_chipdesc::Error> for Error {
+    fn from(error: microsim_chipdesc::Error) -> Error {
+        Error { message: error.to_string() }
+    }
+}
+
+fn error<T>(message: impl Into<String>) -> Result<T, Error> {
+    Err(Error { message: message.into() })
+}
+
+/// A register that a model implements, which a peripheral's description has
+/// to give at the same offset.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelledRegister {
+    pub name: &'static str,
+    pub offset: u32,
+    /// Its value after reset, which has to agree with the bits the
+    /// description defines.
+    pub reset: u8,
+}
+
+/// The registers that the model of the kind `kind` implements, if the kind
+/// has a model.
+pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
+    match kind {
+        "cfg" => Some(cfg::REGISTERS),
+        "itc" => Some(itc::REGISTERS),
+        _ => None,
+    }
+}
+
+impl Description {
+    /// The description of `part`, one of `chip`'s.
+    ///
+    /// Everything a model uses has to be checked: the core, the part, the
+    /// memories, and each peripheral whose kind has a model, with its
+    /// registers. A peripheral without a model faults when it is touched,
+    /// and may be unchecked.
+    pub fn new(chip: &Chip, part: &str) -> Result<Description, Error> {
+        let name = &chip.name;
+        let core = match &chip.core {
+            Core::Stm8(core) if core.checked => core,
+            Core::Stm8(_) => return error(format!("{name}'s core is not checked")),
+            _ => return error(format!("{name} does not have an STM8 core")),
+        };
+        let Some(part) = chip.parts.iter().find(|candidate| candidate.name == part) else {
+            return error(format!("{name} has no part {part}"));
+        };
+        if !part.checked {
+            return error(format!("part {} is not checked", part.name));
+        }
+        let mut memories = Vec::new();
+        for memory in &chip.memories {
+            let Some(kind) = MemoryKind::of(&memory.name) else {
+                return error(format!("memory {} has no model", memory.name));
+            };
+            if !memory.checked {
+                return error(format!("memory {} is not checked", memory.name));
+            }
+            let Some(size) = part.memory.get(&memory.name).copied().or(memory.size) else {
+                return error(format!("{} gives no size for its {}", part.name, memory.name));
+            };
+            let start = memory.start;
+            memories.push(MemoryDescription { name: memory.name.clone(), kind, start, size });
+        }
+        for kind in [MemoryKind::Ram, MemoryKind::Flash] {
+            if memories.iter().filter(|memory| memory.kind == kind).count() != 1 {
+                return error(format!("{name} has to have one memory of kind {kind:?}"));
+            }
+        }
+        let flash = memories.iter().find(|memory| memory.kind == MemoryKind::Flash);
+        if flash.is_none_or(|flash| flash.start != VECTORS) {
+            return error(format!("{name}'s flash does not start at {VECTORS:#x}"));
+        }
+        let mut peripherals = Vec::new();
+        for peripheral in &chip.peripherals {
+            let Some(base) = peripheral.base else {
+                return error(format!("{} has no base address", peripheral.name));
+            };
+            let description = PeripheralDescription {
+                name: peripheral.name.clone(),
+                kind: peripheral.kind.clone(),
+                base,
+                interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
+                registers: peripheral.registers.clone(),
+            };
+            if let Some(registers) = model(&peripheral.kind) {
+                if !peripheral.checked {
+                    return error(format!(
+                        "{}, which has a model, is not checked",
+                        peripheral.name
+                    ));
+                }
+                if let Some(register) = peripheral.registers.iter().find(|r| !r.checked) {
+                    return error(format!(
+                        "{}.{}, which has a model, is not checked",
+                        peripheral.name, register.name
+                    ));
+                }
+                check(&description, registers)?;
+            }
+            peripherals.push(description);
+        }
+        let description =
+            Description { name: part.name.clone(), sp_reset: core.sp_reset, memories, peripherals };
+        description.check_overlaps()?;
+        Ok(description)
+    }
+
+    /// The peripheral named `name`.
+    pub fn peripheral(&self, name: &str) -> Option<&PeripheralDescription> {
+        self.peripherals.iter().find(|peripheral| peripheral.name == name)
+    }
+
+    /// The memory of kind `kind`, the first if there are several.
+    pub fn memory(&self, kind: MemoryKind) -> Option<&MemoryDescription> {
+        self.memories.iter().find(|memory| memory.kind == kind)
+    }
+
+    /// Check that no two memories or peripherals share an address, and that
+    /// all of them are in the core's 16 Mbyte.
+    fn check_overlaps(&self) -> Result<(), Error> {
+        let memories = self.memories.iter().map(|memory| {
+            (memory.start, u64::from(memory.start) + u64::from(memory.size) - 1, &memory.name)
+        });
+        let peripherals = self
+            .peripherals
+            .iter()
+            .map(|peripheral| (peripheral.base, u64::from(peripheral.last()), &peripheral.name));
+        let mut blocks: Vec<_> = memories.chain(peripherals).collect();
+        blocks.sort();
+        for pair in blocks.windows(2) {
+            let [(_, last, before), (first, _, after)] = pair else { unreachable!() };
+            if u64::from(*first) <= *last {
+                return error(format!("{before} and {after} overlap"));
+            }
+        }
+        if let Some((_, last, name)) = blocks.iter().find(|(_, last, _)| *last >= 1 << 24) {
+            return error(format!("{name} ends at {last:#x}, past the core's 16 Mbyte"));
+        }
+        Ok(())
+    }
+}
+
+/// Check that `description` gives each of a model's `registers` at the same
+/// offset, and with a reset value that agrees with the model's.
+fn check(description: &PeripheralDescription, registers: &[ModelledRegister]) -> Result<(), Error> {
+    let peripheral = &description.name;
+    for modelled in registers {
+        let name = modelled.name;
+        let Some(register) = description.register(name) else {
+            return error(format!("{peripheral} has no {name}, which its model implements"));
+        };
+        let offset = register.address - description.base;
+        if offset != modelled.offset {
+            return error(format!(
+                "{peripheral}.{name} is at offset {offset:#x}, but its model has it at {:#x}",
+                modelled.offset
+            ));
+        }
+        let reset = register.reset;
+        if (u32::from(modelled.reset) ^ reset.value) & reset.defined != 0 {
+            return error(format!(
+                "{peripheral}.{name} resets to {:#04x}, but its model to {:#04x}",
+                reset.value, modelled.reset
+            ));
+        }
+    }
+    Ok(())
+}

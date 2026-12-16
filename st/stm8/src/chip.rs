@@ -1,0 +1,405 @@
+//! An STM8 chip: the core, its memories and its peripherals, built from a
+//! [`Description`].
+//!
+//! # Memories
+//!
+//! RAM, flash and the data EEPROM are memories the core reaches at once.
+//! SRAM holds no known value at power-on, so a read of a byte of RAM that
+//! nothing has written is a finding, and so is a fetch of one a fault.
+//! Erased flash and EEPROM read as 0x00, as erasing writes 0x00, RM0016 rev
+//! 14, sections 4.6.2 and 4.6.4. A firmware image goes into flash and the
+//! EEPROM, as a programmer puts it. Programming them takes the FLASH
+//! peripheral, which is not modelled, so a write to either faults. So does
+//! any access to a memory whose contents are not modelled, such as the
+//! option bytes.
+//!
+//! # Peripherals
+//!
+//! Each peripheral of the description is on the bus at its registers. Those
+//! of a kind with a model work, and touching any other faults, naming the
+//! register. The interrupt controller's priorities and CFG_GCR's AL bit are
+//! peripherals' registers that the core takes before each step, as the
+//! chip's interrupt requests are. The peripherals request IRQ n on line n.
+//!
+//! # Clock and reset
+//!
+//! The chip runs at 2 MHz, as after reset: the HSI RC oscillator of 16 MHz,
+//! divided by 8. RM0016 rev 14, section 9.1.2, and DS6120 rev 15 and DS7147
+//! rev 10, table 34. It stays in reset for tTEMP after power-on, see
+//! [`crate::power`].
+//!
+//! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5. The
+//! reset logic is not modelled, so it faults with
+//! [`Fault::InvalidOpcode`]. Halt mode, which stops the clocks, faults too.
+
+use std::collections::BTreeMap;
+
+use microsim_core::Fault;
+use microsim_core::chip::{
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, StartUp,
+    Step as CoreStep,
+};
+use microsim_core::finding::FindingKind;
+use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
+use microsim_core::sim::Sim;
+use microsim_loader::{LoadError, Segment};
+
+use crate::cfg::Cfg;
+use crate::description::{Description, MemoryKind, VECTORS};
+use crate::itc::Itc;
+use crate::unmodelled::Unmodelled;
+use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, power};
+
+/// The frequency of the core and the peripherals after reset: HSI/8.
+/// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
+pub const RESET_HZ: u64 = 2_000_000;
+
+/// What the core reports itself as, in findings.
+const BY: &str = "the STM8 core";
+
+/// An STM8 chip in a simulation.
+pub type Mcu = Machine<Processor>;
+
+/// An STM8 chip in a simulation of its own.
+pub type Standalone = microsim_core::chip::Standalone<Processor>;
+
+/// What an STM8 chip is built from: the part, as its description gives
+/// it, and how long it stays in reset after power-on.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub device: &'static Description,
+    start_up: StartUp,
+}
+
+impl Config {
+    /// The part `device`, staying in reset for the longest tTEMP after
+    /// power-on, as the datasheet gives no typical value.
+    pub fn new(device: &'static Description) -> Config {
+        Config { device, start_up: StartUp::Maximum }
+    }
+
+    /// How long the chip stays in reset after power-on. See
+    /// [`crate::power`].
+    pub fn start_up(mut self, start_up: StartUp) -> Config {
+        self.start_up = start_up;
+        self
+    }
+}
+
+impl From<&'static Description> for Config {
+    fn from(device: &'static Description) -> Config {
+        Config::new(device)
+    }
+}
+
+/// The STM8 core as the core of a [`Machine`], with the peripherals that it
+/// takes its interrupt priorities and activation level from.
+#[derive(Clone, Debug)]
+pub struct Processor {
+    pub cpu: Cpu,
+    /// What the step in progress waits for the chip to do.
+    waiting: Option<Waiting>,
+    itc: PeripheralId,
+    cfg: PeripheralId,
+    /// ITC_SPR1 to ITC_SPR8 as the last step took them.
+    priorities: [u8; 8],
+}
+
+/// What a step of the core waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting {
+    /// The core does, with the answer.
+    Cpu,
+    /// The finding of a read of RAM at the address that nothing has
+    /// written: the core carries on with what the RAM holds.
+    Unwritten(u32),
+}
+
+/// A memory the core reaches at once.
+#[derive(Clone, Debug)]
+struct Region {
+    kind: MemoryKind,
+    start: u32,
+    bytes: Vec<u8>,
+    /// Which bytes hold a known value: for RAM, those written since
+    /// power-on.
+    written: Vec<bool>,
+}
+
+/// The memories of a chip.
+#[derive(Clone, Debug)]
+pub struct Memory {
+    regions: Vec<Region>,
+}
+
+impl Memory {
+    /// The memories of `device`: RAM that nothing has written, and flash
+    /// and EEPROM erased.
+    fn new(device: &Description) -> Memory {
+        let regions = device.memories.iter().map(|memory| Region {
+            kind: memory.kind,
+            start: memory.start,
+            bytes: vec![0; memory.size as usize],
+            written: vec![memory.kind != MemoryKind::Ram; memory.size as usize],
+        });
+        Memory { regions: regions.collect() }
+    }
+
+    /// The memory that has `addr`, and the offset in it.
+    fn find(&self, addr: u32) -> Option<(&Region, usize)> {
+        self.regions.iter().find_map(|region| {
+            let offset = addr.checked_sub(region.start)? as usize;
+            (offset < region.bytes.len()).then_some((region, offset))
+        })
+    }
+
+    /// Like [`Memory::find`], to change it.
+    fn find_mut(&mut self, addr: u32) -> Option<(&mut Region, usize)> {
+        self.regions.iter_mut().find_map(|region| {
+            let offset = addr.checked_sub(region.start)? as usize;
+            (offset < region.bytes.len()).then_some((region, offset))
+        })
+    }
+
+    /// Read RAM, flash or EEPROM without side effects, for tests and
+    /// debuggers. `None` where there is none.
+    pub fn peek(&self, addr: u32) -> Option<u8> {
+        match self.find(addr)? {
+            (Region { kind: MemoryKind::Unmodelled(_), .. }, _) => None,
+            (region, offset) => Some(region.bytes[offset]),
+        }
+    }
+
+    /// Whether `addr` is in RAM.
+    fn is_ram(&self, addr: u32) -> bool {
+        self.find(addr).is_some_and(|(region, _)| region.kind == MemoryKind::Ram)
+    }
+
+    /// The addresses of `size` from `addr`, if all of them are RAM, flash
+    /// or EEPROM.
+    fn span(&self, addr: u32, size: Size) -> Option<std::ops::Range<u32>> {
+        let span = addr..addr.checked_add(size.bytes())?;
+        span.clone().all(|addr| self.peek(addr).is_some()).then_some(span)
+    }
+}
+
+impl CoreMemory for Memory {
+    /// Put the segments into flash or the EEPROM. A segment that falls on
+    /// anything else, or on both, does not fit.
+    fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
+        for segment in segments {
+            let out = LoadError::OutOfRange { addr: segment.addr, len: segment.data.len() };
+            let Some((region, offset)) = self.find_mut(segment.addr) else { return Err(out) };
+            let span = offset..offset + segment.data.len();
+            if !matches!(region.kind, MemoryKind::Flash | MemoryKind::Eeprom)
+                || span.end > region.bytes.len()
+            {
+                return Err(out);
+            }
+            region.bytes[span].copy_from_slice(&segment.data);
+        }
+        Ok(())
+    }
+
+    /// The STM8 is big-endian: the byte at `addr` is the most significant.
+    /// PM0044 rev 3, section 4.2.
+    fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
+        let span = self.span(addr, size)?;
+        Some(span.fold(0, |value, addr| value << 8 | u32::from(self.peek(addr).unwrap())))
+    }
+
+    /// A debugger writes flash and EEPROM too, as a programmer does.
+    fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+        let span = self.span(addr, size)?;
+        let last = span.end - 1;
+        for addr in span {
+            let (region, offset) = self.find_mut(addr).unwrap();
+            region.bytes[offset] = (value >> (8 * (last - addr))) as u8;
+            region.written[offset] = true;
+        }
+        Some(Ok(()))
+    }
+}
+
+/// The core's bus on the chip: memory answers at once, and the rest is
+/// left to the chip.
+struct ChipBus<'a> {
+    mem: &'a mut Memory,
+}
+
+impl Bus for ChipBus<'_> {
+    fn fetch(&mut self, addr: u32) -> Result<u8, Fault> {
+        match self.mem.find(addr) {
+            Some((Region { kind: MemoryKind::Unmodelled(what), .. }, _)) => {
+                Err(Fault::Unmodelled { what })
+            }
+            Some((region, offset)) if !region.written[offset] => Err(Fault::Undefined {
+                what: "an instruction fetched from RAM nothing has written",
+            }),
+            Some((region, offset)) => Ok(region.bytes[offset]),
+            None => Err(Fault::BadProgramAddress { word_addr: addr }),
+        }
+    }
+
+    /// A read of RAM that nothing has written is left to the chip too, as
+    /// [`Processor::step`] reports it.
+    fn read(&mut self, addr: u32) -> Result<Answer<u8>, Fault> {
+        match self.mem.find(addr) {
+            Some((Region { kind: MemoryKind::Unmodelled(what), .. }, _)) => {
+                Err(Fault::Unmodelled { what })
+            }
+            Some((region, offset)) if !region.written[offset] => Ok(Answer::Io),
+            Some((region, offset)) => Ok(Answer::Now(region.bytes[offset])),
+            None => Ok(Answer::Io),
+        }
+    }
+
+    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, Fault> {
+        let Some((region, offset)) = self.mem.find_mut(addr) else { return Ok(Answer::Io) };
+        match region.kind {
+            MemoryKind::Ram => {
+                region.bytes[offset] = value;
+                region.written[offset] = true;
+                Ok(Answer::Now(()))
+            }
+            MemoryKind::Flash => Err(Fault::Unmodelled { what: "programming the flash memory" }),
+            MemoryKind::Eeprom => Err(Fault::Unmodelled { what: "programming the data EEPROM" }),
+            MemoryKind::Unmodelled(what) => Err(Fault::Unmodelled { what }),
+        }
+    }
+}
+
+impl Processor {
+    /// Give the core the interrupt requests `lines`, with the priorities
+    /// and activation level that the chip's registers hold now.
+    fn take_inputs(&mut self, lines: u32, chip: &Chip) {
+        let peripherals = &chip.io.peripherals;
+        self.priorities = peripherals.typed::<Itc>(self.itc).priorities();
+        self.cpu.set_al(peripherals.typed::<Cfg>(self.cfg).al());
+        self.cpu.set_requests(Requests { pending: lines, priorities: self.priorities });
+    }
+
+    /// What a step of the core comes to for the chip. A step that waits
+    /// to read RAM waits for the finding of a read of RAM that nothing has
+    /// written.
+    fn step(&mut self, step: Step, mem: &Memory) -> Result<CoreStep, Fault> {
+        Ok(match step {
+            Step::Ran(_) | Step::Entered { .. } => CoreStep::Running,
+            Step::Asleep => CoreStep::Idle(1),
+            Step::Illegal { pc, opcode } => return Err(Fault::InvalidOpcode { pc, opcode }),
+            Step::Waiting { cycle, access: Access::Read(addr) } if mem.is_ram(addr) => {
+                self.waiting = Some(Waiting::Unwritten(addr));
+                CoreStep::Waiting(cycle, Request::Report(FindingKind::UnwrittenMemory, BY))
+            }
+            Step::Waiting { cycle, access } => {
+                self.waiting = Some(Waiting::Cpu);
+                let access = match access {
+                    Access::Read(addr) => IoAccess::Read(addr, Size::Byte),
+                    Access::Write(addr, value) => IoAccess::Write(addr, Size::Byte, value.into()),
+                };
+                CoreStep::Waiting(cycle, Request::Access(access))
+            }
+        })
+    }
+
+    /// What a step that did not wait for the chip comes to. One that
+    /// jumped to itself without touching the stack changes nothing, as it
+    /// touched only memory: its repetitions can be skipped, in whole
+    /// repetitions, until an interrupt. HALT faults, as Halt mode is not
+    /// modelled.
+    fn ran(&mut self, step: Step, before: Registers, mem: &Memory) -> Result<CoreStep, Fault> {
+        if self.cpu.sleeping() == Some(Sleep::Halt) {
+            return Err(Fault::Unsupported { pc: before.pc, what: "HALT" });
+        }
+        let after = self.cpu.registers();
+        match step {
+            Step::Ran(cycles) if after.pc == before.pc && after.sp == before.sp => {
+                Ok(CoreStep::Idle(cycles.into()))
+            }
+            _ => self.step(step, mem),
+        }
+    }
+}
+
+impl Core for Processor {
+    type Memory = Memory;
+    type Config = Config;
+
+    /// A chip has no pins yet, so it adds nothing to `sim`.
+    fn build(_: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
+        let Config { device, start_up } = config;
+        let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
+        let delay = power::delay(start_up).map_err(refuse)?;
+
+        let mut peripherals = Peripherals::new();
+        let mut map = AddressMap::new();
+        let (mut itc, mut cfg) = (None, None);
+        for peripheral in &device.peripherals {
+            let name = &peripheral.name;
+            let id = match &peripheral.kind[..] {
+                "itc" => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
+                "cfg" => *cfg.insert(peripherals.push(name, Cfg::new())),
+                _ => peripherals.push(name, Unmodelled::new(peripheral)),
+            };
+            map.claim(peripheral.base, peripheral.last(), id);
+        }
+        peripherals.push("POWER", power::new(delay));
+        let (Some(itc), Some(cfg)) = (itc, cfg) else {
+            return Err(refuse("it needs an ITC and a CFG".to_owned()));
+        };
+
+        let chip = Chip::new(Io::new(peripherals, map), RESET_HZ);
+        let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
+        let processor = Processor { cpu, waiting: None, itc, cfg, priorities: [0xFF; 8] };
+        let memory = Memory::new(device);
+        Ok(Machine::new(device.name.clone(), processor, memory, chip, BTreeMap::new()))
+    }
+
+    fn now(&self) -> u64 {
+        self.cpu.now()
+    }
+
+    fn reset(&mut self, _: &mut Memory) {
+        self.waiting = None;
+        self.cpu.reset();
+    }
+
+    fn advance(&mut self, lines: u32, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
+        self.take_inputs(lines, chip);
+        let before = self.cpu.registers();
+        let step = self.cpu.step(&mut ChipBus { mem })?;
+        self.ran(step, before, mem)
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, Fault>,
+        mem: &mut Memory,
+        _: &Chip,
+    ) -> Result<CoreStep, Fault> {
+        let answer = match self.waiting.take().expect("the core waits for the chip") {
+            Waiting::Cpu => answer.map(|value| value as u8),
+            Waiting::Unwritten(addr) => {
+                Ok(mem.find(addr).map(|(r, offset)| r.bytes[offset]).unwrap())
+            }
+        };
+        // A step that waited touched a peripheral or reported, so it is
+        // never a loop that changes nothing. HALT does not wait.
+        let step = self.cpu.resume(&mut ChipBus { mem }, answer)?;
+        self.step(step, mem)
+    }
+
+    /// With the priorities that the last step took: only an access
+    /// changes them, and an access by the core ends its idling.
+    fn has_work(&mut self, lines: u32) -> bool {
+        self.cpu.set_requests(Requests { pending: lines, priorities: self.priorities });
+        self.cpu.next_interrupt().is_some()
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        self.cpu.skip_until(cycle);
+    }
+}
+
+#[cfg(test)]
+mod tests;

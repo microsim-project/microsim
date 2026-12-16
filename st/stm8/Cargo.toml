@@ -1,6 +1,6 @@
 [package]
 name = "microsim-stm8"
-description = "STM8 CPU core for Microsim"
+description = "STM8 microcontrollers for Microsim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
