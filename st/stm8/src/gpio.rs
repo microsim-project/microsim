@@ -14,6 +14,17 @@
 //! The SWIM pin is the port's only once CFG_GCR.SWD is set: until then
 //! SWIM has it, and making it an output faults (section 1.3.3).
 //!
+//! A peripheral's output, such as UART1's TX, reaches its pin over a net
+//! of its own, named like `UART1.TX`. While the peripheral drives that
+//! net, it takes the pin over from ODR and DDR, and CR1 makes the output
+//! push-pull or pseudo-open-drain (section 11.8.1): without CR1 set, a high
+//! leaves the pin floating. While the peripheral leaves its net undriven,
+//! the pin is the port's again. A peripheral's input needs no route, as it
+//! reads the pin, whatever the port does with it (section 11.7.1).
+// TODO: check on hardware whether UART1's TX is push-pull with PD_CR1
+// clear. RM0016 rev 14 section 11.8.1 says CR1 decides, and ST's library
+// leaves PD5 as a floating input.
+//!
 //! CR2 enables the external interrupt of an input, on a pad that has one
 //! (section 11.7.2). The port passes EXTI the level of that pin over a line
 //! of its own, and nothing while no interrupt is enabled: see
@@ -80,6 +91,8 @@ pub struct Regs {
 /// A port's drivers on its pins, and on its line to EXTI.
 #[derive(Clone)]
 struct Pins {
+    /// The nets of the peripheral outputs the pins can carry, by pin.
+    outputs: [Option<NetId>; 8],
     drivers: [Option<DriverId>; 8],
     /// What each driver was last asked to do.
     driven: [Drive; 8],
@@ -92,12 +105,15 @@ pub type Port = Async<Regs>;
 
 /// The port `description`, with a net for each of `pads` that is one of
 /// its bits, added to `pins`. `line` is its line to EXTI, if EXTI has an
-/// interrupt for the port. Refused if the description does not define
-/// CR1's reset value.
+/// interrupt for the port. `outputs` are the nets of the peripheral
+/// outputs that a modelled peripheral drives, by function, such as
+/// `UART1.TX`. Refused if the description does not define CR1's reset
+/// value, or if a pad has two of `outputs`.
 pub fn new(
     description: &PeripheralDescription,
     pads: &[PadDescription],
     line: Option<NetId>,
+    outputs: &BTreeMap<String, NetId>,
     sim: &mut Sim,
     pins: &mut BTreeMap<String, NetId>,
 ) -> Result<Port, String> {
@@ -118,7 +134,13 @@ pub fn new(
         swim: 0,
     };
     let mut drivers = [None; 8];
+    let mut routes = [None; 8];
     for pad in pads.iter().filter(|pad| pad.port == *name) {
+        let mut carried = pad.functions.iter().filter_map(|function| outputs.get(function));
+        routes[pad.bit as usize] = carried.next().copied();
+        if carried.next().is_some() {
+            return Err(format!("pad {} carries two peripheral outputs", pad.name));
+        }
         let bit = 1 << pad.bit;
         let net = sim.add_net(&pad.name);
         pins.insert(pad.name.clone(), net);
@@ -137,7 +159,7 @@ pub fn new(
         }
     }
     // The pull-ups are there from reset.
-    let driven = std::array::from_fn(|pin| regs.drive_of(pin));
+    let driven = std::array::from_fn(|pin| regs.drive_of(pin, None));
     let now = sim.now();
     for (driver, drive) in drivers.iter().zip(driven) {
         if let Some(driver) = *driver
@@ -147,16 +169,22 @@ pub fn new(
         }
     }
     let line = line.map(|net| sim.add_driver(net));
-    let pins = Pins { drivers, driven, line, line_driven: Drive::HighZ };
+    let pins = Pins { outputs: routes, drivers, driven, line, line_driven: Drive::HighZ };
     Ok(Async::new(regs, move |cx| behaviour(cx, pins.clone())))
 }
 
-/// Drive the pins as the registers say, and the line to EXTI as the pin
-/// whose interrupt is enabled does: again after each write, and when that
-/// pin changes.
+/// Drive the pins as the registers and the peripheral outputs say, and the
+/// line to EXTI as the pin whose interrupt is enabled does: again after
+/// each write, and when that pin or a peripheral output changes.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     loop {
-        let drives: [Drive; 8] = cx.regs(|regs| std::array::from_fn(|pin| regs.drive_of(pin)));
+        // The outputs that their peripheral drives, which take their pins.
+        let taken: [Option<Level>; 8] = pins.outputs.map(|net| {
+            let level = cx.level(net?);
+            (level != Level::Floating).then_some(level)
+        });
+        let drives: [Drive; 8] =
+            cx.regs(|regs| std::array::from_fn(|pin| regs.drive_of(pin, taken[pin])));
         for (pin, drive) in drives.into_iter().enumerate() {
             let Some(driver) = pins.drivers[pin] else { continue };
             if drive != pins.driven[pin] {
@@ -164,7 +192,9 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
                 cx.drive(driver, drive);
             }
         }
-        let enabled = cx.regs(|regs| regs.enabled());
+        let outputs = taken.iter().enumerate().filter(|(_, level)| level.is_some());
+        let taken = outputs.fold(0, |mask, (pin, _)| mask | 1 << pin);
+        let enabled = cx.regs(|regs| regs.enabled(taken));
         if let Some(line) = pins.line {
             let drive = match enabled {
                 Some(net) => line_drive(&cx, net),
@@ -175,7 +205,8 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
                 cx.drive(line, drive);
             }
         }
-        first(iter::once(cx.written()).chain(enabled.map(|net| cx.changed(net)))).await;
+        let watched = enabled.into_iter().chain(pins.outputs.iter().flatten().copied());
+        first(iter::once(cx.written()).chain(watched.map(|net| cx.changed(net)))).await;
     }
 }
 
@@ -200,11 +231,22 @@ fn line_drive(cx: &Cx<Regs>, net: NetId) -> Drive {
 }
 
 impl Regs {
-    /// What pin `pin` is driven with. RM0016 rev 14, table 21.
-    fn drive_of(&self, pin: usize) -> Drive {
+    /// What pin `pin` is driven with, given the level of the peripheral
+    /// output that has taken it, if one has. RM0016 rev 14, table 21 and
+    /// section 11.8.1.
+    fn drive_of(&self, pin: usize, output: Option<Level>) -> Drive {
         let bit = 1 << pin;
         // The pull-up and the P-buffer, which a true open-drain pad lacks.
         let p_buffer = self.cr1 & bit != 0 && self.open_drain & bit == 0;
+        if let Some(level) = output {
+            return match level {
+                Level::Low => Drive::Low,
+                Level::High if p_buffer => Drive::High,
+                // Pseudo-open-drain.
+                Level::High => Drive::HighZ,
+                _ => Drive::Unknown,
+            };
+        }
         match (self.ddr & bit != 0, self.odr & bit != 0) {
             (true, false) => Drive::Low,
             (true, true) if p_buffer => Drive::High,
@@ -246,9 +288,11 @@ impl Regs {
         !self.ddr & self.cr2 & self.interrupts
     }
 
-    /// The net of the pin whose external interrupt is enabled, if any.
-    fn enabled(&self) -> Option<NetId> {
-        let enabled = self.interrupts_enabled();
+    /// The net of the pin whose external interrupt is enabled, if any,
+    /// leaving out the pins in `taken`, which a peripheral output has made
+    /// outputs (section 11.8.1).
+    fn enabled(&self, taken: u8) -> Option<NetId> {
+        let enabled = self.interrupts_enabled() & !taken;
         (enabled != 0).then(|| self.nets[enabled.trailing_zeros() as usize])?
     }
 

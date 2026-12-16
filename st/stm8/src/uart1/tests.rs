@@ -1,0 +1,624 @@
+//! UART1 on an STM8S103F3 at the 2 MHz of reset. Most tests set it up
+//! through the debugger, at the core's cycle, while the core sleeps, and
+//! watch PD5, which carries UART1_TX, or drive PD6, which carries UART1_RX
+//! (DS6120 rev 15 table 6).
+
+use microsim_asm::stm8_asm;
+use microsim_core::Fault;
+use microsim_core::chip::StartUp;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_loader::parse_ihex;
+
+use crate::chip::{Config, Standalone};
+use crate::stm8s103;
+
+const SR: u32 = 0x5230;
+const DR: u32 = 0x5231;
+const BRR1: u32 = 0x5232;
+const BRR2: u32 = 0x5233;
+const CR1: u32 = 0x5234;
+const CR2: u32 = 0x5235;
+const CR3: u32 = 0x5236;
+const CR4: u32 = 0x5237;
+const CR5: u32 = 0x5238;
+const PD_ODR: u32 = 0x500F;
+const PD_DDR: u32 = 0x5011;
+const PD_CR1: u32 = 0x5012;
+const PD_CR2: u32 = 0x5013;
+const CLK_PCKENR1: u32 = 0x50C7;
+
+// UART1_SR's bits. RM0016 rev 14, section 22.7.1.
+const TXE: u32 = 1 << 7;
+const TC: u32 = 1 << 6;
+const RXNE: u32 = 1 << 5;
+const OR: u32 = 1 << 3;
+const NF: u32 = 1 << 2;
+const FE: u32 = 1 << 1;
+
+// UART1_CR2's bits. Section 22.7.6.
+const TEN: u32 = 1 << 3;
+const REN: u32 = 1 << 2;
+
+/// The bit time of most tests, in cycles: UART_DIV = 0x20, BRR1 = 0x02.
+const DIV: u64 = 32;
+
+/// The most cycles a test program runs before it sleeps.
+const MAX_CYCLES: u64 = 10_000;
+
+/// An STM8S103F3 running `hex` from power-on.
+fn chip(hex: &str) -> Standalone {
+    let config = Config::new(stm8s103::device()).start_up(StartUp::Skip);
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu
+}
+
+/// A chip whose core sleeps in WFI, so that it can stop at any cycle.
+fn idle() -> Standalone {
+    let mut mcu = chip(stm8_asm!("wfi"));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu
+}
+
+fn write(mcu: &mut Standalone, addr: u32, value: u32) {
+    mcu.write(addr, Size::Byte, value).unwrap();
+}
+
+fn read(mcu: &mut Standalone, addr: u32) -> u32 {
+    mcu.read(addr, Size::Byte).unwrap()
+}
+
+/// Run until `cycles` cycles after `from`.
+fn run_to(mcu: &mut Standalone, from: u64, cycles: u64) {
+    let deadline = mcu.time_of_cycle(from + cycles);
+    assert_eq!(mcu.run_to(deadline), Ok(Stop::Deadline));
+    assert_eq!(mcu.cycles(), from + cycles);
+}
+
+/// Run for `cycles` cycles.
+fn after(mcu: &mut Standalone, cycles: u64) {
+    let from = mcu.cycles();
+    run_to(mcu, from, cycles);
+}
+
+/// A chip with UART1 at bits of [`DIV`] cycles, PD5 push-pull, and `cr2`
+/// in UART1_CR2. Gives the cycle of the write to CR2.
+fn uart(cr2: u32) -> (Standalone, u64) {
+    let mut mcu = idle();
+    // PD_CR1 resets to 0x02, the pull-up of PD1.
+    write(&mut mcu, PD_CR1, 0x22);
+    write(&mut mcu, BRR1, 0x02);
+    let cycle = mcu.cycles();
+    write(&mut mcu, CR2, cr2);
+    (mcu, cycle)
+}
+
+/// The changes of `pin` from cycle `from` on, as the cycles after it at
+/// which they happened, with the levels.
+fn changes(mcu: &Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
+    let net = mcu.pin(pin).unwrap();
+    let clock = mcu.chip.clock();
+    let start = mcu.time_of_cycle(from);
+    let history = mcu.nets().history(net).iter().filter(|&&(time, _)| time >= start);
+    history.map(|&(time, level)| (clock.edge_at_or_after(time) - from, level)).collect()
+}
+
+/// The changes on TX of the frame of 0x55, which alternates every bit,
+/// from its start bit on, with bits of `div` cycles and one stop bit.
+fn frame_of_0x55(div: u64) -> Vec<(u64, Level)> {
+    let levels = [Level::Low, Level::High];
+    (0..10).map(|bit| (bit * div, levels[bit as usize % 2])).collect()
+}
+
+/// A driver on PD6, idle high, as a serial adapter's TX would be.
+fn line(mcu: &mut Standalone) -> DriverId {
+    let pd6 = mcu.pin("PD6").unwrap();
+    let driver = mcu.nets_mut().add_driver(pd6);
+    mcu.drive(driver, Drive::High);
+    driver
+}
+
+/// Schedule `levels` on `driver`, one bit of `div` cycles each, from cycle
+/// `start` on.
+fn send_bits(mcu: &mut Standalone, driver: DriverId, start: u64, div: u64, levels: &[bool]) {
+    for (bit, &high) in (0..).zip(levels) {
+        let time = mcu.time_of_cycle(start + bit * div);
+        mcu.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, time);
+    }
+}
+
+/// The frame of `byte` with one stop bit, `stop` its level.
+fn frame(byte: u8, stop: bool) -> Vec<bool> {
+    let data = (0..8).map(|bit| byte >> bit & 1 != 0);
+    [false].into_iter().chain(data).chain([stop]).collect()
+}
+
+// ---- transmitter ----
+
+/// RM0016 rev 14 section 22.3.2: "When no transmission is taking place, a
+/// write instruction to the UART_DR register places the data directly in
+/// the shift register, the data transmission starts, and the TXE bit is
+/// immediately set". A frame is a start bit, the data with the lowest bit
+/// first, and a stop bit, each lasting UART_DIV cycles of fMASTER, section
+/// 22.3.4.
+#[test]
+fn a_byte_goes_out_on_tx_lowest_bit_first_with_a_start_and_a_stop_bit() {
+    let (mut mcu, ten) = uart(TEN);
+    run_to(&mut mcu, ten, 11 * DIV);
+    let write_cycle = mcu.cycles();
+    write(&mut mcu, DR, 0x55);
+    assert_eq!(read(&mut mcu, SR) & TXE, TXE);
+    run_to(&mut mcu, write_cycle, 10 * DIV + 1);
+    assert_eq!(changes(&mcu, "PD5", write_cycle), frame_of_0x55(DIV));
+}
+
+/// RM0016 rev 14 section 22.3.2 note 2: "An idle frame will be sent after
+/// the TEN bit is enabled", and "An idle frame transmission will include
+/// the stop bits". Section 22.7.6 note 2: "When TEN is set there is a 1
+/// bit-time delay before the transmission starts". A byte written at once
+/// waits for both, with TXE clear.
+#[test]
+fn enabling_the_transmitter_sends_an_idle_frame_after_a_bit_time() {
+    let (mut mcu, ten) = uart(TEN);
+    assert_eq!(changes(&mcu, "PD5", ten), [(0, Level::High)]);
+    write(&mut mcu, DR, 0x55);
+    assert_eq!(read(&mut mcu, SR) & TXE, 0);
+    run_to(&mut mcu, ten, 11 * DIV + 10 * DIV + 1);
+    let expected = frame_of_0x55(DIV).into_iter().map(|(cycle, level)| (cycle + 11 * DIV, level));
+    assert_eq!(changes(&mcu, "PD5", ten)[1..], expected.collect::<Vec<_>>());
+}
+
+/// RM0016 rev 14 section 22.7.7: STOP = 10 sends two stop bits, and section
+/// 22.3.2 note 2: the idle frame includes them.
+#[test]
+fn two_stop_bits_lengthen_the_idle_frame_and_each_frame() {
+    let mut mcu = idle();
+    write(&mut mcu, PD_CR1, 0x22);
+    write(&mut mcu, BRR1, 0x02);
+    write(&mut mcu, CR3, 0b10 << 4);
+    let ten = mcu.cycles();
+    write(&mut mcu, CR2, TEN);
+    write(&mut mcu, DR, 0x55);
+    run_to(&mut mcu, ten, 12 * DIV + 1);
+    // The first frame starts after the bit time and the 11 bits of idle.
+    assert_eq!(changes(&mcu, "PD5", ten)[1..], [(12 * DIV, Level::Low)]);
+    write(&mut mcu, DR, 0x55);
+    run_to(&mut mcu, ten, 12 * DIV + 11 * DIV + 1);
+    // The second follows after two stop bits.
+    assert_eq!(changes(&mcu, "PD5", ten + 12 * DIV + 11 * DIV), [(0, Level::Low)]);
+}
+
+/// RM0016 rev 14 section 22.3.2: a byte written while a frame goes out
+/// "is copied in the shift register at the end of the current
+/// transmission", which sets TXE, and TC is set when "a frame transmission
+/// is complete (after the stop bit) and the TXE bit is set" (figure 116).
+#[test]
+fn a_second_byte_waits_for_the_first_frame_and_tc_follows_the_last() {
+    let (mut mcu, ten) = uart(TEN);
+    run_to(&mut mcu, ten, 11 * DIV);
+    let start = mcu.cycles();
+    // Reading SR before writing DR clears TC, section 22.7.1.
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    write(&mut mcu, DR, 0x55);
+    write(&mut mcu, DR, 0x55);
+    assert_eq!(read(&mut mcu, SR), 0);
+    run_to(&mut mcu, start, 10 * DIV - 1);
+    assert_eq!(read(&mut mcu, SR), 0);
+    run_to(&mut mcu, start, 10 * DIV + 1);
+    assert_eq!(read(&mut mcu, SR), TXE);
+    run_to(&mut mcu, start, 20 * DIV - 1);
+    assert_eq!(read(&mut mcu, SR), TXE);
+    run_to(&mut mcu, start, 20 * DIV + 1);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    assert_eq!(changes(&mcu, "PD5", start + 10 * DIV), frame_of_0x55(DIV));
+}
+
+/// RM0016 rev 14 section 22.7.1: TC "is cleared either by a software
+/// sequence (a read to the UART_SR register followed by a write to the
+/// UART_DR register), or by programming the bit to '0'". A write to DR
+/// without the read leaves it set.
+#[test]
+fn tc_is_cleared_by_a_read_of_sr_then_a_write_of_dr_or_by_writing_0() {
+    let (mut mcu, ten) = uart(TEN);
+    run_to(&mut mcu, ten, 11 * DIV);
+    write(&mut mcu, DR, 0x55);
+    assert_eq!(read(&mut mcu, SR) & TC, TC, "without a read of SR first");
+    run_to(&mut mcu, ten, 22 * DIV);
+    write(&mut mcu, DR, 0x55);
+    assert_eq!(read(&mut mcu, SR) & TC, 0, "after a read of SR");
+    run_to(&mut mcu, ten, 33 * DIV);
+    assert_eq!(read(&mut mcu, SR) & TC, TC);
+    write(&mut mcu, SR, 0xFF);
+    assert_eq!(read(&mut mcu, SR) & TC, TC, "writing 1 does nothing");
+    write(&mut mcu, SR, 0xFF & !TC);
+    assert_eq!(read(&mut mcu, SR) & TC, 0);
+}
+
+/// RM0016 rev 14 section 11.8.1: an alternate function output can be
+/// "push-pull or pseudo open drain depending on the peripheral and Control
+/// register 1 (Px_CR1)". With PD_CR1 bit 5 clear, as after reset, TX can
+/// only pull PD5 low, and a high leaves it floating.
+#[test]
+fn tx_is_pseudo_open_drain_without_pd_cr1_set() {
+    let mut mcu = idle();
+    write(&mut mcu, BRR1, 0x02);
+    let ten = mcu.cycles();
+    write(&mut mcu, CR2, TEN);
+    run_to(&mut mcu, ten, 11 * DIV);
+    let start = mcu.cycles();
+    write(&mut mcu, DR, 0x55);
+    run_to(&mut mcu, start, 3 * DIV + 1);
+    assert_eq!(
+        changes(&mcu, "PD5", start),
+        [
+            (0, Level::Low),
+            (DIV, Level::Floating),
+            (2 * DIV, Level::Low),
+            (3 * DIV, Level::Floating)
+        ]
+    );
+}
+
+/// RM0016 rev 14 section 11.8.1: the alternate function output takes
+/// "precedence over the port bit in the data output latch register
+/// (Px_ODR)", and section 22.3.2: TX is UART1's only while TEN is set, so
+/// clearing it gives PD5 back to PD_ODR.
+#[test]
+fn tx_takes_pd5_from_the_port_while_ten_is_set() {
+    let mut mcu = idle();
+    write(&mut mcu, PD_CR1, 0x22);
+    write(&mut mcu, PD_DDR, 0x20);
+    let pd5 = mcu.pin("PD5").unwrap();
+    assert_eq!(mcu.nets().level(pd5), Level::Low);
+    write(&mut mcu, BRR1, 0x02);
+    write(&mut mcu, CR2, TEN);
+    after(&mut mcu, 1);
+    assert_eq!(mcu.nets().level(pd5), Level::High);
+    after(&mut mcu, 11 * DIV);
+    write(&mut mcu, CR2, 0);
+    after(&mut mcu, 1);
+    assert_eq!(mcu.nets().level(pd5), Level::Low);
+    write(&mut mcu, PD_ODR, 0x20);
+    after(&mut mcu, 1);
+    assert_eq!(mcu.nets().level(pd5), Level::High);
+}
+
+/// RM0016 rev 14 section 22.3.4: UART_DIV is BRR2[7:4], BRR1 and BRR2[3:0],
+/// figure 119. Table 54 gives BRR1 = 0x68 and BRR2 = 0x03 for 9.6 kBd at
+/// 16 MHz, which makes UART_DIV 0x0683, 1667, and 9.598 kBd, as the table
+/// says. Its UART_DIV column says 0x0693, which agrees with neither. At 2
+/// MHz, bits of 1667 cycles are 1200 Bd.
+#[test]
+fn uart_div_is_coded_in_brr1_and_brr2() {
+    let mut mcu = idle();
+    write(&mut mcu, PD_CR1, 0x22);
+    write(&mut mcu, BRR2, 0x03);
+    write(&mut mcu, BRR1, 0x68);
+    let ten = mcu.cycles();
+    write(&mut mcu, CR2, TEN);
+    run_to(&mut mcu, ten, 11 * 0x683);
+    let start = mcu.cycles();
+    write(&mut mcu, DR, 0x55);
+    run_to(&mut mcu, start, 10 * 0x683 + 1);
+    assert_eq!(changes(&mcu, "PD5", start), frame_of_0x55(0x683));
+}
+
+/// RM0016 rev 14 section 22.7.3: "a write to BRR1 will update the baud
+/// counters", so BRR2 written after it is not taken. What the counters do
+/// then is not described.
+#[test]
+fn enabling_uart1_with_brr2_written_after_brr1_is_undefined() {
+    let mut mcu = idle();
+    write(&mut mcu, BRR1, 0x68);
+    write(&mut mcu, BRR2, 0x03);
+    assert_eq!(
+        mcu.write(CR2, Size::Byte, TEN),
+        Err(Fault::Undefined {
+            what: "a UART1_BRR2 written after UART1_BRR1, which RM0016 rev 14 says the baud \
+                   counters take only at a write to BRR1",
+        })
+    );
+    write(&mut mcu, BRR1, 0x68);
+    write(&mut mcu, CR2, TEN);
+}
+
+/// RM0016 rev 14 section 11.8.1: an alternate function output forces "the
+/// Px_DDR corresponding bit to 1", and section 11.7.2: "External interrupt
+/// capability is only available if the port is configured in input mode".
+/// The port stops passing PD5 to EXTI while TX has it.
+#[test]
+fn tx_turns_off_the_external_interrupt_of_pd5() {
+    let mut mcu = idle();
+    write(&mut mcu, PD_CR1, 0x22);
+    write(&mut mcu, PD_CR2, 0x20);
+    after(&mut mcu, 1);
+    let line = mcu.nets().find("EXTI.PD").unwrap();
+    assert_eq!(mcu.nets().level(line), Level::High);
+    write(&mut mcu, BRR1, 0x02);
+    write(&mut mcu, CR2, TEN);
+    after(&mut mcu, 1);
+    assert_eq!(mcu.nets().level(line), Level::Floating);
+}
+
+// ---- receiver ----
+
+/// RM0016 rev 14 section 22.3.3: a received byte moves to the RDR and sets
+/// RXNE, which a read of DR clears. With one stop bit, the stop bit is
+/// sampled on its 8th, 9th and 10th samples, at 16 a bit, and the model
+/// sets RXNE at the 10th.
+#[test]
+fn a_frame_on_rx_sets_rxne_with_the_byte_in_dr() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    // Sample 1 is the edge after the fall, and sample 10 of bit 9, the stop
+    // bit, (16 × 9 + 9) / 16 bits after it.
+    let rxne = start + 1 + (16 * 9 + 9) * DIV / 16;
+    run_to(&mut mcu, rxne - 1, 0);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    run_to(&mut mcu, rxne, 1);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
+    assert_eq!(read(&mut mcu, DR), 0xA7);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// RM0016 rev 14 section 22.3.3: "The OR bit is set. The RDR content will
+/// not be lost", and "The shift register will be overwritten". OR is
+/// cleared by "a read to the UART_SR register followed by a UART_DR
+/// register read operation".
+#[test]
+fn a_byte_arriving_while_rxne_is_set_is_lost_and_sets_or() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
+    send_bits(&mut mcu, driver, ren + 10 + 10 * DIV, DIV, &frame(0x34, true));
+    run_to(&mut mcu, ren, 21 * DIV);
+    assert_eq!(read(&mut mcu, DR), 0x12, "DR without a read of SR first");
+    assert_eq!(read(&mut mcu, SR), TXE | TC | OR);
+    assert_eq!(read(&mut mcu, DR), 0x12);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// RM0016 rev 14 section 22.3.3: a framing error, a stop bit not
+/// recognised, sets FE and still moves the byte to the RDR, and a break
+/// character is handled as one. FE is cleared by a read of SR then DR.
+#[test]
+fn a_low_stop_bit_sets_fe_with_rxne() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x00, false));
+    run_to(&mut mcu, ren, 11 * DIV);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | FE);
+    assert_eq!(read(&mut mcu, DR), 0x00);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// RM0016 rev 14 section 22.3.3 and table 53: a bit is the majority of its
+/// 8th, 9th and 10th samples, and samples that disagree set NF.
+#[test]
+fn a_glitch_on_one_sample_of_a_bit_sets_nf_and_the_majority_wins() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    let start = ren + 10;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0x00, true));
+    // Bit 0 of the data, the frame's bit 1, high at its 9th sample only.
+    let sample = |k: u64| start + 1 + (16 + k - 1) * DIV / 16;
+    let (rise, fall) = (mcu.time_of_cycle(sample(9) - 1), mcu.time_of_cycle(sample(9)));
+    mcu.schedule_drive(driver, Drive::High, rise);
+    mcu.schedule_drive(driver, Drive::Low, fall);
+    run_to(&mut mcu, ren, 11 * DIV);
+    assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | NF);
+    assert_eq!(read(&mut mcu, DR), 0x00);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// RM0016 rev 14 figure 117: a start bit needs at least two of its 3rd,
+/// 5th and 7th samples low, or "the start bit detection aborts and the
+/// receiver returns to the idle state (no flag is set)".
+#[test]
+fn a_short_low_pulse_is_no_start_bit() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    send_bits(&mut mcu, driver, ren + 10, 4, &[false, true]);
+    run_to(&mut mcu, ren, 12 * DIV);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+}
+
+/// RM0016 rev 14 section 22.7.1: RXNE "is cleared by a read to the
+/// UART_DR register. In UART2 and UART3, it can also be cleared by writing
+/// 0", but section 22.3.3 says of every UART that "The RXNE flag can also
+/// be cleared by writing a zero to it".
+#[test]
+fn clearing_rxne_by_writing_0_is_undefined() {
+    let (mut mcu, ren) = uart(REN);
+    let driver = line(&mut mcu);
+    send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
+    run_to(&mut mcu, ren, 11 * DIV);
+    assert!(matches!(mcu.write(SR, Size::Byte, 0), Err(Fault::Undefined { .. })));
+    write(&mut mcu, SR, RXNE);
+    assert_eq!(read(&mut mcu, SR), TXE | RXNE);
+}
+
+/// RM0016 rev 14 table 61: DR's reset value is undefined.
+#[test]
+fn reading_dr_before_a_byte_arrives_is_undefined() {
+    let mut mcu = idle();
+    assert_eq!(
+        mcu.read(DR, Size::Byte),
+        Err(Fault::Undefined { what: "UART1_DR read before UART1 received a byte" })
+    );
+}
+
+// ---- interrupts ----
+
+/// DS6120 rev 15 table 10: UART1's receive interrupt is IRQ 18, its vector
+/// at 0x8050, and RM0016 rev 14 section 22.7.6: RIEN requests it "whenever
+/// OR=1 or RXNE=1". The handler sends each byte back, one more.
+#[test]
+fn the_receive_interrupt_echoes_each_byte() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int rx\n\
+         start: mov 0x5012, #0x22\n mov 0x5232, #0x02\n mov 0x5235, #0x2C\n rim\n\
+         wait: wfi\n jra wait\n\
+         rx: ld a, 0x5231\n inc a\n ld 0x5231, a\n iret"
+    ));
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    let driver = line(&mut mcu);
+    let start = mcu.cycles() + 20 * DIV;
+    send_bits(&mut mcu, driver, start, DIV, &frame(0x41, true));
+    run_to(&mut mcu, start, 25 * DIV);
+    let echoed = changes(&mcu, "PD5", start + 9 * DIV);
+    let (begun, level) = echoed[0];
+    assert_eq!(level, Level::Low, "{echoed:?}");
+    let bits: Vec<_> =
+        echoed.iter().map(|&(cycle, level)| ((cycle - begun) / DIV, level)).collect();
+    // 0x42: low for the start bit and bit 0, high, low for 4 bits, high,
+    // low, and high for the stop bit.
+    assert_eq!(
+        bits,
+        [
+            (0, Level::Low),
+            (2, Level::High),
+            (3, Level::Low),
+            (7, Level::High),
+            (8, Level::Low),
+            (9, Level::High)
+        ]
+    );
+}
+
+/// RM0016 rev 14 section 22.7.6: TIEN requests UART1's transmit interrupt,
+/// IRQ 17 (DS6120 rev 15 table 10), "whenever TXE=1".
+#[test]
+fn tien_requests_the_transmit_interrupt_while_txe_is_set() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int tx\n\
+         start: mov 0x5232, #0x02\n mov 0x5235, #0x88\n rim\n\
+         wait: wfi\n jra wait\n\
+         tx: mov 0x5235, #0x08\n mov 0x0000, #1\n iret"
+    ));
+    assert_eq!(mcu.run(1000), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0000), Some(1));
+    assert_eq!(read(&mut mcu, CR2), TEN);
+}
+
+// ---- clock gate ----
+
+/// RM0016 rev 14 section 9.5: CLK_PCKENR1 bit 3 gates UART1's fMASTER,
+/// table 17. What its registers do without a clock is not described.
+#[test]
+fn uart1_with_its_clock_gated_off_faults() {
+    let mut mcu = idle();
+    write(&mut mcu, CLK_PCKENR1, 0xF7);
+    assert_eq!(
+        mcu.read(SR, Size::Byte),
+        Err(Fault::Unmodelled { what: "UART1 with its clock gated off in CLK_PCKENR1" })
+    );
+}
+
+/// RM0016 rev 14 section 9.5: "you have to disable properly the peripheral
+/// using the appropriate bit, before stopping the corresponding clock".
+#[test]
+fn gating_off_the_clock_of_an_enabled_uart1_faults() {
+    let (mut mcu, _) = uart(REN);
+    assert_eq!(
+        mcu.write(CLK_PCKENR1, Size::Byte, 0xF7),
+        Err(Fault::Unmodelled { what: "stopping the clock of a running peripheral (CLK_PCKENRx)" })
+    );
+    write(&mut mcu, CR2, 0);
+    write(&mut mcu, CLK_PCKENR1, 0xF7);
+}
+
+// ---- what is not modelled ----
+
+/// What the model leaves out faults, and the write changes nothing. RM0016
+/// rev 14 sections 22.7.5 to 22.7.9, and table 61 for the reserved bits.
+#[test]
+fn what_is_not_modelled_faults() {
+    let unmodelled = |what| Err(Fault::Unmodelled { what });
+    let mut mcu = idle();
+    for (addr, value, what) in [
+        (CR1, 1 << 5, "the UART1 low-power stop (UART1_CR1.UARTD)"),
+        (CR1, 1 << 4, "UART1 9-bit words (UART1_CR1.M)"),
+        (CR1, 1 << 2, "UART1 parity (UART1_CR1.PCEN)"),
+        (CR2, 1 << 4, "UART1 idle-line detection (UART1_CR2.ILIEN)"),
+        (CR2, 1 << 1, "UART1 mute mode (UART1_CR2.RWU)"),
+        (CR2, 1 << 0, "UART1 break characters (UART1_CR2.SBK)"),
+        (CR3, 1 << 7, "setting a reserved bit of UART1_CR3"),
+        (CR3, 1 << 6, "UART1 LIN mode (UART1_CR3.LINEN)"),
+        (CR3, 0b11 << 4, "UART1 1.5 stop bits (smartcard)"),
+        (CR3, 0b01 << 4, "the reserved UART1 STOP value"),
+        (CR3, 1 << 3, "UART1 synchronous mode (UART1_CR3.CLKEN)"),
+        (CR4, 1 << 7, "setting a reserved bit of UART1_CR4"),
+        (CR4, 1 << 5, "UART1 LIN break detection (UART1_CR4.LBDIEN, LBDL, LBDF)"),
+        (CR5, 1 << 0, "setting a reserved bit of UART1_CR5"),
+        (CR5, 1 << 5, "UART1 smartcard, half-duplex or IrDA mode (UART1_CR5)"),
+        (CR5, 1 << 3, "UART1 smartcard, half-duplex or IrDA mode (UART1_CR5)"),
+    ] {
+        assert_eq!(mcu.write(addr, Size::Byte, value), unmodelled(what), "{addr:#x} {value:#x}");
+        assert_eq!(read(&mut mcu, addr), 0);
+    }
+    assert_eq!(
+        mcu.read(SR, Size::Word),
+        Err(Fault::Unmodelled { what: "an access to UART1 wider than a byte" })
+    );
+}
+
+/// RM0016 rev 14 section 22.7.3: "BRR1 = 00h means UART clock is
+/// disabled", whatever BRR2 holds.
+#[test]
+fn enabling_uart1_with_brr1_0_faults() {
+    let mut mcu = idle();
+    write(&mut mcu, BRR2, 0xFF);
+    write(&mut mcu, BRR1, 0x00);
+    assert_eq!(
+        mcu.write(CR2, Size::Byte, REN),
+        Err(Fault::Unmodelled { what: "UART1 with its clock disabled by UART1_BRR1 = 0" })
+    );
+    assert_eq!(read(&mut mcu, CR2), 0);
+}
+
+/// RM0016 rev 14 section 22.7.3: "the Baud Register value should not be
+/// changed during a transaction", and section 22.3.2 note 1: "The TEN bit
+/// should not be reset during transmission of data".
+#[test]
+fn changing_the_baud_rate_or_stopping_the_transmitter_mid_frame_faults() {
+    let (mut mcu, ten) = uart(TEN);
+    assert_eq!(
+        mcu.write(BRR1, Size::Byte, 0x03),
+        Err(Fault::Unmodelled { what: "changing the UART1 baud rate while UART1 is enabled" })
+    );
+    write(&mut mcu, BRR1, 0x02);
+    assert_eq!(
+        mcu.write(CR3, Size::Byte, 0b10 << 4),
+        Err(Fault::Unmodelled { what: "changing the UART1 stop bits while UART1 is enabled" })
+    );
+    assert_eq!(
+        mcu.write(CR2, Size::Byte, 0),
+        Err(Fault::Unmodelled { what: "disabling the UART1 transmitter while it is sending" }),
+        "the idle frame"
+    );
+    run_to(&mut mcu, ten, 11 * DIV);
+    write(&mut mcu, DR, 0x55);
+    assert_eq!(
+        mcu.write(DR, Size::Byte, 0x55).and(mcu.write(DR, Size::Byte, 0x55)),
+        Err(Fault::Unmodelled {
+            what: "writing UART1_DR while TXE is clear, over the byte waiting to be sent",
+        })
+    );
+    run_to(&mut mcu, ten, 31 * DIV);
+    write(&mut mcu, CR2, 0);
+    assert_eq!(
+        mcu.write(DR, Size::Byte, 0x55),
+        Err(Fault::Unmodelled { what: "writing UART1_DR while the transmitter is disabled" })
+    );
+}

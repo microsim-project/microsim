@@ -145,12 +145,12 @@ fn a_debugger_reads_words_most_significant_byte_first() {
 
 // ---- peripherals ----
 
-/// DS6120 rev 15 table 8: UART1_SR at 0x5230.
+/// DS6120 rev 15 table 8: SPI_CR1 at 0x5200.
 #[test]
 fn a_peripheral_without_a_model_faults_naming_its_register() {
     assert_eq!(
-        fault(stm8_asm!("ld a, 0x5230\n jra .")),
-        Fault::NoModel { peripheral: "UART1".into(), register: Some("SR".into()), offset: 0 }
+        fault(stm8_asm!("ld a, 0x5200\n jra .")),
+        Fault::NoModel { peripheral: "SPI".into(), register: Some("CR1".into()), offset: 0 }
     );
     // DS6120 rev 15 table 8: I2C has no register at 0x5215.
     assert_eq!(

@@ -115,6 +115,7 @@ kind = "uart1"
 base = 0x5230
 interrupts = { tx = 17, rx = 18 }
 gate = { register = "CLK.PCKENR1", bit = 3, reset = true }
+checked = true
 
 [peripheral.TIM1]
 kind = "tim1"

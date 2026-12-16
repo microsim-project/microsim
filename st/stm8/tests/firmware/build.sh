@@ -18,3 +18,6 @@ build() {
 # PB5 blinking from a busy loop, at 16 MHz and at the 2 MHz of reset.
 build blink blink
 build blink blink-2mhz -DRESET_CLOCK
+
+# UART1 echoing in upper case, at 16 MHz and 115 200 Bd.
+build echo echo
