@@ -55,13 +55,13 @@
 //! The 74-series and 4000-series chips are written from their datasheets,
 //! which the documentation and tests of each cite: the gates [`hc00`],
 //! [`hc04`], [`hc08`], [`hc32`] and [`hc86`], and [`ls00`], [`ls02`],
-//! [`ls04`], [`ls08`], [`ls32`] and [`ls86`], the flip-flops [`hc74`], the
-//! latches [`hc573`], the decoders [`hc138`], [`hc154`], [`ls138`] and
-//! [`ls139`], the data selectors [`ls157`], the adder [`ls283`], the
-//! buffers [`hc244`] and transceivers [`hc245`] and [`ls245`], the shift
-//! registers [`hc165`], parallel in, and [`hc595`], parallel out, and the
-//! decade counter [`cd4017`]. Other parts, such as memories and sensors,
-//! are in `microsim-parts`.
+//! [`ls04`], [`ls08`], [`ls32`] and [`ls86`], the flip-flops [`hc74`] and
+//! [`ls273`], the latches [`hc573`], the decoders [`hc138`], [`hc154`],
+//! [`ls138`] and [`ls139`], the data selectors [`ls157`], the adder
+//! [`ls283`], the buffers [`hc244`] and transceivers [`hc245`] and
+//! [`ls245`], the shift registers [`hc165`], parallel in, and [`hc595`],
+//! parallel out, and the decade counter [`cd4017`]. Other parts, such as
+//! memories and sensors, are in `microsim-parts`.
 
 mod bits;
 mod buffer;
@@ -90,6 +90,7 @@ pub mod ls138;
 pub mod ls139;
 pub mod ls157;
 pub mod ls245;
+pub mod ls273;
 pub mod ls283;
 pub mod ls32;
 pub mod ls86;
