@@ -1,48 +1,50 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From I2C0, and I2C1 is the same. Nothing is checked.
+# From I2C0, and I2C1 is the same. The registers are checked against the
+# RP2040 datasheet, build 4c5ccacb2c2f: table 473 has their offsets, and
+# tables 474 to 515 their fields and reset values.
 
 interrupts = ["IRQ"]
 
 [register]
-IC_CON = { offset = 0x00, reset = 0x0000_0065 }
-IC_TAR = { offset = 0x04, reset = 0x0000_0055 }
-IC_SAR = { offset = 0x08, reset = 0x0000_0055 }
-IC_DATA_CMD = { offset = 0x10, reset = 0x0000_0000 }
-IC_SS_SCL_HCNT = { offset = 0x14, reset = 0x0000_0028 }
-IC_SS_SCL_LCNT = { offset = 0x18, reset = 0x0000_002F }
-IC_FS_SCL_HCNT = { offset = 0x1C, reset = 0x0000_0006 }
-IC_FS_SCL_LCNT = { offset = 0x20, reset = 0x0000_000D }
-IC_INTR_STAT = { offset = 0x2C, reset = 0x0000_0000 }
-IC_INTR_MASK = { offset = 0x30, reset = 0x0000_08FF }
-IC_RAW_INTR_STAT = { offset = 0x34, reset = 0x0000_0000 }
-IC_RX_TL = { offset = 0x38, reset = 0x0000_0000 }
-IC_TX_TL = { offset = 0x3C, reset = 0x0000_0000 }
-IC_CLR_INTR = { offset = 0x40, reset = 0x0000_0000 }
-IC_CLR_RX_UNDER = { offset = 0x44, reset = 0x0000_0000 }
-IC_CLR_RX_OVER = { offset = 0x48, reset = 0x0000_0000 }
-IC_CLR_TX_OVER = { offset = 0x4C, reset = 0x0000_0000 }
-IC_CLR_RD_REQ = { offset = 0x50, reset = 0x0000_0000 }
-IC_CLR_TX_ABRT = { offset = 0x54, reset = 0x0000_0000 }
-IC_CLR_RX_DONE = { offset = 0x58, reset = 0x0000_0000 }
-IC_CLR_ACTIVITY = { offset = 0x5C, reset = 0x0000_0000 }
-IC_CLR_STOP_DET = { offset = 0x60, reset = 0x0000_0000 }
-IC_CLR_START_DET = { offset = 0x64, reset = 0x0000_0000 }
-IC_CLR_GEN_CALL = { offset = 0x68, reset = 0x0000_0000 }
-IC_ENABLE = { offset = 0x6C, reset = 0x0000_0000 }
-IC_STATUS = { offset = 0x70, reset = 0x0000_0006 }
-IC_TXFLR = { offset = 0x74, reset = 0x0000_0000 }
-IC_RXFLR = { offset = 0x78, reset = 0x0000_0000 }
-IC_SDA_HOLD = { offset = 0x7C, reset = 0x0000_0001 }
-IC_TX_ABRT_SOURCE = { offset = 0x80, reset = 0x0000_0000 }
-IC_SLV_DATA_NACK_ONLY = { offset = 0x84, reset = 0x0000_0000 }
-IC_DMA_CR = { offset = 0x88, reset = 0x0000_0000 }
-IC_DMA_TDLR = { offset = 0x8C, reset = 0x0000_0000 }
-IC_DMA_RDLR = { offset = 0x90, reset = 0x0000_0000 }
-IC_SDA_SETUP = { offset = 0x94, reset = 0x0000_0064 }
-IC_ACK_GENERAL_CALL = { offset = 0x98, reset = 0x0000_0001 }
-IC_ENABLE_STATUS = { offset = 0x9C, reset = 0x0000_0000 }
-IC_FS_SPKLEN = { offset = 0xA0, reset = 0x0000_0007 }
-IC_CLR_RESTART_DET = { offset = 0xA8, reset = 0x0000_0000 }
-IC_COMP_PARAM_1 = { offset = 0xF4, reset = 0x0000_0000 }
-IC_COMP_VERSION = { offset = 0xF8, reset = 0x3230_312A }
-IC_COMP_TYPE = { offset = 0xFC, reset = 0x4457_0140 }
+IC_CON = { offset = 0x00, reset = 0x0000_0065, checked = true }
+IC_TAR = { offset = 0x04, reset = 0x0000_0055, checked = true }
+IC_SAR = { offset = 0x08, reset = 0x0000_0055, checked = true }
+IC_DATA_CMD = { offset = 0x10, reset = 0x0000_0000, checked = true }
+IC_SS_SCL_HCNT = { offset = 0x14, reset = 0x0000_0028, checked = true }
+IC_SS_SCL_LCNT = { offset = 0x18, reset = 0x0000_002F, checked = true }
+IC_FS_SCL_HCNT = { offset = 0x1C, reset = 0x0000_0006, checked = true }
+IC_FS_SCL_LCNT = { offset = 0x20, reset = 0x0000_000D, checked = true }
+IC_INTR_STAT = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+IC_INTR_MASK = { offset = 0x30, reset = 0x0000_08FF, checked = true }
+IC_RAW_INTR_STAT = { offset = 0x34, reset = 0x0000_0000, checked = true }
+IC_RX_TL = { offset = 0x38, reset = 0x0000_0000, checked = true }
+IC_TX_TL = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+IC_CLR_INTR = { offset = 0x40, reset = 0x0000_0000, checked = true }
+IC_CLR_RX_UNDER = { offset = 0x44, reset = 0x0000_0000, checked = true }
+IC_CLR_RX_OVER = { offset = 0x48, reset = 0x0000_0000, checked = true }
+IC_CLR_TX_OVER = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+IC_CLR_RD_REQ = { offset = 0x50, reset = 0x0000_0000, checked = true }
+IC_CLR_TX_ABRT = { offset = 0x54, reset = 0x0000_0000, checked = true }
+IC_CLR_RX_DONE = { offset = 0x58, reset = 0x0000_0000, checked = true }
+IC_CLR_ACTIVITY = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+IC_CLR_STOP_DET = { offset = 0x60, reset = 0x0000_0000, checked = true }
+IC_CLR_START_DET = { offset = 0x64, reset = 0x0000_0000, checked = true }
+IC_CLR_GEN_CALL = { offset = 0x68, reset = 0x0000_0000, checked = true }
+IC_ENABLE = { offset = 0x6C, reset = 0x0000_0000, checked = true }
+IC_STATUS = { offset = 0x70, reset = 0x0000_0006, checked = true }
+IC_TXFLR = { offset = 0x74, reset = 0x0000_0000, checked = true }
+IC_RXFLR = { offset = 0x78, reset = 0x0000_0000, checked = true }
+IC_SDA_HOLD = { offset = 0x7C, reset = 0x0000_0001, checked = true }
+IC_TX_ABRT_SOURCE = { offset = 0x80, reset = 0x0000_0000, checked = true }
+IC_SLV_DATA_NACK_ONLY = { offset = 0x84, reset = 0x0000_0000, checked = true }
+IC_DMA_CR = { offset = 0x88, reset = 0x0000_0000, checked = true }
+IC_DMA_TDLR = { offset = 0x8C, reset = 0x0000_0000, checked = true }
+IC_DMA_RDLR = { offset = 0x90, reset = 0x0000_0000, checked = true }
+IC_SDA_SETUP = { offset = 0x94, reset = 0x0000_0064, checked = true }
+IC_ACK_GENERAL_CALL = { offset = 0x98, reset = 0x0000_0001, checked = true }
+IC_ENABLE_STATUS = { offset = 0x9C, reset = 0x0000_0000, checked = true }
+IC_FS_SPKLEN = { offset = 0xA0, reset = 0x0000_0007, checked = true }
+IC_CLR_RESTART_DET = { offset = 0xA8, reset = 0x0000_0000, checked = true }
+IC_COMP_PARAM_1 = { offset = 0xF4, reset = 0x0000_0000, checked = true }
+IC_COMP_VERSION = { offset = 0xF8, reset = 0x3230_312A, checked = true }
+IC_COMP_TYPE = { offset = 0xFC, reset = 0x4457_0140, checked = true }

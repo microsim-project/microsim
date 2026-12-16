@@ -60,6 +60,7 @@ use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
 use crate::dma::{self, Dma};
 use crate::dreq::Dreq;
+use crate::i2c::{self, I2c};
 use crate::io_bank0::{self, IoBank0};
 use crate::io_qspi::{self, IoQspi};
 use crate::pad;
@@ -231,6 +232,8 @@ struct Context<'a> {
     pwm: pwm::Outputs,
     /// The SPIs' outputs to the pads.
     spi: [spi::Outputs; 2],
+    /// The I2Cs' SCL and SDA.
+    i2c: [i2c::Outputs; 2],
     /// The DREQs of PIO0 and PIO1, those of the TX FIFOs and then those of
     /// the RX FIFOs, which pace the DMA.
     dreqs: [[Dreq; 8]; 2],
@@ -279,6 +282,17 @@ fn add_spi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Spi::new(index, interrupt, cx.spi[index]);
     let spi = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, Async::new(spi, spi::run));
+}
+
+/// Add an I2C: I2C0, or else I2C1.
+fn add_i2c(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let index = usize::from(name != "I2C0");
+    let [interrupt] = rules.interrupts[..] else {
+        panic!("the I2C's description has one interrupt")
+    };
+    let block = I2c::new(index, interrupt, cx.i2c[index]);
+    let i2c = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, Async::new(i2c, i2c::run));
 }
 
 /// Add the function selects of the user bank, which pass the signals
@@ -373,6 +387,7 @@ fn model(kind: &str) -> Option<Model> {
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
         "spi" => model(spi::REGISTERS, add_spi),
+        "i2c" => model(i2c::REGISTERS, add_i2c),
         "xosc" => model(xosc::REGISTERS, add::<Xosc>),
         "uart" => model(uart::REGISTERS, add_uart),
         "timer" => model(timer::REGISTERS, add_timer),
@@ -432,6 +447,7 @@ impl Describe for Config {
         let pio = [0, 1].map(|block| pio::Outputs::new(sim, block));
         let pwm = pwm::Outputs::new(sim);
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index));
+        let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
         let dreqs = [0, 1].map(|block| {
             std::array::from_fn(|fifo| {
                 let (kind, sm) = (["TX", "RX"][fifo / 4], fifo % 4);
@@ -439,7 +455,8 @@ impl Describe for Config {
                 Dreq::new(sim, &name, pio::RESET_WORDS[fifo])
             })
         });
-        let mut cx = Context { builder, sim, xip, uart_tx, uart_rx, pio, pwm, spi, dreqs, windows };
+        let mut cx =
+            Context { builder, sim, xip, uart_tx, uart_rx, pio, pwm, spi, i2c, dreqs, windows };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
                 return error(format!("{} has no block of registers", peripheral.name));
@@ -470,7 +487,7 @@ impl Describe for Config {
             let pins = PINS.iter().chain(&GPIOS).map(|&name| name.into()).collect();
             return Err(BuildError::NoSuchPin(NoSuchPin { chip: chip.name, pin, pins }));
         }
-        let outputs = Outputs { xip, uart_tx, pio, pwm, spi };
+        let outputs = Outputs { xip, uart_tx, pio, pwm, spi, i2c };
         let shared = Shared::new(sim, nets, gpios, outputs, core.reset_hz, self.crystal_hz);
         builder.shared(shared);
         Ok(builder)

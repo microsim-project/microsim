@@ -119,6 +119,14 @@ impl Block for Resets {
                         quiet_spis.push(shared.spi[spi]);
                     }
                 }
+                // An I2C in reset releases its lines, as after reset.
+                let mut quiet_i2cs = Vec::new();
+                for (i2c, name) in ["I2C0", "I2C1"].into_iter().enumerate() {
+                    if !shared.held & value & bit(name).expect("RESETS has the I2Cs") != 0 {
+                        shared.i2c_resets[i2c] += 1;
+                        quiet_i2cs.push(shared.i2c[i2c]);
+                    }
+                }
                 if !shared.held & value & bit("DMA").expect("RESETS has the DMA") != 0 {
                     shared.dma_resets += 1;
                 }
@@ -141,6 +149,9 @@ impl Block for Resets {
                     pwm.quiet(cx);
                 }
                 for outputs in quiet_spis {
+                    outputs.quiet(cx);
+                }
+                for outputs in quiet_i2cs {
                     outputs.quiet(cx);
                 }
                 // Pads that are now in reset act as after reset.

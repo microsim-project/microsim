@@ -14,13 +14,18 @@
 //! pads' own peripheral, PADS_QSPI, follows those nets.
 //!
 //! Of the functions of the user bank's pins (table 280), the SIO, the
-//! SPIs, the UARTs' data, PWM and the PIO blocks have a model. A pin that is
+//! SPIs, the UARTs' data, the I2Cs, PWM and the PIO blocks have a model. A pin that is
 //! an SPI's SCK, CSn or TX drives the level of the SPI's output, a net
 //! inside the chip, with its output enabled. A pin that is its RX is an
 //! input, which the SPI samples. A pin that is a UART's
 //! transmit data follows the UART's output, a net inside the chip, as the
 //! QSPI bank's pins do the SSI's. A pin that is its receive data is an
-//! input, which IO_BANK0 passes on to the UART. A pin with PIO0 or PIO1 as
+//! input, which IO_BANK0 passes on to the UART. A pin that is an I2C's
+//! SCL or SDA follows the I2C's output for it, a net inside the chip:
+//! low, the pad drives low with its output enabled, and otherwise its
+//! output is not enabled: "The output drivers are open-drain" (section
+//! 4.3.3).
+//! The I2C reads the pin itself. A pin with PIO0 or PIO1 as
 //! its function follows the block's output level and output enable for it,
 //! two nets inside the chip. A pin with PWM as its function drives the
 //! level of the slice's output for it, a net inside the chip, with its
@@ -90,11 +95,12 @@ const FUNCSEL: u32 = 0x1F;
 /// The functions with a model, by their numbers in FUNCSEL. A pin of the
 /// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
 /// has the SIO as its function 5 too, an SPI as its function 1, a UART as
-/// its function 2, PWM as its function 4, PIO0 and PIO1 as its functions 6
+/// its function 2, an I2C as its function 3, PWM as its function 4, PIO0 and PIO1 as its functions 6
 /// and 7, and no XIP (table 280).
 const FUNCSEL_XIP: u32 = 0;
 const FUNCSEL_SPI: u32 = 1;
 const FUNCSEL_UART: u32 = 2;
+const FUNCSEL_I2C: u32 = 3;
 const FUNCSEL_PWM: u32 = 4;
 const FUNCSEL_SIO: u32 = 5;
 const FUNCSEL_PIO0: u32 = 6;
@@ -195,6 +201,9 @@ pub(crate) struct Pad {
     /// What the pin is with an SPI as its function, which only the user
     /// bank's pins have.
     pub spi: Option<SpiSignal>,
+    /// The net of the I2C's SCL or SDA that the pin is with an I2C as its
+    /// function, which only the user bank's pins have.
+    pub i2c: Option<NetId>,
     /// What the pin is besides the SIO's.
     pub signal: Signal,
 }
@@ -204,8 +213,9 @@ impl Pad {
     /// reset, pulling its pin as that says.
     pub fn new(sim: &mut Sim, net: NetId, control: u8, signal: Signal) -> Pad {
         let driver = sim.add_driver(net);
-        let (out, oe, pio, pwm, spi) = (false, false, None, None, None);
-        let pad = Pad { net, driver, control, io: IO_RESET, out, oe, pio, pwm, spi, signal };
+        let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
+        let io = IO_RESET;
+        let pad = Pad { net, driver, control, io, out, oe, pio, pwm, spi, i2c, signal };
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver, drive, now);
         pad
@@ -225,7 +235,7 @@ impl Pad {
         match (io & FUNCSEL, self.signal) {
             (FUNCSEL_SIO | FUNCSEL_NULL, _)
             | (
-                FUNCSEL_SPI | FUNCSEL_PWM | FUNCSEL_PIO0 | FUNCSEL_PIO1,
+                FUNCSEL_SPI | FUNCSEL_I2C | FUNCSEL_PWM | FUNCSEL_PIO0 | FUNCSEL_PIO1,
                 Signal::UartTx(_) | Signal::UartRx(_) | Signal::UartFlow,
             )
             | (FUNCSEL_XIP, Signal::Xip(_))
@@ -238,7 +248,7 @@ impl Pad {
             }
             _ => {
                 return Err(Refused::Unmodelled(
-                    "a function of a pin other than the SIO, an SPI, a UART, PWM and PIO",
+                    "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM and PIO",
                 ));
             }
         }
@@ -274,6 +284,14 @@ impl Pad {
             (FUNCSEL_SPI, _) => match self.follows_spi().map(|net| nets.level(net)) {
                 Some(Level::High) => (Some(true), true),
                 Some(Level::Low) => (Some(false), true),
+                _ => (None, false),
+            },
+            // The I2C drives its lines low or not at all: "drivers drive
+            // a signal low, or when not driven the signal will be pulled
+            // high" (section 4.3.1.3).
+            (FUNCSEL_I2C, _) => match self.follows_i2c().map(|net| nets.level(net)) {
+                Some(Level::Low) => (Some(false), true),
+                Some(Level::High) => (Some(true), false),
                 _ => (None, false),
             },
             (FUNCSEL_PWM, _) => match self.follows_pwm().map(|net| nets.level(net)) {
@@ -337,6 +355,15 @@ impl Pad {
     pub fn follows_pwm(&self) -> Option<NetId> {
         match self.io & FUNCSEL {
             FUNCSEL_PWM => self.pwm,
+            _ => None,
+        }
+    }
+
+    /// The net of the I2C's SCL or SDA that the pin follows, if it has an
+    /// I2C as its function.
+    pub fn follows_i2c(&self) -> Option<NetId> {
+        match self.io & FUNCSEL {
+            FUNCSEL_I2C => self.i2c,
             _ => None,
         }
     }

@@ -7,6 +7,7 @@ mod chip_reset;
 mod clocks;
 mod dma;
 mod dreq;
+mod i2c;
 mod io_bank0;
 mod io_qspi;
 mod pad;
@@ -78,12 +79,16 @@ struct Shared {
     spis_enabled: u32,
     /// How often RESETS has put each SPI into reset.
     spi_resets: [u32; 2],
+    /// How often RESETS has put each I2C into reset.
+    i2c_resets: [u32; 2],
     /// The outputs of PIO0 and PIO1 to the user bank's pads.
     pio: [pio::Outputs; 2],
     /// The PWM's outputs to the user bank's pads.
     pwm: pwm::Outputs,
     /// The SPIs' outputs to the user bank's pads.
     spi: [spi::Outputs; 2],
+    /// The I2Cs' outputs to the user bank's pads.
+    i2c: [i2c::Outputs; 2],
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -106,6 +111,8 @@ struct Outputs {
     pwm: pwm::Outputs,
     /// The SPIs' outputs.
     spi: [spi::Outputs; 2],
+    /// The I2Cs' SCL and SDA.
+    i2c: [i2c::Outputs; 2],
 }
 
 impl Shared {
@@ -121,7 +128,7 @@ impl Shared {
         rosc_hz: u64,
         crystal_hz: Option<u64>,
     ) -> Shared {
-        let Outputs { xip, uart_tx, pio, pwm, spi } = outputs;
+        let Outputs { xip, uart_tx, pio, pwm, spi, i2c } = outputs;
         let qspi = std::array::from_fn(|pin| {
             pad::Pad::new(sim, nets[pin], pad::QSPI_RESET[pin], pad::Signal::Xip(xip[pin]))
         });
@@ -130,7 +137,10 @@ impl Shared {
             let pad = pad::Pad::new(sim, gpios[pin], pad::GPIO_RESET, signal);
             let pio = Some(pio.map(|outputs| outputs.nets(pin)));
             let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
-            pad::Pad { pio, pwm, spi, ..pad }
+            // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0
+            // and I2C1 in turn.
+            let i2c = Some(i2c[pin / 2 % 2].of_role(pin % 2));
+            pad::Pad { pio, pwm, spi, i2c, ..pad }
         });
         Shared {
             held: resets::ALL,
@@ -148,9 +158,11 @@ impl Shared {
             pwm_resets: 0,
             spis_enabled: 0,
             spi_resets: [0; 2],
+            i2c_resets: [0; 2],
             pio,
             pwm,
             spi,
+            i2c,
             sio_held: false,
             sio_resets: 0,
             cache: xip_ctrl::Cache::default(),
