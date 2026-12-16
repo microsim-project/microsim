@@ -1,8 +1,161 @@
 # Design
 
-How Microsim is built, and why. [README.md](../README.md) has the goals and
-[AGENTS.md](../AGENTS.md) the rules for working on it. The details are in each
-crate's documentation, which these pages point to rather than repeat.
+Microsim's goal is to provide deterministic and cycle-accurate simulation of
+digital circuits, and later of mixed digital and analog ones. It is implemented
+in Rust, with a library-first approach. It is designed to be used as a library,
+allowing you to reproduce your board in software, load firmware, and write unit
+tests that simulate stimuli and capture effects.
+
+## Principles
+
+The principles follow from what Microsim is designed for, which is testing
+firmware and electronic circuits like ordinary software.
+
+- **Never silently wrong.** What is not modelled faults when firmware touches
+  it. What works by luck on hardware is a finding. This lets Microsim report
+  what hardware may let pass, for example undefined behaviour, the conditions a
+  chip's errata describe, and signals outside a datasheet's limits, such as a
+  pulse shorter than the minimum.
+- **Hardware decides.** By default, models follow the vendor's documents.
+  Vendor's documents are encoded as unit tests, which cite the source of the
+  data. Tests are run against other simulators as witnesses. Where possible,
+  behaviour is checked on real hardware, because datasheets can be wrong.
+  Where a test on hardware disagrees with a datasheet, the hardware wins.
+  Where sources disagree and no hardware test settles it, the code names both.
+- **Deterministic.** The libraries do no I/O and never read the wall clock.
+  The same firmware and inputs should always give the same run.
+- **Library first.** The crates are the product. It's possible to build on top
+  of Microsim, but using it as a library is the first-class use-case it is
+  designed for.
+- **Async first.** Peripherals and devices are `async` tasks that wait on
+  registers, pins and clocks. Implementing cores and peripherals is much
+  cleaner using the abstractions that async brings.
+- **Tests work at the pins.** Tests drive and read the pins, as a test bench
+  would. Firmware symbols are not the default, as production firmware has none.
+- **Chips come from descriptions,** with a model per kind of peripheral.
+  Often, manufacturers have families of chips that are related and differ only
+  in RAM, flash and peripherals. Using descriptions instead of hard-coding
+  variants in software makes it easy to add support for new models.
+
+## Layers
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ Frontends: the CLI                                         cli   │
+├──────────────────────────────────────────────────────────────────┤
+│ The façade users depend on                            microsim   │
+├───────────────────────────┬──────────────────────┬───────────────┤
+│ Chips                     │ Cores                │ Off the chip  │
+│ st/stm32: STM32C031       │ cores/arm: Cortex-M0+│ devices       │
+│ rp: RP2040                │ cores/riscv: Hazard3 │ logic         │
+│ microchip/avr: ATmega328P,│ microchip/avr: AVR   │ parts         │
+│   ATmega168P              │ st/stm8: STM8        │               │
+│ wdc: a W65C02S board      │ wdc: W65C02S         │               │
+├───────────────────────────┴──────────────────────┴───────────────┤
+│ Descriptions: chipdesc, with drafts from tools/svd and           │
+│ microchip/atdf                                                   │
+├──────────────────────────────────────────────────────────────────┤
+│ core: time, nets, tasks, devices, chips, faults, findings, VCD   │
+│ loader: ELF and Intel HEX                                        │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+### Command-line Interface
+
+The Microsim command-line interface, in `microsim-cli`, is currently a stub.
+`microsim run` runs firmware on a single chip with nothing connected to it: an
+ATmega328P, an ATmega168P, an STM32C031 or the W65C02S board. It can attach a
+serial port to the chip's serial pins and print what the firmware sends, and
+write the waveforms of the chip's pins to a VCD file.
+
+### Microsim crate
+
+The `microsim` crate is a façade crate. It re-exports the other crates that
+make up Microsim, allowing you to easily add it to a project as a single
+dependency, without having to worry about picking the right versions for the
+crates. Each chip family and architecture is behind a feature, and `full` turns
+on all of them. The CLI and any other frontend use it, and add no simulation
+logic of their own.
+
+### Parts and devices
+
+Digital logic parts can be built using the primitives of the `microsim-logic`
+crate. This has pins, gates and decoders as `async` processes on nets, and the
+74HC, 74LS and CD4000 series logic chips built from them, such as the 74HC595
+shift register and the CD4017B counter.
+
+The `microsim-parts` crate has models of other real parts, held to their
+datasheets. This includes memories, I/O expanders, a PWM controller, a
+real-time clock and a temperature sensor, and the I²C, SPI and 1-Wire buses
+they are built on. What firmware does against a part's datasheet is a finding.
+
+The `microsim-devices` crate has test equipment, for example serial ports. It
+is idealised and designed to be driven by a test.
+
+### Chips
+
+Microsim implements chips from different vendors. These are implemented
+according to the manufacturer's datasheets and reference manuals, and
+cross-tested against other simulators. Validating timing and behaviour on
+hardware where the documents are ambiguous is planned.
+
+Every chip is instantiated from a chip description, which is implemented in
+`microsim-chipdesc`. This is similar to SVD files or ATDF files, but has
+specific information that Microsim needs. The `svd2chipdesc` and
+`atdf2chipdesc` tools (in `tools/`) draft a chip description from a vendor's
+SVD or ATDF file, which `microsim-svd` and `microsim-atdf` read. The vendors'
+files stay witnesses: tests check the descriptions against them.
+
+The chips that are currently implemented are:
+
+- The ATmega328P and ATmega168P, in the `microsim-avr` crate.
+- The STM32C031, in the `microsim-stm32` crate.
+- The Raspberry Pi RP2040, in the `microsim-rp` crate.
+- A single-board computer with a W65C02S, W65C22s and W65C51Ns, in the
+  `microsim-wdc` crate.
+
+### CPU cores
+
+Each CPU core is in its own crate. A core that more than one vendor's chips use
+is in `cores`, and the others stay with their vendor.
+
+- `microsim-arm` (`cores/arm`) has the Cortex-M0+, and a machine for it with a
+  vendor's peripherals around it, which `microsim-stm32` and `microsim-rp` fill
+  in.
+- `microsim-riscv` (`cores/riscv`) has the Hazard3 core of the RP2350, and a
+  bare machine with only flash and RAM.
+- `microsim-stm8` (`st/stm8`) has the STM8 core, and a bare machine too.
+- `microsim-avr` (`microchip/avr`) has the AVR core, together with its chips.
+- `microsim-wdc` (`wdc`) has the W65C02S, together with its board.
+
+### Core
+
+The `microsim-core` crate has the simulation, which consists of time, nets, the
+tasks and devices on a board, and the loop that runs them, with the faults and
+findings that stop a run and the VCD output. It also has the `Machine` struct
+that every chip is made up of, and the framework peripherals are written in.
+
+The `microsim-loader` crate reads firmware: ELF files and Intel HEX.
+
+### Examples
+
+The `examples` directory has programs built on the façade, such as Conway's
+Game of Life on a grid of ATmega328Ps, with the cells' firmware.
+
+### Tools
+
+The tools are what the tests and chip descriptions are made with. Microsim does
+not depend on them.
+
+- `microchip/mchp`, `tools/simavr-trace`, `tools/unicorn-trace` and
+  `tools/hazard3-trace` run other simulators and Hazard3's RTL for the
+  differential tests.
+- `tools/asm` assembles the small programs of the tests with the platform's own
+  toolchain.
+- `tools/svd`, `tools/svd2chipdesc` and `tools/atdf2chipdesc` read the vendors'
+  descriptions and draft chip descriptions from them.
+
+## Further reading
 
 - [Time](time.md): one timeline, instants and their rounds, clocks, and CPUs
   that run ahead of everything else.
@@ -12,77 +165,3 @@ crate's documentation, which these pages point to rather than repeat.
   that catch up by arithmetic, and the cores.
 - [Testing](testing.md): tests at the pins, the datasheet as the judge, and
   other simulators as witnesses.
-
-## Layers
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│ Frontends: the CLI                                         cli   │
-├──────────────────────────────────────────────────────────────────┤
-│ The façade users depend on                            microsim   │
-├────────────────────────┬─────────────────────┬───────────────────┤
-│ Chips                  │ Cores               │ Off the chip      │
-│ stm32: STM32C0         │ arm: Cortex-M0+     │ devices: a serial │
-│ microchip/avr: ATmega  │ microchip/avr: AVR  │   port            │
-│ wdc: a W65C02S board   │ wdc: W65C02S        │ logic: gates,     │
-│                        │ riscv: Hazard3      │   74HC00, 04, 08, │
-│                        │ stm8: STM8          │   32, 74, 86,     │
-│                        │                     │   138, 154, 165,  │
-│                        │                     │   244, 245, 573,  │
-│                        │                     │   595, 74LS00,    │
-│                        │                     │   02, 04, 08, 32, │
-│                        │                     │   86, 138, 139,   │
-│                        │                     │   245, CD4017B    │
-│                        │                     │ parts: W25Q16JV,  │
-│                        │                     │   24XX EEPROMs,   │
-│                        │                     │   MCP23017,       │
-│                        │                     │   MCP23S17,       │
-│                        │                     │   PCF8574,        │
-│                        │                     │   PCA9685,        │
-│                        │                     │   DS3231,         │
-│                        │                     │   DS18B20, I²C,   │
-│                        │                     │   1-Wire, SPI     │
-├────────────────────────┴─────────────────────┴───────────────────┤
-│ Descriptions: chipdesc, with drafts from svd and microchip/atdf  │
-├──────────────────────────────────────────────────────────────────┤
-│ core: time, nets, tasks, devices, chips, faults, findings, VCD   │
-│ loader: ELF and Intel HEX                                        │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-- `core` knows no chip. It has the simulation (`sim`): time, nets, the tasks
-  and devices on a board, and the loop that runs them. It also has what every
-  chip is made of: a `Machine` that runs a core with its memory and
-  peripherals (`chip`), and the framework peripherals are written in
-  (`peripheral`).
-- `arm`, `microchip/avr`, `riscv`, `stm8` and `wdc` each have a CPU core.
-  `riscv` and `stm8` have a bare machine with only flash and RAM. `arm` also
-  has a machine for a Cortex-M0+ with a vendor's peripherals around it, which
-  `stm32` fills in. The AVR crate has its chips itself, and `wdc` a board
-  with RAM, ROM, W65C22s and W65C51Ns at addresses the board decodes.
-- `chipdesc` reads chip descriptions. `svd` and `microchip/atdf` read the
-  vendors' own, and `tools/svd2chipdesc` and `tools/atdf2chipdesc` draft
-  descriptions from them.
-- `logic`, `parts` and `devices` are what sits on the board around a chip.
-  `logic` has the pins and gates parts are written with, and the 74-series
-  logic chips. `parts` has models of other real parts, such as memories,
-  held to their datasheets: what firmware does against the datasheet is a
-  finding. `devices` has test equipment, such as a serial port, which is
-  idealised and is how a test drives the board and reads it.
-- `microsim` re-exports the others behind features. The CLI and any other
-  frontend use it, and add no simulation logic of their own.
-- `microchip/mchp`, `tools/simavr-trace` and `tools/unicorn-trace` run other
-  simulators for the differential tests.
-- `asm` assembles the small programs of the tests.
-
-## Principles
-
-These shape everything in the pages that follow. AGENTS.md has them in full.
-
-- **Never silently wrong.** What is not modelled faults when firmware touches
-  it. What works by luck on hardware is a finding.
-- **Deterministic.** The libraries do no I/O and never read the wall clock.
-  The same firmware and inputs give the same run.
-- **Library first.** The crates are the product.
-- **Async first.** Peripherals and devices are `async` tasks that wait on
-  registers, pins and clocks.
