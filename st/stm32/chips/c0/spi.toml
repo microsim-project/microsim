@@ -1,6 +1,13 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From SPI1. Nothing is checked.
+# SPI/I2S, the serial peripheral interface of the STM32C0 series. RM0490 rev 6
+# chapter 27.
 
+# Section 27.9: "The peripheral registers can be accessed by half-words (16-bit)
+# or words (32-bit). SPI_DR in addition can be accessed by 8-bit access." Each
+# register is 16 bits, four bytes from the next (table 139), so a word at its
+# offset covers it and the 16 bits after it.
+widths = [16]
+
+# Table 136.
 interrupts = ["global"]
 
 # Sections 27.5.1 and 27.7.1. The I2S pins are the SPI's, but for MCK, and
@@ -16,12 +23,13 @@ I2S_WS = "inout"
 I2S_MCK = "out"
 
 [register]
-CR1 = { offset = 0x00, size = 16, widths = [16], reset = 0x0000 }
-CR2 = { offset = 0x04, size = 16, widths = [16], reset = 0x0700 }
-SR = { offset = 0x08, size = 16, widths = [16], reset = 0x0002 }
-DR = { offset = 0x0C, size = 16, widths = [16], reset = 0x0000 }
-CRCPR = { offset = 0x10, size = 16, widths = [16], reset = 0x0007 }
-RXCRCR = { offset = 0x14, size = 16, widths = [16], reset = 0x0000 }
-TXCRCR = { offset = 0x18, size = 16, widths = [16], reset = 0x0000 }
-I2SCFGR = { offset = 0x1C, size = 16, widths = [16], reset = 0x0000 }
-I2SPR = { offset = 0x20, size = 16, widths = [16], reset = 0x0002 }
+CR1 = { offset = 0x00, size = 16, reset = 0x0000, checked = true } # 27.9.1
+CR2 = { offset = 0x04, size = 16, reset = 0x0700, checked = true } # 27.9.2
+SR = { offset = 0x08, size = 16, reset = 0x0002, checked = true }  # 27.9.3
+# 27.9.4, which takes bytes too.
+DR = { offset = 0x0C, size = 16, widths = [8, 16], reset = 0, checked = true }
+CRCPR = { offset = 0x10, size = 16, reset = 0x0007, checked = true }           # 27.9.5
+RXCRCR = { offset = 0x14, size = 16, reset = 0x0000, checked = true }          # 27.9.6
+TXCRCR = { offset = 0x18, size = 16, reset = 0x0000, checked = true }          # 27.9.7
+I2SCFGR = { offset = 0x1C, size = 16, reset = 0x0000, checked = true }         # 27.9.8
+I2SPR = { offset = 0x20, size = 16, reset = 0x0002, checked = true }           # 27.9.9

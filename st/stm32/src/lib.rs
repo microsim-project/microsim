@@ -45,6 +45,7 @@ pub mod iwdg;
 pub mod lsi;
 pub mod rcc;
 pub mod reset;
+pub mod spi;
 pub mod stm32c031;
 pub mod tim14;
 pub mod usart;
@@ -545,6 +546,11 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "i2c") => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
         (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
+        // The I2S signals are I2S mode's, which the model refuses, and NSS is
+        // only an output: hardware NSS as an input is refused too.
+        (Family::C0, "spi") => {
+            (spi::add, spi::REGISTERS, &[("SCK", Out), ("MOSI", Out), ("MISO", In), ("NSS", Out)])
+        }
         // The model uses the channel as an output only: input capture is a
         // fault.
         (Family::C0, "tim14") => (tim14::add, tim14::REGISTERS, &[("CH1", Out)]),

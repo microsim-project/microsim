@@ -189,8 +189,8 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
 }
 
 /// The pads route only the signals that models use: USART TX and RX, TIM14
-/// CH1 and I2C1 SCL and SDA, which DS13867 rev 4 tables 13 to 20 give these
-/// pads.
+/// CH1, I2C1 SCL and SDA, and SPI1 SCK, MOSI, MISO and NSS, which DS13867
+/// rev 4 tables 13 to 20 give these pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
     let mut routes: Vec<_> = device()
@@ -231,6 +231,24 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PB7 AF6 I2C1_SDA Both",
         "PB9 AF6 I2C1_SDA Both",
         "PC14 AF14 I2C1_SDA Both",
+        "PA1 AF0 SPI1_SCK Out",
+        "PA5 AF0 SPI1_SCK Out",
+        "PB3 AF0 SPI1_SCK Out",
+        "PB6 AF10 SPI1_SCK Out",
+        "PA2 AF0 SPI1_MOSI Out",
+        "PA7 AF0 SPI1_MOSI Out",
+        "PA12 AF0 SPI1_MOSI Out",
+        "PB5 AF0 SPI1_MOSI Out",
+        "PB6 AF8 SPI1_MOSI Out",
+        "PA6 AF0 SPI1_MISO In",
+        "PA11 AF0 SPI1_MISO In",
+        "PB4 AF0 SPI1_MISO In",
+        "PB6 AF9 SPI1_MISO In",
+        "PA4 AF0 SPI1_NSS Out",
+        "PA8 AF8 SPI1_NSS Out",
+        "PA14 AF8 SPI1_NSS Out",
+        "PA15 AF0 SPI1_NSS Out",
+        "PB0 AF0 SPI1_NSS Out",
     ];
     expected.sort();
     assert_eq!(routes, expected);
