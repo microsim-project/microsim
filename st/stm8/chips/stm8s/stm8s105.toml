@@ -220,13 +220,13 @@ base = 0x7F90
 # 5. PF4 is on the 32-pin packages only.
 #
 # Not settled: table 5 gives PA1 and PA2 no external interrupt, but table 1
-# counts one more external interrupt pin than table 5 has in every package,
-# RM0016 rev 14 section 6.6 has them on PA[6:2], and table 10 note 1 excepts
-# PA1 from waking from halt on port A's interrupt. The description follows
-# table 5.
+# counts one more external interrupt pin than table 5 has in every package.
+# RM0016 rev 14 section 6.6 has them on PA[6:2], and DS5839 rev 13 table 6
+# gives the STM8S207's PA2 one and its PA1 none, with counts that agree with
+# its table 2. The description gives PA2 one, which makes table 1's counts.
 [pad]
 PA1 = { functions = ["CLK.OSCIN"], checked = true }
-PA2 = { functions = ["CLK.OSCOUT"], checked = true }
+PA2 = { functions = ["CLK.OSCOUT", "EXTI.PA"], checked = true }
 PA3 = { functions = ["TIM2.CH3", "TIM3.CH1", "EXTI.PA"], checked = true }
 PA4 = { functions = ["EXTI.PA"], checked = true }
 PA5 = { functions = ["EXTI.PA"], checked = true }

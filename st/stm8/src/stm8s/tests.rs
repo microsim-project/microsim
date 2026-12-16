@@ -555,15 +555,15 @@ fn the_stm8s105s_pads_carry_the_functions_of_table_5() {
     assert_eq!(open_drain, ["PE1", "PE2"]);
 }
 
-// DS5855 rev 16 table 5: every pad of a port has an external interrupt but
-// PA1, PA2, PF4, PG0 and PG1.
+// DS5855 rev 16 table 1: 35, 31 and 23 external interrupt pins in the 48-,
+// 44- and 32-pin packages. Every pad of a port has one, but PA1, PF4, PG0 and
+// PG1, table 5.
 //
-// Not settled: table 1 counts 35, 31 and 23 external interrupt pins in the
-// 48-, 44- and 32-pin packages, one more than table 5 gives each. RM0016 rev 14
-// section 6.6 has them on PA[6:2], and DS5855 table 10 note 1 excepts PA1
-// from waking from halt on port A's.
+// Not settled: table 5 gives PA2 none either, which makes one fewer in each
+// package than table 1 counts. RM0016 rev 14 section 6.6 has them on PA[6:2],
+// and DS5839 rev 13 table 6 gives the STM8S207's PA2 one.
 #[test]
-fn the_stm8s105s_pads_without_an_external_interrupt_are_those_of_table_5() {
+fn the_stm8s105s_pads_with_an_external_interrupt_are_those_table_1_counts() {
     let chip = stm8s105().unwrap();
     let without: Vec<_> = chip
         .pads
@@ -572,8 +572,8 @@ fn the_stm8s105s_pads_without_an_external_interrupt_are_those_of_table_5() {
         .filter(|pad| !pad.functions.iter().any(|function| function.signal == pad.name[..2]))
         .map(|pad| &pad.name[..])
         .collect();
-    assert_eq!(without, ["PA1", "PA2", "PF4", "PG0", "PG1"]);
-    for (package, count) in [("LQFP48", 34), ("LQFP44", 30), ("LQFP32", 22)] {
+    assert_eq!(without, ["PA1", "PF4", "PG0", "PG1"]);
+    for (package, count) in [("LQFP48", 35), ("LQFP44", 31), ("LQFP32", 23)] {
         let with = pins(&chip, package)
             .iter()
             .filter(|(_, pads)| pads[0] != "NRST" && !without.contains(&&pads[0][..]))

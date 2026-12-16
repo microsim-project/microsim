@@ -699,6 +699,35 @@ fn pb4_has_an_external_interrupt_on_the_stm8s003_only() {
     }
 }
 
+/// RM0016 rev 14 section 6.6 has port A's external interrupts on PA[6:2], and
+/// DS5839 rev 13 table 6 gives the STM8S207's PA2 one and its PA1 none. IRQ 3
+/// is port A's, DS5855 rev 16 table 10.
+///
+/// Not settled: DS5855 table 5 gives the STM8S105's PA2 none either, though
+/// its table 1 counts it.
+#[test]
+fn on_the_stm8s105_pa2_has_an_external_interrupt_and_pa1_none() {
+    let pa1 = stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int pa\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x02\n mov 0x5004, #0x02\n rim\n jra .\n\
+         pa: inc 0x0000\n iret"
+    );
+    let pa2 = stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int pa\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x02\n mov 0x5004, #0x04\n rim\n jra .\n\
+         pa: inc 0x0000\n iret"
+    );
+    for (hex, pin, count) in [(pa1, "PA1", 0), (pa2, "PA2", 1)] {
+        let mut mcu = chip_of(stm8s105::device(), hex);
+        let driver = driver(&mut mcu, pin);
+        mcu.drive(driver, Drive::High);
+        assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+        mcu.drive(driver, Drive::Low);
+        assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+        assert_eq!(mcu.mem.peek(0x0000), Some(count), "{pin}");
+    }
+}
+
 /// RM0016 rev 14 section 6.2: the pins of a port "are logically ORed", but
 /// not whether their levels or their edges.
 #[test]
