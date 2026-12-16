@@ -1,0 +1,45 @@
+# ADC1. DS6120 rev 15 table 8, not compared with RM0016.
+#
+# The data buffers are at the base and the other registers 0x20 after it.
+
+# End of conversion, or the analog watchdog. DS6120 rev 15 table 10.
+interrupts = ["global"]
+signals = { "AIN{i}" = "in", ETR = "in" }
+
+[register]
+DB0RH = { offset = 0x00, reset = 0x00 }
+DB0RL = { offset = 0x01, reset = 0x00 }
+DB1RH = { offset = 0x02, reset = 0x00 }
+DB1RL = { offset = 0x03, reset = 0x00 }
+DB2RH = { offset = 0x04, reset = 0x00 }
+DB2RL = { offset = 0x05, reset = 0x00 }
+DB3RH = { offset = 0x06, reset = 0x00 }
+DB3RL = { offset = 0x07, reset = 0x00 }
+DB4RH = { offset = 0x08, reset = 0x00 }
+DB4RL = { offset = 0x09, reset = 0x00 }
+DB5RH = { offset = 0x0A, reset = 0x00 }
+DB5RL = { offset = 0x0B, reset = 0x00 }
+DB6RH = { offset = 0x0C, reset = 0x00 }
+DB6RL = { offset = 0x0D, reset = 0x00 }
+DB7RH = { offset = 0x0E, reset = 0x00 }
+DB7RL = { offset = 0x0F, reset = 0x00 }
+DB8RH = { offset = 0x10, reset = 0x00 }
+DB8RL = { offset = 0x11, reset = 0x00 }
+DB9RH = { offset = 0x12, reset = 0x00 }
+DB9RL = { offset = 0x13, reset = 0x00 }
+CSR = { offset = 0x20, reset = 0x00 }
+CR1 = { offset = 0x21, reset = 0x00 }
+CR2 = { offset = 0x22, reset = 0x00 }
+CR3 = { offset = 0x23, reset = 0x00 }
+DRH = { offset = 0x24, reset = "0xXX" }
+DRL = { offset = 0x25, reset = "0xXX" }
+TDRH = { offset = 0x26, reset = 0x00 }
+TDRL = { offset = 0x27, reset = 0x00 }
+HTRH = { offset = 0x28, reset = 0x03 }
+HTRL = { offset = 0x29, reset = 0xFF }
+LTRH = { offset = 0x2A, reset = 0x00 }
+LTRL = { offset = 0x2B, reset = 0x00 }
+AWSRH = { offset = 0x2C, reset = 0x00 }
+AWSRL = { offset = 0x2D, reset = 0x00 }
+AWCRH = { offset = 0x2E, reset = 0x00 }
+AWCRL = { offset = 0x2F, reset = 0x00 }

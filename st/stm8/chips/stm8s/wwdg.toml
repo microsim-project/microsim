@@ -1,0 +1,5 @@
+# The window watchdog. DS6120 rev 15 table 8, not compared with RM0016.
+
+[register]
+CR = { offset = 0x00, reset = 0x7F }
+WR = { offset = 0x01, reset = 0x7F }

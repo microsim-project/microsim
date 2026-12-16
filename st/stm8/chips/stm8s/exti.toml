@@ -1,0 +1,13 @@
+# The external interrupt controller. RM0016 rev 14 sections 6.9.3 and 6.9.4,
+# and table 12.
+#
+# It raises TLI and an interrupt for each port, A to E, from section 6.4 and
+# the datasheets' interrupt tables. TLI is a pad's function, the others are
+# the ports' pins.
+
+interrupts = ["TLI", "PA", "PB", "PC", "PD", "PE"]
+signals = { TLI = "in" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x00, checked = true }
+CR2 = { offset = 0x01, reset = 0x00, checked = true }

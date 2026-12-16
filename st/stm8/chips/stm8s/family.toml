@@ -1,0 +1,16 @@
+# The STM8S series. RM0016 rev 14.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 8
+
+# The core reads and writes memory a byte at a time: a word takes two
+# accesses. PM0044 rev 3 section 3.
+widths = [8]
+
+# Interrupts by IRQ number, as the datasheets' interrupt tables count them:
+# IRQ 0 is TLI, whose vector is the third. RM0016 rev 14 section 6.2.
+interrupt_base = 0
+
+# Px_* registers, x = A to I. RM0016 rev 14 section 11.9.
+port = "P{port}"

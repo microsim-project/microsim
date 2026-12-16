@@ -1,0 +1,18 @@
+# The core's registers as the debug module sees them. DS6120 rev 15 table 9,
+# not compared with RM0016.
+#
+# RM0016 rev 14 section 1.2.2 says only the debug module can reach them. The
+# stack pointer's reset value is each chip's top of RAM.
+
+[register]
+A = { offset = 0x00, reset = 0x00 }
+PCE = { offset = 0x01, reset = 0x00 }
+PCH = { offset = 0x02, reset = 0x00 }
+PCL = { offset = 0x03, reset = 0x00 }
+XH = { offset = 0x04, reset = 0x00 }
+XL = { offset = 0x05, reset = 0x00 }
+YH = { offset = 0x06, reset = 0x00 }
+YL = { offset = 0x07, reset = 0x00 }
+SPH = { offset = 0x08, reset = 0x03 }
+SPL = { offset = 0x09, reset = 0xFF }
+CCR = { offset = 0x0A, reset = 0x28 }

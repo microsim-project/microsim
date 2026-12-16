@@ -32,6 +32,7 @@ pub enum Core {
     Arm(ArmCore),
     Avr(AvrCore),
     W65c02s(W65c02sCore),
+    Stm8(Stm8Core),
 }
 
 /// An Arm Cortex-M core and the options the chip's designer chose for it.
@@ -78,6 +79,14 @@ pub struct AvrCore {
 /// A WDC W65C02S core, which has no options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct W65c02sCore {
+    pub checked: bool,
+}
+
+/// An STM8 core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stm8Core {
+    /// The stack pointer after reset, which is the top of RAM.
+    pub sp_reset: u16,
     pub checked: bool,
 }
 
@@ -320,6 +329,7 @@ impl Chip {
             Core::Arm(core) => core.checked,
             Core::Avr(core) => core.checked,
             Core::W65c02s(core) => core.checked,
+            Core::Stm8(core) => core.checked,
         };
         if !checked {
             unchecked.push("core".to_owned());
@@ -585,6 +595,9 @@ impl Loader<'_> {
                 checked: core.checked,
             }),
             file::Core::W65c02s(core) => Core::W65c02s(W65c02sCore { checked: core.checked }),
+            file::Core::Stm8(core) => {
+                Core::Stm8(Stm8Core { sp_reset: core.sp_reset, checked: core.checked })
+            }
         };
         let memories = self.memories(&chip)?;
         let parts = self.parts(&chip, &memories)?;

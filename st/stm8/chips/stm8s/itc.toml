@@ -1,0 +1,17 @@
+# The interrupt controller's software priority registers. RM0016 rev 14
+# section 6.9.2 and table 12.
+#
+# The two disagree on SPR1 and SPR8. Section 6.9.2 gives TLI bits 1:0 of SPR1,
+# "forced to 1", and VECT29 bits 3:2 of SPR8, where table 12 has bits 1:0 of
+# SPR1 reserved and nothing above bit 1 of SPR8. Both give every register the
+# reset value 0xFF.
+
+[register]
+SPR1 = { offset = 0x00, reset = 0xFF, checked = true }
+SPR2 = { offset = 0x01, reset = 0xFF, checked = true }
+SPR3 = { offset = 0x02, reset = 0xFF, checked = true }
+SPR4 = { offset = 0x03, reset = 0xFF, checked = true }
+SPR5 = { offset = 0x04, reset = 0xFF, checked = true }
+SPR6 = { offset = 0x05, reset = 0xFF, checked = true }
+SPR7 = { offset = 0x06, reset = 0xFF, checked = true }
+SPR8 = { offset = 0x07, reset = 0xFF, checked = true }

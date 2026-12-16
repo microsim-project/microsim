@@ -1,0 +1,11 @@
+# The GPIO port of the STM8S series. RM0016 rev 14 section 11.9, table 24.
+#
+# Table 24 note 1 gives PD_CR1 the reset value 0x02, which the chip files
+# give PD.
+
+[register]
+ODR = { offset = 0x00, reset = 0x00, checked = true }   # 11.9.1
+IDR = { offset = 0x01, reset = "0xXX", checked = true } # 11.9.2
+DDR = { offset = 0x02, reset = 0x00, checked = true }   # 11.9.3
+CR1 = { offset = 0x03, reset = 0x00, checked = true }   # 11.9.4
+CR2 = { offset = 0x04, reset = 0x00, checked = true }   # 11.9.5

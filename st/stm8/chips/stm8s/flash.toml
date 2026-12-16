@@ -1,0 +1,14 @@
+# The flash memory interface. DS6120 rev 15 table 8, not compared with RM0016.
+
+# End of programming, or a write to a protected page. DS6120 rev 15 table 10.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x00 }
+CR2 = { offset = 0x01, reset = 0x00 }
+NCR2 = { offset = 0x02, reset = 0xFF }
+FPR = { offset = 0x03, reset = 0x00 }
+NFPR = { offset = 0x04, reset = 0xFF }
+IAPSR = { offset = 0x05, reset = 0x00 }
+PUKR = { offset = 0x08, reset = 0x00 }
+DUKR = { offset = 0x0A, reset = 0x00 }

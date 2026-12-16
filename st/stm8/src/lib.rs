@@ -1,5 +1,6 @@
-//! STM8 support for Microsim: the STM8 CPU core, and a bare machine with
-//! only flash and RAM for running programs without a chip around it.
+//! STM8 support for Microsim: the STM8 CPU core, a bare machine with only
+//! flash and RAM for running programs without a chip around it, and the
+//! descriptions of the STM8S chips.
 //!
 //! The core follows the STM8 CPU programming manual, PM0044 rev 3, and the
 //! STM8S reference manual, RM0016 rev 14, where that says more. See [`cpu`]
@@ -9,6 +10,7 @@ pub mod bare;
 pub mod cpu;
 mod decode;
 mod execute;
+pub mod stm8s;
 
 #[cfg(test)]
 mod tests;

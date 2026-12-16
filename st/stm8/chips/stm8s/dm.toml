@@ -1,0 +1,14 @@
+# The debug module. DS6120 rev 15 table 9, not compared with RM0016.
+
+[register]
+BK1RE = { offset = 0x00, reset = 0xFF }
+BK1RH = { offset = 0x01, reset = 0xFF }
+BK1RL = { offset = 0x02, reset = 0xFF }
+BK2RE = { offset = 0x03, reset = 0xFF }
+BK2RH = { offset = 0x04, reset = 0xFF }
+BK2RL = { offset = 0x05, reset = 0xFF }
+CR1 = { offset = 0x06, reset = 0x00 }
+CR2 = { offset = 0x07, reset = 0x00 }
+CSR1 = { offset = 0x08, reset = 0x10 }
+CSR2 = { offset = 0x09, reset = 0x00 }
+ENFCTR = { offset = 0x0A, reset = 0xFF }

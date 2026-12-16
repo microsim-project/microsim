@@ -1,0 +1,41 @@
+# TIM1, the advanced control timer. DS6120 rev 15 table 8, not compared with
+# RM0016.
+
+# Update, overflow, underflow, trigger or break, and capture or compare.
+# DS6120 rev 15 table 10.
+interrupts = ["update", "capture_compare"]
+signals = { CH1 = "inout", CH2 = "inout", CH3 = "inout", CH4 = "inout", CH1N = "out", CH2N = "out", CH3N = "out", ETR = "in", BKIN = "in" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x00 }
+CR2 = { offset = 0x01, reset = 0x00 }
+SMCR = { offset = 0x02, reset = 0x00 }
+ETR = { offset = 0x03, reset = 0x00 }
+IER = { offset = 0x04, reset = 0x00 }
+SR1 = { offset = 0x05, reset = 0x00 }
+SR2 = { offset = 0x06, reset = 0x00 }
+EGR = { offset = 0x07, reset = 0x00 }
+CCMR1 = { offset = 0x08, reset = 0x00 }
+CCMR2 = { offset = 0x09, reset = 0x00 }
+CCMR3 = { offset = 0x0A, reset = 0x00 }
+CCMR4 = { offset = 0x0B, reset = 0x00 }
+CCER1 = { offset = 0x0C, reset = 0x00 }
+CCER2 = { offset = 0x0D, reset = 0x00 }
+CNTRH = { offset = 0x0E, reset = 0x00 }
+CNTRL = { offset = 0x0F, reset = 0x00 }
+PSCRH = { offset = 0x10, reset = 0x00 }
+PSCRL = { offset = 0x11, reset = 0x00 }
+ARRH = { offset = 0x12, reset = 0xFF }
+ARRL = { offset = 0x13, reset = 0xFF }
+RCR = { offset = 0x14, reset = 0x00 }
+CCR1H = { offset = 0x15, reset = 0x00 }
+CCR1L = { offset = 0x16, reset = 0x00 }
+CCR2H = { offset = 0x17, reset = 0x00 }
+CCR2L = { offset = 0x18, reset = 0x00 }
+CCR3H = { offset = 0x19, reset = 0x00 }
+CCR3L = { offset = 0x1A, reset = 0x00 }
+CCR4H = { offset = 0x1B, reset = 0x00 }
+CCR4L = { offset = 0x1C, reset = 0x00 }
+BKR = { offset = 0x1D, reset = 0x00 }
+DTR = { offset = 0x1E, reset = 0x00 }
+OISR = { offset = 0x1F, reset = 0x00 }

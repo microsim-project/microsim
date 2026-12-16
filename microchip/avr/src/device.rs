@@ -402,7 +402,7 @@ impl<'a> Planner<'a> {
                     core.instruction_set
                 ));
             }
-            chipdesc::Core::Arm(_) | chipdesc::Core::W65c02s(_) => {
+            chipdesc::Core::Arm(_) | chipdesc::Core::W65c02s(_) | chipdesc::Core::Stm8(_) => {
                 return unsupported(format!("{name} is not an AVR"));
             }
         };

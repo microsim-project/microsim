@@ -1,0 +1,7 @@
+# The single wire interface module. DS6120 rev 15 table 9, not compared with
+# RM0016.
+
+signals = { SWIM = "inout" }
+
+[register]
+CSR = { offset = 0x00, reset = 0x00 }

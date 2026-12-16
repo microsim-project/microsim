@@ -1,0 +1,6 @@
+# The beeper. DS6120 rev 15 table 8, not compared with RM0016.
+
+signals = { BEEP = "out" }
+
+[register]
+CSR = { offset = 0x00, reset = 0x1F }

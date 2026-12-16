@@ -1,0 +1,14 @@
+# The SPI. DS6120 rev 15 table 8, not compared with RM0016.
+
+interrupts = ["global"]
+signals = { SCK = "inout", MOSI = "inout", MISO = "inout", NSS = "in" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x00 }
+CR2 = { offset = 0x01, reset = 0x00 }
+ICR = { offset = 0x02, reset = 0x00 }
+SR = { offset = 0x03, reset = 0x02 }
+DR = { offset = 0x04, reset = 0x00 }
+CRCPR = { offset = 0x05, reset = 0x07 }
+RXCRCR = { offset = 0x06, reset = 0xFF }
+TXCRCR = { offset = 0x07, reset = 0xFF }

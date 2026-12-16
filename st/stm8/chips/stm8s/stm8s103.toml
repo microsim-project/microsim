@@ -1,0 +1,264 @@
+# The STM8S103F2 and STM8S103F3. DS6120 rev 15 and RM0016 rev 14.
+#
+# Every peripheral's base address is from DS6120 tables 7 to 9, its
+# interrupts from table 10 and its gate from table 2. The 32-pin STM8S103K3 of
+# the same datasheet is not described.
+
+name = "STM8S103"
+
+# The stack pointer after reset, SPH and SPL in table 9. The stack is the top
+# 513 bytes of RAM, section 6.1.
+[core.stm8]
+sp_reset = 0x03FF
+checked = true
+
+# Section 6.1, and table 11 for the option bytes. Program memory is 4 or 8 Kbytes
+# by part, its first 128 bytes the interrupt vectors.
+[memory]
+ram = { start = 0x0000, size = 0x400, checked = true }
+eeprom = { start = 0x4000, size = 640, checked = true }
+option = { start = 0x4800, size = 11, checked = true }
+uid = { start = 0x4865, size = 12, checked = true }
+flash = { start = 0x8000, checked = true }
+
+# Figure 62 and section 13.1. The letter after the memory size gives the
+# package.
+[part]
+STM8S103F2P = { package = "TSSOP20", memory = { flash = 0x1000 }, checked = true }
+STM8S103F2M = { package = "SO20", memory = { flash = 0x1000 }, checked = true }
+STM8S103F2U = { package = "UFQFPN20", memory = { flash = 0x1000 }, checked = true }
+STM8S103F3P = { package = "TSSOP20", memory = { flash = 0x2000 }, checked = true }
+STM8S103F3M = { package = "SO20", memory = { flash = 0x2000 }, checked = true }
+STM8S103F3U = { package = "UFQFPN20", memory = { flash = 0x2000 }, checked = true }
+
+# The ports. Table 7, and RM0016 rev 14 table 24 note 1 for PD_CR1.
+[peripheral.PA]
+kind = "gpio"
+base = 0x5000
+checked = true
+
+[peripheral.PB]
+kind = "gpio"
+base = 0x5005
+checked = true
+
+[peripheral.PC]
+kind = "gpio"
+base = 0x500A
+checked = true
+
+[peripheral.PD]
+kind = "gpio"
+base = 0x500F
+reset = { CR1 = 0x02 }
+checked = true
+
+[peripheral.PE]
+kind = "gpio"
+base = 0x5014
+checked = true
+
+[peripheral.PF]
+kind = "gpio"
+base = 0x5019
+checked = true
+
+[peripheral.FLASH]
+kind = "flash"
+base = 0x505A
+interrupts = { global = 24 }
+
+[peripheral.EXTI]
+kind = "exti"
+base = 0x50A0
+interrupts = { TLI = 0, PA = 3, PB = 4, PC = 5, PD = 6, PE = 7 }
+checked = true
+
+[peripheral.RST]
+kind = "rst"
+base = 0x50B3
+
+[peripheral.CLK]
+kind = "clk"
+base = 0x50C0
+interrupts = { global = 2 }
+checked = true
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x50D1
+
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x50E0
+
+[peripheral.AWU]
+kind = "awu"
+base = 0x50F0
+interrupts = { global = 1 }
+gate = { register = "CLK.PCKENR2", bit = 2, reset = true }
+
+[peripheral.BEEP]
+kind = "beep"
+base = 0x50F3
+
+[peripheral.SPI]
+kind = "spi"
+base = 0x5200
+interrupts = { global = 10 }
+gate = { register = "CLK.PCKENR1", bit = 1, reset = true }
+
+[peripheral.I2C]
+kind = "i2c"
+base = 0x5210
+interrupts = { global = 19 }
+gate = { register = "CLK.PCKENR1", bit = 0, reset = true }
+
+[peripheral.UART1]
+kind = "uart1"
+base = 0x5230
+interrupts = { tx = 17, rx = 18 }
+gate = { register = "CLK.PCKENR1", bit = 3, reset = true }
+
+[peripheral.TIM1]
+kind = "tim1"
+base = 0x5250
+interrupts = { update = 11, capture_compare = 12 }
+gate = { register = "CLK.PCKENR1", bit = 7, reset = true }
+
+[peripheral.TIM2]
+kind = "tim2"
+base = 0x5300
+interrupts = { update = 13, capture_compare = 14 }
+gate = { register = "CLK.PCKENR1", bit = 5, reset = true }
+
+[peripheral.TIM4]
+kind = "tim4"
+base = 0x5340
+interrupts = { update = 23 }
+gate = { register = "CLK.PCKENR1", bit = 4, reset = true }
+
+[peripheral.ADC1]
+kind = "adc1"
+base = 0x53E0
+interrupts = { global = 22 }
+gate = { register = "CLK.PCKENR2", bit = 3, reset = true }
+
+# Table 9.
+[peripheral.CPU]
+kind = "cpu"
+base = 0x7F00
+
+[peripheral.CFG]
+kind = "cfg"
+base = 0x7F60
+checked = true
+
+[peripheral.ITC]
+kind = "itc"
+base = 0x7F70
+checked = true
+
+[peripheral.SWIM]
+kind = "swim"
+base = 0x7F80
+
+[peripheral.DM]
+kind = "dm"
+base = 0x7F90
+
+# What each pad carries besides its port: table 6, of the 20-pin parts. Those
+# in brackets there need an option bit of OPT2, table 14: AFR0 for PC5 to PC7,
+# AFR1 for PA3 and PD2, AFR3 for PC3's TLI, AFR4 for PB4 and PB5 and AFR7 for
+# PC3's and PC4's TIM1 complementary outputs.
+[pad]
+PA1 = { functions = ["CLK.OSCIN"], checked = true }
+PA2 = { functions = ["CLK.OSCOUT"], checked = true }
+PA3 = { functions = ["TIM2.CH3", "SPI.NSS"], checked = true }
+PB4 = { functions = ["I2C.SCL", "ADC1.ETR"], checked = true }
+PB5 = { functions = ["I2C.SDA", "TIM1.BKIN"], checked = true }
+PC3 = { functions = ["TIM1.CH3", "EXTI.TLI", "TIM1.CH1N"], checked = true }
+PC4 = { functions = [
+  "CLK.CCO",
+  "TIM1.CH4",
+  "ADC1.AIN2",
+  "TIM1.CH2N",
+], checked = true }
+PC5 = { functions = ["SPI.SCK", "TIM2.CH1"], checked = true }
+PC6 = { functions = ["SPI.MOSI", "TIM1.CH1"], checked = true }
+PC7 = { functions = ["SPI.MISO", "TIM1.CH2"], checked = true }
+PD1 = { functions = ["SWIM.SWIM"], checked = true }
+PD2 = { functions = ["ADC1.AIN3", "TIM2.CH3"], checked = true }
+PD3 = { functions = ["ADC1.AIN4", "TIM2.CH2", "ADC1.ETR"], checked = true }
+PD4 = { functions = ["BEEP.BEEP", "TIM2.CH1", "UART1.CK"], checked = true }
+PD5 = { functions = ["ADC1.AIN5", "UART1.TX"], checked = true }
+PD6 = { functions = ["ADC1.AIN6", "UART1.RX"], checked = true }
+NRST = { functions = ["RST.NRST"], port = false, checked = true }
+
+# Table 6 and figures 5 and 6.
+[package.TSSOP20]
+checked = true
+
+[package.TSSOP20.pins]
+1 = "PD4"
+2 = "PD5"
+3 = "PD6"
+4 = "NRST"
+5 = "PA1"
+6 = "PA2"
+10 = "PA3"
+11 = "PB5"
+12 = "PB4"
+13 = "PC3"
+14 = "PC4"
+15 = "PC5"
+16 = "PC6"
+17 = "PC7"
+18 = "PD1"
+19 = "PD2"
+20 = "PD3"
+
+[package.UFQFPN20]
+checked = true
+
+[package.UFQFPN20.pins]
+1 = "NRST"
+2 = "PA1"
+3 = "PA2"
+7 = "PA3"
+8 = "PB5"
+9 = "PB4"
+10 = "PC3"
+11 = "PC4"
+12 = "PC5"
+13 = "PC6"
+14 = "PC7"
+15 = "PD1"
+16 = "PD2"
+17 = "PD3"
+18 = "PD4"
+19 = "PD5"
+20 = "PD6"
+
+# Figure 5 gives SO20 the pins of TSSOP20.
+[package.SO20]
+checked = true
+
+[package.SO20.pins]
+1 = "PD4"
+2 = "PD5"
+3 = "PD6"
+4 = "NRST"
+5 = "PA1"
+6 = "PA2"
+10 = "PA3"
+11 = "PB5"
+12 = "PB4"
+13 = "PC3"
+14 = "PC4"
+15 = "PC5"
+16 = "PC6"
+17 = "PC7"
+18 = "PD1"
+19 = "PD2"
+20 = "PD3"

@@ -357,6 +357,7 @@ name = "microsim-stm8"
 version = "0.1.0"
 dependencies = [
  "microsim-asm",
+ "microsim-chipdesc",
  "microsim-core",
  "microsim-loader",
 ]

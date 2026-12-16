@@ -302,6 +302,15 @@ fn a_w65c02s_core_has_no_options() {
 }
 
 #[test]
+fn an_stm8_core_has_its_stack_pointer_after_reset() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let text = with(ARM_CHIP, arm_core, "[core.stm8]\nsp_reset = 0x03FF\n\n");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    assert_eq!(chip.core, Core::Stm8(Stm8Core { sp_reset: 0x03FF, checked: false }));
+}
+
+#[test]
 fn a_memory_is_in_the_only_space_unless_it_names_another() {
     let chip = arm();
     assert!(chip.memories.iter().all(|memory| memory.space == "main"));

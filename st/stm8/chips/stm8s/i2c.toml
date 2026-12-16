@@ -1,0 +1,20 @@
+# The I2C interface. DS6120 rev 15 table 8, not compared with RM0016.
+
+interrupts = ["global"]
+signals = { SDA = "inout", SCL = "inout" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x00 }
+CR2 = { offset = 0x01, reset = 0x00 }
+FREQR = { offset = 0x02, reset = 0x00 }
+OARL = { offset = 0x03, reset = 0x00 }
+OARH = { offset = 0x04, reset = 0x00 }
+DR = { offset = 0x06, reset = 0x00 }
+SR1 = { offset = 0x07, reset = 0x00 }
+SR2 = { offset = 0x08, reset = 0x00 }
+SR3 = { offset = 0x09, reset = "0x0X" }
+ITR = { offset = 0x0A, reset = 0x00 }
+CCRL = { offset = 0x0B, reset = 0x00 }
+CCRH = { offset = 0x0C, reset = 0x00 }
+TRISER = { offset = 0x0D, reset = 0x02 }
+PECR = { offset = 0x0E, reset = 0x00 }

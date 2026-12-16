@@ -121,7 +121,7 @@ name = "STM32C031"
 # Optional: signals that belong to no peripheral, which pads may carry.
 signals = ["EVENTOUT"]
 
-# The core: [core.arm], [core.avr] or [core.w65c02s].
+# The core: [core.arm], [core.avr], [core.w65c02s] or [core.stm8].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -143,6 +143,10 @@ reset_hz = 12_000_000
 #
 # For a WDC W65C02S, which has no options:
 # [core.w65c02s]
+#
+# For an STM8, sp_reset is the stack pointer after reset:
+# [core.stm8]
+# sp_reset = 0x03FF
 
 # The memories. The space may be left out where the family has only one. A
 # memory without a size has it from each part.

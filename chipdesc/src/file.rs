@@ -90,6 +90,7 @@ pub enum Core {
     Arm(ArmCore),
     Avr(AvrCore),
     W65c02s(W65c02sCore),
+    Stm8(Stm8Core),
 }
 
 #[derive(Deserialize)]
@@ -128,6 +129,14 @@ pub struct AvrCore {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct W65c02sCore {
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stm8Core {
+    pub sp_reset: u16,
     #[serde(default)]
     pub checked: bool,
 }

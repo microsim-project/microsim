@@ -1,0 +1,4 @@
+# The global configuration register. RM0016 rev 14 section 1.3, table 3.
+
+[register]
+GCR = { offset = 0x00, reset = 0x00, checked = true }

@@ -1,0 +1,29 @@
+# TIM2, a general purpose timer. DS6120 rev 15 table 8, not compared with
+# RM0016. The offsets are the STM8S103's, which leaves two bytes after CR1.
+
+# Update or overflow, and capture or compare. DS6120 rev 15 table 10.
+interrupts = ["update", "capture_compare"]
+signals = { CH1 = "inout", CH2 = "inout", CH3 = "inout" }
+
+[register]
+CR1 = { offset = 0x00, reset = 0x00 }
+IER = { offset = 0x03, reset = 0x00 }
+SR1 = { offset = 0x04, reset = 0x00 }
+SR2 = { offset = 0x05, reset = 0x00 }
+EGR = { offset = 0x06, reset = 0x00 }
+CCMR1 = { offset = 0x07, reset = 0x00 }
+CCMR2 = { offset = 0x08, reset = 0x00 }
+CCMR3 = { offset = 0x09, reset = 0x00 }
+CCER1 = { offset = 0x0A, reset = 0x00 }
+CCER2 = { offset = 0x0B, reset = 0x00 }
+CNTRH = { offset = 0x0C, reset = 0x00 }
+CNTRL = { offset = 0x0D, reset = 0x00 }
+PSCR = { offset = 0x0E, reset = 0x00 }
+ARRH = { offset = 0x0F, reset = 0xFF }
+ARRL = { offset = 0x10, reset = 0xFF }
+CCR1H = { offset = 0x11, reset = 0x00 }
+CCR1L = { offset = 0x12, reset = 0x00 }
+CCR2H = { offset = 0x13, reset = 0x00 }
+CCR2L = { offset = 0x14, reset = 0x00 }
+CCR3H = { offset = 0x15, reset = 0x00 }
+CCR3L = { offset = 0x16, reset = 0x00 }

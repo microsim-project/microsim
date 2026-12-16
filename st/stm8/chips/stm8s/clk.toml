@@ -1,0 +1,22 @@
+# The clock controller. RM0016 rev 14 section 9.9 and table 19.
+#
+# Its one interrupt is for the clock security system and the clock switch,
+# table 16. CCO is the configurable clock output, section 9.8, and OSCIN and
+# OSCOUT are the crystal's pins, section 9.2.
+
+interrupts = ["global"]
+signals = { CCO = "out", OSCIN = "in", OSCOUT = "out" }
+
+[register]
+ICKR = { offset = 0x00, reset = 0x01, checked = true }             # 9.9.1
+ECKR = { offset = 0x01, reset = 0x00, checked = true }             # 9.9.2
+CMSR = { offset = 0x03, reset = 0xE1, checked = true }             # 9.9.3
+SWR = { offset = 0x04, reset = 0xE1, checked = true }              # 9.9.4
+SWCR = { offset = 0x05, reset = "0xXX", checked = true }           # 9.9.5
+CKDIVR = { offset = 0x06, reset = 0x18, checked = true }           # 9.9.6
+PCKENR1 = { offset = 0x07, reset = 0xFF, checked = true }          # 9.9.7
+CSSR = { offset = 0x08, reset = 0x00, checked = true }             # 9.9.9
+CCOR = { offset = 0x09, reset = 0x00, checked = true }             # 9.9.10
+PCKENR2 = { offset = 0x0A, reset = 0xFF, checked = true }          # 9.9.8
+HSITRIMR = { offset = 0x0C, reset = 0x00, checked = true }         # 9.9.11
+SWIMCCR = { offset = 0x0D, reset = "0bXXXX_XXX0", checked = true } # 9.9.12

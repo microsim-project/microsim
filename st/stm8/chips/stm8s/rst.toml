@@ -1,0 +1,7 @@
+# The reset controller. DS6120 rev 15 table 8, not compared with RM0016.
+
+signals = { NRST = "inout" }
+
+[register]
+# Depends on the previous reset's source.
+SR = { offset = 0x00, reset = "0xXX" }
