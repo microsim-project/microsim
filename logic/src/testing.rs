@@ -16,7 +16,7 @@ fn drive(sim: &mut Sim, net: NetId, high: bool) {
 }
 
 /// The four gates of a chip, each on nets of its own.
-fn four_gates(sim: &mut Sim) -> [TwoInputs; 4] {
+pub(crate) fn four_gates(sim: &mut Sim) -> [TwoInputs; 4] {
     std::array::from_fn(|gate| TwoInputs {
         a: sim.add_net(format!("{}A", gate + 1)),
         b: sim.add_net(format!("{}B", gate + 1)),
@@ -145,21 +145,27 @@ pub(crate) fn two_input_delay_after(
 
 /// How long after A of a chip's first inverter rises Y falls.
 pub(crate) fn inverter_delay(add: impl Fn(&mut Sim, [OneInput; 6])) -> Time {
+    inverter_delay_after(add, true)
+}
+
+/// How long after A of a chip's first inverter rises, or falls if not
+/// `rises`, Y changes the other way.
+pub(crate) fn inverter_delay_after(add: impl Fn(&mut Sim, [OneInput; 6]), rises: bool) -> Time {
     let mut sim = Sim::new();
     let inverters = six_inverters(&mut sim);
     add(&mut sim, inverters);
     let a = sim.add_driver(inverters[0].a);
-    sim.drive(a, Drive::Low);
+    sim.drive(a, if rises { Drive::Low } else { Drive::High });
     for pins in &inverters[1..] {
         drive(&mut sim, pins.a, false);
     }
     sim.spawn(move |cx| async move {
         cx.delay(SETTLE).await;
-        cx.drive(a, Drive::High);
+        cx.drive(a, if rises { Drive::High } else { Drive::Low });
     });
     assert_eq!(sim.run_until(SETTLE * 2), Ok(Stop::Deadline));
     let (changed, level) = *sim.nets().history(inverters[0].y).last().expect("Y changed");
-    assert_eq!(level, Level::Low);
+    assert_eq!(level, if rises { Level::Low } else { Level::High });
     changed - SETTLE
 }
 
