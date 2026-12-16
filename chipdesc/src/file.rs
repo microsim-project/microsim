@@ -221,6 +221,8 @@ pub struct Pad {
     #[serde(default = "yes")]
     pub port: bool,
     #[serde(default)]
+    pub open_drain: bool,
+    #[serde(default)]
     pub checked: bool,
 }
 

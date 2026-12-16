@@ -196,11 +196,14 @@ GTCCR = { at = 0x43, reset = 0x00, by = ["TC0", "TC1", "TC2"], checked = true }
 # number, and for an AVR, as a list. A function is PERIPHERAL.SIGNAL, or a
 # signal of the chip's own list. Where the manual gives one function two
 # names, the number has a list. A pad that is no port's bit, such as the
-# ATmega328P's ADC6, says port = false.
+# ATmega328P's ADC6, says port = false. A pad that can only pull its pin low,
+# with no P-buffer and no pull-up, such as the STM8S103's PB4, says
+# open_drain = true.
 [pad]
 PA2 = { af = { 0 = ["SPI1.MOSI", "SPI1.I2S_SD"], 1 = "USART2.TX" }, checked = true }
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
 ADC6 = { functions = ["ADC.ADC6"], port = false, checked = true }
+PB4 = { functions = ["I2C.SCL"], open_drain = true, checked = true }
 
 # The packages: which pads each pin carries. Pins that carry no pad, such as
 # supplies, are left out. A pin with several pads has them bonded together, as

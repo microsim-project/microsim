@@ -3,7 +3,9 @@
 //!
 //! AL, the activation level, decides what IRET does in an interrupt that
 //! woke the core: the core reads it before each step, see [`crate::chip`].
-//! SWD disables SWIM, which frees its pin for the GPIO port.
+//! SWD disables SWIM, which frees its pin for the GPIO port: the ports
+//! take it from what the peripherals share. Giving the pin back to SWIM by
+//! clearing SWD again is not modelled, and faults.
 //!
 //! The register only holds a value: nothing happens over time.
 
@@ -11,10 +13,11 @@ use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::description::ModelledRegister;
+use crate::shared::Shared;
 
 /// The register the model implements. RM0016 rev 14, table 3.
 pub const REGISTERS: &[ModelledRegister] =
-    &[ModelledRegister { name: "GCR", offset: 0, reset: 0x00 }];
+    &[ModelledRegister { name: "GCR", offset: 0, reset: Some(0x00) }];
 
 /// AL, the activation level. RM0016 rev 14, section 1.3.3.
 const AL: u8 = 1 << 1;
@@ -58,13 +61,22 @@ impl MemoryMapped for Cfg {
 
     /// Bits 7:2 are reserved, RM0016 rev 14, section 1.3.3: setting one
     /// faults.
-    fn write(&mut self, _: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, _: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         if size != Size::Byte {
             return Err(WIDE);
         }
         let value = value as u8;
         if value & !(AL | SWD) != 0 {
             return Err(Fault::Unmodelled { what: "setting a reserved bit of CFG_GCR" });
+        }
+        match (self.swd(), value & SWD != 0) {
+            (false, true) => cx.shared_mut::<Shared>().swim_disabled = true,
+            (true, false) => {
+                return Err(Fault::Unmodelled {
+                    what: "giving the SWIM pin back to SWIM (clearing CFG_GCR.SWD)",
+                });
+            }
+            _ => {}
         }
         self.gcr = value;
         Ok(())

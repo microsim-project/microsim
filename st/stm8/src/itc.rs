@@ -16,14 +16,14 @@ use crate::description::ModelledRegister;
 
 /// The registers the model implements. RM0016 rev 14, table 12.
 pub const REGISTERS: &[ModelledRegister] = &[
-    ModelledRegister { name: "SPR1", offset: 0, reset: 0xFF },
-    ModelledRegister { name: "SPR2", offset: 1, reset: 0xFF },
-    ModelledRegister { name: "SPR3", offset: 2, reset: 0xFF },
-    ModelledRegister { name: "SPR4", offset: 3, reset: 0xFF },
-    ModelledRegister { name: "SPR5", offset: 4, reset: 0xFF },
-    ModelledRegister { name: "SPR6", offset: 5, reset: 0xFF },
-    ModelledRegister { name: "SPR7", offset: 6, reset: 0xFF },
-    ModelledRegister { name: "SPR8", offset: 7, reset: 0xFF },
+    ModelledRegister { name: "SPR1", offset: 0, reset: Some(0xFF) },
+    ModelledRegister { name: "SPR2", offset: 1, reset: Some(0xFF) },
+    ModelledRegister { name: "SPR3", offset: 2, reset: Some(0xFF) },
+    ModelledRegister { name: "SPR4", offset: 3, reset: Some(0xFF) },
+    ModelledRegister { name: "SPR5", offset: 4, reset: Some(0xFF) },
+    ModelledRegister { name: "SPR6", offset: 5, reset: Some(0xFF) },
+    ModelledRegister { name: "SPR7", offset: 6, reset: Some(0xFF) },
+    ModelledRegister { name: "SPR8", offset: 7, reset: Some(0xFF) },
 ];
 
 /// The bits of each register that hardware forces to 1, RM0016 rev 14,

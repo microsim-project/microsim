@@ -6,6 +6,7 @@
 use microsim_asm::stm8_asm;
 use microsim_core::chip::{Core, StartUp};
 use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::{Segment, parse_ihex};
@@ -243,6 +244,208 @@ fn a_reset_resets_the_registers_and_keeps_ram() {
     assert_eq!(mcu.read(0x7F70, Size::Byte), Ok(0xFF));
     assert_eq!(mcu.mem.peek(0x0000), Some(0x42));
     assert_eq!(mcu.cpu.cpu.registers().pc, 0x8000);
+}
+
+// ---- ports ----
+
+/// The level of the chip's pin `name`.
+fn level(mcu: &Standalone, name: &str) -> Level {
+    mcu.nets().level(mcu.pin(name).unwrap())
+}
+
+/// A driver on the chip's pin `name`, as something on the board.
+fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
+    let net = mcu.pin(name).unwrap();
+    mcu.nets_mut().add_driver(net)
+}
+
+/// DS6120 rev 15 table 6: the pads of the TSSOP20's pins, and none of the
+/// ports' other bits. NRST is no port's.
+#[test]
+fn the_chip_has_a_pin_for_each_bonded_pad_of_a_port() {
+    let mcu = chip(stm8_asm!("jra ."));
+    let pins: Vec<_> = mcu.pins().map(|(name, _)| name).collect();
+    assert_eq!(
+        pins,
+        [
+            "PA1", "PA2", "PA3", "PB4", "PB5", "PC3", "PC4", "PC5", "PC6", "PC7", "PD1", "PD2",
+            "PD3", "PD4", "PD5", "PD6"
+        ]
+    );
+}
+
+/// RM0016 rev 14 section 11.4: pins float in and after reset. Table 24
+/// note 1: PD_CR1 resets to 0x02, which pulls PD1 up, as table 21 has it.
+#[test]
+fn the_pins_float_after_reset_but_pd1_is_pulled_up() {
+    let mut mcu = chip(stm8_asm!("jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::Floating);
+    assert_eq!(level(&mcu, "PD1"), Level::High);
+    assert_eq!(mcu.read(0x5012, Size::Byte), Ok(0x02));
+}
+
+/// RM0016 rev 14 table 21: DDR = 1 and CR1 = 1 is a push-pull output, and
+/// section 11.9.1: ODR drives the pin.
+#[test]
+fn a_push_pull_output_drives_odr() {
+    let mut mcu =
+        chip(stm8_asm!("mov 0x5011, #0x20\n mov 0x5012, #0x22\n mov 0x500F, #0x20\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::High);
+    let mut mcu = chip(stm8_asm!("mov 0x5011, #0x20\n mov 0x5012, #0x22\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::Low);
+}
+
+/// RM0016 rev 14 table 21: DDR = 1 and CR1 = 0 is an open-drain output,
+/// without the P-buffer: it drives 0 and releases the pin for 1.
+#[test]
+fn an_open_drain_output_only_pulls_low() {
+    let mut mcu = chip(stm8_asm!("mov 0x500F, #0x20\n mov 0x5011, #0x20\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::Floating);
+    let mut mcu = chip(stm8_asm!("mov 0x5011, #0x20\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::Low);
+}
+
+/// RM0016 rev 14 table 21: DDR = 0 and CR1 = 1 is an input with pull-up.
+#[test]
+fn an_input_with_cr1_set_is_pulled_up() {
+    let mut mcu = chip(stm8_asm!("mov 0x5012, #0x22\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::High);
+    let external = driver(&mut mcu, "PD5");
+    mcu.drive(external, Drive::Low);
+    assert_eq!(level(&mcu, "PD5"), Level::Low);
+}
+
+/// RM0016 rev 14 section 11.9.1: in input mode a write to ODR "latches the
+/// value in the register but does not change the pin state".
+#[test]
+fn odr_does_not_drive_an_input() {
+    let mut mcu = chip(stm8_asm!("mov 0x500F, #0x20\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::Floating);
+    assert_eq!(mcu.read(0x500F, Size::Byte), Ok(0x20));
+}
+
+/// RM0016 rev 14 section 11.9.2: IDR reads the pins, inputs and outputs
+/// alike, and is read-only.
+#[test]
+fn idr_reads_the_pins() {
+    let mut mcu = chip(stm8_asm!(
+        "mov 0x5011, #0x20\n mov 0x5012, #0x20\n mov 0x500F, #0x20\n mov 0x5010, #0x00\n\
+         ld a, 0x5010\n ld 0x0000, a\n jra ."
+    ));
+    let external = driver(&mut mcu, "PD3");
+    mcu.drive(external, Drive::High);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    // PD5 drives 1 and PD3 is driven to 1. Writing PD_CR1 took PD1's
+    // pull-up away, so it floats.
+    assert_eq!(mcu.mem.peek(0x0000), Some(0x28));
+}
+
+/// A floating pin that something on the board is connected to reads as
+/// noise on hardware.
+#[test]
+fn reading_a_floating_pin_that_something_is_connected_to_is_a_finding() {
+    let mut mcu = chip(stm8_asm!("ld a, 0x5010\n jra ."));
+    driver(&mut mcu, "PD5");
+    mcu.sim.allow(FindingKind::FloatingInput);
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    let findings = mcu.sim.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::FloatingInput);
+}
+
+/// DS6120 rev 15 table 6 note 3: PB4 and PB5 are true open drain, without
+/// the P-buffer and the weak pull-up, and RM0016 rev 14 section 11.9.4:
+/// CR1 "has no effect on true open drain ports".
+#[test]
+fn a_true_open_drain_pin_has_neither_p_buffer_nor_pull_up() {
+    let mut mcu =
+        chip(stm8_asm!("mov 0x5005, #0x20\n mov 0x5007, #0x20\n mov 0x5008, #0x30\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PB5"), Level::Floating);
+    assert_eq!(level(&mcu, "PB4"), Level::Floating);
+}
+
+/// RM0016 rev 14 section 11.5: the bits of a port that the package does
+/// not bond "can be written, but this will have no effect", and IDR reads
+/// them as 0. The TSSOP20 bonds PA1 to PA3.
+#[test]
+fn a_bit_of_a_pad_the_package_does_not_bond_reads_as_0() {
+    let mut mcu = chip(stm8_asm!(
+        "mov 0x5000, #0xFF\n mov 0x5002, #0xFF\n mov 0x5003, #0xFF\n ld a, 0x5001\n\
+         ld 0x0000, a\n jra ."
+    ));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x0000), Some(0x0E));
+}
+
+/// RM0016 rev 14 section 11.7.2: CR2 enables the external interrupt of an
+/// input, which is not modelled. On an output it sets the speed.
+#[test]
+fn enabling_an_external_interrupt_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x500E, #0x08\n jra .")),
+        Fault::Unmodelled { what: "an external interrupt on a GPIO pin (Px_CR2 on an input)" }
+    );
+    let mut mcu = chip(stm8_asm!("mov 0x500C, #0x08\n mov 0x500E, #0x08\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+}
+
+/// RM0016 rev 14 section 5.3: until CFG_GCR.SWD is set, "The SWIM pin
+/// cannot be used by the application as an I/O", and DS6120 rev 15 table
+/// 6 has SWIM on PD1.
+#[test]
+fn the_swim_pin_is_an_output_only_once_swim_is_disabled() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x5011, #0x02\n jra .")),
+        Fault::Unmodelled { what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)" }
+    );
+    let mut mcu = chip(stm8_asm!("mov 0x7F60, #0x01\n mov 0x5011, #0x02\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD1"), Level::Low);
+}
+
+/// RM0016 rev 14 section 5.3: "In case of a reset, the SWIM goes back to
+/// OFF mode", where it has its pin.
+#[test]
+fn a_reset_gives_the_swim_pin_back_to_swim() {
+    let mut mcu = chip(stm8_asm!("mov 0x7F60, #0x01\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    mcu.reset(Reset::External).unwrap();
+    assert_eq!(
+        mcu.write(0x5011, Size::Byte, 0x02),
+        Err(Fault::Unmodelled {
+            what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)"
+        })
+    );
+}
+
+/// RM0016 rev 14 section 1.3.3: clearing SWD enables SWIM again, which is
+/// not modelled.
+#[test]
+fn giving_the_swim_pin_back_to_swim_faults() {
+    assert_eq!(
+        fault(stm8_asm!("mov 0x7F60, #0x01\n mov 0x7F60, #0x00\n jra .")),
+        Fault::Unmodelled { what: "giving the SWIM pin back to SWIM (clearing CFG_GCR.SWD)" }
+    );
+}
+
+/// RM0016 rev 14 section 11.4 and table 24: a reset makes the pins inputs
+/// again.
+#[test]
+fn a_reset_lets_go_of_the_pins() {
+    let mut mcu = chip(stm8_asm!("mov 0x5011, #0x20\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(level(&mcu, "PD5"), Level::Low);
+    mcu.reset(Reset::External).unwrap();
+    assert_eq!(level(&mcu, "PD5"), Level::Floating);
+    assert_eq!(level(&mcu, "PD1"), Level::High);
 }
 
 // ---- the core ----
@@ -517,4 +720,22 @@ fn memories_and_peripherals_may_not_overlap() {
         uart.base = Some(0x03F0);
     });
     assert_eq!(error.unwrap_err().message, "ram and UART1 overlap");
+}
+
+/// The models take what a pad is from its description.
+#[test]
+fn a_pad_on_a_pin_has_to_be_checked() {
+    let error = edited(|chip| {
+        chip.pads.iter_mut().find(|pad| pad.name == "PD5").unwrap().checked = false;
+    });
+    assert_eq!(error.unwrap_err().message, "pad PD5 is not checked");
+}
+
+/// DS6120 rev 15 table 6: PB4 and PB5 are true open drain.
+#[test]
+fn the_description_says_which_pads_are_true_open_drain() {
+    let device = stm8s103::device();
+    let open_drain: Vec<_> =
+        device.pads.iter().filter(|pad| pad.open_drain).map(|pad| &pad.name[..]).collect();
+    assert_eq!(open_drain, ["PB5", "PB4"]);
 }

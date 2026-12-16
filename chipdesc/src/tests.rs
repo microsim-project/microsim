@@ -777,6 +777,19 @@ fn a_pad_has_alternate_functions_or_a_list() {
     assert!(message.contains("neither af nor functions"), "{message}");
 }
 
+/// A pad is push-pull unless it says it is open-drain.
+#[test]
+fn a_pad_can_be_open_drain() {
+    assert!(!avr().pad("PD0").unwrap().open_drain);
+    let chip = with(
+        AVR_CHIP,
+        "PD6 = { functions = [\"TC0.OCA\", \"EXINT.PCINT22\"], checked = true }",
+        "PD6 = { functions = [\"TC0.OCA\"], open_drain = true, checked = true }",
+    );
+    let chip = load(AVR_FAMILY, &avr_kinds(), &chip).unwrap();
+    assert!(chip.pad("PD6").unwrap().open_drain);
+}
+
 /// A pad with alternate functions can carry a signal that no number
 /// selects, after them.
 #[test]

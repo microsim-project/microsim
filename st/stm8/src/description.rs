@@ -3,9 +3,9 @@
 
 use std::fmt;
 
-use microsim_chipdesc::{Chip, Core, Register};
+use microsim_chipdesc::{Chip, Core, Interrupt, Register};
 
-use crate::{cfg, clk, itc};
+use crate::{cfg, clk, gpio, itc};
 
 /// Where the vector table starts, with reset's vector: the start of flash.
 /// PM0044 rev 3, section 4.1.
@@ -21,6 +21,23 @@ pub struct Description {
     pub memories: Vec<MemoryDescription>,
     /// In the order of the description's.
     pub peripherals: Vec<PeripheralDescription>,
+    /// The pads of ports that the part's package bonds to pins.
+    pub pads: Vec<PadDescription>,
+}
+
+/// A pad of a port that the part's package bonds to a pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PadDescription {
+    /// Such as `"PD5"`.
+    pub name: String,
+    /// The port, such as `"PD"`.
+    pub port: String,
+    pub bit: u32,
+    /// The pad can only pull its pin low: it has no P-buffer and no
+    /// pull-up.
+    pub open_drain: bool,
+    /// Such as `"SWIM.SWIM"`.
+    pub functions: Vec<String>,
 }
 
 /// A memory of a part, with its size for the part.
@@ -69,8 +86,8 @@ pub struct PeripheralDescription {
     /// The name of its kind file, such as `"uart1"`.
     pub kind: String,
     pub base: u32,
-    /// Its IRQ numbers, in the order its kind names them.
-    pub interrupts: Vec<u32>,
+    /// Its interrupts, in the order its kind names them.
+    pub interrupts: Vec<Interrupt>,
     /// In the order of their addresses.
     pub registers: Vec<Register>,
 }
@@ -79,6 +96,12 @@ impl PeripheralDescription {
     /// The register named `name`, such as `"ODR"`.
     pub fn register(&self, name: &str) -> Option<&Register> {
         self.registers.iter().find(|register| register.name == name)
+    }
+
+    /// The IRQ number of its interrupt named `name`, such as `"PA"`.
+    pub fn interrupt(&self, name: &str) -> Option<u32> {
+        let mut interrupts = self.interrupts.iter();
+        interrupts.find(|interrupt| interrupt.name == name).map(|interrupt| interrupt.number)
     }
 
     /// The address of its last register's last byte.
@@ -119,8 +142,9 @@ pub struct ModelledRegister {
     pub name: &'static str,
     pub offset: u32,
     /// Its value after reset, which has to agree with the bits the
-    /// description defines.
-    pub reset: u8,
+    /// description defines. None where the model takes it from the
+    /// description, or from the pins.
+    pub reset: Option<u8>,
 }
 
 /// The registers that the model of the kind `kind` implements, if the kind
@@ -128,6 +152,7 @@ pub struct ModelledRegister {
 pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
     match kind {
         "cfg" => Some(cfg::REGISTERS),
+        "gpio" => Some(gpio::REGISTERS),
         "clk" => Some(clk::REGISTERS),
         "itc" => Some(itc::REGISTERS),
         _ => None,
@@ -186,7 +211,7 @@ impl Description {
                 name: peripheral.name.clone(),
                 kind: peripheral.kind.clone(),
                 base,
-                interrupts: peripheral.interrupts.iter().map(|irq| irq.number).collect(),
+                interrupts: peripheral.interrupts.clone(),
                 registers: peripheral.registers.clone(),
             };
             if let Some(registers) = model(&peripheral.kind) {
@@ -206,8 +231,14 @@ impl Description {
             }
             peripherals.push(description);
         }
-        let description =
-            Description { name: part.name.clone(), sp_reset: core.sp_reset, memories, peripherals };
+        let pads = pads(chip, &part.package)?;
+        let description = Description {
+            name: part.name.clone(),
+            sp_reset: core.sp_reset,
+            memories,
+            peripherals,
+            pads,
+        };
         description.check_overlaps()?;
         Ok(description)
     }
@@ -264,12 +295,53 @@ fn check(description: &PeripheralDescription, registers: &[ModelledRegister]) ->
             ));
         }
         let reset = register.reset;
-        if (u32::from(modelled.reset) ^ reset.value) & reset.defined != 0 {
+        if let Some(value) = modelled.reset
+            && (u32::from(value) ^ reset.value) & reset.defined != 0
+        {
             return error(format!(
-                "{peripheral}.{name} resets to {:#04x}, but its model to {:#04x}",
-                reset.value, modelled.reset
+                "{peripheral}.{name} resets to {:#04x}, but its model to {value:#04x}",
+                reset.value
             ));
         }
     }
     Ok(())
+}
+
+/// The pads of ports that `package` bonds to pins. Each has to be described
+/// and checked, as the models take what it carries from there.
+fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
+    let Some(package) = chip.packages.iter().find(|candidate| candidate.name == package) else {
+        return error(format!("{} has no package {package}", chip.name));
+    };
+    if !package.checked {
+        return error(format!("package {} is not checked", package.name));
+    }
+    let mut pads = Vec::new();
+    for (pin, names) in &package.pins {
+        let [name] = &names[..] else {
+            return error(format!("pin {pin} of {} has several pads", package.name));
+        };
+        let Some(pad) = chip.pad(name) else {
+            return error(format!(
+                "pad {name}, on pin {pin} of {}, is not described",
+                package.name
+            ));
+        };
+        if !pad.checked {
+            return error(format!("pad {name} is not checked"));
+        }
+        let Some(port) = &pad.port else { continue };
+        let functions = pad.functions.iter().map(|function| {
+            let peripheral = function.peripheral.as_deref().unwrap_or("");
+            format!("{peripheral}.{}", function.signal)
+        });
+        pads.push(PadDescription {
+            name: name.clone(),
+            port: port.peripheral.clone(),
+            bit: port.bit,
+            open_drain: pad.open_drain,
+            functions: functions.collect(),
+        });
+    }
+    Ok(pads)
 }

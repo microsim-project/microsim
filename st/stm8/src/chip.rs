@@ -21,6 +21,12 @@
 //! peripherals' registers that the core takes before each step, as the
 //! chip's interrupt requests are. The peripherals request IRQ n on line n.
 //!
+//! # Pins
+//!
+//! Each pad of a port that the package bonds to a pin has a net, named like
+//! `PD5`, which the port drives: see [`crate::gpio`]. Pins of no port, such
+//! as NRST, have none.
+//!
 //! # Clock and reset
 //!
 //! The chip starts at 2 MHz: the HSI RC oscillator of 16 MHz, divided by 8.
@@ -36,8 +42,8 @@ use std::collections::BTreeMap;
 
 use microsim_core::Fault;
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, StartUp,
-    Step as CoreStep,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
+    StartUp, Step as CoreStep,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
@@ -48,8 +54,9 @@ use crate::cfg::Cfg;
 use crate::clk::Clk;
 use crate::description::{Description, MemoryKind, VECTORS};
 use crate::itc::Itc;
+use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
-use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, power};
+use crate::{Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, gpio, power};
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
@@ -326,8 +333,9 @@ impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
 
-    /// A chip has no pins yet, so it adds nothing to `sim`.
-    fn build(_: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
+    /// The chip adds a net to `sim` for each pin of a port, named like
+    /// `PD5`.
+    fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
         let Config { device, start_up } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let delay = power::delay(start_up).map_err(refuse)?;
@@ -335,12 +343,19 @@ impl Core for Processor {
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         let (mut itc, mut cfg) = (None, None);
+        let mut pins = BTreeMap::new();
+        let exti = device.peripherals.iter().find(|peripheral| peripheral.kind == "exti");
         for peripheral in &device.peripherals {
             let name = &peripheral.name;
             let id = match &peripheral.kind[..] {
                 "itc" => *itc.insert(peripherals.push(name, Itc::new(peripheral.base))),
                 "cfg" => *cfg.insert(peripherals.push(name, Cfg::new())),
                 "clk" => peripherals.push(name, Clk::new(peripheral.base)),
+                "gpio" => {
+                    let interrupts = exti.is_some_and(|exti| exti.interrupt(name).is_some());
+                    let port = gpio::new(peripheral, &device.pads, interrupts, sim, &mut pins);
+                    peripherals.push(name, port.map_err(refuse)?)
+                }
                 _ => peripherals.push(name, Unmodelled::new(peripheral)),
             };
             map.claim(peripheral.base, peripheral.last(), id);
@@ -350,11 +365,12 @@ impl Core for Processor {
             return Err(refuse("it needs an ITC and a CFG".to_owned()));
         };
 
-        let chip = Chip::new(Io::new(peripherals, map), RESET_HZ);
+        let chip = Chip::new(Io::new(peripherals, map), RESET_HZ)
+            .with_shared(SharedState::new(Shared::default()));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
         let processor = Processor { cpu, waiting: None, itc, cfg, priorities: [0xFF; 8] };
         let memory = Memory::new(device);
-        Ok(Machine::new(device.name.clone(), processor, memory, chip, BTreeMap::new()))
+        Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
 
     fn now(&self) -> u64 {

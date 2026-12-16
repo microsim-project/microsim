@@ -144,8 +144,8 @@ is in `cores`, and the others stay with their vendor.
 - `microsim-riscv` (`cores/riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
   and RAM.
-- `microsim-stm8` (`st/stm8`) has the [STM8][stm8] core, and a bare machine
-  too.
+- `microsim-stm8` (`st/stm8`) has the [STM8][stm8] core, a bare machine, and
+  its chips.
 - `microsim-avr` (`microchip/avr`) has the [AVR][avr] core, together with its
   chips.
 - `microsim-wdc` (`wdc`) has the [W65C02S][w65c02s], together with its board.

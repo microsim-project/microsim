@@ -166,13 +166,17 @@ base = 0x7F90
 # What each pad carries besides its port: table 6, of the 20-pin parts. Those
 # in brackets there need an option bit of OPT2, table 15: AFR0 for PC5 to PC7,
 # AFR1 for PA3 and PD2, AFR3 for PC3's TLI, AFR4 for PB4 and PB5 and AFR7 for
-# PC3's and PC4's TIM1 complementary outputs.
+# PC3's and PC4's TIM1 complementary outputs. PB4 and PB5 are true open drain,
+# "T" in table 6.
 [pad]
 PA1 = { functions = ["CLK.OSCIN"], checked = true }
 PA2 = { functions = ["CLK.OSCOUT"], checked = true }
 PA3 = { functions = ["TIM2.CH3", "SPI.NSS"], checked = true }
-PB4 = { functions = ["I2C.SCL", "ADC1.ETR"], checked = true }
-PB5 = { functions = ["I2C.SDA", "TIM1.BKIN"], checked = true }
+PB4 = { functions = ["I2C.SCL", "ADC1.ETR"], open_drain = true, checked = true }
+PB5 = { functions = [
+  "I2C.SDA",
+  "TIM1.BKIN",
+], open_drain = true, checked = true }
 PC3 = { functions = ["TIM1.CH3", "EXTI.TLI", "TIM1.CH1N"], checked = true }
 PC4 = { functions = [
   "CLK.CCO",

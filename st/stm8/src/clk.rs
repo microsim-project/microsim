@@ -22,20 +22,21 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use crate::description::ModelledRegister;
 
 /// The registers the model implements. RM0016 rev 14, table 19. CLK_SWCR
-/// resets to 0xXX, and CLK_SWIMCCR to 0bXXXX_XXX0.
+/// resets to 0xXX, so that reading it before a write faults, and
+/// CLK_SWIMCCR to 0bXXXX_XXX0.
 pub const REGISTERS: &[ModelledRegister] = &[
-    ModelledRegister { name: "ICKR", offset: ICKR, reset: 0x01 },
-    ModelledRegister { name: "ECKR", offset: ECKR, reset: 0x00 },
-    ModelledRegister { name: "CMSR", offset: CMSR, reset: HSI },
-    ModelledRegister { name: "SWR", offset: SWR, reset: HSI },
-    ModelledRegister { name: "SWCR", offset: SWCR, reset: 0x00 },
-    ModelledRegister { name: "CKDIVR", offset: CKDIVR, reset: 0x18 },
-    ModelledRegister { name: "PCKENR1", offset: PCKENR1, reset: 0xFF },
-    ModelledRegister { name: "CSSR", offset: CSSR, reset: 0x00 },
-    ModelledRegister { name: "CCOR", offset: CCOR, reset: 0x00 },
-    ModelledRegister { name: "PCKENR2", offset: PCKENR2, reset: 0xFF },
-    ModelledRegister { name: "HSITRIMR", offset: HSITRIMR, reset: 0x00 },
-    ModelledRegister { name: "SWIMCCR", offset: SWIMCCR, reset: 0x00 },
+    ModelledRegister { name: "ICKR", offset: ICKR, reset: Some(0x01) },
+    ModelledRegister { name: "ECKR", offset: ECKR, reset: Some(0x00) },
+    ModelledRegister { name: "CMSR", offset: CMSR, reset: Some(HSI) },
+    ModelledRegister { name: "SWR", offset: SWR, reset: Some(HSI) },
+    ModelledRegister { name: "SWCR", offset: SWCR, reset: None },
+    ModelledRegister { name: "CKDIVR", offset: CKDIVR, reset: Some(0x18) },
+    ModelledRegister { name: "PCKENR1", offset: PCKENR1, reset: Some(0xFF) },
+    ModelledRegister { name: "CSSR", offset: CSSR, reset: Some(0x00) },
+    ModelledRegister { name: "CCOR", offset: CCOR, reset: Some(0x00) },
+    ModelledRegister { name: "PCKENR2", offset: PCKENR2, reset: Some(0xFF) },
+    ModelledRegister { name: "HSITRIMR", offset: HSITRIMR, reset: Some(0x00) },
+    ModelledRegister { name: "SWIMCCR", offset: SWIMCCR, reset: Some(0x00) },
 ];
 
 const ICKR: u32 = 0x00;

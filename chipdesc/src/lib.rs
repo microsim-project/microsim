@@ -208,6 +208,9 @@ pub struct Pad {
     /// The port bit it is, if any.
     pub port: Option<PortBit>,
     pub functions: Vec<Function>,
+    /// The pad can only pull its pin low: it has no P-buffer and no pull-up,
+    /// as the STM8S's true open-drain pads.
+    pub open_drain: bool,
     pub checked: bool,
 }
 
@@ -1014,7 +1017,8 @@ impl Loader<'_> {
             for (af, function) in written {
                 functions.push(self.function(chip, name, af, function)?);
             }
-            pads.push(Pad { name: name.clone(), port, functions, checked: pad.checked });
+            let (open_drain, checked) = (pad.open_drain, pad.checked);
+            pads.push(Pad { name: name.clone(), port, functions, open_drain, checked });
         }
         Ok(pads)
     }
