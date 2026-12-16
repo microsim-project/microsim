@@ -1,0 +1,270 @@
+//! The 74HC74: two D-type flip-flops with preset and clear.
+//!
+//! Written from Texas Instruments' SNx4HC74 datasheet, SCLS094 rev F.
+//! Other makers' parts behave the same, with their own timing.
+//!
+//! What happens is in table 8-1 of the datasheet. On a rising edge of CLK,
+//! while PRE and CLR are both high, Q takes D and Q̄ its complement. PRE
+//! and CLR are active low and act at once, whatever CLK does: PRE sets Q,
+//! CLR clears it. While both are low, Q and Q̄ are both high. That does not
+//! persist when they return high (note 1): the one still low decides, and
+//! when both return high at the same instant, what the flip-flop holds is
+//! not known.
+//!
+//! The inputs are checked against the minimum pulse durations and set-up
+//! times of section 6.7, and what misses them is reported as a
+//! [`PulseDuration`](microsim_core::FindingKind::PulseDuration) or
+//! [`SetupTime`](microsim_core::FindingKind::SetupTime) finding. The model
+//! still acts on such an input as if it had been met: on hardware, what
+//! happens is not known.
+//!
+//! The datasheet does not say what a flip-flop holds after power-up. The
+//! model does not know either: until it is clocked, preset or cleared, Q
+//! and Q̄ are driven to levels nobody knows. So are they while PRE or CLR
+//! floats or is at a level nobody knows. A D driven to such a level, as by
+//! another flip-flop's Q, is clocked in as an unknown bit. A D that floats
+//! is a finding, as is a PRE or CLR that is not a plain 0 or 1 at a clock
+//! edge.
+
+use microsim_core::Finding;
+use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Sim, Time, first};
+
+use microsim_logic::bits::drive;
+use microsim_logic::check::check_pulse;
+use microsim_logic::{In, Out};
+
+/// The nets one flip-flop's pins are on. Pin names as in the datasheet's
+/// section 5, without the flip-flop's number. PRE and CLR are active low.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    pub d: NetId,
+    pub clk: NetId,
+    pub pre: NetId,
+    pub clr: NetId,
+    pub q: NetId,
+    /// Q̄.
+    pub q_bar: NetId,
+}
+
+/// Propagation delays, from the datasheet's section 6.9, and what the chip
+/// asks of its inputs, from section 6.7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// tpd, PRE or CLR to Q or Q̄.
+    pub preset_clear_to_q: Time,
+    /// tpd, CLK to Q or Q̄.
+    pub clock_to_q: Time,
+    /// What is checked on the inputs. Inputs that do not meet it are
+    /// findings.
+    pub requirements: Requirements,
+}
+
+/// Minimum pulse durations and set-up times, from the datasheet's section
+/// 6.7.
+///
+/// The hold time of D after CLK↑ is 0 ns in every column, so a change at
+/// the edge itself is a set-up time missed. The maximum clock frequency is
+/// not checked on its own: it is the one that two minimum clock pulses
+/// make, 31 MHz from 16 ns and 25 MHz from 20 ns, and those are checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Requirements {
+    /// tw, CLK high or low.
+    pub clock_pulse: Time,
+    /// tw, PRE or CLR low.
+    pub preset_clear_pulse: Time,
+    /// tsu, D before CLK↑.
+    pub d_before_clk: Time,
+    /// tsu, PRE or CLR inactive (high) before CLK↑.
+    pub inactive_before_clk: Time,
+}
+
+impl Requirements {
+    /// The minimum at VCC = 4.5 V and 25 °C.
+    pub const AT_25C_4V5: Requirements = Requirements {
+        clock_pulse: Time::from_ns(16),
+        preset_clear_pulse: Time::from_ns(20),
+        d_before_clk: Time::from_ns(20),
+        inactive_before_clk: Time::from_ns(5),
+    };
+
+    /// The SN74HC74's minimum over its temperature range, at VCC = 4.5 V.
+    pub const SN74_4V5: Requirements = Requirements {
+        clock_pulse: Time::from_ns(20),
+        preset_clear_pulse: Time::from_ns(25),
+        d_before_clk: Time::from_ns(25),
+        inactive_before_clk: Time::from_ns(6),
+    };
+}
+
+impl Timing {
+    /// Typical, at VCC = 4.5 V and 25 °C, with the minimum requirements at
+    /// 25 °C.
+    pub const TYPICAL_4V5: Timing = Timing {
+        preset_clear_to_q: Time::from_ns(20),
+        clock_to_q: Time::from_ns(20),
+        requirements: Requirements::AT_25C_4V5,
+    };
+
+    /// The SN74HC74's maximum over its temperature range, at VCC = 4.5 V,
+    /// with its minimum requirements over that range.
+    pub const MAX_SN74_4V5: Timing = Timing {
+        preset_clear_to_q: Time::from_ns(58),
+        clock_to_q: Time::from_ns(44),
+        requirements: Requirements::SN74_4V5,
+    };
+}
+
+/// What findings name each flip-flop's pins by.
+struct Names {
+    d: &'static str,
+    clk: &'static str,
+    pre: &'static str,
+    clr: &'static str,
+    clk_low: &'static str,
+    clk_high: &'static str,
+    pre_low: &'static str,
+    clr_low: &'static str,
+    d_before_clk: &'static str,
+    pre_before_clk: &'static str,
+    clr_before_clk: &'static str,
+    q: &'static str,
+    q_bar: &'static str,
+}
+
+const NAMES: [Names; 2] = [
+    Names {
+        d: "74HC74 1D",
+        clk: "74HC74 1CLK",
+        pre: "74HC74 1PRE",
+        clr: "74HC74 1CLR",
+        clk_low: "74HC74 1CLK low",
+        clk_high: "74HC74 1CLK high",
+        pre_low: "74HC74 1PRE low",
+        clr_low: "74HC74 1CLR low",
+        d_before_clk: "74HC74 1D before 1CLK↑",
+        pre_before_clk: "74HC74 1PRE inactive before 1CLK↑",
+        clr_before_clk: "74HC74 1CLR inactive before 1CLK↑",
+        q: "74HC74 1Q",
+        q_bar: "74HC74 1Q̄",
+    },
+    Names {
+        d: "74HC74 2D",
+        clk: "74HC74 2CLK",
+        pre: "74HC74 2PRE",
+        clr: "74HC74 2CLR",
+        clk_low: "74HC74 2CLK low",
+        clk_high: "74HC74 2CLK high",
+        pre_low: "74HC74 2PRE low",
+        clr_low: "74HC74 2CLR low",
+        d_before_clk: "74HC74 2D before 2CLK↑",
+        pre_before_clk: "74HC74 2PRE inactive before 2CLK↑",
+        clr_before_clk: "74HC74 2CLR inactive before 2CLK↑",
+        q: "74HC74 2Q",
+        q_bar: "74HC74 2Q̄",
+    },
+];
+
+/// What a flip-flop holding `held` holds, and what Q and Q̄ show, while
+/// PRE and CLR are at `pre` and `clr`, as in table 8-1.
+///
+/// While both are low, it holds nothing anyone knows: what it holds after
+/// depends on which returns high first, and when both do at once, nobody
+/// knows.
+fn preset_clear(
+    pre: Option<bool>,
+    clr: Option<bool>,
+    held: Option<bool>,
+) -> (Option<bool>, Option<bool>, Option<bool>) {
+    match (pre, clr) {
+        (Some(false), Some(false)) => (None, Some(true), Some(true)),
+        (Some(false), Some(true)) => (Some(true), Some(true), Some(false)),
+        (Some(true), Some(false)) => (Some(false), Some(false), Some(true)),
+        (Some(true), Some(true)) => (held, held, held.map(|bit| !bit)),
+        _ => (None, None, None),
+    }
+}
+
+/// Put a 74HC74 on the board: flip-flop 1, then flip-flop 2.
+pub fn add(sim: &mut Sim, flip_flops: [Pins; 2], timing: Timing) {
+    for (pins, names) in flip_flops.into_iter().zip(&NAMES) {
+        add_flip_flop(sim, pins, names, timing);
+    }
+}
+
+/// Put one of the chip's flip-flops on the board.
+fn add_flip_flop(sim: &mut Sim, pins: Pins, names: &'static Names, timing: Timing) {
+    let d = In::new(sim, pins.d).named(names.d);
+    let clk = In::new(sim, pins.clk).named(names.clk);
+    let pre = In::new(sim, pins.pre).named(names.pre);
+    let clr = In::new(sim, pins.clr).named(names.clr);
+    let mut q = Out::delayed(sim, pins.q, timing.clock_to_q).push_pull(sim, names.q);
+    let mut q_bar = Out::delayed(sim, pins.q_bar, timing.clock_to_q).push_pull(sim, names.q_bar);
+
+    let required = timing.requirements;
+    sim.spawn(move |cx| async move {
+        let controls = [clk, pre, clr];
+        let mut before = controls.map(In::level);
+        // From power-up, Q and Q̄ are driven, to what PRE and CLR say or to
+        // levels nobody knows. `held` is what the flip-flop holds, if anyone
+        // knows.
+        let (mut held, q_now, q_bar_now) = preset_clear(pre.bit(), clr.bit(), None);
+        q.drive_after(drive(q_now), Time::ZERO);
+        q_bar.drive_after(drive(q_bar_now), Time::ZERO);
+        loop {
+            // Edges are found here rather than waited for one by one, so
+            // that edges at the same instant, as of PRE and CLR rising
+            // together, are all seen.
+            first(controls.map(In::changed)).await;
+            let now = controls.map(In::level);
+            let clk_rose = before[0] != Level::High && now[0] == Level::High;
+            let clock = required.clock_pulse;
+            check_pulse(
+                cx,
+                clk,
+                before[0],
+                Some((names.clk_low, clock)),
+                Some((names.clk_high, clock)),
+            );
+            let preset_clear_pulse = required.preset_clear_pulse;
+            check_pulse(cx, pre, before[1], Some((names.pre_low, preset_clear_pulse)), None);
+            check_pulse(cx, clr, before[2], Some((names.clr_low, preset_clear_pulse)), None);
+            let preset_or_clear_changed = before[1..] != now[1..];
+            before = now;
+            if preset_or_clear_changed {
+                let (q_now, q_bar_now);
+                (held, q_now, q_bar_now) = preset_clear(pre.bit(), clr.bit(), held);
+                q.drive_after(drive(q_now), timing.preset_clear_to_q);
+                q_bar.drive_after(drive(q_bar_now), timing.preset_clear_to_q);
+            }
+            if !clk_rose {
+                continue;
+            }
+
+            // A clock edge, which counts only while PRE and CLR are high.
+            let (pre_high, clr_high) = (pre.is_high(), clr.is_high());
+            if !(pre_high && clr_high) {
+                continue;
+            }
+            let at = cx.now();
+            let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+            if too_soon(d, required.d_before_clk) {
+                cx.report(Finding::setup_time(d.net(), at, names.d_before_clk));
+            }
+            for (input, by) in [(pre, names.pre_before_clk), (clr, names.clr_before_clk)] {
+                if too_soon(input, required.inactive_before_clk) {
+                    cx.report(Finding::setup_time(input.net(), at, by));
+                }
+            }
+            held = match d.level() {
+                Level::Unknown => None,
+                _ => Some(d.is_high()),
+            };
+            q.drive_after(drive(held), timing.clock_to_q);
+            q_bar.drive_after(drive(held.map(|bit| !bit)), timing.clock_to_q);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;

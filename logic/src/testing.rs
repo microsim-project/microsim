@@ -1,4 +1,7 @@
-//! Benches shared by the tests of the logic chips.
+//! Benches that test a part at its pins, as a test bench would.
+//!
+//! Each bench puts the part on a board of its own, drives its inputs and
+//! reads its outputs. They panic where a test would fail.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -16,7 +19,7 @@ fn drive(sim: &mut Sim, net: NetId, high: bool) {
 }
 
 /// The four gates of a chip, each on nets of its own.
-pub(crate) fn four_gates(sim: &mut Sim) -> [TwoInputs; 4] {
+pub fn four_gates(sim: &mut Sim) -> [TwoInputs; 4] {
     std::array::from_fn(|gate| TwoInputs {
         a: sim.add_net(format!("{}A", gate + 1)),
         b: sim.add_net(format!("{}B", gate + 1)),
@@ -38,7 +41,7 @@ fn six_inverters(sim: &mut Sim) -> [OneInput; 6] {
 /// The same level isolates the contention: opposite levels would be a
 /// short circuit as well. It panics unless the chip drives `net`
 /// push-pull.
-pub(crate) fn contender(mut sim: Sim, net: NetId) -> &'static str {
+pub fn contender(mut sim: Sim, net: NetId) -> &'static str {
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
     let same = match sim.nets().level_at(net, SETTLE) {
         Level::Low => Drive::Low,
@@ -55,7 +58,7 @@ pub(crate) fn contender(mut sim: Sim, net: NetId) -> &'static str {
 }
 
 /// What contentions on each Y of a chip's four gates name.
-pub(crate) fn two_input_contenders(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [&'static str; 4] {
+pub fn two_input_contenders(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [&'static str; 4] {
     std::array::from_fn(|gate| {
         let mut sim = Sim::new();
         let gates = four_gates(&mut sim);
@@ -65,7 +68,7 @@ pub(crate) fn two_input_contenders(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [&
 }
 
 /// What contentions on each Y of a chip's six inverters name.
-pub(crate) fn inverter_contenders(add: impl Fn(&mut Sim, [OneInput; 6])) -> [&'static str; 6] {
+pub fn inverter_contenders(add: impl Fn(&mut Sim, [OneInput; 6])) -> [&'static str; 6] {
     std::array::from_fn(|inverter| {
         let mut sim = Sim::new();
         let inverters = six_inverters(&mut sim);
@@ -76,7 +79,7 @@ pub(crate) fn inverter_contenders(add: impl Fn(&mut Sim, [OneInput; 6])) -> [&'s
 
 /// What each of a chip's four gates drives on Y once settled, with A and B
 /// at L L, L H, H L and H H, in that order.
-pub(crate) fn two_input_table(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [[Level; 4]; 4] {
+pub fn two_input_table(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [[Level; 4]; 4] {
     std::array::from_fn(|gate| {
         std::array::from_fn(|row| {
             let mut sim = Sim::new();
@@ -96,7 +99,7 @@ pub(crate) fn two_input_table(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [[Level
 
 /// What each of a chip's six inverters drives on Y once settled, with A at
 /// L and then H.
-pub(crate) fn inverter_table(add: impl Fn(&mut Sim, [OneInput; 6])) -> [[Level; 2]; 6] {
+pub fn inverter_table(add: impl Fn(&mut Sim, [OneInput; 6])) -> [[Level; 2]; 6] {
     std::array::from_fn(|inverter| {
         std::array::from_fn(|row| {
             let mut sim = Sim::new();
@@ -113,17 +116,13 @@ pub(crate) fn inverter_table(add: impl Fn(&mut Sim, [OneInput; 6])) -> [[Level; 
 
 /// How long after A of a chip's first gate rises Y changes, with B held at
 /// `b`.
-pub(crate) fn two_input_delay(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool) -> Time {
+pub fn two_input_delay(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool) -> Time {
     two_input_delay_after(add, b, true)
 }
 
 /// How long after A of a chip's first gate rises, or falls if not
 /// `rises`, Y changes, with B held at `b`.
-pub(crate) fn two_input_delay_after(
-    add: impl Fn(&mut Sim, [TwoInputs; 4]),
-    b: bool,
-    rises: bool,
-) -> Time {
+pub fn two_input_delay_after(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool, rises: bool) -> Time {
     let mut sim = Sim::new();
     let gates = four_gates(&mut sim);
     add(&mut sim, gates);
@@ -144,13 +143,13 @@ pub(crate) fn two_input_delay_after(
 }
 
 /// How long after A of a chip's first inverter rises Y falls.
-pub(crate) fn inverter_delay(add: impl Fn(&mut Sim, [OneInput; 6])) -> Time {
+pub fn inverter_delay(add: impl Fn(&mut Sim, [OneInput; 6])) -> Time {
     inverter_delay_after(add, true)
 }
 
 /// How long after A of a chip's first inverter rises, or falls if not
 /// `rises`, Y changes the other way.
-pub(crate) fn inverter_delay_after(add: impl Fn(&mut Sim, [OneInput; 6]), rises: bool) -> Time {
+pub fn inverter_delay_after(add: impl Fn(&mut Sim, [OneInput; 6]), rises: bool) -> Time {
     let mut sim = Sim::new();
     let inverters = six_inverters(&mut sim);
     add(&mut sim, inverters);
@@ -171,10 +170,7 @@ pub(crate) fn inverter_delay_after(add: impl Fn(&mut Sim, [OneInput; 6]), rises:
 
 /// A chip on the board, its inputs and outputs on the nets given, in the
 /// order a test chooses.
-pub(crate) trait Chip<const I: usize, const O: usize>:
-    Fn(&mut Sim, [NetId; I], [NetId; O])
-{
-}
+pub trait Chip<const I: usize, const O: usize>: Fn(&mut Sim, [NetId; I], [NetId; O]) {}
 
 impl<const I: usize, const O: usize, F: Fn(&mut Sim, [NetId; I], [NetId; O])> Chip<I, O> for F {}
 
@@ -187,7 +183,7 @@ fn nets<const I: usize, const O: usize>(sim: &mut Sim) -> ([NetId; I], [NetId; O
 
 /// What a chip's outputs show once settled, with its inputs driven to
 /// `drives`.
-pub(crate) fn settled<const I: usize, const O: usize>(
+pub fn settled<const I: usize, const O: usize>(
     add: impl Chip<I, O>,
     drives: [Drive; I],
 ) -> [Level; O] {
@@ -206,7 +202,7 @@ pub(crate) fn settled<const I: usize, const O: usize>(
 /// each H, L or X, then the outputs, each H, L or Z, all apart by spaces.
 /// Each X stands for both levels, and the rows give back every
 /// combination.
-pub(crate) fn function_table<const I: usize, const O: usize>(
+pub fn function_table<const I: usize, const O: usize>(
     rows: &[&str],
 ) -> Vec<([bool; I], [Level; O])> {
     let mut table = Vec::new();
@@ -245,10 +241,7 @@ pub(crate) fn function_table<const I: usize, const O: usize>(
 
 /// Check that a chip's outputs settle as `rows` of its function table say,
 /// for each combination of inputs, and that the rows give every one.
-pub(crate) fn check_function_table<const I: usize, const O: usize>(
-    add: impl Chip<I, O>,
-    rows: &[&str],
-) {
+pub fn check_function_table<const I: usize, const O: usize>(add: impl Chip<I, O>, rows: &[&str]) {
     let table = function_table::<I, O>(rows);
     let mut seen = std::collections::BTreeSet::new();
     for (inputs, outputs) in table {
@@ -261,7 +254,7 @@ pub(crate) fn check_function_table<const I: usize, const O: usize>(
 
 /// How long after a chip's inputs change, all at once, from `from` to `to`,
 /// output `output` changes.
-pub(crate) fn output_delay<const I: usize, const O: usize>(
+pub fn output_delay<const I: usize, const O: usize>(
     add: impl Chip<I, O>,
     from: [bool; I],
     to: [bool; I],
@@ -288,7 +281,7 @@ pub(crate) fn output_delay<const I: usize, const O: usize>(
 
 /// What contentions on each of a chip's outputs name, with its inputs
 /// driven to `drives`.
-pub(crate) fn contenders<const I: usize, const O: usize>(
+pub fn contenders<const I: usize, const O: usize>(
     add: impl Chip<I, O>,
     drives: [Drive; I],
 ) -> [&'static str; O] {

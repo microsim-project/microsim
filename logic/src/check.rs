@@ -1,4 +1,4 @@
-//! Checks of input timing that the logic chips share.
+//! Checks of input timing, whose misses parts report as findings.
 
 use microsim_core::Finding;
 use microsim_core::sim::net::Level;
@@ -13,7 +13,7 @@ use crate::In;
 ///
 /// Only pulses between plain 0s and 1s count: what a pin does while it
 /// floats, before the firmware sets it up, is no pulse.
-pub(crate) fn check_pulse(
+pub fn check_pulse(
     cx: TaskCx,
     input: In,
     before: Level,

@@ -19,8 +19,8 @@
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
-//! | `logic`   | `logic`     | pins, gates and logic chips, such as the 74HC595 |
-//! | `parts`   | `parts`     | other parts, such as the W25Q16JV flash       |
+//! | `logic`   | `logic`     | pins, gates and other building blocks of parts |
+//! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
 //!
 //! `devices`, `logic` and `parts` are on by default. The architectures are not, so
 //! a build compiles only the chips it needs. `full` turns everything on.

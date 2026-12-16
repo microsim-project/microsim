@@ -293,9 +293,7 @@ dependencies = [
 name = "microsim-logic"
 version = "0.1.0"
 dependencies = [
- "microsim-avr",
  "microsim-core",
- "microsim-loader",
 ]
 
 [[package]]
@@ -312,7 +310,9 @@ dependencies = [
 name = "microsim-parts"
 version = "0.1.0"
 dependencies = [
+ "microsim-avr",
  "microsim-core",
+ "microsim-loader",
  "microsim-logic",
 ]
 

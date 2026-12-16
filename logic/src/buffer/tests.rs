@@ -1,13 +1,13 @@
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, Time};
 
-use super::{Delays, buffer};
+use super::{Timing, buffer};
 use crate::testing::output_delay;
 use crate::{In, Out};
 
 /// A buffer enabled while its one control is low, with delays that differ.
 fn chip(sim: &mut Sim, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {
-    let delays = Delays::same(Time::from_ns(10), Time::from_ns(20), Time::from_ns(30));
+    let delays = Timing::same(Time::from_ns(10), Time::from_ns(20), Time::from_ns(30));
     let control = In::new(sim, enable);
     let input = In::new(sim, input);
     let output = Out::delayed(sim, output, Time::ZERO);

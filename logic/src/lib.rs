@@ -1,5 +1,5 @@
-//! Digital logic, written as `async` processes on pins: the pins and gates
-//! that parts are made of, and the 74-series logic chips.
+//! Digital logic, written as `async` processes on pins: the pins, gates and
+//! other building blocks that parts are made of.
 //!
 //! A part is a task that waits for edges on its input pins and drives its
 //! output pins, much as a process in VHDL or an `always` block in Verilog
@@ -50,56 +50,24 @@
 //! found where a value is used, not every time one passes through a gate
 //! while the board settles.
 //!
-//! # Logic chips
+//! # Building blocks
 //!
-//! The 74-series and 4000-series chips are written from their datasheets,
-//! which the documentation and tests of each cite: the gates [`hc00`],
-//! [`hc04`], [`hc08`], [`hc32`] and [`hc86`], and [`ls00`], [`ls02`],
-//! [`ls04`], [`ls08`], [`ls32`] and [`ls86`], the flip-flops [`hc74`] and
-//! [`ls273`], the latches [`hc573`], the decoders [`hc138`], [`hc154`],
-//! [`ls138`] and [`ls139`], the data selectors [`ls157`], the adder
-//! [`ls283`], the buffers [`hc244`] and transceivers [`hc245`] and
-//! [`ls245`], the shift registers [`hc165`], parallel in, and [`hc595`],
-//! parallel out, and the decade counter [`cd4017`]. Other parts, such as
-//! memories and sensors, are in `microsim-parts`.
+//! Besides pins and [`gate`], the crate has what logic chips share:
+//! [`decoder`]s, 3-state [`buffer`]s, the [`bits`] of registers that may
+//! not be known, and [`check`]s of input timing. [`testing`] has benches
+//! that test a part at its pins. The chips themselves, such as the 74HC595,
+//! are in `microsim-parts`.
 
-mod bits;
-mod buffer;
-pub mod cd4017;
-mod check;
-mod decoder;
+pub mod bits;
+pub mod buffer;
+pub mod check;
+pub mod decoder;
 mod gate;
-pub mod hc00;
-pub mod hc04;
-pub mod hc08;
-pub mod hc138;
-pub mod hc154;
-pub mod hc165;
-pub mod hc244;
-pub mod hc245;
-pub mod hc32;
-pub mod hc573;
-pub mod hc595;
-pub mod hc74;
-pub mod hc86;
-pub mod ls00;
-pub mod ls02;
-pub mod ls04;
-pub mod ls08;
-pub mod ls138;
-pub mod ls139;
-pub mod ls157;
-pub mod ls245;
-pub mod ls273;
-pub mod ls283;
-pub mod ls32;
-pub mod ls86;
 mod pin;
+pub mod testing;
 
 pub use gate::{OneInput, TwoInputs, gate};
 pub use pin::{Delays, Edge, In, Out};
 
-#[cfg(test)]
-mod testing;
 #[cfg(test)]
 mod tests;

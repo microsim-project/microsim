@@ -9,36 +9,31 @@
 //!
 //! Parts are written as `async` tasks on pins, with
 //! [`microsim_logic`]'s [`In`](microsim_logic::In) and
-//! [`Out`](microsim_logic::Out). Each family is behind a feature:
+//! [`Out`](microsim_logic::Out). They are grouped by what they are for,
+//! each group behind a feature of its name:
 //!
-//! | Feature  | Parts                                                                        |
-//! |----------|------------------------------------------------------------------------------|
-//! | `memory` | [`w25q16jv`]: serial flash. [`eeprom_24xx`]: I²C EEPROMs                     |
-//! | `io`     | [`mcp23017`], [`mcp23s17`], [`pcf8574`]: I/O expanders. [`pca9685`]: I²C PWM |
-//! | `rtc`    | [`ds3231`]: I²C real-time clock                                              |
-//! | `sensor` | [`ds18b20`]: 1-Wire thermometer                                              |
+//! | Group      | Parts                                                                   |
+//! |------------|-------------------------------------------------------------------------|
+//! | [`logic`]  | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
+//! | [`memory`] | [`memory::w25q16jv`]: serial flash. [`memory::eeprom_24xx`]: I²C EEPROMs |
+//! | [`io`]     | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
+//! |            | [`io::pca9685`]: I²C PWM                                                |
+//! | [`rtc`]    | [`rtc::ds3231`]: I²C real-time clock                                    |
+//! | [`sensor`] | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
 //!
 //! Parts on a bus share its protocol: [`i2c`] for I²C, [`onewire`] for
 //! 1-Wire and [`spi`] for SPI.
 
-#[cfg(feature = "sensor")]
-pub mod ds18b20;
-#[cfg(feature = "rtc")]
-pub mod ds3231;
-#[cfg(feature = "memory")]
-pub mod eeprom_24xx;
 pub mod i2c;
 #[cfg(feature = "io")]
-pub mod mcp23017;
-#[cfg(feature = "io")]
-pub mod mcp23s17;
-#[cfg(feature = "io")]
-mod mcp23x17;
-pub mod onewire;
-#[cfg(feature = "io")]
-pub mod pca9685;
-#[cfg(feature = "io")]
-pub mod pcf8574;
-pub mod spi;
+pub mod io;
+#[cfg(feature = "logic")]
+pub mod logic;
 #[cfg(feature = "memory")]
-pub mod w25q16jv;
+pub mod memory;
+pub mod onewire;
+#[cfg(feature = "rtc")]
+pub mod rtc;
+#[cfg(feature = "sensor")]
+pub mod sensor;
+pub mod spi;

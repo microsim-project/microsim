@@ -4,36 +4,36 @@ use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Time, first};
 
 use crate::bits::drive;
-use crate::{In, Out};
+use crate::{Delays, In, Out};
 
 /// The delays of a buffer's output.
-#[derive(Clone, Copy)]
-pub(crate) struct Delays {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
     /// tPLH and tPHL, after the input changes, while the output is
     /// enabled.
-    pub(crate) propagation: crate::Delays,
+    pub propagation: Delays,
     /// tPZH and tPZL, after the output is enabled, to high or to low.
-    pub(crate) enable: crate::Delays,
+    pub enable: Delays,
     /// tPHZ and tPLZ, after the output is disabled.
-    pub(crate) disable: Disable,
+    pub disable: Disable,
 }
 
 /// The disable times of a buffer's output, by the level it leaves.
-#[derive(Clone, Copy)]
-pub(crate) struct Disable {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disable {
     /// tPHZ.
-    pub(crate) from_high: Time,
+    pub from_high: Time,
     /// tPLZ.
-    pub(crate) from_low: Time,
+    pub from_low: Time,
 }
 
-impl Delays {
+impl Timing {
     /// The same delays to and from either level, for datasheets that give
     /// one of each.
-    pub(crate) fn same(propagation: Time, enable: Time, disable: Time) -> Delays {
-        Delays {
-            propagation: crate::Delays { rise: propagation, fall: propagation },
-            enable: crate::Delays { rise: enable, fall: enable },
+    pub fn same(propagation: Time, enable: Time, disable: Time) -> Timing {
+        Timing {
+            propagation: Delays { rise: propagation, fall: propagation },
+            enable: Delays { rise: enable, fall: enable },
             disable: Disable { from_high: disable, from_low: disable },
         }
     }
@@ -50,13 +50,13 @@ impl Delays {
 /// knows takes the shorter disable time. A change of the input while the
 /// output is still being enabled or disabled takes effect once that is
 /// done, if its own delay is shorter.
-pub(crate) fn buffer<const N: usize>(
+pub fn buffer<const N: usize>(
     sim: &mut Sim,
     input: In,
     controls: [In; N],
     enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
     mut output: Out,
-    delays: Delays,
+    delays: Timing,
 ) {
     sim.spawn(move |cx| async move {
         let drives = |enabled: Option<bool>| match enabled {

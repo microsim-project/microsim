@@ -1,0 +1,45 @@
+//! Logic chips: the 74-series and 4000-series.
+//!
+//! Each is written from its datasheet, which its documentation and tests
+//! cite. Parts of the 74HC family are named `hc`, of the 74LS family `ls`.
+//!
+//! | Kind                | Chips                                                     |
+//! |---------------------|-----------------------------------------------------------|
+//! | Gates               | [`hc00`], [`hc04`], [`hc08`], [`hc32`], [`hc86`],         |
+//! |                     | [`ls00`], [`ls02`], [`ls04`], [`ls08`], [`ls32`], [`ls86`] |
+//! | Flip-flops          | [`hc74`], [`ls273`]                                       |
+//! | Latches             | [`hc573`]                                                 |
+//! | Decoders            | [`hc138`], [`hc154`], [`ls138`], [`ls139`]                 |
+//! | Data selectors      | [`ls157`]                                                 |
+//! | Adders              | [`ls283`]                                                 |
+//! | Buffers             | [`hc244`]                                                 |
+//! | Transceivers        | [`hc245`], [`ls245`]                                      |
+//! | Shift registers     | [`hc165`], parallel in, [`hc595`], parallel out           |
+//! | Counters            | [`cd4017`], decade                                        |
+
+pub mod cd4017;
+pub mod hc00;
+pub mod hc04;
+pub mod hc08;
+pub mod hc138;
+pub mod hc154;
+pub mod hc165;
+pub mod hc244;
+pub mod hc245;
+pub mod hc32;
+pub mod hc573;
+pub mod hc595;
+pub mod hc74;
+pub mod hc86;
+pub mod ls00;
+pub mod ls02;
+pub mod ls04;
+pub mod ls08;
+pub mod ls138;
+pub mod ls139;
+pub mod ls157;
+pub mod ls245;
+pub mod ls273;
+pub mod ls283;
+pub mod ls32;
+pub mod ls86;

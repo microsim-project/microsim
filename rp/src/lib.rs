@@ -186,7 +186,7 @@ mod tests {
     pub(crate) fn chip_with_flash_running(image: &[u8], program: &[u8]) -> Standalone {
         use microsim_core::FindingKind;
         use microsim_core::sim::Sim;
-        use microsim_parts::w25q16jv::{self, Part, Pins, Timing};
+        use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 
         let mut sim = Sim::new();
         let nets = crate::rp2040::PINS.map(|name| sim.add_net(name));

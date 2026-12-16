@@ -7,15 +7,19 @@ use crate::{In, Out};
 
 /// An enable input, and the level at which it enables.
 #[derive(Clone, Copy)]
-pub(crate) struct Enable {
-    pub(crate) input: In,
-    pub(crate) active: bool,
+pub struct Enable {
+    /// The input.
+    pub input: In,
+    /// Whether it enables while high: `false` for an active-low enable.
+    pub active: bool,
 }
 
 /// An input of a decoder: a select input or an enable, by its index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Input {
+pub enum Input {
+    /// A select input, the first the least significant.
     Select(usize),
+    /// An enable, in the order the decoder was given them.
     Enable(usize),
 }
 
@@ -53,7 +57,7 @@ fn decode<const S: usize, const E: usize, const Y: usize>(
 /// change at the same instant, it follows after the longest of their
 /// delays. At power-on, the outputs follow as if every select input had
 /// changed.
-pub(crate) fn decoder<const S: usize, const E: usize, const Y: usize>(
+pub fn decoder<const S: usize, const E: usize, const Y: usize>(
     sim: &mut Sim,
     select: [In; S],
     enables: [Enable; E],

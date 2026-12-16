@@ -1,0 +1,676 @@
+//! Tests cite Texas Instruments' SNx4HC165 datasheet, SCLS116 rev H.
+
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use std::future::Future;
+
+use microsim_core::sim::{Sim, Stop, TaskCx, Time};
+use microsim_core::{Fault, FindingKind};
+
+use super::{Pins, Timing, add};
+use microsim_logic::testing::contender;
+
+const fn ns(ns: u64) -> Time {
+    Time::from_ns(ns)
+}
+
+/// How long the bench holds each level: well over every minimum pulse
+/// duration, set-up time and hold time in section 6.11.
+const HALF: Time = ns(100);
+
+/// The drivers a bench, standing in for a microcontroller and switches,
+/// holds on a chip's inputs.
+#[derive(Clone, Copy)]
+struct Controls {
+    sh_ld: DriverId,
+    clk: DriverId,
+    clk_inh: DriverId,
+    ser: DriverId,
+    data: [DriverId; 8],
+}
+
+/// Nets for one chip, named with `prefix`.
+fn pins(sim: &mut Sim, prefix: &str) -> Pins {
+    let mut net = |name: &str| sim.add_net(format!("{prefix}{name}"));
+    Pins {
+        sh_ld: net("SH/LD"),
+        clk: net("CLK"),
+        clk_inh: net("CLK_INH"),
+        ser: net("SER"),
+        data: ["A", "B", "C", "D", "E", "F", "G", "H"].map(&mut net),
+        qh: net("QH"),
+        qh_bar: net("QH_BAR"),
+    }
+}
+
+/// Drivers on the inputs of a chip: SH/LD high, CLK and CLK INH low from
+/// the start. SER and A to H float.
+fn controls(sim: &mut Sim, pins: &Pins) -> Controls {
+    let controls = Controls {
+        sh_ld: sim.add_driver(pins.sh_ld),
+        clk: sim.add_driver(pins.clk),
+        clk_inh: sim.add_driver(pins.clk_inh),
+        ser: sim.add_driver(pins.ser),
+        data: pins.data.map(|net| sim.add_driver(net)),
+    };
+    sim.drive(controls.sh_ld, Drive::High);
+    sim.drive(controls.clk, Drive::Low);
+    sim.drive(controls.clk_inh, Drive::Low);
+    controls
+}
+
+/// One 74HC165 with `timing`, its inputs driven from a bench.
+fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
+    let pins = pins(sim, "");
+    add(sim, pins, timing);
+    (controls(sim, &pins), pins)
+}
+
+fn level(high: bool) -> Drive {
+    if high { Drive::High } else { Drive::Low }
+}
+
+/// Set A to H to `byte`, bit 0 on A, and pulse SH/LD low to load it.
+async fn load(cx: TaskCx, controls: Controls, byte: u8) {
+    for (bit, driver) in controls.data.into_iter().enumerate() {
+        cx.drive(driver, level(byte >> bit & 1 != 0));
+    }
+    cx.delay(HALF).await;
+    cx.drive(controls.sh_ld, Drive::Low);
+    cx.delay(HALF).await;
+    cx.drive(controls.sh_ld, Drive::High);
+    cx.delay(HALF).await;
+}
+
+/// One clock pulse: rises now, falls after `HALF`, returns after another.
+async fn pulse(cx: TaskCx, clock: DriverId) {
+    cx.drive(clock, Drive::High);
+    cx.delay(HALF).await;
+    cx.drive(clock, Drive::Low);
+    cx.delay(HALF).await;
+}
+
+/// Read `bits` bits from QH, one before each clock pulse, the first into
+/// the top bit.
+async fn read(cx: TaskCx, controls: Controls, qh: NetId, bits: u32) -> u32 {
+    let mut word = 0;
+    for _ in 0..bits {
+        word = word << 1 | u32::from(cx.level(qh) == Level::High);
+        pulse(cx, controls.clk).await;
+    }
+    word
+}
+
+fn history(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
+    sim.nets().history(net).to_vec()
+}
+
+/// QH and QH̄ are driven from power-up, to levels nobody knows.
+///
+/// The datasheet does not say what the register holds after power-up.
+#[test]
+fn nobody_knows_what_the_register_holds_after_power_up() {
+    let mut sim = Sim::new();
+    let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    for net in [pins.qh, pins.qh_bar] {
+        assert_eq!(history(&sim, net), [(Time::ZERO, Level::Unknown)]);
+    }
+}
+
+/// A loaded byte shifts out of QH from H to A, with QH̄ its complement.
+///
+/// Table 1: SH/LD low loads A to H. With SH/LD high, a rising CLK shifts towards QH, so H comes out
+/// first, then G and on to A, as in figure 4. QH̄ is the complement.
+#[test]
+fn a_loaded_byte_shifts_out_from_h_to_a() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.drive(controls.ser, Drive::Low);
+    let task = sim.spawn(move |cx| async move {
+        load(cx, controls, 0b1010_0110).await;
+        let first = cx.level(pins.qh_bar);
+        (first, read(cx, controls, pins.qh, 8).await)
+    });
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    // Before the first clock, QH̄ shows the complement of H.
+    assert_eq!(sim.take_result(&task).unwrap(), (Level::Low, 0b1010_0110));
+}
+
+/// A shift moves SER into the first stage, and after eight clocks it comes out of QH.
+///
+/// Table 1, footnote 1: "Data at SER is shifted into the first register".
+#[test]
+fn ser_shifts_into_stage_a() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    let task = sim.spawn(move |cx| async move {
+        load(cx, controls, 0).await;
+        for bit in [true, false, true, true, false, false, false, false] {
+            cx.drive(controls.ser, level(bit));
+            cx.delay(HALF).await;
+            pulse(cx, controls.clk).await;
+        }
+        read(cx, controls, pins.qh, 4).await
+    });
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    assert_eq!(sim.take_result(&task).unwrap(), 0b1011);
+}
+
+/// Two chips, QH of one into SER of the next, read 16 inputs on the same three pins.
+///
+/// Section 9.1: chips cascade "by connecting output of the cascaded shift register QH to serial
+/// input SER".
+#[test]
+fn two_chips_cascade_into_sixteen_bits() {
+    let mut sim = Sim::new();
+    let (first, second) = (pins(&mut sim, "1"), pins(&mut sim, "2"));
+    let second = Pins { sh_ld: first.sh_ld, clk: first.clk, clk_inh: first.clk_inh, ..second };
+    let second = Pins { ser: first.qh, ..second };
+    add(&mut sim, first, Timing::TYPICAL_4V5);
+    add(&mut sim, second, Timing::TYPICAL_4V5);
+    let controls = controls(&mut sim, &first);
+    sim.drive(controls.ser, Drive::Low);
+    let data = second.data.map(|net| sim.add_driver(net));
+    for (bit, driver) in data.into_iter().enumerate() {
+        sim.drive(driver, level(0xc3 >> bit & 1 != 0));
+    }
+    let task = sim.spawn(move |cx| async move {
+        load(cx, controls, 0x5a).await;
+        read(cx, controls, second.qh, 16).await
+    });
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+    // The second chip's H first, then down to the first chip's A.
+    assert_eq!(sim.take_result(&task).unwrap(), 0xc35a);
+}
+
+/// While SH/LD is low, the register follows A to H without waiting for a clock.
+///
+/// Section 8.1: the device "loads all the 8 bits simultaneously through parallel load input when
+/// SH/LD is low". Section 8.3: "parallel data is loaded irrespective of clock signals". Section
+/// 6.8: tpd, SH/LD to QH, 20 ns, and H to QH, 15 ns, typical at 4.5 V.
+#[test]
+fn while_sh_ld_is_low_the_register_follows_the_inputs() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    for driver in controls.data {
+        sim.drive(driver, Drive::High);
+    }
+    sim.spawn(move |cx| async move {
+        cx.delay(HALF).await;
+        cx.drive(controls.sh_ld, Drive::Low);
+        cx.delay(HALF).await;
+        cx.drive(controls.data[7], Drive::Low);
+        cx.delay(HALF).await;
+        // Changes to the other inputs do not reach QH.
+        cx.drive(controls.data[6], Drive::Low);
+        cx.delay(HALF).await;
+        cx.drive(controls.sh_ld, Drive::High);
+    });
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    let (load, h) = (HALF, HALF * 2);
+    let expected =
+        |first, then| [(Time::ZERO, Level::Unknown), (load + ns(20), first), (h + ns(15), then)];
+    assert_eq!(history(&sim, pins.qh), expected(Level::High, Level::Low));
+    assert_eq!(history(&sim, pins.qh_bar), expected(Level::Low, Level::High));
+}
+
+/// While SH/LD is low, the clock inputs are ignored.
+///
+/// Section 8.1: "If SH/LD is low clock inputs are ignored." Table 1: with SH/LD low, CLK and
+/// CLK INH don't care.
+#[test]
+fn the_clock_does_nothing_while_sh_ld_is_low() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.drive(controls.ser, Drive::Low);
+    for driver in controls.data {
+        sim.drive(driver, Drive::High);
+    }
+    sim.spawn(move |cx| async move {
+        cx.delay(HALF).await;
+        cx.drive(controls.sh_ld, Drive::Low);
+        cx.delay(HALF).await;
+        pulse(cx, controls.clk).await;
+        pulse(cx, controls.clk_inh).await;
+    });
+    assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+    let loaded = HALF + ns(20);
+    assert_eq!(history(&sim, pins.qh), [(Time::ZERO, Level::Unknown), (loaded, Level::High)]);
+}
+
+/// While CLK INH is high, CLK changes nothing, and while CLK is high, CLK INH changes nothing.
+///
+/// Table 1: with CLK INH high, or with CLK high, there is no change. A rising CLK INH while CLK is
+/// low shifts, so the bench raises it while CLK is high.
+#[test]
+fn clk_inh_high_inhibits_the_clock() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.drive(controls.ser, Drive::Low);
+    let task = sim.spawn(move |cx| async move {
+        // H and G are high, F low: QH shows whether the register shifted
+        // more than once.
+        load(cx, controls, 0b1100_0000).await;
+        cx.drive(controls.clk, Drive::High);
+        cx.delay(HALF).await;
+        cx.drive(controls.clk_inh, Drive::High);
+        cx.delay(HALF).await;
+        cx.drive(controls.clk, Drive::Low);
+        cx.delay(HALF).await;
+        pulse(cx, controls.clk).await;
+        pulse(cx, controls.clk).await;
+        // CLK INH falls and rises again while CLK is high.
+        cx.drive(controls.clk, Drive::High);
+        cx.delay(HALF).await;
+        cx.drive(controls.clk_inh, Drive::Low);
+        cx.delay(HALF).await;
+        cx.drive(controls.clk_inh, Drive::High);
+        cx.delay(HALF).await;
+        cx.drive(controls.clk, Drive::Low);
+        cx.delay(HALF).await;
+        cx.level(pins.qh)
+    });
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    assert_eq!(sim.take_result(&task).unwrap(), Level::High);
+}
+
+/// A rising CLK INH while CLK is low shifts, as CLK and CLK INH are interchangeable.
+///
+/// Table 1: with CLK low, CLK INH↑ shifts. Section 8.1: "CLK and CLK INH functions are
+/// interchangeable."
+#[test]
+fn a_rising_clk_inh_shifts_while_clk_is_low() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.drive(controls.ser, Drive::Low);
+    let task = sim.spawn(move |cx| async move {
+        load(cx, controls, 0b1100_0000).await;
+        let shifted = cx.now();
+        pulse(cx, controls.clk_inh).await;
+        pulse(cx, controls.clk_inh).await;
+        shifted
+    });
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    let shifted = sim.take_result(&task).unwrap();
+    assert_eq!(
+        history(&sim, pins.qh),
+        [
+            (Time::ZERO, Level::Unknown),
+            (HALF + ns(20), Level::High),
+            (shifted + HALF * 2 + ns(15), Level::Low)
+        ]
+    );
+}
+
+/// QH and QH̄ follow CLK, SH/LD and H after the propagation delays.
+///
+/// Section 6.8: tpd, CLK to QH or QH̄, 15 ns typical at 4.5 V. Section 6.10: at most 38 ns from CLK,
+/// SH/LD or H at 4.5 V over −40 °C to 85 °C.
+#[test]
+fn outputs_follow_their_inputs_after_the_propagation_delay() {
+    for (timing, clock, sh_ld) in
+        [(Timing::TYPICAL_4V5, ns(15), ns(20)), (Timing::MAX_SN74_4V5, ns(38), ns(38))]
+    {
+        let mut sim = Sim::new();
+        let (controls, pins) = bench(&mut sim, timing);
+        sim.drive(controls.ser, Drive::Low);
+        sim.spawn(move |cx| async move {
+            load(cx, controls, 0b1000_0000).await;
+            pulse(cx, controls.clk).await;
+        });
+        assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+        assert_eq!(
+            history(&sim, pins.qh),
+            [
+                (Time::ZERO, Level::Unknown),
+                (HALF + sh_ld, Level::High),
+                (HALF * 3 + clock, Level::Low)
+            ]
+        );
+    }
+    // H to QH, while SH/LD is low.
+    for (timing, h) in [(Timing::TYPICAL_4V5, ns(15)), (Timing::MAX_SN74_4V5, ns(38))] {
+        let mut sim = Sim::new();
+        let (controls, pins) = bench(&mut sim, timing);
+        sim.drive(controls.data[7], Drive::Low);
+        sim.spawn(move |cx| async move {
+            cx.delay(HALF).await;
+            cx.drive(controls.sh_ld, Drive::Low);
+            cx.delay(HALF).await;
+            cx.drive(controls.data[7], Drive::High);
+        });
+        assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
+        assert_eq!(history(&sim, pins.qh).last(), Some(&(HALF * 2 + h, Level::High)));
+    }
+}
+
+/// A SER driven to a level nobody knows is shifted in as a bit nobody knows.
+///
+/// Such a level comes, for example, from another chip's QH before it is loaded.
+#[test]
+fn an_unknown_ser_shifts_in_an_unknown_bit() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.drive(controls.ser, Drive::Unknown);
+    let task = sim.spawn(move |cx| async move {
+        load(cx, controls, 0xff).await;
+        for _ in 0..7 {
+            pulse(cx, controls.clk).await;
+        }
+        let known = cx.level(pins.qh);
+        pulse(cx, controls.clk).await;
+        (known, cx.level(pins.qh))
+    });
+    assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    assert_eq!(sim.take_result(&task).unwrap(), (Level::High, Level::Unknown));
+}
+
+/// While SH/LD floats, nobody knows what the register holds, and a clock edge then is a finding.
+///
+/// Nobody knows whether the chip loads. The datasheet does not describe a floating input.
+#[test]
+fn a_floating_sh_ld_loses_the_register() {
+    let mut sim = Sim::new();
+    let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.drive(controls.ser, Drive::Low);
+    sim.spawn(move |cx| async move {
+        load(cx, controls, 0xff).await;
+        cx.drive(controls.sh_ld, Drive::HighZ);
+        cx.delay(HALF).await;
+        pulse(cx, controls.clk).await;
+    });
+    let at = HALF * 4;
+    let by = "74HC165 SH/LD";
+    assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "SH/LD", at, by));
+    // The load ends at 3 HALF, and SH/LD is released at once.
+    let released = HALF * 3;
+    assert_eq!(
+        history(&sim, pins.qh),
+        [
+            (Time::ZERO, Level::Unknown),
+            (HALF + ns(20), Level::High),
+            (released + ns(15), Level::Unknown)
+        ]
+    );
+}
+
+fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by })
+}
+
+const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
+
+/// A clock edge while SER floats is a finding.
+///
+/// On hardware, a floating CMOS input reads as whatever it drifts to. The datasheet does not
+/// describe it.
+#[test]
+fn shifting_in_a_floating_ser_is_a_finding() {
+    let mut sim = Sim::new();
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.spawn(move |cx| async move {
+        cx.delay(HALF).await;
+        pulse(cx, controls.clk).await;
+    });
+    let by = "74HC165 SER";
+    assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "SER", HALF, by));
+}
+
+/// A parallel input that floats when the load ends, and the register keeps what it read, is a
+/// finding.
+///
+/// The datasheet does not describe a floating input.
+#[test]
+fn loading_a_floating_input_is_a_finding() {
+    let mut sim = Sim::new();
+    let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5);
+    sim.drive(controls.ser, Drive::Low);
+    for driver in &controls.data[..7] {
+        sim.drive(*driver, Drive::Low);
+    }
+    sim.spawn(move |cx| async move {
+        cx.delay(HALF).await;
+        cx.drive(controls.sh_ld, Drive::Low);
+        cx.delay(HALF).await;
+        cx.drive(controls.sh_ld, Drive::High);
+    });
+    let by = "74HC165 H";
+    let at = HALF * 2;
+    assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "H", at, by));
+}
+
+// ---- timing requirements: section 6.11, at 4.5 V and 25 °C ----
+
+/// Run a script against a bench with `timing`, SER and A to H held low,
+/// until 5 us.
+fn run_bench<F>(timing: Timing, script: impl FnOnce(TaskCx, Controls) -> F) -> Result<Stop, Fault>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut sim = Sim::new();
+    let (controls, _) = bench(&mut sim, timing);
+    for driver in controls.data.into_iter().chain([controls.ser]) {
+        sim.drive(driver, Drive::Low);
+    }
+    sim.spawn(move |cx| script(cx, controls));
+    sim.run_until(Time::from_us(5))
+}
+
+/// A change on an input, at its time from the start.
+type Event = (Time, DriverId, Drive);
+
+/// Which input of a bench an event changes.
+type Input = fn(Controls) -> DriverId;
+
+/// A script of changes, each at its time from the start.
+async fn play(cx: TaskCx, mut events: Vec<Event>) {
+    events.sort_by_key(|&(at, _, _)| at);
+    for (at, driver, drive) in events {
+        cx.delay(at - cx.now()).await;
+        cx.drive(driver, drive);
+    }
+}
+
+/// The edge every timing test clocks or loads at.
+const EDGE: Time = ns(300);
+
+/// Run `events` against a typical bench.
+fn typical(events: impl FnOnce(Controls) -> Vec<Event>) -> Result<Stop, Fault> {
+    run_bench(Timing::TYPICAL_4V5, move |cx, controls| play(cx, events(controls)))
+}
+
+/// A CLK pulse, high or low, shorter than 16 ns is a finding.
+///
+/// Section 6.11: tw, CLK high or low, 16 ns at 4.5 V.
+#[test]
+fn clock_pulses_must_last() {
+    let clk = |high: Time, low: Time| {
+        typical(move |c| {
+            vec![
+                (EDGE, c.clk, Drive::High),
+                (EDGE + high, c.clk, Drive::Low),
+                (EDGE + high + low, c.clk, Drive::High),
+            ]
+        })
+    };
+    let kind = FindingKind::PulseDuration;
+    assert_eq!(clk(ns(16), ns(16)), OK);
+    assert_eq!(clk(ns(15), HALF), found(kind, "CLK", EDGE + ns(15), "74HC165 CLK high"));
+    assert_eq!(clk(HALF, ns(15)), found(kind, "CLK", EDGE + HALF + ns(15), "74HC165 CLK low"));
+}
+
+/// An SH/LD pulse shorter than 16 ns is a finding.
+///
+/// Section 6.11: tw, SH/LD low, 16 ns at 4.5 V.
+#[test]
+fn load_pulses_must_last() {
+    let load = |low: Time| {
+        typical(move |c| vec![(EDGE, c.sh_ld, Drive::Low), (EDGE + low, c.sh_ld, Drive::High)])
+    };
+    let kind = FindingKind::PulseDuration;
+    assert_eq!(load(ns(16)), OK);
+    assert_eq!(load(ns(15)), found(kind, "SH/LD", EDGE + ns(15), "74HC165 SH/LD low"));
+}
+
+/// SH/LD that returns high less than 16 ns before CLK rises is a finding.
+///
+/// Section 6.11: tsu, SH/LD high before CLK↑, 16 ns at 4.5 V.
+#[test]
+fn sh_ld_must_be_high_before_the_clock() {
+    let load_then_clk = |gap: Time| {
+        typical(move |c| {
+            vec![
+                (HALF, c.sh_ld, Drive::Low),
+                (EDGE - gap, c.sh_ld, Drive::High),
+                (EDGE, c.clk, Drive::High),
+            ]
+        })
+    };
+    let by = "74HC165 SH/LD high before CLK↑";
+    assert_eq!(load_then_clk(ns(16)), OK);
+    assert_eq!(load_then_clk(ns(15)), found(FindingKind::SetupTime, "SH/LD", EDGE, by));
+}
+
+/// SER that changes less than 8 ns before or 5 ns after CLK rises is a finding.
+///
+/// Section 6.11: tsu, SER before CLK↑, 8 ns, and th, SER data after CLK↑, 5 ns, at 4.5 V.
+#[test]
+fn ser_must_be_steady_around_the_clock() {
+    let ser =
+        |at: Time| typical(move |c| vec![(at, c.ser, Drive::High), (EDGE, c.clk, Drive::High)]);
+    assert_eq!(ser(EDGE - ns(8)), OK);
+    let by = "74HC165 SER before CLK↑";
+    assert_eq!(ser(EDGE - ns(7)), found(FindingKind::SetupTime, "SER", EDGE, by));
+    assert_eq!(ser(EDGE), found(FindingKind::SetupTime, "SER", EDGE, by));
+    let by = "74HC165 SER after CLK↑";
+    assert_eq!(ser(EDGE + ns(4)), found(FindingKind::HoldTime, "SER", EDGE + ns(4), by));
+    assert_eq!(ser(EDGE + ns(5)), OK);
+}
+
+/// CLK INH that changes less than 20 ns (falling) or 8 ns (rising) before CLK rises is a finding.
+///
+/// Section 6.11: tsu, CLK INH low before CLK↑, 20 ns, and CLK INH high before CLK↑, 8 ns, at 4.5 V.
+#[test]
+fn clk_inh_must_settle_before_the_clock() {
+    let inh = |high_until: Time, high_again: Option<Time>| {
+        typical(move |c| {
+            let mut events = vec![
+                (HALF, c.clk, Drive::High),
+                (HALF + ns(50), c.clk_inh, Drive::High),
+                (HALF * 2, c.clk, Drive::Low),
+                (high_until, c.clk_inh, Drive::Low),
+                (EDGE, c.clk, Drive::High),
+            ];
+            events.extend(high_again.map(|at| (at, c.clk_inh, Drive::High)));
+            events
+        })
+    };
+    let kind = FindingKind::SetupTime;
+    assert_eq!(inh(EDGE - ns(20), None), OK);
+    let by = "74HC165 CLK INH low before CLK↑";
+    assert_eq!(inh(EDGE - ns(19), None), found(kind, "CLK_INH", EDGE, by));
+    // CLK INH rises again, while CLK is low, which shifts. CLK then rises
+    // while it is high, and must find it so.
+    assert_eq!(inh(HALF * 2 + ns(20), Some(EDGE - ns(8))), OK);
+    let by = "74HC165 CLK INH high before CLK↑";
+    assert_eq!(inh(HALF * 2 + ns(20), Some(EDGE - ns(7))), found(kind, "CLK_INH", EDGE, by));
+}
+
+/// A parallel input that changes less than 20 ns before or 5 ns after SH/LD falls is a finding.
+///
+/// Section 6.11: tsu, data before SH/LD↓, 20 ns, and th, PAR data after SH/LD↓, 5 ns, at 4.5 V.
+#[test]
+fn parallel_data_must_be_steady_around_the_load() {
+    let data = |at: Time| {
+        typical(move |c| {
+            vec![
+                (at, c.data[2], Drive::High),
+                (EDGE, c.sh_ld, Drive::Low),
+                (EDGE + HALF, c.sh_ld, Drive::High),
+            ]
+        })
+    };
+    assert_eq!(data(EDGE - ns(20)), OK);
+    let by = "74HC165 C before SH/LD↓";
+    assert_eq!(data(EDGE - ns(19)), found(FindingKind::SetupTime, "C", EDGE, by));
+    let by = "74HC165 C after SH/LD↓";
+    assert_eq!(data(EDGE + ns(4)), found(FindingKind::HoldTime, "C", EDGE + ns(4), by));
+    assert_eq!(data(EDGE + ns(5)), OK);
+}
+
+/// Over −40 °C to 85 °C at 4.5 V, the SN74HC165 asks for longer pulses and set-up times.
+///
+/// Section 6.13: tw, CLK or SH/LD, 20 ns. tsu, SH/LD high before CLK↑, 20 ns. SER before CLK↑,
+/// 10 ns. CLK INH low before CLK↑, 25 ns. CLK INH high before CLK↑, 10 ns. Data before SH/LD↓,
+/// 25 ns. The hold times stay 5 ns.
+#[test]
+fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
+    let run = |events: Vec<(Time, Input, Drive)>| {
+        run_bench(Timing::MAX_SN74_4V5, move |cx, c| {
+            play(cx, events.into_iter().map(|(at, pin, drive)| (at, pin(c), drive)).collect())
+        })
+    };
+    let (low, high) = (Drive::Low, Drive::High);
+    let clk: Input = |c| c.clk;
+    let sh_ld: Input = |c| c.sh_ld;
+    let clk_inh: Input = |c| c.clk_inh;
+    let ser: Input = |c| c.ser;
+    let c: Input = |c| c.data[2];
+    let (setup, pulse) = (FindingKind::SetupTime, FindingKind::PulseDuration);
+
+    let clock_pulse = |width| run(vec![(EDGE, clk, high), (EDGE + width, clk, low)]);
+    assert_eq!(clock_pulse(ns(20)), OK);
+    let by = "74HC165 CLK high";
+    assert_eq!(clock_pulse(ns(19)), found(pulse, "CLK", EDGE + ns(19), by));
+
+    let load_pulse =
+        |width| run(vec![(HALF, sh_ld, low), (HALF + width, sh_ld, high), (EDGE, clk, high)]);
+    assert_eq!(load_pulse(ns(20)), OK);
+    assert_eq!(load_pulse(ns(19)), found(pulse, "SH/LD", HALF + ns(19), "74HC165 SH/LD low"));
+
+    let load_high =
+        |gap| run(vec![(HALF, sh_ld, low), (EDGE - gap, sh_ld, high), (EDGE, clk, high)]);
+    assert_eq!(load_high(ns(20)), OK);
+    let by = "74HC165 SH/LD high before CLK↑";
+    assert_eq!(load_high(ns(19)), found(setup, "SH/LD", EDGE, by));
+
+    let ser_before = |gap| run(vec![(EDGE - gap, ser, high), (EDGE, clk, high)]);
+    assert_eq!(ser_before(ns(10)), OK);
+    assert_eq!(ser_before(ns(9)), found(setup, "SER", EDGE, "74HC165 SER before CLK↑"));
+
+    let inh_low = |gap| {
+        run(vec![
+            (HALF, clk, high),
+            (HALF + ns(50), clk_inh, high),
+            (HALF * 2, clk, low),
+            (EDGE - gap, clk_inh, low),
+            (EDGE, clk, high),
+        ])
+    };
+    assert_eq!(inh_low(ns(25)), OK);
+    let by = "74HC165 CLK INH low before CLK↑";
+    assert_eq!(inh_low(ns(24)), found(setup, "CLK_INH", EDGE, by));
+
+    let inh_high = |gap| run(vec![(EDGE - gap, clk_inh, high), (EDGE, clk, high)]);
+    assert_eq!(inh_high(ns(10)), OK);
+    let by = "74HC165 CLK INH high before CLK↑";
+    assert_eq!(inh_high(ns(9)), found(setup, "CLK_INH", EDGE, by));
+
+    let data_before =
+        |gap| run(vec![(EDGE - gap, c, high), (EDGE, sh_ld, low), (EDGE + HALF, sh_ld, high)]);
+    assert_eq!(data_before(ns(25)), OK);
+    assert_eq!(data_before(ns(24)), found(setup, "C", EDGE, "74HC165 C before SH/LD↓"));
+}
+
+/// Another driver on an output is a contention.
+///
+/// Section 8.3: the outputs have "±4-mA output drive", so they source as well as sink.
+#[test]
+fn another_driver_on_an_output_is_a_contention() {
+    let contenders = [|p: &Pins| p.qh, |p: &Pins| p.qh_bar].map(|output| {
+        let mut sim = Sim::new();
+        let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+        contender(sim, output(&pins))
+    });
+    assert_eq!(contenders, ["74HC165 QH", "74HC165 QH̄"]);
+}

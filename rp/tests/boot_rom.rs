@@ -12,7 +12,7 @@ use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
-use microsim_parts::w25q16jv::{self, Part, Pins, Timing};
+use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 use microsim_rp::rp2040::{self, Config};
 
 fn boot_rom() -> Vec<u8> {

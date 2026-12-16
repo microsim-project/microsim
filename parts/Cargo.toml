@@ -8,9 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["io", "memory", "rtc", "sensor"]
+default = ["io", "logic", "memory", "rtc", "sensor"]
 # I/O expanders.
 io = []
+# 74-series and 4000-series logic chips.
+logic = []
 # Memories, such as serial flash.
 memory = []
 # Real-time clocks.
@@ -21,3 +23,11 @@ sensor = []
 [dependencies]
 microsim-core.workspace = true
 microsim-logic.workspace = true
+
+[dev-dependencies]
+microsim-avr.workspace = true
+microsim-loader.workspace = true
+
+[[test]]
+name = "avr_hc595"
+required-features = ["logic"]
