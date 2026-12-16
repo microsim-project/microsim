@@ -1,15 +1,16 @@
 //! The STM8S series, from its description files in `chips/stm8s`.
 //!
 //! The files cite their sources: the reference manual RM0016 and the
-//! datasheet of each chip, such as DS6120 for the STM8S103.
+//! datasheet of each chip, such as DS6120 for the STM8S103 and DS5855 for the
+//! STM8S105.
 
 use microsim_chipdesc::{Chip, Error};
 
 /// The family file.
-pub(crate) const FAMILY: &str = include_str!("../chips/stm8s/family.toml");
+const FAMILY: &str = include_str!("../chips/stm8s/family.toml");
 
 /// Every kind of peripheral in the series, by name.
-pub(crate) const KINDS: &[(&str, &str)] = &[
+const KINDS: &[(&str, &str)] = &[
     ("adc1", include_str!("../chips/stm8s/adc1.toml")),
     ("awu", include_str!("../chips/stm8s/awu.toml")),
     ("beep", include_str!("../chips/stm8s/beep.toml")),
@@ -28,13 +29,16 @@ pub(crate) const KINDS: &[(&str, &str)] = &[
     ("swim", include_str!("../chips/stm8s/swim.toml")),
     ("tim1", include_str!("../chips/stm8s/tim1.toml")),
     ("tim2", include_str!("../chips/stm8s/tim2.toml")),
+    ("tim3", include_str!("../chips/stm8s/tim3.toml")),
     ("tim4", include_str!("../chips/stm8s/tim4.toml")),
     ("uart1", include_str!("../chips/stm8s/uart1.toml")),
+    ("uart2", include_str!("../chips/stm8s/uart2.toml")),
     ("wwdg", include_str!("../chips/stm8s/wwdg.toml")),
 ];
 
-pub(crate) const STM8S103_FILE: &str = include_str!("../chips/stm8s/stm8s103.toml");
+const STM8S103_FILE: &str = include_str!("../chips/stm8s/stm8s103.toml");
 const STM8S003_FILE: &str = include_str!("../chips/stm8s/stm8s003.toml");
+const STM8S105_FILE: &str = include_str!("../chips/stm8s/stm8s105.toml");
 
 /// The STM8S103F2 and STM8S103F3, as their description files give them.
 pub fn stm8s103() -> Result<Chip, Error> {
@@ -44,6 +48,11 @@ pub fn stm8s103() -> Result<Chip, Error> {
 /// The STM8S003F3, as its description files give it.
 pub fn stm8s003() -> Result<Chip, Error> {
     microsim_chipdesc::load(FAMILY, KINDS, STM8S003_FILE)
+}
+
+/// The STM8S105C4/6, STM8S105S4/6 and STM8S105K4/6, as their description files give them.
+pub fn stm8s105() -> Result<Chip, Error> {
+    microsim_chipdesc::load(FAMILY, KINDS, STM8S105_FILE)
 }
 
 #[cfg(test)]

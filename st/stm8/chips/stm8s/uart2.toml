@@ -1,0 +1,19 @@
+# UART2. RM0016 rev 14 table 62, as DS5855 rev 16 table 8 has it.
+
+# Transmit and receive. DS5855 rev 16 table 10.
+interrupts = ["tx", "rx"]
+signals = { TX = "out", RX = "in", CK = "out" }
+
+[register]
+SR = { offset = 0x00, reset = 0xC0 }
+DR = { offset = 0x01, reset = "0xXX" }
+BRR1 = { offset = 0x02, reset = 0x00 }
+BRR2 = { offset = 0x03, reset = 0x00 }
+CR1 = { offset = 0x04, reset = 0x00 }
+CR2 = { offset = 0x05, reset = 0x00 }
+CR3 = { offset = 0x06, reset = 0x00 }
+CR4 = { offset = 0x07, reset = 0x00 }
+CR5 = { offset = 0x08, reset = 0x00 }
+CR6 = { offset = 0x09, reset = 0x00 }
+GTR = { offset = 0x0A, reset = 0x00 }
+PSCR = { offset = 0x0B, reset = 0x00 }

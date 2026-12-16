@@ -11,8 +11,7 @@ use microsim_core::sim::net::Level;
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
-use crate::description::Description;
-use crate::{stm8s, stm8s103};
+use crate::{stm8s103, stm8s105};
 
 const CR1: u32 = 0x5340;
 const IER: u32 = 0x5343;
@@ -271,13 +270,9 @@ fn what_is_not_modelled_faults() {
     }
 }
 
-/// An STM8S103F3 with TIM4 in the compact layout, sleeping in WFI.
-fn idle_compact() -> Standalone {
-    let file = stm8s::STM8S103_FILE
-        .replace("kind = \"tim4\"\nvariant = \"spaced\"", "kind = \"tim4\"\nvariant = \"compact\"");
-    let chip = microsim_chipdesc::load(stm8s::FAMILY, stm8s::KINDS, &file).unwrap();
-    let device = Box::leak(Box::new(Description::new(&chip, stm8s103::PART).unwrap()));
-    let config = Config::new(device).start_up(StartUp::Skip);
+/// An STM8S105C6, whose TIM4 is in the compact layout, sleeping in WFI.
+fn idle_stm8s105() -> Standalone {
+    let config = Config::new(stm8s105::device()).start_up(StartUp::Skip);
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -290,7 +285,7 @@ fn idle_compact() -> Standalone {
 /// rev 16 table 8 has: TIM4_IER to TIM4_ARR at 0x5341 to 0x5346.
 #[test]
 fn in_the_compact_layout_the_registers_after_cr1_are_two_bytes_lower() {
-    let mut mcu = idle_compact();
+    let mut mcu = idle_stm8s105();
     let (ier, sr, egr, cntr, pscr, arr) = (0x5341, 0x5342, 0x5343, 0x5344, 0x5345, 0x5346);
     assert_eq!(read(&mut mcu, arr), 0xFF);
     write(&mut mcu, ier, 1);

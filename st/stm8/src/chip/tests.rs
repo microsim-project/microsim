@@ -14,7 +14,7 @@ use microsim_loader::{Segment, parse_ihex};
 use super::{Config, RESET_HZ, Standalone};
 use crate::description::Description;
 use crate::flag::I0;
-use crate::{Error, Sleep, stm8s, stm8s003, stm8s103};
+use crate::{Error, Sleep, stm8s, stm8s003, stm8s103, stm8s105};
 
 /// The most cycles a test program runs.
 const MAX_CYCLES: u64 = 10_000;
@@ -131,6 +131,51 @@ fn the_option_bytes_and_the_unique_id_fault_when_touched() {
     );
     let mut s003 = chip_of(stm8s003::device(), stm8_asm!("ld a, 0x4865\n jra ."));
     assert_eq!(s003.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x4865 }));
+}
+
+/// DS5855 rev 16 table 6: the STM8S105 has 2 Kbytes of RAM from 0x0000.
+/// Section 6.1: "The top of the stack is at the RAM end address".
+///
+/// Not settled: DS5855 table 9 gives SPH 0x03 after reset, which would put
+/// the stack in the middle of RAM. RM0016 rev 14 section 3.1.2 and PM0044 rev
+/// 3 section 3 have it start at the RAM end address.
+#[test]
+fn the_stm8s105s_stack_starts_at_the_top_of_its_2_kbytes_of_ram() {
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, #0x42\n push a\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
+    assert_eq!(mcu.mem.peek(0x07FF), Some(0x42));
+    assert_eq!(mcu.cpu.cpu.registers().sp, 0x07FE);
+    assert_eq!(mcu.mem.peek(0x0800), None);
+}
+
+/// DS5855 rev 16 figure 7 and tables 11 and 14: the STM8S105's option bytes
+/// at 0x4800 to 0x487F, its unique ID at 0x48CD and its boot ROM at 0x6000.
+#[test]
+fn the_stm8s105s_boot_rom_option_bytes_and_unique_id_fault_when_touched() {
+    for (program, what) in [
+        (stm8_asm!("ld a, 0x487E\n jra ."), "access to the option bytes"),
+        (stm8_asm!("ld a, 0x48CD\n jra ."), "access to the unique ID"),
+        (stm8_asm!("ld a, 0x6000\n jra ."), "access to the boot ROM"),
+    ] {
+        let mut mcu = chip_of(stm8s105::device(), program);
+        assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::Unmodelled { what }));
+    }
+}
+
+/// DS5855 rev 16 table 8: UART2 at 0x5240 and TIM3 at 0x5320, which have no
+/// model, and no UART1.
+#[test]
+fn the_stm8s105s_uart2_and_tim3_fault_naming_their_registers() {
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5240\n jra ."));
+    let no_model =
+        Fault::NoModel { peripheral: "UART2".into(), register: Some("SR".into()), offset: 0 };
+    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5320\n jra ."));
+    let no_model =
+        Fault::NoModel { peripheral: "TIM3".into(), register: Some("CR1".into()), offset: 0 };
+    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5230\n jra ."));
+    assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x5230 }));
 }
 
 /// PM0044 rev 3 section 4.2: the most significant byte of a word is at the

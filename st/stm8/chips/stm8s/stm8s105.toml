@@ -1,0 +1,450 @@
+# The STM8S105C4/6, STM8S105S4/6 and STM8S105K4/6. DS5855 rev 16 and RM0016
+# rev 14.
+#
+# Every peripheral's base address is from DS5855 tables 7 to 9, its
+# interrupts from table 10 and its gate from table 2.
+#
+# The boot ROM runs after reset and then jumps to the reset vector, RM0016
+# section 2 and DS5855 table 12 (OPTBL). Its code is ST's and is not modelled:
+# the core starts at the reset vector.
+# TODO: measure on hardware how long the boot ROM takes before the reset
+# vector, and what it leaves in the registers.
+
+name = "STM8S105"
+
+# The stack pointer after reset: the end of RAM. DS5855 section 6.1: "The top
+# of the stack is at the RAM end address", and RM0016 section 3.1.2 and PM0044
+# rev 3 section 3: it is initialised to the RAM end address, its upper limit.
+#
+# Not settled: DS5855 table 9 gives SPH 0x03 and SPL 0xFF, the STM8S103's
+# 0x03FF, in the middle of the 2 Kbytes of RAM.
+[core.stm8]
+sp_reset = 0x07FF
+checked = true
+
+# Figure 7 and table 6, table 11 for the option bytes and table 14 for the
+# unique ID. Program memory is 16 or 32 Kbytes by part, its first 128 bytes the
+# interrupt vectors.
+[memory]
+ram = { start = 0x0000, size = 0x800, checked = true }
+eeprom = { start = 0x4000, size = 1024, checked = true }
+option = { start = 0x4800, size = 0x80, checked = true }
+uid = { start = 0x48CD, size = 12, checked = true }
+boot = { start = 0x6000, size = 0x800, checked = true }
+flash = { start = 0x8000, checked = true }
+
+# Figure 61: the letter after 105 gives the pin count, the digit the memory
+# size, 4 for 16 Kbytes and 6 for 32 Kbytes, and the letter after it the
+# package. The SDIP32 is no longer in production.
+[part]
+STM8S105C4T = { package = "LQFP48", memory = { flash = 0x4000 }, checked = true }
+STM8S105C6T = { package = "LQFP48", memory = { flash = 0x8000 }, checked = true }
+STM8S105S4T = { package = "LQFP44", memory = { flash = 0x4000 }, checked = true }
+STM8S105S6T = { package = "LQFP44", memory = { flash = 0x8000 }, checked = true }
+STM8S105K4T = { package = "LQFP32", memory = { flash = 0x4000 }, checked = true }
+STM8S105K6T = { package = "LQFP32", memory = { flash = 0x8000 }, checked = true }
+STM8S105K4U = { package = "UFQFPN32", memory = { flash = 0x4000 }, checked = true }
+STM8S105K6U = { package = "UFQFPN32", memory = { flash = 0x8000 }, checked = true }
+STM8S105K4B = { package = "SDIP32", memory = { flash = 0x4000 }, checked = true }
+STM8S105K6B = { package = "SDIP32", memory = { flash = 0x8000 }, checked = true }
+
+# The ports. Table 7, and RM0016 rev 14 table 24 note 1 for PD_CR1.
+[peripheral.PA]
+kind = "gpio"
+base = 0x5000
+checked = true
+
+[peripheral.PB]
+kind = "gpio"
+base = 0x5005
+checked = true
+
+[peripheral.PC]
+kind = "gpio"
+base = 0x500A
+checked = true
+
+[peripheral.PD]
+kind = "gpio"
+base = 0x500F
+reset = { CR1 = 0x02 }
+checked = true
+
+[peripheral.PE]
+kind = "gpio"
+base = 0x5014
+checked = true
+
+[peripheral.PF]
+kind = "gpio"
+base = 0x5019
+checked = true
+
+[peripheral.PG]
+kind = "gpio"
+base = 0x501E
+checked = true
+
+[peripheral.PH]
+kind = "gpio"
+base = 0x5023
+checked = true
+
+[peripheral.PI]
+kind = "gpio"
+base = 0x5028
+checked = true
+
+[peripheral.FLASH]
+kind = "flash"
+base = 0x505A
+interrupts = { global = 24 }
+
+[peripheral.EXTI]
+kind = "exti"
+base = 0x50A0
+interrupts = { TLI = 0, PA = 3, PB = 4, PC = 5, PD = 6, PE = 7 }
+checked = true
+
+[peripheral.RST]
+kind = "rst"
+base = 0x50B3
+
+[peripheral.CLK]
+kind = "clk"
+base = 0x50C0
+interrupts = { global = 2 }
+checked = true
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x50D1
+
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x50E0
+
+[peripheral.AWU]
+kind = "awu"
+base = 0x50F0
+interrupts = { global = 1 }
+gate = { register = "CLK.PCKENR2", bit = 2, reset = true }
+
+[peripheral.BEEP]
+kind = "beep"
+base = 0x50F3
+
+[peripheral.SPI]
+kind = "spi"
+base = 0x5200
+interrupts = { global = 10 }
+gate = { register = "CLK.PCKENR1", bit = 1, reset = true }
+
+[peripheral.I2C]
+kind = "i2c"
+base = 0x5210
+interrupts = { global = 19 }
+gate = { register = "CLK.PCKENR1", bit = 0, reset = true }
+
+[peripheral.UART2]
+kind = "uart2"
+base = 0x5240
+interrupts = { tx = 20, rx = 21 }
+gate = { register = "CLK.PCKENR1", bit = 3, reset = true }
+
+[peripheral.TIM1]
+kind = "tim1"
+base = 0x5250
+interrupts = { update = 11, capture_compare = 12 }
+gate = { register = "CLK.PCKENR1", bit = 7, reset = true }
+
+[peripheral.TIM2]
+kind = "tim2"
+variant = "compact"
+base = 0x5300
+interrupts = { update = 13, capture_compare = 14 }
+gate = { register = "CLK.PCKENR1", bit = 5, reset = true }
+
+[peripheral.TIM3]
+kind = "tim3"
+base = 0x5320
+interrupts = { update = 15, capture_compare = 16 }
+gate = { register = "CLK.PCKENR1", bit = 6, reset = true }
+
+[peripheral.TIM4]
+kind = "tim4"
+variant = "compact"
+base = 0x5340
+interrupts = { update = 23 }
+gate = { register = "CLK.PCKENR1", bit = 4, reset = true }
+checked = true
+
+[peripheral.ADC1]
+kind = "adc1"
+base = 0x53E0
+interrupts = { global = 22 }
+gate = { register = "CLK.PCKENR2", bit = 3, reset = true }
+
+# Table 9. SPH is the high byte of the stack pointer after reset, as [core.stm8]
+# has it, where table 9 gives 0x03.
+[peripheral.CPU]
+kind = "cpu"
+base = 0x7F00
+reset = { SPH = 0x07 }
+
+[peripheral.CFG]
+kind = "cfg"
+base = 0x7F60
+checked = true
+
+[peripheral.ITC]
+kind = "itc"
+base = 0x7F70
+checked = true
+
+[peripheral.SWIM]
+kind = "swim"
+base = 0x7F80
+
+[peripheral.DM]
+kind = "dm"
+base = 0x7F90
+
+# What each pad carries besides its port: table 5. Those in brackets there
+# need an option bit of OPT2, table 13: AFR0 for PD3's ADC_ETR, AFR1 for PA3's
+# TIM3_CH1 and PD2's TIM2_CH3, AFR2 for PD0's CLK_CCO, AFR3 for PD0's
+# TIM1_BKIN, AFR4 for PD7's TIM1_CH4, AFR5 for PB0 to PB3, AFR6 for PB4 and
+# PB5 and AFR7 for PD4's BEEP. PE1 and PE2 are true open drain, "T" in table
+# 5. EXTI.Px marks a pad with an external interrupt, "Ext. interrupt" in table
+# 5. PF4 is on the 32-pin packages only.
+#
+# Not settled: table 5 gives PA1 and PA2 no external interrupt, but table 1
+# counts one more external interrupt pin than table 5 has in every package,
+# RM0016 rev 14 section 6.6 has them on PA[6:2], and table 10 note 1 excepts
+# PA1 from waking from halt on port A's interrupt. The description follows
+# table 5.
+[pad]
+PA1 = { functions = ["CLK.OSCIN"], checked = true }
+PA2 = { functions = ["CLK.OSCOUT"], checked = true }
+PA3 = { functions = ["TIM2.CH3", "TIM3.CH1", "EXTI.PA"], checked = true }
+PA4 = { functions = ["EXTI.PA"], checked = true }
+PA5 = { functions = ["EXTI.PA"], checked = true }
+PA6 = { functions = ["EXTI.PA"], checked = true }
+PB0 = { functions = ["ADC1.AIN0", "TIM1.CH1N", "EXTI.PB"], checked = true }
+PB1 = { functions = ["ADC1.AIN1", "TIM1.CH2N", "EXTI.PB"], checked = true }
+PB2 = { functions = ["ADC1.AIN2", "TIM1.CH3N", "EXTI.PB"], checked = true }
+PB3 = { functions = ["ADC1.AIN3", "TIM1.ETR", "EXTI.PB"], checked = true }
+PB4 = { functions = ["ADC1.AIN4", "I2C.SCL", "EXTI.PB"], checked = true }
+PB5 = { functions = ["ADC1.AIN5", "I2C.SDA", "EXTI.PB"], checked = true }
+PB6 = { functions = ["ADC1.AIN6", "EXTI.PB"], checked = true }
+PB7 = { functions = ["ADC1.AIN7", "EXTI.PB"], checked = true }
+PC1 = { functions = ["TIM1.CH1", "UART2.CK", "EXTI.PC"], checked = true }
+PC2 = { functions = ["TIM1.CH2", "EXTI.PC"], checked = true }
+PC3 = { functions = ["TIM1.CH3", "EXTI.PC"], checked = true }
+PC4 = { functions = ["TIM1.CH4", "EXTI.PC"], checked = true }
+PC5 = { functions = ["SPI.SCK", "EXTI.PC"], checked = true }
+PC6 = { functions = ["SPI.MOSI", "EXTI.PC"], checked = true }
+PC7 = { functions = ["SPI.MISO", "EXTI.PC"], checked = true }
+PD0 = { functions = [
+  "TIM3.CH2",
+  "TIM1.BKIN",
+  "CLK.CCO",
+  "EXTI.PD",
+], checked = true }
+PD1 = { functions = ["SWIM.SWIM", "EXTI.PD"], checked = true }
+PD2 = { functions = ["TIM3.CH1", "TIM2.CH3", "EXTI.PD"], checked = true }
+PD3 = { functions = ["TIM2.CH2", "ADC1.ETR", "EXTI.PD"], checked = true }
+PD4 = { functions = ["TIM2.CH1", "BEEP.BEEP", "EXTI.PD"], checked = true }
+PD5 = { functions = ["UART2.TX", "EXTI.PD"], checked = true }
+PD6 = { functions = ["UART2.RX", "EXTI.PD"], checked = true }
+PD7 = { functions = ["EXTI.TLI", "TIM1.CH4", "EXTI.PD"], checked = true }
+PE0 = { functions = ["CLK.CCO", "EXTI.PE"], checked = true }
+PE1 = { functions = ["I2C.SCL", "EXTI.PE"], open_drain = true, checked = true }
+PE2 = { functions = ["I2C.SDA", "EXTI.PE"], open_drain = true, checked = true }
+PE3 = { functions = ["TIM1.BKIN", "EXTI.PE"], checked = true }
+PE5 = { functions = ["SPI.NSS", "EXTI.PE"], checked = true }
+PE6 = { functions = ["ADC1.AIN9", "EXTI.PE"], checked = true }
+PE7 = { functions = ["ADC1.AIN8", "EXTI.PE"], checked = true }
+PF4 = { functions = ["ADC1.AIN12"], checked = true }
+PG0 = { functions = [], checked = true }
+PG1 = { functions = [], checked = true }
+NRST = { functions = ["RST.NRST"], port = false, checked = true }
+
+# Table 5 and figures 3 to 6.
+[package.LQFP48]
+checked = true
+
+[package.LQFP48.pins]
+1 = "NRST"
+2 = "PA1"
+3 = "PA2"
+9 = "PA3"
+10 = "PA4"
+11 = "PA5"
+12 = "PA6"
+15 = "PB7"
+16 = "PB6"
+17 = "PB5"
+18 = "PB4"
+19 = "PB3"
+20 = "PB2"
+21 = "PB1"
+22 = "PB0"
+23 = "PE7"
+24 = "PE6"
+25 = "PE5"
+26 = "PC1"
+27 = "PC2"
+28 = "PC3"
+29 = "PC4"
+30 = "PC5"
+33 = "PC6"
+34 = "PC7"
+35 = "PG0"
+36 = "PG1"
+37 = "PE3"
+38 = "PE2"
+39 = "PE1"
+40 = "PE0"
+41 = "PD0"
+42 = "PD1"
+43 = "PD2"
+44 = "PD3"
+45 = "PD4"
+46 = "PD5"
+47 = "PD6"
+48 = "PD7"
+
+[package.LQFP44]
+checked = true
+
+[package.LQFP44.pins]
+1 = "NRST"
+2 = "PA1"
+3 = "PA2"
+9 = "PA4"
+10 = "PA5"
+11 = "PA6"
+14 = "PB7"
+15 = "PB6"
+16 = "PB5"
+17 = "PB4"
+18 = "PB3"
+19 = "PB2"
+20 = "PB1"
+21 = "PB0"
+22 = "PE6"
+23 = "PE5"
+24 = "PC1"
+25 = "PC2"
+26 = "PC3"
+27 = "PC5"
+30 = "PC6"
+31 = "PC7"
+32 = "PG0"
+33 = "PG1"
+34 = "PE2"
+35 = "PE1"
+36 = "PE0"
+37 = "PD0"
+38 = "PD1"
+39 = "PD2"
+40 = "PD3"
+41 = "PD4"
+42 = "PD5"
+43 = "PD6"
+44 = "PD7"
+
+# Table 5 gives the LQFP32 and UFQFPN32 one column.
+[package.LQFP32]
+checked = true
+
+[package.LQFP32.pins]
+1 = "NRST"
+2 = "PA1"
+3 = "PA2"
+8 = "PF4"
+11 = "PB5"
+12 = "PB4"
+13 = "PB3"
+14 = "PB2"
+15 = "PB1"
+16 = "PB0"
+17 = "PE5"
+18 = "PC1"
+19 = "PC2"
+20 = "PC3"
+21 = "PC4"
+22 = "PC5"
+23 = "PC6"
+24 = "PC7"
+25 = "PD0"
+26 = "PD1"
+27 = "PD2"
+28 = "PD3"
+29 = "PD4"
+30 = "PD5"
+31 = "PD6"
+32 = "PD7"
+
+[package.UFQFPN32]
+checked = true
+
+[package.UFQFPN32.pins]
+1 = "NRST"
+2 = "PA1"
+3 = "PA2"
+8 = "PF4"
+11 = "PB5"
+12 = "PB4"
+13 = "PB3"
+14 = "PB2"
+15 = "PB1"
+16 = "PB0"
+17 = "PE5"
+18 = "PC1"
+19 = "PC2"
+20 = "PC3"
+21 = "PC4"
+22 = "PC5"
+23 = "PC6"
+24 = "PC7"
+25 = "PD0"
+26 = "PD1"
+27 = "PD2"
+28 = "PD3"
+29 = "PD4"
+30 = "PD5"
+31 = "PD6"
+32 = "PD7"
+
+[package.SDIP32]
+checked = true
+
+[package.SDIP32.pins]
+1 = "PD3"
+2 = "PD4"
+3 = "PD5"
+4 = "PD6"
+5 = "PD7"
+6 = "NRST"
+7 = "PA1"
+8 = "PA2"
+13 = "PF4"
+16 = "PB5"
+17 = "PB4"
+18 = "PB3"
+19 = "PB2"
+20 = "PB1"
+21 = "PB0"
+22 = "PE5"
+23 = "PC1"
+24 = "PC2"
+25 = "PC3"
+26 = "PC4"
+27 = "PC5"
+28 = "PC6"
+29 = "PC7"
+30 = "PD0"
+31 = "PD1"
+32 = "PD2"

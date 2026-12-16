@@ -74,6 +74,7 @@ impl MemoryKind {
             "eeprom" => MemoryKind::Eeprom,
             "option" => MemoryKind::Unmodelled("access to the option bytes"),
             "uid" => MemoryKind::Unmodelled("access to the unique ID"),
+            "boot" => MemoryKind::Unmodelled("access to the boot ROM"),
             _ => return None,
         })
     }
