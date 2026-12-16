@@ -14,7 +14,7 @@
 //! | Latches         | [`hc573`]                                                   |
 //! | Decoders        | [`hc138`], [`hc154`], [`hct138`], [`hct139`], [`ls138`],    |
 //! |                 | [`ls139`]                                                   |
-//! | Data selectors  | [`hc153`], [`ls157`]                                        |
+//! | Data selectors  | [`hc153`], [`hct151`], [`ls157`]                            |
 //! | Adders          | [`hc283`], [`ls283`]                                        |
 //! | Buffers         | [`hc244`], [`hc540`], inverting                             |
 //! | Transceivers    | [`hc245`], [`ls245`]                                        |
@@ -46,6 +46,7 @@ pub mod hc86;
 pub mod hct04;
 pub mod hct138;
 pub mod hct139;
+pub mod hct151;
 pub mod hct161;
 pub mod hct574;
 mod jk;
