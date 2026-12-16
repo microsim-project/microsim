@@ -1,20 +1,24 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From DMA. Nothing is checked.
+# The DMA controller of the STM32C0 series. RM0490 rev 6 chapter 11. Table 43
+# gives the C011 and C031 three channels.
 
+# Section 11.6: "The DMA registers have to be accessed by words (32-bit)", the
+# family's default.
+
+# Table 56: channel 1 has a vector of its own, and channels 2 and 3 share one.
 interrupts = ["DMA1_Channel1", "DMA1_Channel2_3"]
 
 [register]
-ISR = { offset = 0x00, reset = 0x0000_0000 }
-IFCR = { offset = 0x04, reset = 0x0000_0000 }
-CCR1 = { offset = 0x08, reset = 0x0000_0000 }
-CNDTR1 = { offset = 0x0C, reset = 0x0000_0000 }
-CPAR1 = { offset = 0x10, reset = 0x0000_0000 }
-CMAR1 = { offset = 0x14, reset = 0x0000_0000 }
-CCR2 = { offset = 0x1C, reset = 0x0000_0000 }
-CNDTR2 = { offset = 0x20, reset = 0x0000_0000 }
-CPAR2 = { offset = 0x24, reset = 0x0000_0000 }
-CMAR2 = { offset = 0x28, reset = 0x0000_0000 }
-CCR3 = { offset = 0x30, reset = 0x0000_0000 }
-CNDTR3 = { offset = 0x34, reset = 0x0000_0000 }
-CPAR3 = { offset = 0x38, reset = 0x0000_0000 }
-CMAR3 = { offset = 0x3C, reset = 0x0000_0000 }
+ISR = { offset = 0x00, reset = 0x0000_0000, checked = true }    # 11.6.1
+IFCR = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 11.6.2
+CCR1 = { offset = 0x08, reset = 0x0000_0000, checked = true }   # 11.6.3
+CNDTR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 11.6.4
+CPAR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }  # 11.6.5
+CMAR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }  # 11.6.6
+CCR2 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+CNDTR2 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+CPAR2 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+CMAR2 = { offset = 0x28, reset = 0x0000_0000, checked = true }
+CCR3 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+CNDTR3 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+CPAR3 = { offset = 0x38, reset = 0x0000_0000, checked = true }
+CMAR3 = { offset = 0x3C, reset = 0x0000_0000, checked = true }

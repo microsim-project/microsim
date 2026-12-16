@@ -460,7 +460,7 @@ fn the_clock_stays_while_the_counter_runs() {
     );
     assert_eq!(
         b.mcu.write(RCC_APBENR2, Size::Word, 0),
-        refused_by_rcc("stopping the clock of a USART or a timer that is running")
+        refused_by_rcc("stopping the clock of a USART, a timer or a DMA that is running")
     );
     b.set(reg::CR1, 0);
     assert_eq!(b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12), Ok(()));

@@ -1,19 +1,24 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From DMAMUX. Nothing is checked.
+# The DMA request multiplexer of the STM32C0 series. RM0490 rev 6 chapter 12.
+# Table 48 gives the C011 and C031 three request line multiplexer channels and
+# four request generator channels.
+
+# Section 12.6: "DMAMUX registers may be accessed per byte (8-bit), half-word
+# (16-bit), or word (32-bit)."
+widths = [8, 16, 32]
 
 # RM0490 rev 6 table 56: DMAMUX/DMA1_Channel4_5_6_7, shared with DMA1 on chips
 # with more than three channels.
 interrupts = ["global"]
 
 [register]
-C0CR = { offset = 0x00, reset = 0x0000_0000 }
-C1CR = { offset = 0x04, reset = 0x0000_0000 }
-C2CR = { offset = 0x08, reset = 0x0000_0000 }
-CSR = { offset = 0x80, reset = 0x0000_0000 }
-CFR = { offset = 0x84, reset = 0x0000_0000 }
-RG0CR = { offset = 0x100, reset = 0x0000_0000 }
-RG1CR = { offset = 0x104, reset = 0x0000_0000 }
-RG2CR = { offset = 0x108, reset = 0x0000_0000 }
-RG3CR = { offset = 0x10C, reset = 0x0000_0000 }
-RGSR = { offset = 0x140, reset = 0x0000_0000 }
-RGCFR = { offset = 0x144, reset = 0x0000_0000 }
+C0CR = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 12.6.1
+C1CR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+C2CR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+CSR = { offset = 0x80, reset = 0x0000_0000, checked = true }    # 12.6.2
+CFR = { offset = 0x84, reset = 0x0000_0000, checked = true }    # 12.6.3
+RG0CR = { offset = 0x100, reset = 0x0000_0000, checked = true } # 12.6.4
+RG1CR = { offset = 0x104, reset = 0x0000_0000, checked = true }
+RG2CR = { offset = 0x108, reset = 0x0000_0000, checked = true }
+RG3CR = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+RGSR = { offset = 0x140, reset = 0x0000_0000, checked = true }  # 12.6.5
+RGCFR = { offset = 0x144, reset = 0x0000_0000, checked = true } # 12.6.6

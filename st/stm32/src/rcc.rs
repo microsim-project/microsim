@@ -380,7 +380,7 @@ impl Rcc {
         for &(bit, _, gate) in &enable.gates {
             if new >> bit & 1 == 0 && gates.is_held(gate) {
                 return Err(Fault::Unmodelled {
-                    what: "stopping the clock of a USART or a timer that is running",
+                    what: "stopping the clock of a USART, a timer or a DMA that is running",
                 });
             }
         }
