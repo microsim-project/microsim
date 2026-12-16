@@ -39,6 +39,7 @@ pub mod timer0;
 pub mod timer10;
 pub mod timer16;
 pub mod usart;
+pub mod usb;
 
 #[cfg(test)]
 mod asm;

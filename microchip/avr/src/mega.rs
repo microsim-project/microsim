@@ -28,7 +28,7 @@ use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
 use super::{Bus, Cycles, Fault};
-use super::{jtag, reset, timer0, timer10, timer16, usart};
+use super::{jtag, reset, timer0, timer10, timer16, usart, usb};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
 pub use microsim_core::chip::StartUp;
@@ -777,6 +777,17 @@ impl Core for Cpu {
             }
             None => None,
         };
+        // The USB controller's VBUS pad, which has no port (Atmel-7766J
+        // section 2.2.13).
+        let has_vbus = device
+            .models
+            .iter()
+            .any(|planned| matches!(planned.model, Model::Usb { vbus: true, .. }));
+        let vbus_net = has_vbus.then(|| {
+            let net = board.remove("VBUS").unwrap_or_else(|| nets.add("VBUS"));
+            names.insert("VBUS".to_owned(), net);
+            net
+        });
         if let Some(name) = board.keys().next() {
             return Err(BuildError::NoSuchPin(NoSuchPin {
                 chip: device.name.clone(),
@@ -880,6 +891,9 @@ impl Core for Cpu {
                     let outputs =
                         <[_; 6]>::try_from(&timer_outputs[name][..]).expect("six outputs");
                     peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
+                }
+                Model::Usb { layout, vectors, .. } => {
+                    peripherals.push(name, usb::placed(layout.clone(), *vectors, vbus_net))
                 }
                 Model::Usart { layout, vectors, .. } => {
                     let (txd_driver, rxen, rxd_net) = usarts[name];

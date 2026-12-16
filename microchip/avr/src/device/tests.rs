@@ -52,6 +52,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!(*outputs, [pb(1), pb(2), None]);
             }
             Model::Timer10 { .. } => panic!("the ATmega328P has no 10-bit timer"),
+            Model::Usb { .. } => panic!("the ATmega328P has no USB controller"),
             Model::Usart { layout, vectors, txd, rxd } => {
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));

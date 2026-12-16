@@ -5,7 +5,7 @@ use crate::device::{Model, Pin, ResetPin};
 use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::load_elf_for;
-use crate::{exint, timer10, timer16};
+use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
@@ -108,6 +108,13 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
                 let pins = [('C', 6), ('C', 7), ('B', 5), ('B', 6), ('D', 6), ('D', 7)];
                 assert_eq!(*outputs, pins.map(|(port, bit)| Some(pin(port, bit))));
             }
+            // Table 9-1: USB General and USB Endpoint are vectors 11 and
+            // 12, counted from 1. Section 2.2.13: VBUS is a pin of its own.
+            Model::Usb { vectors, vbus, .. } => {
+                assert_eq!(*vectors, usb::Vectors::as_on_the_atmega32u4());
+                assert_eq!(*vectors, usb::Vectors { general: 10, endpoint: 11 });
+                assert!(vbus);
+            }
             // Section 5.3.2: EEAR11 to 0 can be written, of which 1 KB
             // takes ten.
             Model::Eeprom { vector, size, eear_bits, .. } => {
@@ -117,7 +124,9 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
         }
     }
     let names: Vec<_> = device().models.iter().map(|planned| &planned.name[..]).collect();
-    assert_eq!(names, ["EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "USART1", "SYSTEM", "GPIOR"]);
+    let expected =
+        ["EXINT", "EEPROM", "TC0", "TC1", "TC3", "TC4", "USART1", "USB_DEVICE", "SYSTEM", "GPIOR"];
+    assert_eq!(names, expected);
 }
 
 /// Section 2.2.14: RESET is a pin of its own, not a port's.
@@ -284,6 +293,44 @@ fn a_rising_edge_on_int6_interrupts() {
     mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 1);
+}
+
+/// Sections 21.11 and 21.13.1: with the VBUS pad enabled by OTGPADE, VBUS
+/// arriving sets VBUSTI, which with VBUSTE requests the USB General
+/// interrupt (figure 21-9), at the vector table 9-1 gives. The handler
+/// clears VBUSTI, as section 21.12 has software do, and reads VBUS.
+#[test]
+fn vbus_arriving_raises_the_usb_general_interrupt() {
+    let program = avr_asm!(
+        mcu = "atmega32u4",
+        "
+            jmp main
+            .org USB_GEN_vect_num * 4, 0xff
+            jmp usb_gen
+            .org _VECTORS_SIZE, 0xff
+        usb_gen:
+            inc r20
+            lds r21, USBSTA
+            ldi r16, 0
+            sts USBINT, r16
+            reti
+        main:
+            ldi r16, (1 << FRZCLK) | (1 << OTGPADE) | (1 << VBUSTE)
+            sts USBCON, r16
+            sei
+        done:
+            rjmp done
+        "
+    );
+    let mut mcu = load_elf_for(board(), program);
+    let vbus = mcu.pin("VBUS").unwrap();
+    let driver = mcu.nets_mut().add_driver(vbus);
+    mcu.drive(driver, Drive::Low);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 0);
+    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0b11));
 }
 
 /// Section 11.1.2: bits 7, 6 and 3 to 0 of EICRB are reserved and read as

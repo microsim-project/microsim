@@ -1,5 +1,4 @@
 # The USB device controller. Atmel-7766J chapters 21 and 22.
-# Drafted from Microchip's ATmega32U4.atdf, and not checked.
 
 # Table 9-1: USB General and USB Endpoint. Sections 2.2.8, 2.2.9 and 2.2.13:
 # DM and DP are the datasheet's D- and D+, and VBUS the bus voltage monitor.
@@ -7,26 +6,26 @@ interrupts = ["GEN", "COM"]
 signals = { DM = "inout", DP = "inout", VBUS = "in" }
 
 [register]
-UHWCON = { reset = "0xXX" }
-USBCON = { reset = "0xXX" }
-USBSTA = { reset = "0xXX" }
-USBINT = { reset = "0xXX" }
-UDCON = { reset = "0xXX" }
-UDINT = { reset = "0xXX" }
-UDIEN = { reset = "0xXX" }
-UDADDR = { reset = "0xXX" }
-UDFNUM = { size = 16, reset = "0xXXXX" }
-UDMFN = { reset = "0xXX" }
-UEINTX = { reset = "0xXX" }
-UENUM = { reset = "0xXX" }
-UERST = { reset = "0xXX" }
-UECONX = { reset = "0xXX" }
-UECFG0X = { reset = "0xXX" }
-UECFG1X = { reset = "0xXX" }
-UESTA0X = { reset = "0xXX" }
-UESTA1X = { reset = "0xXX" }
-UEIENX = { reset = "0xXX" }
-UEDATX = { reset = "0xXX" }
-UEBCLX = { reset = "0xXX" }
-UEBCHX = { reset = "0xXX" }
-UEINT = { reset = "0xXX" }
+UHWCON = { reset = 0x00, checked = true }              # 21.13.1
+USBCON = { reset = 0x20, checked = true }              # 21.13.1
+USBSTA = { reset = 0x02, checked = true }              # 21.13.1
+USBINT = { reset = 0x00, checked = true }              # 21.13.1
+UDCON = { reset = 0x01, checked = true }               # 22.18.1
+UDINT = { reset = 0x00, checked = true }               # 22.18.1
+UDIEN = { reset = 0x00, checked = true }               # 22.18.1
+UDADDR = { reset = 0x00, checked = true }              # 22.18.1
+UDFNUM = { size = 16, reset = 0x0000, checked = true } # 22.18.1
+UDMFN = { reset = 0x00, checked = true }               # 22.18.1
+UEINTX = { reset = 0x00, checked = true }              # 22.18.2
+UENUM = { reset = 0x00, checked = true }               # 22.18.2
+UERST = { reset = 0x00, checked = true }               # 22.18.2
+UECONX = { reset = 0x00, checked = true }              # 22.18.2
+UECFG0X = { reset = 0x00, checked = true }             # 22.18.2
+UECFG1X = { reset = 0x00, checked = true }             # 22.18.2
+UESTA0X = { reset = 0x00, checked = true }             # 22.18.2
+UESTA1X = { reset = 0x00, checked = true }             # 22.18.2
+UEIENX = { reset = 0x00, checked = true }              # 22.18.2
+UEDATX = { reset = 0x00, checked = true }              # 22.18.2
+UEBCLX = { reset = 0x00, checked = true }              # 22.18.2
+UEBCHX = { reset = 0x00, checked = true }              # 22.18.2
+UEINT = { reset = 0x00, checked = true }               # 22.18.2

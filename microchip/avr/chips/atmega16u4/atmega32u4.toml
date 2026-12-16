@@ -248,6 +248,7 @@ checked = true
 kind = "usb_device"
 interrupts = { GEN = 11, COM = 12 }
 gate = { register = "CPU.PRR1", bit = 7, off_when = 1, reset = true }
+checked = true
 
 [peripheral.USB_DEVICE.at]
 UHWCON = 0xD7

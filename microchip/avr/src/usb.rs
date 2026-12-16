@@ -1,0 +1,458 @@
+//! The USB device controller of the ATmega16U4 and ATmega32U4, Atmel-7766J
+//! chapters 21 and 22.
+//!
+//! Modelled: the general registers, UHWCON, USBCON, USBSTA and USBINT, with
+//! the VBUS pad and its transition interrupt (section 21.11), and the
+//! device's general registers, UDCON, UDINT, UDIEN, UDADDR, UDFNUM and
+//! UDMFN, as they are while the device is detached from the bus. Clearing
+//! USBE resets the device (section 21.6.2), and while USBE is clear or
+//! FRZCLK set only the registers of section 21.7.3 can be accessed.
+//!
+//! Not modelled, and a fault when used: attaching to the bus (UDCON
+//! DETACH), low speed (LSM), remote wake-up (RMWKUP) and the endpoints,
+//! UENUM to UEINT.
+//!
+//! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
+//! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
+//! does not say what the bit reads while the pad is disabled: the model has
+//! it read 0, so that enabling the pad with VBUS present sets VBUSTI too.
+//! The pad's level is that of its net: the 1.4 V of "Session_valid" is not
+//! modelled.
+
+use super::Fault;
+use crate::layout::{Layout, ModelledRegister};
+use microsim_core::Finding;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Level, NetId};
+
+// Data-space addresses, of the USB controller on the ATmega32U4. The
+// ATmega328P has none.
+pub const UHWCON: u16 = 0xD7;
+pub const USBCON: u16 = 0xD8;
+pub const USBSTA: u16 = 0xD9;
+pub const USBINT: u16 = 0xDA;
+pub const UDCON: u16 = 0xE0;
+pub const UDINT: u16 = 0xE1;
+pub const UDIEN: u16 = 0xE2;
+pub const UDADDR: u16 = 0xE3;
+pub const UDFNUML: u16 = 0xE4;
+pub const UDFNUMH: u16 = 0xE5;
+pub const UDMFN: u16 = 0xE6;
+pub const UEINTX: u16 = 0xE8;
+pub const UENUM: u16 = 0xE9;
+pub const UERST: u16 = 0xEA;
+pub const UECONX: u16 = 0xEB;
+pub const UECFG0X: u16 = 0xEC;
+pub const UECFG1X: u16 = 0xED;
+pub const UESTA0X: u16 = 0xEE;
+pub const UESTA1X: u16 = 0xEF;
+pub const UEIENX: u16 = 0xF0;
+pub const UEDATX: u16 = 0xF1;
+pub const UEBCLX: u16 = 0xF2;
+pub const UEBCHX: u16 = 0xF3;
+pub const UEINT: u16 = 0xF4;
+
+/// UHWCON's UVREGE, the USB pad regulator enable, section 21.13.1. The
+/// other bits are reserved.
+const UHWCON_UVREGE: u8 = 1;
+
+// Bits of USBCON, section 21.13.1. Bits 6 and 3 to 1 are reserved.
+const USBCON_USBE: u8 = 1 << 7;
+const USBCON_FRZCLK: u8 = 1 << 5;
+const USBCON_OTGPADE: u8 = 1 << 4;
+const USBCON_VBUSTE: u8 = 1;
+const USBCON_BITS: u8 = USBCON_USBE | USBCON_FRZCLK | USBCON_OTGPADE | USBCON_VBUSTE;
+/// USBCON after reset: FRZCLK set.
+const USBCON_RESET: u8 = USBCON_FRZCLK;
+
+// Bits of USBSTA, section 21.13.1: ID, which always reads 1, and VBUS.
+const USBSTA_ID: u8 = 1 << 1;
+const USBSTA_VBUS: u8 = 1;
+
+/// USBINT's VBUSTI, section 21.13.1. The other bits are reserved.
+const USBINT_VBUSTI: u8 = 1;
+
+// Bits of UDCON, section 22.18.1. Bits 7 to 4 are reserved.
+const UDCON_RSTCPU: u8 = 1 << 3;
+const UDCON_LSM: u8 = 1 << 2;
+const UDCON_RMWKUP: u8 = 1 << 1;
+const UDCON_DETACH: u8 = 1;
+const UDCON_BITS: u8 = UDCON_RSTCPU | UDCON_LSM | UDCON_RMWKUP | UDCON_DETACH;
+/// UDCON after reset: DETACH set.
+const UDCON_RESET: u8 = UDCON_DETACH;
+
+/// The flags of UDINT and their enables in UDIEN, section 22.18.1: UPRSMI,
+/// EORSMI, WAKEUPI, EORSTI, SOFI and SUSPI. Bits 7 and 1 are reserved.
+const UDINT_FLAGS: u8 = 0b0111_1101;
+
+/// UDADDR's ADDEN, the address enable, section 22.18.1. Bits 6 to 0 are
+/// UADD, the address.
+const UDADDR_ADDEN: u8 = 1 << 7;
+
+/// The registers the model implements, sections 21.13.1, 22.18.1 and
+/// 22.18.2. The endpoints' registers fault, but are claimed so that they
+/// fault as the endpoints rather than as registers without a model.
+pub const REGISTERS: [ModelledRegister; 23] = [
+    ModelledRegister { name: "UHWCON", bytes: &[UHWCON], reset: Some(0) },
+    ModelledRegister { name: "USBCON", bytes: &[USBCON], reset: Some(USBCON_RESET as u32) },
+    ModelledRegister { name: "USBSTA", bytes: &[USBSTA], reset: Some(USBSTA_ID as u32) },
+    ModelledRegister { name: "USBINT", bytes: &[USBINT], reset: Some(0) },
+    ModelledRegister { name: "UDCON", bytes: &[UDCON], reset: Some(UDCON_RESET as u32) },
+    ModelledRegister { name: "UDINT", bytes: &[UDINT], reset: Some(0) },
+    ModelledRegister { name: "UDIEN", bytes: &[UDIEN], reset: Some(0) },
+    ModelledRegister { name: "UDADDR", bytes: &[UDADDR], reset: Some(0) },
+    ModelledRegister { name: "UDFNUM", bytes: &[UDFNUML, UDFNUMH], reset: Some(0) },
+    ModelledRegister { name: "UDMFN", bytes: &[UDMFN], reset: Some(0) },
+    ModelledRegister { name: "UEINTX", bytes: &[UEINTX], reset: Some(0) },
+    ModelledRegister { name: "UENUM", bytes: &[UENUM], reset: Some(0) },
+    ModelledRegister { name: "UERST", bytes: &[UERST], reset: Some(0) },
+    ModelledRegister { name: "UECONX", bytes: &[UECONX], reset: Some(0) },
+    ModelledRegister { name: "UECFG0X", bytes: &[UECFG0X], reset: Some(0) },
+    ModelledRegister { name: "UECFG1X", bytes: &[UECFG1X], reset: Some(0) },
+    ModelledRegister { name: "UESTA0X", bytes: &[UESTA0X], reset: Some(0) },
+    ModelledRegister { name: "UESTA1X", bytes: &[UESTA1X], reset: Some(0) },
+    ModelledRegister { name: "UEIENX", bytes: &[UEIENX], reset: Some(0) },
+    ModelledRegister { name: "UEDATX", bytes: &[UEDATX], reset: Some(0) },
+    ModelledRegister { name: "UEBCLX", bytes: &[UEBCLX], reset: Some(0) },
+    ModelledRegister { name: "UEBCHX", bytes: &[UEBCHX], reset: Some(0) },
+    ModelledRegister { name: "UEINT", bytes: &[UEINT], reset: Some(0) },
+];
+
+/// The interrupt vector numbers of the controller on a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vectors {
+    /// The USB General interrupt: VBUSTI and the flags of UDINT.
+    pub general: u32,
+    /// The USB Endpoint interrupt.
+    pub endpoint: u32,
+}
+
+impl Vectors {
+    /// The vectors on the ATmega32U4, table 9-1, counted from 0.
+    pub fn as_on_the_atmega32u4() -> Self {
+        Vectors { general: 10, endpoint: 11 }
+    }
+}
+
+// What accessing a register that needs the controller's clock faults with
+// while the clock is stopped.
+const STOPPED_UDADDR: &str =
+    "UDADDR while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
+const STOPPED_UDFNUM: &str =
+    "UDFNUM while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
+const STOPPED_UDMFN: &str =
+    "UDMFN while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
+
+// What writing a device register faults with while the device is in reset.
+const DISABLED_UDCON: &str = "writing UDCON while the USB controller is disabled (USBCON USBE)";
+const DISABLED_UDINT: &str = "writing UDINT while the USB controller is disabled (USBCON USBE)";
+const DISABLED_UDIEN: &str = "writing UDIEN while the USB controller is disabled (USBCON USBE)";
+
+/// What findings about the VBUS pad name it by.
+const BY: &str = "the USB controller's VBUS pad";
+
+#[derive(Clone, Debug)]
+pub struct Usb {
+    uhwcon: u8,
+    usbcon: u8,
+    /// USBSTA's VBUS: the pad's level while OTGPADE enables it.
+    vbus: bool,
+    usbint: u8,
+    /// The cycle at which VBUSTI was raised.
+    vbusti_at: u64,
+    udcon: u8,
+    udint: u8,
+    udien: u8,
+    udaddr: u8,
+    /// The net of the VBUS pad, where the package has it.
+    pad: Option<NetId>,
+    /// The pad's level when last read while enabled, so that an unclear
+    /// level is reported once.
+    level: Option<Level>,
+    layout: Layout,
+    vectors: Vectors,
+}
+
+impl Usb {
+    /// The controller as after reset, with its registers and vectors where a
+    /// device has them, and its VBUS pad on `pad`.
+    pub fn placed(layout: Layout, vectors: Vectors, pad: Option<NetId>) -> Self {
+        Usb {
+            uhwcon: 0,
+            usbcon: USBCON_RESET,
+            vbus: false,
+            usbint: 0,
+            vbusti_at: 0,
+            udcon: UDCON_RESET,
+            udint: 0,
+            udien: 0,
+            udaddr: 0,
+            pad,
+            level: None,
+            layout,
+            vectors,
+        }
+    }
+
+    /// Take up the VBUS pad's level at `cx.cycle`: USBSTA's VBUS follows it
+    /// while OTGPADE is set, and VBUSTI is raised as VBUS changes (section
+    /// 21.11). A pad that floats, or whose level nobody knows, reads as low
+    /// and is a finding.
+    fn catch_up(&mut self, cx: &mut BusCx) {
+        let enabled = self.usbcon & USBCON_OTGPADE != 0;
+        let vbus = match self.pad.filter(|_| enabled) {
+            Some(net) => {
+                let time = cx.clock.time_of_edge(cx.cycle);
+                let level = cx.nets.level_at(net, time);
+                if self.level != Some(level)
+                    && let Some(finding) = Finding::unclear_input(level, net, time, BY)
+                {
+                    cx.report(finding);
+                }
+                self.level = Some(level);
+                level == Level::High
+            }
+            None => {
+                self.level = None;
+                false
+            }
+        };
+        if vbus != self.vbus {
+            self.vbus = vbus;
+            if self.usbint & USBINT_VBUSTI == 0 {
+                self.vbusti_at = cx.cycle;
+            }
+            self.usbint |= USBINT_VBUSTI;
+        }
+    }
+
+    /// Whether the controller's clock inputs run: USBE set and FRZCLK clear
+    /// (section 21.13.1).
+    fn clocked(&self) -> bool {
+        self.usbcon & (USBCON_USBE | USBCON_FRZCLK) == USBCON_USBE
+    }
+
+    /// Fault with `what` where a register is accessed while the controller's
+    /// clock inputs are stopped. Section 21.7.3: with FRZCLK set "it is
+    /// still possible to access to the following registers: USBCON, USBSTA,
+    /// USBINT, UDCON (detach, ..), UDINT, UDIEN". Clearing USBE disables
+    /// "the USB controller clock inputs" too (section 21.13.1).
+    fn needs_clock(&self, what: &'static str) -> Result<(), Fault> {
+        if self.clocked() { Ok(()) } else { Err(Fault::Undefined { what }) }
+    }
+
+    /// Interrupt requests visible to the CPU at the instruction boundary at
+    /// `cycle`, one bit per vector. VBUSTI requests the general interrupt
+    /// with VBUSTE set, and the flags of UDINT with their enables in UDIEN
+    /// (figure 21-9). A flag raised at one clock edge is seen from the next
+    /// edge on, as the timers' flags are.
+    pub fn interrupts(&self, cycle: u64) -> u64 {
+        let vbus = self.usbint & USBINT_VBUSTI != 0
+            && self.usbcon & USBCON_VBUSTE != 0
+            && self.vbusti_at < cycle;
+        let device = self.udint & self.udien != 0;
+        if vbus || device { 1 << self.vectors.general } else { 0 }
+    }
+
+    /// Read the register at `addr` during `cx.cycle`.
+    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, Fault> {
+        self.catch_up(cx);
+        Ok(match self.layout.model(addr) {
+            UHWCON => self.uhwcon,
+            USBCON => self.usbcon,
+            USBSTA => USBSTA_ID | if self.vbus { USBSTA_VBUS } else { 0 },
+            USBINT => self.usbint,
+            UDCON => self.udcon,
+            UDINT => self.udint,
+            UDIEN => self.udien,
+            UDADDR => {
+                self.needs_clock(STOPPED_UDADDR)?;
+                self.udaddr
+            }
+            // No SOF has come, as the device is detached: the frame number
+            // and FNCERR are 0.
+            UDFNUML | UDFNUMH => {
+                self.needs_clock(STOPPED_UDFNUM)?;
+                0
+            }
+            UDMFN => {
+                self.needs_clock(STOPPED_UDMFN)?;
+                0
+            }
+            addr => return Err(endpoints(addr)),
+        })
+    }
+
+    /// Write a register at `cx.cycle`.
+    ///
+    /// Each register's reserved bits are "reserved" and not to be set or
+    /// modified (sections 21.13.1 and 22.18.1): setting one faults.
+    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        self.catch_up(cx);
+        let reserved = |bits: u8, what| {
+            if value & !bits != 0 { Err(Fault::Undefined { what }) } else { Ok(()) }
+        };
+        match self.layout.model(addr) {
+            UHWCON => {
+                reserved(UHWCON_UVREGE, "setting a reserved bit of UHWCON")?;
+                self.uhwcon = value;
+            }
+            USBCON => {
+                reserved(USBCON_BITS, "setting a reserved bit of USBCON")?;
+                self.write_usbcon(value);
+                self.catch_up(cx);
+            }
+            // Section 21.13.1: USBSTA is read-only.
+            USBSTA => {}
+            // VBUSTI "shall be cleared by software". Like the flags of UDINT
+            // it is cleared by writing 0, and the model has writing 1 do
+            // nothing, as there.
+            USBINT => {
+                reserved(USBINT_VBUSTI, "setting a reserved bit of USBINT")?;
+                self.usbint &= value;
+            }
+            UDCON => {
+                reserved(UDCON_BITS, "setting a reserved bit of UDCON")?;
+                self.write_udcon(value)?;
+            }
+            // Section 22.18.1: each flag "shall be cleared by software.
+            // Setting by software has no effect."
+            UDINT => {
+                reserved(UDINT_FLAGS, "setting a reserved bit of UDINT")?;
+                self.device_enabled(DISABLED_UDINT)?;
+                self.udint &= value;
+            }
+            UDIEN => {
+                reserved(UDINT_FLAGS, "setting a reserved bit of UDIEN")?;
+                self.device_enabled(DISABLED_UDIEN)?;
+                self.udien = value;
+            }
+            UDADDR => {
+                self.needs_clock(STOPPED_UDADDR)?;
+                self.write_udaddr(value)?;
+            }
+            // Section 22.18.1: UDFNUM and UDMFN are read-only.
+            UDFNUML | UDFNUMH => self.needs_clock(STOPPED_UDFNUM)?,
+            UDMFN => self.needs_clock(STOPPED_UDMFN)?,
+            addr => return Err(endpoints(addr)),
+        }
+        Ok(())
+    }
+
+    /// Write USBCON. Section 21.6.2: clearing USBE "acts as an hardware
+    /// reset" of the controller, which section 22.2 has reset the device's
+    /// registers, "Note that DETACH is set". RSTCPU too "is reset when the
+    /// USB controller is disabled" (section 22.18.1), and ADDEN is cleared
+    /// "when the macro is disabled (USBE cleared)" (section 22.7).
+    ///
+    /// The VBUS pad is not part of the reset: OTGPADE "can be set/cleared
+    /// even if USBE=0. That allows the VBUS detection even if the USB macro
+    /// is disable."
+    fn write_usbcon(&mut self, value: u8) {
+        self.usbcon = value;
+        if value & USBCON_USBE == 0 {
+            self.udcon = UDCON_RESET;
+            self.udint = 0;
+            self.udien = 0;
+            self.udaddr = 0;
+        }
+    }
+
+    /// Fault with `what` where a device register is written while USBE holds the
+    /// device in reset (section 22.2). The datasheet does not say what such
+    /// a write does.
+    fn device_enabled(&self, what: &'static str) -> Result<(), Fault> {
+        if self.usbcon & USBCON_USBE != 0 { Ok(()) } else { Err(Fault::Undefined { what }) }
+    }
+
+    /// Write UDCON: what the model does not have faults, attaching to the
+    /// bus, low speed and remote wake-up. RSTCPU is kept: it acts on a USB
+    /// reset, which comes only once the device is attached.
+    fn write_udcon(&mut self, value: u8) -> Result<(), Fault> {
+        self.device_enabled(DISABLED_UDCON)?;
+        let unmodelled = |what| Err(Fault::Unmodelled { what });
+        if value & UDCON_DETACH == 0 {
+            return unmodelled("attaching the USB device to the bus (UDCON DETACH)");
+        }
+        if value & UDCON_LSM != 0 {
+            return unmodelled("USB low speed (UDCON LSM)");
+        }
+        if value & UDCON_RMWKUP != 0 {
+            return unmodelled("USB remote wake-up (UDCON RMWKUP)");
+        }
+        self.udcon = value;
+        Ok(())
+    }
+
+    /// Write UDADDR. Section 22.18.1: ADDEN is set by writing 1, and
+    /// "Clearing by software has no effect." Section 22.7: "ADDEN and UADD
+    /// shall not be written at the same time", so a write that sets ADDEN
+    /// and changes UADD faults.
+    ///
+    /// The register table marks ADDEN write-only, but has hardware clear it,
+    /// which only something that reads it back could tell. The model reads
+    /// it back.
+    fn write_udaddr(&mut self, value: u8) -> Result<(), Fault> {
+        let address = |udaddr: u8| udaddr & !UDADDR_ADDEN;
+        if value & UDADDR_ADDEN != 0 && address(value) != address(self.udaddr) {
+            return Err(Fault::Undefined {
+                what: "writing the USB address and ADDEN at the same time (UDADDR)",
+            });
+        }
+        self.udaddr = value | self.udaddr & UDADDR_ADDEN;
+        Ok(())
+    }
+
+    /// The controller has started a handler. Its flags are cleared only by
+    /// software (sections 21.13.1 and 22.18.1), so nothing changes.
+    pub fn acknowledge(&mut self, _: u32) {}
+}
+
+/// The fault of an access to the endpoints' register at `addr`.
+fn endpoints(addr: u16) -> Fault {
+    debug_assert!((UEINTX..=UEINT).contains(&addr), "not a USB register: {addr:#x}");
+    Fault::Unmodelled { what: "the USB controller's endpoints (UENUM to UEINT)" }
+}
+
+/// The USB controller with its registers and vectors where a device has
+/// them, and its VBUS pad on `pad`.
+pub fn placed(layout: Layout, vectors: Vectors, pad: Option<NetId>) -> Async<Usb> {
+    Async::new(Usb::placed(layout, vectors, pad), behaviour)
+}
+
+/// Take up the VBUS pad's level whenever it changes, and after a write,
+/// which can enable the pad.
+async fn behaviour(cx: Cx<Usb>) {
+    let pad = cx.regs(|usb| usb.pad);
+    loop {
+        cx.access(|usb, bus| usb.catch_up(bus));
+        let changed = pad.map(|net| cx.changed(net));
+        first(std::iter::once(cx.written()).chain(changed)).await;
+    }
+}
+
+impl Registers for Usb {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Usb::read(self, addr as u16, cx).map(u32::from)
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        Usb::write(self, addr as u16, value as u8, cx)
+    }
+
+    fn interrupts(&self, cycle: u64) -> u64 {
+        Usb::interrupts(self, cycle)
+    }
+
+    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+        Usb::acknowledge(self, vector);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests;

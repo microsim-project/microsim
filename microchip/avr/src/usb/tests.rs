@@ -1,0 +1,308 @@
+//! The USB controller at its registers, from Atmel-7766J chapters 21 and 22.
+
+use microsim_core::FindingKind;
+use microsim_core::sim::Clock;
+use microsim_core::sim::net::{Drive, DriverId, Nets};
+
+use super::*;
+
+/// The controller as on the ATmega32U4 at 16 MHz, with a net for its VBUS
+/// pad that the bench drives.
+struct Bench {
+    nets: Nets,
+    clock: Clock,
+    usb: Usb,
+    vbus: DriverId,
+    findings: Vec<Finding>,
+}
+
+fn bench() -> Bench {
+    let mut nets = Nets::new();
+    let pad = nets.add("VBUS");
+    let vbus = nets.add_driver(pad);
+    let usb =
+        Usb::placed(Layout::as_on_the_atmega328p(), Vectors::as_on_the_atmega32u4(), Some(pad));
+    Bench { nets, clock: Clock::new(16_000_000), usb, vbus, findings: Vec::new() }
+}
+
+impl Bench {
+    /// Act on the controller at `cycle`.
+    fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Usb, &mut BusCx) -> T) -> T {
+        let mut effects = Vec::new();
+        let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
+        let result = act(&mut self.usb, &mut cx);
+        for effect in effects {
+            if let microsim_core::sim::Effect::Finding(finding) = effect {
+                self.findings.push(finding);
+            }
+        }
+        result
+    }
+
+    fn read(&mut self, addr: u16, cycle: u64) -> Result<u8, Fault> {
+        self.at(cycle, |usb, cx| usb.read(addr, cx))
+    }
+
+    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+        self.at(cycle, |usb, cx| usb.write(addr, value, cx))
+    }
+
+    /// Drive the VBUS pad at `cycle`, and let the controller take it up
+    /// then, as its `async` function does.
+    fn vbus(&mut self, drive: Drive, cycle: u64) {
+        self.nets.drive(self.vbus, drive, self.clock.time_of_edge(cycle));
+        self.at(cycle, |usb, cx| usb.catch_up(cx));
+    }
+
+    /// The controller enabled, with its clock running.
+    fn enabled() -> Bench {
+        let mut bench = bench();
+        bench.write(USBCON, USBCON_USBE, 0).unwrap();
+        bench
+    }
+}
+
+/// Sections 21.13.1 and 22.18.1 give the registers' values after reset:
+/// FRZCLK set in USBCON, ID in USBSTA, which "is always read as 1", DETACH
+/// in UDCON, and 0 in the others. Section 22.2: "Note that DETACH is set."
+///
+/// The text of UDIEN's EORSTE says "This bit is set after a reset", but
+/// the register's table gives it as 0 after reset. No hardware test settles
+/// which: the model follows the table.
+#[test]
+fn the_registers_reset_as_the_datasheet_gives() {
+    let mut bench = bench();
+    let expected = [
+        (UHWCON, 0),
+        (USBCON, 0b0010_0000),
+        (USBSTA, 0b10),
+        (USBINT, 0),
+        (UDCON, 0b1),
+        (UDINT, 0),
+        (UDIEN, 0),
+    ];
+    for (addr, value) in expected {
+        assert_eq!(bench.read(addr, 0), Ok(value), "{addr:#x}");
+    }
+    let mut bench = Bench::enabled();
+    for addr in [UDADDR, UDFNUML, UDFNUMH, UDMFN] {
+        assert_eq!(bench.read(addr, 0), Ok(0), "{addr:#x}");
+    }
+}
+
+/// Section 21.11: the VBUS bit "is set when "Session_valid" signal is
+/// active", and VBUSTI "is set each time the VBUS state changes", when the
+/// pad rises and when it falls. Section 21.13.1: OTGPADE enables the pad,
+/// which works "even if the USB macro is disable".
+#[test]
+fn vbus_follows_the_pad_and_each_change_sets_vbusti() {
+    let mut bench = bench();
+    bench.vbus(Drive::Low, 0);
+    bench.write(USBCON, USBCON_FRZCLK | USBCON_OTGPADE, 0).unwrap();
+    assert_eq!(bench.read(USBSTA, 1), Ok(USBSTA_ID));
+    assert_eq!(bench.read(USBINT, 1), Ok(0));
+    bench.vbus(Drive::High, 10);
+    assert_eq!(bench.read(USBSTA, 10), Ok(USBSTA_ID | USBSTA_VBUS));
+    assert_eq!(bench.read(USBINT, 10), Ok(USBINT_VBUSTI));
+    bench.write(USBINT, 0, 11).unwrap();
+    bench.vbus(Drive::Low, 20);
+    assert_eq!(bench.read(USBSTA, 20), Ok(USBSTA_ID));
+    assert_eq!(bench.read(USBINT, 20), Ok(USBINT_VBUSTI));
+}
+
+/// Section 21.13.1: OTGPADE enables the VBUS pad. The datasheet does not
+/// say what VBUS reads while the pad is disabled: the model has it read 0,
+/// so that enabling the pad with VBUS present changes VBUS and sets
+/// VBUSTI.
+#[test]
+fn enabling_the_pad_with_vbus_present_sets_vbusti() {
+    let mut bench = bench();
+    bench.vbus(Drive::High, 0);
+    assert_eq!(bench.read(USBSTA, 1), Ok(USBSTA_ID));
+    assert_eq!(bench.read(USBINT, 1), Ok(0));
+    bench.write(USBCON, USBCON_FRZCLK | USBCON_OTGPADE, 2).unwrap();
+    assert_eq!(bench.read(USBSTA, 2), Ok(USBSTA_ID | USBSTA_VBUS));
+    assert_eq!(bench.read(USBINT, 2), Ok(USBINT_VBUSTI));
+}
+
+/// A VBUS pad that floats reads as low, and is a finding: the model does
+/// not know the pad's pull resistors (figure 21-13).
+#[test]
+fn a_floating_vbus_pad_is_a_finding() {
+    let mut bench = bench();
+    bench.write(USBCON, USBCON_FRZCLK | USBCON_OTGPADE, 0).unwrap();
+    assert_eq!(bench.read(USBSTA, 1), Ok(USBSTA_ID));
+    let kinds: Vec<_> = bench.findings.iter().map(|finding| finding.kind).collect();
+    assert_eq!(kinds, [FindingKind::FloatingInput]);
+}
+
+/// Figure 21-9: VBUSTI requests the USB General interrupt, vector 10
+/// counted from 0 (table 9-1), while VBUSTE is set, from the edge after the
+/// one that raised it. Section 21.13.1: VBUSTI "shall be cleared by
+/// software", so entering the handler leaves it set.
+#[test]
+fn vbusti_requests_the_general_interrupt_while_vbuste_is_set() {
+    let mut bench = bench();
+    bench.vbus(Drive::Low, 0);
+    bench.write(USBCON, USBCON_FRZCLK | USBCON_OTGPADE, 0).unwrap();
+    bench.vbus(Drive::High, 10);
+    assert_eq!(bench.usb.interrupts(11), 0, "VBUSTE is clear");
+    bench.write(USBCON, USBCON_FRZCLK | USBCON_OTGPADE | USBCON_VBUSTE, 11).unwrap();
+    assert_eq!(bench.usb.interrupts(11), 1 << 10);
+    bench.usb.acknowledge(10);
+    assert_eq!(bench.usb.interrupts(12), 1 << 10);
+    bench.write(USBINT, 0, 12).unwrap();
+    assert_eq!(bench.usb.interrupts(13), 0);
+}
+
+/// Figure 21-9: with VBUSTE set before, VBUSTI requests the interrupt from
+/// the edge after the one that raised it.
+#[test]
+fn vbusti_is_seen_from_the_edge_after_it_is_raised() {
+    let mut bench = bench();
+    bench.vbus(Drive::Low, 0);
+    bench.write(USBCON, USBCON_FRZCLK | USBCON_OTGPADE | USBCON_VBUSTE, 0).unwrap();
+    bench.vbus(Drive::High, 10);
+    assert_eq!(bench.usb.interrupts(10), 0);
+    assert_eq!(bench.usb.interrupts(11), 1 << 10);
+}
+
+/// Section 22.18.1: the flags of UDINT "shall be cleared by software.
+/// Setting by software has no effect." UDIEN holds their enables.
+#[test]
+fn udints_flags_cannot_be_set_by_software() {
+    let mut bench = Bench::enabled();
+    bench.write(UDINT, UDINT_FLAGS, 0).unwrap();
+    assert_eq!(bench.read(UDINT, 0), Ok(0));
+    bench.write(UDIEN, UDINT_FLAGS, 0).unwrap();
+    assert_eq!(bench.read(UDIEN, 0), Ok(UDINT_FLAGS));
+    assert_eq!(bench.usb.interrupts(1), 0, "no flag is set");
+}
+
+/// Section 21.7.3: with FRZCLK set, "it is still possible to access to the
+/// following registers: USBCON, USBSTA, USBINT, UDCON (detach, ..), UDINT,
+/// UDIEN". Section 21.13.1: clearing USBE disables "the USB controller
+/// clock inputs" too. The datasheet does not say what an access to the
+/// other registers does then: it faults.
+#[test]
+fn registers_that_need_the_clock_fault_while_it_is_stopped() {
+    let fault = |what| Err(Fault::Undefined { what });
+    for usbcon in [USBCON_USBE | USBCON_FRZCLK, USBCON_FRZCLK, 0] {
+        let mut bench = bench();
+        bench.write(USBCON, usbcon, 0).unwrap();
+        assert_eq!(bench.read(UDADDR, 0), fault(STOPPED_UDADDR), "{usbcon:#x}");
+        assert_eq!(bench.write(UDADDR, 5, 0), Err(Fault::Undefined { what: STOPPED_UDADDR }));
+        assert_eq!(bench.read(UDFNUML, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
+        assert_eq!(bench.read(UDFNUMH, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
+        assert_eq!(bench.read(UDMFN, 0), fault(STOPPED_UDMFN), "{usbcon:#x}");
+        for addr in [USBCON, USBSTA, USBINT, UDCON, UDINT, UDIEN] {
+            assert!(bench.read(addr, 0).is_ok(), "{addr:#x}");
+        }
+    }
+}
+
+/// Section 22.2: with USBE clear the device is held in reset. The datasheet
+/// does not say what writing its registers does then: it faults.
+#[test]
+fn writing_the_device_while_it_is_disabled_faults() {
+    let mut bench = bench();
+    let fault = |what| Err(Fault::Undefined { what });
+    assert_eq!(bench.write(UDCON, UDCON_DETACH, 0), fault(DISABLED_UDCON));
+    assert_eq!(bench.write(UDINT, 0, 0), fault(DISABLED_UDINT));
+    assert_eq!(bench.write(UDIEN, 0, 0), fault(DISABLED_UDIEN));
+}
+
+/// Section 21.6.2: clearing USBE "acts as an hardware reset", and section
+/// 22.2 resets the device's registers, "Note that DETACH is set". Section
+/// 22.18.1: RSTCPU "is reset when the USB controller is disabled". Section
+/// 22.7: ADDEN is cleared "when the macro is disabled (USBE cleared)".
+#[test]
+fn clearing_usbe_resets_the_device() {
+    let mut bench = Bench::enabled();
+    bench.write(UDCON, UDCON_RSTCPU | UDCON_DETACH, 0).unwrap();
+    bench.write(UDIEN, UDINT_FLAGS, 0).unwrap();
+    bench.write(UDADDR, 5, 0).unwrap();
+    bench.write(UDADDR, UDADDR_ADDEN | 5, 0).unwrap();
+    bench.write(USBCON, USBCON_FRZCLK, 1).unwrap();
+    bench.write(USBCON, USBCON_USBE, 2).unwrap();
+    assert_eq!(bench.read(UDCON, 2), Ok(UDCON_DETACH));
+    assert_eq!(bench.read(UDIEN, 2), Ok(0));
+    assert_eq!(bench.read(UDADDR, 2), Ok(0));
+}
+
+/// Section 22.18.1: ADDEN is set by writing 1, and "Clearing by software
+/// has no effect". Section 22.7: the firmware "records that address in
+/// UADD, but keep ADDEN cleared", then sets ADDEN, and "ADDEN and UADD
+/// shall not be written at the same time": that faults.
+///
+/// The register's table marks ADDEN write-only, but has hardware clear it,
+/// which only something that reads it back could tell. The model reads it
+/// back.
+#[test]
+fn adden_is_set_after_uadd_and_not_cleared_by_software() {
+    let mut bench = Bench::enabled();
+    bench.write(UDADDR, 0x2A, 0).unwrap();
+    assert_eq!(bench.read(UDADDR, 0), Ok(0x2A));
+    bench.write(UDADDR, UDADDR_ADDEN | 0x2A, 0).unwrap();
+    assert_eq!(bench.read(UDADDR, 0), Ok(UDADDR_ADDEN | 0x2A));
+    bench.write(UDADDR, 0x2A, 0).unwrap();
+    assert_eq!(bench.read(UDADDR, 0), Ok(UDADDR_ADDEN | 0x2A));
+    let together =
+        Fault::Undefined { what: "writing the USB address and ADDEN at the same time (UDADDR)" };
+    let mut bench = Bench::enabled();
+    assert_eq!(bench.write(UDADDR, UDADDR_ADDEN | 0x2A, 0), Err(together));
+}
+
+/// Sections 21.13.1 and 22.18.1: reserved bits are not to be set, "Do not
+/// set these bits" or "Do not modify these bits". Setting one faults.
+/// USBSTA, UDFNUM and UDMFN are read-only, and writing them does nothing.
+#[test]
+fn setting_a_reserved_bit_faults_and_read_only_registers_stay() {
+    let mut bench = Bench::enabled();
+    let fault = |what| Err(Fault::Undefined { what });
+    for bit in 1..8 {
+        assert_eq!(bench.write(UHWCON, 1 << bit, 0), fault("setting a reserved bit of UHWCON"));
+        assert_eq!(bench.write(USBINT, 1 << bit, 0), fault("setting a reserved bit of USBINT"));
+    }
+    for bit in [6, 3, 2, 1] {
+        let value = USBCON_USBE | 1 << bit;
+        assert_eq!(bench.write(USBCON, value, 0), fault("setting a reserved bit of USBCON"));
+    }
+    for bit in 4..8 {
+        let value = UDCON_DETACH | 1 << bit;
+        assert_eq!(bench.write(UDCON, value, 0), fault("setting a reserved bit of UDCON"));
+    }
+    for bit in [7, 1] {
+        assert_eq!(bench.write(UDINT, 1 << bit, 0), fault("setting a reserved bit of UDINT"));
+        assert_eq!(bench.write(UDIEN, 1 << bit, 0), fault("setting a reserved bit of UDIEN"));
+    }
+    bench.write(UHWCON, UHWCON_UVREGE, 0).unwrap();
+    assert_eq!(bench.read(UHWCON, 0), Ok(UHWCON_UVREGE));
+    for addr in [USBSTA, UDFNUML, UDFNUMH, UDMFN] {
+        bench.write(addr, 0xFF, 0).unwrap();
+    }
+    assert_eq!(bench.read(USBSTA, 0), Ok(USBSTA_ID));
+    assert_eq!(bench.read(UDFNUML, 0), Ok(0));
+    assert_eq!(bench.read(UDMFN, 0), Ok(0));
+}
+
+/// What the model does not have faults, naming its register: attaching to
+/// the bus (section 22.9), low speed (section 21.8), remote wake-up
+/// (section 22.10) and the endpoints (section 22.18.2).
+#[test]
+fn what_the_model_does_not_have_faults() {
+    let mut bench = Bench::enabled();
+    let fault = |what| Err(Fault::Unmodelled { what });
+    let attach = fault("attaching the USB device to the bus (UDCON DETACH)");
+    assert_eq!(bench.write(UDCON, 0, 0), attach);
+    let low_speed = fault("USB low speed (UDCON LSM)");
+    assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_LSM, 0), low_speed);
+    let wake_up = fault("USB remote wake-up (UDCON RMWKUP)");
+    assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_RMWKUP, 0), wake_up);
+    assert_eq!(bench.read(UDCON, 0), Ok(UDCON_DETACH));
+    let endpoints = Fault::Unmodelled { what: "the USB controller's endpoints (UENUM to UEINT)" };
+    for addr in UEINTX..=UEINT {
+        assert_eq!(bench.read(addr, 0), Err(endpoints.clone()), "{addr:#x}");
+        assert_eq!(bench.write(addr, 0, 0), Err(endpoints.clone()), "{addr:#x}");
+    }
+}

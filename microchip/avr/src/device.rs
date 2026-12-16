@@ -25,7 +25,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::Pll;
 use crate::system::System;
-use crate::{exint, timer0, timer10, timer16, usart};
+use crate::{exint, timer0, timer10, timer16, usart, usb};
 
 /// The first data-space address after the CPU's registers r0 to r31.
 const IO_START: u16 = 0x20;
@@ -145,6 +145,12 @@ pub(crate) enum Model {
         /// OC4A, /OC4B, OC4B, /OC4D and OC4D, where they have one.
         outputs: [Option<Pin>; 6],
     },
+    Usb {
+        layout: Layout,
+        vectors: usb::Vectors,
+        /// Whether the part's package has the VBUS pad.
+        vbus: bool,
+    },
     Usart {
         layout: Layout,
         vectors: usart::Vectors,
@@ -240,7 +246,7 @@ type Plan = fn(&mut Planner, &chipdesc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 10] = [
+const MODELS: [(&str, Plan); 11] = [
     ("port", plan_port),
     ("jtag", plan_jtag),
     ("exint", plan_exint),
@@ -249,6 +255,7 @@ const MODELS: [(&str, Plan); 10] = [
     ("tc16", plan_timer16),
     ("tc10", plan_timer10),
     ("usart", plan_usart),
+    ("usb_device", plan_usb),
     ("pll", plan_pll),
     ("cpu", plan_cpu),
 ];
@@ -421,6 +428,19 @@ fn plan_usart(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Resul
     let [txd, rxd] = ["TXD", "RXD"].map(|signal| planner.signal(peripheral, signal));
     let model = Model::Usart { layout, vectors, txd: txd?, rxd: rxd? };
     planner.add(name, addresses, model);
+    Ok(())
+}
+
+/// The USB device controller, with its VBUS pad, which has no port.
+fn plan_usb(planner: &mut Planner, peripheral: &chipdesc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &usb::REGISTERS)?;
+    let vectors = usb::Vectors {
+        general: planner.vector(peripheral, "GEN")?,
+        endpoint: planner.vector(peripheral, "COM")?,
+    };
+    let vbus = planner.dedicated_pad(peripheral, "VBUS")?;
+    planner.add(name, addresses, Model::Usb { layout, vectors, vbus });
     Ok(())
 }
 
@@ -851,6 +871,31 @@ impl<'a> Planner<'a> {
         match self.pins_of(peripheral, signal)?[..] {
             [] => Ok(None),
             [pin] => Ok(Some(pin)),
+            _ => unsupported(format!("several pins carry {}'s {signal}", peripheral.name)),
+        }
+    }
+
+    /// Whether a checked pad of the part's package, one that is not on a
+    /// port, carries a peripheral's signal `signal`.
+    fn dedicated_pad(
+        &self,
+        peripheral: &chipdesc::Peripheral,
+        signal: &str,
+    ) -> Result<bool, Error> {
+        let carries = |pad: &&chipdesc::Pad| {
+            pad.functions.iter().any(|function| {
+                function.peripheral.as_ref() == Some(&peripheral.name) && function.signal == signal
+            })
+        };
+        let packaged = self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name));
+        let pads: Vec<_> = packaged.filter(carries).collect();
+        match pads[..] {
+            [] => Ok(false),
+            [pad] if !pad.checked => unsupported(format!("pad {} is not checked", pad.name)),
+            [pad] if pad.port.is_some() => {
+                unsupported(format!("{}'s {signal} is on a port pin", peripheral.name))
+            }
+            [_] => Ok(true),
             _ => unsupported(format!("several pins carry {}'s {signal}", peripheral.name)),
         }
     }
