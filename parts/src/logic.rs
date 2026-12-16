@@ -8,7 +8,7 @@
 //! | Gates           | [`hc00`], [`hc04`], [`hc08`], [`hc10`], [`hc32`], [`hc86`], |
 //! |                 | [`ls00`], [`ls02`], [`ls04`], [`ls08`], [`ls32`], [`ls86`]  |
 //! | Flip-flops      | [`hc74`], [`ls76`] and [`ls107`], J-K, [`ls273`]            |
-//! | Registers       | [`ls173`], 3-state                                          |
+//! | Registers       | [`hct574`], [`ls173`], 3-state                              |
 //! | Latches         | [`hc573`]                                                   |
 //! | Decoders        | [`hc138`], [`hc154`], [`ls138`], [`ls139`]                  |
 //! | Data selectors  | [`hc153`], [`ls157`]                                        |
@@ -39,6 +39,7 @@ pub mod hc573;
 pub mod hc595;
 pub mod hc74;
 pub mod hc86;
+pub mod hct574;
 mod jk;
 pub mod ls00;
 pub mod ls02;
