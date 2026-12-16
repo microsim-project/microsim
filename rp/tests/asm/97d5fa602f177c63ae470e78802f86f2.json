@@ -1,0 +1,39 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "pio_asm",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 4,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 2, "optional": true, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "E022", "instruction": "set    x, 2"},
+				{"hex": "99A0", "instruction": "pull   block           side 1 [1]"},
+				{"hex": "7101", "instruction": "out    pins, 1         side 0 [1]"},
+				{"hex": "1942", "instruction": "jmp    x--, 2          side 1 [1]"},
+				{"hex": "7001", "instruction": "out    pins, 1         side 0"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

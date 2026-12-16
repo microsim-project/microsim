@@ -8,21 +8,22 @@
 //!
 //! The instruction memory, the FIFOs, joined or not, and the four state
 //! machines, which execute JMP, WAIT, IN, OUT, PUSH, PULL, MOV, IRQ and SET
-//! with their delays, wrap, and instructions written to SMx_INSTR or
-//! executed by OUT EXEC and MOV EXEC. The IRQ flags between the state
-//! machines, with IRQ and IRQ_FORCE. The OUT, SET and IN pin mappings, the
+//! with their delays and side-sets, wrap, autopush and autopull, and
+//! instructions written to SMx_INSTR or executed by OUT EXEC and MOV EXEC.
+//! The IRQ flags between the state machines, with IRQ and IRQ_FORCE. The
+//! OUT, SET, side-set and IN pin mappings, OUT_STICKY and INLINE_OUT_EN, the
 //! output priority between the state machines, and the input synchronisers
 //! and their bypass. The block's output level and output enable for each
 //! GPIO are nets inside the chip, [`Outputs`], which a pin whose function
 //! select is the block's (function 6 for PIO0 and 7 for PIO1, table 280)
 //! follows. A block held in reset drives them low.
 //!
-//! A fault when selected: side-set, autopull and autopush, OUT_STICKY,
-//! INLINE_OUT_EN and clock dividers other than 1. The interrupt registers,
-//! INTR to IRQ1_INTS, have no model. So do the reserved encodings of the
-//! instructions, and the forced instructions whose outcome the datasheet
-//! leaves open: one written during a delay, while the instruction latch is
-//! taken, or to a disabled state machine where it stalls. A state machine
+//! A fault when selected: clock dividers other than 1. The interrupt
+//! registers, INTR to IRQ1_INTS, have no model. So do the reserved encodings
+//! of the instructions, what the datasheet leaves undefined or open, such as
+//! a MOV from the OSR with autopull, and the forced instructions whose
+//! outcome it leaves open: one written during a delay, while the instruction
+//! latch is taken, or to a disabled state machine where it stalls. A state machine
 //! that meets one of those stops its block, and the next access to the
 //! block's registers faults.
 //!
@@ -97,7 +98,7 @@ const PINCTRL: u32 = 0x14;
 const FSTAT_RESET: u32 = 0x0F00_0F00;
 
 /// What DBG_CFGINFO reads as: IMEM_SIZE, SM_COUNT and FIFO_DEPTH (table
-/// 383), whose reset is "undef". They are the RP2040's, from sections
+/// 388), whose reset is "undef". They are the RP2040's, from sections
 /// 3.2.2, 3.1 and 3.2.3.5: 32 instructions, four state machines and FIFOs
 /// four words deep.
 const CFGINFO: u32 = (INSTRUCTIONS as u32) << 16 | 4 << 8 | DEPTH as u32;
@@ -180,15 +181,10 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "SM3_PINCTRL", offset: 0x124, reset: Some(sm::PINCTRL_RESET) },
 ];
 
-// Fields of SMx_EXECCTRL, SMx_SHIFTCTRL and SMx_PINCTRL that have no
-// model (tables 397, 398 and 401), and the bits that are not reserved.
+// The bits of SMx_EXECCTRL and SMx_SHIFTCTRL that are not reserved, and
+// EXEC_STALLED (tables 391 and 392).
 const EXEC_STALLED: u32 = 1 << 31;
-const SIDE_EN: u32 = 1 << 30;
-const INLINE_OUT_EN: u32 = 1 << 18;
-const OUT_STICKY: u32 = 1 << 17;
 const EXECCTRL_BITS: u32 = 0x7FFF_FF9F;
-const AUTOPULL: u32 = 1 << 17;
-const AUTOPUSH: u32 = 1 << 16;
 const SHIFTCTRL_BITS: u32 = 0xFFFF_0000;
 const CLKDIV_BITS: u32 = 0xFFFF_FF00;
 
@@ -402,7 +398,7 @@ impl Pio {
     }
 
     /// FSTAT: a FIFO of no depth, the other of a joined pair, is "both
-    /// full and empty" (table 398).
+    /// full and empty" (table 392).
     fn fstat(&self) -> u32 {
         self.sms.iter().enumerate().fold(0, |fstat, (index, sm)| {
             let (tx, rx) = sm.depths();
@@ -589,21 +585,10 @@ impl Block for Pio {
                         }
                         sm.clkdiv = value & CLKDIV_BITS;
                     }
-                    EXECCTRL => {
-                        if value & SIDE_EN != 0 {
-                            return Err(Refused::Unmodelled("side-set"));
-                        }
-                        if value & (OUT_STICKY | INLINE_OUT_EN) != 0 {
-                            return Err(Refused::Unmodelled("OUT_STICKY and INLINE_OUT_EN"));
-                        }
-                        sm.execctrl = value & EXECCTRL_BITS;
-                    }
+                    EXECCTRL => sm.execctrl = value & EXECCTRL_BITS,
                     SHIFTCTRL => {
-                        if value & (AUTOPULL | AUTOPUSH) != 0 {
-                            return Err(Refused::Unmodelled("autopull and autopush"));
-                        }
                         // "FIFOs are flushed when this bit is changed"
-                        // (table 398).
+                        // (table 392).
                         if (sm.shiftctrl ^ value) & (FJOIN_RX | FJOIN_TX) != 0 {
                             (sm.tx, sm.rx) = Default::default();
                         }
@@ -612,12 +597,10 @@ impl Block for Pio {
                     ADDR => return Err(Refused::Unmodelled("a write to a read-only register")),
                     INSTR => sm.forced = Some(value as u16),
                     PINCTRL => {
-                        // SIDESET_COUNT, SET_COUNT "in the range 0 to 5
-                        // inclusive", and OUT_COUNT "0 to 32" (table 401).
-                        if value >> 29 != 0 {
-                            return Err(Refused::Unmodelled("side-set"));
-                        }
-                        if value >> 26 & 7 > 5 || value >> 20 & 0x3F > 32 {
+                        // SIDESET_COUNT has a "maximum of 5", SET_COUNT is
+                        // "In the range 0 to 5 inclusive", and OUT_COUNT
+                        // "0 to 32" (table 395).
+                        if value >> 29 > 5 || value >> 26 & 7 > 5 || value >> 20 & 0x3F > 32 {
                             return Err(Refused::Unmodelled("a pin count out of its range"));
                         }
                         sm.pinctrl = value;

@@ -20,28 +20,37 @@ const JOINED: usize = 2 * DEPTH;
 /// 3.5.6.2).
 pub(super) const GPIOS: u32 = 30;
 
-// Fields of SMx_EXECCTRL (table 397).
+// Fields of SMx_EXECCTRL (table 391).
+const SIDE_EN: u32 = 1 << 30;
+const SIDE_PINDIR: u32 = 1 << 29;
+const OUT_EN_SEL: u32 = 19;
+const INLINE_OUT_EN: u32 = 1 << 18;
+const OUT_STICKY: u32 = 1 << 17;
 const WRAP_TOP: u32 = 12;
 const WRAP_BOTTOM: u32 = 7;
 const JMP_PIN: u32 = 24;
 const STATUS_SEL: u32 = 1 << 4;
 const STATUS_N: u32 = 0xF;
-// Fields of SMx_SHIFTCTRL (table 398).
+// Fields of SMx_SHIFTCTRL (table 392).
 pub(super) const FJOIN_RX: u32 = 1 << 31;
 pub(super) const FJOIN_TX: u32 = 1 << 30;
 const PULL_THRESH: u32 = 25;
 const PUSH_THRESH: u32 = 20;
 const OUT_SHIFTDIR: u32 = 1 << 19;
 const IN_SHIFTDIR: u32 = 1 << 18;
-// Fields of SMx_PINCTRL (table 401).
+const AUTOPULL: u32 = 1 << 17;
+const AUTOPUSH: u32 = 1 << 16;
+// Fields of SMx_PINCTRL (table 395).
+const SIDESET_COUNT: u32 = 29;
 const SET_COUNT: u32 = 26;
 const OUT_COUNT: u32 = 20;
 const IN_BASE: u32 = 15;
+const SIDESET_BASE: u32 = 10;
 const SET_BASE: u32 = 5;
 const OUT_BASE: u32 = 0;
 
 /// SMx_CLKDIV, SMx_EXECCTRL, SMx_SHIFTCTRL and SMx_PINCTRL after reset
-/// (tables 396 to 398 and 401).
+/// (tables 390 to 392 and 395).
 pub(super) const CLKDIV_RESET: u32 = 0x0001_0000;
 pub(super) const EXECCTRL_RESET: u32 = 0x0001_F000;
 pub(super) const SHIFTCTRL_RESET: u32 = 0x000C_0000;
@@ -169,6 +178,12 @@ pub(super) struct StateMachine {
     osr_count: u8,
     /// The delay cycles left before the next instruction.
     delay: u8,
+    /// The instruction being executed stalled in the last cycle, so that
+    /// this cycle is not its first.
+    stalled: bool,
+    /// The latest write of an OUT, SET or MOV to the pins or the pin
+    /// directions, which OUT_STICKY asserts again.
+    latest: (Write, Write),
     /// An instruction written to SMx_INSTR, which the next cycle executes.
     pub forced: Option<u16>,
     /// The instruction latch: the instruction of an OUT EXEC or MOV EXEC,
@@ -204,6 +219,8 @@ impl StateMachine {
             isr_count: 0,
             osr_count: 32,
             delay: 0,
+            stalled: false,
+            latest: (None, None),
             forced: None,
             latch: None,
             exec_stalled: false,
@@ -216,14 +233,16 @@ impl StateMachine {
     /// SM_RESTART: "the following are cleared: input and output shift
     /// counters; the contents of the input shift register; the delay
     /// counter; the waiting-on-IRQ state; any stalled instruction written
-    /// to SMx_INSTR or run by OUT/MOV EXEC [...] The program counter, the
-    /// contents of the output shift register and the X/Y scratch registers
-    /// are not affected" (table 377). The output shift counter restarts at
-    /// 32, as after reset (section 3.2.3.3).
+    /// to SMx_INSTR or run by OUT/MOV EXEC; any pin write left asserted due
+    /// to OUT_STICKY. The program counter, the contents of the output shift
+    /// register and the X/Y scratch registers are not affected" (table
+    /// 377). The output shift counter restarts at 32, as after reset
+    /// (section 3.2.3.3).
     pub fn restart(&mut self) {
         self.isr = 0;
         (self.isr_count, self.osr_count) = (0, 32);
-        self.delay = 0;
+        (self.delay, self.stalled) = (0, false);
+        self.latest = (None, None);
         self.irq_waiting = false;
         self.latch = None;
         self.exec_stalled = false;
@@ -258,8 +277,13 @@ impl StateMachine {
     /// the program counter moves on to the next instruction, or from
     /// WRAP_TOP to WRAP_BOTTOM, unless the instruction jumped: "If the
     /// instruction is a jump, and the jump condition is true, the jump
-    /// takes priority" (table 397). An instruction executed from the
+    /// takes priority" (table 391). An instruction executed from the
     /// latch does not move it on.
+    ///
+    /// The side-set of an instruction "is not affected by stalls, and
+    /// always takes place on the first cycle of the attached instruction"
+    /// (section 3.2.4), including one written to SMx_INSTR. A cycle that
+    /// does not execute an OUT may autopull (section 3.5.4.2).
     pub fn step(&mut self, enabled: bool, env: &mut Env) -> Result<Effects, Unmodelled> {
         let mut fx = Effects::default();
         if let Some(instruction) = self.forced.take() {
@@ -275,11 +299,19 @@ impl StateMachine {
                     return Err("an instruction written to SMx_INSTR of a disabled state \
                                 machine that stalls");
                 }
-                Outcome::Stalled => (self.latch, self.exec_stalled) = (Some(instruction), true),
+                Outcome::Stalled => {
+                    (self.latch, self.exec_stalled) = (Some(instruction), true);
+                    self.stalled = true;
+                }
                 Outcome::Done { jump, exec } => {
                     self.pc = jump.unwrap_or(self.pc);
                     self.latch = exec;
+                    self.stalled &= exec.is_none();
                 }
+            }
+            self.write_pins(enabled, Some(instruction), &mut fx);
+            if enabled && !is_out(instruction) {
+                self.autopull();
             }
             return Ok(fx);
         }
@@ -288,19 +320,24 @@ impl StateMachine {
         }
         if self.delay > 0 {
             self.delay -= 1;
+            self.write_pins(true, None, &mut fx);
+            self.autopull();
             return Ok(fx);
         }
         let (instruction, latched) = match self.latch {
             Some(instruction) => (instruction, true),
             None => (env.instructions[usize::from(self.pc)], false),
         };
-        if let Outcome::Done { jump, exec } = self.execute(instruction, env, &mut fx)? {
+        let first = !self.stalled;
+        let outcome = self.execute(instruction, env, &mut fx)?;
+        self.stalled = matches!(outcome, Outcome::Stalled);
+        if let Outcome::Done { jump, exec } = outcome {
             // "Delay cycles are ignored on instructions written to the
             // INSTR register", and "Delay cycles on the initial OUT are
             // ignored, but the executee may insert delay cycles as normal"
             // (sections 3.5.7 and 3.4.5.2).
             let forced = self.exec_stalled;
-            self.delay = if forced || exec.is_some() { 0 } else { (instruction >> 8 & 0x1F) as u8 };
+            self.delay = if forced || exec.is_some() { 0 } else { self.delay_of(instruction) };
             (self.latch, self.exec_stalled) = (exec, false);
             self.pc = match jump {
                 Some(address) => address,
@@ -311,7 +348,91 @@ impl StateMachine {
                 None => (self.pc + 1) % INSTRUCTIONS as u8,
             };
         }
+        self.write_pins(true, first.then_some(instruction), &mut fx);
+        if !is_out(instruction) {
+            self.autopull();
+        }
         Ok(fx)
+    }
+
+    /// Complete the writes of a cycle to the pins with OUT_STICKY and the
+    /// side-set of `side`, given the OUT, SET or MOV write in `fx`.
+    ///
+    /// OUT_STICKY: "Continuously assert the most recent OUT/SET to the
+    /// pins" (table 391), on the cycles that the state machine is enabled.
+    /// "If a side-set overlaps with an OUT / SET performed by that state
+    /// machine on the same cycle, the side-set takes precedence in the
+    /// overlapping region" (section 3.5.6).
+    // TODO: check on hardware whether a disabled state machine asserts its
+    // most recent OUT/SET with OUT_STICKY. The model has it not.
+    fn write_pins(&mut self, enabled: bool, side: Option<u16>, fx: &mut Effects) {
+        if fx.out.is_some() || fx.oe.is_some() {
+            self.latest = (fx.out, fx.oe);
+        } else if enabled && self.execctrl & OUT_STICKY != 0 {
+            (fx.out, fx.oe) = self.latest;
+        }
+        if let Some((mask, levels)) = side.and_then(|instruction| self.side_set(instruction)) {
+            let write = if self.execctrl & SIDE_PINDIR != 0 { &mut fx.oe } else { &mut fx.out };
+            let (under, beneath) = write.unwrap_or_default();
+            *write = Some((under | mask, beneath & !mask | levels));
+        }
+    }
+
+    /// The side-set of `instruction`: the pins it writes and their levels,
+    /// or None if it has none.
+    ///
+    /// "Up to 5 MSBs, set by SIDESET_COUNT, encode a side-set" (section
+    /// 3.4.1). With SIDE_EN, "the MSB of the Delay/Side-set instruction
+    /// field is used as side-set enable", and SIDESET_COUNT "is inclusive
+    /// of this enable bit" (table 391). "The least-significant bit of
+    /// side-set data is mapped to PINCTRL_SIDESET_BASE, continuing for
+    /// PINCTRL_SIDESET_COUNT pins, minus one if EXECCTRL_SIDE_EN is set"
+    /// (section 3.5.6).
+    fn side_set(&self, instruction: u16) -> Write {
+        let mut count = self.pinctrl >> SIDESET_COUNT;
+        if count == 0 {
+            return None;
+        }
+        let bits = u32::from(instruction >> 8 & 0x1F) >> (5 - count);
+        if self.execctrl & SIDE_EN != 0 {
+            count -= 1;
+            if bits >> count & 1 == 0 {
+                return None;
+            }
+        }
+        Some(map(self.pinctrl >> SIDESET_BASE & 0x1F, count, bits))
+    }
+
+    /// The delay of `instruction`: "Up to 5 LSBs (5 minus SIDESET_COUNT)
+    /// encode a number of idle cycles inserted between this instruction and
+    /// the next" (section 3.4.1).
+    fn delay_of(&self, instruction: u16) -> u8 {
+        (u32::from(instruction >> 8) & mask(5 - (self.pinctrl >> SIDESET_COUNT))) as u8
+    }
+
+    /// Whether autopull is due: it is enabled, and the output shift count
+    /// has reached PULL_THRESH (section 3.5.4.2).
+    fn autopull_due(&self) -> bool {
+        self.shiftctrl & AUTOPULL != 0 && self.osr_count >= self.pull_thresh()
+    }
+
+    /// Autopull on a cycle that does not execute an OUT: "if osr count >=
+    /// threshold: if tx fifo not empty: osr = pull(); osr count = 0"
+    /// (section 3.5.4.2).
+    fn autopull(&mut self) {
+        if self.autopull_due() {
+            self.refill();
+        }
+    }
+
+    /// Pull a word from the TX FIFO into the OSR, if it has one, and say
+    /// whether it had.
+    fn refill(&mut self) -> bool {
+        let word = self.tx.pop();
+        if let Some(word) = word {
+            (self.osr, self.osr_count) = (word, 0);
+        }
+        word.is_some()
     }
 
     /// Execute `instruction` (section 3.4).
@@ -380,13 +501,32 @@ impl StateMachine {
                     7 => self.osr,
                     _ => return Err("IN with a reserved source"),
                 };
-                self.shift_in(data, count);
-                Ok(DONE)
+                Ok(self.shift_in(data, count, fx))
             }
             3 => {
+                // "if osr count >= threshold: if tx fifo not empty: osr =
+                // pull(); osr count = 0; stall" (section 3.5.4.2). TXSTALL
+                // is for "an OUT with autopull enabled" that "stalled on
+                // empty TX FIFO" (table 379).
+                if self.autopull_due() {
+                    if !self.refill() {
+                        fx.fdebug |= TXSTALL << self.index;
+                    }
+                    return Ok(Outcome::Stalled);
+                }
                 let count = count();
                 let data = self.shift_out(count);
+                if self.autopull_due() {
+                    self.refill();
+                }
+                // INLINE_OUT_EN: "If 1, use a bit of OUT data as an
+                // auxiliary write enable. When used in conjunction with
+                // OUT_STICKY, writes with an enable of 0 will deassert the
+                // latest pin write" (table 391).
+                let write = self.execctrl & INLINE_OUT_EN == 0
+                    || data >> (self.execctrl >> OUT_EN_SEL & 0x1F) & 1 != 0;
                 match arg >> 5 {
+                    0 | 4 if !write => self.latest = (None, None),
                     0 => fx.out = Some(self.out_pins(data)),
                     1 => self.x = data,
                     2 => self.y = data,
@@ -433,6 +573,9 @@ impl StateMachine {
             }
             _ => {
                 let data = arg & 0x1F;
+                if arg >> 5 & 3 == 0 && self.execctrl & INLINE_OUT_EN != 0 {
+                    return Err("SET to the pins or pin directions with INLINE_OUT_EN");
+                }
                 match arg >> 5 {
                     0 => fx.out = Some(self.set_pins(data)),
                     1 => self.x = data,
@@ -465,14 +608,32 @@ impl StateMachine {
     /// Shift `count` bits of `data` into the ISR: "First the ISR is shifted
     /// to the left or right to make room for the new input data, then the
     /// input data is copied into the gap this leaves" (section 3.4.4.2).
-    fn shift_in(&mut self, data: u32, count: u32) {
+    ///
+    /// Autopush: "if isr count >= threshold: if rx fifo is full: stall
+    /// else: push(isr); isr = 0; isr count = 0" (section 3.5.4.1). RXSTALL
+    /// is for "an IN with autopush enabled" that "stalled on full RX FIFO"
+    /// (table 379). A stalled IN shifts nothing: it executes again in the
+    /// next cycle (section 3.2.4), and samples its source again.
+    // TODO: check on hardware which sample an IN that stalls on autopush
+    // pushes, the first or the last.
+    fn shift_in(&mut self, data: u32, count: u32, fx: &mut Effects) -> Outcome {
         let data = data & mask(count);
-        self.isr = match (count, self.shiftctrl & IN_SHIFTDIR != 0) {
+        let isr = match (count, self.shiftctrl & IN_SHIFTDIR != 0) {
             (32, _) => data,
             (_, true) => self.isr >> count | data << (32 - count),
             (_, false) => self.isr << count | data,
         };
-        self.isr_count = (u32::from(self.isr_count) + count).min(32) as u8;
+        let isr_count = (u32::from(self.isr_count) + count).min(32) as u8;
+        if self.shiftctrl & AUTOPUSH == 0 || isr_count < self.push_thresh() {
+            (self.isr, self.isr_count) = (isr, isr_count);
+        } else if self.rx.len() == self.depths().1 {
+            fx.fdebug |= RXSTALL << self.index;
+            return Outcome::Stalled;
+        } else {
+            self.rx.push(isr);
+            (self.isr, self.isr_count) = (0, 0);
+        }
+        DONE
     }
 
     /// Shift `count` bits out of the OSR: "the least significant Bit count
@@ -514,8 +675,15 @@ impl StateMachine {
 
     /// PULL (section 3.4.7.2). "A nonblocking PULL on an empty FIFO has
     /// the same effect as MOV OSR, X".
+    ///
+    /// "When autopull is enabled, the behaviour of 'PULL' is altered: it
+    /// becomes a no-op if the OSR is full" (section 3.5.4.2), with an OSR
+    /// count of 0 (figure 44, "OSR Count (0=full)").
     fn pull(&mut self, arg: u32, fx: &mut Effects) -> Outcome {
         let (if_empty, block) = (arg >> 6 & 1 != 0, arg >> 5 & 1 != 0);
+        if self.shiftctrl & AUTOPULL != 0 && self.osr_count == 0 {
+            return DONE;
+        }
         if if_empty && self.osr_count < self.pull_thresh() {
             return DONE;
         }
@@ -541,12 +709,17 @@ impl StateMachine {
             // "The STATUS source has a value of all-ones or all-zeroes,
             // depending on some state machine status such as FIFO
             // full/empty, configured by EXECCTRL_STATUS_SEL": "All-ones if
-            // TX FIFO level < N" or "RX FIFO level < N" (table 397).
+            // TX FIFO level < N" or "RX FIFO level < N" (table 391).
             5 => {
                 let fifo = if self.execctrl & STATUS_SEL == 0 { self.tx } else { self.rx };
                 if (fifo.len() as u32) < self.execctrl & STATUS_N { !0 } else { 0 }
             }
             6 => self.isr,
+            // "Note that a 'MOV' from the OSR is undefined whilst autopull
+            // is enabled" (section 3.5.4.2).
+            7 if self.shiftctrl & AUTOPULL != 0 => {
+                return Err("MOV from the OSR with autopull, which is undefined");
+            }
             7 => self.osr,
             _ => return Err("MOV with the reserved source 100"),
         };
@@ -557,6 +730,9 @@ impl StateMachine {
             _ => return Err("MOV with the reserved operation 11"),
         };
         match arg >> 5 {
+            0 if self.execctrl & INLINE_OUT_EN != 0 => {
+                return Err("MOV to the pins with INLINE_OUT_EN");
+            }
             0 => fx.out = Some(self.out_pins(data)),
             1 => self.x = data,
             2 => self.y = data,
@@ -588,7 +764,12 @@ impl StateMachine {
 pub(super) const TXSTALL: u32 = 1 << 24;
 pub(super) const RXSTALL: u32 = 1 << 0;
 
-/// A shift threshold, in which "0 for value of 32" (table 398).
+/// Whether `instruction` is an OUT.
+fn is_out(instruction: u16) -> bool {
+    instruction >> 13 == 3
+}
+
+/// A shift threshold, in which "0 for value of 32" (table 392).
 fn threshold(field: u32) -> u8 {
     match field & 0x1F {
         0 => 32,
