@@ -188,6 +188,9 @@ impl Peripheral for System {
                     what: "a software reset, which an AVR cannot have",
                 });
             }
+            Reset::Watchdog => {
+                return Err(Fault::Unmodelled { what: "a watchdog reset (MCUSR WDRF)" });
+            }
         };
         *self = System::placed(self.clock, self.layout.clone());
         self.mcusr = mcusr;

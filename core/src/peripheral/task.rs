@@ -255,6 +255,13 @@ impl<R> Cx<R> {
         self.wait(On::Net(net, self.nets(|nets, _| nets.changes(net))))
     }
 
+    /// Wait for the chip's clock to change its frequency, counting from
+    /// this call: for a peripheral that counts another clock, whose edges
+    /// then fall at other cycles.
+    pub fn clock_changed(&self) -> Wait<'_, R> {
+        self.wait(On::Clock(self.nets(|_, clock| clock.changes())))
+    }
+
     /// Answer the access that the registers deferred with
     /// [`BusCx::defer`], at this cycle: what a read reads, or anything
     /// for a write. The instruction that waits for it carries on.
@@ -290,6 +297,8 @@ enum On {
     Net(NetId, u64),
     /// The number of register writes when the wait began.
     Written(u64),
+    /// The clock's change count when the wait began.
+    Clock(usize),
 }
 
 /// A wait for one thing. Created by the methods of [`Cx`].
@@ -311,6 +320,9 @@ impl<R> Wait<'_, R> {
             }
             On::Net(net, _) => {
                 self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelChanged(id, net)));
+            }
+            On::Clock(_) => {
+                self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelClockChanged(id)));
             }
             On::Written(_) => {
                 // The waker is dropped after the use of what is shared
@@ -343,6 +355,9 @@ impl<R> Wait<'_, R> {
             On::Net(net, _) => {
                 self.cx.with_bus(|bus| bus.wait(WaitRequest::Changed(id, net, left.clone())));
             }
+            On::Clock(_) => {
+                self.cx.with_bus(|bus| bus.wait(WaitRequest::ClockChanged(id, left.clone())));
+            }
             On::Written(_) => {}
         }
         self.registered = Some((id, left));
@@ -358,6 +373,7 @@ impl<R> Future for Wait<'_, R> {
             On::Cycle(cycle) => this.cx.with_bus(|bus| bus.cycle >= cycle),
             On::Net(net, seen) => this.cx.with_bus(|bus| bus.nets.changes(net) != seen),
             On::Written(seen) => this.cx.with_shared(|shared| shared.writes != seen),
+            On::Clock(seen) => this.cx.with_bus(|bus| bus.clock.changes() != seen),
         };
         if done {
             // The chip takes the wakers that were left with an event

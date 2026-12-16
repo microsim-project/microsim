@@ -1,0 +1,409 @@
+//! The independent watchdog, IWDG, as on the STM32C0: RM0490 rev 6 section 22.
+//! A 12-bit downcounter, clocked by the LSI through a prescaler, that resets
+//! the chip unless firmware reloads it in time.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the
+//! registers are [`Regs`], which work out the counter from the LSI's edges
+//! (see [`crate::lsi`]), and the function wakes when the counter runs out
+//! and when an update of the prescaler, reload or window value completes.
+//!
+//! Writing 0xCCCC to IWDG_KR starts the watchdog, and the option IWDG_SW = 0
+//! starts it at power-on (section 22.3.3) and, in the model, at every reset.
+//! Either forces the LSI on (section 6.2.12), and the counter counts down
+//! from 0xFFF once the LSI is ready, one step every PR's divider of LSI
+//! edges. Writing 0xAAAA reloads it with IWDG_RLR at the next LSI edge. When
+//! it would go below 0, the watchdog resets the chip: a reload value RL gives
+//! (RL + 1) × divider LSI periods (DS13867 rev 4 table 59). A reload while
+//! the counter is above IWDG_WINR resets the chip too, and a change of the
+//! window reloads the counter (section 22.3.2). The reset sets IWDGRSTF
+//! (section 6.4.23), and shows on NRST as a software reset does (see
+//! [`crate::reset`]).
+//!
+//! IWDG_PR, IWDG_RLR and IWDG_WINR take writes only after 0x5555 in
+//! IWDG_KR, until the next other key, as on the chip: other writes do
+//! nothing (section 22.3.4). A write starts an update, which IWDG_SR shows
+//! until it completes at the fifth LSI edge after the write for the
+//! prescaler, and at the edge five counter steps on for the others (section
+//! 22.4.4). Until then the watchdog works with the old value, and the
+//! registers read it.
+// TODO: measure on hardware: how long the updates take, which section 22.4.4
+// gives as "up to five" cycles (the model: five); where the prescaler starts
+// counting after a reload and after a new prescaler value (the model: from
+// the next LSI edge, and from the update's edge); whether a system reset
+// stops a watchdog that software started, and restarts the counter of a
+// hardware watchdog, as the model does, when section 22.4.1 gives IWDG_KR's
+// reset value as "reset by Standby mode".
+//!
+//! Not modelled, and a fault: writing IWDG_PR, IWDG_RLR or IWDG_WINR before
+//! the watchdog is started, when the LSI need not run, or while the update
+//! of a value before is under way, which section 22.4.4 rules out, and byte
+//! accesses, which section 22.4 rules out. Stop and Standby modes do not
+//! exist in the model, so the options IWDG_STOP and IWDG_STDBY have to be as
+//! shipped.
+
+use microsim_core::Fault;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::sim::{Time, first};
+
+use crate::lsi::{Oscillator, Requester};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+pub mod reg {
+    pub const KR: u32 = 0x00;
+    pub const PR: u32 = 0x04;
+    pub const RLR: u32 = 0x08;
+    pub const SR: u32 = 0x0C;
+    pub const WINR: u32 = 0x10;
+}
+
+// Keys, section 22.4.1.
+pub const START: u32 = 0xCCCC;
+pub const UNLOCK: u32 = 0x5555;
+pub const RELOAD: u32 = 0xAAAA;
+
+// IWDG_SR, section 22.4.4.
+pub const PVU: u32 = 1 << 0;
+pub const RVU: u32 = 1 << 1;
+pub const WVU: u32 = 1 << 2;
+
+/// The counter's value when the watchdog starts (section 22.3.1), and the
+/// reset value of IWDG_RLR and IWDG_WINR.
+const FULL: u32 = 0xFFF;
+
+/// The LSI or counter cycles an update takes: "up to five" (section
+/// 22.4.4).
+const UPDATE_CYCLES: u64 = 5;
+
+/// The registers of the IWDG, with the reset values of section 22.4.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "KR", offset: reg::KR, reset: Some(0) },
+    ModelledRegister { name: "PR", offset: reg::PR, reset: Some(0) },
+    ModelledRegister { name: "RLR", offset: reg::RLR, reset: Some(FULL) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "WINR", offset: reg::WINR, reset: Some(FULL) },
+];
+
+pub type Iwdg = Async<Regs>;
+
+/// Add the IWDG, running from reset if the option bytes make it a hardware
+/// watchdog.
+pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let hardware = cx.hardware_watchdog;
+    if hardware {
+        // The LSI runs from power-on, and a reset leaves it running.
+        cx.shared.lsi.request(Requester::Iwdg, true, Time::ZERO);
+    }
+    let regs = Regs::new(description, hardware);
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Catch up, and reset the chip when the counter runs out. Wake for that,
+/// for an update to complete, after a write, and when the chip's clock
+/// changes, which moves the cycle at which an LSI edge falls.
+async fn behaviour(cx: Cx<Regs>) {
+    loop {
+        let wake = cx.access(|regs, bus| {
+            regs.sync(bus);
+            if regs.expired(bus) {
+                bus.hold_in_reset(Reset::Watchdog);
+                return None;
+            }
+            regs.next_wake(bus)
+        });
+        let waits = [cx.written(), cx.clock_changed()].into_iter();
+        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+    }
+}
+
+/// Which value an update is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Value {
+    Prescaler,
+    Reload,
+    Window,
+}
+
+impl Value {
+    fn bit(self) -> u32 {
+        match self {
+            Value::Prescaler => PVU,
+            Value::Reload => RVU,
+            Value::Window => WVU,
+        }
+    }
+}
+
+/// The registers and the counter.
+#[derive(Clone)]
+pub struct Regs {
+    base: u32,
+    names: Names,
+    started: bool,
+    /// 0x5555 was the last key: IWDG_PR, IWDG_RLR and IWDG_WINR take writes.
+    unlocked: bool,
+    /// The values the watchdog works with.
+    pr: u32,
+    rlr: u32,
+    winr: u32,
+    /// The updates under way: the value, the new value, and the LSI edge at
+    /// which the update completes.
+    updates: Vec<(Value, u32, u64)>,
+    /// The counter's value at LSI edge `from.0`, from which it steps down
+    /// every divider edges. `None` until a started watchdog is placed.
+    from: Option<(u64, u32)>,
+}
+
+impl Regs {
+    fn new(description: &PeripheralDescription, hardware: bool) -> Self {
+        Regs {
+            base: description.base,
+            names: Names::new(description),
+            started: hardware,
+            unlocked: false,
+            pr: 0,
+            rlr: FULL,
+            winr: FULL,
+            updates: Vec::new(),
+            from: None,
+        }
+    }
+
+    /// The prescaler's division (section 22.4.2).
+    fn divider(&self) -> u64 {
+        4 << self.pr.min(6)
+    }
+
+    fn lsi<'a>(cx: &'a BusCx) -> &'a Oscillator {
+        &cx.shared::<Shared>().lsi
+    }
+
+    fn now(cx: &BusCx) -> Time {
+        cx.clock.time_of_edge(cx.cycle)
+    }
+
+    /// The first LSI edge after the cycle being processed, whose own edges
+    /// have been seen: edge 0 while the LSI starts.
+    fn next_edge(cx: &BusCx) -> u64 {
+        let lsi = Regs::lsi(cx);
+        assert!(lsi.ready_at().is_some(), "a started watchdog has the LSI");
+        lsi.edge_at_or_before(Regs::now(cx)).map_or(0, |edge| edge + 1)
+    }
+
+    /// The counter at LSI edge `edge`.
+    fn count_at(&self, edge: u64) -> Option<u32> {
+        let (from, count) = self.from?;
+        let steps = edge.saturating_sub(from) / self.divider();
+        Some(count.saturating_sub(u32::try_from(steps).unwrap_or(u32::MAX)))
+    }
+
+    /// The LSI edge at which the counter would go below 0.
+    fn timeout(&self) -> Option<u64> {
+        let (from, count) = self.from?;
+        Some(from + (u64::from(count) + 1) * self.divider())
+    }
+
+    /// Place a hardware watchdog's counter, which counts from the last reset.
+    fn place(&mut self, cx: &BusCx) {
+        if self.started && self.from.is_none() {
+            let reset = cx.last_reset().map_or(0, |(_, cycle)| cycle);
+            let lsi = Regs::lsi(cx);
+            let edge = lsi.edge_at_or_after(cx.clock.time_of_edge(reset));
+            self.from = Some((edge.expect("a hardware watchdog has the LSI"), FULL));
+        }
+    }
+
+    /// Complete the updates that are due by the cycle being processed.
+    fn sync(&mut self, cx: &BusCx) {
+        self.place(cx);
+        let Some(now) = Regs::lsi(cx).edge_at_or_before(Regs::now(cx)) else { return };
+        self.updates.sort_by_key(|&(_, _, edge)| edge);
+        while let Some(&(value, new, edge)) = self.updates.first()
+            && edge <= now
+        {
+            self.updates.remove(0);
+            match value {
+                Value::Prescaler => {
+                    let count = self.count_at(edge).expect("a started watchdog is placed");
+                    self.from = Some((edge, count));
+                    self.pr = new;
+                }
+                Value::Reload => self.rlr = new,
+                Value::Window => {
+                    // Section 22.3.2: "As soon as the window value is
+                    // changed, a reload operation is performed".
+                    self.winr = new;
+                    self.from = Some((edge, self.rlr));
+                }
+            }
+        }
+    }
+
+    /// Whether the counter has run out by the cycle being processed.
+    fn expired(&self, cx: &BusCx) -> bool {
+        let lsi = Regs::lsi(cx);
+        let timeout = self.timeout().and_then(|edge| lsi.edge(edge));
+        timeout.is_some_and(|timeout| timeout <= Regs::now(cx))
+    }
+
+    /// The cycle at which the counter runs out or the next update completes.
+    fn next_wake(&self, cx: &BusCx) -> Option<u64> {
+        let lsi = Regs::lsi(cx);
+        let updates = self.updates.iter().map(|&(_, _, edge)| edge);
+        let edge = updates.chain(self.timeout()).min()?;
+        Some(cx.clock.edge_at_or_after(lsi.edge(edge)?))
+    }
+
+    // ---- registers ----
+
+    fn sr(&self) -> u32 {
+        self.updates.iter().fold(0, |sr, &(value, ..)| sr | value.bit())
+    }
+
+    fn register(&self, offset: u32) -> Result<u32, Fault> {
+        Ok(match offset {
+            // Section 22.4.1: "write only, read 0x0000".
+            reg::KR => 0,
+            reg::PR => self.pr,
+            reg::RLR => self.rlr,
+            reg::SR => self.sr(),
+            reg::WINR => self.winr,
+            offset => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    fn write_kr(&mut self, key: u32, cx: &mut BusCx) {
+        // Section 22.3.4: a key other than 0x5555 "breaks the sequence".
+        self.unlocked = key == UNLOCK;
+        match key {
+            START if !self.started => {
+                self.started = true;
+                let now = Regs::now(cx);
+                cx.shared_mut::<Shared>().lsi.request(Requester::Iwdg, true, now);
+                self.from = Some((Regs::next_edge(cx), FULL));
+            }
+            RELOAD if self.started => {
+                let now = Regs::lsi(cx).edge_at_or_before(Regs::now(cx));
+                let count = now.and_then(|now| self.count_at(now));
+                // Section 22.3.2: "If the reload operation is performed while
+                // the counter is greater than the value stored in the IWDG
+                // window register (IWDG_WINR), a reset is provided."
+                if count.is_some_and(|count| count > self.winr) {
+                    cx.hold_in_reset(Reset::Watchdog);
+                    return;
+                }
+                self.from = Some((Regs::next_edge(cx), self.rlr));
+            }
+            _ => {}
+        }
+    }
+
+    /// Start the update of `value` to `new`.
+    fn update(&mut self, value: Value, new: u32, cx: &BusCx) -> Result<(), Fault> {
+        if !self.unlocked {
+            // Section 22.3.4: the register is write-protected.
+            return Ok(());
+        }
+        if !self.started {
+            return Err(Fault::Unmodelled {
+                what: "configuring the IWDG before starting it with 0xCCCC in IWDG_KR",
+            });
+        }
+        if self.updates.iter().any(|&(under_way, ..)| under_way == value) {
+            return Err(Fault::Unmodelled {
+                what: match value {
+                    Value::Prescaler => "writing IWDG_PR while PVU is set",
+                    Value::Reload => "writing IWDG_RLR while RVU is set",
+                    Value::Window => "writing IWDG_WINR while WVU is set",
+                },
+            });
+        }
+        let cycles = match value {
+            Value::Prescaler => UPDATE_CYCLES,
+            Value::Reload | Value::Window => UPDATE_CYCLES * self.divider(),
+        };
+        // The update completes at the last of those edges.
+        self.updates.push((value, new, Regs::next_edge(cx) + cycles - 1));
+        Ok(())
+    }
+
+    fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        let reserved = |bits: u32, what: &'static str| {
+            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+        };
+        match offset {
+            reg::KR => {
+                reserved(0xFFFF, "a reserved bit of IWDG_KR")?;
+                self.write_kr(value, cx);
+            }
+            reg::PR => {
+                reserved(0b111, "a reserved bit of IWDG_PR")?;
+                self.update(Value::Prescaler, value, cx)?;
+            }
+            reg::RLR => {
+                reserved(FULL, "a reserved bit of IWDG_RLR")?;
+                self.update(Value::Reload, value, cx)?;
+            }
+            // Read-only.
+            reg::SR => {}
+            reg::WINR => {
+                reserved(FULL, "a reserved bit of IWDG_WINR")?;
+                self.update(Value::Window, value, cx)?;
+            }
+            offset => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+
+    fn check_size(size: Size) -> Result<(), Fault> {
+        // Section 22.4: "The peripheral registers can be accessed by
+        // half-words (16-bit) or words (32-bit)."
+        if size == Size::Byte {
+            return Err(Fault::Unmodelled { what: "a byte access to an IWDG register" });
+        }
+        Ok(())
+    }
+
+    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        Regs::check_size(size)?;
+        self.sync(cx);
+        let offset = addr - self.base;
+        let value = self.register(offset & !3)? >> (8 * (offset & 3));
+        Ok(if size == Size::Half { value & 0xFFFF } else { value })
+    }
+
+    fn write_sized(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Fault> {
+        Regs::check_size(size)?;
+        self.sync(cx);
+        let offset = addr - self.base;
+        if offset & 2 != 0 {
+            // The upper half of every register is reserved.
+            if value != 0 {
+                return Err(Fault::Unmodelled { what: "a reserved bit of an IWDG register" });
+            }
+            return Ok(());
+        }
+        let value = if size == Size::Half { value & 0xFFFF } else { value };
+        self.write_register(offset, value, cx)
+    }
+}
+
+impl Registers for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        self.write_sized(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    }
+}
+
+#[cfg(test)]
+mod tests;

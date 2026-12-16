@@ -1,9 +1,12 @@
-# Drafted by svd2chipdesc from ST's STM32C031.svd, pack 1.2.0.
-# From IWDG. Nothing is checked.
+# IWDG, the independent watchdog of the STM32C0 series. RM0490 rev 6 chapter 22.
+
+# Section 22.4: "The peripheral registers can be accessed by half-words
+# (16-bit) or words (32-bit)."
+widths = [16, 32]
 
 [register]
-KR = { offset = 0x00, reset = 0x0000_0000 }
-PR = { offset = 0x04, reset = 0x0000_0000 }
-RLR = { offset = 0x08, reset = 0x0000_0FFF }
-SR = { offset = 0x0C, reset = 0x0000_0000 }
-WINR = { offset = 0x10, reset = 0x0000_0FFF }
+KR = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 22.4.1
+PR = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 22.4.2
+RLR = { offset = 0x08, reset = 0x0000_0FFF, checked = true }  # 22.4.3
+SR = { offset = 0x0C, reset = 0x0000_0000, checked = true }   # 22.4.4
+WINR = { offset = 0x10, reset = 0x0000_0FFF, checked = true } # 22.4.5

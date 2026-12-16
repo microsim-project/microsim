@@ -19,11 +19,13 @@
 //!
 //! The reset logic takes the core's request for a software reset, which
 //! firmware makes through AIRCR.SYSRESETREQ: a system reset (section 6.1.2).
-//! In the bidirectional mode, the chip drives a pulse of 20 µs at least on
-//! NRST for each internal reset, and the pulse holds the chip in reset as a
-//! low level from outside does. With the option IRHEN, the chip holds NRST
-//! low until it reads low. In the other modes, NRST does not show the
-//! reset. The watchdogs, the other internal resets, are not modelled.
+//! The independent watchdog's reset is another internal reset (see
+//! [`crate::iwdg`]). In the bidirectional mode, the chip drives a pulse of
+//! 20 µs at least on NRST for each internal reset, and the pulse holds the
+//! chip in reset as a low level from outside does. With the option IRHEN,
+//! the chip holds NRST low until it reads low. In the other modes, NRST does
+//! not show the reset. The window watchdog's and the low-power resets are
+//! not modelled.
 //!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
@@ -267,8 +269,9 @@ async fn behaviour(cx: Cx<Logic>) {
             cx.drive(driver, Drive::PullUp);
         }
     }
-    if let Some((Reset::Software, at)) = cx.last_reset() {
-        internal(&cx, nrst.filter(|_| mode == NrstMode::Bidirectional), irhen, at).await;
+    if let Some((cause @ (Reset::Software | Reset::Watchdog), at)) = cx.last_reset() {
+        let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
+        internal(&cx, cause, shown, irhen, at).await;
     }
     let Some((net, driver)) = nrst else {
         cx.access(|_, bus| bus.release_reset());
@@ -316,18 +319,24 @@ async fn behaviour(cx: Cx<Logic>) {
     }
 }
 
-/// See through an internal reset that began at cycle `at`, with the pin
-/// and the chip's driver on it if the reset shows on NRST, and with IRHEN
-/// set if `irhen`.
+/// See through an internal reset after `cause` that began at cycle `at`,
+/// with the pin and the chip's driver on it if the reset shows on NRST, and
+/// with IRHEN set if `irhen`.
 ///
 /// On NRST, the pulse holds the chip in reset until NRST rises, which the
 /// rest of the reset logic sees to. Otherwise the chip is let go after a
 /// cycle. Not settled: no document gives how long an internal reset that
 /// does not show on NRST lasts.
-async fn internal(cx: &Cx<Logic>, nrst: Option<(NetId, DriverId)>, irhen: bool, at: u64) {
+async fn internal(
+    cx: &Cx<Logic>,
+    cause: Reset,
+    nrst: Option<(NetId, DriverId)>,
+    irhen: bool,
+    at: u64,
+) {
     // A reset from outside the chip's own logic, such as a test's, does not
     // hold the chip. This one holds it, from the cycle it began.
-    cx.access(|_, bus| bus.hold_in_reset(Reset::Software));
+    cx.access(|_, bus| bus.hold_in_reset(cause));
     let Some((net, driver)) = nrst else {
         cx.until(at + 1).await;
         cx.access(|_, bus| bus.release_reset());

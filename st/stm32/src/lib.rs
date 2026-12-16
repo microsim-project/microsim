@@ -40,6 +40,8 @@ pub mod exti;
 pub mod flash;
 pub mod gate;
 pub mod gpio;
+pub mod iwdg;
+pub mod lsi;
 pub mod rcc;
 pub mod reset;
 pub mod stm32c031;
@@ -55,20 +57,26 @@ use gate::{Gate, Gates};
 
 /// What an STM32's peripherals share, owned by the chip and reached
 /// through [`BusCx::shared`]: the clock tree, the clock gates that RCC
-/// opens and closes, and the GPIO inputs that EXTI watches.
+/// opens and closes, the GPIO inputs that EXTI watches, and the LSI.
 #[derive(Clone, Debug)]
 pub struct Shared {
     pub clocks: Clocks,
     pub gates: Gates,
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
+    pub lsi: lsi::Oscillator,
 }
 
 impl Shared {
-    /// The clock tree as after reset, with HCLK at `hclk`, no gates and no
-    /// ports.
+    /// The clock tree as after reset, with HCLK at `hclk`, no gates, no
+    /// ports, and a typical LSI, off.
     pub fn new(hclk: u64) -> Shared {
-        Shared { clocks: Clocks::new(hclk), gates: Gates::default(), inputs: BTreeMap::new() }
+        Shared {
+            clocks: Clocks::new(hclk),
+            gates: Gates::default(),
+            inputs: BTreeMap::new(),
+            lsi: lsi::Oscillator::new(lsi::Lsi::TYPICAL),
+        }
     }
 }
 
@@ -438,6 +446,8 @@ pub struct Context<'a> {
     /// The nets of the board that pins are on, by pin name, until a port
     /// takes them.
     board: BTreeMap<String, NetId>,
+    /// The independent watchdog runs from reset, as the option IWDG_SW says.
+    pub(crate) hardware_watchdog: bool,
     /// The nets of the pins that ports have taken, by pin name.
     pins: HashMap<String, NetId>,
     /// Pads that are not GPIO pins, as the option bytes make them
@@ -455,7 +465,8 @@ impl<'a> Context<'a> {
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
             .collect();
         let (signals, board, pins) = (HashMap::new(), BTreeMap::new(), HashMap::new());
-        Context { sim, builder, shared, gates, signals, board, pins, reserved: Vec::new() }
+        let (reserved, hardware_watchdog) = (Vec::new(), false);
+        Context { sim, builder, shared, gates, signals, board, pins, hardware_watchdog, reserved }
     }
 
     /// The clock gate of a peripheral. A peripheral without one is always
@@ -518,6 +529,7 @@ pub fn model(family: Family, kind: &str) -> Option<Model> {
         (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),
         (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
         (Family::C0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
+        (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
         // The model uses the channel as an output only: input capture is a
         // fault.
@@ -540,6 +552,7 @@ pub struct Config {
     /// their own.
     pins: BTreeMap<String, NetId>,
     start_up: StartUp,
+    lsi: lsi::Lsi,
     /// Each word of the option bytes, in the order of the description's.
     options: Vec<u32>,
 }
@@ -547,15 +560,23 @@ pub struct Config {
 /// The options whose effect is modelled.
 ///
 /// The others have to be as shipped.
-const MODELLED_OPTIONS: [&str; 2] = ["NRST_MODE", "IRHEN"];
+const MODELLED_OPTIONS: [&str; 3] = ["NRST_MODE", "IRHEN", "IWDG_SW"];
 
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
     /// of their own and its option bytes as shipped. It waits the typical
-    /// tRSTTEMPO after power-on.
+    /// tRSTTEMPO after power-on, and has a typical LSI.
     pub fn new(device: &'static Description) -> Self {
         let options = device.options.iter().map(|word| word.shipped).collect();
-        Config { device, pins: BTreeMap::new(), start_up: StartUp::Typical, options }
+        let (pins, start_up, lsi) = (BTreeMap::new(), StartUp::Typical, lsi::Lsi::TYPICAL);
+        Config { device, pins, start_up, lsi, options }
+    }
+
+    /// The LSI's frequency and start-up time, which differ from chip to chip:
+    /// see [`lsi`]. Building the chip refuses what the datasheet rules out.
+    pub fn lsi(mut self, lsi: lsi::Lsi) -> Self {
+        self.lsi = lsi;
+        self
     }
 
     /// Set the option `name`, such as `"NRST_MODE"`, to `value`, as a
@@ -647,9 +668,14 @@ impl Describe for Config {
     fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
+        self.lsi.check().map_err(refused)?;
         let irhen = self.device.nrst.is_some() && self.option_value("IRHEN") == 1;
-        let Config { device, pins, start_up, .. } = *self;
-        describe(sim, device, pins, start_up, (nrst_mode, irhen))
+        // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
+        // watchdog".
+        let hardware_watchdog = self.option_value("IWDG_SW") == 0;
+        let Config { device, pins, start_up, lsi, .. } = *self;
+        let options = Options { nrst_mode, irhen, hardware_watchdog, lsi };
+        describe(sim, device, pins, start_up, options)
     }
 }
 
@@ -659,13 +685,23 @@ impl Describe for &'static Description {
     }
 }
 
+/// What a config chooses beyond the pins and the start-up time.
+struct Options {
+    nrst_mode: reset::NrstMode,
+    irhen: bool,
+    /// IWDG_SW is 0: the watchdog runs from reset.
+    hardware_watchdog: bool,
+    lsi: lsi::Lsi,
+}
+
 fn describe(
     sim: &mut Sim,
     chip: &Description,
     board: BTreeMap<String, NetId>,
     start_up: StartUp,
-    (nrst_mode, irhen): (reset::NrstMode, bool),
+    options: Options,
 ) -> Result<Builder, BuildError> {
+    let Options { nrst_mode, irhen, hardware_watchdog, lsi } = options;
     let mut builder = Builder::new(&chip.name, chip.core, chip.reset_hz);
     let (flash, flash_size) = chip.flash;
     let (ram, ram_size) = chip.ram;
@@ -681,6 +717,8 @@ fn describe(
         .memory("ram", ram, ram_size, true, 0);
     let mut cx = Context::new(sim, &mut builder, &chip.gates);
     cx.board = board;
+    cx.shared.lsi = lsi::Oscillator::new(lsi);
+    cx.hardware_watchdog = hardware_watchdog;
     // The pad that carries NRST is a GPIO pin only if NRST_MODE says so.
     if nrst_mode != reset::NrstMode::Gpio {
         cx.reserved.extend(chip.nrst.clone());

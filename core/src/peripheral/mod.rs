@@ -67,6 +67,10 @@ pub enum WaitRequest {
     CancelUntil(u64, u64),
     /// The wait for a net is gone before the net changed.
     CancelChanged(u64, NetId),
+    /// Wake the waker at the next change of the clock's frequency.
+    ClockChanged(u64, Waker),
+    /// The wait for the clock is gone before the clock changed.
+    CancelClockChanged(u64),
 }
 
 impl<'a> BusCx<'a> {
@@ -303,6 +307,9 @@ pub struct Waits {
     /// The waits for a net: their number, the net, and its change count
     /// when the wait was left.
     nets: Vec<(u64, NetId, u64)>,
+    /// The waits for a change of the clock: their number, and the clock's
+    /// change count when the wait was left.
+    clock: Vec<(u64, usize)>,
 }
 
 impl Waits {
@@ -311,6 +318,7 @@ impl Waits {
     pub fn poll(&mut self, peripheral: &mut impl Peripheral, cx: &mut BusCx) {
         self.cycles.retain(|&(_, cycle)| cycle > cx.cycle);
         self.nets.retain(|&(_, net, seen)| cx.nets.changes(net) == seen);
+        self.clock.retain(|&(_, seen)| cx.clock.changes() == seen);
         peripheral.poll(cx);
         for request in cx.take_waits() {
             match request {
@@ -321,6 +329,10 @@ impl Waits {
                 WaitRequest::CancelUntil(wait, _) => self.cycles.retain(|&(left, _)| left != wait),
                 WaitRequest::CancelChanged(wait, _) => {
                     self.nets.retain(|&(left, _, _)| left != wait);
+                }
+                WaitRequest::ClockChanged(wait, _) => self.clock.push((wait, cx.clock.changes())),
+                WaitRequest::CancelClockChanged(wait) => {
+                    self.clock.retain(|&(left, _)| left != wait);
                 }
             }
         }
@@ -424,6 +436,8 @@ pub enum Reset {
     /// The software asked for it, as a Cortex-M core does when firmware
     /// writes AIRCR.SYSRESETREQ.
     Software,
+    /// A watchdog was not refreshed in time, or was refreshed too early.
+    Watchdog,
 }
 
 pub trait Peripheral: MemoryMapped + Any + Send {

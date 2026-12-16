@@ -70,6 +70,10 @@ pub struct Io {
     wake: Option<u64>,
     /// The nets that waits are for.
     watched: Vec<Watched>,
+    /// The waits for a change of the clock, each with the waker it left.
+    clock_waits: Vec<(WaitKey, Waker)>,
+    /// The clock's change count at the last poll.
+    clock_seen: usize,
     /// Every peripheral has been polled once.
     started: bool,
     /// For each peripheral, its interrupt requests as of its last poll.
@@ -195,6 +199,8 @@ impl Io {
             lines: (0, 0, 0),
             due: vec![0; words],
             timers: Vec::new(),
+            clock_waits: Vec::new(),
+            clock_seen: 0,
             wakes_through,
             woken: vec![0; words],
             requests_changed: true,
@@ -243,6 +249,12 @@ impl Io {
                 } else {
                     index += 1;
                 }
+            }
+        }
+        // The waits for the clock, if it has changed since the last poll.
+        if std::mem::replace(&mut self.clock_seen, cx.clock.changes()) != cx.clock.changes() {
+            for (_, waker) in self.clock_waits.drain(..) {
+                waker.wake();
             }
         }
         // The waits for a net which has changed since the last poll.
@@ -342,6 +354,12 @@ impl Io {
                 }
                 WaitRequest::CancelChanged(wait, net) => {
                     self.watched(net, cx, watch).waits.retain(|&(key, _)| key != (id, wait));
+                }
+                WaitRequest::ClockChanged(wait, waker) => {
+                    self.clock_waits.push(((id, wait), waker));
+                }
+                WaitRequest::CancelClockChanged(wait) => {
+                    self.clock_waits.retain(|&(key, _)| key != (id, wait));
                 }
             }
         }
@@ -465,6 +483,7 @@ impl Io {
         for watched in &mut self.watched {
             watched.waits.clear();
         }
+        self.clock_waits.clear();
         self.timers_changed = true;
         self.requests_changed = true;
         for id in self.peripherals.ids() {
@@ -615,19 +634,31 @@ impl Chip {
         if self.outside {
             bus = bus.from_outside();
         }
-        let Performed { result, frequency, halt, deferred, answer, reset } =
+        let Performed { result, frequency, halt, deferred, mut answer, mut reset } =
             self.io.perform(&mut bus, &mut watch, act);
+        // What the peripherals asked for is in cycles, so it still holds,
+        // and becomes times below.
+        if let Some((from_edge, hz)) = frequency {
+            self.clock.set_frequency(from_edge, hz);
+            // The peripherals were polled with the clock as it was. Poll
+            // those that wait for it to change, so that one that counts
+            // another clock sees at which cycles that clock's edges now fall.
+            let mut bus = BusCx::new(cycle, cx.nets, &self.clock, cx.effects)
+                .with_shared(&mut *self.shared.value)
+                .with_last_reset(self.last_reset);
+            if self.outside {
+                bus = bus.from_outside();
+            }
+            let again = self.io.perform(&mut bus, &mut watch, |_, _| ((), Also::Nothing));
+            answer = answer.or(again.answer);
+            reset = reset.or(again.reset);
+        }
         self.halt += halt;
         self.deferred |= deferred;
         if let Some(answer) = answer {
             assert!(self.deferred, "a peripheral answered, and no access waits for it");
             self.deferred = false;
             self.answer = Some((cycle, answer));
-        }
-        // What the peripherals asked for is in cycles, so it still holds,
-        // and becomes times below.
-        if let Some((from_edge, hz)) = frequency {
-            self.clock.set_frequency(from_edge, hz);
         }
         for net in watch.drain(..) {
             cx.watch(net);
@@ -1759,6 +1790,25 @@ mod tests {
         assert_eq!(outside.0.load(Ordering::SeqCst), 1);
         bench.poll(7);
         assert_eq!(bench.notes(|notes| notes.done.clone()), [("open", 7)]);
+    }
+
+    /// A function that waits for the clock is woken by the first poll after
+    /// the clock's frequency changes, and sees the new frequency.
+    #[test]
+    fn a_change_of_the_clock_wakes_the_functions_that_wait_for_it() {
+        let function = |cx: Cx<Notes>, _| async move {
+            cx.clock_changed().await;
+            cx.regs(|notes| notes.done.push(("changed", cx.now())));
+            let hz = cx.nets(|_, clock| clock.hz());
+            assert_eq!(hz, 2_000_000);
+        };
+        let mut bench = Bench::with_function(function);
+        bench.poll(3);
+        bench.poll(4);
+        assert_eq!(bench.notes(|notes| notes.done.len()), 0);
+        bench.clock.set_frequency(5, 2_000_000);
+        bench.poll(5);
+        assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5)]);
     }
 
     /// A peripheral that has not been taught to reset faults, named.
