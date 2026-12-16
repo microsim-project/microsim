@@ -114,7 +114,8 @@ impl Block for Resets {
                 if !shared.held & value & bit("DMA").expect("RESETS has the DMA") != 0 {
                     shared.dma_resets += 1;
                 }
-                // The PWM in reset has its outputs low, as after reset.
+                // The PWM in reset has its outputs and DREQs low, as after
+                // reset.
                 let pwm = (!shared.held & value & bit("PWM").expect("RESETS has the PWM") != 0)
                     .then(|| {
                         shared.pwm_resets += 1;
@@ -129,7 +130,7 @@ impl Block for Resets {
                     outputs.drive(0, 0, cx);
                 }
                 if let Some(pwm) = pwm {
-                    pwm.drive(0, 0, cx);
+                    pwm.quiet(cx);
                 }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);

@@ -1,5 +1,6 @@
-//! The DREQs of the PIO blocks' FIFOs, which pace the DMA's channels: nets
-//! inside the chip (RP2040-datasheet build 4c5ccacb2c2f section 2.5.3).
+//! The DREQs of the PIO blocks' FIFOs and of the PWM's wraps, which pace
+//! the DMA's channels: nets inside the chip (RP2040-datasheet build
+//! 4c5ccacb2c2f section 2.5.3).
 //!
 //! The DMA keeps a counter for each channel, which "Each 1-clock pulse on
 //! the dreq signal will increment", and spends one count on each transfer
@@ -19,6 +20,14 @@
 //! DREQ", as that makes the counts go wrong. A fifth net says whether a
 //! busy channel is paced by the DREQ, and the block faults when a core
 //! accesses its FIFO then. The DMA faults on a second busy channel.
+//!
+//! A wrap of a PWM slice is a [`Pulse`]: "The same pulse which sets the
+//! interrupt flag in INTR is also available as a one-cycle data request"
+//! (section 4.5.2.7). The slice drives it high for the cycle after the
+//! edge of the wrap, and the DMA counts each edge it sees it high at, as
+//! it counts a pacing timer's requests. The slice pulses only while a busy
+//! channel is paced by it, which a second net says, so that it need not
+//! wake at every wrap otherwise.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -96,6 +105,88 @@ impl Dreq {
     }
 
     /// For the block: whether a busy DMA channel is paced by the DREQ.
+    pub(crate) fn served(&self, nets: &Nets) -> bool {
+        nets.level(self.served.0) == Level::High
+    }
+}
+
+/// A DREQ of one-cycle pulses, those of the PWM's wraps, and whether a
+/// busy DMA channel is paced by it.
+#[derive(Clone, Copy)]
+pub(crate) struct Pulse {
+    /// High for the cycle of a pulse. The peripheral drives it.
+    pulse: (NetId, DriverId),
+    /// High while a busy DMA channel is paced by the DREQ. The DMA drives
+    /// it.
+    served: (NetId, DriverId),
+}
+
+impl Pulse {
+    /// The DREQ called `name`, such as DREQ_PWM_WRAP0 (table 120), low and
+    /// with no channel.
+    pub(crate) fn new(sim: &mut Sim, name: &str) -> Pulse {
+        let mut net = |name: String| {
+            let net = sim.add_net(&name);
+            let driver = sim.add_driver(net);
+            sim.drive(driver, Drive::Low);
+            (net, driver)
+        };
+        Pulse { pulse: net(name.into()), served: net(format!("{name}_SERVED")) }
+    }
+
+    /// The net of the pulses.
+    pub(crate) fn net(&self) -> NetId {
+        self.pulse.0
+    }
+
+    /// The net that says whether a busy channel is paced by the DREQ.
+    pub(crate) fn served_net(&self) -> NetId {
+        self.served.0
+    }
+
+    /// For the peripheral: drive the DREQ high or low, when that changes.
+    pub(crate) fn drive(&self, high: bool, cx: &mut BusCx) {
+        cx.drive(self.pulse.1, if high { Drive::High } else { Drive::Low });
+    }
+
+    /// Whether the peripheral drives the DREQ high.
+    pub(crate) fn high(&self, nets: &Nets) -> bool {
+        nets.level(self.pulse.0) == Level::High
+    }
+
+    /// For the DMA: the edges in `from + 1..=to` at which the DREQ was
+    /// high just before, as a flip-flop samples it. The peripheral drives
+    /// it at edges, so those are the edges after the ones in `from..to` at
+    /// which it was driven high.
+    pub(crate) fn pulses(&self, nets: &Nets, clock: &Clock, from: u64, to: u64) -> u64 {
+        if to <= from {
+            return 0;
+        }
+        let (start, end) = (clock.time_of_edge(from), clock.time_of_edge(to - 1));
+        let history = nets.history(self.pulse.0);
+        let first = history.partition_point(|&(time, _)| time <= start);
+        let (mut high, mut at, mut pulses) = (nets.level_at(self.pulse.0, start), from, 0);
+        for &(time, level) in history[first..].iter().take_while(|&&(time, _)| time <= end) {
+            let edge = clock.edge_at_or_after(time);
+            if high == Level::High {
+                pulses += edge - at;
+            }
+            (high, at) = (level, edge);
+        }
+        if high == Level::High {
+            pulses += to - at;
+        }
+        pulses
+    }
+
+    /// For the DMA: say whether a busy channel is paced by the DREQ, when
+    /// that changes.
+    pub(crate) fn serve(&self, served: bool, cx: &mut BusCx) {
+        cx.drive(self.served.1, if served { Drive::High } else { Drive::Low });
+    }
+
+    /// For the peripheral: whether a busy DMA channel is paced by the
+    /// DREQ.
     pub(crate) fn served(&self, nets: &Nets) -> bool {
         nets.level(self.served.0) == Level::High
     }

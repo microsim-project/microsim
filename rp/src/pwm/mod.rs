@@ -16,14 +16,14 @@
 //! buffering, trailing-edge and phase-correct modulation, the inversion of
 //! either output, the fractional clock divider, the B pin's level and
 //! edges as what the divider counts, phase advance and retard, CTR, the
-//! global EN and the wrap interrupt through INTR, INTE, INTF and INTS.
+//! global EN, the wrap interrupt through INTR, INTE, INTF and INTS, and the
+//! DREQ of each slice's wraps, which paces the DMA (see [`crate::dreq`]).
 //!
 //! A fault: a divisor with an INT of 0 and a FRAC, a change of PH_CORRECT
 //! while the slice runs, a counter above the wrap value while it runs,
 //! phase advance at a divisor of 1 while free-running, phase advance or
 //! retard of a slice that is not running, and a B input that no pin with
-//! its input enabled drives while the slice counts it. The DREQs of the
-//! wraps have no model, and the DMA refuses them.
+//! its input enabled drives while the slice counts it.
 //!
 //! # Timing model
 //!
@@ -72,6 +72,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::dreq::Pulse;
 
 /// The slices, each with outputs A and B.
 const SLICES: usize = 8;
@@ -157,10 +158,12 @@ pub(crate) struct Outputs {
     nets: [(NetId, DriverId); CHANNELS],
     /// The B input of each slice, which IO_BANK0 drives.
     pub inputs: [NetId; SLICES],
+    /// The DREQ of each slice's wraps, DREQ_PWM_WRAP0 to DREQ_PWM_WRAP7.
+    pub wraps: [Pulse; SLICES],
 }
 
 impl Outputs {
-    /// The outputs, low as after reset, and the inputs.
+    /// The outputs, low as after reset, the inputs and the DREQs.
     pub(crate) fn new(sim: &mut Sim) -> Outputs {
         let nets = std::array::from_fn(|channel| {
             let name = format!("PWM{}_{}", channel / 2, ["A", "B"][channel % 2]);
@@ -170,7 +173,8 @@ impl Outputs {
             (net, driver)
         });
         let inputs = std::array::from_fn(|slice| sim.add_net(format!("PWM{slice}_B_IN")));
-        Outputs { nets, inputs }
+        let wraps = std::array::from_fn(|slice| Pulse::new(sim, &format!("DREQ_PWM_WRAP{slice}")));
+        Outputs { nets, inputs, wraps }
     }
 
     /// The net of the output that GPIO `pin` has with PWM as its function.
@@ -192,6 +196,16 @@ impl Outputs {
             };
             if cx.nets.drive_of(driver) != drive {
                 cx.drive(driver, drive);
+            }
+        }
+    }
+
+    /// Drive the outputs and the DREQs low, as after reset.
+    pub(crate) fn quiet(&self, cx: &mut BusCx) {
+        self.drive(0, 0, cx);
+        for wrap in &self.wraps {
+            if wrap.high(cx.nets) {
+                wrap.drive(false, cx);
             }
         }
     }
@@ -239,6 +253,8 @@ struct Slice {
     adjust: u32,
     /// The edge of the wrap that set the slice's bit in INTR.
     wrapped_at: u64,
+    /// The edge of the last wrap.
+    last_wrap: Option<u64>,
 }
 
 impl Slice {
@@ -257,6 +273,7 @@ impl Slice {
         before: false,
         adjust: 0,
         wrapped_at: 0,
+        last_wrap: None,
     };
 
     fn enabled(&self) -> bool {
@@ -394,7 +411,7 @@ impl Slice {
     }
 
     /// Count up to the edge `cycle`. Returns the edge of the first wrap,
-    /// if the counter wrapped.
+    /// if the counter wrapped, and keeps that of the last.
     fn advance(&mut self, cycle: u64) -> Option<u64> {
         if !self.enabled() {
             if cycle > self.from {
@@ -407,6 +424,10 @@ impl Slice {
         let first = (counts >= to_wrap)
             .then(|| self.edge_of(to_wrap).expect("a count up to the cycle has an edge"));
         self.step(counts);
+        if first.is_some() {
+            let last = counts - self.position();
+            self.last_wrap = self.edge_of(last);
+        }
         self.rebase(cycle, counts);
         first
     }
@@ -452,7 +473,11 @@ impl Slice {
             Adjust::Advance => {
                 let before = self.advance(edge);
                 self.adjust &= !PH_ADV;
-                [before, self.step(1).then_some(edge)]
+                let wrapped = self.step(1).then_some(edge);
+                if wrapped.is_some() {
+                    self.last_wrap = wrapped;
+                }
+                [before, wrapped]
             }
             // "Phase retard forces the clock enable low when it would be
             // high, holding the counter back by one count."
@@ -508,6 +533,8 @@ pub(crate) struct Pwm {
     /// The levels the outputs are driven to, a bit each, and those not
     /// driven.
     driven: (u16, u16),
+    /// The DREQs driven high, a bit each.
+    pulsing: u32,
     /// How often RESETS had put the PWM into reset when the registers were
     /// last looked at.
     resets: u32,
@@ -523,6 +550,7 @@ impl Pwm {
             inte: 0,
             intf: 0,
             driven: (0, 0),
+            pulsing: 0,
             resets: 0,
         }
     }
@@ -599,26 +627,47 @@ impl Pwm {
         Ok(())
     }
 
-    /// Have the outputs driven as the counters say.
+    /// Have the outputs driven as the counters say, and the DREQs that
+    /// pace a busy DMA channel high for the cycle after a wrap.
+    ///
+    /// Section 4.5.2.7: "The same pulse which sets the interrupt flag in
+    /// INTR is also available as a one-cycle data request to the RP2040
+    /// system DMA."
     fn publish(&mut self, cx: &mut BusCx) {
         let levels = self.levels();
         if levels != self.driven {
             self.outputs.drive(levels.0, levels.1, cx);
             self.driven = levels;
         }
+        for (index, wrap) in self.outputs.wraps.iter().enumerate() {
+            let wrapped = self.slices[index].last_wrap == Some(cx.cycle);
+            let high = wrapped && wrap.served(cx.nets);
+            if high != (self.pulsing >> index & 1 != 0) {
+                wrap.drive(high, cx);
+                self.pulsing ^= 1 << index;
+            }
+        }
     }
 
     /// The edge at which [`run`] has next to look at the slices, if the B
-    /// inputs stay as they are, and the inputs that slices count.
+    /// inputs stay as they are, and the nets to follow: the inputs that
+    /// slices count, and whether the DREQs pace a channel.
     ///
-    /// A wrap is needed where it raises the interrupt: the slice's bit in
-    /// INTR is clear and in INTE set.
-    fn next(&self) -> (Option<u64>, Vec<NetId>) {
+    /// A wrap is needed where it raises the interrupt, as the slice's bit
+    /// in INTR is clear and in INTE set, or pulses the DREQ. A pulse ends
+    /// at the next edge.
+    fn next(&self, cx: &BusCx) -> (Option<u64>, Vec<NetId>) {
         let slices = self.slices.iter().enumerate();
-        let wrap = |index: usize| (self.inte & !self.intr) & 1 << index != 0;
-        let next = slices.clone().filter_map(|(index, slice)| slice.next(wrap(index))).min();
+        let wrap = |index: usize| {
+            (self.inte & !self.intr) & 1 << index != 0 || self.outputs.wraps[index].served(cx.nets)
+        };
+        let next = slices.clone().filter_map(|(index, slice)| slice.next(wrap(index)));
+        let pulse_ends = (self.pulsing != 0).then_some(cx.cycle + 1);
+        let next = next.chain(pulse_ends).min();
         let counted = slices.filter(|(_, slice)| slice.enabled() && slice.b_is_input());
-        (next, counted.map(|(index, _)| self.outputs.inputs[index]).collect())
+        let inputs = counted.map(|(index, _)| self.outputs.inputs[index]);
+        let served = self.outputs.wraps.iter().map(Pulse::served_net);
+        (next, inputs.chain(served).collect())
     }
 
     /// Enable or disable slice `index` at the edge `cycle`.
@@ -710,9 +759,10 @@ impl Pwm {
     }
 }
 
-/// Count, drive the outputs and raise the wrap interrupt. Again at the next
-/// edge where something changes, when a register is written, or when a B
-/// input that a slice counts changes. A B input that nothing drives stops
+/// Count, drive the outputs and the DREQs and raise the wrap interrupt.
+/// Again at the next edge where something changes, when a register is
+/// written, or when a B input that a slice counts or the DMA's use of a
+/// DREQ changes. A B input that nothing drives stops
 /// the run.
 pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
     loop {
@@ -721,7 +771,7 @@ pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
                 return Ok((None, Vec::new()));
             }
             match pwm.block.catch_up(bus) {
-                Ok(()) => Ok(pwm.block.next()),
+                Ok(()) => Ok(pwm.block.next(bus)),
                 Err(Refused::Unmodelled(what)) => {
                     bus.fault(pwm.names.unmodelled(what));
                     Err(())

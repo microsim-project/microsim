@@ -24,10 +24,11 @@
 //! PIO blocks' DREQs are in [`crate::dreq`]: the counter is worked out
 //! from the words a FIFO has room for or holds. A pacing timer requests
 //! X/Y times a cycle (table 145), from the cycle TIMERn was written, and a
-//! channel counts its requests from the cycle it starts.
+//! channel counts its requests from the cycle it starts. So does a channel
+//! paced by the DREQ of a PWM slice's wraps, a pulse at each wrap.
 //!
 //! What has no model faults: a channel paced by the DREQ of a peripheral
-//! other than a PIO block, two busy channels paced by the same DREQ, a
+//! other than a PIO block and the PWM, two busy channels paced by the same DREQ, a
 //! pacing timer with Y 0 or X greater than Y, a write to DBG_CTDREQ, the
 //! sniffer and FIFO_LEVELS.
 // TODO: check on hardware how many cycles pass from a trigger to the first
@@ -50,7 +51,7 @@ use microsim_core::sim::net::NetId;
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
-use crate::dreq::Dreq;
+use crate::dreq::{Dreq, Pulse};
 
 #[cfg(test)]
 mod tests;
@@ -116,34 +117,35 @@ const TREQ_TIMER0: u32 = 59;
 /// The DREQs of the PIO blocks, those of PIO0's TX FIFOs, its RX FIFOs,
 /// and then PIO1's (table 120).
 const PIO_DREQS: usize = 16;
+/// The DREQs of the PWM's wraps, DREQ_PWM_WRAP0 to DREQ_PWM_WRAP7, from
+/// 24 on (table 120).
+const DREQ_PWM_WRAP0: usize = 24;
+const PWM_DREQS: usize = 8;
 /// The DREQs the RP2040 has, those of the PIO blocks first.
 const DREQS: u32 = 40;
-/// What a channel paced by one of the other DREQs meets.
-const UNMODELLED_DREQS: [&str; DREQS as usize - PIO_DREQS] = [
-    "a DMA channel paced by DREQ_SPI0_TX",
-    "a DMA channel paced by DREQ_SPI0_RX",
-    "a DMA channel paced by DREQ_SPI1_TX",
-    "a DMA channel paced by DREQ_SPI1_RX",
-    "a DMA channel paced by DREQ_UART0_TX",
-    "a DMA channel paced by DREQ_UART0_RX",
-    "a DMA channel paced by DREQ_UART1_TX",
-    "a DMA channel paced by DREQ_UART1_RX",
-    "a DMA channel paced by DREQ_PWM_WRAP0",
-    "a DMA channel paced by DREQ_PWM_WRAP1",
-    "a DMA channel paced by DREQ_PWM_WRAP2",
-    "a DMA channel paced by DREQ_PWM_WRAP3",
-    "a DMA channel paced by DREQ_PWM_WRAP4",
-    "a DMA channel paced by DREQ_PWM_WRAP5",
-    "a DMA channel paced by DREQ_PWM_WRAP6",
-    "a DMA channel paced by DREQ_PWM_WRAP7",
-    "a DMA channel paced by DREQ_I2C0_TX",
-    "a DMA channel paced by DREQ_I2C0_RX",
-    "a DMA channel paced by DREQ_I2C1_TX",
-    "a DMA channel paced by DREQ_I2C1_RX",
-    "a DMA channel paced by DREQ_ADC",
-    "a DMA channel paced by DREQ_XIP_STREAM",
-    "a DMA channel paced by DREQ_XIP_SSITX",
-    "a DMA channel paced by DREQ_XIP_SSIRX",
+/// What a channel paced by one of the other DREQs meets: those of the SPIs
+/// and the UARTs, 16 to 23, and those after the PWM's, 32 to 39.
+const UNMODELLED_DREQS: [[&str; 8]; 2] = [
+    [
+        "a DMA channel paced by DREQ_SPI0_TX",
+        "a DMA channel paced by DREQ_SPI0_RX",
+        "a DMA channel paced by DREQ_SPI1_TX",
+        "a DMA channel paced by DREQ_SPI1_RX",
+        "a DMA channel paced by DREQ_UART0_TX",
+        "a DMA channel paced by DREQ_UART0_RX",
+        "a DMA channel paced by DREQ_UART1_TX",
+        "a DMA channel paced by DREQ_UART1_RX",
+    ],
+    [
+        "a DMA channel paced by DREQ_I2C0_TX",
+        "a DMA channel paced by DREQ_I2C0_RX",
+        "a DMA channel paced by DREQ_I2C1_TX",
+        "a DMA channel paced by DREQ_I2C1_RX",
+        "a DMA channel paced by DREQ_ADC",
+        "a DMA channel paced by DREQ_XIP_STREAM",
+        "a DMA channel paced by DREQ_XIP_SSITX",
+        "a DMA channel paced by DREQ_XIP_SSIRX",
+    ],
 ];
 /// The most a channel's counter of requests counts to: DBG_CTDREQ has six
 /// bits (table 152), and the counter saturates (section 2.5.3.2).
@@ -308,6 +310,9 @@ enum Pacing {
     Permanent,
     /// A DREQ of a PIO block, 0 to 15.
     Dreq(usize),
+    /// The DREQ of a PWM slice's wraps, 0 to 7 for DREQ_PWM_WRAP0 to
+    /// DREQ_PWM_WRAP7.
+    Wrap(usize),
     /// A pacing timer, 0 to 3.
     Timer(usize),
 }
@@ -360,9 +365,21 @@ impl Channel {
             PERMANENT => Ok(Pacing::Permanent),
             treq @ TREQ_TIMER0.. => Ok(Pacing::Timer((treq - TREQ_TIMER0) as usize)),
             dreq if (dreq as usize) < PIO_DREQS => Ok(Pacing::Dreq(dreq as usize)),
-            dreq @ ..DREQS => Err(Refused::Unmodelled(UNMODELLED_DREQS[dreq as usize - PIO_DREQS])),
+            dreq if (DREQ_PWM_WRAP0..DREQ_PWM_WRAP0 + PWM_DREQS).contains(&(dreq as usize)) => {
+                Ok(Pacing::Wrap(dreq as usize - DREQ_PWM_WRAP0))
+            }
+            dreq @ ..DREQS => {
+                let group = usize::from(dreq as usize >= DREQ_PWM_WRAP0);
+                Err(Refused::Unmodelled(UNMODELLED_DREQS[group][dreq as usize % 8]))
+            }
             _ => Err(Refused::Unmodelled("a DMA channel paced by a DREQ the RP2040 does not have")),
         }
+    }
+
+    /// Add `requests` to the counter of requests, which saturates.
+    fn add_requests(&mut self, requests: u64) {
+        let requests = u64::from(self.requests) + requests;
+        self.requests = requests.min(MAX_REQUESTS.into()) as u32;
     }
 
     /// Whether the channel is busy and paced by `pacing`.
@@ -440,8 +457,11 @@ pub(crate) struct Dma {
     interrupts: [u32; 2],
     /// The DREQs of the PIO blocks, by their numbers.
     dreqs: [Dreq; PIO_DREQS],
-    /// The DREQs last said to pace a busy channel, one bit each. The nets
-    /// show a drive only once the access is over, so they cannot say.
+    /// The DREQs of the PWM's wraps.
+    wraps: [Pulse; PWM_DREQS],
+    /// The DREQs last said to pace a busy channel, one bit each: those of
+    /// the PIO blocks and then those of the PWM. The nets show a drive
+    /// only once the access is over, so they cannot say.
     served: u32,
     timers: [Timer; TIMERS],
     requests: Requests,
@@ -464,8 +484,12 @@ pub(crate) struct Dma {
 
 impl Dma {
     /// The DMA after reset, with the numbers of its interrupts IRQ_0 and
-    /// IRQ_1, and the PIO blocks' DREQs.
-    pub(crate) fn new(interrupts: [u32; 2], dreqs: [Dreq; PIO_DREQS]) -> Self {
+    /// IRQ_1, the PIO blocks' DREQs and those of the PWM's wraps.
+    pub(crate) fn new(
+        interrupts: [u32; 2],
+        dreqs: [Dreq; PIO_DREQS],
+        wraps: [Pulse; PWM_DREQS],
+    ) -> Self {
         let mut channels = [Channel::default(); CHANNELS];
         for (index, channel) in channels.iter_mut().enumerate() {
             // CHAIN_TO is the channel itself: see the description.
@@ -478,6 +502,7 @@ impl Dma {
             intf: [0; 2],
             interrupts,
             dreqs,
+            wraps,
             served: 0,
             timers: [Timer::default(); TIMERS],
             requests: Requests::default(),
@@ -509,10 +534,22 @@ impl Dma {
         for channel in &mut self.channels {
             if let (true, Ok(Pacing::Timer(timer))) = (channel.busy, channel.pacing()) {
                 let timer = &self.timers[timer];
-                let requests = timer.requests(cycle) - timer.requests(channel.counted);
-                let requests = u64::from(channel.requests) + requests;
-                channel.requests = requests.min(MAX_REQUESTS.into()) as u32;
+                channel.add_requests(timer.requests(cycle) - timer.requests(channel.counted));
                 channel.counted = cycle;
+            }
+        }
+    }
+
+    /// Count the requests of the timers, and the pulses of the PWM's
+    /// wraps, that busy channels are paced by, in the cycles before
+    /// `bus.cycle`.
+    fn count_all(&mut self, bus: &BusCx) {
+        self.count(bus.cycle);
+        for channel in &mut self.channels {
+            if let (true, Ok(Pacing::Wrap(wrap))) = (channel.busy, channel.pacing()) {
+                let wrap = &self.wraps[wrap];
+                channel.add_requests(wrap.pulses(bus.nets, bus.clock, channel.counted, bus.cycle));
+                channel.counted = bus.cycle;
             }
         }
     }
@@ -529,7 +566,7 @@ impl Dma {
         let channel = &self.channels[index];
         match channel.pacing() {
             Ok(Pacing::Permanent) => u32::MAX,
-            Ok(Pacing::Timer(_)) => channel.requests,
+            Ok(Pacing::Timer(_) | Pacing::Wrap(_)) => channel.requests,
             Ok(Pacing::Dreq(dreq)) => {
                 let words = self.dreqs[dreq].words_before(bus.nets, bus.clock, bus.cycle);
                 let tx = dreq % 8 < 4;
@@ -543,7 +580,7 @@ impl Dma {
     /// The channels that request a transfer at the edge `bus.cycle`, one
     /// bit each: those with a transfer to issue that their pacing allows.
     fn requesting(&mut self, bus: &BusCx) -> u32 {
-        self.count(bus.cycle);
+        self.count_all(bus);
         (0..CHANNELS)
             .filter(|&index| self.channels[index].ready() && self.credits(index, bus) > 0)
             .fold(0, |requesting, index| requesting | 1 << index)
@@ -554,7 +591,7 @@ impl Dma {
     /// DREQs, and the edge their timers next request at. The next edge if
     /// a DREQ's words changed at this one, as the DMA sees that only then.
     fn waits(&mut self, bus: &BusCx) -> (Vec<NetId>, Option<u64>) {
-        self.count(bus.cycle);
+        self.count_all(bus);
         let (mut nets, mut next) = (Vec::new(), None::<u64>);
         for channel in self.channels.iter().filter(|channel| channel.ready()) {
             let edge = match channel.pacing() {
@@ -565,6 +602,12 @@ impl Dma {
                     (dreq.words(bus.nets) != seen).then_some(bus.cycle + 1)
                 }
                 Ok(Pacing::Timer(timer)) => self.timers[timer].next(bus.cycle),
+                // A pulse driven at this edge is seen at the next.
+                Ok(Pacing::Wrap(wrap)) => {
+                    let wrap = &self.wraps[wrap];
+                    nets.push(wrap.net());
+                    wrap.high(bus.nets).then_some(bus.cycle + 1)
+                }
                 _ => None,
             };
             next = match (next, edge) {
@@ -575,17 +618,24 @@ impl Dma {
         (nets, next)
     }
 
-    /// Say on each DREQ of the PIO blocks whether a busy channel is paced
-    /// by it.
+    /// Say on each DREQ of the PIO blocks and of the PWM whether a busy
+    /// channel is paced by it.
     fn serve(&mut self, cx: &mut BusCx) {
-        let served = (0..PIO_DREQS)
-            .filter(|&dreq| {
-                self.channels.iter().any(|channel| channel.busy_with(Pacing::Dreq(dreq)))
-            })
-            .fold(0, |served, dreq| served | 1 << dreq);
+        let pacings = (0..PIO_DREQS).map(Pacing::Dreq).chain((0..PWM_DREQS).map(Pacing::Wrap));
+        let served = pacings
+            .enumerate()
+            .filter(|&(_, pacing)| self.channels.iter().any(|channel| channel.busy_with(pacing)))
+            .fold(0, |served, (bit, _)| served | 1 << bit);
+        let changed = served ^ self.served;
         for (index, dreq) in self.dreqs.iter().enumerate() {
-            if (served ^ self.served) >> index & 1 != 0 {
+            if changed >> index & 1 != 0 {
                 dreq.serve(served >> index & 1 != 0, cx);
+            }
+        }
+        for (index, wrap) in self.wraps.iter().enumerate() {
+            let bit = PIO_DREQS + index;
+            if changed >> bit & 1 != 0 {
+                wrap.serve(served >> bit & 1 != 0, cx);
             }
         }
         self.served = served;
@@ -594,7 +644,7 @@ impl Dma {
     /// DBG_CTDREQ of channel `index`: its counter of requests, which is 0
     /// while it is not busy.
     fn ctdreq(&mut self, index: usize, bus: &BusCx) -> Result<u32, Refused> {
-        self.count(bus.cycle);
+        self.count_all(bus);
         if !self.channels[index].busy {
             return Ok(0);
         }
@@ -602,7 +652,7 @@ impl Dma {
             Pacing::Permanent => {
                 Err(Refused::Unmodelled("DBG_CTDREQ of a DMA channel with a permanent request"))
             }
-            Pacing::Timer(_) => Ok(self.channels[index].requests),
+            Pacing::Timer(_) | Pacing::Wrap(_) => Ok(self.channels[index].requests),
             Pacing::Dreq(_) => Ok(self.credits(index, bus).min(MAX_REQUESTS)),
         }
     }
@@ -644,10 +694,10 @@ impl Dma {
         }
         match channel.pacing()? {
             Pacing::Permanent => {}
-            Pacing::Dreq(dreq) => {
-                // "multiple channels should not be connected to the same
-                // DREQ" (section 2.5.3.2).
-                if self.channels.iter().any(|other| other.busy_with(Pacing::Dreq(dreq))) {
+            // "multiple channels should not be connected to the same DREQ"
+            // (section 2.5.3.2).
+            pacing @ (Pacing::Dreq(_) | Pacing::Wrap(_)) => {
+                if self.channels.iter().any(|other| other.busy_with(pacing)) {
                     return Err(Refused::Unmodelled("two busy DMA channels paced by one DREQ"));
                 }
             }
@@ -753,7 +803,7 @@ impl Dma {
         channel.write_addr = channel.advance(write, channel.ctrl & INCR_WRITE != 0, ring_write);
         channel.in_flight += 1;
         channel.issued = Some(bus.cycle);
-        if let Ok(Pacing::Timer(_)) = channel.pacing() {
+        if let Ok(Pacing::Timer(_) | Pacing::Wrap(_)) = channel.pacing() {
             channel.requests -= 1;
         }
         Ok(Some(Issued { channel: index, read, write, size: channel.size() }))
@@ -858,7 +908,7 @@ impl Block for Dma {
     }
 
     fn reset(&mut self) {
-        let new = Dma::new(self.interrupts, self.dreqs);
+        let new = Dma::new(self.interrupts, self.dreqs, self.wraps);
         *self = Dma { resets: self.resets, requests: self.requests, served: self.served, ..new };
     }
 

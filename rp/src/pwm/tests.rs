@@ -669,6 +669,75 @@ fn phase_adjustment_of_a_stopped_slice_is_not_modelled() {
     }
 }
 
+/// DMA channel 0's READ_ADDR, WRITE_ADDR, TRANS_COUNT and CTRL_TRIG (table 119).
+const DMA_CH0: u32 = 0x5000_0000;
+/// CTRL: EN, DATA_SIZE of a word, INCR_READ, CHAIN_TO channel 0 itself, and TREQ_SEL of
+/// DREQ_PWM_WRAP0, 24 (tables 120 and 125).
+const PACED_BY_WRAP0: u32 = 1 | 2 << 2 | 1 << 4 | 24 << 15;
+/// Where the DMA reads from.
+const SRAM: u32 = 0x2000_0000;
+
+/// Start DMA channel 0 to copy `values` to CH0_CC, paced by the wraps of slice 0.
+fn stream(chip: &mut Standalone, values: &[u32]) {
+    release(chip, "DMA");
+    for (address, &value) in (SRAM..).step_by(4).zip(values) {
+        write(chip, address, value);
+    }
+    write(chip, DMA_CH0, SRAM);
+    write(chip, DMA_CH0 + 4, slice(0, CC));
+    write(chip, DMA_CH0 + 8, values.len() as u32);
+    write(chip, DMA_CH0 + 0xC, PACED_BY_WRAP0);
+}
+
+/// A DMA channel paced by a slice's wraps writes a compare value each period, which the next
+/// wrap takes.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.7: "The same pulse which sets the
+/// interrupt flag in INTR is also available as a one-cycle data request to the RP2040 system
+/// DMA. For each cycle the DMA sees a DREQ asserted, it will make one data transfer [...] this
+/// allows the DMA to efficiently stream data to a PWM slice at a rate of one transfer per
+/// counter period." Table 120: DREQ_PWM_WRAP0 is 24.
+#[test]
+fn the_dma_streams_compare_values_one_per_period() {
+    let mut chip = chip();
+    stream(&mut chip, &[1, 2, 3]);
+    let at = start(&mut chip, 0, 3, 0, 0, 0);
+    assert_eq!(run_wave(&mut chip, 0, at, 24), "LLLLLLLLHLLLHHLLHHHLHHHL");
+}
+
+/// Without wraps the channel waits.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: the DMA "waits until the peripheral
+/// asserts the DREQ" for each transfer. Table 128: TRANS_COUNT reads the transfers left.
+#[test]
+fn a_channel_paced_by_wraps_waits_for_them() {
+    let mut chip = chip();
+    stream(&mut chip, &[1, 1, 1, 1, 1]);
+    let at = start(&mut chip, 0, 9, 0, 0, 0);
+    run_to(&mut chip, at + 25);
+    write(&mut chip, slice(0, CSR), 0);
+    run_to(&mut chip, at + 200);
+    assert_eq!(read(&mut chip, DMA_CH0 + 8), 3);
+}
+
+/// Two busy channels paced by one slice's wraps are a fault.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: "multiple channels should not be
+/// connected to the same DREQ".
+#[test]
+fn two_channels_paced_by_one_slices_wraps_are_not_modelled() {
+    let mut chip = chip();
+    stream(&mut chip, &[1, 1]);
+    write(&mut chip, DMA_CH0 + 0x40 + 8, 2);
+    assert_eq!(
+        chip.write(DMA_CH0 + 0x40 + 0xC, Size::Word, PACED_BY_WRAP0 | 1 << 11),
+        Err(Fault::UnmodelledIn {
+            peripheral: "DMA".into(),
+            what: "two busy DMA channels paced by one DREQ"
+        })
+    );
+}
+
 /// An INT of 0 with a FRAC is a fault.
 // Section 4.5.2.5 has an INT of 0 divide by 256, and section 4.5.2.6 has "a minimum speed of one
 // count per 255 15/16 cycles". Neither says what 0 with a FRAC divides by.

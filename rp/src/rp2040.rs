@@ -303,12 +303,12 @@ fn add_pwm(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the DMA, with its interrupts IRQ_0 and IRQ_1, and the PIO blocks'
-/// DREQs, numbered as table 120 has them.
+/// and the PWM's DREQs, numbered as table 120 has them.
 fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts =
         rules.interrupts[..].try_into().expect("the DMA's description has two interrupts");
     let dreqs = std::array::from_fn(|dreq| cx.dreqs[dreq / 8][dreq % 8]);
-    let block = Dma::new(interrupts, dreqs);
+    let block = Dma::new(interrupts, dreqs, cx.pwm.wraps);
     let dma = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, Async::new(dma, dma::run));
 }
