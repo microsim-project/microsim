@@ -14,5 +14,6 @@ microsim-core.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
+microsim-devices.workspace = true
 microsim-loader.workspace = true
 microsim-parts.workspace = true

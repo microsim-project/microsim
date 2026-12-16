@@ -1,7 +1,7 @@
 # Test firmware for the RP2040 on a Raspberry Pi Pico, with embassy-rs.
 # Not part of the workspace: ../build.sh builds it.
 [package]
-name = "blink"
+name = "pico"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -20,6 +20,7 @@ embassy-rp = { version = "0.10", features = [
   "critical-section-impl",
 ] }
 embassy-time = "0.5"
+embedded-io-async = "0.7"
 
 [profile.release]
 opt-level = "s"

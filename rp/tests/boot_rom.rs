@@ -11,6 +11,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{Fault, FindingKind};
+use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 use microsim_rp::rp2040::{self, Config};
@@ -87,6 +88,17 @@ fn pico(image: &[u8]) -> Standalone {
     }
     let id = rp2040::add_to(&mut sim, config).unwrap();
     Standalone { sim, id }
+}
+
+/// What a flash holds that firmware in `elf` was written to, from its
+/// start, where the XIP address window begins.
+fn flash_image(elf: &[u8]) -> Vec<u8> {
+    let mut image = vec![0xFF; 0x4000];
+    for segment in parse_elf(elf, EM_ARM).unwrap() {
+        let at = (segment.addr - 0x1000_0000) as usize;
+        image[at..at + segment.data.len()].copy_from_slice(&segment.data);
+    }
+    image
 }
 
 /// The boot ROM copies the second stage from the flash into the SRAM and runs it.
@@ -190,7 +202,7 @@ fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
 /// Firmware written with embassy-rs, unchanged, blinks the LED of a Raspberry Pi Pico.
 ///
 /// Pico-datasheet build d9d02bdfeecd section 2.1: GPIO25 is "Connected to user LED". The firmware,
-/// `firmware/blink`, toggles the pin every 100 ms. It comes with embassy's second stage for the
+/// `firmware/pico/src/bin/blink.rs`, toggles the pin every 100 ms. It comes with embassy's second stage for the
 /// board's flash, and before it gets to the pin it starts the crystal oscillator and the PLLs,
 /// switches the system clock to 125 MHz and sets up the timer, whose alarm wakes it from its
 /// sleep.
@@ -201,12 +213,7 @@ fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_blinks_the_picos_led() {
-    let mut image = vec![0xFF; 0x4000];
-    for segment in parse_elf(include_bytes!("firmware/blink.elf"), EM_ARM).unwrap() {
-        let at = (segment.addr - 0x1000_0000) as usize;
-        image[at..at + segment.data.len()].copy_from_slice(&segment.data);
-    }
-    let mut chip = pico(&image);
+    let mut chip = pico(&flash_image(include_bytes!("firmware/blink.elf")));
     let led = chip.pin("GPIO25").unwrap();
     chip.sim.run_to(Time::from_ms(700)).unwrap();
     // Nothing but the reads of floating pins that the board allows.
@@ -225,4 +232,32 @@ fn firmware_written_with_embassy_blinks_the_picos_led() {
         let apart = *later - *earlier;
         assert!(apart >= Time::from_ms(100) && apart < Time::from_us(100_100), "{apart:?}");
     }
+}
+
+/// Firmware written with embassy-rs, unchanged, echoes what a Raspberry Pi Pico receives on UART0.
+///
+/// The firmware, `firmware/pico/src/bin/echo.rs`, sets UART0 up for 115200 baud on GPIO0 and
+/// GPIO1 and sends back what it receives, in upper case. It takes the characters out of the
+/// receive FIFO and puts them into the transmit FIFO in the UART's interrupt.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.2.7.1: with the peripheral clock at 125 MHz the
+/// divisor for 115200 baud is 67 and 52/64, which gives 115207 baud. The serial port on the
+/// other end keeps its own time, at 115200 baud.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
+    let mut chip = pico(&flash_image(include_bytes!("firmware/echo.elf")));
+    let (tx, rx) = (chip.pin("GPIO0").unwrap(), chip.pin("GPIO1").unwrap());
+    let mut adapter = SerialPort::new(&mut chip.sim, rx, tx, 115_200);
+    let cx = chip.sim.cx();
+    let session = chip.sim.spawn(|_| async move {
+        // The firmware needs 128 ms for the crystal oscillator alone.
+        cx.delay(Time::from_ms(150)).await;
+        adapter.send(b"Hello, Pico! 123").await;
+        adapter.receive_bytes(16).await
+    });
+    chip.sim.run_to(Time::from_ms(160)).unwrap();
+    assert_eq!(chip.sim.take_result(&session).as_deref(), Some(&b"HELLO, PICO! 123"[..]));
+    let findings = chip.sim.findings();
+    assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
 }

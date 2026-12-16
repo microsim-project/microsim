@@ -5,6 +5,9 @@
 set -eu
 cd "$(dirname "$0")"
 
-# The LED of a Raspberry Pi Pico blinking, with embassy-rs.
-(cd blink && cargo build --release --locked --target-dir ../../../../target/rp-firmware)
-cp ../../../target/rp-firmware/thumbv6m-none-eabi/release/blink blink.elf
+# Programs for a Raspberry Pi Pico, with embassy-rs: its LED blinking, and
+# UART0 echoing in upper case, from interrupts.
+(cd pico && cargo build --release --locked --target-dir ../../../../target/rp-firmware)
+for program in blink echo; do
+    cp "../../../target/rp-firmware/thumbv6m-none-eabi/release/$program" "$program.elf"
+done
