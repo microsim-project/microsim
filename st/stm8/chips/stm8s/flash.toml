@@ -1,14 +1,24 @@
-# The flash memory interface. DS6120 rev 15 table 8, not compared with RM0016.
+# The flash memory interface. RM0016 rev 14 table 7, as DS6120 rev 15, DS7147
+# rev 10, DS5855 rev 16 and DS5839 rev 13 table 8 or 9 have it, but for
+# IAPSR's reset value: 0x40 in RM0016, with HVOFF set, and 0x00 in the
+# datasheets.
+#
+# The variants are the densities of RM0016 section 4.4.1: "low_density" for
+# the STM8S003 and STM8S103, without read-while-write (DS6120 rev 15 and DS7147
+# rev 10 table 2, note 1), "medium_density" for the STM8S105 and
+# "high_density" for the STM8S207, with it (DS5855 rev 16 and DS5839 rev 13
+# section 4.5).
+variants = ["low_density", "medium_density", "high_density"]
 
 # End of programming, or a write to a protected page. DS6120 rev 15 table 10.
 interrupts = ["global"]
 
 [register]
-CR1 = { offset = 0x00, reset = 0x00 }
-CR2 = { offset = 0x01, reset = 0x00 }
-NCR2 = { offset = 0x02, reset = 0xFF }
-FPR = { offset = 0x03, reset = 0x00 }
-NFPR = { offset = 0x04, reset = 0xFF }
-IAPSR = { offset = 0x05, reset = 0x00 }
-PUKR = { offset = 0x08, reset = 0x00 }
-DUKR = { offset = 0x0A, reset = 0x00 }
+CR1 = { offset = 0x00, reset = 0x00, checked = true }
+CR2 = { offset = 0x01, reset = 0x00, checked = true }
+NCR2 = { offset = 0x02, reset = 0xFF, checked = true }
+FPR = { offset = 0x03, reset = 0x00, checked = true }
+NFPR = { offset = 0x04, reset = 0xFF, checked = true }
+IAPSR = { offset = 0x05, reset = 0x40, checked = true }
+PUKR = { offset = 0x08, reset = 0x00, checked = true }
+DUKR = { offset = 0x0A, reset = 0x00, checked = true }

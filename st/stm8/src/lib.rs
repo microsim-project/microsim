@@ -30,6 +30,7 @@ mod decode;
 pub mod description;
 mod execute;
 pub mod exti;
+pub mod flash;
 pub mod gate;
 pub mod gpio;
 pub mod i2c;

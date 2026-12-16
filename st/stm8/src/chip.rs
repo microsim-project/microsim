@@ -8,10 +8,10 @@
 //! nothing has written is a finding, and so is a fetch of one a fault.
 //! Erased flash and EEPROM read as 0x00, as erasing writes 0x00, RM0016 rev
 //! 14, sections 4.6.2 and 4.6.4. A firmware image goes into flash and the
-//! EEPROM, as a programmer puts it. Programming them takes the FLASH
-//! peripheral, which is not modelled, so a write to either faults. So does
-//! any access to a memory whose contents are not modelled, such as the
-//! option bytes.
+//! EEPROM, as a programmer puts it. The core's writes to either go to the
+//! FLASH peripheral, which programs them (see [`crate::flash`]), and a read
+//! of the data EEPROM while it does faults. So does any access to a memory
+//! whose contents are not modelled, such as the option bytes.
 //!
 //! # Peripherals
 //!
@@ -68,8 +68,8 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, gpio, i2c, iwdg, reset, spi,
-    tim2, tim4, uart, wwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, flash, gpio, i2c, iwdg,
+    reset, spi, tim2, tim4, uart, wwdg,
 };
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
@@ -131,6 +131,8 @@ pub struct Processor {
     waiting: Option<Waiting>,
     itc: PeripheralId,
     cfg: PeripheralId,
+    /// The FLASH, which programs the flash and the data EEPROM.
+    flash: Option<PeripheralId>,
     /// Where EXTI's registers start, if the chip has it.
     exti: Option<u32>,
     /// ITC_SPR1 to ITC_SPR8 as the last step took them.
@@ -204,6 +206,13 @@ impl Memory {
         }
     }
 
+    /// Whether `addr` is in flash or the data EEPROM.
+    fn programmable(&self, addr: u32) -> bool {
+        self.find(addr).is_some_and(|(region, _)| {
+            matches!(region.kind, MemoryKind::Flash | MemoryKind::Eeprom)
+        })
+    }
+
     /// Whether `addr` is in RAM.
     fn is_ram(&self, addr: u32) -> bool {
         self.find(addr).is_some_and(|(region, _)| region.kind == MemoryKind::Ram)
@@ -242,6 +251,24 @@ impl CoreMemory for Memory {
         Some(span.fold(0, |value, addr| value << 8 | u32::from(self.peek(addr).unwrap())))
     }
 
+    /// The FLASH reads flash and the data EEPROM, which it programs.
+    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, Fault>> {
+        let value = self.debug_read(addr, size)?;
+        Some(match self.programmable(addr) {
+            true => Ok(value),
+            false => Err(Fault::Unmodelled { what: "a bus master's access to RAM" }),
+        })
+    }
+
+    /// The FLASH writes flash and the data EEPROM, as it programs them.
+    fn master_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+        self.span(addr, size)?;
+        if !self.programmable(addr) {
+            return Some(Err(Fault::Unmodelled { what: "a bus master's access to RAM" }));
+        }
+        self.debug_write(addr, size, value)
+    }
+
     /// A debugger writes flash and EEPROM too, as a programmer does.
     fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
         let span = self.span(addr, size)?;
@@ -256,9 +283,24 @@ impl CoreMemory for Memory {
 }
 
 /// The core's bus on the chip: memory answers at once, and the rest is
-/// left to the chip.
+/// left to the chip. A write to flash or the data EEPROM is the FLASH's to
+/// program.
 struct ChipBus<'a> {
     mem: &'a mut Memory,
+    /// The FLASH programs the data EEPROM, which cannot be read then.
+    programming_data: bool,
+}
+
+/// What a read of the data EEPROM faults with while the FLASH programs it.
+/// RM0016 rev 14 section 4.6.1 lets the core read and execute the program
+/// memory then, and says nothing of the data EEPROM.
+const PROGRAMMING_DATA: Fault =
+    Fault::Unmodelled { what: "a read of the data EEPROM while it is being programmed" };
+
+impl ChipBus<'_> {
+    fn programmed(&self, region: &Region) -> bool {
+        self.programming_data && region.kind == MemoryKind::Eeprom
+    }
 }
 
 impl Bus for ChipBus<'_> {
@@ -270,6 +312,7 @@ impl Bus for ChipBus<'_> {
             Some((region, offset)) if !region.written[offset] => Err(Fault::Undefined {
                 what: "an instruction fetched from RAM nothing has written",
             }),
+            Some((region, _)) if self.programmed(region) => Err(PROGRAMMING_DATA),
             Some((region, offset)) => Ok(region.bytes[offset]),
             None => Err(Fault::BadProgramAddress { word_addr: addr }),
         }
@@ -283,6 +326,7 @@ impl Bus for ChipBus<'_> {
                 Err(Fault::Unmodelled { what })
             }
             Some((region, offset)) if !region.written[offset] => Ok(Answer::Io),
+            Some((region, _)) if self.programmed(region) => Err(PROGRAMMING_DATA),
             Some((region, offset)) => Ok(Answer::Now(region.bytes[offset])),
             None => Ok(Answer::Io),
         }
@@ -296,14 +340,21 @@ impl Bus for ChipBus<'_> {
                 region.written[offset] = true;
                 Ok(Answer::Now(()))
             }
-            MemoryKind::Flash => Err(Fault::Unmodelled { what: "programming the flash memory" }),
-            MemoryKind::Eeprom => Err(Fault::Unmodelled { what: "programming the data EEPROM" }),
+            MemoryKind::Flash | MemoryKind::Eeprom => Ok(Answer::Io),
             MemoryKind::Unmodelled(what) => Err(Fault::Unmodelled { what }),
         }
     }
 }
 
 impl Processor {
+    /// Whether the FLASH is programming the data EEPROM.
+    fn programming_data(&self, chip: &Chip) -> bool {
+        self.flash.is_some_and(|id| {
+            let flash = chip.io.peripherals.typed::<flash::Flash>(id);
+            flash.regs(flash::Regs::programming_data)
+        })
+    }
+
     /// Give the core the interrupt requests `lines`, with the priorities
     /// and activation level that the chip's registers hold now.
     fn take_inputs(&mut self, lines: u64, chip: &Chip) {
@@ -395,7 +446,7 @@ impl Core for Processor {
 
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
-        let (mut itc, mut cfg) = (None, None);
+        let (mut itc, mut cfg, mut flash_id) = (None, None, None);
         let mut pins = BTreeMap::new();
         // The line of each port that EXTI has an interrupt for, from the port
         // to EXTI.
@@ -576,6 +627,31 @@ impl Core for Processor {
                     peripherals
                         .push(name, uart::new(name, kind, peripheral.base, gate, irqs, tx, rx))
                 }
+                ("flash", _) => {
+                    let (Some(density), Some(irq)) = (
+                        flash::Density::of(peripheral.variant.as_deref()),
+                        peripheral.interrupt("global"),
+                    ) else {
+                        return Err(refuse(format!("{name} needs a density and an interrupt")));
+                    };
+                    let range = |kind| {
+                        let memory = device.memory(kind)?;
+                        Some(memory.start..memory.start + memory.size)
+                    };
+                    let (Some(program), Some(data)) =
+                        (range(MemoryKind::Flash), range(MemoryKind::Eeprom))
+                    else {
+                        return Err(refuse(format!("{name} needs flash and a data EEPROM")));
+                    };
+                    let memories = [program.clone(), data.clone()];
+                    let id = peripherals
+                        .push(name, flash::new(peripheral.base, density, irq, program, data));
+                    // The core's writes to the memories go to the FLASH.
+                    for memory in memories {
+                        map.claim(memory.start, memory.end - 1, id);
+                    }
+                    *flash_id.insert(id)
+                }
                 ("exti", _) => {
                     exti_base = Some(peripheral.base);
                     peripherals.push(name, exti::new(peripheral.base, irqs, lines))
@@ -598,8 +674,15 @@ impl Core for Processor {
         let chip = Chip::new(Io::new(peripherals, map), RESET_HZ)
             .with_shared(SharedState::new(Shared::new(lsi)));
         let cpu = Cpu::new(crate::Config { sp_reset: device.sp_reset, vectors: VECTORS });
-        let processor =
-            Processor { cpu, waiting: None, itc, cfg, exti: exti_base, priorities: [0xFF; 8] };
+        let processor = Processor {
+            cpu,
+            waiting: None,
+            itc,
+            cfg,
+            flash: flash_id,
+            exti: exti_base,
+            priorities: [0xFF; 8],
+        };
         let memory = Memory::new(device);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
@@ -616,7 +699,8 @@ impl Core for Processor {
     fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
         self.take_inputs(lines, chip);
         let before = self.cpu.registers();
-        let step = self.cpu.step(&mut ChipBus { mem })?;
+        let programming_data = self.programming_data(chip);
+        let step = self.cpu.step(&mut ChipBus { mem, programming_data })?;
         self.ran(step, before, mem)
     }
 
@@ -624,7 +708,7 @@ impl Core for Processor {
         &mut self,
         answer: Result<u32, Fault>,
         mem: &mut Memory,
-        _: &Chip,
+        chip: &Chip,
     ) -> Result<CoreStep, Fault> {
         let answer = match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Entered => return answer.map(|_| CoreStep::Running),
@@ -635,7 +719,8 @@ impl Core for Processor {
         };
         // A step that waited touched a peripheral or reported, so it is
         // never a loop that changes nothing. HALT does not wait.
-        let step = self.cpu.resume(&mut ChipBus { mem }, answer)?;
+        let programming_data = self.programming_data(chip);
+        let step = self.cpu.resume(&mut ChipBus { mem, programming_data }, answer)?;
         self.step(step, mem)
     }
 

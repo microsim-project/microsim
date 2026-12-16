@@ -83,20 +83,6 @@ fn running_code_from_ram_that_nothing_has_written_faults() {
     );
 }
 
-/// RM0016 rev 14 section 4: writing flash and the data EEPROM takes the
-/// flash interface, which is not modelled.
-#[test]
-fn a_write_to_flash_or_the_eeprom_faults() {
-    assert_eq!(
-        fault(stm8_asm!("ld a, #1\n ld 0x9000, a\n jra .")),
-        Fault::Unmodelled { what: "programming the flash memory" }
-    );
-    assert_eq!(
-        fault(stm8_asm!("ld a, #1\n ld 0x4000, a\n jra .")),
-        Fault::Unmodelled { what: "programming the data EEPROM" }
-    );
-}
-
 /// DS6120 rev 15 section 6.1: 640 bytes of data EEPROM from 0x4000. An
 /// image puts data there, as a programmer does.
 #[test]

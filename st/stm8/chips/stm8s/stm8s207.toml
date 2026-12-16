@@ -105,8 +105,10 @@ checked = true
 
 [peripheral.FLASH]
 kind = "flash"
+variant = "high_density"
 base = 0x505A
 interrupts = { global = 24 }
+checked = true
 
 [peripheral.EXTI]
 kind = "exti"
