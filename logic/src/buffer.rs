@@ -55,12 +55,38 @@ pub fn buffer<const N: usize>(
     input: In,
     controls: [In; N],
     enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
+    output: Out,
+    delays: Timing,
+) {
+    add(sim, input, false, controls, enabled, output, delays);
+}
+
+/// Put an inverting buffer on the board: as [`buffer`], but `output`
+/// shows the complement of `input` while it is enabled.
+pub fn inverting_buffer<const N: usize>(
+    sim: &mut Sim,
+    input: In,
+    controls: [In; N],
+    enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
+    output: Out,
+    delays: Timing,
+) {
+    add(sim, input, true, controls, enabled, output, delays);
+}
+
+/// Put a buffer on the board that inverts its input if `invert` says so.
+fn add<const N: usize>(
+    sim: &mut Sim,
+    input: In,
+    invert: bool,
+    controls: [In; N],
+    enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
     mut output: Out,
     delays: Timing,
 ) {
     sim.spawn(move |cx| async move {
         let drives = |enabled: Option<bool>| match enabled {
-            Some(true) => drive(input.bit()),
+            Some(true) => drive(input.bit().map(|bit| bit != invert)),
             Some(false) => Drive::HighZ,
             None => Drive::Unknown,
         };

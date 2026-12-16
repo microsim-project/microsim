@@ -1,8 +1,8 @@
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, Time};
 
-use super::{Timing, buffer};
-use crate::testing::output_delay;
+use super::{Timing, buffer, inverting_buffer};
+use crate::testing::{check_function_table, output_delay};
 use crate::{In, Out};
 
 /// A buffer enabled while its one control is low, with delays that differ.
@@ -58,4 +58,28 @@ fn an_input_change_during_an_enable_waits_for_it() {
     let after: Vec<_> =
         sim.nets().history(output).iter().copied().filter(|&(time, _)| time > ns(100)).collect();
     assert_eq!(after, [(ns(120), Level::High)]);
+}
+
+/// An inverting buffer drives the complement of its input while enabled, and is off the bus
+/// while not.
+///
+/// This is simulation machinery shared by the inverting buffers. The chips' tests check their
+/// datasheets' function tables.
+#[test]
+fn an_inverting_buffer_drives_the_complement() {
+    let chip = |sim: &mut Sim, [enable, input]: [NetId; 2], [output]: [NetId; 1]| {
+        let delays = Timing::same(Time::from_ns(10), Time::from_ns(20), Time::from_ns(30));
+        let (control, input) = (In::new(sim, enable), In::new(sim, input));
+        let output = Out::delayed(sim, output, Time::ZERO);
+        let enabled = |[control]: [Level; 1]| control.bit().map(|high| !high);
+        inverting_buffer(sim, input, [control], enabled, output, delays);
+    };
+    #[rustfmt::skip]
+    let rows = [
+        // EN IN OUT
+        "L L  H",
+        "L H  L",
+        "H X  Z",
+    ];
+    check_function_table(chip, &rows);
 }

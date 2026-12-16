@@ -13,7 +13,7 @@
 //! | Decoders        | [`hc138`], [`hc154`], [`ls138`], [`ls139`]                  |
 //! | Data selectors  | [`hc153`], [`ls157`]                                        |
 //! | Adders          | [`hc283`], [`ls283`]                                        |
-//! | Buffers         | [`hc244`]                                                   |
+//! | Buffers         | [`hc244`], [`hc540`], inverting                             |
 //! | Transceivers    | [`hc245`], [`ls245`]                                        |
 //! | Shift registers | [`hc165`], parallel in, [`hc595`], parallel out             |
 //! | Counters        | [`cd4017`], decade, [`hc161`], [`ls161`], binary            |
@@ -34,6 +34,7 @@ pub mod hc244;
 pub mod hc245;
 pub mod hc283;
 pub mod hc32;
+pub mod hc540;
 pub mod hc573;
 pub mod hc595;
 pub mod hc74;
