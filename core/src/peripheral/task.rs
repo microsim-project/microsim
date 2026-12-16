@@ -240,6 +240,12 @@ impl<R> Cx<R> {
         Wait { cx: self, on, registered: None }
     }
 
+    /// Stop the machine with `fault`, for something the model does not
+    /// cover: see [`BusCx::fault`].
+    pub fn fault(&self, fault: Fault) {
+        self.access(|_, bus| bus.fault(fault));
+    }
+
     /// Wait until the given cycle. Returns at once if it has passed.
     pub fn until(&self, cycle: u64) -> Wait<'_, R> {
         self.wait(On::Cycle(cycle))

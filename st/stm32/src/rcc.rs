@@ -28,12 +28,12 @@
 //!
 //! Not modelled, and a fault: the HSE and LSE oscillators, system clocks
 //! other than HSISYS, the LSI's ready interrupt, the clock security system,
-//! the clock outputs MCO and MCO2, a USART1 kernel clock other than PCLK,
-//! an HCLK that is not a whole number of hertz (HSIDIV × AHB prescaler
-//! above 1024), and every register not mentioned here, among them the
-//! peripheral reset registers.
-//! HSIKERDIV and the kernel clock selections of I2C1, I2S1 and the ADC are
-//! kept, for when those have models.
+//! the clock outputs MCO and MCO2, a USART1 or I2C1 kernel clock other
+//! than PCLK, an HCLK that is not a whole number of hertz (HSIDIV × AHB
+//! prescaler above 1024), and every register not mentioned here, among them
+//! the peripheral reset registers.
+//! HSIKERDIV and the kernel clock selections of I2S1 and the ADC are kept,
+//! for when those have models.
 
 use microsim_core::Fault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -307,10 +307,14 @@ impl Rcc {
                 what: "a USART1 kernel clock other than PCLK (RCC_CCIPR USART1SEL)",
             });
         }
+        if value & I2C1SEL != 0 {
+            return Err(Fault::Unmodelled {
+                what: "an I2C1 kernel clock other than PCLK (RCC_CCIPR I2C1SEL)",
+            });
+        }
         let field = |mask: u32| (value & mask) >> mask.trailing_zeros();
-        // "Reserved" selections: ADCSEL 01 and 11, I2S1SEL 01, I2C1SEL 11.
-        if matches!(field(ADCSEL), 0b01 | 0b11) || field(I2S1SEL) == 0b01 || field(I2C1SEL) == 0b11
-        {
+        // "Reserved" selections: ADCSEL 01 and 11, I2S1SEL 01.
+        if matches!(field(ADCSEL), 0b01 | 0b11) || field(I2S1SEL) == 0b01 {
             return Err(Fault::Unmodelled {
                 what: "a reserved kernel clock selection in RCC_CCIPR",
             });
@@ -559,7 +563,7 @@ mod tests {
         let mut b = bench();
         b.write(CR, Size::Word, 0x0000_0D40).unwrap(); // HSIDIV 2
         b.write(CFGR, Size::Word, 0b1000 << 8).unwrap(); // HPRE 2
-        b.write(CCIPR, Size::Word, 1 << 12).unwrap(); // I2C1SEL
+        b.write(CCIPR, Size::Word, 0b10 << 14).unwrap(); // I2S1SEL
         b.write(0x40, Size::Word, 1 << 14).unwrap(); // USART1EN
         b.write(0x34, Size::Word, 1).unwrap(); // GPIOAEN
         let mut effects = vec![];
@@ -717,10 +721,10 @@ mod tests {
         b.write(CR, Size::Word, 0x0000_0940).unwrap();
         b.write(CR + 2, Size::Half, 0).unwrap();
         assert_eq!(b.read(CR, Size::Word), Ok(0x0000_0D40));
-        // ADCSEL in the top byte of CCIPR leaves I2C1SEL alone.
-        b.write(CCIPR, Size::Word, 0b01 << 12).unwrap();
+        // ADCSEL in the top byte of CCIPR leaves I2S1SEL alone.
+        b.write(CCIPR, Size::Word, 0b10 << 14).unwrap();
         b.write(CCIPR + 3, Size::Byte, 0b10 << 6).unwrap();
-        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b01 << 12));
+        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b10 << 14));
     }
 
     /// A write to an enable register that is refused switches no gate.
@@ -829,12 +833,24 @@ mod tests {
     /// The kernel clock selections of peripherals without a model read back as
     /// written.
     ///
-    /// RM0490 rev 6 section 6.4.20: ADCSEL, I2S1SEL and I2C1SEL are read/write.
+    /// RM0490 rev 6 section 6.4.20: ADCSEL and I2S1SEL are read/write.
     #[test]
     fn kernel_clock_selections_for_unmodelled_peripherals_are_kept() {
         let mut b = bench();
-        b.write(CCIPR, Size::Word, 0b10 << 30 | 0b10 << 14 | 0b01 << 12).unwrap();
-        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b10 << 14 | 0b01 << 12));
+        b.write(CCIPR, Size::Word, 0b10 << 30 | 0b10 << 14).unwrap();
+        assert_eq!(b.read(CCIPR, Size::Word), Ok(0b10 << 30 | 0b10 << 14));
+    }
+
+    /// I2C1 runs from PCLK only: another kernel clock is refused.
+    ///
+    /// RM0490 rev 6 section 6.4.20: I2C1SEL 01 selects SYSCLK and 10 HSIKER.
+    #[test]
+    fn an_i2c1_kernel_clock_other_than_pclk_is_refused() {
+        let mut b = bench();
+        let refusal = refused("an I2C1 kernel clock other than PCLK (RCC_CCIPR I2C1SEL)");
+        for sel in [0b01, 0b10] {
+            assert_eq!(b.write(CCIPR, Size::Word, sel << 12), refusal);
+        }
     }
 
     /// Reserved bits, stopping the flash memory's clock, byte accesses to RCC_CR

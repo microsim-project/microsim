@@ -74,6 +74,8 @@ pub struct Io {
     clock_waits: Vec<(WaitKey, Waker)>,
     /// The clock's change count at the last poll.
     clock_seen: usize,
+    /// A fault a peripheral stopped the machine with from a poll.
+    fault: Option<Fault>,
     /// Every peripheral has been polled once.
     started: bool,
     /// For each peripheral, its interrupt requests as of its last poll.
@@ -201,6 +203,7 @@ impl Io {
             timers: Vec::new(),
             clock_waits: Vec::new(),
             clock_seen: 0,
+            fault: None,
             wakes_through,
             woken: vec![0; words],
             requests_changed: true,
@@ -333,6 +336,17 @@ impl Io {
         let index = id.index();
         let peripheral = self.peripherals.get_mut(id);
         peripheral.poll(cx);
+        if let Some(fault) = cx.take_fault() {
+            let fault = match fault {
+                Fault::Unmodelled { what } => {
+                    let peripheral = self.peripherals.name(id).to_owned();
+                    Fault::UnmodelledIn { peripheral, what }
+                }
+                fault => fault,
+            };
+            self.fault.get_or_insert(fault);
+        }
+        let peripheral = self.peripherals.get_mut(id);
         let (now, next) = (peripheral.interrupts(cx.cycle), peripheral.interrupts(cx.cycle + 1));
         // Nothing new is the same request as at its last poll, now and from
         // the next cycle on.
@@ -422,7 +436,8 @@ impl Io {
             "only a register access changes what the peripherals share"
         );
         let answer = cx.take_answer();
-        Performed { result, frequency, halt, deferred, answer, reset: cx.take_reset() }
+        let (reset, fault) = (cx.take_reset(), self.fault.take());
+        Performed { result, frequency, halt, deferred, answer, reset, fault }
     }
 
     /// The interrupt requests visible at `cycle`, one bit per line.
@@ -537,6 +552,8 @@ struct Performed<R> {
     deferred: bool,
     answer: Option<Result<u32, Fault>>,
     reset: Option<ResetRequest>,
+    /// A fault a peripheral stopped the machine with from a poll.
+    fault: Option<Fault>,
 }
 
 /// Everything on the chip except the core and its memory.
@@ -566,8 +583,8 @@ pub struct Chip {
     /// The chip was reset since the machine last looked, so its core has
     /// to be reset too.
     core_reset: bool,
-    /// A peripheral could not reset when another asked for a reset. The
-    /// machine stops with it.
+    /// A peripheral could not reset when another asked for a reset, or
+    /// stopped the machine from a poll. The machine stops with it.
     fault: Option<Fault>,
 }
 
@@ -634,8 +651,11 @@ impl Chip {
         if self.outside {
             bus = bus.from_outside();
         }
-        let Performed { result, frequency, halt, deferred, mut answer, mut reset } =
+        let Performed { result, frequency, halt, deferred, mut answer, mut reset, fault } =
             self.io.perform(&mut bus, &mut watch, act);
+        if let Some(fault) = fault {
+            self.fault.get_or_insert(fault);
+        }
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
         if let Some((from_edge, hz)) = frequency {
@@ -652,6 +672,9 @@ impl Chip {
             let again = self.io.perform(&mut bus, &mut watch, |_, _| ((), Also::Nothing));
             answer = answer.or(again.answer);
             reset = reset.or(again.reset);
+            if let Some(fault) = again.fault {
+                self.fault.get_or_insert(fault);
+            }
         }
         self.halt += halt;
         self.deferred |= deferred;
@@ -1809,6 +1832,23 @@ mod tests {
         bench.clock.set_frequency(5, 2_000_000);
         bench.poll(5);
         assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5)]);
+    }
+
+    /// A function that meets something its model does not cover stops the
+    /// machine with a fault, named by its peripheral.
+    #[test]
+    fn a_function_that_faults_stops_the_machine_by_its_name() {
+        let function = |cx: Cx<Notes>, _| async move {
+            cx.until(5).await;
+            cx.fault(Fault::Unmodelled { what: "a second controller" });
+        };
+        let mut bench = Bench::with_function(function);
+        let mut effects = Vec::new();
+        let mut cx =
+            BusCx::new(5, &bench.nets, &bench.clock, &mut effects).with_shared(&mut bench.shared);
+        let performed = bench.io.perform(&mut cx, &mut bench.watched, |_, _| ((), Also::Nothing));
+        let fault = Fault::UnmodelledIn { peripheral: "FIRST".into(), what: "a second controller" };
+        assert_eq!(performed.fault, Some(fault));
     }
 
     /// A peripheral that has not been taught to reset faults, named.

@@ -40,6 +40,7 @@ pub mod exti;
 pub mod flash;
 pub mod gate;
 pub mod gpio;
+pub mod i2c;
 pub mod iwdg;
 pub mod lsi;
 pub mod rcc;
@@ -151,6 +152,16 @@ pub enum Direction {
     Out,
     /// From the pin to the peripheral.
     In,
+    /// Both ways at once, as an open-drain bus line such as I²C's SDA: the
+    /// peripheral drives its signal, and reads the pin back through a
+    /// signal of its own, named by [`input_signal`].
+    Both,
+}
+
+/// The name of the signal through which a peripheral reads back a pin it
+/// drives through `signal`, a signal that goes [`Direction::Both`] ways.
+pub fn input_signal(signal: &str) -> String {
+    format!("{signal}_IN")
 }
 
 /// One peripheral of a chip.
@@ -418,6 +429,7 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
                 let what = |direction| match direction {
                     Direction::In => "an input",
                     Direction::Out => "an output",
+                    Direction::Both => "both ways",
                 };
                 return error(format!(
                     "{name}.{} is {} in the description and {} in its model",
@@ -524,11 +536,13 @@ pub struct ModelledRegister {
 
 /// The model for a kind of peripheral, if there is one.
 pub fn model(family: Family, kind: &str) -> Option<Model> {
-    use Direction::{In, Out};
+    use Direction::{Both, In, Out};
     let (add, registers, signals): (Constructor, _, &[_]) = match (family, kind) {
         (Family::C0, "exti") => (exti::add, exti::REGISTERS, &[]),
         (Family::C0, "flash") => (flash::add, flash::REGISTERS, &[]),
         (Family::C0, "gpio") => (gpio::add, gpio::REGISTERS, &[]),
+        // SMBA is SMBus's, which the model refuses.
+        (Family::C0, "i2c") => (i2c::add, i2c::REGISTERS, &[("SCL", Both), ("SDA", Both)]),
         (Family::C0, "iwdg") => (iwdg::add, iwdg::REGISTERS, &[]),
         (Family::C0, "rcc") => (rcc::add, rcc::REGISTERS, &[]),
         // The model uses the channel as an output only: input capture is a

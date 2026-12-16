@@ -43,6 +43,8 @@ pub struct BusCx<'a> {
     /// The access is not the core's: see [`BusCx::from_outside`].
     outside: bool,
     reset: Option<ResetRequest>,
+    /// See [`BusCx::fault`].
+    fault: Option<Fault>,
     /// See [`BusCx::last_reset`].
     last_reset: Option<(Reset, u64)>,
 }
@@ -91,6 +93,7 @@ impl<'a> BusCx<'a> {
             answer: None,
             outside: false,
             reset: None,
+            fault: None,
             last_reset: None,
         }
     }
@@ -238,6 +241,19 @@ impl<'a> BusCx<'a> {
     /// What a peripheral asked of the chip's reset, the latest if several.
     pub fn take_reset(&mut self) -> Option<ResetRequest> {
         self.reset.take()
+    }
+
+    /// Stop the machine with `fault`, from a poll: for something the
+    /// peripheral meets that its model does not cover, such as another
+    /// device on a bus it controls. A register access returns its fault
+    /// instead. The first fault is kept.
+    pub fn fault(&mut self, fault: Fault) {
+        self.fault.get_or_insert(fault);
+    }
+
+    /// The fault a peripheral stopped the machine with, if any.
+    pub fn take_fault(&mut self) -> Option<Fault> {
+        self.fault.take()
     }
 
     /// The time of the cycle being processed.

@@ -13,7 +13,11 @@
 //! signal that AFRL/AFRH select, from [`Description::routes`]: an output
 //! signal's level drives the pin, push-pull or open-drain as OTYPER says,
 //! and falls back to the pull while the peripheral leaves its signal
-//! undriven; an input signal follows the pin. A function that is not in
+//! undriven; an input signal follows the pin. A signal that goes both ways,
+//! such as I²C's SDA, does both: the peripheral's signal drives the pin, and
+//! a second signal (see [`crate::input_signal`]) follows it, as the output
+//! buffer and the alternate function input of figure 19 do (section
+//! 8.3.11). A function that is not in
 //! the routes leaves only the pull. Either its peripheral has no model, or
 //! the model does not use the signal, so setting up the peripheral to use it
 //! is a fault anyway, or it is not a peripheral signal (the debug port on
@@ -40,7 +44,7 @@ use microsim_core::{Fault, Finding};
 use crate::gate::Gate;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, PortInputs,
-    Route, Shared,
+    Route, Shared, input_signal,
 };
 
 mod reg {
@@ -83,8 +87,9 @@ const ANALOG: u32 = 3;
 struct PinRoute {
     pin: usize,
     af: u32,
-    signal: NetId,
-    /// For an input signal, the port's driver on its net.
+    /// The signal that drives the pin, for an output.
+    output: Option<NetId>,
+    /// For an input, the port's driver on the signal that follows the pin.
     input: Option<DriverId>,
     /// What that driver was last asked to do.
     driven: Drive,
@@ -171,9 +176,15 @@ fn parts(
         .filter_map(|route| {
             let pin: usize = route.pin.strip_prefix(prefix.as_str())?.parse().ok()?;
             assert!(pin < 16 && route.af < 16, "bad route {route:?}");
-            let signal = cx.signal(&route.signal);
-            let input = (route.direction == Direction::In).then(|| cx.sim.add_driver(signal));
-            Some(PinRoute { pin, af: u32::from(route.af), signal, input, driven: Drive::HighZ })
+            let (output, input) = match route.direction {
+                Direction::Out => (Some(cx.signal(&route.signal)), None),
+                Direction::In => (None, Some(cx.signal(&route.signal))),
+                Direction::Both => {
+                    (Some(cx.signal(&route.signal)), Some(cx.signal(&input_signal(&route.signal))))
+                }
+            };
+            let input = input.map(|signal| cx.sim.add_driver(signal));
+            Some(PinRoute { pin, af: u32::from(route.af), output, input, driven: Drive::HighZ })
         })
         .collect();
     let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2] };
@@ -290,7 +301,7 @@ impl Pins {
             OUTPUT if !high => Drive::Low,
             ANALOG => Drive::HighZ,
             ALTERNATE => match self.route(pin, setup) {
-                Some(route) if route.input.is_none() => match nets.level(route.signal) {
+                Some(PinRoute { output: Some(signal), .. }) => match nets.level(*signal) {
                     Level::High if !open_drain => Drive::High,
                     Level::Low => Drive::Low,
                     // Released, open-drain high, or nothing to pass on.
@@ -334,10 +345,10 @@ impl Pins {
     /// signal of each output route a pin is connected through, and the pin
     /// of each such input route.
     fn followed(&self, setup: Setup) -> impl Iterator<Item = NetId> {
-        self.routes
-            .iter()
-            .filter(move |route| setup.selects(route))
-            .map(|route| if route.input.is_some() { self.nets[route.pin] } else { route.signal })
+        self.routes.iter().filter(move |route| setup.selects(route)).flat_map(|route| {
+            let pin = route.input.map(|_| self.nets[route.pin]);
+            route.output.into_iter().chain(pin)
+        })
     }
 }
 
@@ -508,7 +519,7 @@ mod tests {
 
     const BASE: u32 = 0x5000_0000;
 
-    /// Two made-up routes on port B, both on AF5, and one on port A.
+    /// Three made-up routes on port B, all on AF5, and one on port A.
     fn routes() -> Vec<Route> {
         let route = |pin: &str, signal: &str, direction| Route {
             pin: pin.into(),
@@ -519,6 +530,7 @@ mod tests {
         vec![
             route("PB1", "TEST_OUT", Direction::Out),
             route("PB2", "TEST_IN", Direction::In),
+            route("PB3", "TEST_BUS", Direction::Both),
             route("PA1", "OTHER_PORT", Direction::Out),
         ]
     }
@@ -832,6 +844,45 @@ mod tests {
         assert_eq!(b.sim.nets().level(signal), Level::Floating, "output mode: not connected");
     }
 
+    /// A signal that goes both ways drives its pin open-drain, and its input
+    /// signal follows the pin, whoever drives it.
+    ///
+    /// RM0490 rev 6 section 8.3.11 and figure 19: in alternate-function mode
+    /// the output buffer "is driven by the signals coming from the
+    /// peripheral", and the Schmitt trigger input, which feeds the alternate
+    /// function input, "is activated".
+    #[test]
+    fn a_signal_that_goes_both_ways_drives_the_pin_and_follows_it() {
+        let mut b = bench('B');
+        let (signal, input) = (b.net("TEST_BUS"), b.net("TEST_BUS_IN"));
+        let peripheral = b.sim.add_driver(signal);
+        let outside = b.sim.add_driver(b.nets[3]);
+        // Drive at this cycle, and poll the port again as the pin's change
+        // wakes it.
+        let set = |b: &mut Bench, driver: DriverId, drive: Drive| {
+            let time = b.clock.time_of_edge(b.cycle);
+            b.sim.nets_mut().drive(driver, drive, time);
+            b.poll();
+            b.poll();
+        };
+        let input_level = |b: &Bench| b.sim.nets().level(input);
+        b.write(reg::OTYPER, Size::Word, 1 << 3).unwrap();
+        b.write(reg::PUPDR, Size::Word, 1 << 6).unwrap(); // PB3 pulled up
+        b.alternate(3, 5);
+        b.poll();
+        assert_eq!(input_level(&b), Level::High, "the pull");
+        set(&mut b, peripheral, Drive::Low);
+        assert_eq!(b.driven(3), Drive::Low);
+        assert_eq!(input_level(&b), Level::Low, "its own low, read back");
+        set(&mut b, peripheral, Drive::High);
+        assert_eq!(b.driven(3), Drive::PullUp, "open-drain: released");
+        assert_eq!(input_level(&b), Level::High);
+        set(&mut b, outside, Drive::Low);
+        assert_eq!(input_level(&b), Level::Low, "another device's low");
+        b.output(3);
+        assert_eq!(input_level(&b), Level::Floating, "output mode: not connected");
+    }
+
     /// The port asks to watch a net only while a pin is connected through
     /// a route: the signal of an output route, the pin of an input route.
     #[test]
@@ -887,7 +938,7 @@ mod tests {
     #[test]
     fn a_port_only_takes_its_own_routes() {
         let b = bench('B');
-        assert_eq!(b.routes, 2);
+        assert_eq!(b.routes, 3);
     }
 
     /// A port whose clock is off in RCC_IOPENR refuses accesses.

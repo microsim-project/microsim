@@ -188,8 +188,9 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
     microsim_stm32::model(Family::C0, &peripheral.kind).is_some()
 }
 
-/// The pads route only the signals that models use: USART TX and RX, which
-/// DS13867 rev 4 tables 13 to 20 give these pads.
+/// The pads route only the signals that models use: USART TX and RX, TIM14
+/// CH1 and I2C1 SCL and SDA, which DS13867 rev 4 tables 13 to 20 give these
+/// pads.
 #[test]
 fn the_chip_routes_the_signals_that_models_use() {
     let mut routes: Vec<_> = device()
@@ -222,6 +223,14 @@ fn the_chip_routes_the_signals_that_models_use() {
         "PA8 AF13 TIM14_CH1 Out",
         "PB1 AF0 TIM14_CH1 Out",
         "PF0 AF2 TIM14_CH1 Out",
+        "PA9 AF6 I2C1_SCL Both",
+        "PB6 AF6 I2C1_SCL Both",
+        "PB7 AF14 I2C1_SCL Both",
+        "PB8 AF6 I2C1_SCL Both",
+        "PA10 AF6 I2C1_SDA Both",
+        "PB7 AF6 I2C1_SDA Both",
+        "PB9 AF6 I2C1_SDA Both",
+        "PC14 AF14 I2C1_SDA Both",
     ];
     expected.sort();
     assert_eq!(routes, expected);

@@ -1,0 +1,943 @@
+//! I2C1, the I²C interface of the STM32C0, as a controller: RM0490 rev 6
+//! chapter 25.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the
+//! registers are [`Regs`], and the function generates the bus's START and
+//! STOP conditions, the address and the bytes on the signals `<name>_SCL`
+//! and `<name>_SDA`, which the GPIO ports route to pins in open-drain
+//! alternate-function mode. It reads the lines back through
+//! `<name>_SCL_IN` and `<name>_SDA_IN` (see [`crate::input_signal`]). A
+//! released line is high on the signal, which a pin in open-drain mode
+//! turns into the pull-up's level, and a pin in push-pull mode would
+//! drive high.
+//!
+//! Timing (section 25.4.9), in periods of I2CCLK, which is PCLK: the
+//! controller detects its own edges of SCL `tSYNC` after them, and counts
+//! SCL low for tSCLL = (SCLL + 1) × tPRESC and high for tSCLH = (SCLH + 1)
+//! × tPRESC from there, with tPRESC = (PRESC + 1) × tI2CCLK. A target that
+//! holds SCL low stretches the low period. After SCL falls, SDA changes
+//! after tSDADEL = SDADEL × tPRESC + tI2CCLK (section 25.4.5), and SCL is
+//! held low for tSCLDEL = (SCLDEL + 1) × tPRESC after that at least.
+//! SCLH also gives the hold time of a START and the set-up time of a STOP,
+//! and SCLL the set-up time of a repeated START and the bus free time
+//! before a START. The controller reads SDA when it detects SCL high.
+// TODO: measure on hardware: tSYNC, which section 25.4.9 gives as two to
+// three I2CCLK periods plus the delays of the noise filters (the model: three
+// periods and DNF, without the analog filter's delay); when the controller
+// reads SDA in the high period (the model: as it detects SCL high); and the
+// bus free time and repeated START set-up time that SCLL gives (the model:
+// tSCLL from SDA rising, and from SCL detected high).
+//!
+//! Transfers (sections 25.4.7 and 25.4.9): setting START sends a START, or a
+//! repeated START after TC, and the 7-bit address from SADD with RD_WRN.
+//! NBYTES bytes follow. A controller transmitter takes each byte from
+//! I2C_TXDR after the ninth clock of the last, and sets TXIS while I2C_TXDR
+//! is empty and a byte of the NBYTES is still to come. Until it has the
+//! byte it holds SCL low. A controller receiver puts each byte in
+//! I2C_RXDR after its eighth clock, holding SCL low before the ninth while
+//! RXNE is still set, and answers the last byte of the transfer with a
+//! NACK. With RELOAD, the end of the NBYTES sets TCR and holds SCL low
+//! until NBYTES is written. Otherwise AUTOEND sends a STOP, or TC is set
+//! and SCL held low until START or STOP is set. A NACK from the target
+//! sets NACKF and sends a STOP. A STOP the controller sends sets STOPF.
+//! BUSY is set from the START to the STOP. Clearing PE releases the lines
+//! and clears the flags (section 25.4.6).
+// TODO: check on hardware whether a controller receiver with RELOAD answers
+// the last byte of the NBYTES with an ACK and sets TCR after its ninth clock,
+// as the model does, and what PE kept low for fewer than three APB cycles
+// does.
+//!
+//! The interrupt is RXNE & RXIE, TXIS & TXIE, STOPF & STOPIE, TC or TCR
+//! with TCIE, and NACKF & NACKIE, from the edge after the flag rises.
+//!
+//! Not modelled, and a fault: target mode (own addresses, general call,
+//! byte control, NOSTRETCH, NACK), 10-bit addressing, SMBus (PEC, alerts,
+//! timeouts, the host and device addresses), DMA requests, wake-up from
+//! Stop, an I2CCLK other than PCLK, which RCC refuses, configuration that
+//! sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that
+//! breaks the clock requirements of section 25.4.3, setting STOP outside
+//! a transfer, and accesses other than by words (section 25.9). On the
+//! bus: another device that pulls SCL low in the high period, or SDA low
+//! while the controller sends a 1, which means arbitration with another
+//! controller, and a START or STOP from another device.
+
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Fault, Finding};
+
+use crate::gate::Gate;
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
+};
+
+pub mod reg {
+    pub const CR1: u32 = 0x00;
+    pub const CR2: u32 = 0x04;
+    pub const OAR1: u32 = 0x08;
+    pub const OAR2: u32 = 0x0C;
+    pub const TIMINGR: u32 = 0x10;
+    pub const TIMEOUTR: u32 = 0x14;
+    pub const ISR: u32 = 0x18;
+    pub const ICR: u32 = 0x1C;
+    pub const PECR: u32 = 0x20;
+    pub const RXDR: u32 = 0x24;
+    pub const TXDR: u32 = 0x28;
+}
+
+// I2C_CR1, section 25.9.1.
+pub const PE: u32 = 1 << 0;
+pub const TXIE: u32 = 1 << 1;
+pub const RXIE: u32 = 1 << 2;
+pub const ADDRIE: u32 = 1 << 3;
+pub const NACKIE: u32 = 1 << 4;
+pub const STOPIE: u32 = 1 << 5;
+pub const TCIE: u32 = 1 << 6;
+pub const ERRIE: u32 = 1 << 7;
+pub const DNF: u32 = 0xF << 8;
+pub const ANFOFF: u32 = 1 << 12;
+pub const TXDMAEN: u32 = 1 << 14;
+pub const RXDMAEN: u32 = 1 << 15;
+pub const SBC: u32 = 1 << 16;
+pub const NOSTRETCH: u32 = 1 << 17;
+pub const WUPEN: u32 = 1 << 18;
+pub const GCEN: u32 = 1 << 19;
+pub const SMBHEN: u32 = 1 << 20;
+pub const SMBDEN: u32 = 1 << 21;
+pub const ALERTEN: u32 = 1 << 22;
+pub const PECEN: u32 = 1 << 23;
+
+// I2C_CR2, section 25.9.2.
+pub const SADD: u32 = 0x3FF;
+pub const RD_WRN: u32 = 1 << 10;
+pub const ADD10: u32 = 1 << 11;
+pub const HEAD10R: u32 = 1 << 12;
+pub const START: u32 = 1 << 13;
+pub const STOP: u32 = 1 << 14;
+pub const NACK: u32 = 1 << 15;
+pub const NBYTES: u32 = 0xFF << 16;
+pub const RELOAD: u32 = 1 << 24;
+pub const AUTOEND: u32 = 1 << 25;
+pub const PECBYTE: u32 = 1 << 26;
+
+// I2C_ISR, section 25.9.7.
+pub const TXE: u32 = 1 << 0;
+pub const TXIS: u32 = 1 << 1;
+pub const RXNE: u32 = 1 << 2;
+pub const NACKF: u32 = 1 << 4;
+pub const STOPF: u32 = 1 << 5;
+pub const TC: u32 = 1 << 6;
+pub const TCR: u32 = 1 << 7;
+pub const BUSY: u32 = 1 << 15;
+
+// I2C_ICR, section 25.9.8.
+pub const ADDRCF: u32 = 1 << 3;
+pub const NACKCF: u32 = 1 << 4;
+pub const STOPCF: u32 = 1 << 5;
+pub const BERRCF: u32 = 1 << 8;
+pub const ARLOCF: u32 = 1 << 9;
+pub const OVRCF: u32 = 1 << 10;
+pub const PECCF: u32 = 1 << 11;
+pub const TIMOUTCF: u32 = 1 << 12;
+pub const ALERTCF: u32 = 1 << 13;
+
+/// OA1EN in I2C_OAR1 and OA2EN in I2C_OAR2 (sections 25.9.3 and 25.9.4).
+const OA_EN: u32 = 1 << 15;
+/// TIMOUTEN and TEXTEN in I2C_TIMEOUTR (section 25.9.6).
+const TIMEOUT_EN: u32 = 1 << 15 | 1 << 31;
+/// The reserved bits of I2C_TIMINGR, 27:24 (section 25.9.5).
+const TIMINGR_RESERVED: u32 = 0xF << 24;
+
+/// The bits of I2C_CR1 whose features the model refuses, with what they
+/// are.
+const CR1_REFUSED: &[(u32, &str)] = &[
+    (TXDMAEN | RXDMAEN, "I2C DMA requests (TXDMAEN, RXDMAEN)"),
+    (SBC | NOSTRETCH | GCEN, "I2C target mode (SBC, NOSTRETCH, GCEN)"),
+    (WUPEN, "I2C wake-up from Stop mode (WUPEN)"),
+    (SMBHEN | SMBDEN | ALERTEN | PECEN, "SMBus (SMBHEN, SMBDEN, ALERTEN, PECEN)"),
+];
+
+/// The registers of I2C1, with the reset values of section 25.9.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "OAR1", offset: reg::OAR1, reset: Some(0) },
+    ModelledRegister { name: "OAR2", offset: reg::OAR2, reset: Some(0) },
+    ModelledRegister { name: "TIMINGR", offset: reg::TIMINGR, reset: Some(0) },
+    ModelledRegister { name: "TIMEOUTR", offset: reg::TIMEOUTR, reset: Some(0) },
+    ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(TXE) },
+    ModelledRegister { name: "ICR", offset: reg::ICR, reset: Some(0) },
+    ModelledRegister { name: "PECR", offset: reg::PECR, reset: Some(0) },
+    ModelledRegister { name: "RXDR", offset: reg::RXDR, reset: Some(0) },
+    ModelledRegister { name: "TXDR", offset: reg::TXDR, reset: Some(0) },
+];
+
+pub type I2c = Async<Regs>;
+
+/// A line of the bus: the controller's driver on its signal, and the
+/// signal that reads the pin back.
+#[derive(Clone, Copy)]
+struct Line {
+    driver: DriverId,
+    input: NetId,
+}
+
+/// Add an I2C interface, with its SCL and SDA signals.
+pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let name = &description.name;
+    let mut line = |signal: &str| {
+        let signal = format!("{name}_{signal}");
+        let output = cx.signal(&signal);
+        Line { driver: cx.sim.add_driver(output), input: cx.signal(&input_signal(&signal)) }
+    };
+    let (scl, sda) = (line("SCL"), line("SDA"));
+    let &[irq] = description.interrupts.as_slice() else { panic!("I2C1 has one interrupt") };
+    let regs = Regs::new(description, cx.gate(name), irq, scl, sda);
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Wait for START with PE set, and run the transfers that follow, until a
+/// STOP or until PE is cleared.
+async fn behaviour(cx: Cx<Regs>) {
+    loop {
+        while !cx.regs(|regs| regs.cr1 & PE != 0 && regs.cr2 & START != 0) {
+            cx.written().await;
+        }
+        let mut controller = Controller::new(&cx);
+        // Clearing PE released the lines. A fault stops the machine.
+        if let Err(Stopped::Faulted) = controller.run().await {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Why the controller stopped short.
+enum Stopped {
+    /// PE was cleared.
+    Disabled,
+    /// Something the model does not cover, now a fault.
+    Faulted,
+}
+
+/// What the controller does after the NBYTES of a transfer.
+enum Next {
+    Stop,
+    RepeatedStart,
+}
+
+/// The controller during one run from START to STOP, with I2C_TIMINGR's
+/// delays in cycles of HCLK.
+struct Controller<'a> {
+    cx: &'a Cx<Regs>,
+    /// [`Regs::enabled`] when the run began.
+    enabled: u64,
+    scl: Line,
+    sda: Line,
+    /// tSYNC, from an edge of SCL to its detection.
+    sync: u64,
+    scll: u64,
+    sclh: u64,
+    sdadel: u64,
+    scldel: u64,
+    /// When the controller last detected SCL low, while it holds it low.
+    low_at: u64,
+}
+
+impl<'a> Controller<'a> {
+    fn new(cx: &'a Cx<Regs>) -> Self {
+        let (regs_timing, enabled, scl, sda, i2cclk, dnf) = cx.regs(|regs| {
+            (regs.timingr, regs.enabled, regs.scl, regs.sda, regs.i2cclk, (regs.cr1 & DNF) >> 8)
+        });
+        let field = |shift: u32, mask: u32| u64::from(regs_timing >> shift & mask);
+        let presc = (field(28, 0xF) + 1) * i2cclk;
+        Controller {
+            cx,
+            enabled,
+            scl,
+            sda,
+            sync: (3 + u64::from(dnf)) * i2cclk,
+            scll: (field(0, 0xFF) + 1) * presc,
+            sclh: (field(8, 0xFF) + 1) * presc,
+            sdadel: field(16, 0xF) * presc + i2cclk,
+            scldel: (field(20, 0xF) + 1) * presc,
+            low_at: 0,
+        }
+    }
+
+    /// Whether PE is still set, as when the run began.
+    fn check(&self) -> Result<(), Stopped> {
+        if self.cx.regs(|regs| regs.enabled == self.enabled) {
+            Ok(())
+        } else {
+            Err(Stopped::Disabled)
+        }
+    }
+
+    fn fault(&self, what: &'static str) -> Stopped {
+        self.cx.fault(Fault::Unmodelled { what });
+        Stopped::Faulted
+    }
+
+    /// Wait until `cycle`.
+    async fn until(&self, cycle: u64) -> Result<(), Stopped> {
+        loop {
+            self.check()?;
+            if self.cx.now() >= cycle {
+                return Ok(());
+            }
+            first([self.cx.until(cycle), self.cx.written()]).await;
+        }
+    }
+
+    /// Wait until the registers say `done`, holding SCL low meanwhile.
+    async fn stretch(&self, done: impl Fn(&Regs) -> bool) -> Result<(), Stopped> {
+        loop {
+            self.check()?;
+            if self.cx.regs(|regs| done(regs)) {
+                return Ok(());
+            }
+            self.cx.written().await;
+        }
+    }
+
+    /// Drive a line low, or release it high.
+    fn drive(&self, line: Line, high: bool) {
+        self.cx.drive(line.driver, if high { Drive::High } else { Drive::Low });
+    }
+
+    /// The level of a line now, as a bit. A floating line, as without a
+    /// pull-up, or one at a level nobody knows is a finding, and stops the
+    /// controller.
+    fn level(&self, line: Line) -> Result<bool, Stopped> {
+        let (level, time) =
+            self.cx.nets(|nets, clock| (nets.level(line.input), clock.time_of_edge(self.cx.now())));
+        match Finding::unclear_input(level, line.input, time, "an I2C controller") {
+            Some(finding) => {
+                self.cx.report(finding);
+                Err(Stopped::Faulted)
+            }
+            None => Ok(level == Level::High),
+        }
+    }
+
+    /// Pull SCL low, and note when the controller detects it.
+    fn scl_low(&mut self) {
+        self.drive(self.scl, false);
+        self.low_at = self.cx.now() + self.sync;
+    }
+
+    /// Release SCL at the end of the low period, and tSCLDEL after SDA
+    /// changed at `sda_at`, wait for it to rise, as a target may hold it
+    /// low, and return when the controller detects it high.
+    async fn scl_high(&self, sda_at: u64) -> Result<u64, Stopped> {
+        let release = (self.low_at + self.scll).max(sda_at + self.scldel);
+        self.until(release).await?;
+        self.drive(self.scl, true);
+        // What the line reads now is from before the release reached it.
+        first([self.cx.changed(self.scl.input), self.cx.written()]).await;
+        while !self.level(self.scl)? {
+            self.check()?;
+            first([self.cx.changed(self.scl.input), self.cx.written()]).await;
+        }
+        let high_at = self.cx.now() + self.sync;
+        self.until(high_at).await?;
+        Ok(high_at)
+    }
+
+    /// Keep SCL high until `until`, with SDA at `sda` once a change the
+    /// controller made to it has come through, watching that nobody else
+    /// pulls SCL low or changes SDA, which would be another controller or a
+    /// misplaced START or STOP.
+    async fn hold_high(&self, until: u64, sda: bool) -> Result<(), Stopped> {
+        loop {
+            self.check()?;
+            if self.cx.now() >= until {
+                return Ok(());
+            }
+            let changes = [self.cx.changed(self.scl.input), self.cx.changed(self.sda.input)];
+            first(changes.into_iter().chain([self.cx.until(until), self.cx.written()])).await;
+            if !self.level(self.scl)? {
+                return Err(self.fault(
+                    "another device pulling SCL low in its high period, which only another \
+                     I2C controller does",
+                ));
+            }
+            if self.level(self.sda)? != sda {
+                return Err(self.fault(
+                    "another device changing SDA while SCL is high: a START or STOP, or \
+                     arbitration with another I2C controller",
+                ));
+            }
+        }
+    }
+
+    /// One clock with SDA at `bit` from tSDADEL after SCL fell, ending with
+    /// SCL low again. Returns SDA as the controller read it.
+    async fn clock(&mut self, bit: bool) -> Result<bool, Stopped> {
+        self.until(self.low_at + self.sdadel).await?;
+        self.drive(self.sda, bit);
+        let high_at = self.scl_high(self.cx.now()).await?;
+        let read = self.level(self.sda)?;
+        self.hold_high(high_at + self.sclh, read).await?;
+        self.scl_low();
+        Ok(read)
+    }
+
+    /// Send a byte. Returns whether the target acknowledged it.
+    async fn send(&mut self, byte: u8) -> Result<bool, Stopped> {
+        for index in (0..8).rev() {
+            let bit = byte >> index & 1 != 0;
+            let read = self.clock(bit).await?;
+            if bit && !read {
+                return Err(self.fault(
+                    "another device pulling SDA low while the I2C controller sends a 1, which \
+                     is arbitration with another controller",
+                ));
+            }
+        }
+        Ok(!self.clock(true).await?)
+    }
+
+    /// Receive the eight bits of a byte.
+    async fn receive(&mut self) -> Result<u8, Stopped> {
+        let mut byte = 0;
+        for _ in 0..8 {
+            byte = byte << 1 | u8::from(self.clock(true).await?);
+        }
+        Ok(byte)
+    }
+
+    /// A START from an idle bus, after the bus free time.
+    async fn start(&mut self) -> Result<(), Stopped> {
+        let free = self.cx.regs(|regs| regs.free_at) + self.scll;
+        self.until(free).await?;
+        if !self.level(self.scl)? || !self.level(self.sda)? {
+            return Err(self.fault("a START while another device holds the I2C bus"));
+        }
+        self.drive(self.sda, false);
+        self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.busy = true));
+        let start = self.cx.now();
+        self.hold_high(start + self.sclh, false).await?;
+        self.scl_low();
+        Ok(())
+    }
+
+    /// A repeated START, from SCL low after the ninth clock.
+    async fn repeated_start(&mut self) -> Result<(), Stopped> {
+        self.until(self.low_at + self.sdadel).await?;
+        self.drive(self.sda, true);
+        let high_at = self.scl_high(self.cx.now()).await?;
+        self.hold_high(high_at + self.scll, true).await?;
+        self.drive(self.sda, false);
+        let start = self.cx.now();
+        self.hold_high(start + self.sclh, false).await?;
+        self.scl_low();
+        Ok(())
+    }
+
+    /// A STOP, from SCL low after the ninth clock. Sets STOPF.
+    async fn stop(&mut self) -> Result<(), Stopped> {
+        self.until(self.low_at + self.sdadel).await?;
+        self.drive(self.sda, false);
+        let high_at = self.scl_high(self.cx.now()).await?;
+        self.hold_high(high_at + self.sclh, false).await?;
+        self.drive(self.sda, true);
+        self.cx.access(|regs, bus| {
+            regs.noting(bus.cycle, |regs| {
+                regs.stopf = true;
+                regs.busy = false;
+                regs.cr2 &= !STOP;
+                regs.writing = false;
+                regs.free_at = bus.cycle;
+            });
+        });
+        Ok(())
+    }
+
+    /// From START to STOP: the transfers that START and repeated STARTs
+    /// begin.
+    async fn run(&mut self) -> Result<(), Stopped> {
+        let requirement = self.cx.regs(|regs| regs.clock_requirement());
+        if let Some(what) = requirement {
+            return Err(self.fault(what));
+        }
+        self.start().await?;
+        while let Next::RepeatedStart = self.transfer().await? {
+            self.repeated_start().await?;
+        }
+        self.stop().await
+    }
+
+    /// One transfer: the address and the NBYTES that follow, with reloads.
+    async fn transfer(&mut self) -> Result<Next, Stopped> {
+        let (cr2, address) = self.cx.regs(|regs| (regs.cr2, regs.address()));
+        let read = cr2 & RD_WRN != 0;
+        let acknowledged = self.send(address).await?;
+        // "The START bit is reset by hardware when the target address is
+        // sent on the bus, whatever the received acknowledge value."
+        self.cx.access(|regs, bus| {
+            regs.noting(bus.cycle, |regs| {
+                regs.cr2 &= !START;
+                regs.writing = !read && acknowledged;
+                regs.to_load = regs.nbytes();
+            });
+        });
+        if !acknowledged {
+            return self.nacked();
+        }
+        loop {
+            let mut count = self.cx.regs(|regs| regs.nbytes());
+            while count > 0 {
+                count -= 1;
+                let stop = self.cx.regs(|regs| regs.cr2 & STOP != 0);
+                if read {
+                    let last = (count == 0 && self.cx.regs(|regs| regs.cr2 & RELOAD == 0)) || stop;
+                    self.receive_byte(last).await?;
+                } else if !self.send_byte().await? {
+                    return self.nacked();
+                }
+                if self.cx.regs(|regs| regs.cr2 & STOP != 0) && count > 0 {
+                    return Ok(Next::Stop);
+                }
+            }
+            let cr2 = self.cx.regs(|regs| regs.cr2);
+            if cr2 & RELOAD != 0 {
+                self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.tcr = true));
+                self.stretch(|regs| !regs.tcr).await?;
+                self.cx.access(|regs, bus| {
+                    regs.noting(bus.cycle, |regs| regs.to_load = regs.nbytes());
+                });
+                continue;
+            }
+            if cr2 & AUTOEND != 0 {
+                return Ok(Next::Stop);
+            }
+            self.cx.access(|regs, bus| {
+                regs.noting(bus.cycle, |regs| {
+                    regs.tc = true;
+                    regs.writing = false;
+                });
+            });
+            self.stretch(|regs| !regs.tc).await?;
+            return Ok(if self.cx.regs(|regs| regs.cr2 & STOP != 0) {
+                Next::Stop
+            } else {
+                Next::RepeatedStart
+            });
+        }
+    }
+
+    /// A NACK received: NACKF, and a STOP.
+    fn nacked(&self) -> Result<Next, Stopped> {
+        self.cx.access(|regs, bus| {
+            regs.noting(bus.cycle, |regs| {
+                regs.nackf = true;
+                regs.writing = false;
+            });
+        });
+        Ok(Next::Stop)
+    }
+
+    /// Take the next byte from I2C_TXDR, holding SCL low until there is
+    /// one, and send it. Returns whether the target acknowledged it.
+    async fn send_byte(&mut self) -> Result<bool, Stopped> {
+        self.stretch(|regs| !regs.txe).await?;
+        let byte = self.cx.access(|regs, bus| {
+            regs.noting(bus.cycle, |regs| {
+                regs.txe = true;
+                regs.to_load -= 1;
+                regs.txdr
+            })
+        });
+        self.send(byte).await
+    }
+
+    /// Receive a byte into I2C_RXDR, holding SCL low before the ninth clock
+    /// while RXNE is set, and answer it with an ACK, or a NACK if `last`.
+    async fn receive_byte(&mut self, last: bool) -> Result<(), Stopped> {
+        let byte = self.receive().await?;
+        self.stretch(|regs| !regs.rxne).await?;
+        self.cx.access(|regs, bus| {
+            regs.noting(bus.cycle, |regs| {
+                regs.rxdr = byte;
+                regs.rxne = true;
+            });
+        });
+        let last = last || self.cx.regs(|regs| regs.cr2 & STOP != 0);
+        self.clock(last).await?;
+        Ok(())
+    }
+}
+
+/// The registers and flags.
+#[derive(Clone)]
+pub struct Regs {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    irq: u32,
+    scl: Line,
+    sda: Line,
+    cr1: u32,
+    cr2: u32,
+    oar1: u32,
+    oar2: u32,
+    timingr: u32,
+    timeoutr: u32,
+    txe: bool,
+    rxne: bool,
+    nackf: bool,
+    stopf: bool,
+    tc: bool,
+    tcr: bool,
+    busy: bool,
+    rxdr: u8,
+    txdr: u8,
+    /// A write transfer is past its address: TXIS may be set.
+    writing: bool,
+    /// The bytes of the NBYTES still to be taken from I2C_TXDR.
+    to_load: u32,
+    /// HCLK cycles per I2CCLK period, from when PE was set.
+    i2cclk: u64,
+    /// Counts PE being set, so that a run of the controller can tell that
+    /// PE was cleared since it began.
+    enabled: u64,
+    /// When the controller last released SDA in a STOP: the bus free time
+    /// counts from there.
+    free_at: u64,
+    /// The interrupt request before its last change, and the cycle of that
+    /// change.
+    requested_before: bool,
+    changed_at: u64,
+}
+
+impl Regs {
+    fn new(
+        description: &PeripheralDescription,
+        gate: Gate,
+        irq: u32,
+        scl: Line,
+        sda: Line,
+    ) -> Self {
+        Regs {
+            base: description.base,
+            names: Names::new(description),
+            gate,
+            irq,
+            scl,
+            sda,
+            cr1: 0,
+            cr2: 0,
+            oar1: 0,
+            oar2: 0,
+            timingr: 0,
+            timeoutr: 0,
+            txe: true,
+            rxne: false,
+            nackf: false,
+            stopf: false,
+            tc: false,
+            tcr: false,
+            busy: false,
+            rxdr: 0,
+            txdr: 0,
+            writing: false,
+            to_load: 0,
+            i2cclk: 1,
+            enabled: 0,
+            free_at: 0,
+            requested_before: false,
+            changed_at: 0,
+        }
+    }
+
+    fn nbytes(&self) -> u32 {
+        (self.cr2 & NBYTES) >> 16
+    }
+
+    /// The address byte: SADD[7:1] and RD_WRN (section 25.9.2).
+    fn address(&self) -> u8 {
+        (self.cr2 & 0xFE) as u8 | u8::from(self.cr2 & RD_WRN != 0)
+    }
+
+    fn txis(&self) -> bool {
+        self.writing && self.txe && self.to_load > 0
+    }
+
+    fn isr(&self) -> u32 {
+        let bit = |set: bool, bit: u32| if set { bit } else { 0 };
+        bit(self.txe, TXE)
+            | bit(self.txis(), TXIS)
+            | bit(self.rxne, RXNE)
+            | bit(self.nackf, NACKF)
+            | bit(self.stopf, STOPF)
+            | bit(self.tc, TC)
+            | bit(self.tcr, TCR)
+            | bit(self.busy, BUSY)
+    }
+
+    /// What section 25.4.3 asks of I2CCLK against I2C_TIMINGR, if the
+    /// timing breaks it: tI2CCLK < (tLOW − tfilters) / 4 and tI2CCLK < tHIGH.
+    fn clock_requirement(&self) -> Option<&'static str> {
+        let presc = (self.timingr >> 28) + 1;
+        let low = ((self.timingr & 0xFF) + 1) * presc;
+        let high = ((self.timingr >> 8 & 0xFF) + 1) * presc;
+        let filters = (self.cr1 & DNF) >> 8;
+        if low <= 4 + filters {
+            return Some("an SCL low time of four I2CCLK periods or less (RM0490 section 25.4.3)");
+        }
+        if high <= 1 {
+            return Some("an SCL high time of one I2CCLK period (RM0490 section 25.4.3)");
+        }
+        None
+    }
+
+    // ---- interrupts ----
+
+    fn request(&self) -> bool {
+        let on = |bits: u32| self.cr1 & bits != 0;
+        (self.rxne && on(RXIE))
+            || (self.txis() && on(TXIE))
+            || (self.stopf && on(STOPIE))
+            || ((self.tc || self.tcr) && on(TCIE))
+            || (self.nackf && on(NACKIE))
+    }
+
+    /// Change something at `cycle`, keeping the interrupt request from
+    /// before for that cycle: a flag requests the interrupt from the next.
+    fn noting<T>(&mut self, cycle: u64, change: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.request();
+        let result = change(self);
+        if self.request() != before && self.changed_at != cycle {
+            self.requested_before = before;
+            self.changed_at = cycle;
+        }
+        result
+    }
+
+    pub fn interrupts(&self, cycle: u64) -> u32 {
+        let requested =
+            if cycle > self.changed_at { self.request() } else { self.requested_before };
+        if requested { 1 << self.irq } else { 0 }
+    }
+
+    // ---- registers ----
+
+    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+        if !self.gate.is_on(cx) {
+            return Err(Fault::Unmodelled {
+                what: "an I2C interface with its clock disabled in RCC",
+            });
+        }
+        if size != Size::Word {
+            // Section 25.9: "The registers are accessed by words (32-bit)."
+            return Err(Fault::Unmodelled { what: "a byte or halfword access to an I2C register" });
+        }
+        Ok(())
+    }
+
+    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Fault> {
+        Ok(match offset {
+            reg::CR1 => self.cr1,
+            reg::CR2 => self.cr2,
+            reg::OAR1 => self.oar1,
+            reg::OAR2 => self.oar2,
+            reg::TIMINGR => self.timingr,
+            reg::TIMEOUTR => self.timeoutr,
+            reg::ISR => self.isr(),
+            reg::ICR | reg::PECR => 0,
+            reg::RXDR => {
+                if self.rxne {
+                    self.rxne = false;
+                    // The controller may be holding SCL low for this.
+                    cx.wake();
+                }
+                u32::from(self.rxdr)
+            }
+            reg::TXDR => u32::from(self.txdr),
+            offset => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    /// A change that sections 25.4.5 and 25.9 allow only while PE is clear.
+    fn while_disabled(&self, old: u32, new: u32, what: &'static str) -> Result<(), Fault> {
+        if self.cr1 & PE != 0 && old != new {
+            return Err(Fault::Unmodelled { what });
+        }
+        Ok(())
+    }
+
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        if value & 0xFF00_2000 != 0 {
+            return Err(Fault::Unmodelled { what: "a reserved bit of I2C_CR1" });
+        }
+        if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
+            return Err(Fault::Unmodelled { what });
+        }
+        let filters = DNF | ANFOFF;
+        self.while_disabled(
+            self.cr1 & filters,
+            value & filters,
+            "changing the I2C noise filters while PE is set",
+        )?;
+        let old = self.cr1;
+        self.cr1 = value;
+        if (old ^ value) & PE != 0 {
+            let on = value & PE != 0;
+            let shared = cx.shared_mut::<Shared>();
+            shared.clocks.hold_pclk(on);
+            shared.gates.hold(self.gate, on);
+            self.i2cclk = shared.clocks.apb_divider();
+            if on {
+                self.enabled += 1;
+            } else {
+                self.disable(cx);
+            }
+        }
+        Ok(())
+    }
+
+    /// Clearing PE: release the lines, and put the flags and the control
+    /// bits back (section 25.4.6).
+    fn disable(&mut self, cx: &mut BusCx) {
+        self.enabled += 1;
+        cx.drive(self.scl.driver, Drive::HighZ);
+        cx.drive(self.sda.driver, Drive::HighZ);
+        self.cr2 &= !(START | STOP | NACK);
+        self.txe = true;
+        self.rxne = false;
+        self.nackf = false;
+        self.stopf = false;
+        self.tc = false;
+        self.tcr = false;
+        self.busy = false;
+        self.writing = false;
+    }
+
+    fn write_cr2(&mut self, value: u32) -> Result<(), Fault> {
+        if value & 0xF800_0000 != 0 {
+            return Err(Fault::Unmodelled { what: "a reserved bit of I2C_CR2" });
+        }
+        if value & (ADD10 | HEAD10R) != 0 {
+            return Err(Fault::Unmodelled { what: "I2C 10-bit addressing (ADD10, HEAD10R)" });
+        }
+        if value & PECBYTE != 0 {
+            return Err(Fault::Unmodelled { what: "SMBus packet error checking (PECBYTE)" });
+        }
+        if value & NACK != 0 {
+            return Err(Fault::Unmodelled { what: "I2C target mode (NACK)" });
+        }
+        let fixed = SADD | RD_WRN | NBYTES;
+        if self.cr2 & START != 0 && (self.cr2 ^ value) & fixed != 0 {
+            // Section 25.9.2: "Changing these bits when the START bit is set
+            // is not allowed."
+            return Err(Fault::Unmodelled {
+                what: "changing SADD, RD_WRN or NBYTES while START is set",
+            });
+        }
+        if value & STOP != 0 && !self.busy {
+            return Err(Fault::Unmodelled { what: "setting STOP outside an I2C transfer" });
+        }
+        if value & START != 0 && value & STOP != 0 {
+            return Err(Fault::Unmodelled { what: "setting START and STOP together" });
+        }
+        // START and STOP stay set until the hardware clears them: writing 0
+        // has no effect.
+        let kept = self.cr2 & (START | STOP);
+        let nbytes_written = value & NBYTES != 0;
+        self.cr2 = value | kept;
+        if self.tcr && nbytes_written {
+            self.tcr = false;
+        }
+        if self.tc && value & (START | STOP) != 0 {
+            self.tc = false;
+        }
+        Ok(())
+    }
+
+    fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        match offset {
+            reg::CR1 => self.write_cr1(value, cx)?,
+            reg::CR2 => self.write_cr2(value)?,
+            reg::OAR1 | reg::OAR2 => {
+                if value & OA_EN != 0 {
+                    return Err(Fault::Unmodelled { what: "I2C target mode (OA1EN, OA2EN)" });
+                }
+                if offset == reg::OAR1 { self.oar1 = value } else { self.oar2 = value }
+            }
+            reg::TIMINGR => {
+                if value & TIMINGR_RESERVED != 0 {
+                    return Err(Fault::Unmodelled { what: "a reserved bit of I2C_TIMINGR" });
+                }
+                // Section 25.9.5: "This register must be configured when the
+                // I2C peripheral is disabled (PE = 0)."
+                self.while_disabled(self.timingr, value, "changing I2C_TIMINGR while PE is set")?;
+                self.timingr = value;
+            }
+            reg::TIMEOUTR => {
+                if value & TIMEOUT_EN != 0 {
+                    return Err(Fault::Unmodelled { what: "SMBus timeouts (TIMOUTEN, TEXTEN)" });
+                }
+                self.timeoutr = value;
+            }
+            reg::ISR => {
+                // Writing TXE flushes I2C_TXDR. TXIS takes a write only with
+                // NOSTRETCH, which the model refuses. The rest is read-only.
+                if value & TXE != 0 {
+                    self.txe = true;
+                }
+            }
+            reg::ICR => {
+                let known =
+                    ADDRCF | NACKCF | STOPCF | BERRCF | ARLOCF | OVRCF | PECCF | TIMOUTCF | ALERTCF;
+                if value & !known != 0 {
+                    return Err(Fault::Unmodelled { what: "a reserved bit of I2C_ICR" });
+                }
+                self.nackf &= value & NACKCF == 0;
+                self.stopf &= value & STOPCF == 0;
+            }
+            reg::PECR | reg::RXDR => {}
+            reg::TXDR => {
+                if value & !0xFF != 0 {
+                    return Err(Fault::Unmodelled { what: "a reserved bit of I2C_TXDR" });
+                }
+                if !self.txe {
+                    // Section 25.9.11: "These bits can be written only when
+                    // TXE = 1."
+                    return Err(Fault::Unmodelled { what: "writing I2C_TXDR while TXE is clear" });
+                }
+                self.txdr = value as u8;
+                self.txe = false;
+            }
+            offset => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+}
+
+impl Registers for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        let result = self.check_access(size, cx).and_then(|()| {
+            let cycle = cx.cycle;
+            self.noting(cycle, |regs| regs.read_register(addr - regs.base, cx))
+        });
+        result.map_err(|fault| self.names.name(fault))
+    }
+
+    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        let result = self.check_access(size, cx).and_then(|()| {
+            let cycle = cx.cycle;
+            self.noting(cycle, |regs| regs.write_register(addr - regs.base, value, cx))
+        });
+        result.map_err(|fault| self.names.name(fault))
+    }
+
+    fn interrupts(&self, cycle: u64) -> u32 {
+        Regs::interrupts(self, cycle)
+    }
+}
+
+#[cfg(test)]
+mod tests;
