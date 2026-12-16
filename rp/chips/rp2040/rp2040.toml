@@ -233,11 +233,14 @@ base = 0x4005_8000
 size = 0x1000
 checked = true
 
+# Section 2.2.2 gives RTC_BASE, section 2.1.2 the 4 kB, and table 81
+# RTC_IRQ.
 [peripheral.RTC]
 kind = "rtc"
 base = 0x4005_C000
 size = 0x1000
 interrupts = { IRQ = 25 }
+checked = true
 
 # Section 2.2.2 gives ROSC_BASE, and section 2.1.2 the 4 kB.
 [peripheral.ROSC]

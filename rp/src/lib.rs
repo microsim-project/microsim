@@ -20,6 +20,7 @@ mod pwm;
 mod resets;
 mod rosc;
 pub mod rp2040;
+mod rtc;
 mod sio;
 mod spi;
 mod ssi;
@@ -61,6 +62,11 @@ struct Shared {
     timer_armed: bool,
     /// How often RESETS has put the timer into reset.
     timer_resets: u32,
+    /// How often RESETS has put the RTC into reset.
+    rtc_resets: u32,
+    /// When the RTC stops needing `clk_rtc`, or None while it is enabled:
+    /// it needs it while it runs or a write is on its way to it.
+    rtc_free_from: Option<Time>,
     /// When RESETS last took IO_BANK0 out of reset.
     bank0_released: Time,
     /// The UARTs that were enabled when their registers were last
@@ -150,6 +156,8 @@ impl Shared {
             timer_zero: 0,
             timer_armed: false,
             timer_resets: 0,
+            rtc_resets: 0,
+            rtc_free_from: Some(Time::ZERO),
             bank0_released: Time::ZERO,
             uarts_enabled: 0,
             uart_resets: [0; 2],

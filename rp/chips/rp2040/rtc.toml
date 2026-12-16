@@ -1,18 +1,21 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From RTC. Nothing is checked.
+# From RTC. The registers are checked against the RP2040 datasheet, build
+# 4c5ccacb2c2f: table 573 has their offsets, and tables 574 to 585 their
+# fields and reset values. The SVD names RTC_1 and RTC_0 "1" and "0".
+# RTC_ACTIVE, MATCH_ACTIVE, RTC_1 and RTC_0 reset to "undef".
 
 interrupts = ["IRQ"]
 
 [register]
-CLKDIV_M1 = { offset = 0x00, reset = 0x0000_0000 }
-SETUP_0 = { offset = 0x04, reset = 0x0000_0000 }
-SETUP_1 = { offset = 0x08, reset = 0x0000_0000 }
-CTRL = { offset = 0x0C, reset = 0x0000_0000 }
-IRQ_SETUP_0 = { offset = 0x10, reset = 0x0000_0000 }
-IRQ_SETUP_1 = { offset = 0x14, reset = 0x0000_0000 }
-1 = { offset = 0x18, reset = 0x0000_0000 }
-0 = { offset = 0x1C, reset = 0x0000_0000 }
-INTR = { offset = 0x20, reset = 0x0000_0000 }
-INTE = { offset = 0x24, reset = 0x0000_0000 }
-INTF = { offset = 0x28, reset = 0x0000_0000 }
-INTS = { offset = 0x2C, reset = 0x0000_0000 }
+CLKDIV_M1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+SETUP_0 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+SETUP_1 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+CTRL = { offset = 0x0C, reset = "0b0000_0000_0000_0000_0000_0000_0000_00X0", checked = true }
+IRQ_SETUP_0 = { offset = 0x10, reset = "0b00X0_0000_0000_0000_0000_0000_0000_0000", checked = true }
+IRQ_SETUP_1 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+RTC_1 = { offset = 0x18, reset = "0xXXXX_XXXX", checked = true }
+RTC_0 = { offset = 0x1C, reset = "0xXXXX_XXXX", checked = true }
+INTR = { offset = 0x20, reset = 0x0000_0000, checked = true }
+INTE = { offset = 0x24, reset = 0x0000_0000, checked = true }
+INTF = { offset = 0x28, reset = 0x0000_0000, checked = true }
+INTS = { offset = 0x2C, reset = 0x0000_0000, checked = true }

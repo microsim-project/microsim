@@ -16,7 +16,8 @@
 //! The clocks of the peripherals, `clk_peri`, `clk_usb`, `clk_adc` and
 //! `clk_rtc`, have generators with an enable and an auxiliary source.
 //! They hold their settings, and an enabled one has to have a source that
-//! gives a clock. Nothing runs from these clocks yet.
+//! gives a clock. The UARTs and the SPIs run from `clk_peri`, and the RTC
+//! from `clk_rtc`.
 //!
 //! The tree has the watchdog's tick generator too, which counts cycles
 //! of `clk_ref` for the timer.
@@ -391,6 +392,16 @@ impl Tree {
         (self.ctrl[0] & ENABLE != 0).then(|| self.source_hz(*source, now).ok()).flatten()
     }
 
+    /// `clk_rtc` at `now`, if its generator is enabled: the frequency of
+    /// its source in hertz, and the whole number that divides it, INT of
+    /// CLK_RTC_DIV, "0 -> divide by 2^16" (table 236). The fraction is 0,
+    /// as one that is not faults.
+    pub(crate) fn rtc_clock(&self, now: Time) -> Option<(u64, u64)> {
+        let source = GENERATORS[3].sources.get(((self.ctrl[3] & AUXSRC) >> 5) as usize)?;
+        let hz = (self.ctrl[3] & ENABLE != 0).then(|| self.source_hz(*source, now).ok())??;
+        Some((hz, divisor(self.div[3] >> 8)))
+    }
+
     /// Whether every generator that is enabled has a source that gives a
     /// clock at `now`, or what about one has no model.
     fn check_generators(&self, now: Time) -> Result<(), &'static str> {
@@ -415,6 +426,7 @@ impl Tree {
         let shared = cx.shared::<Shared>();
         let (old, armed) = (shared.clocks, shared.timer_armed);
         let (uarts, spis) = (shared.uarts_enabled, shared.spis_enabled);
+        let rtc = shared.rtc_free_from.is_none_or(|free| now < free);
         let tick_changes = old.ticking(now) != self.ticking(now);
         if tick_changes {
             (self.ticks, self.ticks_at) = (old.tick_count(now), now);
@@ -444,6 +456,13 @@ impl Tree {
         if spis != 0 && (hz != cx.clock.hz() || self.peri_hz(now) != old.peri_hz(now)) {
             return Err(Refused::Unmodelled(
                 "a change of the system clock or clk_peri while an SPI is enabled",
+            ));
+        }
+        // The RTC counts the periods of clk_rtc it took when it came to
+        // need it.
+        if rtc && self.rtc_clock(now) != old.rtc_clock(now) {
+            return Err(Refused::Unmodelled(
+                "a change of clk_rtc while the RTC is enabled or a write is on its way to it",
             ));
         }
         cx.shared_mut::<Shared>().clocks = self;

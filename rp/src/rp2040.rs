@@ -72,6 +72,7 @@ use crate::psm::{self, Psm};
 use crate::pwm::{self, Pwm};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
+use crate::rtc::{self, Rtc};
 use crate::sio::{self, Sio};
 use crate::spi::{self, Spi};
 use crate::ssi::{self, Ssi};
@@ -284,6 +285,15 @@ fn add_spi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.builder.peripheral(name, range.0, range.1, Async::new(spi, spi::run));
 }
 
+/// Add the RTC.
+fn add_rtc(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let [interrupt] = rules.interrupts[..] else {
+        panic!("the RTC's description has one interrupt")
+    };
+    let rtc = Bus { block: Rtc::new(interrupt), names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, Async::new(rtc, rtc::run));
+}
+
 /// Add an I2C: I2C0, or else I2C1.
 fn add_i2c(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "I2C0");
@@ -392,6 +402,7 @@ fn model(kind: &str) -> Option<Model> {
         "xosc" => model(xosc::REGISTERS, add::<Xosc>),
         "uart" => model(uart::REGISTERS, add_uart),
         "timer" => model(timer::REGISTERS, add_timer),
+        "rtc" => model(rtc::REGISTERS, add_rtc),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "sysinfo" => model(sysinfo::REGISTERS, add::<Sysinfo>),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),

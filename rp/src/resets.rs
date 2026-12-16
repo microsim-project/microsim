@@ -97,6 +97,11 @@ impl Block for Resets {
                     shared.timer_armed = false;
                     shared.timer_resets += 1;
                 }
+                // The RTC in reset needs no clock.
+                if !shared.held & value & bit("RTC").expect("RESETS has the RTC") != 0 {
+                    shared.rtc_resets += 1;
+                    shared.rtc_free_from = Some(microsim_core::sim::Time::ZERO);
+                }
                 for (uart, name) in ["UART0", "UART1"].into_iter().enumerate() {
                     if !shared.held & value & bit(name).expect("RESETS has the UARTs") != 0 {
                         shared.uarts_enabled &= !(1 << uart);
