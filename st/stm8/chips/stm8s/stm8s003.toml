@@ -129,6 +129,7 @@ kind = "tim1"
 base = 0x5250
 interrupts = { update = 11, capture_compare = 12 }
 gate = { register = "CLK.PCKENR1", bit = 7, reset = true }
+checked = true
 
 [peripheral.TIM2]
 kind = "tim2"

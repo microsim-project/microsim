@@ -162,12 +162,13 @@ fn the_stm8s105s_boot_rom_option_bytes_and_unique_id_fault_when_touched() {
     }
 }
 
-/// DS5855 rev 16 table 8: TIM1 at 0x5250, which has no model, and no UART1.
+/// DS5855 rev 16 table 8: ADC1's CSR at 0x5400, which has no model, and no
+/// UART1.
 #[test]
-fn the_stm8s105s_tim1_faults_naming_its_register_and_it_has_no_uart1() {
-    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5250\n jra ."));
+fn the_stm8s105s_adc1_faults_naming_its_register_and_it_has_no_uart1() {
+    let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5400\n jra ."));
     let no_model =
-        Fault::NoModel { peripheral: "TIM1".into(), register: Some("CR1".into()), offset: 0 };
+        Fault::NoModel { peripheral: "ADC1".into(), register: Some("CSR".into()), offset: 0x20 };
     assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5230\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x5230 }));

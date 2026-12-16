@@ -171,7 +171,7 @@ pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegi
         "iwdg" => Some(iwdg::REGISTERS),
         "rst" => Some(rst::REGISTERS),
         "spi" => Some(spi::REGISTERS),
-        "tim2" | "tim3" => tim2::Kind::of(kind, variant).map(tim2::Kind::registers),
+        "tim1" | "tim2" | "tim3" => tim2::Kind::of(kind, variant).map(tim2::Kind::registers),
         "tim4" => tim4::Layout::of(variant).map(tim4::Layout::registers),
         "uart1" | "uart2" | "uart3" => uart::Kind::of(kind).map(uart::Kind::registers),
         "wwdg" => Some(wwdg::REGISTERS),

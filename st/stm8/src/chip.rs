@@ -460,7 +460,7 @@ impl Core for Processor {
                     return Err(refuse(format!("{name} needs a gate and two interrupts")));
                 };
                 let mut drivers = Vec::new();
-                let mut inputs = [None; 3];
+                let mut inputs = [None; 4];
                 for (index, input) in inputs.iter_mut().enumerate().take(kind.channels()) {
                     let signal = tim2::Kind::signal(name, index);
                     drivers.push(sim.add_driver(outputs[&signal]));
