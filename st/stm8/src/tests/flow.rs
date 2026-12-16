@@ -281,13 +281,11 @@ fn break_is_a_nop() {
     assert_eq!((registers.pc, registers.cc), (0x8001, I1 | I0));
 }
 
-/// HALT, WFI and WFE stop the core until an interrupt or event, which the
-/// core does not model yet.
+/// WFE waits for an event from a peripheral, PM0044 rev 3, section 7.4,
+/// WFE. RM0016 rev 14 names none for the STM8S, so it faults.
 #[test]
-fn halt_wfi_and_wfe_are_unsupported() {
-    for hex in [stm8_asm!("halt"), stm8_asm!("wfi"), stm8_asm!("wfe")] {
-        assert!(matches!(fault(hex), Fault::Unsupported { .. }));
-    }
+fn wfe_is_unsupported() {
+    assert!(matches!(fault(stm8_asm!("wfe")), Fault::Unsupported { .. }));
 }
 
 /// An illegal opcode stops the step, and the core is as it was before.

@@ -5,7 +5,7 @@ use microsim_asm::stm8_asm;
 use microsim_core::Fault;
 use microsim_loader::parse_ihex;
 
-use crate::{Access, Answer, Bus, Config, Cpu, Step};
+use crate::{Access, Answer, Bus, Config, Cpu, Requests, Step};
 
 /// The first address that a [`Waits`] bus leaves to the test.
 const IO: u32 = 0x5000;
@@ -127,4 +127,27 @@ fn a_fault_in_an_access_leaves_the_core_as_it_was() {
     let fault = Fault::BadDataAddress { addr: 0x5000 };
     assert_eq!(cpu.resume(&mut bus, Err(fault.clone())), Err(fault));
     assert_eq!((cpu.registers(), cpu.now()), (before, 1));
+}
+
+/// Taking an interrupt can wait for its pushes as an instruction does,
+/// each at the last of its 9 cycles, and is not taken twice.
+#[test]
+fn an_interrupt_can_wait_for_its_pushes() {
+    let mut cpu = Cpu::new(Config { sp_reset: 0x5008, vectors: 0x8000 });
+    let mut bus = Waits::new(stm8_asm!("jra ."));
+    cpu.set_requests(Requests { pending: 1, ..Requests::default() });
+    let mut step = cpu.step(&mut bus);
+    let mut asked = Vec::new();
+    while let Ok(Step::Waiting { cycle, access }) = step {
+        assert_eq!(cycle, 8);
+        asked.push(access);
+        step = cpu.resume(&mut bus, Ok(0));
+    }
+    assert_eq!(step, Ok(Step::Entered { irq: 0, cycles: 9 }));
+    // PCL, PCH, PCE, YL, YH, XL, XH, A and CC, from 0x5008 down.
+    let cc = 0x28;
+    let bytes = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, cc];
+    let expected: Vec<_> = (0..9).map(|i| Access::Write(0x5008 - i, bytes[i as usize])).collect();
+    assert_eq!(asked, expected);
+    assert_eq!((cpu.registers().pc, cpu.now()), (0x8008, 9));
 }

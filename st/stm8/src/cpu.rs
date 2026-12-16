@@ -45,6 +45,43 @@
 //! PM0044 rev 3, section 4.1. The core reports one with
 //! [`Step::Illegal`], and the chip resets.
 //!
+//! # Interrupts
+//!
+//! The chip gives the core its interrupt requests with
+//! [`Cpu::set_requests`]: which IRQs are pending, and the software priority
+//! of each from the ITC_SPRx registers. IRQ n has vector n + 2, and IRQ 0
+//! is TLI. Between two instructions the core takes the pending interrupt
+//! with the highest software priority, if that is higher than the level
+//! in CC, and of those the one with the lowest IRQ number. TLI cannot be
+//! masked. RM0016 rev 14, sections 6.2 and 6.2.1, and table 10.
+//!
+//! Taking one pushes PCL, PCH, PCE, Y, X, A and CC in 9 cycles, sets I1
+//! and I0 to the interrupt's priority, or level 3 for TLI, and goes to the
+//! vector. PM0044 rev 3, section 3.2, and RM0016 rev 14, section 6.2. The
+//! INT at the vector then runs as an instruction. [`Step::Entered`] tells
+//! the chip, for the peripherals that clear their request then.
+//!
+//! DIV and DIVW are interruptible, with a latency of 1 cycle, PM0044 rev
+//! 3, section 7.4: the interrupt is taken, and the division runs again
+//! after IRET. The core takes the interrupt after the division instead.
+//! Its result is the same, and only the timing differs.
+//!
+//! # Wait and Halt
+//!
+//! WFI and HALT set level 0, save the context on the stack "in advance",
+//! and stop the core, PM0044 rev 3, sections 3.2 and 7.4. The core is then
+//! asleep, which [`Cpu::sleeping`] tells. While it is, a step does
+//! nothing until there is an interrupt to take, and taking it pushes
+//! nothing. What wakes the core from Halt, which stops the oscillator, is
+//! the chip's: it gives the core only those requests while it halts.
+//!
+//! IRET from the interrupt that woke the core goes back to sleep without
+//! popping the context when the AL bit of CFG_GCR is set, and returns
+//! after the WFI or HALT when it is clear, RM0016 rev 14, sections 1.3.3
+//! and 6.4. The chip gives the core AL with [`Cpu::set_al`]. Neither
+//! document says what IRET does with AL set from any other interrupt, so
+//! that is a fault.
+//!
 //! # Undefined registers
 //!
 //! After DIVW by zero, "the quotient and remainder values are
@@ -53,6 +90,7 @@
 //! [`Fault::Undefined`].
 
 // TODO: measure the pipeline's stalls on an STM8S, and count them.
+// TODO: measure how many cycles waking from WFI and HALT takes.
 
 use microsim_core::Fault;
 
@@ -98,6 +136,62 @@ pub struct Config {
     pub vectors: u32,
 }
 
+/// How the core sleeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sleep {
+    /// After WFI: the CPU's clock stops, and the peripherals run on.
+    Wait,
+    /// After HALT: the oscillator stops too.
+    Halt,
+}
+
+/// The interrupt requests, as the interrupt controller gives them to the
+/// core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Requests {
+    /// Bit n is IRQ n, whose vector is n + 2. IRQ 0 is TLI. Bits from 30
+    /// up are ignored.
+    pub pending: u32,
+    /// ITC_SPR1 to ITC_SPR8: two bits for each IRQ, IRQ 0 in bits 1:0 of
+    /// ITC_SPR1, with the meaning of I1 and I0 in CC. RM0016 rev 14,
+    /// section 6.9.2.
+    pub priorities: [u8; 8],
+}
+
+impl Default for Requests {
+    /// None pending, and every priority at level 3, as ITC_SPRx are after
+    /// reset. RM0016 rev 14, section 6.9.2.
+    fn default() -> Requests {
+        Requests { pending: 0, priorities: [0xFF; 8] }
+    }
+}
+
+impl Requests {
+    /// The I1 and I0 bits of the priority of `irq`.
+    fn priority(&self, irq: u32) -> u8 {
+        self.priorities[irq as usize / 4] >> (2 * (irq % 4)) & 0b11
+    }
+}
+
+/// The IRQs there are: 0 to 29. RM0016 rev 14, table 10.
+const IRQS: u32 = 30;
+
+/// The software priority level, 0 to 3, of the I1 and I0 bits, I1 in bit
+/// 1. RM0016 rev 14, table 8.
+fn level(bits: u8) -> u8 {
+    match bits & 0b11 {
+        0b10 => 0,
+        0b01 => 1,
+        0b00 => 2,
+        _ => 3,
+    }
+}
+
+/// The I1 and I0 bits of level 0, the main program's.
+pub(crate) const MAIN_LEVEL: u8 = 0b10;
+/// The I1 and I0 bits of level 3, which masks every maskable interrupt.
+pub(crate) const TOP_LEVEL: u8 = 0b11;
+
 /// The registers, as a debugger or a test sees them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Registers {
@@ -129,6 +223,11 @@ pub enum Step {
     /// The step waits for `access`, at `cycle`. [`Cpu::resume`] carries on
     /// with its result.
     Waiting { cycle: u64, access: Access },
+    /// The core took the interrupt of `irq`, in this many cycles, and is at
+    /// its vector.
+    Entered { irq: u32, cycles: u32 },
+    /// The core sleeps, and there is no interrupt to wake it.
+    Asleep,
 }
 
 /// Which bytes of X and Y hold a defined value, as bits.
@@ -152,6 +251,11 @@ pub(crate) struct State {
     pub cc: u8,
     /// Which bytes of X and Y are defined: see [`known`].
     pub known: u8,
+    /// How the core sleeps, if it does.
+    pub sleep: Option<Sleep>,
+    /// SP as the interrupt that woke the core started, and how it slept:
+    /// the IRET of that interrupt sees SP there again.
+    pub woken: Option<(u16, Sleep)>,
 }
 
 /// Why an instruction stopped before its end.
@@ -187,6 +291,11 @@ pub struct Cpu {
     access: usize,
     /// A step waits for [`Cpu::resume`].
     waiting: bool,
+    requests: Requests,
+    /// The AL bit of CFG_GCR.
+    al: bool,
+    /// The IRQ that the step in progress takes, instead of an instruction.
+    entering: Option<u32>,
 }
 
 impl Cpu {
@@ -204,6 +313,8 @@ impl Cpu {
             pc: config.vectors,
             cc: flag::I1 | flag::I0,
             known: known::ALL,
+            sleep: None,
+            woken: None,
         };
         Cpu {
             st,
@@ -214,10 +325,14 @@ impl Cpu {
             journal: Vec::new(),
             access: 0,
             waiting: false,
+            requests: Requests::default(),
+            al: false,
+            entering: None,
         }
     }
 
-    /// Reset the core. Time keeps counting.
+    /// Reset the core. Time keeps counting. The requests and AL go back to
+    /// none and 0, which the chip has to give again as its registers are.
     pub fn reset(&mut self) {
         assert!(!self.waiting, "a reset in the middle of a step");
         *self = Cpu { now: self.now, ..Cpu::new(self.config) };
@@ -233,7 +348,70 @@ impl Cpu {
     pub fn set_registers(&mut self, registers: Registers) {
         assert!(!self.waiting, "registers set in the middle of a step");
         let Registers { a, x, y, sp, pc, cc } = registers;
-        self.st = State { a, x, y, sp, pc: pc & 0xFF_FFFF, cc: cc & CC_BITS, known: known::ALL };
+        let pc = pc & 0xFF_FFFF;
+        let cc = cc & CC_BITS;
+        self.st = State { a, x, y, sp, pc, cc, known: known::ALL, sleep: None, woken: None };
+    }
+
+    /// Set the interrupt requests, for the steps from now on.
+    pub fn set_requests(&mut self, requests: Requests) {
+        self.requests = requests;
+    }
+
+    /// Set the AL bit of CFG_GCR, the activation level, for the steps from
+    /// now on. RM0016 rev 14, section 1.3.3.
+    pub fn set_al(&mut self, al: bool) {
+        self.al = al;
+    }
+
+    /// How the core sleeps, if it does.
+    pub fn sleeping(&self) -> Option<Sleep> {
+        self.st.sleep
+    }
+
+    /// The IRQ whose interrupt the next step takes, if any.
+    pub fn next_interrupt(&self) -> Option<u32> {
+        let pending = self.requests.pending & ((1 << IRQS) - 1);
+        // TLI cannot be masked. RM0016 rev 14, section 6.2.2.
+        if pending & 1 != 0 {
+            return Some(0);
+        }
+        let mut best = None;
+        let mut above = level(self.level_bits());
+        for irq in (1..IRQS).filter(|irq| pending & 1 << irq != 0) {
+            let level = level(self.requests.priority(irq));
+            if level > above {
+                best = Some(irq);
+                above = level;
+            }
+        }
+        best
+    }
+
+    /// The IRQ that the step in progress takes, if it takes one.
+    pub(crate) fn entering(&self) -> Option<u32> {
+        self.entering
+    }
+
+    /// The AL bit of CFG_GCR.
+    pub(crate) fn al(&self) -> bool {
+        self.al
+    }
+
+    /// The I1 and I0 bits of CC, I1 in bit 1.
+    fn level_bits(&self) -> u8 {
+        u8::from(self.has(flag::I1)) << 1 | u8::from(self.has(flag::I0))
+    }
+
+    /// Set I1 and I0 from `bits`, I1 in bit 1.
+    pub(crate) fn set_level(&mut self, bits: u8) {
+        self.set_flag(flag::I1, bits & 0b10 != 0);
+        self.set_flag(flag::I0, bits & 0b01 != 0);
+    }
+
+    /// The I1 and I0 bits of the priority of `irq`: level 3 for TLI.
+    pub(crate) fn priority(&self, irq: u32) -> u8 {
+        if irq == 0 { TOP_LEVEL } else { self.requests.priority(irq) }
     }
 
     /// Cycles since power-on.
@@ -251,9 +429,13 @@ impl Cpu {
         &self.start
     }
 
-    /// Run one instruction.
+    /// Take an interrupt, or run one instruction, or, asleep, nothing.
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
         assert!(!self.waiting, "a step while another waits for its access");
+        self.entering = self.next_interrupt();
+        if self.st.sleep.is_some() && self.entering.is_none() {
+            return Ok(Step::Asleep);
+        }
         self.journal.clear();
         self.start = self.st;
         self.run(bus)
@@ -282,7 +464,10 @@ impl Cpu {
         match self.execute(bus) {
             Ok(()) => {
                 self.now += u64::from(self.cycles);
-                Ok(Step::Ran(self.cycles))
+                Ok(match self.entering.take() {
+                    Some(irq) => Step::Entered { irq, cycles: self.cycles },
+                    None => Step::Ran(self.cycles),
+                })
             }
             Err(Stop::Io(access)) => {
                 // A read is in the decode stage, the first cycle, and a
@@ -301,6 +486,7 @@ impl Cpu {
             }
             Err(Stop::Fault(fault)) => {
                 self.st = self.start;
+                self.entering = None;
                 Err(fault)
             }
         }

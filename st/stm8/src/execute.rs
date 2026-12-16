@@ -5,7 +5,7 @@
 use microsim_core::Fault;
 
 use crate::Bus;
-use crate::cpu::{Cpu, Stop, flag, known};
+use crate::cpu::{Cpu, MAIN_LEVEL, Sleep, Stop, TOP_LEVEL, flag, known};
 use crate::decode::{Alu, Cond, Half, Index, Mode, Op, Prefix, Rmw, decode};
 
 /// The bit of the sign of a byte or a word.
@@ -13,8 +13,12 @@ const SIGN8: u8 = 0x80;
 const SIGN16: u16 = 0x8000;
 
 impl Cpu {
-    /// Fetch, decode and execute one instruction.
+    /// Take the interrupt the step takes, or fetch, decode and execute one
+    /// instruction.
     pub(crate) fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
+        if let Some(irq) = self.entering() {
+            return self.enter(bus, irq);
+        }
         let first = self.fetch(bus)?;
         let (prefix, opcode) = match Prefix::of(first) {
             Some(prefix) => (prefix, self.fetch(bus)?),
@@ -343,8 +347,7 @@ impl Cpu {
                 // TRAP cannot be masked, and sets I1 and I0. PM0044 rev 3,
                 // section 7.4, TRAP.
                 self.push_context(bus)?;
-                self.set_flag(flag::I1, true);
-                self.set_flag(flag::I0, true);
+                self.set_level(TOP_LEVEL);
                 self.st.pc = self.vector(1);
             }
             // BREAK "equals a NOP when the debugger is not connected".
@@ -367,8 +370,10 @@ impl Cpu {
                 self.set_flag(flag::I1, true);
                 self.set_flag(flag::I0, true);
             }
-            Op::Halt => return Err(self.unsupported("HALT")),
-            Op::Wfi => return Err(self.unsupported("WFI")),
+            Op::Halt => self.sleep(bus, Sleep::Halt)?,
+            Op::Wfi => self.sleep(bus, Sleep::Wait)?,
+            // WFE waits for an event from a peripheral, PM0044 rev 3,
+            // section 7.4. RM0016 rev 14 names none for the STM8S.
             Op::Wfe => return Err(self.unsupported("WFE")),
         }
         Ok(())
@@ -779,9 +784,58 @@ impl Cpu {
         self.push(bus, cc)
     }
 
+    /// Take the interrupt of `irq`: push the context, unless WFI or HALT
+    /// did, set the interrupt's level, and go to its vector. RM0016 rev 14,
+    /// section 6.2, and PM0044 rev 3, section 3.2.
+    fn enter<B: Bus>(&mut self, bus: &mut B, irq: u32) -> Result<(), Stop> {
+        match self.st.sleep.take() {
+            Some(sleep) => {
+                self.cycles = 0;
+                self.st.woken = Some((self.st.sp, sleep));
+            }
+            None => {
+                self.cycles = 9;
+                self.push_context(bus)?;
+            }
+        }
+        self.set_level(self.priority(irq));
+        self.st.pc = self.vector(irq + 2);
+        Ok(())
+    }
+
+    /// WFI and HALT: set level 0, save the context, and sleep. PM0044 rev
+    /// 3, sections 3.2 and 7.4, WFI and HALT.
+    fn sleep<B: Bus>(&mut self, bus: &mut B, sleep: Sleep) -> Result<(), Stop> {
+        self.set_level(MAIN_LEVEL);
+        self.push_context(bus)?;
+        self.st.sleep = Some(sleep);
+        Ok(())
+    }
+
     /// IRET: pop CC, A, XH, XL, YH, YL, PCE, PCH and PCL. PM0044 rev 3,
     /// section 7.4, IRET.
+    ///
+    /// From the interrupt that woke the core, with AL set, go back to
+    /// sleep instead, and leave the context on the stack for the next
+    /// interrupt. RM0016 rev 14, section 1.3.3.
     fn iret<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
+        let sp = self.st.sp;
+        let woke = self.st.woken.filter(|&(at, _)| at == sp).map(|(_, sleep)| sleep);
+        if self.al() {
+            let Some(sleep) = woke else {
+                return Err(self.unsupported(
+                    "IRET with CFG_GCR.AL set, from an interrupt that did not wake the core",
+                ));
+            };
+            // Back as WFI and HALT leave it, to take the next interrupt.
+            self.set_level(MAIN_LEVEL);
+            self.st.woken = None;
+            self.st.sleep = Some(sleep);
+            return Ok(());
+        }
+        if woke.is_some() {
+            self.st.woken = None;
+        }
         let cc = self.pop(bus)?;
         self.set_cc(cc);
         self.st.a = self.pop(bus)?;

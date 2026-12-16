@@ -8,6 +8,7 @@
 mod arithmetic;
 mod bits;
 mod flow;
+mod interrupts;
 mod modes;
 mod replay;
 mod table;

@@ -53,9 +53,9 @@ impl Row {
             .collect()
     }
 
-    /// Whether the instruction is one the core does not model yet.
+    /// Whether the instruction is one the core faults on as unsupported.
     fn unsupported(&self) -> bool {
-        ["HALT", "WFI", "WFE", "JRIL", "JRIH"].iter().any(|name| self.asm.starts_with(name))
+        ["WFE", "JRIL", "JRIH"].iter().any(|name| self.asm.starts_with(name))
     }
 }
 

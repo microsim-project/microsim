@@ -91,7 +91,9 @@ impl Bus for Memory {
 pub enum Stop {
     /// The program reached an instruction that jumps to itself.
     Halted,
-    /// The instruction limit was reached first.
+    /// The core sleeps after WFI or HALT, and no interrupt wakes it.
+    Asleep,
+    /// The step limit was reached first.
     Limit,
 }
 
@@ -135,21 +137,27 @@ impl Machine {
         self.cpu.reset();
     }
 
-    /// Execute one instruction, and return the cycles it took.
+    /// Take an interrupt or execute one instruction, and return the cycles
+    /// it took: none while the core sleeps.
     ///
     /// An illegal opcode stops the run with [`Fault::InvalidOpcode`]. On
     /// hardware it resets the MCU, which a bare machine does not model.
     pub fn step(&mut self) -> Result<u32, Fault> {
         match self.cpu.step(&mut self.mem)? {
-            Step::Ran(cycles) => Ok(cycles),
+            Step::Ran(cycles) | Step::Entered { cycles, .. } => Ok(cycles),
+            Step::Asleep => Ok(0),
             Step::Illegal { pc, opcode } => Err(Fault::InvalidOpcode { pc, opcode }),
             Step::Waiting { .. } => unreachable!("a bare machine answers every access at once"),
         }
     }
 
-    /// Run until the program halts, or `max_steps` instructions have run.
+    /// Run until the program halts or sleeps with nothing to wake it, or
+    /// `max_steps` steps have run.
     pub fn run(&mut self, max_steps: u64) -> Result<Stop, Fault> {
         for _ in 0..max_steps {
+            if self.cpu.sleeping().is_some() && self.cpu.next_interrupt().is_none() {
+                return Ok(Stop::Asleep);
+            }
             let at = self.cpu.registers().pc;
             self.step()?;
             if self.cpu.registers().pc == at {

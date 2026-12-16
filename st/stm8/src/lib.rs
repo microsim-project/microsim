@@ -13,7 +13,7 @@ mod execute;
 #[cfg(test)]
 mod tests;
 
-pub use cpu::{Access, Config, Cpu, Registers, Step, flag};
+pub use cpu::{Access, Config, Cpu, Registers, Requests, Sleep, Step, flag};
 
 use microsim_core::Fault;
 
