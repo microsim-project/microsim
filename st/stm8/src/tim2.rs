@@ -47,10 +47,12 @@
 //!
 //! TIM1 has four channels, TIM2 three and TIM3 two (sections 17.2 and 18.1).
 //! A channel's output, OCi, is OCiREF, inverted if CCiP is set, while CCiE
-//! is set, and on TIM1 MOE in TIM1_BKR too (section 17.7.13, table 38). It
-//! is driven on a net of its own, named like `TIM2.CH1`, which the port of
-//! its pin routes (see [`crate::gpio`]). With the output disabled the timer
-//! leaves the net undriven, and the pin is the port's. OCiREF follows OCiM
+//! is set. It is driven on a net of its own, named like `TIM2.CH1`, which
+//! the port of its pin routes (see [`crate::gpio`]). With the output
+//! disabled the timer leaves the net undriven, and the pin is the port's.
+//! TIM1's outputs, and the complementary outputs OC1N to OC3N on nets like
+//! `TIM1.CH1N`, follow table 38 and the break instead: see below. OCiREF
+//! follows OCiM
 //! (section 17.7.9): it keeps its level, goes active, inactive or toggles
 //! when the counter matches CCRi, is forced, or follows the comparison in
 //! PWM mode 1 or 2: in mode 1 active while CNT < CCRi counting up, and
@@ -74,6 +76,30 @@
 //! on: the update interrupt for UIF & UIE, and TIM1's TIF & TIE, and the
 //! capture/compare one for any CCiIF & CCiIE.
 //!
+//! # TIM1's outputs and break
+//!
+//! With MOE set in TIM1_BKR, a channel with only CCiE set drives OCi as
+//! above, one with only CCiNE drives OCiN from OCiREF, not complemented,
+//! and the output not enabled is left undriven, or with OSSR set held at
+//! its inactive level. With both set, OCi is OCiREF and OCiN its
+//! complement, and each goes active only a dead time, from DTR, after it is
+//! to, so that a shorter pulse is lost (sections 17.5.7 and 17.7.31, figures
+//! 73 to 75). CCiP and CCiNP select the polarities. With MOE clear, the
+//! outputs are left undriven, or with OSSI set, for a channel in use, held
+//! at their inactive levels and then, after the dead time and two cycles
+//! more, at the levels of OISi and OISiN. Channel 4 takes OIS4 at once
+//! (section 17.5.8, figures 77 and 78). The outputs act only in output mode.
+//!
+//! With BKE set, BKIN at its active level, low or with BKP high, clears MOE
+//! and sets BIF from the first cycle after it, and while it stays there MOE
+//! cannot be set and BIF cannot be cleared. BG clears MOE and sets BIF too.
+//! With AOE, the next update event sets MOE again if BKIN is not active
+//! (section 17.5.8). BIF & BIE requests the update interrupt.
+// TODO: measure on hardware: how much longer the dead time is after MOE
+// falls, how soon a break acts on the outputs, and which outputs OSSI holds
+// with MOE clear for a channel with CCiE and CCiNE clear, where table 38
+// says any and section 17.7.30, OSSI, those with CCiE set.
+//!
 //! The registers work only while the gate in CLK_PCKENR1 is open, and the
 //! gate stays open while the counter runs: see [`crate::gate`].
 //!
@@ -85,11 +111,14 @@
 //! take, writing CCRi in capture mode, where it is read-only, a capture
 //! from a channel without a pin, and reserved bits and values. On TIM1 too:
 //! the clock/trigger controller (SMCR, ETR and a capture from TRC), the
-//! preloaded control bits (CCPC and COMS) and COMG, the complementary
-//! outputs, the break, the off states, AOE and LOCK, clearing OCiREF on ETR
-//! (OCiCE), switching to centre-aligned mode while the counter runs,
-//! changing CMS and DIR at once, and writing the counter while it runs in
-//! centre-aligned mode (section 17.3.6).
+//! preloaded control bits (CCPC and COMS) and COMG, the write protection
+//! that a first write of LOCK other than 0 selects, the break input on a
+//! chip whose BKIN is on no pin without a remap, idle levels that make
+//! both outputs of a channel active, clearing OCiREF on ETR (OCiCE),
+//! switching to centre-aligned mode while the counter runs, changing CMS
+//! and DIR at once, and writing the counter while it runs in centre-aligned
+//! mode (section 17.3.6). A later write of LOCK leaves it at 0, as the
+//! hardware does (section 17.7.30).
 
 use std::iter;
 
@@ -102,6 +131,9 @@ use microsim_core::{Fault, Finding};
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
 use crate::tim4::Layout;
+use output::{Control, Output};
+
+mod output;
 
 /// A register of the timers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,10 +319,25 @@ impl Kind {
         }
     }
 
+    /// The number of channels with a complementary output, the first ones.
+    /// Section 17.2.
+    pub fn complementary(self) -> usize {
+        match self {
+            Kind::Tim1 => 3,
+            Kind::Tim2(_) | Kind::Tim3 => 0,
+        }
+    }
+
     /// The name of channel `index`'s signal, such as `"TIM2.CH1"`, for the
     /// timer named `timer`.
     pub fn signal(timer: &str, index: usize) -> String {
         format!("{timer}.CH{}", index + 1)
+    }
+
+    /// The name of channel `index`'s complementary signal, such as
+    /// `"TIM1.CH1N"`, for the timer named `timer`.
+    pub fn complementary_signal(timer: &str, index: usize) -> String {
+        format!("{timer}.CH{}N", index + 1)
     }
 
     /// The register at `offset`.
@@ -388,8 +435,14 @@ const MMS: u8 = 0b111 << 4;
 const COMS: u8 = 1 << 2;
 const CCPC: u8 = 1 << 0;
 
-/// TIM1_BKR's MOE. Section 17.7.30.
+// TIM1_BKR's bits. Section 17.7.30.
 const MOE: u8 = 1 << 7;
+const AOE: u8 = 1 << 6;
+const BKP: u8 = 1 << 5;
+const BKE: u8 = 1 << 4;
+const OSSR: u8 = 1 << 3;
+const OSSI: u8 = 1 << 2;
+const LOCK: u8 = 0b11;
 
 /// What a finding of the input capture names as having noticed it.
 const BY: &str = "a timer's input capture";
@@ -413,9 +466,9 @@ struct Channel {
     reference: bool,
     /// Edges counted by the input prescaler.
     edges: u32,
-    /// The driver on the net of the channel's output.
-    driver: DriverId,
-    driven: Drive,
+    /// OCi, and OCiN on the channels that have it.
+    main: Output,
+    complementary: Option<Output>,
 }
 
 impl Channel {
@@ -429,16 +482,6 @@ impl Channel {
 
     fn enabled(&self) -> bool {
         self.ccer & CCE != 0
-    }
-
-    /// What the channel drives on its output's net, with the main outputs
-    /// enabled as `main` says.
-    fn drive(&self, main: bool) -> Drive {
-        match self.output() && self.enabled() && main {
-            true if self.reference != (self.ccer & CCP != 0) => Drive::High,
-            true => Drive::Low,
-            false => Drive::HighZ,
-        }
     }
 
     /// OCiREF in PWM mode, or as it is, with the counter at `cnt` counting
@@ -488,9 +531,17 @@ pub struct Regs {
     bkr: u8,
     dtr: u8,
     oisr: u8,
+    /// LOCK, as the first write of BKR left it.
+    lock: Option<u8>,
+    /// The break input is at its active level, with BKE set.
+    breaking: bool,
+    /// MOE as the outputs last took it.
+    moe_was: bool,
     channels: Vec<Channel>,
     /// The pins of TI1 to TI4, which the channels' inputs read.
     pins: [Option<NetId>; 4],
+    /// The pin of BKIN.
+    bkin: Option<NetId>,
     /// The cycle at which each flag of TIMx_SR1 was last set.
     raised_at: [u64; 8],
     /// The cycle of the counter's next tick while it runs.
@@ -505,19 +556,30 @@ pub struct Regs {
 
 pub type Timer = Async<Regs>;
 
+/// The pins a timer reads.
+pub struct Pins {
+    /// Those of TI1 to TI4, which the channels' inputs read.
+    pub inputs: [Option<NetId>; 4],
+    /// That of TIM1's BKIN.
+    pub bkin: Option<NetId>,
+}
+
 /// The timer `kind` at `base`, behind `gate`, requesting the update and
-/// capture/compare IRQs `irqs`. It drives `drivers`, one on the net of each
-/// channel's output, and reads `pins`, those of the channels' pins.
+/// capture/compare IRQs `irqs`. It drives `drivers`: one on the net of each
+/// channel's output, then one on the net of each complementary output. It
+/// reads `pins`.
 pub fn new(
     kind: Kind,
     base: u32,
     gate: Gate,
     irqs: [u32; 2],
-    drivers: &[DriverId],
-    pins: [Option<NetId>; 4],
+    drivers: [&[DriverId]; 2],
+    pins: Pins,
 ) -> Timer {
-    assert_eq!(drivers.len(), kind.channels(), "a driver for each channel");
-    let channel = |&driver| Channel {
+    let [main, complementary] = drivers;
+    assert_eq!(main.len(), kind.channels(), "a driver for each channel");
+    assert_eq!(complementary.len(), kind.complementary(), "one for each complementary output");
+    let channel = |(index, &driver): (usize, &DriverId)| Channel {
         ccmr: 0,
         ccer: 0,
         ccr: 0,
@@ -526,8 +588,8 @@ pub fn new(
         frozen: false,
         reference: false,
         edges: 0,
-        driver,
-        driven: Drive::HighZ,
+        main: Output::new(driver),
+        complementary: complementary.get(index).map(|&driver| Output::new(driver)),
     };
     let regs = Regs {
         kind,
@@ -553,8 +615,12 @@ pub fn new(
         bkr: 0,
         dtr: 0,
         oisr: 0,
-        channels: drivers.iter().map(channel).collect(),
-        pins,
+        lock: None,
+        breaking: false,
+        moe_was: false,
+        channels: main.iter().enumerate().map(channel).collect(),
+        pins: pins.inputs,
+        bkin: pins.bkin,
         raised_at: [0; 8],
         next_tick: None,
         prescaled: 0,
@@ -571,7 +637,7 @@ async fn behaviour(cx: Cx<Regs>) {
     loop {
         let (wake, inputs, drives) = cx.access(|regs, bus| {
             regs.sync(bus.cycle, bus.nets, bus.clock);
-            (regs.next_wake(bus.cycle), regs.inputs(), regs.drives())
+            (regs.next_wake(bus.cycle, bus.nets, bus.clock), regs.inputs(), regs.drives(bus.cycle))
         });
         for (driver, drive) in drives {
             cx.drive(driver, drive);
@@ -662,25 +728,37 @@ impl Regs {
         }
     }
 
-    /// Catch up with every event of the counter and every edge of an input
-    /// at or before `cycle`, in the order they came.
+    /// Catch up with every event of the counter, every change of the break
+    /// input and every edge of an input at or before `cycle`, in the order
+    /// they came.
     pub fn sync(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
         loop {
             let event = self.next_event().filter(|&(at, _)| at <= cycle);
+            let brake = self.next_break(nets, clock, cycle);
             let edges = self.next_edges(nets, clock, cycle);
-            match (event, edges) {
-                (Some((at, ticks)), None) => self.tick(at, ticks),
-                (Some((at, ticks)), Some((edge, _))) if at <= edge => self.tick(at, ticks),
-                (_, Some((at, edges))) => {
+            // The inputs' changes at the same cycle go together, as the
+            // cycle they come at is all that is seen of them.
+            let change =
+                brake.map(|(at, ..)| at).into_iter().chain(edges.as_ref().map(|e| e.0)).min();
+            match (event, change) {
+                (Some((at, ticks)), _) if change.is_none_or(|change| at <= change) => {
+                    self.tick(at, ticks)
+                }
+                (_, Some(at)) => {
                     self.advance(at);
-                    for (channel, count) in edges.into_iter().enumerate() {
-                        for _ in 0..count {
-                            self.edge(channel, at);
+                    if let Some((_, onset, active)) = brake.filter(|b| b.0 == at) {
+                        self.change_break(at, onset, active);
+                    }
+                    if let Some((_, edges)) = edges.filter(|e| e.0 == at) {
+                        for (channel, count) in edges.into_iter().enumerate() {
+                            for _ in 0..count {
+                                self.edge(channel, at);
+                            }
                         }
                     }
                     self.seen = at;
                 }
-                (None, None) => {
+                _ => {
                     self.advance(cycle);
                     self.seen = cycle;
                     return;
@@ -756,6 +834,7 @@ impl Regs {
             }
             self.channels[index].compare(cnt, down);
         }
+        self.refresh(cycle);
     }
 
     /// An overflow or underflow at `cycle`, which is an update event unless
@@ -777,6 +856,12 @@ impl Regs {
     /// those whose high byte waits for its low byte. Without preload, ARR
     /// and CCRi hold theirs already.
     fn update(&mut self) {
+        // Section 17.5.8: "If the AOE bit in the TIM1_BKR register is set,
+        // the MOE bit is automatically set again at the next UEV", unless
+        // the break input is active.
+        if self.bkr & AOE != 0 && !self.breaking {
+            self.bkr |= MOE;
+        }
         self.psc_now = self.psc;
         if self.arr_high.is_none() {
             self.arr_now = self.arr;
@@ -818,7 +903,114 @@ impl Regs {
         // The channels that share an input are of a pair, next to each
         // other.
         nets.dedup();
+        nets.extend(self.break_input());
         nets
+    }
+
+    // ---- break ----
+
+    /// The pin of the break input, while BKE enables it.
+    fn break_input(&self) -> Option<NetId> {
+        self.bkin.filter(|_| self.bkr & BKE != 0)
+    }
+
+    /// Whether `level` on BKIN is the break's active one: low, or high with
+    /// BKP set. Section 17.7.30.
+    fn break_level(&self, level: Level) -> bool {
+        level == if self.bkr & BKP != 0 { Level::High } else { Level::Low }
+    }
+
+    /// The first cycle after the changes seen and at or before `cycle` at
+    /// which the enabled break input goes active or inactive, with whether
+    /// it went active then and whether it is active after it.
+    fn next_break(&self, nets: &Nets, clock: &Clock, cycle: u64) -> Option<(u64, bool, bool)> {
+        let net = self.break_input()?;
+        let (from, to) = (clock.time_of_edge(self.seen), clock.time_of_edge(cycle));
+        let history = nets.history(net);
+        let start = history.partition_point(|&(time, _)| time < from);
+        let mut changes = history[start..].iter().take_while(|&&(time, _)| time < to);
+        let &(time, level) =
+            changes.find(|&&(_, level)| self.break_level(level) != self.breaking)?;
+        let at = clock.edge_at_or_after(time + Time::from_ps(1));
+        let end = clock.time_of_edge(at);
+        let last = history[history.partition_point(|&(time, _)| time < end) - 1].1;
+        Some((at, self.break_level(level), self.break_level(last)))
+    }
+
+    /// The break input at `cycle`: it went active if `onset`, and is active
+    /// after it if `active`.
+    fn change_break(&mut self, cycle: u64, onset: bool, active: bool) {
+        if onset {
+            self.brake(cycle);
+        }
+        self.breaking = active;
+    }
+
+    /// A break at `cycle`, from BKIN or BG: MOE clears and BIF is set.
+    /// Section 17.5.8.
+    fn brake(&mut self, cycle: u64) {
+        self.bkr &= !MOE;
+        self.raise(BREAK, cycle);
+        self.refresh(cycle);
+    }
+
+    /// Take the break input as it is at `cycle`, after BKE or BKP changed:
+    /// it acts on its level (section 17.5.8).
+    fn sample_break(&mut self, nets: &Nets, clock: &Clock, cycle: u64) {
+        let active = self
+            .break_input()
+            .is_some_and(|net| self.break_level(nets.level_at(net, clock.time_of_edge(cycle))));
+        if active && !self.breaking {
+            self.brake(cycle);
+        }
+        self.breaking = active;
+    }
+
+    // ---- outputs ----
+
+    /// Aim the channels' outputs at what OCiREF, CCERi, BKR and OISR make
+    /// them, from `cycle` on. RM0016 rev 14 table 38 and section 17.5.8.
+    fn refresh(&mut self, cycle: u64) {
+        let moe = self.main_outputs();
+        let falls = self.moe_was && !moe;
+        self.moe_was = moe;
+        // Section 17.5.8: "because of the resynchronization on MOE, the
+        // deadtime duration is a bit longer than usual (around two 2 ck_tim
+        // clock cycles)" while MOE is clear.
+        // TODO: measure on hardware how much longer the dead time is after
+        // MOE falls.
+        let resync = if moe { 0 } else { 2 };
+        let dead_time = output::dead_time(self.dtr) + resync;
+        let (bkr, oisr) = (self.bkr, self.oisr);
+        for (index, channel) in self.channels.iter_mut().enumerate() {
+            let ccer = channel.ccer;
+            // OISi and OISiN are levels, high if set (section 17.7.32), and
+            // active as the polarity makes them.
+            let idle = |bit: usize, polarity: u8| (oisr & 1 << bit != 0) != (ccer & polarity != 0);
+            let control = Control {
+                moe,
+                ossi: bkr & OSSI != 0,
+                ossr: bkr & OSSR != 0,
+                enabled: ccer & CCE != 0,
+                enabled_n: ccer & CCNE != 0,
+                reference: channel.reference,
+                idle: idle(2 * index, CCP),
+                idle_n: idle(2 * index + 1, CCNP),
+                dead_time,
+            };
+            let [(main, delay), (complementary, delay_n)] = match channel.output() {
+                true => output::targets(control, channel.complementary.is_some()),
+                false => [(None, 0); 2],
+            };
+            channel.main.aim(main, delay, cycle);
+            if let Some(output) = &mut channel.complementary {
+                if falls {
+                    channel.main.restart(cycle);
+                    output.restart(cycle);
+                }
+                output.aim(complementary, delay_n, cycle);
+            }
+        }
     }
 
     /// The first cycle after the edges seen and at or before `cycle` at
@@ -879,15 +1071,26 @@ impl Regs {
     // ---- waking ----
 
     /// The cycle after `cycle` at which something happens without a
-    /// register access: the counter's next event, or a raised flag that
-    /// starts to request its interrupt. The counter must be synced to
+    /// register access: the counter's next event, a change of an input that
+    /// is seen then, a raised flag that starts to request its interrupt, or
+    /// an output at the end of its dead time. The timer must be synced to
     /// `cycle`.
-    fn next_wake(&self, cycle: u64) -> Option<u64> {
+    fn next_wake(&self, cycle: u64, nets: &Nets, clock: &Clock) -> Option<u64> {
+        let end = clock.time_of_edge(cycle);
+        let changes = self.inputs().into_iter().filter_map(|net| {
+            let history = nets.history(net);
+            let &(time, _) = history.get(history.partition_point(|&(time, _)| time < end))?;
+            Some(clock.edge_at_or_after(time + Time::from_ps(1)))
+        });
         let enabled = self.sr1 & self.ier;
         let pending = (0..8)
             .filter(|&bit| enabled & 1 << bit != 0 && self.raised_at[bit] >= cycle)
             .map(|bit| self.raised_at[bit] + 1);
-        self.next_event().map(|(at, _)| at).into_iter().chain(pending).min()
+        let outputs =
+            self.channels.iter().flat_map(|c| iter::once(&c.main).chain(&c.complementary));
+        let dead_times = outputs.filter_map(|output| output.pending(cycle));
+        let next = self.next_event().map(|(at, _)| at).into_iter().chain(changes);
+        next.chain(pending).chain(dead_times).min()
     }
 
     /// Whether the main outputs are enabled: MOE on TIM1, which TIM2 and
@@ -896,15 +1099,19 @@ impl Regs {
         self.kind != Kind::Tim1 || self.bkr & MOE != 0
     }
 
-    /// The channels' drivers whose drive changes, with the new drive.
-    fn drives(&mut self) -> Vec<(DriverId, Drive)> {
-        let main = self.main_outputs();
+    /// The drivers of the outputs whose drive changes at `cycle`, with the
+    /// new drive.
+    fn drives(&mut self, cycle: u64) -> Vec<(DriverId, Drive)> {
         let mut changed = Vec::new();
         for channel in &mut self.channels {
-            let drive = channel.drive(main);
-            if drive != channel.driven {
-                channel.driven = drive;
-                changed.push((channel.driver, drive));
+            let polarities = [channel.ccer & CCP != 0, channel.ccer & CCNP != 0];
+            let outputs = iter::once(&mut channel.main).chain(&mut channel.complementary);
+            for (output, polarity) in outputs.zip(polarities) {
+                let drive = output.drive(cycle, polarity);
+                if drive != output.driven {
+                    output.driven = drive;
+                    changed.push((output.driver, drive));
+                }
             }
         }
         changed
@@ -961,13 +1168,15 @@ impl Regs {
             }
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
             // firmware commonly clears a flag by writing its complement.
-            Sr1 => self.sr1 &= value | !self.event_bits(),
+            Sr1 => {
+                // Section 17.5.8: "the status flag BIF cannot be cleared"
+                // while the break input is active.
+                let kept = if self.breaking { BREAK } else { 0 };
+                self.sr1 &= value | kept | !self.event_bits();
+            }
             Sr2 => self.sr2 &= value | !self.channel_bits(),
             Egr => {
                 self.reserved(value, self.event_bits())?;
-                if value & BREAK != 0 {
-                    return self.unmodelled("TIM1's break (BG)");
-                }
                 if value & COM != 0 {
                     return self.unmodelled("TIM1's commutation event (COMG)");
                 }
@@ -982,6 +1191,11 @@ impl Regs {
                 // Section 17.7.8, TG: "The TIF flag is set".
                 if value & TRIGGER != 0 {
                     self.raise(TRIGGER, cx.cycle);
+                }
+                // Section 17.7.8, BG: "The MOE bit is cleared and BIF flag is
+                // set".
+                if value & BREAK != 0 {
+                    self.brake(cx.cycle);
                 }
             }
             Ccmr(index) => self.write_ccmr(index, value)?,
@@ -1047,16 +1261,24 @@ impl Regs {
                 }
             }
             Bkr => {
-                if value & !MOE != 0 {
-                    return self.unmodelled(
-                        "TIM1's break, off states, automatic output enable or lock (BKR other \
-                         than MOE)",
-                    );
+                // Section 17.7.30, LOCK: "The LOCK bits can be written only
+                // once after reset. Once the TIM1_BKR register has been
+                // written, their content is frozen until the next reset."
+                if *self.lock.get_or_insert(value & LOCK) != 0 {
+                    return self.unmodelled("TIM1's write protection (LOCK)");
                 }
-                self.bkr = value;
+                if value & BKE != 0 && self.bkin.is_none() {
+                    return self.unmodelled("TIM1's break input without a pin");
+                }
+                let old = self.bkr;
+                // Section 17.5.8: "the MOE bit cannot be set while the break
+                // input is active".
+                let moe = if self.breaking { 0 } else { MOE };
+                self.bkr = value & !LOCK & (moe | !MOE);
+                if (old ^ self.bkr) & (BKE | BKP) != 0 {
+                    self.sample_break(cx.nets, cx.clock, cx.cycle);
+                }
             }
-            // The dead time and the idle states act only on the
-            // complementary outputs and with OSSI, which fault.
             Dtr => self.dtr = value,
             Oisr => {
                 self.reserved(value, 0x7F)?;
@@ -1191,11 +1413,8 @@ impl Regs {
     /// The bits of channel `index`'s half of TIMx_CCERi, if it has one.
     /// Clearing CCiE resets the input prescaler (section 17.7.9).
     fn write_ccer(&mut self, index: usize, bits: u8) -> Result<(), Fault> {
-        if bits & (CCNE | CCNP) != 0 {
-            return self.unmodelled("TIM1's complementary outputs (CCiNE and CCiNP)");
-        }
         let Some(channel) = self.channels.get_mut(index) else { return Ok(()) };
-        channel.ccer = bits & (CCE | CCP);
+        channel.ccer = bits;
         if !channel.enabled() {
             channel.edges = 0;
         }
@@ -1300,6 +1519,29 @@ impl Regs {
         self.kind.register(addr - self.base).ok_or(Fault::BadDataAddress { addr })
     }
 
+    /// With MOE clear and OSSI set, that no channel in use with a
+    /// complementary output has both outputs at an active idle level. Section
+    /// 17.5.8: "OCi and OCiN cannot be driven to their active level
+    /// together", and table 38 assumes "that OISi and OISiN do not
+    /// correspond with OCi and OCiN in active state".
+    fn check_idle_states(&self) -> Result<(), Fault> {
+        let both = |(index, channel): (usize, &Channel)| {
+            let active = |bit: usize, polarity: u8| {
+                (self.oisr & 1 << bit != 0) != (channel.ccer & polarity != 0)
+            };
+            channel.output()
+                && channel.complementary.is_some()
+                && channel.ccer & (CCE | CCNE) != 0
+                && active(2 * index, CCP)
+                && active(2 * index + 1, CCNP)
+        };
+        let idle = !self.main_outputs() && self.bkr & OSSI != 0;
+        match idle && self.channels.iter().enumerate().any(both) {
+            true => self.unmodelled("TIM1's OISi and OISiN both at the active level with OSSI"),
+            false => Ok(()),
+        }
+    }
+
     /// The pin a channel that captures reads, which it must have.
     fn check_pins(&self) -> Result<(), Fault> {
         match (0..self.channels.len()).any(|index| self.input(index) == Some(None)) {
@@ -1320,7 +1562,9 @@ impl Registers for Regs {
         let register = self.register(addr, size, cx)?;
         self.sync(cx.cycle, cx.nets, cx.clock);
         self.write_register(register, value as u8, cx)?;
-        self.check_pins()
+        self.refresh(cx.cycle);
+        self.check_pins()?;
+        self.check_idle_states()
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -1342,3 +1586,6 @@ mod tests;
 
 #[cfg(test)]
 mod tim1_tests;
+
+#[cfg(test)]
+mod tim1_output_tests;

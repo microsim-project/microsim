@@ -377,6 +377,35 @@ fn a_rising_edge_captures_the_counter_in_ccri() {
     assert_eq!(read16(&mut mcu, CCR2H), 301, "the falling edge did not capture");
 }
 
+/// On the STM8S103F3, TIM1_BKIN is on PB5 only with AFR4 (DS6120 rev 15
+/// table 6), which is not modelled, so enabling the break input faults.
+#[test]
+fn tim1s_break_input_without_a_pin_faults() {
+    let mut mcu = idle();
+    assert_eq!(
+        mcu.write(0x526D, Size::Byte, 0x10),
+        Err(Fault::Unmodelled { what: "TIM1's break input without a pin" })
+    );
+}
+
+/// RM0016 rev 14 section 17.5.3: a capture sets CCiIF, and "An interrupt
+/// is generated depending on the CCiIE bit", here TIM2's capture/compare
+/// IRQ 14 (DS6120 rev 15 table 10), without any access to the timer, from
+/// the cycle after the one that sees the edge.
+#[test]
+fn a_capture_requests_the_interrupt_by_itself() {
+    let mut mcu = idle();
+    let pd3 = board(&mut mcu, "PD3");
+    write(&mut mcu, CCMR2, 0x01);
+    write(&mut mcu, CCER1, 0x10);
+    write(&mut mcu, IER, CC2IF);
+    let cen = start(&mut mcu, 0);
+    drive_at(&mut mcu, pd3, cen + 100, Drive::High, true);
+    run_to(&mut mcu, cen, 101);
+    let requested = |cycle| mcu.chip.io.interrupts(cycle) & 1 << 14 != 0;
+    assert_eq!((requested(cen + 101), requested(cen + 102)), (false, true));
+}
+
 /// RM0016 rev 14 section 18.6.11: with CCiP set, "Capture is done on a
 /// falling edge". Section 17.5.3: a capture while CCiIF is set sets CCiOF
 /// (section 18.6.6), which only writing 0 clears.

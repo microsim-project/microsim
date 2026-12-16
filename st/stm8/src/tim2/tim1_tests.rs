@@ -400,7 +400,7 @@ fn reading_cntrh_buffers_cntrl() {
     assert_eq!(read(&mut mcu, CNTRL), 0xFE);
 }
 
-/// What the first step of TIM1's model leaves out faults.
+/// What TIM1's model leaves out faults.
 #[test]
 fn what_is_not_modelled_faults() {
     let mut mcu = idle();
@@ -410,15 +410,8 @@ fn what_is_not_modelled_faults() {
     assert_eq!(fault(ETR, 0x40), unmodelled("TIM1's external trigger (ETR)"));
     assert_eq!(fault(CR2, 0x01), unmodelled("TIM1's preloaded control bits (CCPC and COMS)"));
     assert_eq!(fault(CR2, 0x20), Ok(()), "MMS selects TRGO, which nothing takes");
-    assert_eq!(fault(EGR, 0x80), unmodelled("TIM1's break (BG)"));
     assert_eq!(fault(EGR, 0x20), unmodelled("TIM1's commutation event (COMG)"));
-    assert_eq!(fault(CCER1, 0x04), unmodelled("TIM1's complementary outputs (CCiNE and CCiNP)"));
-    assert_eq!(
-        fault(BKR, 0x10),
-        unmodelled(
-            "TIM1's break, off states, automatic output enable or lock (BKR other than MOE)"
-        )
-    );
+    assert_eq!(fault(BKR, 0x01), unmodelled("TIM1's write protection (LOCK)"));
     assert_eq!(fault(CCMR1, OCCE), unmodelled("clearing TIM1's OCiREF on ETR (OCiCE)"));
     assert_eq!(fault(CCMR1, 0x03), unmodelled("TIM1's capture from TRC, the trigger"));
     assert_eq!(fault(CR1, OPM), unmodelled("TIM1's one-pulse mode (OPM)"));

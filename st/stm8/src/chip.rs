@@ -432,8 +432,12 @@ impl Core for Processor {
         let timer = |p: &PeripheralDescription| tim2::Kind::of(&p.kind, p.variant.as_deref());
         for peripheral in &device.peripherals {
             let Some(kind) = timer(peripheral) else { continue };
-            for index in 0..kind.channels() {
-                let name = tim2::Kind::signal(&peripheral.name, index);
+            let complementary = (0..kind.complementary())
+                .map(|index| tim2::Kind::complementary_signal(&peripheral.name, index));
+            for name in (0..kind.channels())
+                .map(|index| tim2::Kind::signal(&peripheral.name, index))
+                .chain(complementary)
+            {
                 outputs.insert(name.clone(), sim.add_net(name));
             }
         }
@@ -466,9 +470,20 @@ impl Core for Processor {
                     drivers.push(sim.add_driver(outputs[&signal]));
                     *input = carrying(&signal)?.map(|pad| pins[&pad.name]);
                 }
+                let drivers_n: Vec<_> = (0..kind.complementary())
+                    .map(|index| {
+                        sim.add_driver(outputs[&tim2::Kind::complementary_signal(name, index)])
+                    })
+                    .collect();
+                let bkin = match kind.complementary() {
+                    0 => None,
+                    _ => carrying(&format!("{name}.BKIN"))?.map(|pad| pins[&pad.name]),
+                };
                 let irqs = [update, capture_compare];
-                let id = peripherals
-                    .push(name, tim2::new(kind, peripheral.base, gate, irqs, &drivers, inputs));
+                let reads = tim2::Pins { inputs, bkin };
+                let drivers = [&drivers[..], &drivers_n[..]];
+                let timer = tim2::new(kind, peripheral.base, gate, irqs, drivers, reads);
+                let id = peripherals.push(name, timer);
                 map.claim(peripheral.base, peripheral.last(), id);
                 continue;
             }
