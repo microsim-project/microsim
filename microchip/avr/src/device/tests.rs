@@ -469,3 +469,24 @@ fn a_device_has_the_signature_and_boot_sizes_its_description_gives() {
     assert_eq!(device.boot_words, [2048, 1024, 512, 256]);
     assert_eq!(device.locks.len(), 1);
 }
+
+/// A part that is shipped with fuses and lock bits of its own has them, and
+/// the chip's other parts keep the chip's.
+#[test]
+fn a_part_is_shipped_with_its_own_fuses_and_lock_bits() {
+    let text = altered(
+        "ATmega328P-PU = { package = \"28P3\", checked = true }",
+        "ATmega328P-PU = { package = \"28P3\", fuses = { LOW = 0xFF }, locks = { LOCKBIT = 0xEC }, \
+         checked = true }",
+    );
+    let chip = chip(&text);
+    let own: &'static Device = Box::leak(Box::new(Device::new(&chip, "ATmega328P-PU").unwrap()));
+    let shipped =
+        |device: &Device| device.fuses.iter().map(|byte| byte.shipped).collect::<Vec<_>>();
+    assert_eq!(shipped(own), [0xFF, 0xD9, 0xFF]);
+    assert_eq!(own.locks[0].shipped, 0xEC);
+    assert_eq!(crate::mega::Config::new(own).fuse_value("CKSEL"), 0b1111);
+    let other = Device::new(&chip, PART).unwrap();
+    assert_eq!(shipped(&other), [0x62, 0xD9, 0xFF]);
+    assert_eq!(other.locks[0].shipped, 0xFF);
+}

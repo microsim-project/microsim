@@ -110,6 +110,12 @@ pub struct Part {
     pub package: String,
     /// The size of each memory that differs between parts.
     pub memory: BTreeMap<String, u32>,
+    /// The fuse bytes it is shipped with where they differ from the chip's,
+    /// by name.
+    pub fuses: BTreeMap<String, u32>,
+    /// The lock bit bytes it is shipped with where they differ from the
+    /// chip's, by name.
+    pub locks: BTreeMap<String, u32>,
     pub checked: bool,
 }
 
@@ -293,6 +299,17 @@ impl Field {
     }
 }
 
+/// `bytes`, with the shipped values that `values` gives by name.
+fn shipped_as(bytes: &[Fuse], values: &BTreeMap<String, u32>) -> Vec<Fuse> {
+    let mut bytes = bytes.to_vec();
+    for byte in &mut bytes {
+        if let Some(&value) = values.get(&byte.name) {
+            byte.shipped = value;
+        }
+    }
+    bytes
+}
+
 /// Why a chip's files cannot be read, or do not fit together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -317,6 +334,21 @@ impl Chip {
 
     pub fn fuse(&self, name: &str) -> Option<&Fuse> {
         self.fuses.iter().find(|fuse| fuse.name == name)
+    }
+
+    pub fn part(&self, name: &str) -> Option<&Part> {
+        self.parts.iter().find(|part| part.name == name)
+    }
+
+    /// The fuse bytes as `part` is shipped: the chip's, but where the part
+    /// gives its own values.
+    pub fn fuses_of(&self, part: &Part) -> Vec<Fuse> {
+        shipped_as(&self.fuses, &part.fuses)
+    }
+
+    /// The lock bit bytes as `part` is shipped, as for [`Chip::fuses_of`].
+    pub fn locks_of(&self, part: &Part) -> Vec<Fuse> {
+        shipped_as(&self.locks, &part.locks)
     }
 
     pub fn pad(&self, name: &str) -> Option<&Pad> {
@@ -632,7 +664,6 @@ impl Loader<'_> {
             }
         };
         let memories = self.memories(&chip)?;
-        let parts = self.parts(&chip, &memories)?;
         let mut peripherals = Vec::new();
         for (name, peripheral) in &chip.peripheral {
             peripherals.push(self.peripheral(name, peripheral, &core)?);
@@ -642,6 +673,7 @@ impl Loader<'_> {
         let packages = self.packages(&chip)?;
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
+        let parts = self.parts(&chip, &memories, &fuses, &locks)?;
         let chip = Chip {
             name: chip.name.clone(),
             core,
@@ -688,7 +720,13 @@ impl Loader<'_> {
         Ok(memories)
     }
 
-    fn parts(&self, chip: &file::Chip, memories: &[Memory]) -> Result<Vec<Part>, Error> {
+    fn parts(
+        &self,
+        chip: &file::Chip,
+        memories: &[Memory],
+        fuses: &[Fuse],
+        locks: &[Fuse],
+    ) -> Result<Vec<Part>, Error> {
         let mut parts = Vec::new();
         for (name, part) in &chip.part {
             if !chip.package.contains_key(&part.package) {
@@ -702,10 +740,34 @@ impl Loader<'_> {
                     return invalid(CHIP, format!("part {name} sizes {memory}, not a memory"));
                 }
             }
+            for (what, values, bytes) in
+                [("fuse", &part.fuses, fuses), ("lock", &part.locks, locks)]
+            {
+                for (byte, &value) in values {
+                    let Some(described) = bytes.iter().find(|described| &described.name == byte)
+                    else {
+                        return invalid(
+                            CHIP,
+                            format!("part {name} ships {what} {byte}, which the chip lacks"),
+                        );
+                    };
+                    if u64::from(value) >> described.size != 0 {
+                        return invalid(
+                            CHIP,
+                            format!(
+                                "part {name} ships {what} {byte} as more than {} bits",
+                                described.size
+                            ),
+                        );
+                    }
+                }
+            }
             parts.push(Part {
                 name: name.clone(),
                 package: part.package.clone(),
                 memory: part.memory.clone(),
+                fuses: part.fuses.clone(),
+                locks: part.locks.clone(),
                 checked: part.checked,
             });
         }

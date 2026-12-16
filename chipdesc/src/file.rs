@@ -166,6 +166,10 @@ pub struct Part {
     #[serde(default)]
     pub memory: BTreeMap<String, u32>,
     #[serde(default)]
+    pub fuses: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub locks: BTreeMap<String, u32>,
+    #[serde(default)]
     pub checked: bool,
 }
 

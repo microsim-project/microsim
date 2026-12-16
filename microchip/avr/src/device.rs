@@ -302,10 +302,10 @@ fn check_reset(
     ))
 }
 
-/// The fuse bytes, which have to be checked bytes at the addresses from 0,
-/// with the fuses the models need.
-fn fuses(chip: &Chip) -> Result<Vec<FuseByte>, Error> {
-    let bytes = fuse_bytes("fuse", &chip.fuses)?;
+/// The fuse bytes as `part` is shipped, which have to be checked bytes at the
+/// addresses from 0, with the fuses the models need.
+fn fuses(chip: &Chip, part: &chipdesc::Part) -> Result<Vec<FuseByte>, Error> {
+    let bytes = fuse_bytes("fuse", &chip.fuses_of(part))?;
     for (name, width) in fuses::NEEDED {
         let field = bytes.iter().flat_map(|byte| &byte.fields).find(|field| field.name == name);
         if field.is_none_or(|field| field.width != width) {
@@ -473,8 +473,8 @@ impl<'a> Planner<'a> {
             }
         }
         planner.io_names = io_names;
-        planner.fuses = fuses(chip)?;
-        planner.locks = fuse_bytes("lock", &chip.locks)?;
+        planner.fuses = fuses(chip, part)?;
+        planner.locks = fuse_bytes("lock", &chip.locks_of(part))?;
         planner.boot_words = boot_words(name, core, planner.flash_words)?;
         Ok(planner)
     }

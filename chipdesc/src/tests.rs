@@ -221,6 +221,10 @@ ADC6 = { functions = [], port = false, checked = true }
 pins = { 19 = "ADC6", 30 = "PD0", 31 = "PD1" }
 checked = true
 
+[part]
+SAMPLE8-AU = { package = "TQFP32", checked = true }
+SAMPLE8RC-AU = { package = "TQFP32", fuses = { LOW = 0x52 }, locks = { LOCKBIT = 0xEC }, checked = true }
+
 [fuse.HIGH]
 at = 1
 shipped = 0xD9
@@ -1015,4 +1019,28 @@ fn lock_bits_are_described_as_fuses_are() {
     let unchecked = with(AVR_CHIP, "LB = \"1:0\" }\nchecked = true", "LB = \"1:0\" }");
     let chip = load(AVR_FAMILY, &avr_kinds(), &unchecked).unwrap();
     assert_eq!(chip.unchecked().last().map(String::as_str), Some("lock LOCKBIT"));
+}
+
+#[test]
+fn a_part_is_shipped_with_the_chips_fuses_and_lock_bits_unless_it_gives_its_own() {
+    let chip = avr();
+    let shipped = |bytes: Vec<Fuse>| -> Vec<(String, u32)> {
+        bytes.into_iter().map(|byte| (byte.name, byte.shipped)).collect()
+    };
+    let part = chip.part("SAMPLE8-AU").unwrap();
+    assert_eq!(shipped(chip.fuses_of(part)), [("LOW".into(), 0x62), ("HIGH".into(), 0xD9)]);
+    assert_eq!(shipped(chip.locks_of(part)), [("LOCKBIT".into(), 0xFF)]);
+    let part = chip.part("SAMPLE8RC-AU").unwrap();
+    assert_eq!(shipped(chip.fuses_of(part)), [("LOW".into(), 0x52), ("HIGH".into(), 0xD9)]);
+    assert_eq!(shipped(chip.locks_of(part)), [("LOCKBIT".into(), 0xEC)]);
+}
+
+#[test]
+fn a_part_ships_only_bytes_the_chip_has_and_within_their_size() {
+    let message = avr_error("fuses = { LOW = 0x52 }", "fuses = { LOCKBIT = 0x52 }");
+    assert_eq!(message, "part SAMPLE8RC-AU ships fuse LOCKBIT, which the chip lacks");
+    let message = avr_error("locks = { LOCKBIT = 0xEC }", "locks = { LOW = 0xEC }");
+    assert_eq!(message, "part SAMPLE8RC-AU ships lock LOW, which the chip lacks");
+    let message = avr_error("fuses = { LOW = 0x52 }", "fuses = { LOW = 0x152 }");
+    assert_eq!(message, "part SAMPLE8RC-AU ships fuse LOW as more than 8 bits");
 }

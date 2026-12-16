@@ -158,8 +158,12 @@ flash = { start = 0x0800_0000 }
 sram = { start = 0x2000_0000, size = 0x3000 }
 
 # The parts that are sold: their package and the memory sizes that differ.
+# fuses and locks give the bytes a part is shipped with, by name, where they
+# differ from the chip's, as the ATmega32U4RC's run from the internal RC
+# oscillator and the ATmega32U4's from a crystal.
 [part]
 STM32C031F6 = { package = "TSSOP20", memory = { flash = 0x8000 }, checked = true }
+ATmega32U4RC-AU = { package = "44ML", fuses = { LOW = 0x52 }, checked = true }
 
 # The peripherals. variant names one of the kind's variants. n is the number,
 # or the capital letter, that takes the place of {n} in the kind's register
