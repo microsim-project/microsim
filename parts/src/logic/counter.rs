@@ -27,7 +27,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::{Delays, In, Out};
@@ -152,10 +152,6 @@ fn take(input: In) -> Option<bool> {
 }
 
 /// Put a counter on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub(crate) fn add(
     sim: &mut Sim,
     pins: Pins,
@@ -163,139 +159,239 @@ pub(crate) fn add(
     timing: Timing,
     required: Requirements,
 ) {
-    let clr = In::new(sim, pins.clr).named(names.clr);
     let clk = In::new(sim, pins.clk).named(names.clk);
-    let load = In::new(sim, pins.load).named(names.load);
-    let enables = [(pins.enp, names.enables[0][0]), (pins.ent, names.enables[1][0])]
-        .map(|(net, name)| In::new(sim, net).named(name));
     let mut data = [clk; 4];
     let mut q = Vec::with_capacity(4);
     for (index, [name, .., q_name]) in names.data.into_iter().enumerate() {
         data[index] = In::new(sim, pins.data[index]).named(name);
         q.push(Out::delayed(sim, pins.q[index], Time::ZERO).push_pull(sim, q_name));
     }
-    let mut rco = Out::delayed(sim, pins.rco, Time::ZERO).push_pull(sim, names.rco);
-    let both = |time: Time| Delays { rise: time, fall: time };
-    let (clear_to_q, clear_to_rco) = (both(timing.clear_to_q), both(timing.clear_to_rco));
-
+    let enables = [(pins.enp, names.enables[0][0]), (pins.ent, names.enables[1][0])]
+        .map(|(net, name)| In::new(sim, net).named(name));
+    let mut counter = Counter {
+        clr: In::new(sim, pins.clr).named(names.clr),
+        clk,
+        load: In::new(sim, pins.load).named(names.load),
+        enables,
+        data,
+        q,
+        rco: Out::delayed(sim, pins.rco, Time::ZERO).push_pull(sim, names.rco),
+        names,
+        timing,
+        required,
+        count: [None; 4],
+        before: Levels::UNKNOWN,
+        clocked_at: None,
+        loaded_at: None,
+        enabled_at: None,
+    };
     sim.spawn(move |cx| async move {
-        let ent = enables[1];
-        // From power-up, the outputs are driven, to what CLR says or to
-        // levels nobody knows.
-        let mut count = match clr.bit() {
-            Some(false) => [Some(false); 4],
-            _ => [None; 4],
-        };
-        for (bit, pin) in q.iter_mut().enumerate() {
-            pin.drive_after(drive(count[bit]), Time::ZERO);
-        }
-        rco.drive_after(ripple_carry(count, ent.bit()), Time::ZERO);
-        let levels = || {
-            (clr.level(), clk.level(), load.level(), enables.map(In::level), data.map(In::level))
-        };
-        let mut before = levels();
-        // When CLK last counted at all, last loaded, and last decided by
-        // ENP and ENT, for the hold times.
-        let (mut clocked_at, mut loaded_at, mut enabled_at) = (None, None, None);
+        counter.power_up();
         loop {
             // Changes are found here rather than waited for one by one, so
             // that changes at the same instant are all seen.
-            let inputs = [clr, clk, load].into_iter().chain(enables).chain(data);
-            first(inputs.map(In::changed)).await;
-            let now = levels();
-            let at = cx.now();
-            check_pulse(cx, clr, before.0, Some((names.clr_low, required.clear_pulse)), None);
-            let low = (names.clk_low, required.clock_low);
-            let high = required.clock_high.map(|high| (names.clk_high, high));
-            check_pulse(cx, clk, before.1, Some(low), high);
-
-            // Hold times: a change soon after the edge it decided.
-            let soon_after =
-                |edge: Option<Time>, hold: Time| edge.is_some_and(|edge| at - edge < hold);
-            if before.2 != now.2 && soon_after(clocked_at, required.load_after_clk) {
-                cx.report(Finding::hold_time(load.net(), at, names.load_after_clk));
-            }
-            for ((input, [_, _, after]), (was, is)) in
-                enables.iter().zip(names.enables).zip(before.3.iter().zip(&now.3))
-            {
-                if was != is && soon_after(enabled_at, required.enable_after_clk) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
-            }
-            for ((input, [_, _, after, _]), (was, is)) in
-                data.iter().zip(names.data).zip(before.4.iter().zip(&now.4))
-            {
-                if was != is && soon_after(loaded_at, required.data_after_clk) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
-            }
-            let clr_changed = before.0 != now.0;
-            let clk_rose = before.1 != Level::High && now.1 == Level::High;
-            let ent_changed = before.3[1] != now.3[1];
-            before = now;
-
-            let was = count;
-            if clr_changed {
-                count = match clr.bit() {
-                    Some(false) => [Some(false); 4],
-                    Some(true) => count,
-                    None => [None; 4],
-                };
-            }
-            // A clock edge counts only while CLR is high.
-            let clocked = clk_rose && clr.is_high();
-            if clocked {
-                check_frequency(cx, clk, clocked_at, required.max_clock_hz, names.clk_frequency);
-                let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-                if too_soon(clr, required.clr_before_clk) {
-                    cx.report(Finding::setup_time(clr.net(), at, names.clr_before_clk));
-                }
-                if too_soon(load, required.load_before_clk) {
-                    cx.report(Finding::setup_time(load.net(), at, names.load_before_clk));
-                }
-                clocked_at = Some(at);
-                if load.is_high() {
-                    for (&input, [_, before_clk, _]) in enables.iter().zip(names.enables) {
-                        if too_soon(input, required.enable_before_clk) {
-                            cx.report(Finding::setup_time(input.net(), at, before_clk));
-                        }
-                    }
-                    enabled_at = Some(at);
-                    if enables.map(In::is_high) == [true, true] {
-                        count = next(count);
-                    }
-                } else {
-                    for (&input, [_, before_clk, ..]) in data.iter().zip(names.data) {
-                        if too_soon(input, required.data_before_clk) {
-                            cx.report(Finding::setup_time(input.net(), at, before_clk));
-                        }
-                    }
-                    loaded_at = Some(at);
-                    count = data.map(take);
-                }
-            }
-
-            if count != was {
-                let delays = if clocked { timing.clock_to_q } else { clear_to_q };
-                for (bit, pin) in q.iter_mut().enumerate() {
-                    let level = drive(count[bit]);
-                    pin.drive_after(level, delays.to(level));
-                }
-            }
-            let carry = ripple_carry(count, ent.bit());
-            let causes = [
-                (count != was && clocked, timing.clock_to_rco),
-                (count != was && !clocked, clear_to_rco),
-                (ent_changed, timing.ent_to_rco),
-            ];
-            let delay = causes
-                .into_iter()
-                .filter(|&(caused, _)| caused)
-                .map(|(_, delays)| delays.to(carry))
-                .max();
-            if let Some(delay) = delay {
-                rco.drive_after(carry, delay);
-            }
+            first(counter.inputs().map(In::changed)).await;
+            counter.step(cx);
         }
     });
+}
+
+/// The levels of the counter's inputs at one instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Levels {
+    clr: Level,
+    clk: Level,
+    load: Level,
+    /// ENP, then ENT.
+    enables: [Level; 2],
+    data: [Level; 4],
+}
+
+impl Levels {
+    /// The levels before the task has looked.
+    const UNKNOWN: Levels = Levels {
+        clr: Level::Unknown,
+        clk: Level::Unknown,
+        load: Level::Unknown,
+        enables: [Level::Unknown; 2],
+        data: [Level::Unknown; 4],
+    };
+}
+
+/// A counter on the board: its pins, its count and what its task has seen
+/// of its inputs.
+struct Counter {
+    clr: In,
+    clk: In,
+    load: In,
+    /// ENP, then ENT.
+    enables: [In; 2],
+    data: [In; 4],
+    q: Vec<Out>,
+    rco: Out,
+    names: &'static Names,
+    timing: Timing,
+    required: Requirements,
+    count: Count,
+    /// The levels of the inputs before this instant's changes.
+    before: Levels,
+    /// When CLK last counted at all, for the hold time of LOAD.
+    clocked_at: Option<Time>,
+    /// When CLK last loaded, for the hold time of A to D.
+    loaded_at: Option<Time>,
+    /// When CLK last decided by ENP and ENT, for their hold time.
+    enabled_at: Option<Time>,
+}
+
+impl Counter {
+    /// Every input, each of whose changes the counter looks at.
+    fn inputs(&self) -> impl Iterator<Item = In> + use<> {
+        [self.clr, self.clk, self.load].into_iter().chain(self.enables).chain(self.data)
+    }
+
+    fn levels(&self) -> Levels {
+        Levels {
+            clr: self.clr.level(),
+            clk: self.clk.level(),
+            load: self.load.level(),
+            enables: self.enables.map(In::level),
+            data: self.data.map(In::level),
+        }
+    }
+
+    /// Drive the outputs as they are from power-up: to what CLR says, or to
+    /// levels nobody knows.
+    fn power_up(&mut self) {
+        self.count = match self.clr.bit() {
+            Some(false) => [Some(false); 4],
+            _ => [None; 4],
+        };
+        for (bit, pin) in self.q.iter_mut().enumerate() {
+            pin.drive_after(drive(self.count[bit]), Time::ZERO);
+        }
+        self.rco.drive_after(ripple_carry(self.count, self.enables[1].bit()), Time::ZERO);
+        self.before = self.levels();
+    }
+
+    /// Act on the inputs' changes at this instant.
+    fn step(&mut self, cx: TaskCx) {
+        let now = self.levels();
+        self.check_pulses(cx);
+        self.check_holds(cx, now);
+        let before = std::mem::replace(&mut self.before, now);
+        let was = self.count;
+        if before.clr != now.clr {
+            self.count = match self.clr.bit() {
+                Some(false) => [Some(false); 4],
+                Some(true) => self.count,
+                None => [None; 4],
+            };
+        }
+        // A clock edge counts only while CLR is high.
+        let clocked = before.clk != Level::High && now.clk == Level::High && self.clr.is_high();
+        if clocked {
+            self.clock(cx);
+        }
+        self.drive_outputs(was, clocked, before.enables[1] != now.enables[1]);
+    }
+
+    /// Report the CLR and CLK pulses that just ended too short.
+    fn check_pulses(&self, cx: TaskCx) {
+        let (names, required) = (self.names, self.required);
+        let clear = Some((names.clr_low, required.clear_pulse));
+        check_pulse(cx, self.clr, self.before.clr, clear, None);
+        let low = (names.clk_low, required.clock_low);
+        let high = required.clock_high.map(|high| (names.clk_high, high));
+        check_pulse(cx, self.clk, self.before.clk, Some(low), high);
+    }
+
+    /// Report the inputs that changed too soon after the edge they decided.
+    fn check_holds(&self, cx: TaskCx, now: Levels) {
+        let (names, required, before) = (self.names, self.required, self.before);
+        let at = cx.now();
+        let soon_after = |edge: Option<Time>, hold: Time| edge.is_some_and(|edge| at - edge < hold);
+        if before.load != now.load && soon_after(self.clocked_at, required.load_after_clk) {
+            cx.report(Finding::hold_time(self.load.net(), at, names.load_after_clk));
+        }
+        for ((input, [_, _, after]), (was, is)) in
+            self.enables.iter().zip(names.enables).zip(before.enables.iter().zip(&now.enables))
+        {
+            if was != is && soon_after(self.enabled_at, required.enable_after_clk) {
+                cx.report(Finding::hold_time(input.net(), at, after));
+            }
+        }
+        for ((input, [_, _, after, _]), (was, is)) in
+            self.data.iter().zip(names.data).zip(before.data.iter().zip(&now.data))
+        {
+            if was != is && soon_after(self.loaded_at, required.data_after_clk) {
+                cx.report(Finding::hold_time(input.net(), at, after));
+            }
+        }
+    }
+
+    /// Take a clock edge while CLR is high: load A to D while LOAD is low,
+    /// or else count if ENP and ENT are high. The inputs it decides by are
+    /// checked for their set-up times.
+    fn clock(&mut self, cx: TaskCx) {
+        let (names, required) = (self.names, self.required);
+        let at = cx.now();
+        check_frequency(cx, self.clk, self.clocked_at, required.max_clock_hz, names.clk_frequency);
+        let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+        if too_soon(self.clr, required.clr_before_clk) {
+            cx.report(Finding::setup_time(self.clr.net(), at, names.clr_before_clk));
+        }
+        if too_soon(self.load, required.load_before_clk) {
+            cx.report(Finding::setup_time(self.load.net(), at, names.load_before_clk));
+        }
+        self.clocked_at = Some(at);
+        if self.load.is_high() {
+            for (&input, [_, before_clk, _]) in self.enables.iter().zip(names.enables) {
+                if too_soon(input, required.enable_before_clk) {
+                    cx.report(Finding::setup_time(input.net(), at, before_clk));
+                }
+            }
+            self.enabled_at = Some(at);
+            if self.enables.map(In::is_high) == [true, true] {
+                self.count = next(self.count);
+            }
+        } else {
+            for (&input, [_, before_clk, ..]) in self.data.iter().zip(names.data) {
+                if too_soon(input, required.data_before_clk) {
+                    cx.report(Finding::setup_time(input.net(), at, before_clk));
+                }
+            }
+            self.loaded_at = Some(at);
+            self.count = self.data.map(take);
+        }
+    }
+
+    /// Drive the Q outputs if the count changed from `was`, and RCO if the
+    /// count or ENT changed, after the longest delay of what changed.
+    fn drive_outputs(&mut self, was: Count, clocked: bool, ent_changed: bool) {
+        let both = |time: Time| Delays { rise: time, fall: time };
+        let timing = self.timing;
+        let (clear_to_q, clear_to_rco) = (both(timing.clear_to_q), both(timing.clear_to_rco));
+        let changed = self.count != was;
+        if changed {
+            let delays = if clocked { timing.clock_to_q } else { clear_to_q };
+            for (bit, pin) in self.q.iter_mut().enumerate() {
+                let level = drive(self.count[bit]);
+                pin.drive_after(level, delays.to(level));
+            }
+        }
+        let carry = ripple_carry(self.count, self.enables[1].bit());
+        let causes = [
+            (changed && clocked, timing.clock_to_rco),
+            (changed && !clocked, clear_to_rco),
+            (ent_changed, timing.ent_to_rco),
+        ];
+        let delay = causes
+            .into_iter()
+            .filter(|&(caused, _)| caused)
+            .map(|(_, delays)| delays.to(carry))
+            .max();
+        if let Some(delay) = delay {
+            self.rco.drive_after(carry, delay);
+        }
+    }
 }

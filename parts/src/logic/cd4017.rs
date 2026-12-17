@@ -32,7 +32,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
 
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
@@ -138,109 +138,159 @@ const OUTPUTS: [&str; 10] = [
 ];
 
 /// Put a CD4017B on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let clock = In::new(sim, pins.clock).named("CD4017B CLOCK");
-    let inhibit = In::new(sim, pins.clock_inhibit).named("CD4017B CLOCK INHIBIT");
-    let reset = In::new(sim, pins.reset).named("CD4017B RESET");
     let mut names = OUTPUTS.into_iter();
-    let mut decoded = pins.outputs.map(|net| {
+    let decoded = pins.outputs.map(|net| {
         let name = names.next().expect("a name for each output");
         Out::delayed(sim, net, timing.clock_to_output).push_pull(sim, name)
     });
-    let mut carry = Out::delayed(sim, pins.carry_out, timing.clock_to_carry)
-        .push_pull(sim, "CD4017B CARRY OUT");
-
-    let required = timing.requirements;
+    let mut chip = Cd4017 {
+        clock: In::new(sim, pins.clock).named("CD4017B CLOCK"),
+        inhibit: In::new(sim, pins.clock_inhibit).named("CD4017B CLOCK INHIBIT"),
+        reset: In::new(sim, pins.reset).named("CD4017B RESET"),
+        decoded,
+        carry: Out::delayed(sim, pins.carry_out, timing.clock_to_carry)
+            .push_pull(sim, "CD4017B CARRY OUT"),
+        timing,
+        count: None,
+        before: [Level::Unknown; 3],
+    };
     sim.spawn(move |cx| async move {
-        let inputs = [clock, inhibit, reset];
-        let mut before = inputs.map(In::level);
-        // From power-up, the outputs are driven, to levels nobody knows
-        // unless RESET is high.
-        let mut count = (reset.level() == Level::High).then_some(0);
-        // Drive the outputs to show `count`, the decoded ones after
-        // `to_output` and CARRY OUT after `to_carry`.
-        let mut drive = |count, to_output, to_carry| {
-            let (decodes, carries) = outputs(count);
-            for (output, drive) in decoded.iter_mut().zip(decodes) {
-                output.drive_after(drive, to_output);
-            }
-            carry.drive_after(carries, to_carry);
-        };
-        drive(count, Time::ZERO, Time::ZERO);
+        chip.power_up();
         loop {
-            first(inputs.map(In::changed)).await;
-            let now = inputs.map(In::level);
-            let [clock_was, inhibit_was, reset_was] = before;
-            let [clock_is, inhibit_is, reset_is] = now;
-            let clock_pulse = required.clock_pulse;
-            check_pulse(
-                cx,
-                clock,
-                clock_was,
-                Some(("CD4017B CLOCK low", clock_pulse)),
-                Some(("CD4017B CLOCK high", clock_pulse)),
-            );
-            check_pulse(
-                cx,
-                reset,
-                reset_was,
-                None,
-                Some(("CD4017B RESET high", required.reset_pulse)),
-            );
-            before = now;
-
-            let held = count;
-            let reset_changed = reset_was != reset_is;
-            match reset_is {
-                Level::High => count = Some(0),
-                Level::Low => {}
-                _ => count = None,
-            }
-            // A clock edge: CLOCK rises, or CLOCK INHIBIT falls while CLOCK is
-            // high. Whether a rising CLOCK counts depends on CLOCK INHIBIT,
-            // which is a finding if it is not a plain 0 or 1.
-            let at = cx.now();
-            let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-            let clock_rose = clock_was != Level::High && clock_is == Level::High;
-            let inhibit_fell =
-                inhibit_was == Level::High && inhibit_is == Level::Low && clock_is == Level::High;
-            let advances = match (clock_rose, inhibit_fell) {
-                (true, _) => {
-                    if too_soon(inhibit, required.inhibit_before_clock) {
-                        let by = "CD4017B CLOCK INHIBIT before CLOCK↑";
-                        cx.report(Finding::setup_time(inhibit.net(), at, by));
-                    }
-                    inhibit.sample().map(|inhibited| !inhibited)
-                }
-                (false, true) => Some(true),
-                (false, false) => Some(false),
-            };
-            if advances != Some(false) {
-                // A high RESET holds the count at zero.
-                match (advances, reset.sample()) {
-                    (_, Some(true)) => {}
-                    (Some(true), Some(false)) => {
-                        if too_soon(reset, required.reset_removal) {
-                            let by = "CD4017B RESET removal before CLOCK↑";
-                            cx.report(Finding::setup_time(reset.net(), at, by));
-                        }
-                        count = count.map(|count| (count + 1) % 10);
-                    }
-                    _ => count = None,
-                }
-            }
-            if count != held {
-                match reset_changed {
-                    true => drive(count, timing.reset_to_output, timing.reset_to_output),
-                    false => drive(count, timing.clock_to_output, timing.clock_to_carry),
-                }
-            }
+            first(chip.inputs().map(In::changed)).await;
+            chip.step(cx);
         }
     });
+}
+
+/// A CD4017B on the board: its pins, its count and what its task has seen
+/// of its inputs.
+struct Cd4017 {
+    clock: In,
+    inhibit: In,
+    reset: In,
+    decoded: [Out; 10],
+    carry: Out,
+    timing: Timing,
+    /// The count, if anyone knows it.
+    count: Option<u8>,
+    /// The levels of [`Cd4017::inputs`] before this instant's changes.
+    before: [Level; 3],
+}
+
+impl Cd4017 {
+    /// The inputs: CLOCK, CLOCK INHIBIT and RESET.
+    fn inputs(&self) -> [In; 3] {
+        [self.clock, self.inhibit, self.reset]
+    }
+
+    /// Drive the outputs as they are from power-up: to levels nobody knows,
+    /// unless RESET is high.
+    fn power_up(&mut self) {
+        self.before = self.inputs().map(In::level);
+        self.count = (self.reset.level() == Level::High).then_some(0);
+        self.drive(Time::ZERO, Time::ZERO);
+    }
+
+    /// Act on the inputs' changes at this instant.
+    fn step(&mut self, cx: TaskCx) {
+        self.check_pulses(cx);
+        let [clock_was, inhibit_was, reset_was] = self.before;
+        self.before = self.inputs().map(In::level);
+        let held = self.count;
+        match self.reset.level() {
+            Level::High => self.count = Some(0),
+            Level::Low => {}
+            _ => self.count = None,
+        }
+        let advances = self.clock_edge(cx, clock_was, inhibit_was);
+        self.advance(cx, advances);
+        if self.count != held {
+            let timing = self.timing;
+            match reset_was != self.reset.level() {
+                true => self.drive(timing.reset_to_output, timing.reset_to_output),
+                false => self.drive(timing.clock_to_output, timing.clock_to_carry),
+            }
+        }
+    }
+
+    /// Report the clock and reset pulses that just ended too short.
+    fn check_pulses(&self, cx: TaskCx) {
+        let [clock_was, _, reset_was] = self.before;
+        let required = self.timing.requirements;
+        let clock_pulse = required.clock_pulse;
+        check_pulse(
+            cx,
+            self.clock,
+            clock_was,
+            Some(("CD4017B CLOCK low", clock_pulse)),
+            Some(("CD4017B CLOCK high", clock_pulse)),
+        );
+        check_pulse(
+            cx,
+            self.reset,
+            reset_was,
+            None,
+            Some(("CD4017B RESET high", required.reset_pulse)),
+        );
+    }
+
+    /// Whether this instant is a clock edge that advances the count, if
+    /// anyone knows: `Some(false)` if it is no edge.
+    ///
+    /// CLOCK rises, or CLOCK INHIBIT falls while CLOCK is high. Whether a
+    /// rising CLOCK counts depends on CLOCK INHIBIT, which is a finding if
+    /// it is not a plain 0 or 1.
+    fn clock_edge(&self, cx: TaskCx, clock_was: Level, inhibit_was: Level) -> Option<bool> {
+        let clock_is = self.clock.level();
+        let clock_rose = clock_was != Level::High && clock_is == Level::High;
+        let inhibit_fell = inhibit_was == Level::High
+            && self.inhibit.level() == Level::Low
+            && clock_is == Level::High;
+        match (clock_rose, inhibit_fell) {
+            (true, _) => {
+                let at = cx.now();
+                let required = self.timing.requirements.inhibit_before_clock;
+                if at - self.inhibit.changed_at() < required {
+                    let by = "CD4017B CLOCK INHIBIT before CLOCK↑";
+                    cx.report(Finding::setup_time(self.inhibit.net(), at, by));
+                }
+                self.inhibit.sample().map(|inhibited| !inhibited)
+            }
+            (false, true) => Some(true),
+            (false, false) => Some(false),
+        }
+    }
+
+    /// Advance the count on a clock edge, unless RESET holds it at zero.
+    fn advance(&mut self, cx: TaskCx, advances: Option<bool>) {
+        if advances == Some(false) {
+            return;
+        }
+        match (advances, self.reset.sample()) {
+            (_, Some(true)) => {}
+            (Some(true), Some(false)) => {
+                let at = cx.now();
+                if at - self.reset.changed_at() < self.timing.requirements.reset_removal {
+                    let by = "CD4017B RESET removal before CLOCK↑";
+                    cx.report(Finding::setup_time(self.reset.net(), at, by));
+                }
+                self.count = self.count.map(|count| (count + 1) % 10);
+            }
+            _ => self.count = None,
+        }
+    }
+
+    /// Drive the outputs to show the count, the decoded ones after
+    /// `to_output` and CARRY OUT after `to_carry`.
+    fn drive(&mut self, to_output: Time, to_carry: Time) {
+        let (decodes, carries) = outputs(self.count);
+        for (output, drive) in self.decoded.iter_mut().zip(decodes) {
+            output.drive_after(drive, to_output);
+        }
+        self.carry.drive_after(carries, to_carry);
+    }
 }
 
 #[cfg(test)]

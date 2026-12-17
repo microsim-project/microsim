@@ -66,7 +66,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::package::Package;
@@ -340,10 +340,6 @@ fn switch(enable: Enable, disable: Disable, was: Drive, is: Drive) -> Time {
 }
 
 /// Put a 74LS593 on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let named = |net, name| In::new(sim, net).named(name);
     let cload = named(pins.cload, "74LS593 CLOAD");
@@ -365,194 +361,296 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         let pull_up = sim.add_driver(net);
         sim.drive(pull_up, Drive::PullUp);
     }
-    let mut rco = Out::delayed(sim, pins.rco, Time::ZERO).push_pull(sim, "74LS593 RCO");
-    let both = |time| Delays { rise: time, fall: time };
-    let register_to_q = both(timing.register_to_rco.rise.max(timing.register_to_rco.fall));
-    let required = timing.requirements;
-
+    let mut chip = Ls593 {
+        cload,
+        cclr,
+        cck,
+        ccken,
+        ccken_bar,
+        rck,
+        rcken,
+        g,
+        g_bar,
+        io,
+        q,
+        rco: Out::delayed(sim, pins.rco, Time::ZERO).push_pull(sim, "74LS593 RCO"),
+        timing,
+        register: [None; 8],
+        count: [None; 8],
+        before: [Level::Unknown; 9],
+        counted_at: None,
+        registered_at: None,
+    };
     sim.spawn(move |cx| async move {
-        let mut register: Byte = [None; 8];
-        let mut count =
-            overridden([None; 8], register, active_low(cclr.level()), active_low(cload.level()));
-        // From power-up, the outputs are driven, to what the direct inputs
-        // say or to levels nobody knows.
-        let on = outputs_on(g.level(), g_bar.level());
-        for (bit, pin) in q.iter_mut().enumerate() {
-            pin.drive_after(output(on, count[bit]), Time::ZERO);
-        }
-        rco.drive_after(ripple_carry(count), Time::ZERO);
-
-        let inputs = [cload, cclr, cck, ccken, ccken_bar, rck, rcken, g, g_bar];
-        let levels = || inputs.map(In::level);
-        let mut before = levels();
-        // When CCK last clocked the counter, and RCK the register.
-        let (mut counted_at, mut registered_at): (Option<Time>, Option<Time>) = (None, None);
+        chip.power_up();
         loop {
-            first(inputs.into_iter().chain(io).map(In::changed)).await;
-            let now = levels();
-            let at = cx.now();
-            let changed = |input: usize| before[input] != now[input];
-            let [was_cload, was_cclr, was_cck, .., was_rck, _, was_g, was_g_bar] = before;
+            first(chip.controls().into_iter().chain(chip.io).map(In::changed)).await;
+            chip.step(cx);
+        }
+    });
+}
 
-            let clock = required.counter_clock_pulse;
-            check_pulse(
-                cx,
-                cck,
-                was_cck,
-                Some(("74LS593 CCK low", clock)),
-                Some(("74LS593 CCK high", clock)),
-            );
-            let register_clock = required.register_clock_pulse;
-            let (low, high) =
-                (("74LS593 RCK low", register_clock), ("74LS593 RCK high", register_clock));
-            check_pulse(cx, rck, was_rck, Some(low), Some(high));
-            check_pulse(cx, cclr, was_cclr, Some(("74LS593 CCLR low", required.clear_pulse)), None);
-            check_pulse(
-                cx,
-                cload,
-                was_cload,
-                Some(("74LS593 CLOAD low", required.load_pulse)),
-                None,
-            );
-            let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-            let cload_rose = was_cload == Level::Low && now[0] == Level::High;
-            if cload_rose && registered_at.is_some_and(|edge| at - edge < required.rck_before_cload)
-            {
-                cx.report(Finding::setup_time(rck.net(), at, "74LS593 RCK↑ before CLOAD↑"));
+/// Where [`Ls593::controls`] has each input.
+const CLOAD: usize = 0;
+const CCLR: usize = 1;
+const CCK: usize = 2;
+const RCK: usize = 5;
+const G: usize = 7;
+const G_BAR: usize = 8;
+
+/// A 74LS593 on the board: its pins, its counter and register, and what
+/// its task has seen of its inputs.
+struct Ls593 {
+    cload: In,
+    cclr: In,
+    cck: In,
+    ccken: In,
+    ccken_bar: In,
+    rck: In,
+    rcken: In,
+    g: In,
+    g_bar: In,
+    /// A to H, as inputs.
+    io: [In; 8],
+    /// A to H, as outputs.
+    q: Vec<Out>,
+    rco: Out,
+    timing: Timing,
+    register: Byte,
+    count: Byte,
+    /// The levels of [`Ls593::controls`] before this instant's changes.
+    before: [Level; 9],
+    /// When CCK last clocked the counter.
+    counted_at: Option<Time>,
+    /// When RCK last clocked the register.
+    registered_at: Option<Time>,
+}
+
+impl Ls593 {
+    /// The inputs other than A to H.
+    fn controls(&self) -> [In; 9] {
+        [
+            self.cload,
+            self.cclr,
+            self.cck,
+            self.ccken,
+            self.ccken_bar,
+            self.rck,
+            self.rcken,
+            self.g,
+            self.g_bar,
+        ]
+    }
+
+    /// Drive the outputs as they are from power-up: to what the direct
+    /// inputs say, or to levels nobody knows.
+    fn power_up(&mut self) {
+        let (clear, load) = (active_low(self.cclr.level()), active_low(self.cload.level()));
+        self.count = overridden([None; 8], self.register, clear, load);
+        let on = outputs_on(self.g.level(), self.g_bar.level());
+        for (bit, pin) in self.q.iter_mut().enumerate() {
+            pin.drive_after(output(on, self.count[bit]), Time::ZERO);
+        }
+        self.rco.drive_after(ripple_carry(self.count), Time::ZERO);
+        self.before = self.controls().map(In::level);
+    }
+
+    /// Act on the inputs' changes at this instant.
+    fn step(&mut self, cx: TaskCx) {
+        let before = self.before;
+        let now = self.controls().map(In::level);
+        self.check_pulses(cx, before);
+        self.check_load_recovery(cx, before, now);
+        let (was_register, was_count) = (self.register, self.count);
+        self.clock_register(cx, before, now);
+        let counted = self.clock_counter(cx, before, now);
+        // The direct inputs.
+        self.count =
+            overridden(self.count, self.register, active_low(now[CCLR]), active_low(now[CLOAD]));
+        self.drive_outputs(before, now, was_register, was_count, counted);
+        self.before = now;
+    }
+
+    /// Report the clock, clear and load pulses that just ended too short.
+    fn check_pulses(&self, cx: TaskCx, before: [Level; 9]) {
+        let required = self.timing.requirements;
+        let clock = required.counter_clock_pulse;
+        let (low, high) = (("74LS593 CCK low", clock), ("74LS593 CCK high", clock));
+        check_pulse(cx, self.cck, before[CCK], Some(low), Some(high));
+        let register_clock = required.register_clock_pulse;
+        let (low, high) =
+            (("74LS593 RCK low", register_clock), ("74LS593 RCK high", register_clock));
+        check_pulse(cx, self.rck, before[RCK], Some(low), Some(high));
+        let clear = ("74LS593 CCLR low", required.clear_pulse);
+        check_pulse(cx, self.cclr, before[CCLR], Some(clear), None);
+        let load = ("74LS593 CLOAD low", required.load_pulse);
+        check_pulse(cx, self.cload, before[CLOAD], Some(load), None);
+    }
+
+    /// Report an RCK↑ too soon before CLOAD rises.
+    fn check_load_recovery(&self, cx: TaskCx, before: [Level; 9], now: [Level; 9]) {
+        let at = cx.now();
+        let cload_rose = before[CLOAD] == Level::Low && now[CLOAD] == Level::High;
+        let limit = self.timing.requirements.rck_before_cload;
+        if cload_rose && self.registered_at.is_some_and(|edge| at - edge < limit) {
+            cx.report(Finding::setup_time(self.rck.net(), at, "74LS593 RCK↑ before CLOAD↑"));
+        }
+    }
+
+    /// Take A to H into the register on RCK↑ while RCKEN is low.
+    fn clock_register(&mut self, cx: TaskCx, before: [Level; 9], now: [Level; 9]) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+        if before[RCK] == Level::Low && now[RCK] == Level::High {
+            if too_soon(self.rcken, required.rcken_before_rck) {
+                cx.report(Finding::setup_time(self.rcken.net(), at, "74LS593 RCKEN before RCK↑"));
             }
-
-            // The register.
-            let was_register = register;
-            if was_rck == Level::Low && now[5] == Level::High {
-                if too_soon(rcken, required.rcken_before_rck) {
-                    cx.report(Finding::setup_time(rcken.net(), at, "74LS593 RCKEN before RCK↑"));
-                }
-                let taken = io.map(|input| match input.level() {
-                    Level::Unknown => None,
-                    _ => input.sample(),
-                });
-                match rcken.sample() {
-                    Some(false) => {
-                        for (&input, [_, before_rck, _]) in io.iter().zip(IO) {
-                            if too_soon(input, required.data_before_rck) {
-                                cx.report(Finding::setup_time(input.net(), at, before_rck));
-                            }
+            let taken = self.io.map(|input| match input.level() {
+                Level::Unknown => None,
+                _ => input.sample(),
+            });
+            match self.rcken.sample() {
+                Some(false) => {
+                    for (&input, [_, before_rck, _]) in self.io.iter().zip(IO) {
+                        if too_soon(input, required.data_before_rck) {
+                            cx.report(Finding::setup_time(input.net(), at, before_rck));
                         }
-                        registered_at = Some(at);
-                        register = taken;
                     }
-                    Some(true) => {}
-                    None => register = merge(register, taken),
+                    self.registered_at = Some(at);
+                    self.register = taken;
                 }
-            } else if changed(5) && now[5].bit().is_none() && rcken.level() != Level::High {
-                // Nobody knows whether RCK rose.
-                register = [None; 8];
+                Some(true) => {}
+                None => self.register = merge(self.register, taken),
             }
+        } else if before[RCK] != now[RCK]
+            && now[RCK].bit().is_none()
+            && self.rcken.level() != Level::High
+        {
+            // Nobody knows whether RCK rose.
+            self.register = [None; 8];
+        }
+    }
 
-            // The counter's clock.
-            let was_count = count;
-            let mut counted = false;
-            let enabled = || count_enabled(ccken.level(), ccken_bar.level());
-            let not_overridden = now[0] != Level::Low && now[1] != Level::Low;
-            if was_cck == Level::Low && now[2] == Level::High && not_overridden {
-                // The edge samples the direct inputs and the enables.
-                let direct = [cload.sample(), cclr.sample()];
-                let enabled = match enabled() {
-                    None => {
-                        ccken.sample();
-                        ccken_bar.sample();
-                        None
-                    }
-                    known => known,
-                };
-                if direct == [Some(true); 2] {
-                    check_frequency(
-                        cx,
-                        cck,
-                        counted_at,
-                        required.max_clock_hz,
-                        "74LS593 CCK frequency",
-                    );
-                    counted_at = Some(at);
-                    let setups = [
-                        (cload, required.cload_before_cck, "74LS593 CLOAD inactive before CCK↑"),
-                        (cclr, required.cclr_before_cck, "74LS593 CCLR inactive before CCK↑"),
-                        (ccken, required.enable_before_cck, "74LS593 CCKEN before CCK↑"),
-                        (ccken_bar, required.enable_before_cck, "74LS593 CCKEN bar before CCK↑"),
-                    ];
-                    for (input, limit, by) in setups {
-                        if too_soon(input, limit) {
-                            cx.report(Finding::setup_time(input.net(), at, by));
-                        }
-                    }
+    /// Count on CCK↑ while CCKEN and CCKEN bar enable it, unless a direct
+    /// input overrides the counter. Gives whether CCK clocked it.
+    fn clock_counter(&mut self, cx: TaskCx, before: [Level; 9], now: [Level; 9]) -> bool {
+        let enabled = || count_enabled(self.ccken.level(), self.ccken_bar.level());
+        let not_overridden = now[CLOAD] != Level::Low && now[CCLR] != Level::Low;
+        if before[CCK] == Level::Low && now[CCK] == Level::High && not_overridden {
+            // The edge samples the direct inputs and the enables.
+            let direct = [self.cload.sample(), self.cclr.sample()];
+            let enabled = match enabled() {
+                None => {
+                    self.ccken.sample();
+                    self.ccken_bar.sample();
+                    None
                 }
-                match enabled {
-                    Some(true) => count = next(count),
-                    Some(false) => {}
-                    None => count = merge(count, next(count)),
-                }
-                counted = true;
-            } else if changed(2)
-                && now[2].bit().is_none()
+                known => known,
+            };
+            if direct == [Some(true); 2] {
+                self.check_count_setup(cx);
+            }
+            match enabled {
+                Some(true) => self.count = next(self.count),
+                Some(false) => {}
+                None => self.count = merge(self.count, next(self.count)),
+            }
+            true
+        } else {
+            if before[CCK] != now[CCK]
+                && now[CCK].bit().is_none()
                 && not_overridden
                 && enabled() != Some(false)
             {
                 // Nobody knows whether CCK rose.
-                count = merge(count, next(count));
+                self.count = merge(self.count, next(self.count));
             }
-
-            // The direct inputs.
-            count = overridden(count, register, active_low(now[1]), active_low(now[0]));
-
-            // What changed the count, with its delays to the pins and to
-            // R̅C̅O̅.
-            let causes = [
-                (counted, timing.clock_to_q, timing.clock_to_rco),
-                (changed(0), timing.load_to_q, timing.load_to_rco),
-                (changed(1), both(timing.clear_to_q), both(timing.clear_to_rco)),
-                (
-                    register != was_register && now[0] != Level::High,
-                    register_to_q,
-                    timing.register_to_rco,
-                ),
-            ];
-            let count_delay = |to_rco: bool, drive: Drive| {
-                causes
-                    .iter()
-                    .filter(|cause| cause.0)
-                    .map(|&(_, q, rco)| (if to_rco { rco } else { q }).to(drive))
-                    .max()
-                    .unwrap_or_else(|| {
-                        (if to_rco { timing.clock_to_rco } else { timing.clock_to_q }).to(drive)
-                    })
-            };
-
-            let was_on = outputs_on(was_g, was_g_bar);
-            let on = outputs_on(now[7], now[8]);
-            for (bit, pin) in q.iter_mut().enumerate() {
-                let (was, is) = (output(was_on, was_count[bit]), output(on, count[bit]));
-                if was == is {
-                    continue;
-                }
-                let mut delays = Vec::new();
-                if changed(7) {
-                    delays.push(switch(timing.g_enable, timing.g_disable, was, is));
-                }
-                if changed(8) {
-                    delays.push(switch(timing.g_bar_enable, timing.g_bar_disable, was, is));
-                }
-                if count[bit] != was_count[bit] && is != Drive::HighZ {
-                    delays.push(count_delay(false, is));
-                }
-                pin.drive_after(is, delays.into_iter().max().unwrap_or(Time::ZERO));
-            }
-            let carry = ripple_carry(count);
-            if carry != ripple_carry(was_count) {
-                rco.drive_after(carry, count_delay(true, carry));
-            }
-            before = now;
+            false
         }
-    });
+    }
+
+    /// Report a CCK↑ that came too fast, or before the inputs it samples
+    /// were set up.
+    fn check_count_setup(&mut self, cx: TaskCx) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let by = "74LS593 CCK frequency";
+        check_frequency(cx, self.cck, self.counted_at, required.max_clock_hz, by);
+        self.counted_at = Some(at);
+        let setups = [
+            (self.cload, required.cload_before_cck, "74LS593 CLOAD inactive before CCK↑"),
+            (self.cclr, required.cclr_before_cck, "74LS593 CCLR inactive before CCK↑"),
+            (self.ccken, required.enable_before_cck, "74LS593 CCKEN before CCK↑"),
+            (self.ccken_bar, required.enable_before_cck, "74LS593 CCKEN bar before CCK↑"),
+        ];
+        for (input, limit, by) in setups {
+            if at - input.changed_at() < limit {
+                cx.report(Finding::setup_time(input.net(), at, by));
+            }
+        }
+    }
+
+    /// Drive A to H and RCO where they changed, each after the longest delay
+    /// of what changed it.
+    fn drive_outputs(
+        &mut self,
+        before: [Level; 9],
+        now: [Level; 9],
+        was_register: Byte,
+        was_count: Byte,
+        counted: bool,
+    ) {
+        let timing = self.timing;
+        let changed = |input: usize| before[input] != now[input];
+        let both = |time| Delays { rise: time, fall: time };
+        let register_to_q = both(timing.register_to_rco.rise.max(timing.register_to_rco.fall));
+        // What changed the count, with its delays to the pins and to R̅C̅O̅.
+        let causes = [
+            (counted, timing.clock_to_q, timing.clock_to_rco),
+            (changed(CLOAD), timing.load_to_q, timing.load_to_rco),
+            (changed(CCLR), both(timing.clear_to_q), both(timing.clear_to_rco)),
+            (
+                self.register != was_register && now[CLOAD] != Level::High,
+                register_to_q,
+                timing.register_to_rco,
+            ),
+        ];
+        let count_delay = |to_rco: bool, drive: Drive| {
+            causes
+                .iter()
+                .filter(|cause| cause.0)
+                .map(|&(_, q, rco)| (if to_rco { rco } else { q }).to(drive))
+                .max()
+                .unwrap_or_else(|| {
+                    (if to_rco { timing.clock_to_rco } else { timing.clock_to_q }).to(drive)
+                })
+        };
+
+        let was_on = outputs_on(before[G], before[G_BAR]);
+        let on = outputs_on(now[G], now[G_BAR]);
+        for (bit, pin) in self.q.iter_mut().enumerate() {
+            let (was, is) = (output(was_on, was_count[bit]), output(on, self.count[bit]));
+            if was == is {
+                continue;
+            }
+            let mut delays = Vec::new();
+            if changed(G) {
+                delays.push(switch(timing.g_enable, timing.g_disable, was, is));
+            }
+            if changed(G_BAR) {
+                delays.push(switch(timing.g_bar_enable, timing.g_bar_disable, was, is));
+            }
+            if self.count[bit] != was_count[bit] && is != Drive::HighZ {
+                delays.push(count_delay(false, is));
+            }
+            pin.drive_after(is, delays.into_iter().max().unwrap_or(Time::ZERO));
+        }
+        let carry = ripple_carry(self.count);
+        if carry != ripple_carry(was_count) {
+            self.rco.drive_after(carry, count_delay(true, carry));
+        }
+    }
 }
 
 /// The pins of the SN74LS593's DW and N packages: 20, with VCC on 20 and

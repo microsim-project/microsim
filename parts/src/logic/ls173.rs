@@ -39,7 +39,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::{self, Disable, buffer};
 use microsim_logic::check::check_pulse;
@@ -205,15 +205,8 @@ fn enabled([m, n]: [Level; 2]) -> Option<bool> {
 }
 
 /// Put a 74LS173 on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let clr = In::new(sim, pins.clr).named("74LS173 CLR");
     let clk = In::new(sim, pins.clk).named("74LS173 CLK");
-    let g =
-        [(pins.g1, G[0][0]), (pins.g2, G[1][0])].map(|(net, name)| In::new(sim, net).named(name));
     let controls =
         [In::new(sim, pins.m).named("74LS173 M"), In::new(sim, pins.n).named("74LS173 N")];
     let mut d = [clk; 4];
@@ -230,88 +223,174 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         let output = Out::delayed(sim, pins.q[index], Time::ZERO).push_pull(sim, q_name);
         buffer(sim, In::new(sim, net), controls, enabled, output, delays);
     }
-
-    let required = timing.requirements;
+    let mut chip = Ls173 {
+        clr: In::new(sim, pins.clr).named("74LS173 CLR"),
+        clk,
+        g: [(pins.g1, G[0][0]), (pins.g2, G[1][0])]
+            .map(|(net, name)| In::new(sim, net).named(name)),
+        d,
+        inside,
+        timing,
+        held: [None; 4],
+        before: Levels {
+            clr: Level::Unknown,
+            clk: Level::Unknown,
+            d: [Level::Unknown; 4],
+            g: [Level::Unknown; 2],
+        },
+        loaded_at: None,
+        clocked_at: None,
+    };
     sim.spawn(move |cx| async move {
-        // From power-up, each flip-flop drives what CLR says or a level
-        // nobody knows.
-        let mut held = cleared(clr.bit(), [None; 4]);
-        for (bit, pin) in inside.iter_mut().enumerate() {
-            pin.drive_after(drive(held[bit]), Time::ZERO);
-        }
-        let mut before = (clr.level(), clk.level(), d.map(In::level), g.map(In::level));
-        // When CLK last loaded the flip-flops, and last counted at all, for
-        // the hold times.
-        let (mut loaded_at, mut clocked_at): (Option<Time>, Option<Time>) = (None, None);
+        chip.power_up();
         loop {
             // Changes are found here rather than waited for one by one, so
             // that changes at the same instant are all seen.
-            first([clr, clk].into_iter().chain(d).chain(g).map(In::changed)).await;
-            let now = (clr.level(), clk.level(), d.map(In::level), g.map(In::level));
-            let at = cx.now();
-            let pulse = required.pulse;
-            check_pulse(cx, clr, before.0, None, Some(("74LS173 CLR high", pulse)));
-            let (low, high) = (("74LS173 CLK low", pulse), ("74LS173 CLK high", pulse));
-            check_pulse(cx, clk, before.1, Some(low), Some(high));
-            let soon_after =
-                |edge: Option<Time>, hold: Time| edge.is_some_and(|edge| at - edge < hold);
-            for ((input, [_, _, after, ..]), (was, is)) in
-                d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
-            {
-                if was != is && soon_after(loaded_at, required.d_after_clk) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
-            }
-            for ((input, [_, _, after]), (was, is)) in
-                g.iter().zip(G).zip(before.3.iter().zip(&now.3))
-            {
-                if was != is && soon_after(clocked_at, required.g_after_clk) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
-            }
-            let clr_changed = before.0 != now.0;
-            let clk_rose = before.1 != Level::High && now.1 == Level::High;
-            before = now;
+            first(chip.inputs().map(In::changed)).await;
+            chip.step(cx);
+        }
+    });
+}
 
-            let was = held;
-            let mut delays = Delays { rise: timing.clear_to_q, fall: timing.clear_to_q };
-            if clr_changed {
-                held = cleared(clr.bit(), held);
-            }
-            // A clock edge counts only while CLR is low.
-            if clk_rose && !clr.is_high() {
-                let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-                if too_soon(clr, required.clr_before_clk) {
-                    let by = "74LS173 CLR inactive before CLK↑";
-                    cx.report(Finding::setup_time(clr.net(), at, by));
-                }
-                for (&input, [_, before_clk, _]) in g.iter().zip(G) {
-                    if too_soon(input, required.g_before_clk) {
-                        cx.report(Finding::setup_time(input.net(), at, before_clk));
-                    }
-                }
-                clocked_at = Some(at);
-                let loads = g.map(In::is_high) == [false, false];
-                if loads {
-                    for (&input, [_, before_clk, ..]) in d.iter().zip(NAMES) {
-                        if too_soon(input, required.d_before_clk) {
-                            cx.report(Finding::setup_time(input.net(), at, before_clk));
-                        }
-                    }
-                    held = d.map(take);
-                    loaded_at = Some(at);
-                    delays = timing.clock_to_q;
-                }
-            }
-            if held == was {
-                continue;
-            }
-            for (bit, pin) in inside.iter_mut().enumerate() {
-                let level = drive(held[bit]);
+/// The levels of the 74LS173's inputs at one instant.
+#[derive(Clone, Copy)]
+struct Levels {
+    clr: Level,
+    clk: Level,
+    d: [Level; 4],
+    /// G1 and G2.
+    g: [Level; 2],
+}
+
+/// A 74LS173 on the board: its pins, its flip-flops and what its task has
+/// seen of its inputs.
+///
+/// The flip-flops drive nets inside the chip, which the three-state buffers
+/// that M and N enable drive the Q outputs from.
+struct Ls173 {
+    clr: In,
+    clk: In,
+    /// G1 and G2.
+    g: [In; 2],
+    d: [In; 4],
+    inside: Vec<Out>,
+    timing: Timing,
+    /// What the flip-flops hold.
+    held: [Option<bool>; 4],
+    /// The levels of the inputs before this instant's changes.
+    before: Levels,
+    /// When CLK last loaded the flip-flops, for the hold time of D.
+    loaded_at: Option<Time>,
+    /// When CLK last counted at all, for the hold time of G1 and G2.
+    clocked_at: Option<Time>,
+}
+
+impl Ls173 {
+    /// Every input but M and N, each of whose changes the chip looks at.
+    fn inputs(&self) -> impl Iterator<Item = In> + use<> {
+        [self.clr, self.clk].into_iter().chain(self.d).chain(self.g)
+    }
+
+    fn levels(&self) -> Levels {
+        Levels {
+            clr: self.clr.level(),
+            clk: self.clk.level(),
+            d: self.d.map(In::level),
+            g: self.g.map(In::level),
+        }
+    }
+
+    /// Drive the flip-flops as they are from power-up: to what CLR says, or
+    /// to levels nobody knows.
+    fn power_up(&mut self) {
+        self.held = cleared(self.clr.bit(), [None; 4]);
+        for (bit, pin) in self.inside.iter_mut().enumerate() {
+            pin.drive_after(drive(self.held[bit]), Time::ZERO);
+        }
+        self.before = self.levels();
+    }
+
+    /// Act on the inputs' changes at this instant.
+    fn step(&mut self, cx: TaskCx) {
+        let now = self.levels();
+        self.check_pulses(cx);
+        self.check_holds(cx, now);
+        let before = std::mem::replace(&mut self.before, now);
+        let was = self.held;
+        let clear = Delays { rise: self.timing.clear_to_q, fall: self.timing.clear_to_q };
+        if before.clr != now.clr {
+            self.held = cleared(self.clr.bit(), self.held);
+        }
+        // A clock edge counts only while CLR is low.
+        let clk_rose = before.clk != Level::High && now.clk == Level::High;
+        let loaded = clk_rose && !self.clr.is_high() && self.clock(cx);
+        if self.held != was {
+            let delays = if loaded { self.timing.clock_to_q } else { clear };
+            for (bit, pin) in self.inside.iter_mut().enumerate() {
+                let level = drive(self.held[bit]);
                 pin.drive_after(level, delays.to(level));
             }
         }
-    });
+    }
+
+    /// Report the CLR and CLK pulses that just ended too short.
+    fn check_pulses(&self, cx: TaskCx) {
+        let pulse = self.timing.requirements.pulse;
+        check_pulse(cx, self.clr, self.before.clr, None, Some(("74LS173 CLR high", pulse)));
+        let (low, high) = (("74LS173 CLK low", pulse), ("74LS173 CLK high", pulse));
+        check_pulse(cx, self.clk, self.before.clk, Some(low), Some(high));
+    }
+
+    /// Report the inputs that changed too soon after the edge that sampled
+    /// them.
+    fn check_holds(&self, cx: TaskCx, now: Levels) {
+        let (required, before) = (self.timing.requirements, self.before);
+        let at = cx.now();
+        let soon_after = |edge: Option<Time>, hold: Time| edge.is_some_and(|edge| at - edge < hold);
+        for ((input, [_, _, after, ..]), (was, is)) in
+            self.d.iter().zip(NAMES).zip(before.d.iter().zip(&now.d))
+        {
+            if was != is && soon_after(self.loaded_at, required.d_after_clk) {
+                cx.report(Finding::hold_time(input.net(), at, after));
+            }
+        }
+        for ((input, [_, _, after]), (was, is)) in
+            self.g.iter().zip(G).zip(before.g.iter().zip(&now.g))
+        {
+            if was != is && soon_after(self.clocked_at, required.g_after_clk) {
+                cx.report(Finding::hold_time(input.net(), at, after));
+            }
+        }
+    }
+
+    /// Take a clock edge while CLR is low: load D while G1 and G2 are both
+    /// low. Gives whether it loaded.
+    fn clock(&mut self, cx: TaskCx) -> bool {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+        if too_soon(self.clr, required.clr_before_clk) {
+            let by = "74LS173 CLR inactive before CLK↑";
+            cx.report(Finding::setup_time(self.clr.net(), at, by));
+        }
+        for (&input, [_, before_clk, _]) in self.g.iter().zip(G) {
+            if too_soon(input, required.g_before_clk) {
+                cx.report(Finding::setup_time(input.net(), at, before_clk));
+            }
+        }
+        self.clocked_at = Some(at);
+        if self.g.map(In::is_high) != [false, false] {
+            return false;
+        }
+        for (&input, [_, before_clk, ..]) in self.d.iter().zip(NAMES) {
+            if too_soon(input, required.d_before_clk) {
+                cx.report(Finding::setup_time(input.net(), at, before_clk));
+            }
+        }
+        self.held = self.d.map(take);
+        self.loaded_at = Some(at);
+        true
+    }
 }
 
 /// The pins of the SN74LS173A's D and N packages: 16, with VCC on 16 and GND on

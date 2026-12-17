@@ -31,7 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
 
 use microsim_logic::bits::{Bits, drive};
 use microsim_logic::check::check_pulse;
@@ -175,133 +175,223 @@ fn gated_clock(clk: Level, clk_inh: Level) -> Level {
 }
 
 /// Put a 74HC165 on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let sh_ld = In::new(sim, pins.sh_ld).named("74HC165 SH/LD");
-    let clk = In::new(sim, pins.clk).named("74HC165 CLK");
-    let clk_inh = In::new(sim, pins.clk_inh).named("74HC165 CLK INH");
     let ser = In::new(sim, pins.ser).named("74HC165 SER");
     let mut data = [ser; 8];
     for ((input, &net), [name, ..]) in data.iter_mut().zip(&pins.data).zip(DATA) {
         *input = In::new(sim, net).named(name);
     }
-    let mut qh = Out::delayed(sim, pins.qh, timing.clock_to_qh).push_pull(sim, "74HC165 QH");
-    let mut qh_bar =
-        Out::delayed(sim, pins.qh_bar, timing.clock_to_qh).push_pull(sim, "74HC165 QH̄");
-
-    let required = timing.requirements;
+    let mut chip = Hc165 {
+        sh_ld: In::new(sim, pins.sh_ld).named("74HC165 SH/LD"),
+        clk: In::new(sim, pins.clk).named("74HC165 CLK"),
+        clk_inh: In::new(sim, pins.clk_inh).named("74HC165 CLK INH"),
+        ser,
+        data,
+        qh: Out::delayed(sim, pins.qh, timing.clock_to_qh).push_pull(sim, "74HC165 QH"),
+        qh_bar: Out::delayed(sim, pins.qh_bar, timing.clock_to_qh).push_pull(sim, "74HC165 QH̄"),
+        timing,
+        register: Bits::UNKNOWN,
+        before: Levels { controls: [Level::Unknown; 4], data: [Level::Unknown; 8] },
+        clocked_at: None,
+        loaded_at: None,
+    };
     sim.spawn(move |cx| async move {
-        let controls = [sh_ld, clk, clk_inh, ser];
-        let mut before = (controls.map(In::level), data.map(In::level));
-        // What the register holds while SH/LD is low: A to H, followed
-        // without findings. Those come when the load ends.
-        let following = || Bits::new(data.map(In::bit));
-        // From power-up, QH and QH̄ are driven, to stage H or to a level
-        // nobody knows.
-        let mut register = if sh_ld.level() == Level::Low { following() } else { Bits::UNKNOWN };
-        qh.drive_after(register.drive(7), Time::ZERO);
-        qh_bar.drive_after(drive(register.bit(7).map(|bit| !bit)), Time::ZERO);
-        // When CLK last shifted, and SH/LD last fell, for the hold times.
-        let (mut clocked_at, mut loaded_at) = (None, None);
+        chip.power_up();
         loop {
             // Changes are found here rather than waited for one by one, so
             // that changes at the same instant are all seen.
-            first(controls.into_iter().chain(data).map(In::changed)).await;
-            let now = (controls.map(In::level), data.map(In::level));
-            let at = cx.now();
-            let [sh_ld_was, clk_was, clk_inh_was, ser_was] = before.0;
-            let [_, clk_is, clk_inh_is, ser_is] = now.0;
-            let clock = required.clock_pulse;
-            let (clk_low, clk_high) = (("74HC165 CLK low", clock), ("74HC165 CLK high", clock));
-            check_pulse(cx, clk, clk_was, Some(clk_low), Some(clk_high));
-            check_pulse(
-                cx,
-                sh_ld,
-                sh_ld_was,
-                Some(("74HC165 SH/LD low", required.load_pulse)),
-                None,
-            );
-
-            // Hold times: a change soon after the edge that sampled it.
-            let soon_after =
-                |edge: Option<Time>, hold: Time| edge.is_some_and(|edge: Time| at - edge < hold);
-            if ser_was != ser_is && soon_after(clocked_at, required.ser_after_clk) {
-                cx.report(Finding::hold_time(ser.net(), at, "74HC165 SER after CLK↑"));
-            }
-            for ((input, [_, _, after]), (was, is)) in
-                data.iter().zip(DATA).zip(before.1.iter().zip(&now.1))
-            {
-                if was != is && soon_after(loaded_at, required.data_after_load) {
-                    cx.report(Finding::hold_time(input.net(), at, after));
-                }
-            }
-
-            let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-            let load_fell = sh_ld_was != Level::Low && sh_ld.level() == Level::Low;
-            let load_rose = sh_ld_was != Level::High && sh_ld.level() == Level::High;
-            let clocked = gated_clock(clk_was, clk_inh_was) != Level::High
-                && gated_clock(clk_is, clk_inh_is) == Level::High;
-            let clk_rose = clk_was != Level::High && clk_is == Level::High;
-            before = now;
-
-            let held = register;
-            let mut delay = timing.clock_to_qh;
-            if load_fell {
-                for (&input, [_, before_load, _]) in data.iter().zip(DATA) {
-                    if too_soon(input, required.data_before_load) {
-                        cx.report(Finding::setup_time(input.net(), at, before_load));
-                    }
-                }
-                loaded_at = Some(at);
-                delay = timing.load_to_qh;
-            }
-            if load_rose {
-                register = Bits::new(data.map(take));
-            }
-            match sh_ld.level() {
-                Level::Low => {
-                    register = following();
-                    if !load_fell {
-                        delay = timing.h_to_qh;
-                    }
-                }
-                Level::High => {}
-                _ => register = Bits::UNKNOWN,
-            }
-            if clk_rose
-                && clk_inh_is == Level::High
-                && too_soon(clk_inh, required.inhibit_high_before_clk)
-            {
-                let by = "74HC165 CLK INH high before CLK↑";
-                cx.report(Finding::setup_time(clk_inh.net(), at, by));
-            }
-            if clocked && sh_ld.is_high() {
-                if clk_rose {
-                    if too_soon(ser, required.ser_before_clk) {
-                        cx.report(Finding::setup_time(ser.net(), at, "74HC165 SER before CLK↑"));
-                    }
-                    if too_soon(sh_ld, required.load_high_before_clk) {
-                        let by = "74HC165 SH/LD high before CLK↑";
-                        cx.report(Finding::setup_time(sh_ld.net(), at, by));
-                    }
-                    if too_soon(clk_inh, required.inhibit_low_before_clk) {
-                        let by = "74HC165 CLK INH low before CLK↑";
-                        cx.report(Finding::setup_time(clk_inh.net(), at, by));
-                    }
-                    clocked_at = Some(at);
-                }
-                register = register.shift(take(ser));
-            }
-
-            if register.bit(7) != held.bit(7) {
-                qh.drive_after(register.drive(7), delay);
-                qh_bar.drive_after(drive(register.bit(7).map(|bit| !bit)), delay);
-            }
+            first(chip.inputs().map(In::changed)).await;
+            chip.step(cx);
         }
     });
+}
+
+/// The levels of the 74HC165's inputs at one instant.
+#[derive(Clone, Copy)]
+struct Levels {
+    /// SH/LD, CLK, CLK INH and SER.
+    controls: [Level; 4],
+    /// A to H.
+    data: [Level; 8],
+}
+
+/// A 74HC165 on the board: its pins, its register and what its task has
+/// seen of its inputs.
+struct Hc165 {
+    sh_ld: In,
+    clk: In,
+    clk_inh: In,
+    ser: In,
+    /// A to H.
+    data: [In; 8],
+    qh: Out,
+    qh_bar: Out,
+    timing: Timing,
+    register: Bits,
+    /// The levels of the inputs before this instant's changes.
+    before: Levels,
+    /// When CLK last shifted, for the hold time of SER.
+    clocked_at: Option<Time>,
+    /// When SH/LD last fell, for the hold time of A to H.
+    loaded_at: Option<Time>,
+}
+
+impl Hc165 {
+    /// SH/LD, CLK, CLK INH and SER.
+    fn controls(&self) -> [In; 4] {
+        [self.sh_ld, self.clk, self.clk_inh, self.ser]
+    }
+
+    /// Every input, each of whose changes the chip looks at.
+    fn inputs(&self) -> impl Iterator<Item = In> + use<> {
+        self.controls().into_iter().chain(self.data)
+    }
+
+    fn levels(&self) -> Levels {
+        Levels { controls: self.controls().map(In::level), data: self.data.map(In::level) }
+    }
+
+    /// What the register holds while SH/LD is low: A to H, followed without
+    /// findings. Those come when the load ends.
+    fn following(&self) -> Bits {
+        Bits::new(self.data.map(In::bit))
+    }
+
+    /// Drive QH and QH̄ as they are from power-up: to stage H, or to a level
+    /// nobody knows.
+    fn power_up(&mut self) {
+        self.before = self.levels();
+        if self.sh_ld.level() == Level::Low {
+            self.register = self.following();
+        }
+        self.drive_outputs(Time::ZERO);
+    }
+
+    /// Act on the inputs' changes at this instant.
+    fn step(&mut self, cx: TaskCx) {
+        let now = self.levels();
+        self.check_pulses(cx);
+        self.check_holds(cx, now);
+        let [sh_ld_was, clk_was, clk_inh_was, _] = self.before.controls;
+        let [_, clk_is, clk_inh_is, _] = now.controls;
+        let load_fell = sh_ld_was != Level::Low && self.sh_ld.level() == Level::Low;
+        let load_rose = sh_ld_was != Level::High && self.sh_ld.level() == Level::High;
+        let clocked = gated_clock(clk_was, clk_inh_was) != Level::High
+            && gated_clock(clk_is, clk_inh_is) == Level::High;
+        let clk_rose = clk_was != Level::High && clk_is == Level::High;
+        self.before = now;
+
+        let held = self.register.bit(7);
+        let delay = self.load(cx, load_fell, load_rose);
+        self.clock(cx, clocked, clk_rose);
+        if self.register.bit(7) != held {
+            self.drive_outputs(delay);
+        }
+    }
+
+    /// Report the CLK and SH/LD pulses that just ended too short.
+    fn check_pulses(&self, cx: TaskCx) {
+        let [sh_ld_was, clk_was, ..] = self.before.controls;
+        let required = self.timing.requirements;
+        let clock = required.clock_pulse;
+        let (clk_low, clk_high) = (("74HC165 CLK low", clock), ("74HC165 CLK high", clock));
+        check_pulse(cx, self.clk, clk_was, Some(clk_low), Some(clk_high));
+        let load_low = ("74HC165 SH/LD low", required.load_pulse);
+        check_pulse(cx, self.sh_ld, sh_ld_was, Some(load_low), None);
+    }
+
+    /// Report the inputs that changed too soon after the edge that sampled
+    /// them.
+    fn check_holds(&self, cx: TaskCx, now: Levels) {
+        let (required, before) = (self.timing.requirements, self.before);
+        let at = cx.now();
+        let soon_after = |edge: Option<Time>, hold: Time| edge.is_some_and(|edge| at - edge < hold);
+        if before.controls[3] != now.controls[3]
+            && soon_after(self.clocked_at, required.ser_after_clk)
+        {
+            cx.report(Finding::hold_time(self.ser.net(), at, "74HC165 SER after CLK↑"));
+        }
+        for ((input, [_, _, after]), (was, is)) in
+            self.data.iter().zip(DATA).zip(before.data.iter().zip(&now.data))
+        {
+            if was != is && soon_after(self.loaded_at, required.data_after_load) {
+                cx.report(Finding::hold_time(input.net(), at, after));
+            }
+        }
+    }
+
+    /// Load the register from A to H while SH/LD is low, and take them when
+    /// it rises. Gives the delay after which QH follows what this instant
+    /// did.
+    fn load(&mut self, cx: TaskCx, load_fell: bool, load_rose: bool) -> Time {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let mut delay = self.timing.clock_to_qh;
+        if load_fell {
+            for (&input, [_, before_load, _]) in self.data.iter().zip(DATA) {
+                if at - input.changed_at() < required.data_before_load {
+                    cx.report(Finding::setup_time(input.net(), at, before_load));
+                }
+            }
+            self.loaded_at = Some(at);
+            delay = self.timing.load_to_qh;
+        }
+        if load_rose {
+            self.register = Bits::new(self.data.map(take));
+        }
+        match self.sh_ld.level() {
+            Level::Low => {
+                self.register = self.following();
+                if !load_fell {
+                    delay = self.timing.h_to_qh;
+                }
+            }
+            Level::High => {}
+            _ => self.register = Bits::UNKNOWN,
+        }
+        delay
+    }
+
+    /// Shift on an edge of the gated clock while SH/LD is high. Only a shift
+    /// that CLK clocks is checked for its set-up times.
+    fn clock(&mut self, cx: TaskCx, clocked: bool, clk_rose: bool) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+        let clk_inh = self.clk_inh;
+        if clk_rose
+            && clk_inh.level() == Level::High
+            && too_soon(clk_inh, required.inhibit_high_before_clk)
+        {
+            let by = "74HC165 CLK INH high before CLK↑";
+            cx.report(Finding::setup_time(clk_inh.net(), at, by));
+        }
+        if !(clocked && self.sh_ld.is_high()) {
+            return;
+        }
+        if clk_rose {
+            if too_soon(self.ser, required.ser_before_clk) {
+                cx.report(Finding::setup_time(self.ser.net(), at, "74HC165 SER before CLK↑"));
+            }
+            if too_soon(self.sh_ld, required.load_high_before_clk) {
+                let by = "74HC165 SH/LD high before CLK↑";
+                cx.report(Finding::setup_time(self.sh_ld.net(), at, by));
+            }
+            if too_soon(clk_inh, required.inhibit_low_before_clk) {
+                let by = "74HC165 CLK INH low before CLK↑";
+                cx.report(Finding::setup_time(clk_inh.net(), at, by));
+            }
+            self.clocked_at = Some(at);
+        }
+        self.register = self.register.shift(take(self.ser));
+    }
+
+    /// Drive QH to stage H and QH̄ to its complement, after `delay`.
+    fn drive_outputs(&mut self, delay: Time) {
+        let bit = self.register.bit(7);
+        self.qh.drive_after(drive(bit), delay);
+        self.qh_bar.drive_after(drive(bit.map(|bit| !bit)), delay);
+    }
 }
 
 #[cfg(test)]
