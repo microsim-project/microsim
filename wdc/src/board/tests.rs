@@ -31,7 +31,8 @@ fn build_error(old: &str, new: &str) -> BuildError {
 /// Drive the net of the board's pin `pin` with `drive` from `cycle` on.
 fn drive_at(mcu: &mut Standalone<Processor>, pin: &str, drive: Drive, cycle: u64) {
     let net = mcu.pin(pin).unwrap();
-    let driver = mcu.nets_mut().add_driver(net);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(net, bench);
     let time = mcu.time_of_cycle(cycle);
     mcu.schedule_drive(driver, drive, time);
 }

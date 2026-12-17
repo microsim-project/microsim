@@ -23,8 +23,8 @@ use microsim_core::Finding;
 use microsim_core::fault::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Time, first};
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::{Builder, Clock, Time, first};
 
 /// How a peripheral takes over a pin of the port.
 #[derive(Clone, Copy)]
@@ -125,8 +125,8 @@ impl Pins {
     ///
     /// Bits outside `mask` have a net too, to keep indexing simple, but the
     /// port never drives or reads it.
-    pub fn new(all: &mut Nets, nets: [NetId; 8], mask: u8) -> Pins {
-        let drivers = nets.map(|net| all.add_driver(net));
+    pub fn new(sim: &mut Builder, nets: [NetId; 8], mask: u8) -> Pins {
+        let drivers = nets.map(|net| sim.add_driver(net));
         Pins { mask, nets, drivers, driven: [Drive::HighZ; 8], takeovers: [None; 8] }
     }
 
@@ -269,28 +269,31 @@ impl Registers for Regs {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::{MemoryMapped, Peripheral, Waits};
-    use microsim_core::sim::Effect;
+    use microsim_core::sim::net::Nets;
+    use microsim_core::sim::{Effect, Sim};
 
     use super::*;
 
     /// Port D on its nets, with TXD taking PD1 over.
-    fn bench() -> (Nets, Port, [DriverId; 8], NetId) {
-        let mut nets = Nets::new();
-        let on = std::array::from_fn(|bit| nets.add(format!("PD{bit}")));
-        let txd = nets.add("TXD");
-        let mut pins = Pins::new(&mut nets, on, 0xFF);
+    fn bench() -> (Sim, Port, [DriverId; 8], NetId) {
+        let mut sim = Sim::new();
+        let u1 = sim.add_component("U1", None);
+        let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
+        let txd = sim.nets_mut().add("TXD");
+        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF);
         pins.take_over(1, Takeover::Output(txd));
         let drivers = pins.drivers;
-        (nets, port(pins, 0x29), drivers, txd)
+        (sim, port(pins, 0x29), drivers, txd)
     }
 
     /// The port asks to watch the nets of its takeovers, and no other.
     #[test]
     fn a_port_watches_the_nets_of_its_takeovers() {
-        let (nets, mut port, _, txd) = bench();
+        let (sim, mut port, _, txd) = bench();
+        let nets = sim.nets();
         let clock = Clock::new(16_000_000);
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        let mut cx = BusCx::new(0, nets, &clock, &mut effects);
         let mut waits = Waits::default();
         waits.poll(&mut port, &mut cx);
         assert_eq!(waits.nets(), [txd]);
@@ -301,10 +304,11 @@ mod tests {
     /// once.
     #[test]
     fn a_write_changes_the_pins_in_the_poll_that_follows_it() {
-        let (nets, mut port, drivers, _) = bench();
+        let (sim, mut port, drivers, _) = bench();
+        let nets = sim.nets();
         let clock = Clock::new(16_000_000);
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(7, &nets, &clock, &mut effects);
+        let mut cx = BusCx::new(7, nets, &clock, &mut effects);
         port.write(0x2A, Size::Byte, 1 << 5, &mut cx).unwrap(); // DDRD: PD5 an output, low
         port.write_bit(0x2B, 5, true, &mut cx).unwrap(); // PORTD: and high
         port.poll(&mut cx);
@@ -318,11 +322,12 @@ mod tests {
     /// port." So the bits of pins that read high stay as they are.
     #[test]
     fn setting_a_bit_of_pinx_toggles_that_bit_of_portx_and_no_other() {
-        let (mut nets, mut port, drivers, _) = bench();
+        let (mut sim, mut port, drivers, _) = bench();
         let clock = Clock::new(16_000_000);
-        nets.drive(drivers[2], Drive::High, Time::ZERO); // PD2 reads as 1
+        sim.nets_mut().drive(drivers[2], Drive::High, Time::ZERO); // PD2 reads as 1
+        let nets = sim.nets();
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(7, &nets, &clock, &mut effects);
+        let mut cx = BusCx::new(7, nets, &clock, &mut effects);
         port.write(0x2B, Size::Byte, 0b0100, &mut cx).unwrap();
         port.write_bit(0x29, 0, true, &mut cx).unwrap();
         assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101));
@@ -335,11 +340,13 @@ mod tests {
     /// driver and an input keeps its pull-up as PORTxn says.
     #[test]
     fn a_port_value_override_sets_what_an_output_drives() {
-        let mut nets = Nets::new();
-        let on = std::array::from_fn(|bit| nets.add(format!("PD{bit}")));
-        let value = nets.add("OC0A");
-        let timer = nets.add_driver(value);
-        let mut pins = Pins::new(&mut nets, on, 0xFF);
+        let mut sim = Sim::new();
+        let u1 = sim.add_component("U1", None);
+        let bench = sim.add_component("bench", None);
+        let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
+        let value = sim.nets_mut().add("OC0A");
+        let timer = sim.build(bench).add_driver(value);
+        let mut pins = Pins::new(&mut sim.build(u1), on, 0xFF);
         pins.take_over(6, Takeover::PortValue(value));
         let pd6 = pins.drivers[6];
         let mut port = port(pins, 0x29);
@@ -359,11 +366,11 @@ mod tests {
                 }
             }
         };
-        step(&nets, 1 << 6, 1 << 6); // not overridden: PORTD6
-        nets.drive(timer, Drive::Low, Time::ZERO);
-        step(&nets, 1 << 6, 1 << 6); // overridden low
-        step(&nets, 0, 1 << 6); // an input with its pull-up
-        step(&nets, 0, 0); // an input without
+        step(sim.nets(), 1 << 6, 1 << 6); // not overridden: PORTD6
+        sim.nets_mut().drive(timer, Drive::Low, Time::ZERO);
+        step(sim.nets(), 1 << 6, 1 << 6); // overridden low
+        step(sim.nets(), 0, 1 << 6); // an input with its pull-up
+        step(sim.nets(), 0, 0); // an input without
         assert_eq!(drives, [Drive::High, Drive::Low, Drive::PullUp, Drive::HighZ]);
     }
 }

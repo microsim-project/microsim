@@ -1467,7 +1467,8 @@ fn external_drivers_are_read_through_the_synchroniser() {
         "
     ));
     let pd2 = mcu.pin("PD2").unwrap();
-    let button = mcu.nets_mut().add_driver(pd2);
+    let bench = mcu.sim.add_component("bench", None);
+    let button = mcu.nets_mut().add_driver(pd2, bench);
     mcu.drive(button, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Deadline));
@@ -1502,8 +1503,9 @@ fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
     let pd2 = mcu.pin("PD2").unwrap();
     let pd3 = mcu.pin("PD3").unwrap();
     // A switch to ground on PD2, closed, and another on PD3, open for now.
-    let switch2 = mcu.nets_mut().add_driver(pd2);
-    let switch3 = mcu.nets_mut().add_driver(pd3);
+    let bench = mcu.sim.add_component("bench", None);
+    let switch2 = mcu.nets_mut().add_driver(pd2, bench);
+    let switch3 = mcu.nets_mut().add_driver(pd3, bench);
     mcu.drive(switch2, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -1535,7 +1537,8 @@ fn reading_a_floating_button_is_a_finding() {
     );
     let mut mcu = load_elf(program);
     let pd2 = mcu.pin("PD2").unwrap();
-    mcu.nets_mut().add_driver(pd2); // the open button
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.nets_mut().add_driver(pd2, bench); // the open button
     let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
     assert_eq!(
         (kind, net.as_deref(), by),
@@ -1543,7 +1546,8 @@ fn reading_a_floating_button_is_a_finding() {
     );
 
     let mut mcu = load_elf(program);
-    mcu.nets_mut().add_driver(pd2);
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.nets_mut().add_driver(pd2, bench);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.sim.findings().len(), 1);
@@ -1817,7 +1821,7 @@ fn a_chip_added_later_starts_then() {
 
     let mut sim = Sim::new();
     let wire = sim.nets_mut().add("wire");
-    let other = sim.nets_mut().add_driver(wire);
+    let other = sim.build_component("bench", None).add_driver(wire);
     sim.schedule_drive(other, Drive::High, Time::from_us(1));
     sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
     sim.run_to(Time::from_us(3)).unwrap();

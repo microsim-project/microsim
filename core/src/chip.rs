@@ -1446,7 +1446,7 @@ impl<C: Core> Device for Machine<C> {
                 .map(|()| 0),
             Request::Report(kind, by) => {
                 let time = self.chip.clock.time_of_edge(cycle);
-                cx.report(Finding { kind, net: None, time, by, component: None });
+                cx.report(Finding { kind, net: None, time, by, component: () });
                 Ok(0)
             }
             Request::Reset(_) => unreachable!("a reset request is served above"),
@@ -1632,6 +1632,9 @@ mod tests {
     use crate::peripheral::{MemoryMapped, Peripheral};
     use crate::sim::first;
 
+    /// The component that the drivers of these tests belong to.
+    const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);
+
     /// A peripheral that records the cycles it is polled at.
     #[derive(Default)]
     struct Probe {
@@ -1813,7 +1816,7 @@ mod tests {
         fn of<A: Peripheral, B: Peripheral>(peripherals: impl FnOnce(NetId) -> (A, B)) -> Bench {
             let mut nets = Nets::new();
             let net = nets.add("NET");
-            let driver = nets.add_driver(net);
+            let driver = nets.add_driver(net, BENCH);
             let (first, second) = peripherals(net);
             let mut peripherals = Peripherals::new();
             let ids = [peripherals.push("FIRST", first), peripherals.push("SECOND", second)];

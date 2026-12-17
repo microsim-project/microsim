@@ -132,7 +132,8 @@ fn changes(mcu: &Standalone, pin: &str, from: Time) -> Vec<(Time, Level)> {
 /// cycle on.
 fn board(mcu: &mut Standalone, pin: &str) -> DriverId {
     let net = mcu.pin(pin).unwrap();
-    let driver = mcu.nets_mut().add_driver(net);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(net, bench);
     let now = mcu.cycles();
     mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(now));
     run_to(mcu, now, 1);

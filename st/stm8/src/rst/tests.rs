@@ -71,7 +71,8 @@ fn writing_1_clears_a_flag() {
 fn a_reset_on_nrst_keeps_the_flags() {
     let mut mcu = after_illegal_opcode();
     let nrst = mcu.pin("NRST").unwrap();
-    let driver = mcu.nets_mut().add_driver(nrst);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(nrst, bench);
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
     mcu.schedule_drive(driver, Drive::Low, pressed);
     mcu.schedule_drive(driver, Drive::HighZ, pressed + Time::from_us(1));

@@ -427,7 +427,7 @@ impl Expander {
 
     /// Read a register as [`Expander::read`] does, but return the
     /// findings of reading it rather than report them.
-    pub(crate) fn load(&self, address: u8) -> Result<(Byte, Vec<Finding>), Fault> {
+    pub(crate) fn load(&self, address: u8) -> Result<(Byte, Vec<Finding<()>>), Fault> {
         let (register, port) = self.decode(address)?;
         if register == Register::Gpio {
             return Ok(self.gpio(port));
@@ -473,7 +473,7 @@ impl Expander {
     /// What GPIO reads for a port: the pins as they were TGPIV ago, with
     /// IPOL applied to the inputs (sections 3.5.2 and 3.5.10), and the
     /// findings of reading them.
-    fn gpio(&self, port: usize) -> (Byte, Vec<Finding>) {
+    fn gpio(&self, port: usize) -> (Byte, Vec<Finding<()>>) {
         let now = self.cx.now();
         let at = if now > self.input_valid { now - self.input_valid } else { Time::ZERO };
         let (iodir, ipol, output_only) =

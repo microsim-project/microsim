@@ -32,7 +32,7 @@ use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
     Step as CoreStep,
 };
-use microsim_core::finding::{Finding, FindingKind};
+use microsim_core::finding::{ComponentId, Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
@@ -313,6 +313,7 @@ fn acia_pins(
     name: &str,
     pin: &mut dyn FnMut(String, &mut Nets) -> NetId,
     nets: &mut Nets,
+    component: ComponentId,
     now: Time,
     irqb: NetId,
 ) -> w65c51n::Pins {
@@ -335,7 +336,7 @@ fn acia_pins(
         (acia_pins.rxd, Drive::PullUp),
     ];
     for (net, pull) in pulls {
-        let driver = nets.add_driver(net);
+        let driver = nets.add_driver(net, component);
         nets.drive(driver, pull, now);
     }
     acia_pins
@@ -360,6 +361,7 @@ impl Core for Processor {
         let memory = Memory::new(&description).map_err(refuse)?;
 
         let now = sim.now();
+        let component = sim.component();
         let nets = sim.nets_mut();
         let mut pins = BTreeMap::new();
         let mut pin = |name: String, nets: &mut Nets| {
@@ -369,7 +371,7 @@ impl Core for Processor {
         };
         let (irqb, nmib) = (pin("IRQB".to_owned(), nets), pin("NMIB".to_owned(), nets));
         for net in [irqb, nmib] {
-            let pull_up = nets.add_driver(net);
+            let pull_up = nets.add_driver(net, component);
             nets.drive(pull_up, Drive::PullUp, now);
         }
 
@@ -396,12 +398,13 @@ impl Core for Processor {
                         control: ["CA1", "CA2", "CB1", "CB2"].map(&mut signal),
                         irqb,
                     };
-                    let via = w65c22::new(peripheral, via_pins, nets).map_err(refuse)?;
+                    let via = w65c22::new(peripheral, via_pins, nets, component).map_err(refuse)?;
                     peripherals.push(name, via)
                 }
                 "w65c51n" => {
-                    let acia_pins = acia_pins(name, &mut pin, nets, now, irqb);
-                    let acia = w65c51n::new(peripheral, acia_pins, nets).map_err(refuse)?;
+                    let acia_pins = acia_pins(name, &mut pin, nets, component, now, irqb);
+                    let acia =
+                        w65c51n::new(peripheral, acia_pins, nets, component).map_err(refuse)?;
                     peripherals.push(name, acia)
                 }
                 kind => return Err(refuse(format!("{name} is a {kind}, which has no model"))),

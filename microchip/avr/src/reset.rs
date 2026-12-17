@@ -188,7 +188,7 @@ fn boot(
     net: NetId,
     rose: Option<Time>,
     released: Time,
-) -> (Result<Start, Fault>, Option<Finding>) {
+) -> (Result<Start, Fault>, Option<Finding<()>>) {
     let Some(rose) = rose else {
         let level = nets.level_at(net, released);
         if level == Level::Low {

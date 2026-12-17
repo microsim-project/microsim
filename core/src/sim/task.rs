@@ -65,7 +65,7 @@ use super::loan::Loan;
 use super::net::{Drive, DriverId, Level, NetId, Nets};
 use super::{Effect, Time};
 use crate::Fault;
-use crate::finding::ComponentId;
+use crate::finding::{ComponentId, Finding};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TaskId(pub(super) u32);
@@ -170,6 +170,9 @@ pub(super) struct Scope {
     pub(super) time: Cell<Time>,
     /// What tasks asked for in the current round.
     pub(super) effects: RefCell<Vec<Effect>>,
+    /// What tasks reported in the current round, each named after the
+    /// component of the handle it was reported with.
+    pub(super) findings: RefCell<Vec<Finding>>,
     pub(super) requests: RefCell<Vec<Request>>,
     /// Tasks to run at the current instant.
     pub(super) woken: Arc<Woken<TaskId>>,
@@ -178,7 +181,7 @@ pub(super) struct Scope {
     pub(super) stop: Cell<bool>,
     /// The first fault a task asked the run to stop with, and the component
     /// of the handle it asked with.
-    pub(super) fault: RefCell<Option<(Fault, Option<ComponentId>)>>,
+    pub(super) fault: RefCell<Option<(Fault, ComponentId)>>,
     signals: RefCell<Vec<SignalSlot>>,
     /// The values of [`State`]s. One is out of its slot while it is used.
     states: RefCell<Vec<Option<Box<dyn Any + Send>>>>,
@@ -233,6 +236,7 @@ impl Scope {
             sim: SimId::new(),
             time: Cell::default(),
             effects: RefCell::default(),
+            findings: RefCell::default(),
             requests: RefCell::default(),
             woken: Arc::default(),
             next_wait: Cell::default(),
@@ -340,7 +344,7 @@ impl Scope {
 pub struct TaskCx {
     pub(super) sim: SimId,
     /// The component it was made in, which its findings name.
-    pub(super) component: Option<ComponentId>,
+    pub(super) component: ComponentId,
 }
 
 impl TaskCx {
@@ -371,28 +375,32 @@ impl TaskCx {
 
     /// Report something probably wrong. See [`crate::finding`].
     ///
-    /// A finding that names no component takes the one this handle was
-    /// made in, if any: see [`Sim::build`](super::Sim::build).
-    pub fn report(&self, mut finding: crate::Finding) {
-        finding.component = finding.component.or(self.component);
-        self.effect(Effect::Finding(finding));
+    /// The finding names the component this handle was made in: see
+    /// [`Sim::build`](super::Sim::build).
+    pub fn report(&self, finding: Finding<()>) {
+        let finding = finding.of(self.component);
+        self.scope(|scope| scope.findings.borrow_mut().push(finding));
     }
 
     /// Stop the run with a fault: something this model refuses to guess
     /// its way past, such as an instruction of its part that it does not
     /// model. See [`crate::Fault`].
     ///
-    /// If this handle was made in a component, the run stops with
-    /// [`Fault::In`] naming it: see [`Sim::build`](super::Sim::build).
+    /// The run stops with [`Fault::In`] naming the component this handle
+    /// was made in: see [`Sim::build`](super::Sim::build).
     pub fn fault(&self, fault: Fault) {
         self.scope(|scope| {
             scope.fault.borrow_mut().get_or_insert((fault, self.component));
         });
     }
 
-    /// Ask for a change to the simulation.
+    /// Ask for a change to the simulation. A finding is reported, as
+    /// [`TaskCx::report`] does.
     pub fn effect(&self, effect: Effect) {
-        self.scope(|scope| scope.effects.borrow_mut().push(effect));
+        match effect {
+            Effect::Finding(finding) => self.report(finding),
+            effect => self.scope(|scope| scope.effects.borrow_mut().push(effect)),
+        }
     }
 
     /// End the run that is in progress, once this instant is finished.

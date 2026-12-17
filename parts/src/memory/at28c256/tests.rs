@@ -146,12 +146,12 @@ fn u1() -> Component {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: u1() })
 }
 
 /// A [`Busy`](FindingKind::Busy) finding, which names no net.
 fn busy(time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: Some(u1()) })
+    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: u1() })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

@@ -63,7 +63,8 @@ fn after_crystal(cycle: u64, crystal: u64) -> u64 {
 /// RxD to the board's pull-up.
 fn put_on_rxd(mcu: &mut Board, cycle: u64, baud: u64, bits: &[bool]) {
     let net = mcu.pin("ACIA.RxD").unwrap();
-    let driver = mcu.nets_mut().add_driver(net);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(net, bench);
     let start = mcu.time_of_cycle(cycle).as_ps();
     let at = |bit: usize| {
         microsim_core::sim::Time::from_ps(start + bit as u64 * 1_000_000_000_000 / baud)
@@ -359,7 +360,8 @@ fn a_byte_to_send_while_ctsb_is_high_faults() {
         &[],
     );
     let net = mcu.pin("ACIA.CTSB").unwrap();
-    let driver = mcu.nets_mut().add_driver(net);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(net, bench);
     mcu.drive(driver, Drive::High);
     assert!(matches!(run_to(&mut mcu, 100), Err(Fault::UnmodelledIn { .. })));
 }
@@ -587,7 +589,8 @@ fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
         &[],
     );
     let net = mcu.pin("ACIA.DCDB").unwrap();
-    let driver = mcu.nets_mut().add_driver(net);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(net, bench);
     mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(100));
     mcu.schedule_drive(driver, Drive::HighZ, mcu.time_of_cycle(200));
     run_to(&mut mcu, 2_000).unwrap();

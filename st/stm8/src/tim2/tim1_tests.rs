@@ -359,7 +359,8 @@ fn ccri_above_arr_sets_cciif_at_the_overflow() {
 fn channel_4_captures_from_channel_3s_input() {
     let mut mcu = idle();
     let pc3 = mcu.pin("PC3").unwrap();
-    let driver = mcu.nets_mut().add_driver(pc3);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(pc3, bench);
     mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
     write(&mut mcu, CCMR4, 0x02);
     write(&mut mcu, CCER2, 0x10);

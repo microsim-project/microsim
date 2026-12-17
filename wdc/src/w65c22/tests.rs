@@ -6,13 +6,15 @@
 //! DDRA 3, T1C-L 4, T1C-H 5, T1L-L 6, T1L-H 7, T2C-L 8, T2C-H 9, SR A,
 //! ACR B, PCR C, IFR D, IER E and ORA without handshake F.
 
+use std::ops::{Deref, DerefMut};
+
 use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level, Nets};
-use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::{ComponentId, Fault, FindingKind};
 use microsim_loader::parse_ihex;
 
 use crate::sbc;
@@ -20,19 +22,39 @@ use crate::{Config, Processor};
 
 const HZ: u64 = 1_000_000;
 
-type Board = Standalone<Processor>;
+/// The board, with the component that the test's drivers belong to.
+struct Board {
+    mcu: Standalone<Processor>,
+    bench: ComponentId,
+}
+
+impl Deref for Board {
+    type Target = Standalone<Processor>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mcu
+    }
+}
+
+impl DerefMut for Board {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.mcu
+    }
+}
 
 /// The board with `hex` loaded.
 fn board(hex: &str) -> Board {
     let mut mcu = Standalone::new(Config::new(sbc::sbc().unwrap(), HZ)).unwrap();
     mcu.load(&parse_ihex(hex).unwrap()).unwrap();
-    mcu
+    let bench = mcu.sim.add_component("bench", None);
+    Board { mcu, bench }
 }
 
 /// A driver on the board's pin `pin`.
 fn driver(mcu: &mut Board, pin: &str) -> DriverId {
     let net = mcu.pin(pin).unwrap();
-    mcu.nets_mut().add_driver(net)
+    let bench = mcu.bench;
+    mcu.nets_mut().add_driver(net, bench)
 }
 
 /// Drive the eight pins of `port`, such as `"VIA.PA"`, to `value`.
@@ -667,7 +689,8 @@ fn ca1_sets_its_flag_on_its_active_edge() {
     ));
     let ca1 = driver(&mut mcu, "VIA.CA1");
     mcu.drive(ca1, Drive::High);
-    mcu.schedule_drive(ca1, Drive::Low, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(ca1, Drive::Low, at);
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x02);
     assert!(mcu.cycles() > 100);
 }
@@ -693,7 +716,8 @@ fn ca1_with_pcr_bit_0_set_takes_the_rising_edge() {
     ));
     let ca1 = driver(&mut mcu, "VIA.CA1");
     mcu.drive(ca1, Drive::Low);
-    mcu.schedule_drive(ca1, Drive::High, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(ca1, Drive::High, at);
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x02);
     assert!(mcu.cycles() > 100);
 }
@@ -723,7 +747,8 @@ fn an_independent_ca2s_flag_stays_after_a_read_of_ora() {
     drive_port(&mut mcu, "VIA.PA", 0);
     let ca2 = driver(&mut mcu, "VIA.CA2");
     mcu.drive(ca2, Drive::High);
-    mcu.schedule_drive(ca2, Drive::Low, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(ca2, Drive::Low, at);
     assert_eq!(run_and_peek(&mut mcu, 0x00), 0x01);
 }
 
@@ -750,7 +775,8 @@ fn a_read_of_orb_clears_cb1s_flag() {
     drive_port(&mut mcu, "VIA.PB", 0);
     let cb1 = driver(&mut mcu, "VIA.CB1");
     mcu.drive(cb1, Drive::High);
-    mcu.schedule_drive(cb1, Drive::Low, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(cb1, Drive::Low, at);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     assert_eq!((mcu.mem.peek(0x00), mcu.mem.peek(0x01)), (Some(0x10), Some(0x00)));
 }
@@ -794,7 +820,8 @@ fn register_15_with_ca1s_flag_set_faults() {
     drive_port(&mut mcu, "VIA.PA", 0);
     let ca1 = driver(&mut mcu, "VIA.CA1");
     mcu.drive(ca1, Drive::High);
-    mcu.schedule_drive(ca1, Drive::Low, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(ca1, Drive::Low, at);
     let what = "an access to ORA without handshake while CA1's or CA2's flag is set";
     assert_eq!(mcu.run(10_000), Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what }));
 }
@@ -870,7 +897,8 @@ fn a_latched_ira_reads_pa_at_ca1s_active_edge() {
     drive_pb_inputs(&mut mcu);
     let ca1 = driver(&mut mcu, "VIA.CA1");
     mcu.drive(ca1, Drive::High);
-    mcu.schedule_drive(ca1, Drive::Low, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(ca1, Drive::Low, at);
     let after = mcu.time_of_cycle(150);
     schedule_port(&mut mcu, pa, 0xFF, after);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
@@ -891,11 +919,13 @@ fn a_latched_irb_reads_pb_inputs_at_cb1s_active_edge() {
         let high = 0xA0 & 1 << bit != 0;
         mcu.drive(driver, if high { Drive::High } else { Drive::Low });
         let after = if high { Drive::Low } else { Drive::High };
-        mcu.schedule_drive(driver, after, mcu.time_of_cycle(150));
+        let at = mcu.time_of_cycle(150);
+        mcu.schedule_drive(driver, after, at);
     }
     let cb1 = driver(&mut mcu, "VIA.CB1");
     mcu.drive(cb1, Drive::High);
-    mcu.schedule_drive(cb1, Drive::Low, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(cb1, Drive::Low, at);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     assert_eq!(mcu.mem.peek(0x01), Some(0xAA));
 }
@@ -945,7 +975,8 @@ fn a_second_read_of_a_latched_ira_before_the_next_edge_faults() {
     port_drivers(&mut mcu, "VIA.PA", 0x00);
     let ca1 = driver(&mut mcu, "VIA.CA1");
     mcu.drive(ca1, Drive::High);
-    mcu.schedule_drive(ca1, Drive::Low, mcu.time_of_cycle(100));
+    let at = mcu.time_of_cycle(100);
+    mcu.schedule_drive(ca1, Drive::Low, at);
     assert!(matches!(mcu.run(10_000), Err(Fault::UnmodelledIn { .. })));
 }
 
@@ -1024,7 +1055,8 @@ fn handshake_changes(mut mcu: Board) -> (u64, Changes, Changes) {
     for pin in ["VIA.CA1", "VIA.CB1"] {
         let driver = driver(&mut mcu, pin);
         mcu.drive(driver, Drive::High);
-        mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(200));
+        let at = mcu.time_of_cycle(200);
+        mcu.schedule_drive(driver, Drive::Low, at);
     }
     run_to(&mut mcu, 300);
     let w = orb_written(&mcu);
@@ -1286,8 +1318,10 @@ fn pulse_pb6(mcu: &mut Board, falls: &[u64], low: u64) {
     let pb6 = driver(mcu, "VIA.PB6");
     mcu.drive(pb6, Drive::High);
     for &fall in falls {
-        mcu.schedule_drive(pb6, Drive::Low, mcu.time_of_cycle(fall));
-        mcu.schedule_drive(pb6, Drive::High, mcu.time_of_cycle(fall + low));
+        let at = mcu.time_of_cycle(fall);
+        mcu.schedule_drive(pb6, Drive::Low, at);
+        let at = mcu.time_of_cycle(fall + low);
+        mcu.schedule_drive(pb6, Drive::High, at);
     }
 }
 
@@ -1592,8 +1626,10 @@ fn pulse_cb1(mcu: &mut Board, falls: impl IntoIterator<Item = u64>, low: u64) {
     let cb1 = driver(mcu, "VIA.CB1");
     mcu.drive(cb1, Drive::High);
     for fall in falls {
-        mcu.schedule_drive(cb1, Drive::Low, mcu.time_of_cycle(fall));
-        mcu.schedule_drive(cb1, Drive::High, mcu.time_of_cycle(fall + low));
+        let at = mcu.time_of_cycle(fall);
+        mcu.schedule_drive(cb1, Drive::Low, at);
+        let at = mcu.time_of_cycle(fall + low);
+        mcu.schedule_drive(cb1, Drive::High, at);
     }
 }
 
@@ -1816,14 +1852,15 @@ fn a_description_with_the_registers_elsewhere_is_refused() {
     let mut description = sbc::sbc().unwrap().peripheral("VIA").unwrap().clone();
     let ifr = description.registers.iter_mut().find(|r| r.name == "IFR").unwrap();
     ifr.address = 0x600E;
-    let mut nets = Nets::new();
-    let mut net = |name: &str| nets.add(name);
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", Some("W65C22"));
+    let mut net = |name: &str| sim.add_net(name);
     let pins = crate::w65c22::Pins {
         pa: std::array::from_fn(|_| net("PA")),
         pb: std::array::from_fn(|_| net("PB")),
         control: std::array::from_fn(|_| net("C")),
         irqb: net("IRQB"),
     };
-    let error = crate::w65c22::new(&description, pins, &mut nets).err().unwrap();
+    let error = crate::w65c22::new(&description, pins, sim.nets_mut(), u1).err().unwrap();
     assert_eq!(error, "VIA has no IFR at 0x600d");
 }

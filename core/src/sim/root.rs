@@ -49,7 +49,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use super::net::{Drive, DriverId, NetId, Nets};
+use super::net::{Contention, Drive, DriverId, NetId, Nets};
 use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId, WaitId, Woken};
 use super::{EventId, Scheduler, Time};
 use crate::fault::Fault;
@@ -88,8 +88,9 @@ pub enum Effect {
         drive: Drive,
         time: Time,
     },
-    /// Something probably wrong was noticed. See [`crate::finding`].
-    Finding(Finding),
+    /// Something probably wrong was noticed. See [`crate::finding`]. The
+    /// simulation names the component of whoever asked.
+    Finding(Finding<()>),
 }
 
 /// What a device may look at when it is polled, and where it puts what it
@@ -118,8 +119,9 @@ impl DeviceCx<'_> {
         self.effects.push(Effect::Drive { driver, drive, time: self.time });
     }
 
-    /// Report something probably wrong.
-    pub fn report(&mut self, finding: Finding) {
+    /// Report something probably wrong. The simulation names the
+    /// component the device was built in.
+    pub fn report(&mut self, finding: Finding<()>) {
         self.effects.push(Effect::Finding(finding));
     }
 
@@ -285,14 +287,25 @@ fn mark(marks: &mut Vec<bool>, index: usize) -> bool {
     std::mem::replace(&mut marks[index], true)
 }
 
-/// Have the findings among `effects` that name no component name
-/// `component`, the one of the device that made them.
-fn name_findings(effects: &mut [Effect], component: Option<ComponentId>) {
-    for effect in effects {
-        if let Effect::Finding(finding) = effect {
-            finding.component = finding.component.or(component);
+/// Move the findings among `effects` from `start` on to `found`, named
+/// after `component`, the one of the device that made them. The other
+/// effects keep their order.
+fn take_findings(
+    effects: &mut Vec<Effect>,
+    start: usize,
+    component: ComponentId,
+    found: &mut Vec<Finding>,
+) {
+    let mut kept = start;
+    for index in start..effects.len() {
+        if let Effect::Finding(finding) = effects[index] {
+            found.push(finding.of(component));
+        } else {
+            effects.swap(kept, index);
+            kept += 1;
         }
     }
+    effects.truncate(kept);
 }
 
 pub struct Sim {
@@ -321,7 +334,7 @@ pub struct Sim {
     device_wakers: Vec<Waker>,
     /// For each device, the component it was built in, which its findings
     /// name.
-    device_components: Vec<Option<ComponentId>>,
+    device_components: Vec<ComponentId>,
     /// The time up to which everything has been processed.
     now: Time,
     /// For each device, whether it is a CPU that reported being blocked
@@ -336,6 +349,9 @@ pub struct Sim {
     waiting: Vec<bool>,
     /// Kept between uses to avoid allocating.
     scratch: Vec<Effect>,
+    /// The findings of a round, named. Kept between uses to avoid
+    /// allocating.
+    found: Vec<Finding>,
     batch: Batch,
     next_wakes: Vec<(DeviceId, Option<Time>)>,
     new_watches: Vec<NetId>,
@@ -380,12 +396,12 @@ impl Builder<'_> {
         build: impl FnOnce(&mut Builder, DeviceId) -> T,
     ) -> Id<T> {
         let component = self.component;
-        self.sim.add_device(Some(component), |sim, id| build(&mut Builder { sim, component }, id))
+        self.sim.add_device(component, |sim, id| build(&mut Builder { sim, component }, id))
     }
 
     /// Add a driver of `net`.
     pub fn add_driver(&mut self, net: NetId) -> DriverId {
-        self.sim.nets.add_driver(net)
+        self.sim.nets.add_driver(net, self.component)
     }
 
     /// Mark a driver as a push-pull output, named `by`: while it drives its
@@ -393,7 +409,7 @@ impl Builder<'_> {
     /// [`Contention`](FindingKind::Contention) finding. See
     /// [`Nets::push_pull`](super::net::Nets::push_pull).
     pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
-        self.sim.nets.push_pull(driver, (by, Some(self.component)));
+        self.sim.nets.push_pull(driver, by);
     }
 
     /// Start a task. It first runs at the current instant, the next time
@@ -403,13 +419,13 @@ impl Builder<'_> {
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
-        self.sim.spawn_in(Some(self.component), task)
+        self.sim.spawn_in(self.component, task)
     }
 
     /// A handle to the simulation for code that runs inside tasks. Its
     /// findings and faults name the component.
     pub fn cx(&self) -> TaskCx {
-        TaskCx { sim: self.sim.scope.sim, component: Some(self.component) }
+        TaskCx { sim: self.sim.scope.sim, component: self.component }
     }
 }
 
@@ -460,6 +476,7 @@ impl Sim {
             unblocked: Vec::new(),
             waiting: Vec::new(),
             scratch: Vec::new(),
+            found: Vec::new(),
             batch: Batch::default(),
             next_wakes: Vec::new(),
             new_watches: Vec::new(),
@@ -495,24 +512,19 @@ impl Sim {
     /// or a task asked for a fault or reported a finding that is not allowed.
     /// Contentions that batches left are recorded as findings first.
     fn check(&mut self) -> Result<(), Fault> {
-        while let Some((net, time, (by, component))) = self.nets.take_contention() {
-            self.record(Finding { component, ..Finding::contention(net, time, by) });
+        while let Some(Contention { net, time, by, component }) = self.nets.take_contention() {
+            self.record(Finding::contention(net, time, by).of(component));
         }
         if let Some((net, time)) = self.nets.take_short() {
             return Err(Fault::ShortCircuit { net: self.nets.name(net).to_owned(), time });
         }
         if let Some((fault, component)) = self.scope.fault.take() {
-            return Err(match component {
-                Some(component) => {
-                    let component = self.component(component).clone();
-                    Fault::In { component, fault: Box::new(fault) }
-                }
-                None => fault,
-            });
+            let component = self.component(component).clone();
+            return Err(Fault::In { component, fault: Box::new(fault) });
         }
         if let Some(Finding { kind, net, time, by, component }) = self.disallowed.take() {
             let net = net.map(|net| self.nets.name(net).to_owned());
-            let component = component.map(|component| self.component(component).clone());
+            let component = self.component(component).clone();
             return Err(Fault::Finding { kind, net, time, by, component });
         }
         Ok(())
@@ -539,7 +551,7 @@ impl Sim {
     }
 
     /// The component that `device` was built in.
-    pub fn component_of(&self, device: DeviceId) -> Option<ComponentId> {
+    pub fn component_of(&self, device: DeviceId) -> ComponentId {
         self.device_components[device.0 as usize]
     }
 
@@ -569,7 +581,7 @@ impl Sim {
     /// Add a device built in `component`.
     fn add_device<T: Device>(
         &mut self,
-        component: Option<ComponentId>,
+        component: ComponentId,
         build: impl FnOnce(&mut Sim, DeviceId) -> T,
     ) -> Id<T> {
         let index = self.devices.len();
@@ -626,11 +638,7 @@ impl Sim {
     }
 
     /// Start a task built in `component`.
-    fn spawn_in<T, F>(
-        &mut self,
-        component: Option<ComponentId>,
-        task: impl FnOnce(TaskCx) -> F,
-    ) -> Task<T>
+    fn spawn_in<T, F>(&mut self, component: ComponentId, task: impl FnOnce(TaskCx) -> F) -> Task<T>
     where
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
@@ -820,6 +828,7 @@ impl Sim {
     /// is, then apply everything they asked for.
     fn evaluate(&mut self, batch: &Batch, time: Time) {
         let mut effects = std::mem::take(&mut self.scratch);
+        let mut found = std::mem::take(&mut self.found);
         let mut next_wakes = std::mem::take(&mut self.next_wakes);
         let mut new_watches = std::mem::take(&mut self.new_watches);
         let mut device_watches = Vec::new();
@@ -838,7 +847,8 @@ impl Sim {
             };
             target.poll(&mut cx);
             next_wakes.push((device, cx.wake));
-            name_findings(&mut effects[start..], self.device_components[device.0 as usize]);
+            let component = self.device_components[device.0 as usize];
+            take_findings(&mut effects, start, component, &mut found);
             if std::mem::take(&mut self.blocked[device.0 as usize]) {
                 self.unblocked.push(device);
             }
@@ -873,8 +883,10 @@ impl Sim {
         *self.scope.requests.borrow_mut() = requests;
 
         effects.append(&mut self.scope.effects.borrow_mut());
-        self.apply(&mut effects);
+        found.append(&mut self.scope.findings.borrow_mut());
+        self.apply(&mut effects, &mut found);
         self.scratch = effects;
+        self.found = found;
 
         for (device, next) in next_wakes.drain(..) {
             self.set_wake(device, next);
@@ -889,13 +901,16 @@ impl Sim {
     ///
     /// A short circuit, a fault, or a finding that is not allowed, stops the
     /// run the next time the simulation settles.
-    fn apply(&mut self, effects: &mut Vec<Effect>) {
+    fn apply(&mut self, effects: &mut Vec<Effect>, found: &mut Vec<Finding>) {
         let mut drives = Vec::with_capacity(effects.len());
         for effect in effects.drain(..) {
             match effect {
                 Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
-                Effect::Finding(finding) => self.record(finding),
+                Effect::Finding(_) => unreachable!("findings are taken out and named first"),
             }
+        }
+        for finding in found.drain(..) {
+            self.record(finding);
         }
         drives.sort_by_key(|&(_, _, time)| time);
         self.nets.drive_together(drives);
@@ -1064,6 +1079,7 @@ impl Sim {
         act: impl FnOnce(&mut dyn Device, &mut DeviceCx) -> R,
     ) -> R {
         let mut effects = std::mem::take(&mut self.scratch);
+        let mut found = std::mem::take(&mut self.found);
         let mut watch = std::mem::take(&mut self.new_watches);
         let target = self.devices[device.0 as usize].as_deref_mut().expect("device is in its slot");
         let mut cx = DeviceCx {
@@ -1076,12 +1092,13 @@ impl Sim {
         };
         let result = act(target, &mut cx);
         let wake = cx.wake;
-        name_findings(&mut effects, self.device_components[device.0 as usize]);
+        take_findings(&mut effects, 0, self.device_components[device.0 as usize], &mut found);
         for net in watch.drain(..) {
             self.watch(net, device);
         }
-        self.apply(&mut effects);
+        self.apply(&mut effects, &mut found);
         self.scratch = effects;
+        self.found = found;
         self.new_watches = watch;
         self.set_wake(device, wake);
         result
@@ -1184,8 +1201,8 @@ mod tests {
     }
 
     /// `finding`, made by the bench: the first component of each test.
-    fn of_bench(finding: Finding) -> Finding {
-        Finding { component: Some(ComponentId(0)), ..finding }
+    fn of_bench(finding: Finding<()>) -> Finding {
+        finding.of(ComponentId(0))
     }
 
     /// A device made from a closure that is called on every poll.
@@ -1299,6 +1316,25 @@ mod tests {
         assert_eq!(sim.nets().level(net), Level::High);
     }
 
+    /// A contention names the component of the push-pull output, not that
+    /// of the other driver, and each driver belongs to the component whose
+    /// builder made it.
+    #[test]
+    fn a_contention_names_the_component_of_the_push_pull_output() {
+        let mut sim = Sim::new();
+        let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
+        let net = sim.add_net("BUS");
+        let output = sim.build(u1).add_driver(net);
+        sim.build(u1).push_pull(output, "Q");
+        let other = sim.build(bench).add_driver(net);
+        assert_eq!((sim.nets().component_of(output), sim.nets().component_of(other)), (u1, bench));
+        sim.drive(output, Drive::High);
+        sim.schedule_drive(other, Drive::High, Time::from_us(3));
+        sim.allow(FindingKind::Contention);
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        assert_eq!(sim.findings(), [Finding::contention(net, Time::from_us(3), "Q").of(u1)]);
+    }
+
     /// A push-pull output and another driver driving one net at once is a
     /// contention, even when they agree: as soon as they do not, it is a
     /// short.
@@ -1319,7 +1355,7 @@ mod tests {
                 net: Some("BUS".into()),
                 time: finding.time,
                 by: "a buffer",
-                component: Some(the_bench())
+                component: the_bench()
             })
         );
         assert_eq!(sim.findings(), [of_bench(finding)]);
@@ -1423,7 +1459,7 @@ mod tests {
                 net: Some("BUTTON".into()),
                 time: Time::from_us(2),
                 by: "a probe",
-                component: Some(the_bench())
+                component: the_bench()
             }
         );
         assert_eq!(
@@ -1534,12 +1570,9 @@ mod tests {
         assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
         let named: Vec<_> =
             sim.findings().iter().map(|finding| (finding.by, finding.component)).collect();
-        assert_eq!(
-            named,
-            [("D", Some(u1)), ("Q", Some(u1)), ("D after CLK", Some(u1)), ("a probe", Some(u1))]
-        );
+        assert_eq!(named, [("D", u1), ("Q", u1), ("D after CLK", u1), ("a probe", u1)]);
         assert_eq!(sim.nets().name(d), "D");
-        assert_eq!(sim.component_of(probe.device()), Some(u1));
+        assert_eq!(sim.component_of(probe.device()), u1);
     }
 
     /// A fault that a task of a builder stops the run with names the
@@ -1577,7 +1610,7 @@ mod tests {
                 net: Some("D".into()),
                 time: Time::from_us(2),
                 by: "D",
-                component: Some(Component { reference: "U1".into(), value: None }),
+                component: Component { reference: "U1".into(), value: None },
             })
         );
     }

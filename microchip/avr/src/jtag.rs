@@ -85,7 +85,7 @@ impl Tap {
     /// to report of them: an unclear TCK, or an unclear TMS at a rising edge,
     /// after which the model takes the controller to have stayed where it
     /// was.
-    fn edges(&self, nets: &Nets, since: Time) -> (Result<Time, Fault>, Vec<Finding>) {
+    fn edges(&self, nets: &Nets, since: Time) -> (Result<Time, Fault>, Vec<Finding<()>>) {
         let history = nets.history(self.tck);
         // Changes are looked at as they come, so the new ones are at the end.
         let start = history.iter().rposition(|&(at, _)| at <= since).unwrap_or(0);
@@ -116,21 +116,24 @@ impl Tap {
 
 #[cfg(test)]
 mod tests {
+    use microsim_core::sim::Sim;
     use microsim_core::sim::net::{Drive, DriverId};
 
     use super::*;
 
-    /// The nets of an enabled interface, with a driver on TCK and on TMS,
-    /// TMS high.
-    fn bench() -> (Nets, Tap, DriverId, DriverId) {
-        let mut nets = Nets::new();
+    /// The nets of an enabled interface, with a driver of the bench on TCK
+    /// and on TMS, TMS high.
+    fn bench() -> (Sim, Tap, DriverId, DriverId) {
+        let mut sim = Sim::new();
+        let bench = sim.add_component("bench", None);
+        let nets = sim.nets_mut();
         let [enabled, tck, tms] = ["JTAG_ENABLED", "PF4", "PF5"].map(|name| nets.add(name));
-        let on = nets.add_driver(enabled);
+        let on = nets.add_driver(enabled, bench);
         nets.drive(on, Drive::High, Time::ZERO);
-        let (tck_driver, tms_driver) = (nets.add_driver(tck), nets.add_driver(tms));
+        let (tck_driver, tms_driver) = (nets.add_driver(tck, bench), nets.add_driver(tms, bench));
         nets.drive(tck_driver, Drive::Low, Time::ZERO);
         nets.drive(tms_driver, Drive::High, Time::ZERO);
-        (nets, Tap { enabled, tck, tms }, tck_driver, tms_driver)
+        (sim, Tap { enabled, tck, tms }, tck_driver, tms_driver)
     }
 
     fn ns(ns: u64) -> Time {
@@ -141,68 +144,75 @@ mod tests {
     /// of TCK keeps the controller in Test-Logic-Reset. Low, it would leave.
     #[test]
     fn a_rising_tck_leaves_test_logic_reset_only_with_tms_low() {
-        let (mut nets, tap, tck, tms) = bench();
+        let (mut sim, tap, tck, tms) = bench();
+        let nets = sim.nets_mut();
         nets.drive(tck, Drive::High, ns(100));
-        assert_eq!(tap.edges(&nets, Time::ZERO), (Ok(ns(100)), vec![]));
+        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![]));
         nets.drive(tck, Drive::Low, ns(200));
         nets.drive(tms, Drive::Low, ns(250));
         nets.drive(tck, Drive::High, ns(300));
         let what = "the JTAG TAP controller leaving Test-Logic-Reset";
-        assert_eq!(tap.edges(&nets, ns(100)), (Err(Fault::Unmodelled { what }), vec![]));
+        assert_eq!(tap.edges(nets, ns(100)), (Err(Fault::Unmodelled { what }), vec![]));
     }
 
     /// Section 25.3: the state changes at the rising edge of TCK. A falling
     /// edge with TMS low does nothing.
     #[test]
     fn a_falling_tck_does_nothing() {
-        let (mut nets, tap, tck, tms) = bench();
+        let (mut sim, tap, tck, tms) = bench();
+        let nets = sim.nets_mut();
         nets.drive(tck, Drive::High, ns(100));
         nets.drive(tms, Drive::Low, ns(150));
         nets.drive(tck, Drive::Low, ns(200));
-        assert_eq!(tap.edges(&nets, Time::ZERO), (Ok(ns(200)), vec![]));
+        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(200)), vec![]));
     }
 
     /// Only the changes after the time given count: the model has seen
     /// those before.
     #[test]
     fn edges_already_seen_count_no_more() {
-        let (mut nets, tap, tck, tms) = bench();
+        let (mut sim, tap, tck, tms) = bench();
+        let nets = sim.nets_mut();
         nets.drive(tms, Drive::Low, ns(50));
         nets.drive(tck, Drive::High, ns(100));
         nets.drive(tck, Drive::Low, ns(200));
-        assert_eq!(tap.edges(&nets, ns(100)), (Ok(ns(200)), vec![]));
+        assert_eq!(tap.edges(nets, ns(100)), (Ok(ns(200)), vec![]));
     }
 
     /// Section 26.5.1: with the interface disabled the pins are the port's,
     /// and their edges do not reach the controller.
     #[test]
     fn edges_while_the_interface_is_disabled_do_nothing() {
-        let (mut nets, tap, tck, tms) = bench();
-        let off = nets.add_driver(tap.enabled);
+        let (mut sim, tap, tck, tms) = bench();
+        let nets = sim.nets_mut();
+        let bench = nets.component_of(tms);
+        let off = nets.add_driver(tap.enabled, bench);
         nets.drive(off, Drive::Low, ns(10));
         nets.drive(tms, Drive::Low, ns(50));
         nets.drive(tck, Drive::High, ns(100));
-        assert_eq!(tap.edges(&nets, Time::ZERO), (Ok(ns(100)), vec![]));
+        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![]));
     }
 
     /// TMS at a level nobody knows at a rising edge is a finding: where the
     /// controller goes is not known.
     #[test]
     fn an_unknown_tms_at_a_rising_edge_is_a_finding() {
-        let (mut nets, tap, tck, tms) = bench();
+        let (mut sim, tap, tck, tms) = bench();
+        let nets = sim.nets_mut();
         nets.drive(tms, Drive::Unknown, ns(50));
         nets.drive(tck, Drive::High, ns(100));
         let finding = Finding::unknown_input(tap.tms, ns(100), BY_TAP);
-        assert_eq!(tap.edges(&nets, Time::ZERO), (Ok(ns(100)), vec![finding]));
+        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![finding]));
     }
 
     /// TCK at a level nobody knows is a finding: whether it rose is not
     /// known.
     #[test]
     fn an_unknown_tck_is_a_finding() {
-        let (mut nets, tap, tck, _) = bench();
+        let (mut sim, tap, tck, _) = bench();
+        let nets = sim.nets_mut();
         nets.drive(tck, Drive::Unknown, ns(100));
         let finding = Finding::unknown_input(tap.tck, ns(100), BY_TAP);
-        assert_eq!(tap.edges(&nets, Time::ZERO), (Ok(ns(100)), vec![finding]));
+        assert_eq!(tap.edges(nets, Time::ZERO), (Ok(ns(100)), vec![finding]));
     }
 }

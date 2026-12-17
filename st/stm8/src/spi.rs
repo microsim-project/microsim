@@ -576,7 +576,7 @@ impl Regs {
     /// The level of the NSS pin at `time`, as the internal NSS. A floating
     /// pin, or one at a level nobody knows, is a finding, and selects
     /// nothing if the finding is allowed.
-    fn nss_at(&self, nets: &Nets, time: Time, report: &mut impl FnMut(Finding)) -> bool {
+    fn nss_at(&self, nets: &Nets, time: Time, report: &mut impl FnMut(Finding<()>)) -> bool {
         let Some(net) = self.pins.nss_pin else { return true };
         let level = nets.level_at(net, time);
         if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
@@ -586,7 +586,7 @@ impl Regs {
     }
 
     /// The internal NSS at `time`: SSI with SSM, the NSS pin without.
-    fn internal_nss(&self, nets: &Nets, time: Time, report: &mut impl FnMut(Finding)) -> bool {
+    fn internal_nss(&self, nets: &Nets, time: Time, report: &mut impl FnMut(Finding<()>)) -> bool {
         if self.cr2 & SSM != 0 {
             return self.cr2 & SSI != 0;
         }

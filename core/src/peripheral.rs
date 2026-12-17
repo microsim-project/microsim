@@ -322,8 +322,9 @@ impl<'a> BusCx<'a> {
         self.clock.time_of_edge(self.cycle)
     }
 
-    /// Report something probably wrong. See [`crate::finding`].
-    pub fn report(&mut self, finding: Finding) {
+    /// Report something probably wrong. See [`crate::finding`]. The
+    /// simulation names the chip's component.
+    pub fn report(&mut self, finding: Finding<()>) {
         self.effects.push(Effect::Finding(finding));
     }
 

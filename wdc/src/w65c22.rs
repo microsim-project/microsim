@@ -24,7 +24,7 @@ use std::iter;
 
 use microsim_chipdesc::Peripheral as Description;
 use microsim_core::Fault;
-use microsim_core::finding::Finding;
+use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -192,9 +192,14 @@ pub struct Via {
     irqb: Option<bool>,
 }
 
-/// A W65C22 as `description` places it, on `pins`. Its registers must be
-/// where table 2-1 puts them.
-pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Async<Via>, String> {
+/// A W65C22 as `description` places it, on `pins`, with its drivers in
+/// `component`. Its registers must be where table 2-1 puts them.
+pub fn new(
+    description: &Description,
+    pins: Pins,
+    nets: &mut Nets,
+    component: ComponentId,
+) -> Result<Async<Via>, String> {
     let name = &description.name;
     let (Some(base), Some(size)) = (description.base, description.size) else {
         return Err(format!("{name} has no block"));
@@ -210,12 +215,12 @@ pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Asy
         }
     }
     let drivers = Drivers {
-        pa: pins.pa.map(|net| nets.add_driver(net)),
-        pb: pins.pb.map(|net| nets.add_driver(net)),
-        ca2: nets.add_driver(pins.control[1]),
-        cb1: nets.add_driver(pins.control[2]),
-        cb2: nets.add_driver(pins.control[3]),
-        irqb: nets.add_driver(pins.irqb),
+        pa: pins.pa.map(|net| nets.add_driver(net, component)),
+        pb: pins.pb.map(|net| nets.add_driver(net, component)),
+        ca2: nets.add_driver(pins.control[1], component),
+        cb1: nets.add_driver(pins.control[2], component),
+        cb2: nets.add_driver(pins.control[3], component),
+        irqb: nets.add_driver(pins.irqb, component),
     };
     let via = Via {
         name: name.clone(),

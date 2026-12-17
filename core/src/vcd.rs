@@ -66,13 +66,16 @@ mod tests {
     use super::*;
     use crate::sim::net::Drive;
 
+    /// The component that the drivers of these tests belong to.
+    const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);
+
     #[test]
     fn writes_definitions_then_changes_in_time_order() {
         let mut nets = Nets::new();
         let led = nets.add("LED");
         let button = nets.add("user button");
-        let led_driver = nets.add_driver(led);
-        let button_driver = nets.add_driver(button);
+        let led_driver = nets.add_driver(led, BENCH);
+        let button_driver = nets.add_driver(button, BENCH);
         nets.drive(button_driver, Drive::PullUp, Time::ZERO);
         nets.drive(led_driver, Drive::Low, Time::from_ns(100));
         nets.drive(led_driver, Drive::High, Time::from_ns(250));

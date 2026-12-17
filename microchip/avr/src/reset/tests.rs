@@ -40,7 +40,8 @@ impl Start {
 fn chip(config: Config) -> (Standalone, NetId, DriverId, Start) {
     let mut mcu = load_elf_for(config, PB5_ON);
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
-    let button = mcu.nets_mut().add_driver(pc6);
+    let bench = mcu.sim.add_component("bench", None);
+    let button = mcu.nets_mut().add_driver(pc6, bench);
     assert_eq!(mcu.run_to(us(10)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb5);
     assert_eq!(history.len(), 3);
@@ -103,7 +104,8 @@ fn with_rstdisbl_programmed_pc6_resets_nothing() {
     let mut mcu = load_elf_for(quick().program("RSTDISBL"), PB5_ON);
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
     assert_eq!(mcu.nets().level(pc6), Level::Floating);
-    let button = mcu.nets_mut().add_driver(pc6);
+    let bench = mcu.sim.add_component("bench", None);
+    let button = mcu.nets_mut().add_driver(pc6, bench);
     press(&mut mcu, button, us(20), us(40));
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(since(&mcu, pb5, us(10)), []);
@@ -189,7 +191,7 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
         net: Some("PC6".into()),
         time: finding.time,
         by: BY,
-        component: Some(Component { reference: "U1".into(), value: Some("ATmega328P".into()) }),
+        component: Component { reference: "U1".into(), value: Some("ATmega328P".into()) },
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 
@@ -216,7 +218,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     let pc6 = mcu.pin("PC6").unwrap();
     let component = mcu.sim.component_of(mcu.id.device());
     let finding = Finding::pulse_duration(pc6, Time::from_ns(20_300), BY);
-    assert_eq!(mcu.sim.findings(), [Finding { component, ..finding }]);
+    assert_eq!(mcu.sim.findings(), [finding.of(component)]);
     // Seen at the cycle at 21 µs, and let go 1.75 µs after the rise, at the
     // cycle at 23 µs.
     let [low, high] = start.at(us(23));
@@ -249,7 +251,7 @@ fn reset_at_a_level_nobody_knows_is_a_finding() {
         net: Some("PC6".into()),
         time: us(20),
         by: BY,
-        component: Some(Component { reference: "U1".into(), value: Some("ATmega328P".into()) }),
+        component: Component { reference: "U1".into(), value: Some("ATmega328P".into()) },
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 }
@@ -274,7 +276,8 @@ fn a_pulse_between_two_slow_cycles_resets_the_chip() {
     );
     let mut mcu = load_elf_for(quick(), program);
     let pc6 = mcu.pin("PC6").unwrap();
-    let button = mcu.nets_mut().add_driver(pc6);
+    let bench = mcu.sim.add_component("bench", None);
+    let button = mcu.nets_mut().add_driver(pc6, bench);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.clock().hz(), 62_500);
     press(&mut mcu, button, us(501), us(504));
@@ -422,7 +425,8 @@ fn reset_held_low_at_power_on_delays_the_start_until_it_rises() {
     let at_once = pb5_starts(config().start_up(StartUp::Skip)).unwrap();
     let mut mcu = load_elf_for(config(), PB5_ON);
     let (pb5, pc6) = (mcu.pin("PB5").unwrap(), mcu.pin("PC6").unwrap());
-    let button = mcu.nets_mut().add_driver(pc6);
+    let bench = mcu.sim.add_component("bench", None);
+    let button = mcu.nets_mut().add_driver(pc6, bench);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(10));
     assert_eq!(mcu.run_to(Time::from_ms(14)), Ok(Stop::Deadline));

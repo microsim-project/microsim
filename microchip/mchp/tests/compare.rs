@@ -168,13 +168,14 @@ impl Pair {
     /// The pins a stimulus drives are low until then. The firmware must not
     /// wait in a loop Microsim skips while stimuli are to come.
     fn with_stimuli(mut self, stimuli: &[Stimulus]) -> Pair {
+        let bench = self.ours.sim.add_component("bench", None);
         for stimulus in stimuli {
             for bit in 0..8 {
                 let driven =
                     self.drivers.iter().any(|&(port, b, _)| (port, b) == (stimulus.port, bit));
                 if stimulus.value & 1 << bit != 0 && !driven {
                     let net = self.ours.pin(&format!("P{}{bit}", stimulus.port)).unwrap();
-                    let driver = self.ours.nets_mut().add_driver(net);
+                    let driver = self.ours.nets_mut().add_driver(net, bench);
                     self.ours.drive(driver, Drive::Low);
                     self.drivers.push((stimulus.port, bit, driver));
                 }

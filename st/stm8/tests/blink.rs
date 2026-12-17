@@ -15,7 +15,7 @@ fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let pb5 = mcu.pin("PB5").unwrap();
-    let led = mcu.nets_mut().add_driver(pb5);
+    let led = mcu.sim.build_component("bench", None).add_driver(pb5);
     mcu.drive(led, Drive::PullUp);
     assert_eq!(mcu.run_until(run).unwrap(), Stop::Deadline);
     let history = mcu.nets().history(pb5).iter();

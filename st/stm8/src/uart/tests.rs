@@ -137,7 +137,8 @@ fn frame_of_0x55(div: u64) -> Vec<(u64, Level)> {
 /// A driver on PD6, idle high, as a serial adapter's TX would be.
 fn line(mcu: &mut Standalone) -> DriverId {
     let pd6 = mcu.pin("PD6").unwrap();
-    let driver = mcu.nets_mut().add_driver(pd6);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(pd6, bench);
     mcu.drive(driver, Drive::High);
     driver
 }
@@ -723,7 +724,8 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
     run_to(&mut mcu, write_cycle, 10 * DIV + 1);
     assert_eq!(changes(&mcu, "PA5", write_cycle), frame_of_0x55(DIV));
     let pa4 = mcu.pin("PA4").unwrap();
-    let driver = mcu.nets_mut().add_driver(pa4);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(pa4, bench);
     mcu.drive(driver, Drive::High);
     write(&mut mcu, CR2, TEN | REN);
     let start = mcu.cycles() + DIV;

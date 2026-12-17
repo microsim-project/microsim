@@ -117,7 +117,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             net: Some("BUS".into()),
             time: Time::from_us(1),
             by: "Y1",
-            component: Some(u1()),
+            component: u1(),
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }

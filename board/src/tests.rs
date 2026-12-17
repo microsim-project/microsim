@@ -223,7 +223,7 @@ fn a_finding_names_its_component() {
     let u2 = board.component("U2").unwrap();
     let found: Vec<_> =
         sim.findings().iter().map(|finding| (finding.kind, finding.component)).collect();
-    assert_eq!(found, [(FindingKind::FloatingInput, Some(u2))]);
+    assert_eq!(found, [(FindingKind::FloatingInput, u2)]);
     assert_eq!(sim.component(u2).reference, "U2");
     assert_eq!(sim.component(u2).value.as_deref(), Some("74HC74"));
 }

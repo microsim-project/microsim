@@ -432,7 +432,7 @@ mod pin_tests {
                 net: Some("WIRE".into()),
                 time: Time::ZERO,
                 by: "the SIO's GPIO_HI_IN",
-                component: Some(Component { reference: "U1".into(), value: Some("RP2040".into()) }),
+                component: Component { reference: "U1".into(), value: Some("RP2040".into()) },
             })
         );
     }

@@ -94,18 +94,22 @@ fn one_flip_flop(timing: Timing, bit: usize) -> impl Fn(&mut Builder, [NetId; 2]
             d: std::array::from_fn(|index| sim.add_net(format!("D{index}"))),
             q: std::array::from_fn(|index| sim.add_net(format!("Q{index}"))),
         };
+        // The board ties the other D to its supply, and a clock of its own
+        // drives CP.
+        let mut supply = sim.build_component("supply", None);
         for (index, &net) in pins.d.iter().enumerate() {
             if index != bit {
-                let driver = sim.add_driver(net);
-                sim.drive(driver, Drive::Low);
+                let driver = supply.add_driver(net);
+                supply.drive(driver, Drive::Low);
             }
         }
         pins.d[bit] = d;
         pins.q[bit] = q;
         add(sim, pins, timing);
-        let driver = sim.add_driver(cp);
-        sim.drive(driver, Drive::Low);
-        sim.schedule_drive(driver, Drive::High, HALF);
+        let mut clock = sim.build_component("clock", None);
+        let driver = clock.add_driver(cp);
+        clock.drive(driver, Drive::Low);
+        clock.schedule_drive(driver, Drive::High, HALF);
     }
 }
 
@@ -300,7 +304,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             net: Some("Q4".into()),
             time: Time::from_us(1),
             by: "Q4",
-            component: Some(u1()),
+            component: u1(),
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }
@@ -312,7 +316,7 @@ fn u1() -> Component {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: u1() })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

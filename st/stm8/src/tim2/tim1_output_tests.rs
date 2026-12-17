@@ -130,7 +130,8 @@ fn step(mcu: &mut Standalone) -> (Level, Level) {
 /// A driver on BKIN's pin, PE3, which it drives high from now.
 fn break_input(mcu: &mut Standalone) -> DriverId {
     let pe3 = mcu.pin("PE3").unwrap();
-    let driver = mcu.nets_mut().add_driver(pe3);
+    let bench = mcu.sim.add_component("bench", None);
+    let driver = mcu.nets_mut().add_driver(pe3, bench);
     drive(mcu, driver, Drive::High);
     driver
 }
@@ -419,7 +420,8 @@ fn firmware_drives_complementary_pwm_that_a_break_stops() {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_ihex(COMPLEMENTARY_PWM).unwrap()).unwrap();
     let pe3 = mcu.pin("PE3").unwrap();
-    let bkin = mcu.nets_mut().add_driver(pe3);
+    let bench = mcu.sim.add_component("bench", None);
+    let bkin = mcu.nets_mut().add_driver(pe3, bench);
     mcu.schedule_drive(bkin, Drive::Low, Time::from_us(200));
     assert_eq!(mcu.run_to(Time::from_us(250)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());

@@ -6,6 +6,7 @@
 //! does not matter. That each goes to a different neighbour is the
 //! board's wiring, which the grid test checks.
 
+use microsim::ComponentId;
 use microsim::avr::atmega328p::{Standalone, Stop};
 use microsim::avr::mega::Mega;
 use microsim::loader::{EM_AVR, parse_elf};
@@ -21,6 +22,8 @@ const DEALT_WITH: Time = Time::from_us(100);
 /// The lines around one cell, as the test sees them.
 #[derive(Clone, Copy)]
 struct Lines {
+    /// The test bench, which drives the lines.
+    bench: ComponentId,
     neighbours: [DriverId; 8],
     step: DriverId,
     init: DriverId,
@@ -38,9 +41,10 @@ fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     mcu.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);
 
+    let bench = mcu.sim.add_component("bench", None);
     let mut driver = |pin: &str, drive: Drive| {
         let net = mcu.pin(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net);
+        let driver = mcu.sim.build(bench).add_driver(net);
         mcu.drive(driver, drive);
         driver
     };
@@ -50,7 +54,7 @@ fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     let reset = driver(pins::RESET, Drive::HighZ);
     driver(pins::BUSY, Drive::PullUp);
     let (live, busy) = (mcu.pin(pins::LIVE).unwrap(), mcu.pin(pins::BUSY).unwrap());
-    (mcu, Lines { neighbours, step, init, reset, live, busy })
+    (mcu, Lines { bench, neighbours, step, init, reset, live, busy })
 }
 
 impl Lines {
@@ -110,7 +114,7 @@ fn run<F: Future<Output = ()> + Send + 'static>(
     script: impl FnOnce(TaskCx, Lines) -> F + Send + 'static,
 ) {
     let (mut mcu, lines) = cell(x, y);
-    let task = mcu.sim.build_component("bench", None).spawn(move |cx| async move {
+    let task = mcu.sim.build(lines.bench).spawn(move |cx| async move {
         cx.until(START_UP).await;
         lines.busy_then_done(&cx, "power-on").await;
         script(cx, lines).await;

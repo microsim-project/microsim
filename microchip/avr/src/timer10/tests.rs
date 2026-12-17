@@ -1,7 +1,7 @@
 //! Timer/Counter4 at its registers, from Atmel-7766J chapter 15.
 
-use microsim_core::sim::net::{Level, NetId, Nets};
-use microsim_core::sim::{Effect, Time};
+use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::{Effect, Sim, Time};
 
 use super::*;
 use crate::pll::Pck;
@@ -9,7 +9,7 @@ use crate::pll::Pck;
 /// Timer/Counter4 as on the ATmega32U4 at 16 MHz, with what the chip's
 /// peripherals share and a net for each output, in the order of [`PINS`].
 struct Bench {
-    nets: Nets,
+    sim: Sim,
     clock: Clock,
     shared: Shared,
     timer: Timer10,
@@ -17,13 +17,15 @@ struct Bench {
 }
 
 fn bench() -> Bench {
-    let mut nets = Nets::new();
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", Some("ATmega32U4"));
+    let nets = sim.nets_mut();
     let outputs = ["/OC4A", "OC4A", "/OC4B", "OC4B", "/OC4D", "OC4D"].map(|name| nets.add(name));
-    let drivers = outputs.map(|net| Some(nets.add_driver(net)));
+    let drivers = outputs.map(|net| Some(nets.add_driver(net, u1)));
     let layout = Layout::as_on_the_atmega328p();
     let timer = Timer10::placed(layout, Vectors::as_on_the_atmega32u4(), drivers);
     let (clock, shared) = (Clock::new(16_000_000), Shared::default());
-    Bench { nets, clock, shared, timer, outputs }
+    Bench { sim, clock, shared, timer, outputs }
 }
 
 /// PCK at `mhz` MHz, running from `from`.
@@ -35,12 +37,12 @@ impl Bench {
     /// Act on the timer at `cycle`.
     fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Timer10, &mut BusCx) -> T) -> T {
         let mut effects = Vec::new();
-        let mut cx =
-            BusCx::new(cycle, &self.nets, &self.clock, &mut effects).with_shared(&mut self.shared);
+        let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects)
+            .with_shared(&mut self.shared);
         let result = act(&mut self.timer, &mut cx);
         for effect in effects {
             if let Effect::Drive { driver, drive, time } = effect {
-                self.nets.drive(driver, drive, time);
+                self.sim.nets_mut().drive(driver, drive, time);
             }
         }
         result
@@ -49,7 +51,7 @@ impl Bench {
     /// The changes of output `i`'s net, in the order of [`PINS`], each with
     /// the clock edge it came at.
     fn output(&self, i: usize) -> Vec<(u64, Level)> {
-        let history = self.nets.history(self.outputs[i]);
+        let history = self.sim.nets().history(self.outputs[i]);
         history.iter().map(|&(time, level)| (self.clock.edge_at_or_after(time), level)).collect()
     }
 

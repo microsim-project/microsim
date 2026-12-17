@@ -70,10 +70,11 @@ fn bench() -> Bench {
     w(&mut mcu, 0x5000_0400, moder & !(0b11 << 24 | 0xF) | 0b10 << 24 | 0b1010);
     let pins = ["PA8", "PA9", "PA10", "PA11"].map(|pin| mcu.pin(pin).unwrap());
     let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
-    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin));
+    let bench = mcu.sim.add_component("bench", None);
+    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench));
     let breaks = ["PA6", "PB12"].map(|pin| {
         let net = mcu.pin(pin).unwrap();
-        mcu.nets_mut().add_driver(net)
+        mcu.nets_mut().add_driver(net, bench)
     });
     Bench { mcu, pins, complements, drivers, breaks }
 }

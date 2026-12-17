@@ -173,7 +173,8 @@ fn the_chip_wakes_from_active_halt_after_t_wu_ah() {
         // An interval of 30 s, which does not end in the test.
         let settings = Settings { ickr, flash_cr1, apr: 0x3E, tbr: 0x0F, ..SIX_MS };
         let mut mcu = chip(settings);
-        fall_at_edge(&mut mcu);
+        let bench = mcu.sim.add_component("bench", None);
+        fall_at_edge(&mut mcu, bench);
         run(&mut mcu, Time::from_ms(2));
         assert_eq!(read(&mut mcu, 0x0001), 1);
         let woken = marked(&mcu, "PD2").unwrap() - EDGE;
@@ -209,7 +210,8 @@ fn with_al_set_the_awu_wakes_the_chip_again_and_again() {
 #[test]
 fn another_interrupt_wakes_the_chip_and_the_awu_stops() {
     let mut mcu = chip(ONE_MS);
-    let pd3 = driver(&mut mcu, "PD3");
+    let bench = mcu.sim.add_component("bench", None);
+    let pd3 = driver(&mut mcu, bench, "PD3");
     mcu.schedule_drive(pd3, Drive::Low, Time::from_us(500));
     run(&mut mcu, Time::from_ms(3));
     assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (0, 1));

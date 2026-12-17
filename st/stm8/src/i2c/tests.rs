@@ -10,7 +10,7 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentId, Fault, FindingKind};
 use microsim_loader::parse_ihex;
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
@@ -95,6 +95,8 @@ struct Bench {
     sda: NetId,
     /// The PCF8574's P0 to P7, if it is on the bus.
     p: Option<[NetId; 8]>,
+    /// The component that the test's drivers belong to.
+    bench: ComponentId,
 }
 
 /// An STM8S103F3 running `hex` until its core sleeps in WFI, with SCL and
@@ -134,7 +136,7 @@ fn board(hex: &str, pcf: bool) -> Bench {
         pins.p
     });
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
-    Bench { mcu, scl, sda, p }
+    Bench { mcu, scl, sda, p, bench }
 }
 
 /// An idle STM8S103F3 with the I2C enabled at 100 kHz, and a PCF8574 on
@@ -274,7 +276,7 @@ impl Bench {
 
     /// A driver from the board on `net`, driving `drive` from now.
     fn driver(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.nets_mut().add_driver(net);
+        let driver = self.mcu.nets_mut().add_driver(net, self.bench);
         self.drive(driver, drive);
         driver
     }
@@ -734,7 +736,7 @@ fn what_the_model_leaves_out_faults() {
 #[test]
 fn a_start_by_another_device_faults() {
     let mut b = bench(false);
-    let sda = b.mcu.nets_mut().add_driver(b.sda);
+    let sda = b.mcu.nets_mut().add_driver(b.sda, b.bench);
     let now = b.mcu.time_of_cycle(b.now());
     b.mcu.schedule_drive(sda, Drive::Low, now);
     let next = b.now() + 2;

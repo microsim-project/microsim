@@ -76,9 +76,11 @@ fn the_first_two_bits_follow_the_function_table() {
                      [c0, a1, a2, b1, b2]: [NetId; 5],
                      [s1, s2, c4]: [NetId; 3]| {
         let [a3, a4, b3, b4, s3, s4] = ["A3", "A4", "B3", "B4", "Σ3", "Σ4"].map(|n| sim.add_net(n));
+        // The board ties them to its supply.
+        let mut supply = sim.build_component("supply", None);
         for (net, drive) in [(a3, H), (a4, H), (b3, L), (b4, L)] {
-            let driver = sim.add_driver(net);
-            sim.drive(driver, drive);
+            let driver = supply.add_driver(net);
+            supply.drive(driver, drive);
         }
         chip(sim, [c0, a1, a2, a3, a4, b1, b2, b3, b4], [s1, s2, s3, s4, c4]);
     };

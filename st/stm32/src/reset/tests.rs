@@ -209,7 +209,8 @@ fn held_until(mut mcu: Standalone, release: Time) {
 /// A driver of the board's on NRST, which is PF2's pin.
 fn nrst_button(mcu: &mut Standalone) -> (NetId, DriverId) {
     let nrst = mcu.pin("PF2").unwrap();
-    (nrst, mcu.nets_mut().add_driver(nrst))
+    let bench = mcu.sim.add_component("bench", None);
+    (nrst, mcu.nets_mut().add_driver(nrst, bench))
 }
 
 /// Press `button` from `from` to `to`.
@@ -437,7 +438,7 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
         net: Some("PF2".into()),
         time: rose,
         by: BY,
-        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
+        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 
@@ -459,10 +460,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     press(&mut mcu, button, us(20) + Time::from_ns(10), rose);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     let component = mcu.sim.component_of(mcu.id.device());
-    assert_eq!(
-        mcu.sim.findings(),
-        [Finding { component, ..Finding::pulse_duration(nrst, rose, BY) }]
-    );
+    assert_eq!(mcu.sim.findings(), [Finding::pulse_duration(nrst, rose, BY).of(component)]);
     let seen = cycle(&mcu, rose);
     let [low, high] = pa5_from(&mcu, seen + 1);
     assert_eq!(pa5_since(&mcu, us(10)), [(mcu.time_of_cycle(seen), Level::Floating), low, high]);
@@ -481,7 +479,7 @@ fn nrst_at_a_level_nobody_knows_is_a_finding() {
         net: Some("PF2".into()),
         time: us(20),
         by: BY,
-        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
+        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 }

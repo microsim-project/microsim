@@ -64,10 +64,11 @@ fn bench() -> Bench {
     w(&mut mcu, 0x5000_0000, moder);
     let tx = mcu.pin("PA2").unwrap();
     let pa3 = mcu.pin("PA3").unwrap();
-    let sender = mcu.nets_mut().add_driver(pa3);
+    let bench = mcu.sim.add_component("bench", None);
+    let sender = mcu.nets_mut().add_driver(pa3, bench);
     mcu.drive(sender, Drive::High);
     let pa10 = mcu.pin("PA10").unwrap();
-    let other = mcu.nets_mut().add_driver(pa10);
+    let other = mcu.nets_mut().add_driver(pa10, bench);
     mcu.drive(other, Drive::High);
     Bench { mcu, tx, sender, usart: USART2 }
 }

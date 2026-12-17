@@ -366,7 +366,8 @@ fn level(mcu: &Standalone, name: &str) -> Level {
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pin(name).unwrap();
-    mcu.nets_mut().add_driver(net)
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.nets_mut().add_driver(net, bench)
 }
 
 /// DS6120 rev 15 table 6: the pads of the TSSOP20's pins, and none of the

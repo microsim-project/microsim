@@ -253,7 +253,7 @@ impl<R> Cx<R> {
     }
 
     /// Report something probably wrong. See [`crate::finding`].
-    pub fn report(&self, finding: Finding) {
+    pub fn report(&self, finding: Finding<()>) {
         self.with_bus(|bus| bus.report(finding));
     }
 
@@ -719,6 +719,9 @@ mod tests {
     use crate::sim::{Effect, Time};
     use std::sync::{Arc, Mutex};
 
+    /// The component that the drivers of these tests belong to.
+    const BENCH: crate::finding::ComponentId = crate::finding::ComponentId(0);
+
     /// A one-shot pulse generator: writing a length to its register drives
     /// its pin high for that many cycles. While a pulse is running, further
     /// writes are remembered and start the next pulse straight after.
@@ -768,7 +771,7 @@ mod tests {
         fn new() -> Self {
             let mut nets = Nets::new();
             let net = nets.add("OUT");
-            let out = nets.add_driver(net);
+            let out = nets.add_driver(net, BENCH);
             let pulse = Async::new(Pulse { out, queued: Vec::new() }, pulses);
             Bench {
                 clock: Clock::new(1_000_000),
@@ -895,7 +898,7 @@ mod tests {
     fn the_nets_can_be_looked_at_while_using_the_rest() {
         let mut nets = Nets::new();
         let net = nets.add("OUT");
-        let out = nets.add_driver(net);
+        let out = nets.add_driver(net, BENCH);
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             cx.nets(|nets, _| {
                 cx.regs(|regs| *regs = nets.changes(net) as u8 + 1);
@@ -940,7 +943,7 @@ mod tests {
     fn the_waits_of_a_peripheral_polled_by_hand_are_kept_track_of() {
         let mut nets = Nets::new();
         let (first_net, second_net) = (nets.add("A"), nets.add("B"));
-        let driver = nets.add_driver(second_net);
+        let driver = nets.add_driver(second_net, BENCH);
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             crate::sim::first([cx.until(10), cx.changed(first_net)]).await;
             crate::sim::first([cx.until(30), cx.changed(second_net)]).await;
@@ -1205,7 +1208,7 @@ mod tests {
     fn a_reset_puts_the_registers_back_and_starts_the_function_again() {
         let mut nets = Nets::new();
         let net = nets.add("EN");
-        let pin = nets.add_driver(net);
+        let pin = nets.add_driver(net, BENCH);
         let starts = Arc::new(Mutex::new(0));
         let counted = starts.clone();
         let mut peripheral = Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| {
@@ -1231,8 +1234,11 @@ mod tests {
     fn a_reset_drives_the_pins_as_at_power_on() {
         let mut nets = Nets::new();
         let (out, pin, other) = (nets.add("OUT"), nets.add("EN"), nets.add("OTHER"));
-        let (out, pin, _other) =
-            (nets.add_driver(out), nets.add_driver(pin), nets.add_driver(other));
+        let (out, pin, _other) = (
+            nets.add_driver(out, BENCH),
+            nets.add_driver(pin, BENCH),
+            nets.add_driver(other, BENCH),
+        );
         nets.drive(out, Drive::PullUp, Time::ZERO);
         let mut peripheral =
             Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| async move {

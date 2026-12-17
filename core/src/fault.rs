@@ -50,14 +50,14 @@ pub enum Fault {
     /// A write to memory that only reads, such as a board's ROM.
     ReadOnly { addr: u32 },
     /// A finding of a kind the simulation was not told to allow, with the
-    /// names of its net and its component, if it has them. See
+    /// name of its net, if it has one, and its component. See
     /// [`crate::finding`].
     Finding {
         kind: FindingKind,
         net: Option<String>,
         time: Time,
         by: &'static str,
-        component: Option<Component>,
+        component: Component,
     },
     /// A fault that the model of `component` stopped the run with, such as
     /// a command to it that is not modelled. See
@@ -108,10 +108,7 @@ impl fmt::Display for Fault {
             }
             Fault::ReadOnly { addr } => write!(f, "write to read-only memory at {addr:#06x}"),
             Fault::Finding { kind, ref net, time, by, ref component } => {
-                if let Some(component) = component {
-                    write!(f, "{component} ")?;
-                }
-                write!(f, "{by} {kind}")?;
+                write!(f, "{component} {by} {kind}")?;
                 if let Some(net) = net {
                     write!(f, " on {net}")?;
                 }
@@ -164,7 +161,7 @@ mod tests {
             net: Some("/CLK".into()),
             time: Time::from_ns(250),
             by: "CP high",
-            component: Some(Component { reference: "IC7".into(), value: Some("74HCT574".into()) }),
+            component: Component { reference: "IC7".into(), value: Some("74HCT574".into()) },
         };
         assert_eq!(
             fault.to_string(),

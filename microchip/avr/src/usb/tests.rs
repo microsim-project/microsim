@@ -1,36 +1,37 @@
 //! The USB controller at its registers, from Atmel-7766J chapters 21 and 22.
 
 use microsim_core::FindingKind;
-use microsim_core::sim::Clock;
-use microsim_core::sim::net::{Drive, DriverId, Nets};
+use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::{Clock, Sim};
 
 use super::*;
 
 /// The controller as on the ATmega32U4 at 16 MHz, with a net for its VBUS
 /// pad that the bench drives.
 struct Bench {
-    nets: Nets,
+    sim: Sim,
     clock: Clock,
     usb: Usb,
     vbus: DriverId,
-    findings: Vec<Finding>,
+    findings: Vec<Finding<()>>,
 }
 
 fn bench() -> Bench {
-    let mut nets = Nets::new();
-    let pad = nets.add("VBUS");
-    let vbus = nets.add_driver(pad);
+    let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
+    let pad = sim.nets_mut().add("VBUS");
+    let vbus = sim.nets_mut().add_driver(pad, bench);
     let layout = Layout::as_on_the_atmega328p();
     let dpram = Dpram::as_on_the_atmega32u4();
     let usb = Usb::placed(layout, Vectors::as_on_the_atmega32u4(), dpram, Some(pad));
-    Bench { nets, clock: Clock::new(16_000_000), usb, vbus, findings: Vec::new() }
+    Bench { sim, clock: Clock::new(16_000_000), usb, vbus, findings: Vec::new() }
 }
 
 impl Bench {
     /// Act on the controller at `cycle`.
     fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Usb, &mut BusCx) -> T) -> T {
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
+        let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects);
         let result = act(&mut self.usb, &mut cx);
         for effect in effects {
             if let microsim_core::sim::Effect::Finding(finding) = effect {
@@ -51,7 +52,7 @@ impl Bench {
     /// Drive the VBUS pad at `cycle`, and let the controller take it up
     /// then, as its `async` function does.
     fn vbus(&mut self, drive: Drive, cycle: u64) {
-        self.nets.drive(self.vbus, drive, self.clock.time_of_edge(cycle));
+        self.sim.nets_mut().drive(self.vbus, drive, self.clock.time_of_edge(cycle));
         self.at(cycle, Usb::catch_up);
     }
 

@@ -50,11 +50,14 @@ fn each_section_follows_the_function_table() {
 fn a_and_b_select_for_both_sections() {
     use Drive::{High, Low};
     let chip = |sim: &mut Builder, [a, b, g1, g2, c2]: [NetId; 5], [y1, y2]: [NetId; 2]| {
-        // In each section, C2 is high and the other data inputs low.
+        // In each section, C2 is high and the other data inputs are tied
+        // low to the board's supply.
+        let supply = sim.add_component("supply", None);
         let mut net = |name: &str| {
             let net = sim.add_net(name);
-            let driver = sim.add_driver(net);
-            sim.drive(driver, Low);
+            let mut supply = sim.build(supply);
+            let driver = supply.add_driver(net);
+            supply.drive(driver, Low);
             net
         };
         let sections = [(g1, y1, "1"), (g2, y2, "2")].map(|(g, y, n)| Section {

@@ -240,7 +240,7 @@ async fn transfer(
                 Ok((byte, findings)) => (byte.value, byte.unknown, Ok(findings)),
                 Err(fault) => (0, 0xFF, Err(fault)),
             };
-            let taken = |loaded: Result<Vec<Finding>, Fault>| match loaded {
+            let taken = |loaded: Result<Vec<Finding<()>>, Fault>| match loaded {
                 Ok(findings) => findings.into_iter().for_each(|finding| cx.report(finding)),
                 Err(fault) => cx.fault(fault),
             };

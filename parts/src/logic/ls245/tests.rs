@@ -163,7 +163,7 @@ fn contention(net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
         net: Some(net.into()),
         time,
         by,
-        component: Some(u1()),
+        component: u1(),
     })
 }
 

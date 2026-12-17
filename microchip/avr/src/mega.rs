@@ -38,7 +38,7 @@ use microsim_core::chip::{
 };
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Builder;
-use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
@@ -734,7 +734,7 @@ fn chip_pins(
     device: &Device,
     reset_pin: Option<ResetPin>,
     mut board: BTreeMap<String, NetId>,
-    nets: &mut Nets,
+    sim: &mut Builder,
 ) -> Result<ChipPins, BuildError> {
     let mut names = BTreeMap::new();
     let mut pins = BTreeMap::new();
@@ -743,7 +743,7 @@ fn chip_pins(
         let pin_nets = std::array::from_fn(|bit| {
             let name = format!("P{letter}{bit}");
             let on_board = if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
-            on_board.unwrap_or_else(|| nets.add(name))
+            on_board.unwrap_or_else(|| sim.add_net(name))
         });
         for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
             names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
@@ -752,12 +752,12 @@ fn chip_pins(
             Some(ResetPin::Port(pin)) if pin.port == letter => 1 << pin.bit,
             _ => 0,
         };
-        pins.insert(letter, Pins::new(nets, pin_nets, planned.pins & !reset));
+        pins.insert(letter, Pins::new(sim, pin_nets, planned.pins & !reset));
     }
     let reset = match reset_pin {
         Some(ResetPin::Port(pin)) => Some(names[&format!("P{}{}", pin.port, pin.bit)]),
         Some(ResetPin::Dedicated) => {
-            let net = board.remove("RESET").unwrap_or_else(|| nets.add("RESET"));
+            let net = board.remove("RESET").unwrap_or_else(|| sim.add_net("RESET"));
             names.insert("RESET".to_owned(), net);
             Some(net)
         }
@@ -768,7 +768,7 @@ fn chip_pins(
     let has_vbus =
         device.models.iter().any(|planned| matches!(planned.model, Model::Usb { vbus: true, .. }));
     let vbus = has_vbus.then(|| {
-        let net = board.remove("VBUS").unwrap_or_else(|| nets.add("VBUS"));
+        let net = board.remove("VBUS").unwrap_or_else(|| sim.add_net("VBUS"));
         names.insert("VBUS".to_owned(), net);
         net
     });
@@ -787,16 +787,16 @@ fn chip_pins(
 /// RXEN, and the RXD pin's net.
 fn usart_pins<'a>(
     device: &'a Device,
-    nets: &mut Nets,
+    sim: &mut Builder,
     pins: &mut BTreeMap<char, Pins>,
 ) -> BTreeMap<&'a str, (DriverId, DriverId, NetId)> {
     let mut usarts = BTreeMap::new();
     for planned in &device.models {
         let Model::Usart { txd, rxd, .. } = &planned.model else { continue };
         let name = &planned.name[..];
-        let txd_net = nets.add(format!("{name}_TXD"));
-        let rxen_net = nets.add(format!("{name}_RXEN"));
-        let (txd_driver, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
+        let txd_net = sim.add_net(format!("{name}_TXD"));
+        let rxen_net = sim.add_net(format!("{name}_RXEN"));
+        let (txd_driver, rxen) = (sim.add_driver(txd_net), sim.add_driver(rxen_net));
         let mut port = |pin: &Pin, takeover| {
             let port = pins.get_mut(&pin.port).expect("a pin is on a port");
             port.take_over(pin.bit, takeover);
@@ -819,7 +819,7 @@ fn usart_pins<'a>(
 /// the two combine.
 fn timer_outputs<'a>(
     device: &'a Device,
-    nets: &mut Nets,
+    sim: &mut Builder,
     pins: &mut BTreeMap<char, Pins>,
 ) -> BTreeMap<&'a str, Vec<Option<DriverId>>> {
     let mut timer_outputs = BTreeMap::new();
@@ -835,13 +835,13 @@ fn timer_outputs<'a>(
             .map(|&pin| {
                 let pin = pin?;
                 let net = *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
-                    let net = nets.add(format!("P{}{}_OC", pin.port, pin.bit));
+                    let net = sim.add_net(format!("P{}{}_OC", pin.port, pin.bit));
                     let port = pins.get_mut(&pin.port).expect("a pin is on a port");
                     port.take_over(pin.bit, Takeover::PortValue(net));
                     net
                 });
-                let driver = nets.add_driver(net);
-                nets.push_pull(driver, ("a timer's compare output", None));
+                let driver = sim.add_driver(net);
+                sim.push_pull(driver, "a timer's compare output");
                 Some(driver)
             })
             .collect();
@@ -860,12 +860,12 @@ fn timer_outputs<'a>(
 fn jtag_pins(
     device: &Device,
     fuses: &[u8],
-    nets: &mut Nets,
+    sim: &mut Builder,
     pins: &mut BTreeMap<char, Pins>,
 ) -> Option<(NetId, DriverId, NetId, NetId)> {
     device.jtag.filter(|_| fuses::programmed(device, fuses, "JTAGEN")).map(|on| {
-        let enabled = nets.add("JTAG_ENABLED");
-        let driver = nets.add_driver(enabled);
+        let enabled = sim.add_net("JTAG_ENABLED");
+        let driver = sim.add_driver(enabled);
         // Table 10-14: TDI, TMS and TCK have their pull-ups, and TDO is
         // tri-stated.
         let pull_ups = [(on.tck, true), (on.tms, true), (on.tdi, true), (on.tdo, false)];
@@ -979,7 +979,6 @@ impl Core for Cpu {
             board: config.board,
         };
         let Config { device, fuses, pins: board, .. } = config;
-        let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         let mut claim = |addresses: &mut dyn Iterator<Item = u16>, id| {
@@ -989,11 +988,11 @@ impl Core for Cpu {
         };
 
         let ChipPins { ports: mut pins, names, reset: reset_net, vbus: vbus_net } =
-            chip_pins(device, reset_pin, board, nets)?;
+            chip_pins(device, reset_pin, board, sim)?;
 
-        let usarts = usart_pins(device, nets, &mut pins);
-        let timer_outputs = timer_outputs(device, nets, &mut pins);
-        let jtag = jtag_pins(device, &fuses, nets, &mut pins);
+        let usarts = usart_pins(device, sim, &mut pins);
+        let timer_outputs = timer_outputs(device, sim, &mut pins);
+        let jtag = jtag_pins(device, &fuses, sim, &mut pins);
 
         let pin_nets: BTreeMap<char, [NetId; 8]> = pins
             .iter()
@@ -1026,7 +1025,7 @@ impl Core for Cpu {
         if reset_net.is_some() || power_on {
             peripherals.push("RESET", reset::logic(reset_net, delay, power_on, hwb));
         }
-        let pull_up = reset_net.map(|net| nets.add_driver(net));
+        let pull_up = reset_net.map(|net| sim.add_driver(net));
         if let Some((enabled, _, tck, tms)) = jtag {
             peripherals.push("JTAG", jtag::controller(enabled, tck, tms));
         }

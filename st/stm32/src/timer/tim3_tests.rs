@@ -60,7 +60,8 @@ fn bench() -> Bench {
     let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0400, moder & !0xF | 0b1010);
     let pins = ["PA6", "PA7", "PB0", "PB1"].map(|pin| mcu.pin(pin).unwrap());
-    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin));
+    let bench = mcu.sim.add_component("bench", None);
+    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench));
     Bench { mcu, pins, drivers }
 }
 
@@ -759,7 +760,7 @@ fn a_floating_input_is_a_finding() {
         net: Some("TIM3_CH1_IN".into()),
         time: b.mcu.time_of_cycle(b.mcu.cycles()),
         by: "a timer's input capture",
-        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
+        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
     assert_eq!(b.write(reg::CCER, CC1E), Err(finding.clone()));
 }
@@ -859,7 +860,8 @@ fn firmware_measures_a_period_by_input_capture() {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PERIOD_ON_PORT_B, EM_ARM).unwrap()).unwrap();
     let pa6 = mcu.pin("PA6").unwrap();
-    let wave = mcu.nets_mut().add_driver(pa6);
+    let bench = mcu.sim.add_component("bench", None);
+    let wave = mcu.nets_mut().add_driver(pa6, bench);
     mcu.schedule_drive(wave, Drive::Low, Time::ZERO);
     for period in 0..20 {
         let rise = 2000 + 300 * period;

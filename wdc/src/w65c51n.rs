@@ -25,7 +25,7 @@ use std::iter;
 
 use microsim_chipdesc::Peripheral as Description;
 use microsim_core::Fault;
-use microsim_core::finding::Finding;
+use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -133,9 +133,15 @@ pub struct Acia {
     irqb: Option<bool>,
 }
 
-/// A W65C51N as `description` places it, on `pins`. Its registers must be
-/// where table 1 puts them, and its `clock` is the crystal on XTLI.
-pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Async<Acia>, String> {
+/// A W65C51N as `description` places it, on `pins`, with its drivers in
+/// `component`. Its registers must be where table 1 puts them, and its
+/// `clock` is the crystal on XTLI.
+pub fn new(
+    description: &Description,
+    pins: Pins,
+    nets: &mut Nets,
+    component: ComponentId,
+) -> Result<Async<Acia>, String> {
     let name = &description.name;
     let (Some(base), Some(size)) = (description.base, description.size) else {
         return Err(format!("{name} has no block"));
@@ -154,10 +160,10 @@ pub fn new(description: &Description, pins: Pins, nets: &mut Nets) -> Result<Asy
         return Err(format!("{name} has no clock, the crystal on its XTLI"));
     };
     let drivers = Drivers {
-        txd: nets.add_driver(pins.txd),
-        rtsb: nets.add_driver(pins.rtsb),
-        dtrb: nets.add_driver(pins.dtrb),
-        irqb: nets.add_driver(pins.irqb),
+        txd: nets.add_driver(pins.txd, component),
+        rtsb: nets.add_driver(pins.rtsb, component),
+        dtrb: nets.add_driver(pins.dtrb, component),
+        irqb: nets.add_driver(pins.irqb, component),
     };
     let acia = Acia {
         name: name.clone(),

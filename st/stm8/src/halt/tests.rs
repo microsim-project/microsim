@@ -6,11 +6,11 @@
 //! own.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{ComponentId, Fault};
 use microsim_loader::parse_ihex;
 
 use super::{ACTIVE_HALT_NAME, HALT_NAME};
@@ -36,9 +36,9 @@ fn chip_of(device: &'static Description, hex: &str) -> Standalone {
 }
 
 /// A driver on the chip's pin `name`, as something on the board.
-pub(crate) fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
+pub(crate) fn driver(mcu: &mut Standalone, bench: ComponentId, name: &str) -> DriverId {
     let net = mcu.pin(name).unwrap();
-    mcu.nets_mut().add_driver(net)
+    mcu.nets_mut().add_driver(net, bench)
 }
 
 /// An STM8S103F3 running `hex`, as [`chip_of`].
@@ -52,8 +52,8 @@ pub(crate) fn run(mcu: &mut Standalone, time: Time) {
 }
 
 /// Drive PD3 low at [`EDGE`], with the driver that it gives.
-pub(crate) fn fall_at_edge(mcu: &mut Standalone) -> DriverId {
-    let pd3 = driver(mcu, "PD3");
+pub(crate) fn fall_at_edge(mcu: &mut Standalone, bench: ComponentId) -> DriverId {
+    let pd3 = driver(mcu, bench, "PD3");
     mcu.schedule_drive(pd3, Drive::Low, EDGE);
     pd3
 }
@@ -93,7 +93,8 @@ fn halt_sleeps_until_an_external_interrupt_wakes_the_chip() {
          halt\n mov 0x0001, #0x42\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    fall_at_edge(&mut mcu);
+    let bench = mcu.sim.add_component("bench", None);
+    fall_at_edge(&mut mcu, bench);
     run(&mut mcu, EDGE);
     assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (0, 0));
     run(&mut mcu, Time::from_ms(2));
@@ -113,7 +114,8 @@ fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_powered_down() {
          halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    fall_at_edge(&mut mcu);
+    let bench = mcu.sim.add_component("bench", None);
+    fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(2));
     let woken = marked(&mcu, "PD2").unwrap() - EDGE;
     let t_wu = Time::from_us(54);
@@ -132,7 +134,8 @@ fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_operating() {
          mov 0x505A, #0x08\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    fall_at_edge(&mut mcu);
+    let bench = mcu.sim.add_component("bench", None);
+    fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(2));
     let woken = marked(&mcu, "PD2").unwrap() - EDGE;
     let t_wu = Time::from_us(52);
@@ -154,7 +157,8 @@ fn a_waking_interrupt_pending_at_halt_wakes_the_chip_after_t_wu_h() {
          ldw x, #1000\n wait: decw x\n jrne wait\n bset 0x500F, #4\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    fall_at_edge(&mut mcu);
+    let bench = mcu.sim.add_component("bench", None);
+    fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(4));
     let halted = marked(&mcu, "PD4").unwrap();
     assert!(halted > EDGE, "{halted}");
@@ -176,7 +180,8 @@ fn with_al_set_the_chip_halts_again_after_the_handler() {
          mov 0x7F60, #0x02\n halt\n mov 0x0001, #0x42\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let pd3 = fall_at_edge(&mut mcu);
+    let bench = mcu.sim.add_component("bench", None);
+    let pd3 = fall_at_edge(&mut mcu, bench);
     mcu.schedule_drive(pd3, Drive::HighZ, Time::from_ms(2));
     mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(3));
     run(&mut mcu, Time::from_ms(4));
@@ -271,7 +276,8 @@ fn the_wwdg_counter_after_halt_mode_faults() {
          halt\n ld a, 0x50D1\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    fall_at_edge(&mut mcu);
+    let bench = mcu.sim.add_component("bench", None);
+    fall_at_edge(&mut mcu, bench);
     let what = "the WWDG's counter after Halt mode, which stops it for a while the model does \
                 not count";
     assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), Fault::Unmodelled { what });
@@ -291,14 +297,16 @@ fn a_uart_receiving_in_halt_mode_faults() {
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     );
     let mut mcu = chip(receiving);
-    let rx = driver(&mut mcu, "PD6");
+    let bench = mcu.sim.add_component("bench", None);
+    let rx = driver(&mut mcu, bench, "PD6");
     mcu.drive(rx, Drive::High);
-    fall_at_edge(&mut mcu);
+    fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(2));
     assert_eq!(read(&mut mcu, 0x0000), 1);
 
     let mut mcu = chip(receiving);
-    let rx = driver(&mut mcu, "PD6");
+    let bench = mcu.sim.add_component("bench", None);
+    let rx = driver(&mut mcu, bench, "PD6");
     mcu.drive(rx, Drive::High);
     mcu.schedule_drive(rx, Drive::Low, EDGE);
     let what = "the receiver in Halt mode, which stops its clock";

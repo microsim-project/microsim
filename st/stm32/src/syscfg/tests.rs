@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::ComponentId;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -49,6 +50,8 @@ struct Bench {
     mcu: Standalone,
     /// The test's driver on each pin it drives.
     drivers: BTreeMap<String, DriverId>,
+    /// The component that the test's drivers belong to.
+    bench: ComponentId,
 }
 
 /// The part `name`, sleeping in a WFI loop, with SYSCFG and GPIOA clocked.
@@ -56,7 +59,8 @@ fn bench_of(name: &str) -> Bench {
     let description: &'static Description = Box::leak(Box::new(part(name).unwrap()));
     let mut mcu = Standalone::new(description).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
-    let mut b = Bench { mcu, drivers: BTreeMap::new() };
+    let bench = mcu.sim.add_component("bench", None);
+    let mut b = Bench { mcu, drivers: BTreeMap::new(), bench };
     b.clock();
     b
 }
@@ -65,7 +69,8 @@ fn bench_of(name: &str) -> Bench {
 fn bench() -> Bench {
     let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
-    let mut b = Bench { mcu, drivers: BTreeMap::new() };
+    let bench = mcu.sim.add_component("bench", None);
+    let mut b = Bench { mcu, drivers: BTreeMap::new(), bench };
     b.clock();
     b
 }
@@ -129,7 +134,7 @@ impl Bench {
         let net = self.pin(name);
         let driver = match self.drivers.get(name) {
             Some(&driver) => driver,
-            None => self.mcu.nets_mut().add_driver(net),
+            None => self.mcu.nets_mut().add_driver(net, self.bench),
         };
         self.drivers.insert(name.into(), driver);
         self.mcu.drive(driver, drive);

@@ -11,8 +11,20 @@ use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::exception_tests::label;
-use crate::mcu::{Builder, Standalone};
+use crate::mcu::{Builder, Describe, Mcu, Standalone};
+use microsim_core::chip::BuildError;
+
 use crate::{Config, Size};
+
+/// A chip that a closure describes, adding the nets and drivers of its
+/// peripherals to the chip's component.
+struct Described<F>(F);
+
+impl<F: FnOnce(&mut sim::Builder) -> Builder + Send + 'static> Describe for Described<F> {
+    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
+        Ok((self.0)(sim))
+    }
+}
 
 const FLASH: u32 = 0x0800_0000;
 const RAM: u32 = 0x2000_0000;
@@ -306,26 +318,29 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
     let net = sim.add_net("LED");
-    let driver = sim.build_component("bench", None).add_driver(net);
-    builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
-    builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
-    builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
-    builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
-    builder.peripheral("COPY", COPY, COPY + 7, Async::new(CopyRegs::default(), copy));
-    for (name, base, slow, peeks) in [
-        ("CODE", CODE, false, false),
-        ("SLOW_CODE", SLOW_CODE, true, false),
-        ("PEEKED_CODE", PEEKED_CODE, false, true),
-    ] {
-        let code = Code { slow, peeks };
-        builder.peripheral(name, base, base + 15, Async::new(code, answer_fetches_slowly));
-    }
-    if reset_logic {
-        builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
-    }
-    builder.pin("LED", net);
-    builder.shared(0u32);
-    let id = builder.add_to(&mut sim, "U1").unwrap();
+    let described = Described(move |sim: &mut sim::Builder| {
+        let driver = sim.add_driver(net);
+        builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+        builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
+        builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
+        builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+        builder.peripheral("COPY", COPY, COPY + 7, Async::new(CopyRegs::default(), copy));
+        for (name, base, slow, peeks) in [
+            ("CODE", CODE, false, false),
+            ("SLOW_CODE", SLOW_CODE, true, false),
+            ("PEEKED_CODE", PEEKED_CODE, false, true),
+        ] {
+            let code = Code { slow, peeks };
+            builder.peripheral(name, base, base + 15, Async::new(code, answer_fetches_slowly));
+        }
+        if reset_logic {
+            builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
+        }
+        builder.pin("LED", net);
+        builder.shared(0u32);
+        builder
+    });
+    let id = Mcu::add_to(&mut sim, "U1", described).unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let net = mcu.pin("LED").unwrap();
@@ -624,10 +639,13 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
     builder.memory("flash", 0, 0x1000, false, 0xFF);
     let mut sim = Sim::new();
     let net = sim.add_net("LED");
-    let driver = sim.build_component("bench", None).add_driver(net);
-    let led = builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
-    builder.claim(led, 0x5000_0000, 0x5000_0003);
-    let id = builder.add_to(&mut sim, "U1").unwrap();
+    let described = Described(move |sim: &mut sim::Builder| {
+        let driver = sim.add_driver(net);
+        let led = builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+        builder.claim(led, 0x5000_0000, 0x5000_0003);
+        builder
+    });
+    let id = Mcu::add_to(&mut sim, "U1", described).unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.write(0x5000_0000, Size::Word, 1).unwrap();
     assert_eq!(mcu.read(LED, Size::Word), Ok(1));
@@ -942,14 +960,17 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             b .
         "
     );
-    for (hz, elf) in [(1_000_000, low), (16_000_000, pulse)] {
+    for (index, (hz, elf)) in [(1_000_000, low), (16_000_000, pulse)].into_iter().enumerate() {
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
         builder
             .memory("flash", FLASH, 0x1000, false, 0xFF)
             .alias(0, "flash")
             .memory("ram", RAM, 0x1000, true, 0);
-        builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.build(bench).add_driver(wire)));
-        let id = builder.add_to(&mut sim, "U1").unwrap();
+        let described = Described(move |sim: &mut sim::Builder| {
+            builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
+            builder
+        });
+        let id = Mcu::add_to(&mut sim, &format!("U{}", index + 1), described).unwrap();
         let mcu = sim.get_mut(id);
         mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);
@@ -1054,7 +1075,7 @@ const LED_ON: &[u8] = thumb_asm!(
 /// test drives high, and other peripherals the test adds. Returns it, the
 /// LED's net and the driver of the reset pin's net.
 fn chip_with_reset_pin(
-    add: impl FnOnce(&mut Builder, &mut sim::Builder),
+    add: impl FnOnce(&mut Builder, &mut sim::Builder) + Send + 'static,
 ) -> (Standalone, NetId, DriverId) {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder
@@ -1065,18 +1086,21 @@ fn chip_with_reset_pin(
     let led = sim.add_net("LED");
     let nrst = sim.add_net("NRST");
     let mut bench = sim.build_component("bench", None);
-    let driver = bench.add_driver(led);
     let board = bench.add_driver(nrst);
     bench.drive(board, Drive::High);
-    builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
-    builder.peripheral(
-        "RESET",
-        RESET,
-        RESET + 3,
-        Async::new(ResetPin { net: nrst }, hold_while_low),
-    );
-    add(&mut builder, &mut bench);
-    let id = builder.add_to(&mut sim, "U1").unwrap();
+    let described = Described(move |sim: &mut sim::Builder| {
+        let driver = sim.add_driver(led);
+        builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
+        builder.peripheral(
+            "RESET",
+            RESET,
+            RESET + 3,
+            Async::new(ResetPin { net: nrst }, hold_while_low),
+        );
+        add(&mut builder, sim);
+        builder
+    });
+    let id = Mcu::add_to(&mut sim, "U1", described).unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
     (mcu, led, board)

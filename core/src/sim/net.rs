@@ -18,9 +18,18 @@ use std::collections::VecDeque;
 use super::Time;
 use crate::finding::ComponentId;
 
-/// What names a push-pull driver in findings: a label, such as the pin
-/// "CP", and the component it belongs to, if any.
-pub type PushPull = (&'static str, Option<ComponentId>);
+/// A push-pull driver that forced its net while another driver forced it
+/// too: see [`Nets::push_pull`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contention {
+    pub net: NetId,
+    /// When the batch of drives that left it so was applied.
+    pub time: Time,
+    /// What names the push-pull driver, such as the pin "CP".
+    pub by: &'static str,
+    /// The component the push-pull driver belongs to.
+    pub component: ComponentId,
+}
 
 /// What one driver contributes to a net.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,7 +106,7 @@ struct Net {
     drives: Vec<Drive>,
     /// For each driver, what names it if it is a push-pull output: one that
     /// must be the only driver forcing the net while it forces it.
-    push_pull: Vec<Option<PushPull>>,
+    push_pull: Vec<Option<(&'static str, ComponentId)>>,
     /// Whether any driver is push-pull: most nets have none to look for.
     has_push_pull: bool,
     /// Whether a push-pull driver forces the net while another driver forces
@@ -124,7 +133,7 @@ struct Net {
 impl Net {
     /// The push-pull driver that forces the net while another driver forces
     /// it too, if one does.
-    fn contender(&self) -> Option<PushPull> {
+    fn contender(&self) -> Option<(&'static str, ComponentId)> {
         let forcing: u32 = [Drive::Low, Drive::High, Drive::Unknown]
             .into_iter()
             .map(|drive| self.counts.0[drive as usize])
@@ -174,8 +183,9 @@ fn resolve(counts: &Counts) -> Level {
 #[derive(Default)]
 pub struct Nets {
     nets: Vec<Net>,
-    /// For each driver: its net, and its index among that net's drivers.
-    drivers: Vec<(NetId, usize)>,
+    /// For each driver: its net, its index among that net's drivers, and
+    /// the component it belongs to.
+    drivers: Vec<(NetId, usize, ComponentId)>,
     /// Watched nets that changed and have not been collected yet.
     changed: VecDeque<NetId>,
     /// Nets driven since the last commit, with their level before and the
@@ -185,7 +195,7 @@ pub struct Nets {
     shorts: Vec<(NetId, Time)>,
     /// Nets that a batch left contended, when, and the push-pull driver
     /// that found it so, not collected yet.
-    contentions: Vec<(NetId, Time, PushPull)>,
+    contentions: Vec<Contention>,
 }
 
 impl Nets {
@@ -211,13 +221,14 @@ impl Nets {
         id
     }
 
-    /// Attach a new driver to a net. It starts out not driving.
-    pub fn add_driver(&mut self, net: NetId) -> DriverId {
+    /// Attach a new driver to a net, for `component`. It starts out not
+    /// driving.
+    pub fn add_driver(&mut self, net: NetId, component: ComponentId) -> DriverId {
         let state = &mut self.nets[net.0 as usize];
         state.drives.push(Drive::HighZ);
         state.push_pull.push(None);
         state.counts.add(Drive::HighZ);
-        self.drivers.push((net, state.drives.len() - 1));
+        self.drivers.push((net, state.drives.len() - 1, component));
         DriverId(self.drivers.len() as u32 - 1)
     }
 
@@ -228,10 +239,10 @@ impl Nets {
     ///
     /// Open-drain outputs and pulls are not push-pull: several may drive a
     /// net low together, as on an I²C bus.
-    pub fn push_pull(&mut self, driver: DriverId, by: PushPull) {
-        let (net, index) = self.drivers[driver.0 as usize];
+    pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
+        let (net, index, component) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net.0 as usize];
-        net.push_pull[index] = Some(by);
+        net.push_pull[index] = Some((by, component));
         net.has_push_pull = true;
     }
 
@@ -269,9 +280,9 @@ impl Nets {
             net.touched = false;
             let contender = net.contender();
             if contender.is_some() != std::mem::replace(&mut net.contended, contender.is_some())
-                && let Some(by) = contender
+                && let Some((by, component)) = contender
             {
-                self.contentions.push((net_id, batch, by));
+                self.contentions.push(Contention { net: net_id, time: batch, by, component });
             }
             let &(time, level) = net.history.last().unwrap();
             if level != before {
@@ -288,7 +299,7 @@ impl Nets {
 
     /// Change a driver and the history, without counting the change yet.
     fn set(&mut self, driver: DriverId, drive: Drive, time: Time) {
-        let (net_id, index) = self.drivers[driver.0 as usize];
+        let (net_id, index, _) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net_id.0 as usize];
         let &(last_time, last_level) = net.history.last().unwrap();
         assert!(
@@ -322,11 +333,10 @@ impl Nets {
         (!self.shorts.is_empty()).then(|| self.shorts.remove(0))
     }
 
-    /// A net that a batch of drives left contended, with the time and the
-    /// push-pull driver that found it so, oldest first: see
+    /// A net that a batch of drives left contended, oldest first: see
     /// [`Nets::push_pull`]. Like a short, a contention that the batch itself
     /// resolves does not count.
-    pub fn take_contention(&mut self) -> Option<(NetId, Time, PushPull)> {
+    pub fn take_contention(&mut self) -> Option<Contention> {
         (!self.contentions.is_empty()).then(|| self.contentions.remove(0))
     }
 
@@ -351,9 +361,14 @@ impl Nets {
         self.nets[net.0 as usize].changes
     }
 
+    /// The component a driver belongs to.
+    pub fn component_of(&self, driver: DriverId) -> ComponentId {
+        self.drivers[driver.0 as usize].2
+    }
+
     /// What a driver contributes to its net.
     pub fn drive_of(&self, driver: DriverId) -> Drive {
-        let (net, index) = self.drivers[driver.0 as usize];
+        let (net, index, _) = self.drivers[driver.0 as usize];
         self.nets[net.0 as usize].drives[index]
     }
 
@@ -400,6 +415,9 @@ impl Nets {
 mod tests {
     use super::*;
 
+    /// The component every driver of these tests belongs to.
+    const BENCH: ComponentId = ComponentId(0);
+
     /// The level of a net with drivers driving these.
     fn resolve(drives: &[Drive]) -> Level {
         let mut counts = Counts::default();
@@ -431,8 +449,8 @@ mod tests {
     fn history_records_only_real_changes() {
         let mut nets = Nets::new();
         let net = nets.add("SDA");
-        let pull_up = nets.add_driver(net);
-        let device = nets.add_driver(net);
+        let pull_up = nets.add_driver(net, BENCH);
+        let device = nets.add_driver(net, BENCH);
         assert_eq!(nets.find("SDA"), Some(net));
         assert_eq!(nets.find("SCL"), None);
 
@@ -460,8 +478,8 @@ mod tests {
     fn changes_at_the_same_instant_collapse() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let a = nets.add_driver(net);
-        let b = nets.add_driver(net);
+        let a = nets.add_driver(net, BENCH);
+        let b = nets.add_driver(net, BENCH);
         nets.drive(a, Drive::Low, Time::from_ns(5));
         // A glitch with zero width leaves no trace.
         nets.drive(a, Drive::High, Time::from_ns(8));
@@ -486,7 +504,7 @@ mod tests {
         {
             let mut nets = Nets::new();
             let net = nets.add("N");
-            let drivers = [nets.add_driver(net), nets.add_driver(net)];
+            let drivers = [nets.add_driver(net, BENCH), nets.add_driver(net, BENCH)];
             nets.watch(net);
             nets.drive(drivers[0], Drive::Low, Time::ZERO);
             assert_eq!((nets.changes(net), nets.take_change()), (1, Some(net)));
@@ -505,7 +523,7 @@ mod tests {
     fn a_handover_over_two_batches_is_two_changes() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let (a, b) = (nets.add_driver(net), nets.add_driver(net));
+        let (a, b) = (nets.add_driver(net, BENCH), nets.add_driver(net, BENCH));
         nets.drive(a, Drive::Low, Time::ZERO);
         nets.drive(a, Drive::HighZ, Time::from_ns(10));
         nets.drive(b, Drive::Low, Time::from_ns(10));
@@ -518,7 +536,7 @@ mod tests {
     fn changes_at_different_times_in_one_call_are_separate_batches() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let driver = nets.add_driver(net);
+        let driver = nets.add_driver(net, BENCH);
         nets.drive_together([
             (driver, Drive::High, Time::from_ns(1)),
             (driver, Drive::Low, Time::from_ns(2)),
@@ -530,7 +548,8 @@ mod tests {
     fn only_watched_nets_report_changes() {
         let mut nets = Nets::new();
         let (quiet, watched) = (nets.add("A"), nets.add("B"));
-        let (quiet_driver, watched_driver) = (nets.add_driver(quiet), nets.add_driver(watched));
+        let (quiet_driver, watched_driver) =
+            (nets.add_driver(quiet, BENCH), nets.add_driver(watched, BENCH));
         nets.watch(watched);
         nets.drive(quiet_driver, Drive::High, Time::ZERO);
         nets.drive(watched_driver, Drive::High, Time::ZERO);
@@ -547,7 +566,7 @@ mod tests {
     fn driving_a_net_in_its_past_is_an_error() {
         let mut nets = Nets::new();
         let net = nets.add("N");
-        let driver = nets.add_driver(net);
+        let driver = nets.add_driver(net, BENCH);
         nets.drive(driver, Drive::High, Time::from_ns(5));
         nets.drive(driver, Drive::Low, Time::from_ns(4));
     }

@@ -9,7 +9,7 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentId, Fault, FindingKind};
 use microsim_loader::parse_ihex;
 use microsim_logic::buffer::{Timing, buffer};
 use microsim_logic::{In, Out};
@@ -75,6 +75,8 @@ struct Bench {
     sck: NetId,
     mosi: NetId,
     miso: NetId,
+    /// The component that the test's drivers belong to.
+    bench: ComponentId,
 }
 
 /// A chip of `device` running `hex` from power-on.
@@ -94,7 +96,8 @@ fn board_running(device: &'static Description, hex: &str) -> Bench {
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     mcu.write(PC_CR1, Size::Byte, 0xE0).unwrap();
     let [sck, mosi, miso] = ["PC5", "PC6", "PC7"].map(|pin| mcu.pin(pin).unwrap());
-    Bench { mcu, sck, mosi, miso }
+    let bench = mcu.sim.add_component("bench", None);
+    Bench { mcu, sck, mosi, miso, bench }
 }
 
 /// A chip of `device` whose core sleeps in WFI.
@@ -135,8 +138,7 @@ fn bench() -> Bench {
 /// [`bench`], running `hex`.
 fn bench_running(hex: &str) -> Bench {
     let mut b = board_running(stm8s103::device(), hex);
-    let bench = b.mcu.sim.add_component("bench", None);
-    let mut bench = b.mcu.sim.build(bench);
+    let mut bench = b.mcu.sim.build(b.bench);
     let (mosi, miso) = (In::new(&bench, b.mosi), b.miso);
     let output = Out::delayed(&mut bench, miso, Time::ZERO);
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
@@ -219,7 +221,7 @@ impl Bench {
 
     /// A driver from the board on `net`, driving `drive` from now.
     fn driver(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.nets_mut().add_driver(net);
+        let driver = self.mcu.nets_mut().add_driver(net, self.bench);
         let now = self.mcu.time_of_cycle(self.now());
         self.mcu.schedule_drive(driver, drive, now);
         let next = self.now() + 1;

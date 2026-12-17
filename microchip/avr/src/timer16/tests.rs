@@ -1,15 +1,15 @@
 //! Timer/Counter1 at its registers and its ICP1 pin, from DS40002061B
 //! chapter 16.
 
-use microsim_core::sim::net::{Drive, DriverId, Nets};
-use microsim_core::sim::{Clock, Effect, Time};
+use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::{Clock, Effect, Sim, Time};
 
 use super::*;
 
 /// Timer/Counter1 as on the ATmega328P at 16 MHz, with a driver on ICP1
 /// and a net for each compare output.
 struct Bench {
-    nets: Nets,
+    sim: Sim,
     clock: Clock,
     timer: Timer16,
     icp: DriverId,
@@ -22,9 +22,12 @@ fn bench() -> Bench {
 
 /// A bench whose timer has `channels` compare units.
 fn bench_with(channels: usize) -> Bench {
-    let mut nets = Nets::new();
+    let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", Some("ATmega328P"));
+    let bench = sim.add_component("bench", None);
+    let nets = sim.nets_mut();
     let net = nets.add("PB0");
-    let icp = nets.add_driver(net);
+    let icp = nets.add_driver(net, bench);
     nets.drive(icp, Drive::Low, Time::ZERO);
     let layout = Layout::as_on_the_atmega328p();
     let mut vectors = Vectors::as_on_the_atmega328p();
@@ -34,21 +37,21 @@ fn bench_with(channels: usize) -> Bench {
     let outputs: Vec<NetId> = (0..channels).map(|x| nets.add(format!("OC1{x}"))).collect();
     let mut drivers = [None; 3];
     for (x, &output) in outputs.iter().enumerate() {
-        drivers[x] = Some(nets.add_driver(output));
+        drivers[x] = Some(nets.add_driver(output, u1));
     }
     let timer = Timer16::placed(layout, vectors, channels, net, drivers);
-    Bench { nets, clock: Clock::new(16_000_000), timer, icp, outputs }
+    Bench { sim, clock: Clock::new(16_000_000), timer, icp, outputs }
 }
 
 impl Bench {
     /// Act on the timer at `cycle`, and drive the nets as it asks.
     fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Timer16, &mut BusCx) -> T) -> T {
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects);
+        let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects);
         let result = act(&mut self.timer, &mut cx);
         for effect in effects {
             if let Effect::Drive { driver, drive, time } = effect {
-                self.nets.drive(driver, drive, time);
+                self.sim.nets_mut().drive(driver, drive, time);
             }
         }
         result
@@ -81,7 +84,7 @@ impl Bench {
     /// The changes of compare output `x`'s net, each with the clock edge
     /// it came at.
     fn output(&self, x: usize) -> Vec<(u64, Level)> {
-        let history = self.nets.history(self.outputs[x]);
+        let history = self.sim.nets().history(self.outputs[x]);
         history.iter().map(|&(time, level)| (self.clock.edge_at_or_after(time), level)).collect()
     }
 
@@ -107,7 +110,7 @@ impl Bench {
     /// Change ICP1 at the clock edge `cycle`.
     fn icp(&mut self, drive: Drive, cycle: u64) {
         let time = self.clock.time_of_edge(cycle);
-        self.nets.drive(self.icp, drive, time);
+        self.sim.nets_mut().drive(self.icp, drive, time);
     }
 }
 
@@ -905,7 +908,8 @@ mod at_the_pins {
     fn a_rising_edge_on_pb0_runs_the_capture_handler() {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
         let pb0 = mcu.pin("PB0").unwrap();
-        let button = mcu.nets_mut().add_driver(pb0);
+        let bench = mcu.sim.add_component("bench", None);
+        let button = mcu.nets_mut().add_driver(pb0, bench);
         mcu.drive(button, Drive::Low);
         mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
@@ -939,7 +943,8 @@ mod at_the_pins {
         );
         let mut mcu = load_elf_for(crystal(16_000_000), program);
         let pb0 = mcu.pin("PB0").unwrap();
-        let pull_down = mcu.nets_mut().add_driver(pb0);
+        let bench = mcu.sim.add_component("bench", None);
+        let pull_down = mcu.nets_mut().add_driver(pb0, bench);
         mcu.drive(pull_down, Drive::PullDown);
         assert_eq!(mcu.run(100), Ok(Stop::Halted));
         assert_eq!(mcu.reset(Reset::External), Ok(()));
@@ -953,7 +958,8 @@ mod at_the_pins {
     fn a_floating_icp1_with_its_interrupt_enabled_is_a_finding() {
         let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
         let pb0 = mcu.pin("PB0").unwrap();
-        let button = mcu.nets_mut().add_driver(pb0);
+        let bench = mcu.sim.add_component("bench", None);
+        let button = mcu.nets_mut().add_driver(pb0, bench);
         mcu.drive(button, Drive::Low);
         mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(100));
         let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(1000) else { panic!("no finding") };

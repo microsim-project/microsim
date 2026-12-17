@@ -61,7 +61,8 @@ fn nrst_changes(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
 /// A driver on NRST, as a reset button would be.
 fn button(mcu: &mut Standalone) -> DriverId {
     let nrst = mcu.pin("NRST").unwrap();
-    mcu.nets_mut().add_driver(nrst)
+    let bench = mcu.sim.add_component("bench", None);
+    mcu.nets_mut().add_driver(nrst, bench)
 }
 
 /// Pull NRST low from `from` for `width`.
