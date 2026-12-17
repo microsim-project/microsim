@@ -40,7 +40,7 @@ use crate::peripheral::{
     WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{Activity, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
+use crate::sim::{Activity, Builder, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
 
 /// One access by the core, or a debugger, to a peripheral's registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1012,8 +1012,9 @@ pub trait Core: Sized + Send + 'static {
     /// What it takes to build the chip.
     type Config;
 
-    /// Build the chip, adding its nets to `sim`.
-    fn build(sim: &mut Sim, config: Self::Config) -> Result<Machine<Self>, BuildError>;
+    /// Build the chip, adding its nets to the simulation. What it adds
+    /// belongs to the chip's component.
+    fn build(sim: &mut Builder, config: Self::Config) -> Result<Machine<Self>, BuildError>;
 
     /// Cycles since power-on. Reset must keep counting: the simulation
     /// around the chip cannot go back in time.
@@ -1212,10 +1213,23 @@ impl<C: Core> Machine<C> {
 
     /// Build a chip and add it to a simulation. It starts at the
     /// simulation's time: its clock's edge 0 is then.
-    pub fn add_to(sim: &mut Sim, config: impl Into<C::Config>) -> Result<Id<Self>, BuildError> {
-        let mut machine = C::build(sim, config.into())?;
-        machine.chip.start_at(sim.now());
-        Ok(sim.add(machine))
+    ///
+    /// The chip is a component of the simulation, named by `reference`,
+    /// such as "U1", with the chip's name as its value: its findings name
+    /// it.
+    pub fn add_to(
+        sim: &mut Sim,
+        reference: &str,
+        config: impl Into<C::Config>,
+    ) -> Result<Id<Self>, BuildError> {
+        let component = sim.add_component(reference, None);
+        let mut b = sim.build(component);
+        let mut machine = C::build(&mut b, config.into())?;
+        machine.chip.start_at(b.now());
+        let name = machine.name.clone();
+        let id = b.add(machine);
+        sim.set_value(component, name);
+        Ok(id)
     }
 
     /// The chip's name, such as `"ATmega328P"`.
@@ -1476,10 +1490,11 @@ pub struct Standalone<C: Core> {
 }
 
 impl<C: Core> Standalone<C> {
-    /// Put a chip built from `config` into a simulation of its own.
+    /// Put a chip built from `config` into a simulation of its own, as the
+    /// component U1.
     pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
         let mut sim = Sim::new();
-        let id = Machine::add_to(&mut sim, config)?;
+        let id = Machine::add_to(&mut sim, "U1", config)?;
         Ok(Standalone { sim, id })
     }
 

@@ -11,10 +11,11 @@
 //! register: a register without a model that acted as plain memory could make
 //! broken firmware look like it works.
 //!
-//! The chip is a device in a [`Sim`], run by [`microsim_core::chip`] like
-//! every other chip. Peripherals read the nets and change their own
-//! registers; what they want changed outside the chip (pin drivers) they
-//! ask for as effects, which the simulation applies after they have run.
+//! The chip is a device in a [`Sim`](microsim_core::sim::Sim), run by
+//! [`microsim_core::chip`] like every other chip. Peripherals read the nets
+//! and change their own registers; what they want changed outside the chip
+//! (pin drivers) they ask for as effects, which the simulation applies after
+//! they have run.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,13 +37,13 @@ use microsim_core::chip::{
     self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, SharedState, Step,
 };
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::Sim;
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
 
-/// A megaAVR chip: a device in a [`Sim`].
+/// A megaAVR chip: a device in a [`Sim`](microsim_core::sim::Sim).
 pub type Mcu = Machine<Cpu>;
 
 /// A simulation with a single megaAVR chip in it.
@@ -962,7 +963,7 @@ impl Core for Cpu {
     /// is the RESET pin unless RSTDISBL is programmed (DS40002061B section
     /// 14.3.2): not the port's, which reads 0 in its bits. A RESET pin of its
     /// own is named `RESET`, as on the ATmega32U4.
-    fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
+    fn build(sim: &mut Builder, config: Config) -> Result<Mcu, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
         let clock = config.system_clock().map_err(refused)?;
         let delay = config.delay(clock.source_hz).map_err(refused)?;

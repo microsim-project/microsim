@@ -665,7 +665,7 @@ mod tests {
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = rp2040::add_to(&mut sim, Config::new(&rom).pin("GPIO1", wire)).unwrap();
+        let id = rp2040::add_to(&mut sim, "U1", Config::new(&rom).pin("GPIO1", wire)).unwrap();
         let mut chip = Standalone { sim, id };
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0"] {

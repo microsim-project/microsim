@@ -9,9 +9,9 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{Component, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -759,7 +759,7 @@ fn a_floating_input_is_a_finding() {
         net: Some("TIM3_CH1_IN".into()),
         time: b.mcu.time_of_cycle(b.mcu.cycles()),
         by: "a timer's input capture",
-        component: None,
+        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
     };
     assert_eq!(b.write(reg::CCER, CC1E), Err(finding.clone()));
 }

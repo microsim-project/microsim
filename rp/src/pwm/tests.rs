@@ -468,7 +468,7 @@ fn chip_with_host() -> (Standalone, DriverId) {
     sim.drive(host, Drive::Low);
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let config = crate::rp2040::Config::new(&rom).pin("GPIO3", wire);
-    let id = crate::rp2040::add_to(&mut sim, config).unwrap();
+    let id = crate::rp2040::add_to(&mut sim, "U1", config).unwrap();
     let mut chip = Standalone { sim, id };
     for name in ["IO_BANK0", "PADS_BANK0", "PWM"] {
         release(&mut chip, name);

@@ -2,11 +2,11 @@
 //! sections 5.2.1, 6.1.2 and 8.3.15, and DS13867 rev 4 tables 26 and 53.
 
 use microsim_asm::thumb_asm;
-use microsim_core::FindingKind;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Component, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -437,7 +437,7 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
         net: Some("PF2".into()),
         time: rose,
         by: BY,
-        component: None,
+        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 
@@ -458,7 +458,11 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     let rose = us(20) + Time::from_ns(50);
     press(&mut mcu, button, us(20) + Time::from_ns(10), rose);
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
-    assert_eq!(mcu.sim.findings(), [Finding::pulse_duration(nrst, rose, BY)]);
+    let component = mcu.sim.component_of(mcu.id.device());
+    assert_eq!(
+        mcu.sim.findings(),
+        [Finding { component, ..Finding::pulse_duration(nrst, rose, BY) }]
+    );
     let seen = cycle(&mcu, rose);
     let [low, high] = pa5_from(&mcu, seen + 1);
     assert_eq!(pa5_since(&mcu, us(10)), [(mcu.time_of_cycle(seen), Level::Floating), low, high]);
@@ -477,7 +481,7 @@ fn nrst_at_a_level_nobody_knows_is_a_finding() {
         net: Some("PF2".into()),
         time: us(20),
         by: BY,
-        component: None,
+        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 }

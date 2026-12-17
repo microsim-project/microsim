@@ -6,8 +6,8 @@ use crate::atmega328p::{self, Config, Standalone, StartUp, Stop};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{crystal, load_elf_for};
 use microsim_asm::avr_asm;
-use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::{Component, FindingKind};
 
 /// Turns PB5 on and spins.
 const PB5_ON: &[u8] = avr_asm!(
@@ -189,7 +189,7 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
         net: Some("PC6".into()),
         time: finding.time,
         by: BY,
-        component: None,
+        component: Some(Component { reference: "U1".into(), value: Some("ATmega328P".into()) }),
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 
@@ -214,7 +214,9 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
     press(&mut mcu, button, Time::from_ns(20_200), Time::from_ns(20_300));
     assert_eq!(mcu.run_to(us(100)), Ok(Stop::Deadline));
     let pc6 = mcu.pin("PC6").unwrap();
-    assert_eq!(mcu.sim.findings(), [Finding::pulse_duration(pc6, Time::from_ns(20_300), BY)]);
+    let component = mcu.sim.component_of(mcu.id.device());
+    let finding = Finding::pulse_duration(pc6, Time::from_ns(20_300), BY);
+    assert_eq!(mcu.sim.findings(), [Finding { component, ..finding }]);
     // Seen at the cycle at 21 µs, and let go 1.75 µs after the rise, at the
     // cycle at 23 µs.
     let [low, high] = start.at(us(23));
@@ -247,7 +249,7 @@ fn reset_at_a_level_nobody_knows_is_a_finding() {
         net: Some("PC6".into()),
         time: us(20),
         by: BY,
-        component: None,
+        component: Some(Component { reference: "U1".into(), value: Some("ATmega328P".into()) }),
     };
     assert_eq!(mcu.run_to(us(100)), Err(fault));
 }

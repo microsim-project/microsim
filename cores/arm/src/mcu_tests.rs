@@ -325,7 +325,7 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
     }
     builder.pin("LED", net);
     builder.shared(0u32);
-    let id = builder.add_to(&mut sim).unwrap();
+    let id = builder.add_to(&mut sim, "U1").unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let net = mcu.pin("LED").unwrap();
@@ -627,7 +627,7 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
     let driver = sim.add_driver(net);
     let led = builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
     builder.claim(led, 0x5000_0000, 0x5000_0003);
-    let id = builder.add_to(&mut sim).unwrap();
+    let id = builder.add_to(&mut sim, "U1").unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.write(0x5000_0000, Size::Word, 1).unwrap();
     assert_eq!(mcu.read(LED, Size::Word), Ok(1));
@@ -948,7 +948,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             .alias(0, "flash")
             .memory("ram", RAM, 0x1000, true, 0);
         builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
-        let id = builder.add_to(&mut sim).unwrap();
+        let id = builder.add_to(&mut sim, "U1").unwrap();
         let mcu = sim.get_mut(id);
         mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);
@@ -1072,7 +1072,7 @@ fn chip_with_reset_pin(add: impl FnOnce(&mut Builder, &mut Sim)) -> (Standalone,
         Async::new(ResetPin { net: nrst }, hold_while_low),
     );
     add(&mut builder, &mut sim);
-    let id = builder.add_to(&mut sim).unwrap();
+    let id = builder.add_to(&mut sim, "U1").unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
     (mcu, led, board)

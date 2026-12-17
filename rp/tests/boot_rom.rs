@@ -94,7 +94,7 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)]) -> Standalone 
     for &(name, net) in wired {
         config = config.pin(name, net);
     }
-    let id = rp2040::add_to(&mut sim, config).unwrap();
+    let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
     Standalone { sim, id }
 }
 
@@ -157,7 +157,7 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let button = sim.add_driver(chip_select);
     sim.drive(button, Drive::Low);
     let config = Config::new(&boot_rom()).pin("QSPI_SS", chip_select);
-    let id = rp2040::add_to(&mut sim, config).unwrap();
+    let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
     let mut chip = Standalone { sim, id };
     let what = "an invalid FREQ_RANGE";
     assert_eq!(chip.run(1_000_000), Err(Fault::UnmodelledIn { peripheral: "ROSC".into(), what }));

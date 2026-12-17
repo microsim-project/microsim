@@ -1822,7 +1822,7 @@ fn a_chip_added_later_starts_then() {
     sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
     sim.run_to(Time::from_us(3)).unwrap();
 
-    let id = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PD5", wire)).unwrap();
+    let id = Mcu::add_to(&mut sim, "U1", crystal(16_000_000).pin("PD5", wire)).unwrap();
     let elf = avr_asm!(
         "
         sbi DDRD, DDD5
@@ -1849,8 +1849,8 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
 
     let mut sim = Sim::new();
     let wire = sim.nets_mut().add("wire");
-    let driver = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PD5", wire)).unwrap();
-    let reader = Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC0", wire)).unwrap();
+    let driver = Mcu::add_to(&mut sim, "U1", crystal(16_000_000).pin("PD5", wire)).unwrap();
+    let reader = Mcu::add_to(&mut sim, "U2", crystal(16_000_000).pin("PC0", wire)).unwrap();
     let mut load = |id: microsim_core::sim::Id<Mcu>, elf: &[u8]| {
         sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
     };
@@ -1891,7 +1891,7 @@ fn a_board_cannot_wire_a_pin_the_chip_lacks() {
     let mut sim = microsim_core::sim::Sim::new();
     let wire = sim.nets_mut().add("wire");
     let Err(BuildError::NoSuchPin(error)) =
-        Mcu::add_to(&mut sim, crystal(16_000_000).pin("PC7", wire))
+        Mcu::add_to(&mut sim, "U1", crystal(16_000_000).pin("PC7", wire))
     else {
         panic!("the chip was built");
     };
@@ -2004,8 +2004,8 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
     let wire = sim.add_net("wire");
     let pull_up = sim.add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
-    for (hz, program) in hz.into_iter().zip([first, second]) {
-        let id = Mcu::add_to(&mut sim, crystal(hz).pin("PD5", wire)).unwrap();
+    for (reference, hz, program) in [("U1", hz[0], first), ("U2", hz[1], second)] {
+        let id = Mcu::add_to(&mut sim, reference, crystal(hz).pin("PD5", wire)).unwrap();
         sim.get_mut(id).mem.load_flash(0, &elf_flash(program)).unwrap();
     }
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));

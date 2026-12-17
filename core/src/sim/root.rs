@@ -539,6 +539,17 @@ impl Sim {
         &self.components[component.0 as usize]
     }
 
+    /// The component that `device` was built in.
+    pub fn component_of(&self, device: DeviceId) -> Option<ComponentId> {
+        self.device_components[device.0 as usize]
+    }
+
+    /// Give `component` its value, known only once its model is built,
+    /// such as a chip's name.
+    pub(crate) fn set_value(&mut self, component: ComponentId, value: String) {
+        self.components[component.0 as usize].value = Some(value);
+    }
+
     /// Build the model of `component` with `build`. The findings of what it
     /// makes name the component: those its tasks and [`TaskCx`] handles
     /// report, and the contentions of its push-pull outputs.
@@ -1561,7 +1572,7 @@ mod tests {
         let output = b.add_driver(bus);
         b.push_pull(output, "Q");
         let handle = b.cx();
-        b.add(Probe(move |cx: &mut DeviceCx| {
+        let probe = b.add(Probe(move |cx: &mut DeviceCx| {
             if cx.time < Time::from_us(4) {
                 cx.wake_at(Time::from_us(4));
             } else {
@@ -1592,6 +1603,7 @@ mod tests {
             [("D", Some(u1)), ("Q", Some(u1)), ("D after CLK", Some(u1)), ("a probe", Some(u1))]
         );
         assert_eq!(sim.nets().name(d), "D");
+        assert_eq!(sim.component_of(probe.device()), Some(u1));
     }
 
     /// A fault that a task of a builder stops the run with names the

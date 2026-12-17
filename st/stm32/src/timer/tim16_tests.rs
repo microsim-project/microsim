@@ -11,9 +11,9 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Component, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -604,7 +604,7 @@ fn a_floating_break_input_is_a_finding() {
         net: Some("TIM16_BKIN".into()),
         time: b.mcu.time_of_cycle(52),
         by: "a timer break",
-        component: None,
+        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
     };
     assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(60)), Err(finding));
 }

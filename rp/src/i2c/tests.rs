@@ -113,7 +113,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)]) -> Standalone {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let config = pins.iter().fold(Config::new(&rom), |config, &(pin, net)| config.pin(pin, net));
-    let id = rp2040::add_to(&mut sim, config).unwrap();
+    let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
     let mut chip = Standalone { sim, id };
     for name in ["I2C0", "I2C1", "IO_BANK0", "PADS_BANK0"] {
         release(&mut chip, name);

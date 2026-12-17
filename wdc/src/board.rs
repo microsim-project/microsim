@@ -36,7 +36,7 @@ use microsim_core::finding::{Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
-use microsim_core::sim::{Sim, Time, join};
+use microsim_core::sim::{Builder, Time, join};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
@@ -347,7 +347,7 @@ impl Core for Processor {
 
     /// A board as its description gives it, every entry of which is
     /// checked.
-    fn build(sim: &mut Sim, config: Config) -> Result<Board, BuildError> {
+    fn build(sim: &mut Builder, config: Config) -> Result<Board, BuildError> {
         let Config { description, hz, pins: mut board } = config;
         let name = description.name.clone();
         let refuse = |why: String| BuildError::Config { chip: name.clone(), why };

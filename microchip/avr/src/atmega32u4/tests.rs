@@ -812,7 +812,11 @@ fn hwb_rising_before_the_reset_is_over_is_a_finding() {
     mcu.schedule_drive(hwb, Drive::High, early);
     assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
     let pe2 = mcu.pin("PE2").unwrap();
-    assert_eq!(mcu.sim.findings(), [Finding::hold_time(pe2, early, "the HWB pin")]);
+    let component = mcu.sim.component_of(mcu.id.device());
+    assert_eq!(
+        mcu.sim.findings(),
+        [Finding { component, ..Finding::hold_time(pe2, early, "the HWB pin") }]
+    );
     assert_eq!(mcu.cpu.r[20], 2);
 }
 
@@ -827,7 +831,11 @@ fn hwb_falling_after_reset_rises_is_a_finding() {
     mcu.schedule_drive(hwb, Drive::Low, late);
     assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
     let pe2 = mcu.pin("PE2").unwrap();
-    assert_eq!(mcu.sim.findings(), [Finding::setup_time(pe2, late, "the HWB pin")]);
+    let component = mcu.sim.component_of(mcu.id.device());
+    assert_eq!(
+        mcu.sim.findings(),
+        [Finding { component, ..Finding::setup_time(pe2, late, "the HWB pin") }]
+    );
     assert_eq!(mcu.cpu.r[20], 1);
 }
 

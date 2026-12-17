@@ -804,7 +804,7 @@ mod interrupt_tests {
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = rp2040::add_to(&mut sim, Config::new(&rom).pin("GPIO15", wire)).unwrap();
+        let id = rp2040::add_to(&mut sim, "U1", Config::new(&rom).pin("GPIO15", wire)).unwrap();
         let mut chip = Standalone { sim, id };
         release(&mut chip, "IO_BANK0");
         release(&mut chip, "PADS_BANK0");

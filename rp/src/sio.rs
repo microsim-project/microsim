@@ -338,7 +338,7 @@ mod pin_tests {
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId};
     use microsim_core::sim::{Sim, Time};
-    use microsim_core::{Fault, FindingKind};
+    use microsim_core::{Component, Fault, FindingKind};
 
     use crate::rp2040::{self, Config};
     use crate::tests::{release, rom};
@@ -352,7 +352,7 @@ mod pin_tests {
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
         let other = sim.add_driver(wire);
-        let id = rp2040::add_to(&mut sim, Config::new(&rom()).pin(name, wire)).unwrap();
+        let id = rp2040::add_to(&mut sim, "U1", Config::new(&rom()).pin(name, wire)).unwrap();
         (Standalone { sim, id }, other)
     }
 
@@ -432,7 +432,7 @@ mod pin_tests {
                 net: Some("WIRE".into()),
                 time: Time::ZERO,
                 by: "the SIO's GPIO_HI_IN",
-                component: None,
+                component: Some(Component { reference: "U1".into(), value: Some("RP2040".into()) }),
             })
         );
     }
@@ -542,7 +542,7 @@ mod pin_tests {
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
         let config = Config::new(&rom()).pin("QSPI_SD4", wire);
-        let Err(BuildError::NoSuchPin(error)) = rp2040::add_to(&mut sim, config) else {
+        let Err(BuildError::NoSuchPin(error)) = rp2040::add_to(&mut sim, "U1", config) else {
             panic!("the chip was built");
         };
         assert_eq!((&error.chip[..], &error.pin[..]), ("RP2040", "QSPI_SD4"));

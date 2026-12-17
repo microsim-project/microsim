@@ -1209,7 +1209,8 @@ TSSOP20 = { pins = {} }
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
         let other = sim.add_driver(wire);
-        let id = Mcu::add_to(&mut sim, Config::new(stm32c031::device()).pin("PA0", wire)).unwrap();
+        let id =
+            Mcu::add_to(&mut sim, "U1", Config::new(stm32c031::device()).pin("PA0", wire)).unwrap();
         let mut mcu = Standalone { sim, id };
         assert_eq!(mcu.pin("PA0"), Ok(wire));
         mcu.write(IOPENR, Size::Word, 1).unwrap();
@@ -1244,7 +1245,7 @@ TSSOP20 = { pins = {} }
         sim.run_to(Time::from_us(3)).unwrap();
 
         let config = Config::new(stm32c031::device()).pin("PA14", wire);
-        Mcu::add_to(&mut sim, config).unwrap();
+        Mcu::add_to(&mut sim, "U1", config).unwrap();
         assert_eq!(
             sim.nets().history(wire),
             [
@@ -1262,7 +1263,7 @@ TSSOP20 = { pins = {} }
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
         let config = Config::new(stm32c031::device()).pin("PC0", wire);
-        let Err(BuildError::NoSuchPin(error)) = Mcu::add_to(&mut sim, config) else {
+        let Err(BuildError::NoSuchPin(error)) = Mcu::add_to(&mut sim, "U1", config) else {
             panic!("the chip was built");
         };
         assert_eq!((&error.chip[..], &error.pin[..]), ("STM32C031C6T", "PC0"));

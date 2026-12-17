@@ -146,9 +146,10 @@ pub const PINS: [&str; 6] = pad::QSPI;
 /// The pins of the user bank, GPIO0 to GPIO29.
 pub const GPIOS: [&str; 30] = pad::GPIOS;
 
-/// Add an RP2040 to a simulation, and reset it.
-pub fn add_to(sim: &mut Sim, config: Config) -> Result<Id<Mcu>, BuildError> {
-    let id = Mcu::add_to(sim, config)?;
+/// Add an RP2040 to a simulation, as the component `reference`, such as
+/// "U1", and reset it.
+pub fn add_to(sim: &mut Sim, reference: &str, config: Config) -> Result<Id<Mcu>, BuildError> {
+    let id = Mcu::add_to(sim, reference, config)?;
     sim.get_mut(id).reset_core();
     Ok(id)
 }

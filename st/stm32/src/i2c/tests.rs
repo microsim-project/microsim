@@ -10,9 +10,9 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{Component, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
 
@@ -506,7 +506,7 @@ fn a_line_without_a_pull_up_is_a_finding() {
         // the low time that stands in for tBUF.
         time: b.mcu.time_of_cycle(at.max(SCLL)),
         by: "an I2C controller",
-        component: None,
+        component: Some(Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) }),
     };
     assert_eq!(result, Err(fault("I2C1_SCL_IN")));
 }

@@ -270,7 +270,7 @@ mod tests {
         for (name, net) in crate::rp2040::PINS.into_iter().zip(nets) {
             config = config.pin(name, net);
         }
-        let id = crate::rp2040::add_to(&mut sim, config).unwrap();
+        let id = crate::rp2040::add_to(&mut sim, "U1", config).unwrap();
         Standalone { sim, id }
     }
 

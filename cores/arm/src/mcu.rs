@@ -19,7 +19,7 @@ use microsim_core::Fault;
 use microsim_core::chip::{self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step};
 use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Id, Sim};
+use microsim_core::sim::{self, Id, Sim};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::Slowly;
@@ -367,12 +367,13 @@ impl Builder {
         self
     }
 
-    /// Add the chip to a simulation. It starts from reset once firmware is
-    /// loaded with [`Mcu::load`].
+    /// Add the chip to a simulation, as the component `reference`, such
+    /// as "U1". It starts from reset once firmware is loaded with
+    /// [`Mcu::load`].
     ///
     /// Fails if there is no memory at address 0 for the vector table.
-    pub fn add_to(self, sim: &mut Sim) -> Result<Id<Mcu>, BuildError> {
-        Mcu::add_to(sim, self)
+    pub fn add_to(self, sim: &mut Sim, reference: &str) -> Result<Id<Mcu>, BuildError> {
+        Mcu::add_to(sim, reference, self)
     }
 }
 
@@ -386,7 +387,7 @@ impl Core for Cpu {
     type Memory = Memory;
     type Config = Box<dyn Describe>;
 
-    fn build(sim: &mut Sim, describe: Box<dyn Describe>) -> Result<Mcu, BuildError> {
+    fn build(sim: &mut sim::Builder, describe: Box<dyn Describe>) -> Result<Mcu, BuildError> {
         let builder = describe.describe(sim)?;
         if builder.mem.peek(0, Size::Word).is_none() || builder.mem.peek(4, Size::Word).is_none() {
             return Err(BuildError::Config {

@@ -64,8 +64,8 @@ use microsim_core::chip::{
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
-use microsim_core::sim::Sim;
 use microsim_core::sim::net::NetId;
+use microsim_core::sim::{Builder, Sim};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
@@ -842,7 +842,7 @@ impl Core for Processor {
     /// The chip adds a net to `sim` for each pin of a port, named like
     /// `PD5`.
     #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
-    fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
+    fn build(sim: &mut Builder, config: Config) -> Result<Mcu, BuildError> {
         let Config { device, start_up, lsi } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
         let delay = reset::delay(start_up).map_err(refuse)?;
