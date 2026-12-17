@@ -580,9 +580,7 @@ impl<R: Registers> Async<R> {
     pub fn regs<T>(&self, read: impl FnOnce(&R) -> T) -> T {
         read(&self.shared.regs)
     }
-}
 
-impl<R: Registers> Async<R> {
     /// Do something to the peripheral, and note what each driver it
     /// changes for the first time drove before: what the driver drives at
     /// power-on, as nothing else drives a peripheral's drivers.
@@ -597,6 +595,25 @@ impl<R: Registers> Async<R> {
             }
         }
         result
+    }
+
+    /// Run the function, if it was woken.
+    fn run(&mut self, cx: &mut BusCx) {
+        let Some(behaviour) = self.behaviour.as_mut() else { return };
+        let started = std::mem::replace(&mut self.started, true);
+        if started && cx.woken() == Some(false) {
+            return;
+        }
+        let waker = self.waker.as_ref().unwrap_or(Waker::noop());
+        let (shared, bus) = ((&raw mut self.shared).cast(), std::ptr::from_mut(cx).cast());
+        let poll = LoanMut::lend(&SHARED, self.id, shared, || {
+            LoanMut::lend(&BUS, self.id, bus, || {
+                behaviour.as_mut().poll(&mut Context::from_waker(waker))
+            })
+        });
+        if poll.is_ready() {
+            self.behaviour = None;
+        }
     }
 }
 
@@ -714,27 +731,6 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         self.behaviour = Some((self.start)(Cx { id: self.id, _regs: PhantomData }));
         self.started = false;
         Ok(())
-    }
-}
-
-impl<R: Registers> Async<R> {
-    /// Run the function, if it was woken.
-    fn run(&mut self, cx: &mut BusCx) {
-        let Some(behaviour) = self.behaviour.as_mut() else { return };
-        let started = std::mem::replace(&mut self.started, true);
-        if started && cx.woken() == Some(false) {
-            return;
-        }
-        let waker = self.waker.as_ref().unwrap_or(Waker::noop());
-        let (shared, bus) = ((&raw mut self.shared).cast(), std::ptr::from_mut(cx).cast());
-        let poll = LoanMut::lend(&SHARED, self.id, shared, || {
-            LoanMut::lend(&BUS, self.id, bus, || {
-                behaviour.as_mut().poll(&mut Context::from_waker(waker))
-            })
-        });
-        if poll.is_ready() {
-            self.behaviour = None;
-        }
     }
 }
 
