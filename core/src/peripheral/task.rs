@@ -92,6 +92,14 @@ pub trait Registers: Send + 'static {
         false
     }
 
+    /// The core has gone to sleep in `mode`, or woken with `None`, at
+    /// `cx.cycle`. Returns whether that changed a register. Like a write,
+    /// such a change wakes the function's waits for writes. See
+    /// [`Peripheral::sleep`].
+    fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<bool, Fault> {
+        Ok(false)
+    }
+
     /// The core asks the chip for a reset, at `cx.cycle`. Returns whether
     /// the peripheral takes the request. See [`Peripheral::reset_requested`].
     fn reset_requested(&mut self, _cx: &mut BusCx) -> bool {
@@ -648,6 +656,15 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         });
     }
 
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), Fault> {
+        self.noting(cx, |this, cx| {
+            if this.shared.regs.sleep(mode, cx)? {
+                this.shared.wrote();
+            }
+            Ok(())
+        })
+    }
+
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
         self.noting(cx, |this, cx| this.shared.regs.reset_requested(cx))
     }
@@ -1099,6 +1116,57 @@ mod tests {
         assert_eq!(seen(&mut peripheral, &mut cx), 2, "the flag was cleared");
         peripheral.acknowledge(3, &mut cx);
         assert_eq!(seen(&mut peripheral, &mut cx), 2, "nothing left to clear");
+    }
+
+    /// The sleep mode as the registers heard it, and how often the function
+    /// saw a write.
+    #[derive(Clone, Default)]
+    struct Asleep {
+        mode: Option<u32>,
+        seen: u32,
+    }
+
+    impl Registers for Asleep {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+            Ok(self.seen)
+        }
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+            Ok(())
+        }
+        fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+            if mode == Some(0) {
+                return Err(Fault::Unmodelled { what: "mode 0" });
+            }
+            Ok(std::mem::replace(&mut self.mode, mode) != mode)
+        }
+    }
+
+    /// Going to sleep or waking can change a register, which the function
+    /// may wait for as it does for a write. One that changes nothing does
+    /// not wake it.
+    #[test]
+    fn sleeping_wakes_a_wait_for_writes_only_if_it_changes_a_register() {
+        let mut peripheral = Async::new(Asleep::default(), |cx: Cx<Asleep>| async move {
+            loop {
+                cx.written().await;
+                cx.regs(|regs| regs.seen += 1);
+            }
+        });
+        let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
+        let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
+        let seen = |peripheral: &mut Async<Asleep>, cx: &mut BusCx| {
+            peripheral.poll(cx);
+            peripheral.read(0, Size::Word, cx).unwrap()
+        };
+        assert_eq!(seen(&mut peripheral, &mut cx), 0);
+        assert_eq!(peripheral.sleep(Some(1), &mut cx), Ok(()));
+        assert_eq!(seen(&mut peripheral, &mut cx), 1, "asleep");
+        assert_eq!(peripheral.sleep(Some(1), &mut cx), Ok(()));
+        assert_eq!(seen(&mut peripheral, &mut cx), 1, "no change");
+        assert_eq!(peripheral.sleep(None, &mut cx), Ok(()));
+        assert_eq!(seen(&mut peripheral, &mut cx), 2, "awake");
+        let refused = Err(Fault::Unmodelled { what: "mode 0" });
+        assert_eq!(peripheral.sleep(Some(0), &mut cx), refused);
     }
 
     impl Registers for u8 {

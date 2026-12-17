@@ -33,6 +33,7 @@ pub mod exti;
 pub mod flash;
 pub mod gate;
 pub mod gpio;
+pub mod halt;
 pub mod i2c;
 pub mod itc;
 pub mod iwdg;

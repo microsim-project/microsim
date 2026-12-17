@@ -48,7 +48,8 @@
 //!
 //! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5: the core
 //! asks the chip for a reset, which RST takes, see [`crate::rst`]. Without
-//! RST, the request faults. Halt mode, which stops the clocks, faults.
+//! RST, the request faults. HALT stops the clocks until an interrupt that
+//! wakes the chip, see [`crate::halt`].
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -75,9 +76,10 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, flash, gpio, i2c, iwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, flash, gpio, halt, i2c, iwdg,
     reset, spi, tim2, tim4, uart, wwdg,
 };
+use halt::Halted;
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
@@ -146,6 +148,12 @@ pub struct Processor {
     exti: Option<u32>,
     /// ITC_SPR1 to ITC_SPR8 as the last step took them.
     priorities: [u8; 8],
+    /// The interrupt request lines that wake the chip from Halt mode.
+    wake_halt: u64,
+    /// Where the core stands in Halt mode, while it is in it.
+    halted: Option<Halted>,
+    /// The interrupt requests as the last step took them.
+    lines: u64,
 }
 
 /// What a step of the core waits for.
@@ -158,6 +166,11 @@ enum Waiting {
     Unwritten(u32),
     /// The peripherals hearing that the core entered a handler.
     Entered,
+    /// The peripherals hearing that the core halted.
+    Halted,
+    /// The peripherals hearing that the core woke, before they hear that it
+    /// entered the handler for the IRQ.
+    Woken(u32),
 }
 
 /// A memory the core reaches at once.
@@ -421,13 +434,54 @@ impl Processor {
     /// and activation level that the chip's registers hold now. "During
     /// block programming, interrupts are masked by hardware" (RM0016 rev 14
     /// section 4.6.4).
-    fn take_inputs(&mut self, lines: u64, chip: &Chip) {
+    fn take_inputs(&mut self, lines: u64, chip: &Chip) -> Result<(), Fault> {
         let peripherals = &chip.io.peripherals;
         self.priorities = peripherals.typed::<Itc>(self.itc).priorities();
         self.cpu.set_al(peripherals.typed::<Cfg>(self.cfg).al());
+        self.lines = lines;
         let lines = if self.busy(chip).interrupts { 0 } else { lines };
+        let lines = match self.halted {
+            Some(halted) => self.halt_lines(halted, lines, chip)?,
+            None => lines,
+        };
         let pending = itc_lines(lines);
         self.cpu.set_requests(Requests { pending, priorities: self.priorities });
+        Ok(())
+    }
+
+    /// The requests that the core sees in Halt mode, given `lines`: none
+    /// until one that wakes the chip has waited tWU(H), and then those
+    /// that wake it. See [`crate::halt`].
+    fn halt_lines(&mut self, halted: Halted, lines: u64, chip: &Chip) -> Result<u64, Fault> {
+        let waking = lines & self.wake_halt;
+        Ok(match halted {
+            Halted::Asleep if waking != 0 => {
+                let operating = self.flash.is_some_and(|id| {
+                    let flash = chip.io.peripherals.typed::<flash::Flash>(id);
+                    flash.regs(flash::Regs::operating_in_halt)
+                });
+                let clock = chip.clock();
+                let at = clock.time_of_edge(self.cpu.now()) + halt::wakeup_time(operating);
+                self.halted = Some(Halted::Waking(clock.edge_at_or_after(at)));
+                0
+            }
+            Halted::Waking(at) if self.cpu.now() >= at => {
+                if waking == 0 {
+                    return Err(Fault::Unmodelled {
+                        what: "a wakeup from Halt mode whose interrupt request went away",
+                    });
+                }
+                waking
+            }
+            Halted::Asleep | Halted::Waking(_) => 0,
+        })
+    }
+
+    /// Whether the core takes an interrupt of `lines`, with the priorities
+    /// that the last step took.
+    fn would_take(&mut self, lines: u64) -> bool {
+        self.cpu.set_requests(Requests { pending: itc_lines(lines), priorities: self.priorities });
+        self.cpu.next_interrupt().is_some()
     }
 
     /// Whether a write to `addr` is to EXTI_CR1 or EXTI_CR2 while the core
@@ -447,6 +501,10 @@ impl Processor {
     fn step(&mut self, step: Step, mem: &Memory) -> Result<CoreStep, Fault> {
         Ok(match step {
             Step::Ran(_) => CoreStep::Running,
+            Step::Entered { irq, .. } if self.halted.take().is_some() => {
+                self.waiting = Some(Waiting::Woken(irq));
+                CoreStep::Waiting(self.cpu.now(), Request::Sleep(None))
+            }
             Step::Entered { irq, .. } => {
                 self.waiting = Some(Waiting::Entered);
                 CoreStep::Waiting(self.cpu.now(), Request::Acknowledge(irq))
@@ -481,11 +539,19 @@ impl Processor {
     /// What a step that did not wait for the chip comes to. One that
     /// jumped to itself without touching the stack changes nothing, as it
     /// touched only memory: its repetitions can be skipped, in whole
-    /// repetitions, until an interrupt. HALT faults, as Halt mode is not
-    /// modelled.
+    /// repetitions, until an interrupt. HALT has the peripherals hear that
+    /// the core halted.
     fn ran(&mut self, step: Step, before: Registers, mem: &Memory) -> Result<CoreStep, Fault> {
-        if self.cpu.sleeping() == Some(Sleep::Halt) {
-            return Err(Fault::Unsupported { pc: before.pc, what: "HALT" });
+        if self.cpu.sleeping() == Some(Sleep::Halt) && self.halted.is_none() {
+            if self.would_take(self.lines & !self.wake_halt) {
+                return Err(Fault::Unmodelled {
+                    what: "HALT with an interrupt pending that cannot wake the chip from Halt \
+                           mode, which RM0016 rev 14 section 6.3 has wake it",
+                });
+            }
+            self.halted = Some(Halted::Asleep);
+            self.waiting = Some(Waiting::Halted);
+            return Ok(CoreStep::Waiting(self.cpu.now(), Request::Sleep(Some(halt::HALT))));
         }
         let after = self.cpu.registers();
         match step {
@@ -812,6 +878,9 @@ impl Core for Processor {
             from_ram: false,
             exti: exti_base,
             priorities: [0xFF; 8],
+            wake_halt: wake_lines(device, halt::HALT_NAME),
+            halted: None,
+            lines: 0,
         };
         let memory = Memory::new(device);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
@@ -823,11 +892,12 @@ impl Core for Processor {
 
     fn reset(&mut self, _: &mut Memory) {
         self.waiting = None;
+        self.halted = None;
         self.cpu.reset();
     }
 
     fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
-        self.take_inputs(lines, chip);
+        self.take_inputs(lines, chip)?;
         let before = self.cpu.registers();
         self.from_ram = mem.is_ram(before.pc);
         let (busy, from_ram) = (self.busy(chip), self.from_ram);
@@ -843,6 +913,12 @@ impl Core for Processor {
     ) -> Result<CoreStep, Fault> {
         let answer = match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Entered => return answer.map(|_| CoreStep::Running),
+            Waiting::Halted => return answer.map(|_| CoreStep::Idle(1)),
+            Waiting::Woken(irq) => {
+                answer?;
+                self.waiting = Some(Waiting::Entered);
+                return Ok(CoreStep::Waiting(self.cpu.now(), Request::Acknowledge(irq)));
+            }
             Waiting::Cpu => answer.map(|value| value as u8),
             Waiting::Unwritten(addr) => {
                 Ok(mem.find(addr).map(|(r, offset)| r.bytes[offset]).unwrap())
@@ -856,10 +932,23 @@ impl Core for Processor {
     }
 
     /// With the priorities that the last step took: only an access
-    /// changes them, and an access by the core ends its idling.
+    /// changes them, and an access by the core ends its idling. In Halt
+    /// mode, a request that wakes the chip is work, for the core to start
+    /// waking, and so is the end of its wakeup.
     fn has_work(&mut self, lines: u64) -> bool {
-        self.cpu.set_requests(Requests { pending: itc_lines(lines), priorities: self.priorities });
-        self.cpu.next_interrupt().is_some()
+        match self.halted {
+            Some(Halted::Asleep) => lines & self.wake_halt != 0,
+            Some(Halted::Waking(at)) => self.cpu.now() >= at,
+            None => self.would_take(lines),
+        }
+    }
+
+    /// The end of a wakeup from Halt mode.
+    fn next_event(&self) -> Option<u64> {
+        match self.halted {
+            Some(Halted::Waking(at)) => Some(at),
+            Some(Halted::Asleep) | None => None,
+        }
     }
 
     fn skip_until(&mut self, cycle: u64) {
@@ -869,6 +958,14 @@ impl Core for Processor {
 
 #[cfg(test)]
 mod tests;
+
+/// The interrupt request lines of `device` that wake the chip from the
+/// sleep mode its description names `mode`, one bit each.
+pub(crate) fn wake_lines(device: &Description, mode: &str) -> u64 {
+    let interrupts = device.peripherals.iter().flat_map(|peripheral| &peripheral.interrupts);
+    let waking = interrupts.filter(|interrupt| interrupt.wakeup.iter().any(|m| m == mode));
+    waking.fold(0, |lines, interrupt| lines | 1 << interrupt.number)
+}
 
 /// The chip's interrupt request lines as the interrupt controller takes
 /// them, one bit an IRQ.

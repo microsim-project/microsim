@@ -397,6 +397,15 @@ impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         if self.uif && self.ier & UIE != 0 && self.raised_at < cycle { 1 << self.irq } else { 0 }
     }
+
+    /// Halt mode stops fMASTER, which the model cannot stop under a counter
+    /// that runs. RM0016 rev 14 section 10.2.2.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        if mode.is_some() && self.cr1 & CEN != 0 {
+            return Err(Fault::Unmodelled { what: "Halt mode while the counter runs" });
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

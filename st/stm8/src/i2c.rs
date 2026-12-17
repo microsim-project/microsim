@@ -1246,6 +1246,15 @@ impl Registers for Regs {
             if cycle > self.changed_at { self.request_interrupt() } else { self.requested_before };
         u64::from(requested) << self.irq
     }
+
+    /// Halt mode stops fMASTER. The model neither stops the I2C nor wakes
+    /// the chip on its address, RM0016 rev 14 section 21.5 table 48.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        if mode.is_some() && self.cr1 & PE != 0 {
+            return Err(named(Fault::Unmodelled { what: "Halt mode with the I2C enabled" }));
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

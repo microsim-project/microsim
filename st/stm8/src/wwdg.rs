@@ -36,8 +36,11 @@
 //!
 //! Not modelled, and a fault: a write that sets WDGA while the counter is
 //! above the window, WWDG_WR's reserved bit, accesses wider than a byte, and
-//! accesses while the chip is held in reset. Halt mode does not exist in
-//! the model, so WWDG_HALT has nothing to act on.
+//! accesses while the chip is held in reset. Halt mode stops the counter,
+//! which the model cannot do: Halt mode while the watchdog runs faults, and
+//! so does reading the counter or starting the watchdog after it.
+//! WWDG_HALT in OPT3 has HALT reset the chip while the watchdog runs
+//! (section 15.3), which the fault covers.
 
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -87,13 +90,16 @@ pub struct Regs {
     /// step of the prescaler. `None` for [`START`] from the cycle the chip
     /// left reset.
     loaded: Option<(u64, u8)>,
+    /// Halt mode has stopped fMASTER since reset, and with it the counter.
+    halted: bool,
 }
 
 pub type Wwdg = Async<Regs>;
 
 /// The WWDG at `base`, as after reset, which WWDG_HW at `hardware` starts.
 pub fn new(base: u32, hardware: Option<OptionBit>) -> Wwdg {
-    let regs = Regs { base, hardware, active: false, wdga: false, wr: START, loaded: None };
+    let regs =
+        Regs { base, hardware, active: false, wdga: false, wr: START, loaded: None, halted: false };
     Async::new(regs, behaviour)
 }
 
@@ -164,6 +170,9 @@ impl Regs {
     }
 
     fn write_cr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+        if self.halted && value & WDGA != 0 {
+            return Err(AFTER_HALT);
+        }
         let since = Regs::since(cx)?;
         let count = self.count_at(since, cx.cycle);
         if self.active && count > self.wr {
@@ -191,6 +200,7 @@ impl Registers for Regs {
             return Err(Fault::Unmodelled { what: "an access to the WWDG wider than a byte" });
         }
         let value = match addr - self.base {
+            CR if self.halted => return Err(AFTER_HALT),
             CR => {
                 let wdga = if self.wdga { WDGA } else { 0 };
                 wdga | self.count_at(Regs::since(cx)?, cx.cycle)
@@ -218,7 +228,26 @@ impl Registers for Regs {
         }
         Ok(())
     }
+
+    /// Halt mode stops fCPU, and with it the counter, even while the
+    /// watchdog is stopped (section 15.3). The model cannot stop it.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        if mode.is_some() {
+            if self.active {
+                return Err(Fault::Unmodelled { what: "Halt mode while the watchdog runs" });
+            }
+            self.halted = true;
+        }
+        Ok(false)
+    }
 }
+
+/// What reading the counter, or starting the watchdog, faults with once
+/// Halt mode has stopped the counter for a while that the model does not
+/// count.
+const AFTER_HALT: Fault = Fault::Unmodelled {
+    what: "the WWDG's counter after Halt mode, which stops it for a while the model does not count",
+};
 
 #[cfg(test)]
 mod tests;

@@ -997,6 +997,15 @@ impl Registers for Regs {
             if cycle > self.changed_at { self.request() } else { self.requested_before };
         u64::from(requested) << self.irq
     }
+
+    /// Halt mode stops fMASTER. The model neither stops the SPI nor wakes
+    /// the chip as a slave, RM0016 rev 14 section 20.3.10 table 45.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        if mode.is_some() && self.cr1 & SPE != 0 {
+            return Err(named(Fault::Unmodelled { what: "Halt mode with the SPI enabled" }));
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

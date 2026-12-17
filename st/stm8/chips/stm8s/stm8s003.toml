@@ -67,8 +67,17 @@ checked = true
 [peripheral.EXTI]
 kind = "exti"
 base = 0x50A0
-interrupts = { TLI = 0, PA = 3, PB = 4, PC = 5, PD = 6, PE = 7 }
 checked = true
+
+# The ports wake the chip from Halt and Active-halt mode, DS7147 rev 10 table 11. Its
+# footnote excepts PA1 from port A in Active-halt mode alone.
+[peripheral.EXTI.interrupts]
+TLI = 0
+PA = { number = 3, wakeup = ["halt", "active_halt"] }
+PB = { number = 4, wakeup = ["halt", "active_halt"] }
+PC = { number = 5, wakeup = ["halt", "active_halt"] }
+PD = { number = 6, wakeup = ["halt", "active_halt"] }
+PE = { number = 7, wakeup = ["halt", "active_halt"] }
 
 [peripheral.RST]
 kind = "rst"
@@ -94,7 +103,7 @@ checked = true
 [peripheral.AWU]
 kind = "awu"
 base = 0x50F0
-interrupts = { global = 1 }
+interrupts = { global = { number = 1, wakeup = ["active_halt"] } }
 gate = { register = "CLK.PCKENR2", bit = 2, reset = true }
 
 [peripheral.BEEP]
@@ -104,7 +113,7 @@ base = 0x50F3
 [peripheral.SPI]
 kind = "spi"
 base = 0x5200
-interrupts = { global = 10 }
+interrupts = { global = { number = 10, wakeup = ["halt", "active_halt"] } }
 gate = { register = "CLK.PCKENR1", bit = 1, reset = true }
 # DS7147 rev 10 table 9. See spi.toml.
 reset = { RXCRCR = 0x00, TXCRCR = 0x00 }
@@ -114,7 +123,7 @@ checked = true
 kind = "i2c"
 variant = "with_pec"
 base = 0x5210
-interrupts = { global = 19 }
+interrupts = { global = { number = 19, wakeup = ["halt", "active_halt"] } }
 gate = { register = "CLK.PCKENR1", bit = 0, reset = true }
 reset = { SR3 = 0x00 }
 checked = true

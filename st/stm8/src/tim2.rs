@@ -1595,6 +1595,15 @@ impl Registers for Regs {
         let channels = if requested(self.channel_bits()) { 1 << capture_compare } else { 0 };
         update | channels
     }
+
+    /// Halt mode stops fMASTER, which the model cannot stop under a counter
+    /// that runs. RM0016 rev 14 section 10.2.2.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        if mode.is_some() && self.cr1 & CEN != 0 {
+            return Err(Fault::Unmodelled { what: "Halt mode while the counter runs" });
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

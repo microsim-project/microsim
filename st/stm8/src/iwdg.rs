@@ -40,7 +40,8 @@
 //!
 //! Not modelled, and a fault: writing IWDG_PR or IWDG_RLR before the
 //! watchdog is started, the reserved prescaler value and bits, and accesses
-//! wider than a byte. Halt mode does not exist in the model.
+//! wider than a byte. The watchdog runs on in Halt mode, on the LSI (see
+//! [`crate::halt`]).
 
 use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};

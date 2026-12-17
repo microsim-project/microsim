@@ -12,5 +12,10 @@ widths = [8]
 # IRQ 0 is TLI, whose vector is the third. RM0016 rev 14 section 6.2.
 interrupt_base = 0
 
+# The low power modes that only some interrupts wake the chip from, by the
+# columns of the datasheets' interrupt tables. Every interrupt wakes it from
+# Wait mode. RM0016 rev 14 sections 6.3 and 10.2.
+sleep_modes = ["halt", "active_halt"]
+
 # Px_* registers, x = A to I. RM0016 rev 14 section 11.9.
 port = "P{port}"

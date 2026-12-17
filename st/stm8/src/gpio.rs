@@ -73,6 +73,13 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The pad that SWIM uses, as its description names its function.
 const SWIM: &str = "SWIM.SWIM";
 
+/// The pads whose external interrupt the datasheets except from waking the
+/// chip from Halt or Active-halt mode, by the footnote "Except PA1" to port
+/// A's interrupt. DS6120 rev 15 and DS5855 rev 16 table 10 give it for both
+/// modes, and DS7147 rev 10 and DS5839 rev 13 table 11 for Active-halt
+/// mode alone.
+const NO_WAKEUP: &[&str] = &["PA1"];
+
 /// A port's registers, and what its pads are.
 #[derive(Clone, Debug)]
 pub struct Regs {
@@ -87,6 +94,8 @@ pub struct Regs {
     open_drain: u8,
     /// The pads with an external interrupt, one bit each.
     interrupts: u8,
+    /// The pads among them in [`NO_WAKEUP`].
+    no_wakeup: u8,
     /// The SWIM pad, one bit, if the port has it.
     swim: u8,
 }
@@ -138,6 +147,7 @@ pub fn new(
         nets: [None; 8],
         open_drain: 0,
         interrupts: 0,
+        no_wakeup: 0,
         swim: 0,
     };
     let mut drivers = [None; 8];
@@ -165,6 +175,9 @@ pub fn new(
         let interrupt = format!("EXTI.{name}");
         if line.is_some() && pad.functions.contains(&interrupt) {
             regs.interrupts |= bit;
+            if NO_WAKEUP.contains(&&pad.name[..]) {
+                regs.no_wakeup |= bit;
+            }
         }
         if pad.functions.iter().any(|function| function == SWIM) {
             regs.swim |= bit;
@@ -367,5 +380,17 @@ impl Registers for Regs {
         new.check(cx)?;
         *self = new;
         Ok(())
+    }
+
+    /// The datasheets disagree on whether PA1's interrupt wakes the chip
+    /// from Halt mode, so it faults enabled.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        if mode.is_some() && self.interrupts_enabled() & self.no_wakeup != 0 {
+            return Err(Fault::Unmodelled {
+                what: "Halt mode with the external interrupt of PA1 enabled, which the \
+                       datasheets' interrupt tables except from waking the chip",
+            });
+        }
+        Ok(false)
     }
 }

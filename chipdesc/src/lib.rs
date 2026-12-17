@@ -155,6 +155,8 @@ pub struct Interrupt {
     /// Its number, counted from 0, as the core counts them: an Arm core's
     /// IRQ number, an AVR's vector index.
     pub number: u32,
+    /// The sleep modes it wakes the chip from, as the family names them.
+    pub wakeup: Vec<String>,
 }
 
 /// The clock enable bit of a peripheral.
@@ -1017,7 +1019,8 @@ impl Loader<'_> {
         }
         let mut interrupts = Vec::new();
         for interrupt in &kind.file.interrupts {
-            let written = peripheral.interrupts[interrupt];
+            let entry = &peripheral.interrupts[interrupt];
+            let written = entry.number();
             let Some(number) = written.checked_sub(self.family.file.interrupt_base) else {
                 return invalid(CHIP, format!("{name}'s {interrupt} has number {written}"));
             };
@@ -1032,7 +1035,15 @@ impl Loader<'_> {
                     ),
                 );
             }
-            interrupts.push(Interrupt { name: interrupt.clone(), number });
+            let sleep_modes = &self.family.file.sleep_modes;
+            if let Some(mode) = entry.wakeup().iter().find(|mode| !sleep_modes.contains(mode)) {
+                return invalid(
+                    CHIP,
+                    format!("{name}'s {interrupt} wakes from {mode:?}, not a sleep mode"),
+                );
+            }
+            let wakeup = entry.wakeup().to_vec();
+            interrupts.push(Interrupt { name: interrupt.clone(), number, wakeup });
         }
         Ok(interrupts)
     }

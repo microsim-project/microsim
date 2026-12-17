@@ -597,6 +597,17 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// raised while the CPU was on its way is cleared too.
     fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
 
+    /// The core has gone to sleep in `mode`, which the chip numbers, or
+    /// woken with `None`, at `cx.cycle`. See [`Request::Sleep`].
+    ///
+    /// A peripheral whose model cannot do what the mode asks of it, such as
+    /// stopping its clock, faults, and the chip names it.
+    ///
+    /// [`Request::Sleep`]: crate::chip::Request::Sleep
+    fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// The core asks the chip for a reset, at `cx.cycle`. Returns whether
     /// the peripheral takes the request, as the chip's reset logic does:
     /// then it sees to the reset, such as with [`BusCx::hold_in_reset`].

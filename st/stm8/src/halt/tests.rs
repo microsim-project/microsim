@@ -1,0 +1,344 @@
+//! Halt mode on an STM8S103F3 at the 2 MHz of reset. The programs run from
+//! 0x8000, where reset goes, with a vector table for port D's interrupt,
+//! IRQ 6, which a falling edge on PD3 raises, with PD3 pulled up. Its
+//! handler counts at 0x0000 and marks the moment it runs on PD2, a
+//! push-pull output, as is PD4, on which a program may mark a moment of its
+//! own.
+
+use microsim_asm::stm8_asm;
+use microsim_core::Fault;
+use microsim_core::chip::StartUp;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::{Stop, Time};
+use microsim_loader::parse_ihex;
+
+use super::HALT_NAME;
+use crate::Description;
+use crate::chip::{Config, Standalone, wake_lines};
+use crate::rst::IWDGF;
+use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
+
+/// The time of PD3's falling edge in the tests.
+const EDGE: Time = Time::from_ms(1);
+
+/// The longest the handler takes from its vector to marking PD2, at 0.5 µs
+/// a cycle.
+const SLACK: Time = Time::from_us(5);
+
+/// A chip of `device` running `hex`, starting at once. The program pulls
+/// PD3 up.
+fn chip_of(device: &'static Description, hex: &str) -> Standalone {
+    let config = Config::new(device).start_up(StartUp::Skip);
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu
+}
+
+/// A driver on the chip's pin `name`, as something on the board.
+fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
+    let net = mcu.pin(name).unwrap();
+    mcu.nets_mut().add_driver(net)
+}
+
+/// An STM8S103F3 running `hex`, as [`chip_of`].
+fn chip(hex: &str) -> Standalone {
+    chip_of(stm8s103::device(), hex)
+}
+
+/// Run `mcu` to `time`.
+fn run(mcu: &mut Standalone, time: Time) {
+    assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
+}
+
+/// Drive PD3 low at [`EDGE`], with the driver that it gives.
+fn fall_at_edge(mcu: &mut Standalone) -> DriverId {
+    let pd3 = driver(mcu, "PD3");
+    mcu.schedule_drive(pd3, Drive::Low, EDGE);
+    pd3
+}
+
+/// When the pin `name` went high, if it did.
+fn marked(mcu: &Standalone, name: &str) -> Option<Time> {
+    let pin = mcu.pin(name).unwrap();
+    let history = mcu.nets().history(pin);
+    history.iter().find(|&&(_, level)| level == Level::High).map(|&(time, _)| time)
+}
+
+fn read(mcu: &mut Standalone, addr: u32) -> u32 {
+    mcu.read(addr, Size::Byte).unwrap()
+}
+
+/// The fault that `mcu` stops with by `time`.
+fn fault_by(mcu: &mut Standalone, time: Time) -> Fault {
+    mcu.run_to(time).unwrap_err()
+}
+
+/// A fault that a peripheral of the model meets, naming it.
+fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
+    Fault::UnmodelledIn { peripheral: peripheral.into(), what }
+}
+
+/// RM0016 rev 14 section 10.2.2: in Halt mode "the master clock is
+/// stopped", and an external interrupt wakes the chip. Section 6.4: with
+/// CFG_GCR.AL clear, the handler's IRET goes back to the program after
+/// HALT.
+#[test]
+fn halt_sleeps_until_an_external_interrupt_wakes_the_chip() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         halt\n mov 0x0001, #0x42\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    fall_at_edge(&mut mcu);
+    run(&mut mcu, EDGE);
+    assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (0, 0));
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (1, 0x42));
+}
+
+/// DS6120 rev 15 table 29: tWU(H) is 54 µs typical with the flash in
+/// power-down mode, as FLASH_CR1.HALT clear has it (RM0016 rev 14 section
+/// 4.8.1), "measured from interrupt event to interrupt vector fetch".
+#[test]
+fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_powered_down() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    fall_at_edge(&mut mcu);
+    run(&mut mcu, Time::from_ms(2));
+    let woken = marked(&mcu, "PD2").unwrap() - EDGE;
+    let t_wu = Time::from_us(54);
+    assert!(woken >= t_wu && woken <= t_wu + SLACK, "{woken}");
+}
+
+/// DS6120 rev 15 table 29: tWU(H) is 52 µs typical with the flash in
+/// operating mode, as FLASH_CR1.HALT set has it.
+#[test]
+fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_operating() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x505A, #0x08\n halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    fall_at_edge(&mut mcu);
+    run(&mut mcu, Time::from_ms(2));
+    let woken = marked(&mcu, "PD2").unwrap() - EDGE;
+    let t_wu = Time::from_us(52);
+    assert!(woken >= t_wu && woken <= t_wu + SLACK, "{woken}");
+}
+
+/// RM0016 rev 14 section 6.3: with an interrupt that "occurs while the
+/// HALT instruction is executing", "the HALT instruction is completed" and
+/// the chip wakes after tWU(H). One latched while the core masked
+/// interrupts does so as HALT sets level 0, tWU(H) after HALT, which saves
+/// the context first, ends.
+#[test]
+fn a_waking_interrupt_pending_at_halt_wakes_the_chip_after_t_wu_h() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         ldw x, #1000\n wait: decw x\n jrne wait\n bset 0x500F, #4\n halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    fall_at_edge(&mut mcu);
+    run(&mut mcu, Time::from_ms(4));
+    let halted = marked(&mcu, "PD4").unwrap();
+    assert!(halted > EDGE, "{halted}");
+    let woken = marked(&mcu, "PD2").unwrap() - halted;
+    let t_wu = Time::from_us(54);
+    assert!(woken >= t_wu && woken <= t_wu + SLACK + SLACK, "{woken}");
+    assert_eq!(read(&mut mcu, 0x0000), 1);
+}
+
+/// RM0016 rev 14 section 6.4: with CFG_GCR.AL set, "an IRET instruction
+/// causes the CPU to go back to WFI/Halt mode", and the chip halts again.
+#[test]
+fn with_al_set_the_chip_halts_again_after_the_handler() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x7F60, #0x02\n halt\n mov 0x0001, #0x42\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    let pd3 = fall_at_edge(&mut mcu);
+    mcu.schedule_drive(pd3, Drive::HighZ, Time::from_ms(2));
+    mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(3));
+    run(&mut mcu, Time::from_ms(4));
+    assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (2, 0));
+}
+
+/// RM0016 rev 14 table 20 note 2: "If activated, BEEP or IWDG stay
+/// switched on", and section 14.2 gives the timeout with IWDG_PR and
+/// IWDG_RLR as after reset as 2 × 4 × 256 LSI periods, 16 ms at 128 kHz.
+#[test]
+fn the_iwdg_runs_on_and_resets_the_chip_in_halt_mode() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x50E0, #0xCC\n halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    run(&mut mcu, Time::from_ms(15));
+    assert_eq!(read(&mut mcu, 0x50B3) & u32::from(IWDGF), 0);
+    run(&mut mcu, Time::from_ms(17));
+    assert_ne!(read(&mut mcu, 0x50B3) & u32::from(IWDGF), 0);
+}
+
+/// RM0016 rev 14 section 6.3: "Only external and other specific
+/// interrupts allow the processor to exit from Halt". TIM4's update, which
+/// cannot (DS6120 rev 15 table 10), pending as the core halts, would wake
+/// it by the same section, which is not modelled.
+#[test]
+fn halt_with_an_interrupt_pending_that_cannot_wake_the_chip_faults() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x5343, #0x01\n mov 0x5348, #0x10\n mov 0x5340, #0x01\n\
+         ldw x, #100\n wait: decw x\n jrne wait\n mov 0x5340, #0x00\n halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    let fault = Fault::Unmodelled {
+        what: "HALT with an interrupt pending that cannot wake the chip from Halt mode, which \
+               RM0016 rev 14 section 6.3 has wake it",
+    };
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), fault);
+}
+
+/// RM0016 rev 14 section 10.2.2: Halt mode stops fMASTER, and with it the
+/// peripherals it clocks, which the model cannot stop. Each program sets
+/// one going and halts.
+#[test]
+fn halt_while_a_peripheral_runs_on_fmaster_faults() {
+    let halts = |device, hex| fault_by(&mut chip_of(device, hex), Time::from_ms(1));
+    // TIM4 counting.
+    let fault = unmodelled_in("TIM4", "Halt mode while the counter runs");
+    assert_eq!(halts(stm8s103::device(), stm8_asm!("mov 0x5340, #0x01\n halt")), fault);
+    // UART1 sending, at 9600 Bd.
+    let sending = stm8_asm!(
+        "mov 0x5233, #0x00\n mov 0x5232, #0x0D\n mov 0x5235, #0x08\n mov 0x5231, #0x55\n halt"
+    );
+    let fault = unmodelled_in("UART1", "Halt mode while the transmitter sends");
+    assert_eq!(halts(stm8s103::device(), sending), fault);
+    // The SPI enabled, as a master with software NSS.
+    let spi = stm8_asm!("mov 0x5201, #0x03\n mov 0x5200, #0x44\n halt");
+    let fault = unmodelled_in("SPI", "Halt mode with the SPI enabled");
+    assert_eq!(halts(stm8s103::device(), spi), fault);
+    // The I2C enabled, for 100 kHz at 2 MHz.
+    let i2c = stm8_asm!(
+        "mov 0x5212, #0x02\n mov 0x521B, #0x0A\n mov 0x521D, #0x03\n mov 0x5210, #0x01\n halt"
+    );
+    let fault = unmodelled_in("I2C", "Halt mode with the I2C enabled");
+    assert_eq!(halts(stm8s103::device(), i2c), fault);
+    // The WWDG, which stops while it runs.
+    let fault = unmodelled_in("WWDG", "Halt mode while the watchdog runs");
+    assert_eq!(halts(stm8s103::device(), stm8_asm!("mov 0x50D1, #0xFF\n halt")), fault);
+    // The FLASH programming the data EEPROM, while the STM8S105 reads on.
+    let programming = stm8_asm!("mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x4000, #0x55\n halt");
+    let fault = unmodelled_in("FLASH", "Halt mode while a memory is programmed");
+    assert_eq!(halts(stm8s105::device(), programming), fault);
+}
+
+/// RM0016 rev 14 section 15.3: the WWDG's counter "counts down even if the
+/// watchdog is disabled", on fCPU, which Halt mode stops for a while the
+/// model does not count.
+#[test]
+fn the_wwdg_counter_after_halt_mode_faults() {
+    let mut mcu = chip(stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         halt\n ld a, 0x50D1\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    ));
+    fall_at_edge(&mut mcu);
+    let what = "the WWDG's counter after Halt mode, which stops it for a while the model does \
+                not count";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), Fault::Unmodelled { what });
+}
+
+/// RM0016 rev 14 section 22.5 table 59: "In Halt mode, the UART stops
+/// transmitting/receiving". A receiver that is on halts with the chip, but
+/// a frame that starts while the chip halts faults.
+#[test]
+fn a_uart_receiving_in_halt_mode_faults() {
+    let receiving = stm8_asm!(
+        "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x5233, #0x00\n mov 0x5232, #0x0D\n mov 0x5235, #0x04\n halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+    );
+    let mut mcu = chip(receiving);
+    let rx = driver(&mut mcu, "PD6");
+    mcu.drive(rx, Drive::High);
+    fall_at_edge(&mut mcu);
+    run(&mut mcu, Time::from_ms(2));
+    assert_eq!(read(&mut mcu, 0x0000), 1);
+
+    let mut mcu = chip(receiving);
+    let rx = driver(&mut mcu, "PD6");
+    mcu.drive(rx, Drive::High);
+    mcu.schedule_drive(rx, Drive::Low, EDGE);
+    let what = "the receiver in Halt mode, which stops its clock";
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("UART1", what));
+}
+
+/// The footnote "Except PA1" to port A's interrupt in DS6120 rev 15 table
+/// 10, for Halt and Active-halt mode, where DS7147 rev 10 table 11 has it
+/// for Active-halt mode alone.
+#[test]
+fn halt_with_pa1s_interrupt_enabled_faults() {
+    for device in [stm8s103::device(), stm8s003::device()] {
+        let mut mcu = chip_of(
+            device,
+            stm8_asm!(
+                "int start\n int start\n int start\n int start\n int start\n int start\n\
+         int start\n int start\n int pd\n\
+         start: mov 0x0000, #0\n mov 0x50A0, #0x80\n mov 0x5011, #0x14\n\
+         mov 0x5012, #0x1E\n mov 0x5013, #0x08\n\
+         mov 0x5003, #0x02\n mov 0x5004, #0x02\n halt\n loop: jra loop\n\
+         pd: bset 0x500F, #2\n inc 0x0000\n iret"
+            ),
+        );
+        let what = "Halt mode with the external interrupt of PA1 enabled, which the datasheets' \
+                    interrupt tables except from waking the chip";
+        assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("PA", what));
+    }
+}
+
+/// The interrupts with "Wakeup from halt mode" and "Wakeup from
+/// active-halt mode" in the interrupt tables: DS6120 rev 15 table 10,
+/// DS7147 rev 10 table 11, DS5855 rev 16 table 10 and DS5839 rev 13 table
+/// 11. Each gives the external interrupts of ports A to E, IRQ 3 to 7, SPI,
+/// IRQ 10, and I2C, IRQ 19, and Active-halt mode the AWU, IRQ 1, too. The
+/// STM8S207's beCAN RX is not described.
+#[test]
+fn the_interrupts_that_wake_the_chip_are_the_datasheets() {
+    let halt = 0b1111_1000 | 1 << 10 | 1 << 19;
+    for device in [stm8s003::device(), stm8s103::device(), stm8s105::device(), stm8s207::device()] {
+        assert_eq!(wake_lines(device, HALT_NAME), halt, "{}", device.name);
+        assert_eq!(wake_lines(device, "active_halt"), halt | 1 << 1, "{}", device.name);
+    }
+}

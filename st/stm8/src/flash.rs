@@ -91,7 +91,8 @@
 //! LSI_EN lets the LSI be the master clock, and switching the master clock
 //! faults (see [`crate::clk`]); HSITRIM gives CLK_HSITRIMR 3 or 4 bits, and
 //! trimming the HSI faults; and WWDG_HALT has the WWDG reset the chip for
-//! HALT, which faults (see [`crate::chip`]). DS6120 rev 15 table 12, DS7147
+//! HALT while it runs, and Halt mode while it runs faults (see
+//! [`crate::wwdg`]). DS6120 rev 15 table 12, DS7147
 //! rev 10 table 13, DS5855 rev 16 table 12 and DS5839 rev 13 table 13.
 //!
 //! Not modelled, and a fault, at reset: an option byte and its complement
@@ -530,6 +531,12 @@ async fn erased(cx: &Cx<Regs>, addrs: Range<u32>) -> bool {
 }
 
 impl Regs {
+    /// Whether the flash stays in operating mode in Halt mode, FLASH_CR1's
+    /// HALT, rather than in power-down. Section 4.8.1.
+    pub fn operating_in_halt(&self) -> bool {
+        self.cr1 & HALT != 0
+    }
+
     /// What the core cannot do now. Sections 4.6.1 and 4.6.4.
     pub fn busy(&self) -> Busy {
         let loading = self.cr2 & (PRG | FPRG | ERASE) != 0;
@@ -820,6 +827,14 @@ impl Registers for Regs {
         let requested =
             self.cr1 & IE != 0 && self.iapsr & (EOP | WR_PG_DIS) != 0 && self.raised_at < cycle;
         if requested { 1 << self.irq } else { 0 }
+    }
+
+    /// Halt mode while a memory is programmed is not modelled.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        if mode.is_some() && self.busy.is_some() {
+            return Err(Fault::Unmodelled { what: "Halt mode while a memory is programmed" });
+        }
+        Ok(false)
     }
 }
 

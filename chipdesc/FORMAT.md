@@ -77,6 +77,10 @@ port = "GPIO{port}"
 # Optional: the names of a wide register's bytes, as in UBRR0L and UBRR0H for
 # the AVR's UBRR0. Without it, a register keeps one name.
 byte_names = ["L", "H"]
+
+# Optional: the names of the family's sleep modes, which an interrupt may wake
+# the chip from.
+sleep_modes = ["stop"]
 ```
 
 # A kind file
@@ -177,7 +181,9 @@ ATmega32U4RC-AU = { package = "44ML", fuses = { LOW = 0x52 }, checked = true }
 # decodes only some address lines: a W65C22 that sees A0 to A3 and is selected
 # for 0x6000 to 0x7FFF has repeat = 0x10. clock is the frequency in hertz of a
 # clock of the peripheral's own, apart from the chip's, such as the crystal on
-# a W65C51N's XTLI: clock = 1_843_200.
+# a W65C51N's XTLI: clock = 1_843_200. An interrupt that wakes the chip from
+# some of the family's sleep modes is a table with its number and those
+# modes, such as interrupts = { global = { number = 28, wakeup = ["stop"] } }.
 [peripheral.USART2]
 kind = "usart"
 variant = "basic"

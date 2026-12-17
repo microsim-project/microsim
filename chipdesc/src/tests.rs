@@ -10,6 +10,7 @@ register_size = 32
 widths = [8, 16, 32]
 interrupt_base = 0
 port = "GPIO{port}"
+sleep_modes = ["sleep", "stop"]
 "#;
 
 const USART: &str = r#"
@@ -453,7 +454,8 @@ fn access_widths_come_from_the_register_the_kind_or_the_family() {
 fn interrupts_are_numbered_from_0() {
     let chip = arm();
     let usart = chip.peripheral("USART2").unwrap();
-    assert_eq!(usart.interrupts, [Interrupt { name: "global".into(), number: 28 }]);
+    let global = Interrupt { name: "global".into(), number: 28, wakeup: vec![] };
+    assert_eq!(usart.interrupts, [global]);
     // The AVR family writes VectorNo, which counts RESET as 1.
     let chip = avr();
     let numbers: Vec<_> =
@@ -690,6 +692,28 @@ fn every_interrupt_of_the_kind_is_numbered_and_only_those() {
     let message =
         arm_error("interrupts = { global = 28 }", "interrupts = { global = 28, wake = 29 }");
     assert!(message.contains("USART2 numbers the interrupts"), "{message}");
+}
+
+#[test]
+fn an_interrupt_wakes_the_chip_from_the_sleep_modes_it_names() {
+    let text = with(
+        ARM_CHIP,
+        "interrupts = { global = 28 }",
+        r#"interrupts = { global = { number = 28, wakeup = ["stop"] } }"#,
+    );
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    let usart = chip.peripheral("USART2").unwrap();
+    let global = Interrupt { name: "global".into(), number: 28, wakeup: vec!["stop".into()] };
+    assert_eq!(usart.interrupts, [global]);
+}
+
+#[test]
+fn a_wakeup_from_a_mode_the_family_does_not_name_is_refused() {
+    let message = arm_error(
+        "interrupts = { global = 28 }",
+        r#"interrupts = { global = { number = 28, wakeup = ["standby"] } }"#,
+    );
+    assert!(message.contains(r#"USART2's global wakes from "standby""#), "{message}");
 }
 
 #[test]

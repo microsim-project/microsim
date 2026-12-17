@@ -815,13 +815,6 @@ fn wfi_sleeps_until_an_interrupt() {
     assert!(mcu.cpu.has_work(1 << 3), "WFI sets level 0");
 }
 
-/// RM0016 rev 14 section 10.2.2: Halt mode stops the clocks, which is not
-/// modelled.
-#[test]
-fn halt_faults() {
-    assert_eq!(fault(stm8_asm!("halt")), Fault::Unsupported { pc: 0x8000, what: "HALT" });
-}
-
 // ---- clock and power-on ----
 
 /// RM0016 rev 14 section 9.1.2: "At startup the master clock source is

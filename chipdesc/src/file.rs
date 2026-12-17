@@ -17,6 +17,8 @@ pub struct Family {
     pub port: Option<String>,
     #[serde(default)]
     pub byte_names: Vec<String>,
+    #[serde(default)]
+    pub sleep_modes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -186,12 +188,44 @@ pub struct Peripheral {
     #[serde(default)]
     pub at: BTreeMap<String, u32>,
     #[serde(default)]
-    pub interrupts: BTreeMap<String, u32>,
+    pub interrupts: BTreeMap<String, Interrupt>,
     pub gate: Option<Gate>,
     #[serde(default)]
     pub reset: BTreeMap<String, Reset>,
     #[serde(default)]
     pub checked: bool,
+}
+
+/// An interrupt's number, alone or with the sleep modes it wakes the chip
+/// from.
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Interrupt {
+    Number(u32),
+    Waking(Waking),
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waking {
+    pub number: u32,
+    pub wakeup: Vec<String>,
+}
+
+impl Interrupt {
+    pub fn number(&self) -> u32 {
+        match self {
+            Interrupt::Number(number) => *number,
+            Interrupt::Waking(waking) => waking.number,
+        }
+    }
+
+    pub fn wakeup(&self) -> &[String] {
+        match self {
+            Interrupt::Number(_) => &[],
+            Interrupt::Waking(waking) => &waking.wakeup,
+        }
+    }
 }
 
 /// What takes the place of `{n}`: a number, or a letter.

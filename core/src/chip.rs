@@ -411,13 +411,7 @@ impl Io {
             self.answers.extend(left.into_iter().map(|(wait, answer)| ((id, wait), answer)));
         }
         if let Some(fault) = cx.take_fault() {
-            let fault = match fault {
-                Fault::Unmodelled { what } => {
-                    let peripheral = self.peripherals.name(id).to_owned();
-                    Fault::UnmodelledIn { peripheral, what }
-                }
-                fault => fault,
-            };
+            let fault = self.named(id, fault);
             self.fault.get_or_insert(fault);
         }
         let peripheral = self.peripherals.get_mut(id);
@@ -649,6 +643,28 @@ impl Io {
         ((), Also::All)
     }
 
+    /// Tell every peripheral that the core has gone to sleep in `mode`, or
+    /// woken with `None`. A peripheral that cannot faults, by its name.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> (Result<(), Fault>, Also) {
+        for id in self.peripherals.ids() {
+            if let Err(fault) = self.peripherals.get_mut(id).sleep(mode, cx) {
+                return (Err(self.named(id, fault)), Also::All);
+            }
+        }
+        (Ok(()), Also::All)
+    }
+
+    /// `fault`, with the name of the peripheral `id` if it is one that
+    /// leaves the peripheral out.
+    fn named(&self, id: PeripheralId, fault: Fault) -> Fault {
+        match fault {
+            Fault::Unmodelled { what } => {
+                Fault::UnmodelledIn { peripheral: self.peripherals.name(id).to_owned(), what }
+            }
+            fault => fault,
+        }
+    }
+
     /// Reset every peripheral, after forgetting their waits, which belong
     /// to what the reset ends. A peripheral that cannot reset faults, by
     /// its name.
@@ -663,16 +679,8 @@ impl Io {
         self.timers_changed = true;
         self.requests_changed = true;
         for id in self.peripherals.ids() {
-            let result = self.peripherals.get_mut(id).reset(cause, cx);
-            if let Err(fault) = result {
-                let fault = match fault {
-                    Fault::Unmodelled { what } => {
-                        let peripheral = self.peripherals.name(id).to_owned();
-                        Fault::UnmodelledIn { peripheral, what }
-                    }
-                    fault => fault,
-                };
-                return (Err(fault), Also::All);
+            if let Err(fault) = self.peripherals.get_mut(id).reset(cause, cx) {
+                return (Err(self.named(id, fault)), Also::All);
             }
         }
         (Ok(()), Also::All)
@@ -983,6 +991,12 @@ pub enum Request {
     /// reserved opcode, at the cycle: a finding of this kind, by this. The
     /// answer is 0.
     Report(FindingKind, &'static str),
+    /// The core goes to sleep in a mode that the chip numbers, in which
+    /// clocks may stop, or wakes from it with `None`: the peripherals are
+    /// told, with [`Peripheral::sleep`]. The answer is 0.
+    ///
+    /// [`Peripheral::sleep`]: crate::peripheral::Peripheral::sleep
+    Sleep(Option<u32>),
     /// The core asks the chip for a reset, between two instructions, as
     /// the firmware told it to: this says how, such as "a system reset
     /// request (AIRCR.SYSRESETREQ)". It is a fault if no peripheral takes
@@ -1412,6 +1426,10 @@ impl<C: Core> Device for Machine<C> {
                 self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.acknowledge(vector, bus));
                 Ok(0)
             }
+            Request::Sleep(mode) => self
+                .chip
+                .perform(cx, &mut self.mem, cycle, |io, bus| io.sleep(mode, bus))
+                .map(|()| 0),
             Request::Report(kind, by) => {
                 let time = self.chip.clock.time_of_edge(cycle);
                 cx.report(Finding { kind, net: None, time, by });
@@ -1611,6 +1629,8 @@ mod tests {
         raised: Option<u64>,
         line: u32,
         acknowledged: Vec<u32>,
+        /// The sleep modes it heard of, `None` for a wakeup.
+        slept: Vec<Option<u32>>,
         waker: Option<Waker>,
     }
 
@@ -1667,6 +1687,14 @@ mod tests {
 
         fn acknowledge(&mut self, vector: u32, _: &mut BusCx) {
             self.acknowledged.push(vector);
+        }
+
+        fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), Fault> {
+            self.slept.push(mode);
+            match mode {
+                Some(0) => Err(Fault::Unmodelled { what: "mode 0" }),
+                _ => Ok(()),
+            }
         }
     }
 
@@ -1924,6 +1952,25 @@ mod tests {
         for id in bench.ids {
             assert_eq!(bench.io.peripherals.typed::<Probe>(id).acknowledged, [3]);
         }
+    }
+
+    #[test]
+    fn going_to_sleep_and_waking_tells_and_polls_them_all() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        assert_eq!(bench.at(7, |io, cx| io.sleep(Some(2), cx)), Ok(()));
+        assert_eq!(bench.at(9, |io, cx| io.sleep(None, cx)), Ok(()));
+        assert_eq!(bench.polls(), [[0, 7, 9], [0, 7, 9]]);
+        for id in bench.ids {
+            assert_eq!(bench.io.peripherals.typed::<Probe>(id).slept, [Some(2), None]);
+        }
+    }
+
+    #[test]
+    fn a_peripheral_that_cannot_sleep_faults_by_its_name() {
+        let mut bench = Bench::new(Probe::default(), Probe::default());
+        let name = bench.io.peripherals.name(bench.ids[0]).to_owned();
+        let fault = Fault::UnmodelledIn { peripheral: name, what: "mode 0" };
+        assert_eq!(bench.at(7, |io, cx| io.sleep(Some(0), cx)), Err(fault));
     }
 
     /// A flag raised at one edge requests its interrupt from the next, and
