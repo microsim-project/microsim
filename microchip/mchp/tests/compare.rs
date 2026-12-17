@@ -769,6 +769,7 @@ fn known_disagreement_waking_from_idle_takes_two_cycles_more() {
 /// as a pin would. The model follows the datasheet, and its own tests
 /// check that.
 #[test]
+#[expect(clippy::too_many_lines, reason = "the test's program is inline")]
 fn timer1_runs_as_in_microchips_core() {
     let elf = avr_asm!(
         mcu = "atmega168p",
@@ -932,6 +933,7 @@ fn oc1a_toggles_pb1_as_in_microchips_core() {
 /// The I/O registers are compared at the end only, as for
 /// `oc1a_toggles_pb1_as_in_microchips_core`.
 #[test]
+#[expect(clippy::too_many_lines, reason = "the test's program is inline")]
 fn timer1_pwm_runs_as_in_microchips_core() {
     let elf = avr_asm!(
         mcu = "atmega168p",

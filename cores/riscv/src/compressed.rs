@@ -187,6 +187,7 @@ fn j_type(imm: u32, rd: u32) -> u32 {
 }
 
 /// The 32-bit instruction that the 16-bit instruction `c` stands for.
+#[expect(clippy::too_many_lines, reason = "one match over the compressed encodings")]
 pub(crate) fn expand(c: u16) -> Result<u32, NoExpansion> {
     use NoExpansion::Invalid;
 

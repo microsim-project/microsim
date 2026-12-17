@@ -205,6 +205,10 @@ fn enabled([m, n]: [Level; 2]) -> Option<bool> {
 }
 
 /// Put a 74LS173 on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let clr = In::new(sim, pins.clr).named("74LS173 CLR");
     let clk = In::new(sim, pins.clk).named("74LS173 CLK");

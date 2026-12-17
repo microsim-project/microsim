@@ -334,6 +334,10 @@ fn page_bytes(loads: &[(usize, u8)]) -> &[(usize, u8)] {
 /// # Panics
 ///
 /// If `bytes` is not [`BYTES`] long.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eeprom {
     assert_eq!(bytes.len(), BYTES, "an AT28C256 holds {BYTES} bytes");
     let memory = sim.state(Memory { bytes, protected: false });

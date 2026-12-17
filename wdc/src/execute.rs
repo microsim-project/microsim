@@ -62,6 +62,7 @@ fn group_mode(opcode: u8) -> Am {
 
 impl Cpu {
     /// Fetch and execute one instruction.
+    #[expect(clippy::too_many_lines, reason = "one match over the W65C02S opcodes")]
     pub(crate) fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<Done, Stop> {
         let opcode = self.fetch(bus)?;
         match opcode {

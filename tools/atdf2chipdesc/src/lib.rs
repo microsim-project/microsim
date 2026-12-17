@@ -192,45 +192,7 @@ fn registers<'a>(
     for register in &placed {
         by_address.entry(register.address).or_default().push(register);
     }
-    let mut shared = Vec::new();
-    for (&address, users) in &by_address {
-        if users.len() < 2 {
-            continue;
-        }
-        let first = users[0];
-        if let Some(other) = users.iter().find(|r| {
-            r.register.name != first.register.name || r.register.size != first.register.size
-        }) {
-            return Err(Error(format!(
-                "{}'s {} and {}'s {} are both at {address:#x}",
-                first.peripheral.name,
-                first.register.name,
-                other.peripheral.name,
-                other.register.name
-            )));
-        }
-        let mut by: Vec<String> = Vec::new();
-        for user in users {
-            if by.contains(&user.peripheral.name) {
-                return Err(Error(format!(
-                    "{} lists {} twice",
-                    user.peripheral.name, user.register.name
-                )));
-            }
-            by.push(user.peripheral.name.clone());
-        }
-        let register = first.register;
-        shared.push(Shared {
-            register: Register {
-                name: register.name.clone(),
-                pattern: register.name.clone(),
-                address,
-                size: register.size * 8,
-                reset: reset(register.initial, register.size * 8),
-            },
-            by,
-        });
-    }
+    let shared = shared_registers(&by_address)?;
 
     let mut peripherals = Vec::new();
     for peripheral in &atdf.peripherals {
@@ -297,6 +259,53 @@ fn registers<'a>(
         });
     }
     Ok((peripherals, shared))
+}
+
+/// The registers that more than one peripheral lists, from the placed
+/// registers by address. Each has to have one name and size.
+fn shared_registers(
+    by_address: &BTreeMap<u32, Vec<&microsim_atdf::PlacedRegister>>,
+) -> Result<Vec<Shared>, Error> {
+    let mut shared = Vec::new();
+    for (&address, users) in by_address {
+        if users.len() < 2 {
+            continue;
+        }
+        let first = users[0];
+        if let Some(other) = users.iter().find(|r| {
+            r.register.name != first.register.name || r.register.size != first.register.size
+        }) {
+            return Err(Error(format!(
+                "{}'s {} and {}'s {} are both at {address:#x}",
+                first.peripheral.name,
+                first.register.name,
+                other.peripheral.name,
+                other.register.name
+            )));
+        }
+        let mut by: Vec<String> = Vec::new();
+        for user in users {
+            if by.contains(&user.peripheral.name) {
+                return Err(Error(format!(
+                    "{} lists {} twice",
+                    user.peripheral.name, user.register.name
+                )));
+            }
+            by.push(user.peripheral.name.clone());
+        }
+        let register = first.register;
+        shared.push(Shared {
+            register: Register {
+                name: register.name.clone(),
+                pattern: register.name.clone(),
+                address,
+                size: register.size * 8,
+                reset: reset(register.initial, register.size * 8),
+            },
+            by,
+        });
+    }
+    Ok(shared)
 }
 
 /// What a peripheral's name gives for `{n}`: the number it ends in, as `0`

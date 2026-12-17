@@ -475,6 +475,7 @@ fn a_channel_stops_between_requests() {
 /// RM0490 rev 6 section 26.5.19 for the procedure: "Software must wait until
 /// TC = 1".
 #[test]
+#[expect(clippy::too_many_lines, reason = "the test's program is inline")]
 fn firmware_sends_a_string_with_the_dma() {
     let elf = thumb_asm!(
         "

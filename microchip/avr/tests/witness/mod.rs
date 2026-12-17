@@ -13,7 +13,18 @@ pub fn atdf(chip: &str) -> microsim_atdf::Device {
 /// Every way the description and the ATDF differ, one line each.
 pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
     let mut differences = Vec::new();
+    registers(chip, atdf, &mut differences);
+    interrupts(chip, atdf, &mut differences);
+    memories(chip, atdf, &mut differences);
+    functions(chip, atdf, &mut differences);
+    parts(chip, atdf, &mut differences);
+    packages(chip, atdf, &mut differences);
+    differences
+}
 
+/// Where the registers differ: their names, sizes and reset values, and those
+/// only one side has.
+fn registers(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
     let ours: Vec<(String, &microsim_chipdesc::Register)> = chip
         .peripherals
         .iter()
@@ -51,7 +62,11 @@ pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
             ));
         }
     }
+}
 
+/// Where the interrupts differ: each of the ATDF's has to be that of a
+/// peripheral, under its name.
+fn interrupts(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
     for interrupt in &atdf.interrupts {
         let owner = chip.peripherals.iter().find_map(|p| {
             let ours = p.interrupts.iter().find(|i| i.number == interrupt.index)?;
@@ -66,7 +81,10 @@ pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
             }
         }
     }
+}
 
+/// The memories that the ATDF does not have.
+fn memories(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
     for memory in &chip.memories {
         let segment = atdf.address_space(&memory.space).and_then(|space| {
             space.segments.iter().find(|s| s.start == memory.start && Some(s.size) == memory.size)
@@ -75,7 +93,10 @@ pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
             differences.push(format!("memory {}: not in the ATDF", memory.name));
         }
     }
+}
 
+/// Where the pads' functions differ.
+fn functions(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
     let mut atdf_functions: Vec<(String, String)> = Vec::new();
     for peripheral in &atdf.peripherals {
         for signal in peripheral.signals.iter().filter(|s| s.group != "P") {
@@ -106,7 +127,10 @@ pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
             differences.push(format!("{pad}: the ATDF's {function}, not ours"));
         }
     }
+}
 
+/// Where the parts differ, and their packages.
+fn parts(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
     for variant in &atdf.variants {
         let package = package_name(&variant.package);
         match chip.parts.iter().find(|part| part.name == variant.ordercode) {
@@ -121,7 +145,10 @@ pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
             differences.push(format!("part {}: not in the ATDF", part.name));
         }
     }
+}
 
+/// Where the packages' pins differ, and the packages only one side has.
+fn packages(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<String>) {
     for pinout in &atdf.pinouts {
         let name = package_name(&pinout.name);
         let Some(package) = chip.packages.iter().find(|package| package.name == name) else {
@@ -143,7 +170,6 @@ pub fn differences(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<String> {
             differences.push(format!("package {}: not in the ATDF", package.name));
         }
     }
-    differences
 }
 
 /// Where the fuse bytes differ: their addresses, sizes, shipped values and

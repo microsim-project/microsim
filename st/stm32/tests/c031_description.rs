@@ -208,6 +208,7 @@ fn modelled(chip: &Chip, entry: &str) -> bool {
 /// SPI1 SCK, MOSI, MISO and NSS, which DS13867 rev 4 tables 13 to 20 give
 /// these pads.
 #[test]
+#[expect(clippy::too_many_lines, reason = "a table of every expected route")]
 fn the_chip_routes_the_signals_that_models_use() {
     let mut routes: Vec<_> = device()
         .routes

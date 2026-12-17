@@ -1150,6 +1150,7 @@ impl Regs {
         UPDATE | self.channel_bits() | tim1
     }
 
+    #[expect(clippy::too_many_lines, reason = "one match over the timer's registers")]
     fn write_register(
         &mut self,
         register: Register,

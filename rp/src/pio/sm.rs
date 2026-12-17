@@ -436,6 +436,7 @@ impl StateMachine {
     }
 
     /// Execute `instruction` (section 3.4).
+    #[expect(clippy::too_many_lines, reason = "one match over the PIO instructions")]
     fn execute(
         &mut self,
         instruction: u16,

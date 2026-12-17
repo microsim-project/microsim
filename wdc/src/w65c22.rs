@@ -728,6 +728,7 @@ impl Via {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "one match over the W65C22's registers")]
     fn write_register(&mut self, register: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
         match register {
             // Only a write to ORB starts a handshake on CB2. Section 2.2.

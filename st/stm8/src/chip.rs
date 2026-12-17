@@ -50,6 +50,7 @@
 //! RST, the request faults. Halt mode, which stops the clocks, faults.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use microsim_core::Fault;
 use microsim_core::chip::{
@@ -495,12 +496,211 @@ impl Processor {
     }
 }
 
+/// The nets of the peripheral outputs that a model drives, each a net of its
+/// own that the port of its pin watches.
+fn output_nets(device: &Description, sim: &mut Sim) -> BTreeMap<String, NetId> {
+    let mut outputs = BTreeMap::new();
+    let uarts = device.peripherals.iter().filter(|p| uart::Kind::of(&p.kind).is_some());
+    for peripheral in uarts {
+        let name = format!("{}.TX", peripheral.name);
+        outputs.insert(name.clone(), sim.add_net(name));
+    }
+    let spis = device.peripherals.iter().filter(|p| p.kind == "spi");
+    for peripheral in spis {
+        for signal in ["SCK", "MOSI", "MISO"] {
+            let name = format!("{}.{signal}", peripheral.name);
+            outputs.insert(name.clone(), sim.add_net(name));
+        }
+    }
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "i2c") {
+        for signal in ["SCL", "SDA"] {
+            let name = format!("{}.{signal}", peripheral.name);
+            outputs.insert(name.clone(), sim.add_net(name));
+        }
+    }
+    for peripheral in &device.peripherals {
+        let Some(kind) = tim2::Kind::of(&peripheral.kind, peripheral.variant.as_deref()) else {
+            continue;
+        };
+        let complementary = (0..kind.complementary())
+            .map(|index| tim2::Kind::complementary_signal(&peripheral.name, index));
+        for name in (0..kind.channels())
+            .map(|index| tim2::Kind::signal(&peripheral.name, index))
+            .chain(complementary)
+        {
+            outputs.insert(name.clone(), sim.add_net(name));
+        }
+    }
+    outputs
+}
+
+/// Where a model's functions are: the pin that carries each, by the AFR bits.
+type Routes<'a> = &'a dyn Fn(&str) -> Result<Route, String>;
+
+/// TIM1, TIM2 or TIM3, as `kind` says.
+fn new_timer(
+    peripheral: &PeripheralDescription,
+    kind: tim2::Kind,
+    sim: &mut Sim,
+    outputs: &BTreeMap<String, NetId>,
+    route: Routes,
+) -> Result<tim2::Timer, String> {
+    let name = &peripheral.name;
+    let (Some(gate), Some(update), Some(capture_compare)) =
+        (peripheral.gate, peripheral.interrupt("update"), peripheral.interrupt("capture_compare"))
+    else {
+        return Err(format!("{name} needs a gate and two interrupts"));
+    };
+    let mut drivers = Vec::new();
+    let mut inputs: [Route; 4] = Default::default();
+    for (index, input) in inputs.iter_mut().enumerate().take(kind.channels()) {
+        let signal = tim2::Kind::signal(name, index);
+        drivers.push(sim.add_driver(outputs[&signal]));
+        *input = route(&signal)?;
+    }
+    let drivers_n: Vec<_> = (0..kind.complementary())
+        .map(|index| sim.add_driver(outputs[&tim2::Kind::complementary_signal(name, index)]))
+        .collect();
+    let bkin = match kind.complementary() {
+        0 => Route::default(),
+        _ => route(&format!("{name}.BKIN"))?,
+    };
+    let irqs = [update, capture_compare];
+    let reads = tim2::Pins { inputs, bkin };
+    let drivers = [&drivers[..], &drivers_n[..]];
+    Ok(tim2::new(kind, peripheral.base, gate, irqs, drivers, reads))
+}
+
+/// The SPI.
+fn new_spi(
+    peripheral: &PeripheralDescription,
+    sim: &mut Sim,
+    outputs: &BTreeMap<String, NetId>,
+    route: Routes,
+) -> Result<spi::Spi, String> {
+    let name = &peripheral.name;
+    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("global")) else {
+        return Err(format!("{name} needs a gate and an interrupt"));
+    };
+    let mut output = |signal: &str| {
+        let function = format!("{name}.{signal}");
+        Ok::<_, String>((sim.add_driver(outputs[&function]), route(&function)?))
+    };
+    let (sck, sck_pin) = output("SCK")?;
+    let (mosi, mosi_pin) = output("MOSI")?;
+    let (miso, miso_pin) = output("MISO")?;
+    let nss_pin = route(&format!("{name}.NSS"))?;
+    let pins = spi::Pins { sck, mosi, miso, sck_pin, mosi_pin, miso_pin, nss_pin };
+    let Some(spi) = spi::new(peripheral.base, gate, irq, pins) else {
+        return Err(format!("{name}'s SCK, MOSI or MISO is on no pin"));
+    };
+    Ok(spi)
+}
+
+/// The I2C interface.
+fn new_i2c(
+    peripheral: &PeripheralDescription,
+    sim: &mut Sim,
+    outputs: &BTreeMap<String, NetId>,
+    route: Routes,
+) -> Result<i2c::I2c, String> {
+    let name = &peripheral.name;
+    let (Some(gate), Some(irq), Some(pec)) = (
+        peripheral.gate,
+        peripheral.interrupt("global"),
+        i2c::variant(peripheral.variant.as_deref()),
+    ) else {
+        return Err(format!("{name} needs a variant, a gate and an interrupt"));
+    };
+    let mut line = |signal: &str| {
+        let function = format!("{name}.{signal}");
+        Ok::<_, String>((sim.add_driver(outputs[&function]), route(&function)?))
+    };
+    let (scl, scl_pin) = line("SCL")?;
+    let (sda, sda_pin) = line("SDA")?;
+    let pins = i2c::Pins { scl, sda, scl_pin, sda_pin };
+    let Some(i2c) = i2c::new(peripheral.base, pec, gate, irq, pins) else {
+        return Err(format!("{name}'s SCL or SDA is on no pin"));
+    };
+    Ok(i2c)
+}
+
+/// TIM4, in the layout its variant names.
+fn new_tim4(peripheral: &PeripheralDescription) -> Result<tim4::Tim4, String> {
+    let name = &peripheral.name;
+    let Some(layout) = tim4::Layout::of(peripheral.variant.as_deref()) else {
+        return Err(format!("{name} names no layout of TIM4"));
+    };
+    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("update")) else {
+        return Err(format!("{name} needs a gate and an update interrupt"));
+    };
+    Ok(tim4::new(peripheral.base, layout, gate, irq))
+}
+
+/// A UART of kind `kind`, which receives from the net of its RX pin in `pins`.
+fn new_uart(
+    peripheral: &PeripheralDescription,
+    kind: uart::Kind,
+    device: &Description,
+    sim: &mut Sim,
+    outputs: &BTreeMap<String, NetId>,
+    pins: &BTreeMap<String, NetId>,
+) -> Result<uart::Uart, String> {
+    let name = &peripheral.name;
+    let irqs = (peripheral.interrupt("tx"), peripheral.interrupt("rx"));
+    let (Some(gate), (Some(tx_irq), Some(rx_irq))) = (peripheral.gate, irqs) else {
+        return Err(format!("{name} needs a gate and two interrupts"));
+    };
+    let carrying = |signal: &str| {
+        let function = format!("{name}.{signal}");
+        let mut pads = device.pads.iter().filter(|pad| pad.functions.contains(&function));
+        match (pads.next(), pads.next()) {
+            (Some(pad), None) => Ok(pad),
+            _ => Err(format!("{function} is not on one pin")),
+        }
+    };
+    carrying("TX")?;
+    let rx = pins[&carrying("RX")?.name];
+    let tx = sim.add_driver(outputs[&format!("{name}.TX")]);
+    let irqs = [tx_irq, rx_irq];
+    Ok(uart::new(name, kind, peripheral.base, gate, irqs, tx, rx))
+}
+
+/// The FLASH, and the address ranges of the memories it writes: flash, data
+/// EEPROM and option bytes.
+fn new_flash(
+    peripheral: &PeripheralDescription,
+    device: &Description,
+    remap: &Remap,
+) -> Result<(flash::Flash, [Range<u32>; 3]), String> {
+    let name = &peripheral.name;
+    let (Some(density), Some(irq)) =
+        (flash::Density::of(peripheral.variant.as_deref()), peripheral.interrupt("global"))
+    else {
+        return Err(format!("{name} needs a density and an interrupt"));
+    };
+    let range = |kind| {
+        let memory = device.memory(kind)?;
+        Some(memory.start..memory.start + memory.size)
+    };
+    let (Some(program), Some(data), Some(option)) =
+        (range(MemoryKind::Flash), range(MemoryKind::Eeprom), range(MemoryKind::Option))
+    else {
+        return Err(format!("{name} needs flash, a data EEPROM and option bytes"));
+    };
+    let ranges = [program.clone(), data.clone(), option.clone()];
+    let options = device.options.clone();
+    let memories = flash::Memories { program, data, option, options };
+    Ok((flash::new(peripheral.base, density, irq, memories, remap.clone()), ranges))
+}
+
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
 
     /// The chip adds a net to `sim` for each pin of a port, named like
     /// `PD5`.
+    #[expect(clippy::too_many_lines, reason = "one match over the kinds of peripheral")]
     fn build(sim: &mut Sim, config: Config) -> Result<Mcu, BuildError> {
         let Config { device, start_up, lsi } = config;
         let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
@@ -523,39 +723,8 @@ impl Core for Processor {
             let port = exti::PORTS.iter().position(|port| *port == name)?;
             lines[port]
         };
-        // The peripheral outputs that a model drives, each on a net of its
-        // own that the port of its pin watches.
-        let mut outputs = BTreeMap::new();
-        let uarts = device.peripherals.iter().filter(|p| uart::Kind::of(&p.kind).is_some());
-        for peripheral in uarts {
-            let name = format!("{}.TX", peripheral.name);
-            outputs.insert(name.clone(), sim.add_net(name));
-        }
-        let spis = device.peripherals.iter().filter(|p| p.kind == "spi");
-        for peripheral in spis {
-            for signal in ["SCK", "MOSI", "MISO"] {
-                let name = format!("{}.{signal}", peripheral.name);
-                outputs.insert(name.clone(), sim.add_net(name));
-            }
-        }
-        for peripheral in device.peripherals.iter().filter(|p| p.kind == "i2c") {
-            for signal in ["SCL", "SDA"] {
-                let name = format!("{}.{signal}", peripheral.name);
-                outputs.insert(name.clone(), sim.add_net(name));
-            }
-        }
+        let outputs = output_nets(device, sim);
         let timer = |p: &PeripheralDescription| tim2::Kind::of(&p.kind, p.variant.as_deref());
-        for peripheral in &device.peripherals {
-            let Some(kind) = timer(peripheral) else { continue };
-            let complementary = (0..kind.complementary())
-                .map(|index| tim2::Kind::complementary_signal(&peripheral.name, index));
-            for name in (0..kind.channels())
-                .map(|index| tim2::Kind::signal(&peripheral.name, index))
-                .chain(complementary)
-            {
-                outputs.insert(name.clone(), sim.add_net(name));
-            }
-        }
         let mut exti_base = None;
         // The ports first, so that the pins have their nets.
         let (ports, others): (Vec<_>, Vec<_>) =
@@ -563,35 +732,9 @@ impl Core for Processor {
         for peripheral in ports.into_iter().chain(others) {
             let name = &peripheral.name;
             // The pins that can carry a function, by the AFR bits.
-            let route = |function: &str| remap.route(function, |pad| pins[pad]).map_err(refuse);
+            let route = |function: &str| remap.route(function, |pad| pins[pad]);
             if let Some(kind) = timer(peripheral) {
-                let (Some(gate), Some(update), Some(capture_compare)) = (
-                    peripheral.gate,
-                    peripheral.interrupt("update"),
-                    peripheral.interrupt("capture_compare"),
-                ) else {
-                    return Err(refuse(format!("{name} needs a gate and two interrupts")));
-                };
-                let mut drivers = Vec::new();
-                let mut inputs: [Route; 4] = Default::default();
-                for (index, input) in inputs.iter_mut().enumerate().take(kind.channels()) {
-                    let signal = tim2::Kind::signal(name, index);
-                    drivers.push(sim.add_driver(outputs[&signal]));
-                    *input = route(&signal)?;
-                }
-                let drivers_n: Vec<_> = (0..kind.complementary())
-                    .map(|index| {
-                        sim.add_driver(outputs[&tim2::Kind::complementary_signal(name, index)])
-                    })
-                    .collect();
-                let bkin = match kind.complementary() {
-                    0 => Route::default(),
-                    _ => route(&format!("{name}.BKIN"))?,
-                };
-                let irqs = [update, capture_compare];
-                let reads = tim2::Pins { inputs, bkin };
-                let drivers = [&drivers[..], &drivers_n[..]];
-                let timer = tim2::new(kind, peripheral.base, gate, irqs, drivers, reads);
+                let timer = new_timer(peripheral, kind, sim, &outputs, &route).map_err(refuse)?;
                 let id = peripherals.push(name, timer);
                 map.claim(peripheral.base, peripheral.last(), id);
                 continue;
@@ -609,44 +752,11 @@ impl Core for Processor {
                     peripherals.push(name, wwdg::new(peripheral.base, hardware))
                 }
                 ("spi", _) => {
-                    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("global"))
-                    else {
-                        return Err(refuse(format!("{name} needs a gate and an interrupt")));
-                    };
-                    let mut output = |signal: &str| {
-                        let function = format!("{name}.{signal}");
-                        Ok::<_, BuildError>((sim.add_driver(outputs[&function]), route(&function)?))
-                    };
-                    let (sck, sck_pin) = output("SCK")?;
-                    let (mosi, mosi_pin) = output("MOSI")?;
-                    let (miso, miso_pin) = output("MISO")?;
-                    let nss_pin = route(&format!("{name}.NSS"))?;
-                    let pins = spi::Pins { sck, mosi, miso, sck_pin, mosi_pin, miso_pin, nss_pin };
-                    let Some(spi) = spi::new(peripheral.base, gate, irq, pins) else {
-                        return Err(refuse(format!("{name}'s SCK, MOSI or MISO is on no pin")));
-                    };
+                    let spi = new_spi(peripheral, sim, &outputs, &route).map_err(refuse)?;
                     peripherals.push(name, spi)
                 }
                 ("i2c", _) => {
-                    let (Some(gate), Some(irq), Some(pec)) = (
-                        peripheral.gate,
-                        peripheral.interrupt("global"),
-                        i2c::variant(peripheral.variant.as_deref()),
-                    ) else {
-                        return Err(refuse(format!(
-                            "{name} needs a variant, a gate and an interrupt"
-                        )));
-                    };
-                    let mut line = |signal: &str| {
-                        let function = format!("{name}.{signal}");
-                        Ok::<_, BuildError>((sim.add_driver(outputs[&function]), route(&function)?))
-                    };
-                    let (scl, scl_pin) = line("SCL")?;
-                    let (sda, sda_pin) = line("SDA")?;
-                    let pins = i2c::Pins { scl, sda, scl_pin, sda_pin };
-                    let Some(i2c) = i2c::new(peripheral.base, pec, gate, irq, pins) else {
-                        return Err(refuse(format!("{name}'s SCL or SDA is on no pin")));
-                    };
+                    let i2c = new_i2c(peripheral, sim, &outputs, &route).map_err(refuse)?;
                     peripherals.push(name, i2c)
                 }
                 ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
@@ -656,61 +766,13 @@ impl Core for Processor {
                     let port = gpio::new(peripheral, pads, &remap, line, &outputs, sim, &mut pins);
                     peripherals.push(name, port.map_err(refuse)?)
                 }
-                ("tim4", _) => {
-                    let Some(layout) = tim4::Layout::of(peripheral.variant.as_deref()) else {
-                        return Err(refuse(format!("{name} names no layout of TIM4")));
-                    };
-                    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("update"))
-                    else {
-                        return Err(refuse(format!("{name} needs a gate and an update interrupt")));
-                    };
-                    peripherals.push(name, tim4::new(peripheral.base, layout, gate, irq))
-                }
+                ("tim4", _) => peripherals.push(name, new_tim4(peripheral).map_err(refuse)?),
                 (_, Some(kind)) => {
-                    let irqs = (peripheral.interrupt("tx"), peripheral.interrupt("rx"));
-                    let (Some(gate), (Some(tx_irq), Some(rx_irq))) = (peripheral.gate, irqs) else {
-                        return Err(refuse(format!("{name} needs a gate and two interrupts")));
-                    };
-                    let carrying = |signal: &str| {
-                        let function = format!("{name}.{signal}");
-                        let mut pads =
-                            device.pads.iter().filter(|pad| pad.functions.contains(&function));
-                        match (pads.next(), pads.next()) {
-                            (Some(pad), None) => Ok(pad),
-                            _ => Err(refuse(format!("{function} is not on one pin"))),
-                        }
-                    };
-                    carrying("TX")?;
-                    let rx = pins[&carrying("RX")?.name];
-                    let tx = sim.add_driver(outputs[&format!("{name}.TX")]);
-                    let irqs = [tx_irq, rx_irq];
-                    peripherals
-                        .push(name, uart::new(name, kind, peripheral.base, gate, irqs, tx, rx))
+                    let uart = new_uart(peripheral, kind, device, sim, &outputs, &pins);
+                    peripherals.push(name, uart.map_err(refuse)?)
                 }
                 ("flash", _) => {
-                    let (Some(density), Some(irq)) = (
-                        flash::Density::of(peripheral.variant.as_deref()),
-                        peripheral.interrupt("global"),
-                    ) else {
-                        return Err(refuse(format!("{name} needs a density and an interrupt")));
-                    };
-                    let range = |kind| {
-                        let memory = device.memory(kind)?;
-                        Some(memory.start..memory.start + memory.size)
-                    };
-                    let (Some(program), Some(data), Some(option)) = (
-                        range(MemoryKind::Flash),
-                        range(MemoryKind::Eeprom),
-                        range(MemoryKind::Option),
-                    ) else {
-                        return Err(refuse(format!(
-                            "{name} needs flash, a data EEPROM and option bytes"
-                        )));
-                    };
-                    let ranges = [program.clone(), data.clone(), option.clone()];
-                    let options = device.options.clone();
-                    let memories = flash::Memories { program, data, option, options };
-                    let flash = flash::new(peripheral.base, density, irq, memories, remap.clone());
+                    let (flash, ranges) = new_flash(peripheral, device, &remap).map_err(refuse)?;
                     let id = peripherals.push(name, flash);
                     // The core's writes to the memories go to the FLASH.
                     for memory in ranges {

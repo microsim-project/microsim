@@ -415,6 +415,7 @@ fn model(kind: &str) -> Option<Model> {
 }
 
 impl Describe for Config {
+    #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
     fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
         let chip = description().or_else(|description| error(description.to_string()))?;
         let Core::Arm(core) = &chip.core else {

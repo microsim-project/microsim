@@ -166,6 +166,10 @@ impl Frontend {
     }
 
     /// Run one clock cycle.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one clock cycle of Hazard3's frontend, in the order of its RTL"
+    )]
     pub fn cycle<B: Bus>(&mut self, bus: &mut B, inputs: Inputs) {
         let jump_now = inputs.jump.is_some();
 

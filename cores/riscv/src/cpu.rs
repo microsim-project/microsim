@@ -1014,6 +1014,17 @@ impl Cpu {
             Err(zcmp) => return self.zcmp(bus, zcmp, cycles),
         };
 
+        self.run(bus, op, cycles)
+    }
+
+    /// Run the 32-bit instruction `op`, which has taken `cycles` so far.
+    #[expect(clippy::too_many_lines, reason = "one match over the RV32 opcodes")]
+    fn run<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        op: u32,
+        mut cycles: Cycles,
+    ) -> Result<Progress<B::Io>, Trap> {
         let (rd, rs1, rs2) = (rd(op), self.x[rs1(op)], self.x[rs2(op)]);
         match op & 0x7F {
             opcode::LUI => self.set_x(rd, imm_u(op)),

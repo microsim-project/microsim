@@ -108,6 +108,7 @@ fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
 ///
 /// DS40002061B section 13.2.1, table 13-2.
 #[test]
+#[expect(clippy::too_many_lines, reason = "a table of the sense modes, each with its program")]
 fn each_sense_mode_sets_intf0_on_its_edges() {
     let modes = [
         (

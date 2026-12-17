@@ -517,6 +517,35 @@ fn check_reset(
     ))
 }
 
+/// The name of each byte of the I/O space, which ends at `ram_start`, by its
+/// address from 0x20.
+fn io_names(chip: &Chip, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
+    let mut io_names = vec![None; usize::from(ram_start - IO_START)];
+    let registers = chip
+        .peripherals
+        .iter()
+        .flat_map(|p| &p.registers)
+        .chain(chip.shared.iter().map(|s| &s.register));
+    for register in registers {
+        let address = u16::try_from(register.address)
+            .ok()
+            .filter(|&address| address >= IO_START)
+            .filter(|&address| u32::from(address) + register.size / 8 <= u32::from(ram_start));
+        let Some(address) = address else {
+            return unsupported(format!("{} is not in the I/O range", register.name));
+        };
+        let names = match register.size {
+            8 => vec![register.name.clone()],
+            16 => register.byte_names.clone(),
+            size => return unsupported(format!("{} has {size} bits", register.name)),
+        };
+        for (byte, name) in (address..).zip(names) {
+            io_names[usize::from(byte - IO_START)] = Some(name);
+        }
+    }
+    Ok(io_names)
+}
+
 /// The fuse bytes as `part` is shipped, which have to be checked bytes at the
 /// addresses from 0, with the fuses the models need and no others than they
 /// know.
@@ -682,32 +711,7 @@ impl<'a> Planner<'a> {
         }
         (planner.ram_start, planner.ram_end) = (start as u16, end as u16);
 
-        let mut io_names = vec![None; usize::from(planner.ram_start - IO_START)];
-        let registers = chip
-            .peripherals
-            .iter()
-            .flat_map(|p| &p.registers)
-            .chain(chip.shared.iter().map(|s| &s.register));
-        for register in registers {
-            let address = u16::try_from(register.address)
-                .ok()
-                .filter(|&address| address >= IO_START)
-                .filter(|&address| {
-                    u32::from(address) + register.size / 8 <= u32::from(planner.ram_start)
-                });
-            let Some(address) = address else {
-                return unsupported(format!("{} is not in the I/O range", register.name));
-            };
-            let names = match register.size {
-                8 => vec![register.name.clone()],
-                16 => register.byte_names.clone(),
-                size => return unsupported(format!("{} has {size} bits", register.name)),
-            };
-            for (byte, name) in (address..).zip(names) {
-                io_names[usize::from(byte - IO_START)] = Some(name);
-            }
-        }
-        planner.io_names = io_names;
+        planner.io_names = io_names(chip, planner.ram_start)?;
         planner.fuses = fuses(chip, part)?;
         planner.locks = fuse_bytes("lock", &chip.locks_of(part))?;
         planner.boot_words = boot_words(name, core, planner.flash_words)?;

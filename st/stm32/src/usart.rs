@@ -653,6 +653,7 @@ impl Regs {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "one match over the USART's registers")]
     fn write_register(&mut self, addr: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         self.check_access(cx)?;
         match addr - self.base {

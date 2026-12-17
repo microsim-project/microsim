@@ -1270,6 +1270,7 @@ impl Cpu {
         Ok(cycles)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one match over the 16-bit Thumb encodings")]
     fn execute16(&mut self, bus: &mut (impl Bus + ?Sized), op: u16) -> Exec {
         let op = u32::from(op);
         let low = |shift: u32| (op >> shift & 7) as usize;
@@ -1574,6 +1575,10 @@ impl Cpu {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match over the miscellaneous 16-bit Thumb encodings"
+    )]
     fn miscellaneous(&mut self, bus: &mut (impl Bus + ?Sized), op: u32) -> Exec {
         let (d, m) = ((op & 7) as usize, (op >> 3 & 7) as usize);
         match op >> 8 & 0xF {

@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::cpu::{self, Cpu, Snapshot, flag};
-use super::device::{Device, Model, Pin, ResetPin};
+use super::device::{Device, Model, Pin, Planned, ResetPin};
 use super::eeprom::{self, Eeprom};
 use super::exint;
 use super::fuses::{self, Place};
@@ -35,9 +35,9 @@ pub use microsim_core::chip::StartUp;
 use microsim_core::chip::{
     self, BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPin, Request, SharedState, Step,
 };
-use microsim_core::peripheral::{AddressMap, Peripherals, Size};
+use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::Sim;
-use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::net::{Drive, DriverId, NetId, Nets};
 use microsim_loader::{LoadError, Segment};
 
 pub use microsim_core::sim::Stop;
@@ -714,6 +714,244 @@ impl Mega for Mcu {
     }
 }
 
+/// The chip's pins, each on the board's net that `board` gives for it, or else
+/// on a net of its own.
+struct ChipPins {
+    /// The pins of each port.
+    ports: BTreeMap<char, Pins>,
+    /// The nets of the chip's pins, by name.
+    names: BTreeMap<String, NetId>,
+    /// The RESET pin's net, if the chip has the pin.
+    reset: Option<NetId>,
+    /// The VBUS pad's net, if the chip has a USB controller that senses it.
+    vbus: Option<NetId>,
+}
+
+/// Put the chip's pins on the board's nets, or refuse a board that names a
+/// pin the chip does not have.
+fn chip_pins(
+    device: &Device,
+    reset_pin: Option<ResetPin>,
+    mut board: BTreeMap<String, NetId>,
+    nets: &mut Nets,
+) -> Result<ChipPins, BuildError> {
+    let mut names = BTreeMap::new();
+    let mut pins = BTreeMap::new();
+    for planned in &device.ports {
+        let letter = planned.letter;
+        let pin_nets = std::array::from_fn(|bit| {
+            let name = format!("P{letter}{bit}");
+            let on_board = if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
+            on_board.unwrap_or_else(|| nets.add(name))
+        });
+        for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
+            names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
+        }
+        let reset = match reset_pin {
+            Some(ResetPin::Port(pin)) if pin.port == letter => 1 << pin.bit,
+            _ => 0,
+        };
+        pins.insert(letter, Pins::new(nets, pin_nets, planned.pins & !reset));
+    }
+    let reset = match reset_pin {
+        Some(ResetPin::Port(pin)) => Some(names[&format!("P{}{}", pin.port, pin.bit)]),
+        Some(ResetPin::Dedicated) => {
+            let net = board.remove("RESET").unwrap_or_else(|| nets.add("RESET"));
+            names.insert("RESET".to_owned(), net);
+            Some(net)
+        }
+        None => None,
+    };
+    // The USB controller's VBUS pad, which has no port (Atmel-7766J
+    // section 2.2.13).
+    let has_vbus =
+        device.models.iter().any(|planned| matches!(planned.model, Model::Usb { vbus: true, .. }));
+    let vbus = has_vbus.then(|| {
+        let net = board.remove("VBUS").unwrap_or_else(|| nets.add("VBUS"));
+        names.insert("VBUS".to_owned(), net);
+        net
+    });
+    if let Some(name) = board.keys().next() {
+        return Err(BuildError::NoSuchPin(NoSuchPin {
+            chip: device.name.clone(),
+            pin: name.clone(),
+            pins: names.keys().cloned().collect(),
+        }));
+    }
+    Ok(ChipPins { ports: pins, names, reset, vbus })
+}
+
+/// The nets through which each USART takes its pins over, which the ports
+/// have to know before they are built: the driver of TXD, the driver of
+/// RXEN, and the RXD pin's net.
+fn usart_pins<'a>(
+    device: &'a Device,
+    nets: &mut Nets,
+    pins: &mut BTreeMap<char, Pins>,
+) -> BTreeMap<&'a str, (DriverId, DriverId, NetId)> {
+    let mut usarts = BTreeMap::new();
+    for planned in &device.models {
+        let Model::Usart { txd, rxd, .. } = &planned.model else { continue };
+        let name = &planned.name[..];
+        let txd_net = nets.add(format!("{name}_TXD"));
+        let rxen_net = nets.add(format!("{name}_RXEN"));
+        let (txd_driver, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
+        let mut port = |pin: &Pin, takeover| {
+            let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+            port.take_over(pin.bit, takeover);
+            port.net(pin.bit)
+        };
+        port(txd, Takeover::Output(txd_net));
+        let rxd_net = port(rxd, Takeover::Input(rxen_net));
+        usarts.insert(name, (txd_driver, rxen, rxd_net));
+    }
+    usarts
+}
+
+/// The drivers of each timer's compare outputs, `None` for an output without
+/// a pin.
+///
+/// A timer's compare outputs override their pins' PORTx bits through a net of
+/// the chip's own for each pin. Where two timers have an output on one pin, as
+/// Timer/Counter1 and 4 on PB6 (Atmel-7766J table 10-3), each drives the net,
+/// and their driving it at once is a contention: table 10-4 does not say how
+/// the two combine.
+fn timer_outputs<'a>(
+    device: &'a Device,
+    nets: &mut Nets,
+    pins: &mut BTreeMap<char, Pins>,
+) -> BTreeMap<&'a str, Vec<Option<DriverId>>> {
+    let mut timer_outputs = BTreeMap::new();
+    let mut output_nets: BTreeMap<(char, u8), NetId> = BTreeMap::new();
+    for planned in &device.models {
+        let outputs = match &planned.model {
+            Model::Timer16 { outputs, .. } => &outputs[..],
+            Model::Timer10 { outputs, .. } => &outputs[..],
+            _ => continue,
+        };
+        let drivers: Vec<_> = outputs
+            .iter()
+            .map(|&pin| {
+                let pin = pin?;
+                let net = *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
+                    let net = nets.add(format!("P{}{}_OC", pin.port, pin.bit));
+                    let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+                    port.take_over(pin.bit, Takeover::PortValue(net));
+                    net
+                });
+                let driver = nets.add_driver(net);
+                nets.push_pull(driver, "a timer's compare output");
+                Some(driver)
+            })
+            .collect();
+        timer_outputs.insert(&planned.name[..], drivers);
+    }
+    timer_outputs
+}
+
+/// The JTAG interface's nets, if JTAGEN is programmed: JTAG_ENABLED, its
+/// driver, and the nets of TCK and TMS.
+///
+/// Atmel-7766J section 26.5.1: the JTAG interface is enabled while
+/// JTAGEN is programmed and JTD is clear, as it is after a reset. It
+/// takes its pins over through a net of the chip's own, which the
+/// system model drives.
+fn jtag_pins(
+    device: &Device,
+    fuses: &[u8],
+    nets: &mut Nets,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<(NetId, DriverId, NetId, NetId)> {
+    device.jtag.filter(|_| fuses::programmed(device, fuses, "JTAGEN")).map(|on| {
+        let enabled = nets.add("JTAG_ENABLED");
+        let driver = nets.add_driver(enabled);
+        // Table 10-14: TDI, TMS and TCK have their pull-ups, and TDO is
+        // tri-stated.
+        let pull_ups = [(on.tck, true), (on.tms, true), (on.tdi, true), (on.tdo, false)];
+        for (pin, pull_up) in pull_ups {
+            let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+            port.take_over(pin.bit, Takeover::Jtag { enabled, pull_up });
+        }
+        let net = |pin: Pin| pins[&pin.port].net(pin.bit);
+        (enabled, driver, net(on.tck), net(on.tms))
+    })
+}
+
+/// What the models are wired to besides their registers.
+struct Wiring<'a> {
+    /// The nets of each port's pins.
+    pin_nets: BTreeMap<char, [NetId; 8]>,
+    /// See [`usart_pins`].
+    usarts: BTreeMap<&'a str, (DriverId, DriverId, NetId)>,
+    /// See [`timer_outputs`].
+    timer_outputs: BTreeMap<&'a str, Vec<Option<DriverId>>>,
+    /// The VBUS pad's net, if the chip has a USB controller that senses it.
+    vbus: Option<NetId>,
+    /// The driver of JTAG_ENABLED, if the JTAG interface is enabled.
+    jtag_enabled: Option<DriverId>,
+}
+
+/// Add the model `planned` of `device`, as `wiring` wires it.
+fn add_model(
+    peripherals: &mut Peripherals,
+    planned: &Planned,
+    device: &Device,
+    wiring: &Wiring,
+    clock: fuses::SystemClock,
+    fused: Fused,
+) -> PeripheralId {
+    let name = &planned.name[..];
+    match &planned.model {
+        Model::Timer0 { layout, vectors } => {
+            peripherals.push(name, timer0::placed(layout.clone(), *vectors))
+        }
+        Model::Timer16 { layout, vectors, channels, icp, .. } => {
+            let icp = wiring.pin_nets[&icp.port][usize::from(icp.bit)];
+            let outputs =
+                <[_; 3]>::try_from(&wiring.timer_outputs[name][..]).expect("three outputs");
+            let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, outputs);
+            peripherals.push(name, timer)
+        }
+        Model::Timer10 { layout, vectors, .. } => {
+            let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");
+            peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
+        }
+        Model::Usb { layout, vectors, .. } => {
+            peripherals.push(name, usb::placed(layout.clone(), *vectors, wiring.vbus))
+        }
+        Model::Usart { layout, vectors, .. } => {
+            let (txd_driver, rxen, rxd_net) = wiring.usarts[name];
+            let usart = usart::placed(txd_driver, rxen, rxd_net, layout.clone(), *vectors);
+            peripherals.push(name, usart)
+        }
+        Model::System { layout, clock_switch, pll } => {
+            let system = System::placed(clock, layout.clone());
+            let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
+            let system = if *pll { system.with_pll() } else { system };
+            let enabled = wiring.jtag_enabled;
+            let system = match device.jtag {
+                Some(_) => system.with_jtd(Jtd { enabled }),
+                None => system,
+            };
+            peripherals.push(name, system)
+        }
+        Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
+        Model::Eeprom { layout, vector, size, eear_bits } => {
+            let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
+            peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
+        }
+        Model::Exint { layout, vectors, int, pcint } => {
+            let net = |pin: &Pin| wiring.pin_nets[&pin.port][usize::from(pin.bit)];
+            let int = int.map(|pin| pin.as_ref().map(net));
+            let mut pins = exint::Pins { int, pcint: [[None; 8]; exint::GROUPS] };
+            for (index, pin) in pcint {
+                pins.pcint[*index as usize / 8][*index as usize % 8] = Some(net(pin));
+            }
+            peripherals.push(name, exint::placed(pins, layout.clone(), *vectors))
+        }
+    }
+}
+
 impl Core for Cpu {
     type Memory = Memory;
     type Config = Config;
@@ -739,7 +977,7 @@ impl Core for Cpu {
             clocks: config.device.clocks,
             board: config.board,
         };
-        let Config { device, fuses, pins: mut board, .. } = config;
+        let Config { device, fuses, pins: board, .. } = config;
         let nets = sim.nets_mut();
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
@@ -749,120 +987,12 @@ impl Core for Cpu {
             }
         };
 
-        let mut names = BTreeMap::new();
-        let mut pins = BTreeMap::new();
-        for planned in &device.ports {
-            let letter = planned.letter;
-            let pin_nets = std::array::from_fn(|bit| {
-                let name = format!("P{letter}{bit}");
-                let on_board =
-                    if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
-                on_board.unwrap_or_else(|| nets.add(name))
-            });
-            for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
-                names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
-            }
-            let reset = match reset_pin {
-                Some(ResetPin::Port(pin)) if pin.port == letter => 1 << pin.bit,
-                _ => 0,
-            };
-            pins.insert(letter, Pins::new(nets, pin_nets, planned.pins & !reset));
-        }
-        let reset_net = match reset_pin {
-            Some(ResetPin::Port(pin)) => Some(names[&format!("P{}{}", pin.port, pin.bit)]),
-            Some(ResetPin::Dedicated) => {
-                let net = board.remove("RESET").unwrap_or_else(|| nets.add("RESET"));
-                names.insert("RESET".to_owned(), net);
-                Some(net)
-            }
-            None => None,
-        };
-        // The USB controller's VBUS pad, which has no port (Atmel-7766J
-        // section 2.2.13).
-        let has_vbus = device
-            .models
-            .iter()
-            .any(|planned| matches!(planned.model, Model::Usb { vbus: true, .. }));
-        let vbus_net = has_vbus.then(|| {
-            let net = board.remove("VBUS").unwrap_or_else(|| nets.add("VBUS"));
-            names.insert("VBUS".to_owned(), net);
-            net
-        });
-        if let Some(name) = board.keys().next() {
-            return Err(BuildError::NoSuchPin(NoSuchPin {
-                chip: device.name.clone(),
-                pin: name.clone(),
-                pins: names.keys().cloned().collect(),
-            }));
-        }
+        let ChipPins { ports: mut pins, names, reset: reset_net, vbus: vbus_net } =
+            chip_pins(device, reset_pin, board, nets)?;
 
-        // A USART takes its pins over through nets of the chip's own. The
-        // ports have to know before they are built.
-        let mut usarts = BTreeMap::new();
-        for planned in &device.models {
-            let Model::Usart { txd, rxd, .. } = &planned.model else { continue };
-            let name = &planned.name[..];
-            let txd_net = nets.add(format!("{name}_TXD"));
-            let rxen_net = nets.add(format!("{name}_RXEN"));
-            let (txd_driver, rxen) = (nets.add_driver(txd_net), nets.add_driver(rxen_net));
-            let mut port = |pin: &Pin, takeover| {
-                let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-                port.take_over(pin.bit, takeover);
-                port.net(pin.bit)
-            };
-            port(txd, Takeover::Output(txd_net));
-            let rxd_net = port(rxd, Takeover::Input(rxen_net));
-            usarts.insert(name, (txd_driver, rxen, rxd_net));
-        }
-
-        // A timer's compare outputs override their pins' PORTx bits through
-        // a net of the chip's own for each pin. Where two timers have an
-        // output on one pin, as Timer/Counter1 and 4 on PB6 (Atmel-7766J
-        // table 10-3), each drives the net, and their driving it at once is
-        // a contention: table 10-4 does not say how the two combine.
-        let mut timer_outputs = BTreeMap::new();
-        let mut output_nets: BTreeMap<(char, u8), NetId> = BTreeMap::new();
-        for planned in &device.models {
-            let outputs = match &planned.model {
-                Model::Timer16 { outputs, .. } => &outputs[..],
-                Model::Timer10 { outputs, .. } => &outputs[..],
-                _ => continue,
-            };
-            let drivers: Vec<_> = outputs
-                .iter()
-                .map(|&pin| {
-                    let pin = pin?;
-                    let net = *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
-                        let net = nets.add(format!("P{}{}_OC", pin.port, pin.bit));
-                        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-                        port.take_over(pin.bit, Takeover::PortValue(net));
-                        net
-                    });
-                    let driver = nets.add_driver(net);
-                    nets.push_pull(driver, "a timer's compare output");
-                    Some(driver)
-                })
-                .collect();
-            timer_outputs.insert(&planned.name[..], drivers);
-        }
-
-        // Atmel-7766J section 26.5.1: the JTAG interface is enabled while
-        // JTAGEN is programmed and JTD is clear, as it is after a reset. It
-        // takes its pins over through a net of the chip's own, which the
-        // system model drives.
-        let jtag = device.jtag.filter(|_| fuses::programmed(device, &fuses, "JTAGEN")).map(|on| {
-            let enabled = nets.add("JTAG_ENABLED");
-            let driver = nets.add_driver(enabled);
-            // Table 10-14: TDI, TMS and TCK have their pull-ups, and TDO is
-            // tri-stated.
-            let pull_ups = [(on.tck, true), (on.tms, true), (on.tdi, true), (on.tdo, false)];
-            for (pin, pull_up) in pull_ups {
-                let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-                port.take_over(pin.bit, Takeover::Jtag { enabled, pull_up });
-            }
-            let net = |pin: Pin| pins[&pin.port].net(pin.bit);
-            (enabled, driver, net(on.tck), net(on.tms))
-        });
+        let usarts = usart_pins(device, nets, &mut pins);
+        let timer_outputs = timer_outputs(device, nets, &mut pins);
+        let jtag = jtag_pins(device, &fuses, nets, &mut pins);
 
         let pin_nets: BTreeMap<char, [NetId; 8]> = pins
             .iter()
@@ -874,66 +1004,22 @@ impl Core for Cpu {
             claim(&mut (planned.pinx..planned.pinx + 3), id);
         }
 
+        let wiring = Wiring {
+            pin_nets,
+            usarts,
+            timer_outputs,
+            vbus: vbus_net,
+            jtag_enabled: jtag.map(|(_, driver, ..)| driver),
+        };
         for planned in &device.models {
-            let name = &planned.name[..];
-            let id = match &planned.model {
-                Model::Timer0 { layout, vectors } => {
-                    peripherals.push(name, timer0::placed(layout.clone(), *vectors))
-                }
-                Model::Timer16 { layout, vectors, channels, icp, .. } => {
-                    let icp = pin_nets[&icp.port][usize::from(icp.bit)];
-                    let outputs =
-                        <[_; 3]>::try_from(&timer_outputs[name][..]).expect("three outputs");
-                    let timer = timer16::placed(layout.clone(), *vectors, *channels, icp, outputs);
-                    peripherals.push(name, timer)
-                }
-                Model::Timer10 { layout, vectors, .. } => {
-                    let outputs =
-                        <[_; 6]>::try_from(&timer_outputs[name][..]).expect("six outputs");
-                    peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs))
-                }
-                Model::Usb { layout, vectors, .. } => {
-                    peripherals.push(name, usb::placed(layout.clone(), *vectors, vbus_net))
-                }
-                Model::Usart { layout, vectors, .. } => {
-                    let (txd_driver, rxen, rxd_net) = usarts[name];
-                    let usart = usart::placed(txd_driver, rxen, rxd_net, layout.clone(), *vectors);
-                    peripherals.push(name, usart)
-                }
-                Model::System { layout, clock_switch, pll } => {
-                    let system = System::placed(clock, layout.clone());
-                    let system =
-                        if *clock_switch { system.with_clock_switch(fused) } else { system };
-                    let system = if *pll { system.with_pll() } else { system };
-                    let enabled = jtag.map(|(_, driver, ..)| driver);
-                    let system = match device.jtag {
-                        Some(_) => system.with_jtd(Jtd { enabled }),
-                        None => system,
-                    };
-                    peripherals.push(name, system)
-                }
-                Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
-                Model::Eeprom { layout, vector, size, eear_bits } => {
-                    let eeprom = Eeprom::placed(*size, layout.clone(), *vector);
-                    peripherals.push(name, eeprom.with_eear_bits(*eear_bits))
-                }
-                Model::Exint { layout, vectors, int, pcint } => {
-                    let net = |pin: &Pin| pin_nets[&pin.port][usize::from(pin.bit)];
-                    let int = int.map(|pin| pin.as_ref().map(net));
-                    let mut pins = exint::Pins { int, pcint: [[None; 8]; exint::GROUPS] };
-                    for (index, pin) in pcint {
-                        pins.pcint[*index as usize / 8][*index as usize % 8] = Some(net(pin));
-                    }
-                    peripherals.push(name, exint::placed(pins, layout.clone(), *vectors))
-                }
-            };
+            let id = add_model(&mut peripherals, planned, device, &wiring, clock, fused);
             claim(&mut planned.addresses.iter().copied(), id);
         }
 
         // Atmel-7766J section 27.5.3: HWB chooses the boot loader only while
         // HWBE is programmed.
         let hwb = device.hwb.filter(|_| fuses::programmed(device, &fuses, "HWBE")).map(|pin| {
-            let net = pin_nets[&pin.port][usize::from(pin.bit)];
+            let net = wiring.pin_nets[&pin.port][usize::from(pin.bit)];
             reset::Hwb { net, boot: fuses::boot_reset(device, &fuses) }
         });
         if reset_net.is_some() || power_on {

@@ -99,35 +99,7 @@ fn compare(name: &str, image: &[u8]) -> u64 {
         want[1..].iter_mut().for_each(|x| *x = word());
         let want_cycles = word();
 
-        assert_eq!(
-            machine.cpu.pc, pc,
-            "{name}: step {steps}: the RTL ran the instruction at {pc:#010x} instead"
-        );
-        let opcode = machine.mem.peek(pc, Size::Word).unwrap_or(0);
-        let before = registers(&machine);
-        let mut cycles = machine.step().unwrap_or_else(|fault| {
-            panic!("{name}: step {steps}: {opcode:#010x} at {pc:#010x} faulted: {fault}")
-        });
-        // The RTL's record of an instruction runs on to the next one that
-        // finishes, through any interrupt it takes on the way.
-        while machine.cpu.interrupt_pending() {
-            cycles += machine.step().unwrap();
-        }
-        let got = registers(&machine);
-        if got != want {
-            let differ: Vec<String> = (1..32)
-                .filter(|&n| got[n] != want[n])
-                .map(|n| format!("x{n}: microsim {:#010x}, RTL {:#010x}", got[n], want[n]))
-                .collect();
-            panic!(
-                "{name}: step {steps}: {opcode:#010x} at {pc:#010x} disagrees\n{}\nbefore: {before:08x?}",
-                differ.join("\n")
-            );
-        }
-        assert_eq!(
-            cycles, want_cycles,
-            "{name}: step {steps}: {opcode:#010x} at {pc:#010x} takes another number of cycles"
-        );
+        check_step(name, steps, &mut machine, pc, &want, want_cycles);
         steps += 1;
     }
 
@@ -143,6 +115,47 @@ fn compare(name: &str, image: &[u8]) -> u64 {
     }
     assert!(child.wait().unwrap().success());
     steps
+}
+
+/// Run the instruction that the RTL's record of step `steps` is of, and check
+/// that it ends with the registers `want` after `want_cycles` cycles.
+fn check_step(
+    name: &str,
+    steps: u64,
+    machine: &mut Machine,
+    pc: u32,
+    want: &[u32; 32],
+    want_cycles: u32,
+) {
+    assert_eq!(
+        machine.cpu.pc, pc,
+        "{name}: step {steps}: the RTL ran the instruction at {pc:#010x} instead"
+    );
+    let opcode = machine.mem.peek(pc, Size::Word).unwrap_or(0);
+    let before = registers(machine);
+    let mut cycles = machine.step().unwrap_or_else(|fault| {
+        panic!("{name}: step {steps}: {opcode:#010x} at {pc:#010x} faulted: {fault}")
+    });
+    // The RTL's record of an instruction runs on to the next one that
+    // finishes, through any interrupt it takes on the way.
+    while machine.cpu.interrupt_pending() {
+        cycles += machine.step().unwrap();
+    }
+    let got = registers(machine);
+    if got != *want {
+        let differ: Vec<String> = (1..32)
+            .filter(|&n| got[n] != want[n])
+            .map(|n| format!("x{n}: microsim {:#010x}, RTL {:#010x}", got[n], want[n]))
+            .collect();
+        panic!(
+            "{name}: step {steps}: {opcode:#010x} at {pc:#010x} disagrees\n{}\nbefore: {before:08x?}",
+            differ.join("\n")
+        );
+    }
+    assert_eq!(
+        cycles, want_cycles,
+        "{name}: step {steps}: {opcode:#010x} at {pc:#010x} takes another number of cycles"
+    );
 }
 
 fn registers(machine: &Machine) -> [u32; 32] {
@@ -432,6 +445,7 @@ fn csrs_run_as_on_hazard3() {
 /// fetch fault, and moves on to M-mode at the ECALL.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
+#[expect(clippy::too_many_lines, reason = "the test's program is inline")]
 fn u_mode_and_the_pmp_run_as_on_hazard3() {
     let elf = riscv_asm!(
         "
@@ -747,6 +761,7 @@ fn squashed_csr_instructions_retire_as_on_hazard3() {
 /// reading minstret in the handler.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
+#[expect(clippy::too_many_lines, reason = "a table of programs, each inline")]
 fn interrupts_run_as_on_hazard3() {
     for (name, elf) in [
         (
@@ -868,6 +883,7 @@ fn interrupts_run_as_on_hazard3() {
 /// counts.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
+#[expect(clippy::too_many_lines, reason = "the test's program is inline")]
 fn power_hints_run_as_on_hazard3() {
     let elf = riscv_asm!(
         "
@@ -1308,6 +1324,7 @@ fn compressed(rng: &mut Rng) -> u16 {
 }
 
 /// One random instruction, or a short unit of them.
+#[expect(clippy::too_many_lines, reason = "one match over the kinds of random instruction")]
 fn random_item(rng: &mut Rng) -> Item {
     let one = |op: u32| Item::Code(halves(op));
     let (rd, rs1, rs2) = (rng.dest(), rng.src(), rng.src());
@@ -1649,6 +1666,57 @@ fn csrw(csr: u32, rs1: u32) -> Vec<u16> {
     halves(csr << 20 | rs1 << 15 | 0b001 << 12 | 0x73)
 }
 
+/// The register of an access's address, in [`random_pmp`]'s programs.
+const T0: u32 = 5;
+/// The register of the value an access stores.
+const T1: u32 = 6;
+/// What loads load into: neither the address and value registers, nor those
+/// the handler uses.
+const LOADED: [u32; 8] = [7, 9, 10, 11, 12, 13, 14, 15];
+
+/// A random access in or near one of `regions`: a load, a store, or LR.W and
+/// SC.W.
+fn random_access(rng: &mut Rng, regions: &[(u32, u32)]) -> Vec<u16> {
+    let mut code = Vec::new();
+    let (base, size) = rng.pick(regions);
+    // Near the region's start or end, or anywhere in it.
+    let addr = match rng.below(3) {
+        0 => base.wrapping_add(rng.below(16)).wrapping_sub(8),
+        1 => (base + size).wrapping_add(rng.below(16)).wrapping_sub(8),
+        _ => base + rng.below(size),
+    };
+    let addr = addr.clamp(RAM_BASE, RAM_BASE + RAM_SIZE - 4);
+    let value = rng.next() << 16 ^ rng.next();
+    code.extend(li(T1, value));
+    match rng.below(8) {
+        // LW, LH, LB and their unsigned forms, aligned.
+        0..=2 => {
+            let funct3 = rng.pick(&[0, 1, 2, 4, 5]);
+            let addr = addr & !((1 << (funct3 & 3)) - 1);
+            code.extend(li(T0, addr));
+            code.extend(halves(i_type(0, T0, funct3, rng.pick(&LOADED), 0x03)));
+        }
+        // SW, SH and SB, aligned.
+        3..=5 => {
+            let funct3 = rng.below(3);
+            let addr = addr & !((1 << funct3) - 1);
+            code.extend(li(T0, addr));
+            code.extend(halves(s_type(0, T1, T0, funct3)));
+        }
+        // LR.W, then SC.W at the same address or another.
+        _ => {
+            code.extend(li(T0, addr & !3));
+            code.extend(halves(0x1000_202F | T0 << 15 | rng.pick(&LOADED) << 7));
+            if rng.below(2) == 0 {
+                let (base, size) = rng.pick(regions);
+                code.extend(li(T0, (base + rng.below(size)) & !3));
+            }
+            code.extend(halves(0x1800_202F | T1 << 20 | T0 << 15 | rng.pick(&LOADED) << 7));
+        }
+    }
+    code
+}
+
 /// A program that configures the PMP at random, then makes loads, stores,
 /// LR.W and SC.W at random around its regions, in U-mode, in M-mode, or in
 /// M-mode with mstatus.MPRV and U-mode in MPP.
@@ -1657,11 +1725,6 @@ fn csrw(csr: u32, rs1: u32) -> Vec<u16> {
 /// which skips what faults, always run. Writes to the address registers
 /// after the configuration test the locks.
 fn random_pmp(seed: u64, accesses: usize) -> Vec<u8> {
-    const T0: u32 = 5;
-    const T1: u32 = 6;
-    // What loads load into: neither the address and value registers, nor
-    // those the handler uses.
-    const LOADED: [u32; 8] = [7, 9, 10, 11, 12, 13, 14, 15];
     let mut rng = Rng(seed);
     let elf = riscv_asm!(
         "
@@ -1732,42 +1795,7 @@ fn random_pmp(seed: u64, accesses: usize) -> Vec<u8> {
     }
 
     for _ in 0..accesses {
-        let (base, size) = rng.pick(&regions);
-        // Near the region's start or end, or anywhere in it.
-        let addr = match rng.below(3) {
-            0 => base.wrapping_add(rng.below(16)).wrapping_sub(8),
-            1 => (base + size).wrapping_add(rng.below(16)).wrapping_sub(8),
-            _ => base + rng.below(size),
-        };
-        let addr = addr.clamp(RAM_BASE, RAM_BASE + RAM_SIZE - 4);
-        let value = rng.next() << 16 ^ rng.next();
-        code.extend(li(T1, value));
-        match rng.below(8) {
-            // LW, LH, LB and their unsigned forms, aligned.
-            0..=2 => {
-                let funct3 = rng.pick(&[0, 1, 2, 4, 5]);
-                let addr = addr & !((1 << (funct3 & 3)) - 1);
-                code.extend(li(T0, addr));
-                code.extend(halves(i_type(0, T0, funct3, rng.pick(&LOADED), 0x03)));
-            }
-            // SW, SH and SB, aligned.
-            3..=5 => {
-                let funct3 = rng.below(3);
-                let addr = addr & !((1 << funct3) - 1);
-                code.extend(li(T0, addr));
-                code.extend(halves(s_type(0, T1, T0, funct3)));
-            }
-            // LR.W, then SC.W at the same address or another.
-            _ => {
-                code.extend(li(T0, addr & !3));
-                code.extend(halves(0x1000_202F | T0 << 15 | rng.pick(&LOADED) << 7));
-                if rng.below(2) == 0 {
-                    let (base, size) = rng.pick(&regions);
-                    code.extend(li(T0, (base + rng.below(size)) & !3));
-                }
-                code.extend(halves(0x1800_202F | T1 << 20 | T0 << 15 | rng.pick(&LOADED) << 7));
-            }
-        }
+        code.extend(random_access(&mut rng, &regions));
     }
     code.extend(halves(0x6F));
     let start = start as usize;

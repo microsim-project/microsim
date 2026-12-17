@@ -544,6 +544,58 @@ fn check_widths(file: &str, what: &str, widths: &[u32], size: u32) -> Result<(),
     }
 }
 
+/// The address of the peripheral `name`'s `register`: `offset` from its base,
+/// or where the chip file places it by name.
+fn address(
+    name: &str,
+    peripheral: &file::Peripheral,
+    register: &str,
+    offset: Option<u32>,
+) -> Result<u32, Error> {
+    Ok(match offset {
+        Some(offset) => {
+            let Some(base) = peripheral.base else {
+                return invalid(CHIP, format!("{name} has no base for {register}"));
+            };
+            if peripheral.at.contains_key(register) {
+                return invalid(CHIP, format!("{name} places {register}, which has an offset"));
+            }
+            match base.checked_add(offset) {
+                Some(address) => address,
+                None => return invalid(CHIP, format!("{name}'s {register} is past 4 GB")),
+            }
+        }
+        None => match peripheral.at.get(register) {
+            Some(&address) => address,
+            None => return invalid(CHIP, format!("{name} does not place {register}")),
+        },
+    })
+}
+
+/// The clock gate of the peripheral `name`, if it has one.
+fn gate(name: &str, peripheral: &file::Peripheral) -> Result<Option<Gate>, Error> {
+    Ok(match &peripheral.gate {
+        None => None,
+        Some(gate) => {
+            let Some((owner, register)) = gate.register.split_once('.') else {
+                return invalid(CHIP, format!("{name}'s gate {} is not P.R", gate.register));
+            };
+            let on_when_set = match gate.off_when {
+                0 => true,
+                1 => false,
+                other => return invalid(CHIP, format!("{name}'s gate is off when {other}")),
+            };
+            Some(Gate {
+                peripheral: owner.into(),
+                register: register.into(),
+                bit: gate.bit,
+                on_when_set,
+                on_at_reset: gate.reset,
+            })
+        }
+    })
+}
+
 /// A reset value as a file writes it, for a register of `size` bits.
 fn reset(file: &str, register: &str, reset: &file::Reset, size: u32) -> Result<Reset, Error> {
     let all = if size == 32 { u32::MAX } else { (1 << size) - 1 };
@@ -816,6 +868,66 @@ impl Loader<'_> {
                 return invalid(CHIP, format!("{name}'s n {letter:?} is not a number or a letter"));
             }
         };
+        let mut registers = self.registers(name, peripheral, kind, n.as_deref())?;
+        match (peripheral.base, peripheral.size) {
+            (None, Some(_)) => return invalid(CHIP, format!("{name} has a size but no base")),
+            (Some(base), Some(size)) if u64::from(base) + u64::from(size) > 1 << 32 => {
+                return invalid(CHIP, format!("{name}'s block is past 4 GB"));
+            }
+            _ => {}
+        }
+        if let Some(repeat) = peripheral.repeat {
+            let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
+                return invalid(CHIP, format!("{name} repeats, but has no base and size"));
+            };
+            if repeat == 0 || size % repeat != 0 {
+                return invalid(CHIP, format!("{name}'s size is not a multiple of {repeat:#x}"));
+            }
+            let end = u64::from(base) + u64::from(repeat);
+            if let Some(register) = registers.iter().find(|register| {
+                register.address < base
+                    || u64::from(register.address) + u64::from(register.size / 8) > end
+            }) {
+                return invalid(
+                    CHIP,
+                    format!("{name}'s {} is past the first {repeat:#x} bytes", register.name),
+                );
+            }
+        }
+        if peripheral.clock == Some(0) {
+            return invalid(CHIP, format!("{name}'s clock is 0 Hz"));
+        }
+        registers.sort_by_key(|register| register.address);
+
+        let interrupts = self.interrupts(name, peripheral, kind, core)?;
+
+        let gate = gate(name, peripheral)?;
+
+        Ok(Peripheral {
+            name: name.into(),
+            kind: peripheral.kind.clone(),
+            variant: peripheral.variant.clone(),
+            n,
+            base: peripheral.base,
+            size: peripheral.size,
+            repeat: peripheral.repeat,
+            clock: peripheral.clock,
+            interrupts,
+            gate,
+            registers,
+            checked: peripheral.checked,
+        })
+    }
+
+    /// The registers of the peripheral `name`, as its kind and its entry in
+    /// the chip file place them, in the kind file's order.
+    fn registers(
+        &self,
+        name: &str,
+        peripheral: &file::Peripheral,
+        kind: &Kind,
+        n: Option<&str>,
+    ) -> Result<Vec<Register>, Error> {
         let mut placed_by_name = BTreeSet::new();
         let mut uses_n = false;
         let mut registers = Vec::new();
@@ -829,7 +941,7 @@ impl Loader<'_> {
             }
             let register = if pattern.contains("{n}") {
                 uses_n = true;
-                let Some(n) = &n else {
+                let Some(n) = n else {
                     return invalid(CHIP, format!("{name} has no n for its register {pattern}"));
                 };
                 pattern.replace("{n}", n)
@@ -845,30 +957,10 @@ impl Loader<'_> {
                     unreachable!("a kind with offsets by variant has variants")
                 }
             };
-            let address = match offset {
-                Some(offset) => {
-                    let Some(base) = peripheral.base else {
-                        return invalid(CHIP, format!("{name} has no base for {register}"));
-                    };
-                    if peripheral.at.contains_key(&register) {
-                        return invalid(
-                            CHIP,
-                            format!("{name} places {register}, which has an offset"),
-                        );
-                    }
-                    match base.checked_add(offset) {
-                        Some(address) => address,
-                        None => return invalid(CHIP, format!("{name}'s {register} is past 4 GB")),
-                    }
-                }
-                None => match peripheral.at.get(&register) {
-                    Some(&address) => {
-                        placed_by_name.insert(register.clone());
-                        address
-                    }
-                    None => return invalid(CHIP, format!("{name} does not place {register}")),
-                },
-            };
+            let address = address(name, peripheral, &register, offset)?;
+            if offset.is_none() {
+                placed_by_name.insert(register.clone());
+            }
             let size = entry.size.unwrap_or(self.family.file.register_size);
             let written = peripheral.reset.get(&register).unwrap_or(&entry.reset);
             let reset = reset(CHIP, &format!("{name}.{register}"), written, size)?;
@@ -902,36 +994,18 @@ impl Loader<'_> {
         if n.is_some() && !uses_n {
             return invalid(CHIP, format!("{name} has an n, but its kind's names have no {{n}}"));
         }
-        match (peripheral.base, peripheral.size) {
-            (None, Some(_)) => return invalid(CHIP, format!("{name} has a size but no base")),
-            (Some(base), Some(size)) if u64::from(base) + u64::from(size) > 1 << 32 => {
-                return invalid(CHIP, format!("{name}'s block is past 4 GB"));
-            }
-            _ => {}
-        }
-        if let Some(repeat) = peripheral.repeat {
-            let (Some(base), Some(size)) = (peripheral.base, peripheral.size) else {
-                return invalid(CHIP, format!("{name} repeats, but has no base and size"));
-            };
-            if repeat == 0 || size % repeat != 0 {
-                return invalid(CHIP, format!("{name}'s size is not a multiple of {repeat:#x}"));
-            }
-            let end = u64::from(base) + u64::from(repeat);
-            if let Some(register) = registers.iter().find(|register| {
-                register.address < base
-                    || u64::from(register.address) + u64::from(register.size / 8) > end
-            }) {
-                return invalid(
-                    CHIP,
-                    format!("{name}'s {} is past the first {repeat:#x} bytes", register.name),
-                );
-            }
-        }
-        if peripheral.clock == Some(0) {
-            return invalid(CHIP, format!("{name}'s clock is 0 Hz"));
-        }
-        registers.sort_by_key(|register| register.address);
+        Ok(registers)
+    }
 
+    /// The interrupts of the peripheral `name`, numbered from the family's
+    /// first.
+    fn interrupts(
+        &self,
+        name: &str,
+        peripheral: &file::Peripheral,
+        kind: &Kind,
+        core: &Core,
+    ) -> Result<Vec<Interrupt>, Error> {
         let given: BTreeSet<_> = peripheral.interrupts.keys().collect();
         let named: BTreeSet<_> = kind.file.interrupts.iter().collect();
         if given != named {
@@ -959,42 +1033,7 @@ impl Loader<'_> {
             }
             interrupts.push(Interrupt { name: interrupt.clone(), number });
         }
-
-        let gate = match &peripheral.gate {
-            None => None,
-            Some(gate) => {
-                let Some((owner, register)) = gate.register.split_once('.') else {
-                    return invalid(CHIP, format!("{name}'s gate {} is not P.R", gate.register));
-                };
-                let on_when_set = match gate.off_when {
-                    0 => true,
-                    1 => false,
-                    other => return invalid(CHIP, format!("{name}'s gate is off when {other}")),
-                };
-                Some(Gate {
-                    peripheral: owner.into(),
-                    register: register.into(),
-                    bit: gate.bit,
-                    on_when_set,
-                    on_at_reset: gate.reset,
-                })
-            }
-        };
-
-        Ok(Peripheral {
-            name: name.into(),
-            kind: peripheral.kind.clone(),
-            variant: peripheral.variant.clone(),
-            n,
-            base: peripheral.base,
-            size: peripheral.size,
-            repeat: peripheral.repeat,
-            clock: peripheral.clock,
-            interrupts,
-            gate,
-            registers,
-            checked: peripheral.checked,
-        })
+        Ok(interrupts)
     }
 
     fn shared(&self, chip: &file::Chip) -> Result<Vec<Shared>, Error> {

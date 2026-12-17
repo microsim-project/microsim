@@ -154,6 +154,10 @@ fn take(input: In) -> Option<bool> {
 }
 
 /// Put a counter on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub(crate) fn add(
     sim: &mut Sim,
     pins: Pins,

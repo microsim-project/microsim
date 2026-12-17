@@ -848,6 +848,11 @@ pub struct Regs {
     dead_time: u64,
 }
 
+/// Refuse a `value` that sets a bit outside `bits`, as `what`.
+fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), Fault> {
+    if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+}
+
 impl Regs {
     fn new(
         kind: Kind,
@@ -1601,143 +1606,26 @@ impl Regs {
     fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let general = self.kind.general();
         let (breaks, dma) = (self.kind.breaks(), self.kind.dma());
-        let reserved = |bits: u32, what: &'static str| {
-            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
-        };
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 if dma => self.write_cr2(value)?,
-            reg::SMCR if general => {
-                reserved(0xFFFF | 0b11 << 20 | SMS_3, "a reserved bit of TIMx_SMCR")?;
-                let sms = value & SMS | (value & SMS_3) >> 13;
-                if (1..=3).contains(&sms) {
-                    return Err(Fault::Unmodelled { what: "timer encoder mode (SMS)" });
-                }
-                if sms != 0 {
-                    return Err(Fault::Unmodelled { what: "the timer slave modes (SMS)" });
-                }
-                if value & ECE != 0 {
-                    return Err(Fault::Unmodelled { what: "timer external clock mode 2 (ECE)" });
-                }
-                if value != 0 {
-                    return Err(Fault::Unmodelled {
-                        what: "the timer trigger and ETR settings in TIMx_SMCR",
-                    });
-                }
-            }
-            reg::DIER => {
-                let mut interrupts = UIE | self.per_channel(CC1IE, 1);
-                let mut requests = 0;
-                if dma {
-                    requests |= UDE | self.per_channel(ccde(1), 1);
-                }
-                if general {
-                    interrupts |= TIE;
-                    requests |= TDE;
-                }
-                if breaks {
-                    // COMIF is never set, as COMG is refused.
-                    interrupts |= COMIE | BIE;
-                }
-                if self.kind == Kind::Tim1 {
-                    requests |= COMDE;
-                }
-                reserved(interrupts | requests, "a reserved bit of TIMx_DIER")?;
-                if value & (TDE | COMDE) != 0 {
-                    return Err(Fault::Unmodelled {
-                        what: "timer DMA requests on the trigger and commutation events (TDE, \
-                               COMDE)",
-                    });
-                }
-                self.dier = value;
-            }
+            reg::SMCR if general => self.write_smcr(value)?,
+            reg::DIER => self.write_dier(value)?,
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
             // firmware commonly clears a flag by writing its complement.
             reg::SR => self.sr &= value | self.held_flags(),
-            reg::EGR => {
-                let mut known = UG | self.per_channel(CC1G, 1);
-                if general {
-                    known |= TG;
-                }
-                if breaks {
-                    known |= COMG | BG;
-                }
-                if self.kind == Kind::Tim1 {
-                    known |= B2G;
-                }
-                reserved(known, "a reserved bit of TIMx_EGR")?;
-                if value & COMG != 0 {
-                    return Err(Fault::Unmodelled { what: "the timer commutation event (COMG)" });
-                }
-                // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
-                if value & B2G != 0 && self.bdtr & (OSSI | OSSR) != OSSI | OSSR {
-                    return Err(Fault::Unmodelled {
-                        what: "the timer break 2 event (B2G) without OSSI and OSSR set",
-                    });
-                }
-                if value & (BG | B2G) != 0 {
-                    self.check_idle(self.cr2, self.ccer, self.bdtr & !MOE)?;
-                }
-                if value & UG != 0 {
-                    self.generate_update(cx.cycle);
-                }
-                // Section 18.4.6: with the channel an output, "CC1IF flag is
-                // set". With it an input, "The current value of the counter is
-                // captured in TIMx_CCR1 register."
-                for index in 0..self.kind.pins() {
-                    if value & ccg(index + 1) == 0 {
-                    } else if self.is_input(index) {
-                        self.capture_now(index, cx.cycle);
-                    } else {
-                        self.raise(ccif(index + 1), cx.cycle);
-                    }
-                }
-                // Section 18.4.6: "The TIF flag is set".
-                if value & TG != 0 {
-                    self.raise(TIF, cx.cycle);
-                }
-                // Section 20.6.5: "MOE bit is cleared and BIF flag is set."
-                // Section 17.4.6: B2G does the same with B2IF.
-                if value & BG != 0 {
-                    self.bdtr &= !MOE;
-                    self.raise(BIF, cx.cycle);
-                }
-                if value & B2G != 0 {
-                    self.bdtr &= !MOE;
-                    self.raise(B2IF, cx.cycle);
-                }
-            }
+            reg::EGR => self.write_egr(value, cx)?,
             reg::CCMR1 => self.write_ccmr(0, value)?,
             reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value)?,
             reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value)?,
-            reg::CCER => {
-                let complementary = (0..self.kind.pins())
-                    .filter(|&index| self.kind.complementary(index))
-                    .fold(0, |bits, index| bits | CC1NE << (4 * index));
-                // Section 17.4.11: channels 5 and 6 have CCxE and CCxP.
-                let internal = (self.kind.pins()..self.channels.len())
-                    .fold(0, |bits, index| bits | (CC1E | CC1P) << (4 * index));
-                reserved(
-                    self.per_channel(CC1E | CC1P | CC1NP, 4) | complementary | internal,
-                    "a reserved bit of TIMx_CCER",
-                )?;
-                self.check_channels(self.cr1, self.ccmr, value)?;
-                self.check_idle(self.cr2, value, self.bdtr)?;
-                let old = std::mem::replace(&mut self.ccer, value);
-                for index in 0..self.channels.len() {
-                    let enable = cce(index + 1);
-                    if self.is_input(index) && value & enable != 0 && old & enable == 0 {
-                        self.start_capture(index, cx);
-                    }
-                }
-            }
+            reg::CCER => self.write_ccer(value, cx)?,
             reg::CNT => self.write_cnt(value & !UIFCPY)?,
             reg::PSC => {
-                reserved(0xFFFF, "a reserved bit of TIMx_PSC")?;
+                reserved(value, 0xFFFF, "a reserved bit of TIMx_PSC")?;
                 self.psc = value;
             }
             reg::ARR => {
-                reserved(0xFFFF, "a reserved bit of TIMx_ARR")?;
+                reserved(value, 0xFFFF, "a reserved bit of TIMx_ARR")?;
                 if value == 0 {
                     // Section 18.4.15: "The counter is blocked while the
                     // auto-reload value is null."
@@ -1752,39 +1640,18 @@ impl Regs {
                 self.arr = value;
             }
             offset if self.channel_of(offset).is_some() => {
-                let index = self.channel_of(offset).unwrap();
-                if index == 4 && value & GC5C != 0 {
-                    return Err(Fault::Unmodelled {
-                        what: "timer channel 5 grouped with channels 1 to 3 (GC5Cx)",
-                    });
-                }
-                reserved(0xFFFF, "a reserved bit of TIMx_CCRx")?;
-                if self.is_input(index) {
-                    // Section 18.4.16: "The TIMx_CCR1 register is read-only
-                    // and cannot be programmed."
-                    if value != self.channels[index].ccr {
-                        return Err(Fault::Unmodelled {
-                            what: "writing TIMx_CCRx of a channel that captures",
-                        });
-                    }
-                    return Ok(());
-                }
-                self.channels[index].ccr = value;
-                if self.ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
-                    self.channels[index].ccr_now = value;
-                    self.compare();
-                }
+                self.write_ccr(self.channel_of(offset).unwrap(), value)?;
             }
             reg::RCR if breaks => {
                 // Sections 17.4.15 and 20.6.12: 16 bits on TIM1, 8 on TIM16.
-                reserved(if general { 0xFFFF } else { 0xFF }, "a reserved bit of TIMx_RCR")?;
+                reserved(value, if general { 0xFFFF } else { 0xFF }, "a reserved bit of TIMx_RCR")?;
                 // Section 20.6.12: the repetition counter takes the value at
                 // the next update event that it makes.
                 self.rcr = value;
             }
             reg::BDTR if breaks => self.write_bdtr(value, cx)?,
             reg::DCR if dma => {
-                reserved(0b1_1111 << 8 | 0b1_1111, "a reserved bit of TIMx_DCR")?;
+                reserved(value, 0b1_1111 << 8 | 0b1_1111, "a reserved bit of TIMx_DCR")?;
                 if value != 0 {
                     return Err(Fault::Unmodelled { what: "timer DMA bursts (TIMx_DCR)" });
                 }
@@ -1794,6 +1661,7 @@ impl Regs {
             }
             reg::AF1 if breaks => {
                 reserved(
+                    value,
                     BKINE | BKINP | if general { ETRSEL } else { 0 },
                     "a reserved bit of TIMx_AF1",
                 )?;
@@ -1807,41 +1675,205 @@ impl Regs {
             }
             reg::AF1 if general => {
                 // Section 18.4.23: ETRSEL values but 0000 are reserved.
-                reserved(0, "a reserved TIMx_AF1 value")?;
+                reserved(value, 0, "a reserved TIMx_AF1 value")?;
             }
             reg::AF2 if self.kind == Kind::Tim1 => {
-                reserved(BK2INE | BK2INP, "a reserved bit of TIMx_AF2")?;
+                reserved(value, BK2INE | BK2INP, "a reserved bit of TIMx_AF2")?;
                 self.af2 = value;
                 self.look_at_breaks(cx);
             }
-            reg::TISEL => {
-                if general {
-                    // Sections 17.4.28 and 18.4.25: TIxSEL values but 0000
-                    // are reserved.
-                    reserved(0, "a reserved TIMx_TISEL value")?;
-                } else if breaks {
-                    reserved(0xF, "a reserved bit of TIMx_TISEL")?;
-                    // Sections 20.6.18 and 20.6.20: TI1SEL also selects
-                    // clocks, which differ between TIM16 and TIM17.
-                    if value != 0 {
-                        return Err(Fault::Unmodelled {
-                            what: "timer inputs other than the pin (TISEL)",
-                        });
-                    }
-                } else {
-                    reserved(0xF, "a reserved bit of TIMx_TISEL")?;
-                    // Section 19.4.12: values above 0100 are reserved. Input
-                    // capture alone uses the selection.
-                    if value > 0b0100 {
-                        return Err(Fault::Unmodelled {
-                            what: "a reserved TIMx_TISEL TI1SEL value",
-                        });
-                    }
-                }
-                self.tisel = value;
-            }
+            reg::TISEL => self.write_tisel(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
+        Ok(())
+    }
+
+    /// Take a write of TIMx_SMCR, whose slave modes, trigger and ETR settings are refused.
+    fn write_smcr(&mut self, value: u32) -> Result<(), Fault> {
+        reserved(value, 0xFFFF | 0b11 << 20 | SMS_3, "a reserved bit of TIMx_SMCR")?;
+        let sms = value & SMS | (value & SMS_3) >> 13;
+        if (1..=3).contains(&sms) {
+            return Err(Fault::Unmodelled { what: "timer encoder mode (SMS)" });
+        }
+        if sms != 0 {
+            return Err(Fault::Unmodelled { what: "the timer slave modes (SMS)" });
+        }
+        if value & ECE != 0 {
+            return Err(Fault::Unmodelled { what: "timer external clock mode 2 (ECE)" });
+        }
+        if value != 0 {
+            return Err(Fault::Unmodelled {
+                what: "the timer trigger and ETR settings in TIMx_SMCR",
+            });
+        }
+        Ok(())
+    }
+
+    /// Take a write of TIMx_DIER, with the interrupt and DMA request enables this timer has.
+    fn write_dier(&mut self, value: u32) -> Result<(), Fault> {
+        let general = self.kind.general();
+        let breaks = self.kind.breaks();
+        let dma = self.kind.dma();
+        let mut interrupts = UIE | self.per_channel(CC1IE, 1);
+        let mut requests = 0;
+        if dma {
+            requests |= UDE | self.per_channel(ccde(1), 1);
+        }
+        if general {
+            interrupts |= TIE;
+            requests |= TDE;
+        }
+        if breaks {
+            // COMIF is never set, as COMG is refused.
+            interrupts |= COMIE | BIE;
+        }
+        if self.kind == Kind::Tim1 {
+            requests |= COMDE;
+        }
+        reserved(value, interrupts | requests, "a reserved bit of TIMx_DIER")?;
+        if value & (TDE | COMDE) != 0 {
+            return Err(Fault::Unmodelled {
+                what: "timer DMA requests on the trigger and commutation events (TDE, \
+                       COMDE)",
+            });
+        }
+        self.dier = value;
+        Ok(())
+    }
+
+    /// Generate the events that a write of TIMx_EGR asks for.
+    fn write_egr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        let general = self.kind.general();
+        let breaks = self.kind.breaks();
+        let mut known = UG | self.per_channel(CC1G, 1);
+        if general {
+            known |= TG;
+        }
+        if breaks {
+            known |= COMG | BG;
+        }
+        if self.kind == Kind::Tim1 {
+            known |= B2G;
+        }
+        reserved(value, known, "a reserved bit of TIMx_EGR")?;
+        if value & COMG != 0 {
+            return Err(Fault::Unmodelled { what: "the timer commutation event (COMG)" });
+        }
+        // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
+        if value & B2G != 0 && self.bdtr & (OSSI | OSSR) != OSSI | OSSR {
+            return Err(Fault::Unmodelled {
+                what: "the timer break 2 event (B2G) without OSSI and OSSR set",
+            });
+        }
+        if value & (BG | B2G) != 0 {
+            self.check_idle(self.cr2, self.ccer, self.bdtr & !MOE)?;
+        }
+        if value & UG != 0 {
+            self.generate_update(cx.cycle);
+        }
+        // Section 18.4.6: with the channel an output, "CC1IF flag is
+        // set". With it an input, "The current value of the counter is
+        // captured in TIMx_CCR1 register."
+        for index in 0..self.kind.pins() {
+            if value & ccg(index + 1) == 0 {
+            } else if self.is_input(index) {
+                self.capture_now(index, cx.cycle);
+            } else {
+                self.raise(ccif(index + 1), cx.cycle);
+            }
+        }
+        // Section 18.4.6: "The TIF flag is set".
+        if value & TG != 0 {
+            self.raise(TIF, cx.cycle);
+        }
+        // Section 20.6.5: "MOE bit is cleared and BIF flag is set."
+        // Section 17.4.6: B2G does the same with B2IF.
+        if value & BG != 0 {
+            self.bdtr &= !MOE;
+            self.raise(BIF, cx.cycle);
+        }
+        if value & B2G != 0 {
+            self.bdtr &= !MOE;
+            self.raise(B2IF, cx.cycle);
+        }
+        Ok(())
+    }
+
+    /// Take a write of TIMx_CCER, and start capturing on the input channels it enables.
+    fn write_ccer(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        let complementary = (0..self.kind.pins())
+            .filter(|&index| self.kind.complementary(index))
+            .fold(0, |bits, index| bits | CC1NE << (4 * index));
+        // Section 17.4.11: channels 5 and 6 have CCxE and CCxP.
+        let internal = (self.kind.pins()..self.channels.len())
+            .fold(0, |bits, index| bits | (CC1E | CC1P) << (4 * index));
+        reserved(
+            value,
+            self.per_channel(CC1E | CC1P | CC1NP, 4) | complementary | internal,
+            "a reserved bit of TIMx_CCER",
+        )?;
+        self.check_channels(self.cr1, self.ccmr, value)?;
+        self.check_idle(self.cr2, value, self.bdtr)?;
+        let old = std::mem::replace(&mut self.ccer, value);
+        for index in 0..self.channels.len() {
+            let enable = cce(index + 1);
+            if self.is_input(index) && value & enable != 0 && old & enable == 0 {
+                self.start_capture(index, cx);
+            }
+        }
+        Ok(())
+    }
+
+    /// Take a write of channel `index`'s TIMx_CCRx.
+    fn write_ccr(&mut self, index: usize, value: u32) -> Result<(), Fault> {
+        if index == 4 && value & GC5C != 0 {
+            return Err(Fault::Unmodelled {
+                what: "timer channel 5 grouped with channels 1 to 3 (GC5Cx)",
+            });
+        }
+        reserved(value, 0xFFFF, "a reserved bit of TIMx_CCRx")?;
+        if self.is_input(index) {
+            // Section 18.4.16: "The TIMx_CCR1 register is read-only
+            // and cannot be programmed."
+            if value != self.channels[index].ccr {
+                return Err(Fault::Unmodelled {
+                    what: "writing TIMx_CCRx of a channel that captures",
+                });
+            }
+            return Ok(());
+        }
+        self.channels[index].ccr = value;
+        if self.ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
+            self.channels[index].ccr_now = value;
+            self.compare();
+        }
+        Ok(())
+    }
+
+    /// Take a write of TIMx_TISEL, of which only the pins are modelled.
+    fn write_tisel(&mut self, value: u32) -> Result<(), Fault> {
+        let general = self.kind.general();
+        let breaks = self.kind.breaks();
+        if general {
+            // Sections 17.4.28 and 18.4.25: TIxSEL values but 0000
+            // are reserved.
+            reserved(value, 0, "a reserved TIMx_TISEL value")?;
+        } else if breaks {
+            reserved(value, 0xF, "a reserved bit of TIMx_TISEL")?;
+            // Sections 20.6.18 and 20.6.20: TI1SEL also selects
+            // clocks, which differ between TIM16 and TIM17.
+            if value != 0 {
+                return Err(Fault::Unmodelled { what: "timer inputs other than the pin (TISEL)" });
+            }
+        } else {
+            reserved(value, 0xF, "a reserved bit of TIMx_TISEL")?;
+            // Section 19.4.12: values above 0100 are reserved. Input
+            // capture alone uses the selection.
+            if value > 0b0100 {
+                return Err(Fault::Unmodelled { what: "a reserved TIMx_TISEL TI1SEL value" });
+            }
+        }
+        self.tisel = value;
         Ok(())
     }
 

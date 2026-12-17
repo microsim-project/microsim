@@ -1046,6 +1046,7 @@ impl Block for I2c {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one match over the I2C controller's registers")]
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         self.sync(cx);
         // Those that "can be written only when the I2C interface is

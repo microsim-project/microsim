@@ -72,3 +72,5 @@ overflow-checks = false
 [workspace.lints.clippy]
 too_long_first_doc_paragraph = "warn"
 mod_module_files = "warn"
+absolute_paths = "warn"
+too_many_lines = "warn"

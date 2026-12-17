@@ -460,6 +460,7 @@ fn word_register(prefix: Prefix, mode: Mode, same: bool) -> Index {
 }
 
 /// Decode an opcode after `prefix`. `None` if it is no instruction.
+#[expect(clippy::too_many_lines, reason = "the STM8 opcode map, as one match")]
 pub(crate) fn decode(prefix: Prefix, opcode: u8) -> Option<Op> {
     use Index::{X, Y};
     let row = opcode >> 4;

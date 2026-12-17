@@ -264,39 +264,7 @@ impl Io {
         if let Also::One(id) = also {
             mark(&mut due, id);
         }
-        // The waits whose cycle has come.
-        if self.wake.is_some_and(|wake| wake <= cx.cycle) {
-            let mut index = 0;
-            while index < self.timers.len() {
-                if self.timers[index].cycle <= cx.cycle {
-                    self.timers_changed = true;
-                    self.timers.swap_remove(index).waker.wake();
-                } else {
-                    index += 1;
-                }
-            }
-        }
-        // The waits for the clock, if it has changed since the last poll.
-        if std::mem::replace(&mut self.clock_seen, cx.clock.changes()) != cx.clock.changes() {
-            for (_, waker) in self.clock_waits.drain(..) {
-                waker.wake();
-            }
-        }
-        // The waits for the chip to leave reset, if it runs.
-        if cx.running_since().is_some() {
-            for (_, waker) in self.running_waits.drain(..) {
-                waker.wake();
-            }
-        }
-        // The waits for a net which has changed since the last poll.
-        for watched in &mut self.watched {
-            let count = cx.nets.changes(watched.net);
-            if std::mem::replace(&mut watched.seen, count) != count {
-                for (_, waker) in watched.waits.drain(..) {
-                    waker.wake();
-                }
-            }
-        }
+        self.wake_waits(cx);
         if all {
             for id in self.peripherals.ids() {
                 mark(&mut due, id);
@@ -351,6 +319,50 @@ impl Io {
         self.due = due;
         self.woken = woken;
 
+        self.update_lines(cx);
+    }
+
+    /// Wake the waits whose cycle has come, and those for a clock, a reset
+    /// or a net that has changed since the last poll.
+    fn wake_waits(&mut self, cx: &BusCx) {
+        // The waits whose cycle has come.
+        if self.wake.is_some_and(|wake| wake <= cx.cycle) {
+            let mut index = 0;
+            while index < self.timers.len() {
+                if self.timers[index].cycle <= cx.cycle {
+                    self.timers_changed = true;
+                    self.timers.swap_remove(index).waker.wake();
+                } else {
+                    index += 1;
+                }
+            }
+        }
+        // The waits for the clock, if it has changed since the last poll.
+        if std::mem::replace(&mut self.clock_seen, cx.clock.changes()) != cx.clock.changes() {
+            for (_, waker) in self.clock_waits.drain(..) {
+                waker.wake();
+            }
+        }
+        // The waits for the chip to leave reset, if it runs.
+        if cx.running_since().is_some() {
+            for (_, waker) in self.running_waits.drain(..) {
+                waker.wake();
+            }
+        }
+        // The waits for a net which has changed since the last poll.
+        for watched in &mut self.watched {
+            let count = cx.nets.changes(watched.net);
+            if std::mem::replace(&mut watched.seen, count) != count {
+                for (_, waker) in watched.waits.drain(..) {
+                    waker.wake();
+                }
+            }
+        }
+    }
+
+    /// Work out the interrupt lines at this cycle and the next, and the
+    /// earliest wake.
+    fn update_lines(&mut self, cx: &BusCx) {
         // Going through every peripheral for the lines and for the earliest
         // wake was a third of the toggle benchmark's polls, so both are
         // only worked out again when a peripheral said something new.

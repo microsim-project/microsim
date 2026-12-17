@@ -151,6 +151,10 @@ const Q: [&str; 8] = [
 ];
 
 /// Put a 74HC595 on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let ser = In::new(sim, pins.ser).named("74HC595 SER");
     let srclk = In::new(sim, pins.srclk).named("74HC595 SRCLK");

@@ -35,7 +35,7 @@ use microsim_core::finding::{Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
-use microsim_core::sim::{Sim, join};
+use microsim_core::sim::{Sim, Time, join};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
@@ -296,6 +296,40 @@ impl Processor {
     }
 }
 
+/// A W65C51N's pins, each on the net `pin` gives it, with the board's ties and
+/// pull-up on CTSB, DSRB, DCDB and RxD.
+fn acia_pins(
+    name: &str,
+    pin: &mut dyn FnMut(String, &mut Nets) -> NetId,
+    nets: &mut Nets,
+    now: Time,
+    irqb: NetId,
+) -> w65c51n::Pins {
+    let mut signal = |signal: &str| pin(format!("{name}.{signal}"), nets);
+    let acia_pins = w65c51n::Pins {
+        txd: signal("TxD"),
+        rxd: signal("RxD"),
+        rxc: signal("RxC"),
+        rtsb: signal("RTSB"),
+        ctsb: signal("CTSB"),
+        dtrb: signal("DTRB"),
+        dsrb: signal("DSRB"),
+        dcdb: signal("DCDB"),
+        irqb,
+    };
+    let pulls = [
+        (acia_pins.ctsb, Drive::PullDown),
+        (acia_pins.dsrb, Drive::PullDown),
+        (acia_pins.dcdb, Drive::PullDown),
+        (acia_pins.rxd, Drive::PullUp),
+    ];
+    for (net, pull) in pulls {
+        let driver = nets.add_driver(net);
+        nets.drive(driver, pull, now);
+    }
+    acia_pins
+}
+
 impl Core for Processor {
     type Memory = Memory;
     type Config = Config;
@@ -355,28 +389,7 @@ impl Core for Processor {
                     peripherals.push(name, via)
                 }
                 "w65c51n" => {
-                    let mut signal = |signal: &str| pin(format!("{name}.{signal}"), nets);
-                    let acia_pins = w65c51n::Pins {
-                        txd: signal("TxD"),
-                        rxd: signal("RxD"),
-                        rxc: signal("RxC"),
-                        rtsb: signal("RTSB"),
-                        ctsb: signal("CTSB"),
-                        dtrb: signal("DTRB"),
-                        dsrb: signal("DSRB"),
-                        dcdb: signal("DCDB"),
-                        irqb,
-                    };
-                    let pulls = [
-                        (acia_pins.ctsb, Drive::PullDown),
-                        (acia_pins.dsrb, Drive::PullDown),
-                        (acia_pins.dcdb, Drive::PullDown),
-                        (acia_pins.rxd, Drive::PullUp),
-                    ];
-                    for (net, pull) in pulls {
-                        let driver = nets.add_driver(net);
-                        nets.drive(driver, pull, now);
-                    }
+                    let acia_pins = acia_pins(name, &mut pin, nets, now, irqb);
                     let acia = w65c51n::new(peripheral, acia_pins, nets).map_err(refuse)?;
                     peripherals.push(name, acia)
                 }

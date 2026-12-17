@@ -340,6 +340,10 @@ fn switch(enable: Enable, disable: Disable, was: Drive, is: Drive) -> Time {
 }
 
 /// Put a 74LS593 on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let named = |net, name| In::new(sim, net).named(name);
     let cload = named(pins.cload, "74LS593 CLOAD");

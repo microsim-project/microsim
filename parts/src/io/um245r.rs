@@ -202,6 +202,10 @@ struct Read {
 }
 
 /// Put a UM245R on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Usb {
     let fifo = sim.state(Fifo::default());
     let sent = sim.signal();

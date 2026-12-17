@@ -189,6 +189,10 @@ fn enabled(cs: Level, we: Level) -> Option<bool> {
 }
 
 /// Put a 74F189 on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let a = std::array::from_fn(|bit| In::new(sim, pins.a[bit]).named(A[bit]));
     let d: [In; 4] = std::array::from_fn(|bit| In::new(sim, pins.d[bit]).named(D[bit]));

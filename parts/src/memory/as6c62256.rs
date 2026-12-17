@@ -264,6 +264,10 @@ struct Write {
 }
 
 /// Put an AS6C62256 on the board, holding nothing written yet.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Ram {
     let memory = sim.state(vec![[None; 8]; BYTES]);
     let address = std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit]));

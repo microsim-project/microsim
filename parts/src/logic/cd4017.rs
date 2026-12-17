@@ -138,6 +138,10 @@ const OUTPUTS: [&str; 10] = [
 ];
 
 /// Put a CD4017B on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let clock = In::new(sim, pins.clock).named("CD4017B CLOCK");
     let inhibit = In::new(sim, pins.clock_inhibit).named("CD4017B CLOCK INHIBIT");

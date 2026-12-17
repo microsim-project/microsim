@@ -39,6 +39,7 @@ impl Cpu {
         self.start_state().pc
     }
 
+    #[expect(clippy::too_many_lines, reason = "one match over the STM8 operations")]
     fn operate<B: Bus>(&mut self, bus: &mut B, op: Op) -> Result<(), Stop> {
         match op {
             Op::Alu(alu, mode) => {

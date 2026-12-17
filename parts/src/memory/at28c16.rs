@@ -228,6 +228,10 @@ struct Cycle {
 /// # Panics
 ///
 /// If `memory` is not [`BYTES`] long.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the part's behaviour is one task whose loop keeps its state in locals"
+)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, memory: Vec<u8>) -> Eeprom {
     assert_eq!(memory.len(), BYTES, "an AT28C16 holds {BYTES} bytes");
     let memory = sim.state(memory);
