@@ -338,6 +338,7 @@ impl<Io> Cx<Io> {
 
     /// Use what is lent. Panics outside a poll, inside another use, and
     /// for another core's step.
+    #[expect(unsafe_code, reason = "the core's step borrows the core and bus through a loan")]
     fn parts<R>(&self, use_them: impl FnOnce(&mut Parts<'_, Io>) -> R) -> R {
         let (pointer, _taken) = LoanMut::take(&PARTS, self.owner, OUTSIDE, ELSEWHERE);
         // SAFETY: `Cpu::poll_slow` lends a pointer to its `Parts<'_, Io>`

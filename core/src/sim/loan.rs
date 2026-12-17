@@ -6,6 +6,8 @@
 //! A [`LoanMut`] does the same for a mutable reference, as the futures of
 //! async peripherals and of CPU cores need.
 
+#![expect(unsafe_code, reason = "a loan is a pointer, valid only while it is lent")]
+
 use std::cell::Cell;
 use std::ptr;
 use std::thread::LocalKey;

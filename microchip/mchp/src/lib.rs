@@ -14,6 +14,7 @@
 //!
 //! Only on Linux on x86-64, the one platform the pack has the core for.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![expect(unsafe_code, reason = "the core is a C library, loaded and called through FFI")]
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;

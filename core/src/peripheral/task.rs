@@ -35,6 +35,11 @@
 //! are at the start of the instant, and what it drives is applied when
 //! everything at that instant has run.
 
+#![expect(
+    unsafe_code,
+    reason = "the registers and the bus are reached through loans, valid only while lent"
+)]
+
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
