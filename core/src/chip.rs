@@ -40,7 +40,7 @@ use crate::peripheral::{
     WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
-use crate::sim::{Activity, Builder, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
+use crate::sim::{Activity, Builder, Clock, Cpu, Device, DeviceCx, Id, Sim, Stop, Time};
 
 /// One access by the core, or a debugger, to a peripheral's registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1255,7 +1255,7 @@ impl<C: Core> Machine<C> {
         let mut machine = C::build(&mut b, config.into())?;
         machine.chip.start_at(b.now());
         let name = machine.name.clone();
-        let id = b.add(machine);
+        let id = b.add_cpu(machine);
         sim.set_value(component, name);
         Ok(id)
     }
@@ -1437,9 +1437,11 @@ impl<C: Core> Device for Machine<C> {
             cx.wake_at(time);
         }
     }
+}
 
-    fn local_time(&self) -> Option<Time> {
-        Some(self.chip.clock.time_of_edge(self.cycles()))
+impl<C: Core> Cpu for Machine<C> {
+    fn local_time(&self) -> Time {
+        self.chip.clock.time_of_edge(self.cycles())
     }
 
     fn step(&mut self) -> Result<Activity, ComponentFault> {

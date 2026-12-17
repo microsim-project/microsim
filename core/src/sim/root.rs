@@ -28,12 +28,13 @@
 //!
 //! # CPUs
 //!
-//! A device that executes code is "active": it has its own position on the
-//! timeline, and executes on its own until it reaches outside itself, such
-//! as with a bus access. That has to see the world as it is at that moment,
-//! so the CPU waits ([`Activity::Waiting`]). Once everything up to then has
-//! happened, the root resumes it ([`Device::resume`]) in a round of its
-//! own, in which it makes the access and carries on.
+//! A device that executes code is "active", a [`Cpu`]: it has its own
+//! position on the timeline, and executes on its own until it reaches
+//! outside itself, such as with a bus access. That has to see the world as
+//! it is at that moment, so the CPU waits ([`Activity::Waiting`]). Once
+//! everything up to then has happened, the root resumes it
+//! ([`Cpu::resume`]) in a round of its own, in which it makes the access
+//! and carries on.
 //!
 //! With more than one CPU, the one that is furthest behind runs next, up to
 //! the time of the next one. Its last instruction may overshoot that by a
@@ -149,7 +150,7 @@ pub enum Activity {
     },
     /// The instruction being executed waits for an access to a peripheral,
     /// due at this time. Once everything up to then has happened,
-    /// [`Device::resume`] performs it and carries on.
+    /// [`Cpu::resume`] performs it and carries on.
     Waiting(Time),
 }
 
@@ -164,35 +165,30 @@ pub trait Device: Any + Send {
     /// for has come, or a net it watches has changed. Being polled without
     /// either is harmless.
     fn poll(&mut self, cx: &mut DeviceCx);
+}
 
-    /// Where an active device (a CPU) is on the timeline. Passive devices
-    /// only react to events and return `None`.
-    fn local_time(&self) -> Option<Time> {
-        None
-    }
+/// An active device, such as a CPU: it runs on a timeline of its own,
+/// which the simulation keeps in step with everything else. Added with
+/// [`Builder::add_cpu`].
+pub trait Cpu: Device {
+    /// Where it is on the timeline.
+    fn local_time(&self) -> Time;
 
     /// Execute one step: an instruction or an interrupt entry.
-    fn step(&mut self) -> Result<Activity, ComponentFault> {
-        unreachable!("only active devices are stepped")
-    }
+    fn step(&mut self) -> Result<Activity, ComponentFault>;
 
-    /// Execute until `limit`, or until blocked, or until the device waits
-    /// for something outside it.
-    fn execute(&mut self, _limit: Time) -> Result<Activity, ComponentFault> {
-        unreachable!("only active devices are executed")
-    }
+    /// Execute until `limit`, or until blocked, or until it waits for
+    /// something outside it.
+    fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault>;
 
-    /// Perform the access the device waits for, at `cx.time`, and carry on
-    /// with the instruction that waits for it. Like a poll, the device puts
-    /// what it changes into `cx`. Called only after the device reported
-    /// [`Activity::Waiting`].
-    fn resume(&mut self, _cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
-        unreachable!("only a device that waits is resumed")
-    }
+    /// Perform the access it waits for, at `cx.time`, and carry on with the
+    /// instruction that waits for it. Like a poll, it puts what it changes
+    /// into `cx`. Called only after it reported [`Activity::Waiting`].
+    fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault>;
 
-    /// Let time pass while blocked, to at least `until`. Called before the
-    /// device executes again after it reported being blocked.
-    fn idle_until(&mut self, _until: Time) {}
+    /// Let time pass while blocked, to at least `until`. Called before it
+    /// executes again after it reported being blocked.
+    fn idle_until(&mut self, until: Time);
 }
 
 /// Why a run returned without a fault.
@@ -218,10 +214,46 @@ enum Event {
     },
 }
 
+/// A device as the simulation holds it, which says whether it is a CPU.
+enum Held {
+    Passive(Box<dyn Device>),
+    Cpu(Box<dyn Cpu>),
+}
+
+impl Held {
+    fn device(&self) -> &dyn Device {
+        match self {
+            Held::Passive(device) => &**device,
+            Held::Cpu(cpu) => &**cpu,
+        }
+    }
+
+    fn device_mut(&mut self) -> &mut dyn Device {
+        match self {
+            Held::Passive(device) => &mut **device,
+            Held::Cpu(cpu) => &mut **cpu,
+        }
+    }
+
+    fn cpu(&self) -> Option<&dyn Cpu> {
+        match self {
+            Held::Passive(_) => None,
+            Held::Cpu(cpu) => Some(&**cpu),
+        }
+    }
+
+    fn cpu_mut(&mut self) -> Option<&mut dyn Cpu> {
+        match self {
+            Held::Passive(_) => None,
+            Held::Cpu(cpu) => Some(&mut **cpu),
+        }
+    }
+}
+
 /// What the simulation keeps of one device.
 struct DeviceSlot {
-    /// `None` while the device is being built or is executing.
-    device: Option<Box<dyn Device>>,
+    /// `None` while the device is being built.
+    device: Option<Held>,
     /// The time it asked to be polled at and the event that will do it.
     wake: Option<(Time, EventId)>,
     /// What it is polled with.
@@ -401,7 +433,14 @@ impl Builder<'_> {
         build: impl FnOnce(&mut Builder, DeviceId) -> T,
     ) -> Id<T> {
         let component = self.component;
-        self.sim.add_device(component, |sim, id| build(&mut Builder { sim, component }, id))
+        let build = |sim: &mut Sim, id| build(&mut Builder { sim, component }, id);
+        self.sim.add_device(component, build, |device| Held::Passive(Box::new(device)))
+    }
+
+    /// Add a CPU: a device that runs on a timeline of its own. It is polled
+    /// as any device is, and runs when the simulation does.
+    pub fn add_cpu<T: Cpu>(&mut self, cpu: T) -> Id<T> {
+        self.sim.add_device(self.component, |_, _| cpu, |cpu| Held::Cpu(Box::new(cpu)))
     }
 
     /// Add a driver of `net`.
@@ -596,6 +635,7 @@ impl Sim {
         &mut self,
         component: ComponentId,
         build: impl FnOnce(&mut Sim, DeviceId) -> T,
+        hold: impl FnOnce(T) -> Held,
     ) -> Id<T> {
         let index = self.devices.len();
         let id = DeviceId(index as u32);
@@ -609,7 +649,7 @@ impl Sim {
             waiting: false,
         });
         let device = build(self, id);
-        self.devices[index].device = Some(Box::new(device));
+        self.devices[index].device = Some(hold(device));
         self.ready.push(id);
         Id { device: id, marker: PhantomData }
     }
@@ -733,13 +773,16 @@ impl Sim {
 
     pub fn get<T: Device>(&self, id: Id<T>) -> &T {
         let device: &dyn Any =
-            self.devices[id.device.0 as usize].device.as_deref().expect("device is executing");
+            self.devices[id.device.0 as usize].device.as_ref().expect("device is built").device();
         device.downcast_ref().expect("device has the type of its id")
     }
 
     pub fn get_mut<T: Device>(&mut self, id: Id<T>) -> &mut T {
-        let device: &mut dyn Any =
-            self.devices[id.device.0 as usize].device.as_deref_mut().expect("device is executing");
+        let device: &mut dyn Any = self.devices[id.device.0 as usize]
+            .device
+            .as_mut()
+            .expect("device is built")
+            .device_mut();
         device.downcast_mut().expect("device has the type of its id")
     }
 
@@ -866,7 +909,7 @@ impl Sim {
 
         for &device in &batch.devices {
             let slot = &mut self.devices[device.0 as usize];
-            let target = slot.device.as_deref_mut().expect("device is in its slot");
+            let target = slot.device.as_mut().expect("device is built").device_mut();
             let start = effects.len();
             let mut cx = DeviceCx {
                 time,
@@ -975,8 +1018,15 @@ impl Sim {
         }
     }
 
+    /// Where the device at `index` is on the timeline, if it is a CPU.
     fn local_time(&self, index: usize) -> Option<Time> {
-        self.devices[index].device.as_ref()?.local_time()
+        Some(self.devices[index].device.as_ref()?.cpu()?.local_time())
+    }
+
+    /// The CPU at `index`.
+    fn cpu_mut(&mut self, index: usize) -> &mut dyn Cpu {
+        let held = self.devices[index].device.as_mut().expect("device is built");
+        held.cpu_mut().expect("device is a CPU")
     }
 
     /// Run until nothing more can happen, the given time is reached, or a
@@ -1056,8 +1106,8 @@ impl Sim {
             let limit = deadline
                 .min(self.queue.next_time().unwrap_or(deadline))
                 .min(other.unwrap_or(deadline));
-            let device = self.devices[index].device.as_mut().expect("device is in its slot");
-            let activity = device
+            let activity = self
+                .cpu_mut(index)
                 .execute(limit)
                 .map_err(|fault| self.of_device(DeviceId(index as u32), fault))?;
             self.carry_on(index, activity, &mut ready);
@@ -1102,7 +1152,10 @@ impl Sim {
     /// Have a CPU perform the access its instruction waits for, at `time`,
     /// in a round of its own. Everything up to `time` has happened.
     fn resume(&mut self, device: DeviceId, time: Time) -> Result<Activity, Fault> {
-        self.round(device, time, Device::resume).map_err(|fault| self.of_device(device, fault))
+        self.round(device, time, |held, cx| {
+            held.cpu_mut().expect("a device that waits is a CPU").resume(cx)
+        })
+        .map_err(|fault| self.of_device(device, fault))
     }
 
     /// One round at `time` in which only `device` acts: on its own, not
@@ -1112,13 +1165,13 @@ impl Sim {
         &mut self,
         device: DeviceId,
         time: Time,
-        act: impl FnOnce(&mut dyn Device, &mut DeviceCx) -> R,
+        act: impl FnOnce(&mut Held, &mut DeviceCx) -> R,
     ) -> R {
         let mut effects = std::mem::take(&mut self.scratch);
         let mut found = std::mem::take(&mut self.found);
         let mut watch = std::mem::take(&mut self.new_watches);
         let slot = &mut self.devices[device.0 as usize];
-        let target = slot.device.as_deref_mut().expect("device is in its slot");
+        let target = slot.device.as_mut().expect("device is built");
         let mut cx = DeviceCx {
             time,
             nets: &self.nets,
@@ -1149,8 +1202,8 @@ impl Sim {
         time: Time,
         act: impl FnOnce(&mut T, &mut DeviceCx) -> R,
     ) -> R {
-        self.round(id.device, time, |device, cx| {
-            let device: &mut dyn Any = device;
+        self.round(id.device, time, |held, cx| {
+            let device: &mut dyn Any = held.device_mut();
             act(device.downcast_mut().expect("device has the type of its id"), cx)
         })
     }
@@ -1162,9 +1215,10 @@ impl Sim {
         let any = !self.unblocked.is_empty();
         for device in self.unblocked.drain(..) {
             let index = device.0 as usize;
-            let device = self.devices[index].device.as_mut().expect("device is in its slot");
-            device.idle_until(self.now);
-            ready.insert((device.local_time().expect("a blocked device is a CPU"), index));
+            let held = self.devices[index].device.as_mut();
+            let cpu = held.and_then(Held::cpu_mut).expect("a blocked device is a CPU");
+            cpu.idle_until(self.now);
+            ready.insert((cpu.local_time(), index));
         }
         any
     }
@@ -1195,7 +1249,8 @@ impl Sim {
         }
         for slot in &mut self.devices {
             if std::mem::take(&mut slot.blocked) {
-                slot.device.as_mut().expect("device is in its slot").idle_until(time);
+                let cpu = slot.device.as_mut().and_then(Held::cpu_mut);
+                cpu.expect("a blocked device is a CPU").idle_until(time);
             }
         }
         Ok(())
@@ -1207,8 +1262,8 @@ impl Sim {
         let index = device.0 as usize;
         let local = |sim: &Sim| sim.local_time(index).expect("only active devices can be stepped");
         self.settle(local(self))?;
-        let target = self.devices[index].device.as_mut().expect("device is in its slot");
-        let mut activity = target.step().map_err(|fault| self.of_device(device, fault))?;
+        let mut activity =
+            self.cpu_mut(index).step().map_err(|fault| self.of_device(device, fault))?;
         while let Activity::Waiting(at) = activity {
             self.settle(at)?;
             activity = self.resume(device, at)?;
@@ -1218,11 +1273,7 @@ impl Sim {
             if !self.has_work_now()
                 && let Some(event) = self.queue.next_time()
             {
-                self.devices[index]
-                    .device
-                    .as_mut()
-                    .expect("device is in its slot")
-                    .idle_until(event);
+                self.cpu_mut(index).idle_until(event);
             }
         }
         self.settle(local(self))
@@ -1711,15 +1762,25 @@ mod tests {
 
     impl Device for Sleeper {
         fn poll(&mut self, _: &mut DeviceCx) {}
+    }
 
-        fn local_time(&self) -> Option<Time> {
-            Some(self.time)
+    impl Cpu for Sleeper {
+        fn local_time(&self) -> Time {
+            self.time
+        }
+
+        fn step(&mut self) -> Result<Activity, ComponentFault> {
+            unreachable!("the tests only run a sleeper")
         }
 
         fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
             self.log.lock().unwrap().push((self.name, self.time));
             self.time += Time::from_us(1);
             Ok(Activity::Blocked { wake: None })
+        }
+
+        fn resume(&mut self, _: &mut DeviceCx) -> Result<Activity, ComponentFault> {
+            unreachable!("a sleeper does not wait for an access")
         }
 
         fn idle_until(&mut self, until: Time) {
@@ -1736,7 +1797,7 @@ mod tests {
         let log = Log::default();
         let sleeper = |name, sim: &mut Sim| {
             let net = sim.add_net(format!("WAKE_{name}"));
-            let id = sim.build(bench).add(Sleeper { name, time: Time::ZERO, log: log.clone() });
+            let id = sim.build(bench).add_cpu(Sleeper { name, time: Time::ZERO, log: log.clone() });
             sim.watch(net, id.device());
             (id, sim.build(bench).add_driver(net))
         };
@@ -1766,9 +1827,15 @@ mod tests {
 
     impl Device for Accessor {
         fn poll(&mut self, _: &mut DeviceCx) {}
+    }
 
-        fn local_time(&self) -> Option<Time> {
-            Some(self.time)
+    impl Cpu for Accessor {
+        fn local_time(&self) -> Time {
+            self.time
+        }
+
+        fn step(&mut self) -> Result<Activity, ComponentFault> {
+            unreachable!("the tests only run an accessor")
         }
 
         fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
@@ -1785,6 +1852,10 @@ mod tests {
             self.time = at;
             Ok(Activity::Running)
         }
+
+        /// Blocked only once it has made its accesses: its time no longer
+        /// matters.
+        fn idle_until(&mut self, _: Time) {}
     }
 
     /// A CPU that waits for an access lets the CPUs behind it run first,
@@ -1800,7 +1871,7 @@ mod tests {
         let log = Log::default();
         let us = |times: &[u64]| times.iter().map(|&us| Time::from_us(us)).collect();
         for (name, accesses) in [('A', us(&[30])), ('B', us(&[10, 20, 40]))] {
-            sim.build(bench).add(Accessor {
+            sim.build(bench).add_cpu(Accessor {
                 name,
                 time: Time::ZERO,
                 accesses,
