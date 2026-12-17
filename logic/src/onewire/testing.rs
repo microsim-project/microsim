@@ -111,7 +111,8 @@ impl Controller {
         }
     }
 
-    /// Read a byte, the least significant bit first. Panics where DQ is not a plain 0 or 1.
+    /// Read a byte, the least significant bit first. Panics where DQ is not a
+    /// plain 0 or 1.
     pub async fn read(self) -> u8 {
         let mut byte = 0;
         for bit in 0..8 {

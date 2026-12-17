@@ -9,14 +9,14 @@
 //! Timing, in the cycles of the model, where cycle c starts at PHI2's
 //! falling edge:
 //!
-//! - After an access to SR in cycle W, CB1 first falls in cycle W+N+2, N
-//!   being T2's low latch, and changes every N+2 cycles after. Under PHI2,
-//!   it first falls in cycle W+2 and changes every cycle.
-//! - Data out changes at the first PHI2 falling edge after CB1 falls,
-//!   figure 4-8: the cycle after a fall of the W65C22's own clock.
-//! - Data in is sampled at the PHI2 rising edge of the first cycle that
-//!   starts after CB1 rises, figure 4-9, and must be stable tSR2 before
-//!   it. The bit enters the register at the end of that cycle.
+//! - After an access to SR in cycle W, CB1 first falls in cycle W+N+2, N being
+//!   T2's low latch, and changes every N+2 cycles after. Under PHI2, it first
+//!   falls in cycle W+2 and changes every cycle.
+//! - Data out changes at the first PHI2 falling edge after CB1 falls, figure
+//!   4-8: the cycle after a fall of the W65C22's own clock.
+//! - Data in is sampled at the PHI2 rising edge of the first cycle that starts
+//!   after CB1 rises, figure 4-9, and must be stable tSR2 before it. The bit
+//!   enters the register at the end of that cycle.
 //!
 //! The figures disagree on when CB1 first falls: figure 2-6 has it half a
 //! cycle into W+N+1, figure 2-10 half a cycle into W+N+3, and figures 2-7

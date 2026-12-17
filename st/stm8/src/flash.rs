@@ -109,8 +109,8 @@
 //! written out of order, a block erased with a word other than 0x00000000,
 //! fast block programming of a block that is not erased, whose contents
 //! "are not guaranteed", writing either memory while one is being
-//! programmed, reserved bits, and accesses wider than a byte. A reset while a memory is
-//! programmed leaves it as it was, which the hardware need not.
+//! programmed, reserved bits, and accesses wider than a byte. A reset while a
+//! memory is programmed leaves it as it was, which the hardware need not.
 
 use std::ops::Range;
 

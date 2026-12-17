@@ -1,11 +1,11 @@
 //! How fast the Cortex-M0+ core runs, on four kinds of work:
 //!
-//! - `arith`: the arithmetic program on the bare machine, which touches
-//!   only flash and RAM.
-//! - `toggle`: an STM32C031 toggling PA5 in a busy loop, a peripheral
-//!   access every few instructions.
-//! - `blink`: an STM32C031 blinking PA5 from SysTick, asleep in WFI
-//!   almost all the time.
+//! - `arith`: the arithmetic program on the bare machine, which touches only
+//!   flash and RAM.
+//! - `toggle`: an STM32C031 toggling PA5 in a busy loop, a peripheral access
+//!   every few instructions.
+//! - `blink`: an STM32C031 blinking PA5 from SysTick, asleep in WFI almost all
+//!   the time.
 //! - `echo`: an STM32C031 echoing a line over USART2, from interrupts.
 //!
 //! ```text

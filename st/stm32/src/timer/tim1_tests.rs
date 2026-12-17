@@ -3,10 +3,10 @@
 //!
 //! HCLK is 12 MHz and the APB prescaler 1, so a CK_PSC cycle is an HCLK cycle.
 //! CH1 to CH4 are on PA8 to PA11 (AF2), CH1N to CH3N on PA7, PB0 and PB1
-//! (AF2), BKIN on PA6 (AF2) and BKIN2 on PB12 (AF1). Expected cycle numbers are worked out
-//! by hand from the timing model in `timer.rs`: a counter enabled at cycle 100
-//! with PSC = 0 steps at 101, 102 and so on. What TIM1 shares with TIM3 and
-//! TIM16 is tested in `tim3_tests.rs` and `tim16_tests.rs`.
+//! (AF2), BKIN on PA6 (AF2) and BKIN2 on PB12 (AF1). Expected cycle numbers are
+//! worked out by hand from the timing model in `timer.rs`: a counter enabled at
+//! cycle 100 with PSC = 0 steps at 101, 102 and so on. What TIM1 shares with
+//! TIM3 and TIM16 is tested in `tim3_tests.rs` and `tim16_tests.rs`.
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;

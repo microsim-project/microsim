@@ -35,7 +35,10 @@ jobs:
           tool: taplo-cli
       - run: taplo fmt --check --diff $(git ls-files '*.toml')
       - run: taplo check $(git ls-files '*.toml')
-      - run: cargo fmt --all --check
+      # rustfmt from the nightly that flake.nix pins, for the comment
+      # wrapping in rustfmt.toml. Change the two together.
+      - run: rustup toolchain install nightly-2026-12-08 --profile minimal --component rustfmt
+      - run: RUSTFMT="$(rustup which --toolchain nightly-2026-12-08 rustfmt)" cargo fmt --all --check
 
   clippy:
     name: clippy

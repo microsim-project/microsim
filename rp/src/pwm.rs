@@ -818,8 +818,9 @@ impl Block for Pwm {
             self.write_slice(index, offset % SLICE_REGISTERS, value, cx)?;
         } else {
             match offset {
-                // "For each channel, there is only one physical EN register bit,
-                // which can be accessed through here or CHx_CSR" (table 537).
+                // "For each channel, there is only one physical EN register
+                // bit, which can be accessed through here or CHx_CSR" (table
+                // 537).
                 EN => {
                     let starts = |(index, slice): (usize, &Slice)| {
                         value >> index & 1 != 0 && !slice.enabled()

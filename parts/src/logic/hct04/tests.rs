@@ -17,8 +17,8 @@ fn each_inverter_inverts() {
 
 /// Y follows A after tpd, 14 ns typical at 4.5 V.
 ///
-/// Section 5.5: tpd from A to Y at VCC = 4.5 V is 14 ns typical, and at most 20 ns at 25 °C
-/// and 25 ns for the SN74HCT04.
+/// Section 5.5: tpd from A to Y at VCC = 4.5 V is 14 ns typical, and at most 20
+/// ns at 25 °C and 25 ns for the SN74HCT04.
 #[test]
 fn y_follows_a_after_tpd() {
     let cases = [(Timing::TYPICAL_4V5, 14), (Timing::MAX_25C_4V5, 20), (Timing::MAX_SN74_4V5, 25)];
@@ -30,15 +30,17 @@ fn y_follows_a_after_tpd() {
 
 /// Another driver on an output is a contention, as the outputs are push-pull.
 ///
-/// Section 6, figure 6-1: the outputs are measured with the load circuit for push-pull outputs.
+/// Section 6, figure 6-1: the outputs are measured with the load circuit for
+/// push-pull outputs.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = inverter_contenders(|sim, inverters| add(sim, inverters, Timing::TYPICAL_4V5));
     assert_eq!(contenders, std::array::from_fn(|y| format!("74HCT04 {}Y", y + 1)));
 }
 
-/// The SN74HCT04's D, N, NS and PW packages put the inverters' A and Y on pins 1 and 2, 3 and
-/// 4, 5 and 6, 9 and 8, 11 and 10, and 13 and 12, with GND on 7 and VCC on 14.
+/// The SN74HCT04's D, N, NS and PW packages put the inverters' A and Y on pins
+/// 1 and 2, 3 and 4, 5 and 6, 9 and 8, 11 and 10, and 13 and 12, with GND on 7
+/// and VCC on 14.
 ///
 /// Section 4, the J, D, N, NS or PW package, top view.
 #[test]

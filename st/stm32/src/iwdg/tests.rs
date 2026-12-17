@@ -269,8 +269,9 @@ fn changing_the_window_reloads_the_counter() {
 ///
 /// RM0490 rev 6 section 6.2.12: "If the Independent watchdog (IWDG) is
 /// started by either hardware option or software access, the LSI oscillator
-/// is forced ON and cannot be disabled." Section 6.4.23, LSIRDY: "This bit can be set even if
-/// LSION = 0 if the LSI is requested by ... the independent watchdog".
+/// is forced ON and cannot be disabled." Section 6.4.23, LSIRDY: "This bit can
+/// be set even if LSION = 0 if the LSI is requested by ... the independent
+/// watchdog".
 #[test]
 fn the_watchdog_forces_the_lsi_on() {
     let mut b = bench();

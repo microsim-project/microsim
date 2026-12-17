@@ -7,10 +7,11 @@
 //! external reset. They also choose where the chip starts, BOOTRST and
 //! BOOTSZ, and on a chip whose RESET is a port pin, whether it is the RESET
 //! pin, RSTDISBL. On a chip with an HWB pin, HWBE lets that pin choose the
-//! boot loader as an external reset ends. A fuse whose effect is not modelled is refused unless it
-//! is unprogrammed. Fuses that matter only to a programmer, or to a supply
-//! that is not modelled, are taken as they are: SPIEN, EESAVE and BODLEVEL.
-//! A chip with a fuse that is none of these is not built.
+//! boot loader as an external reset ends. A fuse whose effect is not modelled
+//! is refused unless it is unprogrammed. Fuses that matter only to a
+//! programmer, or to a supply that is not modelled, are taken as they are:
+//! SPIEN, EESAVE and BODLEVEL. A chip with a fuse that is none of these is not
+//! built.
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
@@ -396,9 +397,10 @@ fn unmodelled(device: &Device, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests;
 
-/// The word address the CPU starts from after reset. DS40002061B table 27-4: with BOOTRST
-/// programmed, the reset vector is the boot loader reset, the start of the boot section, whose
-/// size BOOTSZ selects (table 27-13). Unprogrammed, it is address 0.
+/// The word address the CPU starts from after reset. DS40002061B table 27-4:
+/// with BOOTRST programmed, the reset vector is the boot loader reset, the
+/// start of the boot section, whose size BOOTSZ selects (table 27-13).
+/// Unprogrammed, it is address 0.
 pub(crate) fn reset_vector(device: &Device, bytes: &[u8]) -> u32 {
     if value(device, bytes, "BOOTRST") == 1 {
         return 0;
@@ -406,15 +408,15 @@ pub(crate) fn reset_vector(device: &Device, bytes: &[u8]) -> u32 {
     boot_reset(device, bytes)
 }
 
-/// The word address of the boot loader reset: the start of the boot section, whose size BOOTSZ
-/// selects (DS40002061B table 27-13, Atmel-7766J table 27-8).
+/// The word address of the boot loader reset: the start of the boot section,
+/// whose size BOOTSZ selects (DS40002061B table 27-13, Atmel-7766J table 27-8).
 pub(crate) fn boot_reset(device: &Device, bytes: &[u8]) -> u32 {
     let bootsz = value(device, bytes, "BOOTSZ");
     device.flash_words - device.boot_words[usize::from(bootsz)]
 }
 
-/// Check the fuse bytes `data` of an ELF file, from the fuse byte `offset`, against the bytes
-/// `bytes` the chip was built with.
+/// Check the fuse bytes `data` of an ELF file, from the fuse byte `offset`,
+/// against the bytes `bytes` the chip was built with.
 pub(crate) fn check_fuses(
     device: &Device,
     bytes: &[u8],
@@ -437,10 +439,10 @@ pub(crate) fn check_fuses(
     Ok(())
 }
 
-/// Check the lock bit bytes `data` of an ELF file, from the lock byte `offset`. The lock bits
-/// LB concern only a programmer, DS40002061B section 27.5: they do "not control reading nor
-/// writing by LPM/SPM". The boot lock bits restrict LPM, SPM and interrupts, tables 27-2 and
-/// 27-3, which is not modelled.
+/// Check the lock bit bytes `data` of an ELF file, from the lock byte `offset`.
+/// The lock bits LB concern only a programmer, DS40002061B section 27.5: they
+/// do "not control reading nor writing by LPM/SPM". The boot lock bits restrict
+/// LPM, SPM and interrupts, tables 27-2 and 27-3, which is not modelled.
 pub(crate) fn check_locks(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
     let start = offset as usize;
     let Some(bytes) = device.locks.get(start..start + data.len()) else {
@@ -462,7 +464,8 @@ pub(crate) fn check_locks(device: &Device, offset: u32, data: &[u8]) -> Result<(
     Ok(())
 }
 
-/// Check the signature bytes `data` of an ELF file, from the signature byte `offset`.
+/// Check the signature bytes `data` of an ELF file, from the signature byte
+/// `offset`.
 pub(crate) fn check_signature(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
     let start = offset as usize;
     if device.signature.get(start..start + data.len()) == Some(data) {
@@ -478,9 +481,9 @@ pub(crate) fn check_signature(device: &Device, offset: u32, data: &[u8]) -> Resu
     )))
 }
 
-// Where avr-gcc links the sections of an ELF file that are not program memory, by the memory
-// regions of avr-ld's linker scripts, such as `avr5.xn`. The EEPROM's is
-// `eeprom::ELF_ADDRESS`.
+// Where avr-gcc links the sections of an ELF file that are not program memory,
+// by the memory regions of avr-ld's linker scripts, such as `avr5.xn`. The
+// EEPROM's is `eeprom::ELF_ADDRESS`.
 
 /// Where avr-gcc links the `.fuse` section.
 const FUSE_ADDRESS: u32 = 0x82_0000;
@@ -488,8 +491,8 @@ const FUSE_ADDRESS: u32 = 0x82_0000;
 const LOCK_ADDRESS: u32 = 0x83_0000;
 /// Where avr-gcc links the `.signature` section.
 const SIGNATURE_ADDRESS: u32 = 0x84_0000;
-/// Where the region of the signature ends, and that of the user signatures starts, which
-/// these chips do not have.
+/// Where the region of the signature ends, and that of the user signatures
+/// starts, which these chips do not have.
 const SIGNATURE_END: u32 = 0x85_0000;
 
 /// Where a segment of an ELF file goes.

@@ -4,24 +4,24 @@
 //! Each chip's module says what its datasheet gives. This is what they
 //! have in common:
 //!
-//! - While CE and OE are low, the outputs show the word at the address.
-//!   While either is high, they are at high impedance.
-//! - The datasheets give only the longest times of a read, so the model is
-//!   as slow as they allow, and shows what it does not know as levels
-//!   nobody knows. When the address changes while the outputs show a word,
-//!   they hold it for tOH and are then at levels nobody knows. They show
-//!   the new word once tACC has passed since the address last changed, tCE
-//!   since CE fell and tOE since OE fell.
-//! - When CE or OE falls and turns the outputs on, they leave high
-//!   impedance at once, at levels nobody knows until the word is valid.
-//! - When CE or OE rises, the outputs are at levels nobody knows until
-//!   tDF has passed, and float from then. On hardware they float somewhere
-//!   in that time. A chip whose tOH holds the word after CE or OE as well
-//!   holds it for tOH first.
-//! - While CE or OE floats or is at a level nobody knows, and the other
-//!   does not turn the outputs off, they are driven to levels nobody knows.
-//!   While an address input floats or is at a level nobody knows, so is
-//!   the word that the outputs show.
+//! - While CE and OE are low, the outputs show the word at the address. While
+//!   either is high, they are at high impedance.
+//! - The datasheets give only the longest times of a read, so the model is as
+//!   slow as they allow, and shows what it does not know as levels nobody
+//!   knows. When the address changes while the outputs show a word, they hold
+//!   it for tOH and are then at levels nobody knows. They show the new word
+//!   once tACC has passed since the address last changed, tCE since CE fell and
+//!   tOE since OE fell.
+//! - When CE or OE falls and turns the outputs on, they leave high impedance at
+//!   once, at levels nobody knows until the word is valid.
+//! - When CE or OE rises, the outputs are at levels nobody knows until tDF has
+//!   passed, and float from then. On hardware they float somewhere in that
+//!   time. A chip whose tOH holds the word after CE or OE as well holds it for
+//!   tOH first.
+//! - While CE or OE floats or is at a level nobody knows, and the other does
+//!   not turn the outputs off, they are driven to levels nobody knows. While an
+//!   address input floats or is at a level nobody knows, so is the word that
+//!   the outputs show.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;

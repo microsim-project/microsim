@@ -53,12 +53,13 @@ mod tests {
 
     const PLATFORM: u32 = 0x4006_C000;
 
-    /// PLATFORM says the chip is an ASIC, and reads so while the testbench manager is held in
-    /// reset.
+    /// PLATFORM says the chip is an ASIC, and reads so while the testbench
+    /// manager is held in reset.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f table 370: PLATFORM, at offset 0x000, has ASIC, bit 0,
-    /// at 1 and FPGA, bit 1, at 0. The boot ROM reads it while the reset controller still holds the
-    /// testbench manager in reset, as it does from power-up (section 2.14.1).
+    /// RP2040-datasheet build 4c5ccacb2c2f table 370: PLATFORM, at offset
+    /// 0x000, has ASIC, bit 0, at 1 and FPGA, bit 1, at 0. The boot ROM reads
+    /// it while the reset controller still holds the testbench manager in
+    /// reset, as it does from power-up (section 2.14.1).
     #[test]
     fn the_platform_is_an_asic_and_reads_so_while_held_in_reset() {
         let mut chip = crate::tests::chip();

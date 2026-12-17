@@ -6,21 +6,20 @@
 //! have in common:
 //!
 //! - PRE and CLR act at once, whatever CLK does. PRE sets Q, CLR clears it.
-//!   While both are low, Q and Q̄ are both high. That does not persist when
-//!   they return high: the one still low decides, and when both return high
-//!   at the same instant, what the flip-flop holds is not known.
-//! - While PRE and CLR are high, on a falling edge of CLK, J and K low hold,
-//!   J high sets Q, K high resets it, and both high toggle it. While CLK is
-//!   high, nothing changes.
+//!   While both are low, Q and Q̄ are both high. That does not persist when they
+//!   return high: the one still low decides, and when both return high at the
+//!   same instant, what the flip-flop holds is not known.
+//! - While PRE and CLR are high, on a falling edge of CLK, J and K low hold, J
+//!   high sets Q, K high resets it, and both high toggle it. While CLK is high,
+//!   nothing changes.
 //! - Q and Q̄ are driven from power-up, to levels nobody knows until the
 //!   flip-flop is cleared, preset or clocked. So are they while PRE or CLR
 //!   floats or is at a level nobody knows.
-//! - A J or K at a level nobody knows is clocked in as a bit nobody knows.
-//!   A J, K, PRE or CLR that floats when a clock edge samples it is a
-//!   finding.
-//! - Pulse durations, setup and hold times and the clock frequency are
-//!   checked, and what misses them is a finding. The model still acts on
-//!   such an input as if it had been met.
+//! - A J or K at a level nobody knows is clocked in as a bit nobody knows. A J,
+//!   K, PRE or CLR that floats when a clock edge samples it is a finding.
+//! - Pulse durations, setup and hold times and the clock frequency are checked,
+//!   and what misses them is a finding. The model still acts on such an input
+//!   as if it had been met.
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};

@@ -569,8 +569,8 @@ fn in_the_bidirectional_mode_a_software_reset_pulses_nrst_for_20_us() {
 ///
 /// RM0490 rev 6 section 6.1.2: in reset input mode "resets generated
 /// internally by the device are not visible on the pin". Section 4.7.6,
-/// NRST_MODE 10: "PF2 GPIO: only internal RESET is possible". Not settled: no document gives how long
-/// the reset lasts, and the model takes a cycle.
+/// NRST_MODE 10: "PF2 GPIO: only internal RESET is possible". Not settled: no
+/// document gives how long the reset lasts, and the model takes a cycle.
 #[test]
 fn in_the_other_modes_a_software_reset_does_not_show_on_nrst() {
     for (mode, level) in [(0b01, Level::High), (0b10, Level::Floating)] {

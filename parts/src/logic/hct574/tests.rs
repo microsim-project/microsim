@@ -1,4 +1,5 @@
-//! Tests cite Texas Instruments' CDx4HC374 datasheet, SCHS183 rev E, for the CD74HCT574.
+//! Tests cite Texas Instruments' CDx4HC374 datasheet, SCHS183 rev E, for the
+//! CD74HCT574.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -11,8 +12,8 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// How long the bench holds each level: well over every minimum and delay in sections 5.5 and
-/// 5.6.
+/// How long the bench holds each level: well over every minimum and delay in
+/// sections 5.5 and 5.6.
 const HALF: Time = ns(100);
 
 /// The drivers a bench holds on a chip's inputs.
@@ -23,8 +24,8 @@ struct Controls {
     d: [DriverId; 8],
 }
 
-/// A 74HCT574 with `timing`, its inputs driven from a bench: OE and CP low from the start, and
-/// every D as `d` gives, bit 0 on D0.
+/// A 74HCT574 with `timing`, its inputs driven from a bench: OE and CP low from
+/// the start, and every D as `d` gives, bit 0 on D0.
 fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
     let mut net = |name: String| sim.add_net(name);
     let pins = Pins {
@@ -76,8 +77,8 @@ fn shown(cx: TaskCx, pins: Pins) -> Option<u8> {
         .try_fold(0, |byte, (bit, &net)| Some(byte | u8::from(cx.level(net).bit()?) << bit))
 }
 
-/// One flip-flop of a 74HCT574, with OE and its D, and its Q, on the nets a bench gives. CP
-/// rises once, after `HALF`, and the other D are low.
+/// One flip-flop of a 74HCT574, with OE and its D, and its Q, on the nets a
+/// bench gives. CP rises once, after `HALF`, and the other D are low.
 fn one_flip_flop(timing: Timing, bit: usize) -> impl Fn(&mut Sim, [NetId; 2], [NetId; 1]) {
     move |sim, [oe, d], [q]| {
         let cp = sim.add_net("CP");
@@ -102,10 +103,11 @@ fn one_flip_flop(timing: Timing, bit: usize) -> impl Fn(&mut Sim, [NetId; 2], [N
     }
 }
 
-/// On a rising edge of CP, each flip-flop takes its D, and while OE is high, Q is in the
-/// high-impedance state.
+/// On a rising edge of CP, each flip-flop takes its D, and while OE is high, Q
+/// is in the high-impedance state.
 ///
-/// Table 7-1: with OE low, on CP↑, Q takes D. With OE high, Q is Z, whatever CP and D do.
+/// Table 7-1: with OE low, on CP↑, Q takes D. With OE high, Q is Z, whatever CP
+/// and D do.
 #[test]
 fn each_flip_flop_takes_d_on_a_rising_edge() {
     use Drive::{High as H, Low as L};
@@ -119,7 +121,8 @@ fn each_flip_flop_takes_d_on_a_rising_edge() {
     }
 }
 
-/// Between rising edges, Q holds what D was at the last one, whatever D and a falling CP do.
+/// Between rising edges, Q holds what D was at the last one, whatever D and a
+/// falling CP do.
 ///
 /// Table 7-1: with OE low and CP low, Q is Q0.
 #[test]
@@ -138,10 +141,11 @@ fn the_register_holds_between_rising_edges() {
     assert_eq!(sim.take_result(&task).unwrap(), (Some(0xa5), Some(0x3c)));
 }
 
-/// The flip-flops take new data while the outputs are off, and show it once OE is low again.
+/// The flip-flops take new data while the outputs are off, and show it once OE
+/// is low again.
 ///
-/// Section 7.1: "The output enable (OE) controls the 3-state outputs and is independent of the
-/// register operation."
+/// Section 7.1: "The output enable (OE) controls the 3-state outputs and is
+/// independent of the register operation."
 #[test]
 fn the_register_takes_data_while_the_outputs_are_off() {
     let mut sim = Sim::new();
@@ -176,9 +180,11 @@ fn nobody_knows_what_the_register_holds_until_cp_rises() {
     }
 }
 
-/// While CP floats, nobody knows what the register holds, until CP rises from low again.
+/// While CP floats, nobody knows what the register holds, until CP rises from
+/// low again.
 ///
-/// Nobody knows whether CP rose. Section 9.1: inputs "must not ever be left floating".
+/// Nobody knows whether CP rose. Section 9.1: inputs "must not ever be left
+/// floating".
 #[test]
 fn a_floating_cp_loses_the_register() {
     let mut sim = Sim::new();
@@ -218,10 +224,10 @@ fn an_unknown_d_is_clocked_in_as_unknown() {
 
 /// Q follows CP and OE after the propagation, enable and disable delays.
 ///
-/// Section 5.6, HCT types: at VCC = 5 V and 15 pF, tPLH and tPHL from CP to Q 15 ns typical,
-/// tPZL and tPZH 12 ns, tPLZ and tPHZ 11 ns. At VCC = 4.5 V and 50 pF, at most 33 ns, 30 ns and
-/// 28 ns at 25 °C, 41 ns, 38 ns and 35 ns over −40 °C to 85 °C, and 50 ns, 45 ns and 42 ns over
-/// −55 °C to 125 °C.
+/// Section 5.6, HCT types: at VCC = 5 V and 15 pF, tPLH and tPHL from CP to Q
+/// 15 ns typical, tPZL and tPZH 12 ns, tPLZ and tPHZ 11 ns. At VCC = 4.5 V and
+/// 50 pF, at most 33 ns, 30 ns and 28 ns at 25 °C, 41 ns, 38 ns and 35 ns over
+/// −40 °C to 85 °C, and 50 ns, 45 ns and 42 ns over −55 °C to 125 °C.
 #[test]
 fn outputs_follow_after_their_delays() {
     let cases = [
@@ -234,8 +240,8 @@ fn outputs_follow_after_their_delays() {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
         let task = sim.spawn(move |cx| async move {
-            // Clock in 0, then 1, then 0: Q rises and falls after CP. Then OE turns Q off and
-            // on again.
+            // Clock in 0, then 1, then 0: Q rises and falls after CP. Then OE
+            // turns Q off and on again.
             clock(cx, controls, 0).await;
             set_d(cx, controls, 1);
             cx.delay(HALF).await;
@@ -270,9 +276,11 @@ fn outputs_follow_after_their_delays() {
     }
 }
 
-/// Another driver on a bus that an output drives is a contention, also while OE floats.
+/// Another driver on a bus that an output drives is a contention, also while OE
+/// floats.
 ///
-/// Section 5.4: an enabled output drives both high and low, with its VOH and VOL.
+/// Section 5.4: an enabled output drives both high and low, with its VOH and
+/// VOL.
 #[test]
 fn driving_a_bus_with_another_driver_is_a_contention() {
     for oe in [Drive::Low, Drive::HighZ] {
@@ -338,10 +346,11 @@ fn d1(controls: Controls) -> DriverId {
     controls.d[1]
 }
 
-/// A CP pulse, high or low, shorter than 16 ns at 25 °C, 20 ns to 85 °C or 24 ns to 125 °C, is
-/// a finding.
+/// A CP pulse, high or low, shorter than 16 ns at 25 °C, 20 ns to 85 °C or 24
+/// ns to 125 °C, is a finding.
 ///
-/// Section 5.5, HCT types, at 4.5 V: tW, clock pulse width, 16 ns, 20 ns and 24 ns.
+/// Section 5.5, HCT types, at 4.5 V: tW, clock pulse width, 16 ns, 20 ns and 24
+/// ns.
 #[test]
 fn clock_pulses_must_last() {
     use Drive::{High, Low};
@@ -352,7 +361,8 @@ fn clock_pulses_must_last() {
         assert_eq!(high(width), OK);
         let at = EDGE + ns(width - 1);
         assert_eq!(high(width - 1), found(kind, "CP", at, "74HCT574 CP high"));
-        // A low pulse between two rising edges far enough apart for the clock frequency.
+        // A low pulse between two rising edges far enough apart for the clock
+        // frequency.
         let low = |width| {
             let fall = EDGE + ns(100);
             events(timing, vec![(EDGE, cp, High), (fall, cp, Low), (fall + ns(width), cp, High)])
@@ -363,11 +373,11 @@ fn clock_pulses_must_last() {
     }
 }
 
-/// At 25 °C, rising edges of CP closer than for 30 MHz are a finding, though each pulse lasts
-/// 16 ns.
+/// At 25 °C, rising edges of CP closer than for 30 MHz are a finding, though
+/// each pulse lasts 16 ns.
 ///
-/// Section 5.5, HCT types, at 4.5 V and 25 °C: fMAX 30 MHz, tW 16 ns. Two pulses of 16 ns make
-/// 31.25 MHz.
+/// Section 5.5, HCT types, at 4.5 V and 25 °C: fMAX 30 MHz, tW 16 ns. Two
+/// pulses of 16 ns make 31.25 MHz.
 #[test]
 fn the_clock_must_not_be_too_fast() {
     use Drive::{High, Low};
@@ -383,11 +393,11 @@ fn the_clock_must_not_be_too_fast() {
     assert_eq!(clock(17), found(FindingKind::ClockFrequency, "CP", EDGE + ns(33), by));
 }
 
-/// D that changes less than 12 ns before CP rises (15 ns to 85 °C, 18 ns to 125 °C) or 5 ns
-/// after is a finding.
+/// D that changes less than 12 ns before CP rises (15 ns to 85 °C, 18 ns to 125
+/// °C) or 5 ns after is a finding.
 ///
-/// Section 5.5, HCT types, at 4.5 V: tSU, data to clock, 12 ns, 15 ns and 18 ns. tH, data to
-/// clock, 5 ns at each temperature.
+/// Section 5.5, HCT types, at 4.5 V: tSU, data to clock, 12 ns, 15 ns and 18
+/// ns. tH, data to clock, 5 ns at each temperature.
 #[test]
 fn d_must_be_steady_around_cp_rising() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
@@ -403,8 +413,8 @@ fn d_must_be_steady_around_cp_rising() {
     }
 }
 
-/// The CD74HCT574's DW, N and PW packages put OE on pin 1, D0 to D7 on 2 to 9, CP on 11 and Q7
-/// to Q0 on 12 to 19, with GND on 10 and VCC on 20.
+/// The CD74HCT574's DW, N and PW packages put OE on pin 1, D0 to D7 on 2 to 9,
+/// CP on 11 and Q7 to Q0 on 12 to 19, with GND on 10 and VCC on 20.
 ///
 /// Section 4, the HC(T) 574's J, DW, N or PW package, top view.
 #[test]

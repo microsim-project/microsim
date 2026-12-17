@@ -29,42 +29,41 @@
 //!
 //! The sizes differ in how they address the memory:
 //!
-//! - From 32 Kbit to 512 Kbit, the three bits are compared with the levels
-//!   of the A2, A1 and A0 pins, and two address bytes follow. Packages
-//!   without some of the address pins have them at 0, so a board with
-//!   such a package ties those pins low. A read rolls over from the last
-//!   address to the first (section 8.3).
-//! - The 24XX1025 takes the highest of the three bits as block select bit
-//!   B0, address bit 16, and compares the other two with A1 and A0. Two
-//!   address bytes follow. A2 must be tied high (section 2.2). A read rolls
-//!   over within each half of the memory, from 0FFFFh to 00000h and from
-//!   1FFFFh to 10000h (section 8.3).
-//! - Up to 16 Kbit, the A pins are not used, and one address byte follows.
-//!   Of the three bits, the 24XX04 takes the lowest, the 24XX08 the two
-//!   lowest and the 24XX16 all three as block select bits, the address
-//!   bits above the address byte. The rest are ignored. The data sheets
-//!   give the memory as shipped as FFh (section 3.1).
+//! - From 32 Kbit to 512 Kbit, the three bits are compared with the levels of
+//!   the A2, A1 and A0 pins, and two address bytes follow. Packages without
+//!   some of the address pins have them at 0, so a board with such a package
+//!   ties those pins low. A read rolls over from the last address to the first
+//!   (section 8.3).
+//! - The 24XX1025 takes the highest of the three bits as block select bit B0,
+//!   address bit 16, and compares the other two with A1 and A0. Two address
+//!   bytes follow. A2 must be tied high (section 2.2). A read rolls over within
+//!   each half of the memory, from 0FFFFh to 00000h and from 1FFFFh to 10000h
+//!   (section 8.3).
+//! - Up to 16 Kbit, the A pins are not used, and one address byte follows. Of
+//!   the three bits, the 24XX04 takes the lowest, the 24XX08 the two lowest and
+//!   the 24XX16 all three as block select bits, the address bits above the
+//!   address byte. The rest are ignored. The data sheets give the memory as
+//!   shipped as FFh (section 3.1).
 //!
 //! # What the data sheets leave open
 //!
 //! These stop the run with [`Fault::Undefined`], which names them:
 //!
-//! - a read before anything has set the address counter, which the
-//!   data sheets give no value at power-up, or after a read that a START
-//!   or STOP cut short in the middle of a byte;
-//! - a write cut short by a START or STOP before both address bytes, or in
-//!   the middle of a data byte;
+//! - a read before anything has set the address counter, which the data sheets
+//!   give no value at power-up, or after a read that a START or STOP cut short
+//!   in the middle of a byte;
+//! - a write cut short by a START or STOP before both address bytes, or in the
+//!   middle of a data byte;
 //! - a write whose data is followed by a START rather than a STOP;
-//! - a read whose block select bits differ from the address counter's.
-//!   The data sheets give a current address read the address counter, and
-//!   show block select bits in its control byte, without saying which
-//!   wins;
+//! - a read whose block select bits differ from the address counter's. The data
+//!   sheets give a current address read the address counter, and show block
+//!   select bits in its control byte, without saying which wins;
 //! - a 24XX1025 whose A2 is not high when it takes a control byte, where
 //!   section 2.2 has its "operation will be undefined";
-//! - during a 24XX1025's write cycle, a control byte for it other than the
-//!   one that started the cycle. Section 6.1 has the chip not acknowledge
-//!   "as long as the control byte being polled matches", and section 7.0
-//!   says "Care must be taken".
+//! - during a 24XX1025's write cycle, a control byte for it other than the one
+//!   that started the cycle. Section 6.1 has the chip not acknowledge "as long
+//!   as the control byte being polled matches", and section 7.0 says "Care must
+//!   be taken".
 //!
 //! Up to 16 Kbit, the data sheets do not say what a read sends after the
 //! last address. The chip drives such bytes to a level nobody knows, which

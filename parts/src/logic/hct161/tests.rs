@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' CDx4HC161 datasheet, SCHS154D, for the CD74HCT161, by page, as
-//! it has no section numbers.
+//! Tests cite Texas Instruments' CDx4HC161 datasheet, SCHS154D, for the
+//! CD74HCT161, by page, as it has no section numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -12,7 +12,8 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// How long the bench holds each level: well over every minimum and delay on pages 7 and 8.
+/// How long the bench holds each level: well over every minimum and delay on
+/// pages 7 and 8.
 const HALF: Time = ns(100);
 
 /// Half of `HALF`.
@@ -53,8 +54,8 @@ impl Controls {
     }
 }
 
-/// A 74HCT161 with `timing`, its inputs driven from a bench: MR, SPE, PE and TE high, CP low
-/// and P0 to P3 low from the start.
+/// A 74HCT161 with `timing`, its inputs driven from a bench: MR, SPE, PE and TE
+/// high, CP low and P0 to P3 low from the start.
 fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
@@ -88,8 +89,8 @@ fn level(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
 }
 
-/// One clock pulse: CP rises after `HALF`, `changes` are driven after a `QUARTER`, while CP is
-/// high, and CP falls after another.
+/// One clock pulse: CP rises after `HALF`, `changes` are driven after a
+/// `QUARTER`, while CP is high, and CP falls after another.
 async fn pulse_then(cx: TaskCx, controls: Controls, changes: &[(Pin, Drive)]) {
     cx.delay(HALF).await;
     cx.drive(controls.cp, Drive::High);
@@ -106,8 +107,8 @@ async fn pulse(cx: TaskCx, controls: Controls) {
     pulse_then(cx, controls, &[]).await;
 }
 
-/// Load `nibble`: drive P0 to P3 to it and SPE low, and pulse CP, with SPE returning high
-/// while CP is high, and `changes` driven with it.
+/// Load `nibble`: drive P0 to P3 to it and SPE low, and pulse CP, with SPE
+/// returning high while CP is high, and `changes` driven with it.
 async fn load_then(cx: TaskCx, controls: Controls, nibble: u8, changes: &[(Pin, Drive)]) {
     for (bit, driver) in controls.p.into_iter().enumerate() {
         cx.drive(driver, level(nibble >> bit & 1 != 0));
@@ -123,7 +124,8 @@ async fn load(cx: TaskCx, controls: Controls, nibble: u8) {
     load_then(cx, controls, nibble, &[]).await;
 }
 
-/// What Q0 to Q3 show at `at`, bit 0 from Q0, or `None` while any is not a plain 0 or 1.
+/// What Q0 to Q3 show at `at`, bit 0 from Q0, or `None` while any is not a
+/// plain 0 or 1.
 fn count(sim: &Sim, pins: Pins, at: Time) -> Option<u8> {
     pins.q.iter().enumerate().try_fold(0, |nibble, (bit, &net)| {
         Some(nibble | u8::from(sim.nets().level_at(net, at).bit()?) << bit)
@@ -144,11 +146,13 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 /// The maximum delays at each temperature range the datasheet gives.
 const TIMINGS: [Timing; 3] = [Timing::MAX_25C_4V5, Timing::MAX_85C_4V5, Timing::MAX_125C_4V5];
 
-/// Until the counter is loaded or reset, its outputs are driven to levels nobody knows.
+/// Until the counter is loaded or reset, its outputs are driven to levels
+/// nobody knows.
 ///
-/// The datasheet does not say what the counter holds after power-up. Page 1: "If a decade
-/// counter is preset to an illegal state or assumes an illegal state when power is applied",
-/// which says that the state at power-up is not known.
+/// The datasheet does not say what the counter holds after power-up. Page 1:
+/// "If a decade counter is preset to an illegal state or assumes an illegal
+/// state when power is applied", which says that the state at power-up is not
+/// known.
 #[test]
 fn nobody_knows_the_count_until_loaded_or_reset() {
     let mut sim = Sim::new();
@@ -159,13 +163,14 @@ fn nobody_knows_the_count_until_loaded_or_reset() {
     }
 }
 
-/// With SPE, PE and TE high, each rising edge of CP counts up, from 15 back to 0, after the
-/// delay from CP.
+/// With SPE, PE and TE high, each rising edge of CP counts up, from 15 back to
+/// 0, after the delay from CP.
 ///
-/// Page 1: the 'HCT161 is a binary counter, and counting is "accomplished synchronously with
-/// the negative-to-positive transition of the clock". Page 3, function table: count with PE, TE
-/// and SPE high. Page 8, HCT types, tPLH and tPHL from CP to Qn at VCC = 4.5 V: at most 39 ns
-/// at 25 °C, 49 ns over −40 °C to 85 °C and 59 ns over −55 °C to 125 °C.
+/// Page 1: the 'HCT161 is a binary counter, and counting is "accomplished
+/// synchronously with the negative-to-positive transition of the clock". Page
+/// 3, function table: count with PE, TE and SPE high. Page 8, HCT types, tPLH
+/// and tPHL from CP to Qn at VCC = 4.5 V: at most 39 ns at 25 °C, 49 ns over
+/// −40 °C to 85 °C and 59 ns over −55 °C to 125 °C.
 #[test]
 fn each_rising_edge_counts_up() {
     for (timing, delay) in TIMINGS.into_iter().zip([39, 49, 59]) {
@@ -191,8 +196,8 @@ fn each_rising_edge_counts_up() {
 
 /// While PE or TE is low, a rising edge of CP leaves the count as it is.
 ///
-/// Page 1: "Both count enable inputs (PE and TE) must be high to count." Page 3, function
-/// table: inhibit with PE or TE low.
+/// Page 1: "Both count enable inputs (PE and TE) must be high to count." Page
+/// 3, function table: inhibit with PE or TE low.
 #[test]
 fn either_count_enable_low_holds() {
     for pin in [Pin::Pe, Pin::Te] {
@@ -210,9 +215,9 @@ fn either_count_enable_low_holds() {
 
 /// With SPE low, a rising edge of CP loads P0 to P3, whatever PE and TE are.
 ///
-/// Page 1: a low level on SPE "disables counting operation and allows data at the P0 to P3
-/// inputs to be loaded into the counter". Page 3, function table: parallel load with PE and TE
-/// X. Page 8: CP to Qn at most 39 ns at 25 °C.
+/// Page 1: a low level on SPE "disables counting operation and allows data at
+/// the P0 to P3 inputs to be loaded into the counter". Page 3, function table:
+/// parallel load with PE and TE X. Page 8: CP to Qn at most 39 ns at 25 °C.
 #[test]
 fn spe_low_loads_whatever_the_count_enables() {
     let mut sim = Sim::new();
@@ -228,13 +233,13 @@ fn spe_low_loads_whatever_the_count_enables() {
     assert_eq!(last_change(&sim, pins.q[0]), (ns(339), Level::Low));
 }
 
-/// MR low resets the counter at once, whatever CP, SPE and the count enables do, after the
-/// delays from MR.
+/// MR low resets the counter at once, whatever CP, SPE and the count enables
+/// do, after the delays from MR.
 ///
-/// Page 1: "reset action occurs regardless of the level of the SPE, PE and TE inputs (and the
-/// clock input, CP, in the 'HC161 and 'HCT161 types)". Page 8, HCT types, tPHL from MR to Qn and
-/// from MR to TC at VCC = 4.5 V: at most 50 ns at 25 °C, 63 ns over −40 °C to 85 °C and 75 ns
-/// over −55 °C to 125 °C.
+/// Page 1: "reset action occurs regardless of the level of the SPE, PE and TE
+/// inputs (and the clock input, CP, in the 'HC161 and 'HCT161 types)". Page 8,
+/// HCT types, tPHL from MR to Qn and from MR to TC at VCC = 4.5 V: at most 50
+/// ns at 25 °C, 63 ns over −40 °C to 85 °C and 75 ns over −55 °C to 125 °C.
 #[test]
 fn reset_acts_at_once() {
     for (timing, delay) in TIMINGS.into_iter().zip([50, 63, 75]) {
@@ -257,12 +262,13 @@ fn reset_acts_at_once() {
     }
 }
 
-/// TC is high while TE is high and the count is 15, and follows CP and TE after their delays.
+/// TC is high while TE is high and the count is 15, and follows CP and TE after
+/// their delays.
 ///
-/// Page 3, note 1: "The TC output is High when TE is High and the counter is at Terminal Count
-/// (HHHH". Page 8, HCT types, tPLH and tPHL at VCC = 4.5 V from CP to TC: at most 42 ns at
-/// 25 °C, 53 ns over −40 °C to 85 °C and 63 ns over −55 °C to 125 °C. From TE to TC: 32 ns,
-/// 40 ns and 48 ns.
+/// Page 3, note 1: "The TC output is High when TE is High and the counter is at
+/// Terminal Count (HHHH". Page 8, HCT types, tPLH and tPHL at VCC = 4.5 V from
+/// CP to TC: at most 42 ns at 25 °C, 53 ns over −40 °C to 85 °C and 63 ns over
+/// −55 °C to 125 °C. From TE to TC: 32 ns, 40 ns and 48 ns.
 #[test]
 fn tc_shows_a_count_of_15_while_te_is_high() {
     use Drive::{High, Low};
@@ -280,7 +286,8 @@ fn tc_shows_a_count_of_15_while_te_is_high() {
             (ns(300), Pin::Cp, High),
             (ns(350), Pin::Pe, Low),
             (ns(400), Pin::Cp, Low),
-            // Hold at 500 ns. TE low at 550 ns and high again at 600 ns, while CP is high.
+            // Hold at 500 ns. TE low at 550 ns and high again at 600 ns, while
+            // CP is high.
             (ns(500), Pin::Cp, High),
             (ns(550), Pin::Te, Low),
             (ns(600), Pin::Te, High),
@@ -303,10 +310,12 @@ fn tc_shows_a_count_of_15_while_te_is_high() {
     }
 }
 
-/// A count that is partly unknown still counts: a bit whose carry in is known stays known.
+/// A count that is partly unknown still counts: a bit whose carry in is known
+/// stays known.
 ///
-/// A data input driven to a level nobody knows is loaded as a bit nobody knows. Page 1: the
-/// counters have "look-ahead carry", each stage counting while every lower one is high.
+/// A data input driven to a level nobody knows is loaded as a bit nobody knows.
+/// Page 1: the counters have "look-ahead carry", each stage counting while
+/// every lower one is high.
 #[test]
 fn a_partly_unknown_count_counts_where_it_can() {
     let mut sim = Sim::new();
@@ -328,8 +337,9 @@ fn a_partly_unknown_count_counts_where_it_can() {
 
 /// An input that floats when an edge samples it is a finding.
 ///
-/// Page 3, function table: each input the edge samples is H or L. Page 5, DC electrical
-/// specifications: the HCT types' inputs read high from VIH = 2 V and low up to VIL = 0.8 V.
+/// Page 3, function table: each input the edge samples is H or L. Page 5, DC
+/// electrical specifications: the HCT types' inputs read high from VIH = 2 V
+/// and low up to VIL = 0.8 V.
 #[test]
 fn a_floating_input_at_a_clock_edge_is_a_finding() {
     let cases = [
@@ -355,7 +365,8 @@ fn a_floating_input_at_a_clock_edge_is_a_finding() {
 
 /// While MR floats, nobody knows the count, and a clock edge then is a finding.
 ///
-/// Nobody knows whether MR resets the counter. Page 5: the inputs read at VIH or VIL.
+/// Nobody knows whether MR resets the counter. Page 5: the inputs read at VIH
+/// or VIL.
 #[test]
 fn a_floating_mr_loses_the_count() {
     let mut sim = Sim::new();
@@ -371,10 +382,11 @@ fn a_floating_mr_loses_the_count() {
     assert_eq!(result, found(FindingKind::FloatingInput, "MR", ns(300), "74HCT161 MR"));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 5, DC electrical specifications, HCT types: each output has a VOH while sourcing
-/// current and a VOL while sinking it.
+/// Page 5, DC electrical specifications, HCT types: each output has a VOH while
+/// sourcing current and a VOL while sinking it.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip =
@@ -413,23 +425,25 @@ fn events_with(timing: Timing, events: Vec<(Time, Pin, Drive)>) -> Result<Stop, 
     run(timing, events).2
 }
 
-/// Drive the inputs of a bench with the maximum delays at 25 °C, which ask what the chip asks
-/// at 25 °C.
+/// Drive the inputs of a bench with the maximum delays at 25 °C, which ask what
+/// the chip asks at 25 °C.
 fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
     events_with(Timing::MAX_25C_4V5, events)
 }
 
-/// A CP low pulse or an MR pulse shorter than the minimum is a finding. The datasheet gives no
-/// minimum for CP high.
+/// A CP low pulse or an MR pulse shorter than the minimum is a finding. The
+/// datasheet gives no minimum for CP high.
 ///
-/// Page 7, HCT types at VCC = 4.5 V: tW(L), CP width low, 16 ns at 25 °C, 20 ns over −40 °C to
-/// 85 °C and 24 ns over −55 °C to 125 °C. tW, MR pulse width, 20 ns, 25 ns and 30 ns.
+/// Page 7, HCT types at VCC = 4.5 V: tW(L), CP width low, 16 ns at 25 °C, 20 ns
+/// over −40 °C to 85 °C and 24 ns over −55 °C to 125 °C. tW, MR pulse width, 20
+/// ns, 25 ns and 30 ns.
 #[test]
 fn clock_low_and_reset_pulses_must_last() {
     use Drive::{High, Low};
     let kind = FindingKind::PulseDuration;
     for (timing, [clock, reset]) in TIMINGS.into_iter().zip([[16, 20], [20, 25], [24, 30]]) {
-        // A low pulse between two edges far enough apart for the clock frequency.
+        // A low pulse between two edges far enough apart for the clock
+        // frequency.
         let low = |width| {
             let fall = EDGE + ns(60);
             events_with(
@@ -472,10 +486,11 @@ fn the_clock_must_not_be_too_fast() {
     assert_eq!(clock(33), found(FindingKind::ClockFrequency, "CP", EDGE + ns(33), by));
 }
 
-/// P0 to P3 must be steady from 10 ns before to 5 ns after an edge that loads, and may change
-/// around one that does not.
+/// P0 to P3 must be steady from 10 ns before to 5 ns after an edge that loads,
+/// and may change around one that does not.
 ///
-/// Page 7, HCT types at VCC = 4.5 V and 25 °C: tSU, Pn to CP, 10 ns. tH, Pn to CP, 5 ns.
+/// Page 7, HCT types at VCC = 4.5 V and 25 °C: tSU, Pn to CP, 10 ns. tH, Pn to
+/// CP, 5 ns.
 #[test]
 fn data_must_be_steady_around_a_loading_edge() {
     use Drive::{High, Low};
@@ -492,16 +507,18 @@ fn data_must_be_steady_around_a_loading_edge() {
     assert_eq!(counting(EDGE + ns(1)), OK);
 }
 
-/// PE and TE must be steady from 13 ns before to 3 ns after an edge with SPE high, and may
-/// change around one that loads.
+/// PE and TE must be steady from 13 ns before to 3 ns after an edge with SPE
+/// high, and may change around one that loads.
 ///
-/// Page 7, HCT types at VCC = 4.5 V and 25 °C: tSU, PE or TE to CP, 13 ns. tH, TE or PE to CP,
-/// 3 ns. Page 3, function table: parallel load with PE and TE X.
+/// Page 7, HCT types at VCC = 4.5 V and 25 °C: tSU, PE or TE to CP, 13 ns. tH,
+/// TE or PE to CP, 3 ns. Page 3, function table: parallel load with PE and TE
+/// X.
 #[test]
 fn the_count_enables_must_be_steady_around_a_counting_edge() {
     use Drive::{High, Low};
     for (pin, name) in [(Pin::Pe, "PE"), (Pin::Te, "TE")] {
-        // The enable falls while CP is high, after an earlier edge, and rises at `at`.
+        // The enable falls while CP is high, after an earlier edge, and rises
+        // at `at`.
         let rising = |at| {
             events(vec![
                 (ns(50), Pin::Cp, High),
@@ -527,8 +544,9 @@ fn the_count_enables_must_be_steady_around_a_counting_edge() {
 
 /// SPE must be steady from 12 ns before to 3 ns after every edge.
 ///
-/// Page 7, HCT types at VCC = 4.5 V and 25 °C: tSU, SPE to CP, 12 ns. tH, SPE to CP, 3 ns. Page
-/// 3, function table: SPE is l or h one setup time before the edge.
+/// Page 7, HCT types at VCC = 4.5 V and 25 °C: tSU, SPE to CP, 12 ns. tH, SPE
+/// to CP, 3 ns. Page 3, function table: SPE is l or h one setup time before the
+/// edge.
 #[test]
 fn spe_must_be_steady_around_every_edge() {
     use Drive::{High, Low};
@@ -555,12 +573,13 @@ fn mr_must_recover_before_the_clock_edge() {
     assert_eq!(reset(EDGE - ns(14)), found(FindingKind::SetupTime, "MR", EDGE, by));
 }
 
-/// PE or TE falling, or SPE rising, while CP is low is a finding at the next rising edge of CP.
-/// The other changes may come while CP is low.
+/// PE or TE falling, or SPE rising, while CP is low is a finding at the next
+/// rising edge of CP. The other changes may come while CP is low.
 ///
-/// Page 3, note 2: "The High-to-Low transition of PE or TE on the 'HC/HCT161 and the 'HC/HCT163
-/// should only occur while CP is HIGH for conventional operation." Note 3: "The Low-to-High
-/// transition of SPE on the 'HC/HCT161 [...] should only occur while CP is HIGH".
+/// Page 3, note 2: "The High-to-Low transition of PE or TE on the 'HC/HCT161
+/// and the 'HC/HCT163 should only occur while CP is HIGH for conventional
+/// operation." Note 3: "The Low-to-High transition of SPE on the 'HC/HCT161
+/// [...] should only occur while CP is HIGH".
 #[test]
 fn some_changes_must_come_while_cp_is_high() {
     use Drive::{High, Low};
@@ -597,8 +616,9 @@ fn some_changes_must_come_while_cp_is_high() {
     assert_eq!(spe_falling, OK);
 }
 
-/// The CD74HCT161's PDIP and SOIC packages put MR and CP on pins 1 and 2, P0 to P3 on 3 to 6,
-/// PE on 7, SPE on 9, TE on 10, Q3 to Q0 on 11 to 14 and TC on 15, with GND on 8 and VCC on 16.
+/// The CD74HCT161's PDIP and SOIC packages put MR and CP on pins 1 and 2, P0 to
+/// P3 on 3 to 6, PE on 7, SPE on 9, TE on 10, Q3 to Q0 on 11 to 14 and TC on
+/// 15, with GND on 8 and VCC on 16.
 ///
 /// Page 2, pinout, top view.
 #[test]

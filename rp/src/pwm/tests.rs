@@ -35,8 +35,9 @@ const FUNCSEL_PWM: u32 = 4;
 /// PWM_IRQ_WRAP (table 81).
 const IRQ_WRAP: u32 = 4;
 
-/// A chip whose ROM loops, so that time passes, with IO_BANK0, the user bank's pads and the PWM
-/// out of reset, and PWM as the function of GPIO0 to GPIO3, A and B of slices 0 and 1.
+/// A chip whose ROM loops, so that time passes, with IO_BANK0, the user bank's
+/// pads and the PWM out of reset, and PWM as the function of GPIO0 to GPIO3, A
+/// and B of slices 0 and 1.
 fn chip() -> Standalone {
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
@@ -55,7 +56,8 @@ fn function(chip: &mut Standalone, pin: u32, function: u32) {
     chip.write(IO_BANK0 + 4 + 8 * pin, Size::Word, function).unwrap();
 }
 
-/// The address of register `register` of slice `slice`, 0x14 bytes apart (table 537).
+/// The address of register `register` of slice `slice`, 0x14 bytes apart (table
+/// 537).
 fn slice(slice: u32, register: u32) -> u32 {
     PWM + 0x14 * slice + register
 }
@@ -68,8 +70,9 @@ fn read(chip: &mut Standalone, address: u32) -> u32 {
     chip.read(address, Size::Word).unwrap()
 }
 
-/// Set slice `index` up as the example of section 4.5.2.1 does: TOP, the compare values `a` and
-/// `b`, and then `csr`, with EN. Returns the cycle of the write of CSR.
+/// Set slice `index` up as the example of section 4.5.2.1 does: TOP, the
+/// compare values `a` and `b`, and then `csr`, with EN. Returns the cycle of
+/// the write of CSR.
 fn start(chip: &mut Standalone, index: u32, top: u32, a: u32, b: u32, csr: u32) -> u64 {
     write(chip, slice(index, TOP), top);
     write(chip, slice(index, CC), b << 16 | a);
@@ -110,8 +113,9 @@ fn unmodelled(what: &'static str) -> Fault {
 
 /// The registers after reset.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f tables 538 to 547: CSR, CTR, CC, EN and the interrupt
-/// registers reset to 0, DIV to 0x10, a divisor of 1, and TOP to 0xffff.
+/// RP2040-datasheet build 4c5ccacb2c2f tables 538 to 547: CSR, CTR, CC, EN and
+/// the interrupt registers reset to 0, DIV to 0x10, a divisor of 1, and TOP to
+/// 0xffff.
 #[test]
 fn after_reset_the_registers_have_their_reset_values() {
     let mut chip = chip();
@@ -124,14 +128,14 @@ fn after_reset_the_registers_have_their_reset_values() {
     assert_eq!(registers, [0; 5]);
 }
 
-/// The example of section 4.5.2.1: a period of 4 cycles, with A high for 1 and B for 3, their
-/// rising edges aligned.
+/// The example of section 4.5.2.1: a period of 4 cycles, with A high for 1 and
+/// B for 3, their rising edges aligned.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.1, figure 106: "The slice counts repeatedly
-/// from 0 to 3, which is configured as the TOP value. The output waves therefore have a period
-/// of 4. Output A is high for 1 cycle in 4 [...] Output B is high for 3 cycles in every 4. Note
-/// the rising edges of A and B are always aligned." Table 536: GPIO0 is A of slice 0, and GPIO1
-/// B.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.1, figure 106: "The slice
+/// counts repeatedly from 0 to 3, which is configured as the TOP value. The
+/// output waves therefore have a period of 4. Output A is high for 1 cycle in 4
+/// [...] Output B is high for 3 cycles in every 4. Note the rising edges of A
+/// and B are always aligned." Table 536: GPIO0 is A of slice 0, and GPIO1 B.
 #[test]
 fn a_slice_counts_to_top_and_compares_each_output() {
     let mut chip = chip();
@@ -140,11 +144,13 @@ fn a_slice_counts_to_top_and_compares_each_output() {
     assert_eq!(wave(&chip, 1, at, 12), "HHHLHHHLHHHL");
 }
 
-/// A compare value of 0 holds the output low, and one of TOP + 1 high, without a glitch.
+/// A compare value of 0 holds the output low, and one of TOP + 1 high, without
+/// a glitch.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.2: "A CC value of 0 will produce a 0%
-/// output, i.e. the output signal is always low. A CC value of TOP + 1 [...] will produce a 100%
-/// output", and figure 108: "Glitch-free 0% duty cycle output".
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.2: "A CC value of 0 will
+/// produce a 0% output, i.e. the output signal is always low. A CC value of TOP
+/// + 1 [...] will produce a 100% output", and figure 108: "Glitch-free 0% duty
+/// cycle output".
 #[test]
 fn compare_values_of_0_and_top_plus_1_hold_the_outputs() {
     let mut chip = chip();
@@ -153,13 +159,14 @@ fn compare_values_of_0_and_top_plus_1_hold_the_outputs() {
     assert_eq!(wave(&chip, 1, at, 12), "HHHHHHHHHHHH");
 }
 
-/// In phase-correct mode the counter counts back down from TOP, which halves the frequency and
-/// centres the pulse.
+/// In phase-correct mode the counter counts back down from TOP, which halves
+/// the frequency and centres the pulse.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.1: "the counter starts to count downward
-/// after reaching TOP, until it reaches 0 again", and "The output frequency is halved". Section
-/// 4.5.2.3: the copies are taken "on the 0 to 0 count transition". Section 4.5.2.6: the period is
-/// "(TOP + 1) × (CSR_PH_CORRECT + 1)" counts. So the counter goes 0, 1, 2, 3, 3, 2, 1, 0.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.1: "the counter starts to
+/// count downward after reaching TOP, until it reaches 0 again", and "The
+/// output frequency is halved". Section 4.5.2.3: the copies are taken "on the 0
+/// to 0 count transition". Section 4.5.2.6: the period is "(TOP + 1) ×
+/// (CSR_PH_CORRECT + 1)" counts. So the counter goes 0, 1, 2, 3, 3, 2, 1, 0.
 #[test]
 fn in_phase_correct_mode_the_counter_counts_back_down() {
     let mut chip = chip();
@@ -170,8 +177,9 @@ fn in_phase_correct_mode_the_counter_counts_back_down() {
 
 /// The divider slows the counter: an INT of 3 has each count last 3 cycles.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.4, figure 112: "The counter only counts on
-/// cycles where this signal is high", with DIV_INT 3. Table 539: INT is in bits 11 to 4.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.4, figure 112: "The
+/// counter only counts on cycles where this signal is high", with DIV_INT 3.
+/// Table 539: INT is in bits 11 to 4.
 #[test]
 fn the_divider_has_each_count_last_int_cycles() {
     let mut chip = chip();
@@ -180,12 +188,14 @@ fn the_divider_has_each_count_last_int_cycles() {
     assert_eq!(run_wave(&mut chip, 0, at, 24), "HHHLLLLLLLLLHHHLLLLLLLLL");
 }
 
-/// A fractional divisor spaces the counts unevenly, to the right rate on average.
+/// A fractional divisor spaces the counts unevenly, to the right rate on
+/// average.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.4: "Fractional division achieves an
-/// average fractional counting rate by spacing some enable pulses further apart than others",
-/// with DIV_INT 2 and DIV_FRAC 5 in figure 112. Section 4.5.2.6: "period = (TOP + 1) ×
-/// (CSR_PH_CORRECT + 1) × (DIV_INT + DIV_FRAC / 16)", 10 cycles for a TOP of 3 at 2.5.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.4: "Fractional division
+/// achieves an average fractional counting rate by spacing some enable pulses
+/// further apart than others", with DIV_INT 2 and DIV_FRAC 5 in figure 112.
+/// Section 4.5.2.6: "period = (TOP + 1) × (CSR_PH_CORRECT + 1) × (DIV_INT +
+/// DIV_FRAC / 16)", 10 cycles for a TOP of 3 at 2.5.
 #[test]
 fn a_fractional_divisor_gives_the_average_rate() {
     let mut chip = chip();
@@ -200,7 +210,8 @@ fn a_fractional_divisor_gives_the_average_rate() {
 
 /// The period is (TOP + 1) × (CSR_PH_CORRECT + 1) × the divisor.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.6: "period = (TOP + 1) × (CSR_PH_CORRECT +
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.6: "period = (TOP + 1) ×
+/// (CSR_PH_CORRECT +
 /// 1) × (DIV_INT + DIV_FRAC / 16)": 5 × 2 × 2 = 20 cycles.
 #[test]
 fn the_period_follows_top_phase_correct_and_the_divisor() {
@@ -215,8 +226,9 @@ fn the_period_follows_top_phase_correct_and_the_divisor() {
 
 /// An INT of 0 divides by 256.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "At maximum division (writing 0 to
-/// DIV_INT), the counter will only advance once per 256 high input cycles".
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "At maximum division
+/// (writing 0 to DIV_INT), the counter will only advance once per 256 high
+/// input cycles".
 #[test]
 fn an_int_of_0_divides_by_256() {
     let mut chip = chip();
@@ -228,9 +240,9 @@ fn an_int_of_0_divides_by_256() {
 
 /// A compare value written while the slice runs takes effect at the next wrap.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.3: "Software can modify its copy of the
-/// register at will, but the changes are not captured by the PWM output until the next wrap".
-/// Figure 111 has CC_A latched at each wrap.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.3: "Software can modify
+/// its copy of the register at will, but the changes are not captured by the
+/// PWM output until the next wrap". Figure 111 has CC_A latched at each wrap.
 #[test]
 fn a_compare_value_written_while_running_waits_for_the_wrap() {
     let mut chip = chip();
@@ -243,9 +255,10 @@ fn a_compare_value_written_while_running_waits_for_the_wrap() {
 
 /// TOP written while the slice runs takes effect at the next wrap.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.3: "each slice has two copies of the CC
-/// and TOP registers: one copy which software can modify, and another, internal copy which is
-/// updated from the first register at the instant the counter wraps".
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.3: "each slice has two
+/// copies of the CC and TOP registers: one copy which software can modify, and
+/// another, internal copy which is updated from the first register at the
+/// instant the counter wraps".
 #[test]
 fn top_written_while_running_waits_for_the_wrap() {
     let mut chip = chip();
@@ -255,10 +268,12 @@ fn top_written_while_running_waits_for_the_wrap() {
     assert_eq!(run_wave(&mut chip, 0, at, 10), "HLLLHLHLHL");
 }
 
-/// In phase-correct mode the copies are taken where the counter turns at 0, not at TOP.
+/// In phase-correct mode the copies are taken where the counter turns at 0, not
+/// at TOP.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.3: "In phase-correct mode (CSR_PH_CORRECT
-/// is 1), the latched copies are updated on the 0 to 0 count transition".
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.3: "In phase-correct mode
+/// (CSR_PH_CORRECT is 1), the latched copies are updated on the 0 to 0 count
+/// transition".
 #[test]
 fn in_phase_correct_mode_the_copies_are_taken_at_0() {
     let mut chip = chip();
@@ -283,8 +298,8 @@ fn a_compare_value_written_while_disabled_takes_effect_at_once() {
 
 /// A_INV and B_INV invert the outputs.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 538: "B_INV: Invert output B", "A_INV: Invert output
-/// A".
+/// RP2040-datasheet build 4c5ccacb2c2f table 538: "B_INV: Invert output B",
+/// "A_INV: Invert output A".
 #[test]
 fn a_inv_and_b_inv_invert_the_outputs() {
     let mut chip = chip();
@@ -295,9 +310,9 @@ fn a_inv_and_b_inv_invert_the_outputs() {
 
 /// A disabled slice holds its counter, and its outputs where they are.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 538: "EN: Enable the PWM channel". Section 4.5.2.5:
-/// "each slice's counter is free-running, and will count continuously whenever the slice is
-/// enabled".
+/// RP2040-datasheet build 4c5ccacb2c2f table 538: "EN: Enable the PWM channel".
+/// Section 4.5.2.5: "each slice's counter is free-running, and will count
+/// continuously whenever the slice is enabled".
 #[test]
 fn a_disabled_slice_holds_its_counter() {
     let mut chip = chip();
@@ -312,7 +327,8 @@ fn a_disabled_slice_holds_its_counter() {
 
 /// CTR reads the counter as it counts, and a write sets it.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 540: CTR, "Direct access to the PWM counter".
+/// RP2040-datasheet build 4c5ccacb2c2f table 540: CTR, "Direct access to the
+/// PWM counter".
 #[test]
 fn ctr_reads_and_sets_the_counter() {
     let mut chip = chip();
@@ -328,10 +344,11 @@ fn ctr_reads_and_sets_the_counter() {
 
 /// EN starts slices together, in lockstep, and reads each slice's EN.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "The global enable register EN contains
-/// an alias of the CSR_EN flag for each slice, and allows multiple slices to be started and
-/// stopped simultaneously. If two slices with the same output frequency are started at the same
-/// time, they will run in perfect lockstep". Table 536: GPIO2 is A of slice 1.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "The global enable
+/// register EN contains an alias of the CSR_EN flag for each slice, and allows
+/// multiple slices to be started and stopped simultaneously. If two slices with
+/// the same output frequency are started at the same time, they will run in
+/// perfect lockstep". Table 536: GPIO2 is A of slice 1.
 #[test]
 fn en_starts_slices_in_lockstep() {
     let mut chip = chip();
@@ -354,9 +371,9 @@ fn en_starts_slices_in_lockstep() {
 
 /// A pin of GPIO16 to GPIO29 has the same output as the pin 16 below it.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 536 and section 4.5.2: "This repeats for GPIO16 to
-/// GPIO29. GPIO16 is PWM0 A", and "The same PWM output can be selected on two GPIO pins; the
-/// same signal will appear on each GPIO".
+/// RP2040-datasheet build 4c5ccacb2c2f table 536 and section 4.5.2: "This
+/// repeats for GPIO16 to GPIO29. GPIO16 is PWM0 A", and "The same PWM output
+/// can be selected on two GPIO pins; the same signal will appear on each GPIO".
 #[test]
 fn gpio16_has_the_same_output_as_gpio0() {
     let mut chip = chip();
@@ -366,15 +383,16 @@ fn gpio16_has_the_same_output_as_gpio0() {
     assert_eq!(wave(&chip, 16, at, 12), a);
 }
 
-/// Each wrap sets the slice's bit in INTR, which requests the interrupt while enabled in INTE,
-/// until a write of 1 clears it.
+/// Each wrap sets the slice's bit in INTR, which requests the interrupt while
+/// enabled in INTE, until a write of 1 clears it.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.7: "A slice generates an interrupt request
-/// each time its counter wraps [...] This sets the flag corresponding to this slice in the raw
-/// interrupt status register, INTR. If this slice's interrupt is enabled in INTE, then this flag
-/// will cause the PWM block's IRQ to be asserted, and the flag will also appear in the masked
-/// interrupt status register INTS. Flags are cleared by writing a mask back to INTR." Table 81:
-/// PWM_IRQ_WRAP is interrupt 4.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.7: "A slice generates an
+/// interrupt request each time its counter wraps [...] This sets the flag
+/// corresponding to this slice in the raw interrupt status register, INTR. If
+/// this slice's interrupt is enabled in INTE, then this flag will cause the PWM
+/// block's IRQ to be asserted, and the flag will also appear in the masked
+/// interrupt status register INTS. Flags are cleared by writing a mask back to
+/// INTR." Table 81: PWM_IRQ_WRAP is interrupt 4.
 #[test]
 fn a_wrap_raises_the_slices_interrupt() {
     let mut chip = chip();
@@ -410,8 +428,8 @@ fn the_interrupt_follows_the_wrap_by_an_edge() {
 
 /// INTF forces the interrupt without a wrap.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 546: INTF is the "Interrupt Force". Table 547: INTS
-/// is the status "after masking & forcing".
+/// RP2040-datasheet build 4c5ccacb2c2f table 546: INTF is the "Interrupt
+/// Force". Table 547: INTS is the status "after masking & forcing".
 #[test]
 fn intf_forces_the_interrupt() {
     let mut chip = chip();
@@ -441,8 +459,8 @@ fn a_reset_drives_the_outputs_low() {
     assert_eq!(read(&mut chip, slice(0, TOP)), 0xFFFF);
 }
 
-/// A chip as [`chip`] gives, with a host on the board that drives GPIO3, B of slice 1, low to
-/// begin with.
+/// A chip as [`chip`] gives, with a host on the board that drives GPIO3, B of
+/// slice 1, low to begin with.
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
     let wire = sim.add_net("HOST");
@@ -468,19 +486,20 @@ fn pulse(chip: &mut Standalone, host: DriverId, from: u64, to: u64) {
     chip.schedule_drive(host, Drive::Low, low);
 }
 
-/// Set slice 1 up to count its B input in mode `divmode`, from 0 up to 0xffff, at a divisor of
-/// `int`.
+/// Set slice 1 up to count its B input in mode `divmode`, from 0 up to 0xffff,
+/// at a divisor of `int`.
 fn count_b(chip: &mut Standalone, divmode: u32, int: u32) {
     write(chip, slice(1, DIV), int << 4);
     write(chip, slice(1, CSR), divmode << 4 | CSR_EN);
 }
 
-/// In level-sensitive mode the divider counts the cycles in which the B pin is high, here once in
-/// 4.
+/// In level-sensitive mode the divider counts the cycles in which the B pin is
+/// high, here once in 4.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 538: DIVMODE 1, "Fractional divider operation is
-/// gated by the PWM B pin". Section 4.5.2.5: "Count continuously when a high level is detected on
-/// the B pin", and the example `measure_duty_cycle` counts "once for every 100 cycles the PWM B
+/// RP2040-datasheet build 4c5ccacb2c2f table 538: DIVMODE 1, "Fractional
+/// divider operation is gated by the PWM B pin". Section 4.5.2.5: "Count
+/// continuously when a high level is detected on the B pin", and the example
+/// `measure_duty_cycle` counts "once for every 100 cycles the PWM B
 /// input is high".
 #[test]
 fn in_level_mode_the_divider_counts_cycles_with_b_high() {
@@ -493,12 +512,13 @@ fn in_level_mode_the_divider_counts_cycles_with_b_high() {
     assert_eq!(read(&mut chip, slice(1, CTR)), 15);
 }
 
-/// In the edge-sensitive modes the counter counts the rising or the falling edges of the B pin.
+/// In the edge-sensitive modes the counter counts the rising or the falling
+/// edges of the B pin.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 538: DIVMODE 2, "Counter advances with each rising
-/// edge of the PWM B pin", and 3, "with each falling edge". Section 4.5.2.5: "the low period
-/// and high period of the measured signal must both be strictly greater than the system clock
-/// period".
+/// RP2040-datasheet build 4c5ccacb2c2f table 538: DIVMODE 2, "Counter advances
+/// with each rising edge of the PWM B pin", and 3, "with each falling edge".
+/// Section 4.5.2.5: "the low period and high period of the measured signal must
+/// both be strictly greater than the system clock period".
 #[test]
 fn in_edge_modes_the_counter_counts_the_b_pins_edges() {
     for divmode in [2, 3] {
@@ -518,8 +538,9 @@ fn in_edge_modes_the_counter_counts_the_b_pins_edges() {
 
 /// The divider divides the edges too.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "The clock divider is still operational
-/// in level-sensitive and edge-sensitive mode [...] once per 256 edges in edge-sensitive mode".
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "The clock divider is
+/// still operational in level-sensitive and edge-sensitive mode [...] once per
+/// 256 edges in edge-sensitive mode".
 #[test]
 fn the_divider_divides_the_edges() {
     let (mut chip, host) = chip_with_host();
@@ -534,9 +555,10 @@ fn the_divider_divides_the_edges() {
 
 /// With the B pin an input, the slice does not drive it, and output A goes on.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "In free-running mode, the A and B pins
-/// are both outputs. In any other mode, the B pin becomes an input, and controls the operation
-/// of the counter. CC_B is ignored when not in free-running mode."
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.5: "In free-running mode,
+/// the A and B pins are both outputs. In any other mode, the B pin becomes an
+/// input, and controls the operation of the counter. CC_B is ignored when not
+/// in free-running mode."
 #[test]
 fn the_b_pin_is_an_input_outside_free_running_mode() {
     let (mut chip, host) = chip_with_host();
@@ -553,9 +575,10 @@ fn the_b_pin_is_an_input_outside_free_running_mode() {
 
 /// The B input is the OR of the pins that have it.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2: "If a PWM B pin is used as an input, and
-/// is selected on multiple GPIO pins, then the PWM slice will see the logical OR of those two
-/// GPIO inputs". Table 536: GPIO19 is B of slice 1 too.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2: "If a PWM B pin is used
+/// as an input, and is selected on multiple GPIO pins, then the PWM slice will
+/// see the logical OR of those two GPIO inputs". Table 536: GPIO19 is B of
+/// slice 1 too.
 #[test]
 fn the_b_input_is_the_or_of_its_pins() {
     let (mut chip, host) = chip_with_host();
@@ -578,13 +601,14 @@ fn a_b_input_without_a_pin_is_not_modelled() {
     assert_eq!(stopped, Err(unmodelled(what)));
 }
 
-/// Phase advance counts once more, and phase retard once less, and either bit reads as 1 until
-/// then.
+/// Phase advance counts once more, and phase retard once less, and either bit
+/// reads as 1 until then.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "The CSR_PH_ADV and CSR_PH_RET fields
-/// will advance or retard a slice's output phase by one count, whilst it is running", and "Once
-/// an enable pulse has been inserted or deleted, the PH_ADV or PH_RET register bit will return
-/// to 0". Figure 114 has DIV_INT 2.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "The CSR_PH_ADV and
+/// CSR_PH_RET fields will advance or retard a slice's output phase by one
+/// count, whilst it is running", and "Once an enable pulse has been inserted or
+/// deleted, the PH_ADV or PH_RET register bit will return to 0". Figure 114 has
+/// DIV_INT 2.
 #[test]
 fn phase_advance_and_retard_move_the_counter_by_one() {
     for (bit, change) in [(PH_ADV, 1), (PH_RET, -1)] {
@@ -607,9 +631,9 @@ fn phase_advance_and_retard_move_the_counter_by_one() {
 
 /// Phase retard waits while the divider gives no count, as with the B pin low.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "the counter will not start to count
-/// backward if PH_RET is asserted when the clock enable is permanently low", and "PH_RET will
-/// always delete the next available pulse".
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.8: "the counter will not
+/// start to count backward if PH_RET is asserted when the clock enable is
+/// permanently low", and "PH_RET will always delete the next available pulse".
 #[test]
 fn phase_retard_waits_for_a_count() {
     let (mut chip, host) = chip_with_host();
@@ -626,8 +650,9 @@ fn phase_retard_waits_for_a_count() {
 
 /// Phase retard that drops the count of a wrap drops the wrap.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f figure 114: "Phase retard forces the clock enable low when
-/// it would be high, holding the counter back by one count."
+/// RP2040-datasheet build 4c5ccacb2c2f figure 114: "Phase retard forces the
+/// clock enable low when it would be high, holding the counter back by one
+/// count."
 #[test]
 fn phase_retard_can_hold_back_a_wrap() {
     let mut chip = chip();
@@ -669,15 +694,17 @@ fn phase_adjustment_of_a_stopped_slice_is_not_modelled() {
     }
 }
 
-/// DMA channel 0's READ_ADDR, WRITE_ADDR, TRANS_COUNT and CTRL_TRIG (table 119).
+/// DMA channel 0's READ_ADDR, WRITE_ADDR, TRANS_COUNT and CTRL_TRIG (table
+/// 119).
 const DMA_CH0: u32 = 0x5000_0000;
-/// CTRL: EN, DATA_SIZE of a word, INCR_READ, CHAIN_TO channel 0 itself, and TREQ_SEL of
-/// DREQ_PWM_WRAP0, 24 (tables 120 and 125).
+/// CTRL: EN, DATA_SIZE of a word, INCR_READ, CHAIN_TO channel 0 itself, and
+/// TREQ_SEL of DREQ_PWM_WRAP0, 24 (tables 120 and 125).
 const PACED_BY_WRAP0: u32 = 1 | 2 << 2 | 1 << 4 | 24 << 15;
 /// Where the DMA reads from.
 const SRAM: u32 = 0x2000_0000;
 
-/// Start DMA channel 0 to copy `values` to CH0_CC, paced by the wraps of slice 0.
+/// Start DMA channel 0 to copy `values` to CH0_CC, paced by the wraps of slice
+/// 0.
 fn stream(chip: &mut Standalone, values: &[u32]) {
     release(chip, "DMA");
     for (address, &value) in (SRAM..).step_by(4).zip(values) {
@@ -689,14 +716,15 @@ fn stream(chip: &mut Standalone, values: &[u32]) {
     write(chip, DMA_CH0 + 0xC, PACED_BY_WRAP0);
 }
 
-/// A DMA channel paced by a slice's wraps writes a compare value each period, which the next
-/// wrap takes.
+/// A DMA channel paced by a slice's wraps writes a compare value each period,
+/// which the next wrap takes.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.7: "The same pulse which sets the
-/// interrupt flag in INTR is also available as a one-cycle data request to the RP2040 system
-/// DMA. For each cycle the DMA sees a DREQ asserted, it will make one data transfer [...] this
-/// allows the DMA to efficiently stream data to a PWM slice at a rate of one transfer per
-/// counter period." Table 120: DREQ_PWM_WRAP0 is 24.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.7: "The same pulse which
+/// sets the interrupt flag in INTR is also available as a one-cycle data
+/// request to the RP2040 system DMA. For each cycle the DMA sees a DREQ
+/// asserted, it will make one data transfer [...] this allows the DMA to
+/// efficiently stream data to a PWM slice at a rate of one transfer per counter
+/// period." Table 120: DREQ_PWM_WRAP0 is 24.
 #[test]
 fn the_dma_streams_compare_values_one_per_period() {
     let mut chip = chip();
@@ -707,8 +735,9 @@ fn the_dma_streams_compare_values_one_per_period() {
 
 /// Without wraps the channel waits.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: the DMA "waits until the peripheral
-/// asserts the DREQ" for each transfer. Table 128: TRANS_COUNT reads the transfers left.
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: the DMA "waits until
+/// the peripheral asserts the DREQ" for each transfer. Table 128: TRANS_COUNT
+/// reads the transfers left.
 #[test]
 fn a_channel_paced_by_wraps_waits_for_them() {
     let mut chip = chip();
@@ -722,8 +751,8 @@ fn a_channel_paced_by_wraps_waits_for_them() {
 
 /// Two busy channels paced by one slice's wraps are a fault.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: "multiple channels should not be
-/// connected to the same DREQ".
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: "multiple channels
+/// should not be connected to the same DREQ".
 #[test]
 fn two_channels_paced_by_one_slices_wraps_are_not_modelled() {
     let mut chip = chip();

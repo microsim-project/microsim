@@ -161,22 +161,25 @@ mod tests {
 
     /// The crystal oscillator is disabled and not stable after reset.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.16.2: "The XOSC is disabled on chip startup".
-    /// Table 261: STABLE, bit 31 of STATUS at offset 0x004, resets to 0, ENABLED, bit 12, "resets
-    /// to 0", and FREQ_RANGE "always reads 0".
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.16.2: "The XOSC is
+    /// disabled on chip startup". Table 261: STABLE, bit 31 of STATUS at offset
+    /// 0x004, resets to 0, ENABLED, bit 12, "resets to 0", and FREQ_RANGE
+    /// "always reads 0".
     #[test]
     fn the_oscillator_is_disabled_after_reset() {
         assert_eq!(chip().read(STATUS, Size::Word), Ok(0));
     }
 
-    /// An enabled oscillator becomes stable once the crystal has made the periods of the start-up
-    /// delay.
+    /// An enabled oscillator becomes stable once the crystal has made the
+    /// periods of the start-up delay.
     ///
-    /// Section 2.16.3: STARTUP "specifies how many clock cycles must be seen from the crystal
-    /// before it can be used. This is specified in multiples of 256", and "When the timer expires,
-    /// the STATUS_STABLE flag will be set". With "a 12 MHz crystal and a 1 ms wait time" the value
-    /// is 47, which is 12,032 periods of 83.33 ns. Table 260: 0xfab (4011) in bits 23 to 12 of CTRL
-    /// is ENABLE, and 0xaa0 (2720) in bits 11 to 0 is the range of 1 to 15 MHz.
+    /// Section 2.16.3: STARTUP "specifies how many clock cycles must be seen
+    /// from the crystal before it can be used. This is specified in multiples
+    /// of 256", and "When the timer expires, the STATUS_STABLE flag will be
+    /// set". With "a 12 MHz crystal and a 1 ms wait time" the value
+    /// is 47, which is 12,032 periods of 83.33 ns. Table 260: 0xfab (4011) in
+    /// bits 23 to 12 of CTRL is ENABLE, and 0xaa0 (2720) in bits 11 to 0 is the
+    /// range of 1 to 15 MHz.
     #[test]
     fn the_oscillator_is_stable_once_the_crystal_has_made_the_periods_of_the_start_up_delay() {
         let mut chip = chip();
@@ -194,8 +197,8 @@ mod tests {
 
     /// The X4 bit makes the start-up delay four times as long.
     ///
-    /// Table 263: X4, bit 20 of STARTUP at offset 0x00c, "Multiplies the startup_delay by 4", and
-    /// DELAY is bits 13 to 0.
+    /// Table 263: X4, bit 20 of STARTUP at offset 0x00c, "Multiplies the
+    /// startup_delay by 4", and DELAY is bits 13 to 0.
     #[test]
     fn the_x4_bit_makes_the_start_up_delay_four_times_as_long() {
         let mut chip = chip();
@@ -209,9 +212,11 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
     }
 
-    /// A disabled oscillator is not stable, and takes the whole start-up delay again when enabled.
+    /// A disabled oscillator is not stable, and takes the whole start-up delay
+    /// again when enabled.
     ///
-    /// Table 260: 0xd1e (3358) in ENABLE is DISABLE. A stopped oscillator starts anew.
+    /// Table 260: 0xd1e (3358) in ENABLE is DISABLE. A stopped oscillator
+    /// starts anew.
     #[test]
     fn a_disabled_oscillator_is_not_stable_and_takes_the_delay_again_when_enabled() {
         let mut chip = chip();
@@ -225,12 +230,13 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
     }
 
-    /// Disabling the oscillator while a PLL or a clock generator runs from it is a fault.
+    /// Disabling the oscillator while a PLL or a clock generator runs from it
+    /// is a fault.
     ///
-    /// Section 2.18.1: "On both PLLs, the FREF (reference) input is connected to the crystal
-    /// oscillator's XI input". Table 260: a clock that runs from the oscillator stops with it, and
-    /// "DISABLE may lock-up the chip". Table 221: 2 in SRC of CLK_REF_CTRL, at offset 0x30 of
-    /// CLOCKS, is xosc_clksrc.
+    /// Section 2.18.1: "On both PLLs, the FREF (reference) input is connected
+    /// to the crystal oscillator's XI input". Table 260: a clock that runs from
+    /// the oscillator stops with it, and "DISABLE may lock-up the chip". Table
+    /// 221: 2 in SRC of CLK_REF_CTRL, at offset 0x30 of CLOCKS, is xosc_clksrc.
     #[test]
     fn disabling_the_oscillator_under_a_pll_or_a_clock_is_not_modelled() {
         let mut chip = crate::tests::chip_with_xosc();
@@ -252,8 +258,9 @@ mod tests {
 
     /// Enabling the oscillator on a board without a crystal is a fault.
     ///
-    /// The crystal is on the board, between XIN and XOUT. Without one the oscillator does not
-    /// start, and firmware that waits for STABLE waits forever.
+    /// The crystal is on the board, between XIN and XOUT. Without one the
+    /// oscillator does not start, and firmware that waits for STABLE waits
+    /// forever.
     #[test]
     fn enabling_the_oscillator_on_a_board_without_a_crystal_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -265,11 +272,12 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
     }
 
-    /// Reading CTRL or STARTUP, or enabling the oscillator, before they are written is a fault.
+    /// Reading CTRL or STARTUP, or enabling the oscillator, before they are
+    /// written is a fault.
     ///
-    /// Tables 260 and 263: the reset values of ENABLE, FREQ_RANGE, X4 and DELAY are "undef".
-    /// Section 2.16.3: "Before starting the XOSC the programmer must ensure the STARTUP_DELAY
-    /// register is correctly configured".
+    /// Tables 260 and 263: the reset values of ENABLE, FREQ_RANGE, X4 and DELAY
+    /// are "undef". Section 2.16.3: "Before starting the XOSC the programmer
+    /// must ensure the STARTUP_DELAY register is correctly configured".
     #[test]
     fn the_registers_without_a_reset_value_have_to_be_written_first() {
         let mut chip = chip();
@@ -284,9 +292,9 @@ mod tests {
 
     /// An invalid value in ENABLE or FREQ_RANGE of CTRL is a fault.
     ///
-    /// Table 260: an invalid ENABLE "will enable the oscillator", an invalid FREQ_RANGE "will
-    /// retain the previous value", and both set BADWRITE (table 261), which has no model. 0xaa1
-    /// (2721) is RESERVED_1.
+    /// Table 260: an invalid ENABLE "will enable the oscillator", an invalid
+    /// FREQ_RANGE "will retain the previous value", and both set BADWRITE
+    /// (table 261), which has no model. 0xaa1 (2721) is RESERVED_1.
     #[test]
     fn invalid_values_of_the_control_register_are_not_modelled() {
         let mut chip = chip();
@@ -299,10 +307,11 @@ mod tests {
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
     }
 
-    /// A change of the start-up delay while the oscillator is enabled is a fault.
+    /// A change of the start-up delay while the oscillator is enabled is a
+    /// fault.
     ///
-    /// The delay counts from when the oscillator starts. The datasheet does not say what a change
-    /// while it counts does.
+    /// The delay counts from when the oscillator starts. The datasheet does not
+    /// say what a change while it counts does.
     #[test]
     fn the_start_up_delay_cannot_be_changed_while_the_oscillator_is_enabled() {
         let mut chip = chip();
@@ -341,8 +350,9 @@ mod tests {
 
     /// A write to DORMANT is a fault naming the register.
     ///
-    /// Section 2.16.5: the dormant mode stops the oscillator. Table 262: DORMANT is at offset
-    /// 0x008, and 1668246881 (0x636f6d61) in it selects DORMANT.
+    /// Section 2.16.5: the dormant mode stops the oscillator. Table 262:
+    /// DORMANT is at offset 0x008, and 1668246881 (0x636f6d61) in it selects
+    /// DORMANT.
     #[test]
     fn the_dormant_mode_has_no_model() {
         let register = Some("DORMANT".into());

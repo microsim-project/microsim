@@ -306,7 +306,8 @@ fn add_i2c(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the function selects of the user bank, which pass the signals
-/// between its pins and the UARTs, the PWM and the SPIs, and the pins' interrupts.
+/// between its pins and the UARTs, the PWM and the SPIs, and the pins'
+/// interrupts.
 fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let tx = cx.uart_tx;
     let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net));
@@ -523,9 +524,9 @@ mod tests {
 
     /// The ROM is 16 kB at address 0, and the SRAM 264 kB at 0x2000_0000.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f sections 2.6.1 and 2.6.2: "A 16 kB read-only memory
-    /// (ROM) is at address 0x00000000" and "264 kB of on-chip SRAM", "mapped to system addresses
-    /// starting at 0x20000000".
+    /// RP2040-datasheet build 4c5ccacb2c2f sections 2.6.1 and 2.6.2: "A 16 kB
+    /// read-only memory (ROM) is at address 0x00000000" and "264 kB of on-chip
+    /// SRAM", "mapped to system addresses starting at 0x20000000".
     #[test]
     fn the_rom_is_16_kb_at_zero_and_the_sram_264_kb_at_0x2000_0000() {
         let chip = description().unwrap();
@@ -537,11 +538,13 @@ mod tests {
         assert_eq!(memory("sram"), (0x2000_0000, Some(264 * 1024), true));
     }
 
-    /// The core is a Cortex-M0+ with 26 interrupts, a single-cycle multiplier and VTOR.
+    /// The core is a Cortex-M0+ with 26 interrupts, a single-cycle multiplier
+    /// and VTOR.
     ///
-    /// Table 105: CPUID has implementer 0x41, variant 0, architecture 0xC, part number 0xC60 and
-    /// revision 1. Section 2.4.1.2: "26 interrupts", "Fast multiplier (MULS 32×32 single cycle)"
-    /// and "Vector Table Offset Register (VTOR)".
+    /// Table 105: CPUID has implementer 0x41, variant 0, architecture 0xC, part
+    /// number 0xC60 and revision 1. Section 2.4.1.2: "26 interrupts", "Fast
+    /// multiplier (MULS 32×32 single cycle)" and "Vector Table Offset Register
+    /// (VTOR)".
     #[test]
     fn the_core_is_a_cortex_m0_plus_with_26_interrupts_and_a_fast_multiplier() {
         let Core::Arm(core) = description().unwrap().core else { panic!("not an ARM core") };
@@ -551,7 +554,8 @@ mod tests {
         assert!(core.vtor);
     }
 
-    /// Each peripheral is at its base in the address map, and there are no others.
+    /// Each peripheral is at its base in the address map, and there are no
+    /// others.
     ///
     /// Section 2.2.2 lists the base address of each peripheral.
     #[test]
@@ -641,9 +645,10 @@ mod tests {
 
     /// The core starts at the reset vector of the boot ROM.
     ///
-    /// Section 2.8.1: on reset both processors "enter ROM at same location". The ROM is at address
-    /// 0 (section 2.6.1), and DDI 0419E section B1.5.5 has the core take the address of its reset
-    /// routine from the vector table at VTOR, which is 0 after reset.
+    /// Section 2.8.1: on reset both processors "enter ROM at same location".
+    /// The ROM is at address 0 (section 2.6.1), and DDI 0419E section B1.5.5
+    /// has the core take the address of its reset routine from the vector table
+    /// at VTOR, which is 0 after reset.
     #[test]
     fn the_core_starts_at_the_reset_vector_of_the_boot_rom() {
         let chip = standalone(Config::new(&rom())).unwrap();
@@ -666,7 +671,8 @@ mod tests {
 
     /// A write to the ROM has no effect and no fault.
     ///
-    /// Section 2.6.1: "Attempting to write to the ROM has no effect (no bus fault is generated)."
+    /// Section 2.6.1: "Attempting to write to the ROM has no effect (no bus
+    /// fault is generated)."
     #[test]
     fn a_write_to_the_rom_has_no_effect() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -676,9 +682,9 @@ mod tests {
 
     /// The SRAM is one region of 264 kB.
     ///
-    /// Section 2.6.2: 264 kB of SRAM that "software may treat" "as a single 264 kB memory region",
-    /// starting at 0x20000000. An access past its end faults as a bad address. What it does on the
-    /// chip, the section does not say.
+    /// Section 2.6.2: 264 kB of SRAM that "software may treat" "as a single 264
+    /// kB memory region", starting at 0x20000000. An access past its end faults
+    /// as a bad address. What it does on the chip, the section does not say.
     #[test]
     fn the_sram_is_one_region_of_264_kb() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -692,7 +698,8 @@ mod tests {
         );
     }
 
-    /// Touching a register without a model faults, and the fault names the peripheral and register.
+    /// Touching a register without a model faults, and the fault names the
+    /// peripheral and register.
     ///
     /// Hardware without a model never acts as a plain register file.
     #[test]
@@ -709,11 +716,13 @@ mod tests {
         );
     }
 
-    /// A peripheral's block is 4 kB, with three aliases for atomic access, the SSI's too.
+    /// A peripheral's block is 4 kB, with three aliases for atomic access, the
+    /// SSI's too.
     ///
-    /// Section 2.1.2: "Each peripheral register block is allocated 4 kB of address space", and has
-    /// aliases at 0x1000, 0x2000 and 0x3000 for an atomic XOR, bitmask set and bitmask clear on
-    /// write. The SSI has them through "a bus interposer".
+    /// Section 2.1.2: "Each peripheral register block is allocated 4 kB of
+    /// address space", and has aliases at 0x1000, 0x2000 and 0x3000 for an
+    /// atomic XOR, bitmask set and bitmask clear on write. The SSI has them
+    /// through "a bus interposer".
     #[test]
     fn a_peripherals_block_is_4_kb_with_three_aliases_for_atomic_access() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -732,7 +741,8 @@ mod tests {
 
     /// The SIO has no aliases for atomic access.
     ///
-    /// Section 2.1.2: the SIO "does not support atomic accesses at the bus level".
+    /// Section 2.1.2: the SIO "does not support atomic accesses at the bus
+    /// level".
     #[test]
     fn the_sio_has_no_aliases_for_atomic_access() {
         let mut chip = standalone(Config::new(&rom())).unwrap();
@@ -743,10 +753,12 @@ mod tests {
         );
     }
 
-    /// Only the registers that have a model are marked as checked against the datasheet.
+    /// Only the registers that have a model are marked as checked against the
+    /// datasheet.
     ///
-    /// The registers are a draft from the SVD. A model may use one only once it is checked against
-    /// the datasheet, so what is checked is what has a model.
+    /// The registers are a draft from the SVD. A model may use one only once it
+    /// is checked against the datasheet, so what is checked is what has a
+    /// model.
     #[test]
     fn only_what_has_a_model_is_checked() {
         let chip = description().unwrap();

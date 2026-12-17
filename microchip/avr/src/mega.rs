@@ -272,8 +272,8 @@ pub struct Image {
     flash: Arc<[u16]>,
     /// The segments for the EEPROM, with addresses relative to it.
     eeprom: Vec<Segment>,
-    /// The segments for the fuses, with addresses relative to them, for each chip loaded from
-    /// the image to check against its own.
+    /// The segments for the fuses, with addresses relative to them, for each
+    /// chip loaded from the image to check against its own.
     fuses: Vec<Segment>,
 }
 

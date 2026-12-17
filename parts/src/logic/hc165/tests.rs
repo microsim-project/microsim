@@ -119,8 +119,9 @@ fn nobody_knows_what_the_register_holds_after_power_up() {
 
 /// A loaded byte shifts out of QH from H to A, with QH̄ its complement.
 ///
-/// Table 1: SH/LD low loads A to H. With SH/LD high, a rising CLK shifts towards QH, so H comes out
-/// first, then G and on to A, as in figure 4. QH̄ is the complement.
+/// Table 1: SH/LD low loads A to H. With SH/LD high, a rising CLK shifts
+/// towards QH, so H comes out first, then G and on to A, as in figure 4. QH̄ is
+/// the complement.
 #[test]
 fn a_loaded_byte_shifts_out_from_h_to_a() {
     let mut sim = Sim::new();
@@ -136,7 +137,8 @@ fn a_loaded_byte_shifts_out_from_h_to_a() {
     assert_eq!(sim.take_result(&task).unwrap(), (Level::Low, 0b1010_0110));
 }
 
-/// A shift moves SER into the first stage, and after eight clocks it comes out of QH.
+/// A shift moves SER into the first stage, and after eight clocks it comes out
+/// of QH.
 ///
 /// Table 1, footnote 1: "Data at SER is shifted into the first register".
 #[test]
@@ -156,10 +158,11 @@ fn ser_shifts_into_stage_a() {
     assert_eq!(sim.take_result(&task).unwrap(), 0b1011);
 }
 
-/// Two chips, QH of one into SER of the next, read 16 inputs on the same three pins.
+/// Two chips, QH of one into SER of the next, read 16 inputs on the same three
+/// pins.
 ///
-/// Section 9.1: chips cascade "by connecting output of the cascaded shift register QH to serial
-/// input SER".
+/// Section 9.1: chips cascade "by connecting output of the cascaded shift
+/// register QH to serial input SER".
 #[test]
 fn two_chips_cascade_into_sixteen_bits() {
     let mut sim = Sim::new();
@@ -185,9 +188,10 @@ fn two_chips_cascade_into_sixteen_bits() {
 
 /// While SH/LD is low, the register follows A to H without waiting for a clock.
 ///
-/// Section 8.1: the device "loads all the 8 bits simultaneously through parallel load input when
-/// SH/LD is low". Section 8.3: "parallel data is loaded irrespective of clock signals". Section
-/// 6.8: tpd, SH/LD to QH, 20 ns, and H to QH, 15 ns, typical at 4.5 V.
+/// Section 8.1: the device "loads all the 8 bits simultaneously through
+/// parallel load input when SH/LD is low". Section 8.3: "parallel data is
+/// loaded irrespective of clock signals". Section 6.8: tpd, SH/LD to QH, 20 ns,
+/// and H to QH, 15 ns, typical at 4.5 V.
 #[test]
 fn while_sh_ld_is_low_the_register_follows_the_inputs() {
     let mut sim = Sim::new();
@@ -216,8 +220,8 @@ fn while_sh_ld_is_low_the_register_follows_the_inputs() {
 
 /// While SH/LD is low, the clock inputs are ignored.
 ///
-/// Section 8.1: "If SH/LD is low clock inputs are ignored." Table 1: with SH/LD low, CLK and
-/// CLK INH don't care.
+/// Section 8.1: "If SH/LD is low clock inputs are ignored." Table 1: with SH/LD
+/// low, CLK and CLK INH don't care.
 #[test]
 fn the_clock_does_nothing_while_sh_ld_is_low() {
     let mut sim = Sim::new();
@@ -238,10 +242,11 @@ fn the_clock_does_nothing_while_sh_ld_is_low() {
     assert_eq!(history(&sim, pins.qh), [(Time::ZERO, Level::Unknown), (loaded, Level::High)]);
 }
 
-/// While CLK INH is high, CLK changes nothing, and while CLK is high, CLK INH changes nothing.
+/// While CLK INH is high, CLK changes nothing, and while CLK is high, CLK INH
+/// changes nothing.
 ///
-/// Table 1: with CLK INH high, or with CLK high, there is no change. A rising CLK INH while CLK is
-/// low shifts, so the bench raises it while CLK is high.
+/// Table 1: with CLK INH high, or with CLK high, there is no change. A rising
+/// CLK INH while CLK is low shifts, so the bench raises it while CLK is high.
 #[test]
 fn clk_inh_high_inhibits_the_clock() {
     let mut sim = Sim::new();
@@ -274,10 +279,11 @@ fn clk_inh_high_inhibits_the_clock() {
     assert_eq!(sim.take_result(&task).unwrap(), Level::High);
 }
 
-/// A rising CLK INH while CLK is low shifts, as CLK and CLK INH are interchangeable.
+/// A rising CLK INH while CLK is low shifts, as CLK and CLK INH are
+/// interchangeable.
 ///
-/// Table 1: with CLK low, CLK INH↑ shifts. Section 8.1: "CLK and CLK INH functions are
-/// interchangeable."
+/// Table 1: with CLK low, CLK INH↑ shifts. Section 8.1: "CLK and CLK INH
+/// functions are interchangeable."
 #[test]
 fn a_rising_clk_inh_shifts_while_clk_is_low() {
     let mut sim = Sim::new();
@@ -304,8 +310,8 @@ fn a_rising_clk_inh_shifts_while_clk_is_low() {
 
 /// QH and QH̄ follow CLK, SH/LD and H after the propagation delays.
 ///
-/// Section 6.8: tpd, CLK to QH or QH̄, 15 ns typical at 4.5 V. Section 6.10: at most 38 ns from CLK,
-/// SH/LD or H at 4.5 V over −40 °C to 85 °C.
+/// Section 6.8: tpd, CLK to QH or QH̄, 15 ns typical at 4.5 V. Section 6.10: at
+/// most 38 ns from CLK, SH/LD or H at 4.5 V over −40 °C to 85 °C.
 #[test]
 fn outputs_follow_their_inputs_after_the_propagation_delay() {
     for (timing, clock, sh_ld) in
@@ -365,9 +371,11 @@ fn an_unknown_ser_shifts_in_an_unknown_bit() {
     assert_eq!(sim.take_result(&task).unwrap(), (Level::High, Level::Unknown));
 }
 
-/// While SH/LD floats, nobody knows what the register holds, and a clock edge then is a finding.
+/// While SH/LD floats, nobody knows what the register holds, and a clock edge
+/// then is a finding.
 ///
-/// Nobody knows whether the chip loads. The datasheet does not describe a floating input.
+/// Nobody knows whether the chip loads. The datasheet does not describe a
+/// floating input.
 #[test]
 fn a_floating_sh_ld_loses_the_register() {
     let mut sim = Sim::new();
@@ -402,8 +410,8 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
 /// A clock edge while SER floats is a finding.
 ///
-/// On hardware, a floating CMOS input reads as whatever it drifts to. The datasheet does not
-/// describe it.
+/// On hardware, a floating CMOS input reads as whatever it drifts to. The
+/// datasheet does not describe it.
 #[test]
 fn shifting_in_a_floating_ser_is_a_finding() {
     let mut sim = Sim::new();
@@ -416,8 +424,8 @@ fn shifting_in_a_floating_ser_is_a_finding() {
     assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "SER", HALF, by));
 }
 
-/// A parallel input that floats when the load ends, and the register keeps what it read, is a
-/// finding.
+/// A parallel input that floats when the load ends, and the register keeps what
+/// it read, is a finding.
 ///
 /// The datasheet does not describe a floating input.
 #[test]
@@ -533,7 +541,8 @@ fn sh_ld_must_be_high_before_the_clock() {
 
 /// SER that changes less than 8 ns before or 5 ns after CLK rises is a finding.
 ///
-/// Section 6.11: tsu, SER before CLK↑, 8 ns, and th, SER data after CLK↑, 5 ns, at 4.5 V.
+/// Section 6.11: tsu, SER before CLK↑, 8 ns, and th, SER data after CLK↑, 5 ns,
+/// at 4.5 V.
 #[test]
 fn ser_must_be_steady_around_the_clock() {
     let ser =
@@ -547,9 +556,11 @@ fn ser_must_be_steady_around_the_clock() {
     assert_eq!(ser(EDGE + ns(5)), OK);
 }
 
-/// CLK INH that changes less than 20 ns (falling) or 8 ns (rising) before CLK rises is a finding.
+/// CLK INH that changes less than 20 ns (falling) or 8 ns (rising) before CLK
+/// rises is a finding.
 ///
-/// Section 6.11: tsu, CLK INH low before CLK↑, 20 ns, and CLK INH high before CLK↑, 8 ns, at 4.5 V.
+/// Section 6.11: tsu, CLK INH low before CLK↑, 20 ns, and CLK INH high before
+/// CLK↑, 8 ns, at 4.5 V.
 #[test]
 fn clk_inh_must_settle_before_the_clock() {
     let inh = |high_until: Time, high_again: Option<Time>| {
@@ -576,9 +587,11 @@ fn clk_inh_must_settle_before_the_clock() {
     assert_eq!(inh(HALF * 2 + ns(20), Some(EDGE - ns(7))), found(kind, "CLK_INH", EDGE, by));
 }
 
-/// A parallel input that changes less than 20 ns before or 5 ns after SH/LD falls is a finding.
+/// A parallel input that changes less than 20 ns before or 5 ns after SH/LD
+/// falls is a finding.
 ///
-/// Section 6.11: tsu, data before SH/LD↓, 20 ns, and th, PAR data after SH/LD↓, 5 ns, at 4.5 V.
+/// Section 6.11: tsu, data before SH/LD↓, 20 ns, and th, PAR data after SH/LD↓,
+/// 5 ns, at 4.5 V.
 #[test]
 fn parallel_data_must_be_steady_around_the_load() {
     let data = |at: Time| {
@@ -598,11 +611,12 @@ fn parallel_data_must_be_steady_around_the_load() {
     assert_eq!(data(EDGE + ns(5)), OK);
 }
 
-/// Over −40 °C to 85 °C at 4.5 V, the SN74HC165 asks for longer pulses and set-up times.
+/// Over −40 °C to 85 °C at 4.5 V, the SN74HC165 asks for longer pulses and
+/// set-up times.
 ///
-/// Section 6.13: tw, CLK or SH/LD, 20 ns. tsu, SH/LD high before CLK↑, 20 ns. SER before CLK↑,
-/// 10 ns. CLK INH low before CLK↑, 25 ns. CLK INH high before CLK↑, 10 ns. Data before SH/LD↓,
-/// 25 ns. The hold times stay 5 ns.
+/// Section 6.13: tw, CLK or SH/LD, 20 ns. tsu, SH/LD high before CLK↑, 20 ns.
+/// SER before CLK↑, 10 ns. CLK INH low before CLK↑, 25 ns. CLK INH high before
+/// CLK↑, 10 ns. Data before SH/LD↓, 25 ns. The hold times stay 5 ns.
 #[test]
 fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
     let run = |events: Vec<(Time, Input, Drive)>| {
@@ -664,7 +678,8 @@ fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
 
 /// Another driver on an output is a contention.
 ///
-/// Section 8.3: the outputs have "±4-mA output drive", so they source as well as sink.
+/// Section 8.3: the outputs have "±4-mA output drive", so they source as well
+/// as sink.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = [|p: &Pins| p.qh, |p: &Pins| p.qh_bar].map(|output| {

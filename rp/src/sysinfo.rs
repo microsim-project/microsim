@@ -46,8 +46,8 @@ impl Block for Sysinfo {
     }
 
     fn write(&mut self, offset: u32, _: u32, _: &mut BusCx) -> Result<(), Refused> {
-        // Each register is read-only (tables 358 to 360), and the datasheet does not say what a
-        // write does.
+        // Each register is read-only (tables 358 to 360), and the datasheet
+        // does not say what a write does.
         match offset {
             CHIP_ID => Err(Refused::Unmodelled("a write to the read-only CHIP_ID")),
             PLATFORM => Err(Refused::Unmodelled("a write to the read-only PLATFORM")),
@@ -74,8 +74,9 @@ mod tests {
 
     /// CHIP_ID names a B2 chip of Raspberry Pi's: revision 2 of part 2.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f table 358: REVISION, bits 31 to 28, reads 0x2, PART,
-    /// bits 27 to 12, 0x0002 and MANUFACTURER, bits 11 to 0, 0x926.
+    /// RP2040-datasheet build 4c5ccacb2c2f table 358: REVISION, bits 31 to 28,
+    /// reads 0x2, PART, bits 27 to 12, 0x0002 and MANUFACTURER, bits 11 to 0,
+    /// 0x926.
     #[test]
     fn chip_id_names_revision_2_of_part_2() {
         let mut chip = crate::tests::chip();
@@ -85,8 +86,8 @@ mod tests {
 
     /// A narrow read of CHIP_ID picks its bytes out of the register.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.4: registers "ignore the width of bus
-    /// read/write accesses".
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.1.4: registers "ignore the
+    /// width of bus read/write accesses".
     #[test]
     fn a_narrow_read_of_chip_id_picks_its_bytes() {
         let mut chip = crate::tests::chip();
@@ -95,10 +96,12 @@ mod tests {
         assert_eq!(chip.read(CHIP_ID, Size::Half), Ok(0x2926));
     }
 
-    /// CHIP_ID is a fault while RESETS holds SYSINFO in reset, as it does from power-up.
+    /// CHIP_ID is a fault while RESETS holds SYSINFO in reset, as it does from
+    /// power-up.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f table 203: SYSINFO, bit 19 of RESET, resets to 1.
-    /// The datasheet does not say what a read of a peripheral held in reset gives.
+    /// RP2040-datasheet build 4c5ccacb2c2f table 203: SYSINFO, bit 19 of RESET,
+    /// resets to 1. The datasheet does not say what a read of a peripheral held
+    /// in reset gives.
     #[test]
     fn chip_id_is_not_read_while_held_in_reset() {
         let mut chip = crate::tests::chip();
@@ -110,10 +113,11 @@ mod tests {
 
     /// A read of PLATFORM is a fault, as the datasheet gives it two values.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.20.1 says it "will always read as 1 on the
-    /// device", and table 359 has its fields ASIC, bit 1, and FPGA, bit 0, reset to 0.
-    /// RP2350-datasheet build f6dffdf503a8 section 12.15.1, of the RP2350's own SYSINFO, says that
-    /// "Post-production, the PLATFORM is always ASIC". No test on hardware settles it.
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.20.1 says it "will always
+    /// read as 1 on the device", and table 359 has its fields ASIC, bit 1, and
+    /// FPGA, bit 0, reset to 0. RP2350-datasheet build f6dffdf503a8 section
+    /// 12.15.1, of the RP2350's own SYSINFO, says that "Post-production, the
+    /// PLATFORM is always ASIC". No test on hardware settles it.
     #[test]
     fn a_read_of_platform_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -124,7 +128,8 @@ mod tests {
         );
     }
 
-    /// A read of GITREF_RP2040 is a fault, as the datasheet does not give its value.
+    /// A read of GITREF_RP2040 is a fault, as the datasheet does not give its
+    /// value.
     ///
     /// RP2040-datasheet build 4c5ccacb2c2f table 360 has a reset of "-".
     #[test]
@@ -139,7 +144,8 @@ mod tests {
 
     /// A write to any of the registers is a fault.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 358 to 360 have every field read-only.
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 358 to 360 have every field
+    /// read-only.
     #[test]
     fn a_write_to_a_read_only_register_is_not_modelled() {
         let mut chip = crate::tests::chip();

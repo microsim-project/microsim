@@ -6,18 +6,17 @@
 //!
 //! - The sum outputs and the carry out are the sum of the two words and the
 //!   carry in.
-//! - An output is driven to a level nobody knows while it depends on an
-//!   input that is not a plain 0 or 1. Each sum depends on its own operands
-//!   and on the carry into its bit. A carry is the majority of the operands
-//!   and carry of the bit below, so it is known while two of them are known
-//!   and agree, whatever the third does.
-//! - Each output follows a change of an input after the delay from that
-//!   input. When several inputs change at once, it follows after the
-//!   longest of their delays. Neither datasheet gives a delay from an
-//!   operand to the sum of a higher bit, which it reaches through the
-//!   carry: the model takes the longer of the delays from the operand to
-//!   its own sum and from the carry in to that higher sum, both of which
-//!   run through the same look-ahead logic.
+//! - An output is driven to a level nobody knows while it depends on an input
+//!   that is not a plain 0 or 1. Each sum depends on its own operands and on
+//!   the carry into its bit. A carry is the majority of the operands and carry
+//!   of the bit below, so it is known while two of them are known and agree,
+//!   whatever the third does.
+//! - Each output follows a change of an input after the delay from that input.
+//!   When several inputs change at once, it follows after the longest of their
+//!   delays. Neither datasheet gives a delay from an operand to the sum of a
+//!   higher bit, which it reaches through the carry: the model takes the longer
+//!   of the delays from the operand to its own sum and from the carry in to
+//!   that higher sum, both of which run through the same look-ahead logic.
 
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Sim, Time, first};

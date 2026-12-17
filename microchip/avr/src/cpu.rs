@@ -109,10 +109,12 @@ impl Cpu {
         }
     }
 
-    /// Reset the core: it starts again from the reset vector, and r0 to r31 keep what they hold.
+    /// Reset the core: it starts again from the reset vector, and r0 to r31
+    /// keep what they hold.
     ///
-    /// DS40002061B section 11.1 sets the I/O registers to their initial values during reset, and
-    /// says nothing of r0 to r31. Microchip's simulator core keeps them.
+    /// DS40002061B section 11.1 sets the I/O registers to their initial values
+    /// during reset, and says nothing of r0 to r31. Microchip's simulator core
+    /// keeps them.
     pub fn reset(&mut self) {
         *self = Cpu { cycles: self.cycles, r: self.r, ..Cpu::new(self.config) };
     }
@@ -317,7 +319,8 @@ impl Cpu {
                 Ok(1)
             }
             0x8 | 0xA => {
-                // LDD / STD with displacement (q = 0 is plain LD / ST via Y or Z)
+                // LDD / STD with displacement (q = 0 is plain LD / ST via Y or
+                // Z)
                 let q = (op & 0x07) | ((op >> 7) & 0x18) | ((op >> 8) & 0x20);
                 let base = if op & 0x08 != 0 { Y } else { Z };
                 let addr = self.reg16(base).wrapping_add(q);
@@ -535,7 +538,8 @@ impl Cpu {
                         Ok(3)
                     }
                     // WDR. Correct only while the watchdog is disabled, which
-                    // is the reset state. Revisit when the watchdog is modelled.
+                    // is the reset state. Revisit when the watchdog is
+                    // modelled.
                     0x95A8 => Ok(1),
                     0x9588 => {
                         // SLEEP. Without the sleep-enable bit it is a no-op.
@@ -778,9 +782,10 @@ impl Cpu {
         self.write(bus, addr, value)
     }
 
-    /// Report a stack outside SRAM if any of `addrs`, the stack bytes an instruction reaches, is
-    /// below it. The stack pointer "must be set to point above start of the SRAM" (DS40002061B
-    /// section 7.5). The instruction then goes on: what it reaches is what hardware reaches.
+    /// Report a stack outside SRAM if any of `addrs`, the stack bytes an
+    /// instruction reaches, is below it. The stack pointer "must be set to
+    /// point above start of the SRAM" (DS40002061B section 7.5). The
+    /// instruction then goes on: what it reaches is what hardware reaches.
     fn check_stack<B: Bus>(&self, bus: &mut B, addrs: &[u16]) -> Result<(), B::Error> {
         if addrs.iter().any(|&addr| addr < self.config.ram_start) {
             bus.report(FindingKind::StackOutsideRam, self.access_cycle)?;

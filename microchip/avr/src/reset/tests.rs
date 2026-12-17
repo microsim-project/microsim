@@ -205,7 +205,8 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
 /// is a finding as well.
 #[test]
 fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
-    // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: DS40002061B table 9-12.
+    // 1 MHz, and 14 CK of the 8 MHz oscillator after reset: DS40002061B table
+    // 9-12.
     let config = Config::new(atmega328p::device()).fuse("SUT", 0b00).start_up(StartUp::Skip);
     let (mut mcu, pb5, button, start) = chip(config);
     mcu.sim.allow(FindingKind::PulseDuration);

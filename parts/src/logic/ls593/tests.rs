@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN54LS592/SN54LS593/SN74LS592/SN74LS593 datasheet, SDLS004, by
-//! page, as it has no section numbers.
+//! Tests cite Texas Instruments' SN54LS592/SN54LS593/SN74LS592/SN74LS593
+//! datasheet, SDLS004, by page, as it has no section numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -62,9 +62,10 @@ impl Controls {
 /// An event of a bench: at a time, a pin driven to a level.
 type Event = (Time, Pin, Drive);
 
-/// A 74LS593 with `timing`, its inputs driven from a bench: C̅L̅O̅A̅D̅ and C̅C̅L̅R̅ high, CCK and RCK
-/// low, the clocks enabled by C̅C̅K̅E̅N̅ and R̅C̅K̅E̅N̅ low, with CCKEN low, the outputs off with G low
-/// and G̅ high, and nothing on A/QA to H/QH but the chip's pull-ups. Then `events`, until 2 us.
+/// A 74LS593 with `timing`, its inputs driven from a bench: C̅L̅O̅A̅D̅ and C̅C̅L̅R̅
+/// high, CCK and RCK low, the clocks enabled by C̅C̅K̅E̅N̅ and R̅C̅K̅E̅N̅ low, with CCKEN
+/// low, the outputs off with G low and G̅ high, and nothing on A/QA to H/QH but
+/// the chip's pull-ups. Then `events`, until 2 us.
 fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
     let mut sim = Sim::new();
     let mut net = |name: &str| sim.add_net(name);
@@ -125,9 +126,9 @@ fn drive_byte(at: Time, byte: u8) -> Vec<Event> {
     (0..8).map(|bit| (at, Pin::Io(bit), level(byte >> bit & 1 != 0))).collect()
 }
 
-/// Load `byte` from `at`: drive A/QA to H/QH to it, clock it into the register with RCK at
-/// `at` + 50 ns, release the pins at `at` + 100 ns, and pulse C̅L̅O̅A̅D̅ low from then to `at` +
-/// 150 ns.
+/// Load `byte` from `at`: drive A/QA to H/QH to it, clock it into the register
+/// with RCK at `at` + 50 ns, release the pins at `at` + 100 ns, and pulse C̅L̅O̅A̅D̅
+/// low from then to `at` + 150 ns.
 fn load(at: Time, byte: u8) -> Vec<Event> {
     let mut events = drive_byte(at, byte);
     events.extend((0..8).map(|bit| (at + ns(100), Pin::Io(bit), Drive::HighZ)));
@@ -150,7 +151,8 @@ fn cck(at: Time) -> Vec<Event> {
     vec![(at, Pin::Cck, Drive::High), (at + ns(50), Pin::Cck, Drive::Low)]
 }
 
-/// What A/QA to H/QH show at `at`, bit 0 from A/QA, or `None` while any is not a plain 0 or 1.
+/// What A/QA to H/QH show at `at`, bit 0 from A/QA, or `None` while any is not
+/// a plain 0 or 1.
 fn byte(sim: &Sim, pins: Pins, at: Time) -> Option<u8> {
     pins.io.iter().enumerate().try_fold(0, |byte, (bit, &net)| {
         Some(byte | u8::from(sim.nets().level_at(net, at).bit()?) << bit)
@@ -168,7 +170,8 @@ fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<S
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
-/// Until the counter is loaded or cleared, the outputs are driven to levels nobody knows.
+/// Until the counter is loaded or cleared, the outputs are driven to levels
+/// nobody knows.
 ///
 /// The datasheet does not say what the counter holds after power-up.
 #[test]
@@ -180,10 +183,12 @@ fn nobody_knows_the_count_until_loaded_or_cleared() {
     }
 }
 
-/// The pins drive the count only while G is high and G̅ low, and are pulled high otherwise.
+/// The pins drive the count only while G is high and G̅ low, and are pulled high
+/// otherwise.
 ///
-/// Page 1, output enable control: output mode with G H and G̅ L, input mode otherwise. Page 2,
-/// the equivalent of the A thru H inputs: a pull-up of 25 kΩ nominal to VCC.
+/// Page 1, output enable control: output mode with G H and G̅ L, input mode
+/// otherwise. Page 2, the equivalent of the A thru H inputs: a pull-up of 25 kΩ
+/// nominal to VCC.
 #[test]
 fn the_outputs_follow_the_output_enable_control() {
     for (g, g_bar, on) in
@@ -202,11 +207,13 @@ fn the_outputs_follow_the_output_enable_control() {
     }
 }
 
-/// A rising edge of RCK while R̅C̅K̅E̅N̅ is low takes the pins into the register, and C̅L̅O̅A̅D̅ low
-/// loads the register into the counter. While R̅C̅K̅E̅N̅ is high, RCK does nothing.
+/// A rising edge of RCK while R̅C̅K̅E̅N̅ is low takes the pins into the register,
+/// and C̅L̅O̅A̅D̅ low loads the register into the counter. While R̅C̅K̅E̅N̅ is high, RCK
+/// does nothing.
 ///
-/// Page 2, logic symbol: RCK clocks the register (1C2) while R̅C̅K̅E̅N̅ (G1) is low, and C̅L̅O̅A̅D̅
-/// (C3) loads it into the counter (3D). Page 5, typical operating sequences.
+/// Page 2, logic symbol: RCK clocks the register (1C2) while R̅C̅K̅E̅N̅ (G1) is low,
+/// and C̅L̅O̅A̅D̅ (C3) loads it into the counter (3D). Page 5, typical operating
+/// sequences.
 #[test]
 fn rck_takes_the_pins_and_cload_loads_them() {
     let mut events = load(ns(0), 0xa5);
@@ -225,17 +232,19 @@ fn rck_takes_the_pins_and_cload_loads_them() {
     assert_eq!(byte(&sim, pins, Time::from_us(1)), Some(0xa5));
 }
 
-/// While C̅L̅O̅A̅D̅ is low, the count follows the register, after the delays from C̅L̅O̅A̅D̅↓ and from
-/// RCK↑.
+/// While C̅L̅O̅A̅D̅ is low, the count follows the register, after the delays from
+/// C̅L̅O̅A̅D̅↓ and from RCK↑.
 ///
-/// Page 8, switching characteristics of the 'LS593: from C̅L̅O̅A̅D̅↓ to Q, tPLH 34 ns typical and
-/// 51 ns at most, tPHL 28 ns and 42 ns. To R̅C̅O̅, tPLH 31 ns and 47 ns, tPHL 27 ns and 41 ns.
-/// From RCK↑ to R̅C̅O̅ with C̅L̅O̅A̅D̅ low, tPLH 42 ns and 63 ns, tPHL 33 ns and 50 ns.
+/// Page 8, switching characteristics of the 'LS593: from C̅L̅O̅A̅D̅↓ to Q, tPLH 34
+/// ns typical and 51 ns at most, tPHL 28 ns and 42 ns. To R̅C̅O̅, tPLH 31 ns and
+/// 47 ns, tPHL 27 ns and 41 ns. From RCK↑ to R̅C̅O̅ with C̅L̅O̅A̅D̅ low, tPLH 42 ns and
+/// 63 ns, tPHL 33 ns and 50 ns.
 #[test]
 fn the_count_follows_the_register_while_cload_is_low() {
     let cases = [(Timing::TYPICAL_5V, [34, 28, 31, 33]), (Timing::MAX_5V, [51, 42, 47, 50])];
     for (timing, [rise, fall, rco_rise, rco_fall]) in cases {
-        // The register takes 0x0f at 50 ns, with the outputs on from 0. C̅L̅O̅A̅D̅ falls at 300 ns.
+        // The register takes 0x0f at 50 ns, with the outputs on from 0. C̅L̅O̅A̅D̅
+        // falls at 300 ns.
         let mut events = drive_byte(ns(0), 0x0f);
         events.extend((0..8).map(|bit| (ns(100), Pin::Io(bit), Drive::HighZ)));
         events.extend([
@@ -250,7 +259,8 @@ fn the_count_follows_the_register_while_cload_is_low() {
         assert_eq!(last_change(&sim, pins.io[7]), (ns(300 + fall), Level::Low));
         assert_eq!(last_change(&sim, pins.rco), (ns(300 + rco_rise), Level::High));
 
-        // With the outputs off and C̅L̅O̅A̅D̅ low from 300 ns, the register takes 0xff at 500 ns.
+        // With the outputs off and C̅L̅O̅A̅D̅ low from 300 ns, the register takes
+        // 0xff at 500 ns.
         let mut events = load(ns(0), 0x0f);
         events.push((ns(300), Pin::Cload, Drive::Low));
         events.extend(drive_byte(ns(400), 0xff));
@@ -261,12 +271,14 @@ fn the_count_follows_the_register_while_cload_is_low() {
     }
 }
 
-/// While C̅L̅O̅A̅D̅ and C̅C̅L̅R̅ are high, each rising edge of CCK counts up, from 255 back to 0, after
-/// the delays from CCK↑, and R̅C̅O̅ is low while the count is 255.
+/// While C̅L̅O̅A̅D̅ and C̅C̅L̅R̅ are high, each rising edge of CCK counts up, from 255
+/// back to 0, after the delays from CCK↑, and R̅C̅O̅ is low while the count is
+/// 255.
 ///
-/// Page 1: "A low-going RCO pulse will be obtained when the counter reaches the hex word FF."
-/// Page 8, switching characteristics of the 'LS593: from CCK↑ to Q, tPLH 14 ns typical and
-/// 21 ns at most, tPHL 26 ns and 39 ns. To R̅C̅O̅, tPLH 14 ns and 21 ns, tPHL 20 ns and 30 ns.
+/// Page 1: "A low-going RCO pulse will be obtained when the counter reaches the
+/// hex word FF." Page 8, switching characteristics of the 'LS593: from CCK↑ to
+/// Q, tPLH 14 ns typical and 21 ns at most, tPHL 26 ns and 39 ns. To R̅C̅O̅, tPLH
+/// 14 ns and 21 ns, tPHL 20 ns and 30 ns.
 #[test]
 fn each_rising_edge_counts_up() {
     let cases = [(Timing::TYPICAL_5V, [14, 26, 14, 20]), (Timing::MAX_5V, [21, 39, 21, 30])];
@@ -292,7 +304,8 @@ fn each_rising_edge_counts_up() {
     }
 }
 
-/// CCK counts while CCKEN is high or C̅C̅K̅E̅N̅ low, and not while CCKEN is low and C̅C̅K̅E̅N̅ high.
+/// CCK counts while CCKEN is high or C̅C̅K̅E̅N̅ low, and not while CCKEN is low and
+/// C̅C̅K̅E̅N̅ high.
 ///
 /// Page 1, counter clock enable control.
 #[test]
@@ -316,12 +329,12 @@ fn the_count_enables_follow_the_counter_clock_enable_control() {
     }
 }
 
-/// C̅C̅L̅R̅ low clears the counter at once and holds it at 0, whatever CCK does, after the delays
-/// from C̅C̅L̅R̅↓.
+/// C̅C̅L̅R̅ low clears the counter at once and holds it at 0, whatever CCK does,
+/// after the delays from C̅C̅L̅R̅↓.
 ///
-/// Page 1: the "Counter has Direct Overriding Load and Clear". Page 8, switching
-/// characteristics of the 'LS593: from C̅C̅L̅R̅↓ to Q, tPHL 25 ns typical and 38 ns at most. To
-/// R̅C̅O̅, tPLH 30 ns and 45 ns.
+/// Page 1: the "Counter has Direct Overriding Load and Clear". Page 8,
+/// switching characteristics of the 'LS593: from C̅C̅L̅R̅↓ to Q, tPHL 25 ns typical
+/// and 38 ns at most. To R̅C̅O̅, tPLH 30 ns and 45 ns.
 #[test]
 fn cclr_clears_at_once() {
     for (timing, [to_q, to_rco]) in [(Timing::TYPICAL_5V, [25, 30]), (Timing::MAX_5V, [38, 45])] {
@@ -338,11 +351,11 @@ fn cclr_clears_at_once() {
     }
 }
 
-/// While C̅C̅L̅R̅ and C̅L̅O̅A̅D̅ are both low, nobody knows the bits whose register bit is 1, and the
-/// others are 0.
+/// While C̅C̅L̅R̅ and C̅L̅O̅A̅D̅ are both low, nobody knows the bits whose register bit
+/// is 1, and the others are 0.
 ///
-/// Page 4, logic diagram: C̅L̅O̅A̅D̅ sets each flip-flop whose register bit is 1 and resets the
-/// others, and C̅C̅L̅R̅ resets them all.
+/// Page 4, logic diagram: C̅L̅O̅A̅D̅ sets each flip-flop whose register bit is 1 and
+/// resets the others, and C̅C̅L̅R̅ resets them all.
 #[test]
 fn clear_and_load_together_lose_the_ones() {
     let mut events = load(ns(0), 0xf0);
@@ -357,10 +370,10 @@ fn clear_and_load_together_lose_the_ones() {
 
 /// The outputs turn on and off after the delays from G and G̅.
 ///
-/// Page 8, switching characteristics of the 'LS593, typical and at most: from G↑, tPZH 31 ns and
-/// 47 ns, tPZL 27 ns and 40 ns. From G̅↓, tPZH 29 ns and 45 ns, tPZL 31 ns and 47 ns. From G↓,
-/// tPHZ 33 ns and 50 ns, tPLZ 35 ns and 52 ns. From G̅↑, tPHZ 26 ns and 39 ns, tPLZ 28 ns and
-/// 42 ns.
+/// Page 8, switching characteristics of the 'LS593, typical and at most: from
+/// G↑, tPZH 31 ns and 47 ns, tPZL 27 ns and 40 ns. From G̅↓, tPZH 29 ns and 45
+/// ns, tPZL 31 ns and 47 ns. From G↓, tPHZ 33 ns and 50 ns, tPLZ 35 ns and 52
+/// ns. From G̅↑, tPHZ 26 ns and 39 ns, tPLZ 28 ns and 42 ns.
 #[test]
 fn the_outputs_turn_on_and_off_after_their_delays() {
     let cases = [
@@ -368,8 +381,8 @@ fn the_outputs_turn_on_and_off_after_their_delays() {
         (Timing::MAX_5V, [[47, 40], [50, 52], [45, 47], [39, 42]]),
     ];
     for (timing, [g_on, g_off, g_bar_on, g_bar_off]) in cases {
-        // A/QA shows 1 and H/QH 0. A pull-down on each pin against the pull-up leaves it
-        // floating while the outputs are off.
+        // A/QA shows 1 and H/QH 0. A pull-down on each pin against the pull-up
+        // leaves it floating while the outputs are off.
         let mut events = load(ns(0), 0x0f);
         events.extend((0..8).map(|bit| (ns(150), Pin::Io(bit), Drive::PullDown)));
         events.extend([
@@ -398,10 +411,12 @@ fn the_outputs_turn_on_and_off_after_their_delays() {
     }
 }
 
-/// A count that is partly unknown still counts: a bit whose carry in is known stays known.
+/// A count that is partly unknown still counts: a bit whose carry in is known
+/// stays known.
 ///
-/// A pin at a level nobody knows is taken into the register as a bit nobody knows. Page 4, logic
-/// diagram: each flip-flop toggles while every lower one is high.
+/// A pin at a level nobody knows is taken into the register as a bit nobody
+/// knows. Page 4, logic diagram: each flip-flop toggles while every lower one
+/// is high.
 #[test]
 fn a_partly_unknown_count_counts_where_it_can() {
     let mut events = load(ns(0), 0x01);
@@ -411,15 +426,17 @@ fn a_partly_unknown_count_counts_where_it_can() {
     let (sim, pins, result) = run(Timing::TYPICAL_5V, events);
     assert_eq!(result, OK);
     let levels = pins.io.map(|net| sim.nets().level_at(net, Time::from_us(1)));
-    // 0b0000_00?1 + 1: A/QA 0, B/QB and C/QC depend on the unknown bit, the rest stay 0.
+    // 0b0000_00?1 + 1: A/QA 0, B/QB and C/QC depend on the unknown bit, the
+    // rest stay 0.
     assert_eq!(levels[..3], [Level::Low, Level::Unknown, Level::Unknown]);
     assert_eq!(levels[3..], [Level::Low; 5]);
 }
 
-/// An input that floats where it decides anything, when an edge samples it, is a finding.
+/// An input that floats where it decides anything, when an edge samples it, is
+/// a finding.
 ///
-/// Page 6: the inputs read high from VIH = 2 V and low up to VIL = 0.8 V, and the datasheet
-/// gives an open input no level.
+/// Page 6: the inputs read high from VIH = 2 V and low up to VIL = 0.8 V, and
+/// the datasheet gives an open input no level.
 #[test]
 fn a_floating_input_that_decides_is_a_finding() {
     let kind = FindingKind::FloatingInput;
@@ -439,9 +456,11 @@ fn a_floating_input_that_decides_is_a_finding() {
     assert_eq!(cclr, found(kind, "CCLR", ns(100), "74LS593 CCLR"));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 2, schematics of outputs: R̅C̅O̅ and each Q are totem poles, which drive high and low.
+/// Page 2, schematics of outputs: R̅C̅O̅ and each Q are totem poles, which drive
+/// high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim,
@@ -464,11 +483,12 @@ fn another_driver_on_an_output_is_a_contention() {
 /// The edge every timing test clocks at.
 const EDGE: Time = ns(300);
 
-/// A CCK or RCK pulse, high or low, a C̅C̅L̅R̅ pulse or a C̅L̅O̅A̅D̅ pulse shorter than its minimum is a
-/// finding.
+/// A CCK or RCK pulse, high or low, a C̅C̅L̅R̅ pulse or a C̅L̅O̅A̅D̅ pulse shorter than
+/// its minimum is a finding.
 ///
-/// Page 6, recommended operating conditions: tw(CCK) 25 ns, tw(C̅C̅L̅R̅) 20 ns, tw(RCK) 20 ns and
-/// tw(C̅L̅O̅A̅D̅) 40 ns. The datasheet does not say high or low for the clocks.
+/// Page 6, recommended operating conditions: tw(CCK) 25 ns, tw(C̅C̅L̅R̅) 20 ns,
+/// tw(RCK) 20 ns and tw(C̅L̅O̅A̅D̅) 40 ns. The datasheet does not say high or low
+/// for the clocks.
 #[test]
 fn pulses_must_last() {
     use Drive::{High, Low};
@@ -497,10 +517,12 @@ fn pulses_must_last() {
     }
 }
 
-/// A counter clock of 20 MHz, two pulses of 25 ns, is the fastest that meets the requirements.
-/// A faster one misses the minimum pulse first, which is a finding.
+/// A counter clock of 20 MHz, two pulses of 25 ns, is the fastest that meets
+/// the requirements. A faster one misses the minimum pulse first, which is a
+/// finding.
 ///
-/// Page 6, recommended operating conditions: fCCK at most 20 MHz, and tw(CCK) 25 ns.
+/// Page 6, recommended operating conditions: fCCK at most 20 MHz, and tw(CCK)
+/// 25 ns.
 #[test]
 fn the_counter_clock_must_not_be_too_fast() {
     use Drive::{High, Low};
@@ -516,12 +538,12 @@ fn the_counter_clock_must_not_be_too_fast() {
     assert_eq!(clock(49), found(FindingKind::PulseDuration, "CCK", EDGE + ns(49), by));
 }
 
-/// R̅C̅K̅E̅N̅ must be steady 20 ns before RCK rises, either way, and A to H 20 ns before an edge
-/// that clocks the register.
+/// R̅C̅K̅E̅N̅ must be steady 20 ns before RCK rises, either way, and A to H 20 ns
+/// before an edge that clocks the register.
 ///
-/// Page 6, recommended operating conditions: tsu, R̅C̅K̅E̅N̅ low to RCK↑, 20 ns, and data A thru H
-/// before RCK↑, 20 ns. The datasheet gives no setup time for R̅C̅K̅E̅N̅ going high, which decides
-/// just as much whether the edge clocks.
+/// Page 6, recommended operating conditions: tsu, R̅C̅K̅E̅N̅ low to RCK↑, 20 ns, and
+/// data A thru H before RCK↑, 20 ns. The datasheet gives no setup time for
+/// R̅C̅K̅E̅N̅ going high, which decides just as much whether the edge clocks.
 #[test]
 fn the_register_inputs_must_be_steady_before_rck_rises() {
     use Drive::{High, Low};
@@ -546,12 +568,13 @@ fn the_register_inputs_must_be_steady_before_rck_rises() {
     assert_eq!(disabled(EDGE - ns(1)), OK);
 }
 
-/// CCKEN and C̅C̅K̅E̅N̅ must be steady 30 ns before CCK rises, either way, and C̅C̅L̅R̅ and C̅L̅O̅A̅D̅
-/// inactive 20 ns before.
+/// CCKEN and C̅C̅K̅E̅N̅ must be steady 30 ns before CCK rises, either way, and C̅C̅L̅R̅
+/// and C̅L̅O̅A̅D̅ inactive 20 ns before.
 ///
-/// Page 6, recommended operating conditions: tsu, C̅C̅K̅E̅N̅ low or CCKEN high before CCK↑, 30 ns.
-/// C̅C̅L̅R̅ and C̅L̅O̅A̅D̅ inactive before CCK↑, 20 ns. The datasheet gives no setup time for the
-/// enables disabling, which decides just as much whether the edge counts.
+/// Page 6, recommended operating conditions: tsu, C̅C̅K̅E̅N̅ low or CCKEN high
+/// before CCK↑, 30 ns. C̅C̅L̅R̅ and C̅L̅O̅A̅D̅ inactive before CCK↑, 20 ns. The
+/// datasheet gives no setup time for the enables disabling, which decides just
+/// as much whether the edge counts.
 #[test]
 fn the_counter_inputs_must_be_steady_before_cck_rises() {
     use Drive::{High, Low};
@@ -577,10 +600,12 @@ fn the_counter_inputs_must_be_steady_before_cck_rises() {
     }
 }
 
-/// RCK must rise 30 ns before C̅L̅O̅A̅D̅ does, for the counter to take what RCK clocked in.
+/// RCK must rise 30 ns before C̅L̅O̅A̅D̅ does, for the counter to take what RCK
+/// clocked in.
 ///
-/// Page 6, recommended operating conditions: tsu, RCK↑ before C̅L̅O̅A̅D̅↑, 30 ns. Note 2: "This time
-/// insures the data saved by RCK ↑ will also be loaded into the counter."
+/// Page 6, recommended operating conditions: tsu, RCK↑ before C̅L̅O̅A̅D̅↑, 30 ns.
+/// Note 2: "This time insures the data saved by RCK ↑ will also be loaded into
+/// the counter."
 #[test]
 fn rck_must_rise_before_cload_does() {
     use Drive::{High, Low};
@@ -592,8 +617,9 @@ fn rck_must_rise_before_cload_does() {
     assert_eq!(release(EDGE + ns(29)), found(FindingKind::SetupTime, "RCK", EDGE + ns(29), by));
 }
 
-/// The SN74LS593's DW and N packages put A/QA to H/QH on pins 1 to 8, C̅L̅O̅A̅D̅ on 9, R̅C̅O̅ on 11,
-/// C̅C̅L̅R̅, CCK, C̅C̅K̅E̅N̅, CCKEN, RCK, R̅C̅K̅E̅N̅, G̅ and G on 12 to 19, with GND on 10 and VCC on 20.
+/// The SN74LS593's DW and N packages put A/QA to H/QH on pins 1 to 8, C̅L̅O̅A̅D̅ on
+/// 9, R̅C̅O̅ on 11, C̅C̅L̅R̅, CCK, C̅C̅K̅E̅N̅, CCKEN, RCK, R̅C̅K̅E̅N̅, G̅ and G on 12 to 19, with
+/// GND on 10 and VCC on 20.
 ///
 /// Page 1, the SN74LS593's DW or N package, top view.
 #[test]

@@ -204,7 +204,8 @@ fn an_alias_places_a_value_as_another() {
     catalogue.alias("7400", "74LS00");
     let mut sim = Sim::new();
     let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
-    // The gate's inputs float, so the gate drives Y unknown: the 74LS00 is there.
+    // The gate's inputs float, so the gate drives Y unknown: the 74LS00 is
+    // there.
     assert_eq!(settled(sim, board.net("/Y").unwrap()), Level::Unknown);
 }
 

@@ -140,6 +140,10 @@
         pkgs:
         let
           tools = self.packages.${pkgs.stdenv.hostPlatform.system};
+          # rustfmt from a pinned nightly, for the comment wrapping that
+          # rustfmt.toml asks for. CI installs the same nightly, in
+          # .github/workflows/ci.yml: change the two together.
+          rustfmt = pkgs.rust-bin.nightly."2026-12-08".rustfmt;
         in
         {
           default = pkgs.mkShell {
@@ -174,6 +178,8 @@
             UNICORN_TRACE = "${tools.unicorn-trace}/bin/unicorn-trace";
             HAZARD3_TRACE = "${tools.hazard3-trace}/bin/hazard3-trace";
             UCSIM_TRACE = "${tools.ucsim-trace}/bin/ucsim-trace";
+            # cargo fmt runs the rustfmt that RUSTFMT names.
+            RUSTFMT = "${rustfmt}/bin/rustfmt";
           };
         }
       );

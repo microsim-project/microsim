@@ -1655,9 +1655,9 @@ fn a_shift_clock_pulse_shorter_than_2_cycles_is_a_finding() {
     );
 }
 
-/// Under CB1 from outside, CB2 takes the next bit at the first PHI2 falling edge
-/// after CB1 falls, and the flag sets with the eighth bit, while CB1 is still
-/// low.
+/// Under CB1 from outside, CB2 takes the next bit at the first PHI2 falling
+/// edge after CB1 falls, and the flag sets with the eighth bit, while CB1 is
+/// still low.
 ///
 /// The datasheet, section 2.13.4 and figures 2-12 and 4-8. CB1 falls with PHI2
 /// in cycles 100, 110 and so on, and CB2 changes in the cycles after.

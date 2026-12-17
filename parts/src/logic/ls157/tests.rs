@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS157 datasheet, SDLS058, by page, as it has no section
-//! numbers.
+//! Tests cite Texas Instruments' SN74LS157 datasheet, SDLS058, by page, as it
+//! has no section numbers.
 
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
@@ -13,8 +13,9 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// A 74LS157 with G, A/B and one selector's A and B, in the order of the function table, and
-/// its Y on the nets a bench gives, and the other selectors on nets of their own.
+/// A 74LS157 with G, A/B and one selector's A and B, in the order of the
+/// function table, and its Y on the nets a bench gives, and the other selectors
+/// on nets of their own.
 fn chip(timing: Timing, selector: usize) -> impl Fn(&mut Sim, [NetId; 4], [NetId; 1]) {
     move |sim, [g, select, a, b], [y]| {
         let mut selectors = [1, 2, 3, 4].map(|number| Selector {
@@ -29,8 +30,8 @@ fn chip(timing: Timing, selector: usize) -> impl Fn(&mut Sim, [NetId; 4], [NetId
 
 /// Each selector's Y follows the function table, row by row.
 ///
-/// Page 1, function table, the column of the 'LS157. Page 3, logic diagram: G and A/B are
-/// common to the four selectors.
+/// Page 1, function table, the column of the 'LS157. Page 3, logic diagram: G
+/// and A/B are common to the four selectors.
 #[test]
 fn each_selector_follows_the_function_table() {
     #[rustfmt::skip]
@@ -47,11 +48,12 @@ fn each_selector_follows_the_function_table() {
     }
 }
 
-/// An unknown input leaves Y unknown only where the function table does not mark it X.
+/// An unknown input leaves Y unknown only where the function table does not
+/// mark it X.
 ///
-/// Page 1, function table: while G is high, A/B, A and B are X. While G is low, the data input
-/// A/B does not select is X. The table gives no level for an A/B that is neither high nor low,
-/// even where A and B agree.
+/// Page 1, function table: while G is high, A/B, A and B are X. While G is low,
+/// the data input A/B does not select is X. The table gives no level for an A/B
+/// that is neither high nor low, even where A and B agree.
 #[test]
 fn an_unknown_input_matters_only_where_y_depends_on_it() {
     let chip = chip(Timing::TYPICAL_5V, 0);
@@ -63,11 +65,13 @@ fn an_unknown_input_matters_only_where_y_depends_on_it() {
     assert_eq!(settled(&chip, [L, L, U, H]), [Level::Unknown]);
 }
 
-/// Y follows its data input, G and A/B after the delays the datasheet gives from each.
+/// Y follows its data input, G and A/B after the delays the datasheet gives
+/// from each.
 ///
-/// Page 5, switching characteristics of the 'LS157 at VCC = 5 V and 25 °C: from data, tPLH and
-/// tPHL 9 ns typical and 14 ns at most. From G, tPLH 13 ns and 20 ns, tPHL 14 ns and 21 ns.
-/// From A/B, tPLH 15 ns and 23 ns, tPHL 18 ns and 27 ns.
+/// Page 5, switching characteristics of the 'LS157 at VCC = 5 V and 25 °C: from
+/// data, tPLH and tPHL 9 ns typical and 14 ns at most. From G, tPLH 13 ns and
+/// 20 ns, tPHL 14 ns and 21 ns. From A/B, tPLH 15 ns and 23 ns, tPHL 18 ns and
+/// 27 ns.
 #[test]
 fn y_follows_each_input_after_its_delays() {
     for (timing, [data_rise, data_fall, g_rise, g_fall, select_rise, select_fall]) in
@@ -98,22 +102,25 @@ fn y_follows_each_input_after_its_delays() {
     }
 }
 
-/// When G and A/B change at the same instant, Y follows after the longer of their delays.
+/// When G and A/B change at the same instant, Y follows after the longer of
+/// their delays.
 ///
-/// Page 5 gives delays for one input changing at a time. The longer is the one the output is
-/// sure to have settled by.
+/// Page 5 gives delays for one input changing at a time. The longer is the one
+/// the output is sure to have settled by.
 #[test]
 fn y_follows_simultaneous_changes_after_the_longer_delay() {
-    // A low and B high. G falls and A/B rises: Y rises, 13 ns from G and 15 ns from A/B.
+    // A low and B high. G falls and A/B rises: Y rises, 13 ns from G and 15 ns
+    // from A/B.
     let strobed = [true, false, false, true];
     let shows_b = [false, true, false, true];
     assert_eq!(output_delay(chip(Timing::TYPICAL_5V, 0), strobed, shows_b, 0), ns(15));
 }
 
-/// A change of the data input A/B does not select leaves a change of Y on its way alone.
+/// A change of the data input A/B does not select leaves a change of Y on its
+/// way alone.
 ///
-/// Page 1, function table: Y does not depend on the data input A/B does not select. Page 5:
-/// from A/B, tPLH 15 ns typical.
+/// Page 1, function table: Y does not depend on the data input A/B does not
+/// select. Page 5: from A/B, tPLH 15 ns typical.
 #[test]
 fn the_unselected_data_input_does_not_hasten_y() {
     let mut sim = Sim::new();
@@ -140,10 +147,11 @@ fn the_unselected_data_input_does_not_hasten_y() {
     assert_eq!(sim.nets().history(y).last(), Some(&(ns(1015), Level::High)));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 3, schematics of inputs and outputs: each output of the 'LS157 is a totem pole, which
-/// drives high and low.
+/// Page 3, schematics of inputs and outputs: each output of the 'LS157 is a
+/// totem pole, which drives high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     for selector in 0..4 {
@@ -154,8 +162,8 @@ fn another_driver_on_an_output_is_a_contention() {
 
 /// Y at power-on takes the longest delay of the inputs it depends on.
 ///
-/// No document says how long the outputs take after power-on. The model treats power-on as a
-/// change of every input.
+/// No document says how long the outputs take after power-on. The model treats
+/// power-on as a change of every input.
 #[test]
 fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
@@ -178,12 +186,15 @@ fn the_outputs_settle_at_power_on() {
         sim.drive(driver, L);
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));
-    // Y rises after the longest tPLH, 15 ns from A/B, and falls after the longest tPHL, 18 ns.
+    // Y rises after the longest tPLH, 15 ns from A/B, and falls after the
+    // longest tPHL, 18 ns.
     assert_eq!(sim.nets().history(y1).last(), Some(&(ns(15), Level::High)));
     assert_eq!(sim.nets().history(y2).last(), Some(&(ns(18), Level::Low)));
 }
 
-/// The SN74LS157's D and N packages put A/B on pin 1, 1A, 1B and 1Y on 2 to 4, 2A, 2B and 2Y on 5 to 7, 3Y, 3B and 3A on 9 to 11, 4Y, 4B and 4A on 12 to 14, and G on 15, with GND on 8 and VCC on 16.
+/// The SN74LS157's D and N packages put A/B on pin 1, 1A, 1B and 1Y on 2 to 4,
+/// 2A, 2B and 2Y on 5 to 7, 3Y, 3B and 3A on 9 to 11, 4Y, 4B and 4A on 12 to
+/// 14, and G on 15, with GND on 8 and VCC on 16.
 ///
 /// SDLS058 page 1, the SN74LS157's D or N package, top view.
 #[test]

@@ -1,8 +1,9 @@
 //! Tests of the SPI target, with a part made up for them.
 //!
-//! SPI has no specification to cite. Where a behaviour comes from a part, tests cite Winbond's
-//! W25Q16JV datasheet, revision H, by page, as its sections are numbered unreliably. The test
-//! part's timing is made up, and the parts' own tests hold them to their datasheets.
+//! SPI has no specification to cite. Where a behaviour comes from a part, tests
+//! cite Winbond's W25Q16JV datasheet, revision H, by page, as its sections are
+//! numbered unreliably. The test part's timing is made up, and the parts' own
+//! tests hold them to their datasheets.
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
@@ -79,11 +80,12 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
     sim.take_result(task).expect("the controller is done")
 }
 
-/// A byte on DI is taken MSB first on the rising edges of CLK, and the answer goes out MSB first.
+/// A byte on DI is taken MSB first on the rising edges of CLK, and the answer
+/// goes out MSB first.
 ///
-/// Page 19, "Instructions": "Data on the DI input is sampled on the rising edge of clock with most
-/// significant bit (MSB) first." Page 9, "Standard SPI Instructions": DO is read "on the falling
-/// edge of CLK".
+/// Page 19, "Instructions": "Data on the DI input is sampled on the rising edge
+/// of clock with most significant bit (MSB) first." Page 9, "Standard SPI
+/// Instructions": DO is read "on the falling edge of CLK".
 #[test]
 fn bytes_are_taken_most_significant_bit_first_and_answered_the_same_way() {
     let mut sim = Sim::new();
@@ -95,8 +97,9 @@ fn bytes_are_taken_most_significant_bit_first_and_answered_the_same_way() {
 
 /// A controller in SPI mode 3 transfers the same bytes as one in mode 0.
 ///
-/// Page 9, "Standard SPI Instructions": "SPI bus operation Mode 0 (0,0) and 3 (1,1) are supported."
-/// They differ only in the level of CLK while /CS changes.
+/// Page 9, "Standard SPI Instructions": "SPI bus operation Mode 0 (0,0) and 3
+/// (1,1) are supported." They differ only in the level of CLK while /CS
+/// changes.
 #[test]
 fn mode_3_works_as_mode_0_does() {
     let mut sim = Sim::new();
@@ -109,7 +112,8 @@ fn mode_3_works_as_mode_0_does() {
 
 /// Bits that a part sends as unknown are driven on DO at a level nobody knows.
 ///
-/// No document describes this. It is how a part says that it does not know what its output is.
+/// No document describes this. It is how a part says that it does not know what
+/// its output is.
 #[test]
 fn unknown_bits_are_driven_to_a_level_nobody_knows() {
     let mut sim = Sim::new();
@@ -128,12 +132,13 @@ fn unknown_bits_are_driven_to_a_level_nobody_knows() {
     assert_eq!(finish(&mut sim, &task), [high, low, high, low, unknown, unknown, unknown, unknown]);
 }
 
-/// DO follows the falling edge of CLK by the output delay, and goes to high impedance after /CS
-/// rises.
+/// DO follows the falling edge of CLK by the output delay, and goes to high
+/// impedance after /CS rises.
 ///
-/// Page 7, "Chip Select (/CS)": "When /CS is high the device is deselected and the Serial Data
-/// Output (DO, or IO0, IO1, IO2, IO3) pins are at high impedance." Page 61 gives the W25Q16JV's
-/// delays, tCLQV, 6 ns, and tSHQZ, 7 ns, which the test part takes.
+/// Page 7, "Chip Select (/CS)": "When /CS is high the device is deselected and
+/// the Serial Data Output (DO, or IO0, IO1, IO2, IO3) pins are at high
+/// impedance." Page 61 gives the W25Q16JV's delays, tCLQV, 6 ns, and tSHQZ, 7
+/// ns, which the test part takes.
 #[test]
 fn do_follows_the_falling_clock_by_the_output_delay_and_is_released_after_deselect() {
     let mut sim = Sim::new();
@@ -161,10 +166,12 @@ fn do_follows_the_falling_clock_by_the_output_delay_and_is_released_after_desele
     );
 }
 
-/// /CS rising ends a transfer after any bit, and the next transfer starts with a new byte.
+/// /CS rising ends a transfer after any bit, and the next transfer starts with
+/// a new byte.
 ///
-/// Page 19, "Instructions": "Instructions are initiated with the falling edge of Chip Select
-/// (/CS)", and "All read instructions can be completed after any clocked bit."
+/// Page 19, "Instructions": "Instructions are initiated with the falling edge
+/// of Chip Select (/CS)", and "All read instructions can be completed after any
+/// clocked bit."
 #[test]
 fn deselect_ends_a_transfer_after_any_bit_and_the_next_starts_afresh() {
     let mut sim = Sim::new();
@@ -183,8 +190,8 @@ fn deselect_ends_a_transfer_after_any_bit_and_the_next_starts_afresh() {
 
 /// A /CS that is low from the start selects nothing until it has been high.
 ///
-/// Page 7, "Chip Select (/CS)": "After power-up, /CS must transition from high to low before a new
-/// instruction will be accepted."
+/// Page 7, "Chip Select (/CS)": "After power-up, /CS must transition from high
+/// to low before a new instruction will be accepted."
 #[test]
 fn a_cs_that_is_low_from_the_start_selects_nothing() {
     let mut sim = Sim::new();
@@ -219,7 +226,8 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
 
 /// A floating /CS or CLK during a transfer is a finding.
 ///
-/// No document describes what a part does with a floating input. It works only by luck.
+/// No document describes what a part does with a floating input. It works only
+/// by luck.
 #[test]
 fn a_floating_cs_or_clk_during_a_transfer_is_a_finding() {
     let released = |pick: fn(Controller) -> DriverId| {
@@ -242,7 +250,8 @@ fn a_floating_cs_or_clk_during_a_transfer_is_a_finding() {
 
 /// CLK high or low for less than the part asks is a finding.
 ///
-/// Page 61 gives the W25Q16JV's limits of this kind, tCLH and tCLL. The test part's are made up.
+/// Page 61 gives the W25Q16JV's limits of this kind, tCLH and tCLL. The test
+/// part's are made up.
 #[test]
 fn a_short_clock_high_or_low_is_a_finding() {
     // Each level of CLK for `high`, then `low`, from the first rising
@@ -273,8 +282,8 @@ fn a_short_clock_high_or_low_is_a_finding() {
 
 /// A level of CLK that began before /CS fell is not checked.
 ///
-/// The clock's high and low times matter only within a transfer, which /CS falling begins (page
-/// 19, "Instructions").
+/// The clock's high and low times matter only within a transfer, which /CS
+/// falling begins (page 19, "Instructions").
 #[test]
 fn a_clock_level_that_began_before_select_is_not_checked() {
     let finding = finding_of(HALF, |controller| async move {
@@ -292,8 +301,9 @@ fn a_clock_level_that_began_before_select_is_not_checked() {
 
 /// A part can ask for a slower clock for the rest of a transfer.
 ///
-/// Page 61: the W25Q16JV asks for a slower clock in a Read Data (03h) instruction, fR and tCRLH,
-/// tCRLL, than in the others. The test part's limits are made up.
+/// Page 61: the W25Q16JV asks for a slower clock in a Read Data (03h)
+/// instruction, fR and tCRLH, tCRLL, than in the others. The test part's limits
+/// are made up.
 #[test]
 fn a_part_can_ask_for_a_slower_clock_until_deselect() {
     let clocked = |byte: u8, half: Time| {
@@ -312,7 +322,8 @@ fn a_part_can_ask_for_a_slower_clock_until_deselect() {
 
 /// DI that changes sooner than the set-up time before CLK rises is a finding.
 ///
-/// Page 61 gives the W25Q16JV's limit of this kind, tDVCH. The test part's is made up.
+/// Page 61 gives the W25Q16JV's limit of this kind, tDVCH. The test part's is
+/// made up.
 #[test]
 fn di_that_changes_too_soon_before_the_rising_clock_is_a_finding() {
     let changed = |before: Time| {
@@ -335,7 +346,8 @@ fn di_that_changes_too_soon_before_the_rising_clock_is_a_finding() {
 
 /// /CS high for less than the deselect time between transfers is a finding.
 ///
-/// Page 61 gives the W25Q16JV's limits of this kind, tSHSL1 and tSHSL2. The test part's is made up.
+/// Page 61 gives the W25Q16JV's limits of this kind, tSHSL1 and tSHSL2. The
+/// test part's is made up.
 #[test]
 fn a_short_deselect_between_transfers_is_a_finding() {
     let deselected = |high: Time| {
@@ -356,12 +368,13 @@ fn a_short_deselect_between_transfers_is_a_finding() {
     );
 }
 
-/// A byte sent with `transmit_loaded` is loaded at the falling edge before its first bit, and
-/// taken at the rising edge after it, unless /CS rises in between.
+/// A byte sent with `transmit_loaded` is loaded at the falling edge before its
+/// first bit, and taken at the rising edge after it, unless /CS rises in
+/// between.
 ///
-/// No document describes this. A controller in SPI mode 0 lets CLK fall after its last bit, as
-/// page 9, "Standard SPI Instructions", shows, so a part that loads its next byte there has it
-/// loaded without anyone taking it.
+/// No document describes this. A controller in SPI mode 0 lets CLK fall after
+/// its last bit, as page 9, "Standard SPI Instructions", shows, so a part that
+/// loads its next byte there has it loaded without anyone taking it.
 #[test]
 fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
     let mut sim = Sim::new();

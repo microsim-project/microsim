@@ -26,8 +26,9 @@ enum Pin {
 /// An event of a bench: at a time, a pin driven to a level.
 type Event = (Time, Pin, Drive);
 
-/// An AT27C1024 with `timing`, holding [`word_at`] each address, its inputs driven from a bench:
-/// A0 to A15 low and CE and OE high from the start. Then `events`, until 1 us.
+/// An AT27C1024 with `timing`, holding [`word_at`] each address, its inputs
+/// driven from a bench: A0 to A15 low and CE and OE high from the start. Then
+/// `events`, until 1 us.
 fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
     let mut sim = Sim::new();
     let pins = Pins {
@@ -87,11 +88,11 @@ fn all(sim: &Sim, pins: Pins, at: Time) -> Option<Level> {
 const SPEEDS: [(Timing, [u64; 4]); 2] =
     [(Timing::AT27C1024_45, [45, 45, 20, 20]), (Timing::AT27C1024_70, [70, 70, 25, 25])];
 
-/// While CE and OE are low, a new address shows its word after tACC. The old word holds for
-/// tOH, and the outputs are at levels nobody knows in between.
+/// While CE and OE are low, a new address shows its word after tACC. The old
+/// word holds for tOH, and the outputs are at levels nobody knows in between.
 ///
-/// Table 5-1: read with CE and OE at VIL. Table 5-4: tACC at most 45 ns for the -45 and 70 ns
-/// for the -70, tOH at least 7 ns.
+/// Table 5-1: read with CE and OE at VIL. Table 5-4: tACC at most 45 ns for the
+/// -45 and 70 ns for the -70, tOH at least 7 ns.
 #[test]
 fn a_new_address_shows_its_word_after_tacc() {
     for (timing, [acc, ..]) in SPEEDS {
@@ -106,12 +107,13 @@ fn a_new_address_shows_its_word_after_tacc() {
     }
 }
 
-/// The word shows once tACC, tCE and tOE have all passed, and the outputs leave high impedance
-/// as soon as CE and OE are both low.
+/// The word shows once tACC, tCE and tOE have all passed, and the outputs leave
+/// high impedance as soon as CE and OE are both low.
 ///
-/// Table 5-4: tCE at most 45 ns and 70 ns, tOE 20 ns and 25 ns. Figure 5-1: the outputs leave
-/// high impedance before they are valid. Notes 2 and 3: OE may be delayed up to tCE − tOE after
-/// CE falls, or tACC − tOE after the address, "without impact".
+/// Table 5-4: tCE at most 45 ns and 70 ns, tOE 20 ns and 25 ns. Figure 5-1: the
+/// outputs leave high impedance before they are valid. Notes 2 and 3: OE may be
+/// delayed up to tCE − tOE after CE falls, or tACC − tOE after the address,
+/// "without impact".
 #[test]
 fn the_word_shows_after_the_slowest_of_tacc_tce_and_toe() {
     for (timing, [acc, ce, oe, _]) in SPEEDS {
@@ -128,12 +130,12 @@ fn the_word_shows_after_the_slowest_of_tacc_tce_and_toe() {
     }
 }
 
-/// When CE or OE rises, the outputs hold the word for tOH, are at levels nobody knows until tDF
-/// has passed, and then float.
+/// When CE or OE rises, the outputs hold the word for tOH, are at levels nobody
+/// knows until tDF has passed, and then float.
 ///
-/// Table 5-4: tDF, OE or CE high to output float, at most 20 ns and 25 ns. tOH, output hold
-/// from address, CE or OE, at least 7 ns. Figure 5-1, note 5: "Output float is defined as the
-/// point when data is no longer driven."
+/// Table 5-4: tDF, OE or CE high to output float, at most 20 ns and 25 ns. tOH,
+/// output hold from address, CE or OE, at least 7 ns. Figure 5-1, note 5:
+/// "Output float is defined as the point when data is no longer driven."
 #[test]
 fn ce_or_oe_high_floats_the_outputs_after_tdf() {
     for (timing, [.., df]) in SPEEDS {
@@ -152,7 +154,8 @@ fn ce_or_oe_high_floats_the_outputs_after_tdf() {
     }
 }
 
-/// The outputs are at high impedance while OE is high, and while CE is high, whatever OE is.
+/// The outputs are at high impedance while OE is high, and while CE is high,
+/// whatever OE is.
 ///
 /// Table 5-1: output disable with OE at VIH, standby with CE at VIH.
 #[test]
@@ -166,8 +169,9 @@ fn the_outputs_follow_the_operating_modes() {
     }
 }
 
-/// While CE or OE is not a plain 0 or 1, and the other does not turn the outputs off, the
-/// outputs are at levels nobody knows. So is the word while an address input is.
+/// While CE or OE is not a plain 0 or 1, and the other does not turn the
+/// outputs off, the outputs are at levels nobody knows. So is the word while an
+/// address input is.
 ///
 /// Table 5-1 gives modes for CE and OE at VIL or VIH only.
 #[test]
@@ -191,9 +195,11 @@ fn unclear_inputs_give_levels_nobody_knows() {
     assert_eq!(all(&sim, pins, Time::from_us(1)), Some(Level::Unknown));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Table 5-3: each output has a VOH while sourcing current and a VOL while sinking it.
+/// Table 5-3: each output has a VOH while sourcing current and a VOL while
+/// sinking it.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim, inputs: [NetId; 18], data: [NetId; 16]| {
@@ -221,11 +227,12 @@ fn the_contents_must_be_65536_words() {
     add(&mut sim, pins, Timing::AT27C1024_45, vec![0; 32768]);
 }
 
-/// The 40-lead PDIP puts VPP on pin 1, CE on 2, O15 to O8 on 3 to 10, O7 to O0 on 12 to 19, OE
-/// on 20, A0 to A8 on 21 to 29, A9 to A15 on 31 to 37, NC on 38 and PGM on 39, with GND on 11
-/// and 30 and VCC on 40.
+/// The 40-lead PDIP puts VPP on pin 1, CE on 2, O15 to O8 on 3 to 10, O7 to O0
+/// on 12 to 19, OE on 20, A0 to A8 on 21 to 29, A9 to A15 on 31 to 37, NC on 38
+/// and PGM on 39, with GND on 11 and 30 and VCC on 40.
 ///
-/// Section 2, the 40-lead PDIP, top view, and its note: "Both GND pins must be connected."
+/// Section 2, the 40-lead PDIP, top view, and its note: "Both GND pins must be
+/// connected."
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

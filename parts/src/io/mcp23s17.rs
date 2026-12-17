@@ -25,8 +25,8 @@
 //!
 //! A read loads each byte at the falling edge of SCK that shifts out its
 //! first bit. Reading GPIO or INTCAP clears the interrupt at the rising
-//! edge that takes its last bit (section 3.6.4). A controller in mode 0,0 lets SCK fall
-//! after the last bit it wants, so the chip loads a byte nobody takes:
+//! edge that takes its last bit (section 3.6.4). A controller in mode 0,0 lets
+//! SCK fall after the last bit it wants, so the chip loads a byte nobody takes:
 //! the findings of reading it, or the fault of an address with no
 //! register, wait for the controller to clock in its first bit.
 //!

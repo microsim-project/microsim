@@ -23,11 +23,11 @@
 //!
 //! These stop the run with [`Fault::Undefined`], which names them:
 //!
-//! - a read before anything has set the register pointer, which the data
-//!   sheet gives no value at power-on or after RESET, or after a read that
-//!   a START or STOP cut short in the middle of a byte;
-//! - an address with no register in the layout IOCON.BANK selects, such as
-//!   0Bh with BANK = 1 (section 3.5.6);
+//! - a read before anything has set the register pointer, which the data sheet
+//!   gives no value at power-on or after RESET, or after a read that a START or
+//!   STOP cut short in the middle of a byte;
+//! - an address with no register in the layout IOCON.BANK selects, such as 0Bh
+//!   with BANK = 1 (section 3.5.6);
 //! - a transfer addressed to the chip while RESET holds it in reset.
 //!
 //! INTCAP is 0 at power-on in tables 3-4 and 3-5, but "x", unknown, in

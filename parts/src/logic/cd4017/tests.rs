@@ -80,10 +80,11 @@ fn history(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
     sim.nets().history(net).to_vec()
 }
 
-/// Every output is driven from power-up, to a level nobody knows, until RESET clears the counter.
+/// Every output is driven from power-up, to a level nobody knows, until RESET
+/// clears the counter.
 ///
-/// The datasheet does not say what the counter holds after power-up. Page 3-54: tPHL and tPLH from
-/// RESET, 265 ns typical at 5 V.
+/// The datasheet does not say what the counter holds after power-up. Page 3-54:
+/// tPHL and tPLH from RESET, 265 ns typical at 5 V.
 #[test]
 fn nobody_knows_the_count_until_reset() {
     let mut sim = Sim::new();
@@ -102,11 +103,12 @@ fn nobody_knows_the_count_until_reset() {
     assert_eq!(history(&sim, pins.carry_out), [(Time::ZERO, Level::Unknown), (reset, Level::High)]);
 }
 
-/// The counter advances one count on each rising CLOCK, from 0 to 9 and back to 0.
+/// The counter advances one count on each rising CLOCK, from 0 to 9 and back to
+/// 0.
 ///
-/// Page 3-51: the counter advances one count on each rising CLOCK while CLOCK INHIBIT is low. The
-/// decoded output of the count is high and the others low. Figure 2: CARRY OUT is high for counts 0
-/// to 4 and low for 5 to 9.
+/// Page 3-51: the counter advances one count on each rising CLOCK while CLOCK
+/// INHIBIT is low. The decoded output of the count is high and the others low.
+/// Figure 2: CARRY OUT is high for counts 0 to 4 and low for 5 to 9.
 #[test]
 fn the_counter_counts_to_nine_and_wraps() {
     let mut sim = Sim::new();
@@ -125,10 +127,12 @@ fn the_counter_counts_to_nine_and_wraps() {
     assert_eq!(sim.take_result(&task).unwrap(), expected);
 }
 
-/// The decoded outputs and CARRY OUT follow CLOCK and RESET after the propagation delays.
+/// The decoded outputs and CARRY OUT follow CLOCK and RESET after the
+/// propagation delays.
 ///
-/// Page 3-54: tPHL and tPLH from CLOCK at 5 V, to a decoded output 325 ns typical and 650 ns at
-/// most, to CARRY OUT 300 ns and 600 ns. From RESET, 265 ns and 530 ns.
+/// Page 3-54: tPHL and tPLH from CLOCK at 5 V, to a decoded output 325 ns
+/// typical and 650 ns at most, to CARRY OUT 300 ns and 600 ns. From RESET, 265
+/// ns and 530 ns.
 #[test]
 fn outputs_follow_after_their_propagation_delays() {
     for (timing, decode, carry, reset) in [
@@ -162,7 +166,8 @@ fn outputs_follow_after_their_propagation_delays() {
 
 /// While CLOCK INHIBIT is high, CLOCK does not advance the count.
 ///
-/// Page 3-51: counter advancement via the clock line is inhibited while CLOCK INHIBIT is high.
+/// Page 3-51: counter advancement via the clock line is inhibited while CLOCK
+/// INHIBIT is high.
 #[test]
 fn clock_inhibit_high_holds_the_count() {
     let mut sim = Sim::new();
@@ -186,8 +191,9 @@ fn clock_inhibit_high_holds_the_count() {
 
 /// With CLOCK held high, a falling CLOCK INHIBIT advances the count.
 ///
-/// The footnote on page 3-51: with pin 13 (CLOCK INHIBIT) as the clock input and pin 14 (CLOCK)
-/// tied high, the count advances on the negative transition of the clock.
+/// The footnote on page 3-51: with pin 13 (CLOCK INHIBIT) as the clock input
+/// and pin 14 (CLOCK) tied high, the count advances on the negative transition
+/// of the clock.
 #[test]
 fn a_falling_clock_inhibit_counts_while_clock_is_high() {
     let mut sim = Sim::new();
@@ -210,8 +216,8 @@ fn a_falling_clock_inhibit_counts_while_clock_is_high() {
     assert_eq!(sim.take_result(&task).unwrap(), Some((3, true)));
 }
 
-/// A high RESET clears the count to zero without waiting for a clock, and holds it there while
-/// the clock runs.
+/// A high RESET clears the count to zero without waiting for a clock, and holds
+/// it there while the clock runs.
 ///
 /// Page 3-51: a high RESET clears the counter to its zero count.
 #[test]
@@ -239,8 +245,8 @@ fn reset_clears_the_count_at_once_and_holds_it() {
 
 /// CARRY OUT clocks the next counter in a chain once every ten clocks.
 ///
-/// Page 3-51: CARRY OUT completes one cycle every 10 clock input cycles and ripple-clocks the
-/// succeeding device in a chain.
+/// Page 3-51: CARRY OUT completes one cycle every 10 clock input cycles and
+/// ripple-clocks the succeeding device in a chain.
 #[test]
 fn carry_out_clocks_the_next_counter() {
     let mut sim = Sim::new();
@@ -276,7 +282,8 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
 /// A rising CLOCK while CLOCK INHIBIT floats is a finding.
 ///
-/// On hardware the counter may advance or not. The datasheet does not describe a floating input.
+/// On hardware the counter may advance or not. The datasheet does not describe
+/// a floating input.
 #[test]
 fn a_floating_clock_inhibit_is_a_finding_at_a_clock_edge() {
     let mut sim = Sim::new();
@@ -291,7 +298,8 @@ fn a_floating_clock_inhibit_is_a_finding_at_a_clock_edge() {
     assert_eq!(sim.run_until(Time::from_us(5)), fault);
 }
 
-/// A rising CLOCK while RESET floats is a finding, and while RESET floats nobody knows the count.
+/// A rising CLOCK while RESET floats is a finding, and while RESET floats
+/// nobody knows the count.
 ///
 /// The datasheet does not describe a floating input.
 #[test]
@@ -334,7 +342,8 @@ const START: Time = ns(2000);
 
 /// A CLOCK pulse, high or low, shorter than 200 ns is a finding.
 ///
-/// Page 3-51, recommended operating conditions: tW, clock pulse width, at least 200 ns at 5 V.
+/// Page 3-51, recommended operating conditions: tW, clock pulse width, at least
+/// 200 ns at 5 V.
 #[test]
 fn clock_pulses_must_last() {
     let clock = |high: Time, low: Time| {
@@ -356,7 +365,8 @@ fn clock_pulses_must_last() {
 
 /// A RESET pulse shorter than 260 ns is a finding.
 ///
-/// Page 3-51, recommended operating conditions: tRW, reset pulse width, at least 260 ns at 5 V.
+/// Page 3-51, recommended operating conditions: tRW, reset pulse width, at
+/// least 260 ns at 5 V.
 #[test]
 fn reset_pulses_must_last() {
     let reset = |high: Time| {
@@ -372,11 +382,11 @@ fn reset_pulses_must_last() {
     assert_eq!(reset(ns(259)), found(FindingKind::PulseDuration, "RESET", at, by));
 }
 
-/// CLOCK INHIBIT that changes less than 230 ns before CLOCK rises is a finding, whichever way it
-/// changes.
+/// CLOCK INHIBIT that changes less than 230 ns before CLOCK rises is a finding,
+/// whichever way it changes.
 ///
-/// Page 3-51, recommended operating conditions: ts, clock inhibit set-up time, at least 230 ns at
-/// 5 V. The datasheet gives one limit for both directions.
+/// Page 3-51, recommended operating conditions: ts, clock inhibit set-up time,
+/// at least 230 ns at 5 V. The datasheet gives one limit for both directions.
 #[test]
 fn clock_inhibit_must_settle_before_the_clock() {
     // CLOCK INHIBIT starts at the other level, changes to `high` at START +
@@ -401,7 +411,8 @@ fn clock_inhibit_must_settle_before_the_clock() {
 
 /// RESET that falls less than 400 ns before CLOCK rises is a finding.
 ///
-/// Page 3-51, recommended operating conditions: trem, reset removal time, at least 400 ns at 5 V.
+/// Page 3-51, recommended operating conditions: trem, reset removal time, at
+/// least 400 ns at 5 V.
 #[test]
 fn reset_must_be_removed_before_the_clock() {
     let removal = |gap: Time| {
@@ -421,8 +432,8 @@ fn reset_must_be_removed_before_the_clock() {
 
 /// Another driver on a decoded output or CARRY OUT is a contention.
 ///
-/// Page 3-53: the outputs have both a low-level (sink) and a high-level (source) current, so they
-/// drive both ways.
+/// Page 3-53: the outputs have both a low-level (sink) and a high-level
+/// (source) current, so they drive both ways.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders: [_; 11] = std::array::from_fn(|output| {

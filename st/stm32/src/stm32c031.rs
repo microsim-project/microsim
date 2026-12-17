@@ -101,8 +101,9 @@ mod tests {
     /// A reset puts the pins and RCC back as they were after power-on, and the
     /// firmware starts again from its reset vector.
     ///
-    /// RM0490 rev 6 section 6.1.2: "System reset sets all registers to their reset
-    /// values except the reset flags" in RCC_CSR2 and the RTC domain's registers.
+    /// RM0490 rev 6 section 6.1.2: "System reset sets all registers to their
+    /// reset values except the reset flags" in RCC_CSR2 and the RTC domain's
+    /// registers.
     #[test]
     fn a_reset_starts_the_firmware_again() {
         let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();

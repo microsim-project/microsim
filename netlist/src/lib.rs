@@ -34,13 +34,13 @@
 //! What the reader cannot be sure of is an error, never a guess:
 //!
 //! - A netlist of a version other than D or E.
-//! - A quoted string with a backslash. The manual does not say how strings
-//!   are escaped, and the netlists this was written against have none.
+//! - A quoted string with a backslash. The manual does not say how strings are
+//!   escaped, and the netlists this was written against have none.
 //! - A component without a reference or value, or two with one reference.
-//! - A node of a component that is not in the netlist, or a pin on two
-//!   nets. A pin listed twice on one net is one connection: KiCad lists a
-//!   pin that the units of a symbol share, such as each gate's supply pin,
-//!   once for each unit.
+//! - A node of a component that is not in the netlist, or a pin on two nets. A
+//!   pin listed twice on one net is one connection: KiCad lists a pin that the
+//!   units of a symbol share, such as each gate's supply pin, once for each
+//!   unit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

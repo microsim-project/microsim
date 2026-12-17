@@ -14,8 +14,8 @@
 //! pads' own peripheral, PADS_QSPI, follows those nets.
 //!
 //! Of the functions of the user bank's pins (table 280), the SIO, the
-//! SPIs, the UARTs' data, the I2Cs, PWM and the PIO blocks have a model. A pin that is
-//! an SPI's SCK, CSn or TX drives the level of the SPI's output, a net
+//! SPIs, the UARTs' data, the I2Cs, PWM and the PIO blocks have a model. A pin
+//! that is an SPI's SCK, CSn or TX drives the level of the SPI's output, a net
 //! inside the chip, with its output enabled. A pin that is its RX is an
 //! input, which the SPI samples. A pin that is a UART's
 //! transmit data follows the UART's output, a net inside the chip, as the
@@ -35,8 +35,8 @@
 //! The override of the input and bus keeper mode (section 2.19.4.1) are
 //! not modelled, and nor is the override of the interrupt of a pin of the
 //! user bank. That of a pin of the QSPI bank is held and does nothing, as
-//! those pins' interrupts have no model. Drive strength, slew rate and the Schmitt
-//! trigger change nothing here, as a net has a level and no voltage.
+//! those pins' interrupts have no model. Drive strength, slew rate and the
+//! Schmitt trigger change nothing here, as a net has a level and no voltage.
 // TODO: check on hardware what a pad with its input disabled reads as.
 // The datasheet does not say, so reading one is a fault.
 // TODO: check on hardware when a write reaches the pin. The model changes
@@ -95,8 +95,8 @@ const FUNCSEL: u32 = 0x1F;
 /// The functions with a model, by their numbers in FUNCSEL. A pin of the
 /// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
 /// has the SIO as its function 5 too, an SPI as its function 1, a UART as
-/// its function 2, an I2C as its function 3, PWM as its function 4, PIO0 and PIO1 as its functions 6
-/// and 7, and no XIP (table 280).
+/// its function 2, an I2C as its function 3, PWM as its function 4, PIO0 and
+/// PIO1 as its functions 6 and 7, and no XIP (table 280).
 const FUNCSEL_XIP: u32 = 0;
 const FUNCSEL_SPI: u32 = 1;
 const FUNCSEL_UART: u32 = 2;

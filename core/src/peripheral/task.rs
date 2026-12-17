@@ -21,8 +21,9 @@
 //!
 //! [`Async`] puts the two together into a [`Peripheral`]. The function
 //! runs whenever something it waits for has happened; a register write
-//! always counts, and so does a handler entry that clears a flag. Parts that go on side by side, such as a transmitter and
-//! a receiver, are joined with [`crate::sim::join`].
+//! always counts, and so does a handler entry that clears a flag. Parts that go
+//! on side by side, such as a transmitter and a receiver, are joined with
+//! [`crate::sim::join`].
 //!
 //! A wait that is not over leaves the waker it was polled with with its
 //! chip, or with the registers for a write, and the chip polls the

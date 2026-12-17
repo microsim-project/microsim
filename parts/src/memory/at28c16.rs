@@ -15,17 +15,17 @@
 //!   nobody knows, as tOH, how long the old data holds, is 0. They show the
 //!   byte once tACC has passed since the address last changed, tCE since CE
 //!   fell and tOE since OE fell.
-//! - When CE or OE rises, the outputs are at levels nobody knows until tDF,
-//!   50 ns, has passed, and float from then. On hardware they float
-//!   somewhere in that time.
-//! - When the outputs are enabled, they leave high impedance at once. tOE
-//!   has a minimum of 10 ns, which says when the data may come at the
-//!   earliest, not when the outputs start to drive.
-//! - With CE and OE low and WE low as well, or while CE, OE or WE floats or
-//!   is at a level nobody knows, the datasheet does not say what the
-//!   outputs do: they are driven to levels nobody knows.
-//! - While an address input floats or is at a level nobody knows, so is
-//!   the byte that the outputs show.
+//! - When CE or OE rises, the outputs are at levels nobody knows until tDF, 50
+//!   ns, has passed, and float from then. On hardware they float somewhere in
+//!   that time.
+//! - When the outputs are enabled, they leave high impedance at once. tOE has a
+//!   minimum of 10 ns, which says when the data may come at the earliest, not
+//!   when the outputs start to drive.
+//! - With CE and OE low and WE low as well, or while CE, OE or WE floats or is
+//!   at a level nobody knows, the datasheet does not say what the outputs do:
+//!   they are driven to levels nobody knows.
+//! - While an address input floats or is at a level nobody knows, so is the
+//!   byte that the outputs show.
 //!
 //! # Writes
 //!
@@ -475,7 +475,8 @@ fn read_address(address: &[In; 11]) -> Option<usize> {
         .try_fold(0, |latched, (bit, input)| Some(latched | usize::from(input.bit()?) << bit))
 }
 
-/// The pins of the AT28C16's PDIP and SOIC packages: 24, with VCC on 24 and GND on 12.
+/// The pins of the AT28C16's PDIP and SOIC packages: 24, with VCC on 24 and GND
+/// on 12.
 pub const PACKAGE: Package = Package::dip(24);
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.

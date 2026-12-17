@@ -194,7 +194,8 @@ fn logical_operations_take_a_sign_extended_immediate() {
 
 /// Shifts by a register take the amount from its low five bits.
 ///
-/// SRA and SRAI copy the sign bit in, SRL and SRLI zeros. RISC-V unprivileged ISA 20191213, section 2.4.
+/// SRA and SRAI copy the sign bit in, SRL and SRLI zeros. RISC-V unprivileged
+/// ISA 20191213, section 2.4.
 #[test]
 fn shifts_take_the_low_five_bits_of_the_amount() {
     let machine = run(riscv_asm!(

@@ -23,8 +23,8 @@ pub enum LoadError {
     Elf(&'static str),
     /// A segment does not fit in the target memory.
     OutOfRange { addr: u32, len: usize },
-    /// The image is not for the chip as it is built, or asks for something the chip's model
-    /// does not do. The message says why.
+    /// The image is not for the chip as it is built, or asks for something the
+    /// chip's model does not do. The message says why.
     Refused(String),
     /// The ELF file has no symbol of this name, or more than one.
     Symbol { name: String, reason: &'static str },

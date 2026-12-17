@@ -1,7 +1,7 @@
 //! Tests cite Microchip's MCP23017/MCP23S17 data sheet, DS20001952D.
 //!
-//! What the two parts share beyond the bus is tested on the MCP23017. These tests cover the SPI
-//! interface and what sets the MCP23S17 apart.
+//! What the two parts share beyond the bus is tested on the MCP23017. These
+//! tests cover the SPI interface and what sets the MCP23S17 apart.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
@@ -42,8 +42,8 @@ struct Bench {
     a0: DriverId,
 }
 
-/// One MCP23S17 at VDD = 2.7 V or more, with A2 to A0 low, RESET high and nothing on its GP
-/// pins, and a controller in SPI mode 0,0 at 5 MHz.
+/// One MCP23S17 at VDD = 2.7 V or more, with A2 to A0 low, RESET high and
+/// nothing on its GP pins, and a controller in SPI mode 0,0 at 5 MHz.
 fn bench(sim: &mut Sim) -> Bench {
     bench_with(sim, Timing::VDD_2V7)
 }
@@ -146,8 +146,8 @@ fn the_registers_reset_to_their_power_on_values() {
     assert_eq!(finish(&mut sim, &task), expected);
 }
 
-/// A write takes the opcode, the register's address and data, and a read sends data from the
-/// address.
+/// A write takes the opcode, the register's address and data, and a read sends
+/// data from the address.
 ///
 /// Sections 3.2.3.1 and 3.2.3.2, and figure 3-7.
 #[test]
@@ -161,10 +161,11 @@ fn a_write_and_a_read_take_the_opcode_and_then_the_register_address() {
     assert_eq!(finish(&mut sim, &task), [Some(0xA5)]);
 }
 
-/// With IOCON.HAEN clear, the chip answers to A2 to A0 at 0, whatever its address pins.
+/// With IOCON.HAEN clear, the chip answers to A2 to A0 at 0, whatever its
+/// address pins.
 ///
-/// Register 3-5: "If disabled (HAEN = 0), the device's hardware address is A2 = A1 = A0 = 0."
-/// HAEN is 0 at power-on.
+/// Register 3-5: "If disabled (HAEN = 0), the device's hardware address is A2 =
+/// A1 = A0 = 0." HAEN is 0 at power-on.
 #[test]
 fn with_haen_clear_the_chip_answers_to_address_0_whatever_its_pins() {
     let mut sim = Sim::new();
@@ -180,10 +181,11 @@ fn with_haen_clear_the_chip_answers_to_address_0_whatever_its_pins() {
     assert_eq!(finish(&mut sim, &task), [Some(0x11), None]);
 }
 
-/// With IOCON.HAEN set, the chip answers only to the levels of its address pins.
+/// With IOCON.HAEN set, the chip answers only to the levels of its address
+/// pins.
 ///
-/// Section 3.3.2 and register 3-5: "If enabled (HAEN = 1), the device's hardware address
-/// matches the address pins."
+/// Section 3.3.2 and register 3-5: "If enabled (HAEN = 1), the device's
+/// hardware address matches the address pins."
 #[test]
 fn with_haen_set_the_chip_answers_only_to_its_address_pins() {
     let mut sim = Sim::new();
@@ -202,8 +204,8 @@ fn with_haen_set_the_chip_answers_only_to_its_address_pins() {
 
 /// An address pin that floats is a finding, even with IOCON.HAEN clear.
 ///
-/// Section 3.3.2: "The address pins should be externally biased even if disabled (IOCON.HAEN =
-/// 0)." Table 2-1: they "must be externally biased".
+/// Section 3.3.2: "The address pins should be externally biased even if
+/// disabled (IOCON.HAEN = 0)." Table 2-1: they "must be externally biased".
 #[test]
 fn a_floating_address_pin_is_a_finding_even_with_haen_clear() {
     let mut sim = Sim::new();
@@ -213,11 +215,11 @@ fn a_floating_address_pin_is_a_finding_even_with_haen_clear() {
     assert_eq!(finding(&mut sim), Some((FindingKind::FloatingInput, "MCP23S17 A0")));
 }
 
-/// A chip that the opcode does not address leaves the rest of the transfer alone, though it
-/// holds a register address and data.
+/// A chip that the opcode does not address leaves the rest of the transfer
+/// alone, though it holds a register address and data.
 ///
-/// Section 3.3: "To address a device, the corresponding address bits in the control byte must
-/// match the pin state."
+/// Section 3.3: "To address a device, the corresponding address bits in the
+/// control byte must match the pin state."
 #[test]
 fn a_chip_not_addressed_ignores_the_rest_of_the_transfer() {
     let mut sim = Sim::new();
@@ -230,8 +232,8 @@ fn a_chip_not_addressed_ignores_the_rest_of_the_transfer() {
     assert_eq!(finish(&mut sim, &task), [Some(0x00)]);
 }
 
-/// A chip that the opcode does not address still holds SCK to THI and TLO for the rest of the
-/// transfer.
+/// A chip that the opcode does not address still holds SCK to THI and TLO for
+/// the rest of the transfer.
 ///
 /// Table 1-4 sets no condition on the opcode for parameters 8 and 9.
 #[test]
@@ -250,12 +252,12 @@ fn a_chip_not_addressed_still_checks_the_clock() {
     assert_eq!(finding(&mut sim), Some((FindingKind::PulseDuration, "MCP23S17 THI, SCK high")));
 }
 
-/// SO is at high impedance but while a read sends, valid at most 45 ns after SCK falls, and
-/// released at most 100 ns after CS rises.
+/// SO is at high impedance but while a read sends, valid at most 45 ns after
+/// SCK falls, and released at most 100 ns after CS rises.
 ///
-/// Figure 1-5: SO is high-impedance while SI is clocked in. Table 1-4, parameter 12: TV, output
-/// valid from clock low, is 45 ns at most at 2.7 V to 5.5 V. Parameter 14: TDIS, output disable
-/// time, is 100 ns at most.
+/// Figure 1-5: SO is high-impedance while SI is clocked in. Table 1-4,
+/// parameter 12: TV, output valid from clock low, is 45 ns at most at 2.7 V to
+/// 5.5 V. Parameter 14: TDIS, output disable time, is 100 ns at most.
 #[test]
 fn so_is_driven_only_while_a_read_sends() {
     let mut sim = Sim::new();
@@ -283,11 +285,12 @@ fn so_is_valid_later_at_1v8() {
     assert_eq!(changes(&sim, pins.so)[0], (fall(15) + ns(90), Level::High));
 }
 
-/// Sequential operation moves on to the next register after each byte, and rolls over to 00h
-/// after the last.
+/// Sequential operation moves on to the next register after each byte, and
+/// rolls over to 00h after the last.
 ///
-/// Section 3.2.3.3: "the host clocks the next byte pointed to by the Address Pointer", and "Address
-/// Pointer will roll over to address zero after reaching the last register address."
+/// Section 3.2.3.3: "the host clocks the next byte pointed to by the Address
+/// Pointer", and "Address Pointer will roll over to address zero after reaching
+/// the last register address."
 #[test]
 fn sequential_operation_moves_on_after_each_byte_and_rolls_over() {
     let mut sim = Sim::new();
@@ -305,10 +308,11 @@ fn sequential_operation_moves_on_after_each_byte_and_rolls_over() {
     );
 }
 
-/// In byte mode with IOCON.BANK clear, the address toggles between the registers of a pair.
+/// In byte mode with IOCON.BANK clear, the address toggles between the
+/// registers of a pair.
 ///
-/// Section 3.2.1 and table 3-3: with SEQOP set and BANK clear, the address pointer "toggles
-/// between associated A/B register pairs".
+/// Section 3.2.1 and table 3-3: with SEQOP set and BANK clear, the address
+/// pointer "toggles between associated A/B register pairs".
 #[test]
 fn byte_mode_toggles_between_a_pair() {
     let mut sim = Sim::new();
@@ -323,8 +327,8 @@ fn byte_mode_toggles_between_a_pair() {
 
 /// A byte that CS cuts short is not written.
 ///
-/// Section 3.2.3.3: "The sequence ends by the raising of CS." A byte is written with its last bit
-/// (figure 1-7).
+/// Section 3.2.3.3: "The sequence ends by the raising of CS." A byte is written
+/// with its last bit (figure 1-7).
 #[test]
 fn a_byte_cut_short_by_cs_is_not_written() {
     let mut sim = Sim::new();
@@ -341,11 +345,11 @@ fn a_byte_cut_short_by_cs_is_not_written() {
     assert_eq!(finish(&mut sim, &task), [Some(0x5A), Some(0x00)]);
 }
 
-/// An output takes the level of its latch at most 500 ns after the rising edge of SCK of the
-/// last bit.
+/// An output takes the level of its latch at most 500 ns after the rising edge
+/// of SCK of the last bit.
 ///
-/// Section 3.4 and table 1-5, parameter 50: TGPOV, serial data to output valid, is 500 ns at
-/// most, from the last bit of the byte (figure 1-7).
+/// Section 3.4 and table 1-5, parameter 50: TGPOV, serial data to output valid,
+/// is 500 ns at most, from the last bit of the byte (figure 1-7).
 #[test]
 fn an_output_follows_its_latch_after_the_output_delay() {
     let mut sim = Sim::new();
@@ -355,9 +359,11 @@ fn an_output_follows_its_latch_after_the_output_delay() {
     assert_eq!(changes(&sim, pins.gpa[0]), [(rise(23) + ns(500), Level::Low)]);
 }
 
-/// GPA7 and GPB7 are inputs as well as outputs: GPIO reads them, and they can interrupt.
+/// GPA7 and GPB7 are inputs as well as outputs: GPIO reads them, and they can
+/// interrupt.
 ///
-/// Table 2-1: they are output only on the MCP23017, and bidirectional on the MCP23S17.
+/// Table 2-1: they are output only on the MCP23017, and bidirectional on the
+/// MCP23S17.
 #[test]
 fn pin_7_is_an_input_too() {
     let mut sim = Sim::new();
@@ -390,12 +396,12 @@ fn port_a_low(sim: &mut Sim, gp: &[DriverId; 16]) {
     }
 }
 
-/// Reading GPIO clears the interrupt at most 600 ns after the rising edge of SCK that takes its
-/// last bit.
+/// Reading GPIO clears the interrupt at most 600 ns after the rising edge of
+/// SCK that takes its last bit.
 ///
-/// Section 3.6.4: "The interrupt condition is cleared after the LSb of the data is clocked out
-/// during a read command of GPIO or INTCAP." Table 1-5, parameter 51: TINTD, interrupt pin
-/// disable time, is 600 ns at most.
+/// Section 3.6.4: "The interrupt condition is cleared after the LSb of the data
+/// is clocked out during a read command of GPIO or INTCAP." Table 1-5,
+/// parameter 51: TINTD, interrupt pin disable time, is 600 ns at most.
 #[test]
 fn reading_gpio_clears_the_interrupt_once_its_last_bit_is_taken() {
     let mut sim = Sim::new();
@@ -417,9 +423,11 @@ fn reading_gpio_clears_the_interrupt_once_its_last_bit_is_taken() {
     assert_eq!(changes(&sim, pins.int_a).last(), Some(&(lsb_taken + ns(600), Level::High)));
 }
 
-/// A read of GPIO that CS cuts short before its last bit leaves the interrupt active.
+/// A read of GPIO that CS cuts short before its last bit leaves the interrupt
+/// active.
 ///
-/// Section 3.6.4: the condition is cleared "after the LSb of the data is clocked out".
+/// Section 3.6.4: the condition is cleared "after the LSb of the data is
+/// clocked out".
 #[test]
 fn a_read_cut_short_before_its_last_bit_leaves_the_interrupt() {
     let mut sim = Sim::new();
@@ -439,12 +447,14 @@ fn a_read_cut_short_before_its_last_bit_leaves_the_interrupt() {
     assert_eq!(finish(&mut sim, &task), Level::Low);
 }
 
-/// What the chip loads after the last byte the controller takes, as SCK falls before CS rises,
-/// reports nothing: neither floating inputs it would read nor an address with no register.
+/// What the chip loads after the last byte the controller takes, as SCK falls
+/// before CS rises, reports nothing: neither floating inputs it would read nor
+/// an address with no register.
 ///
-/// Figure 1-6: in SPI mode 0,0, SCK falls after the last bit before CS rises. Section 3.2.3.3:
-/// the next byte is "pointed to by the Address Pointer", here GPIOB after GPIOA, and 0Bh, with no
-/// register when IOCON.BANK is set (section 3.5.6), after 0Ah.
+/// Figure 1-6: in SPI mode 0,0, SCK falls after the last bit before CS rises.
+/// Section 3.2.3.3: the next byte is "pointed to by the Address Pointer", here
+/// GPIOB after GPIOA, and 0Bh, with no register when IOCON.BANK is set (section
+/// 3.5.6), after 0Ah.
 #[test]
 fn a_byte_loaded_but_not_taken_reports_nothing() {
     // Port B floats: reading it is a finding, loading it is not.
@@ -477,10 +487,12 @@ fn a_byte_loaded_but_not_taken_reports_nothing() {
     assert_eq!(so, Level::Unknown);
 }
 
-/// In SPI mode 1,1, a transfer before CS has been toggled once after power-up is undefined.
+/// In SPI mode 1,1, a transfer before CS has been toggled once after power-up
+/// is undefined.
 ///
-/// Note 1 of figure 1-5: "When using SPI Mode 1,1 the CS pin needs to be toggled once before the
-/// first communication after power-up." What the chip does otherwise, it does not say.
+/// Note 1 of figure 1-5: "When using SPI Mode 1,1 the CS pin needs to be
+/// toggled once before the first communication after power-up." What the chip
+/// does otherwise, it does not say.
 #[test]
 fn in_mode_1_1_cs_must_be_toggled_once_after_power_up() {
     let mut sim = Sim::new();
@@ -516,8 +528,8 @@ fn in_mode_0_0_the_first_transfer_works() {
 
 /// SCK high or low for less than THI and TLO is a finding.
 ///
-/// Table 1-4, parameters 8 and 9: THI and TLO are 45 ns at least at 2.7 V to 5.5 V, and 90 ns at
-/// 1.8 V to 5.5 V.
+/// Table 1-4, parameters 8 and 9: THI and TLO are 45 ns at least at 2.7 V to
+/// 5.5 V, and 90 ns at 1.8 V to 5.5 V.
 #[test]
 fn sck_high_or_low_shorter_than_thi_and_tlo_is_a_finding() {
     let clocked = |timing: Timing, half: Time| {
@@ -557,8 +569,8 @@ fn sck_high_or_low_shorter_than_thi_and_tlo_is_a_finding() {
 
 /// SI changing less than TSU before SCK rises is a finding.
 ///
-/// Table 1-4, parameter 4: TSU, data setup time, is 10 ns at least at 2.7 V to 5.5 V, and 20 ns
-/// at 1.8 V to 5.5 V.
+/// Table 1-4, parameter 4: TSU, data setup time, is 10 ns at least at 2.7 V to
+/// 5.5 V, and 20 ns at 1.8 V to 5.5 V.
 #[test]
 fn si_changing_less_than_tsu_before_sck_rises_is_a_finding() {
     let set_up = |timing: Timing, setup: Time| {
@@ -584,8 +596,8 @@ fn si_changing_less_than_tsu_before_sck_rises_is_a_finding() {
 
 /// CS high for less than TCSD between transfers is a finding.
 ///
-/// Table 1-4, parameter 3: TCSD, CS disable time, is 50 ns at least at 2.7 V to 5.5 V, and
-/// 100 ns at 1.8 V to 5.5 V.
+/// Table 1-4, parameter 3: TCSD, CS disable time, is 50 ns at least at 2.7 V to
+/// 5.5 V, and 100 ns at 1.8 V to 5.5 V.
 #[test]
 fn cs_high_shorter_than_tcsd_is_a_finding() {
     let deselected = |timing: Timing, high: Time| {
@@ -611,7 +623,8 @@ fn cs_high_shorter_than_tcsd_is_a_finding() {
 
 /// A transfer to the chip while RESET is low is undefined.
 ///
-/// The data sheet does not say what the chip does on the bus while RESET holds it in reset.
+/// The data sheet does not say what the chip does on the bus while RESET holds
+/// it in reset.
 #[test]
 fn a_transfer_during_reset_is_undefined() {
     let mut sim = Sim::new();

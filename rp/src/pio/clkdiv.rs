@@ -84,9 +84,10 @@ mod tests {
 
     /// A divisor of 1 pulses in every cycle, an integer one every n cycles.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "If the clock divisor is set to 1, the
-    /// state machine runs on every cycle", and "an integer clock divisor of n will cause the state
-    /// machine to run 1 cycle in every n". Figures 45 and 46.
+    /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "If the clock divisor
+    /// is set to 1, the state machine runs on every cycle", and "an integer
+    /// clock divisor of n will cause the state machine to run 1 cycle in every
+    /// n". Figures 45 and 46.
     #[test]
     fn an_integer_divisor_pulses_every_n_cycles() {
         assert_eq!(pulses(1 << 16, 4), [0, 1, 2, 3]);
@@ -94,11 +95,13 @@ mod tests {
         assert_eq!(pulses(3 << 16, 9), [0, 3, 6]);
     }
 
-    /// A fractional divisor extends some periods by a cycle: 2.5 gives periods of 2, 3, 2, 3.
+    /// A fractional divisor extends some periods by a cycle: 2.5 gives periods
+    /// of 2, 3, 2, 3.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Fractional division will maintain a
-    /// steady state division rate of n + f/256 [...] by selectively extending some division
-    /// periods from n cycles to n + 1", and figure 47.
+    /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Fractional division
+    /// will maintain a steady state division rate of n + f/256 [...] by
+    /// selectively extending some division periods from n cycles to n + 1", and
+    /// figure 47.
     #[test]
     fn a_fractional_divisor_extends_some_periods() {
         assert_eq!(pulses(2 << 16 | 0x80 << 8, 13), [0, 2, 5, 7, 10, 12]);
@@ -108,7 +111,8 @@ mod tests {
 
     /// An INT of 0 is a divisor of 65536.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f table 390: INT, "Value of 0 is interpreted as 65536".
+    /// RP2040-datasheet build 4c5ccacb2c2f table 390: INT, "Value of 0 is
+    /// interpreted as 65536".
     #[test]
     fn an_int_of_0_divides_by_65536() {
         let mut divider = Divider::restarted(0);

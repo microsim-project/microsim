@@ -250,8 +250,8 @@ fn arr_takes_both_bytes_at_the_update_event_with_preload() {
 
 /// RM0016 rev 14 section 17.5.7: in PWM mode 1, OCiREF "is high as long as
 /// TIM1_CNT < TIM1_CCRi. Otherwise, it becomes low", and a period lasts ARR
-/// plus one ticks. TIM2_CH1 is on PD4 (DS6120 rev 15 table 6), and CC1E puts OC1
-/// on the pin (section 18.6.11). ARR = 9 and CCR1 = 3 give 5 µs with 1.5 µs
+/// plus one ticks. TIM2_CH1 is on PD4 (DS6120 rev 15 table 6), and CC1E puts
+/// OC1 on the pin (section 18.6.11). ARR = 9 and CCR1 = 3 give 5 µs with 1.5 µs
 /// high.
 #[test]
 fn pwm_mode_1_drives_the_channel_high_while_the_counter_is_below_ccri() {

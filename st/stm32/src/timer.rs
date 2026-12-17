@@ -165,20 +165,20 @@
 //! trigger and ETR settings and sources, OCREF clear, the combined, asymmetric
 //! and retriggerable one-pulse PWM modes, master modes (TRGO and TRGO2), DMA
 //! bursts (TIMx_DCR, TIMx_DMAR) and requests on the trigger and commutation
-//! events (TDE, COMDE), CCxNE on a channel that captures, the break input filters (BKF, BK2F) and
-//! bidirectional modes (BKBID, BKDSRM), break 2 without OSSI and OSSR set
-//! (BK2E, B2G), the system break sources, which SYSCFG and RCC refuse, the
-//! commutation event and preloaded control (COMG, CCPC), register locking
-//! (LOCK), TIM1's channel 5 grouped with channels 1 to 3 (GC5Cx), TIM16's and
-//! TIM17's inputs other than the pin (TISEL), an idle level OISx or OISxN other
-//! than the inactive level CCxP or CCxNP, which the output reaches through that
-//! level after a dead-time (tables 82 and 94), CNT written above ARR, ARR
-//! written below CNT without preload, ARR = 0, which blocks the counter, CCxNP
-//! on an output without a complementary output, changing CCxS while CCxE is
-//! set, changing the direction or the counting mode while the counter runs,
-//! writing CNT while centre-aligned counting runs, which the hints under figure
-//! 148 advise against, reserved settings, and the accesses sections 17.4, 18.4,
-//! 19.4 and 20.6 rule out.
+//! events (TDE, COMDE), CCxNE on a channel that captures, the break input
+//! filters (BKF, BK2F) and bidirectional modes (BKBID, BKDSRM), break 2 without
+//! OSSI and OSSR set (BK2E, B2G), the system break sources, which SYSCFG and
+//! RCC refuse, the commutation event and preloaded control (COMG, CCPC),
+//! register locking (LOCK), TIM1's channel 5 grouped with channels 1 to 3
+//! (GC5Cx), TIM16's and TIM17's inputs other than the pin (TISEL), an idle
+//! level OISx or OISxN other than the inactive level CCxP or CCxNP, which the
+//! output reaches through that level after a dead-time (tables 82 and 94), CNT
+//! written above ARR, ARR written below CNT without preload, ARR = 0, which
+//! blocks the counter, CCxNP on an output without a complementary output,
+//! changing CCxS while CCxE is set, changing the direction or the counting mode
+//! while the counter runs, writing CNT while centre-aligned counting runs,
+//! which the hints under figure 148 advise against, reserved settings, and the
+//! accesses sections 17.4, 18.4, 19.4 and 20.6 rule out.
 
 use std::iter;
 
@@ -1688,7 +1688,8 @@ impl Regs {
         Ok(())
     }
 
-    /// Take a write of TIMx_SMCR, whose slave modes, trigger and ETR settings are refused.
+    /// Take a write of TIMx_SMCR, whose slave modes, trigger and ETR settings
+    /// are refused.
     fn write_smcr(&mut self, value: u32) -> Result<(), Fault> {
         reserved(value, 0xFFFF | 0b11 << 20 | SMS_3, "a reserved bit of TIMx_SMCR")?;
         let sms = value & SMS | (value & SMS_3) >> 13;
@@ -1709,7 +1710,8 @@ impl Regs {
         Ok(())
     }
 
-    /// Take a write of TIMx_DIER, with the interrupt and DMA request enables this timer has.
+    /// Take a write of TIMx_DIER, with the interrupt and DMA request enables
+    /// this timer has.
     fn write_dier(&mut self, value: u32) -> Result<(), Fault> {
         let general = self.kind.general();
         let breaks = self.kind.breaks();
@@ -1799,7 +1801,8 @@ impl Regs {
         Ok(())
     }
 
-    /// Take a write of TIMx_CCER, and start capturing on the input channels it enables.
+    /// Take a write of TIMx_CCER, and start capturing on the input channels it
+    /// enables.
     fn write_ccer(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
         let complementary = (0..self.kind.pins())
             .filter(|&index| self.kind.complementary(index))

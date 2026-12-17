@@ -26,8 +26,9 @@ enum Pin {
 /// An event of a bench: at a time, a pin driven to a level.
 type Event = (Time, Pin, Drive);
 
-/// An M27C322 with `timing`, holding [`word_at`] each address, its inputs driven from a bench:
-/// A0 to A20 low and E and GVPP high from the start. Then `events`, until 1 us.
+/// An M27C322 with `timing`, holding [`word_at`] each address, its inputs
+/// driven from a bench: A0 to A20 low and E and GVPP high from the start. Then
+/// `events`, until 1 us.
 fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
     let mut sim = Sim::new();
     let pins = Pins {
@@ -87,11 +88,11 @@ fn all(sim: &Sim, pins: Pins, at: Time) -> Option<Level> {
 const SPEEDS: [(Timing, [u64; 4]); 2] =
     [(Timing::M27C322_80, [80, 80, 40, 40]), (Timing::M27C322_100, [100, 100, 50, 40])];
 
-/// While E and GVPP are low, a new address shows its word after tAVQV. The old word holds for
-/// tAXQX, and the outputs are at levels nobody knows in between.
+/// While E and GVPP are low, a new address shows its word after tAVQV. The old
+/// word holds for tAXQX, and the outputs are at levels nobody knows in between.
 ///
-/// Table 2: read with E and GVPP at VIL. Table 9: tAVQV at most 80 ns for the -80 and 100 ns for
-/// the -100, tAXQX at least 5 ns.
+/// Table 2: read with E and GVPP at VIL. Table 9: tAVQV at most 80 ns for the
+/// -80 and 100 ns for the -100, tAXQX at least 5 ns.
 #[test]
 fn a_new_address_shows_its_word_after_tavqv() {
     for (timing, [avqv, ..]) in SPEEDS {
@@ -106,11 +107,11 @@ fn a_new_address_shows_its_word_after_tavqv() {
     }
 }
 
-/// The word shows once tAVQV, tELQV and tGLQV have all passed, and the outputs leave high
-/// impedance as soon as E and GVPP are both low.
+/// The word shows once tAVQV, tELQV and tGLQV have all passed, and the outputs
+/// leave high impedance as soon as E and GVPP are both low.
 ///
-/// Table 9: tELQV at most 80 ns and 100 ns, tGLQV 40 ns and 50 ns. Figure 6 draws the outputs
-/// leaving Hi-Z before they are valid.
+/// Table 9: tELQV at most 80 ns and 100 ns, tGLQV 40 ns and 50 ns. Figure 6
+/// draws the outputs leaving Hi-Z before they are valid.
 #[test]
 fn the_word_shows_after_the_slowest_of_tavqv_telqv_and_tglqv() {
     for (timing, [avqv, elqv, glqv, _]) in SPEEDS {
@@ -127,11 +128,11 @@ fn the_word_shows_after_the_slowest_of_tavqv_telqv_and_tglqv() {
     }
 }
 
-/// When E or GVPP rises, the outputs are at once at levels nobody knows, until tEHQZ or tGHQZ
-/// has passed, and then float.
+/// When E or GVPP rises, the outputs are at once at levels nobody knows, until
+/// tEHQZ or tGHQZ has passed, and then float.
 ///
-/// Table 9: tEHQZ and tGHQZ at least 0 ns and at most 40 ns. tAXQX, the only hold time, is from
-/// the address.
+/// Table 9: tEHQZ and tGHQZ at least 0 ns and at most 40 ns. tAXQX, the only
+/// hold time, is from the address.
 #[test]
 fn e_or_gvpp_high_floats_the_outputs_after_tehqz_or_tghqz() {
     for (timing, [.., hqz]) in SPEEDS {
@@ -150,10 +151,12 @@ fn e_or_gvpp_high_floats_the_outputs_after_tehqz_or_tghqz() {
     }
 }
 
-/// The outputs are at high impedance while GVPP is high, and while E is high, whatever GVPP is.
+/// The outputs are at high impedance while GVPP is high, and while E is high,
+/// whatever GVPP is.
 ///
-/// Table 2: output disable with GVPP at VIH, standby with E at VIH and GVPP X. Section 2.2: in
-/// standby the outputs are Hi-Z "independent of the GVPP input".
+/// Table 2: output disable with GVPP at VIH, standby with E at VIH and GVPP X.
+/// Section 2.2: in standby the outputs are Hi-Z "independent of the GVPP
+/// input".
 #[test]
 fn the_outputs_follow_the_operating_modes() {
     for (e, g) in [(Drive::Low, Drive::High), (Drive::High, Drive::Low), (Drive::High, Drive::High)]
@@ -164,8 +167,9 @@ fn the_outputs_follow_the_operating_modes() {
     }
 }
 
-/// While E or GVPP is not a plain 0 or 1, and the other does not turn the outputs off, the
-/// outputs are at levels nobody knows. So is the word while an address input is.
+/// While E or GVPP is not a plain 0 or 1, and the other does not turn the
+/// outputs off, the outputs are at levels nobody knows. So is the word while an
+/// address input is.
 ///
 /// Table 2 gives modes for E and GVPP at VIL, VIH and VPP only.
 #[test]
@@ -189,9 +193,11 @@ fn unclear_inputs_give_levels_nobody_knows() {
     assert_eq!(all(&sim, pins, Time::from_us(1)), Some(Level::Unknown));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Table 7: each output has a VOH while sourcing current and a VOL while sinking it.
+/// Table 7: each output has a VOH while sourcing current and a VOL while
+/// sinking it.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim, inputs: [NetId; 23], data: [NetId; 16]| {
@@ -219,9 +225,10 @@ fn the_contents_must_be_2097152_words() {
     add(&mut sim, pins, Timing::M27C322_80, vec![0; 65536]);
 }
 
-/// The 42-pin DIP puts A18 on pin 1, A17 on 2, A7 to A0 on 3 to 10, E on 11, GVPP on 13, Q0 to
-/// Q3 on 14 to 20 and Q4 to Q7 on 23 to 29 with Q8 to Q15 between them, A20 on 32, A16 to A8 on
-/// 33 to 41 and A19 on 42, with GND on 12 and 31 and VCC on 22.
+/// The 42-pin DIP puts A18 on pin 1, A17 on 2, A7 to A0 on 3 to 10, E on 11,
+/// GVPP on 13, Q0 to Q3 on 14 to 20 and Q4 to Q7 on 23 to 29 with Q8 to Q15
+/// between them, A20 on 32, A16 to A8 on 33 to 41 and A19 on 42, with GND on 12
+/// and 31 and VCC on 22.
 ///
 /// Figure 2, DIP connections.
 #[test]

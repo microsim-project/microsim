@@ -1,16 +1,18 @@
-//! Tests cite the KiCad 5.0 Eeschema reference manual, revision 5.0.2, by section. Its samples
-//! are of the XML form of the netlist, and are written here in the S-expression form that KiCad
-//! exports for its board editor. Version E is tested against the KiCad 10.0 Schematic Editor
-//! reference manual, revision 10.0.8, which shows it only by example, and against the form in
-//! which Eeschema 10.0.8 exports it.
+//! Tests cite the KiCad 5.0 Eeschema reference manual, revision 5.0.2, by
+//! section. Its samples are of the XML form of the netlist, and are written
+//! here in the S-expression form that KiCad exports for its board editor.
+//! Version E is tested against the KiCad 10.0 Schematic Editor
+//! reference manual, revision 10.0.8, which shows it only by example, and
+//! against the form in which Eeschema 10.0.8 exports it.
 
 use super::{Component, Error, LibPart, LibPin, Net, Node, Symbol, read_kicad};
 
-/// The manual's sample netlist, section 15.5, as S-expressions: a 74LS74 and a 74LS04 with a
-/// connector, a capacitor and a resistor.
+/// The manual's sample netlist, section 15.5, as S-expressions: a 74LS74 and a
+/// 74LS04 with a connector, a capacitor and a resistor.
 ///
-/// The source's path is written with slashes: the manual's has backslashes, which the reader
-/// does not take, as the manual does not say how they are escaped in this form.
+/// The source's path is written with slashes: the manual's has backslashes,
+/// which the reader does not take, as the manual does not say how they are
+/// escaped in this form.
 const SAMPLE: &str = r#"(export (version D)
   (design
     (source "F:/kicad_aux/netlist_test/netlist_test.sch")
@@ -90,12 +92,12 @@ fn message(result: Result<impl std::fmt::Debug, Error>) -> String {
     result.expect_err("the netlist is wrong").to_string()
 }
 
-/// The components section lists each component with its reference, value and the symbol it was
-/// drawn with.
+/// The components section lists each component with its reference, value and
+/// the symbol it was drawn with.
 ///
-/// Section 15.5.3: "This section contains the list of components in your schematic", each a
-/// `comp` with `ref`, `value` and `libsource`, whose `lib` is the library and `part` the
-/// component's name inside it.
+/// Section 15.5.3: "This section contains the list of components in your
+/// schematic", each a `comp` with `ref`, `value` and `libsource`, whose `lib`
+/// is the library and `part` the component's name inside it.
 #[test]
 fn components_have_a_reference_value_and_symbol() {
     let netlist = read_kicad(SAMPLE).expect("the sample reads");
@@ -113,11 +115,12 @@ fn components_have_a_reference_value_and_symbol() {
     assert_eq!(netlist.component("U3"), None);
 }
 
-/// The nets section lists each net with its code, its name and the pins on it. A net may have
-/// no name, and a pin connected to nothing else is a net of its own.
+/// The nets section lists each net with its code, its name and the pins on it.
+/// A net may have no name, and a pin connected to nothing else is a net of its
+/// own.
 ///
-/// Section 15.5.6: "This section contains the 'connectivity' of the schematic." Section 15.5's
-/// sample has nets named "" and a net of one node.
+/// Section 15.5.6: "This section contains the 'connectivity' of the schematic."
+/// Section 15.5's sample has nets named "" and a net of one node.
 #[test]
 fn nets_list_the_pins_they_connect() {
     let netlist = read_kicad(SAMPLE).expect("the sample reads");
@@ -136,10 +139,11 @@ fn nets_list_the_pins_they_connect() {
     assert_eq!(netlist.net_of("U2", "8"), None);
 }
 
-/// The library parts section gives each symbol's pins: their numbers, names and electrical types.
+/// The library parts section gives each symbol's pins: their numbers, names and
+/// electrical types.
 ///
-/// Section 15.5.4: the libparts section contains "The list of pins delimiter <pins>", each pin
-/// with `num`, `name` and `type`.
+/// Section 15.5.4: the libparts section contains "The list of pins delimiter
+/// <pins>", each pin with `num`, `name` and `type`.
 #[test]
 fn library_parts_give_the_pins_of_each_symbol() {
     let text = r#"(export (version D)
@@ -164,8 +168,8 @@ fn library_parts_give_the_pins_of_each_symbol() {
 
 /// A component's footprint is read where the netlist gives one.
 ///
-/// KiCad 5.0 writes it as `(footprint …)` in a `comp`, as the netlist of Ben Eater's computer
-/// shows. The manual's sample has none.
+/// KiCad 5.0 writes it as `(footprint …)` in a `comp`, as the netlist of Ben
+/// Eater's computer shows. The manual's sample has none.
 #[test]
 fn a_component_may_have_a_footprint() {
     let text = netlist("(comp (ref U1) (value 74LS00) (footprint Package_DIP:DIP-14_W7.62mm))", "");
@@ -175,8 +179,8 @@ fn a_component_may_have_a_footprint() {
 
 /// A name with spaces is quoted, and may be empty.
 ///
-/// Section 15.5: the sample's net names include "". KiCad 5.0 quotes a name with a space, such
-/// as `"/A register/A_0"`.
+/// Section 15.5: the sample's net names include "". KiCad 5.0 quotes a name
+/// with a space, such as `"/A register/A_0"`.
 #[test]
 fn quoted_names_may_have_spaces() {
     let text = netlist(
@@ -190,8 +194,9 @@ fn quoted_names_may_have_spaces() {
 
 /// Versions D and E are read, and no other.
 ///
-/// Section 15.5.1: "The file content has the delimiter <export>", `<export version ="D">`.
-/// The 10.0.8 manual, "Netlist examples", page 151: `(export (version "E")`.
+/// Section 15.5.1: "The file content has the delimiter <export>", `<export
+/// version ="D">`. The 10.0.8 manual, "Netlist examples", page 151: `(export
+/// (version "E")`.
 #[test]
 fn only_versions_d_and_e_are_read() {
     assert!(read_kicad("(export (version D))").is_ok());
@@ -204,8 +209,9 @@ fn only_versions_d_and_e_are_read() {
     assert_eq!(message(read_kicad("(kicad_sch)")), "line 1: a KiCad netlist starts with (export");
 }
 
-/// A netlist in version E, laid out as Eeschema 10.0.8 exports it: every value quoted, each
-/// element on a line of its own, and the elements that version D does not have.
+/// A netlist in version E, laid out as Eeschema 10.0.8 exports it: every value
+/// quoted, each element on a line of its own, and the elements that version D
+/// does not have.
 const VERSION_E: &str = r#"(export
 	(version "E")
 	(design
@@ -346,14 +352,15 @@ const VERSION_D: &str = r#"(export (version D)
       (node (ref U1) (pin 2)))))
 "#;
 
-/// A netlist in version E reads as the same netlist in version D. What version E adds, the
-/// fields, properties and units of a component and the function and type of a node's pin, is
-/// skipped.
+/// A netlist in version E reads as the same netlist in version D. What version
+/// E adds, the fields, properties and units of a component and the function and
+/// type of a node's pin, is skipped.
 ///
-/// Section 15.5 gives version D's components, library parts and nets. The 10.0.8 manual's
-/// example of version E, "Netlist examples", page 151, has the same elements in its components,
-/// with `fields`, `property` and quoted values added. Its listing stops before the library parts
-/// and nets, which are as Eeschema 10.0.8 exports them.
+/// Section 15.5 gives version D's components, library parts and nets. The
+/// 10.0.8 manual's example of version E, "Netlist examples", page 151, has the
+/// same elements in its components, with `fields`, `property` and quoted values
+/// added. Its listing stops before the library parts and nets, which are as
+/// Eeschema 10.0.8 exports them.
 #[test]
 fn version_e_reads_as_version_d() {
     let e = read_kicad(VERSION_E).expect("version E reads");
@@ -387,7 +394,8 @@ fn a_netlist_that_does_not_add_up_is_an_error() {
     assert_eq!(message(read_kicad(&netlist(doubled, ""))), "line 1: (value is given twice");
 }
 
-/// A string with a backslash is an error, as the manual does not say how strings are escaped.
+/// A string with a backslash is an error, as the manual does not say how
+/// strings are escaped.
 #[test]
 fn escapes_in_strings_are_an_error() {
     let text = netlist(r#"(comp (ref U1) (value "a\"b"))"#, "");
@@ -409,8 +417,9 @@ fn text_that_is_not_one_list_is_an_error() {
 
 /// A pin listed twice on one net is one connection.
 ///
-/// KiCad 5.0 lists a pin that the units of a symbol share once for each unit, as the netlist of
-/// Ben Eater's computer shows for the supply pins of its gates.
+/// KiCad 5.0 lists a pin that the units of a symbol share once for each unit,
+/// as the netlist of Ben Eater's computer shows for the supply pins of its
+/// gates.
 #[test]
 fn a_pin_listed_twice_on_one_net_is_one_connection() {
     let nets = "(net (code 1) (name VCC) (node (ref U1) (pin 14)) (node (ref U1) (pin 14)))";

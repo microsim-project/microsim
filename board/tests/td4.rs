@@ -1,12 +1,15 @@
-//! The TD4, a 4-bit CPU of 74HC parts, built from its netlist and run with programs.
+//! The TD4, a 4-bit CPU of 74HC parts, built from its netlist and run with
+//! programs.
 //!
-//! The netlist is in `td4/`, with where it comes from. The bench stands in for what is not a
-//! logic part: it drives CLOCK and RESET in place of the 74HC14's clock and reset circuits,
-//! drives the input port in place of its switches, and plays the switch and diode ROM.
+//! The netlist is in `td4/`, with where it comes from. The bench stands in for
+//! what is not a logic part: it drives CLOCK and RESET in place of the 74HC14's
+//! clock and reset circuits, drives the input port in place of its switches,
+//! and plays the switch and diode ROM.
 //!
-//! The instructions follow from the schematic's decoding. D7 to D4 are the opcode and D3 to D0
-//! the immediate Im. The adder adds Im to what the 74HC153s select: A, B, the input port, or 0.
-//! The sum is loaded into A, B, OUT or the PC, as U10 and U11 decode:
+//! The instructions follow from the schematic's decoding. D7 to D4 are the
+//! opcode and D3 to D0 the immediate Im. The adder adds Im to what the 74HC153s
+//! select: A, B, the input port, or 0. The sum is loaded into A, B, OUT or the
+//! PC, as U10 and U11 decode:
 //!
 //! | Opcode | Instruction | Does         |
 //! |--------|-------------|--------------|
@@ -23,16 +26,16 @@
 //! | 1110   | JNC Im      | PC = Im if C is clear |
 //! | 1111   | JMP Im      | PC = Im      |
 //!
-//! C is the adder's carry out, which U1 takes on every clock edge: JNC tests the carry of the
-//! instruction before it.
+//! C is the adder's carry out, which U1 takes on every clock edge: JNC tests
+//! the carry of the instruction before it.
 
 use microsim_board::{Board, Builder, catalogue, netlist};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time, first};
 use microsim_logic::In;
 
-/// The clock's period: far longer than the path from the PC through the ROM, the decoding
-/// and the adder to the registers' setup times.
+/// The clock's period: far longer than the path from the PC through the ROM,
+/// the decoding and the adder to the registers' setup times.
 const PERIOD: Time = Time::from_us(1);
 
 /// Half of `PERIOD`, for which CLOCK is high and low.
@@ -78,9 +81,10 @@ fn td4(sim: &mut Sim) -> Board {
     builder.build(sim).expect("the board builds")
 }
 
-/// Play the ROM of `program`, word k at address k: while the 74HC154 pulls row k low, data line
-/// j is low where bit j of word k is set, as its switch is closed, and pulled up where it is
-/// not. Where nobody knows whether a row is low, nobody knows the lines its switches close.
+/// Play the ROM of `program`, word k at address k: while the 74HC154 pulls row
+/// k low, data line j is low where bit j of word k is set, as its switch is
+/// closed, and pulled up where it is not. Where nobody knows whether a row is
+/// low, nobody knows the lines its switches close.
 fn rom(sim: &mut Sim, board: &Board, program: [u8; 16]) {
     let pin = |reference: &str, pin: u8| board.pin(reference, &pin.to_string()).expect("a pin");
     let rows = ROWS.map(|row| In::new(sim, pin("U13", row)));
@@ -107,8 +111,8 @@ fn rom(sim: &mut Sim, board: &Board, program: [u8; 16]) {
     });
 }
 
-/// Drive the input port's lines to `nibble`: bits 0 and 1 on U7's 1C2 and 2C2, bits 2 and 3 on
-/// U8's.
+/// Drive the input port's lines to `nibble`: bits 0 and 1 on U7's 1C2 and 2C2,
+/// bits 2 and 3 on U8's.
 fn input(sim: &mut Sim, board: &Board, nibble: u8) {
     for (bit, (reference, pin)) in
         [("U7", "4"), ("U7", "12"), ("U8", "4"), ("U8", "12")].into_iter().enumerate()
@@ -118,7 +122,8 @@ fn input(sim: &mut Sim, board: &Board, nibble: u8) {
     }
 }
 
-/// Hold RESET low, release it, and clock CLOCK from then on, rising half a period in.
+/// Hold RESET low, release it, and clock CLOCK from then on, rising half a
+/// period in.
 fn clock_and_reset(sim: &mut Sim, board: &Board) {
     let [clock, reset] =
         ["CLOCK", "RESET"].map(|name| sim.add_driver(board.net(name).expect("a net")));
@@ -136,7 +141,8 @@ fn clock_and_reset(sim: &mut Sim, board: &Board) {
     });
 }
 
-/// What OUT, U5's QA to QD, shows at `at`, or `None` while a bit is not a plain 0 or 1.
+/// What OUT, U5's QA to QD, shows at `at`, or `None` while a bit is not a plain
+/// 0 or 1.
 fn out(sim: &Sim, board: &Board, at: Time) -> Option<u8> {
     ["14", "13", "12", "11"].into_iter().enumerate().try_fold(0, |nibble, (bit, pin)| {
         let net: NetId = board.pin("U5", pin).expect("a pin");
@@ -144,7 +150,8 @@ fn out(sim: &Sim, board: &Board, at: Time) -> Option<u8> {
     })
 }
 
-/// What OUT shows at the end of each of the first `cycles` clock cycles after reset.
+/// What OUT shows at the end of each of the first `cycles` clock cycles after
+/// reset.
 fn run(program: [u8; 16], port: u8, cycles: u64) -> Vec<Option<u8>> {
     let mut sim = Sim::new();
     let board = td4(&mut sim);
@@ -156,11 +163,11 @@ fn run(program: [u8; 16], port: u8, cycles: u64) -> Vec<Option<u8>> {
     (1..=cycles).map(|cycle| out(&sim, &board, RESET + PERIOD * cycle - Time::from_ns(1))).collect()
 }
 
-/// A program counts on OUT from 0 to 15, and when adding to A carries, falls through its loop
-/// and shows 10 for good.
+/// A program counts on OUT from 0 to 15, and when adding to A carries, falls
+/// through its loop and shows 10 for good.
 ///
-/// Each instruction takes one clock cycle: the PC counts on each rising edge, and the register
-/// the instruction loads takes the sum on the same edge.
+/// Each instruction takes one clock cycle: the PC counts on each rising edge,
+/// and the register the instruction loads takes the sum on the same edge.
 #[test]
 fn a_counting_program_counts_on_out_until_it_carries() {
     #[rustfmt::skip]
@@ -174,9 +181,9 @@ fn a_counting_program_counts_on_out_until_it_carries() {
         0xf6, // 6: JMP 6
         0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
-    // RESET clears OUT. OUT B loads it in cycle 3, and again every 4 cycles while the loop
-    // runs. In cycle 64, ADD A,1 on 15 carries, so JNC falls through, and OUT 10 loads in
-    // cycle 66.
+    // RESET clears OUT. OUT B loads it in cycle 3, and again every 4 cycles
+    // while the loop runs. In cycle 64, ADD A,1 on 15 carries, so JNC falls
+    // through, and OUT 10 loads in cycle 66.
     let mut expected = vec![Some(0); 2];
     for value in 0..15 {
         expected.extend([Some(value); 4]);

@@ -17,8 +17,9 @@ fn each_gate_is_a_nand() {
 
 /// Y rises tPLH and falls tPHL after A changes, with B at H.
 ///
-/// Section 6.9, switching characteristics of the SNx4LS00 at VCC = 5 V and 25 °C: tPLH from A or B
-/// to Y is 9 ns typical and 15 ns at most, and tPHL 10 ns typical and 15 ns at most.
+/// Section 6.9, switching characteristics of the SNx4LS00 at VCC = 5 V and 25
+/// °C: tPLH from A or B to Y is 9 ns typical and 15 ns at most, and tPHL 10 ns
+/// typical and 15 ns at most.
 #[test]
 fn y_follows_its_inputs_after_tplh_and_tphl() {
     for (timing, tplh, tphl) in [(Timing::TYPICAL_5V, 9, 10), (Timing::MAX_5V, 15, 15)] {
@@ -30,7 +31,8 @@ fn y_follows_its_inputs_after_tplh_and_tphl() {
     }
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
 /// Section 9.2.1: the outputs have "unbalanced output drive with IOL and IOH".
 #[test]
@@ -39,9 +41,12 @@ fn another_driver_on_an_output_is_a_contention() {
     assert_eq!(contenders, ["74LS00 1Y", "74LS00 2Y", "74LS00 3Y", "74LS00 4Y"]);
 }
 
-/// The SN74LS00's D, DB, N and NS packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A, 2B and 2Y on pins 4, 5 and 6, 3A, 3B and 3Y on pins 10, 9 and 8, 4A, 4B and 4Y on pins 13, 12 and 11, with GND on pin 7 and VCC on pin 14.
+/// The SN74LS00's D, DB, N and NS packages put 1A, 1B and 1Y on pins 1, 2 and
+/// 3, 2A, 2B and 2Y on pins 4, 5 and 6, 3A, 3B and 3Y on pins 10, 9 and 8, 4A,
+/// 4B and 4Y on pins 13, 12 and 11, with GND on pin 7 and VCC on pin 14.
 ///
-/// SDLS025D section 5, the pin configuration of the SN74LS00's D, DB, N and NS packages.
+/// SDLS025D section 5, the pin configuration of the SN74LS00's D, DB, N and NS
+/// packages.
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

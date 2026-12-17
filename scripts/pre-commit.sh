@@ -10,7 +10,17 @@ export MICROSIM_ASM=offline
 taplo fmt --check $(git ls-files '*.toml')
 taplo check $(git ls-files '*.toml')
 
-# check rust code formatting
+# check rust code formatting, with the nightly rustfmt that nix develop
+# names in RUSTFMT, or else rustup's nightly: the comment wrapping in
+# rustfmt.toml needs one
+if [ -z "${RUSTFMT:-}" ] && command -v rustup > /dev/null; then
+  RUSTFMT="$(rustup which --toolchain nightly rustfmt)"
+  export RUSTFMT
+fi
+if ! "${RUSTFMT:-rustfmt}" --version | grep -q nightly; then
+  echo "rustfmt is not a nightly: run in nix develop, or set RUSTFMT" >&2
+  exit 1
+fi
 cargo fmt --all --check
 
 # check clippy warnings, in tests, benches and examples too. Only the

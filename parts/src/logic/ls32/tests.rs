@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS32 datasheet, SDLS100, by page, as it has no section
-//! numbers.
+//! Tests cite Texas Instruments' SN74LS32 datasheet, SDLS100, by page, as it
+//! has no section numbers.
 
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
@@ -18,8 +18,8 @@ fn each_gate_is_an_or() {
 
 /// Y rises tPLH and falls tPHL after A changes, with B at L.
 ///
-/// Page 4, switching characteristics of the SN74LS32 at VCC = 5 V and 25 °C: tPLH and tPHL from A
-/// or B to Y are 14 ns typical and 22 ns at most.
+/// Page 4, switching characteristics of the SN74LS32 at VCC = 5 V and 25 °C:
+/// tPLH and tPHL from A or B to Y are 14 ns typical and 22 ns at most.
 #[test]
 fn y_follows_its_inputs_after_tplh_and_tphl() {
     for (timing, tplh, tphl) in [(Timing::TYPICAL_5V, 14, 14), (Timing::MAX_5V, 22, 22)] {
@@ -31,16 +31,20 @@ fn y_follows_its_inputs_after_tplh_and_tphl() {
     }
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 4 gives each output a high-level output current, IOH, and a low-level one, IOL.
+/// Page 4 gives each output a high-level output current, IOH, and a low-level
+/// one, IOL.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = two_input_contenders(|sim, gates| add(sim, gates, Timing::TYPICAL_5V));
     assert_eq!(contenders, ["74LS32 1Y", "74LS32 2Y", "74LS32 3Y", "74LS32 4Y"]);
 }
 
-/// The SN74LS32's D and N packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A, 2B and 2Y on pins 4, 5 and 6, 3A, 3B and 3Y on pins 9, 10 and 8, 4A, 4B and 4Y on pins 12, 13 and 11, with GND on pin 7 and VCC on pin 14.
+/// The SN74LS32's D and N packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A, 2B
+/// and 2Y on pins 4, 5 and 6, 3A, 3B and 3Y on pins 9, 10 and 8, 4A, 4B and 4Y
+/// on pins 12, 13 and 11, with GND on pin 7 and VCC on pin 14.
 ///
 /// SDLS100 page 1, the SN74LS32's D or N package, top view.
 #[test]

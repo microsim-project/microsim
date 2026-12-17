@@ -8,8 +8,8 @@
 //! `<name>_RX`, which the GPIO ports route to pins in alternate-function
 //! mode.
 //!
-//! RM0490 rev 6 table 124 gives each instance the full or the basic feature set.
-//! What the model covers is the same in both, except that only the full
+//! RM0490 rev 6 table 124 gives each instance the full or the basic feature
+//! set. What the model covers is the same in both, except that only the full
 //! set has the prescaler (USART_PRESC) and REACK.
 //!
 //! # Timing model

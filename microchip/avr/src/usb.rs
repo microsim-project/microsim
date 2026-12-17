@@ -360,8 +360,8 @@ impl Usb {
         }
     }
 
-    /// Fault with `what` where a device register is written while USBE holds the
-    /// device in reset (section 22.2). The datasheet does not say what such
+    /// Fault with `what` where a device register is written while USBE holds
+    /// the device in reset (section 22.2). The datasheet does not say what such
     /// a write does.
     fn device_enabled(&self, what: &'static str) -> Result<(), Fault> {
         if self.usbcon & USBCON_USBE != 0 { Ok(()) } else { Err(Fault::Undefined { what }) }

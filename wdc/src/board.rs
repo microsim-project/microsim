@@ -19,9 +19,10 @@
 //! that it sends, its modem lines read as ready, and its receiver sees an
 //! idle line until something drives RxD. Its RxC is not connected.
 //!
-//! The board pulls the core's IRQB and NMIB up, as the W65C02S datasheet of 2022-04-08 asks of inputs that
-//! nothing drives (table 7-1, "Unused input-only pins ... Must be tied to
-//! VDD"), so that a device on the board's net only has to pull it low.
+//! The board pulls the core's IRQB and NMIB up, as the W65C02S datasheet of
+//! 2022-04-08 asks of inputs that nothing drives (table 7-1, "Unused input-only
+//! pins ... Must be tied to VDD"), so that a device on the board's net only has
+//! to pull it low.
 
 use std::collections::BTreeMap;
 

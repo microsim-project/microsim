@@ -77,7 +77,8 @@ fn pico(image: &[u8]) -> Standalone {
     pico_with(Sim::new(), image, &[])
 }
 
-/// A Pico as [`pico`] makes it, in `sim`, with the nets of `sim` that `wired` names on its pins.
+/// A Pico as [`pico`] makes it, in `sim`, with the nets of `sim` that `wired`
+/// names on its pins.
 fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)]) -> Standalone {
     let nets = rp2040::PINS.map(|name| sim.add_net(name));
     let [clk, cs, di, r#do, wp, hold] = nets;
@@ -108,18 +109,21 @@ fn flash_image(elf: &[u8]) -> Vec<u8> {
     image
 }
 
-/// The boot ROM copies the second stage from the flash into the SRAM and runs it.
+/// The boot ROM copies the second stage from the flash into the SRAM and runs
+/// it.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the boot sequence begins by checking which
-/// processor it runs on, from the SIO's CPUID. On core 0 the ROM looks for the rescue flag in
-/// CHIP_RESET and finds no magic number in the watchdog's scratch registers (section 2.8.1.1). In
-/// between, and beyond what the section lists, it enables every clock, clears the NMI masks,
-/// takes the pads out of reset and disables the inputs of the pads that the ADC shares. It resets
-/// the QSPI pins and the timer, finds that it is not on an FPGA, and reads the flash's chip
-/// select pin: "Check if SPI CS pin is tied low (“bootrom button”), and skip flash boot if so."
-/// The pad pulls the pin up (table 356), so the ROM goes on to the flash: "Copy 256 bytes from
-/// SPI to internal SRAM (SRAM5) and check for valid CRC32 checksum", and "Start executing the
-/// loaded code from SRAM".
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.8.1: the boot sequence begins
+/// by checking which processor it runs on, from the SIO's CPUID. On core 0 the
+/// ROM looks for the rescue flag in CHIP_RESET and finds no magic number in the
+/// watchdog's scratch registers (section 2.8.1.1). In between, and beyond what
+/// the section lists, it enables every clock, clears the NMI masks,
+/// takes the pads out of reset and disables the inputs of the pads that the ADC
+/// shares. It resets the QSPI pins and the timer, finds that it is not on an
+/// FPGA, and reads the flash's chip select pin: "Check if SPI CS pin is tied
+/// low (“bootrom button”), and skip flash boot if so." The pad pulls the pin up
+/// (table 356), so the ROM goes on to the flash: "Copy 256 bytes from
+/// SPI to internal SRAM (SRAM5) and check for valid CRC32 checksum", and "Start
+/// executing the loaded code from SRAM".
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
@@ -138,11 +142,13 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
 
 /// The boot ROM skips the flash while the chip select is held low.
 ///
-/// Section 2.8.1: "Check if SPI CS pin is tied low (“bootrom button”), and skip flash boot if so."
-/// The ROM then turns to USB device boot, which begins at the ring oscillator.
+/// Section 2.8.1: "Check if SPI CS pin is tied low (“bootrom button”), and skip
+/// flash boot if so." The ROM then turns to USB device boot, which begins at
+/// the ring oscillator.
 ///
-/// The ROM writes the enable value to CTRL with a FREQ_RANGE of 0, which is none of the codes of
-/// table 266. The datasheet does not say which range that selects, so it has no model.
+/// The ROM writes the enable value to CTRL with a FREQ_RANGE of 0, which is
+/// none of the codes of table 266. The datasheet does not say which range that
+/// selects, so it has no model.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
@@ -157,16 +163,19 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     assert_eq!(chip.run(1_000_000), Err(Fault::UnmodelledIn { peripheral: "ROSC".into(), what }));
 }
 
-/// The second stage sets up the SSI, and the chip then runs code from the flash.
+/// The second stage sets up the SSI, and the chip then runs code from the
+/// flash.
 ///
-/// Section 2.8.1.3: "The flash second stage must configure the SSI and the external flash for the
-/// best possible execute-in-place performance", and the rest of the firmware is "executed over
-/// the XIP interface, once the second stage has run".
+/// Section 2.8.1.3: "The flash second stage must configure the SSI and the
+/// external flash for the best possible execute-in-place performance", and the
+/// rest of the firmware is "executed over the XIP interface, once the second
+/// stage has run".
 ///
-/// This second stage sets the SSI up for the W25Q16JV's Fast Read Quad I/O with its instruction
-/// on every read, a system clock divided by 4, and pull-ups on the data pins for the flash's mode
-/// bits. Then it runs the code that follows it in the flash, which drives QSPI_SD3 low and stays
-/// where it is, in the XIP cache.
+/// This second stage sets the SSI up for the W25Q16JV's Fast Read Quad I/O with
+/// its instruction on every read, a system clock divided by 4, and pull-ups on
+/// the data pins for the flash's mode bits. Then it runs the code that follows
+/// it in the flash, which drives QSPI_SD3 low and stays where it is, in the XIP
+/// cache.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
@@ -206,17 +215,19 @@ fn the_second_stage_sets_up_the_ssi_and_the_chip_runs_code_from_the_flash() {
     assert_eq!(chip.nets().level(sd3), Level::Low);
 }
 
-/// Firmware written with embassy-rs, unchanged, blinks the LED of a Raspberry Pi Pico.
+/// Firmware written with embassy-rs, unchanged, blinks the LED of a Raspberry
+/// Pi Pico.
 ///
-/// Pico-datasheet build d9d02bdfeecd section 2.1: GPIO25 is "Connected to user LED". The firmware,
-/// `firmware/pico/src/bin/blink.rs`, toggles the pin every 100 ms. It comes with embassy's second stage for the
-/// board's flash, and before it gets to the pin it starts the crystal oscillator and the PLLs,
-/// switches the system clock to 125 MHz and sets up the timer, whose alarm wakes it from its
-/// sleep.
+/// Pico-datasheet build d9d02bdfeecd section 2.1: GPIO25 is "Connected to user
+/// LED". The firmware, `firmware/pico/src/bin/blink.rs`, toggles the pin every
+/// 100 ms. It comes with embassy's second stage for the board's flash, and
+/// before it gets to the pin it starts the crystal oscillator and the PLLs,
+/// switches the system clock to 125 MHz and sets up the timer, whose alarm
+/// wakes it from its sleep.
 ///
-/// The firmware makes the pin an output that is low, turns the LED on, and from there each toggle
-/// is 100 ms after the one before, and the little time the firmware takes to get from one to the
-/// next.
+/// The firmware makes the pin an output that is low, turns the LED on, and from
+/// there each toggle is 100 ms after the one before, and the little time the
+/// firmware takes to get from one to the next.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_blinks_the_picos_led() {
@@ -226,8 +237,8 @@ fn firmware_written_with_embassy_blinks_the_picos_led() {
     // Nothing but the reads of floating pins that the board allows.
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
-    // The pad pulls the pin down until the firmware takes the pull away, and then drives the
-    // pin low.
+    // The pad pulls the pin down until the firmware takes the pull away, and
+    // then drives the pin low.
     let history = chip.nets().history(led);
     let levels: Vec<Level> = history.iter().map(|&(_, level)| level).collect();
     assert_eq!(levels[..4], [Level::Low, Level::Floating, Level::Low, Level::High]);
@@ -241,15 +252,18 @@ fn firmware_written_with_embassy_blinks_the_picos_led() {
     }
 }
 
-/// Firmware written with embassy-rs, unchanged, echoes what a Raspberry Pi Pico receives on UART0.
+/// Firmware written with embassy-rs, unchanged, echoes what a Raspberry Pi Pico
+/// receives on UART0.
 ///
-/// The firmware, `firmware/pico/src/bin/echo.rs`, sets UART0 up for 115200 baud on GPIO0 and
-/// GPIO1 and sends back what it receives, in upper case. It takes the characters out of the
-/// receive FIFO and puts them into the transmit FIFO in the UART's interrupt.
+/// The firmware, `firmware/pico/src/bin/echo.rs`, sets UART0 up for 115200 baud
+/// on GPIO0 and GPIO1 and sends back what it receives, in upper case. It takes
+/// the characters out of the receive FIFO and puts them into the transmit FIFO
+/// in the UART's interrupt.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 4.2.7.1: with the peripheral clock at 125 MHz the
-/// divisor for 115200 baud is 67 and 52/64, which gives 115207 baud. The serial port on the
-/// other end keeps its own time, at 115200 baud.
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.2.7.1: with the peripheral
+/// clock at 125 MHz the divisor for 115200 baud is 67 and 52/64, which gives
+/// 115207 baud. The serial port on the other end keeps its own time, at 115200
+/// baud.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
@@ -269,15 +283,18 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
 }
 
-/// Firmware written with embassy-rs, unchanged, toggles the Pico's LED at each press of a button.
+/// Firmware written with embassy-rs, unchanged, toggles the Pico's LED at each
+/// press of a button.
 ///
-/// The firmware, `firmware/pico/src/bin/button.rs`, has the pad of GPIO15 pull the pin up and
-/// waits for a falling edge on it, asleep. The button connects the pin to ground while it is
-/// pressed. Embassy enables the pin's interrupt for the edge, and the handler of IO_IRQ_BANK0
-/// disables it again and wakes the task, which toggles the LED on GPIO25.
+/// The firmware, `firmware/pico/src/bin/button.rs`, has the pad of GPIO15 pull
+/// the pin up and waits for a falling edge on it, asleep. The button connects
+/// the pin to ground while it is pressed. Embassy enables the pin's interrupt
+/// for the edge, and the handler of IO_IRQ_BANK0 disables it again and wakes
+/// the task, which toggles the LED on GPIO25.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 2.19.3: "Edge Low: the GPIO has transitioned from
-/// a logical 1 to a logical 0". The releases, which are rising edges, do nothing.
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.19.3: "Edge Low: the GPIO has
+/// transitioned from a logical 1 to a logical 0". The releases, which are
+/// rising edges, do nothing.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button() {
@@ -296,8 +313,8 @@ fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button
     chip.sim.run_to(Time::from_ms(180)).unwrap();
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
-    // The pad pulls the pin down until the firmware takes the pull away, and then drives the
-    // pin low.
+    // The pad pulls the pin down until the firmware takes the pull away, and
+    // then drives the pin low.
     let history = chip.nets().history(led);
     let levels: Vec<Level> = history.iter().map(|&(_, level)| level).collect();
     assert_eq!(

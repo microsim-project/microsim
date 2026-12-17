@@ -567,10 +567,11 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     ///
     /// The chip polls a peripheral when its waker was woken, which a wait
     /// left through [`BusCx::wait`] does at its cycle or when its net
-    /// changes, and after an access to its own registers. It polls every peripheral once at the start, after an
-    /// access that changed the chip's clock or what the peripherals share
-    /// ([`BusCx::shared_mut`]), and when the core enters an interrupt
-    /// handler. Being polled for no reason must be harmless.
+    /// changes, and after an access to its own registers. It polls every
+    /// peripheral once at the start, after an access that changed the chip's
+    /// clock or what the peripherals share ([`BusCx::shared_mut`]), and when
+    /// the core enters an interrupt handler. Being polled for no reason must be
+    /// harmless.
     ///
     /// A peripheral is not polled because another one was accessed. What
     /// it has to hear of from another reaches it through a net or through

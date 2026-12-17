@@ -104,18 +104,20 @@ mod tests {
 
     /// The voltage regulator is enabled and in regulation at 1.10 V.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f table 190: EN, bit 0 of VREG at offset 0x000, resets to
-    /// 1, HIZ, bit 1, to 0 and VSEL, bits 7 to 4, to 1011, which is 1.10 V. ROK is bit 12. Section
-    /// 2.10.4: "At power on, ROK remains low until the regulator has started up and the output
-    /// voltage reaches the ROK assertion threshold". The regulator supplies the core that reads the
-    /// register.
+    /// RP2040-datasheet build 4c5ccacb2c2f table 190: EN, bit 0 of VREG at
+    /// offset 0x000, resets to 1, HIZ, bit 1, to 0 and VSEL, bits 7 to 4, to
+    /// 1011, which is 1.10 V. ROK is bit 12. Section 2.10.4: "At power on, ROK
+    /// remains low until the regulator has started up and the output
+    /// voltage reaches the ROK assertion threshold". The regulator supplies the
+    /// core that reads the register.
     #[test]
     fn the_regulator_is_enabled_and_in_regulation_at_1_10_volts() {
         let mut chip = crate::tests::chip();
         assert_eq!(chip.read(VREG, Size::Word), Ok(0x10B1));
     }
 
-    /// Writing the regulator's setting after reset back to VREG changes nothing.
+    /// Writing the regulator's setting after reset back to VREG changes
+    /// nothing.
     ///
     /// Table 190: ROK is read-only.
     #[test]
@@ -125,11 +127,13 @@ mod tests {
         assert_eq!(chip.read(VREG, Size::Word), Ok(0x10B1));
     }
 
-    /// Another voltage, the high impedance mode and disabling the regulator are faults.
+    /// Another voltage, the high impedance mode and disabling the regulator are
+    /// faults.
     ///
-    /// Section 2.10.4: "adjusting the output voltage to a higher voltage will cause ROK to go low
-    /// until the assertion threshold for the higher voltage is reached", and it goes low in the
-    /// high impedance mode. Section 2.10.2.3: disabling a regulator that supplies the core resets
+    /// Section 2.10.4: "adjusting the output voltage to a higher voltage will
+    /// cause ROK to go low until the assertion threshold for the higher voltage
+    /// is reached", and it goes low in the high impedance mode. Section
+    /// 2.10.2.3: disabling a regulator that supplies the core resets
     /// or stops the chip. None of it has a model. Table 190: 1100 is 1.15 V.
     #[test]
     fn another_setting_of_the_regulator_is_not_modelled() {
@@ -142,21 +146,24 @@ mod tests {
         }
     }
 
-    /// After power-on, CHIP_RESET says that the last reset was a power-on reset.
+    /// After power-on, CHIP_RESET says that the last reset was a power-on
+    /// reset.
     ///
-    /// Section 2.12.7: "A one in the HAD_POR field indicates a power supply related reset", and
-    /// "There should never be more than one field set to one". Table 192: HAD_POR is bit 8, and
-    /// PSM_RESTART_FLAG, bit 24, "is set by psm_restart from the debugger".
+    /// Section 2.12.7: "A one in the HAD_POR field indicates a power supply
+    /// related reset", and "There should never be more than one field set to
+    /// one". Table 192: HAD_POR is bit 8, and PSM_RESTART_FLAG, bit 24, "is set
+    /// by psm_restart from the debugger".
     #[test]
     fn the_last_reset_was_a_power_on_reset() {
         let mut chip = crate::tests::chip();
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));
     }
 
-    /// After a reset by the RUN pin, CHIP_RESET says that the last reset was from the RUN pin.
+    /// After a reset by the RUN pin, CHIP_RESET says that the last reset was
+    /// from the RUN pin.
     ///
-    /// Section 2.12.7: "a one in the HAD_RUN field indicates the chip was last reset by the RUN
-    /// pin". Table 192: HAD_RUN is bit 16.
+    /// Section 2.12.7: "a one in the HAD_RUN field indicates the chip was last
+    /// reset by the RUN pin". Table 192: HAD_RUN is bit 16.
     #[test]
     fn after_a_reset_by_the_run_pin_the_last_reset_was_from_the_run_pin() {
         let mut chip = crate::tests::chip();
@@ -168,7 +175,8 @@ mod tests {
 
     /// A write to CHIP_RESET changes nothing while PSM_RESTART_FLAG is clear.
     ///
-    /// Table 192: PSM_RESTART_FLAG is write-to-clear, and the other fields are read-only.
+    /// Table 192: PSM_RESTART_FLAG is write-to-clear, and the other fields are
+    /// read-only.
     #[test]
     fn a_write_changes_nothing_while_the_restart_flag_is_clear() {
         let mut chip = crate::tests::chip();

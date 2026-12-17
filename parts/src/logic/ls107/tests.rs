@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS107A datasheet, SDLS036, by page, as it has no section
-//! numbers.
+//! Tests cite Texas Instruments' SN74LS107A datasheet, SDLS036, by page, as it
+//! has no section numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -14,7 +14,8 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// How long the bench holds each level: well over every minimum and delay on page 5.
+/// How long the bench holds each level: well over every minimum and delay on
+/// page 5.
 const HALF: Time = ns(100);
 
 /// The bench's inputs, by flip-flop: 0 for flip-flop 1, 1 for flip-flop 2.
@@ -46,8 +47,8 @@ impl Controls {
     }
 }
 
-/// A 74LS107 with `timing`, its inputs driven from a bench: CLR high, CLK low and J and K low
-/// from the start.
+/// A 74LS107 with `timing`, its inputs driven from a bench: CLR high, CLK low
+/// and J and K low from the start.
 fn bench(sim: &mut Sim, timing: Timing) -> (Controls, [Pins; 2]) {
     let pins = [1, 2].map(|n| {
         let mut net = |name: &str| sim.add_net(format!("{n}{name}"));
@@ -79,7 +80,8 @@ fn level(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
 }
 
-/// One clock pulse on flip-flop `index`: CLK rises after `HALF`, and falls after another.
+/// One clock pulse on flip-flop `index`: CLK rises after `HALF`, and falls
+/// after another.
 async fn pulse(cx: TaskCx, controls: Controls, index: usize) {
     cx.delay(HALF).await;
     cx.drive(controls.clk[index], Drive::High);
@@ -110,7 +112,8 @@ fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<S
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
-/// Until a flip-flop is cleared or clocked, Q and Q̄ are driven to levels nobody knows.
+/// Until a flip-flop is cleared or clocked, Q and Q̄ are driven to levels nobody
+/// knows.
 ///
 /// The datasheet does not say what a flip-flop holds after power-up.
 #[test]
@@ -123,13 +126,13 @@ fn nobody_knows_q_until_cleared_or_clocked() {
     }
 }
 
-/// On a falling edge of CLK, J and K low hold, J high sets, K high resets and both high toggle,
-/// after the delay from CLK. A rising edge changes nothing.
+/// On a falling edge of CLK, J and K low hold, J high sets, K high resets and
+/// both high toggle, after the delay from CLK. A rising edge changes nothing.
 ///
-/// Page 1, 'LS107A function table: CLK ↓ with J and K L L gives Q0, H L gives H, L H gives L,
-/// and H H gives "TOGGLE". CLK H gives Q0. Q̄ is the complement. Page 5, switching
-/// characteristics at VCC = 5 V and 25 °C, from CLK to Q or Q̄: tPLH and tPHL 15 ns typical and
-/// 20 ns at most.
+/// Page 1, 'LS107A function table: CLK ↓ with J and K L L gives Q0, H L gives
+/// H, L H gives L, and H H gives "TOGGLE". CLK H gives Q0. Q̄ is the complement.
+/// Page 5, switching characteristics at VCC = 5 V and 25 °C, from CLK to Q or
+/// Q̄: tPLH and tPHL 15 ns typical and 20 ns at most.
 #[test]
 fn the_falling_edge_follows_the_function_table() {
     use Level::{High, Low};
@@ -149,7 +152,8 @@ fn the_falling_edge_follows_the_function_table() {
             sim.spawn(move |cx| async move {
                 clear(cx, controls, index).await;
                 for (j, k, _) in steps {
-                    // J and K change half-way through CLK's low, not at its edge.
+                    // J and K change half-way through CLK's low, not at its
+                    // edge.
                     cx.delay(ns(50)).await;
                     cx.drive(controls.j[index], level(j));
                     cx.drive(controls.k[index], level(k));
@@ -161,12 +165,14 @@ fn the_falling_edge_follows_the_function_table() {
             });
             assert_eq!(sim.run_until(Time::from_us(2)), OK);
             let pins = pins[index];
-            // The clear ends at 100 ns, and step n's falling edge is at 300 + 200 n ns.
+            // The clear ends at 100 ns, and step n's falling edge is at 300 +
+            // 200 n ns.
             for (n, (_, _, q)) in steps.into_iter().enumerate() {
                 let edge = ns(300 + 200 * n as u64);
                 let q_bar = if q == High { Low } else { High };
                 assert_eq!(outputs(&sim, pins, edge + ns(delay)), [q, q_bar], "step {n}");
-                // Until the next falling edge, rising edge included, nothing changes.
+                // Until the next falling edge, rising edge included, nothing
+                // changes.
                 assert_eq!(outputs(&sim, pins, edge + ns(199)), [q, q_bar], "step {n}");
             }
             // Step 0 sets Q, step 2 resets it.
@@ -180,11 +186,12 @@ fn the_falling_edge_follows_the_function_table() {
     }
 }
 
-/// CLR low clears a flip-flop at once, whatever CLK, J and K do, after the delay from CLR.
+/// CLR low clears a flip-flop at once, whatever CLK, J and K do, after the
+/// delay from CLR.
 ///
-/// Page 1: "When the clear is low, it overrides the clock and data inputs forcing the Q output
-/// low and the Q̄ output high." Page 5, from CLR to Q or Q̄: tPLH and tPHL 15 ns typical and
-/// 20 ns at most.
+/// Page 1: "When the clear is low, it overrides the clock and data inputs
+/// forcing the Q output low and the Q̄ output high." Page 5, from CLR to Q or Q̄:
+/// tPLH and tPHL 15 ns typical and 20 ns at most.
 #[test]
 fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 15), (Timing::MAX_5V, 20)] {
@@ -208,11 +215,13 @@ fn clear_acts_at_once() {
     }
 }
 
-/// The two flip-flops are independent: clocking or clearing one leaves the other as it is.
+/// The two flip-flops are independent: clocking or clearing one leaves the
+/// other as it is.
 ///
-/// Page 1: "These monolithic dual flip-flops are designed so that when the clear is high, the
-/// data at the J and K inputs meeting the setup time requirements are transferred to the outputs
-/// on the negative-going edge of the clock pulse", each with its own pins.
+/// Page 1: "These monolithic dual flip-flops are designed so that when the
+/// clear is high, the data at the J and K inputs meeting the setup time
+/// requirements are transferred to the outputs on the negative-going edge of
+/// the clock pulse", each with its own pins.
 #[test]
 fn the_flip_flops_are_independent() {
     let mut sim = Sim::new();
@@ -229,8 +238,8 @@ fn the_flip_flops_are_independent() {
     assert_eq!(outputs(&sim, pins[1], at), [Level::Unknown; 2]);
 }
 
-/// Where J, K or Q is not known, the next Q is known only if every level they could have gives
-/// the same.
+/// Where J, K or Q is not known, the next Q is known only if every level they
+/// could have gives the same.
 ///
 /// Page 1, 'LS107A function table.
 #[test]
@@ -265,8 +274,8 @@ fn an_unknown_j_makes_q_unknown() {
 
 /// A J or K that floats when a falling edge samples it is a finding.
 ///
-/// Page 5 gives an input a level only below 0.8 V or above 2 V. A TTL input left open tends to
-/// read high, but the datasheet does not say so.
+/// Page 5 gives an input a level only below 0.8 V or above 2 V. A TTL input
+/// left open tends to read high, but the datasheet does not say so.
 #[test]
 fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
     let cases = [(Pin::J(0), 0, "1J", "74LS107 1J"), (Pin::K(1), 1, "2K", "74LS107 2K")];
@@ -285,8 +294,8 @@ fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
 
 /// While CLR floats, nobody knows Q, and a falling edge then is a finding.
 ///
-/// Nobody knows whether CLR clears the flip-flop. The datasheet does not describe a floating
-/// input.
+/// Nobody knows whether CLR clears the flip-flop. The datasheet does not
+/// describe a floating input.
 #[test]
 fn a_floating_clr_loses_q() {
     let mut sim = Sim::new();
@@ -303,10 +312,11 @@ fn a_floating_clr_loses_q() {
     assert_eq!(result, found(FindingKind::FloatingInput, "1CLR", ns(400), "74LS107 1CLR"));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 3, schematics of inputs and outputs: each output of the 'LS107A is a totem pole, which
-/// drives high and low.
+/// Page 3, schematics of inputs and outputs: each output of the 'LS107A is a
+/// totem pole, which drives high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim, [clr1, clr2]: [NetId; 2], [q1, q_bar1, q2, q_bar2]: [NetId; 4]| {
@@ -332,8 +342,9 @@ fn another_driver_on_an_output_is_a_contention() {
 /// The falling edge every timing test clocks at.
 const EDGE: Time = ns(300);
 
-/// Drive the bench's inputs at the times given, in order of time, against a bench with typical
-/// timing, until 2 us. CLK rises at `HALF` so that it can fall at `EDGE`.
+/// Drive the bench's inputs at the times given, in order of time, against a
+/// bench with typical timing, until 2 us. CLK rises at `HALF` so that it can
+/// fall at `EDGE`.
 fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
     run_bench(move |cx, controls| async move {
         let mut events = events;
@@ -357,16 +368,17 @@ where
     sim.run_until(Time::from_us(2))
 }
 
-/// A CLK high pulse shorter than 20 ns, or a CLR low pulse shorter than 25 ns, is a finding. A
-/// CLK low pulse has no minimum.
+/// A CLK high pulse shorter than 20 ns, or a CLR low pulse shorter than 25 ns,
+/// is a finding. A CLK low pulse has no minimum.
 ///
-/// Page 5, recommended operating conditions of the SN74LS107A: tw, CLK high 20 ns, CLR low
-/// 25 ns. No minimum is given for CLK low.
+/// Page 5, recommended operating conditions of the SN74LS107A: tw, CLK high 20
+/// ns, CLR low 25 ns. No minimum is given for CLK low.
 #[test]
 fn clock_and_clear_pulses_must_last() {
     use Drive::{High, Low};
     let kind = FindingKind::PulseDuration;
-    // CLK, high from 100 ns, falls at `EDGE`, then rises for a pulse of `width`.
+    // CLK, high from 100 ns, falls at `EDGE`, then rises for a pulse of
+    // `width`.
     let high = |width: u64| {
         events(vec![
             (EDGE, Pin::Clk(0), Low),
@@ -384,7 +396,8 @@ fn clock_and_clear_pulses_must_last() {
     assert_eq!(clear(24), found(kind, "1CLR", EDGE + ns(24), "74LS107 1CLR low"));
 }
 
-/// J and K must be steady 20 ns before a falling edge of CLK, and may change at once after it.
+/// J and K must be steady 20 ns before a falling edge of CLK, and may change at
+/// once after it.
 ///
 /// Page 5: tsu, data high or low, 20 ns. th, data after CLK↓, 0 ns.
 #[test]
@@ -420,11 +433,11 @@ fn clr_must_be_inactive_before_the_falling_edge() {
     assert_eq!(clear(EDGE - ns(24)), found(FindingKind::SetupTime, "1CLR", EDGE, by));
 }
 
-/// Falling edges of CLK closer together than 30 MHz allows are a finding, even with every pulse
-/// long enough.
+/// Falling edges of CLK closer together than 30 MHz allows are a finding, even
+/// with every pulse long enough.
 ///
-/// Page 5, recommended operating conditions of the SN74LS107A: fclock 0 to 30 MHz, a period of
-/// 33.3 ns. tw, CLK high, 20 ns, and no minimum for CLK low.
+/// Page 5, recommended operating conditions of the SN74LS107A: fclock 0 to 30
+/// MHz, a period of 33.3 ns. tw, CLK high, 20 ns, and no minimum for CLK low.
 #[test]
 fn the_clock_must_not_be_faster_than_30_mhz() {
     use Drive::{High, Low};
@@ -444,15 +457,15 @@ fn the_clock_must_not_be_faster_than_30_mhz() {
     );
 }
 
-/// Only falling edges that clock the flip-flop count towards its clock frequency: not those
-/// while CLR is low.
+/// Only falling edges that clock the flip-flop count towards its clock
+/// frequency: not those while CLR is low.
 ///
 /// Page 1: "When the clear is low, it overrides the clock and data inputs".
 #[test]
 fn edges_while_clear_is_low_do_not_count_towards_the_frequency() {
     use Drive::{High, Low};
-    // CLK, high from 100 ns, falls at 200 ns while CLR is low, and again 26 ns later, after
-    // CLR has been high for 25 ns.
+    // CLK, high from 100 ns, falls at 200 ns while CLR is low, and again 26 ns
+    // later, after CLR has been high for 25 ns.
     let result = events(vec![
         (ns(150), Pin::Clr(0), Low),
         (ns(200), Pin::Clk(0), Low),
@@ -463,7 +476,9 @@ fn edges_while_clear_is_low_do_not_count_towards_the_frequency() {
     assert_eq!(result, OK);
 }
 
-/// The SN74LS107A's D and N packages put 1J, 1Q̄, 1Q and 1K on pins 1 to 4, 2Q and 2Q̄ on 5 and 6, 2J, 2CLK, 2CLR and 2K on 8 to 11, and 1CLK and 1CLR on 12 and 13, with GND on 7 and VCC on 14.
+/// The SN74LS107A's D and N packages put 1J, 1Q̄, 1Q and 1K on pins 1 to 4, 2Q
+/// and 2Q̄ on 5 and 6, 2J, 2CLK, 2CLR and 2K on 8 to 11, and 1CLK and 1CLR on 12
+/// and 13, with GND on 7 and VCC on 14.
 ///
 /// SDLS036 page 1, the SN74LS107A's D or N package, top view.
 #[test]

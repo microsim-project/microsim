@@ -127,8 +127,8 @@ pub struct Peripheral {
     /// The name of its kind file, such as `"usart"`.
     pub kind: String,
     pub variant: Option<String>,
-    /// What takes the place of `{n}` in its registers' names: a number, such as `"0"` in
-    /// `UCSR0A`, or a letter, such as `"B"` in `PINB`.
+    /// What takes the place of `{n}` in its registers' names: a number, such as
+    /// `"0"` in `UCSR0A`, or a letter, such as `"B"` in `PINB`.
     pub n: Option<String>,
     pub base: Option<u32>,
     pub size: Option<u32>,
@@ -951,7 +951,8 @@ impl Loader<'_> {
             let offset = match (&entry.offset, &peripheral.variant) {
                 (None, _) => None,
                 (Some(file::Offset::All(offset)), _) => Some(*offset),
-                // The kind file is checked to give an offset in every variant of the register.
+                // The kind file is checked to give an offset in every variant
+                // of the register.
                 (Some(file::Offset::ByVariant(offsets)), Some(variant)) => Some(offsets[variant]),
                 (Some(file::Offset::ByVariant(_)), None) => {
                     unreachable!("a kind with offsets by variant has variants")

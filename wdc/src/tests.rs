@@ -303,9 +303,9 @@ fn brk_skips_a_byte_and_pushes_p_with_b_set() {
 /// RTI returns to the interrupted code with the flags it had, I clear again,
 /// in six cycles.
 ///
-/// The datasheet, section 3.4: "When Return from Interrupt (RTI) is executed the
-/// (I) flag is restored". Table 6-4 has RTI restore every flag, and table 4-1
-/// gives stack instructions 3 to 7 cycles.
+/// The datasheet, section 3.4: "When Return from Interrupt (RTI) is executed
+/// the (I) flag is restored". Table 6-4 has RTI restore every flag, and table
+/// 4-1 gives stack instructions 3 to 7 cycles.
 #[test]
 fn rti_returns_to_the_interrupted_code_with_its_flags() {
     // IRQB is released in the handler.

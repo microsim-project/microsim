@@ -21,10 +21,11 @@ fn chip(sim: &mut Sim, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {
     );
 }
 
-/// Each change takes the delay of what changed: the input, or the enable one way or the other.
+/// Each change takes the delay of what changed: the input, or the enable one
+/// way or the other.
 ///
-/// This is simulation machinery shared by the buffers. The chips' tests check their datasheets'
-/// delays.
+/// This is simulation machinery shared by the buffers. The chips' tests check
+/// their datasheets' delays.
 #[test]
 fn each_change_takes_its_own_delay() {
     let ns = Time::from_ns;
@@ -33,10 +34,11 @@ fn each_change_takes_its_own_delay() {
     assert_eq!(output_delay(chip, [false, true], [true, true], 0), ns(30));
 }
 
-/// A change of the input while the output is being enabled takes effect once it is enabled.
+/// A change of the input while the output is being enabled takes effect once it
+/// is enabled.
 ///
-/// This is simulation machinery shared by the buffers: an output cannot follow its input before
-/// it drives at all.
+/// This is simulation machinery shared by the buffers: an output cannot follow
+/// its input before it drives at all.
 #[test]
 fn an_input_change_during_an_enable_waits_for_it() {
     let ns = Time::from_ns;
@@ -60,11 +62,11 @@ fn an_input_change_during_an_enable_waits_for_it() {
     assert_eq!(after, [(ns(120), Level::High)]);
 }
 
-/// An inverting buffer drives the complement of its input while enabled, and is off the bus
-/// while not.
+/// An inverting buffer drives the complement of its input while enabled, and is
+/// off the bus while not.
 ///
-/// This is simulation machinery shared by the inverting buffers. The chips' tests check their
-/// datasheets' function tables.
+/// This is simulation machinery shared by the inverting buffers. The chips'
+/// tests check their datasheets' function tables.
 #[test]
 fn an_inverting_buffer_drives_the_complement() {
     let chip = |sim: &mut Sim, [enable, input]: [NetId; 2], [output]: [NetId; 1]| {

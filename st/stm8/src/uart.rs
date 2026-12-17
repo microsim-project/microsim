@@ -70,8 +70,8 @@
 // counts; whether an idle frame sets RXNE, as "the same procedure as a data
 // received character" (section 22.3.3) might mean.
 //!
-//! The registers work only while the UART's gate in CLK_PCKENR1 is open, and the
-//! gate stays open while the transmitter or the receiver is enabled: see
+//! The registers work only while the UART's gate in CLK_PCKENR1 is open, and
+//! the gate stays open while the transmitter or the receiver is enabled: see
 //! [`crate::gate`].
 //!
 //! Not modelled, and a fault when selected: 9-bit words, parity, the

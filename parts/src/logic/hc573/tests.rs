@@ -93,9 +93,11 @@ fn one_latch(timing: Timing, latch: usize) -> impl Fn(&mut Sim, [NetId; 3], [Net
     }
 }
 
-/// While LE is high, Q follows D, and while OE is high, Q is in the high-impedance state.
+/// While LE is high, Q follows D, and while OE is high, Q is in the
+/// high-impedance state.
 ///
-/// Table 8-1: with OE low and LE high, Q takes D. With OE high, Q is Hi-Z, whatever LE and D do.
+/// Table 8-1: with OE low and LE high, Q takes D. With OE high, Q is Hi-Z,
+/// whatever LE and D do.
 #[test]
 fn each_latch_is_transparent_while_le_is_high() {
     use Drive::{High as H, Low as L};
@@ -130,10 +132,12 @@ fn a_latch_holds_d_from_when_le_fell() {
     assert_eq!(sim.take_result(&task).unwrap(), (Some(0xa5), Some(0x3c)));
 }
 
-/// The latches take new data while the outputs are off, and show it once OE is low again.
+/// The latches take new data while the outputs are off, and show it once OE is
+/// low again.
 ///
-/// Section 8.1: "OE does not affect the internal operations of the latches. Old data can be
-/// retained or new data can be entered while the outputs are in the high-impedance state."
+/// Section 8.1: "OE does not affect the internal operations of the latches. Old
+/// data can be retained or new data can be entered while the outputs are in the
+/// high-impedance state."
 #[test]
 fn the_latches_take_data_while_the_outputs_are_off() {
     let mut sim = Sim::new();
@@ -170,7 +174,8 @@ fn nobody_knows_what_the_latches_hold_until_le_is_high() {
 
 /// While LE floats, nobody knows what the latches hold.
 ///
-/// Nobody knows whether they follow D. The datasheet does not describe a floating input.
+/// Nobody knows whether they follow D. The datasheet does not describe a
+/// floating input.
 #[test]
 fn a_floating_le_loses_the_latches() {
     let mut sim = Sim::new();
@@ -206,9 +211,9 @@ fn an_unknown_d_is_latched_as_unknown() {
 
 /// Q follows D, LE and OE after the propagation, enable and disable delays.
 ///
-/// Section 6.7: at VCC = 4.5 V and 50 pF, tpd from D to Q, 26 ns typical, from LE to Q, 27 ns, ten
-/// from OE, 24 ns, and tdis from OE, 23 ns. For the SN74HC573A, at most 44 ns, 44 ns, 38 ns and
-/// 38 ns.
+/// Section 6.7: at VCC = 4.5 V and 50 pF, tpd from D to Q, 26 ns typical, from
+/// LE to Q, 27 ns, ten from OE, 24 ns, and tdis from OE, 23 ns. For the
+/// SN74HC573A, at most 44 ns, 44 ns, 38 ns and 38 ns.
 #[test]
 fn outputs_follow_after_their_delays() {
     for (timing, d_to_q, le_to_q, ten, tdis) in
@@ -250,11 +255,13 @@ fn outputs_follow_after_their_delays() {
     }
 }
 
-/// Another driver on a bus that an output drives is a contention, also while OE floats.
+/// Another driver on a bus that an output drives is a contention, also while OE
+/// floats.
 ///
-/// Section 8.1: when enabled, the outputs are in "a normal logic state (high or low logic levels)".
-/// It asks for a pull-up on OE "To ensure the high-impedance state during power up or power down",
-/// so an output whose OE floats may drive.
+/// Section 8.1: when enabled, the outputs are in "a normal logic state (high or
+/// low logic levels)". It asks for a pull-up on OE "To ensure the
+/// high-impedance state during power up or power down", so an output whose OE
+/// floats may drive.
 #[test]
 fn driving_a_bus_with_another_driver_is_a_contention() {
     for oe in [Drive::Low, Drive::HighZ] {
@@ -281,7 +288,8 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
 /// A D that floats when LE falls is a finding.
 ///
-/// On hardware, the latch holds noise. The datasheet does not describe a floating input.
+/// On hardware, the latch holds noise. The datasheet does not describe a
+/// floating input.
 #[test]
 fn latching_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
@@ -334,7 +342,8 @@ fn le_and_d(timing: Timing, rise: Time, d: Time) -> Result<Stop, Fault> {
 
 /// An LE pulse shorter than 16 ns, or 20 ns for the SN74HC573A, is a finding.
 ///
-/// Section 6.6: tw, LE high, at 4.5 V: 16 ns at 25 °C, and 20 ns for the SN74HC573A.
+/// Section 6.6: tw, LE high, at 4.5 V: 16 ns at 25 °C, and 20 ns for the
+/// SN74HC573A.
 #[test]
 fn le_pulses_must_last() {
     let (kind, by) = (FindingKind::PulseDuration, "74HC573 LE high");
@@ -344,11 +353,11 @@ fn le_pulses_must_last() {
     }
 }
 
-/// D that changes less than 10 ns before LE falls (13 ns for the SN74HC573A) or 5 ns after is a
-/// finding.
+/// D that changes less than 10 ns before LE falls (13 ns for the SN74HC573A) or
+/// 5 ns after is a finding.
 ///
-/// Section 6.6, at 4.5 V: tsu, data before LE↓, 10 ns at 25 °C, and 13 ns for the SN74HC573A. th,
-/// data after LE↓, 5 ns for both.
+/// Section 6.6, at 4.5 V: tsu, data before LE↓, 10 ns at 25 °C, and 13 ns for
+/// the SN74HC573A. th, data after LE↓, 5 ns for both.
 #[test]
 fn d_must_be_steady_around_le_falling() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);

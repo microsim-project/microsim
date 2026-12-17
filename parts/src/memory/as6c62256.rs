@@ -17,21 +17,21 @@
 //! for the outputs to start driving (page 4), so the model is as slow as it
 //! allows, and shows what it does not know as levels nobody knows:
 //!
-//! - When the address changes while the outputs show a byte, they hold it
-//!   for tOH and are then at levels nobody knows. They show the new byte
-//!   once tAA has passed since the address last changed, tACE since CE#
-//!   fell and tOE since OE# fell.
-//! - When the outputs are turned on, they stay at high impedance until
-//!   tCLZ has passed since CE# fell, tOLZ since OE# fell and tOW since WE#
-//!   rose, and are then at levels nobody knows until the byte is valid.
+//! - When the address changes while the outputs show a byte, they hold it for
+//!   tOH and are then at levels nobody knows. They show the new byte once tAA
+//!   has passed since the address last changed, tACE since CE# fell and tOE
+//!   since OE# fell.
+//! - When the outputs are turned on, they stay at high impedance until tCLZ has
+//!   passed since CE# fell, tOLZ since OE# fell and tOW since WE# rose, and are
+//!   then at levels nobody knows until the byte is valid.
 //! - When CE# or OE# rises, or WE# falls, the outputs are at once at levels
-//!   nobody knows, and float once tCHZ, tOHZ or tWHZ has passed, for the
-//!   first of them that turned the outputs off. On hardware they float
-//!   somewhere in that time.
+//!   nobody knows, and float once tCHZ, tOHZ or tWHZ has passed, for the first
+//!   of them that turned the outputs off. On hardware they float somewhere in
+//!   that time.
 //! - While CE#, OE# or WE# floats or is at a level nobody knows, and none of
-//!   the others turns the outputs off, they are driven to levels nobody
-//!   knows. While an address input floats or is at a level nobody knows,
-//!   or the byte has bits that were never written, so are those bits.
+//!   the others turns the outputs off, they are driven to levels nobody knows.
+//!   While an address input floats or is at a level nobody knows, or the byte
+//!   has bits that were never written, so are those bits.
 //!
 //! A read cycle shorter than tRC is no finding: the outputs then never show
 //! a valid byte.
@@ -49,14 +49,13 @@
 //!
 //! - tWP, WE# low, and tCW, CE# low, before the write ends.
 //! - tAW, the address steady before the write ends, and tDW, the data.
-//! - tAS, the address steady before the write starts, tWR after it ends,
-//!   and tDH, the data after it ends. All three are 0, so on this chip they
-//!   cannot be missed.
+//! - tAS, the address steady before the write starts, tWR after it ends, and
+//!   tDH, the data after it ends. All three are 0, so on this chip they cannot
+//!   be missed.
 //! - tWC, the shortest time the address stays the same around a write.
-//! - Note 1 on page 6: "WE#, CE# must be high during all address
-//!   transitions". Read with note 2, the model takes this to forbid an
-//!   address change while a write takes place, and reports it as a hold
-//!   time missed.
+//! - Note 1 on page 6: "WE#, CE# must be high during all address transitions".
+//!   Read with note 2, the model takes this to forbid an address change while a
+//!   write takes place, and reports it as a hold time missed.
 //!
 //! An address or data input that floats or is at a level nobody knows when
 //! a write takes it is a finding, as is a CE# or WE# that floats or is at a

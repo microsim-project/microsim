@@ -1,5 +1,5 @@
-//! Tests cite Alliance Memory's AS6C62256 datasheet, revision 1.2, by page, as it has no
-//! section numbers.
+//! Tests cite Alliance Memory's AS6C62256 datasheet, revision 1.2, by page, as
+//! it has no section numbers.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -43,9 +43,10 @@ fn data(at: Time, byte: Option<u8>) -> Vec<Event> {
         .collect()
 }
 
-/// A write controlled by WE#, within every limit on page 4, at `at`: the address 10 ns before
-/// WE# falls, with CE# low throughout, the data 20 ns after, WE# low for 60 ns, and the data
-/// released 10 ns after WE# rises. It takes 100 ns. CE# is left low.
+/// A write controlled by WE#, within every limit on page 4, at `at`: the
+/// address 10 ns before WE# falls, with CE# low throughout, the data 20 ns
+/// after, WE# low for 60 ns, and the data released 10 ns after WE# rises. It
+/// takes 100 ns. CE# is left low.
 fn write(at: Time, to: usize, byte: u8) -> Vec<Event> {
     let mut events = address(at, to);
     events.push((at, Pin::Ce, Drive::Low));
@@ -64,8 +65,9 @@ struct Run {
     end: Result<Stop, Fault>,
 }
 
-/// An AS6C62256-55 with its inputs driven from a bench: A0 to A14 low, DQ0 to DQ7 not driven,
-/// and CE#, OE# and WE# high from the start. Then `events`, until 2 µs.
+/// An AS6C62256-55 with its inputs driven from a bench: A0 to A14 low, DQ0 to
+/// DQ7 not driven, and CE#, OE# and WE# high from the start. Then `events`,
+/// until 2 µs.
 fn run(events: Vec<Event>) -> Run {
     let mut sim = Sim::new();
     let pins = Pins {
@@ -140,11 +142,12 @@ fn an_unwritten_byte_reads_as_levels_nobody_knows() {
     assert_eq!(run.ram.memory(&mut run.sim).len(), BYTES);
 }
 
-/// While CE# and OE# are low and WE# is high, a new address shows its byte after tAA. The old
-/// byte holds for tOH, and the outputs are at levels nobody knows in between.
+/// While CE# and OE# are low and WE# is high, a new address shows its byte
+/// after tAA. The old byte holds for tOH, and the outputs are at levels nobody
+/// knows in between.
 ///
-/// Page 2, truth table: read with CE# L, OE# L and WE# H. Page 4: tAA at most 55 ns, tOH at least
-/// 10 ns. Page 5, read cycle 1.
+/// Page 2, truth table: read with CE# L, OE# L and WE# H. Page 4: tAA at most
+/// 55 ns, tOH at least 10 ns. Page 5, read cycle 1.
 #[test]
 fn a_new_address_shows_its_byte_after_taa() {
     let mut events = write(ns(0), 1, 0x11);
@@ -160,14 +163,16 @@ fn a_new_address_shows_its_byte_after_taa() {
     assert_eq!(run.byte(ns(655)), Some(0x22));
 }
 
-/// When the outputs are turned on, they float until tCLZ has passed since CE# fell and tOLZ since
-/// OE# fell, and show the byte once tACE and tOE have passed too.
+/// When the outputs are turned on, they float until tCLZ has passed since CE#
+/// fell and tOLZ since OE# fell, and show the byte once tACE and tOE have
+/// passed too.
 ///
-/// Page 4: tACE at most 55 ns, tOE at most 30 ns, tCLZ at least 10 ns and tOLZ at least 5 ns.
-/// Page 5, read cycle 2.
+/// Page 4: tACE at most 55 ns, tOE at most 30 ns, tCLZ at least 10 ns and tOLZ
+/// at least 5 ns. Page 5, read cycle 2.
 #[test]
 fn turned_on_outputs_start_to_drive_after_tclz_and_tolz() {
-    // When CE# and OE# fall, when the outputs leave high impedance, and when the byte shows.
+    // When CE# and OE# fall, when the outputs leave high impedance, and when
+    // the byte shows.
     for (ce, oe, drives, shows) in [(400, 400, 410, 455), (400, 450, 455, 480)] {
         let mut events = write(ns(0), 3, 0x5a);
         events.push((ns(100), Pin::Ce, Drive::High));
@@ -182,11 +187,11 @@ fn turned_on_outputs_start_to_drive_after_tclz_and_tolz() {
     }
 }
 
-/// When CE# or OE# rises, or WE# falls, the outputs are at levels nobody knows until tCHZ, tOHZ or
-/// tWHZ has passed, and then float.
+/// When CE# or OE# rises, or WE# falls, the outputs are at levels nobody knows
+/// until tCHZ, tOHZ or tWHZ has passed, and then float.
 ///
-/// Page 2, truth table: standby with CE# H, output disable with OE# H, and DIN with WE# L. Page
-/// 4: tCHZ, tOHZ and tWHZ at most 20 ns, with no minimum.
+/// Page 2, truth table: standby with CE# H, output disable with OE# H, and DIN
+/// with WE# L. Page 4: tCHZ, tOHZ and tWHZ at most 20 ns, with no minimum.
 #[test]
 fn turned_off_outputs_float_after_tchz_tohz_or_twhz() {
     for (pin, drive) in [(Pin::Ce, Drive::High), (Pin::Oe, Drive::High), (Pin::We, Drive::Low)] {
@@ -202,8 +207,8 @@ fn turned_off_outputs_float_after_tchz_tohz_or_twhz() {
     }
 }
 
-/// While CE#, OE# or WE# is not a plain 0 or 1, and none of the others turns the outputs off,
-/// the outputs are at levels nobody knows.
+/// While CE#, OE# or WE# is not a plain 0 or 1, and none of the others turns
+/// the outputs off, the outputs are at levels nobody knows.
 ///
 /// Page 2: the truth table gives modes for H and L only.
 #[test]
@@ -215,7 +220,8 @@ fn an_unclear_oe_gives_levels_nobody_knows() {
     assert_eq!(run.all(ns(1000)), Some(Level::Unknown));
 }
 
-/// While an address input floats, the byte the outputs show is at levels nobody knows.
+/// While an address input floats, the byte the outputs show is at levels nobody
+/// knows.
 ///
 /// Page 2: the inputs have levels VIH and VIL only.
 #[test]
@@ -231,9 +237,11 @@ fn an_unclear_address_reads_as_levels_nobody_knows() {
 
 // ---- writes: pages 4 and 6 ----
 
-/// A write controlled by WE# stores the data at the end of the write, and a read shows it.
+/// A write controlled by WE# stores the data at the end of the write, and a
+/// read shows it.
 ///
-/// Page 6, write cycle 1, and note 2: "A write occurs during the overlap of a low CE#, low WE#."
+/// Page 6, write cycle 1, and note 2: "A write occurs during the overlap of a
+/// low CE#, low WE#."
 #[test]
 fn a_write_controlled_by_we_stores_the_byte() {
     let mut events = write(ns(0), 0x7fff, 0xa5);
@@ -244,11 +252,12 @@ fn a_write_controlled_by_we_stores_the_byte() {
     assert_eq!((memory[0x7fff], memory[0x0001], memory[0]), (Some(0xa5), Some(0x3c), None));
 }
 
-/// A write controlled by CE# stores the data too, and the outputs, turned off by WE#, stay at
-/// high impedance throughout.
+/// A write controlled by CE# stores the data too, and the outputs, turned off
+/// by WE#, stay at high impedance throughout.
 ///
-/// Page 6, write cycle 2, and note 5: "If the CE# low transition occurs simultaneously with or
-/// after WE# low transition, the outputs remain in a high impedance state."
+/// Page 6, write cycle 2, and note 5: "If the CE# low transition occurs
+/// simultaneously with or after WE# low transition, the outputs remain in a
+/// high impedance state."
 #[test]
 fn a_write_controlled_by_ce_stores_the_byte() {
     let mut events = address(ns(0), 0x1234);
@@ -298,7 +307,8 @@ fn ce_low_for_less_than_tcw_is_a_finding() {
 
 /// An address steady for less than tAW before the end of a write is a finding.
 ///
-/// Page 4: tAW, address valid to end of write, at least 50 ns, and tAS, address set-up time, 0.
+/// Page 4: tAW, address valid to end of write, at least 50 ns, and tAS, address
+/// set-up time, 0.
 #[test]
 fn an_address_steady_for_less_than_taw_is_a_finding() {
     let mut events = address(ns(99), 0x4000);
@@ -324,8 +334,8 @@ fn data_steady_for_less_than_tdw_is_a_finding() {
 
 /// An address change while CE# and WE# are low is a finding.
 ///
-/// Page 6, note 1: "WE#, CE# must be high during all address transitions." Read with note 2, a
-/// write takes place while both are low.
+/// Page 6, note 1: "WE#, CE# must be high during all address transitions." Read
+/// with note 2, a write takes place while both are low.
 #[test]
 fn an_address_change_during_a_write_is_a_finding() {
     let mut events = write(ns(0), 0, 0x42);
@@ -335,13 +345,15 @@ fn an_address_change_during_a_write_is_a_finding() {
     assert_eq!(end, found(FindingKind::HoldTime, "A7", ns(50), by));
 }
 
-/// An address that changes less than tWC after it last changed, with a write in between, is a
-/// finding.
+/// An address that changes less than tWC after it last changed, with a write in
+/// between, is a finding.
 ///
-/// Page 4: tWC, write cycle time, at least 55 ns, and tWR, write recovery time, 0.
+/// Page 4: tWC, write cycle time, at least 55 ns, and tWR, write recovery time,
+/// 0.
 #[test]
 fn a_write_cycle_shorter_than_twc_is_a_finding() {
-    // The address is steady from 95 ns to 147 ns, 52 ns, with a write from 100 ns to 145 ns.
+    // The address is steady from 95 ns to 147 ns, 52 ns, with a write from 100
+    // ns to 145 ns.
     let mut events = address(ns(95), 1);
     events.extend([
         (ns(0), Pin::Ce, Drive::Low),
@@ -387,17 +399,20 @@ fn a_floating_we_while_ce_is_low_is_a_finding() {
     assert_eq!(end, found(FindingKind::FloatingInput, "WE#", ns(100), "AS6C62256 WE#"));
 }
 
-/// Data driven before the outputs turn off in a write with OE# low is a contention.
+/// Data driven before the outputs turn off in a write with OE# low is a
+/// contention.
 ///
-/// Page 6, note 3: "During a WE# controlled write cycle with OE# low, tWP must be greater than
-/// tWHZ + tDW to allow the drivers to turn off and data to be placed on the bus." Note 4: "During
-/// this period, I/O pins are in the output state, and input signals must not be applied."
+/// Page 6, note 3: "During a WE# controlled write cycle with OE# low, tWP must
+/// be greater than tWHZ + tDW to allow the drivers to turn off and data to be
+/// placed on the bus." Note 4: "During this period, I/O pins are in the output
+/// state, and input signals must not be applied."
 #[test]
 fn data_driven_before_twhz_in_a_write_is_a_contention() {
     let mut events = write(ns(0), 0, 0xff);
     events.extend(write(ns(200), 0, 0x00));
     events.push((ns(150), Pin::Oe, Drive::Low));
-    // The second write drives its data 20 ns after WE# falls, at 230 ns, and tWHZ is 20 ns.
+    // The second write drives its data 20 ns after WE# falls, at 230 ns, and
+    // tWHZ is 20 ns.
     events.retain(|&(at, pin, _)| !(at == ns(230) && matches!(pin, Pin::Data(_))));
     events.extend(data(ns(225), Some(0)));
     let end = run(events).end;
@@ -407,9 +422,11 @@ fn data_driven_before_twhz_in_a_write_is_a_contention() {
     );
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 3: each output has a VOH while sourcing current and a VOL while sinking it.
+/// Page 3: each output has a VOH while sourcing current and a VOL while sinking
+/// it.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim, inputs: [NetId; 18], data: [NetId; 8]| {
@@ -423,9 +440,10 @@ fn another_driver_on_an_output_is_a_contention() {
     assert_eq!(contenders(chip, drives).to_vec(), expected);
 }
 
-/// The 28-pin PDIP and SOP put A14 on pin 1, A12 on 2, A7 to A0 on 3 to 10, DQ0 to DQ2 on 11 to
-/// 13, DQ3 to DQ7 on 15 to 19, CE# on 20, A10 on 21, OE# on 22, A11 on 23, A9 on 24, A8 on 25,
-/// A13 on 26 and WE# on 27, with VSS on 14 and VCC on 28.
+/// The 28-pin PDIP and SOP put A14 on pin 1, A12 on 2, A7 to A0 on 3 to 10, DQ0
+/// to DQ2 on 11 to 13, DQ3 to DQ7 on 15 to 19, CE# on 20, A10 on 21, OE# on 22,
+/// A11 on 23, A9 on 24, A8 on 25, A13 on 26 and WE# on 27, with VSS on 14 and
+/// VCC on 28.
 ///
 /// Page 2, pin configuration, PDIP/SOP.
 #[test]

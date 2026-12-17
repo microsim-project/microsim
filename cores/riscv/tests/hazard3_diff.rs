@@ -436,8 +436,8 @@ fn csrs_run_as_on_hazard3() {
 }
 
 /// U-mode and the PMP: loads, stores, LR/SC, cm.push and cm.pop that the
-/// PMP refuses, an AMO it allows, fetches without X and across a region's edge, what
-/// U-mode may not do, an interrupt forced pending while U-mode runs with
+/// PMP refuses, an AMO it allows, fetches without X and across a region's edge,
+/// what U-mode may not do, an interrupt forced pending while U-mode runs with
 /// mstatus.MIE clear, and then in M-mode PMPCFGM0, MPRV and the PMP's
 /// registers.
 ///

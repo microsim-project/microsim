@@ -47,11 +47,12 @@ fn the_outputs_follow_the_truth_table() {
     check_function_table(chip(Timing::MAX_25C_4V5), &rows);
 }
 
-/// An unknown address input leaves every output unknown only while both enables are low.
+/// An unknown address input leaves every output unknown only while both enables
+/// are low.
 ///
-/// While both enables are low, an address input that is not a plain 0 or 1 leaves every output
-/// unknown. While an enable is high, the truth table marks the address X, and every output is
-/// high.
+/// While both enables are low, an address input that is not a plain 0 or 1
+/// leaves every output unknown. While an enable is high, the truth table marks
+/// the address X, and every output is high.
 #[test]
 fn an_unknown_address_matters_only_while_enabled() {
     let chip = chip(Timing::MAX_25C_4V5);
@@ -61,10 +62,12 @@ fn an_unknown_address_matters_only_while_enabled() {
     assert_eq!(settled(&chip, [U, H, L, L, L, L]), [Level::High; 16]);
 }
 
-/// The outputs follow the address and enable inputs after tpd, at most 35 ns at 4.5 V and 25 °C.
+/// The outputs follow the address and enable inputs after tpd, at most 35 ns at
+/// 4.5 V and 25 °C.
 ///
-/// Switching Specifications: tPLH and tPHL from the address, E1 or E2 to an output at VCC = 4.5 V
-/// and 50 pF, at most 35 ns at 25 °C and 44 ns over −40 °C to 85 °C.
+/// Switching Specifications: tPLH and tPHL from the address, E1 or E2 to an
+/// output at VCC = 4.5 V and 50 pF, at most 35 ns at 25 °C and 44 ns over −40
+/// °C to 85 °C.
 #[test]
 fn outputs_follow_their_inputs_after_tpd() {
     let enabled = [false; 6];
@@ -88,15 +91,17 @@ fn outputs_follow_their_inputs_after_tpd() {
 
 /// Another driver on an output is a contention, as the outputs are push-pull.
 ///
-/// The datasheet does not name the output stage. The model drives the outputs both high and low.
+/// The datasheet does not name the output stage. The model drives the outputs
+/// both high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::MAX_25C_4V5), [L; 6]);
     assert_eq!(contenders, std::array::from_fn(|y| format!("74HC154 Y{y}")));
 }
 
-/// The CD74HC154's PDIP and SOIC packages put Y0 to Y10 on pins 1 to 11, Y11 to Y15 on 13 to
-/// 17, E1 and E2 on 18 and 19, and A3 to A0 on 20 to 23, with GND on 12 and VCC on 24.
+/// The CD74HC154's PDIP and SOIC packages put Y0 to Y10 on pins 1 to 11, Y11 to
+/// Y15 on 13 to 17, E1 and E2 on 18 and 19, and A3 to A0 on 20 to 23, with GND
+/// on 12 and VCC on 24.
 ///
 /// Page 1, the pinout of the CD74HC154's PDIP and SOIC packages, top view.
 #[test]

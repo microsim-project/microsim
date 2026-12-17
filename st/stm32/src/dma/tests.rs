@@ -266,8 +266,8 @@ fn the_arbiter_grants_by_priority_then_by_channel_number() {
 /// destination, its low bits are written. Each address moves on by its own
 /// size.
 ///
-/// RM0490 rev 6 table 45, rows 8/16, 8/32, 16/8, 32/8 and 32/16 (DIR = 0, so the
-/// source is DMA_CPARx with PSIZE).
+/// RM0490 rev 6 table 45, rows 8/16, 8/32, 16/8, 32/8 and 32/16 (DIR = 0, so
+/// the source is DMA_CPARx with PSIZE).
 #[test]
 fn items_are_packed_as_table_45_gives() {
     let source = [0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB];
@@ -324,8 +324,8 @@ fn addresses_stay_without_pinc_and_minc() {
 /// An address is aligned to its item's size: its low bits are ignored.
 ///
 /// RM0490 rev 6 section 11.6.5: "When PSIZE[1:0] = 01 (16 bits), bit 0 of
-/// PA[31:0] is ignored", and for 32 bits "bits 1 and 0". Section 11.6.6 says the
-/// same of MA.
+/// PA[31:0] is ignored", and for 32 bits "bits 1 and 0". Section 11.6.6 says
+/// the same of MA.
 #[test]
 fn an_address_is_aligned_to_its_size() {
     let mut b = bench();
@@ -606,8 +606,8 @@ fn a_channel_waits_for_requests_without_mem2mem() {
 /// Enabling a channel again after stopping it, without a new DMA_CNDTRx, is a
 /// fault.
 ///
-/// RM0490 rev 6 section 11.4.5: "Suspend and resume a channel … This case is not
-/// supported by the DMA hardware".
+/// RM0490 rev 6 section 11.4.5: "Suspend and resume a channel … This case is
+/// not supported by the DMA hardware".
 #[test]
 fn resuming_a_stopped_channel_is_refused() {
     let mut b = bench();
@@ -666,8 +666,8 @@ fn changes_while_enabled_are_refused() {
 /// RM0490 rev 6 section 11.4.5: "The memory-to-memory mode must not be used in
 /// circular mode." Section 11.6.3: PSIZE and MSIZE "11: Reserved", and bits
 /// 31:15 "Reserved, must be kept at reset value". Section 11.6.4: bits 31:16 of
-/// DMA_CNDTRx are reserved. Section 11.6.2: bits 31:28 of DMA_IFCR are reserved,
-/// and table 43 gives the C031 three channels.
+/// DMA_CNDTRx are reserved. Section 11.6.2: bits 31:28 of DMA_IFCR are
+/// reserved, and table 43 gives the C031 three channels.
 #[test]
 fn reserved_settings_are_refused() {
     let mut b = bench();

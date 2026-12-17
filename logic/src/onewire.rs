@@ -23,8 +23,8 @@
 //! - the presence pulse starts tPDHIGH, 15 µs to 60 µs, after the reset and
 //!   lasts tPDLOW, 60 µs to 240 µs, so it is surely low from 60 µs to 75 µs
 //!   only;
-//! - a 0 sent is valid for tRDV, 15 µs, from the start of the slot, and DQ
-//!   is let go by the end of the shortest slot, tSLOT of 60 µs.
+//! - a 0 sent is valid for tRDV, 15 µs, from the start of the slot, and DQ is
+//!   let go by the end of the shortest slot, tSLOT of 60 µs.
 //!
 //! A target samples a bit in a window from 15 µs to 60 µs after the slot
 //! starts. A bit whose level changes in the window, or is not 0 or 1, is a

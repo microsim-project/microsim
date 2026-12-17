@@ -10,7 +10,8 @@
 //! One override is modelled, the one that firmware uses to reset the SIO
 //! at start-up: FRCE_OFF with SIO, and with or without PROC1, while
 //! FRCE_ON has PROC0. The SIO's registers then return to their reset
-//! values, which releases its spinlocks. Processor 1 has no model, so its reset does nothing here.
+//! values, which releases its spinlocks. Processor 1 has no model, so its reset
+//! does nothing here.
 //!
 //! The datasheet does not say how the overrides combine. The model takes
 //! Raspberry Pi's word as embassy-rp's start-up code quotes it: a block
@@ -143,10 +144,11 @@ mod tests {
 
     /// After power-on every block is done, and no block is forced on or off.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 198, 199 and 201: FRCE_ON, FRCE_OFF and DONE have
-    /// a bit for each of 17 blocks, bits 16 to 0, and bits 31 to 17 are reserved. DONE "Indicates
-    /// the peripheral's registers are ready to access", which after the power-on sequence of
-    /// section 2.13.2 all are.
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 198, 199 and 201: FRCE_ON,
+    /// FRCE_OFF and DONE have a bit for each of 17 blocks, bits 16 to 0, and
+    /// bits 31 to 17 are reserved. DONE "Indicates the peripheral's registers
+    /// are ready to access", which after the power-on sequence of section 2.13.
+    /// 2 all are.
     #[test]
     fn after_power_on_every_block_is_done_and_nothing_is_forced() {
         let mut chip = chip();
@@ -157,14 +159,16 @@ mod tests {
         assert_eq!(chip.read(FRCE_ON, Size::Word), Ok(0x1_FFFF));
     }
 
-    /// Forcing the SIO off while processor 0 is forced on returns the SIO to its reset values.
+    /// Forcing the SIO off while processor 0 is forced on returns the SIO to
+    /// its reset values.
     ///
-    /// Table 199: FRCE_OFF is "Force into reset (i.e. power it off)", and table 198: FRCE_ON is
-    /// "Force block out of reset". Tables 21, 25, 29, 33 and 40: the SIO's output and output
-    /// enable registers and SPINLOCK_ST reset to 0.
+    /// Table 199: FRCE_OFF is "Force into reset (i.e. power it off)", and table
+    /// 198: FRCE_ON is "Force block out of reset". Tables 21, 25, 29, 33 and
+    /// 40: the SIO's output and output enable registers and SPINLOCK_ST reset
+    /// to 0.
     ///
-    /// That a block follows the one before it into reset unless it is forced on is Raspberry Pi's
-    /// word, see the model.
+    /// That a block follows the one before it into reset unless it is forced on
+    /// is Raspberry Pi's word, see the model.
     #[test]
     fn forcing_the_sio_off_resets_it_while_processor_0_is_forced_on() {
         let mut chip = chip();
@@ -203,12 +207,13 @@ mod tests {
         assert_eq!(chip.nets().level(sd3), Level::Floating);
     }
 
-    /// Forcing off any block but the SIO and processor 1, or the SIO without processor 0 forced on,
-    /// is a fault.
+    /// Forcing off any block but the SIO and processor 1, or the SIO without
+    /// processor 0 forced on, is a fault.
     ///
-    /// Section 2.13.4 says of a block that WDSEL selects: "every peripheral after it in the
-    /// power-on sequence will also be reset because the rst_done of the selected peripheral will be
-    /// deasserted". The model takes FRCE_OFF to act the same. With the SIO off and nothing forced
+    /// Section 2.13.4 says of a block that WDSEL selects: "every peripheral
+    /// after it in the power-on sequence will also be reset because the
+    /// rst_done of the selected peripheral will be deasserted". The model takes
+    /// FRCE_OFF to act the same. With the SIO off and nothing forced
     /// on, that is the processor that runs the firmware.
     #[test]
     fn a_reset_that_takes_more_than_the_sio_and_processor_1_is_not_modelled() {
@@ -224,7 +229,8 @@ mod tests {
 
     /// A read of WDSEL and a write to DONE are faults.
     ///
-    /// Table 200 has WDSEL at offset 0x008, and table 201 has DONE as read-only.
+    /// Table 200 has WDSEL at offset 0x008, and table 201 has DONE as
+    /// read-only.
     #[test]
     fn the_watchdog_selection_has_no_model_and_done_cannot_be_written() {
         let mut chip = chip();

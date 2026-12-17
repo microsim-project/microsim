@@ -63,7 +63,8 @@ pub struct Device {
     pub locks: Vec<FuseByte>,
     /// The signature bytes, from the one at address 0.
     pub signature: Vec<u8>,
-    /// The size of the boot loader section in words, by the value of the BOOTSZ fuses.
+    /// The size of the boot loader section in words, by the value of the BOOTSZ
+    /// fuses.
     pub boot_words: Vec<u32>,
     pub(crate) ports: Vec<PlannedPort>,
     pub(crate) models: Vec<Planned>,
@@ -572,8 +573,8 @@ fn fuses(chip: &Chip, part: &chipdesc::Part) -> Result<Vec<FuseByte>, Error> {
     Ok(bytes)
 }
 
-/// The bytes of fuses or lock bits, `what`, which have to be checked bytes at the addresses
-/// from 0.
+/// The bytes of fuses or lock bits, `what`, which have to be checked bytes at
+/// the addresses from 0.
 fn fuse_bytes(what: &str, described: &[chipdesc::Fuse]) -> Result<Vec<FuseByte>, Error> {
     let mut bytes = Vec::new();
     for (address, fuse) in described.iter().enumerate() {
@@ -598,7 +599,8 @@ fn fuse_bytes(what: &str, described: &[chipdesc::Fuse]) -> Result<Vec<FuseByte>,
     Ok(bytes)
 }
 
-/// The boot loader section's sizes, one for each value of the BOOTSZ fuses, each in the flash.
+/// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
+/// each in the flash.
 fn boot_words(name: &str, core: &chipdesc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
     let (_, bootsz, _) = fuses::KNOWN.into_iter().find(|(fuse, ..)| *fuse == "BOOTSZ").unwrap();
     let sizes = &core.boot_words;

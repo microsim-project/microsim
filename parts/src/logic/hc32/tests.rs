@@ -36,9 +36,9 @@ fn another_driver_on_an_output_is_a_contention() {
     assert_eq!(contenders, ["74HC32 1Y", "74HC32 2Y", "74HC32 3Y", "74HC32 4Y"]);
 }
 
-/// The SN74HC32's D, DB, N, NS and PW packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A, 2B and
-/// 2Y on 4, 5 and 6, 3A, 3B and 3Y on 9, 10 and 8, and 4A, 4B and 4Y on 12, 13 and 11, with GND
-/// on 7 and VCC on 14.
+/// The SN74HC32's D, DB, N, NS and PW packages put 1A, 1B and 1Y on pins 1, 2
+/// and 3, 2A, 2B and 2Y on 4, 5 and 6, 3A, 3B and 3Y on 9, 10 and 8, and 4A, 4B
+/// and 4Y on 12, 13 and 11, with GND on 7 and VCC on 14.
 ///
 /// Section 5, figure 5-1 and the pin functions table.
 #[test]

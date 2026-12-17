@@ -105,7 +105,8 @@ fn data_processing_takes_one_cycle() {
 
 /// MULS takes one cycle, or 32 with the small multiplier.
 ///
-/// DDI 0484C table 3-1: "1 or 32", which "Depends on multiplier implementation".
+/// DDI 0484C table 3-1: "1 or 32", which "Depends on multiplier
+/// implementation".
 #[test]
 fn multiply_takes_the_configured_cycles() {
     let muls = code(thumb_asm!("muls r0, r1, r0"));

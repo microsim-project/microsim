@@ -1,4 +1,5 @@
-//! Tests cite Atmel's AT28C16 datasheet, 0540B, by page, as it has no section numbers.
+//! Tests cite Atmel's AT28C16 datasheet, 0540B, by page, as it has no section
+//! numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -12,9 +13,9 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// When the bench starts to write: once writes are allowed after power-up. Page 3: "once VCC
-/// has reached 3.8V the device will automatically time out 5 ms (typical) before allowing a byte
-/// write".
+/// When the bench starts to write: once writes are allowed after power-up. Page
+/// 3: "once VCC has reached 3.8V the device will automatically time out 5 ms
+/// (typical) before allowing a byte write".
 const START: Time = Time::from_ms(5);
 
 /// The drivers a bench holds on a chip's inputs.
@@ -32,8 +33,8 @@ fn contents() -> Vec<u8> {
     (0..BYTES).map(|address| (address as u8).wrapping_add(1)).collect()
 }
 
-/// An AT28C16 with `timing`, holding [`contents`], its inputs driven from a bench: A0 to A10
-/// low, I/O0 to I/O7 not driven, and CE, OE and WE high.
+/// An AT28C16 with `timing`, holding [`contents`], its inputs driven from a
+/// bench: A0 to A10 low, I/O0 to I/O7 not driven, and CE, OE and WE high.
 fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins, Eeprom) {
     let pins = Pins {
         address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
@@ -76,9 +77,10 @@ fn set_data(cx: TaskCx, controls: Controls, byte: Option<u8>) {
     }
 }
 
-/// A byte write controlled by WE, with CE low and OE high, well within every limit on page 6:
-/// the address and data 100 ns before WE falls, a 200 ns pulse, and the data released 100 ns
-/// after WE rises. WE falls 100 ns after the call.
+/// A byte write controlled by WE, with CE low and OE high, well within every
+/// limit on page 6: the address and data 100 ns before WE falls, a 200 ns
+/// pulse, and the data released 100 ns after WE rises. WE falls 100 ns after
+/// the call.
 async fn write(cx: TaskCx, controls: Controls, address: usize, byte: u8) {
     set_address(cx, controls, address);
     set_data(cx, controls, Some(byte));
@@ -117,12 +119,14 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
 // ---- reads: pages 3 to 5 ----
 
-/// With CE and OE low and WE high, the outputs show the byte at the address, tACC after the
-/// address changed. Until then they are at levels nobody knows, from the moment it changed.
+/// With CE and OE low and WE high, the outputs show the byte at the address,
+/// tACC after the address changed. Until then they are at levels nobody knows,
+/// from the moment it changed.
 ///
-/// Page 3: "When CE and OE are low and WE is high, the data stored at the memory location
-/// determined by the address pins is asserted on the outputs." Page 5: tACC, address to output
-/// delay, 150 ns at most. tOH, output hold from the address, 0 ns at least.
+/// Page 3: "When CE and OE are low and WE is high, the data stored at the
+/// memory location determined by the address pins is asserted on the outputs."
+/// Page 5: tACC, address to output delay, 150 ns at most. tOH, output hold from
+/// the address, 0 ns at least.
 #[test]
 fn a_read_shows_the_byte_tacc_after_the_address() {
     let mut sim = Sim::new();
@@ -140,14 +144,15 @@ fn a_read_shows_the_byte_tacc_after_the_address() {
     assert_eq!(byte(&sim, pins, ns(1150)), Some(0xa4));
 }
 
-/// The outputs show the byte only once tCE has passed since CE fell and tOE since OE fell, as
-/// well as tACC since the address changed.
+/// The outputs show the byte only once tCE has passed since CE fell and tOE
+/// since OE fell, as well as tACC since the address changed.
 ///
-/// Page 5: tACC 150 ns, tCE 150 ns and tOE 70 ns at most. The read waveforms measure each from
-/// its own input.
+/// Page 5: tACC 150 ns, tCE 150 ns and tOE 70 ns at most. The read waveforms
+/// measure each from its own input.
 #[test]
 fn a_read_waits_for_the_slowest_of_tacc_tce_and_toe() {
-    // When CE and OE fall, after the address changes at 1000 ns, and when the byte shows.
+    // When CE and OE fall, after the address changes at 1000 ns, and when the
+    // byte shows.
     let cases = [(1000, 1000, 1150), (1050, 1000, 1200), (1000, 1100, 1170), (1100, 1200, 1270)];
     for (ce, oe, shows) in cases {
         let mut sim = Sim::new();
@@ -170,11 +175,12 @@ fn a_read_waits_for_the_slowest_of_tacc_tce_and_toe() {
     }
 }
 
-/// While CE or OE is high, the outputs float. When either rises, they are at levels nobody
-/// knows until tDF has passed.
+/// While CE or OE is high, the outputs float. When either rises, they are at
+/// levels nobody knows until tDF has passed.
 ///
-/// Page 3: "The outputs are put in a high impedance state whenever CE or OE is high." Page 5:
-/// tDF, CE or OE high to output float, 0 to 50 ns. tOH, output hold from OE or CE, 0 ns.
+/// Page 3: "The outputs are put in a high impedance state whenever CE or OE is
+/// high." Page 5: tDF, CE or OE high to output float, 0 to 50 ns. tOH, output
+/// hold from OE or CE, 0 ns.
 #[test]
 fn the_outputs_float_tdf_after_ce_or_oe_rises() {
     for rises in ["CE", "OE"] {
@@ -208,8 +214,8 @@ fn a_deselected_chip_floats_its_outputs() {
     }
 }
 
-/// With CE and OE tied low and WE tied high, the chip is a plain ROM: the outputs follow the
-/// address after tACC.
+/// With CE and OE tied low and WE tied high, the chip is a plain ROM: the
+/// outputs follow the address after tACC.
 ///
 /// Page 3: "The AT28C16 is accessed like a Static RAM." Page 5: tACC 150 ns.
 #[test]
@@ -231,8 +237,8 @@ fn a_chip_always_selected_reads_like_a_rom() {
     }
 }
 
-/// While an address input floats or is at a level nobody knows, so is the byte the outputs
-/// show.
+/// While an address input floats or is at a level nobody knows, so is the byte
+/// the outputs show.
 ///
 /// The datasheet gives an input a level only below 0.8 V or above 2 V (page 4).
 #[test]
@@ -248,11 +254,11 @@ fn an_unclear_address_reads_as_levels_nobody_knows() {
     }
 }
 
-/// With CE, OE and WE all low, or with CE, OE or WE at a level nobody knows, the outputs are
-/// driven to levels nobody knows.
+/// With CE, OE and WE all low, or with CE, OE or WE at a level nobody knows,
+/// the outputs are driven to levels nobody knows.
 ///
-/// Page 4, operating modes: a read needs WE at VIH. With OE at VIL, writes are inhibited, and
-/// the table does not say what the I/O pins do.
+/// Page 4, operating modes: a read needs WE at VIH. With OE at VIL, writes are
+/// inhibited, and the table does not say what the I/O pins do.
 #[test]
 fn the_outputs_are_unclear_where_the_datasheet_does_not_say() {
     let mut sim = Sim::new();
@@ -274,8 +280,8 @@ fn the_outputs_are_unclear_where_the_datasheet_does_not_say() {
     assert_eq!(levels(&sim, pins, ns(3000)), [Level::Unknown; 8]);
 }
 
-/// Another driver on an output while the chip reads is a contention, as the outputs drive both
-/// levels.
+/// Another driver on an output while the chip reads is a contention, as the
+/// outputs drive both levels.
 ///
 /// Page 4: VOL 0.4 V at most and VOH 2.4 V at least, driven.
 #[test]
@@ -293,13 +299,14 @@ fn another_driver_on_an_output_is_a_contention() {
 
 // ---- writes: pages 3, 6 and 7 ----
 
-/// A byte write controlled by WE stores the byte tWC after WE falls, at most: 1 ms for the
-/// AT28C16 and 200 µs for the AT28C16E.
+/// A byte write controlled by WE stores the byte tWC after WE falls, at most: 1
+/// ms for the AT28C16 and 200 µs for the AT28C16E.
 ///
-/// Page 3: "A low pulse on the WE or CE input with OE high and CE or WE low (respectively)
-/// initiates a byte write. The address location is latched on the last falling edge of WE (or
-/// CE); the new data is latched on the first rising edge." Page 6: tWC 1.0 ms at most for the
-/// AT28C16, 200 µs for the AT28C16E, from the falling edge of WE.
+/// Page 3: "A low pulse on the WE or CE input with OE high and CE or WE low
+/// (respectively) initiates a byte write. The address location is latched on
+/// the last falling edge of WE (or CE); the new data is latched on the first
+/// rising edge." Page 6: tWC 1.0 ms at most for the AT28C16, 200 µs for the
+/// AT28C16E, from the falling edge of WE.
 #[test]
 fn a_byte_write_stores_the_byte_after_twc() {
     for (timing, cycle) in
@@ -346,13 +353,14 @@ fn a_write_controlled_by_ce_stores_the_byte() {
     assert_eq!(eeprom.memory(&mut sim)[0x7ff], 0x42);
 }
 
-/// A read while the chip writes is a DATA polling: I/O7 shows the complement of the bit
-/// written to it, and the other outputs are not known. Once the write is done, the outputs
-/// show the byte.
+/// A read while the chip writes is a DATA polling: I/O7 shows the complement of
+/// the bit written to it, and the other outputs are not known. Once the write
+/// is done, the outputs show the byte.
 ///
-/// Page 3: "During a write cycle, an attempted read of the data being written results in the
-/// complement of that data for I/O7 (the other outputs are indeterminate). When the write
-/// cycle is finished, true data appears on all outputs." Page 7, DATA polling waveforms.
+/// Page 3: "During a write cycle, an attempted read of the data being written
+/// results in the complement of that data for I/O7 (the other outputs are
+/// indeterminate). When the write cycle is finished, true data appears on all
+/// outputs." Page 7, DATA polling waveforms.
 #[test]
 fn a_read_during_a_write_is_a_data_polling() {
     for byte_written in [0x99u8, 0x12] {
@@ -377,8 +385,8 @@ fn a_read_during_a_write_is_a_data_polling() {
 
 /// A write started before the last has been written is a finding.
 ///
-/// Page 3: "Once the end of a write cycle has been detected, a new access for a read or a write
-/// can begin." Page 6: tWC 1.0 ms at most.
+/// Page 3: "Once the end of a write cycle has been detected, a new access for a
+/// read or a write can begin." Page 6: tWC 1.0 ms at most.
 #[test]
 fn a_write_during_a_write_is_a_finding() {
     let mut sim = Sim::new();
@@ -389,16 +397,18 @@ fn a_write_during_a_write_is_a_finding() {
         cx.delay(Time::from_us(500)).await;
         write(cx, controls, 3, 4).await;
     });
-    // The second write's pulse starts 400 ns after the first's ends, at START + 300 ns.
+    // The second write's pulse starts 400 ns after the first's ends, at START +
+    // 300 ns.
     let at = START + ns(500) + Time::from_us(500);
     let result = sim.run_until(START + Time::from_ms(3));
     assert_eq!(result, busy(at, "AT28C16 write cycle"));
 }
 
-/// A write in the first 5 ms after power-up is a finding: the chip may ignore it.
+/// A write in the first 5 ms after power-up is a finding: the chip may ignore
+/// it.
 ///
-/// Page 3: "once VCC has reached 3.8V the device will automatically time out 5 ms (typical)
-/// before allowing a byte write". The datasheet gives no maximum.
+/// Page 3: "once VCC has reached 3.8V the device will automatically time out 5
+/// ms (typical) before allowing a byte write". The datasheet gives no maximum.
 #[test]
 fn a_write_soon_after_power_up_is_a_finding() {
     let mut sim = Sim::new();
@@ -431,8 +441,8 @@ fn floating_data_at_a_write_is_a_finding() {
     assert_eq!(result, found(FindingKind::FloatingInput, "I/O3", at, "AT28C16 I/O3"));
 }
 
-/// A WE that floats while CE is low and OE high is a finding, as nobody knows whether it
-/// writes.
+/// A WE that floats while CE is low and OE high is a finding, as nobody knows
+/// whether it writes.
 ///
 /// Page 4, operating modes: a write is CE at VIL, OE at VIH and WE at VIL.
 #[test]
@@ -461,13 +471,15 @@ enum Pin {
     We,
 }
 
-/// When the write pulse of the timing tests starts, with WE falling, and ends, with WE rising.
+/// When the write pulse of the timing tests starts, with WE falling, and ends,
+/// with WE rising.
 const FALL: Time = Time::from_ns(5_000_300);
 const RISE: Time = Time::from_ns(5_000_500);
 
-/// A write controlled by WE, from FALL to RISE, with OE high, CE low from 5 ns before FALL, A0
-/// to A10 low and I/O0 to I/O7 low and driven from 5 ms, and the inputs driven at the times
-/// given as well. While CE is high, OE may be low without the outputs driving the data.
+/// A write controlled by WE, from FALL to RISE, with OE high, CE low from 5 ns
+/// before FALL, A0 to A10 low and I/O0 to I/O7 low and driven from 5 ms, and
+/// the inputs driven at the times given as well. While CE is high, OE may be
+/// low without the outputs driving the data.
 fn write_with(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
     run_bench(move |cx, controls| async move {
         let mut events = events;
@@ -506,9 +518,11 @@ where
     sim.run_until(Time::from_ms(7))
 }
 
-/// The address must be steady 10 ns before the write pulse starts and 50 ns after.
+/// The address must be steady 10 ns before the write pulse starts and 50 ns
+/// after.
 ///
-/// Page 6: tAS 10 ns, tAH 50 ns, both at least, measured from the falling edge of WE.
+/// Page 6: tAS 10 ns, tAH 50 ns, both at least, measured from the falling edge
+/// of WE.
 #[test]
 fn the_address_must_be_steady_around_the_start_of_a_write() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
@@ -521,7 +535,8 @@ fn the_address_must_be_steady_around_the_start_of_a_write() {
     assert_eq!(change(FALL + ns(50)), OK);
 }
 
-/// OE must be high 10 ns before the write pulse starts, and 10 ns after it ends.
+/// OE must be high 10 ns before the write pulse starts, and 10 ns after it
+/// ends.
 ///
 /// Page 6: tOES 10 ns and tOEH 10 ns, at least.
 #[test]
@@ -541,7 +556,8 @@ fn oe_must_be_high_around_a_write() {
 
 /// The data must be steady 50 ns before the write pulse ends and 10 ns after.
 ///
-/// Page 6: tDS 50 ns, tDH 10 ns, both at least, measured from the rising edge of WE.
+/// Page 6: tDS 50 ns, tDH 10 ns, both at least, measured from the rising edge
+/// of WE.
 #[test]
 fn the_data_must_be_steady_around_the_end_of_a_write() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
@@ -556,7 +572,8 @@ fn the_data_must_be_steady_around_the_end_of_a_write() {
 
 /// A write pulse must last from 100 ns to 1000 ns.
 ///
-/// Page 6: tWP, write pulse width (WE or CE), 100 ns at least and 1000 ns at most.
+/// Page 6: tWP, write pulse width (WE or CE), 100 ns at least and 1000 ns at
+/// most.
 #[test]
 fn a_write_pulse_must_last_100_to_1000_ns() {
     let kind = FindingKind::PulseDuration;
@@ -602,7 +619,9 @@ fn the_contents_must_be_2048_bytes() {
     add(&mut sim, pins, Timing::AT28C16_15, vec![0; 1024]);
 }
 
-/// The AT28C16's PDIP and SOIC packages put A7 to A0 on pins 1 to 8, I/O0 to I/O2 on 9 to 11, I/O3 to I/O7 on 13 to 17, CE on 18, A10 on 19, OE on 20, WE on 21, and A9 and A8 on 22 and 23, with GND on 12 and VCC on 24.
+/// The AT28C16's PDIP and SOIC packages put A7 to A0 on pins 1 to 8, I/O0 to
+/// I/O2 on 9 to 11, I/O3 to I/O7 on 13 to 17, CE on 18, A10 on 19, OE on 20, WE
+/// on 21, and A9 and A8 on 22 and 23, with GND on 12 and VCC on 24.
 ///
 /// 0540B page 1, the PDIP and SOIC pin configuration.
 #[test]

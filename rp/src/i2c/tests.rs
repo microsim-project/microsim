@@ -219,9 +219,9 @@ fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> Vec<char> {
         .collect()
 }
 
-/// The bus from the edge `from` on to now, as a target sees it: S for a START, Sr for
-/// a repeated START, P for a STOP, and each byte as two hex digits with A
-/// for an acknowledge or N for none. Bits are taken at the rising edges
+/// The bus from the edge `from` on to now, as a target sees it: S for a START,
+/// Sr for a repeated START, P for a STOP, and each byte as two hex digits with
+/// A for an acknowledge or N for none. Bits are taken at the rising edges
 /// of SCL.
 fn decode(chip: &Standalone, from: u64) -> Vec<String> {
     // From the edge before, as a START can come at the edge of the write.

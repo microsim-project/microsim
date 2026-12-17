@@ -11,11 +11,11 @@
 //! TXFIFO, one byte for a frame of up to 8 bits and two, the low one first,
 //! for a longer one. SPIx_DR takes a byte, or a half-word that holds two
 //! frames of up to 8 bits ("data packing"). A word access to a register
-//! covers it and the 16 bits after it, so it acts as a half-word one. TXFIFO and RXFIFO hold four
-//! bytes each. The controller starts a frame once TXFIFO holds one, with
-//! SPE and MSTR set, and frames follow each other while TXFIFO has more.
-//! Each received frame goes to RXFIFO, or is lost with OVR set if it does
-//! not fit. TXE is set while TXFIFO holds two bytes or fewer, and RXNE
+//! covers it and the 16 bits after it, so it acts as a half-word one. TXFIFO
+//! and RXFIFO hold four bytes each. The controller starts a frame once TXFIFO
+//! holds one, with SPE and MSTR set, and frames follow each other while TXFIFO
+//! has more. Each received frame goes to RXFIFO, or is lost with OVR set if it
+//! does not fit. TXE is set while TXFIFO holds two bytes or fewer, and RXNE
 //! while RXFIFO holds a byte with FRXTH, or two bytes without. BSY is set
 //! from when TXFIFO takes data until the last frame ends. FTLVL and FRLVL
 //! give the FIFOs' levels, in quarters.

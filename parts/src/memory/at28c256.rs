@@ -16,15 +16,15 @@
 //!   nobody knows, as tOH, how long the old data holds, is 0. They show the
 //!   byte once tACC has passed since the address last changed, tCE since CE
 //!   fell and tOE since OE fell.
-//! - When CE or OE rises, the outputs are at levels nobody knows until tDF
-//!   has passed, and float from then. On hardware they float somewhere in
-//!   that time.
+//! - When CE or OE rises, the outputs are at levels nobody knows until tDF has
+//!   passed, and float from then. On hardware they float somewhere in that
+//!   time.
 //! - When the outputs are enabled, they leave high impedance at once.
-//! - With CE and OE low and WE low as well, or while CE, OE or WE floats or
-//!   is at a level nobody knows, the datasheet does not say what the
-//!   outputs do: they are driven to levels nobody knows.
-//! - While an address input floats or is at a level nobody knows, so is
-//!   the byte that the outputs show.
+//! - With CE and OE low and WE low as well, or while CE, OE or WE floats or is
+//!   at a level nobody knows, the datasheet does not say what the outputs do:
+//!   they are driven to levels nobody knows.
+//! - While an address input floats or is at a level nobody knows, so is the
+//!   byte that the outputs show.
 //!
 //! # Writes
 //!
@@ -40,18 +40,16 @@
 //! From the first byte loaded until the write ends, a read is a polling
 //! operation (section 6):
 //!
-//! - DATA polling: a read of the last byte loaded shows the complement of
-//!   its bit 7 on I/O7. At any other address, I/O7 is at a level nobody
-//!   knows.
-//! - Toggle bit: each read, started by CE or OE falling, shows I/O6 the
-//!   other way from the read before. The datasheet says its first level
-//!   "will vary" (section 6.17), so the model takes it to be low. A read
-//!   whose OE falls less than the toggle bit's tOEH after a byte was loaded,
-//!   or after OE was high for less than tOEHP (table 6-6), shows I/O6 at a
-//!   level nobody knows, and so does every read after it until the write
-//!   ends.
-//! - I/O0 to I/O5 are at levels nobody knows. The datasheet does not say
-//!   what they show.
+//! - DATA polling: a read of the last byte loaded shows the complement of its
+//!   bit 7 on I/O7. At any other address, I/O7 is at a level nobody knows.
+//! - Toggle bit: each read, started by CE or OE falling, shows I/O6 the other
+//!   way from the read before. The datasheet says its first level "will vary"
+//!   (section 6.17), so the model takes it to be low. A read whose OE falls
+//!   less than the toggle bit's tOEH after a byte was loaded, or after OE was
+//!   high for less than tOEHP (table 6-6), shows I/O6 at a level nobody knows,
+//!   and so does every read after it until the write ends.
+//! - I/O0 to I/O5 are at levels nobody knows. The datasheet does not say what
+//!   they show.
 //!
 //! What a write asks of its inputs (tables 6-3 and 6-4) is checked, and
 //! what misses it is reported as a

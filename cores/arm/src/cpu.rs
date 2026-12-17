@@ -1710,7 +1710,8 @@ impl Cpu {
             self.set_reg(d, value);
             return Ok(3);
         }
-        // DSB, DMB, ISB: with one core and no caches there is nothing to wait for.
+        // DSB, DMB, ISB: with one core and no caches there is nothing to wait
+        // for.
         if op1 == 0xF3BF && matches!(op2 & 0xFFF0, 0x8F40 | 0x8F50 | 0x8F60) {
             return Ok(3);
         }

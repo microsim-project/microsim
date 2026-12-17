@@ -38,16 +38,16 @@
 //!
 //! These stop the run with [`Fault::Undefined`], which names them:
 //!
-//! - Alarm Search before the first conversion, or after one whose alarm
-//!   could go either way;
-//! - a reset before Write Scratchpad has its three bytes, after which
-//!   "the data may be corrupted" (section Write Scratchpad);
+//! - Alarm Search before the first conversion, or after one whose alarm could
+//!   go either way;
+//! - a reset before Write Scratchpad has its three bytes, after which "the data
+//!   may be corrupted" (section Write Scratchpad);
 //! - a slot after a function command is over, such as a tenth byte of Read
 //!   Scratchpad;
-//! - a read slot after Recall E2, as the data sheet gives no time for it.
-//!   The recalled data is in the scratchpad at once;
-//! - Convert T, Write or Copy Scratchpad or Recall E2 while a conversion
-//!   or a copy is running;
+//! - a read slot after Recall E2, as the data sheet gives no time for it. The
+//!   recalled data is in the scratchpad at once;
+//! - Convert T, Write or Copy Scratchpad or Recall E2 while a conversion or a
+//!   copy is running;
 //! - a function command the chip does not have;
 //! - a temperature outside the operating range of -55 °C to +125 °C.
 

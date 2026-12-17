@@ -372,9 +372,9 @@ fn with_two_stop_bits_a_frame_is_delivered_at_the_end_of_the_first() {
 /// A byte that arrives while RXNE is still set is lost and sets ORE, and RDR
 /// keeps the earlier one.
 ///
-/// ORE requests the interrupt with RXNEIE. RM0490 rev 6 section 26.5.6: "the RDR
-/// content is not lost", and "an interrupt is generated if either the RXNEIE or
-/// the EIE bit is set".
+/// ORE requests the interrupt with RXNEIE. RM0490 rev 6 section 26.5.6: "the
+/// RDR content is not lost", and "an interrupt is generated if either the
+/// RXNEIE or the EIE bit is set".
 #[test]
 fn a_byte_arriving_before_the_last_is_read_overruns() {
     let mut b = bench();
@@ -466,8 +466,8 @@ fn the_start_bit_is_checked_twice() {
 /// One of a bit's three samples out of step loses the vote, and NE is set with
 /// RXNE.
 ///
-/// RM0490 rev 6 table 128 gives the vote, and section 26.5.6 says "The NE bit is
-/// set at the rising edge of the RXNE bit".
+/// RM0490 rev 6 table 128 gives the vote, and section 26.5.6 says "The NE bit
+/// is set at the rising edge of the RXNE bit".
 #[test]
 fn a_disagreeing_sample_is_noise() {
     let mut b = bench();
@@ -488,8 +488,8 @@ fn a_disagreeing_sample_is_noise() {
 /// is still read correctly.
 ///
 /// With BRR = 104, a sample is 6.5 cycles. RM0490 rev 6 table 130 tolerates
-/// 3.33 % with BRR[3:0] other than 0000, oversampling by 16, M = 00 and ONEBIT =
-/// 0.
+/// 3.33 % with BRR[3:0] other than 0000, oversampling by 16, M = 00 and ONEBIT
+/// = 0.
 #[test]
 fn a_fractional_sample_period_tolerates_a_slow_sender() {
     let mut b = bench();

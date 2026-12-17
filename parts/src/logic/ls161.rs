@@ -206,7 +206,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     counter::add(sim, pins, &NAMES, timing, required);
 }
 
-/// The pins of the SN74LS161A's D and N packages: 16, with VCC on 16 and GND on 8.
+/// The pins of the SN74LS161A's D and N packages: 16, with VCC on 16 and GND on
+/// 8.
 pub const PACKAGE: Package = Package::dip(16);
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.

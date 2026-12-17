@@ -76,8 +76,8 @@ impl Clocks {
     /// cycles.
     pub fn set_apb_divider(&mut self, divider: u64) -> Result<(), Fault> {
         if divider != self.apb_divider && self.on_pclk > 0 {
-            // A USART, a timer or the WWDG works out its timing in HCLK cycles from
-            // the divider when it starts, so a change would go unnoticed.
+            // A USART, a timer or the WWDG works out its timing in HCLK cycles
+            // from the divider when it starts, so a change would go unnoticed.
             return Err(Fault::Unmodelled {
                 what: "changing the APB prescaler while a peripheral counts PCLK cycles",
             });
@@ -102,8 +102,8 @@ impl Clocks {
 mod tests {
     use super::*;
 
-    /// RM0490 rev 6 table 14: up to 24 MHz with no wait state, up to 48 MHz with
-    /// one.
+    /// RM0490 rev 6 table 14: up to 24 MHz with no wait state, up to 48 MHz
+    /// with one.
     #[test]
     fn hclk_is_limited_by_the_flash_wait_states() {
         let mut clocks = Clocks::new(12_000_000);

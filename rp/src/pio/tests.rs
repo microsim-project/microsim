@@ -122,8 +122,8 @@ fn load_at(chip: &mut Standalone, address: u32, instructions: &[u16]) {
     }
 }
 
-/// Give the pins of a clocked interface, [`DATA`] and [`CLOCK`], PIO0 as their function, as
-/// [`chip`] does GPIO2.
+/// Give the pins of a clocked interface, [`DATA`] and [`CLOCK`], PIO0 as their
+/// function, as [`chip`] does GPIO2.
 fn clocked_pins(chip: &mut Standalone) {
     for pin in [DATA, CLOCK] {
         function(chip, pin, 6);
@@ -131,19 +131,21 @@ fn clocked_pins(chip: &mut Standalone) {
     }
 }
 
-/// PINCTRL for a clocked interface: OUT on [`DATA`], SET on both pins from DATA up, and
-/// side-set of `count` bits, the enable bit included, on [`CLOCK`] (table 395).
+/// PINCTRL for a clocked interface: OUT on [`DATA`], SET on both pins from DATA
+/// up, and side-set of `count` bits, the enable bit included, on [`CLOCK`]
+/// (table 395).
 fn clocked(count: u8) -> u32 {
     side_set(count, CLOCK) | 2 << 26 | 1 << 20 | DATA << 5 | DATA
 }
 
-/// The fields of PINCTRL for side-set of `count` bits, the enable bit included, from GPIO `base`
-/// up (table 395).
+/// The fields of PINCTRL for side-set of `count` bits, the enable bit included,
+/// from GPIO `base` up (table 395).
 fn side_set(count: u8, base: u32) -> u32 {
     u32::from(count) << 29 | base << 10
 }
 
-/// EXECCTRL with the wrap from `bottom` to `top`, and SIDE_EN and SIDE_PINDIR (table 391).
+/// EXECCTRL with the wrap from `bottom` to `top`, and SIDE_EN and SIDE_PINDIR
+/// (table 391).
 fn side_wrap(bottom: u8, top: u8, side_en: bool, side_pindir: bool) -> u32 {
     wrap(bottom, top) | u32::from(side_en) << 30 | u32::from(side_pindir) << 29
 }
@@ -206,10 +208,11 @@ fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
 
 /// The block's registers after reset.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f tables 377 to 380, 383 and 385 to 387: CTRL, FDEBUG, FLEVEL,
-/// IRQ, INPUT_SYNC_BYPASS, DBG_PADOUT and DBG_PADOE reset to 0, and FSTAT to 0x0f000f00, every
-/// FIFO empty. Tables 390 to 392 and 395: SMx_CLKDIV resets to 0x00010000, a divisor of 1,
-/// SMx_EXECCTRL to 0x0001f000, SMx_SHIFTCTRL to 0x000c0000 and SMx_PINCTRL to 0x14000000. Table
+/// RP2040-datasheet build 4c5ccacb2c2f tables 377 to 380, 383 and 385 to 387:
+/// CTRL, FDEBUG, FLEVEL, IRQ, INPUT_SYNC_BYPASS, DBG_PADOUT and DBG_PADOE reset
+/// to 0, and FSTAT to 0x0f000f00, every FIFO empty. Tables 390 to 392 and 395:
+/// SMx_CLKDIV resets to 0x00010000, a divisor of 1, SMx_EXECCTRL to 0x0001f000,
+/// SMx_SHIFTCTRL to 0x000c0000 and SMx_PINCTRL to 0x14000000. Table
 /// 393: SMx_ADDR resets to 0.
 #[test]
 fn after_reset_the_registers_have_their_reset_values() {
@@ -239,25 +242,28 @@ fn after_reset_the_registers_have_their_reset_values() {
     }
 }
 
-/// DBG_CFGINFO gives 32 instructions, four state machines and FIFOs four words deep.
+/// DBG_CFGINFO gives 32 instructions, four state machines and FIFOs four words
+/// deep.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 388: IMEM_SIZE is bits 21:16, SM_COUNT 11:8 and
-/// FIFO_DEPTH 5:0. Section 3.2.2: "Each PIO instance has a 32-slot instruction memory". Section
-/// 3.1: "four state machines". Section 3.2.3.5: "a pair of 4-word deep FIFOs".
+/// RP2040-datasheet build 4c5ccacb2c2f table 388: IMEM_SIZE is bits 21:16,
+/// SM_COUNT 11:8 and FIFO_DEPTH 5:0. Section 3.2.2: "Each PIO instance has a
+/// 32-slot instruction memory". Section 3.1: "four state machines". Section
+/// 3.2.3.5: "a pair of 4-word deep FIFOs".
 #[test]
 fn dbg_cfginfo_gives_the_rp2040s_parameters() {
     let (mut chip, _) = chip();
     assert_eq!(read(&mut chip, DBG_CFGINFO), 0x0020_0404);
 }
 
-/// An instruction executed in one cycle changes its pins at the next edge, and a state machine
-/// executes an instruction in every cycle, from the cycle it is enabled in. WRAP_TOP wraps to
-/// WRAP_BOTTOM.
+/// An instruction executed in one cycle changes its pins at the next edge, and
+/// a state machine executes an instruction in every cycle, from the cycle it is
+/// enabled in. WRAP_TOP wraps to WRAP_BOTTOM.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "On every system clock cycle, each state
-/// machine fetches, decodes and executes one instruction". Section 3.5.6.1: "There is a register
-/// stage between each state machine and the pin mapping logic". Table 391: WRAP_TOP, "After
-/// reaching this address, execution is wrapped to wrap_bottom".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "On every system clock
+/// cycle, each state machine fetches, decodes and executes one instruction".
+/// Section 3.5.6.1: "There is a register stage between each state machine and
+/// the pin mapping logic". Table 391: WRAP_TOP, "After reaching this address,
+/// execution is wrapped to wrap_bottom".
 #[test]
 fn a_state_machine_drives_its_pins_from_the_edge_after_each_instruction() {
     let (mut chip, _) = chip();
@@ -281,8 +287,8 @@ fn a_state_machine_drives_its_pins_from_the_edge_after_each_instruction() {
 
 /// A delay holds the state machine for that many cycles after the instruction.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "Instructions may also insert a delay of up
-/// to 31 cycles before the next instruction is executed".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "Instructions may also
+/// insert a delay of up to 31 cycles before the next instruction is executed".
 #[test]
 fn a_delay_holds_the_next_instruction_back() {
     let (mut chip, _) = chip();
@@ -303,12 +309,12 @@ fn a_delay_holds_the_next_instruction_back() {
     assert_eq!(wave(&chip, OUT, start, 10), "ZLHHHLHHHL");
 }
 
-/// Without a wrap, execution runs on past the program, into instruction memory that holds JMP 0
-/// after reset.
+/// Without a wrap, execution runs on past the program, into instruction memory
+/// that holds JMP 0 after reset.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "PC increments by one each cycle". Table
-/// 391: WRAP_TOP resets to 0x1f. Table 389: the instruction memory resets to 0x0000, which is
-/// JMP 0 by table 374.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.2: "PC increments by one
+/// each cycle". Table 391: WRAP_TOP resets to 0x1f. Table 389: the instruction
+/// memory resets to 0x0000, which is JMP 0 by table 374.
 #[test]
 fn after_reset_the_instruction_memory_holds_jmp_0() {
     let (mut chip, _) = chip();
@@ -327,13 +333,14 @@ fn after_reset_the_instruction_memory_holds_jmp_0() {
     assert_eq!(wave(&chip, OUT, start, 9), "ZLHLLLHLL");
 }
 
-/// A state machine sees its own output two cycles after it set it with the synchronisers
-/// bypassed, and four cycles after through them.
+/// A state machine sees its own output two cycles after it set it with the
+/// synchronisers bypassed, and four cycles after through them.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.1: "a state machine observing its own
-/// outputs is subject to the following delays: when bypassing synchronisers, a two-cycle delay;
-/// when synchronisers are engaged, a four-cycle delay". Table 385: a bit of INPUT_SYNC_BYPASS
-/// set bypasses the synchroniser of its GPIO.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.1: "a state machine
+/// observing its own outputs is subject to the following delays: when bypassing
+/// synchronisers, a two-cycle delay; when synchronisers are engaged, a
+/// four-cycle delay". Table 385: a bit of INPUT_SYNC_BYPASS set bypasses the
+/// synchroniser of its GPIO.
 #[test]
 fn a_state_machine_sees_its_own_output_two_or_four_cycles_later() {
     let program = pio_asm!(
@@ -357,12 +364,12 @@ fn a_state_machine_sees_its_own_output_two_or_four_cycles_later() {
     }
 }
 
-/// A WAIT sees a change of a pin at the edge after it, plus the synchroniser's two cycles, and
-/// the instruction after it runs in the next cycle.
+/// A WAIT sees a change of a pin at the edge after it, plus the synchroniser's
+/// two cycles, and the instruction after it runs in the next cycle.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.3: the synchroniser "adds two cycles of
-/// latency to input sampling". Section 3.4.3.2: WAIT GPIO waits on the "System GPIO input
-/// selected by Index".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.3: the synchroniser "adds
+/// two cycles of latency to input sampling". Section 3.4.3.2: WAIT GPIO waits
+/// on the "System GPIO input selected by Index".
 #[test]
 fn wait_follows_a_pin_driven_from_outside() {
     let program = pio_asm!(
@@ -390,12 +397,14 @@ fn wait_follows_a_pin_driven_from_outside() {
     }
 }
 
-/// A state machine that waits for a long time is ready at once when what it waits for comes: a
-/// word pulled in the cycle it is written in drives the pins at the edge after the OUT.
+/// A state machine that waits for a long time is ready at once when what it
+/// waits for comes: a word pulled in the cycle it is written in drives the pins
+/// at the edge after the OUT.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.7.2: a blocking PULL stalls "if TX FIFO is
-/// empty". Section 3.2.4: "the state machine will continue executing this instruction on the
-/// next cycle". Section 3.4.5.2: OUT PINS writes the bits shifted out of the OSR to the pins.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.7.2: a blocking PULL stalls
+/// "if TX FIFO is empty". Section 3.2.4: "the state machine will continue
+/// executing this instruction on the next cycle". Section 3.4.5.2: OUT PINS
+/// writes the bits shifted out of the OSR to the pins.
 #[test]
 fn a_stalled_pull_takes_a_word_after_any_time() {
     let (mut chip, _) = chip();
@@ -420,13 +429,13 @@ fn a_stalled_pull_takes_a_word_after_any_time() {
     assert_eq!(read(&mut chip, FDEBUG), 1 << 24, "TXSTALL of SM0");
 }
 
-/// OUT shifts the OSR right by default, from its LSB, and left from its MSB, onto OUT_COUNT pins
-/// from OUT_BASE up.
+/// OUT shifts the OSR right by default, from its LSB, and left from its MSB,
+/// onto OUT_COUNT pins from OUT_BASE up.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.5.2: the data is "the least significant Bit
-/// count bits of the OSR if SHIFTCTRL_OUT_SHIFTDIR is to the right, otherwise it is the most
-/// significant bits". Section 3.5.6: "The least-significant bit of OUT data is mapped to
-/// PINCTRL_OUT_BASE".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.5.2: the data is "the least
+/// significant Bit count bits of the OSR if SHIFTCTRL_OUT_SHIFTDIR is to the
+/// right, otherwise it is the most significant bits". Section 3.5.6: "The
+/// least-significant bit of OUT data is mapped to PINCTRL_OUT_BASE".
 #[test]
 fn out_shifts_the_osr_onto_the_pins_either_way() {
     let program = pio_asm!(
@@ -457,13 +466,15 @@ fn out_shifts_the_osr_onto_the_pins_either_way() {
     }
 }
 
-/// IN shifts the pins into the ISR from IN_BASE up, from the left by default and from the right
-/// with IN_SHIFTDIR clear, and PUSH puts the ISR into the RX FIFO, which RXF0 reads.
+/// IN shifts the pins into the ISR from IN_BASE up, from the left by default
+/// and from the right with IN_SHIFTDIR clear, and PUSH puts the ISR into the RX
+/// FIFO, which RXF0 reads.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.4.2: "First the ISR is shifted to the left or
-/// right to make room for the new input data, then the input data is copied into the gap this
-/// leaves". Table 392: IN_SHIFTDIR, "1 = shift input shift register to right (data enters from
-/// left)". Section 3.5.6.2: "the LSB is the GPIO selected by PINCTRL_IN_BASE". Section 3.4.6.2:
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.4.2: "First the ISR is
+/// shifted to the left or right to make room for the new input data, then the
+/// input data is copied into the gap this leaves". Table 392: IN_SHIFTDIR, "1 =
+/// shift input shift register to right (data enters from left)". Section
+/// 3.5.6.2: "the LSB is the GPIO selected by PINCTRL_IN_BASE". Section 3.4.6.2:
 /// PUSH pushes "the contents of the ISR into the RX FIFO".
 #[test]
 fn in_shifts_the_pins_into_the_isr_either_way() {
@@ -494,9 +505,10 @@ fn in_shifts_the_pins_into_the_isr_either_way() {
 
 /// JMP X-- branches while X is not 0, and decrements X either way.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.2.2: "X--: scratch X non-zero, prior to
-/// decrement", and "JMP X-- and JMP Y-- always decrement scratch register X or Y". Section
-/// 3.4.10.2: SET X sets X's "5 LSBs [...] to Data".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.2.2: "X--: scratch X
+/// non-zero, prior to decrement", and "JMP X-- and JMP Y-- always decrement
+/// scratch register X or Y". Section 3.4.10.2: SET X sets X's "5 LSBs [...] to
+/// Data".
 #[test]
 fn jmp_x_decrement_loops_until_x_is_zero() {
     let (mut chip, _) = chip();
@@ -524,8 +536,9 @@ fn jmp_x_decrement_loops_until_x_is_zero() {
 
 /// JMP PIN branches on the GPIO that EXECCTRL's JMP_PIN selects.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.2.2: "JMP PIN branches on the GPIO selected by
-/// EXECCTRL_JMP_PIN [...] The branch is taken if the GPIO is high".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.2.2: "JMP PIN branches on
+/// the GPIO selected by EXECCTRL_JMP_PIN [...] The branch is taken if the GPIO
+/// is high".
 #[test]
 fn jmp_pin_branches_on_the_jump_pin() {
     let program = pio_asm!(
@@ -554,13 +567,13 @@ fn jmp_pin_branches_on_the_jump_pin() {
     }
 }
 
-/// MOV inverts and bit-reverses, and its STATUS source is all ones while the TX FIFO holds fewer
-/// words than STATUS_N.
+/// MOV inverts and bit-reverses, and its STATUS source is all ones while the TX
+/// FIFO holds fewer words than STATUS_N.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: "Invert sets each bit in Destination to
-/// the logical NOT of the corresponding bit in Source" and "Bit reverse sets each bit n in
-/// Destination to bit 31 - n in Source". Table 391: STATUS_SEL 0, "All-ones if TX FIFO level <
-/// N, otherwise all-zeroes".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: "Invert sets each bit
+/// in Destination to the logical NOT of the corresponding bit in Source" and
+/// "Bit reverse sets each bit n in Destination to bit 31 - n in Source". Table
+/// 391: STATUS_SEL 0, "All-ones if TX FIFO level < N, otherwise all-zeroes".
 #[test]
 fn mov_inverts_reverses_and_reads_the_status() {
     let (mut chip, _) = chip();
@@ -586,11 +599,13 @@ fn mov_inverts_reverses_and_reads_the_status() {
     assert_eq!(read(&mut chip, RXF0), 0xFFFF_FFFF);
 }
 
-/// A blocking PUSH stalls on a full RX FIFO and sets RXSTALL, and a read of RXF0 lets it go on.
+/// A blocking PUSH stalls on a full RX FIFO and sets RXSTALL, and a read of
+/// RXF0 lets it go on.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: "Block: If 1, stall execution if RX FIFO
-/// is full". Table 379: RXSTALL, "State machine has stalled on full RX FIFO during a blocking
-/// PUSH". Table 378: RXFULL. Table 382: "Each read pops one word from the FIFO".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: "Block: If 1, stall
+/// execution if RX FIFO is full". Table 379: RXSTALL, "State machine has
+/// stalled on full RX FIFO during a blocking PUSH". Table 378: RXFULL. Table
+/// 382: "Each read pops one word from the FIFO".
 #[test]
 fn push_stalls_on_a_full_rx_fifo_until_it_is_read() {
     let (mut chip, _) = chip();
@@ -620,8 +635,8 @@ fn push_stalls_on_a_full_rx_fifo_until_it_is_read() {
 
 /// A nonblocking PULL from an empty TX FIFO copies X into the OSR.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.7.2: "If 0, pulling from an empty FIFO copies
-/// scratch X to OSR".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.7.2: "If 0, pulling from an
+/// empty FIFO copies scratch X to OSR".
 #[test]
 fn a_nonblocking_pull_from_an_empty_fifo_copies_x() {
     let (mut chip, _) = chip();
@@ -642,12 +657,13 @@ fn a_nonblocking_pull_from_an_empty_fifo_copies_x() {
     assert_eq!(read(&mut chip, FDEBUG), 0, "no stall");
 }
 
-/// The TX FIFO takes four words. A fifth is dropped and sets TXOVER, which a write of 1 clears.
+/// The TX FIFO takes four words. A fifth is dropped and sets TXOVER, which a
+/// write of 1 clears.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.3.5: "a pair of 4-word deep FIFOs". Table
-/// 381: "Attempting to write to a full FIFO has no effect on the FIFO state or contents, and sets
-/// the sticky FDEBUG_TXOVER error flag". Table 379: TXOVER, "Write 1 to clear". Table 380: the
-/// levels.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.3.5: "a pair of 4-word deep
+/// FIFOs". Table 381: "Attempting to write to a full FIFO has no effect on the
+/// FIFO state or contents, and sets the sticky FDEBUG_TXOVER error flag". Table
+/// 379: TXOVER, "Write 1 to clear". Table 380: the levels.
 #[test]
 fn a_write_to_a_full_tx_fifo_is_dropped_and_sets_txover() {
     let (mut chip, _) = chip();
@@ -663,12 +679,13 @@ fn a_write_to_a_full_tx_fifo_is_dropped_and_sets_txover() {
     assert_eq!(read(&mut chip, FDEBUG), 0);
 }
 
-/// Joined to TX, the TX FIFO takes eight words and the RX FIFO is full and empty at once. A
-/// change of the join empties the FIFOs.
+/// Joined to TX, the TX FIFO takes eight words and the RX FIFO is full and
+/// empty at once. A change of the join empties the FIFOs.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.3: "SHIFTCTRL_FJOIN can merge the two
-/// 4-entry FIFOs into a single 8-entry FIFO", and "The RX FIFO will appear both RXFULL and
-/// RXEMPTY in the FSTAT register". Table 392: "FIFOs are flushed when this bit is changed".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.3: "SHIFTCTRL_FJOIN can
+/// merge the two 4-entry FIFOs into a single 8-entry FIFO", and "The RX FIFO
+/// will appear both RXFULL and RXEMPTY in the FSTAT register". Table 392:
+/// "FIFOs are flushed when this bit is changed".
 #[test]
 fn a_fifo_joined_to_tx_takes_eight_words() {
     let (mut chip, _) = chip();
@@ -683,11 +700,12 @@ fn a_fifo_joined_to_tx_takes_eight_words() {
     assert_eq!(read(&mut chip, FLEVEL), 0);
 }
 
-/// IRQ WAIT sets its flag and waits until it is cleared, here by a write of IRQ.
+/// IRQ WAIT sets its flag and waits until it is cleared, here by a write of
+/// IRQ.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.9.2: "Wait: if 1, halt until the raised flag
-/// is lowered again, e.g. if a system interrupt handler has acknowledged the flag". Table 383:
-/// IRQ, "Write 1 to clear".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.9.2: "Wait: if 1, halt until
+/// the raised flag is lowered again, e.g. if a system interrupt handler has
+/// acknowledged the flag". Table 383: IRQ, "Write 1 to clear".
 #[test]
 fn irq_wait_waits_for_its_flag_to_be_cleared() {
     let (mut chip, _) = chip();
@@ -711,13 +729,14 @@ fn irq_wait_waits_for_its_flag_to_be_cleared() {
     assert_eq!(wave(&chip, OUT, cleared, 3), "LLH");
 }
 
-/// WAIT 1 IRQ waits for a flag, here forced by IRQ_FORCE, and clears it. A relative index adds
-/// the state machine's number to the two LSBs.
+/// WAIT 1 IRQ waits for a flag, here forced by IRQ_FORCE, and clears it. A
+/// relative index adds the state machine's number to the two LSBs.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.3.2: "If Polarity is 1, the selected IRQ flag
-/// is cleared by the state machine upon the wait condition being met", and "state machine 2 with
-/// a flag value of '0x11' will wait on flag 3". Table 384: IRQ_FORCE, "Writing a 1 to each of
-/// these bits will forcibly assert the corresponding IRQ".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.3.2: "If Polarity is 1, the
+/// selected IRQ flag is cleared by the state machine upon the wait condition
+/// being met", and "state machine 2 with a flag value of '0x11' will wait on
+/// flag 3". Table 384: IRQ_FORCE, "Writing a 1 to each of these bits will
+/// forcibly assert the corresponding IRQ".
 #[test]
 fn wait_irq_takes_a_forced_flag_by_a_relative_index() {
     let (mut chip, _) = chip();
@@ -741,11 +760,13 @@ fn wait_irq_takes_a_forced_flag_by_a_relative_index() {
     assert_eq!(read(&mut chip, IRQ), 0, "the wait cleared the flag");
 }
 
-/// State machines synchronise through the IRQ flags: one waits for the flag another sets.
+/// State machines synchronise through the IRQ flags: one waits for the flag
+/// another sets.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.7: "each state machine can set or clear any
-/// flag using the IRQ instruction, and can wait for a flag to go high or low using the WAIT IRQ
-/// instruction". Section 3.2.6: the flags are "visible to all state machines".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.7: "each state machine can
+/// set or clear any flag using the IRQ instruction, and can wait for a flag to
+/// go high or low using the WAIT IRQ instruction". Section 3.2.6: the flags are
+/// "visible to all state machines".
 #[test]
 fn a_state_machine_waits_for_a_flag_another_sets() {
     let (mut chip, _) = chip();
@@ -770,16 +791,17 @@ fn a_state_machine_waits_for_a_flag_another_sets() {
     assert_eq!(wave(&chip, OUT, start + 49, 1), "L");
     let set = enable(&mut chip, 0b11);
     run_to(&mut chip, set + 5);
-    // The flag is set at the end of cycle `set`, seen and cleared in the next, and the SET
-    // follows.
+    // The flag is set at the end of cycle `set`, seen and cleared in the next,
+    // and the SET follows.
     assert_eq!(wave(&chip, OUT, set, 4), "LLLH");
 }
 
-/// Of two state machines writing a pin in the same cycle, the higher-numbered wins.
+/// Of two state machines writing a pin in the same cycle, the higher-numbered
+/// wins.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.1: "For each GPIO, PIO collates the writes
-/// from all four state machines, and applies the write from the highest-numbered state
-/// machine".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.6.1: "For each GPIO, PIO
+/// collates the writes from all four state machines, and applies the write from
+/// the highest-numbered state machine".
 #[test]
 fn the_highest_numbered_state_machine_wins_a_pin() {
     let (mut chip, _) = chip();
@@ -805,12 +827,13 @@ fn the_highest_numbered_state_machine_wins_a_pin() {
     assert_eq!(wave(&chip, OUT, start + 1, 5), "LLLLL");
 }
 
-/// An instruction written to SMx_INSTR executes on a disabled state machine, without moving its
-/// program counter unless it jumps.
+/// An instruction written to SMx_INSTR executes on a disabled state machine,
+/// without moving its program counter unless it jumps.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "The program counter does not advance",
-/// and table 377: a disabled state machine executes "those written directly to SMx_INSTR by the
-/// system". Table 393: SMx_ADDR is the "Current instruction address".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "The program counter does
+/// not advance", and table 377: a disabled state machine executes "those
+/// written directly to SMx_INSTR by the system". Table 393: SMx_ADDR is the
+/// "Current instruction address".
 #[test]
 fn an_instruction_written_to_instr_executes_at_once() {
     let (mut chip, _) = chip();
@@ -829,12 +852,13 @@ fn an_instruction_written_to_instr_executes_at_once() {
     assert_eq!(read(&mut chip, SM0_ADDR), 5);
 }
 
-/// An instruction written to SMx_INSTR that stalls is latched until it completes, and EXEC_STALLED
-/// says so.
+/// An instruction written to SMx_INSTR that stalls is latched until it
+/// completes, and EXEC_STALLED says so.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "Instructions written to the INSTR register
-/// are permitted to stall, in which case the state machine will latch this instruction
-/// internally until it completes. This is signified by the EXECCTRL_EXEC_STALLED flag".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "Instructions written to
+/// the INSTR register are permitted to stall, in which case the state machine
+/// will latch this instruction internally until it completes. This is signified
+/// by the EXECCTRL_EXEC_STALLED flag".
 #[test]
 fn a_stalled_instruction_written_to_instr_waits_in_the_latch() {
     let (mut chip, _) = chip();
@@ -855,12 +879,12 @@ fn a_stalled_instruction_written_to_instr_waits_in_the_latch() {
     assert_eq!(read(&mut chip, SM0_EXECCTRL), 0x0001_F000);
 }
 
-/// OUT EXEC executes the data it shifts out as an instruction in the next cycle, and its own
-/// delay is ignored.
+/// OUT EXEC executes the data it shifts out as an instruction in the next
+/// cycle, and its own delay is ignored.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.5.2: "The OUT itself executes on one cycle,
-/// and the instruction from the OSR is executed on the next cycle. [...] Delay cycles on the
-/// initial OUT are ignored".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.5.2: "The OUT itself
+/// executes on one cycle, and the instruction from the OSR is executed on the
+/// next cycle. [...] Delay cycles on the initial OUT are ignored".
 #[test]
 fn out_exec_executes_its_data_in_the_next_cycle() {
     let (mut chip, _) = chip();
@@ -878,21 +902,21 @@ fn out_exec_executes_its_data_in_the_next_cycle() {
     let start = enable(&mut chip, 1);
     run_to(&mut chip, start + 10);
     let written = chip.cycles();
-    // SET PINS, 1: pulled in the cycle of the write, shifted out in the next and executed in the
-    // one after.
+    // SET PINS, 1: pulled in the cycle of the write, shifted out in the next
+    // and executed in the one after.
     write(&mut chip, TXF0, 0xE001);
     run_to(&mut chip, written + 5);
     assert_eq!(wave(&chip, OUT, written, 4), "LLLH");
     assert_eq!(read(&mut chip, SM0_ADDR), 3, "the executed instruction did not move on");
 }
 
-/// An instruction written to SMx_INSTR of a running state machine takes the place of one cycle
-/// of its program, without its delay.
+/// An instruction written to SMx_INSTR of a running state machine takes the
+/// place of one cycle of its program, without its delay.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "the state machine immediately decodes and
-/// executes that instruction, rather than the instruction it would have fetched from the PIO's
-/// instruction memory", and "Delay cycles are ignored on instructions written to the INSTR
-/// register".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "the state machine
+/// immediately decodes and executes that instruction, rather than the
+/// instruction it would have fetched from the PIO's instruction memory", and
+/// "Delay cycles are ignored on instructions written to the INSTR register".
 #[test]
 fn an_instruction_written_to_instr_takes_one_cycle_of_a_running_program() {
     let (mut chip, _) = chip();
@@ -910,8 +934,8 @@ fn an_instruction_written_to_instr_takes_one_cycle_of_a_running_program() {
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     let start = enable(&mut chip, 1);
     run_to(&mut chip, start + 4);
-    // SET X, 1 [7], in cycle start + 4, in place of the SET PINS, 0 due then, which follows in
-    // the next cycle.
+    // SET X, 1 [7], in cycle start + 4, in place of the SET PINS, 0 due then,
+    // which follows in the next cycle.
     write(&mut chip, SM0_INSTR, 0xE721);
     run_to(&mut chip, start + 12);
     assert_eq!(wave(&chip, OUT, start + 2, 8), "HLHHLHLH");
@@ -919,8 +943,9 @@ fn an_instruction_written_to_instr_takes_one_cycle_of_a_running_program() {
 
 /// A flag set and cleared by two state machines in the same cycle is set.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.7: "When a flag is both set and cleared on the
-/// same cycle, the set takes precedence and the clear is ignored".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.7: "When a flag is both set
+/// and cleared on the same cycle, the set takes precedence and the clear is
+/// ignored".
 #[test]
 fn a_flag_set_and_cleared_in_one_cycle_is_set() {
     let (mut chip, _) = chip();
@@ -946,8 +971,9 @@ fn a_flag_set_and_cleared_in_one_cycle_is_set() {
 
 /// SM_RESTART clears the ISR, but not X.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 377: SM_RESTART clears "the contents of the input
-/// shift register", and "the X/Y scratch registers are not affected".
+/// RP2040-datasheet build 4c5ccacb2c2f table 377: SM_RESTART clears "the
+/// contents of the input shift register", and "the X/Y scratch registers are
+/// not affected".
 #[test]
 fn sm_restart_clears_the_isr_but_not_x() {
     let (mut chip, _) = chip();
@@ -969,8 +995,8 @@ fn sm_restart_clears_the_isr_but_not_x() {
 
 /// PIO1 drives a pin with function 7, and PIO0 does not drive it then.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 280: PIO0 is function 6 and PIO1 function 7 of every
-/// pin of the user bank.
+/// RP2040-datasheet build 4c5ccacb2c2f table 280: PIO0 is function 6 and PIO1
+/// function 7 of every pin of the user bank.
 #[test]
 fn pio1_drives_a_pin_with_function_7() {
     let (mut chip, _) = chip();
@@ -987,11 +1013,11 @@ fn pio1_drives_a_pin_with_function_7() {
     assert_eq!(wave(&chip, OUT, chip.cycles(), 1), "H", "PIO1's output");
 }
 
-/// A PIO block held in reset stops driving its pins, and comes back with its registers as after
-/// reset.
+/// A PIO block held in reset stops driving its pins, and comes back with its
+/// registers as after reset.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 2.14: RESET holds PIO0, bit 10, in reset while it
-/// is set.
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.14: RESET holds PIO0, bit 10,
+/// in reset while it is set.
 #[test]
 fn a_pio_block_held_in_reset_lets_its_pins_go() {
     let (mut chip, _) = chip();
@@ -1009,8 +1035,8 @@ fn a_pio_block_held_in_reset_lets_its_pins_go() {
 
 /// A read of an empty RX FIFO faults, as its data is undefined.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 382: "The data returned to the system on a read from
-/// an empty FIFO is undefined".
+/// RP2040-datasheet build 4c5ccacb2c2f table 382: "The data returned to the
+/// system on a read from an empty FIFO is undefined".
 #[test]
 fn a_read_of_an_empty_rx_fifo_is_not_modelled() {
     let (mut chip, _) = chip();
@@ -1022,7 +1048,8 @@ fn a_read_of_an_empty_rx_fifo_is_not_modelled() {
 
 /// A clock divider with INT 0 and FRAC not 0 faults.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 390: "If INT is 0, FRAC must also be 0".
+/// RP2040-datasheet build 4c5ccacb2c2f table 390: "If INT is 0, FRAC must also
+/// be 0".
 #[test]
 fn a_clock_divider_with_int_0_and_a_fraction_is_not_modelled() {
     let (mut chip, _) = chip();
@@ -1036,7 +1063,8 @@ fn a_clock_divider_with_int_0_and_a_fraction_is_not_modelled() {
 
 /// A reserved encoding stops the block, and the next access to it faults.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: the operation 11 of MOV is "Reserved".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: the operation 11 of MOV
+/// is "Reserved".
 #[test]
 fn a_reserved_instruction_faults_at_the_next_access() {
     let (mut chip, _) = chip();
@@ -1052,9 +1080,10 @@ fn a_reserved_instruction_faults_at_the_next_access() {
 
 /// INTR reads 0xf0 after reset: every TX FIFO is not full.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 408 gives INTR a reset of 0, but its bits are status,
-/// and table 378 has FSTAT reset to 0x0f000f00, the TX FIFOs empty and not full. Tables 409 to
-/// 414: IRQ0_INTE to IRQ1_INTS reset to 0.
+/// RP2040-datasheet build 4c5ccacb2c2f table 408 gives INTR a reset of 0, but
+/// its bits are status, and table 378 has FSTAT reset to 0x0f000f00, the TX
+/// FIFOs empty and not full. Tables 409 to 414: IRQ0_INTE to IRQ1_INTS reset to
+/// 0.
 #[test]
 fn after_reset_intr_has_every_tx_fifo_not_full() {
     let (mut chip, _) = chip();
@@ -1064,12 +1093,13 @@ fn after_reset_intr_has_every_tx_fifo_not_full() {
     }
 }
 
-/// INTR gives the RX FIFOs that are not empty, the TX FIFOs that are not full, and the IRQ flags 0
-/// to 3.
+/// INTR gives the RX FIFOs that are not empty, the TX FIFOs that are not full,
+/// and the IRQ flags 0 to 3.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 408: SMn_RXNEMPTY are bits 3:0, SMn_TXNFULL 7:4, and
-/// SMn 11:8. Section 3.4.9.2: "IRQ flags 4-7 are visible only to the state machines; IRQ flags
-/// 0-3 can be routed out to system level interrupts".
+/// RP2040-datasheet build 4c5ccacb2c2f table 408: SMn_RXNEMPTY are bits 3:0,
+/// SMn_TXNFULL 7:4, and SMn 11:8. Section 3.4.9.2: "IRQ flags 4-7 are visible
+/// only to the state machines; IRQ flags 0-3 can be routed out to system level
+/// interrupts".
 #[test]
 fn intr_gives_the_fifos_and_the_irq_flags_0_to_3() {
     let (mut chip, _) = chip();
@@ -1085,12 +1115,13 @@ fn intr_gives_the_fifos_and_the_irq_flags_0_to_3() {
     assert_eq!(read(&mut chip, INTR), 0x4E2);
 }
 
-/// IRQ0_INTS and IRQ1_INTS are INTR masked by their INTE, with their INTF forced on. INTR and
-/// INTS are read-only.
+/// IRQ0_INTS and IRQ1_INTS are INTR masked by their INTE, with their INTF
+/// forced on. INTR and INTS are read-only.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f tables 409 to 414: IRQ0_INTE is the "Interrupt Enable for
-/// irq0", IRQ0_INTF the "Interrupt Force for irq0", and IRQ0_INTS the "Interrupt status after
-/// masking & forcing for irq0", and so for irq1. Table 408: INTR is RO.
+/// RP2040-datasheet build 4c5ccacb2c2f tables 409 to 414: IRQ0_INTE is the
+/// "Interrupt Enable for irq0", IRQ0_INTF the "Interrupt Force for irq0", and
+/// IRQ0_INTS the "Interrupt status after masking & forcing for irq0", and so
+/// for irq1. Table 408: INTR is RO.
 #[test]
 fn ints_is_intr_masked_and_forced() {
     let (mut chip, _) = chip();
@@ -1111,10 +1142,11 @@ fn ints_is_intr_masked_and_forced() {
     }
 }
 
-/// Each block's IRQ_0 and IRQ_1 are interrupts 7 and 8 for PIO0, and 9 and 10 for PIO1.
+/// Each block's IRQ_0 and IRQ_1 are interrupts 7 and 8 for PIO0, and 9 and 10
+/// for PIO1.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 81: PIO0_IRQ_0 is 7, PIO0_IRQ_1 8, PIO1_IRQ_0 9 and
-/// PIO1_IRQ_1 10.
+/// RP2040-datasheet build 4c5ccacb2c2f table 81: PIO0_IRQ_0 is 7, PIO0_IRQ_1 8,
+/// PIO1_IRQ_0 9 and PIO1_IRQ_1 10.
 #[test]
 fn the_blocks_request_interrupts_7_to_10() {
     for (block, intf, irq) in
@@ -1128,10 +1160,12 @@ fn the_blocks_request_interrupts_7_to_10() {
     }
 }
 
-/// A state machine requests an interrupt by setting an IRQ flag, without an access to the block.
+/// A state machine requests an interrupt by setting an IRQ flag, without an
+/// access to the block.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.6: IRQ flags 0-3 serve for "Asserting system
-/// level interrupts from a state machine program". Table 409: IRQ0_INTE's SM0 enables flag 0.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.6: IRQ flags 0-3 serve for
+/// "Asserting system level interrupts from a state machine program". Table 409:
+/// IRQ0_INTE's SM0 enables flag 0.
 #[test]
 fn a_state_machine_requests_an_interrupt_by_its_irq_flag() {
     let (mut chip, _) = chip();
@@ -1153,11 +1187,12 @@ fn a_state_machine_requests_an_interrupt_by_its_irq_flag() {
     assert_eq!(read(&mut chip, IRQ0_INTS), 0x100);
 }
 
-/// With SM0_RXNEMPTY enabled, the block requests its interrupt while the RX FIFO holds a word.
+/// With SM0_RXNEMPTY enabled, the block requests its interrupt while the RX
+/// FIFO holds a word.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.6.4: "If the SM0_RXNEMPTY bit is set in the
-/// IRQ0_INTE register, then PIO will raise its first interrupt request line whenever there is a
-/// character in state machine 0's RX FIFO".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.6.4: "If the SM0_RXNEMPTY bit
+/// is set in the IRQ0_INTE register, then PIO will raise its first interrupt
+/// request line whenever there is a character in state machine 0's RX FIFO".
 #[test]
 fn rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word() {
     let (mut chip, _) = chip();
@@ -1182,14 +1217,16 @@ fn rxnempty_requests_an_interrupt_while_the_rx_fifo_holds_a_word() {
     assert_eq!(read(&mut chip, IRQ0_INTS), 0);
 }
 
-/// JMP branches on !X, X!=Y, Y--, !Y and !OSRE as the datasheet gives them. Each condition here
-/// shifts a 1 into the ISR when the branch is taken, and a 0 when not.
+/// JMP branches on !X, X!=Y, Y--, !Y and !OSRE as the datasheet gives them.
+/// Each condition here shifts a 1 into the ISR when the branch is taken, and a
+/// 0 when not.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.2.2: "!X: scratch X zero", "Y--: scratch Y
-/// non-zero, prior to decrement", "X!=Y: scratch X not equal scratch Y", "!OSRE: output shift
-/// register not empty", which "compares the bits shifted out since the last PULL with the shift
-/// count threshold". Section 3.2.3.3: "MOV OSR, ... clears the output shift counter to 0". X is
-/// 1 throughout, so IN X, 1 shifts in a 1.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.2.2: "!X: scratch X zero",
+/// "Y--: scratch Y non-zero, prior to decrement", "X!=Y: scratch X not equal
+/// scratch Y", "!OSRE: output shift register not empty", which "compares the
+/// bits shifted out since the last PULL with the shift count threshold".
+/// Section 3.2.3.3: "MOV OSR, ... clears the output shift counter to 0". X is 1
+/// throughout, so IN X, 1 shifts in a 1.
 #[test]
 fn jmp_takes_its_conditions() {
     let (mut chip, _) = chip();
@@ -1235,8 +1272,8 @@ fn jmp_takes_its_conditions() {
 
 /// WAIT PIN waits on the pin its index selects from IN_BASE up.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.3.2: "the pin is selected by adding Index to
-/// the PINCTRL_IN_BASE configuration, modulo 32".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.3.2: "the pin is selected by
+/// adding Index to the PINCTRL_IN_BASE configuration, modulo 32".
 #[test]
 fn wait_pin_counts_from_in_base() {
     let program = pio_asm!(
@@ -1262,9 +1299,10 @@ fn wait_pin_counts_from_in_base() {
 
 /// PUSH IFFULL pushes only once PUSH_THRESH bits are in the ISR.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: "IfFull: If 1, do nothing unless the
-/// total input shift count has reached its threshold, SHIFTCTRL_PUSH_THRESH". Section 3.4.4.2:
-/// IN increases "the input shift count by Bit count".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: "IfFull: If 1, do
+/// nothing unless the total input shift count has reached its threshold,
+/// SHIFTCTRL_PUSH_THRESH". Section 3.4.4.2: IN increases "the input shift count
+/// by Bit count".
 #[test]
 fn push_iffull_waits_for_the_threshold() {
     let (mut chip, _) = chip();
@@ -1291,11 +1329,13 @@ fn push_iffull_waits_for_the_threshold() {
     assert_eq!(read(&mut chip, RXF0), 5, "the ISR the first left alone");
 }
 
-/// A nonblocking PUSH to a full RX FIFO drops the ISR, clears it and sets RXSTALL.
+/// A nonblocking PUSH to a full RX FIFO drops the ISR, clears it and sets
+/// RXSTALL.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: "If the Block bit is not set, the PUSH
-/// does not stall on a full RX FIFO [...] The FIFO state and contents are unchanged when this
-/// happens. The ISR is still cleared to all-zeroes, and the FDEBUG_RXSTALL flag is set".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: "If the Block bit is
+/// not set, the PUSH does not stall on a full RX FIFO [...] The FIFO state and
+/// contents are unchanged when this happens. The ISR is still cleared to
+/// all-zeroes, and the FDEBUG_RXSTALL flag is set".
 #[test]
 fn a_nonblocking_push_to_a_full_fifo_drops_the_isr() {
     let (mut chip, _) = chip();
@@ -1322,12 +1362,12 @@ fn a_nonblocking_push_to_a_full_fifo_drops_the_isr() {
     assert_eq!(read(&mut chip, RXF0), 0, "the ISR, cleared by the dropped PUSH");
 }
 
-/// MOV EXEC executes a register as an instruction, and OUT PC jumps to the address it shifts
-/// out.
+/// MOV EXEC executes a register as an instruction, and OUT PC jumps to the
+/// address it shifts out.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: "MOV EXEC has the same behaviour as OUT
-/// EXEC". Section 3.4.5.2: "OUT PC behaves as an unconditional jump to an address shifted out
-/// from the OSR".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.8.2: "MOV EXEC has the same
+/// behaviour as OUT EXEC". Section 3.4.5.2: "OUT PC behaves as an unconditional
+/// jump to an address shifted out from the OSR".
 #[test]
 fn mov_exec_and_out_pc_take_their_data() {
     let (mut chip, _) = chip();
@@ -1357,11 +1397,12 @@ fn mov_exec_and_out_pc_take_their_data() {
     assert_eq!(read(&mut chip, RXF0), 0, "the jump passed over SET Y");
 }
 
-/// Joined to RX, the RX FIFO takes eight words and the TX FIFO is full and empty at once.
+/// Joined to RX, the RX FIFO takes eight words and the TX FIFO is full and
+/// empty at once.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.3: "The converse is true if joining to RX: the
-/// TX FIFO is unavailable, and the TXFULL and TXEMPTY bits for this state machine will both be
-/// set in FSTAT".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.3: "The converse is true if
+/// joining to RX: the TX FIFO is unavailable, and the TXFULL and TXEMPTY bits
+/// for this state machine will both be set in FSTAT".
 #[test]
 fn a_fifo_joined_to_rx_takes_eight_words() {
     let (mut chip, _) = chip();
@@ -1380,7 +1421,8 @@ fn a_fifo_joined_to_rx_takes_eight_words() {
     assert_eq!(read(&mut chip, FSTAT), 0x0F01_0E01, "TX0 full and empty, RX0 full");
 }
 
-/// A state machine reading a pin whose pad has its input disabled stops its block.
+/// A state machine reading a pin whose pad has its input disabled stops its
+/// block.
 #[test]
 fn a_read_of_a_pad_with_its_input_disabled_is_not_modelled() {
     let (mut chip, _) = chip();
@@ -1402,8 +1444,9 @@ fn a_read_of_a_pad_with_its_input_disabled_is_not_modelled() {
 
 /// SIDESET_COUNT and SET_COUNT above 5 and OUT_COUNT above 32 fault.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 395: SIDESET_COUNT has a "maximum of 5", SET_COUNT
-/// is "In the range 0 to 5 inclusive", and OUT_COUNT "In the range 0 to 32 inclusive".
+/// RP2040-datasheet build 4c5ccacb2c2f table 395: SIDESET_COUNT has a "maximum
+/// of 5", SET_COUNT is "In the range 0 to 5 inclusive", and OUT_COUNT "In the
+/// range 0 to 32 inclusive".
 #[test]
 fn a_pin_count_out_of_its_range_is_not_modelled() {
     let (mut chip, _) = chip();
@@ -1417,13 +1460,15 @@ fn a_pin_count_out_of_its_range_is_not_modelled() {
     write(&mut chip, SM0_PINCTRL, 5 << 29 | 5 << 26 | 32 << 20);
 }
 
-/// An instruction written to SMx_INSTR whose outcome the datasheet leaves open stops the block:
-/// one that stalls on a disabled state machine, and one written while the latch holds another.
+/// An instruction written to SMx_INSTR whose outcome the datasheet leaves open
+/// stops the block: one that stalls on a disabled state machine, and one
+/// written while the latch holds another.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "If an instruction written to INSTR stalls,
-/// it is stored in the same instruction latch used by OUT EXEC and MOV EXEC, and will overwrite an
-/// in-progress instruction there. If EXEC instructions are used, instructions written to INSTR
-/// must not stall".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "If an instruction
+/// written to INSTR stalls, it is stored in the same instruction latch used by
+/// OUT EXEC and MOV EXEC, and will overwrite an in-progress instruction there.
+/// If EXEC instructions are used, instructions written to INSTR must not stall"
+/// .
 #[test]
 fn a_forced_instruction_with_an_open_outcome_is_not_modelled() {
     let (mut disabled, _) = chip();
@@ -1451,7 +1496,8 @@ fn a_forced_instruction_with_an_open_outcome_is_not_modelled() {
     assert_eq!(chip.read(PIO0 + CTRL, Size::Word), Err(unmodelled("PIO0", what)));
 }
 
-/// A reset of the chip leaves the PIO blocks driving nothing and requesting no interrupt.
+/// A reset of the chip leaves the PIO blocks driving nothing and requesting no
+/// interrupt.
 #[test]
 fn a_reset_of_the_chip_stops_the_pio_driving() {
     let (mut chip, _) = chip();
@@ -1469,13 +1515,15 @@ fn a_reset_of_the_chip_stops_the_pio_driving() {
     assert!(!chip.cpu.scs.is_pending(IRQ0 + 7));
 }
 
-/// Side-set changes a pin in the same cycle as the instruction it comes with: spi_tx_fast puts
-/// out a data bit together with the falling edge of the clock, a bit every two cycles.
+/// Side-set changes a pin in the same cycle as the instruction it comes with:
+/// spi_tx_fast puts out a data bit together with the falling edge of the clock,
+/// a bit every two cycles.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "a clock transition (toggling 1->0 or 0->1)
-/// must be simultaneous with a data transition [...] an OUT with a side-set would achieve both
-/// of these at once", and the program spi_tx_fast, "with an output of one bit per two system
-/// clock cycles". Section 3.4.1: "Up to 5 MSBs, set by SIDESET_COUNT, encode a side-set".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "a clock transition
+/// (toggling 1->0 or 0->1) must be simultaneous with a data transition [...] an
+/// OUT with a side-set would achieve both of these at once", and the program
+/// spi_tx_fast, "with an output of one bit per two system clock cycles".
+/// Section 3.4.1: "Up to 5 MSBs, set by SIDESET_COUNT, encode a side-set".
 #[test]
 fn side_set_changes_a_pin_with_its_instruction() {
     let (mut chip, _) = chip();
@@ -1506,16 +1554,17 @@ fn side_set_changes_a_pin_with_its_instruction() {
     assert_eq!(wave(&chip, DATA, start, 8), "LLLHHHHL");
 }
 
-/// manual_pull shifts out four bits of each word with a clock, a bit every four cycles, and
-/// stalls with the clock high: side-set takes place on the first cycle of an instruction that
-/// stalls.
+/// manual_pull shifts out four bits of each word with a clock, a bit every four
+/// cycles, and stalls with the clock high: side-set takes place on the first
+/// cycle of an instruction that stalls.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4: the program manual_pull "shifts out 4 bits
-/// from each FIFO word, with an accompanying bit clock, at a constant rate of 1 bit per 4 cycles.
-/// When the TX FIFO is empty, it stalls with the clock high", and figure 43. Section 3.2.4:
-/// "Side-set [...] is not affected by stalls, and always takes place on the first cycle of the
-/// attached instruction". Table 391: with SIDE_EN, "the MSB of the Delay/Side-set instruction
-/// field is used as side-set enable".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4: the program manual_pull
+/// "shifts out 4 bits from each FIFO word, with an accompanying bit clock, at a
+/// constant rate of 1 bit per 4 cycles. When the TX FIFO is empty, it stalls
+/// with the clock high", and figure 43. Section 3.2.4: "Side-set [...] is not
+/// affected by stalls, and always takes place on the first cycle of the
+/// attached instruction". Table 391: with SIDE_EN, "the MSB of the
+/// Delay/Side-set instruction field is used as side-set enable".
 #[test]
 fn manual_pull_stalls_with_the_clock_high() {
     let (mut chip, _) = chip();
@@ -1549,12 +1598,13 @@ fn manual_pull_stalls_with_the_clock_high() {
     assert_eq!(wave(&chip, CLOCK, start + 22, 18), "HHHHHHHHHHHHHHHHHH");
 }
 
-/// With SIDE_EN, an instruction whose enable bit is clear leaves the side-set pins alone, and
-/// the bits of the field below the side-set are its delay.
+/// With SIDE_EN, an instruction whose enable bit is clear leaves the side-set
+/// pins alone, and the bits of the field below the side-set are its delay.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "Side-set takes place on instructions where
-/// the enable is high". Section 3.4.1: "Up to 5 LSBs (5 minus SIDESET_COUNT) encode a number of
-/// idle cycles". Table 395: SIDESET_COUNT is "Inclusive of the enable bit".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "Side-set takes place on
+/// instructions where the enable is high". Section 3.4.1: "Up to 5 LSBs (5
+/// minus SIDESET_COUNT) encode a number of idle cycles". Table 395:
+/// SIDESET_COUNT is "Inclusive of the enable bit".
 #[test]
 fn side_set_with_an_enable_bit_is_optional() {
     let (mut chip, _) = chip();
@@ -1583,8 +1633,8 @@ fn side_set_with_an_enable_bit_is_optional() {
 
 /// With SIDE_PINDIR, side-set drives the pin directions rather than the levels.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 391: SIDE_PINDIR, "If 1, side-set data is asserted to
-/// pin directions, instead of pin values".
+/// RP2040-datasheet build 4c5ccacb2c2f table 391: SIDE_PINDIR, "If 1, side-set
+/// data is asserted to pin directions, instead of pin values".
 #[test]
 fn side_set_to_the_pin_directions_drives_and_releases_a_pin() {
     let (mut chip, _) = chip();
@@ -1607,10 +1657,11 @@ fn side_set_to_the_pin_directions_drives_and_releases_a_pin() {
     assert_eq!(wave(&chip, OUT, start, 8), "ZLZLZLZL");
 }
 
-/// Where a side-set and a SET of the same state machine write the same pin, the side-set wins.
+/// Where a side-set and a SET of the same state machine write the same pin, the
+/// side-set wins.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "If side-set and an OUT or SET write to the
-/// same pin simultaneously, the side-set data is used".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "If side-set and an OUT
+/// or SET write to the same pin simultaneously, the side-set data is used".
 #[test]
 fn side_set_takes_precedence_over_set() {
     let (mut chip, _) = chip();
@@ -1636,12 +1687,13 @@ fn side_set_takes_precedence_over_set() {
     assert_eq!(wave(&chip, OUT, start, 8), "LLHLHLHL");
 }
 
-/// A stalled instruction side-sets in its first cycle only, so that a lower-numbered state
-/// machine can write the pin in the cycles after.
+/// A stalled instruction side-sets in its first cycle only, so that a
+/// lower-numbered state machine can write the pin in the cycles after.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.4: side-set "always takes place on the first
-/// cycle of the attached instruction". Section 3.5.6.1: "For each GPIO, PIO collates the writes
-/// from all four state machines, and applies the write from the highest-numbered state machine".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.4: side-set "always takes
+/// place on the first cycle of the attached instruction". Section 3.5.6.1: "For
+/// each GPIO, PIO collates the writes from all four state machines, and applies
+/// the write from the highest-numbered state machine".
 #[test]
 fn a_stalled_instruction_side_sets_in_its_first_cycle_only() {
     let (mut chip, _) = chip();
@@ -1674,17 +1726,19 @@ fn a_stalled_instruction_side_sets_in_its_first_cycle_only() {
     assert_eq!(wave(&chip, OUT, start, 8), "LHHHHLLL");
 }
 
-/// An instruction written to SMx_INSTR side-sets as one from the instruction memory does.
+/// An instruction written to SMx_INSTR side-sets as one from the instruction
+/// memory does.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "Any instruction can be combined with
-/// side-set". Section 3.5.7: the system can write instructions to SMx_INSTR "for immediate
-/// execution".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.1: "Any instruction can be
+/// combined with side-set". Section 3.5.7: the system can write instructions to
+/// SMx_INSTR "for immediate execution".
 #[test]
 fn an_instruction_written_to_instr_side_sets() {
     let (mut chip, _) = chip();
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1) | side_set(1, OUT));
     let start = chip.cycles();
-    // SET PINDIRS, 1, with a side-set of 0, then NOP (MOV Y, Y) with a side-set of 1.
+    // SET PINDIRS, 1, with a side-set of 0, then NOP (MOV Y, Y) with a side-set
+    // of 1.
     write(&mut chip, SM0_INSTR, 0xE081);
     run_to(&mut chip, start + 1);
     write(&mut chip, SM0_INSTR, 0xB042);
@@ -1692,8 +1746,8 @@ fn an_instruction_written_to_instr_side_sets() {
     assert_eq!(wave(&chip, OUT, start, 3), "ZLH");
 }
 
-/// auto_push_pull, with the words written to the TX FIFO before it starts, from the cycle it
-/// returns.
+/// auto_push_pull, with the words written to the TX FIFO before it starts, from
+/// the cycle it returns.
 fn auto_push_pull(words: &[u32]) -> (Standalone, u64) {
     let (mut chip, _) = chip();
     let program = pio_asm!(
@@ -1714,16 +1768,19 @@ fn auto_push_pull(words: &[u32]) -> (Standalone, u64) {
     (chip, start)
 }
 
-/// auto_push_pull loops words from the TX FIFO back to the RX FIFO, a word every two cycles. The
-/// first OUT finds the OSR empty and stalls for a cycle, though the TX FIFO has a word. The OUTs
-/// after it refill the OSR in the cycle that they shift it out.
+/// auto_push_pull loops words from the TX FIFO back to the RX FIFO, a word
+/// every two cycles. The first OUT finds the OSR empty and stalls for a cycle,
+/// though the TX FIFO has a word. The OUTs after it refill the OSR in the cycle
+/// that they shift it out.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4: the program auto_push_pull, "with a
-/// throughput of one word per two clocks", and figure 44. Section 3.5.4.2: on OUT cycles, "if
-/// osr count >= threshold: if tx fifo not empty: osr = pull() [...] stall", and "The hardware is
-/// capable of refilling the OSR simultaneously with shifting out the last of the shift data [...]
-/// However, it cannot fill an empty OSR and 'OUT' it on the same cycle". Section 3.5.4.1: "if isr
-/// count >= threshold: [...] push(isr)". Table 392: a threshold of 0 is 32.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4: the program
+/// auto_push_pull, "with a throughput of one word per two clocks", and figure
+/// 44. Section 3.5.4.2: on OUT cycles, "if osr count >= threshold: if tx fifo
+/// not empty: osr = pull() [...] stall", and "The hardware is capable of
+/// refilling the OSR simultaneously with shifting out the last of the shift
+/// data [...] However, it cannot fill an empty OSR and 'OUT' it on the same
+/// cycle". Section 3.5.4.1: "if isr count >= threshold: [...] push(isr)". Table
+/// 392: a threshold of 0 is 32.
 #[test]
 fn auto_push_pull_loops_a_word_back_every_two_cycles() {
     for cycles in 1..9 {
@@ -1742,8 +1799,8 @@ fn auto_push_pull_loops_a_word_back_every_two_cycles() {
 
 /// An OUT that stalls for autopull sets TXSTALL only if the TX FIFO is empty.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 379: TXSTALL, "State machine has stalled on empty TX
-/// FIFO during [...] an OUT with autopull enabled".
+/// RP2040-datasheet build 4c5ccacb2c2f table 379: TXSTALL, "State machine has
+/// stalled on empty TX FIFO during [...] an OUT with autopull enabled".
 #[test]
 fn an_out_sets_txstall_only_on_an_empty_tx_fifo() {
     let program = pio_asm!(
@@ -1766,12 +1823,12 @@ fn an_out_sets_txstall_only_on_an_empty_tx_fifo() {
     }
 }
 
-/// An IN that reaches the push threshold with the RX FIFO full stalls and sets RXSTALL, until a
-/// read makes room.
+/// An IN that reaches the push threshold with the RX FIFO full stalls and sets
+/// RXSTALL, until a read makes room.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.1: "if isr count >= threshold: if rx fifo
-/// is full: stall". Table 379: RXSTALL, "State machine has stalled on full RX FIFO during [...]
-/// an IN with autopush enabled".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.1: "if isr count >=
+/// threshold: if rx fifo is full: stall". Table 379: RXSTALL, "State machine
+/// has stalled on full RX FIFO during [...] an IN with autopush enabled".
 #[test]
 fn autopush_stalls_on_a_full_rx_fifo() {
     let (mut chip, _) = auto_push_pull(&[1, 2, 3, 4]);
@@ -1788,12 +1845,12 @@ fn autopush_stalls_on_a_full_rx_fifo() {
     assert_eq!([0; 4].map(|_| read(&mut chip, RXF0)), [2, 3, 4, 5]);
 }
 
-/// Autopush pushes on the IN that brings the input shift count to the threshold, and clears the
-/// ISR.
+/// Autopush pushes on the IN that brings the input shift count to the
+/// threshold, and clears the ISR.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.1: "if isr count >= threshold: [...]
-/// push(isr); isr = 0; isr count = 0". Table 392: PUSH_THRESH, the "Number of bits shifted into
-/// ISR before autopush".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.1: "if isr count >=
+/// threshold: [...] push(isr); isr = 0; isr count = 0". Table 392: PUSH_THRESH,
+/// the "Number of bits shifted into ISR before autopush".
 #[test]
 fn autopush_pushes_at_its_threshold() {
     let program = pio_asm!(
@@ -1813,7 +1870,8 @@ fn autopush_pushes_at_its_threshold() {
         run_to(&mut chip, start + cycles);
         // An access may come a cycle or two after the edge it is meant for.
         let at = chip.cycles() - start;
-        // SET X in cycle 0, and every second IN pushes, in cycles 2, 4, 6 and 8.
+        // SET X in cycle 0, and every second IN pushes, in cycles 2, 4, 6 and
+        // 8.
         let pushed = [2, 4, 6, 8].into_iter().filter(|&push| push < at).count();
         assert_eq!(read(&mut chip, FLEVEL), (pushed as u32) << 4, "{at}");
         for _ in 0..pushed {
@@ -1822,13 +1880,14 @@ fn autopush_pushes_at_its_threshold() {
     }
 }
 
-/// The autopull program shifts out a word of four bits after another with a clock, and stalls
-/// with the clock low once the TX FIFO is empty.
+/// The autopull program shifts out a word of four bits after another with a
+/// clock, and stalls with the clock low once the TX FIFO is empty.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4: the program autopull, in which "the
-/// hardware automatically pulls once the programmable threshold, SHIFCTRL_PULL_THRESH, is
-/// reached", and which "stalls with the clock output low". Section 3.5.4.2: on OUT cycles,
-/// "output(osr) [...] if osr count >= threshold: if tx fifo not empty: osr = pull()".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4: the program autopull, in
+/// which "the hardware automatically pulls once the programmable threshold,
+/// SHIFCTRL_PULL_THRESH, is reached", and which "stalls with the clock output
+/// low". Section 3.5.4.2: on OUT cycles, "output(osr) [...] if osr count >=
+/// threshold: if tx fifo not empty: osr = pull()".
 #[test]
 fn autopull_refills_the_osr_at_its_threshold() {
     let (mut chip, _) = chip();
@@ -1862,12 +1921,13 @@ fn autopull_refills_the_osr_at_its_threshold() {
     assert_eq!(read(&mut chip, FDEBUG), TXSTALL);
 }
 
-/// An OUT that reaches the pull threshold refills the OSR in the same cycle, so that OUTs back to
-/// back put out a word each, in every cycle.
+/// An OUT that reaches the pull threshold refills the OSR in the same cycle, so
+/// that OUTs back to back put out a word each, in every cycle.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "The hardware is capable of refilling the
-/// OSR simultaneously with shifting out the last of the shift data". Table 392: AUTOPULL, "Pull
-/// automatically [...] on or following an OUT instruction which causes the output shift counter
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "The hardware is
+/// capable of refilling the OSR simultaneously with shifting out the last of
+/// the shift data". Table 392: AUTOPULL, "Pull automatically [...] on or
+/// following an OUT instruction which causes the output shift counter
 /// to reach or exceed PULL_THRESH".
 #[test]
 fn an_out_refills_the_osr_in_its_own_cycle() {
@@ -1896,9 +1956,10 @@ fn an_out_refills_the_osr_in_its_own_cycle() {
     assert_eq!(wave(&chip, DATA, start, 6), "LLHLHH");
 }
 
-/// Run `instructions`, which put out a bit on [`DATA`] every eight cycles, with autopull at a
-/// threshold of 4, the word 0b0101 in the TX FIFO, and 0b0011 written in the seven cycles between
-/// the OUT of its last bit and the next OUT. Give [`DATA`] from the edge after that next OUT.
+/// Run `instructions`, which put out a bit on [`DATA`] every eight cycles, with
+/// autopull at a threshold of 4, the word 0b0101 in the TX FIFO, and 0b0011
+/// written in the seven cycles between the OUT of its last bit and the next
+/// OUT. Give [`DATA`] from the edge after that next OUT.
 fn autopull_between(instructions: &[u16], wrap_bottom: u8, wrap_top: u8) -> String {
     let (mut chip, _) = chip();
     clocked_pins(&mut chip);
@@ -1911,8 +1972,9 @@ fn autopull_between(instructions: &[u16], wrap_bottom: u8, wrap_top: u8) -> Stri
     write(&mut chip, TXF0, 0b0101);
     run_for(&mut chip, 1);
     let start = enable(&mut chip, 1);
-    // The OUT stalls in cycle 0, puts out the bits in cycles 1, 9, 17 and 25, and the next OUT
-    // comes in cycle 33. An access may come a cycle or two after the edge it is meant for.
+    // The OUT stalls in cycle 0, puts out the bits in cycles 1, 9, 17 and 25,
+    // and the next OUT comes in cycle 33. An access may come a cycle or two
+    // after the edge it is meant for.
     run_to(&mut chip, start + 28);
     assert!((28..=30).contains(&(chip.cycles() - start)));
     write(&mut chip, TXF0, 0b0011);
@@ -1920,13 +1982,15 @@ fn autopull_between(instructions: &[u16], wrap_bottom: u8, wrap_top: u8) -> Stri
     wave(&chip, DATA, start + 34, 4)
 }
 
-/// Autopull also takes place in the cycles between two OUTs, in delay cycles and in other
-/// instructions, so that a word that arrives there does not stall the next OUT.
+/// Autopull also takes place in the cycles between two OUTs, in delay cycles
+/// and in other instructions, so that a word that arrives there does not stall
+/// the next OUT.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "On non-'OUT' cycles, the hardware
-/// performs the equivalent of [...] if osr count >= threshold: if tx fifo not empty: osr =
-/// pull()", and "An autopull can therefore occur at any point between two 'OUT's, depending on
-/// when the data arrives in the FIFO".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "On non-'OUT' cycles,
+/// the hardware performs the equivalent of [...] if osr count >= threshold: if
+/// tx fifo not empty: osr = pull()", and "An autopull can therefore occur at
+/// any point between two 'OUT's, depending on when the data arrives in the
+/// FIFO".
 #[test]
 fn autopull_takes_place_between_outs() {
     let delays = pio_asm!(
@@ -1960,8 +2024,9 @@ fn autopull_takes_place_between_outs() {
 
 /// With autopull, PULL does nothing while the OSR is full.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "When autopull is enabled, the behaviour
-/// of 'PULL' is altered: it becomes a no-op if the OSR is full". Figure 44: "OSR Count (0=full)".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "When autopull is
+/// enabled, the behaviour of 'PULL' is altered: it becomes a no-op if the OSR
+/// is full". Figure 44: "OSR Count (0=full)".
 #[test]
 fn pull_with_autopull_leaves_a_full_osr() {
     let (mut chip, _) = chip();
@@ -1987,13 +2052,14 @@ fn pull_with_autopull_leaves_a_full_osr() {
     assert_eq!(read(&mut chip, FLEVEL), 0);
 }
 
-/// With OUT_STICKY, a state machine goes on writing its latest SET in the cycles after, so that it
-/// wins its pins over a lower-numbered state machine, until SM_RESTART.
+/// With OUT_STICKY, a state machine goes on writing its latest SET in the
+/// cycles after, so that it wins its pins over a lower-numbered state machine,
+/// until SM_RESTART.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 391: OUT_STICKY, "Continuously assert the most
-/// recent OUT/SET to the pins". Section 3.5.6.1: PIO "applies the write from the
-/// highest-numbered state machine". Table 377: SM_RESTART clears "any pin write left asserted due
-/// to OUT_STICKY".
+/// RP2040-datasheet build 4c5ccacb2c2f table 391: OUT_STICKY, "Continuously
+/// assert the most recent OUT/SET to the pins". Section 3.5.6.1: PIO "applies
+/// the write from the highest-numbered state machine". Table 377: SM_RESTART
+/// clears "any pin write left asserted due to OUT_STICKY".
 #[test]
 fn out_sticky_asserts_the_latest_set_in_every_cycle() {
     let waits = pio_asm!(
@@ -2033,13 +2099,14 @@ fn out_sticky_asserts_the_latest_set_in_every_cycle() {
     }
 }
 
-/// With INLINE_OUT_EN, the bit OUT_EN_SEL of an OUT's data enables its write, and with OUT_STICKY
-/// an OUT whose enable is clear ends the state machine's sticky write.
+/// With INLINE_OUT_EN, the bit OUT_EN_SEL of an OUT's data enables its write,
+/// and with OUT_STICKY an OUT whose enable is clear ends the state machine's
+/// sticky write.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 391: INLINE_OUT_EN, "If 1, use a bit of OUT data as
-/// an auxiliary write enable. When used in conjunction with OUT_STICKY, writes with an enable of
-/// 0 will deassert the latest pin write". OUT_EN_SEL: "Which data bit to use for inline OUT
-/// enable".
+/// RP2040-datasheet build 4c5ccacb2c2f table 391: INLINE_OUT_EN, "If 1, use a
+/// bit of OUT data as an auxiliary write enable. When used in conjunction with
+/// OUT_STICKY, writes with an enable of 0 will deassert the latest pin write".
+/// OUT_EN_SEL: "Which data bit to use for inline OUT enable".
 #[test]
 fn inline_out_en_enables_an_out_by_a_bit_of_its_data() {
     let (mut chip, _) = chip();
@@ -2078,10 +2145,11 @@ fn inline_out_en_enables_an_out_by_a_bit_of_its_data() {
     assert_eq!(wave(&chip, OUT, start, 8), "LLLLLHHH");
 }
 
-/// A MOV from the OSR with autopull, which the datasheet leaves undefined, stops the block.
+/// A MOV from the OSR with autopull, which the datasheet leaves undefined,
+/// stops the block.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "a 'MOV' from the OSR is undefined whilst
-/// autopull is enabled".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.4.2: "a 'MOV' from the OSR
+/// is undefined whilst autopull is enabled".
 #[test]
 fn a_mov_from_the_osr_with_autopull_is_not_modelled() {
     let (mut chip, _) = chip();
@@ -2095,11 +2163,11 @@ fn a_mov_from_the_osr_with_autopull_is_not_modelled() {
     );
 }
 
-/// A SET or MOV to the pins with INLINE_OUT_EN stops the block: the datasheet gives the enable
-/// for OUT data only.
+/// A SET or MOV to the pins with INLINE_OUT_EN stops the block: the datasheet
+/// gives the enable for OUT data only.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 391: INLINE_OUT_EN, "If 1, use a bit of OUT data as
-/// an auxiliary write enable".
+/// RP2040-datasheet build 4c5ccacb2c2f table 391: INLINE_OUT_EN, "If 1, use a
+/// bit of OUT data as an auxiliary write enable".
 #[test]
 fn set_and_mov_to_the_pins_with_inline_out_en_are_not_modelled() {
     for (instruction, what) in [
@@ -2123,8 +2191,8 @@ fn set_and_mov_to_the_pins_with_inline_out_en_are_not_modelled() {
 /// CLKDIV_RESTART of SM0 in CTRL (table 377).
 const CLKDIV_RESTART: u32 = 1 << 8;
 
-/// A square wave on GPIO2 from SM0, with the divisor `clkdiv`: SET PINDIRS, then SET PINS, 1 and
-/// SET PINS, 0 in turn.
+/// A square wave on GPIO2 from SM0, with the divisor `clkdiv`: SET PINDIRS,
+/// then SET PINS, 1 and SET PINS, 0 in turn.
 fn squarewave(chip: &mut Standalone, clkdiv: u32) {
     let program = pio_asm!(
         "
@@ -2141,19 +2209,20 @@ fn squarewave(chip: &mut Standalone, clkdiv: u32) {
     write(chip, SM0_CLKDIV, clkdiv);
 }
 
-/// The edges from `from + 1` to `from + cycles` at which GPIO2 changes, from `from`.
+/// The edges from `from + 1` to `from + cycles` at which GPIO2 changes, from
+/// `from`.
 fn toggles(chip: &Standalone, from: u64, cycles: u64) -> Vec<u64> {
     let levels: Vec<char> = wave(chip, OUT, from, cycles + 1).chars().collect();
     (1..=cycles).filter(|&edge| levels[edge as usize] != levels[edge as usize - 1]).collect()
 }
 
-/// An integer divisor of n runs a state machine one cycle in n, and its delays count its own
-/// cycles.
+/// An integer divisor of n runs a state machine one cycle in n, and its delays
+/// count its own cycles.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "an integer clock divisor of n will cause
-/// the state machine to run 1 cycle in every n", and "the clock divider redefines how many system
-/// clock periods are considered to be 'one cycle', for execution purposes". Figure 46. Table 390:
-/// INT is bits 31:16.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "an integer clock divisor
+/// of n will cause the state machine to run 1 cycle in every n", and "the clock
+/// divider redefines how many system clock periods are considered to be 'one
+/// cycle', for execution purposes". Figure 46. Table 390: INT is bits 31:16.
 #[test]
 fn an_integer_divisor_runs_a_state_machine_one_cycle_in_n() {
     let (mut chip, _) = chip();
@@ -2175,11 +2244,13 @@ fn an_integer_divisor_runs_a_state_machine_one_cycle_in_n() {
     assert_eq!(wave(&chip, OUT, start, 14), "ZLLHHHHLLHHHHL");
 }
 
-/// A fractional divisor of 2.5 runs a state machine in periods of 2 and 3 cycles in turn.
+/// A fractional divisor of 2.5 runs a state machine in periods of 2 and 3
+/// cycles in turn.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Fractional division will maintain a steady
-/// state division rate of n + f/256 [...] by selectively extending some division periods from n
-/// cycles to n + 1", and figure 47, with a divisor of 2.5. Table 390: FRAC is bits 15:8.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Fractional division will
+/// maintain a steady state division rate of n + f/256 [...] by selectively
+/// extending some division periods from n cycles to n + 1", and figure 47, with
+/// a divisor of 2.5. Table 390: FRAC is bits 15:8.
 #[test]
 fn a_fractional_divisor_extends_some_periods() {
     let (mut chip, _) = chip();
@@ -2189,11 +2260,12 @@ fn a_fractional_divisor_extends_some_periods() {
     assert_eq!(wave(&chip, OUT, start, 14), "ZLLHHHLLHHHLLH");
 }
 
-/// CLKDIV_RESTART restarts a divider in the cycle of the write, whatever its phase.
+/// CLKDIV_RESTART restarts a divider in the cycle of the write, whatever its
+/// phase.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 377: CLKDIV_RESTART, "Restart a state machine's clock
-/// divider from an initial phase of 0", and "CLKDIV_RESTART can be written to whilst the state
-/// machine is running".
+/// RP2040-datasheet build 4c5ccacb2c2f table 377: CLKDIV_RESTART, "Restart a
+/// state machine's clock divider from an initial phase of 0", and
+/// "CLKDIV_RESTART can be written to whilst the state machine is running".
 #[test]
 fn clkdiv_restart_restarts_a_running_divider() {
     let (mut chip, _) = chip();
@@ -2209,11 +2281,13 @@ fn clkdiv_restart_restarts_a_running_divider() {
     assert_eq!(toggles(&chip, restart, 8), [1, 4, 7]);
 }
 
-/// A divider runs on while its state machine is disabled, so that it keeps its phase.
+/// A divider runs on while its state machine is disabled, so that it keeps its
+/// phase.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 377: "setting/clearing SM_ENABLE does not stop the
-/// clock divider from running, so once multiple state machines' clocks are synchronised, it is
-/// safe to disable/reenable a state machine, whilst keeping the clock dividers in sync".
+/// RP2040-datasheet build 4c5ccacb2c2f table 377: "setting/clearing SM_ENABLE
+/// does not stop the clock divider from running, so once multiple state
+/// machines' clocks are synchronised, it is safe to disable/reenable a state
+/// machine, whilst keeping the clock dividers in sync".
 #[test]
 fn a_divider_runs_on_while_its_state_machine_is_disabled() {
     let (mut chip, _) = chip();
@@ -2232,12 +2306,12 @@ fn a_divider_runs_on_while_its_state_machine_is_disabled() {
     assert_eq!(toggles(&chip, again, 9), [first, first + 3, first + 6]);
 }
 
-/// A change of the divisor keeps the divider's phase: the pulses go on from the last one, with the
-/// new divisor.
+/// A change of the divisor keeps the divider's phase: the pulses go on from the
+/// last one, with the new divisor.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 377: "Clock dividers are free-running", and
-/// CLKDIV_RESTART "is useful to resynchronise clock dividers after the divisors (SMx_CLKDIV) have
-/// been changed on-the-fly".
+/// RP2040-datasheet build 4c5ccacb2c2f table 377: "Clock dividers are
+/// free-running", and CLKDIV_RESTART "is useful to resynchronise clock dividers
+/// after the divisors (SMx_CLKDIV) have been changed on-the-fly".
 // TODO: check on hardware whether a period under way when the divisor changes ends with the old
 // divisor. The model has it so.
 #[test]
@@ -2247,8 +2321,8 @@ fn a_change_of_the_divisor_keeps_the_phase() {
     // Restart the divider without enabling the state machine.
     let start = enable(&mut chip, CLKDIV_RESTART);
     run_for(&mut chip, 30);
-    // A change after an odd number of pulses of 2 cycles, so that the phase differs from one of
-    // 4 cycles from `start`.
+    // A change after an odd number of pulses of 2 cycles, so that the phase
+    // differs from one of 4 cycles from `start`.
     while (chip.cycles() - start).div_ceil(2).is_multiple_of(2) {
         run_for(&mut chip, 1);
     }
@@ -2264,8 +2338,9 @@ fn a_change_of_the_divisor_keeps_the_phase() {
 
 /// A state machine with a slow divider runs on beside one that has stalled.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Each state machine is equipped with a clock
-/// divider", which "can pause and resume execution on a per-system-clock-cycle basis".
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "Each state machine is
+/// equipped with a clock divider", which "can pause and resume execution on a
+/// per-system-clock-cycle basis".
 #[test]
 fn a_slow_state_machine_runs_beside_a_stalled_one() {
     let (mut chip, _) = chip();
@@ -2284,10 +2359,12 @@ fn a_slow_state_machine_runs_beside_a_stalled_one() {
     assert_eq!(toggles(&chip, start, 30), [1, 8, 15, 22, 29]);
 }
 
-/// An instruction written to SMx_INSTR executes in the next cycle in which the divider pulses.
+/// An instruction written to SMx_INSTR executes in the next cycle in which the
+/// divider pulses.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "The state machine is completely idle on
-/// cycles where clock enable is low". Table 390: an INT of 0 is a divisor of 65536.
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "The state machine is
+/// completely idle on cycles where clock enable is low". Table 390: an INT of 0
+/// is a divisor of 65536.
 // TODO: check on hardware whether an instruction written to SMx_INSTR waits for the clock enable.
 #[test]
 fn an_instruction_written_to_instr_waits_for_the_divider() {

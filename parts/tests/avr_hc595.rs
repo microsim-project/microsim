@@ -77,11 +77,12 @@ fn the_outputs_show_each_byte_the_firmware_latches() {
     assert_eq!(shown(&mcu, &pins.q, mcu.now()), Some(0x80));
 }
 
-/// The firmware meets the SN74HC595's timing requirements over its whole temperature range.
+/// The firmware meets the SN74HC595's timing requirements over its whole
+/// temperature range.
 ///
-/// Each port write takes two cycles at 16 MHz, 125 ns: comfortably more than every pulse duration
-/// and set-up time the SN74HC595 asks for over its whole temperature range (SCLS041J, section
-/// 6.6).
+/// Each port write takes two cycles at 16 MHz, 125 ns: comfortably more than
+/// every pulse duration and set-up time the SN74HC595 asks for over its whole
+/// temperature range (SCLS041J, section 6.6).
 #[test]
 fn the_firmware_meets_the_worst_case_timing_requirements() {
     let (mut mcu, _) = board(Timing::MAX_SN74_4V5);

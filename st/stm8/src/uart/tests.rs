@@ -642,8 +642,8 @@ fn the_receive_interrupt_echoes_each_byte() {
 
 /// RM0016 rev 14 section 22.7.6: ILIEN requests an interrupt "whenever
 /// IDLE=1", and section 22.6 note 1 puts the idle line on the receiver's
-/// vector, IRQ 18 (DS6120 rev 15 table 10). With RIEN clear, the byte itself requests
-/// nothing. The handler clears IDLE by reading SR, then DR.
+/// vector, IRQ 18 (DS6120 rev 15 table 10). With RIEN clear, the byte itself
+/// requests nothing. The handler clears IDLE by reading SR, then DR.
 #[test]
 fn ilien_requests_the_receive_interrupt_on_an_idle_line() {
     let mut mcu = chip(stm8_asm!(

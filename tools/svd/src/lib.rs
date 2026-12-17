@@ -9,18 +9,18 @@
 //! (<https://open-cmsis-pack.github.io/svd-spec/main/>), and resolves what
 //! the file leaves to inheritance:
 //!
-//! - A register's size, reset value and reset mask come from the register,
-//!   else its peripheral, else the device. "Elements not defined on a more
-//!   general level, must be defined at `<register>` level at the latest." A
-//!   value missing at every level is an error. Some vendors' files leave
-//!   the reset mask out all the same, and [`parse_with`] reads those with a
-//!   mask the caller gives.
+//! - A register's size, reset value and reset mask come from the register, else
+//!   its peripheral, else the device. "Elements not defined on a more general
+//!   level, must be defined at `<register>` level at the latest." A value
+//!   missing at every level is an error. Some vendors' files leave the reset
+//!   mask out all the same, and [`parse_with`] reads those with a mask the
+//!   caller gives.
 //! - A peripheral with `derivedFrom` takes from its source every element it
 //!   does not give itself, except its interrupts. The specification does not
 //!   say whether interrupts are inherited. They are not, because a derived
 //!   peripheral's interrupt is its own: in ST's STM32C091 SVD, USART4 is
-//!   derived from USART1 and lists no interrupt, and RM0490 gives it
-//!   interrupt 29, shared with USART3, not USART1's 27.
+//!   derived from USART1 and lists no interrupt, and RM0490 gives it interrupt
+//!   29, shared with USART3, not USART1's 27.
 //!
 //! Numbers are read as decimal, hexadecimal after `0x` or binary after `#`.
 //! A scale such as `4k` is refused, as the specification does not say whether

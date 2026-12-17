@@ -66,30 +66,30 @@
 //!
 //! These stop the run with [`Fault::Undefined`], which names them:
 //!
-//! - a read before anything has set the register pointer, which the data
-//!   sheet gives no value at power-on;
+//! - a read before anything has set the register pointer, which the data sheet
+//!   gives no value at power-on;
 //! - an access to an address past 12h;
 //! - the clock counting from an illogical time or date, which "result in
 //!   undefined operation" (Clock and Calendar);
 //! - a 1 written to a bit that figure 1 gives as 0;
 //! - a 1 written to OSF while it is clear, which the data sheet does not
 //!   describe;
-//! - CONV set while a conversion it started may still run, which the data
-//!   sheet says to avoid;
+//! - CONV set while a conversion it started may still run, which the data sheet
+//!   says to avoid;
 //! - a temperature outside the operating range of -40 °C to +85 °C.
 //!
 //! These read as bits nobody knows. An unknown A1F or A2F makes INT/SQW
 //! unknown while its interrupt is enabled.
 //!
-//! - the alarm registers until they are written, as "the registers' state
-//!   is not defined when power is first applied" (figure 1);
-//! - A1F and A2F, which are "X" at power-on (Status Register), until they
-//!   are written 0;
-//! - A1F and A2F after a check against an alarm that is not all written,
-//!   whose mask bits table 2 does not list, or whose hours are in the
-//!   other of 12-hour and 24-hour mode from the clock's;
-//! - BSY, as temperature conversions run every 64 seconds from a time the
-//!   data sheet does not give.
+//! - the alarm registers until they are written, as "the registers' state is
+//!   not defined when power is first applied" (figure 1);
+//! - A1F and A2F, which are "X" at power-on (Status Register), until they are
+//!   written 0;
+//! - A1F and A2F after a check against an alarm that is not all written, whose
+//!   mask bits table 2 does not list, or whose hours are in the other of
+//!   12-hour and 24-hour mode from the clock's;
+//! - BSY, as temperature conversions run every 64 seconds from a time the data
+//!   sheet does not give.
 
 use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, NetId};

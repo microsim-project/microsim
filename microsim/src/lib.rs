@@ -3,8 +3,8 @@
 //!
 //! This crate is the one to depend on. It re-exports the others:
 //!
-//! - The core is at the root: simulation time and nets in [`sim`],
-//!   [`Fault`], [`Finding`], waveform output in [`vcd`], and so on.
+//! - The core is at the root: simulation time and nets in [`sim`], [`Fault`],
+//!   [`Finding`], waveform output in [`vcd`], and so on.
 //! - Firmware loading is in [`loader`].
 //! - Each architecture, chip family and part library is a module behind a
 //!   feature of the same name.
@@ -23,8 +23,9 @@
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
 //! | `board`   | `board`     | boards built from their KiCad netlists (turns on `parts`) |
 //!
-//! `devices`, `logic`, `parts` and `board` are on by default. The architectures are not, so
-//! a build compiles only the chips it needs. `full` turns everything on.
+//! `devices`, `logic`, `parts` and `board` are on by default. The architectures
+//! are not, so a build compiles only the chips it needs. `full` turns
+//! everything on.
 
 pub use microsim_core::*;
 pub use microsim_loader as loader;

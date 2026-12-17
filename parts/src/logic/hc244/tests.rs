@@ -28,10 +28,12 @@ fn buffer(
     }
 }
 
-/// Each buffer's Y shows A while its bank's OE is low, and is off the bus while OE is high.
+/// Each buffer's Y shows A while its bank's OE is low, and is off the bus while
+/// OE is high.
 ///
-/// Table 7-1: Y shows A while OE is low, and is in the high-impedance state while OE is high.
-/// Section 7.1: each OE controls the four buffers of its bank.
+/// Table 7-1: Y shows A while OE is low, and is in the high-impedance state
+/// while OE is high. Section 7.1: each OE controls the four buffers of its
+/// bank.
 #[test]
 fn each_buffer_follows_the_function_table() {
     #[rustfmt::skip]
@@ -48,11 +50,13 @@ fn each_buffer_follows_the_function_table() {
     }
 }
 
-/// An A or OE that is not a plain 0 or 1 leaves Y unknown, or unknown whether Y drives at all.
+/// An A or OE that is not a plain 0 or 1 leaves Y unknown, or unknown whether Y
+/// drives at all.
 ///
-/// While the buffer is enabled, an A that is not a plain 0 or 1 drives Y to a level nobody knows.
-/// While OE is not a plain 0 or 1, nobody knows whether Y drives at all. The datasheet does not
-/// describe such inputs. Section 7.3.1 says not to leave inputs floating.
+/// While the buffer is enabled, an A that is not a plain 0 or 1 drives Y to a
+/// level nobody knows. While OE is not a plain 0 or 1, nobody knows whether Y
+/// drives at all. The datasheet does not describe such inputs. Section 7.3.1
+/// says not to leave inputs floating.
 #[test]
 fn unclear_inputs_drive_an_unknown_level() {
     let buffer = buffer(Timing::TYPICAL_4V5, 0, 0);
@@ -63,10 +67,12 @@ fn unclear_inputs_drive_an_unknown_level() {
     assert_eq!(settled(&buffer, [Drive::Unknown, Drive::High]), [Level::Unknown]);
 }
 
-/// Y follows A after tpd, and OE after ten and tdis, 13 ns and 15 ns typical at 4.5 V.
+/// Y follows A after tpd, and OE after ten and tdis, 13 ns and 15 ns typical at
+/// 4.5 V.
 ///
-/// Section 5.9: at VCC = 4.5 V and 50 pF, tpd from A to Y, 13 ns typical, and ten and tdis from
-/// OE to Y, 15 ns. Section 5.10: at most 29 ns, 38 ns and 38 ns over −40 °C to 85 °C.
+/// Section 5.9: at VCC = 4.5 V and 50 pF, tpd from A to Y, 13 ns typical, and
+/// ten and tdis from OE to Y, 15 ns. Section 5.10: at most 29 ns, 38 ns and 38
+/// ns over −40 °C to 85 °C.
 #[test]
 fn outputs_follow_after_their_delays() {
     for (timing, tpd, ten, tdis) in
@@ -80,11 +86,13 @@ fn outputs_follow_after_their_delays() {
     }
 }
 
-/// Another driver on a bus that an output drives is a contention, even if it agrees.
+/// Another driver on a bus that an output drives is a contention, even if it
+/// agrees.
 ///
-/// Section 7.1: the outputs are 3-state, so while enabled they drive both high and low. That
-/// includes a bank whose OE floats. Section 7.1 ties both OE pins to VCC through a pull-up to keep
-/// the outputs in the high-impedance state during power up or power down.
+/// Section 7.1: the outputs are 3-state, so while enabled they drive both high
+/// and low. That includes a bank whose OE floats. Section 7.1 ties both OE pins
+/// to VCC through a pull-up to keep the outputs in the high-impedance state
+/// during power up or power down.
 #[test]
 fn driving_a_bus_with_another_driver_is_a_contention() {
     for (oe, a, bus) in

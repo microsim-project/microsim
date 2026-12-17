@@ -100,10 +100,11 @@ fn changes(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
     sim.nets().history(net).iter().copied().filter(|&(time, _)| time > Time::ZERO).collect()
 }
 
-/// Each variant acknowledges its own fixed address bits followed by the levels of A2, A1 and A0.
+/// Each variant acknowledges its own fixed address bits followed by the levels
+/// of A2, A1 and A0.
 ///
-/// Tables 4 and 5: the PCF8574 answers to `0100` and the levels of A2, A1 and A0, and the PCF8574A
-/// to `0111` and the same.
+/// Tables 4 and 5: the PCF8574 answers to `0100` and the levels of A2, A1 and
+/// A0, and the PCF8574A to `0111` and the same.
 #[test]
 fn each_variant_answers_to_its_own_addresses() {
     for (variant, fixed) in [(Variant::Pcf8574, 0x20), (Variant::Pcf8574A, 0x38)] {
@@ -135,8 +136,9 @@ fn each_variant_answers_to_its_own_addresses() {
 
 /// A floating address pin is a finding that stops the run.
 ///
-/// Section 7.1: the address pins have no pull-ups, "so they must be externally held HIGH or LOW".
-/// As nobody knows whether the chip answers then, the run stops.
+/// Section 7.1: the address pins have no pull-ups, "so they must be externally
+/// held HIGH or LOW". As nobody knows whether the chip answers then, the run
+/// stops.
 #[test]
 fn a_floating_address_pin_is_a_finding() {
     let mut sim = Sim::new();
@@ -155,8 +157,8 @@ fn a_floating_address_pin_is_a_finding() {
 
 /// Every pin is an input pulled weakly high at power-on.
 ///
-/// Section 8.4 and table 9 note 1: at power-on every pin is an input, held high by a weak current
-/// source that an external low overcomes.
+/// Section 8.4 and table 9 note 1: at power-on every pin is an input, held high
+/// by a weak current source that an external low overcomes.
 #[test]
 fn every_pin_is_pulled_weakly_high_at_power_on() {
     let mut sim = Sim::new();
@@ -169,11 +171,12 @@ fn every_pin_is_pulled_weakly_high_at_power_on() {
     assert_eq!(levels, expected);
 }
 
-/// Each byte written sets the pins within tv(Q) after the rising edge of its acknowledge clock.
+/// Each byte written sets the pins within tv(Q) after the rising edge of its
+/// acknowledge clock.
 ///
-/// Section 8.2 and figure 8: the port takes each byte written at the write pulse, the rising edge
-/// of its acknowledge clock. A 0 pulls a pin low and a 1 leaves it to the weak pull-up. Table 10:
-/// within tv(Q), 4 µs.
+/// Section 8.2 and figure 8: the port takes each byte written at the write
+/// pulse, the rising edge of its acknowledge clock. A 0 pulls a pin low and a 1
+/// leaves it to the weak pull-up. Table 10: within tv(Q), 4 µs.
 #[test]
 fn each_byte_written_sets_the_pins_tv_q_after_its_acknowledge() {
     let mut sim = Sim::new();
@@ -189,8 +192,9 @@ fn each_byte_written_sets_the_pins_tv_q_after_its_acknowledge() {
 
 /// A pin written 1 can be pulled low from outside.
 ///
-/// Section 8.1: a pin written 1 is held high only by the weak pull-up, so that something else can
-/// pull it low. The accelerator only speeds up its rising edge.
+/// Section 8.1: a pin written 1 is held high only by the weak pull-up, so that
+/// something else can pull it low. The accelerator only speeds up its rising
+/// edge.
 #[test]
 fn a_pin_written_1_can_be_pulled_low_from_outside() {
     let mut sim = Sim::new();
@@ -206,8 +210,8 @@ fn a_pin_written_1_can_be_pulled_low_from_outside() {
 
 /// A pin written 0 reads 0, though something outside pulls it up.
 ///
-/// Section 8.3: a read gives "the actual state of the pin". A pin used as an input must be written
-/// 1 first (section 8.2).
+/// Section 8.3: a read gives "the actual state of the pin". A pin used as an
+/// input must be written 1 first (section 8.2).
 #[test]
 fn a_pin_written_0_reads_0() {
     let mut sim = Sim::new();
@@ -223,8 +227,9 @@ fn a_pin_written_0_reads_0() {
 
 /// Each byte read gives the levels on the pins at the acknowledge before it.
 ///
-/// Section 8.3 and figure 9: the read pulse in the acknowledge of the address, and in each
-/// acknowledge from the controller, takes the levels that the next byte sends.
+/// Section 8.3 and figure 9: the read pulse in the acknowledge of the address,
+/// and in each acknowledge from the controller, takes the levels that the next
+/// byte sends.
 #[test]
 fn each_byte_read_gives_the_levels_at_the_acknowledge_before_it() {
     let mut sim = Sim::new();
@@ -245,8 +250,8 @@ fn each_byte_read_gives_the_levels_at_the_acknowledge_before_it() {
 
 /// A pin that changes within th(D) after a read pulse is a finding.
 ///
-/// Figure 9 and table 10: the pins must hold their levels for th(D), 4 µs, after a read pulse. A
-/// change sooner is lost.
+/// Figure 9 and table 10: the pins must hold their levels for th(D), 4 µs,
+/// after a read pulse. A change sooner is lost.
 #[test]
 fn a_pin_changing_within_th_d_of_a_read_pulse_is_a_finding() {
     for (after, finding) in [(us(3), true), (us(4), false)] {
@@ -280,9 +285,9 @@ fn a_pin_changing_within_th_d_of_a_read_pulse_is_a_finding() {
 
 /// INT is active from power-on while a pin is held low.
 ///
-/// Section 8.5: "At power-on reset all ports are in Input mode and the initial state of the ports
-/// is HIGH, therefore, for any port pin that is pulled LOW or driven LOW by external source, the
-/// interrupt output will be active".
+/// Section 8.5: "At power-on reset all ports are in Input mode and the initial
+/// state of the ports is HIGH, therefore, for any port pin that is pulled LOW
+/// or driven LOW by external source, the interrupt output will be active".
 #[test]
 fn int_is_active_from_power_on_while_a_pin_is_held_low() {
     for (drive, level) in [(Drive::Low, Level::Low), (Drive::HighZ, Level::High)] {
@@ -294,10 +299,12 @@ fn int_is_active_from_power_on_while_a_pin_is_held_low() {
     }
 }
 
-/// INT becomes active when a pin leaves its last read level and inactive when it returns.
+/// INT becomes active when a pin leaves its last read level and inactive when
+/// it returns.
 ///
-/// Section 8.5: an edge on a pin makes INT active, and it resets when "data on the port is changed
-/// to the original setting". Table 10: INT is valid within tv(INT), 4 µs.
+/// Section 8.5: an edge on a pin makes INT active, and it resets when "data on
+/// the port is changed to the original setting". Table 10: INT is valid within
+/// tv(INT), 4 µs.
 #[test]
 fn int_follows_a_pin_away_from_its_last_read_level_and_back() {
     let mut sim = Sim::new();
@@ -310,8 +317,9 @@ fn int_follows_a_pin_away_from_its_last_read_level_and_back() {
 
 /// A read resets INT within trst(INT) after the acknowledge of its address.
 ///
-/// Section 8.5: "The interrupt is reset (HIGH) in the Read mode on the rising edge of the read from
-/// port pulse", in the acknowledge of the address (figure 9). Table 10: within trst(INT), 4 µs.
+/// Section 8.5: "The interrupt is reset (HIGH) in the Read mode on the rising
+/// edge of the read from port pulse", in the acknowledge of the address (figure
+/// 9). Table 10: within trst(INT), 4 µs.
 #[test]
 fn a_read_resets_int_trst_int_after_its_address_is_acknowledged() {
     let mut sim = Sim::new();
@@ -326,8 +334,9 @@ fn a_read_resets_int_trst_int_after_its_address_is_acknowledged() {
 
 /// A write resets INT, and the pins it changes raise INT again.
 ///
-/// Section 8.5: a write resets INT, always by the end of its write pulse. The pins it changes then
-/// raise INT again, as "any rising or falling edge of the port inputs" does.
+/// Section 8.5: a write resets INT, always by the end of its write pulse. The
+/// pins it changes then raise INT again, as "any rising or falling edge of the
+/// port inputs" does.
 #[test]
 fn a_write_resets_int_and_the_pins_it_changes_raise_it_again() {
     let mut sim = Sim::new();
@@ -356,8 +365,9 @@ fn a_write_resets_int_and_the_pins_it_changes_raise_it_again() {
 
 /// A write of only an address leaves an active INT at a level nobody knows.
 ///
-/// Section 8.5: a write "may" reset INT at the acknowledge of its address. Nobody says whether it
-/// does, so INT stays unknown until a read or a write to the port decides it.
+/// Section 8.5: a write "may" reset INT at the acknowledge of its address.
+/// Nobody says whether it does, so INT stays unknown until a read or a write to
+/// the port decides it.
 #[test]
 fn a_write_of_only_an_address_leaves_an_active_int_unknown() {
     let mut sim = Sim::new();
@@ -378,8 +388,8 @@ fn a_write_of_only_an_address_leaves_an_active_int_unknown() {
 
 /// A write of only an address leaves an inactive INT inactive.
 ///
-/// Whether or not the acknowledge of the address resets INT (section 8.5), a reset changes nothing
-/// then.
+/// Whether or not the acknowledge of the address resets INT (section 8.5), a
+/// reset changes nothing then.
 #[test]
 fn a_write_of_only_an_address_leaves_an_inactive_int_alone() {
     let mut sim = Sim::new();
@@ -392,8 +402,8 @@ fn a_write_of_only_an_address_leaves_an_inactive_int_alone() {
 
 /// A byte that a STOP cuts short leaves the pins as they were.
 ///
-/// Figure 9: a transfer that a STOP cuts short leaves the port as "data present at the last
-/// acknowledge phase".
+/// Figure 9: a transfer that a STOP cuts short leaves the port as "data present
+/// at the last acknowledge phase".
 #[test]
 fn a_byte_cut_short_by_a_stop_leaves_the_pins_alone() {
     let mut sim = Sim::new();
@@ -417,8 +427,8 @@ fn a_byte_cut_short_by_a_stop_leaves_the_pins_alone() {
 
 /// A START held for less than 4 µs is a finding.
 ///
-/// Table 10: a START is held at least tHD;STA, 4 µs, as Standard-mode asks. The chip runs at up to
-/// 100 kHz.
+/// Table 10: a START is held at least tHD;STA, 4 µs, as Standard-mode asks. The
+/// chip runs at up to 100 kHz.
 #[test]
 fn a_start_held_under_4_us_is_a_finding() {
     let mut sim = Sim::new();
@@ -431,7 +441,8 @@ fn a_start_held_under_4_us_is_a_finding() {
     assert_eq!((kind, by), (FindingKind::SetupTime, "PCF8574 tHD;STA, START to SCL falling"));
 }
 
-/// Reading a pin at a level nobody knows is a finding, and the bit goes out unknown.
+/// Reading a pin at a level nobody knows is a finding, and the bit goes out
+/// unknown.
 ///
 /// Section 8.3: a read sends the levels on the pins.
 #[test]
@@ -455,7 +466,8 @@ fn reading_a_pin_at_an_unknown_level_is_a_finding() {
     assert_eq!(found, [(FindingKind::UnknownInput, "PCF8574 P1")]);
 }
 
-/// A pin at an unknown level leaves INT unknown, unless another pin certainly differs.
+/// A pin at an unknown level leaves INT unknown, unless another pin certainly
+/// differs.
 ///
 /// Section 8.5: INT is active while a pin differs from what the last read took.
 #[test]
@@ -472,10 +484,12 @@ fn a_pin_at_an_unknown_level_leaves_int_unknown_unless_another_decides_it() {
     );
 }
 
-/// A pin that a read took as unknown leaves INT unknown until a later read takes a plain level.
+/// A pin that a read took as unknown leaves INT unknown until a later read
+/// takes a plain level.
 ///
-/// Section 8.5: INT is active while a pin differs from what the last read took, and an unknown
-/// level differs or not, nobody knows. That holds after the pin settles.
+/// Section 8.5: INT is active while a pin differs from what the last read took,
+/// and an unknown level differs or not, nobody knows. That holds after the pin
+/// settles.
 #[test]
 fn a_pin_read_at_an_unknown_level_leaves_int_unknown() {
     let mut sim = Sim::new();
@@ -497,8 +511,9 @@ fn a_pin_read_at_an_unknown_level_leaves_int_unknown() {
 
 /// The controller's not-acknowledge of the last byte takes no read pulse.
 ///
-/// Figure 9: the controller's acknowledge takes a read pulse, its not-acknowledge of the last byte
-/// does not. So a pin that changes in the last byte keeps INT active.
+/// Figure 9: the controller's acknowledge takes a read pulse, its
+/// not-acknowledge of the last byte does not. So a pin that changes in the last
+/// byte keeps INT active.
 #[test]
 fn the_not_acknowledge_of_the_last_byte_takes_no_read_pulse() {
     let mut sim = Sim::new();
@@ -518,8 +533,8 @@ fn the_not_acknowledge_of_the_last_byte_takes_no_read_pulse() {
 
 /// Driving a pin written 0 high from outside is a short circuit.
 ///
-/// Section 8.1: a pin written 0 is held low by a strong transistor, and driving it high from
-/// outside "could potentially damage the part".
+/// Section 8.1: a pin written 0 is held low by a strong transistor, and driving
+/// it high from outside "could potentially damage the part".
 #[test]
 fn driving_a_pin_written_0_high_is_a_short_circuit() {
     let mut sim = Sim::new();

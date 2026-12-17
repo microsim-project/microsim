@@ -726,7 +726,8 @@ fn skips_cost_one_extra_cycle_per_skipped_word() {
 /// 11/12/13/14 bits wide" (DS40002061B section 8.2), so the sum wraps.
 #[test]
 fn branches_take_two_cycles_when_taken() {
-    // `.` is the byte address after the branch, 2, so `.+18` is byte 20, word 10.
+    // `.` is the byte address after the branch, 2, so `.+18` is byte 20, word
+    // 10.
     let run = |program: &[u8], sreg: u8| {
         let mut mcu = load_elf(program);
         mcu.cpu.sreg = sreg;
@@ -2094,9 +2095,10 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
     );
 }
 
-/// A reset sets the I/O registers to their initial values and starts the program from the reset
-/// vector (DS40002061B section 11.1). It says nothing of r0 to r31. Microchip's simulator core
-/// keeps them through every reset, and so does this model. Hardware has not been asked yet.
+/// A reset sets the I/O registers to their initial values and starts the
+/// program from the reset vector (DS40002061B section 11.1). It says nothing of
+/// r0 to r31. Microchip's simulator core keeps them through every reset, and so
+/// does this model. Hardware has not been asked yet.
 #[test]
 fn a_reset_keeps_r0_to_r31() {
     for cause in [Reset::External, Reset::PowerOn] {

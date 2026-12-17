@@ -110,11 +110,12 @@ fn nobody_knows_what_a_flip_flop_holds_after_power_up() {
     }
 }
 
-/// On a rising clock edge with PRE and CLR high, Q takes D and Q̄ its complement.
+/// On a rising clock edge with PRE and CLR high, Q takes D and Q̄ its
+/// complement.
 ///
-/// Table 8-1: on CLK↑ with PRE and CLR high, Q takes D and Q̄ its complement. CLK low holds them,
-/// and the table lists no other edge. Section 6.9: tpd, CLK to Q or Q̄, 20 ns typical at 4.5 V and
-/// 25 °C.
+/// Table 8-1: on CLK↑ with PRE and CLR high, Q takes D and Q̄ its complement.
+/// CLK low holds them, and the table lists no other edge. Section 6.9: tpd, CLK
+/// to Q or Q̄, 20 ns typical at 4.5 V and 25 °C.
 #[test]
 fn the_rising_clock_edge_takes_d() {
     let (sim, pins) = run_script(Timing::TYPICAL_4V5, |cx, [one, _]| async move {
@@ -152,10 +153,11 @@ fn the_rising_clock_edge_takes_d() {
     );
 }
 
-/// With the slowest timing, Q follows CLK, PRE and CLR after the maximum delays.
+/// With the slowest timing, Q follows CLK, PRE and CLR after the maximum
+/// delays.
 ///
-/// Section 6.9: tpd, CLK to Q or Q̄, at most 44 ns at 4.5 V over −40 °C to 85 °C, and PRE or CLR to
-/// Q or Q̄, at most 58 ns.
+/// Section 6.9: tpd, CLK to Q or Q̄, at most 44 ns at 4.5 V over −40 °C to 85
+/// °C, and PRE or CLR to Q or Q̄, at most 58 ns.
 #[test]
 fn the_slowest_sn74hc74_takes_the_maximum_delays() {
     let (sim, pins) = run_script(Timing::MAX_SN74_4V5, |cx, [one, _]| async move {
@@ -176,8 +178,8 @@ fn the_slowest_sn74hc74_takes_the_maximum_delays() {
 
 /// PRE low sets Q and CLR low clears it at once, whatever CLK and D do.
 ///
-/// Table 8-1: PRE low sets Q and CLR low clears it, CLK and D don't care. Section 6.9: tpd, PRE or
-/// CLR to Q or Q̄, 20 ns typical at 4.5 V and 25 °C.
+/// Table 8-1: PRE low sets Q and CLR low clears it, CLK and D don't care.
+/// Section 6.9: tpd, PRE or CLR to Q or Q̄, 20 ns typical at 4.5 V and 25 °C.
 #[test]
 fn preset_and_clear_act_at_once() {
     let (sim, pins) = run_script(Timing::TYPICAL_4V5, |cx, [one, _]| async move {
@@ -216,8 +218,9 @@ fn preset_and_clear_act_at_once() {
 
 /// With PRE and CLR both low, Q and Q̄ are both high until one returns high.
 ///
-/// Table 8-1: with PRE and CLR both low, Q and Q̄ are both high. Note 1: that "does not persist when
-/// PRE or CLR returns to its inactive (high) level", and the row of the one still low then applies.
+/// Table 8-1: with PRE and CLR both low, Q and Q̄ are both high. Note 1: that
+/// "does not persist when PRE or CLR returns to its inactive (high) level", and
+/// the row of the one still low then applies.
 #[test]
 fn preset_and_clear_together_drive_both_outputs_high() {
     let (sim, pins) = run_script(Timing::TYPICAL_4V5, |cx, [one, _]| async move {
@@ -244,10 +247,12 @@ fn preset_and_clear_together_drive_both_outputs_high() {
     );
 }
 
-/// When PRE and CLR return high together, nobody knows what the flip-flop holds.
+/// When PRE and CLR return high together, nobody knows what the flip-flop
+/// holds.
 ///
-/// Note 1 of table 8-1: the state with PRE and CLR both low does not persist, and the datasheet
-/// does not say what the flip-flop holds when both return high at once.
+/// Note 1 of table 8-1: the state with PRE and CLR both low does not persist,
+/// and the datasheet does not say what the flip-flop holds when both return
+/// high at once.
 #[test]
 fn preset_and_clear_released_together_leave_the_state_unknown() {
     let (sim, pins) = run_script(Timing::TYPICAL_4V5, |cx, [one, _]| async move {
@@ -280,8 +285,8 @@ fn preset_and_clear_released_together_leave_the_state_unknown() {
 
 /// The chip is two flip-flops, each with its own pins.
 ///
-/// Section 8.1: "two independent D-type positive-edge-triggered flip-flops". Section 5 gives each
-/// its own pins.
+/// Section 8.1: "two independent D-type positive-edge-triggered flip-flops".
+/// Section 5 gives each its own pins.
 #[test]
 fn the_two_flip_flops_are_independent() {
     let (sim, pins) = run_script(Timing::TYPICAL_4V5, |cx, [one, two]| async move {
@@ -296,11 +301,12 @@ fn the_two_flip_flops_are_independent() {
     assert_eq!(history(&sim, pins[1].q), [(Time::ZERO, Level::Unknown), (ns(20), Level::Low)]);
 }
 
-/// With D tied to Q̄, each clock pulse toggles Q, which divides the clock by two once the flip-flop
-/// is cleared.
+/// With D tied to Q̄, each clock pulse toggles Q, which divides the clock by two
+/// once the flip-flop is cleared.
 ///
-/// Section 9.1: "each clock pulse will cause the value at the output (Q) to toggle". Before the
-/// clear, nobody knows what it holds, and so what it toggles to.
+/// Section 9.1: "each clock pulse will cause the value at the output (Q) to
+/// toggle". Before the clear, nobody knows what it holds, and so what it
+/// toggles to.
 #[test]
 fn with_d_tied_to_q_bar_it_divides_the_clock_by_two() {
     let mut sim = Sim::new();
@@ -355,7 +361,8 @@ fn with_d_tied_to_q_bar_it_divides_the_clock_by_two() {
 
 /// A D driven to a level nobody knows is clocked in as a bit nobody knows.
 ///
-/// Such a level comes, for example, from another flip-flop's Q before it is loaded.
+/// Such a level comes, for example, from another flip-flop's Q before it is
+/// loaded.
 #[test]
 fn an_unknown_d_is_clocked_in_as_unknown() {
     let (sim, pins) = run_script(Timing::TYPICAL_4V5, |cx, [one, _]| async move {
@@ -407,8 +414,8 @@ where
 
 /// A clock edge while D floats is a finding.
 ///
-/// On hardware, a floating CMOS input reads as whatever it drifts to. The datasheet does not
-/// describe it.
+/// On hardware, a floating CMOS input reads as whatever it drifts to. The
+/// datasheet does not describe it.
 #[test]
 fn clocking_in_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
@@ -423,9 +430,11 @@ fn clocking_in_a_floating_d_is_a_finding() {
     );
 }
 
-/// A clock edge while PRE floats is a finding, as nobody knows what the flip-flop holds.
+/// A clock edge while PRE floats is a finding, as nobody knows what the
+/// flip-flop holds.
 ///
-/// On hardware, it may be preset or not. The datasheet does not describe a floating input.
+/// On hardware, it may be preset or not. The datasheet does not describe a
+/// floating input.
 #[test]
 fn a_floating_preset_is_a_finding_at_a_clock_edge() {
     let mut sim = Sim::new();
@@ -453,8 +462,8 @@ fn a_floating_preset_is_a_finding_at_a_clock_edge() {
 
 /// D that changes less than 20 ns before CLK rises is a finding.
 ///
-/// Section 6.7: tsu, data before CLK↑, 20 ns at 4.5 V and 25 °C. th, data after CLK↑, is 0 ns, so
-/// a change at the edge itself misses the set-up time.
+/// Section 6.7: tsu, data before CLK↑, 20 ns at 4.5 V and 25 °C. th, data after
+/// CLK↑, is 0 ns, so a change at the edge itself misses the set-up time.
 #[test]
 fn d_must_settle_before_the_clock() {
     let d_then_clk = |gap| {
@@ -511,11 +520,11 @@ impl Input {
     }
 }
 
-/// A PRE or CLR pulse shorter than 20 ns, or one that ends less than 5 ns before CLK rises, is a
-/// finding.
+/// A PRE or CLR pulse shorter than 20 ns, or one that ends less than 5 ns
+/// before CLK rises, is a finding.
 ///
-/// Section 6.7: tw, PRE or CLR low, 20 ns, and tsu, PRE or CLR inactive before CLK↑, 5 ns, at 4.5 V
-/// and 25 °C.
+/// Section 6.7: tw, PRE or CLR low, 20 ns, and tsu, PRE or CLR inactive before
+/// CLK↑, 5 ns, at 4.5 V and 25 °C.
 #[test]
 fn preset_and_clear_have_a_minimum_pulse_and_set_up_time() {
     // The input goes low at HALF for `low`, and CLK rises `gap` after it
@@ -547,10 +556,12 @@ fn preset_and_clear_have_a_minimum_pulse_and_set_up_time() {
     }
 }
 
-/// Over −40 °C to 85 °C at 4.5 V, the SN74HC74 asks for longer pulses and set-up times.
+/// Over −40 °C to 85 °C at 4.5 V, the SN74HC74 asks for longer pulses and
+/// set-up times.
 ///
-/// Section 6.7, the −40 °C to 85 °C column: tw, CLK high or low, 20 ns. tw, PRE or CLR low, 25 ns.
-/// tsu, data before CLK↑, 25 ns. tsu, PRE or CLR inactive before CLK↑, 6 ns.
+/// Section 6.7, the −40 °C to 85 °C column: tw, CLK high or low, 20 ns. tw, PRE
+/// or CLR low, 25 ns. tsu, data before CLK↑, 25 ns. tsu, PRE or CLR inactive
+/// before CLK↑, 6 ns.
 #[test]
 fn over_its_temperature_range_the_sn74hc74_asks_for_more() {
     // PRE is low from HALF until `pre_high`, D rises at `d_high` and CLK
@@ -602,11 +613,12 @@ fn another_driver_on_an_output_is_a_contention() {
     assert_eq!(contenders, ["74HC74 1Q", "74HC74 1Q̄", "74HC74 2Q", "74HC74 2Q̄"]);
 }
 
-/// The SN74HC74's D, DB, N, NS and PW packages put 1CLR, 1D, 1CLK, 1PRE, 1Q and 1Q̄ on pins 1
-/// to 6, and 2Q̄, 2Q, 2PRE, 2CLK, 2D and 2CLR on 8 to 13, with GND on 7 and VCC on 14.
+/// The SN74HC74's D, DB, N, NS and PW packages put 1CLR, 1D, 1CLK, 1PRE, 1Q and
+/// 1Q̄ on pins 1 to 6, and 2Q̄, 2Q, 2PRE, 2CLK, 2D and 2CLR on 8 to 13, with GND
+/// on 7 and VCC on 14.
 ///
-/// Section 5, figure 5-1 and the pin functions table, whose descriptions tell the inverted
-/// outputs from the others.
+/// Section 5, figure 5-1 and the pin functions table, whose descriptions tell
+/// the inverted outputs from the others.
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

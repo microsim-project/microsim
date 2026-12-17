@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS86A datasheet, SDLS124, by page, as it has no section
-//! numbers.
+//! Tests cite Texas Instruments' SN74LS86A datasheet, SDLS124, by page, as it
+//! has no section numbers.
 
 use microsim_core::sim::net::Level::{High as H, Low as L};
 use microsim_core::sim::net::{Drive, Level};
@@ -23,12 +23,13 @@ fn each_gate_is_an_xor() {
     assert_eq!(table, [[L, H, H, L]; 4]);
 }
 
-/// Y follows a change of A after tPLH or tPHL for the level of B: longer while B is high.
+/// Y follows a change of A after tPLH or tPHL for the level of B: longer while
+/// B is high.
 ///
-/// Page 4, switching characteristics of the SN74LS86A at VCC = 5 V and 25 °C: with the other
-/// input low, tPLH is 12 ns typical and 23 ns at most, and tPHL 10 ns typical and 17 ns at most.
-/// With it high, tPLH is 20 ns typical and 30 ns at most, and tPHL 13 ns typical and 22 ns at
-/// most.
+/// Page 4, switching characteristics of the SN74LS86A at VCC = 5 V and 25 °C:
+/// with the other input low, tPLH is 12 ns typical and 23 ns at most, and tPHL
+/// 10 ns typical and 17 ns at most. With it high, tPLH is 20 ns typical and 30
+/// ns at most, and tPHL 13 ns typical and 22 ns at most.
 #[test]
 fn y_follows_an_input_after_delays_the_other_input_sets() {
     for (timing, expected) in
@@ -47,7 +48,8 @@ fn y_follows_an_input_after_delays_the_other_input_sets() {
     }
 }
 
-/// An input that floats drives Y to a level nobody knows, after the shorter of tPLH and tPHL.
+/// An input that floats drives Y to a level nobody knows, after the shorter of
+/// tPLH and tPHL.
 ///
 /// No document says what an open TTL input reads as. Page 4 gives the delays.
 #[test]
@@ -67,11 +69,11 @@ fn a_floating_input_makes_y_unknown_after_the_shorter_delay() {
     assert_eq!(sim.nets().history(gates[0].y).last(), Some(&(ns(110), Level::Unknown)));
 }
 
-/// Where both inputs change at once and Y goes to a level nobody knows, it does so after the
-/// longer of the delays they set.
+/// Where both inputs change at once and Y goes to a level nobody knows, it does
+/// so after the longer of the delays they set.
 ///
-/// Page 4 gives delays for one input changing at a time. For both at once it gives none, and the
-/// model takes the longer.
+/// Page 4 gives delays for one input changing at a time. For both at once it
+/// gives none, and the model takes the longer.
 #[test]
 fn both_inputs_changing_at_once_take_the_longer_delay() {
     let mut sim = Sim::new();
@@ -90,16 +92,20 @@ fn both_inputs_changing_at_once_take_the_longer_delay() {
     assert_eq!(sim.nets().history(gates[0].y).last(), Some(&(ns(113), Level::Unknown)));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 4 gives each output a high-level output current, IOH, and a low-level one, IOL.
+/// Page 4 gives each output a high-level output current, IOH, and a low-level
+/// one, IOL.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = two_input_contenders(|sim, gates| add(sim, gates, Timing::TYPICAL_5V));
     assert_eq!(contenders, ["74LS86 1Y", "74LS86 2Y", "74LS86 3Y", "74LS86 4Y"]);
 }
 
-/// The SN74LS86A's D and N packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A, 2B and 2Y on pins 4, 5 and 6, 3A, 3B and 3Y on pins 9, 10 and 8, 4A, 4B and 4Y on pins 12, 13 and 11, with GND on pin 7 and VCC on pin 14.
+/// The SN74LS86A's D and N packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A,
+/// 2B and 2Y on pins 4, 5 and 6, 3A, 3B and 3Y on pins 9, 10 and 8, 4A, 4B and
+/// 4Y on pins 12, 13 and 11, with GND on pin 7 and VCC on pin 14.
 ///
 /// SDLS124 page 1, the SN74LS86A's D or N package, top view.
 #[test]

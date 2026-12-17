@@ -29,8 +29,8 @@
 //! paced by the DREQ of a PWM slice's wraps, a pulse at each wrap.
 //!
 //! What has no model faults: a channel paced by the DREQ of a peripheral
-//! other than a PIO block, an SPI, an I2C and the PWM, two busy channels paced by
-//! the same DREQ, a pacing timer with Y 0 or X greater than Y, a write to
+//! other than a PIO block, an SPI, an I2C and the PWM, two busy channels paced
+//! by the same DREQ, a pacing timer with Y 0 or X greater than Y, a write to
 //! DBG_CTDREQ, the sniffer and FIFO_LEVELS.
 // TODO: check on hardware how many cycles pass from a trigger to the first
 // read and from a read to its write, whether a trigger in a cycle at which
@@ -480,8 +480,8 @@ pub(crate) struct Dma {
     /// The DREQs of the PWM's wraps.
     wraps: [Pulse; PWM_DREQS],
     /// The DREQs last said to pace a busy channel, one bit each: those of
-    /// the PIO blocks, the SPIs and the I2Cs and then those of the PWM. The nets show a drive
-    /// only once the access is over, so they cannot say.
+    /// the PIO blocks, the SPIs and the I2Cs and then those of the PWM. The
+    /// nets show a drive only once the access is over, so they cannot say.
     served: u32,
     timers: [Timer; TIMERS],
     requests: Requests,
@@ -504,8 +504,8 @@ pub(crate) struct Dma {
 
 impl Dma {
     /// The DMA after reset, with the numbers of its interrupts IRQ_0 and
-    /// IRQ_1, the DREQs of the PIO blocks, the SPIs and the I2Cs, and those of the PWM's
-    /// wraps.
+    /// IRQ_1, the DREQs of the PIO blocks, the SPIs and the I2Cs, and those of
+    /// the PWM's wraps.
     pub(crate) fn new(
         interrupts: [u32; 2],
         dreqs: [Dreq; WORD_DREQS],
@@ -579,10 +579,10 @@ impl Dma {
     /// its pacing allows: as many as its counter of requests (section
     /// 2.5.3.2). With the timers' requests counted.
     ///
-    /// For a DREQ of a PIO block, an SPI or an I2C, that is the words the FIFO has room for
-    /// or holds, as the DMA sees them, less the transfer to a TX FIFO the
-    /// channel issued at the edge before, which the words do not show yet:
-    /// it writes at this edge, and the words show it from the next.
+    /// For a DREQ of a PIO block, an SPI or an I2C, that is the words the FIFO
+    /// has room for or holds, as the DMA sees them, less the transfer to a TX
+    /// FIFO the channel issued at the edge before, which the words do not show
+    /// yet: it writes at this edge, and the words show it from the next.
     fn credits(&self, index: usize, bus: &BusCx) -> u32 {
         let channel = &self.channels[index];
         match channel.pacing() {
@@ -644,8 +644,8 @@ impl Dma {
         (nets, next)
     }
 
-    /// Say on each DREQ of the PIO blocks, the SPIs, the I2Cs and the PWM whether a busy
-    /// channel is paced by it.
+    /// Say on each DREQ of the PIO blocks, the SPIs, the I2Cs and the PWM
+    /// whether a busy channel is paced by it.
     fn serve(&mut self, cx: &mut BusCx) {
         let pacings = (0..WORD_DREQS).map(Pacing::Dreq).chain((0..PWM_DREQS).map(Pacing::Wrap));
         let served = pacings

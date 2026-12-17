@@ -1,4 +1,5 @@
-//! Tests cite Texas Instruments' CDx4HC151 datasheet, SCHS150 rev D, for the CD74HCT151.
+//! Tests cite Texas Instruments' CDx4HC151 datasheet, SCHS150 rev D, for the
+//! CD74HCT151.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Time};
@@ -6,8 +7,8 @@ use microsim_logic::testing::{check_function_table, contenders, output_delay, se
 
 use super::{Pins, Timing, add};
 
-/// A 74HCT151 with `timing` and its inputs in the order of the function table's columns, C, B,
-/// A, D0 to D7 and G, and its outputs W and Y.
+/// A 74HCT151 with `timing` and its inputs in the order of the function table's
+/// columns, C, B, A, D0 to D7 and G, and its outputs W and Y.
 fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 12], [NetId; 2]) {
     move |sim, [c, b, a, d0, d1, d2, d3, d4, d5, d6, d7, g], [w, y]| {
         let d = [d0, d1, d2, d3, d4, d5, d6, d7];
@@ -15,10 +16,11 @@ fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 12], [NetId; 2]) {
     }
 }
 
-/// While G is high, Y is low and W high. While G is low, Y shows the data input that C, B and A
-/// select, and W its complement.
+/// While G is high, Y is low and W high. While G is low, Y shows the data input
+/// that C, B and A select, and W its complement.
 ///
-/// Section 7.3, the function table, with the columns C, B, A, D0 to D7, G, W and Y.
+/// Section 7.3, the function table, with the columns C, B, A, D0 to D7, G, W
+/// and Y.
 #[test]
 fn the_outputs_follow_the_function_table() {
     #[rustfmt::skip]
@@ -45,8 +47,9 @@ fn the_outputs_follow_the_function_table() {
     check_function_table(chip(Timing::MAX_25C_4V5), &rows);
 }
 
-/// A select input that is not a plain 0 or 1 makes both outputs unknown while G is low, even
-/// where every data input agrees, and leaves Y low and W high while G is high.
+/// A select input that is not a plain 0 or 1 makes both outputs unknown while G
+/// is low, even where every data input agrees, and leaves Y low and W high
+/// while G is high.
 ///
 /// Section 7.3: the function table gives no level for such a select input.
 #[test]
@@ -62,19 +65,22 @@ fn an_unclear_select_makes_the_outputs_unknown_unless_disabled() {
     }
 }
 
-/// Each output follows a data input, a select input and G after the tpd from that input to that
-/// output.
+/// Each output follows a data input, a select input and G after the tpd from
+/// that input to that output.
 ///
-/// Section 5.5, HCT types: tpd from any data input to Y, any data input to W, any select to Y,
-/// any select to W, enable to Y and enable to W. Typical at VCC = 5 V and a load of 15 pF: 16,
-/// 15, 17, 18, 12 and 15 ns, the last in the minimum column with the note that marks the other
-/// typical delays. At most, at VCC = 4.5 V and a load of 50 pF: 38, 36, 41, 43, 29 and 36 ns at
-/// 25 °C, 48, 45, 51, 54, 36 and 46 ns over −40 °C to 85 °C, and 57, 54, 62, 65, 44 and 54 ns
-/// over −55 °C to 125 °C. Section 6: the greater of tPLH and tPHL is tpd.
+/// Section 5.5, HCT types: tpd from any data input to Y, any data input to W,
+/// any select to Y, any select to W, enable to Y and enable to W. Typical at
+/// VCC = 5 V and a load of 15 pF: 16, 15, 17, 18, 12 and 15 ns, the last in the
+/// minimum column with the note that marks the other typical delays. At most,
+/// at VCC = 4.5 V and a load of 50 pF: 38, 36, 41, 43, 29 and 36 ns at
+/// 25 °C, 48, 45, 51, 54, 36 and 46 ns over −40 °C to 85 °C, and 57, 54, 62,
+/// 65, 44 and 54 ns over −55 °C to 125 °C. Section 6: the greater of tPLH and
+/// tPHL is tpd.
 #[test]
 fn each_output_follows_each_input_after_its_tpd() {
     let (l, h) = (false, true);
-    // C, B, A, D0 to D7 and G, before and after, for a change of A, of D0 and of G.
+    // C, B, A, D0 to D7 and G, before and after, for a change of A, of D0 and
+    // of G.
     let a_rises = ([l, l, l, l, h, l, l, l, l, l, l, l], [l, l, h, l, h, l, l, l, l, l, l, l]);
     let d0_rises = ([l; 12], [l, l, l, h, l, l, l, l, l, l, l, l]);
     let g_falls = ([l, l, l, h, l, l, l, l, l, l, l, h], [l, l, l, h, l, l, l, l, l, l, l, l]);
@@ -102,15 +108,16 @@ fn each_output_follows_each_input_after_its_tpd() {
     }
 }
 
-/// When a data and a select input change at the same instant, each output follows after the
-/// longer of their delays to it.
+/// When a data and a select input change at the same instant, each output
+/// follows after the longer of their delays to it.
 ///
-/// Section 5.5 gives delays for one input changing at a time. The longer is the one the output
-/// is sure to have settled by.
+/// Section 5.5 gives delays for one input changing at a time. The longer is the
+/// one the output is sure to have settled by.
 #[test]
 fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
     let (l, h) = (false, true);
-    // A rises and D1 rises: Y rises, 51 ns from the select and 48 ns from the data at 85 °C.
+    // A rises and D1 rises: Y rises, 51 ns from the select and 48 ns from the
+    // data at 85 °C.
     let from = [l; 12];
     let to = [l, l, h, l, h, l, l, l, l, l, l, l];
     assert_eq!(output_delay(chip(Timing::MAX_85C_4V5), from, to, 1), Time::from_ns(51));
@@ -119,15 +126,17 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
 
 /// Another driver on an output is a contention, as the outputs are push-pull.
 ///
-/// Section 6, figure 6-1: the outputs are measured with the load circuit for push-pull outputs.
+/// Section 6, figure 6-1: the outputs are measured with the load circuit for
+/// push-pull outputs.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::MAX_25C_4V5), [Drive::Low; 12]);
     assert_eq!(contenders, ["74HCT151 W", "74HCT151 Y"]);
 }
 
-/// The CD74HCT151's N and D packages put D3 to D0 on pins 1 to 4, Y, W and G on 5 to 7, C, B and
-/// A on 9 to 11, and D7 to D4 on 12 to 15, with GND on 8 and VCC on 16.
+/// The CD74HCT151's N and D packages put D3 to D0 on pins 1 to 4, Y, W and G on
+/// 5 to 7, C, B and A on 9 to 11, and D7 to D4 on 12 to 15, with GND on 8 and
+/// VCC on 16.
 ///
 /// Section 4, the J, N or D package, top view.
 #[test]

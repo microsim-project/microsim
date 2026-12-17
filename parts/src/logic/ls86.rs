@@ -76,7 +76,8 @@ pub fn add(sim: &mut Sim, gates: [TwoInputs; 4], timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS86A's D and N packages: 14, with VCC on 14 and GND on 7.
+/// The pins of the SN74LS86A's D and N packages: 14, with VCC on 14 and GND on
+/// 7.
 pub const PACKAGE: Package = Package::dip(14);
 
 /// The nets of the gates in [`PACKAGE`], from the net on each pin.

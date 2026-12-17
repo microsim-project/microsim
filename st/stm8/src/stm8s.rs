@@ -53,7 +53,8 @@ pub fn stm8s003() -> Result<Chip, Error> {
     microsim_chipdesc::load(FAMILY, KINDS, STM8S003_FILE)
 }
 
-/// The STM8S105C4/6, STM8S105S4/6 and STM8S105K4/6, as their description files give them.
+/// The STM8S105C4/6, STM8S105S4/6 and STM8S105K4/6, as their description files
+/// give them.
 pub fn stm8s105() -> Result<Chip, Error> {
     microsim_chipdesc::load(FAMILY, KINDS, STM8S105_FILE)
 }

@@ -44,7 +44,8 @@ use microsim_core::sim::first;
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
 
-// The offsets of the spaced layout. The compact one has each register after CR1 two bytes lower.
+// The offsets of the spaced layout. The compact one has each register after CR1
+// two bytes lower.
 const CR1: u32 = 0x00;
 const IER: u32 = 0x03;
 const SR: u32 = 0x04;
@@ -53,17 +54,19 @@ const CNTR: u32 = 0x06;
 const PSCR: u32 = 0x07;
 const ARR: u32 = 0x08;
 
-/// Where a product places TIM4's registers, which a variant of the kind file names.
+/// Where a product places TIM4's registers, which a variant of the kind file
+/// names.
 ///
-/// RM0016 rev 14 section 19.6.10: "In some STM8S and STM8AF devices, TIM4 register locations at
-/// offset 0x01 and 0x02 are reserved. In this case the TIM4_IER and subsequent registers in the
-/// TIM4 block are offset by 2 more bytes."
+/// RM0016 rev 14 section 19.6.10: "In some STM8S and STM8AF devices, TIM4
+/// register locations at offset 0x01 and 0x02 are reserved. In this case the
+/// TIM4_IER and subsequent registers in the TIM4 block are offset by 2 more
+/// bytes."
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     /// TIM4_IER follows TIM4_CR1, as on the STM8S105 (DS5855 rev 16 table 8).
     Compact,
-    /// Two bytes are reserved after TIM4_CR1, as on the STM8S103 and STM8S003 (DS6120 rev 15
-    /// and DS7147 rev 10, table 8).
+    /// Two bytes are reserved after TIM4_CR1, as on the STM8S103 and STM8S003
+    /// (DS6120 rev 15 and DS7147 rev 10, table 8).
     Spaced,
 }
 
@@ -77,7 +80,8 @@ impl Layout {
         }
     }
 
-    /// The registers the model implements, where this layout has them. RM0016 rev 14 table 43.
+    /// The registers the model implements, where this layout has them. RM0016
+    /// rev 14 table 43.
     pub fn registers(self) -> &'static [ModelledRegister] {
         match self {
             Layout::Compact => COMPACT,
@@ -156,7 +160,8 @@ pub struct Regs {
 
 pub type Tim4 = Async<Regs>;
 
-/// TIM4 at `base` with its registers in `layout`, behind `gate`, requesting IRQ `irq`.
+/// TIM4 at `base` with its registers in `layout`, behind `gate`, requesting IRQ
+/// `irq`.
 pub fn new(base: u32, layout: Layout, gate: Gate, irq: u32) -> Tim4 {
     let regs = Regs {
         base,

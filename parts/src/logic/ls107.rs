@@ -175,7 +175,8 @@ pub fn add(sim: &mut Sim, flip_flops: [Pins; 2], timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS107A's D and N packages: 14, with VCC on 14 and GND on 7.
+/// The pins of the SN74LS107A's D and N packages: 14, with VCC on 14 and GND on
+/// 7.
 pub const PACKAGE: Package = Package::dip(14);
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.

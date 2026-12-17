@@ -111,10 +111,11 @@ fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
 const DIFFERENCES: &[&str] = &[
     // RM0490 rev 6 table 7: 1 KB.
     "DMAMUX: size Some(400), SVD Some(800)",
-    // RM0490 rev 6 table 56: PVM is the VDDIO2 monitor, and the C031 has no VDDIO2,
-    // DS13867 rev 4 figure 1.
+    // RM0490 rev 6 table 56: PVM is the VDDIO2 monitor, and the C031 has no
+    // VDDIO2, DS13867 rev 4 figure 1.
     "EXTI: interrupts [5, 6, 7], SVD [1, 5, 6, 7]",
-    // RM0490 rev 6 sections 4.7.7 to 4.7.13: the bits loaded from the option bytes.
+    // RM0490 rev 6 sections 4.7.7 to 4.7.13: the bits loaded from the option
+    // bytes.
     "FLASH.PCROP1ASR: reset 0x00000000/0xFFFFFE00, SVD 0x00000000/0xFFFFFF00",
     "FLASH.PCROP1AER: reset 0x00000000/0x7FFFFE00, SVD 0x00000000/0x7FFFFF00",
     "FLASH.WRP1AR: reset 0x00000000/0xFF80FF80, SVD 0x00000000/0xFFC0FFC0",
@@ -122,8 +123,8 @@ const DIFFERENCES: &[&str] = &[
     "FLASH.PCROP1BSR: reset 0x00000000/0xFFFFFE00, SVD 0x00000000/0xFFFFFF00",
     "FLASH.PCROP1BER: reset 0x00000000/0xFFFFFE00, SVD 0x00000000/0xFFFFFF00",
     "FLASH.SECR: reset 0x00000000/0xFFFEFF80, SVD 0x00000000/0xFFFEFF00",
-    // RM0490 rev 6 sections 8.5.1, 8.5.3 and 8.5.4: the SVD gives every port the
-    // reset values of port A.
+    // RM0490 rev 6 sections 8.5.1, 8.5.3 and 8.5.4: the SVD gives every port
+    // the reset values of port A.
     "GPIOB.MODER: reset 0xFFFFFFFF/0xFFFFFFFF, SVD 0xEBFFFFFF/0xFFFFFFFF",
     "GPIOB.OSPEEDR: reset 0x00000000/0xFFFFFFFF, SVD 0x0C000000/0xFFFFFFFF",
     "GPIOB.PUPDR: reset 0x00000000/0xFFFFFFFF, SVD 0x24000000/0xFFFFFFFF",
@@ -156,8 +157,8 @@ const DIFFERENCES: &[&str] = &[
     "TIM3.CCR3: 16 bits, SVD 32",
     "TIM3.CCR4: reset 0x00000000/0x0000FFFF, SVD 0x00000000/0xFFFFFFFF",
     "TIM3.CCR4: 16 bits, SVD 32",
-    // Not settled: RM0490 rev 6 section 26.8.9 gives 0x0X80_00C0 with the FIFO on,
-    // and 26.8.10 0x0000_00C0 with it off. The description leaves the bits
+    // Not settled: RM0490 rev 6 section 26.8.9 gives 0x0X80_00C0 with the FIFO
+    // on, and 26.8.10 0x0000_00C0 with it off. The description leaves the bits
     // on which they differ undefined, unchecked.
     "USART1.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x008000C0/0xF0FFFFFF",
     "USART2.ISR: reset 0x000000C0/0xF07FFFFF, SVD 0x008000C0/0xF0FFFFFF",

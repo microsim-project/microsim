@@ -44,10 +44,11 @@ fn a_gate_follows_its_inputs_after_its_delay() {
     );
 }
 
-/// An output made with different delays to high and to low rises and falls after each, and goes
-/// to an unknown level after the shorter.
+/// An output made with different delays to high and to low rises and falls
+/// after each, and goes to an unknown level after the shorter.
 ///
-/// Datasheets give these as tPLH and tPHL, such as TI's SN74LS00, SDLS025D section 6.9.
+/// Datasheets give these as tPLH and tPHL, such as TI's SN74LS00, SDLS025D
+/// section 6.9.
 #[test]
 fn an_output_rises_and_falls_after_delays_of_their_own() {
     let mut sim = Sim::new();
@@ -69,7 +70,8 @@ fn an_output_rises_and_falls_after_delays_of_their_own() {
     );
 }
 
-/// A pulse shorter than a gate's delay does not get through, and one as long as it does.
+/// A pulse shorter than a gate's delay does not get through, and one as long as
+/// it does.
 ///
 /// The delay is inertial.
 #[test]
@@ -95,7 +97,8 @@ fn a_pulse_shorter_than_the_delay_is_swallowed() {
     );
 }
 
-/// An input change that leaves the output as it will be does not move the output's pending edge.
+/// An input change that leaves the output as it will be does not move the
+/// output's pending edge.
 #[test]
 fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     let mut sim = Sim::new();
@@ -115,10 +118,11 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     );
 }
 
-/// An unknown level passes through a chain of gates, and the change that follows ripples through.
+/// An unknown level passes through a chain of gates, and the change that
+/// follows ripples through.
 ///
-/// Until its input is known, a chain of gates drives a level nobody knows from end to end. Then
-/// the change ripples through, with the delays added up.
+/// Until its input is known, a chain of gates drives a level nobody knows from
+/// end to end. Then the change ripples through, with the delays added up.
 #[test]
 fn an_unknown_level_passes_through_a_chain_of_gates() {
     let mut sim = Sim::new();
@@ -142,7 +146,8 @@ fn an_unknown_level_passes_through_a_chain_of_gates() {
     assert!(sim.findings().is_empty());
 }
 
-/// A change that falls due at the instant the output is told something new happens either way.
+/// A change that falls due at the instant the output is told something new
+/// happens either way.
 ///
 /// It happens whichever of the two runs first at that instant.
 #[test]
@@ -191,7 +196,8 @@ fn flip_flop(sim: &mut Sim) -> ([DriverId; 3], NetId) {
     ([drive_d, drive_clk, drive_rst], q)
 }
 
-/// A flip-flop built from the crate's parts samples D on the rising edge and resets at once.
+/// A flip-flop built from the crate's parts samples D on the rising edge and
+/// resets at once.
 #[test]
 fn a_flip_flop_samples_on_the_rising_edge_and_resets_at_once() {
     let mut sim = Sim::new();
@@ -242,10 +248,11 @@ fn sampling_a_floating_input_is_a_finding() {
     assert_eq!(sim.nets().level(q), Level::Low);
 }
 
-/// Sampling an unknown level is a finding of its own, apart from a floating input.
+/// Sampling an unknown level is a finding of its own, apart from a floating
+/// input.
 ///
-/// A gate with an input nothing drives drives a level nobody knows. That is no floating input
-/// where it is sampled, but an unknown one.
+/// A gate with an input nothing drives drives a level nobody knows. That is no
+/// floating input where it is sampled, but an unknown one.
 #[test]
 fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     let mut sim = Sim::new();

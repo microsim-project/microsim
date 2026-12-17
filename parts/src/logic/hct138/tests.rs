@@ -1,4 +1,5 @@
-//! Tests cite Texas Instruments' CDx4HC138 datasheet, SCHS147 rev J, for the CD74HCT138.
+//! Tests cite Texas Instruments' CDx4HC138 datasheet, SCHS147 rev J, for the
+//! CD74HCT138.
 
 use microsim_core::sim::Sim;
 use microsim_core::sim::Time;
@@ -12,7 +13,8 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// A 74HCT138 with its inputs in the order of table 7-1: G2, G̅1, G̅0, A2, A1 and A0.
+/// A 74HCT138 with its inputs in the order of table 7-1: G2, G̅1, G̅0, A2, A1 and
+/// A0.
 fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 8]) {
     move |sim, [g2, g1, g0, a2, a1, a0], y| {
         add(sim, Pins { address: [a0, a1, a2], g0, g1, g2, y }, timing);
@@ -42,10 +44,11 @@ fn the_outputs_follow_the_function_table() {
     check_function_table(chip(Timing::MAX_25C_4V5), &rows);
 }
 
-/// An unknown address or enable input leaves every output unknown only while no other enable
-/// is inactive.
+/// An unknown address or enable input leaves every output unknown only while no
+/// other enable is inactive.
 ///
-/// Table 7-1: while an enable is inactive, the other inputs are X, and every output is high.
+/// Table 7-1: while an enable is inactive, the other inputs are X, and every
+/// output is high.
 #[test]
 fn an_unknown_input_matters_only_while_no_other_enable_is_inactive() {
     let chip = chip(Timing::MAX_25C_4V5);
@@ -57,9 +60,9 @@ fn an_unknown_input_matters_only_while_no_other_enable_is_inactive() {
 
 /// The outputs follow the address inputs and G2 after their own delays.
 ///
-/// Section 5.5, HCT types at VCC = 4.5 V and a load of 50 pF: tpd from address to output and
-/// from G2 to output of the 'HCT138, at most 35 ns at 25 °C, 44 ns over −40 °C to 85 °C and
-/// 53 ns over −55 °C to 125 °C.
+/// Section 5.5, HCT types at VCC = 4.5 V and a load of 50 pF: tpd from address
+/// to output and from G2 to output of the 'HCT138, at most 35 ns at 25 °C, 44
+/// ns over −40 °C to 85 °C and 53 ns over −55 °C to 125 °C.
 #[test]
 fn outputs_follow_the_address_and_g2_after_tpd() {
     let enabled = [true, false, false, false, false, false];
@@ -79,11 +82,13 @@ fn outputs_follow_the_address_and_g2_after_tpd() {
     }
 }
 
-/// The outputs follow G̅0 and G̅1 after the delay the datasheet gives for the 'HCT238.
+/// The outputs follow G̅0 and G̅1 after the delay the datasheet gives for the
+/// 'HCT238.
 ///
-/// Section 5.5, HCT types at VCC = 4.5 V and a load of 15 pF: tpd from G̅0 and G̅1 to output of
-/// the 'HCT238, at most 40 ns at 25 °C, 50 ns over −40 °C to 85 °C and 60 ns over −55 °C to
-/// 125 °C. The section gives no such delay for the 'HCT138, only for its HC types.
+/// Section 5.5, HCT types at VCC = 4.5 V and a load of 15 pF: tpd from G̅0 and
+/// G̅1 to output of the 'HCT238, at most 40 ns at 25 °C, 50 ns over −40 °C to 85
+/// °C and 60 ns over −55 °C to 125 °C. The section gives no such delay for the
+/// 'HCT138, only for its HC types.
 #[test]
 fn outputs_follow_g0_and_g1_after_the_hct238_delay() {
     let enabled = [true, false, false, false, false, false];
@@ -99,11 +104,11 @@ fn outputs_follow_g0_and_g1_after_the_hct238_delay() {
     }
 }
 
-/// When an address and an enable input change at the same instant, the output follows after
-/// the longer of their delays.
+/// When an address and an enable input change at the same instant, the output
+/// follows after the longer of their delays.
 ///
-/// Section 5.5 gives delays for one input changing at a time. The longer is the one the output
-/// is sure to have settled by.
+/// Section 5.5 gives delays for one input changing at a time. The longer is the
+/// one the output is sure to have settled by.
 #[test]
 fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
     let disabled = [true, true, false, false, false, false];
@@ -113,17 +118,20 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
 
 /// Another driver on an output is a contention, as the outputs are push-pull.
 ///
-/// Section 6, figure 6-1: the outputs are measured with the load circuit for push-pull outputs.
+/// Section 6, figure 6-1: the outputs are measured with the load circuit for
+/// push-pull outputs.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::MAX_25C_4V5), [H, L, L, L, L, L]);
     assert_eq!(contenders, std::array::from_fn(|y| format!("74HCT138 Y{y}")));
 }
 
-/// The CD74HCT138's N, D, NS and PW packages put A0 to A2 on pins 1 to 3, G̅0, G̅1 and G2 on 4
-/// to 6, Y7 on 7, and Y6 to Y0 on 9 to 15, with GND on 8 and VCC on 16.
+/// The CD74HCT138's N, D, NS and PW packages put A0 to A2 on pins 1 to 3, G̅0,
+/// G̅1 and G2 on 4 to 6, Y7 on 7, and Y6 to Y0 on 9 to 15, with GND on 8 and VCC
+/// on 16.
 ///
-/// Section 4, the J, N, D, NS or PW package, top view, and the pin functions table.
+/// Section 4, the J, N, D, NS or PW package, top view, and the pin functions
+/// table.
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

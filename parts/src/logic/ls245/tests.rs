@@ -58,11 +58,11 @@ impl Bench {
 
 use Drive::{High as H, HighZ as Z, Low as L};
 
-/// Each channel passes data the way DIR says while OE is low, and isolates the buses while it is
-/// high.
+/// Each channel passes data the way DIR says while OE is low, and isolates the
+/// buses while it is high.
 ///
-/// Section 9.4 and table 1: with OE low, DIR high passes A to B and DIR low passes B to A. With
-/// OE high, the buses are isolated: neither side drives.
+/// Section 9.4 and table 1: with OE low, DIR high passes A to B and DIR low
+/// passes B to A. With OE high, the buses are isolated: neither side drives.
 #[test]
 fn each_channel_follows_the_function_table() {
     for channel in 0..8 {
@@ -89,11 +89,13 @@ fn each_channel_follows_the_function_table() {
     }
 }
 
-/// An OE or DIR that is not a plain 0 or 1 leaves a side that may be driving unknown.
+/// An OE or DIR that is not a plain 0 or 1 leaves a side that may be driving
+/// unknown.
 ///
-/// While OE or DIR is not a plain 0 or 1, a side that may be driving is driven to a level nobody
-/// knows. A high OE, or a DIR that points away from a side, rules that side out whatever the other
-/// input does. The datasheet does not describe such inputs.
+/// While OE or DIR is not a plain 0 or 1, a side that may be driving is driven
+/// to a level nobody knows. A high OE, or a DIR that points away from a side,
+/// rules that side out whatever the other input does. The datasheet does not
+/// describe such inputs.
 #[test]
 fn unclear_controls_leave_a_side_that_may_drive_unknown() {
     let typical = Timing::TYPICAL_5V;
@@ -118,12 +120,12 @@ fn delay(timing: Timing, from: [Drive; 4], to: [Drive; 4], side: usize) -> Time 
     changed - SETTLE
 }
 
-/// Each side follows the other after tPLH and tPHL, and OE after the enable and disable times
-/// for the level it goes to or leaves.
+/// Each side follows the other after tPLH and tPHL, and OE after the enable and
+/// disable times for the level it goes to or leaves.
 ///
-/// Section 7.6, at VCC = 5 V and 25 °C: tPLH and tPHL are 8 ns typical and 12 ns at most. tPZH is
-/// 25 ns typical and tPZL 27 ns, both 40 ns at most. tPHZ and tPLZ are 15 ns typical, and 28 ns
-/// and 25 ns at most.
+/// Section 7.6, at VCC = 5 V and 25 °C: tPLH and tPHL are 8 ns typical and 12
+/// ns at most. tPZH is 25 ns typical and tPZL 27 ns, both 40 ns at most. tPHZ
+/// and tPLZ are 15 ns typical, and 28 ns and 25 ns at most.
 #[test]
 fn sides_follow_after_their_delays() {
     for (timing, [tplh, tphl, tpzh, tpzl, tphz, tplz]) in
@@ -138,11 +140,11 @@ fn sides_follow_after_their_delays() {
     }
 }
 
-/// A change of DIR turns the side it points away from off after its disable time, and the other on
-/// after its enable time.
+/// A change of DIR turns the side it points away from off after its disable
+/// time, and the other on after its enable time.
 ///
-/// The datasheet gives no timing for DIR. The model borrows the disable and enable times of
-/// section 7.6.
+/// The datasheet gives no timing for DIR. The model borrows the disable and
+/// enable times of section 7.6.
 #[test]
 fn a_change_of_dir_takes_the_disable_and_enable_times() {
     let typical = Timing::TYPICAL_5V;
@@ -157,10 +159,11 @@ fn contention(net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
     Err(Fault::Finding { kind: FindingKind::Contention, net: Some(net.into()), time, by })
 }
 
-/// Another driver on a bus that a side drives is a contention, even if it agrees.
+/// Another driver on a bus that a side drives is a contention, even if it
+/// agrees.
 ///
-/// Section 9.3.1: the 3-state outputs "can drive bus lines directly", high and low. The other
-/// driver may come from a DIR that points the wrong way.
+/// Section 9.3.1: the 3-state outputs "can drive bus lines directly", high and
+/// low. The other driver may come from a DIR that points the wrong way.
 #[test]
 fn both_sides_driving_a_bus_is_a_contention() {
     // A to B, while the bench drives B too.
@@ -175,9 +178,11 @@ fn both_sides_driving_a_bus_is_a_contention() {
     assert_eq!(turned.sim.run_until(SETTLE * 2), found);
 }
 
-/// The SN74LS245's DB, DW, N and NS packages put DIR on pin 1, A1 to A8 on 2 to 9, B8 to B1 on 11 to 18 and OE on 19, with GND on 10 and VCC on 20.
+/// The SN74LS245's DB, DW, N and NS packages put DIR on pin 1, A1 to A8 on 2 to
+/// 9, B8 to B1 on 11 to 18 and OE on 19, with GND on 10 and VCC on 20.
 ///
-/// SDLS146B section 6, the pin configuration of the J, W, DB, DW, N and NS packages.
+/// SDLS146B section 6, the pin configuration of the J, W, DB, DW, N and NS
+/// packages.
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use microsim_logic::testing::{check_pinout, package_nets, pin_number};

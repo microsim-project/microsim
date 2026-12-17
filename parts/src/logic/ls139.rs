@@ -97,7 +97,8 @@ pub fn add(sim: &mut Sim, decoders: [Decoder; 2], timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS139A's D and N packages: 16, with VCC on 16 and GND on 8.
+/// The pins of the SN74LS139A's D and N packages: 16, with VCC on 16 and GND on
+/// 8.
 pub const PACKAGE: Package = Package::dip(16);
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.

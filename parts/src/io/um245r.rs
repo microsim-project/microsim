@@ -22,15 +22,14 @@
 //! falling fetches it, and the outputs drive it while RD# is low (figure
 //! 3.3, table 3.9):
 //!
-//! - The outputs drive from RD# falling, at levels nobody knows until T3,
-//!   at most 50 ns, has passed, and then show the byte.
-//! - When RD# rises, the outputs are at levels nobody knows, and float
-//!   25 ns later. T4, how long the byte holds, is at least 0, and the
-//!   datasheets give no time by which the outputs float: 25 ns is the
-//!   model's.
-//! - RXF# is at a level nobody knows for T5, at most 25 ns, after RD#
-//!   rises, then high for T6, 80 ns, the least the datasheet gives. It then
-//!   goes low if there is another byte.
+//! - The outputs drive from RD# falling, at levels nobody knows until T3, at
+//!   most 50 ns, has passed, and then show the byte.
+//! - When RD# rises, the outputs are at levels nobody knows, and float 25 ns
+//!   later. T4, how long the byte holds, is at least 0, and the datasheets give
+//!   no time by which the outputs float: 25 ns is the model's.
+//! - RXF# is at a level nobody knows for T5, at most 25 ns, after RD# rises,
+//!   then high for T6, 80 ns, the least the datasheet gives. It then goes low
+//!   if there is another byte.
 //!
 //! RD# falling while RXF# is not low is a
 //! [`Busy`](microsim_core::FindingKind::Busy) finding: "When high, do not

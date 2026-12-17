@@ -63,10 +63,10 @@
 //! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
 //! other than PCLK, which RCC refuses, configuration that sections 25.4.5
 //! and 25.9 rule out while PE is set, I2C_TIMINGR that breaks the clock
-//! requirements of section 25.4.3, and setting STOP outside a transfer. On the bus: another device that pulls SCL low in the high
-//! period, or SDA low while the controller sends a 1, which means
-//! arbitration with another controller, and a START or STOP from another
-//! device.
+//! requirements of section 25.4.3, and setting STOP outside a transfer. On the
+//! bus: another device that pulls SCL low in the high period, or SDA low while
+//! the controller sends a 1, which means arbitration with another controller,
+//! and a START or STOP from another device.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};

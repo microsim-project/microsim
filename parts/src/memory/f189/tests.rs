@@ -1,5 +1,5 @@
-//! Tests cite Fairchild's 74F189 datasheet, DS009493, revised June 2002, by page, as it has no
-//! section numbers.
+//! Tests cite Fairchild's 74F189 datasheet, DS009493, revised June 2002, by
+//! page, as it has no section numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -26,8 +26,8 @@ struct Controls {
     d: [DriverId; 4],
 }
 
-/// A 74F189 with `timing`, its inputs driven from a bench: A0 to A3 and D0 to D3 low, and CS
-/// and WE high.
+/// A 74F189 with `timing`, its inputs driven from a bench: A0 to A3 and D0 to
+/// D3 low, and CS and WE high.
 fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
     let pins = Pins {
         a: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
@@ -62,8 +62,9 @@ fn set(cx: TaskCx, drivers: [DriverId; 4], value: usize) {
     }
 }
 
-/// Write `word` to `address` with CS low, well within every requirement on page 4: the
-/// address and data 20 ns before WE falls, a 20 ns pulse, and 20 ns after it. Takes 60 ns.
+/// Write `word` to `address` with CS low, well within every requirement on page
+/// 4: the address and data 20 ns before WE falls, a 20 ns pulse, and 20 ns
+/// after it. Takes 60 ns.
 async fn write(cx: TaskCx, controls: Controls, address: usize, word: usize) {
     set(cx, controls.a, address);
     set(cx, controls.d, word);
@@ -74,7 +75,8 @@ async fn write(cx: TaskCx, controls: Controls, address: usize, word: usize) {
     cx.delay(ns(20)).await;
 }
 
-/// What Ō0 to Ō3 show at `at`, bit 0 from Ō0, or `None` while any is not a plain 0 or 1.
+/// What Ō0 to Ō3 show at `at`, bit 0 from Ō0, or `None` while any is not a
+/// plain 0 or 1.
 fn word(sim: &Sim, pins: Pins, at: Time) -> Option<usize> {
     pins.o.iter().enumerate().try_fold(0, |word, (bit, &net)| {
         Some(word | usize::from(sim.nets().level_at(net, at).bit()?) << bit)
@@ -118,9 +120,9 @@ fn nobody_knows_a_word_until_it_is_written() {
 
 /// Each word reads back as the complement of what was written.
 ///
-/// Page 1: "the output data is the complement of the stored data." Page 2, function table: CS
-/// and WE low write. CS low and WE high read, the outputs showing the "Complement of Stored
-/// Data".
+/// Page 1: "the output data is the complement of the stored data." Page 2,
+/// function table: CS and WE low write. CS low and WE high read, the outputs
+/// showing the "Complement of Stored Data".
 #[test]
 fn a_read_shows_the_complement_of_the_word_written() {
     let mut sim = Sim::new();
@@ -146,8 +148,9 @@ fn a_read_shows_the_complement_of_the_word_written() {
 
 /// The outputs follow the address after the access time.
 ///
-/// Page 4, AC electrical characteristics at VCC = 5 V and 25 °C, access time from An to Ōn:
-/// tPLH 18.5 ns typical and 26 ns at most, tPHL 13.5 ns and 19 ns.
+/// Page 4, AC electrical characteristics at VCC = 5 V and 25 °C, access time
+/// from An to Ōn: tPLH 18.5 ns typical and 26 ns at most, tPHL 13.5 ns and 19
+/// ns.
 #[test]
 fn the_outputs_follow_the_address_after_the_access_time() {
     for (timing, rise, fall) in
@@ -159,7 +162,8 @@ fn the_outputs_follow_the_address_after_the_access_time() {
         sim.spawn(move |cx| async move {
             write(cx, controls, 0, 0b1111).await;
             write(cx, controls, 1, 0b0000).await;
-            // Read address 0 from 120 ns, address 1 from 200 ns, and 0 again from 300 ns.
+            // Read address 0 from 120 ns, address 1 from 200 ns, and 0 again
+            // from 300 ns.
             set(cx, controls.a, 0);
             cx.delay(ns(80)).await;
             set(cx, controls.a, 1);
@@ -175,9 +179,10 @@ fn the_outputs_follow_the_address_after_the_access_time() {
 
 /// While CS is high, or while writing, the outputs float.
 ///
-/// Page 1: the outputs "are in the high impedance state whenever the Chip Select (CS) input is
-/// HIGH. The outputs are active only in the Read mode". Page 2, function table: write and
-/// inhibit leave the outputs at "High Impedance".
+/// Page 1: the outputs "are in the high impedance state whenever the Chip
+/// Select (CS) input is HIGH. The outputs are active only in the Read mode".
+/// Page 2, function table: write and inhibit leave the outputs at "High
+/// Impedance".
 #[test]
 fn the_outputs_float_unless_reading() {
     let mut sim = Sim::new();
@@ -194,12 +199,13 @@ fn the_outputs_float_unless_reading() {
     assert_eq!(levels(&sim, pins, Time::from_us(1)), [Level::Floating; 4]);
 }
 
-/// The outputs are enabled and disabled after the delays from CS or from WE, by the level they
-/// go to or leave.
+/// The outputs are enabled and disabled after the delays from CS or from WE, by
+/// the level they go to or leave.
 ///
-/// Page 4, at VCC = 5 V and 25 °C, typical: from CS, tPZH 6 ns, tPZL 9 ns, tPHZ 4 ns and tPLZ
-/// 5.5 ns. From WE, the write recovery time tPZH 15 ns and tPZL 11 ns, and tPHZ 7 ns and tPLZ
-/// 9 ns. At most: from CS 8.5, 13, 6 and 8 ns. From WE 28, 15.5, 10 and 13 ns.
+/// Page 4, at VCC = 5 V and 25 °C, typical: from CS, tPZH 6 ns, tPZL 9 ns, tPHZ
+/// 4 ns and tPLZ 5.5 ns. From WE, the write recovery time tPZH 15 ns and tPZL
+/// 11 ns, and tPHZ 7 ns and tPLZ 9 ns. At most: from CS 8.5, 13, 6 and 8 ns.
+/// From WE 28, 15.5, 10 and 13 ns.
 #[test]
 fn the_outputs_switch_after_the_delays_from_cs_and_we() {
     let cases = [
@@ -279,7 +285,8 @@ fn an_unknown_data_input_writes_a_bit_nobody_knows() {
     assert_eq!(levels(&sim, pins, Time::from_us(1)), expected);
 }
 
-/// While an address input floats or is at a level nobody knows, so are the outputs.
+/// While an address input floats or is at a level nobody knows, so are the
+/// outputs.
 ///
 /// Page 3 gives an input a level only below 0.8 V or above 2 V.
 #[test]
@@ -301,11 +308,11 @@ fn an_unclear_address_reads_as_levels_nobody_knows() {
     }
 }
 
-/// An address input that floats when a write starts is a finding, as is a data input that
-/// floats when it ends.
+/// An address input that floats when a write starts is a finding, as is a data
+/// input that floats when it ends.
 ///
-/// Page 3 gives an input a level only below 0.8 V or above 2 V. A TTL input left open tends to
-/// read high, but the datasheet does not say so.
+/// Page 3 gives an input a level only below 0.8 V or above 2 V. A TTL input
+/// left open tends to read high, but the datasheet does not say so.
 #[test]
 fn a_floating_address_or_data_input_at_a_write_is_a_finding() {
     for (floats, net, at, by) in
@@ -326,8 +333,8 @@ fn a_floating_address_or_data_input_at_a_write_is_a_finding() {
     }
 }
 
-/// A WE that floats while CS is low is a finding, as nobody knows whether it writes. Meanwhile
-/// the outputs are driven to levels nobody knows.
+/// A WE that floats while CS is low is a finding, as nobody knows whether it
+/// writes. Meanwhile the outputs are driven to levels nobody knows.
 ///
 /// Page 2, function table: CS low with WE low writes, with WE high reads.
 #[test]
@@ -344,10 +351,11 @@ fn a_floating_we_while_selected_is_a_finding() {
     assert_eq!(result, found(FindingKind::FloatingInput, "WE", ns(200), "74F189 WE"));
 }
 
-/// Another driver on an output while the chip reads is a contention, as the outputs drive both
-/// levels.
+/// Another driver on an output while the chip reads is a contention, as the
+/// outputs drive both levels.
 ///
-/// Page 1: "3-STATE outputs for data bus applications". Page 3: VOH and VOL, driven.
+/// Page 1: "3-STATE outputs for data bus applications". Page 3: VOH and VOL,
+/// driven.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim, inputs: [NetId; 10], o: [NetId; 4]| {
@@ -371,12 +379,13 @@ enum Pin {
     We,
 }
 
-/// When the timing tests' write pulse starts, with WE falling, and ends, with WE rising.
+/// When the timing tests' write pulse starts, with WE falling, and ends, with
+/// WE rising.
 const FALL: Time = ns(100);
 const RISE: Time = ns(200);
 
-/// A write from FALL to RISE, with CS low from 50 ns, and the inputs driven at the times given
-/// as well.
+/// A write from FALL to RISE, with CS low from 50 ns, and the inputs driven at
+/// the times given as well.
 fn write_with(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
     run_bench(move |cx, controls| async move {
         let mut events = events;
@@ -418,11 +427,12 @@ fn a_write_within_every_requirement_is_no_finding() {
     assert_eq!(write_with(vec![]), OK);
 }
 
-/// The address may change as WE falls, but must then be steady until 2 ns after WE rises.
+/// The address may change as WE falls, but must then be steady until 2 ns after
+/// WE rises.
 ///
-/// Page 4, AC operating requirements at 25 °C: tS, An to WE, 0 ns. tH, An to WE, 2 ns. The
-/// model takes them from WE falling and WE rising, as the block diagram on page 2 writes while
-/// WE and CS are low.
+/// Page 4, AC operating requirements at 25 °C: tS, An to WE, 0 ns. tH, An to
+/// WE, 2 ns. The model takes them from WE falling and WE rising, as the block
+/// diagram on page 2 writes while WE and CS are low.
 #[test]
 fn the_address_must_be_steady_through_a_write() {
     let kind = FindingKind::HoldTime;
@@ -493,7 +503,9 @@ fn a_write_pulse_must_last_6_ns() {
     assert_eq!(pulse(ps(5_999)), found(FindingKind::PulseDuration, "WE", FALL + ps(5_999), by));
 }
 
-/// The 74F189's SOIC, SOP and PDIP packages put A0, CS and WE on pins 1 to 3, D0, Ō0, D1 and Ō1 on 4 to 7, Ō2, D2, Ō3 and D3 on 9 to 12, and A3 to A1 on 13 to 15, with GND on 8 and VCC on 16.
+/// The 74F189's SOIC, SOP and PDIP packages put A0, CS and WE on pins 1 to 3,
+/// D0, Ō0, D1 and Ō1 on 4 to 7, Ō2, D2, Ō3 and D3 on 9 to 12, and A3 to A1 on
+/// 13 to 15, with GND on 8 and VCC on 16.
 ///
 /// DS009493 page 1, the connection diagram.
 #[test]

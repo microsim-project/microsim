@@ -832,9 +832,9 @@ impl Cpu {
     /// through at once if one is.
     ///
     /// It takes a cycle, and what comes next a stall cycle more, after the
-    /// sleep if it sleeps. msleep's deeper sleep states, which gate the clock or power down,
-    /// are not modelled, and stop the run. RP2350 datasheet f6dffdf503a8,
-    /// sections 3.8.1.23 and 3.8.6.3, and table 384.
+    /// sleep if it sleeps. msleep's deeper sleep states, which gate the clock
+    /// or power down, are not modelled, and stop the run. RP2350 datasheet
+    /// f6dffdf503a8, sections 3.8.1.23 and 3.8.6.3, and table 384.
     fn wfi(&mut self) -> Result<(), Trap> {
         if self.csrs.msleep & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN) != 0 {
             return Err(self.unsupported("WFI with msleep.DEEPSLEEP or msleep.POWERDOWN"));

@@ -204,7 +204,8 @@ mod tests {
         assert_eq!(b.read(ACR + 1, Size::Byte), Ok(0x06));
     }
 
-    /// RM0490 rev 6 section 4.7.1: FLASH_ACR's reset value holds for every reset.
+    /// RM0490 rev 6 section 4.7.1: FLASH_ACR's reset value holds for every
+    /// reset.
     #[test]
     fn a_reset_puts_acr_back() {
         let mut b = bench();
@@ -238,8 +239,8 @@ mod tests {
 
     /// PRFTEN, ICEN and ICRST read back as written.
     ///
-    /// RM0490 rev 6 section 4.7.1: the three bits are read/write. Prefetch and the
-    /// cache change only timing, which the model does not count.
+    /// RM0490 rev 6 section 4.7.1: the three bits are read/write. Prefetch and
+    /// the cache change only timing, which the model does not count.
     #[test]
     fn prefetch_and_cache_bits_are_kept() {
         let mut b = bench();
@@ -248,8 +249,8 @@ mod tests {
         assert_eq!(b.read(ACR, Size::Word), Ok(0x0004_0D00));
     }
 
-    /// Reserved latencies, a cache reset while the cache is on, reserved bits and
-    /// the registers without a model are refused.
+    /// Reserved latencies, a cache reset while the cache is on, reserved bits
+    /// and the registers without a model are refused.
     ///
     /// RM0490 rev 6 section 4.7.1: LATENCY values other than 000 and 001 are
     /// reserved, and ICRST "can be written only when the instruction cache is

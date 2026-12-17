@@ -125,7 +125,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS245's DB, DW, N and NS packages: 20, with VCC on 20 and GND on 10.
+/// The pins of the SN74LS245's DB, DW, N and NS packages: 20, with VCC on 20
+/// and GND on 10.
 pub const PACKAGE: Package = Package::dip(20);
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.

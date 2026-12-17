@@ -1,5 +1,5 @@
-//! The DREQs of the FIFOs of the PIO blocks, the SPIs and the I2Cs, and of the PWM's
-//! wraps, which pace the DMA's channels: nets inside the chip
+//! The DREQs of the FIFOs of the PIO blocks, the SPIs and the I2Cs, and of the
+//! PWM's wraps, which pace the DMA's channels: nets inside the chip
 //! (RP2040-datasheet build 4c5ccacb2c2f section 2.5.3).
 //!
 //! The DMA keeps a counter for each channel, which "Each 1-clock pulse on

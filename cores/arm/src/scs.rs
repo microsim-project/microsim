@@ -526,8 +526,8 @@ mod tests {
         (values, crossings)
     }
 
-    /// SysTick's closed-form arithmetic gives the same values and zero crossings
-    /// as counting tick by tick.
+    /// SysTick's closed-form arithmetic gives the same values and zero
+    /// crossings as counting tick by tick.
     #[test]
     fn systick_arithmetic_matches_counting_tick_by_tick() {
         for value in 0..6 {
@@ -575,11 +575,12 @@ mod tests {
         Scs::new(Config { irq_count: 8, ..Config::cortex_m0plus() })
     }
 
-    /// Priority fields keep only their top two bits, the ones the Cortex-M0+ has.
+    /// Priority fields keep only their top two bits, the ones the Cortex-M0+
+    /// has.
     ///
-    /// DDI 0419E sections B3.4.7 and B3.2.10: each priority is the top bits of its
-    /// byte, and the rest are RAZ/WI. DDI 0484C section 2.1 gives the Cortex-M0+
-    /// four priority levels.
+    /// DDI 0419E sections B3.4.7 and B3.2.10: each priority is the top bits of
+    /// its byte, and the rest are RAZ/WI. DDI 0484C section 2.1 gives the
+    /// Cortex-M0+ four priority levels.
     #[test]
     fn priority_registers_keep_only_the_implemented_bits() {
         let mut scs = scs();
@@ -592,8 +593,9 @@ mod tests {
     /// The enable and pending registers have a bit for each of the chip's
     /// interrupts, and the others read as 0.
     ///
-    /// DDI 0419E sections B3.4.3 to B3.4.6: writing 1 to a set or clear register
-    /// sets or clears the bit, writing 0 has no effect, and both read the state.
+    /// DDI 0419E sections B3.4.3 to B3.4.6: writing 1 to a set or clear
+    /// register sets or clears the bit, writing 0 has no effect, and both read
+    /// the state.
     #[test]
     fn enable_and_pending_registers_cover_only_the_chips_interrupts() {
         let mut scs = scs();
@@ -607,12 +609,13 @@ mod tests {
         assert_eq!(scs.read(reg::NVIC_ISPR, 0, 0), Ok(0x04));
     }
 
-    /// Clearing the pending bit of an interrupt whose line is still high leaves it
-    /// pending.
+    /// Clearing the pending bit of an interrupt whose line is still high leaves
+    /// it pending.
     ///
     /// DDI 0419E section B3.4.1: a level-sensitive interrupt "still asserted on
-    /// return from the ISR" becomes pending again. The model takes a high line as
-    /// pending at every moment, so clearing it in ICPR does not stick either.
+    /// return from the ISR" becomes pending again. The model takes a high line
+    /// as pending at every moment, so clearing it in ICPR does not stick
+    /// either.
     #[test]
     fn a_high_line_keeps_its_interrupt_pending() {
         let mut scs = scs();
@@ -624,8 +627,8 @@ mod tests {
         assert_eq!(scs.read(reg::NVIC_ISPR, 0, 0), Ok(0));
     }
 
-    /// CPUID, CCR and AIRCR read as defined, AIRCR resets the chip only with its
-    /// key, and VTOR keeps bits [31:8].
+    /// CPUID, CCR and AIRCR read as defined, AIRCR resets the chip only with
+    /// its key, and VTOR keeps bits [31:8].
     ///
     /// DDI 0484C section 4.2.1: CPUID is 0x410CC601 on r0p1. DDI 0419E section
     /// B3.2.8: STKALIGN and UNALIGN_TRP are Read-As-One. DDI 0484C table 4-1:
@@ -669,13 +672,13 @@ mod tests {
         assert!(matches!(scs.write(reg::ICSR, 3 << 25, 0, 0), Err(Fault::Unpredictable { .. })));
     }
 
-    /// SysTick reloads, counts down and sets COUNTFLAG on reaching 0, which a read
-    /// of SYST_CSR clears.
+    /// SysTick reloads, counts down and sets COUNTFLAG on reaching 0, which a
+    /// read of SYST_CSR clears.
     ///
     /// DDI 0419E section B3.3.3: "COUNTFLAG is cleared to 0 by a read of this
-    /// register, and by any write to the Current Value register". Section B3.3.4:
-    /// RELOAD is bits [23:0]. Section B3.3.5: "Any write to the register clears the
-    /// register to 0."
+    /// register, and by any write to the Current Value register". Section
+    /// B3.3.4: RELOAD is bits [23:0]. Section B3.3.5: "Any write to the
+    /// register clears the register to 0."
     #[test]
     fn systick_registers_count_and_report_reaching_zero() {
         let mut scs = scs();
@@ -709,8 +712,8 @@ mod tests {
 
     /// Without a reference clock, CLKSOURCE reads as 1.
     ///
-    /// DDI 0419E section B3.3.3: "If no external clock is provided, this bit reads
-    /// as one and ignores writes."
+    /// DDI 0419E section B3.3.3: "If no external clock is provided, this bit
+    /// reads as one and ignores writes."
     #[test]
     fn without_a_reference_clock_clksource_reads_as_one() {
         let mut scs = scs();

@@ -279,10 +279,11 @@ fn idle_stm8s105() -> Standalone {
     mcu
 }
 
-/// RM0016 rev 14 section 19.6.10: "In some STM8S and STM8AF devices, TIM4 register locations at
-/// offset 0x01 and 0x02 are reserved. In this case the TIM4_IER and subsequent registers in the
-/// TIM4 block are offset by 2 more bytes." Table 43 gives the offsets without them, which DS5855
-/// rev 16 table 8 has: TIM4_IER to TIM4_ARR at 0x5341 to 0x5346.
+/// RM0016 rev 14 section 19.6.10: "In some STM8S and STM8AF devices, TIM4
+/// register locations at offset 0x01 and 0x02 are reserved. In this case the
+/// TIM4_IER and subsequent registers in the TIM4 block are offset by 2 more
+/// bytes." Table 43 gives the offsets without them, which DS5855 rev 16 table 8
+/// has: TIM4_IER to TIM4_ARR at 0x5341 to 0x5346.
 #[test]
 fn in_the_compact_layout_the_registers_after_cr1_are_two_bytes_lower() {
     let mut mcu = idle_stm8s105();

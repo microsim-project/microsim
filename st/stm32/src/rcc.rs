@@ -371,8 +371,8 @@ impl Rcc {
         for (bit, peripheral, _) in &enable.gates {
             let on = new >> bit & 1 != 0;
             if *peripheral == "FLASH" && !on {
-                // RM0490 rev 6 section 6.4.13: FLASHEN "can only be cleared when
-                // the flash memory is in power down mode".
+                // RM0490 rev 6 section 6.4.13: FLASHEN "can only be cleared
+                // when the flash memory is in power down mode".
                 return Err(Fault::Unmodelled { what: "stopping the flash memory's clock" });
             }
         }
@@ -464,9 +464,9 @@ impl Peripheral for Rcc {
     /// gates they set are shared, and the chip puts those back itself.
     ///
     /// RM0490 rev 6 section 6.4.1: a reset other than power-on keeps RCC_CR's
-    /// HSEBYP, which the model never lets firmware set. Section 6.4.23: RCC_CSR2
-    /// "is reset upon system reset, except for reset flags that are only reset
-    /// upon power reset", and the reset sets its own flags.
+    /// HSEBYP, which the model never lets firmware set. Section 6.4.23:
+    /// RCC_CSR2 "is reset upon system reset, except for reset flags that are
+    /// only reset upon power reset", and the reset sets its own flags.
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
         (self.cr, self.cfgr, self.ccipr) = (CR_RESET & !HSIRDY, 0, 0);
         let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
@@ -693,8 +693,8 @@ mod tests {
 
     /// Each enable bit switches its own peripheral's clock gate.
     ///
-    /// RM0490 rev 6 sections 6.4.14 and 6.4.15: USART2EN is bit 17 of APBENR1 and
-    /// USART1EN bit 14 of APBENR2.
+    /// RM0490 rev 6 sections 6.4.14 and 6.4.15: USART2EN is bit 17 of APBENR1
+    /// and USART1EN bit 14 of APBENR2.
     #[test]
     fn enable_bits_switch_their_gates_and_nothing_else() {
         let mut b = bench();
@@ -708,8 +708,8 @@ mod tests {
 
     /// Byte and halfword accesses read and write only their own bytes.
     ///
-    /// RM0490 rev 6 section 6.4: the RCC registers "support word, half-word, and
-    /// byte access" unless a register says otherwise. RCC_CR takes word and
+    /// RM0490 rev 6 section 6.4: the RCC registers "support word, half-word,
+    /// and byte access" unless a register says otherwise. RCC_CR takes word and
     /// half-word accesses only (section 6.4.1).
     #[test]
     fn narrow_accesses_touch_only_their_bytes() {
@@ -828,8 +828,8 @@ mod tests {
 
     /// HSION stays set while HSI48 clocks the system.
     ///
-    /// RM0490 rev 6 section 6.4.1: HSION is "Kept high by hardware as long as the
-    /// system is clocked with a clock derived from HSI48".
+    /// RM0490 rev 6 section 6.4.1: HSION is "Kept high by hardware as long as
+    /// the system is clocked with a clock derived from HSI48".
     #[test]
     fn hsion_cannot_be_cleared_while_it_clocks_the_system() {
         let mut b = bench();
@@ -860,12 +860,12 @@ mod tests {
         }
     }
 
-    /// Reserved bits, stopping the flash memory's clock, byte accesses to RCC_CR
-    /// and the clock sources without a model are refused.
+    /// Reserved bits, stopping the flash memory's clock, byte accesses to
+    /// RCC_CR and the clock sources without a model are refused.
     ///
     /// RM0490 rev 6 section 6.4.1: RCC_CR "only supports word and half-word
-    /// access". Section 6.4.13: FLASHEN "can only be cleared when the flash memory
-    /// is in power down mode", which the model does not have.
+    /// access". Section 6.4.13: FLASHEN "can only be cleared when the flash
+    /// memory is in power down mode", which the model does not have.
     #[test]
     fn unmodelled_writes_are_refused() {
         let mut b = bench();

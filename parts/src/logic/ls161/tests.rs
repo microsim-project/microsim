@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS161A datasheet, SDLS060, by page, as it has no section
-//! numbers.
+//! Tests cite Texas Instruments' SN74LS161A datasheet, SDLS060, by page, as it
+//! has no section numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -13,7 +13,8 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// How long the bench holds each level: well over every minimum and delay on pages 14 and 15.
+/// How long the bench holds each level: well over every minimum and delay on
+/// pages 14 and 15.
 const HALF: Time = ns(100);
 
 /// The bench's inputs.
@@ -51,8 +52,8 @@ impl Controls {
     }
 }
 
-/// A 74LS161 with `timing`, its inputs driven from a bench: CLR, LOAD, ENP and ENT high and CLK
-/// low from the start, and A to D as `data` gives, bit 0 on A.
+/// A 74LS161 with `timing`, its inputs driven from a bench: CLR, LOAD, ENP and
+/// ENT high and CLK low from the start, and A to D as `data` gives, bit 0 on A.
 fn bench(sim: &mut Sim, timing: Timing, data: u8) -> (Controls, Pins) {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
@@ -104,7 +105,8 @@ async fn load(cx: TaskCx, controls: Controls, nibble: u8) {
     cx.drive(controls.load, Drive::High);
 }
 
-/// What QA to QD show at `at`, bit 0 from QA, or `None` while any is not a plain 0 or 1.
+/// What QA to QD show at `at`, bit 0 from QA, or `None` while any is not a
+/// plain 0 or 1.
 fn count(sim: &Sim, pins: Pins, at: Time) -> Option<u8> {
     pins.q.iter().enumerate().try_fold(0, |nibble, (bit, &net)| {
         Some(nibble | u8::from(sim.nets().level_at(net, at).bit()?) << bit)
@@ -122,7 +124,8 @@ fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<S
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
-/// Until the counter is loaded or cleared, its outputs are driven to levels nobody knows.
+/// Until the counter is loaded or cleared, its outputs are driven to levels
+/// nobody knows.
 ///
 /// The datasheet does not say what the counter holds after power-up.
 #[test]
@@ -135,13 +138,14 @@ fn nobody_knows_the_count_until_loaded_or_cleared() {
     }
 }
 
-/// With LOAD, ENP and ENT high, each rising edge of CLK counts up, from 15 back to 0, after the
-/// delays from CLK.
+/// With LOAD, ENP and ENT high, each rising edge of CLK counts up, from 15 back
+/// to 0, after the delays from CLK.
 ///
-/// Page 1: the 'LS161A is a 4-bit binary counter, and "A buffered clock input triggers the four
-/// flip-flops on the rising edge". Page 2: "Both count-enable inputs (P and T) must be high to
-/// count". Page 15, switching characteristics at VCC = 5 V and 25 °C, from CLK to any Q: tPLH
-/// 13 ns typical and 24 ns at most, tPHL 18 ns and 27 ns.
+/// Page 1: the 'LS161A is a 4-bit binary counter, and "A buffered clock input
+/// triggers the four flip-flops on the rising edge". Page 2: "Both count-enable
+/// inputs (P and T) must be high to count". Page 15, switching characteristics
+/// at VCC = 5 V and 25 °C, from CLK to any Q: tPLH 13 ns typical and 24 ns at
+/// most, tPHL 18 ns and 27 ns.
 #[test]
 fn each_rising_edge_counts_up() {
     for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [13, 18]), (Timing::MAX_5V, [24, 27])] {
@@ -186,9 +190,10 @@ fn either_count_enable_low_holds() {
 
 /// With LOAD low, a rising edge of CLK loads A to D, whatever ENP and ENT are.
 ///
-/// Page 1: "setting up a low level at the load input disables the counter and causes the
-/// outputs to agree with the setup data after the next clock pulse regardless of the levels of
-/// the enable inputs." Page 15: from CLK with LOAD low, tPLH 13 ns typical, tPHL 18 ns.
+/// Page 1: "setting up a low level at the load input disables the counter and
+/// causes the outputs to agree with the setup data after the next clock pulse
+/// regardless of the levels of the enable inputs." Page 15: from CLK with LOAD
+/// low, tPLH 13 ns typical, tPHL 18 ns.
 #[test]
 fn load_low_loads_whatever_the_count_enables() {
     let mut sim = Sim::new();
@@ -206,13 +211,13 @@ fn load_low_loads_whatever_the_count_enables() {
     assert_eq!(last_change(&sim, pins.q[0]), (ns(318), Level::Low));
 }
 
-/// CLR low clears the counter at once, whatever CLK, LOAD and the enables do, after the delay
-/// from CLR.
+/// CLR low clears the counter at once, whatever CLK, LOAD and the enables do,
+/// after the delay from CLR.
 ///
-/// Page 1: "The clear function for the '160, '161, 'LS160A, and 'LS161A is asynchronous and a
-/// low level at the clear input sets all four of the flip-flop outputs low regardless of the
-/// levels of clock, load, or enable inputs." Page 15: tPHL from CLR to any Q, 20 ns typical and
-/// 28 ns at most.
+/// Page 1: "The clear function for the '160, '161, 'LS160A, and 'LS161A is
+/// asynchronous and a low level at the clear input sets all four of the
+/// flip-flop outputs low regardless of the levels of clock, load, or enable
+/// inputs." Page 15: tPHL from CLR to any Q, 20 ns typical and 28 ns at most.
 #[test]
 fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 20), (Timing::MAX_5V, 28)] {
@@ -236,13 +241,14 @@ fn clear_acts_at_once() {
     }
 }
 
-/// RCO is high while ENT is high and the count is 15, and follows CLK and ENT after their
-/// delays.
+/// RCO is high while ENT is high and the count is 15, and follows CLK and ENT
+/// after their delays.
 ///
-/// Page 2: "input T is fed forward to enable the ripple carry output". Page 2's logic symbol:
-/// RCO is G3 (ENT) and a count of 15. Page 15, switching characteristics at VCC = 5 V and
-/// 25 °C: from CLK to RCO, tPLH 20 ns typical and 35 ns at most, tPHL 18 ns and 35 ns. From ENT
-/// to RCO, tPLH and tPHL 9 ns typical and 14 ns at most.
+/// Page 2: "input T is fed forward to enable the ripple carry output". Page 2's
+/// logic symbol: RCO is G3 (ENT) and a count of 15. Page 15, switching
+/// characteristics at VCC = 5 V and 25 °C: from CLK to RCO, tPLH 20 ns typical
+/// and 35 ns at most, tPHL 18 ns and 35 ns. From ENT to RCO, tPLH and tPHL 9 ns
+/// typical and 14 ns at most.
 #[test]
 fn rco_shows_a_count_of_15_while_ent_is_high() {
     for (timing, [clock_rise, clock_fall, ent]) in
@@ -254,7 +260,8 @@ fn rco_shows_a_count_of_15_while_ent_is_high() {
             // Load 14 at 100 ns, count to 15 at 300 ns.
             load(cx, controls, 14).await;
             pulse(cx, controls).await;
-            // ENT low at 500 ns, and high again at 600 ns, ENP low to hold the count.
+            // ENT low at 500 ns, and high again at 600 ns, ENP low to hold the
+            // count.
             cx.drive(controls.enp, Drive::Low);
             cx.delay(HALF).await;
             cx.drive(controls.ent, Drive::Low);
@@ -277,10 +284,11 @@ fn rco_shows_a_count_of_15_while_ent_is_high() {
     }
 }
 
-/// A count that is partly unknown still counts: a bit whose carry in is known stays known.
+/// A count that is partly unknown still counts: a bit whose carry in is known
+/// stays known.
 ///
-/// A data input driven to a level nobody knows is loaded as a bit nobody knows. Page 7, logic
-/// diagram: each flip-flop toggles while every lower one is high.
+/// A data input driven to a level nobody knows is loaded as a bit nobody knows.
+/// Page 7, logic diagram: each flip-flop toggles while every lower one is high.
 #[test]
 fn a_partly_unknown_count_counts_where_it_can() {
     let mut sim = Sim::new();
@@ -303,8 +311,8 @@ fn a_partly_unknown_count_counts_where_it_can() {
 
 /// An input that floats when an edge samples it is a finding.
 ///
-/// Page 15 gives an input a level only below 0.8 V or above 2 V. A TTL input left open tends to
-/// read high, but the datasheet does not say so.
+/// Page 15 gives an input a level only below 0.8 V or above 2 V. A TTL input
+/// left open tends to read high, but the datasheet does not say so.
 #[test]
 fn a_floating_input_at_a_clock_edge_is_a_finding() {
     let cases = [
@@ -328,10 +336,11 @@ fn a_floating_input_at_a_clock_edge_is_a_finding() {
     }
 }
 
-/// While CLR floats, nobody knows the count, and a clock edge then is a finding.
+/// While CLR floats, nobody knows the count, and a clock edge then is a
+/// finding.
 ///
-/// Nobody knows whether CLR clears the counter. The datasheet does not describe a floating
-/// input.
+/// Nobody knows whether CLR clears the counter. The datasheet does not describe
+/// a floating input.
 #[test]
 fn a_floating_clr_loses_the_count() {
     let mut sim = Sim::new();
@@ -347,10 +356,11 @@ fn a_floating_clr_loses_the_count() {
     assert_eq!(result, found(FindingKind::FloatingInput, "CLR", ns(300), "74LS161 CLR"));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 14, schematics of inputs and outputs: each output is a totem pole, which drives high
-/// and low.
+/// Page 14, schematics of inputs and outputs: each output is a totem pole,
+/// which drives high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim,
@@ -396,11 +406,11 @@ fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
     })
 }
 
-/// A CLK pulse, high or low, shorter than 25 ns, or a CLR pulse shorter than 20 ns, is a
-/// finding.
+/// A CLK pulse, high or low, shorter than 25 ns, or a CLR pulse shorter than 20
+/// ns, is a finding.
 ///
-/// Page 14, recommended operating conditions of the SN74LS161A: tw(clock) 25 ns, tw(clear)
-/// 20 ns.
+/// Page 14, recommended operating conditions of the SN74LS161A: tw(clock) 25
+/// ns, tw(clear) 20 ns.
 #[test]
 fn clock_and_clear_pulses_must_last() {
     use Drive::{High, Low};
@@ -423,8 +433,8 @@ fn clock_and_clear_pulses_must_last() {
     assert_eq!(clear(19), found(kind, "CLR", EDGE + ns(19), "74LS161 CLR low"));
 }
 
-/// A to D must be steady 20 ns before and 3 ns after an edge that loads, and may change around
-/// one that does not.
+/// A to D must be steady 20 ns before and 3 ns after an edge that loads, and
+/// may change around one that does not.
 ///
 /// Page 14: tsu, data inputs A, B, C, D, 20 ns. th at any input, 3 ns.
 #[test]
@@ -444,11 +454,11 @@ fn data_must_be_steady_around_a_loading_edge() {
     assert_eq!(counting(EDGE + ns(1)), OK);
 }
 
-/// ENP and ENT must be steady 20 ns before and 3 ns after an edge with LOAD high, and may
-/// change around one that loads.
+/// ENP and ENT must be steady 20 ns before and 3 ns after an edge with LOAD
+/// high, and may change around one that loads.
 ///
-/// Page 14: tsu, ENP or ENT, 20 ns. th at any input, 3 ns. Page 1: a load is "regardless of the
-/// levels of the enable inputs".
+/// Page 14: tsu, ENP or ENT, 20 ns. th at any input, 3 ns. Page 1: a load is
+/// "regardless of the levels of the enable inputs".
 #[test]
 fn the_count_enables_must_be_steady_around_a_counting_edge() {
     use Drive::{High, Low};
@@ -471,7 +481,8 @@ fn the_count_enables_must_be_steady_around_a_counting_edge() {
 
 /// LOAD must be steady 20 ns before and 3 ns after every edge, either way.
 ///
-/// Page 14: tsu, LOAD and LOAD inactive state, 20 ns each. th at any input, 3 ns.
+/// Page 14: tsu, LOAD and LOAD inactive state, 20 ns each. th at any input, 3
+/// ns.
 #[test]
 fn load_must_be_steady_around_every_edge() {
     use Drive::{High, Low};
@@ -504,7 +515,9 @@ fn clr_must_be_inactive_before_the_clock_edge() {
     assert_eq!(clear(EDGE - ns(24)), found(FindingKind::SetupTime, "CLR", EDGE, by));
 }
 
-/// The SN74LS161A's D and N packages put CLR and CLK on pins 1 and 2, A to D on 3 to 6, ENP on 7, LOAD on 9, ENT on 10, QD to QA on 11 to 14 and RCO on 15, with GND on 8 and VCC on 16.
+/// The SN74LS161A's D and N packages put CLR and CLK on pins 1 and 2, A to D on
+/// 3 to 6, ENP on 7, LOAD on 9, ENT on 10, QD to QA on 11 to 14 and RCO on 15,
+/// with GND on 8 and VCC on 16.
 ///
 /// SDLS060 page 1, the 74LS' series' D or N package, top view.
 #[test]

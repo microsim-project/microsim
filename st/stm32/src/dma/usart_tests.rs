@@ -294,9 +294,9 @@ fn the_dma_takes_each_received_byte() {
 /// With PCLK at half HCLK, a read of a USART register takes two PCLK cycles
 /// and one more HCLK cycle: five. USART2 then takes 32 HCLK cycles a bit.
 ///
-/// AN2548 rev 9 section 5.1.2: tRD is "two APB clock cycles as the base minimum,
-/// one extra AHB cycle for bridge synchronization if the APB frequency is lower
-/// than AHB".
+/// AN2548 rev 9 section 5.1.2: tRD is "two APB clock cycles as the base
+/// minimum, one extra AHB cycle for bridge synchronization if the APB frequency
+/// is lower than AHB".
 #[test]
 fn a_read_from_the_apb_at_half_speed_takes_five_cycles() {
     let mut b = bench_with(2);
@@ -313,10 +313,10 @@ fn a_read_from_the_apb_at_half_speed_takes_five_cycles() {
 /// In circular mode the channel starts again at DMA_CMARx with DMA_CNDTRx as
 /// programmed, and HTIF and TCIF rise each time round.
 ///
-/// RM0490 rev 6 section 11.4.5: "In circular mode, after the last data transfer,
-/// the DMA_CNDTRx register is automatically reloaded with the initially
-/// programmed value. The current internal address registers are reloaded with
-/// the base address values".
+/// RM0490 rev 6 section 11.4.5: "In circular mode, after the last data
+/// transfer, the DMA_CNDTRx register is automatically reloaded with the
+/// initially programmed value. The current internal address registers are
+/// reloaded with the base address values".
 #[test]
 fn a_circular_channel_starts_again() {
     let mut b = bench();
@@ -449,8 +449,8 @@ fn routes_stay_while_their_channels_run() {
 /// Disabling a channel while it serves a request is a fault, and between
 /// requests it stops the channel.
 ///
-/// RM0490 rev 6 section 11.4.5: a channel may be stopped if "a DMA data transfer
-/// is not occurring at the same time".
+/// RM0490 rev 6 section 11.4.5: a channel may be stopped if "a DMA data
+/// transfer is not occurring at the same time".
 #[test]
 fn a_channel_stops_between_requests() {
     let mut b = bench();

@@ -1,4 +1,5 @@
-//! The STM8S103F2 and STM8S103F3, built from their description in `chips/stm8s`.
+//! The STM8S103F2 and STM8S103F3, built from their description in
+//! `chips/stm8s`.
 
 use std::sync::OnceLock;
 
@@ -8,7 +9,8 @@ pub use crate::chip::{Config, Mcu, Standalone};
 pub use microsim_core::chip::StartUp;
 pub use microsim_core::sim::Stop;
 
-/// The part that [`device`] is: the STM8S103F3 with 8 KiB of flash in a TSSOP20.
+/// The part that [`device`] is: the STM8S103F3 with 8 KiB of flash in a
+/// TSSOP20.
 pub const PART: &str = "STM8S103F3P";
 
 /// A part of the chip, such as `"STM8S103F3P"`.

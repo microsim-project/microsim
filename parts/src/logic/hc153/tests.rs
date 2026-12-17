@@ -6,9 +6,9 @@ use microsim_logic::testing::{check_function_table, contenders, output_delay, se
 
 use super::{Pins, Section, Timing, add};
 
-/// A 74HC153 with `timing` whose section `index` has its inputs on B, A, C0 to C3 and G, in the
-/// order of the function table's columns, and its Y on the output. The other section's pins
-/// are on nets of their own.
+/// A 74HC153 with `timing` whose section `index` has its inputs on B, A, C0 to
+/// C3 and G, in the order of the function table's columns, and its Y on the
+/// output. The other section's pins are on nets of their own.
 fn one_section(timing: Timing, index: usize) -> impl Fn(&mut Sim, [NetId; 7], [NetId; 1]) {
     move |sim, [b, a, c0, c1, c2, c3, g], [y]| {
         let mut sections: [Section; 2] = std::array::from_fn(|n| {
@@ -20,9 +20,11 @@ fn one_section(timing: Timing, index: usize) -> impl Fn(&mut Sim, [NetId; 7], [N
     }
 }
 
-/// While G is high, Y is low. While G is low, Y shows the data input that B and A select.
+/// While G is high, Y is low. While G is low, Y shows the data input that B and
+/// A select.
 ///
-/// Section 7.3, the function table, with the columns B, A, C0, C1, C2, C3, G and Y.
+/// Section 7.3, the function table, with the columns B, A, C0, C1, C2, C3, G
+/// and Y.
 #[test]
 fn each_section_follows_the_function_table() {
     let rows = [
@@ -67,11 +69,11 @@ fn a_and_b_select_for_both_sections() {
     assert_eq!(both(High, High), [Level::Low; 2]);
 }
 
-/// An A or B that is not a plain 0 or 1 gives an unknown Y while G is low, even where every data
-/// input agrees, and a low Y while G is high.
+/// An A or B that is not a plain 0 or 1 gives an unknown Y while G is low, even
+/// where every data input agrees, and a low Y while G is high.
 ///
-/// Section 7.3: the function table gives no level for such a select. Section 9.1: inputs "must
-/// not ever be left floating".
+/// Section 7.3: the function table gives no level for such a select. Section
+/// 9.1: inputs "must not ever be left floating".
 #[test]
 fn an_unclear_select_makes_y_unknown_unless_strobed_off() {
     use Drive::{High, Low};
@@ -83,16 +85,18 @@ fn an_unclear_select_makes_y_unknown_unless_strobed_off() {
     }
 }
 
-/// Y follows A or B after tpd from the select, a data input after tpd from the data, and G
-/// after tpd from G.
+/// Y follows A or B after tpd from the select, a data input after tpd from the
+/// data, and G after tpd from G.
 ///
-/// Section 5.5, with CL = 50 pF at VCC = 4.5 V: tpd from A or B to Y is 21 ns typical and 38 ns
-/// at most for the SN74HC153 from −40 °C to 85 °C, from data to Y 17 ns and 35 ns, and from G
-/// to Y 11 ns and 24 ns. Section 6: "tpd is the maximum between tPLH and tPHL".
+/// Section 5.5, with CL = 50 pF at VCC = 4.5 V: tpd from A or B to Y is 21 ns
+/// typical and 38 ns at most for the SN74HC153 from −40 °C to 85 °C, from data
+/// to Y 17 ns and 35 ns, and from G to Y 11 ns and 24 ns. Section 6: "tpd is
+/// the maximum between tPLH and tPHL".
 #[test]
 fn y_follows_each_input_after_its_tpd() {
     let (l, h) = (false, true);
-    // B, A, C0 to C3 and G, before and after, for a change of A, of C0 and of G.
+    // B, A, C0 to C3 and G, before and after, for a change of A, of C0 and of
+    // G.
     let a_rises = ([l, l, l, h, l, l, l], [l, h, l, h, l, l, l]);
     let c0_rises = ([l, l, l, l, l, l, l], [l, l, h, l, l, l, l]);
     let g_falls = ([l, l, h, l, l, l, h], [l, l, h, l, l, l, l]);
@@ -113,7 +117,8 @@ fn y_follows_each_input_after_its_tpd() {
     }
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
 /// Section 5.4: each output drives VOH and VOL at up to 6 mA at VCC = 4.5 V.
 #[test]
@@ -130,8 +135,9 @@ fn another_driver_on_an_output_is_a_contention() {
     assert_eq!(contenders(chip, [Drive::Low; 12]), ["74HC153 1Y", "74HC153 2Y"]);
 }
 
-/// The J, W, D, N, NS and PW packages put 1G and B on pins 1 and 2, 1C3 to 1C0 on 3 to 6, 1Y on
-/// 7, 2Y on 9, 2C0 to 2C3 on 10 to 13, and A and 2G on 14 and 15, with GND on 8 and VCC on 16.
+/// The J, W, D, N, NS and PW packages put 1G and B on pins 1 and 2, 1C3 to 1C0
+/// on 3 to 6, 1Y on 7, 2Y on 9, 2C0 to 2C3 on 10 to 13, and A and 2G on 14 and
+/// 15, with GND on 8 and VCC on 16.
 ///
 /// Section 4, the J, W, D, N, NS or PW package, top view.
 #[test]

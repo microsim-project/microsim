@@ -12,20 +12,19 @@
 //! 6), so the model is as slow as it allows, and shows what it does not
 //! know as levels nobody knows:
 //!
-//! - When the address changes while the outputs show a word, they hold it
-//!   for tAXQX and are then at levels nobody knows. They show the new word
-//!   once tAVQV has passed since the address last changed, tELQV since E
-//!   fell and tGLQV since GVPP fell.
-//! - When E or GVPP falls and turns the outputs on, they leave high
-//!   impedance at once, at levels nobody knows until the word is valid.
-//! - When E or GVPP rises, the outputs are at levels nobody knows until
-//!   tEHQZ or tGHQZ has passed, and float from then. Both have a minimum of
-//!   0 ns, so the word may go at once. On hardware they float somewhere in
-//!   that time.
-//! - While E or GVPP floats or is at a level nobody knows, and the other
-//!   does not turn the outputs off, they are driven to levels nobody knows.
-//!   While an address input floats or is at a level nobody knows, so is
-//!   the word that the outputs show.
+//! - When the address changes while the outputs show a word, they hold it for
+//!   tAXQX and are then at levels nobody knows. They show the new word once
+//!   tAVQV has passed since the address last changed, tELQV since E fell and
+//!   tGLQV since GVPP fell.
+//! - When E or GVPP falls and turns the outputs on, they leave high impedance
+//!   at once, at levels nobody knows until the word is valid.
+//! - When E or GVPP rises, the outputs are at levels nobody knows until tEHQZ
+//!   or tGHQZ has passed, and float from then. Both have a minimum of 0 ns, so
+//!   the word may go at once. On hardware they float somewhere in that time.
+//! - While E or GVPP floats or is at a level nobody knows, and the other does
+//!   not turn the outputs off, they are driven to levels nobody knows. While an
+//!   address input floats or is at a level nobody knows, so is the word that
+//!   the outputs show.
 //!
 //! Programming needs 12 V on GVPP, and the electronic signature 12 V on A9
 //! (sections 2.5 and 2.9). The simulation has only logic levels, so neither

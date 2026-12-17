@@ -1,9 +1,9 @@
 //! USART0 of the ATmega328P, asynchronous mode, 8 data bits, no parity, one
 //! stop bit.
 //!
-//! An async peripheral (see [`microsim_core::peripheral::task`]): the registers are
-//! [`Regs`], and what happens over time is the function `behaviour`, a transmitter and
-//! a receiver side by side.
+//! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
+//! are [`Regs`], and what happens over time is the function `behaviour`, a
+//! transmitter and a receiver side by side.
 //!
 //! # Timing model
 //!
@@ -28,7 +28,6 @@
 //!
 //! As for Timer0, a flag raised at one clock edge requests its interrupt
 //! from the next edge on.
-//!
 // TODO: measure on hardware: the phase of the bit clock relative to a UDR0
 // write, and whether TXC0 is raised at the end of the stop bit.
 // TODO: on hardware a third received byte waits in the shift register until

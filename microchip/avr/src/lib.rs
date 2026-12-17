@@ -100,7 +100,8 @@ pub trait Bus {
         cycle: Cycles,
     ) -> Result<(), Self::Error>;
 
-    /// Report a finding of `kind` in `cycle` of the instruction, which then goes on.
+    /// Report a finding of `kind` in `cycle` of the instruction, which then
+    /// goes on.
     fn report(&mut self, kind: FindingKind, cycle: Cycles) -> Result<(), Self::Error>;
 
     /// The CPU executed SLEEP. Returns whether it should actually stop,

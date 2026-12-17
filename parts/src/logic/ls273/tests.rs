@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS273 datasheet, SDLS090, by page, as it has no section
-//! numbers.
+//! Tests cite Texas Instruments' SN74LS273 datasheet, SDLS090, by page, as it
+//! has no section numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -13,7 +13,8 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// How long the bench holds each level: well over every minimum and delay on pages 4 and 5.
+/// How long the bench holds each level: well over every minimum and delay on
+/// pages 4 and 5.
 const HALF: Time = ns(100);
 
 /// The drivers a bench holds on a chip's inputs.
@@ -24,8 +25,8 @@ struct Controls {
     d: [DriverId; 8],
 }
 
-/// A 74LS273 with `timing`, its inputs driven from a bench: CLR high and CLK low from the start,
-/// and every D as `d` gives, bit 0 on 1D.
+/// A 74LS273 with `timing`, its inputs driven from a bench: CLR high and CLK
+/// low from the start, and every D as `d` gives, bit 0 on 1D.
 fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
     let mut net = |name: String| sim.add_net(name);
     let pins = Pins {
@@ -86,7 +87,8 @@ fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<S
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
-/// Until the flip-flops are clocked or cleared, every Q is driven to a level nobody knows.
+/// Until the flip-flops are clocked or cleared, every Q is driven to a level
+/// nobody knows.
 ///
 /// The datasheet does not say what the flip-flops hold after power-up.
 #[test]
@@ -99,11 +101,12 @@ fn nobody_knows_what_the_flip_flops_hold_until_clocked_or_cleared() {
     }
 }
 
-/// On a rising edge of CLK while CLR is high, each Q takes its D, after the delays from CLK.
+/// On a rising edge of CLK while CLR is high, each Q takes its D, after the
+/// delays from CLK.
 ///
-/// Page 1, function table: with CLEAR high, on CLOCK ↑ Q takes D. Page 5, switching
-/// characteristics of the SN74LS273 at VCC = 5 V and 25 °C, from clock: tPLH 17 ns typical and
-/// 27 ns at most, tPHL 18 ns and 27 ns.
+/// Page 1, function table: with CLEAR high, on CLOCK ↑ Q takes D. Page 5,
+/// switching characteristics of the SN74LS273 at VCC = 5 V and 25 °C, from
+/// clock: tPLH 17 ns typical and 27 ns at most, tPHL 18 ns and 27 ns.
 #[test]
 fn the_rising_clock_edge_takes_d() {
     for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [17, 18]), (Timing::MAX_5V, [27, 27])] {
@@ -114,7 +117,8 @@ fn the_rising_clock_edge_takes_d() {
             clock_in(cx, controls, 0x5a).await;
         });
         assert_eq!(sim.run_until(Time::from_us(1)), OK);
-        // The first edge, at 100 ns, takes 0xa5. The second, at 300 ns, takes 0x5a.
+        // The first edge, at 100 ns, takes 0xa5. The second, at 300 ns, takes
+        // 0x5a.
         assert_eq!(shown(&sim, pins, ns(299)), Some(0xa5));
         assert_eq!(shown(&sim, pins, Time::from_us(1)), Some(0x5a));
         assert_eq!(last_change(&sim, pins, 0), (ns(300 + fall), Level::Low));
@@ -124,15 +128,17 @@ fn the_rising_clock_edge_takes_d() {
 
 /// While CLK is high or low, D has no effect on Q.
 ///
-/// Page 1, function table: with CLEAR high and CLOCK low, Q is Q0. Description: "When the clock
-/// input is at either the high or low level, the D input signal has no effect at the output."
+/// Page 1, function table: with CLEAR high and CLOCK low, Q is Q0. Description:
+/// "When the clock input is at either the high or low level, the D input signal
+/// has no effect at the output."
 #[test]
 fn d_has_no_effect_between_rising_edges() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
     sim.spawn(move |cx| async move {
         clock_in(cx, controls, 0x0f).await;
-        // CLK is low: change D, then raise CLK, change D while it is high, and lower it.
+        // CLK is low: change D, then raise CLK, change D while it is high, and
+        // lower it.
         cx.delay(HALF).await;
         set_d(cx, controls, 0xf0);
         cx.delay(HALF).await;
@@ -150,11 +156,12 @@ fn d_has_no_effect_between_rising_edges() {
     assert_eq!(shown(&sim, pins, Time::from_us(2)), Some(0xf0));
 }
 
-/// CLR low clears every flip-flop at once, whatever CLK and D do, after the delay from clear.
+/// CLR low clears every flip-flop at once, whatever CLK and D do, after the
+/// delay from clear.
 ///
-/// Page 1, function table: with CLEAR low, Q is low, CLOCK and D don't care. Page 5, switching
-/// characteristics of the SN74LS273 at VCC = 5 V and 25 °C, from clear: tPHL 18 ns typical and
-/// 27 ns at most.
+/// Page 1, function table: with CLEAR low, Q is low, CLOCK and D don't care.
+/// Page 5, switching characteristics of the SN74LS273 at VCC = 5 V and 25 °C,
+/// from clear: tPHL 18 ns typical and 27 ns at most.
 #[test]
 fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 18), (Timing::MAX_5V, 27)] {
@@ -227,9 +234,11 @@ fn clocking_in_a_floating_d_is_a_finding() {
     assert_eq!(result, found(FindingKind::FloatingInput, "7D", HALF, "74LS273 7D"));
 }
 
-/// While CLR floats, nobody knows what the flip-flops hold, and a clock edge then is a finding.
+/// While CLR floats, nobody knows what the flip-flops hold, and a clock edge
+/// then is a finding.
 ///
-/// Nobody knows whether CLR clears them. The datasheet does not describe a floating input.
+/// Nobody knows whether CLR clears them. The datasheet does not describe a
+/// floating input.
 #[test]
 fn a_floating_clr_loses_the_flip_flops() {
     let mut sim = Sim::new();
@@ -246,10 +255,11 @@ fn a_floating_clr_loses_the_flip_flops() {
     assert_eq!(result, found(FindingKind::FloatingInput, "CLR", ns(400), "74LS273 CLR"));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 2, schematics of inputs and outputs: each output of the 'LS273 is a totem pole, which
-/// drives high and low.
+/// Page 2, schematics of inputs and outputs: each output of the 'LS273 is a
+/// totem pole, which drives high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim, [clr, clk]: [NetId; 2], q: [NetId; 8]| {
@@ -311,8 +321,8 @@ fn events(timing: Timing, events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault
 
 /// A CLK pulse, high or low, or a CLR pulse, shorter than 20 ns is a finding.
 ///
-/// Page 4, recommended operating conditions of the SN74LS273: tw, width of clock or clear pulse,
-/// 20 ns at least.
+/// Page 4, recommended operating conditions of the SN74LS273: tw, width of
+/// clock or clear pulse, 20 ns at least.
 #[test]
 fn clock_and_clear_pulses_must_last() {
     use Drive::{High, Low};
@@ -343,10 +353,12 @@ fn clock_and_clear_pulses_must_last() {
     }
 }
 
-/// D that changes less than 20 ns before CLK rises, or less than 5 ns after, is a finding.
+/// D that changes less than 20 ns before CLK rises, or less than 5 ns after, is
+/// a finding.
 ///
-/// Page 4, recommended operating conditions of the SN74LS273: tsu, data input, 20 ns before the
-/// rising edge of the clock. th, data hold time, 5 ns after it.
+/// Page 4, recommended operating conditions of the SN74LS273: tsu, data input,
+/// 20 ns before the rising edge of the clock. th, data hold time, 5 ns after
+/// it.
 #[test]
 fn d_must_be_steady_around_the_clock_edge() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
@@ -365,8 +377,8 @@ fn d_must_be_steady_around_the_clock_edge() {
 
 /// CLR that returns high less than 25 ns before CLK rises is a finding.
 ///
-/// Page 4, recommended operating conditions of the SN74LS273: tsu, clear inactive state, 25 ns
-/// before the rising edge of the clock.
+/// Page 4, recommended operating conditions of the SN74LS273: tsu, clear
+/// inactive state, 25 ns before the rising edge of the clock.
 #[test]
 fn clr_must_be_inactive_before_the_clock_edge() {
     use Drive::{High, Low};
@@ -384,7 +396,9 @@ fn clr_must_be_inactive_before_the_clock_edge() {
     }
 }
 
-/// The SN74LS273's DW and N packages put CLR on pin 1, 1D to 8D on 3, 4, 7, 8, 13, 14, 17 and 18, 1Q to 8Q on 2, 5, 6, 9, 12, 15, 16 and 19, and CLK on 11, with GND on 10 and VCC on 20.
+/// The SN74LS273's DW and N packages put CLR on pin 1, 1D to 8D on 3, 4, 7, 8,
+/// 13, 14, 17 and 18, 1Q to 8Q on 2, 5, 6, 9, 12, 15, 16 and 19, and CLK on 11,
+/// with GND on 10 and VCC on 20.
 ///
 /// SDLS090 page 1, the SN74LS273's DW or N package, top view.
 #[test]

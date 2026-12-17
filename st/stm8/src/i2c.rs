@@ -46,12 +46,12 @@
 //! acknowledge, ADDR is set, and TRA if the address's LSB is 0. SCL stays low
 //! until a read of SR1 and then of SR3 clears ADDR. Then:
 //!
-//! - A master transmitter sets TXE, and waits with SCL low for a byte in DR.
-//!   A byte written while the shift register is empty goes into it at once,
-//!   and TXE stays set. One written while a byte goes out waits in DR, with
-//!   TXE clear, and moves to the shift register after that byte's
-//!   acknowledge, which sets TXE. A byte that ends with nothing in DR sets
-//!   BTF, and SCL stays low until DR is written after a read of SR1.
+//! - A master transmitter sets TXE, and waits with SCL low for a byte in DR. A
+//!   byte written while the shift register is empty goes into it at once, and
+//!   TXE stays set. One written while a byte goes out waits in DR, with TXE
+//!   clear, and moves to the shift register after that byte's acknowledge,
+//!   which sets TXE. A byte that ends with nothing in DR sets BTF, and SCL
+//!   stays low until DR is written after a read of SR1.
 //! - A master receiver clocks bytes in, one after the other, and answers each
 //!   with an acknowledge if ACK is set at its ninth clock, or, with POS, was
 //!   set as its first clock began. After the ninth clock the byte goes to DR
@@ -89,8 +89,8 @@
 //! STOP is cleared (section 21.7.2, note), START, STOP, ACK or POS with PE
 //! clear, STOP outside a transfer, writing DR other than for an address or as
 //! a transmitter, or with TXE clear, and on the bus, another device pulling
-//! SCL low in its high period or changing SDA while SCL is high. Clearing sequences that skip
-//! their read of SR1 are undefined.
+//! SCL low in its high period or changing SDA while SCL is high. Clearing
+//! sequences that skip their read of SR1 are undefined.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};

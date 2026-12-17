@@ -10,11 +10,11 @@
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:
 //! - A change on a pin enabled in PCMSKx raises PCIFx two edges later, as in
-//!   Figure 13-1 of section 13.1. PCICR does not matter for the flag, only
-//!   for the interrupt.
-//! - INTn in low-level mode requests their interrupt for as long as
-//!   the synchronised level is low. INTFn reads as 0 then (section 13.2.3).
-//!   Like a flag, the request follows the level from the edge after the
+//!   Figure 13-1 of section 13.1. PCICR does not matter for the flag, only for
+//!   the interrupt.
+//! - INTn in low-level mode requests their interrupt for as long as the
+//!   synchronised level is low. INTFn reads as 0 then (section 13.2.3). Like a
+//!   flag, the request follows the level from the edge after the
 //!   synchroniser's, when it starts and when it ends.
 //!
 //! The logic clocked at an edge sees the registers as they were before it,
@@ -33,8 +33,8 @@
 //! with the timing measured on it:
 //! - a read sees a new mode from the second edge after the write
 //! - the low-level request sees it from the edge after the write
-//! - entering a handler clears what was raised before that edge, but not
-//!   what is raised at it, while a write of 1 clears both
+//! - entering a handler clears what was raised before that edge, but not what
+//!   is raised at it, while a write of 1 clears both
 //!
 //! Only idle sleep is modelled, so the pins waking the chip from the deeper
 //! sleep modes, which they can because they are detected asynchronously,

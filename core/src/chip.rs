@@ -5,24 +5,23 @@
 //! memory the core reaches directly. [`Machine`] does the rest, the same
 //! for every chip:
 //!
-//! - It owns the chip's clock. Peripherals count its cycles. What they
-//!   wait for, and what the core sleeps until, become times for the
-//!   simulation.
+//! - It owns the chip's clock. Peripherals count its cycles. What they wait
+//!   for, and what the core sleeps until, become times for the simulation.
 //! - An access to a peripheral happens in the simulation as it is at that
-//!   cycle. The core waits for it while everything due by then happens,
-//!   and everything the access sets off at that instant happens before the
-//!   core next reaches outside itself.
-//! - A core that is asleep, or going round a loop that changes nothing,
-//!   is blocked: time can skip ahead to whatever wakes it.
-//! - A reset of the chip resets the core and every peripheral, at the
-//!   cycle the core has reached. Memory keeps what it holds.
-//! - A peripheral can be a bus master, such as a DMA: it reaches memory
-//!   and the other peripherals through [`WaitRequest::Access`]. The core
-//!   runs ahead of the peripherals by up to a whole instruction, and an
-//!   exception entry, PUSH, POP or STM takes many cycles. So a bus
-//!   master's access to memory can see the core's writes from later in
-//!   the instruction that is under way, and the core's reads late in an
-//!   instruction miss a bus master's writes from earlier in it.
+//!   cycle. The core waits for it while everything due by then happens, and
+//!   everything the access sets off at that instant happens before the core
+//!   next reaches outside itself.
+//! - A core that is asleep, or going round a loop that changes nothing, is
+//!   blocked: time can skip ahead to whatever wakes it.
+//! - A reset of the chip resets the core and every peripheral, at the cycle the
+//!   core has reached. Memory keeps what it holds.
+//! - A peripheral can be a bus master, such as a DMA: it reaches memory and the
+//!   other peripherals through [`WaitRequest::Access`]. The core runs ahead of
+//!   the peripherals by up to a whole instruction, and an exception entry,
+//!   PUSH, POP or STM takes many cycles. So a bus master's access to memory can
+//!   see the core's writes from later in the instruction that is under way, and
+//!   the core's reads late in an instruction miss a bus master's writes from
+//!   earlier in it.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -542,8 +541,8 @@ impl Io {
         }
     }
 
-    /// What the chip keeps for a net that a wait is for. The first time, the simulation is asked to tell the chip of
-    /// its changes.
+    /// What the chip keeps for a net that a wait is for. The first time, the
+    /// simulation is asked to tell the chip of its changes.
     fn watched(&mut self, net: NetId, cx: &BusCx, watch: &mut Vec<NetId>) -> &mut Watched {
         let found = self.watched.iter().position(|watched| watched.net == net);
         let index = found.unwrap_or_else(|| {

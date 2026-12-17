@@ -10,20 +10,20 @@
 //! PWM modes, the output-compare pins, and the external clock input.
 //!
 //! Timing rules, from the datasheet's timing diagrams:
-//! - The prescaler runs freely from reset. The timer counts at the cycles
-//!   that are multiples of the selected division, so the first count after
-//!   enabling the timer can come sooner than a full prescaler period.
-//! - The overflow flag is raised by the count that takes the counter from
-//!   0xFF to 0. A compare flag is raised by the count that follows a match.
+//! - The prescaler runs freely from reset. The timer counts at the cycles that
+//!   are multiples of the selected division, so the first count after enabling
+//!   the timer can come sooner than a full prescaler period.
+//! - The overflow flag is raised by the count that takes the counter from 0xFF
+//!   to 0. A compare flag is raised by the count that follows a match.
 //! - Writing TCNT0 blocks any compare match on the following count.
 //!
 //! Where the datasheet says nothing, the model follows Microchip's simulator
 //! core for the ATmega168P, which is compiled from Microchip's hardware
 //! description (see the `microsim-mchp` crate):
-//! - Reset blocks a compare match on the first count, as a write to TCNT0
-//!   does. With OCR0A and OCR0B at their reset value of 0, starting the
-//!   timer raises no compare flag until the counter comes round to 0 again.
-//!   Stopping and restarting the timer does not block one.
+//! - Reset blocks a compare match on the first count, as a write to TCNT0 does.
+//!   With OCR0A and OCR0B at their reset value of 0, starting the timer raises
+//!   no compare flag until the counter comes round to 0 again. Stopping and
+//!   restarting the timer does not block one.
 // TODO: confirm on hardware.
 
 use std::iter;
@@ -509,8 +509,8 @@ mod tests {
     /// raises OCF0A, so the counter never overflows.
     ///
     /// DS40002061B section 15.7.2: "the counter is cleared to zero when the
-    /// counter value (TCNT0) matches the OCR0A". Figure 15-11 has the flag set at
-    /// the count that clears it.
+    /// counter value (TCNT0) matches the OCR0A". Figure 15-11 has the flag set
+    /// at the count that clears it.
     #[test]
     fn ctc_mode_clears_on_compare_and_never_overflows() {
         let mut timer = Timer0::new();
@@ -532,9 +532,9 @@ mod tests {
     /// mode the counter then runs on to 0xFF.
     ///
     /// DS40002061B section 15.5.2: a write blocks "any compare match that occur
-    /// in the next timer clock cycle". Section 15.7.2: a counter that misses the
-    /// match has "to count to its maximum value (0xFF) and wrap around starting
-    /// at 0x00".
+    /// in the next timer clock cycle". Section 15.7.2: a counter that misses
+    /// the match has "to count to its maximum value (0xFF) and wrap around
+    /// starting at 0x00".
     #[test]
     fn writing_the_counter_blocks_the_next_compare_match() {
         let mut timer = Timer0::new();
@@ -559,9 +559,9 @@ mod tests {
     /// A flag clears when a one is written to it, or when its vector is taken.
     ///
     /// DS40002061B section 15.9.7: each flag "is cleared by hardware when
-    /// executing the corresponding interrupt handling vector. Alternatively, ...
-    /// by writing a logic one to the flag." Section 8.5: SBI and CBI "will only
-    /// operate on the specified bit".
+    /// executing the corresponding interrupt handling vector. Alternatively,
+    /// ... by writing a logic one to the flag." Section 8.5: SBI and CBI "will
+    /// only operate on the specified bit".
     #[test]
     fn flags_clear_by_writing_one_and_by_acknowledge() {
         let mut timer = running(1);

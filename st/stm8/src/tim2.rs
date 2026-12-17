@@ -19,14 +19,13 @@
 //! TIM2 and TIM3 count up. TIM1 counts up or down, as DIR says, or up and
 //! down with CMS set (sections 17.3.4 to 17.3.6):
 //!
-//! - Counting up, the counter goes from 0 to ARR, and from ARR back to 0,
-//!   the overflow.
+//! - Counting up, the counter goes from 0 to ARR, and from ARR back to 0, the
+//!   overflow.
 //! - Counting down, it goes from ARR to 0, and from 0 back to ARR, the
 //!   underflow.
-//! - Centre-aligned, it goes up from 0 to ARR, the overflow, and down from
-//!   ARR to 0, the underflow, so that a period is 2 × ARR steps. At ARR it
-//!   already counts down, and at 0 up, as figure 71 shows. DIR reads the
-//!   direction.
+//! - Centre-aligned, it goes up from 0 to ARR, the overflow, and down from ARR
+//!   to 0, the underflow, so that a period is 2 × ARR steps. At ARR it already
+//!   counts down, and at 0 up, as figure 71 shows. DIR reads the direction.
 //!
 //! On TIM1, the repetition counter counts the overflows and underflows down
 //! from RCR, and only the one that finds it at 0 is an update event, which

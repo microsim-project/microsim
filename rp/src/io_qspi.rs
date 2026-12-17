@@ -109,10 +109,11 @@ mod tests {
         Fault::UnmodelledIn { peripheral: "IO_QSPI".into(), what }
     }
 
-    /// After reset every pin of the QSPI bank has the null function and no override.
+    /// After reset every pin of the QSPI bank has the null function and no
+    /// override.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 329, 331 and 333 to 336: FUNCSEL resets to 0x1f,
-    /// "null", and the overrides to 0.
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 329, 331 and 333 to 336:
+    /// FUNCSEL resets to 0x1f, "null", and the overrides to 0.
     #[test]
     fn after_reset_no_pin_has_a_function() {
         let mut chip = chip();
@@ -121,12 +122,14 @@ mod tests {
         }
     }
 
-    /// The SIO drives a pin of the QSPI bank only while the pin has the SIO as its function.
+    /// The SIO drives a pin of the QSPI bank only while the pin has the SIO as
+    /// its function.
     ///
-    /// Section 2.3.1.2: "To drive a pin with the SIO's GPIO registers, the GPIO multiplexer for
-    /// this pin must first be configured to select the SIO GPIO function", and the output enable is
-    /// "0 for high-impedance, 1 for drive high/low based on" the output register. Table 333: SIO is
-    /// function 5 of SD0.
+    /// Section 2.3.1.2: "To drive a pin with the SIO's GPIO registers, the GPIO
+    /// multiplexer for this pin must first be configured to select the SIO GPIO
+    /// function", and the output enable is "0 for high-impedance, 1 for drive
+    /// high/low based on" the output register. Table 333: SIO is function 5 of
+    /// SD0.
     #[test]
     fn the_sio_drives_a_pin_that_has_it_as_its_function() {
         let mut chip = chip();
@@ -142,10 +145,12 @@ mod tests {
         assert_eq!(level(&chip, "QSPI_SD1"), Level::Floating, "another pin");
     }
 
-    /// OUTOVER passes the function's output through, inverts it, or forces it low or high.
+    /// OUTOVER passes the function's output through, inverts it, or forces it
+    /// low or high.
     ///
-    /// Table 333: OUTOVER, bits 9 and 8, is 0 to "drive output from peripheral signal selected by
-    /// funcsel", 1 for its inverse, 2 to "drive output low" and 3 to "drive output high".
+    /// Table 333: OUTOVER, bits 9 and 8, is 0 to "drive output from peripheral
+    /// signal selected by funcsel", 1 for its inverse, 2 to "drive output low"
+    /// and 3 to "drive output high".
     #[test]
     fn the_output_can_be_inverted_or_forced() {
         let mut chip = chip();
@@ -164,10 +169,12 @@ mod tests {
         }
     }
 
-    /// OEOVER passes the function's output enable through, inverts it, or forces it off or on.
+    /// OEOVER passes the function's output enable through, inverts it, or
+    /// forces it off or on.
     ///
-    /// Table 333: OEOVER, bits 13 and 12, is 0 to "drive output enable from peripheral signal
-    /// selected by funcsel", 1 for its inverse, 2 to "disable output" and 3 to "enable output".
+    /// Table 333: OEOVER, bits 13 and 12, is 0 to "drive output enable from
+    /// peripheral signal selected by funcsel", 1 for its inverse, 2 to "disable
+    /// output" and 3 to "enable output".
     #[test]
     fn the_output_enable_can_be_inverted_or_forced() {
         let mut chip = chip();
@@ -186,10 +193,11 @@ mod tests {
         }
     }
 
-    /// A pin with the null function and its output forced on drives an unknown level.
+    /// A pin with the null function and its output forced on drives an unknown
+    /// level.
     ///
-    /// The datasheet gives no output level for the null function. The level is known only when the
-    /// output is forced too.
+    /// The datasheet gives no output level for the null function. The level is
+    /// known only when the output is forced too.
     #[test]
     fn a_pin_without_a_function_forced_to_drive_has_an_unknown_level() {
         let mut chip = chip();
@@ -199,11 +207,12 @@ mod tests {
         assert_eq!(level(&chip, "QSPI_SD0"), Level::Low);
     }
 
-    /// A pad with its output disabled only pulls its pin, whatever the function drives.
+    /// A pad with its output disabled only pulls its pin, whatever the function
+    /// drives.
     ///
-    /// Table 352: OD, bit 7 of the pad's control, is "Output disable. Has priority over output
-    /// enable from peripherals". Section 2.19.4: a pull sets "the output signal level when the
-    /// output driver is disabled".
+    /// Table 352: OD, bit 7 of the pad's control, is "Output disable. Has
+    /// priority over output enable from peripherals". Section 2.19.4: a pull
+    /// sets "the output signal level when the output driver is disabled".
     #[test]
     fn a_pad_with_its_output_disabled_only_pulls() {
         let mut chip = chip();
@@ -215,10 +224,11 @@ mod tests {
         assert_eq!(level(&chip, "QSPI_SD0"), Level::High);
     }
 
-    /// The reserved bits of a pin's control register read as 0 whatever is written.
+    /// The reserved bits of a pin's control register read as 0 whatever is
+    /// written.
     ///
-    /// Table 333: bits 31, 30, 27 to 18, 15, 14, 11, 10 and 7 to 5 are reserved, and IRQOVER is
-    /// bits 29 and 28.
+    /// Table 333: bits 31, 30, 27 to 18, 15, 14, 11, 10 and 7 to 5 are
+    /// reserved, and IRQOVER is bits 29 and 28.
     #[test]
     fn the_reserved_bits_of_a_control_register_stay_clear() {
         let mut chip = chip();
@@ -226,12 +236,15 @@ mod tests {
         assert_eq!(chip.read(SD0_CTRL, Size::Word), Ok(0x3000_331F));
     }
 
-    /// A pin with the XIP function follows the SSI's output, through the pin's overrides.
+    /// A pin with the XIP function follows the SSI's output, through the pin's
+    /// overrides.
     ///
-    /// Table 329: XIP is function 0 of SCLK, "xip_sclk". Section 4.10.2.1: QSPI_SCLK is "Connected
-    /// to output clock sclk_out", which "is held in an inactive state" while no transfer is in
-    /// progress (section 4.10.4). Section 4.10.10.1: SCPOL "determines whether the inactive state
-    /// of the serial clock is high or low". Table 604: SCPOL is bit 7 of the SSI's CTRLR0.
+    /// Table 329: XIP is function 0 of SCLK, "xip_sclk". Section 4.10.2.1:
+    /// QSPI_SCLK is "Connected to output clock sclk_out", which "is held in an
+    /// inactive state" while no transfer is in progress (section 4.10.4).
+    /// Section 4.10.10.1: SCPOL "determines whether the inactive state
+    /// of the serial clock is high or low". Table 604: SCPOL is bit 7 of the
+    /// SSI's CTRLR0.
     #[test]
     fn a_pin_with_the_xip_function_follows_the_ssi() {
         const SSI_CTRLR0: u32 = 0x1800_0000;
@@ -264,8 +277,9 @@ mod tests {
 
     /// An override of a pin's input faults.
     ///
-    /// Table 333: INOVER, bits 17 and 16, inverts or forces "the peri input". Whether the SIO's
-    /// input register is behind it, the datasheet does not say.
+    /// Table 333: INOVER, bits 17 and 16, inverts or forces "the peri input".
+    /// Whether the SIO's input register is behind it, the datasheet does not
+    /// say.
     #[test]
     fn an_override_of_the_input_is_not_modelled() {
         let mut chip = chip();
@@ -275,10 +289,12 @@ mod tests {
         );
     }
 
-    /// Pins stop driving while IO_QSPI is in reset, and come out of it with the reset values.
+    /// Pins stop driving while IO_QSPI is in reset, and come out of it with the
+    /// reset values.
     ///
-    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is in reset". Table 203:
-    /// IO_QSPI is bit 6. Table 333 gives the register after reset.
+    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is
+    /// in reset". Table 203: IO_QSPI is bit 6. Table 333 gives the register
+    /// after reset.
     #[test]
     fn pins_whose_function_select_is_put_into_reset_stop_driving() {
         let mut chip = chip();
@@ -292,8 +308,8 @@ mod tests {
 
     /// A reset of the whole chip stops the pins of the QSPI bank driving.
     ///
-    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin low". Tables 29, 33 and
-    /// 333 give the registers after reset.
+    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin low".
+    /// Tables 29, 33 and 333 give the registers after reset.
     #[test]
     fn a_reset_of_the_chip_stops_the_pins_driving() {
         let mut chip = chip();
@@ -307,10 +323,11 @@ mod tests {
         assert_eq!(chip.read(GPIO_HI_OE, Size::Word), Ok(0));
     }
 
-    /// The pins' status registers and the interrupt registers fault, naming the register.
+    /// The pins' status registers and the interrupt registers fault, naming the
+    /// register.
     ///
-    /// Table 327: each pin's status register is before its control register, and INTR follows the
-    /// last.
+    /// Table 327: each pin's status register is before its control register,
+    /// and INTR follows the last.
     #[test]
     fn the_status_and_interrupt_registers_have_no_model() {
         let mut chip = chip();

@@ -1,11 +1,11 @@
 //! The reset logic of an STM32C0: the power-on reset and the reset pin NRST.
 //!
-//! RM0490 rev 6 section 5.2.1: the chip stays in reset for the POR temporization
-//! tRSTTEMPO after VDD crosses VPOR, "indifferently from the configuration
-//! of the BOR Option bits" (figure 6). DS13867 rev 4 table 26 gives it as
-//! 270 µs typical and 500 µs at most. A chip powers on when it is built,
-//! at edge 0 of its clock. [`StartUp`] chooses the time, or lets the chip
-//! run at once.
+//! RM0490 rev 6 section 5.2.1: the chip stays in reset for the POR
+//! temporization tRSTTEMPO after VDD crosses VPOR, "indifferently from the
+//! configuration of the BOR Option bits" (figure 6). DS13867 rev 4 table 26
+//! gives it as 270 µs typical and 500 µs at most. A chip powers on when it is
+//! built, at edge 0 of its clock. [`StartUp`] chooses the time, or lets the
+//! chip run at once.
 //!
 //! The pad PF2-NRST is the reset pin or a GPIO pin, as the option NRST_MODE
 //! says (RM0490 rev 6 section 6.1.2). Whatever it says, the chip drives the

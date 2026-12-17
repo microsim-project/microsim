@@ -48,7 +48,8 @@ pub fn add(sim: &mut Sim, inverters: [OneInput; 6], timing: Timing) {
     }
 }
 
-/// The pins of the SN74LS04's D, DB, N and NS packages: 14, with VCC on 14 and GND on 7.
+/// The pins of the SN74LS04's D, DB, N and NS packages: 14, with VCC on 14 and
+/// GND on 7.
 pub const PACKAGE: Package = Package::dip(14);
 
 /// The nets of the inverters in [`PACKAGE`], from the net on each pin.

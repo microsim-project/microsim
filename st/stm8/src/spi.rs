@@ -7,8 +7,8 @@
 //! [`crate::gpio`]), and reads those pins and NSS's, whatever their ports
 //! do with them. Which pins those are, the AFR bits of OPT2 decide (see
 //! [`crate::remap`]): enabling the SPI with SCK, MOSI or MISO on no pin is not
-//! modelled, and a fault. While SPE is clear it drives none of them. As master it
-//! drives SCK and MOSI and reads MISO. As slave it reads SCK and MOSI, and
+//! modelled, and a fault. While SPE is clear it drives none of them. As master
+//! it drives SCK and MOSI and reads MISO. As slave it reads SCK and MOSI, and
 //! drives MISO while it is selected (section 20.3.2, note).
 //!
 //! A byte goes out of the Tx buffer and comes into the Rx buffer through an

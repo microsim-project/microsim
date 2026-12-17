@@ -109,11 +109,13 @@ fn read_each(size: Size, reads: &'static [(u8, u8)]) -> Vec<u8> {
     bytes
 }
 
-/// A 24XX01 ignores its A pins, the three bits after the control code and the top address bit.
+/// A 24XX01 ignores its A pins, the three bits after the control code and the
+/// top address bit.
 ///
-/// DS20001711P sections 2.1 and 5.0: the A pins "are not used by the 24XX01" and may be left
-/// floating, the three bits after the control code are "don't cares", and "Because only A6…A0 are
-/// used, the upper address bit is a “don’t care”".
+/// DS20001711P sections 2.1 and 5.0: the A pins "are not used by the 24XX01"
+/// and may be left floating, the three bits after the control code are "don't
+/// cares", and "Because only A6…A0 are used, the upper address bit is a “don’t
+/// care”".
 #[test]
 fn a_24xx01_ignores_its_a_pins_the_three_bits_and_the_top_address_bit() {
     let bytes = read_each(Size::Kbit1, &[(0b000, 0x12), (0b101, 0x12), (0b111, 0x92)]);
@@ -122,30 +124,33 @@ fn a_24xx01_ignores_its_a_pins_the_three_bits_and_the_top_address_bit() {
 
 /// A 24XX02 ignores its A pins and the three bits after the control code.
 ///
-/// DS20001709P sections 2.1 and 5.0: the A pins "are not used by the 24XX02", the three bits after
-/// the control code are "don't care" bits, and "The word address byte uses all eight bits".
+/// DS20001709P sections 2.1 and 5.0: the A pins "are not used by the 24XX02",
+/// the three bits after the control code are "don't care" bits, and "The word
+/// address byte uses all eight bits".
 #[test]
 fn a_24xx02_ignores_its_a_pins_and_the_three_bits() {
     let bytes = read_each(Size::Kbit2, &[(0b000, 0xF2), (0b110, 0xF2), (0b011, 0x12)]);
     assert_eq!(bytes, [image_byte(0xF2), image_byte(0xF2), image_byte(0x12)]);
 }
 
-/// A 24XX04 takes the lowest of the three bits after the control code as its block.
+/// A 24XX04 takes the lowest of the three bits after the control code as its
+/// block.
 ///
-/// DS20001708R sections 2.1 and 5.0: the A pins are not used, the next two bits "are “don’t
-/// cares”", and "The last bit, B0", selects one of "two 256-word blocks", in effect "the Most
-/// Significant bit of the word address".
+/// DS20001708R sections 2.1 and 5.0: the A pins are not used, the next two bits
+/// "are “don’t cares”", and "The last bit, B0", selects one of "two 256-word
+/// blocks", in effect "the Most Significant bit of the word address".
 #[test]
 fn a_24xx04_takes_the_lowest_bit_as_its_block() {
     let bytes = read_each(Size::Kbit4, &[(0b000, 0x12), (0b001, 0x12), (0b111, 0x12)]);
     assert_eq!(bytes, [image_byte(0x012), image_byte(0x112), image_byte(0x112)]);
 }
 
-/// A 24XX08 takes the lowest two of the three bits after the control code as its block.
+/// A 24XX08 takes the lowest two of the three bits after the control code as
+/// its block.
 ///
-/// DS20001710Q sections 2.1 and 5.0: the A pins are not used, the next bit "is a “don’t care”", and
-/// "The last two bits, B1 and B0", select one of "four 256-word blocks", in effect "the Most
-/// Significant bits of the word address".
+/// DS20001710Q sections 2.1 and 5.0: the A pins are not used, the next bit "is
+/// a “don’t care”", and "The last two bits, B1 and B0", select one of "four
+/// 256-word blocks", in effect "the Most Significant bits of the word address".
 #[test]
 fn a_24xx08_takes_the_two_lowest_bits_as_its_block() {
     let bytes = read_each(Size::Kbit8, &[(0b010, 0x34), (0b011, 0x34), (0b111, 0x34)]);
@@ -154,9 +159,10 @@ fn a_24xx08_takes_the_two_lowest_bits_as_its_block() {
 
 /// A 24XX16 takes all three bits after the control code as its block.
 ///
-/// DS20001703R sections 2.1 and 5.0: the A pins are not used, and the three bits are "the
-/// block-select bits (B2, B1, B0)", which select one of "eight 256-word blocks" and are "the three
-/// Most Significant bits of the word address".
+/// DS20001703R sections 2.1 and 5.0: the A pins are not used, and the three
+/// bits are "the block-select bits (B2, B1, B0)", which select one of "eight
+/// 256-word blocks" and are "the three Most Significant bits of the word
+/// address".
 #[test]
 fn a_24xx16_takes_all_three_bits_as_its_block() {
     let bytes = read_each(Size::Kbit16, &[(0b000, 0x56), (0b101, 0x56), (0b111, 0xFF)]);
@@ -165,8 +171,8 @@ fn a_24xx16_takes_all_three_bits_as_its_block() {
 
 /// A sequential read of a 24XX16 goes on from one block into the next.
 ///
-/// DS20001703R section 8.3: the Address Pointer "allows the entire memory contents to be serially
-/// read during one operation".
+/// DS20001703R section 8.3: the Address Pointer "allows the entire memory
+/// contents to be serially read during one operation".
 #[test]
 fn a_24xx16_reads_on_from_one_block_into_the_next() {
     let mut sim = Sim::new();
@@ -202,9 +208,9 @@ fn check_wrapped(memory: &[u8], start: usize, page: usize) {
 
 /// A page write to a 24XX01 wraps within its page of 8 bytes.
 ///
-/// DS20001711P section 6.2: "the three lower-order Address Pointer bits, which form the byte
-/// counter, are internally incremented", and a page write across a page boundary wraps "to the
-/// beginning of the current page".
+/// DS20001711P section 6.2: "the three lower-order Address Pointer bits, which
+/// form the byte counter, are internally incremented", and a page write across
+/// a page boundary wraps "to the beginning of the current page".
 #[test]
 fn a_24xx01_page_write_wraps_within_8_bytes() {
     check_wrapped(&write_across_a_page(Size::Kbit1, 0, 0x40, 8), 0x40, 8);
@@ -212,8 +218,9 @@ fn a_24xx01_page_write_wraps_within_8_bytes() {
 
 /// A page write to a 24XX02 wraps within its page of 8 bytes.
 ///
-/// DS20001709P section 6.2: "the three lower-order Address Pointer bits" are incremented, and a
-/// page write across a page boundary wraps "to the beginning of the current page".
+/// DS20001709P section 6.2: "the three lower-order Address Pointer bits" are
+/// incremented, and a page write across a page boundary wraps "to the beginning
+/// of the current page".
 #[test]
 fn a_24xx02_page_write_wraps_within_8_bytes() {
     check_wrapped(&write_across_a_page(Size::Kbit2, 0, 0xC0, 8), 0xC0, 8);
@@ -221,8 +228,9 @@ fn a_24xx02_page_write_wraps_within_8_bytes() {
 
 /// A page write to a 24XX04 wraps within its page of 16 bytes.
 ///
-/// DS20001708R section 6.2: "the four lower-order Address Pointer bits" are incremented, and a page
-/// write across a page boundary wraps "to the beginning of the current page".
+/// DS20001708R section 6.2: "the four lower-order Address Pointer bits" are
+/// incremented, and a page write across a page boundary wraps "to the beginning
+/// of the current page".
 #[test]
 fn a_24xx04_page_write_wraps_within_16_bytes() {
     check_wrapped(&write_across_a_page(Size::Kbit4, 0b001, 0x40, 16), 0x140, 16);
@@ -230,8 +238,9 @@ fn a_24xx04_page_write_wraps_within_16_bytes() {
 
 /// A page write to a 24XX08 wraps within its page of 16 bytes.
 ///
-/// DS20001710Q section 6.2: "the four lower-order Address Pointer bits" are incremented, and a page
-/// write across a page boundary wraps "to the beginning of the current page".
+/// DS20001710Q section 6.2: "the four lower-order Address Pointer bits" are
+/// incremented, and a page write across a page boundary wraps "to the beginning
+/// of the current page".
 #[test]
 fn a_24xx08_page_write_wraps_within_16_bytes() {
     check_wrapped(&write_across_a_page(Size::Kbit8, 0b011, 0x40, 16), 0x340, 16);
@@ -239,8 +248,9 @@ fn a_24xx08_page_write_wraps_within_16_bytes() {
 
 /// A page write to a 24XX16 wraps within its page of 16 bytes.
 ///
-/// DS20001703R section 6.2: "the four lower-order Address Pointer bits" are incremented, and a page
-/// write across a page boundary wraps "to the beginning of the current page".
+/// DS20001703R section 6.2: "the four lower-order Address Pointer bits" are
+/// incremented, and a page write across a page boundary wraps "to the beginning
+/// of the current page".
 #[test]
 fn a_24xx16_page_write_wraps_within_16_bytes() {
     check_wrapped(&write_across_a_page(Size::Kbit16, 0b110, 0x40, 16), 0x640, 16);
@@ -292,10 +302,12 @@ fn a_read_with_block_bits_other_than_the_counters_is_undefined() {
     assert!(matches!(fault, Fault::Undefined { what } if what.contains("block select bits")));
 }
 
-/// Up to 16 Kbit the bus timing is that of the larger sizes, but TSU:WP is not checked.
+/// Up to 16 Kbit the bus timing is that of the larger sizes, but TSU:WP is not
+/// checked.
 ///
-/// Table 1-2 of DS20001711P, DS20001709P, DS20001708R, DS20001710Q and DS20001703R gives the same
-/// bus timing at 2.5 V and above as the larger sizes, and TSU:WP for the 24FC parts only.
+/// Table 1-2 of DS20001711P, DS20001709P, DS20001708R, DS20001710Q and
+/// DS20001703R gives the same bus timing at 2.5 V and above as the larger
+/// sizes, and TSU:WP for the 24FC parts only.
 #[test]
 fn up_to_16_kbit_the_timing_is_the_same_but_wp_is_not_checked() {
     let timing = Timing::VCC_2V5_UP_TO_16_KBIT;

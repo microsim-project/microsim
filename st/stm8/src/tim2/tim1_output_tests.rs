@@ -1,7 +1,8 @@
 //! TIM1's complementary outputs, dead time and break on an STM8S207MB, at
 //! the 2 MHz of reset. CH1 is on PC1, CH1N on PH7, which only the LQFP80
-//! has, and BKIN on PE3 (DS5839 rev 13 table 6). The tests set TIM1 up through the debugger, at the core's cycle,
-//! while the core sleeps, and watch the outputs at the pins.
+//! has, and BKIN on PE3 (DS5839 rev 13 table 6). The tests set TIM1 up through
+//! the debugger, at the core's cycle, while the core sleeps, and watch the
+//! outputs at the pins.
 
 use std::sync::OnceLock;
 

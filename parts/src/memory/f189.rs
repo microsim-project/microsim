@@ -341,7 +341,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     });
 }
 
-/// The pins of the 74F189's SOIC, SOP and PDIP packages: 16, with VCC on 16 and GND on 8.
+/// The pins of the 74F189's SOIC, SOP and PDIP packages: 16, with VCC on 16 and
+/// GND on 8.
 pub const PACKAGE: Package = Package::dip(16);
 
 /// The nets of the chip's pins in [`PACKAGE`], from the net on each pin.

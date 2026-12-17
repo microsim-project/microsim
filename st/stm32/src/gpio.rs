@@ -5,8 +5,8 @@
 //! open-drain; input mode leaves only the pull resistor; analog mode
 //! disconnects the pin entirely.
 //!
-//! The registers are [`Regs`]. An `async` function drives the pins from them: it
-//! runs after a write, and when a net changes that a pin is connected to
+//! The registers are [`Regs`]. An `async` function drives the pins from them:
+//! it runs after a write, and when a net changes that a pin is connected to
 //! through an alternate function.
 //!
 //! In alternate-function mode the port connects the pin to the peripheral
@@ -661,9 +661,9 @@ mod tests {
 
     /// Port A and the other ports start with their own reset values.
     ///
-    /// RM0490 rev 6 sections 8.5.1, 8.5.3 and 8.5.4: MODER resets to 0xEBFF FFFF on
-    /// port A and 0xFFFF FFFF on the others, OSPEEDR to 0x0C00 0000 and PUPDR to
-    /// 0x2400 0000 on port A and 0 on the others.
+    /// RM0490 rev 6 sections 8.5.1, 8.5.3 and 8.5.4: MODER resets to 0xEBFF
+    /// FFFF on port A and 0xFFFF FFFF on the others, OSPEEDR to 0x0C00 0000 and
+    /// PUPDR to 0x2400 0000 on port A and 0 on the others.
     #[test]
     fn ports_start_with_their_reset_values() {
         let mut a = bench('A');
@@ -683,8 +683,9 @@ mod tests {
     /// BSRR sets ODR bits with its low half and resets them with its high half,
     /// and set wins when a pin has both. BRR resets.
     ///
-    /// RM0490 rev 6 section 8.3.5: "If there is an attempt to both set and reset a
-    /// bit in GPIOx_BSRR, the set action takes priority." Section 8.5.11 has BRR.
+    /// RM0490 rev 6 section 8.3.5: "If there is an attempt to both set and
+    /// reset a bit in GPIOx_BSRR, the set action takes priority." Section
+    /// 8.5.11 has BRR.
     #[test]
     fn bsrr_and_brr_change_single_outputs() {
         let mut b = bench('B');
@@ -700,11 +701,11 @@ mod tests {
         assert_eq!(b.word(reg::BSRR), 0, "BSRR reads as zero");
     }
 
-    /// A byte write changes only its byte, and a halfword write to the upper half
-    /// of BSRR only resets.
+    /// A byte write changes only its byte, and a halfword write to the upper
+    /// half of BSRR only resets.
     ///
-    /// RM0490 rev 6 section 8.5: "The peripheral registers can be written in word,
-    /// half word or byte mode."
+    /// RM0490 rev 6 section 8.5: "The peripheral registers can be written in
+    /// word, half word or byte mode."
     #[test]
     fn byte_and_halfword_accesses_touch_only_their_bytes() {
         let mut b = bench('B');
@@ -737,8 +738,8 @@ mod tests {
     /// IDR reads the pins in every mode but analog, where it reads 0.
     ///
     /// RM0490 rev 6 sections 8.3.9 to 8.3.11: a read of the input data register
-    /// gets the I/O state. Section 8.3.12: in analog mode "Read access to the input
-    /// data register gets the value “0”".
+    /// gets the I/O state. Section 8.3.12: in analog mode "Read access to the
+    /// input data register gets the value “0”".
     #[test]
     fn idr_reads_the_pins_except_in_analog_mode() {
         let mut b = bench('B');
@@ -787,8 +788,8 @@ mod tests {
     }
 
     /// An output signal drives its pin in alternate-function mode, push-pull or
-    /// open-drain, and the pull takes over while it is undriven or another function
-    /// is selected.
+    /// open-drain, and the pull takes over while it is undriven or another
+    /// function is selected.
     ///
     /// RM0490 rev 6 section 8.3.11: the output buffer "is driven by the signals
     /// coming from the peripheral", and the pulls follow PUPDR.
@@ -819,8 +820,8 @@ mod tests {
         assert_eq!(b.driven(1), Drive::PullUp, "another function: only the pull");
     }
 
-    /// An input signal follows its pin while the pin is in alternate-function mode
-    /// with that function, and is undriven otherwise.
+    /// An input signal follows its pin while the pin is in alternate-function
+    /// mode with that function, and is undriven otherwise.
     ///
     /// RM0490 rev 6 section 8.3.2: the multiplexer selects "one of up to 16
     /// alternate functions at a time".

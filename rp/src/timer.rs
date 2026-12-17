@@ -320,8 +320,9 @@ mod tests {
 
     /// The registers have their reset values once the timer is out of reset.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f tables 551 to 565: every register resets to 0, but
-    /// for DBGPAUSE, at offset 0x02c, whose DBG0 and DBG1, bits 1 and 2, reset to 1.
+    /// RP2040-datasheet build 4c5ccacb2c2f tables 551 to 565: every register
+    /// resets to 0, but for DBGPAUSE, at offset 0x02c, whose DBG0 and DBG1,
+    /// bits 1 and 2, reset to 1.
     #[test]
     fn the_timer_starts_at_zero_with_no_alarm_armed() {
         let mut chip = chip();
@@ -336,10 +337,11 @@ mod tests {
 
     /// The counter counts the ticks of the watchdog's tick generator.
     ///
-    /// Section 4.6.1: "A single 64-bit counter, incrementing once per microsecond", from "a one
-    /// microsecond reference that is generated in the Watchdog". Section 4.7.2: the tick is
-    /// clk_ref "divided internally", by CYCLES of TICK (table 571). Table 548: TIMERAWL, at offset
-    /// 0x028, is a "Raw read from bits 31:0 of time".
+    /// Section 4.6.1: "A single 64-bit counter, incrementing once per
+    /// microsecond", from "a one microsecond reference that is generated in the
+    /// Watchdog". Section 4.7.2: the tick is clk_ref "divided internally", by
+    /// CYCLES of TICK (table 571). Table 548: TIMERAWL, at offset 0x028, is a
+    /// "Raw read from bits 31:0 of time".
     #[test]
     fn the_counter_counts_microseconds_from_a_tick_of_a_microsecond() {
         let mut chip = chip();
@@ -355,9 +357,9 @@ mod tests {
 
     /// The counter stands still while the tick generator is stopped.
     ///
-    /// Section 4.6.4: "The Watchdog tick (see Section 4.7.2. Tick generation) must be running for
-    /// the timer to start counting." Table 571: ENABLE, bit 9 of TICK, is "start / stop tick
-    /// generation".
+    /// Section 4.6.4: "The Watchdog tick (see Section 4.7.2. Tick generation)
+    /// must be running for the timer to start counting." Table 571: ENABLE, bit
+    /// 9 of TICK, is "start / stop tick generation".
     #[test]
     fn the_counter_stands_still_without_a_tick() {
         let mut chip = chip();
@@ -370,10 +372,11 @@ mod tests {
         assert_eq!(chip.read(TIMERAWL, Size::Word), Ok(60));
     }
 
-    /// The timer cannot be read on a tick generator that is enabled with CYCLES of 0.
+    /// The timer cannot be read on a tick generator that is enabled with CYCLES
+    /// of 0.
     ///
-    /// Table 571: ENABLE of TICK resets to 1 and CYCLES to 0. The datasheet does not say what the
-    /// generator does then.
+    /// Table 571: ENABLE of TICK resets to 1 and CYCLES to 0. The datasheet
+    /// does not say what the generator does then.
     #[test]
     fn the_timer_on_the_tick_generator_as_it_is_after_reset_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -385,13 +388,14 @@ mod tests {
         assert_eq!(chip.write(INTE, Size::Word, 1), Ok(()));
     }
 
-    /// A write of the time sets the counter when its high half is written, and a read of the low
-    /// half latches the high half.
+    /// A write of the time sets the counter when its high half is written, and
+    /// a read of the low half latches the high half.
     ///
-    /// Section 4.6.2: the pairs "are used by accessing the lower register, L, followed by the
-    /// higher register, H. In the read case, reading the L register latches the value in the H
-    /// register". Table 548: TIMELW "writes do not get copied to time until timehw is written",
-    /// and TIMERAWH is a raw read "(no side effects)".
+    /// Section 4.6.2: the pairs "are used by accessing the lower register, L,
+    /// followed by the higher register, H. In the read case, reading the L
+    /// register latches the value in the H register". Table 548: TIMELW "writes
+    /// do not get copied to time until timehw is written", and TIMERAWH is a
+    /// raw read "(no side effects)".
     #[test]
     fn the_time_is_written_and_read_as_two_halves() {
         let mut chip = chip();
@@ -410,13 +414,13 @@ mod tests {
         assert_eq!(chip.read(TIMEHR, Size::Word), Ok(8));
     }
 
-    /// An alarm is armed by writing its time, fires when the counter reaches it, and disarms
-    /// itself.
+    /// An alarm is armed by writing its time, fires when the counter reaches
+    /// it, and disarms itself.
     ///
-    /// Section 4.6.3: "Writing the time to the ALARM register sets the ARMED bit as a side
-    /// effect", and "Once the alarm has fired, the ARMED bit will be set to 0". Table 548: "the
-    /// alarm fires when TIMER_ALARM0 == TIMELR". Table 562: ALARM_0 is bit 0 of INTR, and the
-    /// others follow.
+    /// Section 4.6.3: "Writing the time to the ALARM register sets the ARMED
+    /// bit as a side effect", and "Once the alarm has fired, the ARMED bit will
+    /// be set to 0". Table 548: "the alarm fires when TIMER_ALARM0 == TIMELR".
+    /// Table 562: ALARM_0 is bit 0 of INTR, and the others follow.
     #[test]
     fn an_alarm_fires_when_the_counter_reaches_its_time() {
         let mut chip = chip();
@@ -436,7 +440,8 @@ mod tests {
 
     /// An alarm matches only the low half of the counter.
     ///
-    /// Section 4.6.3: "The alarms match on the lower 32 bits of the 64-bit counter".
+    /// Section 4.6.3: "The alarms match on the lower 32 bits of the 64-bit
+    /// counter".
     #[test]
     fn an_alarm_before_the_low_half_fires_after_it_has_wrapped() {
         let mut chip = chip();
@@ -452,8 +457,8 @@ mod tests {
 
     /// An alarm that is disarmed does not fire.
     ///
-    /// Table 548: "writing ones here will disarm immediately without waiting to fire". Table 557:
-    /// ARMED is bits 3 to 0, and write-to-clear.
+    /// Table 548: "writing ones here will disarm immediately without waiting to
+    /// fire". Table 557: ARMED is bits 3 to 0, and write-to-clear.
     #[test]
     fn a_disarmed_alarm_does_not_fire() {
         let mut chip = chip();
@@ -465,12 +470,15 @@ mod tests {
         assert_eq!(chip.read(INTR, Size::Word), Ok(0b10));
     }
 
-    /// An alarm that has fired requests its interrupt while that is enabled, until it is cleared.
+    /// An alarm that has fired requests its interrupt while that is enabled,
+    /// until it is cleared.
     ///
-    /// Section 4.6.3: "Enable the interrupt at the timer with a write to the appropriate alarm
-    /// bit in INTE", and "To clear the latched interrupt, write a 1 to the appropriate bit in
-    /// INTR". Table 81: TIMER_IRQ_0 to TIMER_IRQ_3 are interrupts 0 to 3. Tables 563 and 565:
-    /// INTE is the "Interrupt Enable", and INTS the "Interrupt status after masking & forcing".
+    /// Section 4.6.3: "Enable the interrupt at the timer with a write to the
+    /// appropriate alarm bit in INTE", and "To clear the latched interrupt,
+    /// write a 1 to the appropriate bit in INTR". Table 81: TIMER_IRQ_0 to
+    /// TIMER_IRQ_3 are interrupts 0 to 3. Tables 563 and 565: INTE is the
+    /// "Interrupt Enable", and INTS the "Interrupt status after masking &
+    /// forcing".
     #[test]
     fn a_fired_alarm_requests_its_interrupt_while_it_is_enabled() {
         let mut chip = chip();
@@ -489,8 +497,8 @@ mod tests {
 
     /// A forced interrupt is requested without an alarm.
     ///
-    /// Table 564: INTF is the "Interrupt Force". Table 565: INTS is the status "after masking &
-    /// forcing".
+    /// Table 564: INTF is the "Interrupt Force". Table 565: INTS is the status
+    /// "after masking & forcing".
     #[test]
     fn a_forced_interrupt_is_requested_without_an_alarm() {
         let mut chip = chip();
@@ -503,8 +511,9 @@ mod tests {
 
     /// The clocks cannot change under an armed alarm.
     ///
-    /// The model's limit: the alarm's wait is worked out from the tick and the system clock as
-    /// they are when it is armed. Table 222: CLK_REF_DIV is at offset 0x34 of CLOCKS.
+    /// The model's limit: the alarm's wait is worked out from the tick and the
+    /// system clock as they are when it is armed. Table 222: CLK_REF_DIV is at
+    /// offset 0x34 of CLOCKS.
     #[test]
     fn a_change_of_the_tick_while_an_alarm_is_armed_is_not_modelled() {
         let mut chip = chip();
@@ -522,11 +531,12 @@ mod tests {
         assert_eq!(chip.write(TICK, Size::Word, 1 << 9 | 6), Ok(()));
     }
 
-    /// Pausing the timer is a fault, and the registers that only read cannot be written.
+    /// Pausing the timer is a fault, and the registers that only read cannot be
+    /// written.
     ///
-    /// Table 561: PAUSE, bit 0 of the register at offset 0x030, is "Set high to pause the timer".
-    /// Tables 549 to 552, 558 and 559: TIMEHW and TIMELW are write-only, and TIMEHR, TIMELR,
-    /// TIMERAWH and TIMERAWL read-only.
+    /// Table 561: PAUSE, bit 0 of the register at offset 0x030, is "Set high to
+    /// pause the timer". Tables 549 to 552, 558 and 559: TIMEHW and TIMELW are
+    /// write-only, and TIMEHR, TIMELR, TIMERAWH and TIMERAWL read-only.
     #[test]
     fn pausing_the_timer_and_accesses_against_a_registers_type_are_not_modelled() {
         let mut chip = chip();
@@ -545,10 +555,11 @@ mod tests {
         assert_eq!(chip.read(DBGPAUSE, Size::Word), Ok(0b100));
     }
 
-    /// A reset of the timer disarms its alarms and starts the counter at 0 again.
+    /// A reset of the timer disarms its alarms and starts the counter at 0
+    /// again.
     ///
-    /// Table 203: TIMER is bit 21 of RESET, at 0x4000c000. Section 2.14.1: a peripheral in reset
-    /// has its registers at their reset values.
+    /// Table 203: TIMER is bit 21 of RESET, at 0x4000c000. Section 2.14.1: a
+    /// peripheral in reset has its registers at their reset values.
     #[test]
     fn the_timer_counts_from_zero_again_after_a_reset() {
         let mut chip = chip();

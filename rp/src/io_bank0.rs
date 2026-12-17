@@ -259,7 +259,8 @@ impl IoBank0 {
     /// PWM's B inputs, which `b` drive, as the function selects say, and
     /// the interrupts as the pins are. Returns the nets to follow: the pins
     /// that are receive data or B inputs or have an interrupt enabled, and
-    /// the PIO blocks', the PWM's, the SPIs' and the I2Cs' outputs that pins have.
+    /// the PIO blocks', the PWM's, the SPIs' and the I2Cs' outputs that pins
+    /// have.
     fn route(&mut self, rx: [DriverId; 2], b: [DriverId; 8], cx: &mut BusCx) -> Vec<NetId> {
         self.sync(cx);
         self.update(cx.cycle);
@@ -457,10 +458,12 @@ mod tests {
         Fault::UnmodelledIn { peripheral: "IO_BANK0".into(), what }
     }
 
-    /// After reset every pin of the user bank has the null function and no override.
+    /// After reset every pin of the user bank has the null function and no
+    /// override.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f table 286: the registers of GPIO0 to GPIO29, at offsets
-    /// 0x004 to 0x0ec (table 284), reset with FUNCSEL at 0x1f, "null", and the overrides at 0.
+    /// RP2040-datasheet build 4c5ccacb2c2f table 286: the registers of GPIO0 to
+    /// GPIO29, at offsets 0x004 to 0x0ec (table 284), reset with FUNCSEL at
+    /// 0x1f, "null", and the overrides at 0.
     #[test]
     fn after_reset_no_pin_has_a_function() {
         let mut chip = chip();
@@ -469,12 +472,14 @@ mod tests {
         }
     }
 
-    /// The SIO drives a pin of the user bank only while the pin has the SIO as its function.
+    /// The SIO drives a pin of the user bank only while the pin has the SIO as
+    /// its function.
     ///
-    /// Section 2.3.1.2: "To drive a pin with the SIO's GPIO registers, the GPIO multiplexer for
-    /// this pin must first be configured to select the SIO GPIO function", and the output enable is
-    /// "0 for high-impedance, 1 for drive high/low based on" the output register. Table 280: SIO is
-    /// function 5 of every pin of the user bank.
+    /// Section 2.3.1.2: "To drive a pin with the SIO's GPIO registers, the GPIO
+    /// multiplexer for this pin must first be configured to select the SIO GPIO
+    /// function", and the output enable is "0 for high-impedance, 1 for drive
+    /// high/low based on" the output register. Table 280: SIO is function 5 of
+    /// every pin of the user bank.
     #[test]
     fn the_sio_drives_a_pin_that_has_it_as_its_function() {
         let mut chip = chip();
@@ -489,9 +494,11 @@ mod tests {
         assert_eq!(level(&chip, "GPIO25"), Level::Floating);
     }
 
-    /// Each pin of the user bank is driven from its own bit of the SIO's registers.
+    /// Each pin of the user bank is driven from its own bit of the SIO's
+    /// registers.
     ///
-    /// Tables 21 and 25: bits 29 to 0 of GPIO_OUT and GPIO_OE are for "GPIO0...29".
+    /// Tables 21 and 25: bits 29 to 0 of GPIO_OUT and GPIO_OE are for
+    /// "GPIO0...29".
     #[test]
     fn each_pin_is_driven_from_its_own_bit() {
         let mut chip = chip();
@@ -508,10 +515,12 @@ mod tests {
         }
     }
 
-    /// OUTOVER passes the function's output through, inverts it, or forces it low or high.
+    /// OUTOVER passes the function's output through, inverts it, or forces it
+    /// low or high.
     ///
-    /// Table 286: OUTOVER, bits 9 and 8, is 0 to "drive output from peripheral signal selected by
-    /// funcsel", 1 for its inverse, 2 to "drive output low" and 3 to "drive output high".
+    /// Table 286: OUTOVER, bits 9 and 8, is 0 to "drive output from peripheral
+    /// signal selected by funcsel", 1 for its inverse, 2 to "drive output low"
+    /// and 3 to "drive output high".
     #[test]
     fn the_output_can_be_inverted_or_forced() {
         let mut chip = chip();
@@ -530,10 +539,12 @@ mod tests {
         }
     }
 
-    /// OEOVER passes the function's output enable through, inverts it, or forces it off or on.
+    /// OEOVER passes the function's output enable through, inverts it, or
+    /// forces it off or on.
     ///
-    /// Table 286: OEOVER, bits 13 and 12, is 0 to "drive output enable from peripheral signal
-    /// selected by funcsel", 1 for its inverse, 2 to "disable output" and 3 to "enable output".
+    /// Table 286: OEOVER, bits 13 and 12, is 0 to "drive output enable from
+    /// peripheral signal selected by funcsel", 1 for its inverse, 2 to "disable
+    /// output" and 3 to "enable output".
     #[test]
     fn the_output_enable_can_be_inverted_or_forced() {
         let mut chip = chip();
@@ -552,11 +563,12 @@ mod tests {
         }
     }
 
-    /// A pad with its output disabled only pulls its pin, whatever the function drives.
+    /// A pad with its output disabled only pulls its pin, whatever the function
+    /// drives.
     ///
-    /// Table 346: OD, bit 7 of the pad's control, is "Output disable. Has priority over output
-    /// enable from peripherals". Section 2.19.4: a pull sets "the output signal level when the
-    /// output driver is disabled".
+    /// Table 346: OD, bit 7 of the pad's control, is "Output disable. Has
+    /// priority over output enable from peripherals". Section 2.19.4: a pull
+    /// sets "the output signal level when the output driver is disabled".
     #[test]
     fn a_pad_with_its_output_disabled_only_pulls() {
         let mut chip = chip();
@@ -568,9 +580,11 @@ mod tests {
         assert_eq!(level(&chip, "GPIO25"), Level::High);
     }
 
-    /// The reserved bits of a pin's control register read as 0 whatever is written.
+    /// The reserved bits of a pin's control register read as 0 whatever is
+    /// written.
     ///
-    /// Table 286: bits 31, 30, 27 to 18, 15, 14, 11, 10 and 7 to 5 are reserved.
+    /// Table 286: bits 31, 30, 27 to 18, 15, 14, 11, 10 and 7 to 5 are
+    /// reserved.
     #[test]
     fn the_reserved_bits_of_a_control_register_stay_clear() {
         let mut chip = chip();
@@ -578,12 +592,12 @@ mod tests {
         assert_eq!(chip.read(GPIO25_CTRL, Size::Word), Ok(0x0000_331F));
     }
 
-    /// A pin with a UART's transmit data as its function is driven with it, and one with its
-    /// receive data is not driven.
+    /// A pin with a UART's transmit data as its function is driven with it, and
+    /// one with its receive data is not driven.
     ///
-    /// Table 280: function 2 of GPIO0 is UART0 TX, and of GPIO1 UART0 RX. A UART that sends
-    /// nothing has its transmit data high, the marking state. That it is so in reset too is the
-    /// model's.
+    /// Table 280: function 2 of GPIO0 is UART0 TX, and of GPIO1 UART0 RX. A
+    /// UART that sends nothing has its transmit data high, the marking state.
+    /// That it is so in reset too is the model's.
     #[test]
     fn a_pin_with_a_uart_as_its_function_is_its_transmit_or_receive_data() {
         let mut chip = chip();
@@ -597,11 +611,12 @@ mod tests {
         assert_eq!(level(&chip, "GPIO0"), Level::Low, "pulled down");
     }
 
-    /// A pin with an I2C as its function is not driven while the I2C releases the line: only its
-    /// pad's pull acts.
+    /// A pin with an I2C as its function is not driven while the I2C releases
+    /// the line: only its pad's pull acts.
     ///
-    /// Table 280: function 3 of GPIO0 is I2C0 SDA, and of GPIO1 I2C0 SCL. Section 4.3.1.3: the
-    /// I2C's "drivers drive a signal low, or when not driven the signal will be pulled high".
+    /// Table 280: function 3 of GPIO0 is I2C0 SDA, and of GPIO1 I2C0 SCL.
+    /// Section 4.3.1.3: the I2C's "drivers drive a signal low, or when not
+    /// driven the signal will be pulled high".
     #[test]
     fn a_pin_with_an_i2c_as_its_function_only_pulls_while_the_line_is_released() {
         let mut chip = chip();
@@ -617,8 +632,8 @@ mod tests {
 
     /// Selecting a UART on a pin that is its CTS or RTS faults.
     ///
-    /// Table 280: function 2 of GPIO2 is UART0 CTS and of GPIO3 UART0 RTS. Hardware flow control
-    /// has no model.
+    /// Table 280: function 2 of GPIO2 is UART0 CTS and of GPIO3 UART0 RTS.
+    /// Hardware flow control has no model.
     #[test]
     fn a_pin_for_hardware_flow_control_is_not_modelled() {
         let mut chip = chip();
@@ -631,10 +646,11 @@ mod tests {
         }
     }
 
-    /// A UART's receive data from a pad whose input is disabled faults at the next access.
+    /// A UART's receive data from a pad whose input is disabled faults at the
+    /// next access.
     ///
-    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What a peripheral gets from a
-    /// pad without it, the datasheet does not say.
+    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What a
+    /// peripheral gets from a pad without it, the datasheet does not say.
     #[test]
     fn receive_data_from_a_pad_with_its_input_disabled_is_not_modelled() {
         let mut chip = chip();
@@ -644,12 +660,13 @@ mod tests {
         assert_eq!(chip.read(IO_BANK0 + 0x0C, Size::Word), Err(unmodelled(what)));
     }
 
-    /// Selecting a function other than the SIO, an SPI, a UART, an I2C, PWM, PIO and none
-    /// faults.
+    /// Selecting a function other than the SIO, an SPI, a UART, an I2C, PWM,
+    /// PIO and none faults.
     ///
-    /// Table 280 has the functions of the user bank's pins: the clocks and USB besides the SPIs,
-    /// function 1, the UARTs, function 2, the I2Cs, function 3, PWM, function 4, the SIO,
-    /// function 5, and PIO0 and PIO1, functions 6 and 7. Table 286 has function 0 as JTAG.
+    /// Table 280 has the functions of the user bank's pins: the clocks and USB
+    /// besides the SPIs, function 1, the UARTs, function 2, the I2Cs, function
+    /// 3, PWM, function 4, the SIO, function 5, and PIO0 and PIO1, functions 6
+    /// and 7. Table 286 has function 0 as JTAG.
     #[test]
     fn a_function_other_than_the_sio_an_spi_a_uart_an_i2c_pwm_and_pio_is_not_modelled() {
         let mut chip = chip();
@@ -666,8 +683,9 @@ mod tests {
 
     /// An override of a pin's input faults.
     ///
-    /// Table 286: INOVER, bits 17 and 16, inverts or forces "the peri input". Whether the SIO's
-    /// input register is behind it, the datasheet does not say.
+    /// Table 286: INOVER, bits 17 and 16, inverts or forces "the peri input".
+    /// Whether the SIO's input register is behind it, the datasheet does not
+    /// say.
     #[test]
     fn an_override_of_the_input_is_not_modelled() {
         let mut chip = chip();
@@ -677,10 +695,12 @@ mod tests {
         );
     }
 
-    /// Pins stop driving while IO_BANK0 is in reset, and come out of it with the reset values.
+    /// Pins stop driving while IO_BANK0 is in reset, and come out of it with
+    /// the reset values.
     ///
-    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is in reset". Table 203:
-    /// IO_BANK0 is bit 5. Table 286 gives the register after reset.
+    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is
+    /// in reset". Table 203: IO_BANK0 is bit 5. Table 286 gives the register
+    /// after reset.
     #[test]
     fn pins_whose_function_select_is_put_into_reset_stop_driving() {
         let mut chip = chip();
@@ -694,8 +714,9 @@ mod tests {
 
     /// A reset of the whole chip stops the pins of the user bank driving.
     ///
-    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin low". Tables 21, 25, 286
-    /// and 346 give the registers after reset, with the pad pulling down.
+    /// Section 2.12.5: "The chip can also be reset by taking its RUN pin low".
+    /// Tables 21, 25, 286 and 346 give the registers after reset, with the pad
+    /// pulling down.
     #[test]
     fn a_reset_of_the_chip_stops_the_pins_driving() {
         let mut chip = chip();
@@ -721,11 +742,11 @@ mod tests {
         );
     }
 
-    /// The pins' status registers and the interrupt registers of processor 1 and of the wake from
-    /// dormant mode fault, naming the register.
+    /// The pins' status registers and the interrupt registers of processor 1
+    /// and of the wake from dormant mode fault, naming the register.
     ///
-    /// Table 284: each pin's status register is before its control register, PROC1_INTE0 is at
-    /// 0x130 and DORMANT_WAKE_INTE0 at 0x160.
+    /// Table 284: each pin's status register is before its control register,
+    /// PROC1_INTE0 is at 0x130 and DORMANT_WAKE_INTE0 at 0x160.
     #[test]
     fn the_status_registers_and_the_other_interrupt_registers_have_no_model() {
         let mut chip = chip();
@@ -754,8 +775,8 @@ mod interrupt_tests {
     use crate::tests::{release, rom_with};
 
     const IO_BANK0: u32 = 0x4001_4000;
-    /// The registers that have GPIO15, in their bits 31 to 28, and those that have GPIO24 to
-    /// GPIO29 (table 284).
+    /// The registers that have GPIO15, in their bits 31 to 28, and those that
+    /// have GPIO24 to GPIO29 (table 284).
     const INTR1: u32 = IO_BANK0 + 0xF4;
     const INTR3: u32 = IO_BANK0 + 0xFC;
     const INTE1: u32 = IO_BANK0 + 0x104;
@@ -774,8 +795,8 @@ mod interrupt_tests {
     const EDGE_HIGH: u32 = 1 << 31;
     const GPIO15: u32 = 0xF << 28;
 
-    /// A chip whose ROM loops, so that time passes, with a host on GPIO15 that drives it high,
-    /// and the user bank's pads out of reset.
+    /// A chip whose ROM loops, so that time passes, with a host on GPIO15 that
+    /// drives it high, and the user bank's pads out of reset.
     fn chip() -> (Standalone, DriverId) {
         let mut sim = Sim::new();
         let wire = sim.add_net("HOST");
@@ -807,10 +828,11 @@ mod interrupt_tests {
 
     /// A pin's level is a raw interrupt for as long as it lasts.
     ///
-    /// RP2040-datasheet build 4c5ccacb2c2f section 2.19.3: "Level High: the GPIO pin is a logical
-    /// 1", "Level Low: the GPIO pin is a logical 0", and "The level interrupts are not latched".
-    /// Table 288: GPIO15_LEVEL_LOW is bit 28 of INTR1 and GPIO15_LEVEL_HIGH bit 29, both
-    /// read-only. The other pins are pulled down (table 346).
+    /// RP2040-datasheet build 4c5ccacb2c2f section 2.19.3: "Level High: the
+    /// GPIO pin is a logical 1", "Level Low: the GPIO pin is a logical 0", and
+    /// "The level interrupts are not latched". Table 288: GPIO15_LEVEL_LOW is
+    /// bit 28 of INTR1 and GPIO15_LEVEL_HIGH bit 29, both read-only. The other
+    /// pins are pulled down (table 346).
     #[test]
     fn a_pins_level_is_a_raw_interrupt_for_as_long_as_it_lasts() {
         let (mut chip, host) = chip();
@@ -821,12 +843,14 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR1) & (LEVEL_HIGH | LEVEL_LOW), LEVEL_LOW);
     }
 
-    /// An edge of a pin is held until it is cleared, whether an interrupt is enabled or not.
+    /// An edge of a pin is held until it is cleared, whether an interrupt is
+    /// enabled or not.
     ///
-    /// Section 2.19.3: "Edge High: the GPIO has transitioned from a logical 0 to a logical 1",
-    /// "Edge Low: the GPIO has transitioned from a logical 1 to a logical 0", and "The edge
-    /// interrupts are stored in the INTR register and can be cleared by writing to the INTR
-    /// register." Table 288: GPIO15_EDGE_LOW is bit 30 of INTR1 and GPIO15_EDGE_HIGH bit 31, both
+    /// Section 2.19.3: "Edge High: the GPIO has transitioned from a logical 0
+    /// to a logical 1", "Edge Low: the GPIO has transitioned from a logical 1
+    /// to a logical 0", and "The edge interrupts are stored in the INTR
+    /// register and can be cleared by writing to the INTR register." Table 288:
+    /// GPIO15_EDGE_LOW is bit 30 of INTR1 and GPIO15_EDGE_HIGH bit 31, both
     /// cleared by a write of 1.
     #[test]
     fn an_edge_is_held_until_it_is_cleared() {
@@ -842,11 +866,13 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
     }
 
-    /// Processor 0's status is the raw interrupts that are enabled, and those that are forced.
+    /// Processor 0's status is the raw interrupts that are enabled, and those
+    /// that are forced.
     ///
-    /// Section 2.19.3: "For proc 0 the registers are enable (PROC0_INTE0), status (PROC0_INTS0),
-    /// and force (PROC0_INTF0)". Table 300: PROC0_INTS1 is the "Interrupt status after masking &
-    /// forcing for proc0". Tables 292 and 296: the enables and forces of GPIO15 are bits 31 to 28
+    /// Section 2.19.3: "For proc 0 the registers are enable (PROC0_INTE0),
+    /// status (PROC0_INTS0), and force (PROC0_INTF0)". Table 300: PROC0_INTS1
+    /// is the "Interrupt status after masking & forcing for proc0". Tables 292
+    /// and 296: the enables and forces of GPIO15 are bits 31 to 28
     /// of PROC0_INTE1 and PROC0_INTF1.
     #[test]
     fn the_status_is_the_enabled_and_the_forced_interrupts() {
@@ -863,10 +889,11 @@ mod interrupt_tests {
         assert_eq!(chip.write(INTS1, Size::Word, 0), Err(unmodelled(read_only)));
     }
 
-    /// The interrupt of the bank is requested while any pin's interrupt is in the status.
+    /// The interrupt of the bank is requested while any pin's interrupt is in
+    /// the status.
     ///
-    /// Section 2.19.3: "All interrupts are ORed together per-bank per-destination". Table 81:
-    /// IO_IRQ_BANK0 is interrupt 13.
+    /// Section 2.19.3: "All interrupts are ORed together per-bank
+    /// per-destination". Table 81: IO_IRQ_BANK0 is interrupt 13.
     #[test]
     fn the_banks_interrupt_is_requested_while_the_status_has_an_interrupt() {
         let (mut chip, host) = chip();
@@ -880,8 +907,9 @@ mod interrupt_tests {
 
     /// A level interrupt is over when the pin leaves the level.
     ///
-    /// Section 2.19.3: "if the pin is a logical 1 and the level high interrupt is active, it will
-    /// become inactive as soon as the pin changes to a logical 0".
+    /// Section 2.19.3: "if the pin is a logical 1 and the level high interrupt
+    /// is active, it will become inactive as soon as the pin changes to a
+    /// logical 0".
     #[test]
     fn a_level_interrupt_is_over_when_the_pin_leaves_the_level() {
         let (mut chip, host) = chip();
@@ -893,8 +921,9 @@ mod interrupt_tests {
 
     /// The last of the four registers has six pins.
     ///
-    /// Tables 290, 294, 298 and 302: INTR3, PROC0_INTE3, PROC0_INTF3 and PROC0_INTS3 have GPIO24
-    /// to GPIO29 in bits 23 to 0, and bits 31 to 24 are reserved.
+    /// Tables 290, 294, 298 and 302: INTR3, PROC0_INTE3, PROC0_INTF3 and
+    /// PROC0_INTS3 have GPIO24 to GPIO29 in bits 23 to 0, and bits 31 to 24 are
+    /// reserved.
     #[test]
     fn the_last_register_of_each_four_has_six_pins() {
         let (mut chip, _) = chip();
@@ -906,10 +935,12 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR3), 0x0011_1111, "pulled down");
     }
 
-    /// The edges count from when IO_BANK0 comes out of reset, and the enables are clear then.
+    /// The edges count from when IO_BANK0 comes out of reset, and the enables
+    /// are clear then.
     ///
-    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is in reset". Table 203:
-    /// IO_BANK0 is bit 5. Tables 288 and 292 give the registers after reset.
+    /// Section 2.14.3, table 202: a set bit of RESET "means the peripheral is
+    /// in reset". Table 203: IO_BANK0 is bit 5. Tables 288 and 292 give the
+    /// registers after reset.
     #[test]
     fn the_interrupts_come_out_of_reset_with_no_edge_and_none_enabled() {
         let (mut chip, host) = chip();
@@ -926,8 +957,8 @@ mod interrupt_tests {
 
     /// The interrupts of a pad whose input is disabled fault.
     ///
-    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What the pin's level is to the
-    /// interrupts without it, the datasheet does not say.
+    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What the
+    /// pin's level is to the interrupts without it, the datasheet does not say.
     #[test]
     fn the_interrupts_of_a_pad_with_its_input_disabled_are_not_modelled() {
         let (mut chip, _) = chip();
@@ -940,7 +971,8 @@ mod interrupt_tests {
         assert_eq!(chip.read(INTS1, Size::Word), Err(unmodelled(enabled)));
     }
 
-    /// An interrupt enabled on a pin that floats with something connected to it is a finding.
+    /// An interrupt enabled on a pin that floats with something connected to it
+    /// is a finding.
     ///
     /// A floating input is noise on hardware, and so are its edges.
     #[test]

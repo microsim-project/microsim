@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS76A datasheet, SDLS121, revised March 1988, by page, as it
-//! has no section numbers.
+//! Tests cite Texas Instruments' SN74LS76A datasheet, SDLS121, revised March
+//! 1988, by page, as it has no section numbers.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
@@ -13,7 +13,8 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// How long the bench holds each level: well over every minimum and delay on page 6.
+/// How long the bench holds each level: well over every minimum and delay on
+/// page 6.
 const HALF: Time = ns(100);
 
 /// The bench's inputs, by flip-flop: 0 for flip-flop 1, 1 for flip-flop 2.
@@ -48,8 +49,8 @@ impl Controls {
     }
 }
 
-/// A 74LS76 with `timing`, its inputs driven from a bench: PRE and CLR high, CLK low and J and K
-/// low from the start.
+/// A 74LS76 with `timing`, its inputs driven from a bench: PRE and CLR high,
+/// CLK low and J and K low from the start.
 fn bench(sim: &mut Sim, timing: Timing) -> (Controls, [Pins; 2]) {
     let pins = [1, 2].map(|n| {
         let mut net = |name: &str| sim.add_net(format!("{n}{name}"));
@@ -83,7 +84,8 @@ fn level(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
 }
 
-/// One clock pulse on flip-flop `index`: CLK rises after `HALF`, and falls after another.
+/// One clock pulse on flip-flop `index`: CLK rises after `HALF`, and falls
+/// after another.
 async fn pulse(cx: TaskCx, controls: Controls, index: usize) {
     cx.delay(HALF).await;
     cx.drive(controls.clk[index], Drive::High);
@@ -114,7 +116,8 @@ fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<S
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
-/// Until a flip-flop is preset, cleared or clocked, Q and Q̄ are driven to levels nobody knows.
+/// Until a flip-flop is preset, cleared or clocked, Q and Q̄ are driven to
+/// levels nobody knows.
 ///
 /// The datasheet does not say what a flip-flop holds after power-up.
 #[test]
@@ -127,12 +130,13 @@ fn nobody_knows_q_until_preset_cleared_or_clocked() {
     }
 }
 
-/// On a falling edge of CLK, J and K low hold, J high sets, K high resets and both high toggle,
-/// after the delay from CLK. A rising edge changes nothing.
+/// On a falling edge of CLK, J and K low hold, J high sets, K high resets and
+/// both high toggle, after the delay from CLK. A rising edge changes nothing.
 ///
-/// Page 1, 'LS76A function table: CLK ↓ with J and K L L gives Q0, H L gives H, L H gives L,
-/// and H H gives "TOGGLE". CLK H gives Q0. Page 6, switching characteristics at VCC = 5 V and
-/// 25 °C, from PRE, CLR or CLK to Q or Q̄: tPLH and tPHL 15 ns typical and 20 ns at most.
+/// Page 1, 'LS76A function table: CLK ↓ with J and K L L gives Q0, H L gives H,
+/// L H gives L, and H H gives "TOGGLE". CLK H gives Q0. Page 6, switching
+/// characteristics at VCC = 5 V and 25 °C, from PRE, CLR or CLK to Q or Q̄: tPLH
+/// and tPHL 15 ns typical and 20 ns at most.
 #[test]
 fn the_falling_edge_follows_the_function_table() {
     use Level::{High, Low};
@@ -152,7 +156,8 @@ fn the_falling_edge_follows_the_function_table() {
             sim.spawn(move |cx| async move {
                 clear(cx, controls, index).await;
                 for (j, k, _) in steps {
-                    // J and K change half-way through CLK's low, not at its edge.
+                    // J and K change half-way through CLK's low, not at its
+                    // edge.
                     cx.delay(ns(50)).await;
                     cx.drive(controls.j[index], level(j));
                     cx.drive(controls.k[index], level(k));
@@ -164,12 +169,14 @@ fn the_falling_edge_follows_the_function_table() {
             });
             assert_eq!(sim.run_until(Time::from_us(2)), OK);
             let pins = pins[index];
-            // The clear ends at 100 ns, and step n's falling edge is at 300 + 200 n ns.
+            // The clear ends at 100 ns, and step n's falling edge is at 300 +
+            // 200 n ns.
             for (n, (_, _, q)) in steps.into_iter().enumerate() {
                 let edge = ns(300 + 200 * n as u64);
                 let q_bar = if q == High { Low } else { High };
                 assert_eq!(outputs(&sim, pins, edge + ns(delay)), [q, q_bar], "step {n}");
-                // Until the next falling edge, rising edge included, nothing changes.
+                // Until the next falling edge, rising edge included, nothing
+                // changes.
                 assert_eq!(outputs(&sim, pins, edge + ns(199)), [q, q_bar], "step {n}");
             }
             // Step 0 sets Q, step 2 resets it.
@@ -180,13 +187,14 @@ fn the_falling_edge_follows_the_function_table() {
     }
 }
 
-/// PRE low sets a flip-flop and CLR low clears it, at once, whatever CLK, J and K do, after the
-/// delay from PRE or CLR.
+/// PRE low sets a flip-flop and CLR low clears it, at once, whatever CLK, J and
+/// K do, after the delay from PRE or CLR.
 ///
-/// Page 1: "The preset and clear are asynchronous active low inputs. When low they override the
-/// clock and data inputs forcing the outputs to the steady state levels as shown in the function
-/// table": PRE L gives Q H and Q̄ L, CLR L gives Q L and Q̄ H. Page 6, from PRE, CLR or CLK to Q
-/// or Q̄: tPLH and tPHL 15 ns typical and 20 ns at most.
+/// Page 1: "The preset and clear are asynchronous active low inputs. When low
+/// they override the clock and data inputs forcing the outputs to the steady
+/// state levels as shown in the function table": PRE L gives Q H and Q̄ L, CLR L
+/// gives Q L and Q̄ H. Page 6, from PRE, CLR or CLK to Q or Q̄: tPLH and tPHL 15
+/// ns typical and 20 ns at most.
 #[test]
 fn preset_and_clear_act_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 15), (Timing::MAX_5V, 20)] {
@@ -214,12 +222,12 @@ fn preset_and_clear_act_at_once() {
     }
 }
 
-/// While PRE and CLR are both low, Q and Q̄ are both high. When one returns high, the other
-/// decides.
+/// While PRE and CLR are both low, Q and Q̄ are both high. When one returns
+/// high, the other decides.
 ///
-/// Page 1, 'LS76A function table: PRE L and CLR L give Q H† and Q̄ H†, with the note "This
-/// configuration is nonstable; that is, it will not persist when either preset or clear returns
-/// to its inactive (high) level."
+/// Page 1, 'LS76A function table: PRE L and CLR L give Q H† and Q̄ H†, with the
+/// note "This configuration is nonstable; that is, it will not persist when
+/// either preset or clear returns to its inactive (high) level."
 #[test]
 fn preset_and_clear_together_drive_both_outputs_high_until_one_returns() {
     use Level::{High, Low};
@@ -239,10 +247,11 @@ fn preset_and_clear_together_drive_both_outputs_high_until_one_returns() {
     }
 }
 
-/// When PRE and CLR return high at the same instant, nobody knows what the flip-flop holds.
+/// When PRE and CLR return high at the same instant, nobody knows what the
+/// flip-flop holds.
 ///
-/// Page 1, the function table's note: the configuration "will not persist". The datasheet does
-/// not say which way it falls.
+/// Page 1, the function table's note: the configuration "will not persist". The
+/// datasheet does not say which way it falls.
 #[test]
 fn preset_and_clear_returning_together_lose_q() {
     let mut sim = Sim::new();
@@ -258,9 +267,11 @@ fn preset_and_clear_returning_together_lose_q() {
     assert_eq!(outputs(&sim, pins[0], Time::from_us(1)), [Level::Unknown; 2]);
 }
 
-/// The two flip-flops are independent: clocking or presetting one leaves the other as it is.
+/// The two flip-flops are independent: clocking or presetting one leaves the
+/// other as it is.
 ///
-/// Page 1: "The 'LS76A contain two independent negative-edge-triggered flip-flops."
+/// Page 1: "The 'LS76A contain two independent negative-edge-triggered
+/// flip-flops."
 #[test]
 fn the_flip_flops_are_independent() {
     let mut sim = Sim::new();
@@ -295,8 +306,8 @@ fn an_unknown_j_makes_q_unknown() {
 
 /// A J or K that floats when a falling edge samples it is a finding.
 ///
-/// Page 6 gives an input a level only below 0.8 V or above 2 V. A TTL input left open tends to
-/// read high, but the datasheet does not say so.
+/// Page 6 gives an input a level only below 0.8 V or above 2 V. A TTL input
+/// left open tends to read high, but the datasheet does not say so.
 #[test]
 fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
     let cases = [(Pin::J(0), 0, "1J", "74LS76 1J"), (Pin::K(1), 1, "2K", "74LS76 2K")];
@@ -313,10 +324,11 @@ fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
     }
 }
 
-/// While PRE or CLR floats, nobody knows Q, and a falling edge then is a finding.
+/// While PRE or CLR floats, nobody knows Q, and a falling edge then is a
+/// finding.
 ///
-/// Nobody knows whether PRE sets or CLR clears the flip-flop. The datasheet does not describe a
-/// floating input.
+/// Nobody knows whether PRE sets or CLR clears the flip-flop. The datasheet
+/// does not describe a floating input.
 #[test]
 fn a_floating_preset_or_clear_loses_q() {
     for (pin, net, by) in
@@ -337,10 +349,11 @@ fn a_floating_preset_or_clear_loses_q() {
     }
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 4, schematics of inputs and outputs: each output of the 'LS76A is a totem pole, which
-/// drives high and low.
+/// Page 4, schematics of inputs and outputs: each output of the 'LS76A is a
+/// totem pole, which drives high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Sim, [clr1, clr2]: [NetId; 2], [q1, q_bar1, q2, q_bar2]: [NetId; 4]| {
@@ -357,8 +370,8 @@ fn another_driver_on_an_output_is_a_contention() {
             });
         add(sim, flip_flops, Timing::TYPICAL_5V);
     };
-    // CLR low, so that every output is driven: PRE floats, which leaves Q and Q̄ unknown, which
-    // is driven too.
+    // CLR low, so that every output is driven: PRE floats, which leaves Q and Q̄
+    // unknown, which is driven too.
     let contenders = contenders(chip, [Drive::Low; 2]);
     assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"].map(|name| format!("74LS76 {name}")));
 }
@@ -368,8 +381,9 @@ fn another_driver_on_an_output_is_a_contention() {
 /// The falling edge every timing test clocks at.
 const EDGE: Time = ns(300);
 
-/// Drive the bench's inputs at the times given, in order of time, against a bench with typical
-/// timing, until 2 us. CLK rises at `HALF` so that it can fall at `EDGE`.
+/// Drive the bench's inputs at the times given, in order of time, against a
+/// bench with typical timing, until 2 us. CLK rises at `HALF` so that it can
+/// fall at `EDGE`.
 fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
     run_bench(move |cx, controls| async move {
         let mut events = events;
@@ -393,16 +407,17 @@ where
     sim.run_until(Time::from_us(2))
 }
 
-/// A CLK high pulse shorter than 20 ns, or a PRE or CLR low pulse shorter than 25 ns, is a
-/// finding. A CLK low pulse has no minimum.
+/// A CLK high pulse shorter than 20 ns, or a PRE or CLR low pulse shorter than
+/// 25 ns, is a finding. A CLK low pulse has no minimum.
 ///
-/// Page 6, recommended operating conditions of the SN74LS76A: tw, CLK high 20 ns, PRE or CLR
-/// low 25 ns. No minimum is given for CLK low.
+/// Page 6, recommended operating conditions of the SN74LS76A: tw, CLK high 20
+/// ns, PRE or CLR low 25 ns. No minimum is given for CLK low.
 #[test]
 fn clock_preset_and_clear_pulses_must_last() {
     use Drive::{High, Low};
     let kind = FindingKind::PulseDuration;
-    // CLK, high from 100 ns, falls at `EDGE`, then rises for a pulse of `width`.
+    // CLK, high from 100 ns, falls at `EDGE`, then rises for a pulse of
+    // `width`.
     let high = |width: u64| {
         events(vec![
             (EDGE, Pin::Clk(0), Low),
@@ -423,7 +438,8 @@ fn clock_preset_and_clear_pulses_must_last() {
     }
 }
 
-/// J and K must be steady 20 ns before a falling edge of CLK, and may change at once after it.
+/// J and K must be steady 20 ns before a falling edge of CLK, and may change at
+/// once after it.
 ///
 /// Page 6: tsu, data high or low, 20 ns. th, data after CLK↓, 0 ns.
 #[test]
@@ -441,7 +457,8 @@ fn j_and_k_must_be_steady_before_the_falling_edge() {
     assert_eq!(change(Pin::K(0), EDGE + Time::from_ps(1)), OK);
 }
 
-/// CLR that returns high less than 20 ns, or PRE less than 25 ns, before CLK falls is a finding.
+/// CLR that returns high less than 20 ns, or PRE less than 25 ns, before CLK
+/// falls is a finding.
 ///
 /// Page 6: tsu, CLR inactive, 20 ns, and PRE inactive, 25 ns.
 #[test]
@@ -461,11 +478,11 @@ fn preset_and_clear_must_be_inactive_before_the_falling_edge() {
     }
 }
 
-/// Falling edges of CLK closer together than 30 MHz allows are a finding, even with every pulse
-/// long enough.
+/// Falling edges of CLK closer together than 30 MHz allows are a finding, even
+/// with every pulse long enough.
 ///
-/// Page 6, recommended operating conditions of the SN74LS76A: fclock 0 to 30 MHz, a period of
-/// 33.3 ns. tw, CLK high, 20 ns, and no minimum for CLK low.
+/// Page 6, recommended operating conditions of the SN74LS76A: fclock 0 to 30
+/// MHz, a period of 33.3 ns. tw, CLK high, 20 ns, and no minimum for CLK low.
 #[test]
 fn the_clock_must_not_be_faster_than_30_mhz() {
     use Drive::{High, Low};
@@ -485,15 +502,15 @@ fn the_clock_must_not_be_faster_than_30_mhz() {
     );
 }
 
-/// Only falling edges that clock the flip-flop count towards its clock frequency: not those
-/// while PRE is low.
+/// Only falling edges that clock the flip-flop count towards its clock
+/// frequency: not those while PRE is low.
 ///
 /// Page 1: the preset and clear "override the clock and data inputs".
 #[test]
 fn edges_while_preset_is_low_do_not_count_towards_the_frequency() {
     use Drive::{High, Low};
-    // CLK, high from 100 ns, falls at 200 ns while PRE is low, and again 26 ns later, after
-    // PRE has been high for 25 ns.
+    // CLK, high from 100 ns, falls at 200 ns while PRE is low, and again 26 ns
+    // later, after PRE has been high for 25 ns.
     let result = events(vec![
         (ns(150), Pin::Pre(0), Low),
         (ns(200), Pin::Clk(0), Low),
@@ -504,9 +521,9 @@ fn edges_while_preset_is_low_do_not_count_towards_the_frequency() {
     assert_eq!(result, OK);
 }
 
-/// The SN74LS76A's D and N packages put 1CLK, 1PRE, 1CLR and 1J on pins 1 to 4, 2CLK, 2PRE,
-/// 2CLR and 2J on 6 to 9, 2Q̄, 2Q and 2K on 10 to 12, and 1Q̄, 1Q and 1K on 14 to 16, with VCC on
-/// pin 5 and GND on pin 13.
+/// The SN74LS76A's D and N packages put 1CLK, 1PRE, 1CLR and 1J on pins 1 to 4,
+/// 2CLK, 2PRE, 2CLR and 2J on 6 to 9, 2Q̄, 2Q and 2K on 10 to 12, and 1Q̄, 1Q and
+/// 1K on 14 to 16, with VCC on pin 5 and GND on pin 13.
 ///
 /// Page 1, the SN74LS76A's D or N package, top view.
 #[test]

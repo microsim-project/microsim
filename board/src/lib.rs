@@ -14,14 +14,13 @@
 //!
 //! What the builder cannot be sure of is an [`Error`], never a guess:
 //!
-//! - A component whose value the catalogue does not know, unless it is
-//!   placed or left out. Leaving it out takes a reason, which the board
-//!   keeps.
-//! - A pin the netlist puts a placed component's pin on that its package
-//!   does not have.
+//! - A component whose value the catalogue does not know, unless it is placed
+//!   or left out. Leaving it out takes a reason, which the board keeps.
+//! - A pin the netlist puts a placed component's pin on that its package does
+//!   not have.
 //! - A chip whose VCC or GND pins are not on the supply nets of those names.
-//! - A name in the builder that the netlist does not have, such as a
-//!   component to leave out that is not on the board.
+//! - A name in the builder that the netlist does not have, such as a component
+//!   to leave out that is not on the board.
 //! - Two nets of one name, as the board finds nets by their names.
 //!
 //! The supply nets are driven high and low from the start, so an input tied

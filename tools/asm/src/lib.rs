@@ -32,9 +32,9 @@
 //! What a macro does when the cache has no file for its program depends on
 //! the environment variable `MICROSIM_ASM`:
 //!
-//! - unset: it assembles the program and embeds the result, without writing
-//!   to the cache. rust-analyzer expands macros while the text is typed, and
-//!   would otherwise leave a file for every keystroke.
+//! - unset: it assembles the program and embeds the result, without writing to
+//!   the cache. rust-analyzer expands macros while the text is typed, and would
+//!   otherwise leave a file for every keystroke.
 //! - `update`: it assembles the program and writes the result to the cache.
 //! - `offline`: it fails, as it does without the toolchain.
 //!
@@ -340,10 +340,10 @@ pub fn stm8_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 /// - `origin: Option<u8>`, the address `.origin` puts the program at.
 /// - `wrap_bottom: u8` and `wrap_top: u8`, for EXECCTRL, from `.wrap_target`
 ///   and `.wrap`: the program's first and last instruction without them.
-/// - `sideset_count: u8`, for PINCTRL, from `.side_set`: the bits of the
-///   delay field side-set takes, its enable bit included.
-/// - `side_en: bool` and `side_pindir: bool`, for EXECCTRL, from
-///   `.side_set` with `opt` and with `pindirs`.
+/// - `sideset_count: u8`, for PINCTRL, from `.side_set`: the bits of the delay
+///   field side-set takes, its enable bit included.
+/// - `side_en: bool` and `side_pindir: bool`, for EXECCTRL, from `.side_set`
+///   with `opt` and with `pindirs`.
 ///
 /// ```ignore
 /// let program = pio_asm!("

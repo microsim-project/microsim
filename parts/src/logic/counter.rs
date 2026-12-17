@@ -5,27 +5,25 @@
 //! have in common:
 //!
 //! - CLR is active low and acts at once, whatever CLK does: it clears the
-//!   count. While CLR is high, on a rising edge of CLK, the counter takes
-//!   A to D while LOAD is low, whatever the count enables do. While LOAD is
-//!   high, it counts up, from 15 to 0, if ENP and ENT are both high, and
-//!   holds its count if either is low. RCO is high while ENT is high and
-//!   the count is 15.
+//!   count. While CLR is high, on a rising edge of CLK, the counter takes A to
+//!   D while LOAD is low, whatever the count enables do. While LOAD is high, it
+//!   counts up, from 15 to 0, if ENP and ENT are both high, and holds its count
+//!   if either is low. RCO is high while ENT is high and the count is 15.
 //! - The inputs are checked around the edges at which they decide anything:
 //!   LOAD at every edge, A to D at an edge that loads, and ENP and ENT at an
 //!   edge that does not. Pulse durations, setup and hold times and a clock
-//!   frequency that are missed are findings. A width for CLK high is
-//!   checked only where the chip's datasheet gives one. The frequency is
-//!   that between the edges that clock the counter while CLR is high. The
-//!   model still acts on such an input as if it had been met.
+//!   frequency that are missed are findings. A width for CLK high is checked
+//!   only where the chip's datasheet gives one. The frequency is that between
+//!   the edges that clock the counter while CLR is high. The model still acts
+//!   on such an input as if it had been met.
 //! - The outputs are driven from power-up, to levels nobody knows until the
-//!   counter is loaded or cleared. A count that is partly unknown still
-//!   counts: a bit whose carry in is known stays known. A data input at a
-//!   level nobody knows is loaded as a bit nobody knows. While CLR floats or
-//!   is at a level nobody knows, so is the count. A CLR, LOAD, ENP, ENT or
-//!   data input that floats or is at a level nobody knows when an edge
-//!   samples it is a finding.
-//! - RCO follows whichever of the count and ENT changed, after the longest
-//!   of their delays.
+//!   counter is loaded or cleared. A count that is partly unknown still counts:
+//!   a bit whose carry in is known stays known. A data input at a level nobody
+//!   knows is loaded as a bit nobody knows. While CLR floats or is at a level
+//!   nobody knows, so is the count. A CLR, LOAD, ENP, ENT or data input that
+//!   floats or is at a level nobody knows when an edge samples it is a finding.
+//! - RCO follows whichever of the count and ENT changed, after the longest of
+//!   their delays.
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};

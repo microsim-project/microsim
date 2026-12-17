@@ -1,5 +1,5 @@
-//! Tests cite FTDI's FT245R datasheet, FT_000052 version 2.15, and its UM245R datasheet,
-//! FT_000202 version 1.05, by section.
+//! Tests cite FTDI's FT245R datasheet, FT_000052 version 2.15, and its UM245R
+//! datasheet, FT_000202 version 1.05, by section.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -41,8 +41,8 @@ fn read(at: Time) -> Vec<Event> {
     vec![(at, Pin::Rd, Drive::Low), (at + ns(100), Pin::Rd, Drive::High)]
 }
 
-/// A write of `byte` at `at`, within every limit of table 3.10: the data from `at`, WR high
-/// from 50 ns to 150 ns, and the data released at 200 ns.
+/// A write of `byte` at `at`, within every limit of table 3.10: the data from
+/// `at`, WR high from 50 ns to 150 ns, and the data released at 200 ns.
 fn write(at: Time, byte: u8) -> Vec<Event> {
     let mut events = data(at, Some(byte));
     events.extend([(at + ns(50), Pin::Wr, Drive::High), (at + ns(150), Pin::Wr, Drive::Low)]);
@@ -58,13 +58,14 @@ struct Bench {
 }
 
 impl Bench {
-    /// A UM245R with RD# high, WR low and D0 to D7 not driven, from the start. Then `events`.
+    /// A UM245R with RD# high, WR low and D0 to D7 not driven, from the start.
+    /// Then `events`.
     fn new(events: Vec<Event>) -> Bench {
         Bench::with_wr(Drive::Low, events)
     }
 
-    /// A UM245R with RD# high, WR at `wr` and D0 to D7 not driven, from the start. Then
-    /// `events`.
+    /// A UM245R with RD# high, WR at `wr` and D0 to D7 not driven, from the
+    /// start. Then `events`.
     fn with_wr(wr: Drive, events: Vec<Event>) -> Bench {
         let mut sim = Sim::new();
         let pins = Pins {
@@ -130,10 +131,11 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 
 // ---- reads: FT245R sections 3.2 and 3.5 ----
 
-/// RXF# is high while there is nothing to read, and goes low as soon as the host sends a byte.
+/// RXF# is high while there is nothing to read, and goes low as soon as the
+/// host sends a byte.
 ///
-/// FT245R table 3.4, RXF#: "When high, do not read data from the FIFO. When low, there is data
-/// available in the FIFO".
+/// FT245R table 3.4, RXF#: "When high, do not read data from the FIFO. When
+/// low, there is data available in the FIFO".
 #[test]
 fn rxf_goes_low_when_the_host_sends_a_byte() {
     let mut bench = Bench::new(vec![]);
@@ -144,14 +146,14 @@ fn rxf_goes_low_when_the_host_sends_a_byte() {
     assert_eq!(bench.level(bench.pins.rxf, ns(1000)), Level::Low);
 }
 
-/// RD# falling fetches the byte, which the outputs show from T3 after it until RD# rises. Then
-/// RXF# is unclear for T5 and high for T6, and goes low again for the next byte. When RD# rises,
-/// the outputs are unclear, and float 25 ns later, the model's time, so that the pull-ups hold
-/// the data high.
+/// RD# falling fetches the byte, which the outputs show from T3 after it until
+/// RD# rises. Then RXF# is unclear for T5 and high for T6, and goes low again
+/// for the next byte. When RD# rises, the outputs are unclear, and float 25 ns
+/// later, the model's time, so that the pull-ups hold the data high.
 ///
-/// FT245R figure 3.3 and table 3.9: T3, RD# active to valid data, 20 to 50 ns. T4, valid data
-/// hold time from RD# inactive, at least 0. T5, RD# inactive to RXF#, 0 to 25 ns. T6, RXF#
-/// inactive after RD cycle, at least 80 ns.
+/// FT245R figure 3.3 and table 3.9: T3, RD# active to valid data, 20 to 50 ns.
+/// T4, valid data hold time from RD# inactive, at least 0. T5, RD# inactive to
+/// RXF#, 0 to 25 ns. T6, RXF# inactive after RD cycle, at least 80 ns.
 #[test]
 fn a_read_shows_the_byte_and_turns_rxf_high_for_t6() {
     let mut events = read(ns(100));
@@ -217,11 +219,12 @@ fn rd_high_for_less_than_t2_is_a_finding() {
     );
 }
 
-/// While RD# is at a level nobody knows and RXF# is low, it may hide an edge that fetches a
-/// byte, which is a finding. From power-up, before it has had a plain level, it is not.
+/// While RD# is at a level nobody knows and RXF# is low, it may hide an edge
+/// that fetches a byte, which is a finding. From power-up, before it has had a
+/// plain level, it is not.
 ///
-/// FT245R table 3.4, RD#: "Fetched the next FIFO data byte (if available) from the receive FIFO
-/// buffer when RD# goes from high to low."
+/// FT245R table 3.4, RD#: "Fetched the next FIFO data byte (if available) from
+/// the receive FIFO buffer when RD# goes from high to low."
 #[test]
 fn an_unclear_rd_with_a_byte_to_read_is_a_finding() {
     let mut bench = Bench::new(vec![(ns(100), Pin::Rd, Drive::Unknown)]);
@@ -236,13 +239,13 @@ fn an_unclear_rd_with_a_byte_to_read_is_a_finding() {
 
 // ---- writes: FT245R sections 3.2 and 3.6 ----
 
-/// A strobe on WR, high then low, writes the byte on D0 to D7 when it falls. TXE# is then
-/// unclear for T11 and high for T12, and goes low again.
+/// A strobe on WR, high then low, writes the byte on D0 to D7 when it falls.
+/// TXE# is then unclear for T11 and high for T12, and goes low again.
 ///
-/// FT245R table 3.4, WR: "Writes the data byte on the D0...D7 pins into the transmit FIFO
-/// buffer when WR goes from high to low." Figure 3.4 and table 3.10: T11, WR inactive to TXE#,
-/// 5 to 25 ns, and 0 to 25 ns in UM245R table 4.5. T12, TXE# inactive after WR cycle, at least
-/// 80 ns.
+/// FT245R table 3.4, WR: "Writes the data byte on the D0...D7 pins into the
+/// transmit FIFO buffer when WR goes from high to low." Figure 3.4 and table
+/// 3.10: T11, WR inactive to TXE#, 5 to 25 ns, and 0 to 25 ns in UM245R table
+/// 4.5. T12, TXE# inactive after WR cycle, at least 80 ns.
 #[test]
 fn a_write_sends_the_byte_and_turns_txe_high_for_t12() {
     let mut events = write(ns(0), 0x5a);
@@ -260,7 +263,8 @@ fn a_write_sends_the_byte_and_turns_txe_high_for_t12() {
 
 /// WR high from power-up is no strobe, so WR falling then writes nothing.
 ///
-/// FT245R table 3.4, TXE#: "data can be written into the FIFO by strobing WR high, then low."
+/// FT245R table 3.4, TXE#: "data can be written into the FIFO by strobing WR
+/// high, then low."
 #[test]
 fn wr_high_from_power_up_writes_nothing() {
     let mut events = vec![(ns(100), Pin::Wr, Drive::Low)];
@@ -332,11 +336,11 @@ fn unclear_data_at_a_write_is_a_finding() {
     assert_eq!(end, found(FindingKind::UnknownInput, "D7", ns(150), "UM245R DB7"));
 }
 
-/// While WR is at a level nobody knows and TXE# is low, it may hide a strobe, which is a
-/// finding.
+/// While WR is at a level nobody knows and TXE# is low, it may hide a strobe,
+/// which is a finding.
 ///
-/// FT245R table 3.4, TXE#: "When low, data can be written into the FIFO by strobing WR high,
-/// then low."
+/// FT245R table 3.4, TXE#: "When low, data can be written into the FIFO by
+/// strobing WR high, then low."
 #[test]
 fn an_unclear_wr_that_could_write_is_a_finding() {
     let mut bench = Bench::new(vec![(ns(100), Pin::Wr, Drive::Unknown)]);
@@ -348,8 +352,8 @@ fn an_unclear_wr_that_could_write_is_a_finding() {
 
 /// D0 to D7, RD# and WR are pulled up inside the chip.
 ///
-/// FT245R table 3.4, note 3: "When used in Input Mode, the input pins are pulled to VCCIO via
-/// internal 200kΩ resistors."
+/// FT245R table 3.4, note 3: "When used in Input Mode, the input pins are
+/// pulled to VCCIO via internal 200kΩ resistors."
 #[test]
 fn the_inputs_are_pulled_up() {
     let mut sim = Sim::new();
@@ -367,7 +371,8 @@ fn the_inputs_are_pulled_up() {
     }
 }
 
-/// Another driver on TXE# or RXF# is a contention, as the module drives both levels.
+/// Another driver on TXE# or RXF# is a contention, as the module drives both
+/// levels.
 ///
 /// UM245R table 6.3: VOH and VOL, driven.
 #[test]
@@ -379,9 +384,9 @@ fn another_driver_on_txe_or_rxf_is_a_contention() {
     assert_eq!(contenders(chip, [Drive::High, Drive::Low]), ["UM245R TXE#", "UM245R RXF#"]);
 }
 
-/// The module's 24-pin DIP puts DB0 on pin 1, DB4 on 2, DB2 on 3, DB1 on 5, DB7 on 6, DB5 on 8,
-/// DB6 on 9, DB3 on 10, RD# on 12, WR on 18, TXE# on 22 and RXF# on 23, with GND on 7 and 24 and
-/// VCC on 15 and 21.
+/// The module's 24-pin DIP puts DB0 on pin 1, DB4 on 2, DB2 on 3, DB1 on 5, DB7
+/// on 6, DB5 on 8, DB6 on 9, DB3 on 10, RD# on 12, WR on 18, TXE# on 22 and
+/// RXF# on 23, with GND on 7 and 24 and VCC on 15 and 21.
 ///
 /// UM245R section 4.1, figure 4.1, and table 4.1.
 #[test]
@@ -396,7 +401,8 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!([pins.rd, pins.wr, pins.txe, pins.rxf].map(pin_number), [12, 18, 22, 23]);
     assert_eq!(PACKAGE.vcc_pins().collect::<Vec<_>>(), [15, 21]);
     assert_eq!(PACKAGE.gnd_pins().collect::<Vec<_>>(), [7, 24]);
-    // VIO, PWE#, SLD, USB, PU2, PU1, 3V3 and RST#, which the model does not use.
+    // VIO, PWE#, SLD, USB, PU2, PU1, 3V3 and RST#, which the model does not
+    // use.
     let unused = [4, 11, 13, 14, 16, 17, 19, 20].map(&pin);
     check_pinout(
         PACKAGE,

@@ -1,5 +1,5 @@
-//! Tests cite Texas Instruments' SN74LS139A datasheet, SDLS013A, by page, as it has no section
-//! numbers.
+//! Tests cite Texas Instruments' SN74LS139A datasheet, SDLS013A, by page, as it
+//! has no section numbers.
 
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
@@ -13,8 +13,9 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// A 74LS139 with one decoder's inputs, in the order of the function table, G, B and A, and its
-/// outputs on the nets a bench gives, and the other decoder's pins on nets of their own.
+/// A 74LS139 with one decoder's inputs, in the order of the function table, G,
+/// B and A, and its outputs on the nets a bench gives, and the other decoder's
+/// pins on nets of their own.
 fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Sim, [NetId; 3], [NetId; 4]) {
     move |sim, [g, b, a], y| {
         let mut decoders = [1, 2].map(|number| Decoder {
@@ -27,10 +28,11 @@ fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Sim, [NetId; 3], [NetId;
     }
 }
 
-/// Each decoder's outputs follow the function table, row by row, while the other decoder's
-/// inputs are left open.
+/// Each decoder's outputs follow the function table, row by row, while the
+/// other decoder's inputs are left open.
 ///
-/// Page 1, function table. Page 2, logic diagram: the two decoders share no logic.
+/// Page 1, function table. Page 2, logic diagram: the two decoders share no
+/// logic.
 #[test]
 fn each_decoder_follows_the_function_table() {
     #[rustfmt::skip]
@@ -47,10 +49,12 @@ fn each_decoder_follows_the_function_table() {
     }
 }
 
-/// An unknown select input leaves every output unknown only while the decoder is enabled, and
-/// an unknown G leaves them unknown whatever the select inputs do.
+/// An unknown select input leaves every output unknown only while the decoder
+/// is enabled, and an unknown G leaves them unknown whatever the select inputs
+/// do.
 ///
-/// Page 1, function table: while G is high, B and A are X, and every output is high.
+/// Page 1, function table: while G is high, B and A are X, and every output is
+/// high.
 #[test]
 fn an_unknown_select_input_matters_only_while_enabled() {
     let chip = chip(Timing::TYPICAL_5V, 0);
@@ -59,13 +63,13 @@ fn an_unknown_select_input_matters_only_while_enabled() {
     assert_eq!(settled(&chip, [U, L, L]), [Level::Unknown; 4]);
 }
 
-/// A select input reaches an output that decodes it as 0 through two levels of logic, and one
-/// that decodes it as 1 through three.
+/// A select input reaches an output that decodes it as 0 through two levels of
+/// logic, and one that decodes it as 1 through three.
 ///
-/// Page 3, switching characteristics of the SN74LS139A at VCC = 5 V and 25 °C, from binary
-/// select to any output: through 2 levels, tPLH 13 ns typical and 20 ns at most, tPHL 22 ns and
-/// 33 ns. Through 3, tPLH 18 ns and 29 ns, tPHL 25 ns and 38 ns. Page 2, logic diagram: Y0 takes
-/// A inverted once, Y1 twice.
+/// Page 3, switching characteristics of the SN74LS139A at VCC = 5 V and 25 °C,
+/// from binary select to any output: through 2 levels, tPLH 13 ns typical and
+/// 20 ns at most, tPHL 22 ns and 33 ns. Through 3, tPLH 18 ns and 29 ns, tPHL
+/// 25 ns and 38 ns. Page 2, logic diagram: Y0 takes A inverted once, Y1 twice.
 #[test]
 fn outputs_follow_a_select_input_through_two_or_three_levels() {
     let y0 = [false, false, false];
@@ -87,8 +91,9 @@ fn outputs_follow_a_select_input_through_two_or_three_levels() {
 
 /// G reaches the outputs through two levels of logic.
 ///
-/// Page 3, switching characteristics of the SN74LS139A at VCC = 5 V and 25 °C, from enable to
-/// any output, through 2 levels: tPLH 16 ns typical and 24 ns at most, tPHL 21 ns and 32 ns.
+/// Page 3, switching characteristics of the SN74LS139A at VCC = 5 V and 25 °C,
+/// from enable to any output, through 2 levels: tPLH 16 ns typical and 24 ns at
+/// most, tPHL 21 ns and 32 ns.
 #[test]
 fn outputs_follow_g_through_two_levels() {
     let enabled = [false, false, false];
@@ -102,23 +107,25 @@ fn outputs_follow_g_through_two_levels() {
     }
 }
 
-/// When G and a select input change at the same instant, an output follows after the longer of
-/// their delays.
+/// When G and a select input change at the same instant, an output follows
+/// after the longer of their delays.
 ///
-/// Page 3 gives delays for one input changing at a time. The longer is the one the output is
-/// sure to have settled by.
+/// Page 3 gives delays for one input changing at a time. The longer is the one
+/// the output is sure to have settled by.
 #[test]
 fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
-    // G falls and A rises: Y1 falls, 21 ns from G and 25 ns from A through three levels.
+    // G falls and A rises: Y1 falls, 21 ns from G and 25 ns from A through
+    // three levels.
     let disabled = [true, false, false];
     let y1 = [false, false, true];
     assert_eq!(output_delay(chip(Timing::TYPICAL_5V, 0), disabled, y1, 1), ns(25));
 }
 
-/// Another driver on an output is a contention, as the outputs drive both levels.
+/// Another driver on an output is a contention, as the outputs drive both
+/// levels.
 ///
-/// Page 2, schematics of inputs and outputs: each output is a totem pole, which drives high and
-/// low.
+/// Page 2, schematics of inputs and outputs: each output is a totem pole, which
+/// drives high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     for (decoder, number) in [(0, 1), (1, 2)] {
@@ -129,8 +136,8 @@ fn another_driver_on_an_output_is_a_contention() {
 
 /// The outputs at power-on take the select inputs' delays.
 ///
-/// No document says how long the outputs take after power-on. The model treats power-on as a
-/// change of every select input.
+/// No document says how long the outputs take after power-on. The model treats
+/// power-on as a change of every select input.
 #[test]
 fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
@@ -152,7 +159,9 @@ fn the_outputs_settle_at_power_on() {
     assert_eq!(sim.nets().history(y2_0).last(), Some(&(ns(22), Level::Low)));
 }
 
-/// The SN74LS139A's D and N packages put 1G, 1A and 1B on pins 1 to 3, 1Y0 to 1Y3 on 4 to 7, 2Y3 to 2Y0 on 9 to 12, and 2B, 2A and 2G on 13 to 15, with GND on 8 and VCC on 16.
+/// The SN74LS139A's D and N packages put 1G, 1A and 1B on pins 1 to 3, 1Y0 to
+/// 1Y3 on 4 to 7, 2Y3 to 2Y0 on 9 to 12, and 2B, 2A and 2G on 13 to 15, with
+/// GND on 8 and VCC on 16.
 ///
 /// SDLS013A page 1, the SN74LS139A's D or N package, top view.
 #[test]

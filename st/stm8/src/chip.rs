@@ -32,10 +32,11 @@
 //! Each pad of a port that the package bonds to a pin has a net, named like
 //! `PD5`, which the port drives: see [`crate::gpio`]. NRST has a net of its
 //! own, named `NRST`, which the reset logic drives: see [`crate::reset`].
-//! Other pins of no port have none. A peripheral's output that the model drives, such as
-//! UART1's TX, has a net of its own, named like `UART1.TX`, which the port
-//! of its pin passes on. A peripheral's input reads its pin. Which pin
-//! carries a function, the AFR bits of OPT2 decide: see [`crate::remap`].
+//! Other pins of no port have none. A peripheral's output that the model
+//! drives, such as UART1's TX, has a net of its own, named like `UART1.TX`,
+//! which the port of its pin passes on. A peripheral's input reads its pin.
+//! Which pin carries a function, the AFR bits of OPT2 decide: see
+//! [`crate::remap`].
 //!
 //! # Clock and reset
 //!
