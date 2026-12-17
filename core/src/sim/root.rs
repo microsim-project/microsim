@@ -218,6 +218,25 @@ enum Event {
     },
 }
 
+/// What the simulation keeps of one device.
+struct DeviceSlot {
+    /// `None` while the device is being built or is executing.
+    device: Option<Box<dyn Device>>,
+    /// The time it asked to be polled at and the event that will do it.
+    wake: Option<(Time, EventId)>,
+    /// What it is polled with.
+    waker: Waker,
+    /// The component it was built in, which its findings name.
+    component: ComponentId,
+    /// Whether it is a CPU that reported being blocked during the current
+    /// run. It stays blocked until it is polled: only then can it have
+    /// something new to do.
+    blocked: bool,
+    /// Whether it is a CPU whose instruction waits for an access. A run
+    /// does not end while one does.
+    waiting: bool,
+}
+
 type TaskFuture = Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>;
 
 struct TaskSlot {
@@ -313,11 +332,7 @@ fn take_findings(
 pub struct Sim {
     nets: Nets,
     queue: Scheduler<Event>,
-    /// A slot is empty while its device is being built or is executing.
-    devices: Vec<Option<Box<dyn Device>>>,
-    /// For each device, the time it asked to be polled at and the event
-    /// that will do it.
-    wakes: Vec<Option<(Time, EventId)>>,
+    devices: Vec<DeviceSlot>,
     tasks: Vec<TaskSlot>,
     scope: Scope,
     /// For each net, by index, the devices that are polled when it
@@ -332,23 +347,11 @@ pub struct Sim {
     ready: Vec<DeviceId>,
     /// Devices whose waker was woken, to poll at the current instant.
     woken: Arc<Woken<DeviceId>>,
-    /// For each device, its waker.
-    device_wakers: Vec<Waker>,
-    /// For each device, the component it was built in, which its findings
-    /// name.
-    device_components: Vec<ComponentId>,
     /// The time up to which everything has been processed.
     now: Time,
-    /// For each device, whether it is a CPU that reported being blocked
-    /// during the current run. It stays blocked until it is polled: only
-    /// then can it have something new to do.
-    blocked: Vec<bool>,
     /// CPUs that were blocked and have been polled since, so that the run
     /// takes them up again.
     unblocked: Vec<DeviceId>,
-    /// For each device, whether it is a CPU whose instruction waits for an
-    /// access. A run does not end while one does.
-    waiting: Vec<bool>,
     /// Kept between uses to avoid allocating.
     scratch: Vec<Effect>,
     /// The findings of a round, named. Kept between uses to avoid
@@ -463,7 +466,6 @@ impl Sim {
             nets: Nets::new(),
             queue: Scheduler::new(),
             devices: Vec::new(),
-            wakes: Vec::new(),
             tasks: Vec::new(),
             scope: Scope::new(),
             watchers: Vec::new(),
@@ -471,12 +473,8 @@ impl Sim {
             device_watches: HashSet::new(),
             ready: Vec::new(),
             woken: Arc::default(),
-            device_wakers: Vec::new(),
-            device_components: Vec::new(),
             now: Time::ZERO,
-            blocked: Vec::new(),
             unblocked: Vec::new(),
-            waiting: Vec::new(),
             scratch: Vec::new(),
             found: Vec::new(),
             batch: Batch::default(),
@@ -542,7 +540,7 @@ impl Sim {
 
     /// `fault`, which `device` stopped the run with, named.
     pub(crate) fn of_device(&self, device: DeviceId, fault: ComponentFault) -> Fault {
-        self.in_component(self.device_components[device.0 as usize], fault)
+        self.in_component(self.devices[device.0 as usize].component, fault)
     }
 
     // ---- building ----
@@ -567,7 +565,7 @@ impl Sim {
 
     /// The component that `device` was built in.
     pub fn component_of(&self, device: DeviceId) -> ComponentId {
-        self.device_components[device.0 as usize]
+        self.devices[device.0 as usize].component
     }
 
     /// Give `component` its value, known only once its model is built,
@@ -601,15 +599,17 @@ impl Sim {
     ) -> Id<T> {
         let index = self.devices.len();
         let id = DeviceId(index as u32);
-        self.devices.push(None);
-        self.wakes.push(None);
-        self.blocked.push(false);
-        self.waiting.push(false);
-        let waker = DeviceWaker { device: id, woken: self.woken.clone() };
-        self.device_wakers.push(Waker::from(Arc::new(waker)));
-        self.device_components.push(component);
+        let waker = Waker::from(Arc::new(DeviceWaker { device: id, woken: self.woken.clone() }));
+        self.devices.push(DeviceSlot {
+            device: None,
+            wake: None,
+            waker,
+            component,
+            blocked: false,
+            waiting: false,
+        });
         let device = build(self, id);
-        self.devices[index] = Some(Box::new(device));
+        self.devices[index].device = Some(Box::new(device));
         self.ready.push(id);
         Id { device: id, marker: PhantomData }
     }
@@ -733,13 +733,13 @@ impl Sim {
 
     pub fn get<T: Device>(&self, id: Id<T>) -> &T {
         let device: &dyn Any =
-            self.devices[id.device.0 as usize].as_deref().expect("device is executing");
+            self.devices[id.device.0 as usize].device.as_deref().expect("device is executing");
         device.downcast_ref().expect("device has the type of its id")
     }
 
     pub fn get_mut<T: Device>(&mut self, id: Id<T>) -> &mut T {
         let device: &mut dyn Any =
-            self.devices[id.device.0 as usize].as_deref_mut().expect("device is executing");
+            self.devices[id.device.0 as usize].device.as_deref_mut().expect("device is executing");
         device.downcast_mut().expect("device has the type of its id")
     }
 
@@ -809,7 +809,7 @@ impl Sim {
                         // running at this instant sees.
                         Event::Drive { driver, drive } => stimuli.push((driver, drive, at)),
                         Event::Poll(device) => {
-                            self.wakes[device.0 as usize] = None;
+                            self.devices[device.0 as usize].wake = None;
                             batch.add_device(device);
                         }
                         Event::Wake(_, waker) => waker.wake(),
@@ -844,7 +844,7 @@ impl Sim {
     /// The components of the devices and tasks in `batch`, each once, in
     /// the order they were added.
     fn batch_components(&self, batch: &Batch) -> Vec<Component> {
-        let devices = batch.devices.iter().map(|device| self.device_components[device.0 as usize]);
+        let devices = batch.devices.iter().map(|device| self.devices[device.0 as usize].component);
         let tasks = batch.tasks.iter().map(|task| self.tasks[task.0 as usize].component);
         let mut ids: Vec<ComponentId> = Vec::new();
         for id in devices.chain(tasks) {
@@ -865,8 +865,8 @@ impl Sim {
         let mut device_watches = Vec::new();
 
         for &device in &batch.devices {
-            let target =
-                self.devices[device.0 as usize].as_deref_mut().expect("device is in its slot");
+            let slot = &mut self.devices[device.0 as usize];
+            let target = slot.device.as_deref_mut().expect("device is in its slot");
             let start = effects.len();
             let mut cx = DeviceCx {
                 time,
@@ -874,13 +874,12 @@ impl Sim {
                 effects: &mut effects,
                 wake: None,
                 watch: &mut new_watches,
-                waker: &self.device_wakers[device.0 as usize],
+                waker: &slot.waker,
             };
             target.poll(&mut cx);
             next_wakes.push((device, cx.wake));
-            let component = self.device_components[device.0 as usize];
-            take_findings(&mut effects, start, component, &mut found);
-            if std::mem::take(&mut self.blocked[device.0 as usize]) {
+            take_findings(&mut effects, start, slot.component, &mut found);
+            if std::mem::take(&mut slot.blocked) {
                 self.unblocked.push(device);
             }
             device_watches.extend(new_watches.drain(..).map(|net| (net, device)));
@@ -964,20 +963,20 @@ impl Sim {
 
     /// Replace the time at which a device is next polled.
     fn set_wake(&mut self, device: DeviceId, next: Option<Time>) {
-        let slot = &mut self.wakes[device.0 as usize];
-        if slot.map(|(time, _)| time) == next {
+        let wake = &mut self.devices[device.0 as usize].wake;
+        if wake.map(|(time, _)| time) == next {
             return;
         }
-        if let Some((_, event)) = slot.take() {
+        if let Some((_, event)) = wake.take() {
             self.queue.cancel(event);
         }
         if let Some(time) = next {
-            *slot = Some((time, self.queue.schedule(time, Event::Poll(device))));
+            *wake = Some((time, self.queue.schedule(time, Event::Poll(device))));
         }
     }
 
     fn local_time(&self, index: usize) -> Option<Time> {
-        self.devices[index].as_ref()?.local_time()
+        self.devices[index].device.as_ref()?.local_time()
     }
 
     /// Run until nothing more can happen, the given time is reached, or a
@@ -986,9 +985,11 @@ impl Sim {
     pub fn run_until(&mut self, deadline: Time) -> Result<Stop, Fault> {
         // The CPUs that are not blocked, by where they are on the timeline.
         let mut ready = BTreeSet::new();
-        self.blocked.fill(false);
+        for slot in &mut self.devices {
+            debug_assert!(!slot.waiting, "a run ended with an instruction waiting");
+            slot.blocked = false;
+        }
         self.unblocked.clear();
-        debug_assert!(!self.waiting.contains(&true), "a run ended with an instruction waiting");
         for index in 0..self.devices.len() {
             if let Some(time) = self.local_time(index) {
                 ready.insert((time, index));
@@ -1040,7 +1041,7 @@ impl Sim {
             }
             // An instruction that waits for an access finishes, even past
             // the deadline.
-            if std::mem::take(&mut self.waiting[index]) {
+            if std::mem::take(&mut self.devices[index].waiting) {
                 let activity = self.resume(DeviceId(index as u32), time)?;
                 self.carry_on(index, activity, &mut ready);
                 continue;
@@ -1055,7 +1056,7 @@ impl Sim {
             let limit = deadline
                 .min(self.queue.next_time().unwrap_or(deadline))
                 .min(other.unwrap_or(deadline));
-            let device = self.devices[index].as_mut().expect("device is in its slot");
+            let device = self.devices[index].device.as_mut().expect("device is in its slot");
             let activity = device
                 .execute(limit)
                 .map_err(|fault| self.of_device(DeviceId(index as u32), fault))?;
@@ -1072,11 +1073,11 @@ impl Sim {
                 ready.insert((self.local_time(index).expect("a CPU has a local time"), index));
             }
             Activity::Waiting(at) => {
-                self.waiting[index] = true;
+                self.devices[index].waiting = true;
                 ready.insert((at, index));
             }
             Activity::Blocked { wake } => {
-                self.blocked[index] = true;
+                self.devices[index].blocked = true;
                 self.set_wake(DeviceId(index as u32), wake);
             }
         }
@@ -1086,9 +1087,11 @@ impl Sim {
     /// of an access finish. One that waits for a peripheral to answer is
     /// blocked instead, and stays in the middle of its instruction.
     fn finish_waiting(&mut self, ready: &mut BTreeSet<(Time, usize)>) -> Result<(), Fault> {
-        while let Some(&(time, index)) = ready.iter().find(|&&(_, index)| self.waiting[index]) {
+        while let Some(&(time, index)) =
+            ready.iter().find(|&&(_, index)| self.devices[index].waiting)
+        {
             ready.remove(&(time, index));
-            self.waiting[index] = false;
+            self.devices[index].waiting = false;
             self.settle(time)?;
             let activity = self.resume(DeviceId(index as u32), time)?;
             self.carry_on(index, activity, ready);
@@ -1114,18 +1117,19 @@ impl Sim {
         let mut effects = std::mem::take(&mut self.scratch);
         let mut found = std::mem::take(&mut self.found);
         let mut watch = std::mem::take(&mut self.new_watches);
-        let target = self.devices[device.0 as usize].as_deref_mut().expect("device is in its slot");
+        let slot = &mut self.devices[device.0 as usize];
+        let target = slot.device.as_deref_mut().expect("device is in its slot");
         let mut cx = DeviceCx {
             time,
             nets: &self.nets,
             effects: &mut effects,
             wake: None,
             watch: &mut watch,
-            waker: &self.device_wakers[device.0 as usize],
+            waker: &slot.waker,
         };
         let result = act(target, &mut cx);
         let wake = cx.wake;
-        take_findings(&mut effects, 0, self.device_components[device.0 as usize], &mut found);
+        take_findings(&mut effects, 0, slot.component, &mut found);
         for net in watch.drain(..) {
             self.watch(net, device);
         }
@@ -1158,7 +1162,7 @@ impl Sim {
         let any = !self.unblocked.is_empty();
         for device in self.unblocked.drain(..) {
             let index = device.0 as usize;
-            let device = self.devices[index].as_mut().expect("device is in its slot");
+            let device = self.devices[index].device.as_mut().expect("device is in its slot");
             device.idle_until(self.now);
             ready.insert((device.local_time().expect("a blocked device is a CPU"), index));
         }
@@ -1175,7 +1179,7 @@ impl Sim {
         }
         // Everything is blocked and nothing is pending.
         for index in 0..self.devices.len() {
-            self.blocked[index] = self.local_time(index).is_some();
+            self.devices[index].blocked = self.local_time(index).is_some();
         }
         self.stop_at(deadline)?;
         Ok(Stop::Deadline)
@@ -1187,12 +1191,11 @@ impl Sim {
         // Those polled on the way there are no longer blocked, but they
         // slept as well.
         for device in self.unblocked.drain(..) {
-            self.blocked[device.0 as usize] = true;
+            self.devices[device.0 as usize].blocked = true;
         }
-        for (index, blocked) in self.blocked.iter_mut().enumerate() {
-            if std::mem::take(blocked) {
-                let device = self.devices[index].as_mut().expect("device is in its slot");
-                device.idle_until(time);
+        for slot in &mut self.devices {
+            if std::mem::take(&mut slot.blocked) {
+                slot.device.as_mut().expect("device is in its slot").idle_until(time);
             }
         }
         Ok(())
@@ -1204,8 +1207,8 @@ impl Sim {
         let index = device.0 as usize;
         let local = |sim: &Sim| sim.local_time(index).expect("only active devices can be stepped");
         self.settle(local(self))?;
-        let device_slot = self.devices[index].as_mut().expect("device is in its slot");
-        let mut activity = device_slot.step().map_err(|fault| self.of_device(device, fault))?;
+        let target = self.devices[index].device.as_mut().expect("device is in its slot");
+        let mut activity = target.step().map_err(|fault| self.of_device(device, fault))?;
         while let Activity::Waiting(at) = activity {
             self.settle(at)?;
             activity = self.resume(device, at)?;
@@ -1215,7 +1218,11 @@ impl Sim {
             if !self.has_work_now()
                 && let Some(event) = self.queue.next_time()
             {
-                self.devices[index].as_mut().expect("device is in its slot").idle_until(event);
+                self.devices[index]
+                    .device
+                    .as_mut()
+                    .expect("device is in its slot")
+                    .idle_until(event);
             }
         }
         self.settle(local(self))
