@@ -133,6 +133,10 @@ impl Clk {
 const RESERVED: Fault = Fault::Unmodelled { what: "setting a reserved bit of a CLK register" };
 
 impl MemoryMapped for Clk {
+    #[expect(
+        clippy::match_same_arms,
+        reason = "one arm per register, in the order of the register map"
+    )]
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
         let value = match self.offset(addr, size)? {
             // The HSI is on and ready: it is the master clock, which is

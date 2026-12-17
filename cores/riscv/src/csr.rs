@@ -319,6 +319,7 @@ impl Csrs {
             MHARTID => self.hart_id,
             // Hardwired to zero: tables 397, 398, 400, 404 and 443, and
             // the mhpmcounters of table 388.
+            #[expect(clippy::match_same_arms, reason = "the registers, and then the counters")]
             MSTATUSH | MENVCFG | MENVCFGH | MTVAL | MCONFIGPTR => 0,
             0x323..=0x33F | 0xB03..=0xB1F | 0xB83..=0xB9F => 0,
             _ => return Err(Self::not_modelled(addr)),

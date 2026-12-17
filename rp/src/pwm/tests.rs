@@ -148,9 +148,9 @@ fn a_slice_counts_to_top_and_compares_each_output() {
 /// a glitch.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.5.2.2: "A CC value of 0 will
-/// produce a 0% output, i.e. the output signal is always low. A CC value of TOP
-/// + 1 [...] will produce a 100% output", and figure 108: "Glitch-free 0% duty
-/// cycle output".
+/// produce a 0% output, i.e. the output signal is always low. A CC value of
+/// TOP + 1 [...] will produce a 100% output", and figure 108: "Glitch-free 0%
+/// duty cycle output".
 #[test]
 fn compare_values_of_0_and_top_plus_1_hold_the_outputs() {
     let mut chip = chip();

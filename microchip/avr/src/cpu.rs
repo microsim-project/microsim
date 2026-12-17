@@ -237,6 +237,10 @@ impl Cpu {
                     let b = self.r[usize::from(16 + (op & 7))];
                     let fractional = op & 0x88 != 0;
                     let (a_signed, b_signed) = match (op & 0x80 != 0, op & 0x08 != 0) {
+                        #[expect(
+                            clippy::match_same_arms,
+                            reason = "one arm per instruction, as named"
+                        )]
                         (false, false) => (true, false), // MULSU
                         (false, true) => (false, false), // FMUL
                         (true, false) => (true, true),   // FMULS

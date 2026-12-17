@@ -148,6 +148,7 @@ impl Pins {
 
     /// Ask for every pin whose drive has changed to be driven anew, at the
     /// cycle being processed.
+    #[expect(clippy::match_same_arms, reason = "the drive's arms are in order of precedence")]
     fn drive(&mut self, ddr: u8, port: u8, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
             for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {

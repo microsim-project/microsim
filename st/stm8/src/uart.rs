@@ -192,6 +192,10 @@ enum Register {
 impl Register {
     /// The register at `offset` in a UART of kind `kind`: [`Kind::registers`]
     /// as a match.
+    #[expect(
+        clippy::match_same_arms,
+        reason = "one arm per register, in the order of the register map"
+    )]
     fn at(kind: Kind, offset: u32) -> Option<Register> {
         use Kind::{Uart1, Uart2, Uart3};
         let register = match (offset, kind) {

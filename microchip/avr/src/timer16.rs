@@ -891,6 +891,7 @@ fn compare_output(mode: Mode, tccra: u8, x: usize, oc: u8, events: u16) -> u8 {
     let to = |oc: u8, high: bool| if high { oc | bit } else { oc & !bit };
     let matched = events & u16::from(OCFA << x) != 0;
     match (mode.pwm(), tccra >> (6 - 2 * x) & 0b11) {
+        #[expect(clippy::match_same_arms, reason = "the arms are in order of precedence")]
         (_, 0) => oc,
         (false, 1) if matched => oc ^ bit,
         (false, 2) if matched => oc & !bit,

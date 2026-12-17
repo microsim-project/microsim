@@ -105,6 +105,7 @@ pub fn targets(control: Control, complementary: bool) -> [(Option<bool>, u64); 2
         return [(main, 0), (None, 0)];
     }
     match (moe, enabled, enabled_n) {
+        #[expect(clippy::match_same_arms, reason = "one arm per row of the table")]
         (true, false, false) => [(None, 0), (None, 0)],
         (true, true, false) => [(Some(reference), 0), (off(ossr), 0)],
         // Section 17.5.7, note: "When only OCiN is enabled ..., it is not

@@ -46,7 +46,7 @@ impl Cpu {
                 let m = self.byte_operand(bus, mode)?;
                 self.alu(alu, m);
             }
-            Op::StoreA(mode) => {
+            Op::StoreA(mode) | Op::Stf(mode) => {
                 let addr = self.address(bus, mode)?;
                 let a = self.st.a;
                 self.write(bus, addr, a)?;
@@ -141,12 +141,6 @@ impl Cpu {
                 let m = self.read(bus, addr)?;
                 self.st.a = m;
                 self.set_nz8(m);
-            }
-            Op::Stf(mode) => {
-                let addr = self.address(bus, mode)?;
-                let a = self.st.a;
-                self.write(bus, addr, a)?;
-                self.set_nz8(a);
             }
             Op::MovImm => {
                 let value = self.fetch(bus)?;

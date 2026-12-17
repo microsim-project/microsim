@@ -256,6 +256,10 @@ impl Dmamux {
         }
         Ok(match offset {
             // No overrun flag rises: see the module's documentation.
+            #[expect(
+                clippy::match_same_arms,
+                reason = "the registers read 0 for different reasons"
+            )]
             reg::CSR | reg::RGSR => 0,
             // Write-only.
             reg::CFR | reg::RGCFR => 0,

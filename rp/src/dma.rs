@@ -970,6 +970,10 @@ impl Dma {
                 Ok((timer.x << 16 | timer.y) as u32)
             }
             // Type SC in table 146.
+            #[expect(
+                clippy::match_same_arms,
+                reason = "the registers read 0 for different reasons"
+            )]
             MULTI_CHAN_TRIGGER => Ok(0),
             // Erratum RP2040-E13: "the ABORT bit does not wait for these
             // in-flight transfers to complete before clearing".

@@ -628,6 +628,7 @@ pub(crate) fn decode(prefix: Prefix, opcode: u8) -> Option<Op> {
             }
             match column {
                 0x3 => Some(Op::Cpw(word_register(prefix, mode, false), mode)),
+                #[expect(clippy::match_same_arms, reason = "one arm per column of the opcode map")]
                 0x7 if mode == Mode::Imm => None,
                 0x7 => Some(Op::StoreA(mode)),
                 0xC if matches!(mode, Mode::Imm | Mode::Short) => None,
@@ -647,6 +648,7 @@ pub(crate) fn decode(prefix: Prefix, opcode: u8) -> Option<Op> {
 impl Op {
     /// The bytes of operand that follow the opcode.
     #[cfg(test)]
+    #[expect(clippy::match_same_arms, reason = "one arm per instruction, as the manual lists them")]
     pub(crate) fn operand_bytes(self) -> u32 {
         match self {
             Op::Alu(_, mode)
@@ -680,6 +682,7 @@ impl Op {
     /// PM0044 rev 3, section 7.4, gives them for each instruction and
     /// mode. DIV and DIVW take "2 to 17", and are given here as 17.
     // TODO: measure on an STM8S what the cycles of DIV and DIVW depend on.
+    #[expect(clippy::match_same_arms, reason = "one arm per instruction, as the manual lists them")]
     pub(crate) fn cycles(self) -> u32 {
         let indirect =
             |mode: Mode, direct, indirect| if mode.indirect() { indirect } else { direct };

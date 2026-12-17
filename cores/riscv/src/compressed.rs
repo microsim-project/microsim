@@ -230,6 +230,10 @@ pub(crate) fn expand(c: u16) -> Result<u32, NoExpansion> {
             }
         }
         // C.FLD, C.FLW, C.FSD and C.FSW.
+        #[expect(
+            clippy::match_same_arms,
+            reason = "each reserved encoding has its own arm and reason"
+        )]
         (0b00, _) => Err(Invalid),
 
         // C.ADDI, and C.NOP for rd = 0: addi rd, rd, imm.
@@ -265,6 +269,10 @@ pub(crate) fn expand(c: u16) -> Result<u32, NoExpansion> {
             match (bit(c, 12), c >> 10 & 3, c >> 5 & 3) {
                 // C.SRLI and C.SRAI. A shift of 32 or more is for custom
                 // extensions on RV32.
+                #[expect(
+                    clippy::match_same_arms,
+                    reason = "each reserved encoding has its own arm and reason"
+                )]
                 (1, 0b00 | 0b01, _) => Err(Invalid),
                 (0, 0b00, _) => Ok(i_type(rs2_full(c), rd, 0b101, rd, opcode::OP_IMM)),
                 (0, 0b01, _) => Ok(i_type(0x400 | rs2_full(c), rd, 0b101, rd, opcode::OP_IMM)),

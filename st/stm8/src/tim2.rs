@@ -1469,6 +1469,10 @@ impl Regs {
         self.channels.get(index).map_or(0, |channel| channel.ccer)
     }
 
+    #[expect(
+        clippy::match_same_arms,
+        reason = "one arm per register, in the order of the register map"
+    )]
     fn read_register(&mut self, register: Register) -> u8 {
         match register {
             Cr1 => self.cr1 | if self.down { DIR } else { 0 },

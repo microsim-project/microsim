@@ -43,8 +43,9 @@
 // always, and SD0 only during a transfer. The datasheet has sclk_out
 // "held in an inactive state" outside a transfer, and "The slave select line is
 // held high when the DW_apb_ssi is idle or disabled", and nothing on the output
-// enables. TODO: check on hardware how long the slave select is low before the
-// first clock edge. The model has half a clock period.
+// enables.
+// TODO: check on hardware how long the slave select is low before the first
+// clock edge. The model has half a clock period.
 // TODO: check on hardware how long the slave select is high between two
 // transfers, and between two reads for the XIP address window. The
 // datasheet does not say. The model has a period of the serial clock at

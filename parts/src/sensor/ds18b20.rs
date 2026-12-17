@@ -357,7 +357,7 @@ impl Device {
         let busy = self.chip.get(|chip| chip.busy(now));
         let over = Fault::Undefined { what: "a slot after a DS18B20 function command was over" };
         match command {
-            CONVERT_T if busy => return Err(BUSY),
+            CONVERT_T | WRITE_SCRATCHPAD | COPY_SCRATCHPAD | RECALL_E2 if busy => return Err(BUSY),
             CONVERT_T => {
                 let shift = self.chip.get(Chip::undefined_bits);
                 let done = now + Time::from_ps(self.timing.conversion.as_ps() >> shift);
@@ -372,7 +372,6 @@ impl Device {
                     }
                 }
             }
-            WRITE_SCRATCHPAD if busy => return Err(BUSY),
             WRITE_SCRATCHPAD => {
                 let mut bytes = [0; 3];
                 for byte in &mut bytes {
@@ -385,7 +384,6 @@ impl Device {
                 let config = config & CONFIG_RESOLUTION | CONFIG_FIXED;
                 self.chip.with(|chip| (chip.th, chip.tl, chip.config) = (th, tl, config));
             }
-            COPY_SCRATCHPAD if busy => return Err(BUSY),
             COPY_SCRATCHPAD => {
                 let done = now + self.timing.copy;
                 self.chip.with(|chip| {
@@ -395,7 +393,6 @@ impl Device {
                 while bus.send_done(done).await.is_ok() {}
                 return Ok(());
             }
-            RECALL_E2 if busy => return Err(BUSY),
             RECALL_E2 => {
                 self.chip.with(|chip| {
                     (chip.th, chip.tl, chip.config) =

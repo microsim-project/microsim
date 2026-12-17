@@ -94,7 +94,7 @@ used_underscore_items = "warn"
 
 # Consistency: one way to write the same thing.
 manual_assert_eq = "warn"
-match_same_arms = "allow"
+match_same_arms = "warn"
 redundant_closure_for_method_calls = "warn"
 semicolon_if_nothing_returned = "warn"
 use_self = "allow"

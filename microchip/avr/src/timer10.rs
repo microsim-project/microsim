@@ -325,6 +325,7 @@ impl Counter {
         let bit = 1 << x;
         let to = |high: bool| if high { self.ocw | bit } else { self.ocw & !bit };
         match (self.pwm[x], self.com[x]) {
+            #[expect(clippy::match_same_arms, reason = "the arms are in order of precedence")]
             (_, 0) => self.ocw,
             (false, 1) if matched => self.ocw ^ bit,
             (false, 2) if matched => to(false),
