@@ -66,7 +66,7 @@ mod tests;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::Sim;
+use microsim_core::sim;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
@@ -164,7 +164,7 @@ pub(crate) struct Outputs {
 
 impl Outputs {
     /// The outputs, low as after reset, the inputs and the DREQs.
-    pub(crate) fn new(sim: &mut Sim) -> Outputs {
+    pub(crate) fn new(sim: &mut sim::Builder) -> Outputs {
         let nets = std::array::from_fn(|channel| {
             let name = format!("PWM{}_{}", channel / 2, ["A", "B"][channel % 2]);
             let net = sim.add_net(&name);

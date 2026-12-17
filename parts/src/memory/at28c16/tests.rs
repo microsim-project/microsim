@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 use std::future::Future;
 
@@ -22,6 +22,8 @@ const START: Time = Time::from_ms(5);
 /// The drivers a bench holds on a chip's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     address: [DriverId; 11],
     data: [DriverId; 8],
     ce: DriverId,
@@ -46,12 +48,14 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins, Eeprom) {
     };
     let u1 = sim.add_component("U1", Some("AT28C16"));
     let eeprom = add(&mut sim.build(u1), pins, timing, contents());
+    let bench = sim.add_component("bench", None);
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
     let controls = Controls {
+        bench,
         address: pins.address.map(|net| driver(net, Drive::Low)),
         data: pins.data.map(|net| driver(net, Drive::HighZ)),
         ce: driver(pins.ce, Drive::High),
@@ -138,7 +142,7 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 fn a_read_shows_the_byte_tacc_after_the_address() {
     let mut sim = Sim::new();
     let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.drive(controls.ce, Drive::Low);
         cx.drive(controls.oe, Drive::Low);
         cx.delay(ns(1000)).await;
@@ -164,7 +168,7 @@ fn a_read_waits_for_the_slowest_of_tacc_tce_and_toe() {
     for (ce, oe, shows) in cases {
         let mut sim = Sim::new();
         let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             let mut events =
                 [(ns(1000), None), (ns(ce), Some(controls.ce)), (ns(oe), Some(controls.oe))];
             events.sort_by_key(|&(at, _)| at);
@@ -193,7 +197,7 @@ fn the_outputs_float_tdf_after_ce_or_oe_rises() {
     for rises in ["CE", "OE"] {
         let mut sim = Sim::new();
         let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             cx.drive(controls.ce, Drive::Low);
             cx.drive(controls.oe, Drive::Low);
             cx.delay(ns(1000)).await;
@@ -231,7 +235,7 @@ fn a_chip_always_selected_reads_like_a_rom() {
     let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15);
     sim.drive(controls.ce, Drive::Low);
     sim.drive(controls.oe, Drive::Low);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         for address in 0..4 {
             set_address(cx, controls, address);
             cx.delay(ns(200)).await;
@@ -272,7 +276,7 @@ fn the_outputs_are_unclear_where_the_datasheet_does_not_say() {
     let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15);
     sim.drive(controls.ce, Drive::Low);
     sim.drive(controls.oe, Drive::Low);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(1000)).await;
         cx.drive(controls.we, Drive::Low);
         cx.delay(ns(1000)).await;
@@ -321,7 +325,7 @@ fn a_byte_write_stores_the_byte_after_twc() {
     {
         let mut sim = Sim::new();
         let (controls, _, eeprom) = bench(&mut sim, timing);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             cx.delay(START).await;
             write(cx, controls, 0x234, 0x99).await;
         });
@@ -343,7 +347,7 @@ fn a_byte_write_stores_the_byte_after_twc() {
 fn a_write_controlled_by_ce_stores_the_byte() {
     let mut sim = Sim::new();
     let (controls, _, eeprom) = bench(&mut sim, Timing::AT28C16_15);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(START).await;
         set_address(cx, controls, 0x7ff);
         set_data(cx, controls, Some(0x42));
@@ -373,7 +377,7 @@ fn a_read_during_a_write_is_a_data_polling() {
     for byte_written in [0x99u8, 0x12] {
         let mut sim = Sim::new();
         let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             cx.delay(START).await;
             write(cx, controls, 0x100, byte_written).await;
             cx.drive(controls.ce, Drive::Low);
@@ -398,7 +402,7 @@ fn a_read_during_a_write_is_a_data_polling() {
 fn a_write_during_a_write_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(START).await;
         write(cx, controls, 1, 2).await;
         cx.delay(Time::from_us(500)).await;
@@ -420,7 +424,7 @@ fn a_write_during_a_write_is_a_finding() {
 fn a_write_soon_after_power_up_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15);
-    sim.spawn(move |cx| write(cx, controls, 1, 2));
+    sim.build(controls.bench).spawn(move |cx| write(cx, controls, 1, 2));
     let result = sim.run_until(Time::from_ms(10));
     assert_eq!(result, busy(ns(100), "power-on delay"));
 }
@@ -432,7 +436,7 @@ fn a_write_soon_after_power_up_is_a_finding() {
 fn floating_data_at_a_write_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(START).await;
         set_data(cx, controls, Some(2));
         cx.drive(controls.data[3], Drive::HighZ);
@@ -456,7 +460,7 @@ fn floating_data_at_a_write_is_a_finding() {
 fn a_floating_we_that_could_write_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
         cx.drive(controls.we, Drive::HighZ);
         cx.delay(ns(100)).await;
@@ -521,7 +525,7 @@ where
 {
     let mut sim = Sim::new();
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15);
-    sim.spawn(move |cx| script(cx, controls));
+    sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_ms(7))
 }
 

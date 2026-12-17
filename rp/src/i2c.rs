@@ -259,7 +259,7 @@ pub(crate) struct Outputs {
 impl Outputs {
     /// The outputs of I2C `index`, released as after reset, and its DREQs,
     /// with no words.
-    pub(crate) fn new(sim: &mut microsim_core::sim::Sim, index: usize) -> Outputs {
+    pub(crate) fn new(sim: &mut microsim_core::sim::Builder, index: usize) -> Outputs {
         let mut output = |name: &str| {
             let net = sim.add_net(format!("I2C{index}_{name}"));
             let driver = sim.add_driver(net);

@@ -53,7 +53,7 @@ use microsim_chipdesc::{Chip, Core, Error};
 use microsim_core::chip::{BuildError, NoSuchPin};
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Id, Sim};
+use microsim_core::sim::{self, Id, Sim};
 
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::chip_reset::{self, ChipReset};
@@ -218,9 +218,9 @@ struct Model {
 }
 
 /// What the models are added to.
-struct Context<'a> {
+struct Context<'a, 'b> {
     builder: Builder,
-    sim: &'a mut Sim,
+    sim: &'a mut sim::Builder<'b>,
     /// The nets of the SSI's outputs for the pins of the QSPI bank, in
     /// the order of [`pad::QSPI`].
     xip: [NetId; 6],
@@ -418,7 +418,7 @@ fn model(kind: &str) -> Option<Model> {
 
 impl Describe for Config {
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
-    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
         let chip = description().or_else(|description| error(description.to_string()))?;
         let Core::Arm(core) = &chip.core else {
             return error("its description does not have an Arm core");

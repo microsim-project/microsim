@@ -216,13 +216,15 @@ impl<'a> Builder<'a> {
                 board.pins.insert((node.reference.clone(), node.pin.clone()), id);
             }
         }
+        // The supply that drives VCC and GND is a component of its own.
+        let mut supply = sim.build_component("supply", None);
         for (name, drive, by) in [(&self.vcc, Drive::High, "VCC"), (&self.gnd, Drive::Low, "GND")] {
             let Some(&net) = board.nets.get(name) else {
                 return Err(Error::NoSupply { name: name.clone() });
             };
-            let driver = sim.add_driver(net);
-            sim.push_pull(driver, by);
-            sim.drive(driver, drive);
+            let driver = supply.add_driver(net);
+            supply.push_pull(driver, by);
+            supply.drive(driver, drive);
         }
 
         for component in &netlist.components {

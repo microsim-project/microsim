@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
 use super::{BIT_RATE, Event, LineState, Pins, RESET, Role, Transceiver};
@@ -14,14 +14,17 @@ const START: Time = Time::from_us(1);
 
 /// The bus with the pulls that hold it idle: the device's on D+ and the
 /// host's on D−. The host's pull-down on D+ is left out, as a net cannot
-/// yet resolve it against the stronger pull-up.
-fn bus(sim: &mut Sim) -> Pins {
+/// yet resolve it against the stronger pull-up. The pulls are the bench's,
+/// which it returns too.
+fn bus(sim: &mut Sim) -> (Pins, ComponentId) {
     let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
-    let pull_up = sim.add_driver(pins.dp);
-    sim.drive(pull_up, Drive::PullUp);
-    let pull_down = sim.add_driver(pins.dm);
-    sim.drive(pull_down, Drive::PullDown);
-    pins
+    let bench = sim.add_component("bench", None);
+    let mut builder = sim.build(bench);
+    let pull_up = builder.add_driver(pins.dp);
+    builder.drive(pull_up, Drive::PullUp);
+    let pull_down = builder.add_driver(pins.dm);
+    builder.drive(pull_down, Drive::PullDown);
+    (pins, bench)
 }
 
 /// A transceiver at the end that `role` says, in a component of its own:
@@ -50,9 +53,9 @@ fn setup() -> Packet {
 
 /// A host that sends `packets` from [`START`], each two bit times after
 /// the last, the least that section 7.1.18.1 allows.
-fn host(sim: &mut Sim, pins: Pins, packets: Vec<Vec<u8>>) {
+fn host(sim: &mut Sim, bench: ComponentId, pins: Pins, packets: Vec<Vec<u8>>) {
     let mut host = transceiver(sim, pins, Role::Host, "a USB host");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
         for bytes in packets {
             // Two bit times after the end of the last, as send_next does.
@@ -65,9 +68,14 @@ fn host(sim: &mut Sim, pins: Pins, packets: Vec<Vec<u8>>) {
 }
 
 /// A device that receives `count` packets.
-fn device(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<Result<Packet, PacketError>>> {
+fn device(
+    sim: &mut Sim,
+    bench: ComponentId,
+    pins: Pins,
+    count: usize,
+) -> Task<Vec<Result<Packet, PacketError>>> {
     let mut device = transceiver(sim, pins, Role::Device, "a USB device");
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         let mut received = Vec::new();
         for _ in 0..count {
             received.push(device.receive().await);
@@ -90,19 +98,19 @@ fn finish_at<T: 'static>(sim: &mut Sim, task: &Task<T>, end: Time) -> T {
 /// Send `packets` from a host and receive them at a device.
 fn across(packets: &[Vec<u8>]) -> Vec<Result<Packet, PacketError>> {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    host(&mut sim, pins, packets.to_vec());
-    let device = device(&mut sim, pins, packets.len());
+    let (pins, bench) = bus(&mut sim);
+    host(&mut sim, bench, pins, packets.to_vec());
+    let device = device(&mut sim, bench, pins, packets.len());
     finish(&mut sim, &device)
 }
 
 /// The finding that receiving what `transmit` sends stops with: what it is
 /// and who noticed.
-fn finding(transmit: impl FnOnce(&mut Sim, Pins)) -> (FindingKind, &'static str) {
+fn finding(transmit: impl FnOnce(&mut Sim, ComponentId, Pins)) -> (FindingKind, &'static str) {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    transmit(&mut sim, pins);
-    device(&mut sim, pins, 2);
+    let (pins, bench) = bus(&mut sim);
+    transmit(&mut sim, bench, pins);
+    device(&mut sim, bench, pins, 2);
     match sim.run_until(Time::from_ms(1)) {
         Err(Fault::Finding { kind, by, .. }) => (kind, by),
         other => panic!("no finding but {other:?}"),
@@ -114,15 +122,15 @@ fn finding(transmit: impl FnOnce(&mut Sim, Pins)) -> (FindingKind, &'static str)
 /// time, in picoseconds. Then let go.
 fn transmit(
     sim: &mut Sim,
+    bench: ComponentId,
     pins: Pins,
     hz: u64,
     states: Vec<LineState>,
     shift: impl Fn(u64) -> i64 + Send + Sync + 'static,
 ) {
-    let bench = sim.add_component("bench", None);
     let mut bench = sim.build(bench);
     let (mut dp, mut dm) = (Out::new(&mut bench, pins.dp), Out::new(&mut bench, pins.dm));
-    sim.spawn(move |cx| async move {
+    bench.spawn(move |cx| async move {
         let clock = Clock::starting(hz, START);
         let at = |bit: u64| {
             let ps = clock.time_of_edge(bit).as_ps().checked_add_signed(shift(bit));
@@ -154,8 +162,8 @@ fn states(bytes: &[u8]) -> Vec<LineState> {
 /// [`START`] and levels.
 fn wave(send: Vec<u8>, net: impl Fn(Pins) -> NetId) -> Vec<(Time, Level)> {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    host(&mut sim, pins, vec![send]);
+    let (pins, bench) = bus(&mut sim);
+    host(&mut sim, bench, pins, vec![send]);
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
     let history = sim.nets().history(net(pins));
     history.iter().filter(|&&(at, _)| at >= START).map(|&(at, level)| (at - START, level)).collect()
@@ -218,13 +226,13 @@ fn a_packet_ends_with_two_bit_times_of_se0_and_one_of_j_then_the_bus_is_let_go()
 #[test]
 fn after_the_end_of_a_packet_the_pulls_hold_the_bus_in_j() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    host(&mut sim, pins, vec![setup().to_bytes()]);
+    let (pins, bench) = bus(&mut sim);
+    host(&mut sim, bench, pins, vec![setup().to_bytes()]);
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
     let levels = (sim.nets().level(pins.dp), sim.nets().level(pins.dm));
     assert_eq!(levels, (Level::High, Level::Low));
     // Let go means a pull could change the level: nothing else drives it.
-    let other = sim.add_driver(pins.dp);
+    let other = sim.build(bench).add_driver(pins.dp);
     sim.drive(other, Drive::PullDown);
     assert_eq!(sim.nets().level(pins.dp), Level::Floating);
 }
@@ -241,15 +249,16 @@ fn a_packet_two_bit_times_after_the_last_is_taken() {
 #[test]
 fn a_receiver_that_starts_in_the_middle_of_a_packet_takes_the_next() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let nak = Packet::Handshake(HandshakePid::Nak);
     host(
         &mut sim,
+        bench,
         pins,
         vec![Packet::Data { pid: DataPid::Data0, data: vec![0; 8] }.to_bytes(), nak.to_bytes()],
     );
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench).spawn(move |cx| async move {
         cx.until(START + bit(20)).await;
         device.receive().await
     });
@@ -261,7 +270,7 @@ fn a_receiver_that_starts_in_the_middle_of_a_packet_takes_the_next() {
 fn a_packet_whose_crc_finds_an_error_is_a_finding() {
     let mut bytes = setup().to_bytes();
     bytes[1] ^= 1;
-    let found = finding(|sim, pins| host(sim, pins, vec![bytes]));
+    let found = finding(|sim, bench, pins| host(sim, bench, pins, vec![bytes]));
     assert_eq!(found, (FindingKind::Protocol, "a USB packet whose CRC finds an error"));
 }
 
@@ -270,11 +279,11 @@ fn a_packet_whose_crc_finds_an_error_is_a_finding() {
 fn a_packet_with_an_error_is_not_returned() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::Protocol);
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let mut bytes = setup().to_bytes();
     bytes[2] ^= 0x80;
-    host(&mut sim, pins, vec![bytes, setup().to_bytes()]);
-    let device = device(&mut sim, pins, 2);
+    host(&mut sim, bench, pins, vec![bytes, setup().to_bytes()]);
+    let device = device(&mut sim, bench, pins, 2);
     assert_eq!(finish(&mut sim, &device), [Err(PacketError::Crc), Ok(setup())]);
     assert_eq!(sim.findings().len(), 1);
 }
@@ -284,9 +293,9 @@ fn a_packet_with_an_error_is_not_returned() {
 fn seven_ones_in_a_row_are_a_finding() {
     let mut symbols = encode(&[]);
     symbols.extend([Symbol::K; 6]);
-    let found = finding(|sim, pins| {
+    let found = finding(|sim, bench, pins| {
         let mut host = transceiver(sim, pins, Role::Host, "a USB host");
-        sim.spawn(move |cx| async move {
+        sim.build(bench).spawn(move |cx| async move {
             cx.until(START).await;
             host.send_symbols(&symbols).await;
         });
@@ -299,7 +308,7 @@ fn seven_ones_in_a_row_are_a_finding() {
 fn an_se1_is_a_finding() {
     let mut states = states(&[Pid::Ack.byte()]);
     states[10] = LineState::Se1;
-    let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, states, |_| 0));
+    let found = finding(|sim, bench, pins| transmit(sim, bench, pins, BIT_RATE, states, |_| 0));
     assert_eq!(found, (FindingKind::Protocol, "a USB packet with an SE1"));
 }
 
@@ -309,7 +318,7 @@ fn an_se0_that_ends_in_k_is_no_end_of_packet() {
     let mut states = states(&[Pid::Ack.byte()]);
     let last = states.len() - 1;
     states[last] = LineState::K;
-    let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, states, |_| 0));
+    let found = finding(|sim, bench, pins| transmit(sim, bench, pins, BIT_RATE, states, |_| 0));
     assert_eq!(
         found,
         (FindingKind::Protocol, "a USB packet that does not end with SE0 and then J")
@@ -321,7 +330,7 @@ fn an_se0_that_ends_in_k_is_no_end_of_packet() {
 fn an_eop_whose_se0_is_shorter_than_160_ns_is_a_finding() {
     let mut states = states(&[Pid::Ack.byte()]);
     states.remove(states.len() - 2);
-    let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, states, |_| 0));
+    let found = finding(|sim, bench, pins| transmit(sim, bench, pins, BIT_RATE, states, |_| 0));
     assert_eq!(found, (FindingKind::Protocol, "USB TFEOPT, the SE0 of an EOP"));
 }
 
@@ -332,7 +341,7 @@ fn an_eop_whose_se0_is_longer_than_175_ns_is_a_finding() {
     let end = states.len() as u64 - 1;
     // The J after the SE0 comes 9 ns late: 175.7 ns of SE0.
     let shift = move |bit| if bit >= end { 9000 } else { 0 };
-    let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, states, shift));
+    let found = finding(|sim, bench, pins| transmit(sim, bench, pins, BIT_RATE, states, shift));
     assert_eq!(found, (FindingKind::Protocol, "USB TFEOPT, the SE0 of an EOP"));
 }
 
@@ -345,10 +354,10 @@ const PID_START: u64 = 8;
 fn a_transition_3_5_ns_off_its_bit_time_is_within_tdj1() {
     for late in [-3500, 3500] {
         let mut sim = Sim::new();
-        let pins = bus(&mut sim);
+        let (pins, bench) = bus(&mut sim);
         let shift = move |bit| if bit == PID_START { late } else { 0 };
-        transmit(&mut sim, pins, BIT_RATE, states(&[Pid::Ack.byte()]), shift);
-        let device = device(&mut sim, pins, 1);
+        transmit(&mut sim, bench, pins, BIT_RATE, states(&[Pid::Ack.byte()]), shift);
+        let device = device(&mut sim, bench, pins, 1);
         assert_eq!(finish(&mut sim, &device), [Ok(Packet::Handshake(HandshakePid::Ack))]);
     }
 }
@@ -357,8 +366,8 @@ fn a_transition_3_5_ns_off_its_bit_time_is_within_tdj1() {
 #[test]
 fn a_transition_more_than_3_5_ns_off_its_bit_time_is_a_finding() {
     let shift = |bit| if bit == PID_START { 3600 } else { 0 };
-    let found = finding(|sim, pins| {
-        transmit(sim, pins, BIT_RATE, states(&[Pid::Ack.byte()]), shift);
+    let found = finding(|sim, bench, pins| {
+        transmit(sim, bench, pins, BIT_RATE, states(&[Pid::Ack.byte()]), shift);
     });
     assert_eq!(found, (FindingKind::Protocol, "USB TDJ1, source jitter to the next transition"));
 }
@@ -373,8 +382,8 @@ fn paired_transitions_more_than_4_ns_off_their_bit_times_are_a_finding() {
         3 => 3000,
         _ => 4500,
     };
-    let found = finding(|sim, pins| {
-        transmit(sim, pins, BIT_RATE, states(&[Pid::Ack.byte()]), shift);
+    let found = finding(|sim, bench, pins| {
+        transmit(sim, bench, pins, BIT_RATE, states(&[Pid::Ack.byte()]), shift);
     });
     assert_eq!(found, (FindingKind::Protocol, "USB TDJ2, source jitter for paired transitions"));
 }
@@ -385,7 +394,7 @@ fn an_se0_more_than_2_ns_early_is_a_finding() {
     let states = states(&[Pid::Ack.byte()]);
     let se0 = states.len() as u64 - 3;
     let shift = move |bit| if bit == se0 { -2100 } else { 0 };
-    let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, states, shift));
+    let found = finding(|sim, bench, pins| transmit(sim, bench, pins, BIT_RATE, states, shift));
     assert_eq!(
         found,
         (FindingKind::Protocol, "USB TFDEOP, source jitter from a transition to the SE0 of an EOP")
@@ -396,7 +405,8 @@ fn an_se0_more_than_2_ns_early_is_a_finding() {
 #[test]
 fn a_data_rate_under_11_97_mb_s_is_a_finding() {
     let packet = Packet::Data { pid: DataPid::Data0, data: vec![0; 16] }.to_bytes();
-    let found = finding(|sim, pins| transmit(sim, pins, 11_960_000, states(&packet), |_| 0));
+    let found =
+        finding(|sim, bench, pins| transmit(sim, bench, pins, 11_960_000, states(&packet), |_| 0));
     assert_eq!(found, (FindingKind::Protocol, "USB TFDRATE, the full-speed data rate"));
 }
 
@@ -404,7 +414,8 @@ fn a_data_rate_under_11_97_mb_s_is_a_finding() {
 #[test]
 fn a_data_rate_over_12_03_mb_s_is_a_finding() {
     let packet = Packet::Data { pid: DataPid::Data0, data: vec![0; 16] }.to_bytes();
-    let found = finding(|sim, pins| transmit(sim, pins, 12_040_000, states(&packet), |_| 0));
+    let found =
+        finding(|sim, bench, pins| transmit(sim, bench, pins, 12_040_000, states(&packet), |_| 0));
     assert_eq!(found, (FindingKind::Protocol, "USB TFDRATE, the full-speed data rate"));
 }
 
@@ -413,10 +424,10 @@ fn a_data_rate_over_12_03_mb_s_is_a_finding() {
 fn a_data_rate_within_0_25_percent_of_12_mb_s_is_within_tfdrate() {
     for hz in [11_975_000, 12_025_000] {
         let mut sim = Sim::new();
-        let pins = bus(&mut sim);
+        let (pins, bench) = bus(&mut sim);
         let packet = Packet::Data { pid: DataPid::Data0, data: vec![0; 16] };
-        transmit(&mut sim, pins, hz, states(&packet.to_bytes()), |_| 0);
-        let device = device(&mut sim, pins, 1);
+        transmit(&mut sim, bench, pins, hz, states(&packet.to_bytes()), |_| 0);
+        let device = device(&mut sim, bench, pins, 1);
         assert_eq!(finish(&mut sim, &device), [Ok(packet)]);
     }
 }
@@ -425,9 +436,9 @@ fn a_data_rate_within_0_25_percent_of_12_mb_s_is_within_tfdrate() {
 #[test]
 fn a_pid_that_full_speed_has_no_use_for_is_not_modelled() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    host(&mut sim, pins, vec![vec![Pid::Ping.byte(), 0x00, 0x10]]);
-    device(&mut sim, pins, 1);
+    let (pins, bench) = bus(&mut sim);
+    host(&mut sim, bench, pins, vec![vec![Pid::Ping.byte(), 0x00, 0x10]]);
+    device(&mut sim, bench, pins, 1);
     let what = "a USB PING token, which only high speed uses";
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(unmodelled_in("U2", what)));
 }
@@ -436,7 +447,8 @@ fn a_pid_that_full_speed_has_no_use_for_is_not_modelled() {
 fn receiving_on_a_floating_bus_is_a_finding() {
     let mut sim = Sim::new();
     let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
-    device(&mut sim, pins, 1);
+    let bench = sim.add_component("bench", None);
+    device(&mut sim, bench, pins, 1);
     let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(1)) else {
         panic!("no finding");
     };
@@ -446,10 +458,10 @@ fn receiving_on_a_floating_bus_is_a_finding() {
 #[test]
 fn two_transceivers_that_send_at_once_contend() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    host(&mut sim, pins, vec![setup().to_bytes()]);
+    let (pins, bench) = bus(&mut sim);
+    host(&mut sim, bench, pins, vec![setup().to_bytes()]);
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(START + bit(4)).await;
         device.send(&Packet::Handshake(HandshakePid::Nak)).await;
     });
@@ -469,12 +481,13 @@ fn half_bits(half_bits: u64) -> Time {
 /// end of the packet it stopped waiting.
 fn ask(
     sim: &mut Sim,
+    bench: ComponentId,
     pins: Pins,
     role: Role,
     packet: Packet,
 ) -> Task<(Option<Result<Packet, PacketError>>, Time)> {
     let mut asker = transceiver(sim, pins, role, "a USB asker");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
         asker.send(&packet).await;
         let response = asker.receive_response().await;
@@ -484,9 +497,9 @@ fn ask(
 
 /// A transceiver at the `role` end that takes a packet and answers with
 /// `response`, starting `after` half bit times after the packet's end.
-fn answer(sim: &mut Sim, pins: Pins, role: Role, response: Packet, after: u64) {
+fn answer(sim: &mut Sim, bench: ComponentId, pins: Pins, role: Role, response: Packet, after: u64) {
     let mut answerer = transceiver(sim, pins, role, "a USB answerer");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         answerer.receive().await.expect("a packet");
         let end = answerer.last_end().expect("received");
         cx.until(end + half_bits(after)).await;
@@ -506,10 +519,10 @@ fn nak() -> Packet {
 #[test]
 fn a_response_sent_next_starts_two_bit_times_after_the_end_of_the_packet() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    let asker = ask(&mut sim, pins, Role::Host, in_token());
+    let (pins, bench) = bus(&mut sim);
+    let asker = ask(&mut sim, bench, pins, Role::Host, in_token());
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
-    let started = sim.spawn(move |_| async move {
+    let started = sim.build(bench).spawn(move |_| async move {
         device.receive().await.expect("a token");
         let end = device.last_end().expect("received");
         device.send_next(&nak()).await;
@@ -525,9 +538,9 @@ fn a_response_sent_next_starts_two_bit_times_after_the_end_of_the_packet() {
 #[test]
 fn a_device_response_6_5_bit_times_after_the_end_of_the_packet_is_in_time() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    let asker = ask(&mut sim, pins, Role::Host, in_token());
-    answer(&mut sim, pins, Role::Device, nak(), 13);
+    let (pins, bench) = bus(&mut sim);
+    let asker = ask(&mut sim, bench, pins, Role::Host, in_token());
+    answer(&mut sim, bench, pins, Role::Device, nak(), 13);
     assert_eq!(finish(&mut sim, &asker).0, Some(Ok(nak())));
 }
 
@@ -543,11 +556,11 @@ fn a_device_response_later_than_6_5_bit_times_is_a_finding() {
 #[test]
 fn a_host_response_7_5_bit_times_after_the_end_of_the_packet_is_in_time() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let data = Packet::Data { pid: DataPid::Data1, data: vec![1, 2, 3] };
-    let asker = ask(&mut sim, pins, Role::Device, data);
+    let asker = ask(&mut sim, bench, pins, Role::Device, data);
     let ack = Packet::Handshake(HandshakePid::Ack);
-    answer(&mut sim, pins, Role::Host, ack.clone(), 15);
+    answer(&mut sim, bench, pins, Role::Host, ack.clone(), 15);
     assert_eq!(finish(&mut sim, &asker).0, Some(Ok(ack)));
 }
 
@@ -569,10 +582,10 @@ fn finding_of(
     after: u64,
 ) -> (FindingKind, &'static str) {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    ask(&mut sim, pins, role, packet);
+    let (pins, bench) = bus(&mut sim);
+    ask(&mut sim, bench, pins, role, packet);
     let other = if role == Role::Host { Role::Device } else { Role::Host };
-    answer(&mut sim, pins, other, response, after);
+    answer(&mut sim, bench, pins, other, response, after);
     match sim.run_until(Time::from_ms(1)) {
         Err(Fault::Finding { kind, by, .. }) => (kind, by),
         other => panic!("no finding but {other:?}"),
@@ -583,8 +596,8 @@ fn finding_of(
 #[test]
 fn a_response_that_does_not_start_within_16_bit_times_times_out_then() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    let asker = ask(&mut sim, pins, Role::Host, in_token());
+    let (pins, bench) = bus(&mut sim);
+    let asker = ask(&mut sim, bench, pins, Role::Host, in_token());
     assert_eq!(finish(&mut sim, &asker), (None, bit(16)));
 }
 
@@ -592,9 +605,9 @@ fn a_response_that_does_not_start_within_16_bit_times_times_out_then() {
 #[test]
 fn a_response_that_starts_after_16_bit_times_is_not_taken() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    let asker = ask(&mut sim, pins, Role::Host, in_token());
-    answer(&mut sim, pins, Role::Device, nak(), 33);
+    let (pins, bench) = bus(&mut sim);
+    let asker = ask(&mut sim, bench, pins, Role::Host, in_token());
+    answer(&mut sim, bench, pins, Role::Device, nak(), 33);
     assert_eq!(finish(&mut sim, &asker), (None, bit(16)));
 }
 
@@ -604,7 +617,7 @@ fn a_packet_less_than_two_bit_times_after_the_end_of_the_last_is_a_finding() {
     // The second ACK's SYNC follows the J of the first's EOP at once.
     let ack = states(&[Pid::Ack.byte()]);
     let both = [ack.clone(), ack].concat();
-    let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, both, |_| 0));
+    let found = finding(|sim, bench, pins| transmit(sim, bench, pins, BIT_RATE, both, |_| 0));
     assert_eq!(found, (FindingKind::Protocol, "USB TIPD, the inter-packet delay"));
 }
 
@@ -613,9 +626,9 @@ const RESET_END: Time = Time::from_ms(20);
 
 /// A host that resets the bus from [`START`] for `span`, then sends a SETUP
 /// token a microsecond later.
-fn reset_then_setup(sim: &mut Sim, pins: Pins, span: Time) {
+fn reset_then_setup(sim: &mut Sim, bench: ComponentId, pins: Pins, span: Time) {
     let mut host = transceiver(sim, pins, Role::Host, "a USB host");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
         host.send_reset(span).await;
         cx.delay(Time::from_us(1)).await;
@@ -625,9 +638,9 @@ fn reset_then_setup(sim: &mut Sim, pins: Pins, span: Time) {
 
 /// A device that takes two events, the second from `again` on, with when
 /// it took each.
-fn events(sim: &mut Sim, pins: Pins, again: Time) -> Task<[(Time, Event); 2]> {
+fn events(sim: &mut Sim, bench: ComponentId, pins: Pins, again: Time) -> Task<[(Time, Event); 2]> {
     let mut device = transceiver(sim, pins, Role::Device, "a USB device");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         let first = device.next_event().await;
         let first = (cx.now(), first);
         cx.until(again).await;
@@ -640,9 +653,9 @@ fn events(sim: &mut Sim, pins: Pins, again: Time) -> Task<[(Time, Event); 2]> {
 #[test]
 fn a_device_takes_se0_of_2_5_us_as_a_reset_before_it_ends() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    reset_then_setup(&mut sim, pins, RESET);
-    let device = events(&mut sim, pins, Time::ZERO);
+    let (pins, bench) = bus(&mut sim);
+    reset_then_setup(&mut sim, bench, pins, RESET);
+    let device = events(&mut sim, bench, pins, Time::ZERO);
     let [(at, reset), (_, packet)] = finish_at(&mut sim, &device, RESET_END);
     assert_eq!((at - START, reset), (Time::from_ns(2500), Event::Reset));
     assert_eq!(packet, Event::Packet(Ok(setup())));
@@ -652,10 +665,10 @@ fn a_device_takes_se0_of_2_5_us_as_a_reset_before_it_ends() {
 #[test]
 fn se0_shorter_than_2_5_us_is_no_reset() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    reset_then_setup(&mut sim, pins, Time::from_ns(2400));
+    let (pins, bench) = bus(&mut sim);
+    reset_then_setup(&mut sim, bench, pins, Time::from_ns(2400));
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
-    let device = sim.spawn(move |_| async move { device.next_event().await });
+    let device = sim.build(bench).spawn(move |_| async move { device.next_event().await });
     assert_eq!(finish_at(&mut sim, &device, RESET_END), Event::Packet(Ok(setup())));
 }
 
@@ -663,9 +676,9 @@ fn se0_shorter_than_2_5_us_is_no_reset() {
 #[test]
 fn a_reset_shorter_than_10_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    reset_then_setup(&mut sim, pins, RESET - Time::from_ns(1));
-    events(&mut sim, pins, Time::ZERO);
+    let (pins, bench) = bus(&mut sim);
+    reset_then_setup(&mut sim, bench, pins, RESET - Time::from_ns(1));
+    events(&mut sim, bench, pins, Time::ZERO);
     let Err(Fault::Finding { kind, by, .. }) = sim.run_until(RESET_END) else {
         panic!("no finding");
     };
@@ -676,9 +689,9 @@ fn a_reset_shorter_than_10_ms_is_a_finding() {
 #[test]
 fn a_short_reset_is_a_finding_even_when_the_device_looks_again_after_it() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    reset_then_setup(&mut sim, pins, Time::from_ms(5));
-    events(&mut sim, pins, Time::from_ms(8));
+    let (pins, bench) = bus(&mut sim);
+    reset_then_setup(&mut sim, bench, pins, Time::from_ms(5));
+    events(&mut sim, bench, pins, Time::from_ms(8));
     let Err(Fault::Finding { by, time, .. }) = sim.run_until(RESET_END) else {
         panic!("no finding");
     };
@@ -689,9 +702,9 @@ fn a_short_reset_is_a_finding_even_when_the_device_looks_again_after_it() {
 #[test]
 fn receiving_passes_over_a_reset() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    reset_then_setup(&mut sim, pins, RESET);
-    let device = device(&mut sim, pins, 1);
+    let (pins, bench) = bus(&mut sim);
+    reset_then_setup(&mut sim, bench, pins, RESET);
+    let device = device(&mut sim, bench, pins, 1);
     assert_eq!(finish_at(&mut sim, &device, RESET_END), [Ok(setup())]);
 }
 
@@ -699,14 +712,14 @@ fn receiving_passes_over_a_reset() {
 #[test]
 fn se0_of_2_5_us_at_a_host_is_a_disconnect_which_is_not_modelled() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
         device.send_reset(Time::from_us(3)).await;
     });
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
-    sim.spawn(move |_| async move { host.next_event().await });
+    sim.build(bench).spawn(move |_| async move { host.next_event().await });
     assert_eq!(sim.run_until(RESET_END), Err(unmodelled_in("U1", "a USB disconnect")));
 }
 
@@ -716,9 +729,15 @@ const RESUME_END: Time = Time::from_ms(40);
 
 /// A transceiver at the end that `role` says, which takes `count` events,
 /// with when it took each.
-fn listener(sim: &mut Sim, pins: Pins, role: Role, count: usize) -> Task<Vec<(Time, Event)>> {
+fn listener(
+    sim: &mut Sim,
+    bench: ComponentId,
+    pins: Pins,
+    role: Role,
+    count: usize,
+) -> Task<Vec<(Time, Event)>> {
     let mut transceiver = transceiver(sim, pins, role, "a USB listener");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         let mut events = Vec::new();
         for _ in 0..count {
             let event = transceiver.next_event().await;
@@ -738,11 +757,17 @@ fn found_by(sim: &mut Sim) -> &'static str {
 
 /// Drive K from `at` for `span`, then `end`, each state for its span, then
 /// let go: resume signalling of any shape.
-fn resume_shaped(sim: &mut Sim, pins: Pins, at: Time, span: Time, end: Vec<(LineState, Time)>) {
-    let bench = sim.add_component("bench", None);
+fn resume_shaped(
+    sim: &mut Sim,
+    bench: ComponentId,
+    pins: Pins,
+    at: Time,
+    span: Time,
+    end: Vec<(LineState, Time)>,
+) {
     let mut bench = sim.build(bench);
     let (mut dp, mut dm) = (Out::new(&mut bench, pins.dp), Out::new(&mut bench, pins.dm));
-    sim.spawn(move |cx| async move {
+    bench.spawn(move |cx| async move {
         cx.until(at).await;
         for (state, span) in [(LineState::K, span)].into_iter().chain(end) {
             dp.set(matches!(state, LineState::J | LineState::Se1));
@@ -756,9 +781,9 @@ fn resume_shaped(sim: &mut Sim, pins: Pins, at: Time, span: Time, end: Vec<(Line
 
 /// A host that resumes the bus at `at` for `span`, then sends a SETUP
 /// token a microsecond later.
-fn resume_then_setup(sim: &mut Sim, pins: Pins, at: Time, span: Time) {
+fn resume_then_setup(sim: &mut Sim, bench: ComponentId, pins: Pins, at: Time, span: Time) {
     let mut host = transceiver(sim, pins, Role::Host, "a USB host");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(at).await;
         host.send_resume(span).await;
         cx.delay(Time::from_us(1)).await;
@@ -770,8 +795,8 @@ fn resume_then_setup(sim: &mut Sim, pins: Pins, at: Time, span: Time) {
 #[test]
 fn a_bus_idle_for_3_ms_suspends() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    let device = listener(&mut sim, pins, Role::Device, 1);
+    let (pins, bench) = bus(&mut sim);
+    let device = listener(&mut sim, bench, pins, Role::Device, 1);
     assert_eq!(finish_at(&mut sim, &device, RESUME_END), [(Time::from_ms(3), Event::Suspend)]);
 }
 
@@ -779,16 +804,16 @@ fn a_bus_idle_for_3_ms_suspends() {
 #[test]
 fn a_packet_every_millisecond_keeps_the_bus_from_suspending() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
-    let host = sim.spawn(move |cx| async move {
+    let host = sim.build(bench).spawn(move |cx| async move {
         for frame in 1..=4 {
             cx.until(Time::from_ms(frame)).await;
             host.send(&Packet::Sof { frame: frame as u16 }).await;
         }
         host.last_end().expect("sent")
     });
-    let device = listener(&mut sim, pins, Role::Device, 5);
+    let device = listener(&mut sim, bench, pins, Role::Device, 5);
     let events = finish_at(&mut sim, &device, RESUME_END);
     let last_end = sim.take_result(&host).expect("the host is done");
     assert!(events[..4].iter().all(|(_, event)| matches!(event, Event::Packet(Ok(_)))));
@@ -799,10 +824,10 @@ fn a_packet_every_millisecond_keeps_the_bus_from_suspending() {
 #[test]
 fn a_host_resumes_a_suspended_device_with_20_ms_of_k_and_a_low_speed_eop() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let at = Time::from_ms(5);
-    resume_then_setup(&mut sim, pins, at, Time::from_ms(20));
-    let device = listener(&mut sim, pins, Role::Device, 3);
+    resume_then_setup(&mut sim, bench, pins, at, Time::from_ms(20));
+    let device = listener(&mut sim, bench, pins, Role::Device, 3);
     let events = finish_at(&mut sim, &device, RESUME_END);
     assert_eq!(events[0], (Time::from_ms(3), Event::Suspend));
     assert_eq!(events[1], (at + bit(8), Event::Resume), "K longer than a packet holds a state");
@@ -813,9 +838,15 @@ fn a_host_resumes_a_suspended_device_with_20_ms_of_k_and_a_low_speed_eop() {
 #[test]
 fn resume_signalling_from_a_host_shorter_than_20_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    resume_then_setup(&mut sim, pins, Time::from_ms(5), Time::from_ms(20) - Time::from_ns(1));
-    listener(&mut sim, pins, Role::Device, 3);
+    let (pins, bench) = bus(&mut sim);
+    resume_then_setup(
+        &mut sim,
+        bench,
+        pins,
+        Time::from_ms(5),
+        Time::from_ms(20) - Time::from_ns(1),
+    );
+    listener(&mut sim, bench, pins, Role::Device, 3);
     let by = "USB TDRSMDN, the duration of resume signalling from the host";
     assert_eq!(found_by(&mut sim), by);
 }
@@ -824,9 +855,9 @@ fn resume_signalling_from_a_host_shorter_than_20_ms_is_a_finding() {
 #[test]
 fn resume_signalling_that_does_not_end_with_a_low_speed_eop_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    resume_shaped(&mut sim, pins, Time::from_ms(5), Time::from_ms(20), vec![]);
-    listener(&mut sim, pins, Role::Device, 3);
+    let (pins, bench) = bus(&mut sim);
+    resume_shaped(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(20), vec![]);
+    listener(&mut sim, bench, pins, Role::Device, 3);
     let by = "USB, resume signalling that does not end with a low-speed EOP";
     assert_eq!(found_by(&mut sim), by);
 }
@@ -835,10 +866,10 @@ fn resume_signalling_that_does_not_end_with_a_low_speed_eop_is_a_finding() {
 #[test]
 fn a_low_speed_eop_whose_se0_is_shorter_than_1_25_us_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let end = vec![(LineState::Se0, Time::from_ns(1249)), (LineState::J, Time::from_ns(667))];
-    resume_shaped(&mut sim, pins, Time::from_ms(5), Time::from_ms(20), end);
-    listener(&mut sim, pins, Role::Device, 3);
+    resume_shaped(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(20), end);
+    listener(&mut sim, bench, pins, Role::Device, 3);
     let by = "USB TLEOPT, the SE0 of the low-speed EOP that ends resume signalling";
     assert_eq!(found_by(&mut sim), by);
 }
@@ -847,13 +878,13 @@ fn a_low_speed_eop_whose_se0_is_shorter_than_1_25_us_is_a_finding() {
 #[test]
 fn a_packet_on_a_suspended_bus_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(Time::from_ms(4)).await;
         host.send(&Packet::Sof { frame: 4 }).await;
     });
-    listener(&mut sim, pins, Role::Device, 2);
+    listener(&mut sim, bench, pins, Role::Device, 2);
     let by = "USB, signalling on a suspended bus that is neither resume nor reset";
     assert_eq!(found_by(&mut sim), by);
 }
@@ -862,15 +893,15 @@ fn a_packet_on_a_suspended_bus_is_a_finding() {
 #[test]
 fn a_reset_wakes_a_suspended_device() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(Time::from_ms(4)).await;
         host.send_reset(RESET).await;
         cx.delay(Time::from_us(1)).await;
         host.send(&setup()).await;
     });
-    let device = listener(&mut sim, pins, Role::Device, 3);
+    let device = listener(&mut sim, bench, pins, Role::Device, 3);
     let events: Vec<Event> =
         finish_at(&mut sim, &device, RESUME_END).into_iter().map(|(_, event)| event).collect();
     assert_eq!(events, [Event::Suspend, Event::Reset, Event::Packet(Ok(setup()))]);
@@ -879,9 +910,15 @@ fn a_reset_wakes_a_suspended_device() {
 /// A device that wakes its host at `at` for `span`, and then takes the
 /// next event, which the host sends a SETUP token for after its own
 /// resume signalling.
-fn remote_wakeup(sim: &mut Sim, pins: Pins, at: Time, span: Time) -> Task<Event> {
+fn remote_wakeup(
+    sim: &mut Sim,
+    bench: ComponentId,
+    pins: Pins,
+    at: Time,
+    span: Time,
+) -> Task<Event> {
     let mut device = transceiver(sim, pins, Role::Device, "a USB device");
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.until(at).await;
         device.send_resume(span).await;
         device.next_event().await
@@ -892,11 +929,11 @@ fn remote_wakeup(sim: &mut Sim, pins: Pins, at: Time, span: Time) -> Task<Event>
 #[test]
 fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let at = Time::from_ms(5);
-    let device = remote_wakeup(&mut sim, pins, at, Time::from_ms(2));
+    let device = remote_wakeup(&mut sim, bench, pins, at, Time::from_ms(2));
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
-    let host = sim.spawn(move |cx| async move {
+    let host = sim.build(bench).spawn(move |cx| async move {
         let suspend = host.next_event().await;
         let resume = host.next_event().await;
         let heard = cx.now();
@@ -918,9 +955,9 @@ fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
 #[test]
 fn a_device_that_wakes_its_host_before_5_ms_of_idle_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    remote_wakeup(&mut sim, pins, Time::from_ms(5) - Time::from_ns(1), Time::from_ms(2));
-    listener(&mut sim, pins, Role::Host, 2);
+    let (pins, bench) = bus(&mut sim);
+    remote_wakeup(&mut sim, bench, pins, Time::from_ms(5) - Time::from_ns(1), Time::from_ms(2));
+    listener(&mut sim, bench, pins, Role::Host, 2);
     assert_eq!(found_by(&mut sim), "USB TWTRSM, the idle time before remote wakeup");
 }
 
@@ -928,8 +965,8 @@ fn a_device_that_wakes_its_host_before_5_ms_of_idle_is_a_finding() {
 #[test]
 fn remote_wakeup_shorter_than_1_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    remote_wakeup(&mut sim, pins, Time::from_ms(5), Time::from_ms(1) - Time::from_ns(1));
+    let (pins, bench) = bus(&mut sim);
+    remote_wakeup(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(1) - Time::from_ns(1));
     assert_eq!(found_by(&mut sim), "USB TDRSMUP, the duration of remote wakeup signalling");
 }
 
@@ -937,8 +974,8 @@ fn remote_wakeup_shorter_than_1_ms_is_a_finding() {
 #[test]
 fn remote_wakeup_longer_than_15_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    remote_wakeup(&mut sim, pins, Time::from_ms(5), Time::from_ms(15) + Time::from_ns(1));
+    let (pins, bench) = bus(&mut sim);
+    remote_wakeup(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(15) + Time::from_ns(1));
     assert_eq!(found_by(&mut sim), "USB TDRSMUP, the duration of remote wakeup signalling");
 }
 
@@ -946,8 +983,8 @@ fn remote_wakeup_longer_than_15_ms_is_a_finding() {
 #[test]
 fn a_remote_wakeup_that_the_host_does_not_take_over_is_a_finding() {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
-    remote_wakeup(&mut sim, pins, Time::from_ms(5), Time::from_ms(2));
+    let (pins, bench) = bus(&mut sim);
+    remote_wakeup(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(2));
     let by = "USB TDRSMDN, the duration of resume signalling from the host";
     assert_eq!(found_by(&mut sim), by);
 }

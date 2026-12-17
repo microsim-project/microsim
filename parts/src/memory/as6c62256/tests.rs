@@ -80,8 +80,9 @@ fn run(events: Vec<Event>) -> Run {
     };
     let u1 = sim.add_component("U1", Some("AS6C62256"));
     let ram = add(&mut sim.build(u1), pins, Timing::AS6C62256_55);
+    let bench = sim.add_component("bench", None);
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
@@ -90,7 +91,7 @@ fn run(events: Vec<Event>) -> Run {
     let ce = driver(pins.ce, Drive::High);
     let oe = driver(pins.oe, Drive::High);
     let we = driver(pins.we, Drive::High);
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         let mut events = events;
         events.sort_by_key(|&(at, _, _)| at);
         for (at, pin, drive) in events {

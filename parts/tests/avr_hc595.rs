@@ -21,9 +21,10 @@ fn board(timing: Timing) -> (Standalone, Pins) {
     let [ser, srclk, rclk] = ["PB0", "PB1", "PB2"].map(|name| mcu.pin(name).unwrap());
 
     let sim = &mut mcu.sim;
+    let bench = sim.add_component("bench", None);
     let mut tied = |name: &str, drive: Drive| {
         let net = sim.add_net(name);
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         net
     };

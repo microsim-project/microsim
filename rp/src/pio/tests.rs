@@ -82,7 +82,7 @@ const CLOCK: u32 = 5;
 fn chip() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
     let wire = sim.add_net("HOST");
-    let host = sim.add_driver(wire);
+    let host = sim.build_component("bench", None).add_driver(wire);
     sim.drive(host, Drive::Low);
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);

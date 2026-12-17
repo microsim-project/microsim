@@ -42,7 +42,7 @@ use microsim_core::fault::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Clock, Sim, Time, first};
+use microsim_core::sim::{self, Clock, Time, first};
 
 /// tRSTTEMPO, typical, DS13867 rev 4 table 26.
 pub const TYPICAL: Time = Time::from_us(270);
@@ -138,7 +138,7 @@ pub(crate) struct Logic {
 /// every `async` peripheral's, and the reset logic drives the pin low after
 /// power-on itself.
 pub(crate) fn add(
-    sim: &mut Sim,
+    sim: &mut sim::Builder,
     builder: &mut Builder,
     nrst: Option<NetId>,
     mode: NrstMode,

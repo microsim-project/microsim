@@ -150,8 +150,9 @@ fn the_outputs_settle_at_power_on() {
     ];
     let u1 = sim.add_component("U1", Some("74LS139"));
     add(&mut sim.build(u1), decoders, Timing::TYPICAL_5V);
+    let bench = sim.add_component("bench", None);
     for (net, level) in [(a1, H), (b1, L), (g1, L), (a2, L), (b2, L), (g2, L)] {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, level);
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));

@@ -4,7 +4,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -21,6 +21,8 @@ const HALF: Time = ns(100);
 /// chip's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     ser: DriverId,
     srclk: DriverId,
     srclr: DriverId,
@@ -50,13 +52,15 @@ fn bench(sim: &mut Sim, tied_clocks: bool) -> (Controls, Pins) {
     };
     let u1 = sim.add_component("U1", Some("74HC595"));
     add(&mut sim.build(u1), pins, Timing::TYPICAL_4V5);
-    let srclk_driver = sim.add_driver(pins.srclk);
+    let bench = sim.add_component("bench", None);
+    let srclk_driver = sim.build(bench).add_driver(pins.srclk);
     let controls = Controls {
-        ser: sim.add_driver(pins.ser),
+        bench,
+        ser: sim.build(bench).add_driver(pins.ser),
         srclk: srclk_driver,
-        srclr: sim.add_driver(pins.srclr),
-        rclk: if tied_clocks { srclk_driver } else { sim.add_driver(pins.rclk) },
-        oe: sim.add_driver(pins.oe),
+        srclr: sim.build(bench).add_driver(pins.srclr),
+        rclk: if tied_clocks { srclk_driver } else { sim.build(bench).add_driver(pins.rclk) },
+        oe: sim.build(bench).add_driver(pins.oe),
     };
     for driver in [controls.srclk, controls.rclk, controls.oe] {
         sim.drive(driver, Drive::Low);
@@ -112,7 +116,7 @@ fn last_change(sim: &Sim, net: NetId) -> Time {
 fn a_byte_shifted_in_shows_after_the_storage_clock() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, false);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1010_0110).await;
         let stored = cx.now();
         pulse(cx, controls.rclk).await;
@@ -143,7 +147,7 @@ fn a_byte_shifted_in_shows_after_the_storage_clock() {
 fn the_serial_output_is_stage_h() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, false);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1000_0000).await; // H now holds the 1
         let first = cx.now() - HALF - HALF;
         shift_in(cx, controls, 0).await; // and then a 0
@@ -171,7 +175,7 @@ fn the_serial_output_is_stage_h() {
 fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, true);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1111_0000).await;
         cx.drive(controls.ser, Drive::High);
         cx.delay(HALF).await;
@@ -193,7 +197,7 @@ fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
 fn srclr_clears_the_shift_register_only() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, false);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0xff).await;
         pulse(cx, controls.rclk).await;
         cx.drive(controls.srclr, Drive::Low);
@@ -222,7 +226,7 @@ fn srclr_clears_the_shift_register_only() {
 fn oe_puts_the_outputs_in_the_high_impedance_state() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, false);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0x5a).await;
         pulse(cx, controls.rclk).await;
         cx.drive(controls.oe, Drive::High);
@@ -260,7 +264,7 @@ fn two_chips_cascade_into_sixteen_bits() {
     };
     let u2 = sim.add_component("U2", Some("74HC595"));
     add(&mut sim.build(u2), second, Timing::TYPICAL_4V5);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0x12).await; // ends up in the second
         shift_in(cx, controls, 0x34).await;
         pulse(cx, controls.rclk).await;
@@ -280,7 +284,7 @@ fn two_chips_cascade_into_sixteen_bits() {
 fn shifting_in_a_floating_ser_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, false);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, controls.srclk).await;
     });
@@ -303,7 +307,7 @@ where
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, false);
     sim.drive(controls.ser, Drive::Low);
-    sim.spawn(move |cx| script(cx, controls));
+    sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(5))
 }
 
@@ -454,10 +458,9 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
 fn another_driver_on_an_output_is_a_contention() {
     let contenders: [_; 9] = std::array::from_fn(|output| {
         let mut sim = Sim::new();
-        let (_, pins) = bench(&mut sim, false);
+        let (controls, pins) = bench(&mut sim, false);
         let net = if output < 8 { pins.q[output] } else { pins.qh_serial };
-        let bench = sim.add_component("bench", None);
-        contender(sim, bench, net)
+        contender(sim, controls.bench, net)
     });
     let names = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH", "QH′"];
     assert_eq!(contenders, names);

@@ -2002,7 +2002,7 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
 
     let mut sim = Sim::new();
     let wire = sim.add_net("wire");
-    let pull_up = sim.add_driver(wire);
+    let pull_up = sim.build_component("bench", None).add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
     for (reference, hz, program) in [("U1", hz[0], first), ("U2", hz[1], second)] {
         let id = Mcu::add_to(&mut sim, reference, crystal(hz).pin("PD5", wire)).unwrap();

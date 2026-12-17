@@ -249,8 +249,9 @@ impl Bus for MemoryBus<'_> {
 /// [`Standalone::new`](chip::Standalone::new) and [`Mcu::add_to`] take
 /// anything that implements it.
 pub trait Describe: Send + 'static {
-    /// Describe the chip, adding the nets its peripherals need to `sim`.
-    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError>;
+    /// Describe the chip, adding the nets and drivers its peripherals need
+    /// to its component, through `sim`.
+    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError>;
 }
 
 impl<D: Describe> From<D> for Box<dyn Describe> {
@@ -378,7 +379,7 @@ impl Builder {
 }
 
 impl Describe for Builder {
-    fn describe(self: Box<Self>, _: &mut Sim) -> Result<Builder, BuildError> {
+    fn describe(self: Box<Self>, _: &mut sim::Builder) -> Result<Builder, BuildError> {
         Ok(*self)
     }
 }

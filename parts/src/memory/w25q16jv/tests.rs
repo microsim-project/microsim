@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Part, Pins, SIZE, Timing, UNMODELLED, add};
 use microsim_logic::spi;
@@ -22,6 +22,8 @@ fn image_byte(address: usize) -> u8 {
 /// DI, DO, /WP and /HOLD.
 #[derive(Clone, Copy)]
 struct Wide {
+    /// The bench's component, which holds its drivers and tasks.
+    bench: ComponentId,
     controller: Controller,
     /// The controller's drivers on IO0 to IO3.
     io: [DriverId; 4],
@@ -47,19 +49,20 @@ fn wide_bench(sim: &mut Sim, part: Part) -> Wide {
     let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
     let bench = sim.add_component("bench", None);
     let controller = Controller::on(&mut sim.build(bench), bus);
-    let [r#do, wp, hold] = [pins.r#do, pins.wp, pins.hold].map(|net| sim.add_driver(net));
+    let [r#do, wp, hold] =
+        [pins.r#do, pins.wp, pins.hold].map(|net| sim.build(bench).add_driver(net));
     for driver in [hold, wp] {
         sim.drive(driver, Drive::High);
     }
     let nets = [pins.di, pins.r#do, pins.wp, pins.hold];
-    Wide { controller, io: [controller.di, r#do, wp, hold], nets }
+    Wide { bench, controller, io: [controller.di, r#do, wp, hold], nets }
 }
 
 /// One W25Q16JV as [`wide_bench`] has it, with its controller and a
 /// driver of /HOLD.
-fn bench_with_hold(sim: &mut Sim, part: Part) -> (Controller, DriverId) {
+fn bench_with_hold(sim: &mut Sim, part: Part) -> (ComponentId, Controller, DriverId) {
     let wide = wide_bench(sim, part);
-    (wide.controller, wide.io[3])
+    (wide.bench, wide.controller, wide.io[3])
 }
 
 impl Wide {
@@ -131,9 +134,10 @@ impl Wide {
     }
 }
 
-/// One W25Q16JV as [`bench_with_hold`] has it, and its controller.
-fn bench(sim: &mut Sim, part: Part) -> Controller {
-    bench_with_hold(sim, part).0
+/// One W25Q16JV as [`bench_with_hold`] has it: the bench and its controller.
+fn bench(sim: &mut Sim, part: Part) -> (ComponentId, Controller) {
+    let (bench, controller, _) = bench_with_hold(sim, part);
+    (bench, controller)
 }
 
 /// Run the simulation to the end of a task and return its result.
@@ -146,8 +150,8 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 /// byte, and return the fault U1 stops the run with.
 fn fault_of(part: Part, bytes: &'static [u8]) -> Fault {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, part);
-    sim.spawn(move |_| async move {
+    let (bench, controller) = bench(&mut sim, part);
+    sim.build(bench).spawn(move |_| async move {
         controller.ask(bytes, 1).await;
     });
     of_u1(sim.run_until(Time::from_ms(1)).expect_err("the run stops with a fault"))
@@ -161,9 +165,10 @@ fn fault_of(part: Part, bytes: &'static [u8]) -> Fault {
 #[test]
 fn read_data_shifts_out_the_addressed_byte_and_then_the_ones_after_it() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq);
-    let task =
-        sim.spawn(move |_| async move { controller.ask(&[0x03, 0x00, 0x01, 0xFE], 4).await });
+    let (bench, controller) = bench(&mut sim, Part::Iq);
+    let task = sim
+        .build(bench)
+        .spawn(move |_| async move { controller.ask(&[0x03, 0x00, 0x01, 0xFE], 4).await });
     let expected: Vec<_> = (0x1FE..0x202).map(|address| Some(image_byte(address))).collect();
     assert_eq!(finish(&mut sim, &task), expected);
 }
@@ -178,8 +183,9 @@ fn mode_3_reads_as_mode_0_does() {
     let mut sim = Sim::new();
     let wide = wide_bench(&mut sim, Part::Iq);
     let controller = wide.controller.in_mode_3(&mut sim);
-    let task =
-        sim.spawn(move |_| async move { controller.ask(&[0x03, 0x00, 0x00, 0x10], 2).await });
+    let task = sim
+        .build(wide.bench)
+        .spawn(move |_| async move { controller.ask(&[0x03, 0x00, 0x00, 0x10], 2).await });
     assert_eq!(finish(&mut sim, &task), [Some(image_byte(0x10)), Some(image_byte(0x11))]);
 }
 
@@ -193,10 +199,10 @@ fn mode_3_reads_as_mode_0_does() {
 #[test]
 fn the_output_follows_the_falling_clock_and_is_released_after_deselect() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq);
+    let (bench, controller) = bench(&mut sim, Part::Iq);
     // The byte at address 0x53 is 0x48: 0100_1000.
     assert_eq!(image_byte(0x53), 0b0100_1000);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench).spawn(move |cx| async move {
         controller.select().await;
         controller.send(&[0x03, 0x00, 0x00, 0x53]).await;
         let data = cx.now();
@@ -238,8 +244,8 @@ fn the_status_registers_read_their_factory_defaults_again_and_again() {
         (Part::Im, 0x35, 0x00),
     ] {
         let mut sim = Sim::new();
-        let controller = bench(&mut sim, part);
-        let task = sim.spawn(move |_| async move { controller.ask(&[code], 3).await });
+        let (bench, controller) = bench(&mut sim, part);
+        let task = sim.build(bench).spawn(move |_| async move { controller.ask(&[code], 3).await });
         assert_eq!(finish(&mut sim, &task), [Some(status); 3], "{part:?} {code:#x}");
     }
 }
@@ -255,8 +261,8 @@ fn the_status_registers_read_their_factory_defaults_again_and_again() {
 fn the_jedec_id_names_winbond_and_the_part() {
     for (part, id) in [(Part::Iq, [0xEF, 0x40, 0x15]), (Part::Im, [0xEF, 0x70, 0x15])] {
         let mut sim = Sim::new();
-        let controller = bench(&mut sim, part);
-        let task = sim.spawn(move |_| async move { controller.ask(&[0x9F], 3).await });
+        let (bench, controller) = bench(&mut sim, part);
+        let task = sim.build(bench).spawn(move |_| async move { controller.ask(&[0x9F], 3).await });
         assert_eq!(finish(&mut sim, &task), id.map(Some), "{part:?}");
     }
 }
@@ -268,8 +274,8 @@ fn the_jedec_id_names_winbond_and_the_part() {
 #[test]
 fn nobody_knows_what_follows_the_jedec_id() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq);
-    let task = sim.spawn(move |_| async move {
+    let (bench, controller) = bench(&mut sim, Part::Iq);
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.select().await;
         controller.send(&[0x9F]).await;
         for _ in 0..3 {
@@ -288,8 +294,8 @@ fn nobody_knows_what_follows_the_jedec_id() {
 #[test]
 fn an_instruction_can_end_after_any_bit_and_the_next_starts_afresh() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq);
-    let task = sim.spawn(move |_| async move {
+    let (bench, controller) = bench(&mut sim, Part::Iq);
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.select().await;
         controller.send(&[0x03, 0x00, 0x00, 0x00]).await;
         for _ in 0..3 {
@@ -308,9 +314,9 @@ fn an_instruction_can_end_after_any_bit_and_the_next_starts_afresh() {
 #[test]
 fn nothing_is_accepted_until_cs_has_fallen_once() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq);
+    let (bench, controller) = bench(&mut sim, Part::Iq);
     sim.drive(controller.cs, Drive::Low);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.send(&[0x9F]).await;
         let ignored = controller.receive().await;
         controller.deselect().await;
@@ -329,8 +335,8 @@ fn nothing_is_accepted_until_cs_has_fallen_once() {
 #[test]
 fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq);
-    let task = sim.spawn(move |_| async move {
+    let (id, controller) = bench(&mut sim, Part::Iq);
+    let task = sim.build(id).spawn(move |_| async move {
         let after_image = controller.ask(&[0x03, 0x00, 0x04, 0x00], 1).await;
         let last = controller.ask(&[0x03, 0x1F, 0xFF, 0xFF], 1).await;
         (after_image, last)
@@ -340,8 +346,8 @@ fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
 
     for bytes in [[0x03, 0x1F, 0xFF, 0xFF, 0x00], [0x03, 0x20, 0x00, 0x00, 0x00]] {
         let mut sim = Sim::new();
-        let controller = bench(&mut sim, Part::Iq);
-        let task = sim.spawn(move |_| async move {
+        let (bench, controller) = bench(&mut sim, Part::Iq);
+        let task = sim.build(bench).spawn(move |_| async move {
             controller.select().await;
             controller.send(&bytes).await;
             controller.clock(false).await
@@ -388,8 +394,8 @@ fn a_code_that_is_not_an_instruction_is_undefined() {
 #[test]
 fn ffh_is_ignored_until_deselect() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq);
-    let task = sim.spawn(move |_| async move {
+    let (bench, controller) = bench(&mut sim, Part::Iq);
+    let task = sim.build(bench).spawn(move |_| async move {
         let ignored = controller.ask(&[0xFF, 0xFF, 0x9F], 1).await;
         (ignored, controller.ask(&[0x9F], 1).await)
     });
@@ -406,9 +412,9 @@ fn ffh_is_ignored_until_deselect() {
 fn a_low_hold_is_not_modelled_and_does_nothing_with_quad_enable_set() {
     let run = |part: Part| {
         let mut sim = Sim::new();
-        let (controller, hold) = bench_with_hold(&mut sim, part);
+        let (bench, controller, hold) = bench_with_hold(&mut sim, part);
         sim.drive(hold, Drive::Low);
-        let task = sim.spawn(move |_| async move { controller.ask(&[0x9F], 1).await });
+        let task = sim.build(bench).spawn(move |_| async move { controller.ask(&[0x9F], 1).await });
         sim.run_until(Time::from_ms(1)).map(|_| sim.take_result(&task))
     };
     assert_eq!(run(Part::Iq), Ok(Some(vec![Some(0xEF)])));
@@ -423,9 +429,10 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
     actions: impl FnOnce(Controller) -> F,
 ) -> Option<(FindingKind, String, &'static str)> {
     let mut sim = Sim::new();
-    let controller = Controller { half, ..bench(&mut sim, part) };
+    let (bench, controller) = bench(&mut sim, part);
+    let controller = Controller { half, ..controller };
     let actions = actions(controller);
-    sim.spawn(move |_| actions);
+    sim.build(bench).spawn(move |_| actions);
     match sim.run_until(Time::from_ms(1)) {
         Err(Fault::Finding { kind, net: Some(net), by, .. }) => Some((kind, net, by)),
         Ok(Stop::Deadline) => None,
@@ -440,9 +447,9 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
 fn a_floating_hold_is_a_finding_while_quad_enable_is_0() {
     let floating = |part: Part| {
         let mut sim = Sim::new();
-        let (controller, hold) = bench_with_hold(&mut sim, part);
+        let (bench, controller, hold) = bench_with_hold(&mut sim, part);
         sim.drive(hold, Drive::HighZ);
-        sim.spawn(move |_| async move {
+        sim.build(bench).spawn(move |_| async move {
             controller.ask(&[0x9F], 1).await;
         });
         sim.run_until(Time::from_ms(1))
@@ -575,7 +582,7 @@ fn fast_read_quad_io_shifts_the_address_in_and_the_data_out_four_bits_per_clock(
         if mode_3 {
             wide.controller = wide.controller.in_mode_3(&mut sim);
         }
-        let task = sim.spawn(move |_| async move {
+        let task = sim.build(wide.bench).spawn(move |_| async move {
             wide.controller.select().await;
             wide.controller.send(&[0xEB]).await;
             let (_, data) = wide.quad_read(0x000123, 0xF0, 4).await;
@@ -598,7 +605,7 @@ fn the_ios_are_released_through_the_dummy_clocks_and_after_deselect() {
     // The byte at address 0x53 is 0x48, so IO2 is high for the first clock
     // of data and IO3 for the second. The next byte is 0x4F.
     assert_eq!((image_byte(0x53), image_byte(0x54)), (0x48, 0x4F));
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(wide.bench).spawn(move |cx| async move {
         wide.controller.select().await;
         wide.controller.send(&[0xEB]).await;
         let (dummies, _) = wide.quad_read(0x000053, 0xF0, 0).await;
@@ -662,7 +669,7 @@ fn fast_read_quad_io_without_quad_enable_is_undefined() {
 fn after_mode_bits_of_axh_the_next_read_has_no_code_until_mode_bits_of_fxh() {
     let mut sim = Sim::new();
     let wide = wide_bench(&mut sim, Part::Iq);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(wide.bench).spawn(move |_| async move {
         let mut answers = Vec::new();
         wide.controller.select().await;
         wide.controller.send(&[0xEB]).await;
@@ -694,7 +701,7 @@ fn after_mode_bits_of_axh_the_next_read_has_no_code_until_mode_bits_of_fxh() {
 fn mode_bits_other_than_fxh_and_axh_are_undefined() {
     let mut sim = Sim::new();
     let wide = wide_bench(&mut sim, Part::Iq);
-    sim.spawn(move |_| async move {
+    sim.build(wide.bench).spawn(move |_| async move {
         wide.controller.select().await;
         wide.controller.send(&[0xEB]).await;
         wide.quad_read(0x000000, 0x20, 1).await;
@@ -714,7 +721,7 @@ fn mode_bits_other_than_fxh_and_axh_are_undefined() {
 fn a_continuous_read_that_ends_before_its_mode_bits_is_undefined() {
     let mut sim = Sim::new();
     let wide = wide_bench(&mut sim, Part::Iq);
-    sim.spawn(move |_| async move {
+    sim.build(wide.bench).spawn(move |_| async move {
         wide.controller.select().await;
         wide.controller.send(&[0xEB]).await;
         wide.quad_read(0x000000, 0xA0, 1).await;
@@ -740,7 +747,7 @@ fn a_continuous_read_that_ends_before_its_mode_bits_is_undefined() {
 fn nobody_knows_what_a_quad_read_gives_beyond_the_memory() {
     let mut sim = Sim::new();
     let wide = wide_bench(&mut sim, Part::Iq);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(wide.bench).spawn(move |_| async move {
         wide.controller.select().await;
         wide.controller.send(&[0xEB]).await;
         let (_, data) = wide.quad_read(SIZE as u32 - 1, 0xF0, 1).await;
@@ -762,7 +769,7 @@ fn an_io_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
         let wide = wide_bench(&mut sim, Part::Iq);
         let Controller { cx, clk, .. } = wide.controller;
         let [_, io1, _, io3] = wide.io;
-        sim.spawn(move |_| async move {
+        sim.build(wide.bench).spawn(move |_| async move {
             wide.controller.select().await;
             wide.controller.send(&[0xEB]).await;
             cx.drive(io1, Drive::Low);

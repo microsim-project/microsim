@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 use std::future::Future;
 
@@ -32,6 +32,8 @@ enum Pin {
 /// The drivers a bench holds on a chip's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     clr: DriverId,
     clk: DriverId,
     load: DriverId,
@@ -69,12 +71,14 @@ fn bench(sim: &mut Sim, timing: Timing, data: u8) -> (Controls, Pins) {
     };
     let u1 = sim.add_component("U1", Some("74LS161"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
     let controls = Controls {
+        bench,
         clr: driver(pins.clr, Drive::High),
         clk: driver(pins.clk, Drive::Low),
         load: driver(pins.load, Drive::High),
@@ -158,7 +162,7 @@ fn each_rising_edge_counts_up() {
     for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [13, 18]), (Timing::MAX_5V, [24, 27])] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             load(cx, controls, 0).await;
             for _ in 0..17 {
                 pulse(cx, controls).await;
@@ -184,7 +188,7 @@ fn either_count_enable_low_holds() {
     for pin in [Pin::Enp, Pin::Ent] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             load(cx, controls, 5).await;
             cx.drive(controls.driver(pin), Drive::Low);
             pulse(cx, controls).await;
@@ -205,7 +209,7 @@ fn either_count_enable_low_holds() {
 fn load_low_loads_whatever_the_count_enables() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 0xf).await;
         cx.drive(controls.enp, Drive::Low);
         cx.drive(controls.ent, Drive::Low);
@@ -230,7 +234,7 @@ fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 20), (Timing::MAX_5V, 28)] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             load(cx, controls, 0xf).await;
             cx.delay(HALF).await;
             cx.drive(controls.clr, Drive::Low);
@@ -263,7 +267,7 @@ fn rco_shows_a_count_of_15_while_ent_is_high() {
     {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             // Load 14 at 100 ns, count to 15 at 300 ns.
             load(cx, controls, 14).await;
             pulse(cx, controls).await;
@@ -300,7 +304,7 @@ fn rco_shows_a_count_of_15_while_ent_is_high() {
 fn a_partly_unknown_count_counts_where_it_can() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         // Load 1 with B unknown: 0b00?1.
         cx.drive(controls.data[0], Drive::High);
         cx.drive(controls.data[1], Drive::Unknown);
@@ -335,7 +339,7 @@ fn a_floating_input_at_a_clock_edge_is_a_finding() {
         if let Some(drive) = load {
             sim.drive(controls.load, drive);
         }
-        sim.spawn(move |cx| pulse(cx, controls));
+        sim.build(controls.bench).spawn(move |cx| pulse(cx, controls));
         assert_eq!(
             sim.run_until(Time::from_us(1)),
             found(FindingKind::FloatingInput, net, HALF, by)
@@ -352,7 +356,7 @@ fn a_floating_input_at_a_clock_edge_is_a_finding() {
 fn a_floating_clr_loses_the_count() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 9).await;
         cx.drive(controls.clr, Drive::HighZ);
         cx.delay(HALF).await;
@@ -397,7 +401,7 @@ where
 {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    sim.spawn(move |cx| script(cx, controls));
+    sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
 }
 

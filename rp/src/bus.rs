@@ -339,7 +339,7 @@ impl Peripheral for Unmodelled {
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::{Builder, Describe, Standalone};
-    use microsim_core::sim::Sim;
+    use microsim_core::sim;
 
     use super::*;
     use crate::resets::Resets;
@@ -383,7 +383,7 @@ mod tests {
     }
 
     impl Describe for Sample {
-        fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+        fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
             let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
             builder.memory("ram", 0, 0x100, true, 0);
             let plain =

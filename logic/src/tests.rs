@@ -8,10 +8,10 @@ const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
 }
 
-/// A net with a stimulus driver on it.
-fn source(sim: &mut Sim, name: &str) -> (NetId, DriverId) {
-    let net = sim.add_net(name);
-    (net, sim.add_driver(net))
+/// A net with a stimulus driver of the bench's on it.
+fn source(bench: &mut Builder, name: &str) -> (NetId, DriverId) {
+    let net = bench.add_net(name);
+    (net, bench.add_driver(net))
 }
 
 /// An inverter from `input` to a new net `name`, with a delay.
@@ -29,7 +29,7 @@ fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId 
 fn a_gate_follows_its_inputs_after_its_delay() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
-    let (a, stimulus) = source(&mut sim, "A");
+    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
     let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
     sim.schedule_drive(stimulus, Drive::Low, ns(50));
     sim.schedule_drive(stimulus, Drive::High, ns(200));
@@ -53,7 +53,7 @@ fn a_gate_follows_its_inputs_after_its_delay() {
 #[test]
 fn an_output_rises_and_falls_after_delays_of_their_own() {
     let mut sim = Sim::new();
-    let (a, stimulus) = source(&mut sim, "A");
+    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
     let y = sim.add_net("Y");
     let u1 = sim.add_component("U1", None);
     let mut chip = sim.build(u1);
@@ -81,7 +81,7 @@ fn an_output_rises_and_falls_after_delays_of_their_own() {
 fn a_pulse_shorter_than_the_delay_is_swallowed() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
-    let (a, stimulus) = source(&mut sim, "A");
+    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
     let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
     sim.drive(stimulus, Drive::Low);
     for (at, drive) in
@@ -106,7 +106,8 @@ fn a_pulse_shorter_than_the_delay_is_swallowed() {
 #[test]
 fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     let mut sim = Sim::new();
-    let ((a, drive_a), (b, drive_b)) = (source(&mut sim, "A"), source(&mut sim, "B"));
+    let mut bench = sim.build_component("bench", None);
+    let ((a, drive_a), (b, drive_b)) = (source(&mut bench, "A"), source(&mut bench, "B"));
     let y = sim.add_net("Y");
     let u1 = sim.add_component("U1", None);
     let mut chip = sim.build(u1);
@@ -133,7 +134,7 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
 fn an_unknown_level_passes_through_a_chain_of_gates() {
     let mut sim = Sim::new();
     let u1 = sim.add_component("U1", None);
-    let (a, stimulus) = source(&mut sim, "A");
+    let (a, stimulus) = source(&mut sim.build_component("bench", None), "A");
     let mut chip = sim.build(u1);
     let b = inverter(&mut chip, a, "B", ns(5));
     let c = inverter(&mut chip, b, "C", ns(7));
@@ -165,7 +166,7 @@ fn a_change_due_now_happens_whatever_runs_first() {
         let u1 = sim.add_component("U1", None);
         let y = sim.add_net("Y");
         let mut out = Out::delayed(&mut sim.build(u1), y, ns(10));
-        sim.spawn(move |cx| async move {
+        sim.build_component("bench", None).spawn(move |cx| async move {
             cx.until(ns(100)).await;
             out.set(true); // due at 110
             if detour {
@@ -188,8 +189,9 @@ fn a_change_due_now_happens_whatever_runs_first() {
 /// A D flip-flop with an active-low asynchronous reset, as in the crate's
 /// documentation. Returns its inputs' drivers and its output.
 fn flip_flop(sim: &mut Sim) -> ([DriverId; 3], NetId) {
+    let mut bench = sim.build_component("bench", None);
     let [(d, drive_d), (clk, drive_clk), (rst_n, drive_rst)] =
-        ["D", "CLK", "RST_N"].map(|name| source(sim, name));
+        ["D", "CLK", "RST_N"].map(|name| source(&mut bench, name));
     let q = sim.add_net("Q");
     let u1 = sim.add_component("U1", None);
     let mut chip = sim.build(u1);

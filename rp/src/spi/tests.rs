@@ -93,7 +93,7 @@ fn looped() -> Standalone {
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
     let wire = sim.add_net("MISO");
-    let host = sim.add_driver(wire);
+    let host = sim.build_component("bench", None).add_driver(wire);
     sim.drive(host, Drive::Low);
     (chip_with(sim, &[("GPIO0", wire)]), host)
 }
@@ -838,9 +838,10 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
 fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
     use microsim_parts::logic::hc595::{self, Pins, Timing};
     let mut sim = Sim::new();
+    let bench = sim.add_component("bench", None);
     let mut tied = |name: &str, drive: Drive| {
         let net = sim.add_net(name);
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         (net, driver)
     };

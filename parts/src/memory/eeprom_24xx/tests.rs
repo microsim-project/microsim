@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Eeprom, Pins, Size, Timing, add};
 use microsim_logic::i2c;
@@ -55,6 +55,8 @@ fn chip(sim: &mut Sim, pins: Pins, size: Size, timing: Timing, memory: Vec<u8>) 
 
 /// The nets of a bench.
 struct Bench {
+    /// The bench's component, which holds its drivers and tasks.
+    bench: ComponentId,
     controller: Controller,
     eeprom: Eeprom,
     pins: Pins,
@@ -91,14 +93,14 @@ fn bench_of(sim: &mut Sim, size: Size) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut low = |net| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, Drive::Low);
         driver
     };
     let (a0, wp) = (low(pins.a0), low(pins.wp));
     low(pins.a1);
     low(pins.a2);
-    Bench { controller, eeprom, pins, a0, wp }
+    Bench { bench, controller, eeprom, pins, a0, wp }
 }
 
 /// A write of `data` from `address`, to its STOP. Returns whether the
@@ -154,8 +156,8 @@ fn fault_of<F: Future<Output = ()> + Send + 'static>(
     bench_task: impl FnOnce(Controller) -> F,
 ) -> Fault {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| bench_task(controller));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| bench_task(controller));
     sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault")
 }
 
@@ -172,8 +174,8 @@ fn findings(sim: &Sim) -> Vec<(FindingKind, &'static str)> {
 #[test]
 fn a_random_read_sends_the_addressed_byte() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| read(controller, 0x1234, 1));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| read(controller, 0x1234, 1));
     assert_eq!(finish(&mut sim, &task), [image_byte(0x1234)]);
     assert_eq!(findings(&sim), []);
 }
@@ -186,8 +188,8 @@ fn a_random_read_sends_the_addressed_byte() {
 #[test]
 fn a_sequential_read_sends_the_bytes_that_follow() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| read(controller, 0x0100, 4));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| read(controller, 0x0100, 4));
     let expected: Vec<_> = (0x100..0x104).map(image_byte).collect();
     assert_eq!(finish(&mut sim, &task), expected);
 }
@@ -199,8 +201,8 @@ fn a_sequential_read_sends_the_bytes_that_follow() {
 #[test]
 fn a_sequential_read_rolls_over_from_the_last_address_to_the_first() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| read(controller, 0x7FFE, 3));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| read(controller, 0x7FFE, 3));
     assert_eq!(finish(&mut sim, &task), [image_byte(0x7FFE), image_byte(0x7FFF), image_byte(0)]);
 }
 
@@ -211,8 +213,8 @@ fn a_sequential_read_rolls_over_from_the_last_address_to_the_first() {
 #[test]
 fn a_current_address_read_follows_the_last_byte_read() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         read(controller, 0x0040, 2).await;
         read_current(controller, 2).await
     });
@@ -226,8 +228,8 @@ fn a_current_address_read_follows_the_last_byte_read() {
 #[test]
 fn the_top_bit_of_the_address_is_ignored() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| read(controller, 0x8000 | 0x0123, 1));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| read(controller, 0x8000 | 0x0123, 1));
     assert_eq!(finish(&mut sim, &task), [image_byte(0x0123)]);
 }
 
@@ -240,9 +242,9 @@ fn the_top_bit_of_the_address_is_ignored() {
 #[test]
 fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
     let mut sim = Sim::new();
-    let Bench { controller, a0, .. } = bench(&mut sim);
+    let Bench { bench, controller, a0, .. } = bench(&mut sim);
     sim.drive(a0, Drive::High);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut answers = Vec::new();
         for control in [0xA0, 0xA2, 0xA4, 0xB2] {
             controller.start().await;
@@ -262,9 +264,9 @@ fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
 fn an_open_address_pin_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::FloatingInput);
-    let Bench { controller, a0, .. } = bench(&mut sim);
+    let Bench { bench, controller, a0, .. } = bench(&mut sim);
     sim.drive(a0, Drive::HighZ);
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         poll(controller).await;
     });
     sim.run_until(us(200)).unwrap();
@@ -279,8 +281,8 @@ fn an_open_address_pin_is_a_finding() {
 #[test]
 fn a_byte_write_stores_the_byte() {
     let mut sim = Sim::new();
-    let Bench { controller, eeprom, .. } = bench(&mut sim);
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, eeprom, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         let acknowledged = write(controller, 0x0200, &[0x5A]).await;
         controller.cx.delay(Time::from_ms(5)).await;
         (acknowledged, read(controller, 0x01FF, 3).await)
@@ -299,8 +301,8 @@ fn a_byte_write_stores_the_byte() {
 #[test]
 fn after_a_byte_write_a_current_address_read_sends_the_next_byte() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, 0x0200, &[0x5A]).await;
         controller.cx.delay(Time::from_ms(5)).await;
         read_current(controller, 1).await
@@ -317,8 +319,8 @@ fn after_a_byte_write_a_current_address_read_sends_the_next_byte() {
 #[test]
 fn a_page_write_wraps_to_the_start_of_its_page() {
     let mut sim = Sim::new();
-    let Bench { controller, eeprom, .. } = bench(&mut sim);
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, eeprom, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         write(controller, 0x007E, &[1, 2, 3, 4]).await;
     });
     sim.run_until(Time::from_ms(10)).unwrap();
@@ -336,9 +338,9 @@ fn a_page_write_wraps_to_the_start_of_its_page() {
 #[test]
 fn a_page_write_of_more_than_a_page_keeps_the_last_bytes() {
     let mut sim = Sim::new();
-    let Bench { controller, eeprom, .. } = bench(&mut sim);
+    let Bench { bench, controller, eeprom, .. } = bench(&mut sim);
     let data: Vec<u8> = (0..PAGE as u8 + 2).collect();
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         write(controller, 0x0100, &data).await;
     });
     sim.run_until(Time::from_ms(10)).unwrap();
@@ -357,8 +359,8 @@ fn a_page_write_of_more_than_a_page_keeps_the_last_bytes() {
 #[test]
 fn the_chip_does_not_acknowledge_until_the_write_cycle_is_over() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
         write(controller, 0x0000, &[0xAA]).await;
         let stop = cx.now() - QUARTER;
         let mut polls = 0;
@@ -384,9 +386,9 @@ fn the_chip_does_not_acknowledge_until_the_write_cycle_is_over() {
 #[test]
 fn a_write_while_write_protected_writes_nothing_and_leaves_the_chip_ready() {
     let mut sim = Sim::new();
-    let Bench { controller, eeprom, wp, .. } = bench(&mut sim);
+    let Bench { bench, controller, eeprom, wp, .. } = bench(&mut sim);
     sim.drive(wp, Drive::High);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         let acknowledged = write(controller, 0x0300, &[0x11, 0x22]).await;
         (acknowledged, poll(controller).await)
     });
@@ -404,8 +406,8 @@ fn a_write_while_write_protected_writes_nothing_and_leaves_the_chip_ready() {
 fn write_protect_is_sampled_at_the_stop_and_must_be_set_up_before_it() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let Bench { controller, eeprom, pins, wp, .. } = bench(&mut sim);
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, eeprom, pins, wp, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         for byte in [0xA0, 0x03, 0x00, 0x77] {
             controller.send(byte).await;
@@ -432,8 +434,8 @@ fn write_protect_is_sampled_at_the_stop_and_must_be_set_up_before_it() {
 #[test]
 fn the_chip_drives_sda_after_the_output_delay() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         for bit in (1..8).rev() {
             controller.clock(0xA0 >> bit & 1 != 0).await;
@@ -468,8 +470,9 @@ fn a_clock_too_fast_for_the_chip_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
     sim.allow(FindingKind::SetupTime);
-    let controller = Controller { quarter: Time::from_ns(500), ..bench(&mut sim).controller };
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let controller = Controller { quarter: Time::from_ns(500), ..controller };
+    sim.build(bench).spawn(move |_| async move {
         poll(controller).await;
     });
     sim.run_until(us(100)).unwrap();
@@ -488,8 +491,8 @@ fn a_clock_too_fast_for_the_chip_is_a_finding() {
 fn data_that_changes_too_close_to_the_clock_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.wait().await;
         controller.sda(true);
@@ -508,8 +511,8 @@ fn data_that_changes_too_close_to_the_clock_is_a_finding() {
 fn a_start_held_too_briefly_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         controller.wait().await;
         controller.sda(false);
         cx.delay(Time::from_ns(599)).await;
@@ -528,8 +531,8 @@ fn a_start_held_too_briefly_is_a_finding() {
 fn a_start_too_soon_after_a_stop_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.sda(false);
         controller.wait().await;
@@ -585,8 +588,8 @@ fn data_followed_by_a_start_is_undefined() {
 #[test]
 fn a_poll_with_a_stop_after_the_control_byte_writes_nothing() {
     let mut sim = Sim::new();
-    let Bench { controller, eeprom, .. } = bench(&mut sim);
-    let task = sim.spawn(move |_| poll(controller));
+    let Bench { bench, controller, eeprom, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| poll(controller));
     assert!(finish(&mut sim, &task));
     let memory = eeprom.memory(&mut sim);
     assert!(memory.iter().enumerate().all(|(address, &byte)| byte == image_byte(address)));

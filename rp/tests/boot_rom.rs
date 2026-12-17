@@ -155,7 +155,7 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let mut sim = Sim::new();
     let chip_select = sim.add_net("QSPI_SS");
-    let button = sim.add_driver(chip_select);
+    let button = sim.build_component("bench", None).add_driver(chip_select);
     sim.drive(button, Drive::Low);
     let config = Config::new(&boot_rom()).pin("QSPI_SS", chip_select);
     let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
@@ -272,8 +272,9 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
     let (tx, rx) = (chip.pin("GPIO0").unwrap(), chip.pin("GPIO1").unwrap());
     let adapter = chip.sim.add_component("adapter", None);
     let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
-    let cx = chip.sim.cx();
-    let session = chip.sim.spawn(|_| async move {
+    let mut bench = chip.sim.build_component("bench", None);
+    let cx = bench.cx();
+    let session = bench.spawn(|_| async move {
         // The firmware needs 128 ms for the crystal oscillator alone.
         cx.delay(Time::from_ms(150)).await;
         adapter.send(b"Hello, Pico! 123").await;
@@ -302,7 +303,7 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
 fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button() {
     let mut sim = Sim::new();
     let wire = sim.add_net("BUTTON");
-    let button = sim.add_driver(wire);
+    let button = sim.build_component("bench", None).add_driver(wire);
     let image = flash_image(include_bytes!("firmware/button.elf"));
     let mut chip = pico_with(sim, &image, &[("GPIO15", wire)]);
     let led = chip.pin("GPIO25").unwrap();

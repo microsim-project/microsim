@@ -48,10 +48,11 @@ fn an_input_change_during_an_enable_waits_for_it() {
     let [enable, input, output] = ["EN", "IN", "OUT"].map(|name| sim.add_net(name));
     let u1 = sim.add_component("U1", None);
     chip(&mut sim.build(u1), [enable, input], [output]);
-    let [en, data] = [enable, input].map(|net| sim.add_driver(net));
-    sim.drive(en, Drive::High);
-    sim.drive(data, Drive::Low);
-    sim.spawn(move |cx| async move {
+    let mut bench = sim.build_component("bench", None);
+    let [en, data] = [enable, input].map(|net| bench.add_driver(net));
+    bench.drive(en, Drive::High);
+    bench.drive(data, Drive::Low);
+    bench.spawn(move |cx| async move {
         cx.delay(ns(100)).await;
         cx.drive(en, Drive::Low);
         cx.delay(ns(5)).await;

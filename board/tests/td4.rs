@@ -30,6 +30,7 @@
 //! the carry of the instruction before it.
 
 use microsim_board::{Board, Builder, catalogue, netlist};
+use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time, first};
 use microsim_logic::In;
@@ -85,13 +86,12 @@ fn td4(sim: &mut Sim) -> Board {
 /// k low, data line j is low where bit j of word k is set, as its switch is
 /// closed, and pulled up where it is not. Where nobody knows whether a row is
 /// low, nobody knows the lines its switches close.
-fn rom(sim: &mut Sim, board: &Board, program: [u8; 16]) {
+fn rom(sim: &mut Sim, bench: ComponentId, board: &Board, program: [u8; 16]) {
     let pin = |reference: &str, pin: u8| board.pin(reference, &pin.to_string()).expect("a pin");
-    let bench = sim.add_component("bench", None);
-    let bench = sim.build(bench);
+    let mut bench = sim.build(bench);
     let rows = ROWS.map(|row| In::new(&bench, pin("U13", row)));
-    let lines: Vec<_> = (2..=9).map(|line| sim.add_driver(pin("U12", line))).collect();
-    sim.spawn(move |cx| async move {
+    let lines: Vec<_> = (2..=9).map(|line| bench.add_driver(pin("U12", line))).collect();
+    bench.spawn(move |cx| async move {
         loop {
             for (bit, &line) in lines.iter().enumerate() {
                 let mut drive = Drive::PullUp;
@@ -115,23 +115,24 @@ fn rom(sim: &mut Sim, board: &Board, program: [u8; 16]) {
 
 /// Drive the input port's lines to `nibble`: bits 0 and 1 on U7's 1C2 and 2C2,
 /// bits 2 and 3 on U8's.
-fn input(sim: &mut Sim, board: &Board, nibble: u8) {
+fn input(sim: &mut Sim, bench: ComponentId, board: &Board, nibble: u8) {
     for (bit, (reference, pin)) in
         [("U7", "4"), ("U7", "12"), ("U8", "4"), ("U8", "12")].into_iter().enumerate()
     {
-        let driver = sim.add_driver(board.pin(reference, pin).expect("a pin"));
+        let driver = sim.build(bench).add_driver(board.pin(reference, pin).expect("a pin"));
         sim.drive(driver, if nibble >> bit & 1 != 0 { Drive::High } else { Drive::Low });
     }
 }
 
 /// Hold RESET low, release it, and clock CLOCK from then on, rising half a
 /// period in.
-fn clock_and_reset(sim: &mut Sim, board: &Board) {
+fn clock_and_reset(sim: &mut Sim, bench: ComponentId, board: &Board) {
+    let mut bench = sim.build(bench);
     let [clock, reset] =
-        ["CLOCK", "RESET"].map(|name| sim.add_driver(board.net(name).expect("a net")));
-    sim.drive(clock, Drive::Low);
-    sim.drive(reset, Drive::Low);
-    sim.spawn(move |cx| async move {
+        ["CLOCK", "RESET"].map(|name| bench.add_driver(board.net(name).expect("a net")));
+    bench.drive(clock, Drive::Low);
+    bench.drive(reset, Drive::Low);
+    bench.spawn(move |cx| async move {
         cx.delay(RESET).await;
         cx.drive(reset, Drive::High);
         loop {
@@ -157,9 +158,10 @@ fn out(sim: &Sim, board: &Board, at: Time) -> Option<u8> {
 fn run(program: [u8; 16], port: u8, cycles: u64) -> Vec<Option<u8>> {
     let mut sim = Sim::new();
     let board = td4(&mut sim);
-    rom(&mut sim, &board, program);
-    input(&mut sim, &board, port);
-    clock_and_reset(&mut sim, &board);
+    let bench = sim.add_component("bench", None);
+    rom(&mut sim, bench, &board, program);
+    input(&mut sim, bench, &board, port);
+    clock_and_reset(&mut sim, bench, &board);
     let end = RESET + PERIOD * cycles;
     assert_eq!(sim.run_until(end), Ok(Stop::Deadline));
     (1..=cycles).map(|cycle| out(&sim, &board, RESET + PERIOD * cycle - Time::from_ns(1))).collect()

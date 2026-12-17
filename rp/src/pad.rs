@@ -48,7 +48,7 @@
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{self, Time};
 
 use crate::bus::Refused;
 use crate::spi;
@@ -211,7 +211,7 @@ pub(crate) struct Pad {
 impl Pad {
     /// A pad on `net` with `control` as its control register, as after
     /// reset, pulling its pin as that says.
-    pub fn new(sim: &mut Sim, net: NetId, control: u8, signal: Signal) -> Pad {
+    pub fn new(sim: &mut sim::Builder, net: NetId, control: u8, signal: Signal) -> Pad {
         let driver = sim.add_driver(net);
         let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
         let io = IO_RESET;

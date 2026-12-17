@@ -31,7 +31,7 @@ use microsim_chipdesc::{Chip, Core, Field, Fuse, Register};
 use microsim_core::Fault;
 use microsim_core::chip::{BuildError, NoSuchPin};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::Sim;
+use microsim_core::sim;
 use microsim_core::sim::net::NetId;
 
 pub mod apb;
@@ -471,8 +471,8 @@ fn routes(family: Family, chip: &Chip) -> Result<Vec<Route>, Error> {
 /// What a model's constructor gets: the simulation, for nets, the chip
 /// being built, what its peripherals will share, and the nets of
 /// peripheral signals.
-pub struct Context<'a> {
-    pub sim: &'a mut Sim,
+pub struct Context<'a, 'b> {
+    pub sim: &'a mut sim::Builder<'b>,
     pub builder: &'a mut Builder,
     /// What the chip's peripherals will share, as after reset.
     pub shared: Shared,
@@ -490,10 +490,14 @@ pub struct Context<'a> {
     pub(crate) reserved: Vec<String>,
 }
 
-impl<'a> Context<'a> {
+impl<'a, 'b> Context<'a, 'b> {
     /// A context with the gates of `gates`, each in its reset state, and
     /// the clock tree as after reset, with HCLK at the builder's frequency.
-    pub fn new(sim: &'a mut Sim, builder: &'a mut Builder, gates: &[GateDescription]) -> Self {
+    pub fn new(
+        sim: &'a mut sim::Builder<'b>,
+        builder: &'a mut Builder,
+        gates: &[GateDescription],
+    ) -> Self {
         let mut shared = Shared::new(builder.hz());
         let gates = gates
             .iter()
@@ -747,7 +751,7 @@ impl From<&'static Description> for Config {
 }
 
 impl Describe for Config {
-    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
         self.lsi.check().map_err(refused)?;
@@ -762,7 +766,7 @@ impl Describe for Config {
 }
 
 impl Describe for &'static Description {
-    fn describe(self: Box<Self>, sim: &mut Sim) -> Result<Builder, BuildError> {
+    fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
         Box::new(Config::new(*self)).describe(sim)
     }
 }
@@ -778,7 +782,7 @@ struct Options {
 }
 
 fn describe(
-    sim: &mut Sim,
+    sim: &mut sim::Builder,
     chip: &Description,
     board: BTreeMap<String, NetId>,
     start_up: StartUp,
@@ -916,6 +920,7 @@ impl Peripheral for Unmodelled {
 mod tests {
     use microsim_asm::thumb_asm;
     use microsim_core::Fault;
+    use microsim_core::sim::Sim;
     use microsim_loader::{EM_ARM, parse_elf};
 
     use super::*;
@@ -1208,7 +1213,7 @@ TSSOP20 = { pins = {} }
 
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
-        let other = sim.add_driver(wire);
+        let other = sim.build_component("bench", None).add_driver(wire);
         let id =
             Mcu::add_to(&mut sim, "U1", Config::new(stm32c031::device()).pin("PA0", wire)).unwrap();
         let mut mcu = Standalone { sim, id };
@@ -1239,7 +1244,7 @@ TSSOP20 = { pins = {} }
 
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
-        let other = sim.add_driver(wire);
+        let other = sim.build_component("bench", None).add_driver(wire);
         sim.schedule_drive(other, Drive::High, Time::from_us(1));
         sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
         sim.run_to(Time::from_us(3)).unwrap();

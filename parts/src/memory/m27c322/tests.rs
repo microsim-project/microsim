@@ -40,15 +40,16 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
     };
     let u1 = sim.add_component("U1", Some("M27C322"));
     add(&mut sim.build(u1), pins, timing, (0..WORDS).map(word_at).collect());
+    let bench = sim.add_component("bench", None);
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
     let address = pins.address.map(|net| driver(net, Drive::Low));
     let e = driver(pins.e, Drive::High);
     let g = driver(pins.g, Drive::High);
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         let mut events = events;
         events.sort_by_key(|&(at, _, _)| at);
         for (at, pin, drive) in events {

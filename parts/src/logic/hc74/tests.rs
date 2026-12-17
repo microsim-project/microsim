@@ -4,7 +4,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -21,6 +21,8 @@ const HALF: Time = ns(100);
 /// flip-flop's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     d: DriverId,
     clk: DriverId,
     pre: DriverId,
@@ -40,11 +42,13 @@ fn bench(sim: &mut Sim, timing: Timing) -> ([Controls; 2], [Pins; 2]) {
     });
     let u1 = sim.add_component("U1", Some("74HC74"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let controls = pins.map(|pins| Controls {
-        d: sim.add_driver(pins.d),
-        clk: sim.add_driver(pins.clk),
-        pre: sim.add_driver(pins.pre),
-        clr: sim.add_driver(pins.clr),
+        bench,
+        d: sim.build(bench).add_driver(pins.d),
+        clk: sim.build(bench).add_driver(pins.clk),
+        pre: sim.build(bench).add_driver(pins.pre),
+        clr: sim.build(bench).add_driver(pins.clr),
     });
     for controls in controls {
         sim.drive(controls.clk, Drive::Low);
@@ -84,7 +88,7 @@ where
 {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, timing);
-    sim.spawn(move |cx| script(cx, controls));
+    sim.build(controls[0].bench).spawn(move |cx| script(cx, controls));
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
     (sim, pins)
 }
@@ -331,12 +335,13 @@ fn with_d_tied_to_q_bar_it_divides_the_clock_by_two() {
     };
     let u1 = sim.add_component("U1", Some("74HC74"));
     add(&mut sim.build(u1), [pins, unused], Timing::TYPICAL_4V5);
-    let (clk, clr) = (sim.add_driver(pins.clk), sim.add_driver(pins.clr));
-    let pre = sim.add_driver(pins.pre);
-    sim.drive(pre, Drive::High);
-    sim.drive(clr, Drive::High);
-    sim.drive(clk, Drive::Low);
-    sim.spawn(move |cx| async move {
+    let mut bench = sim.build_component("bench", None);
+    let (clk, clr) = (bench.add_driver(pins.clk), bench.add_driver(pins.clr));
+    let pre = bench.add_driver(pins.pre);
+    bench.drive(pre, Drive::High);
+    bench.drive(clr, Drive::High);
+    bench.drive(clk, Drive::Low);
+    bench.spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, clk).await;
         cx.drive(clr, Drive::Low);
@@ -415,7 +420,7 @@ where
     for controls in controls {
         sim.drive(controls.d, Drive::Low);
     }
-    sim.spawn(move |cx| script(cx, controls[0]));
+    sim.build(controls[0].bench).spawn(move |cx| script(cx, controls[0]));
     sim.run_until(Time::from_us(5))
 }
 
@@ -427,7 +432,7 @@ where
 fn clocking_in_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5);
-    sim.spawn(move |cx| async move {
+    sim.build(controls[0].bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, controls[1].clk).await;
     });
@@ -448,7 +453,7 @@ fn a_floating_preset_is_a_finding_at_a_clock_edge() {
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
     sim.drive(controls[0].d, Drive::Low);
     sim.drive(controls[0].clr, Drive::Low);
-    sim.spawn(move |cx| async move {
+    sim.build(controls[0].bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls[0].clr, Drive::High);
         cx.drive(controls[0].pre, Drive::HighZ);
@@ -613,9 +618,8 @@ fn another_driver_on_an_output_is_a_contention() {
     for flip_flop in 0..2 {
         for output in outputs {
             let mut sim = Sim::new();
-            let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
-            let bench = sim.add_component("bench", None);
-            contenders.push(contender(sim, bench, output(&pins[flip_flop])));
+            let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
+            contenders.push(contender(sim, controls[0].bench, output(&pins[flip_flop])));
         }
     }
     assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"]);

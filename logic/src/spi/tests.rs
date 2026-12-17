@@ -7,7 +7,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentId, Fault, FindingKind};
 
 use super::testing::{Controller, HALF};
 use super::{Clock, ClockLabels, Deselected, Labels, Pins, Requirements, Target, Timing};
@@ -49,8 +49,8 @@ const SLOW: u8 = 0x5A;
 /// In each transfer the part takes a byte and answers with its complement,
 /// and then with the byte itself, its low four bits unknown. Then it
 /// ignores the clock. It keeps the bytes it took. The part is U1, and the
-/// controller is the bench's.
-fn bus(sim: &mut Sim) -> (Controller, State<Vec<u8>>) {
+/// controller is the bench's, which it returns too.
+fn bus(sim: &mut Sim) -> (Controller, State<Vec<u8>>, ComponentId) {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("DI"), r#do: net("DO") };
     let u1 = sim.add_component("U1", None);
@@ -75,7 +75,7 @@ fn bus(sim: &mut Sim) -> (Controller, State<Vec<u8>>) {
         }
     });
     let bench = sim.add_component("bench", None);
-    (Controller::on(&mut sim.build(bench), pins), taken)
+    (Controller::on(&mut sim.build(bench), pins), taken, bench)
 }
 
 /// Run the simulation to the end of a task and return its result.
@@ -93,8 +93,9 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 #[test]
 fn bytes_are_taken_most_significant_bit_first_and_answered_the_same_way() {
     let mut sim = Sim::new();
-    let (controller, taken) = bus(&mut sim);
-    let task = sim.spawn(move |_| async move { controller.ask(&[0b1100_1010], 1).await });
+    let (controller, taken, bench) = bus(&mut sim);
+    let task =
+        sim.build(bench).spawn(move |_| async move { controller.ask(&[0b1100_1010], 1).await });
     assert_eq!(finish(&mut sim, &task), [Some(0b0011_0101)]);
     assert_eq!(sim.with_state(&taken, |taken| taken.clone()), [0b1100_1010]);
 }
@@ -107,9 +108,9 @@ fn bytes_are_taken_most_significant_bit_first_and_answered_the_same_way() {
 #[test]
 fn mode_3_works_as_mode_0_does() {
     let mut sim = Sim::new();
-    let (controller, taken) = bus(&mut sim);
+    let (controller, taken, bench) = bus(&mut sim);
     let controller = controller.in_mode_3(&mut sim);
-    let task = sim.spawn(move |_| async move { controller.ask(&[0x81], 1).await });
+    let task = sim.build(bench).spawn(move |_| async move { controller.ask(&[0x81], 1).await });
     assert_eq!(finish(&mut sim, &task), [Some(0x7E)]);
     assert_eq!(sim.with_state(&taken, |taken| taken.clone()), [0x81]);
 }
@@ -121,8 +122,8 @@ fn mode_3_works_as_mode_0_does() {
 #[test]
 fn unknown_bits_are_driven_to_a_level_nobody_knows() {
     let mut sim = Sim::new();
-    let (controller, _) = bus(&mut sim);
-    let task = sim.spawn(move |_| async move {
+    let (controller, _, bench) = bus(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.select().await;
         controller.send(&[0xA0]).await;
         controller.receive().await;
@@ -146,9 +147,9 @@ fn unknown_bits_are_driven_to_a_level_nobody_knows() {
 #[test]
 fn do_follows_the_falling_clock_by_the_output_delay_and_is_released_after_deselect() {
     let mut sim = Sim::new();
-    let (controller, _) = bus(&mut sim);
+    let (controller, _, bench) = bus(&mut sim);
     // The answer to 0x0F is 0xF0: 1111_0000.
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench).spawn(move |cx| async move {
         controller.select().await;
         controller.send(&[0x0F]).await;
         let answer = cx.now();
@@ -179,8 +180,8 @@ fn do_follows_the_falling_clock_by_the_output_delay_and_is_released_after_desele
 #[test]
 fn deselect_ends_a_transfer_after_any_bit_and_the_next_starts_afresh() {
     let mut sim = Sim::new();
-    let (controller, taken) = bus(&mut sim);
-    let task = sim.spawn(move |_| async move {
+    let (controller, taken, bench) = bus(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.select().await;
         for _ in 0..3 {
             controller.clock(true).await;
@@ -199,9 +200,9 @@ fn deselect_ends_a_transfer_after_any_bit_and_the_next_starts_afresh() {
 #[test]
 fn a_cs_that_is_low_from_the_start_selects_nothing() {
     let mut sim = Sim::new();
-    let (controller, taken) = bus(&mut sim);
+    let (controller, taken, bench) = bus(&mut sim);
     sim.drive(controller.cs, Drive::Low);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.send(&[0x01]).await;
         let ignored = controller.receive().await;
         controller.deselect().await;
@@ -218,9 +219,10 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
     actions: impl FnOnce(Controller) -> F,
 ) -> Option<(FindingKind, String, &'static str)> {
     let mut sim = Sim::new();
-    let controller = Controller { half, ..bus(&mut sim).0 };
+    let (controller, _, bench) = bus(&mut sim);
+    let controller = Controller { half, ..controller };
     let actions = actions(controller);
-    sim.spawn(move |_| actions);
+    sim.build(bench).spawn(move |_| actions);
     match sim.run_until(Time::from_ms(1)) {
         Err(Fault::Finding { kind, net: Some(net), by, .. }) => Some((kind, net, by)),
         Ok(Stop::Deadline) => None,
@@ -407,7 +409,7 @@ fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
     });
     let bench = sim.add_component("bench", None);
     let controller = Controller::on(&mut sim.build(bench), pins);
-    let task = sim.spawn(move |_| async move { controller.ask(&[0x00], 2).await });
+    let task = sim.build(bench).spawn(move |_| async move { controller.ask(&[0x00], 2).await });
     assert_eq!(finish(&mut sim, &task), [Some(0xC3), Some(0xC2)]);
     // /CS falls at HALF. CLK rises at the end of the next HALF, and falls
     // HALF later, for each bit.

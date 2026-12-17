@@ -49,7 +49,7 @@ use std::iter;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Sim, first};
+use microsim_core::sim::{Builder, first};
 use microsim_core::{Fault, Finding};
 
 use crate::description::{ModelledRegister, PadDescription, PeripheralDescription};
@@ -132,7 +132,7 @@ pub fn new(
     remap: &Remap,
     line: Option<NetId>,
     outputs: &BTreeMap<String, NetId>,
-    sim: &mut Sim,
+    sim: &mut Builder,
     pins: &mut BTreeMap<String, NetId>,
 ) -> Result<Port, String> {
     let name = &description.name;

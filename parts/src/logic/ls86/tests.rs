@@ -59,10 +59,11 @@ fn a_floating_input_makes_y_unknown_after_the_shorter_delay() {
     let gates = four_gates(&mut sim);
     let u1 = sim.add_component("U1", Some("74LS86"));
     add(&mut sim.build(u1), gates, Timing::TYPICAL_5V);
-    let [a, b] = [gates[0].a, gates[0].b].map(|net| sim.add_driver(net));
+    let bench = sim.add_component("bench", None);
+    let [a, b] = [gates[0].a, gates[0].b].map(|net| sim.build(bench).add_driver(net));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
         cx.drive(a, Drive::HighZ);
     });
@@ -82,10 +83,11 @@ fn both_inputs_changing_at_once_take_the_longer_delay() {
     let gates = four_gates(&mut sim);
     let u1 = sim.add_component("U1", Some("74LS86"));
     add(&mut sim.build(u1), gates, Timing::TYPICAL_5V);
-    let [a, b] = [gates[0].a, gates[0].b].map(|net| sim.add_driver(net));
+    let bench = sim.add_component("bench", None);
+    let [a, b] = [gates[0].a, gates[0].b].map(|net| sim.build(bench).add_driver(net));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
         cx.drive(a, Drive::HighZ);
         cx.drive(b, Drive::High);

@@ -38,14 +38,15 @@ fn bench(timing: Timing, channel: usize, [oe, dir, a, b]: [Drive; 4]) -> Bench {
     };
     let u1 = sim.add_component("U1", Some("74LS245"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let mut driver = |net: NetId, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
-    let bench = (driver(pins.oe, oe), driver(pins.dir, dir));
+    let controls = (driver(pins.oe, oe), driver(pins.dir, dir));
     let sides = (driver(pins.a[channel], a), driver(pins.b[channel], b));
-    Bench { sim, pins, oe: bench.0, dir: bench.1, a: sides.0, b: sides.1 }
+    Bench { sim, pins, oe: controls.0, dir: controls.1, a: sides.0, b: sides.1 }
 }
 
 impl Bench {

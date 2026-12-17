@@ -729,8 +729,9 @@ fn firmware_reads_the_flash_jedec_id() {
     let sim = &mut mcu.sim;
     let wp = sim.add_net("WP");
     let hold = sim.add_net("HOLD");
+    let bench = sim.add_component("bench", None);
     for net in [wp, hold] {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };

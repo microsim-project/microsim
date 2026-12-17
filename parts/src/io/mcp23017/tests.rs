@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::i2c;
@@ -31,6 +31,8 @@ const WRITE: u8 = 0x40;
 const READ: u8 = 0x41;
 
 struct Bench {
+    /// The bench's component, which holds its drivers and tasks.
+    bench: ComponentId,
     controller: Controller,
     pins: Pins,
     /// The bench's drivers on GPA0 to GPA7 and GPB0 to GPB7, not driving.
@@ -63,7 +65,7 @@ fn bench(sim: &mut Sim) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
@@ -73,9 +75,9 @@ fn bench(sim: &mut Sim) -> Bench {
     let reset = driver(pins.reset, Drive::High);
     let gp = std::array::from_fn(|index| {
         let net = if index < 8 { gpa[index] } else { gpb[index - 8] };
-        sim.add_driver(net)
+        sim.build(bench).add_driver(net)
     });
-    Bench { controller, pins, gp, reset, a0 }
+    Bench { bench, controller, pins, gp, reset, a0 }
 }
 
 /// Write `data` from register `address` (section 3.2.2.1).
@@ -131,8 +133,8 @@ fn scl_rises(sim: &Sim, pins: &Pins) -> Vec<Time> {
 #[test]
 fn the_registers_reset_to_their_power_on_values() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| read(controller, IODIRA, 18));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| read(controller, IODIRA, 18));
     let mut expected = vec![0; 18];
     expected[..2].copy_from_slice(&[0xFF, 0xFF]);
     assert_eq!(finish(&mut sim, &task), expected);
@@ -145,9 +147,9 @@ fn the_registers_reset_to_their_power_on_values() {
 #[test]
 fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
     let mut sim = Sim::new();
-    let Bench { controller, a0, .. } = bench(&mut sim);
+    let Bench { bench, controller, a0, .. } = bench(&mut sim);
     sim.drive(a0, Drive::High);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut answers = Vec::new();
         for control in [0x40, 0x42, 0x44, 0x60] {
             controller.start().await;
@@ -165,9 +167,9 @@ fn the_chip_answers_only_to_the_levels_of_its_address_pins() {
 #[test]
 fn a_floating_address_pin_is_a_finding() {
     let mut sim = Sim::new();
-    let Bench { controller, a0, .. } = bench(&mut sim);
+    let Bench { bench, controller, a0, .. } = bench(&mut sim);
     sim.drive(a0, Drive::HighZ);
-    sim.spawn(move |_| write(controller, OLATA, &[0x00]));
+    sim.build(bench).spawn(move |_| write(controller, OLATA, &[0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
     assert!(
         matches!(fault, Fault::Finding { kind: FindingKind::FloatingInput, by: "A0", .. }),
@@ -185,8 +187,8 @@ fn a_floating_address_pin_is_a_finding() {
 #[test]
 fn an_output_follows_its_latch_after_the_output_delay() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim);
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         write(controller, IODIRA, &[0x00]).await;
         write(controller, OLATA, &[0x02]).await;
     });
@@ -209,8 +211,8 @@ fn an_output_follows_its_latch_after_the_output_delay() {
 #[test]
 fn an_input_floats_until_its_pull_up_is_on() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
         let before = cx.level(pins.gpa[3]);
         write(controller, GPPUA, &[0x08]).await;
         cx.delay(Time::from_us(1)).await;
@@ -226,8 +228,8 @@ fn an_input_floats_until_its_pull_up_is_on() {
 #[test]
 fn writing_gpio_writes_the_latch() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, GPIOA, &[0x5A]).await;
         read(controller, OLATA, 1).await
     });
@@ -241,11 +243,11 @@ fn writing_gpio_writes_the_latch() {
 #[test]
 fn gpio_reads_the_pins_with_the_inputs_inverted_by_ipol() {
     let mut sim = Sim::new();
-    let Bench { controller, gp, .. } = bench(&mut sim);
+    let Bench { bench, controller, gp, .. } = bench(&mut sim);
     for (bit, high) in [true, false, true, true, false, false, true].into_iter().enumerate() {
         sim.drive(gp[bit], if high { Drive::High } else { Drive::Low });
     }
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         // Pin 7 an output, driving 0.
         write(controller, IODIRA, &[0x7F]).await;
         write(controller, IPOLA, &[0x03]).await;
@@ -261,11 +263,11 @@ fn gpio_reads_the_pins_with_the_inputs_inverted_by_ipol() {
 #[test]
 fn pin_7_as_an_input_reads_as_a_level_nobody_knows() {
     let mut sim = Sim::new();
-    let Bench { controller, gp, .. } = bench(&mut sim);
+    let Bench { bench, controller, gp, .. } = bench(&mut sim);
     for driver in &gp[..7] {
         sim.drive(*driver, Drive::Low);
     }
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         set_pointer(controller, GPIOA).await;
         let levels = controller.receive_levels(false).await;
         controller.stop().await;
@@ -284,11 +286,11 @@ fn pin_7_as_an_input_reads_as_a_level_nobody_knows() {
 fn reading_a_floating_input_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::FloatingInput);
-    let Bench { controller, gp, .. } = bench(&mut sim);
+    let Bench { bench, controller, gp, .. } = bench(&mut sim);
     for driver in &gp[1..7] {
         sim.drive(*driver, Drive::Low);
     }
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         set_pointer(controller, GPIOA).await;
         controller.receive_levels(false).await;
         controller.stop().await;
@@ -307,8 +309,8 @@ fn reading_a_floating_input_is_a_finding() {
 #[test]
 fn sequential_reads_roll_over_after_the_last_register() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, OLATA, &[0x11, 0x22]).await;
         read(controller, OLATA, 3).await
     });
@@ -323,8 +325,8 @@ fn sequential_reads_roll_over_after_the_last_register() {
 #[test]
 fn byte_mode_toggles_between_a_pair_with_bank_0() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, OLATA, &[0x11, 0x22]).await;
         // SEQOP.
         write(controller, IOCON, &[0x20]).await;
@@ -340,8 +342,8 @@ fn byte_mode_toggles_between_a_pair_with_bank_0() {
 #[test]
 fn byte_mode_stays_on_one_register_with_bank_1() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, OLATA, &[0x33]).await;
         // BANK and SEQOP.
         write(controller, IOCON, &[0xA0]).await;
@@ -360,8 +362,8 @@ fn byte_mode_stays_on_one_register_with_bank_1() {
 #[test]
 fn writing_on_past_bank_reaches_an_address_with_no_register() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| write(controller, IOCON, &[0x80, 0x00]));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| write(controller, IOCON, &[0x80, 0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
     assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("register address")));
 }
@@ -373,8 +375,8 @@ fn writing_on_past_bank_reaches_an_address_with_no_register() {
 #[test]
 fn unimplemented_and_read_only_bits_ignore_writes() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, IOCON, &[0x03]).await;
         write(controller, INTFA, &[0xFF]).await;
         [read(controller, IOCON, 1).await, read(controller, INTFA, 1).await]
@@ -388,8 +390,8 @@ fn unimplemented_and_read_only_bits_ignore_writes() {
 #[test]
 fn a_read_before_the_pointer_is_set_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         controller.send(READ).await;
         controller.receive_all(1).await;
@@ -419,7 +421,7 @@ fn a_change_on_an_input_raises_the_interrupt_and_captures_the_port() {
     let bench = bench(&mut sim);
     inputs_high(&mut sim, &bench);
     let Bench { controller, pins, gp, .. } = bench;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, IODIRA, &[0x7F]).await;
         write(controller, GPINTENA, &[0x04]).await;
         cx.delay(Time::from_us(10)).await;
@@ -445,7 +447,7 @@ fn reading_intcap_clears_the_interrupt() {
     let bench = bench(&mut sim);
     inputs_high(&mut sim, &bench);
     let Bench { controller, pins, gp, .. } = bench;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, IODIRA, &[0x7F]).await;
         write(controller, GPINTENA, &[0x01]).await;
         cx.drive(gp[0], Drive::Low);
@@ -477,7 +479,7 @@ fn a_change_while_the_interrupt_is_active_waits_until_it_is_cleared() {
     let bench = bench(&mut sim);
     inputs_high(&mut sim, &bench);
     let Bench { controller, gp, .. } = bench;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, IODIRA, &[0x7F]).await;
         write(controller, GPINTENA, &[0x03]).await;
         cx.drive(gp[0], Drive::Low);
@@ -506,7 +508,7 @@ fn an_interrupt_from_defval_remains_while_the_pin_differs() {
     let bench = bench(&mut sim);
     inputs_high(&mut sim, &bench);
     let Bench { controller, pins, gp, .. } = bench;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, IODIRA, &[0x7F]).await;
         write(controller, DEFVALA, &[0x01]).await;
         write(controller, INTCONA, &[0x01]).await;
@@ -543,7 +545,7 @@ fn iocon_sets_how_the_interrupt_pins_drive() {
         let bench = bench(&mut sim);
         inputs_high(&mut sim, &bench);
         let Bench { controller, pins, gp, .. } = bench;
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(bench.bench).spawn(move |cx| async move {
             write(controller, IOCON, &[iocon]).await;
             write(controller, IODIRA, &[0x7F]).await;
             write(controller, GPINTENA, &[0x01]).await;
@@ -564,8 +566,8 @@ fn iocon_sets_how_the_interrupt_pins_drive() {
 #[test]
 fn interrupt_on_change_on_pin_7_as_an_input_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| write(controller, GPINTENA, &[0x80]));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| write(controller, GPINTENA, &[0x80]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
     assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("pin 7")));
 }
@@ -577,8 +579,8 @@ fn interrupt_on_change_on_pin_7_as_an_input_is_undefined() {
 #[test]
 fn pin_7_is_still_output_only_after_reset() {
     let mut sim = Sim::new();
-    let Bench { controller, reset, .. } = bench(&mut sim);
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, reset, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         cx.drive(reset, Drive::Low);
         cx.delay(Time::from_us(2)).await;
         cx.drive(reset, Drive::High);
@@ -598,8 +600,8 @@ fn pin_7_is_still_output_only_after_reset() {
 #[test]
 fn reset_restores_the_registers_and_releases_the_outputs() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, reset, .. } = bench(&mut sim);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, reset, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
         write(controller, IODIRA, &[0x00]).await;
         write(controller, OLATA, &[0x01]).await;
         cx.delay(Time::from_us(10)).await;
@@ -622,8 +624,8 @@ fn reset_restores_the_registers_and_releases_the_outputs() {
 fn a_reset_pulse_too_short_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
-    let Bench { reset, .. } = bench(&mut sim);
-    sim.spawn(move |cx| async move {
+    let Bench { bench, reset, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         cx.delay(Time::from_us(10)).await;
         cx.drive(reset, Drive::Low);
         cx.delay(ns(999)).await;
@@ -641,9 +643,9 @@ fn a_reset_pulse_too_short_is_a_finding() {
 #[test]
 fn a_transfer_during_reset_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { controller, reset, .. } = bench(&mut sim);
+    let Bench { bench, controller, reset, .. } = bench(&mut sim);
     sim.drive(reset, Drive::Low);
-    sim.spawn(move |_| write(controller, OLATB, &[0x00]));
+    sim.build(bench).spawn(move |_| write(controller, OLATB, &[0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
     assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("in reset")));
 }

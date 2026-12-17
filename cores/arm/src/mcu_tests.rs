@@ -7,7 +7,7 @@ use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
+use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::exception_tests::label;
@@ -306,7 +306,7 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
     let net = sim.add_net("LED");
-    let driver = sim.add_driver(net);
+    let driver = sim.build_component("bench", None).add_driver(net);
     builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
     builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
     builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
@@ -624,7 +624,7 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
     builder.memory("flash", 0, 0x1000, false, 0xFF);
     let mut sim = Sim::new();
     let net = sim.add_net("LED");
-    let driver = sim.add_driver(net);
+    let driver = sim.build_component("bench", None).add_driver(net);
     let led = builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
     builder.claim(led, 0x5000_0000, 0x5000_0003);
     let id = builder.add_to(&mut sim, "U1").unwrap();
@@ -919,7 +919,8 @@ impl Peripheral for OpenDrain {
 fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
     let mut sim = Sim::new();
     let wire = sim.add_net("wire");
-    let pull_up = sim.add_driver(wire);
+    let bench = sim.add_component("bench", None);
+    let pull_up = sim.build(bench).add_driver(wire);
     sim.drive(pull_up, Drive::PullUp);
 
     let low = thumb_asm!(
@@ -947,7 +948,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             .memory("flash", FLASH, 0x1000, false, 0xFF)
             .alias(0, "flash")
             .memory("ram", RAM, 0x1000, true, 0);
-        builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.add_driver(wire)));
+        builder.peripheral("PAD", LED, LED + 3, OpenDrain(sim.build(bench).add_driver(wire)));
         let id = builder.add_to(&mut sim, "U1").unwrap();
         let mcu = sim.get_mut(id);
         mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
@@ -1052,7 +1053,9 @@ const LED_ON: &[u8] = thumb_asm!(
 /// The chip of [`chip`] running [`LED_ON`], with a reset pin whose net a
 /// test drives high, and other peripherals the test adds. Returns it, the
 /// LED's net and the driver of the reset pin's net.
-fn chip_with_reset_pin(add: impl FnOnce(&mut Builder, &mut Sim)) -> (Standalone, NetId, DriverId) {
+fn chip_with_reset_pin(
+    add: impl FnOnce(&mut Builder, &mut sim::Builder),
+) -> (Standalone, NetId, DriverId) {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
@@ -1060,10 +1063,11 @@ fn chip_with_reset_pin(add: impl FnOnce(&mut Builder, &mut Sim)) -> (Standalone,
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
     let led = sim.add_net("LED");
-    let driver = sim.add_driver(led);
     let nrst = sim.add_net("NRST");
-    let board = sim.add_driver(nrst);
-    sim.drive(board, Drive::High);
+    let mut bench = sim.build_component("bench", None);
+    let driver = bench.add_driver(led);
+    let board = bench.add_driver(nrst);
+    bench.drive(board, Drive::High);
     builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
     builder.peripheral(
         "RESET",
@@ -1071,7 +1075,7 @@ fn chip_with_reset_pin(add: impl FnOnce(&mut Builder, &mut Sim)) -> (Standalone,
         RESET + 3,
         Async::new(ResetPin { net: nrst }, hold_while_low),
     );
-    add(&mut builder, &mut sim);
+    add(&mut builder, &mut bench);
     let id = builder.add_to(&mut sim, "U1").unwrap();
     let mut mcu = Standalone { sim, id };
     mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();

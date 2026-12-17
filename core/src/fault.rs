@@ -61,7 +61,7 @@ pub enum Fault {
     },
     /// A fault that the model of `component` stopped the run with, such as
     /// a command to it that is not modelled. See
-    /// [`Sim::in_component`](crate::sim::Sim::in_component).
+    /// [`Sim::build`](crate::sim::Sim::build).
     In { component: Component, fault: Box<Fault> },
 }
 

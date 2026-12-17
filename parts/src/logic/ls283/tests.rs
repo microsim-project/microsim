@@ -254,9 +254,10 @@ fn the_outputs_settle_at_power_on() {
     let pins = Pins { a: [a1, a2, a3, a4], b: [b1, b2, b3, b4], c0, sum: [s1, s2, s3, s4], c4 };
     let u1 = sim.add_component("U1", Some("74LS283"));
     add(&mut sim.build(u1), pins, Timing::TYPICAL_5V);
+    let bench = sim.add_component("bench", None);
     // 1 + 0 + 0.
     for (net, high) in [c0, a1, a2, a3, a4, b1, b2, b3, b4].into_iter().zip(word(false, 1, 0)) {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, if high { H } else { L });
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));

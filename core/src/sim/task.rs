@@ -372,7 +372,7 @@ impl TaskCx {
     /// Report something probably wrong. See [`crate::finding`].
     ///
     /// A finding that names no component takes the one this handle was
-    /// made in, if any: see [`Sim::in_component`](super::Sim::in_component).
+    /// made in, if any: see [`Sim::build`](super::Sim::build).
     pub fn report(&self, mut finding: crate::Finding) {
         finding.component = finding.component.or(self.component);
         self.effect(Effect::Finding(finding));
@@ -383,7 +383,7 @@ impl TaskCx {
     /// model. See [`crate::Fault`].
     ///
     /// If this handle was made in a component, the run stops with
-    /// [`Fault::In`] naming it: see [`Sim::in_component`](super::Sim::in_component).
+    /// [`Fault::In`] naming it: see [`Sim::build`](super::Sim::build).
     pub fn fault(&self, fault: Fault) {
         self.scope(|scope| {
             scope.fault.borrow_mut().get_or_insert((fault, self.component));

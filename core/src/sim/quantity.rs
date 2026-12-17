@@ -95,7 +95,7 @@ mod tests {
         at: Time,
         read: impl FnOnce() -> R + Send + 'static,
     ) -> R {
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build_component("bench", None).spawn(move |cx| async move {
             cx.until(at).await;
             read()
         });

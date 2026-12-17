@@ -164,7 +164,7 @@ mod tests {
         let (tx, line) = (sim.add_net("TX"), sim.add_net("LINE"));
         let u1 = sim.add_component("U1", None);
         let _port = SerialPort::new(&mut sim.build(u1), tx, line, 9600);
-        let sender = sim.add_driver(line);
+        let sender = sim.build_component("bench", None).add_driver(line);
         sim.drive(sender, Drive::High);
         sim.schedule_drive(sender, Drive::Low, Time::from_ms(1));
         sim.schedule_drive(sender, Drive::HighZ, Time::from_us(1300));
@@ -181,13 +181,14 @@ mod tests {
     fn two_ports_talk_to_each_other() {
         let mut sim = Sim::new();
         let (a, mut b) = pair(&mut sim, 9600, 9600);
-        let cx = sim.cx();
         let wire = sim.nets().find("A_TO_B").unwrap();
+        let mut bench = sim.build_component("bench", None);
+        let cx = bench.cx();
 
-        let sender = sim.spawn(|_| async move {
+        let sender = bench.spawn(|_| async move {
             a.send(b"Hi").await;
         });
-        let receiver = sim.spawn(|_| async move {
+        let receiver = bench.spawn(|_| async move {
             let frames = [b.receive().await, b.receive().await];
             (frames, cx.now())
         });
@@ -224,11 +225,12 @@ mod tests {
     fn a_port_listens_while_it_sends() {
         let mut sim = Sim::new();
         let (mut a, mut b) = pair(&mut sim, 115_200, 115_200);
-        let from_a = sim.spawn(|_| async move {
+        let mut bench = sim.build_component("bench", None);
+        let from_a = bench.spawn(|_| async move {
             a.send(b"ping").await;
             a.receive_bytes(4).await
         });
-        let from_b = sim.spawn(|_| async move {
+        let from_b = bench.spawn(|_| async move {
             b.send(b"pong").await;
             b.receive_bytes(4).await
         });
@@ -243,8 +245,9 @@ mod tests {
     fn a_port_at_the_wrong_baud_rate_reports_what_it_sees() {
         let mut sim = Sim::new();
         let (a, mut b) = pair(&mut sim, 9600, 19_200);
-        sim.spawn(|_| async move { a.send_byte(0x00).await });
-        let seen = sim.spawn(|_| async move { b.receive().await });
+        let mut bench = sim.build_component("bench", None);
+        bench.spawn(|_| async move { a.send_byte(0x00).await });
+        let seen = bench.spawn(|_| async move { b.receive().await });
         sim.run_until(Time::from_ms(10)).unwrap();
         // Nine low bits at 9600 Bd look like eighteen at 19200 Bd: all
         // zeroes, and no stop bit where one should be.

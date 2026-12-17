@@ -3,7 +3,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 use std::future::Future;
 
 use super::{Pins, Timing, add};
@@ -20,6 +20,8 @@ const HALF: Time = ns(100);
 /// The drivers a bench holds on a chip's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     oe: DriverId,
     le: DriverId,
     d: [DriverId; 8],
@@ -37,10 +39,12 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
     };
     let u1 = sim.add_component("U1", Some("74HC573"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let controls = Controls {
-        oe: sim.add_driver(pins.oe),
-        le: sim.add_driver(pins.le),
-        d: pins.d.map(|net| sim.add_driver(net)),
+        bench,
+        oe: sim.build(bench).add_driver(pins.oe),
+        le: sim.build(bench).add_driver(pins.le),
+        d: pins.d.map(|net| sim.build(bench).add_driver(net)),
     };
     sim.drive(controls.oe, Drive::Low);
     sim.drive(controls.le, Drive::Low);
@@ -122,7 +126,7 @@ fn each_latch_is_transparent_while_le_is_high() {
 fn a_latch_holds_d_from_when_le_fell() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, 0);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         latch(cx, controls, 0xa5).await;
         set_d(cx, controls, 0x3c);
         cx.delay(HALF).await;
@@ -144,7 +148,7 @@ fn a_latch_holds_d_from_when_le_fell() {
 fn the_latches_take_data_while_the_outputs_are_off() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, 0);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         cx.drive(controls.oe, Drive::High);
         latch(cx, controls, 0x81).await;
         let off = cx.level(pins.q[0]);
@@ -163,7 +167,7 @@ fn the_latches_take_data_while_the_outputs_are_off() {
 fn nobody_knows_what_the_latches_hold_until_le_is_high() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, 0xff);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.le, Drive::High);
     });
@@ -182,7 +186,7 @@ fn nobody_knows_what_the_latches_hold_until_le_is_high() {
 fn a_floating_le_loses_the_latches() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, 0);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         latch(cx, controls, 0x0f).await;
         let held = shown(cx, pins);
         cx.drive(controls.le, Drive::HighZ);
@@ -199,7 +203,7 @@ fn an_unknown_d_is_latched_as_unknown() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, 0);
     sim.drive(controls.d[3], Drive::Unknown);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.le, Drive::High);
         cx.delay(HALF).await;
@@ -223,7 +227,7 @@ fn outputs_follow_after_their_delays() {
     {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(controls.bench).spawn(move |cx| async move {
             // LE rises with D high: Q follows LE. D falls while LE is high:
             // Q follows D. Then OE turns Q off and on again.
             latch(cx, controls, 0).await;
@@ -270,7 +274,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_4V5, 0);
         sim.drive(controls.oe, oe);
-        let other = sim.add_driver(pins.q[4]);
+        let other = sim.build(controls.bench).add_driver(pins.q[4]);
         sim.schedule_drive(other, Drive::Low, Time::from_us(1));
         let found = Fault::Finding {
             kind: FindingKind::Contention,
@@ -303,7 +307,7 @@ fn latching_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_4V5, 0);
     sim.drive(controls.d[6], Drive::HighZ);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.le, Drive::High);
         cx.delay(HALF).await;
@@ -328,7 +332,7 @@ where
 {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, timing, 0);
-    sim.spawn(move |cx| script(cx, controls));
+    sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
 }
 

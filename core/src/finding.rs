@@ -126,7 +126,7 @@ pub struct Finding {
     /// What noticed it, such as "a GPIO input register" or the pin "CP".
     pub by: &'static str,
     /// The component whose model noticed it, if the model was built in
-    /// one. See [`Sim::in_component`](crate::sim::Sim::in_component).
+    /// one. See [`Sim::build`](crate::sim::Sim::build).
     pub component: Option<ComponentId>,
 }
 

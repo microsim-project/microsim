@@ -8,7 +8,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Component, FindingKind};
+use microsim_core::{Component, ComponentId, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_logic::buffer::{Timing, buffer};
 use microsim_logic::{In, Out};
@@ -51,6 +51,8 @@ const SLEEP: &[u8] = thumb_asm!(
 
 struct Bench {
     mcu: Standalone,
+    /// The test bench, which drives the board from outside the chip.
+    bench: ComponentId,
     nss: NetId,
     sck: NetId,
     miso: NetId,
@@ -62,15 +64,15 @@ fn board(firmware: &[u8]) -> Bench {
     let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
-    Bench { mcu, nss, sck, miso, mosi }
+    let bench = mcu.sim.add_component("bench", None);
+    Bench { mcu, bench, nss, sck, miso, mosi }
 }
 
 /// The board sleeping, with SPI1 clocked and on its pins, and MOSI looped
 /// back to MISO.
 fn bench() -> Bench {
     let mut b = board(SLEEP);
-    let bench = b.mcu.sim.add_component("bench", None);
-    let mut bench = b.mcu.sim.build(bench);
+    let mut bench = b.mcu.sim.build(b.bench);
     let (mosi, miso) = (In::new(&bench, b.mosi), b.miso);
     let output = Out::delayed(&mut bench, miso, Time::ZERO);
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
@@ -480,7 +482,7 @@ fn ssi_low_in_a_controller_is_a_mode_fault() {
 fn ssoe_drives_nss_low_while_spe_is_set() {
     let mut b = bench();
     let nss = b.nss;
-    let pull = b.mcu.sim.add_driver(nss);
+    let pull = b.mcu.sim.build(b.bench).add_driver(nss);
     b.mcu.sim.drive(pull, Drive::PullUp);
     b.set(reg::CR2, BYTES | SSOE).set(reg::CR1, MSTR | 2 << 3);
     let later = b.now() + 2;
@@ -617,13 +619,13 @@ fn flash_board(firmware: &[u8]) -> Bench {
     let wp = sim.add_net("WP");
     let hold = sim.add_net("HOLD");
     for net in [wp, hold] {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(b.bench).add_driver(net);
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs: b.nss, clk: b.sck, di: b.mosi, r#do: b.miso, wp, hold };
     let u2 = sim.add_component("U2", Some("W25Q16JV"));
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
-    let pull = sim.add_driver(b.nss);
+    let pull = sim.build(b.bench).add_driver(b.nss);
     sim.drive(pull, Drive::PullUp);
     b
 }

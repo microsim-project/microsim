@@ -148,9 +148,10 @@ const START: &str = stm8_asm!(
 #[test]
 fn afr6_moves_the_stm8s105s_i2c_to_pb4_and_pb5() {
     let mut mcu = chip_with_afr(stm8s105::device(), START, 1 << 6);
+    let bench = mcu.sim.add_component("bench", None);
     for pin in ["PB4", "PB5", "PE1", "PE2"] {
         let net = mcu.pin(pin).unwrap();
-        let driver = mcu.sim.add_driver(net);
+        let driver = mcu.sim.build(bench).add_driver(net);
         mcu.sim.drive(driver, Drive::PullUp);
     }
     mcu.run_to(Time::from_us(100)).unwrap();
@@ -188,7 +189,7 @@ fn afr4_gives_tim1s_break_input_pb5() {
     assert_eq!(shipped.run_to(Time::from_us(100)), Err(Fault::Unmodelled { what }));
     let mut remapped = chip_with_afr(stm8s103::device(), program, 1 << 4);
     let net = remapped.pin("PB5").unwrap();
-    let driver = remapped.sim.add_driver(net);
+    let driver = remapped.sim.build_component("bench", None).add_driver(net);
     remapped.sim.drive(driver, Drive::PullUp);
     assert_eq!(remapped.run_to(Time::from_us(100)), Ok(Stop::Deadline));
 }

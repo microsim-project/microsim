@@ -5,7 +5,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -21,6 +21,8 @@ const HALF: Time = ns(1000);
 /// The drivers a bench holds on a counter's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     clock: DriverId,
     inhibit: DriverId,
     reset: DriverId,
@@ -43,10 +45,12 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
     let pins = pins(sim, "");
     let u1 = sim.add_component("U1", Some("CD4017B"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let controls = Controls {
-        clock: sim.add_driver(pins.clock),
-        inhibit: sim.add_driver(pins.clock_inhibit),
-        reset: sim.add_driver(pins.reset),
+        bench,
+        clock: sim.build(bench).add_driver(pins.clock),
+        inhibit: sim.build(bench).add_driver(pins.clock_inhibit),
+        reset: sim.build(bench).add_driver(pins.reset),
     };
     for driver in [controls.clock, controls.inhibit, controls.reset] {
         sim.drive(driver, Drive::Low);
@@ -90,7 +94,7 @@ fn history(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
 fn nobody_knows_the_count_until_reset() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, controls.reset).await;
     });
@@ -114,7 +118,7 @@ fn nobody_knows_the_count_until_reset() {
 fn the_counter_counts_to_nine_and_wraps() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
         let mut seen = Vec::new();
         for _ in 0..12 {
@@ -142,7 +146,7 @@ fn outputs_follow_after_their_propagation_delays() {
     ] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing);
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(controls.bench).spawn(move |cx| async move {
             pulse(cx, controls.reset).await;
             for _ in 0..4 {
                 pulse(cx, controls.clock).await;
@@ -173,7 +177,7 @@ fn outputs_follow_after_their_propagation_delays() {
 fn clock_inhibit_high_holds_the_count() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
         pulse(cx, controls.clock).await;
         cx.drive(controls.inhibit, Drive::High);
@@ -199,7 +203,7 @@ fn clock_inhibit_high_holds_the_count() {
 fn a_falling_clock_inhibit_counts_while_clock_is_high() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
         cx.drive(controls.inhibit, Drive::High);
         cx.delay(HALF).await;
@@ -225,7 +229,7 @@ fn a_falling_clock_inhibit_counts_while_clock_is_high() {
 fn reset_clears_the_count_at_once_and_holds_it() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
         for _ in 0..7 {
             pulse(cx, controls.clock).await;
@@ -258,15 +262,17 @@ fn carry_out_clocks_the_next_counter() {
     add(&mut sim.build(u1), first, Timing::TYPICAL_5V);
     let u2 = sim.add_component("U2", Some("CD4017B"));
     add(&mut sim.build(u2), second, Timing::TYPICAL_5V);
+    let mut bench = sim.build_component("bench", None);
     let controls = Controls {
-        clock: sim.add_driver(first.clock),
-        inhibit: sim.add_driver(first.clock_inhibit),
-        reset: sim.add_driver(first.reset),
+        bench: bench.component(),
+        clock: bench.add_driver(first.clock),
+        inhibit: bench.add_driver(first.clock_inhibit),
+        reset: bench.add_driver(first.reset),
     };
     for driver in [controls.clock, controls.inhibit, controls.reset] {
-        sim.drive(driver, Drive::Low);
+        bench.drive(driver, Drive::Low);
     }
-    let task = sim.spawn(move |cx| async move {
+    let task = bench.spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
         for _ in 0..27 {
             pulse(cx, controls.clock).await;
@@ -297,7 +303,7 @@ fn a_floating_clock_inhibit_is_a_finding_at_a_clock_edge() {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
     sim.drive(controls.inhibit, Drive::HighZ);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         pulse(cx, controls.clock).await;
     });
@@ -314,7 +320,7 @@ fn a_floating_clock_inhibit_is_a_finding_at_a_clock_edge() {
 fn a_floating_reset_loses_the_count() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
         cx.drive(controls.reset, Drive::HighZ);
         cx.delay(HALF).await;
@@ -336,7 +342,7 @@ where
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
     sim.drive(controls.reset, Drive::High);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.reset, Drive::Low);
         cx.delay(HALF).await;
@@ -446,10 +452,9 @@ fn reset_must_be_removed_before_the_clock() {
 fn another_driver_on_an_output_is_a_contention() {
     let contenders: [_; 11] = std::array::from_fn(|output| {
         let mut sim = Sim::new();
-        let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V);
+        let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
         let net = if output < 10 { pins.outputs[output] } else { pins.carry_out };
-        let bench = sim.add_component("bench", None);
-        contender(sim, bench, net)
+        contender(sim, controls.bench, net)
     });
     let names: [_; 11] = std::array::from_fn(|output| match output {
         10 => "CD4017B CARRY OUT".to_string(),

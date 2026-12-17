@@ -464,7 +464,7 @@ fn a_reset_drives_the_outputs_low() {
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
     let wire = sim.add_net("HOST");
-    let host = sim.add_driver(wire);
+    let host = sim.build_component("bench", None).add_driver(wire);
     sim.drive(host, Drive::Low);
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let config = crate::rp2040::Config::new(&rom).pin("GPIO3", wire);

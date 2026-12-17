@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 use std::future::Future;
 
 use super::{Pins, Timing, add};
@@ -21,6 +21,8 @@ const HALF: Time = ns(100);
 /// The drivers a bench holds on a chip's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     clr: DriverId,
     clk: DriverId,
     d: [DriverId; 8],
@@ -38,10 +40,12 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
     };
     let u1 = sim.add_component("U1", Some("74LS273"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let controls = Controls {
-        clr: sim.add_driver(pins.clr),
-        clk: sim.add_driver(pins.clk),
-        d: pins.d.map(|net| sim.add_driver(net)),
+        bench,
+        clr: sim.build(bench).add_driver(pins.clr),
+        clk: sim.build(bench).add_driver(pins.clk),
+        d: pins.d.map(|net| sim.build(bench).add_driver(net)),
     };
     sim.drive(controls.clr, Drive::High);
     sim.drive(controls.clk, Drive::Low);
@@ -119,7 +123,7 @@ fn the_rising_clock_edge_takes_d() {
     for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [17, 18]), (Timing::MAX_5V, [27, 27])] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             clock_in(cx, controls, 0xa5).await;
             clock_in(cx, controls, 0x5a).await;
         });
@@ -142,7 +146,7 @@ fn the_rising_clock_edge_takes_d() {
 fn d_has_no_effect_between_rising_edges() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         clock_in(cx, controls, 0x0f).await;
         // CLK is low: change D, then raise CLK, change D while it is high, and
         // lower it.
@@ -174,7 +178,7 @@ fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 18), (Timing::MAX_5V, 27)] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             clock_in(cx, controls, 0xff).await;
             cx.delay(HALF).await;
             cx.drive(controls.clr, Drive::Low);
@@ -213,7 +217,7 @@ fn an_unknown_d_is_clocked_in_as_unknown() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
     sim.drive(controls.d[2], Drive::Unknown);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.clk, Drive::High);
     });
@@ -233,7 +237,7 @@ fn clocking_in_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0);
     sim.drive(controls.d[6], Drive::HighZ);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.clk, Drive::High);
     });
@@ -250,7 +254,7 @@ fn clocking_in_a_floating_d_is_a_finding() {
 fn a_floating_clr_loses_the_flip_flops() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         clock_in(cx, controls, 0x81).await;
         cx.delay(HALF).await;
         cx.drive(controls.clr, Drive::HighZ);
@@ -292,7 +296,7 @@ where
 {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, timing, 0);
-    sim.spawn(move |cx| script(cx, controls));
+    sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
 }
 

@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::settled;
@@ -20,6 +20,8 @@ const HALF: Time = ns(100);
 /// The drivers a bench holds on a chip's inputs.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     oe: DriverId,
     cp: DriverId,
     d: [DriverId; 8],
@@ -37,10 +39,12 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
     };
     let u1 = sim.add_component("U1", Some("74HCT574"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let controls = Controls {
-        oe: sim.add_driver(pins.oe),
-        cp: sim.add_driver(pins.cp),
-        d: pins.d.map(|net| sim.add_driver(net)),
+        bench,
+        oe: sim.build(bench).add_driver(pins.oe),
+        cp: sim.build(bench).add_driver(pins.cp),
+        d: pins.d.map(|net| sim.build(bench).add_driver(net)),
     };
     sim.drive(controls.oe, Drive::Low);
     sim.drive(controls.cp, Drive::Low);
@@ -131,7 +135,7 @@ fn each_flip_flop_takes_d_on_a_rising_edge() {
 fn the_register_holds_between_rising_edges() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         clock(cx, controls, 0xa5).await;
         set_d(cx, controls, 0x3c);
         cx.delay(HALF).await;
@@ -152,7 +156,7 @@ fn the_register_holds_between_rising_edges() {
 fn the_register_takes_data_while_the_outputs_are_off() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         cx.drive(controls.oe, Drive::High);
         clock(cx, controls, 0x81).await;
         let off = cx.level(pins.q[0]);
@@ -171,7 +175,7 @@ fn the_register_takes_data_while_the_outputs_are_off() {
 fn nobody_knows_what_the_register_holds_until_cp_rises() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0xff);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.cp, Drive::High);
     });
@@ -191,7 +195,7 @@ fn nobody_knows_what_the_register_holds_until_cp_rises() {
 fn a_floating_cp_loses_the_register() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         clock(cx, controls, 0x0f).await;
         let held = shown(cx, pins);
         cx.drive(controls.cp, Drive::HighZ);
@@ -214,7 +218,7 @@ fn an_unknown_d_is_clocked_in_as_unknown() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
     sim.drive(controls.d[3], Drive::Unknown);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
         cx.drive(controls.cp, Drive::High);
         cx.delay(HALF).await;
@@ -241,7 +245,7 @@ fn outputs_follow_after_their_delays() {
     for (timing, tpd, ten, tdis) in cases {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing, 0);
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(controls.bench).spawn(move |cx| async move {
             // Clock in 0, then 1, then 0: Q rises and falls after CP. Then OE
             // turns Q off and on again.
             clock(cx, controls, 0).await;
@@ -289,7 +293,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0);
         sim.drive(controls.oe, oe);
-        let other = sim.add_driver(pins.q[4]);
+        let other = sim.build(controls.bench).add_driver(pins.q[4]);
         sim.schedule_drive(other, Drive::Low, Time::from_us(1));
         let found = Fault::Finding {
             kind: FindingKind::Contention,

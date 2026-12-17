@@ -351,7 +351,7 @@ mod pin_tests {
     fn wired(name: &str) -> (Standalone, DriverId) {
         let mut sim = Sim::new();
         let wire = sim.add_net("WIRE");
-        let other = sim.add_driver(wire);
+        let other = sim.build_component("bench", None).add_driver(wire);
         let id = rp2040::add_to(&mut sim, "U1", Config::new(&rom()).pin(name, wire)).unwrap();
         (Standalone { sim, id }, other)
     }

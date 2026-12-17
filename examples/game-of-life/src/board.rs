@@ -9,12 +9,12 @@
 
 use std::fmt;
 
-use microsim::Fault;
 use microsim::avr::atmega328p::{Config, Mcu, Stop, device};
 use microsim::avr::mega::{Image, Mega};
 use microsim::loader::{EM_AVR, parse_elf};
 use microsim::sim::net::{Drive, DriverId, Level, NetId};
 use microsim::sim::{Id, Sim, Time};
+use microsim::{ComponentId, Fault};
 
 use crate::{Grid, NEIGHBOURS, POSITION_IN_EEPROM, pins};
 
@@ -82,6 +82,8 @@ pub struct Board {
     init: DriverId,
     reset: DriverId,
     busy: NetId,
+    /// What drives STEP, INIT and RESET, and waits for BUSY.
+    controller: ComponentId,
 }
 
 impl Board {
@@ -93,10 +95,11 @@ impl Board {
         let image = Image::new(device(), &segments).expect("the cell firmware fits the ATmega328P");
         let mut sim = Sim::new();
         let grid = Grid::new(width, height);
+        let controller = sim.add_component("controller", None);
 
         let mut line = |name: &str, drive: Drive| {
             let net = sim.nets_mut().add(name);
-            let driver = sim.nets_mut().add_driver(net);
+            let driver = sim.build(controller).add_driver(net);
             sim.drive(driver, drive);
             (net, driver)
         };
@@ -130,7 +133,8 @@ impl Board {
             cells.push(id);
         }
 
-        let mut board = Board { sim, width, height, cells, live, step, init, reset, busy };
+        let mut board =
+            Board { sim, width, height, cells, live, step, init, reset, busy, controller };
         board.sim.run_until(START_UP)?;
         board.change(&[], "power-on")?;
         Ok(board)
@@ -190,7 +194,7 @@ impl Board {
     fn change(&mut self, changes: &[(DriverId, Drive)], after: &'static str) -> Result<(), Error> {
         let changes = changes.to_vec();
         let busy = self.busy;
-        let task = self.sim.spawn(move |cx| async move {
+        let task = self.sim.build(self.controller).spawn(move |cx| async move {
             for (driver, drive) in changes {
                 cx.drive(driver, drive);
             }

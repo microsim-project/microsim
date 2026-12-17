@@ -30,7 +30,7 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Clock, Sim, Time, first};
+use microsim_core::sim::{Builder, Clock, Time, first};
 
 /// tTEMP, at most. DS6120 rev 15 and DS7147 rev 10 table 20, DS5855 rev 16
 /// and DS5839 rev 13 table 19.
@@ -92,7 +92,7 @@ impl Registers for Logic {
 /// The reset logic, with the NRST pin on `nrst`, holding the chip in reset
 /// for `delay` after power-on if that is given. The pin has its pull-up
 /// from now on.
-pub fn new(sim: &mut Sim, nrst: NetId, delay: Option<Time>) -> Async<Logic> {
+pub fn new(sim: &mut Builder, nrst: NetId, delay: Option<Time>) -> Async<Logic> {
     let driver = sim.add_driver(nrst);
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);

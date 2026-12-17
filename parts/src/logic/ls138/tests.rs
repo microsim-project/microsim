@@ -144,8 +144,9 @@ fn the_outputs_settle_at_power_on() {
     let [a, b, c, g1, g2a, g2b, y @ ..] = nets;
     let u1 = sim.add_component("U1", Some("74LS138"));
     add(&mut sim.build(u1), Pins { select: [a, b, c], g1, g2a, g2b, y }, Timing::TYPICAL_5V);
+    let bench = sim.add_component("bench", None);
     for (net, level) in [(a, H), (b, L), (c, L), (g1, H), (g2a, L), (g2b, L)] {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, level);
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));

@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::i2c;
@@ -54,6 +54,8 @@ const COUNT: Time = ns(160);
 const START: Time = us(500);
 
 struct Bench {
+    /// The bench's component, which holds its drivers and tasks.
+    bench: ComponentId,
     controller: Controller,
     pins: Pins,
     address: [DriverId; 6],
@@ -78,14 +80,14 @@ fn bench(sim: &mut Sim) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
     let address = pins.address.map(|net| driver(net, Drive::Low));
     let oe = driver(pins.oe, Drive::Low);
     let extclk = driver(pins.extclk, Drive::Low);
-    Bench { controller, pins, address, oe, extclk }
+    Bench { bench, controller, pins, address, oe, extclk }
 }
 
 /// Write `data` from register `register`, at the chip's address.
@@ -171,7 +173,7 @@ fn the_chip_answers_to_its_address_pins_and_the_all_call() {
         sim.drive(driver, if 0b10_1010 >> bit & 1 != 0 { Drive::High } else { Drive::Low });
     }
     let controller = bench.controller;
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench.bench).spawn(move |_| async move {
         let mut answered = Vec::new();
         for address in 1..0x80u8 {
             controller.start().await;
@@ -195,7 +197,7 @@ fn a_floating_address_pin_is_a_finding() {
     sim.drive(bench.address[4], Drive::HighZ);
     sim.allow(FindingKind::FloatingInput);
     let controller = bench.controller;
-    sim.spawn(move |_| write(controller, MODE1, &[0]));
+    sim.build(bench.bench).spawn(move |_| write(controller, MODE1, &[0]));
     let undefined = Fault::Undefined {
         what: "whether a PCA9685 answers with an address pin that is not a plain 0 or 1",
     };
@@ -211,8 +213,8 @@ fn a_floating_address_pin_is_a_finding() {
 #[test]
 fn sub_call_and_all_call_addresses_follow_their_registers() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         let answers = |address: u8| async move {
             controller.start().await;
             let answered = controller.send(address << 1).await;
@@ -238,8 +240,8 @@ fn sub_call_and_all_call_addresses_follow_their_registers() {
 #[test]
 fn the_registers_power_up_as_the_tables_give_them() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut values = Vec::new();
         for register in [MODE1, MODE2, SUBADR1, 0x03, 0x04, ALLCALLADR, PRE_SCALE, 0xFD] {
             values.push(read(controller, register, 1).await[0]);
@@ -263,8 +265,8 @@ fn the_registers_power_up_as_the_tables_give_them() {
 #[test]
 fn the_control_register_moves_on_only_with_auto_increment() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         controller.send(READ).await;
         let first = controller.receive_all(2).await;
@@ -287,8 +289,8 @@ fn the_control_register_moves_on_only_with_auto_increment() {
 #[test]
 fn a_reserved_register_address_is_not_acknowledged() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut acknowledged = Vec::new();
         for register in [0x45, 0x46, 0xF9, 0xFA] {
             controller.start().await;
@@ -305,8 +307,8 @@ fn a_reserved_register_address_is_not_acknowledged() {
 #[test]
 fn writing_test_mode_stops_the_run() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| write(controller, 0xFF, &[0]));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| write(controller, 0xFF, &[0]));
     let undefined = Fault::Undefined {
         what: "a write to the PCA9685's TestMode register, which may cause unpredictable results",
     };
@@ -318,8 +320,8 @@ fn writing_test_mode_stops_the_run() {
 #[test]
 fn pre_scale_is_written_only_in_sleep_and_is_at_least_3() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
         write(controller, PRE_SCALE, &[1]).await;
         let asleep = read(controller, PRE_SCALE, 1).await[0];
         wake(controller).await;
@@ -338,7 +340,7 @@ fn a_channel_is_on_from_its_on_count_to_its_off_count() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| run_channel_0(controller, 409, 1228));
+    let task = sim.build(bench.bench).spawn(move |_| run_channel_0(controller, 409, 1228));
     let woke = finish(&mut sim, &task, Time::from_ms(10));
     let start = woke + START;
     let cycle = COUNT * 4096;
@@ -358,7 +360,7 @@ fn an_off_count_before_the_on_count_ends_the_pulse_in_the_next_cycle() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| run_channel_0(controller, 3685, 3275));
+    let task = sim.build(bench.bench).spawn(move |_| run_channel_0(controller, 3685, 3275));
     let start = finish(&mut sim, &task, Time::from_ms(10)) + START;
     let cycle = COUNT * 4096;
     assert_eq!(
@@ -384,7 +386,7 @@ fn the_full_bits_make_a_channel_always_on_or_off() {
         let mut sim = Sim::new();
         let bench = bench(&mut sim);
         let controller = bench.controller;
-        let task = sim.spawn(move |_| run_channel_0(controller, on, off));
+        let task = sim.build(bench.bench).spawn(move |_| run_channel_0(controller, on, off));
         let start = finish(&mut sim, &task, Time::from_ms(10)) + START;
         let edges: Vec<_> = changes(&sim, bench.pins.led[0])
             .into_iter()
@@ -402,7 +404,8 @@ fn asleep_from_power_up_the_outputs_stay_low() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| write(controller, LED0_ON_L, &[0, 0x10, 0, 0]));
+    let task =
+        sim.build(bench.bench).spawn(move |_| write(controller, LED0_ON_L, &[0, 0x10, 0, 0]));
     finish(&mut sim, &task, Time::from_ms(10));
     for led in bench.pins.led {
         assert_eq!(sim.nets().level(led), Level::Low);
@@ -417,7 +420,7 @@ fn a_write_takes_effect_in_the_cycle_after_its_stop() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, 0, 2048).await;
         // At 100 kHz the write takes most of a cycle, and its STOP comes
         // before the next.
@@ -445,7 +448,7 @@ fn with_och_a_channel_takes_its_four_registers_at_the_acknowledge() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, MODE2, &[OCH | OUTDRV]).await;
         let woke = run_channel_0(controller, 0, 2048).await;
         let start = woke + START;
@@ -490,7 +493,7 @@ fn mode2_and_oe_decide_what_an_asserted_output_drives() {
         let mut sim = Sim::new();
         let bench = bench(&mut sim);
         let (controller, oe) = (bench.controller, bench.oe);
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(bench.bench).spawn(move |cx| async move {
             write(controller, MODE2, &[mode2]).await;
             let woke = run_channel_0(controller, FULL, 0).await;
             cx.until(woke + START + us(10)).await;
@@ -518,7 +521,7 @@ fn oe_changes_the_outputs_after_the_delays_of_table_15() {
         let mut sim = Sim::new();
         let bench = bench(&mut sim);
         let (controller, oe) = (bench.controller, bench.oe);
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(bench.bench).spawn(move |cx| async move {
             write(controller, MODE2, &[mode2]).await;
             let woke = run_channel_0(controller, FULL, 0).await;
             let at = woke + START + us(10);
@@ -557,7 +560,7 @@ fn sleep_stops_at_the_end_of_the_cycle_and_restart_resumes() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, 0, 2048).await;
         let start = woke + START;
         cx.until(start + COUNT * 10).await;
@@ -595,8 +598,8 @@ fn sleep_stops_at_the_end_of_the_cycle_and_restart_resumes() {
 #[test]
 fn a_restart_within_500_us_of_waking_is_a_finding() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, 0, 2048).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
@@ -613,8 +616,8 @@ fn a_restart_within_500_us_of_waking_is_a_finding() {
 #[test]
 fn a_pwm_register_access_within_500_us_of_waking_is_a_finding() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         wake(controller).await;
         write(controller, LED0_ON_L, &[0]).await;
     });
@@ -629,7 +632,7 @@ fn a_write_that_takes_effect_clears_a_pending_restart() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, 0, 2048).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
@@ -654,7 +657,7 @@ fn an_orderly_shutdown_invalidates_the_pwm_registers() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, 0, FULL).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
@@ -686,8 +689,8 @@ fn an_orderly_shutdown_invalidates_the_pwm_registers() {
 #[test]
 fn running_a_channel_on_invalidated_registers_stops_the_run() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, 0, FULL).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
@@ -709,7 +712,7 @@ fn with_extclk_the_counter_counts_edges_of_the_pin() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let (controller, extclk) = (bench.controller, bench.extclk);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, MODE1, &[SLEEP | AI]).await;
         write(controller, MODE1, &[SLEEP | EXTCLK | AI]).await;
         write(controller, PRE_SCALE, &[3]).await;
@@ -737,8 +740,8 @@ fn with_extclk_the_counter_counts_edges_of_the_pin() {
 #[test]
 fn setting_extclk_while_awake_stops_the_run() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         write(controller, MODE1, &[AI]).await;
         write(controller, MODE1, &[EXTCLK | AI]).await;
     });
@@ -757,7 +760,7 @@ fn a_software_reset_restores_the_power_up_state() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, FULL, 0).await;
         cx.until(woke + START + us(10)).await;
         controller.start().await;
@@ -785,8 +788,8 @@ fn a_software_reset_restores_the_power_up_state() {
 #[test]
 fn a_bus_held_low_for_25_ms_in_a_transfer_stops_the_run() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.send(WRITE).await;
         cx.delay(Time::from_ms(30)).await;
@@ -806,7 +809,7 @@ fn an_unknown_oe_leaves_the_outputs_unknown_unless_both_agree() {
         let bench = bench(&mut sim);
         sim.allow(FindingKind::UnknownInput);
         let (controller, oe) = (bench.controller, bench.oe);
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(bench.bench).spawn(move |cx| async move {
             write(controller, MODE2, &[mode2]).await;
             let woke = run_channel_0(controller, FULL, 0).await;
             cx.until(woke + START + us(10)).await;
@@ -825,7 +828,7 @@ fn always_off_turns_an_output_off_at_the_next_cycle() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, MODE1, &[SLEEP | AI]).await;
         write(controller, PRE_SCALE, &[3]).await;
         write(controller, ALL_LED_ON_L, &channel(2048, 100)).await;
@@ -846,8 +849,8 @@ fn always_off_turns_an_output_off_at_the_next_cycle() {
 #[test]
 fn read_only_bits_read_0() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut values = Vec::new();
         for register in [MODE2, ALLCALLADR, LED0_ON_L + 1, LED0_ON_L + 3] {
             write(controller, register, &[0xFF]).await;
@@ -864,8 +867,8 @@ fn read_only_bits_read_0() {
 fn the_window_after_waking_lasts_500_us() {
     for (sooner, finding) in [(ns(1), true), (Time::ZERO, false)] {
         let mut sim = Sim::new();
-        let controller = bench(&mut sim).controller;
-        sim.spawn(move |cx| async move {
+        let Bench { bench, controller, .. } = bench(&mut sim);
+        sim.build(bench).spawn(move |cx| async move {
             let woke = wake(controller).await;
             // The START, two bytes, and the last bit of the data byte
             // rising: 4 + 36 + 36 + 29 quarters.
@@ -882,8 +885,8 @@ fn the_window_after_waking_lasts_500_us() {
 #[test]
 fn a_restart_while_still_asleep_is_a_finding() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |cx| async move {
         let woke = run_channel_0(controller, 0, 2048).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
@@ -899,8 +902,8 @@ fn a_restart_while_still_asleep_is_a_finding() {
 #[test]
 fn writing_restart_with_none_pending_does_nothing() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, MODE1, &[RESTART | SLEEP | ALLCALL]).await;
         read(controller, MODE1, 1).await[0]
     });
@@ -912,8 +915,8 @@ fn writing_restart_with_none_pending_does_nothing() {
 #[test]
 fn extclk_is_set_together_with_sleep_and_sticks() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench: id, controller, .. } = bench(&mut sim);
+    let task = sim.build(id).spawn(move |_| async move {
         write(controller, MODE1, &[SLEEP | EXTCLK]).await;
         write(controller, MODE1, &[SLEEP]).await;
         read(controller, MODE1, 1).await[0]
@@ -921,8 +924,8 @@ fn extclk_is_set_together_with_sleep_and_sticks() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), EXTCLK | SLEEP);
 
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    sim.spawn(move |_| write(controller, MODE1, &[EXTCLK | AI]));
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    sim.build(bench).spawn(move |_| write(controller, MODE1, &[EXTCLK | AI]));
     let undefined = Fault::Undefined {
         what: "setting a PCA9685's EXTCLK bit other than while SLEEP is set (table 5)",
     };
@@ -938,7 +941,7 @@ fn after_an_orderly_shutdown_reloaded_or_off_channels_run() {
         let mut sim = Sim::new();
         let bench = bench(&mut sim);
         let controller = bench.controller;
-        let task = sim.spawn(move |cx| async move {
+        let task = sim.build(bench.bench).spawn(move |cx| async move {
             let woke = run_channel_0(controller, 0, FULL).await;
             cx.until(woke + START + us(10)).await;
             write(controller, MODE1, &[SLEEP | AI]).await;
@@ -961,8 +964,8 @@ fn after_an_orderly_shutdown_reloaded_or_off_channels_run() {
 fn a_software_reset_out_of_format_does_nothing() {
     for repeated_start in [false, true] {
         let mut sim = Sim::new();
-        let controller = bench(&mut sim).controller;
-        let task = sim.spawn(move |_| async move {
+        let Bench { bench, controller, .. } = bench(&mut sim);
+        let task = sim.build(bench).spawn(move |_| async move {
             write(controller, MODE1, &[SLEEP]).await;
             controller.start().await;
             controller.send(0x00).await;
@@ -986,8 +989,8 @@ fn a_software_reset_out_of_format_does_nothing() {
 #[test]
 fn a_bus_held_low_outside_a_transfer_to_the_chip_is_no_fault() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim).controller;
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.send(0x90).await;
         cx.delay(Time::from_ms(30)).await;
@@ -1001,10 +1004,10 @@ fn a_bus_held_low_outside_a_transfer_to_the_chip_is_no_fault() {
 #[test]
 fn back_asleep_within_the_window_the_pwm_registers_may_be_accessed() {
     let mut sim = Sim::new();
-    let mut controller = bench(&mut sim).controller;
+    let Bench { bench, mut controller, .. } = bench(&mut sim);
     // 250 kHz, so that all of it comes within the window.
     controller.quarter = us(1);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench).spawn(move |cx| async move {
         let woke = wake(controller).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
         write(controller, LED0_ON_L, &[0]).await;

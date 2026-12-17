@@ -103,11 +103,12 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         let [oe_net, a_net, y] = ["1OE", "1A1", "BUS"].map(|name| sim.add_net(name));
         let chip = sim.add_component("U1", Some("74HC244"));
         buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim.build(chip), [oe_net, a_net], [y]);
+        let bench = sim.add_component("bench", None);
         for (net, drive) in [(oe_net, oe), (a_net, a)] {
-            let driver = sim.add_driver(net);
+            let driver = sim.build(bench).add_driver(net);
             sim.drive(driver, drive);
         }
-        let other = sim.add_driver(y);
+        let other = sim.build(bench).add_driver(y);
         sim.schedule_drive(other, bus, Time::from_us(1));
         let found = Fault::Finding {
             kind: FindingKind::Contention,
@@ -123,9 +124,10 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     let [oe_net, a_net, y] = ["1OE", "1A1", "BUS"].map(|name| sim.add_net(name));
     let chip = sim.add_component("U1", Some("74HC244"));
     buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim.build(chip), [oe_net, a_net], [y]);
-    let oe = sim.add_driver(oe_net);
+    let bench = sim.add_component("bench", None);
+    let oe = sim.build(bench).add_driver(oe_net);
     sim.drive(oe, Drive::High);
-    let other = sim.add_driver(y);
+    let other = sim.build(bench).add_driver(y);
     sim.schedule_drive(other, Drive::Low, Time::from_us(1));
     assert_eq!(sim.run_until(Time::from_us(2)), Ok(Stop::Deadline));
 }

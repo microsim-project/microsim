@@ -110,7 +110,7 @@ fn run<F: Future<Output = ()> + Send + 'static>(
     script: impl FnOnce(TaskCx, Lines) -> F + Send + 'static,
 ) {
     let (mut mcu, lines) = cell(x, y);
-    let task = mcu.sim.spawn(move |cx| async move {
+    let task = mcu.sim.build_component("bench", None).spawn(move |cx| async move {
         cx.until(START_UP).await;
         lines.busy_then_done(&cx, "power-on").await;
         script(cx, lines).await;

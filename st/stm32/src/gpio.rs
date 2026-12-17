@@ -606,6 +606,7 @@ mod tests {
 
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
+    use microsim_core::ComponentId;
     use microsim_core::peripheral::{MemoryMapped, Waits};
     use microsim_core::sim::{Clock, Effect, Sim, Time};
 
@@ -633,6 +634,8 @@ mod tests {
 
     struct Bench {
         sim: Sim,
+        /// The test bench, which drives the pins from outside.
+        bench: ComponentId,
         port: Port,
         nets: [NetId; 16],
         drivers: [DriverId; 16],
@@ -658,13 +661,16 @@ mod tests {
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
         let gates =
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
-        let mut cx = Context::new(&mut sim, &mut builder, &gates);
+        let mut chip = sim.build_component("U1", None);
+        let mut cx = Context::new(&mut chip, &mut builder, &gates);
         let gate = cx.gate(name);
         let (regs, pins) = parts(&description, &routes(), &device().pins, &[], &mut cx);
         let shared = cx.shared;
         let driven = pins.drivers.into_iter().zip(pins.driven).collect();
+        let bench = sim.add_component("bench", None);
         Bench {
             sim,
+            bench,
             nets: pins.nets,
             drivers: pins.drivers,
             routes: pins.routes.len(),
@@ -839,7 +845,7 @@ mod tests {
     #[test]
     fn idr_reads_the_pins_except_in_analog_mode() {
         let mut b = bench('B');
-        let outside = b.sim.add_driver(b.nets[7]);
+        let outside = b.sim.build(b.bench).add_driver(b.nets[7]);
         b.sim.nets_mut().drive(outside, Drive::High, Time::ZERO);
         assert_eq!(b.word(reg::IDR), 0, "analog after reset");
         let moder = b.word(reg::MODER);
@@ -857,7 +863,7 @@ mod tests {
     #[test]
     fn reading_a_connected_floating_input_is_a_finding() {
         let mut b = bench('B');
-        b.sim.add_driver(b.nets[3]); // a button, released
+        b.sim.build(b.bench).add_driver(b.nets[3]); // a button, released
         let moder = b.word(reg::MODER);
         b.write(reg::MODER, Size::Word, moder & !(3 << 6) & !(3 << 8)).unwrap(); // PB3, PB4 in
         let read_idr = |b: &mut Bench| {
@@ -876,7 +882,7 @@ mod tests {
         // Driven by something whose level nobody knows, such as a shift
         // register's output before it is loaded, PB3 reads as 0: a finding
         // whatever the pull.
-        let register = b.sim.add_driver(b.nets[3]);
+        let register = b.sim.build(b.bench).add_driver(b.nets[3]);
         let time = b.clock.time_of_edge(b.cycle);
         b.sim.nets_mut().drive(register, Drive::Unknown, time);
         let finding = Finding::unknown_input(b.nets[3], time, "a GPIO input data register");
@@ -893,7 +899,7 @@ mod tests {
     fn an_alternate_function_output_drives_its_pin() {
         let mut b = bench('B');
         let signal = b.net("TEST_OUT");
-        let peripheral = b.sim.add_driver(signal);
+        let peripheral = b.sim.build(b.bench).add_driver(signal);
         let set = |b: &mut Bench, drive: Drive| {
             let time = b.clock.time_of_edge(b.cycle);
             b.sim.nets_mut().drive(peripheral, drive, time);
@@ -925,7 +931,7 @@ mod tests {
     fn an_alternate_function_input_follows_its_pin() {
         let mut b = bench('B');
         let signal = b.net("TEST_IN");
-        let outside = b.sim.add_driver(b.nets[2]);
+        let outside = b.sim.build(b.bench).add_driver(b.nets[2]);
         let set = |b: &mut Bench, drive: Drive| {
             let time = b.clock.time_of_edge(b.cycle);
             b.sim.nets_mut().drive(outside, drive, time);
@@ -952,8 +958,8 @@ mod tests {
     fn a_signal_that_goes_both_ways_drives_the_pin_and_follows_it() {
         let mut b = bench('B');
         let (signal, input) = (b.net("TEST_BUS"), b.net("TEST_BUS_IN"));
-        let peripheral = b.sim.add_driver(signal);
-        let outside = b.sim.add_driver(b.nets[3]);
+        let peripheral = b.sim.build(b.bench).add_driver(signal);
+        let outside = b.sim.build(b.bench).add_driver(b.nets[3]);
         // Drive at this cycle, and poll the port again as the pin's change
         // wakes it.
         let set = |b: &mut Bench, driver: DriverId, drive: Drive| {

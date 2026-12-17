@@ -64,8 +64,8 @@ use microsim_core::chip::{
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Builder, Sim};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
@@ -627,7 +627,7 @@ impl Processor {
 
 /// The nets of the peripheral outputs that a model drives, each a net of its
 /// own that the port of its pin watches.
-fn output_nets(device: &Description, sim: &mut Sim) -> BTreeMap<String, NetId> {
+fn output_nets(device: &Description, sim: &mut Builder) -> BTreeMap<String, NetId> {
     let mut outputs = BTreeMap::new();
     let uarts = device.peripherals.iter().filter(|p| uart::Kind::of(&p.kind).is_some());
     for peripheral in uarts {
@@ -674,7 +674,7 @@ type Routes<'a> = &'a dyn Fn(&str) -> Result<Route, String>;
 fn new_timer(
     peripheral: &PeripheralDescription,
     kind: tim2::Kind,
-    sim: &mut Sim,
+    sim: &mut Builder,
     outputs: &BTreeMap<String, NetId>,
     route: Routes,
 ) -> Result<tim2::Timer, String> {
@@ -707,7 +707,7 @@ fn new_timer(
 /// The SPI.
 fn new_spi(
     peripheral: &PeripheralDescription,
-    sim: &mut Sim,
+    sim: &mut Builder,
     outputs: &BTreeMap<String, NetId>,
     route: Routes,
 ) -> Result<spi::Spi, String> {
@@ -733,7 +733,7 @@ fn new_spi(
 /// The I2C interface.
 fn new_i2c(
     peripheral: &PeripheralDescription,
-    sim: &mut Sim,
+    sim: &mut Builder,
     outputs: &BTreeMap<String, NetId>,
     route: Routes,
 ) -> Result<i2c::I2c, String> {
@@ -783,7 +783,7 @@ fn new_uart(
     peripheral: &PeripheralDescription,
     kind: uart::Kind,
     device: &Description,
-    sim: &mut Sim,
+    sim: &mut Builder,
     outputs: &BTreeMap<String, NetId>,
     pins: &BTreeMap<String, NetId>,
 ) -> Result<uart::Uart, String> {

@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, Variant, add};
 use microsim_logic::i2c;
@@ -21,6 +21,8 @@ const WRITE: u8 = 0x40;
 const READ: u8 = 0x41;
 
 struct Bench {
+    /// The bench's component, which holds its drivers and tasks.
+    bench: ComponentId,
     controller: Controller,
     pins: Pins,
     /// The bench's drivers on P0 to P7, not driving.
@@ -53,14 +55,14 @@ fn bench_of(sim: &mut Sim, variant: Variant) -> Bench {
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     controller.quarter = QUARTER;
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
     driver(pins.int, Drive::PullUp);
     let address = [pins.a0, pins.a1, pins.a2].map(|net| driver(net, Drive::Low));
-    let p = pins.p.map(|net| sim.add_driver(net));
-    Bench { controller, pins, p, address }
+    let p = pins.p.map(|net| sim.build(bench).add_driver(net));
+    Bench { bench, controller, pins, p, address }
 }
 
 fn bench(sim: &mut Sim) -> Bench {
@@ -123,7 +125,7 @@ fn each_variant_answers_to_its_own_addresses() {
                 sim.drive(driver, if high { Drive::High } else { Drive::Low });
             }
             let controller = bench.controller;
-            let task = sim.spawn(move |_| async move {
+            let task = sim.build(bench.bench).spawn(move |_| async move {
                 let mut answered = Vec::new();
                 for address in 0..0x80u8 {
                     controller.start().await;
@@ -153,7 +155,7 @@ fn a_floating_address_pin_is_a_finding() {
     sim.drive(bench.address[2], Drive::HighZ);
     sim.allow(FindingKind::FloatingInput);
     let controller = bench.controller;
-    sim.spawn(move |_| write(controller, &[0x00]));
+    sim.build(bench.bench).spawn(move |_| write(controller, &[0x00]));
     let undefined = Fault::Undefined {
         what: "whether a PCF8574 answers with an address pin that is not a plain 0 or 1",
     };
@@ -189,7 +191,8 @@ fn each_byte_written_sets_the_pins_tv_q_after_its_acknowledge() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| write(controller, &[0b1010_0011, 0b1010_0111]));
+    let task =
+        sim.build(bench.bench).spawn(move |_| write(controller, &[0b1010_0011, 0b1010_0111]));
     let rises = finish(&mut sim, &task);
     let p = |bit: usize| changes(&sim, bench.pins.p[bit]);
     assert_eq!(p(2), [(rises[1] + us(4), Level::Low), (rises[2] + us(4), Level::High)]);
@@ -208,7 +211,7 @@ fn a_pin_written_1_can_be_pulled_low_from_outside() {
     let bench = bench(&mut sim);
     sim.drive(bench.p[0], Drive::Low);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench.bench).spawn(move |_| async move {
         write(controller, &[0xFF]).await;
         read(controller, 1).await.0
     });
@@ -225,7 +228,7 @@ fn a_pin_written_0_reads_0() {
     let bench = bench(&mut sim);
     sim.drive(bench.p[3], Drive::PullUp);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench.bench).spawn(move |_| async move {
         write(controller, &[0xF7]).await;
         read(controller, 1).await.0
     });
@@ -242,7 +245,7 @@ fn each_byte_read_gives_the_levels_at_the_acknowledge_before_it() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let (controller, p) = (bench.controller, bench.p);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         controller.start().await;
         assert!(controller.send(READ).await);
         cx.drive(p[0], Drive::Low);
@@ -265,7 +268,7 @@ fn a_pin_changing_within_th_d_of_a_read_pulse_is_a_finding() {
         let mut sim = Sim::new();
         let bench = bench(&mut sim);
         let (controller, p) = (bench.controller, bench.p);
-        sim.spawn(move |cx| async move {
+        sim.build(bench.bench).spawn(move |cx| async move {
             controller.start().await;
             for bit in (0..8).rev() {
                 controller.clock(READ >> bit & 1 != 0).await;
@@ -330,7 +333,7 @@ fn a_read_resets_int_trst_int_after_its_address_is_acknowledged() {
     let bench = bench(&mut sim);
     sim.drive(bench.p[0], Drive::Low);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| read(controller, 1));
+    let task = sim.build(bench.bench).spawn(move |_| read(controller, 1));
     let (bytes, rise) = finish(&mut sim, &task);
     assert_eq!(bytes, [0xFE]);
     assert_eq!(changes(&sim, bench.pins.int), [(rise + us(4), Level::High)]);
@@ -346,7 +349,7 @@ fn a_write_resets_int_and_the_pins_it_changes_raise_it_again() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         let mut rises = write(controller, &[0xFF]).await;
         cx.delay(us(100)).await;
         rises.extend(write(controller, &[0xFE]).await);
@@ -378,7 +381,7 @@ fn a_write_of_only_an_address_leaves_an_active_int_unknown() {
     let bench = bench(&mut sim);
     sim.drive(bench.p[4], Drive::Low);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench.bench).spawn(move |_| async move {
         let written = write(controller, &[]).await;
         (written[0], read(controller, 1).await)
     });
@@ -399,7 +402,7 @@ fn a_write_of_only_an_address_leaves_an_inactive_int_alone() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| write(controller, &[]));
+    let task = sim.build(bench.bench).spawn(move |_| write(controller, &[]));
     finish(&mut sim, &task);
     assert_eq!(changes(&sim, bench.pins.int), []);
 }
@@ -413,7 +416,7 @@ fn a_byte_cut_short_by_a_stop_leaves_the_pins_alone() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench.bench).spawn(move |_| async move {
         controller.start().await;
         assert!(controller.send(WRITE).await);
         assert!(controller.send(0x0F).await);
@@ -436,9 +439,9 @@ fn a_byte_cut_short_by_a_stop_leaves_the_pins_alone() {
 #[test]
 fn a_start_held_under_4_us_is_a_finding() {
     let mut sim = Sim::new();
-    let mut controller = bench(&mut sim).controller;
+    let Bench { bench, mut controller, .. } = bench(&mut sim);
     controller.quarter = Time::from_ns(3900);
-    sim.spawn(move |_| write(controller, &[0x00]));
+    sim.build(bench).spawn(move |_| write(controller, &[0x00]));
     let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(1)) else {
         panic!("no finding");
     };
@@ -456,7 +459,7 @@ fn reading_a_pin_at_an_unknown_level_is_a_finding() {
     sim.drive(bench.p[1], Drive::Unknown);
     sim.allow(FindingKind::UnknownInput);
     let controller = bench.controller;
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench.bench).spawn(move |_| async move {
         controller.start().await;
         send(controller, READ).await;
         let levels = controller.receive_levels(false).await;
@@ -501,7 +504,7 @@ fn a_pin_read_at_an_unknown_level_leaves_int_unknown() {
     sim.drive(bench.p[1], Drive::Unknown);
     sim.allow(FindingKind::UnknownInput);
     let (controller, p) = (bench.controller, bench.p);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         controller.start().await;
         send(controller, READ).await;
         controller.receive_levels(false).await;
@@ -523,7 +526,7 @@ fn the_not_acknowledge_of_the_last_byte_takes_no_read_pulse() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let (controller, p) = (bench.controller, bench.p);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench.bench).spawn(move |cx| async move {
         controller.start().await;
         send(controller, READ).await;
         controller.wait().await;
@@ -544,7 +547,7 @@ fn driving_a_pin_written_0_high_is_a_short_circuit() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     let (controller, p) = (bench.controller, bench.p);
-    sim.spawn(move |cx| async move {
+    sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, &[0xFE]).await;
         cx.drive(p[0], Drive::High);
     });

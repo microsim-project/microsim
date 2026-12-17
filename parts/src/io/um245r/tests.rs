@@ -78,15 +78,16 @@ impl Bench {
         };
         let u1 = sim.add_component("U1", Some("UM245R"));
         let usb = add(&mut sim.build(u1), pins, Timing::UM245R);
+        let bench = sim.add_component("bench", None);
         let mut driver = |net, drive| {
-            let driver = sim.add_driver(net);
+            let driver = sim.build(bench).add_driver(net);
             sim.drive(driver, drive);
             driver
         };
         let data = pins.data.map(|net| driver(net, Drive::HighZ));
         let rd = driver(pins.rd, Drive::High);
         let wr = driver(pins.wr, wr);
-        sim.spawn(move |cx| async move {
+        sim.build(bench).spawn(move |cx| async move {
             let mut events = events;
             events.sort_by_key(|&(at, _, _)| at);
             for (at, pin, drive) in events {

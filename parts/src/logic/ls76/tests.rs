@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 use std::future::Future;
 
@@ -31,6 +31,8 @@ enum Pin {
 /// The drivers a bench holds on a chip's inputs, by flip-flop.
 #[derive(Clone, Copy)]
 struct Controls {
+    /// The bench's component, which holds these drivers.
+    bench: ComponentId,
     j: [DriverId; 2],
     k: [DriverId; 2],
     clk: [DriverId; 2],
@@ -67,12 +69,14 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, [Pins; 2]) {
     });
     let u1 = sim.add_component("U1", Some("74LS76"));
     add(&mut sim.build(u1), pins, timing);
+    let bench = sim.add_component("bench", None);
     let mut driver = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
     let controls = Controls {
+        bench,
         j: pins.map(|pins| driver(pins.j, Drive::Low)),
         k: pins.map(|pins| driver(pins.k, Drive::Low)),
         clk: pins.map(|pins| driver(pins.clk, Drive::Low)),
@@ -160,7 +164,7 @@ fn the_falling_edge_follows_the_function_table() {
         for index in 0..2 {
             let mut sim = Sim::new();
             let (controls, pins) = bench(&mut sim, timing);
-            sim.spawn(move |cx| async move {
+            sim.build(controls.bench).spawn(move |cx| async move {
                 clear(cx, controls, index).await;
                 for (j, k, _) in steps {
                     // J and K change half-way through CLK's low, not at its
@@ -207,7 +211,7 @@ fn preset_and_clear_act_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 15), (Timing::MAX_5V, 20)] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, timing);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             // K high, so that a clock edge would reset Q.
             cx.drive(controls.k[0], Drive::High);
             cx.delay(HALF).await;
@@ -242,7 +246,7 @@ fn preset_and_clear_together_drive_both_outputs_high_until_one_returns() {
     for (first, after) in [(Pin::Clr(0), [High, Low]), (Pin::Pre(0), [Low, High])] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             cx.drive(controls.pre[0], Drive::Low);
             cx.drive(controls.clr[0], Drive::Low);
             cx.delay(HALF).await;
@@ -263,7 +267,7 @@ fn preset_and_clear_together_drive_both_outputs_high_until_one_returns() {
 fn preset_and_clear_returning_together_lose_q() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         cx.drive(controls.pre[0], Drive::Low);
         cx.drive(controls.clr[0], Drive::Low);
         cx.delay(HALF).await;
@@ -283,7 +287,7 @@ fn preset_and_clear_returning_together_lose_q() {
 fn the_flip_flops_are_independent() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         clear(cx, controls, 0).await;
         cx.drive(controls.j[0], Drive::High);
         cx.drive(controls.j[1], Drive::High);
@@ -302,7 +306,7 @@ fn the_flip_flops_are_independent() {
 fn an_unknown_j_makes_q_unknown() {
     let mut sim = Sim::new();
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-    sim.spawn(move |cx| async move {
+    sim.build(controls.bench).spawn(move |cx| async move {
         clear(cx, controls, 0).await;
         cx.drive(controls.j[0], Drive::Unknown);
         pulse(cx, controls, 0).await;
@@ -322,7 +326,7 @@ fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
         let mut sim = Sim::new();
         let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
         sim.drive(controls.driver(pin), Drive::HighZ);
-        sim.spawn(move |cx| pulse(cx, controls, index));
+        sim.build(controls.bench).spawn(move |cx| pulse(cx, controls, index));
         // CLK falls at 200 ns.
         assert_eq!(
             sim.run_until(Time::from_us(1)),
@@ -341,7 +345,7 @@ fn a_floating_preset_or_clear_loses_q() {
     for (pin, net, by) in [(Pin::Pre(0), "1PRE", "1PRE"), (Pin::Clr(0), "1CLR", "1CLR")] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
-        sim.spawn(move |cx| async move {
+        sim.build(controls.bench).spawn(move |cx| async move {
             clear(cx, controls, 0).await;
             cx.drive(controls.driver(pin), Drive::HighZ);
             cx.delay(HALF).await;
@@ -409,7 +413,7 @@ where
 {
     let mut sim = Sim::new();
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
-    sim.spawn(move |cx| script(cx, controls));
+    sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
 }
 

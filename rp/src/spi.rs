@@ -51,7 +51,7 @@ use std::collections::VecDeque;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{self, Time, first};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
@@ -163,7 +163,7 @@ pub(crate) struct Outputs {
 impl Outputs {
     /// The outputs of SPI `index`, idle as after reset, and its DREQs,
     /// with no words.
-    pub(crate) fn new(sim: &mut Sim, index: usize) -> Outputs {
+    pub(crate) fn new(sim: &mut sim::Builder, index: usize) -> Outputs {
         let mut output = |name: &str, high: bool| {
             let net = sim.add_net(format!("SPI{index}_{name}"));
             let driver = sim.add_driver(net);

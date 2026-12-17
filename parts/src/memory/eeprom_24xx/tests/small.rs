@@ -5,9 +5,9 @@
 //! 24XX01, DS20001709P for the 24XX02, DS20001708R for the 24XX04,
 //! DS20001710Q for the 24XX08 and DS20001703R for the 24XX16.
 
-use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Task, Time};
+use microsim_core::{ComponentId, Fault};
 
 use super::{chip, findings, of_u1};
 use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
@@ -23,7 +23,7 @@ fn image_byte(address: usize) -> u8 {
 /// One EEPROM of `size` with pull-ups on SCL and SDA, WP low, its A pins
 /// left open, and a controller that leaves the bus idle. Returns the
 /// controller, the EEPROM and the driver of WP.
-fn bench(sim: &mut Sim, size: Size) -> (Controller, Eeprom, DriverId) {
+fn bench(sim: &mut Sim, size: Size) -> (ComponentId, Controller, Eeprom, DriverId) {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
         a0: net("A0"),
@@ -38,9 +38,9 @@ fn bench(sim: &mut Sim, size: Size) -> (Controller, Eeprom, DriverId) {
     let bench = sim.add_component("bench", None);
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
-    let wp = sim.add_driver(pins.wp);
+    let wp = sim.build(bench).add_driver(pins.wp);
     sim.drive(wp, Drive::Low);
-    (controller, eeprom, wp)
+    (bench, controller, eeprom, wp)
 }
 
 /// The control byte with the three bits after the control code set to
@@ -93,8 +93,8 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 /// with the three bits to send, read from a chip of `size`.
 fn read_each(size: Size, reads: &'static [(u8, u8)]) -> Vec<u8> {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim, size);
-    let task = sim.spawn(move |_| async move {
+    let (bench, controller, ..) = bench(&mut sim, size);
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut bytes = Vec::new();
         for &(bits, address) in reads {
             let [levels] = read(controller, bits, address, 1).await[..] else { unreachable!() };
@@ -178,8 +178,8 @@ fn a_24xx16_takes_all_three_bits_as_its_block() {
 #[test]
 fn a_24xx16_reads_on_from_one_block_into_the_next() {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim, Size::Kbit16);
-    let task = sim.spawn(move |_| read(controller, 0b010, 0xFF, 2));
+    let (bench, controller, ..) = bench(&mut sim, Size::Kbit16);
+    let task = sim.build(bench).spawn(move |_| read(controller, 0b010, 0xFF, 2));
     assert_eq!(
         finish(&mut sim, &task),
         [levels_of(image_byte(0x2FF)), levels_of(image_byte(0x300))]
@@ -191,8 +191,8 @@ fn a_24xx16_reads_on_from_one_block_into_the_next() {
 /// memory holds after it.
 fn write_across_a_page(size: Size, bits: u8, start: u8, page: u8) -> Vec<u8> {
     let mut sim = Sim::new();
-    let (controller, eeprom, _) = bench(&mut sim, size);
-    sim.spawn(move |_| async move {
+    let (bench, controller, eeprom, _) = bench(&mut sim, size);
+    sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, bits, start + page - 2, &[1, 2, 3, 4]).await);
     });
     sim.run_until(Time::from_ms(10)).unwrap();
@@ -273,8 +273,8 @@ fn nobody_knows_what_a_read_sends_after_the_last_address() {
         (Size::Kbit16, 0b111, 0xFF),
     ] {
         let mut sim = Sim::new();
-        let (controller, ..) = bench(&mut sim, size);
-        let task = sim.spawn(move |_| read(controller, bits, last, 3));
+        let (bench, controller, ..) = bench(&mut sim, size);
+        let task = sim.build(bench).spawn(move |_| read(controller, bits, last, 3));
         let end = size.bytes() - 1;
         let unknown = [Level::Unknown; 8];
         assert_eq!(
@@ -293,8 +293,8 @@ fn nobody_knows_what_a_read_sends_after_the_last_address() {
 #[test]
 fn a_read_with_block_bits_other_than_the_counters_is_undefined() {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim, Size::Kbit16);
-    sim.spawn(move |_| async move {
+    let (bench, controller, ..) = bench(&mut sim, Size::Kbit16);
+    sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 0b010, 0x10, &[]).await);
         controller.start().await;
         controller.send(control(0b011, true)).await;
@@ -321,9 +321,9 @@ fn up_to_16_kbit_the_timing_is_the_same_but_wp_is_not_checked() {
 
     // WP falls just before the STOP, which the larger sizes find.
     let mut sim = Sim::new();
-    let (controller, eeprom, wp) = bench(&mut sim, Size::Kbit2);
+    let (bench, controller, eeprom, wp) = bench(&mut sim, Size::Kbit2);
     sim.drive(wp, Drive::High);
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         for byte in [control(0, false), 0x20, 0x55] {
             controller.send(byte).await;

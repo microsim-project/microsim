@@ -36,7 +36,7 @@ mod xosc;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{self, Time};
 
 /// The address space each peripheral's registers have (RP2040 datasheet
 /// section 2.1.2): "Each peripheral register block is allocated 4 kB of
@@ -127,7 +127,7 @@ impl Shared {
     /// `outputs`. The ring oscillator runs at `rosc_hz` after reset, and
     /// the board's crystal, if it has one, at `crystal_hz`.
     fn new(
-        sim: &mut Sim,
+        sim: &mut sim::Builder,
         nets: [NetId; 6],
         gpios: [NetId; 30],
         outputs: Outputs,

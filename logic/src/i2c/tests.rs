@@ -1,7 +1,7 @@
 //! Tests cite NXP's I²C-bus specification, UM10204 rev 7.
 
-use microsim_core::FindingKind;
 use microsim_core::sim::{Sim, Stop, Task, Time};
+use microsim_core::{ComponentId, FindingKind};
 
 use super::testing::{Controller, QUARTER};
 use super::{Condition, Interrupted, Labels, Pins, Target, Timing};
@@ -19,12 +19,13 @@ const LABELS: Labels = Labels {
     bus_free: "target tBUF",
 };
 
-/// A bus with pull-ups, an idle controller and a Fast-mode target.
-fn bus(sim: &mut Sim) -> (Controller, Target) {
+/// A bus with pull-ups, an idle controller and a Fast-mode target, and the
+/// bench the controller is in.
+fn bus(sim: &mut Sim) -> (Controller, Target, ComponentId) {
     let pins = Pins { scl: sim.add_net("SCL"), sda: sim.add_net("SDA") };
     let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
     let target = Target::new(&mut sim.build(u1), pins, Timing::FAST_MODE, &LABELS);
-    (Controller::on(&mut sim.build(bench), pins), target)
+    (Controller::on(&mut sim.build(bench), pins), target, bench)
 }
 
 /// Run the simulation until both sides are done and return their results.
@@ -44,15 +45,15 @@ fn finish<C: 'static, T: 'static>(sim: &mut Sim, controller: &Task<C>, target: &
 #[test]
 fn sda_falling_while_scl_is_high_starts_and_rising_stops() {
     let mut sim = Sim::new();
-    let (controller, mut target) = bus(&mut sim);
-    let target = sim.spawn(move |cx| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    let target = sim.build(bench).spawn(move |cx| async move {
         let mut seen = Vec::new();
         for _ in 0..2 {
             seen.push((target.condition().await, cx.now()));
         }
         seen
     });
-    let controller = sim.spawn(move |cx| async move {
+    let controller = sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         let start = cx.now() - QUARTER * 2;
         controller.sda(true);
@@ -75,14 +76,14 @@ fn sda_falling_while_scl_is_high_starts_and_rising_stops() {
 #[test]
 fn a_byte_comes_msb_first_and_is_acknowledged_on_the_ninth_clock() {
     let mut sim = Sim::new();
-    let (controller, mut target) = bus(&mut sim);
-    let target = sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    let target = sim.build(bench).spawn(move |_| async move {
         target.start().await;
         let byte = target.receive().await;
         target.respond(true).await.unwrap();
         byte
     });
-    let controller = sim.spawn(move |_| async move {
+    let controller = sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         controller.send(0b1010_0110).await
     });
@@ -96,13 +97,13 @@ fn a_byte_comes_msb_first_and_is_acknowledged_on_the_ninth_clock() {
 #[test]
 fn a_target_that_does_not_acknowledge_leaves_sda_high() {
     let mut sim = Sim::new();
-    let (controller, mut target) = bus(&mut sim);
-    let target = sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    let target = sim.build(bench).spawn(move |_| async move {
         target.start().await;
         target.receive().await.unwrap();
         target.respond(false).await
     });
-    let controller = sim.spawn(move |_| async move {
+    let controller = sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         controller.send(0x00).await
     });
@@ -118,14 +119,14 @@ fn a_target_that_does_not_acknowledge_leaves_sda_high() {
 #[test]
 fn a_target_sends_msb_first_and_learns_whether_the_controller_acknowledged() {
     let mut sim = Sim::new();
-    let (controller, mut target) = bus(&mut sim);
-    let target = sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    let target = sim.build(bench).spawn(move |_| async move {
         target.start().await;
         target.receive().await.unwrap();
         target.respond(true).await.unwrap();
         [target.send(0x3C).await, target.send(0x81).await]
     });
-    let controller = sim.spawn(move |_| async move {
+    let controller = sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         controller.send(0x55).await;
         let bytes = [controller.receive(true).await, controller.receive(false).await];
@@ -144,8 +145,8 @@ fn a_target_sends_msb_first_and_learns_whether_the_controller_acknowledged() {
 #[test]
 fn an_acknowledge_clock_can_be_split_at_its_rising_edge() {
     let mut sim = Sim::new();
-    let (controller, mut target) = bus(&mut sim);
-    let target = sim.spawn(move |cx| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    let target = sim.build(bench).spawn(move |cx| async move {
         target.start().await;
         target.receive().await.unwrap();
         target.acknowledge(true).await.unwrap();
@@ -156,7 +157,7 @@ fn an_acknowledge_clock_can_be_split_at_its_rising_edge() {
         target.end_ninth_clock().await.unwrap();
         (given, taken)
     });
-    let controller = sim.spawn(move |cx| async move {
+    let controller = sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         // The ninth clock rises a quarter into it, 8 clocks of 4 quarters on.
         let ninth_rise = |byte_began: Time| byte_began + QUARTER * 33;
@@ -181,8 +182,8 @@ fn an_acknowledge_clock_can_be_split_at_its_rising_edge() {
 #[test]
 fn a_repeated_start_ends_the_next_byte_before_its_first_clock() {
     let mut sim = Sim::new();
-    let (controller, mut target) = bus(&mut sim);
-    let target = sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    let target = sim.build(bench).spawn(move |_| async move {
         target.start().await;
         target.receive().await.unwrap();
         target.respond(true).await.unwrap();
@@ -190,7 +191,7 @@ fn a_repeated_start_ends_the_next_byte_before_its_first_clock() {
         target.start().await;
         (interrupted, target.receive().await)
     });
-    let controller = sim.spawn(move |_| async move {
+    let controller = sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         controller.send(0x10).await;
         controller.start().await;
@@ -208,12 +209,12 @@ fn a_repeated_start_ends_the_next_byte_before_its_first_clock() {
 #[test]
 fn a_stop_in_a_byte_ends_it_with_the_clocks_that_were_over() {
     let mut sim = Sim::new();
-    let (controller, mut target) = bus(&mut sim);
-    let target = sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    let target = sim.build(bench).spawn(move |_| async move {
         target.start().await;
         target.receive().await
     });
-    let controller = sim.spawn(move |_| async move {
+    let controller = sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         for bit in [true, false, true] {
             controller.clock(bit).await;
@@ -231,12 +232,12 @@ fn a_stop_in_a_byte_ends_it_with_the_clocks_that_were_over() {
 fn a_clock_high_too_briefly_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
-    let (controller, mut target) = bus(&mut sim);
-    sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         target.start().await;
         let _ = target.receive().await;
     });
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.wait().await;
         controller.scl(true);
@@ -256,12 +257,12 @@ fn a_clock_high_too_briefly_is_a_finding() {
 fn a_repeated_start_too_soon_after_scl_rises_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let (controller, mut target) = bus(&mut sim);
-    sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         target.start().await;
         let _ = target.receive().await;
     });
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.sda(true);
         controller.wait().await;
@@ -282,12 +283,12 @@ fn a_repeated_start_too_soon_after_scl_rises_is_a_finding() {
 fn a_stop_too_soon_after_scl_rises_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let (controller, mut target) = bus(&mut sim);
-    sim.spawn(move |_| async move {
+    let (controller, mut target, bench) = bus(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         target.start().await;
         let _ = target.receive().await;
     });
-    sim.spawn(move |cx| async move {
+    sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.sda(false);
         controller.wait().await;

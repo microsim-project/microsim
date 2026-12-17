@@ -3,6 +3,7 @@
 
 use std::future::Future;
 
+use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
 use microsim_logic::usb::packet::{DataPid, Packet, TokenPid};
@@ -22,34 +23,37 @@ pub(super) const ADDRESS: u8 = 3;
 
 /// The bus with the pulls that hold it idle: the device's on D+ and the
 /// host's on D−. The host's pull-down on D+ is left out, as a net cannot
-/// yet resolve it against the stronger pull-up.
-pub(super) fn bus(sim: &mut Sim) -> Pins {
+/// yet resolve it against the stronger pull-up. The pulls are the bench's,
+/// which it returns too.
+pub(super) fn bus(sim: &mut Sim) -> (Pins, ComponentId) {
     let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
-    let pull_up = sim.add_driver(pins.dp);
-    sim.drive(pull_up, Drive::PullUp);
-    let pull_down = sim.add_driver(pins.dm);
-    sim.drive(pull_down, Drive::PullDown);
-    pins
+    let bench = sim.add_component("bench", None);
+    let mut builder = sim.build(bench);
+    let pull_up = builder.add_driver(pins.dp);
+    builder.drive(pull_up, Drive::PullUp);
+    let pull_down = builder.add_driver(pins.dm);
+    builder.drive(pull_down, Drive::PullDown);
+    (pins, bench)
 }
 
-/// A host, U1, on a new bus, and a task that runs `test` with it from
-/// [`START`].
+/// A host, U1, on a new bus, and a task of the bench's that runs `test`
+/// with it from [`START`]. Returns the bench too.
 pub(super) fn bench<T, F>(
     test: impl FnOnce(Host, TaskCx) -> F + Send + 'static,
-) -> (Sim, Pins, Task<T>)
+) -> (Sim, Pins, ComponentId, Task<T>)
 where
     T: Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let pins = bus(&mut sim);
+    let (pins, bench) = bus(&mut sim);
     let u1 = sim.add_component("U1", None);
     let host = Host::new(&mut sim.build(u1), pins, "a USB host");
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
         test(host, cx).await
     });
-    (sim, pins, task)
+    (sim, pins, bench, task)
 }
 
 /// Run until `end`, and return what `task` returned.
@@ -75,11 +79,10 @@ fn starts_of_packets(sim: &Sim, pins: Pins) -> Vec<Time> {
 
 /// A listener on the bus, of the bench's, that collects the frame numbers
 /// of the start-of-frame packets it hears, until it has `count`.
-fn frame_numbers(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<u16>> {
-    let bench = sim.add_component("bench", None);
-    let mut transceiver =
-        Transceiver::new(&mut sim.build(bench), pins, Role::Device, "a USB listener");
-    sim.spawn(move |_| async move {
+fn frame_numbers(sim: &mut Sim, bench: ComponentId, pins: Pins, count: usize) -> Task<Vec<u16>> {
+    let mut bench = sim.build(bench);
+    let mut transceiver = Transceiver::new(&mut bench, pins, Role::Device, "a USB listener");
+    bench.spawn(move |_| async move {
         let mut numbers = Vec::new();
         while numbers.len() < count {
             if let Event::Packet(Ok(Packet::Sof { frame })) = transceiver.next_event().await {
@@ -95,14 +98,15 @@ fn frame_numbers(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<u16>> {
 /// Returns when each token ended, with what it took.
 fn function(
     sim: &mut Sim,
+    bench: ComponentId,
     pins: Pins,
     count: usize,
     out: OutReply,
     r#in: InReply,
 ) -> Task<Vec<(Time, Option<Vec<u8>>)>> {
-    let bench = sim.add_component("bench", None);
-    let mut function = Function::new(&mut sim.build(bench), pins, "a USB function");
-    sim.spawn(move |cx| async move {
+    let mut bench = sim.build(bench);
+    let mut function = Function::new(&mut bench, pins, "a USB function");
+    bench.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
         function.set_address(ADDRESS);
         let mut tokens = Vec::new();
@@ -129,7 +133,7 @@ fn function(
 // reset does.
 #[test]
 fn a_host_sends_nothing_until_it_resets_the_bus() {
-    let (mut sim, pins, task) = bench(|_, cx| async move { cx.delay(Time::from_ms(5)).await });
+    let (mut sim, pins, _, task) = bench(|_, cx| async move { cx.delay(Time::from_ms(5)).await });
     finish(&mut sim, &task, Time::from_ms(10));
     assert_eq!(starts_of_packets(&sim, pins), []);
 }
@@ -137,7 +141,7 @@ fn a_host_sends_nothing_until_it_resets_the_bus() {
 // USB 2.0 sections 7.1.12 and 10.2.3: TFRAME is 1.000 ms ±500 ns.
 #[test]
 fn a_host_starts_a_frame_every_millisecond_from_the_end_of_a_reset() {
-    let (mut sim, pins, task) = bench(|mut host, cx| async move {
+    let (mut sim, pins, _, task) = bench(|mut host, cx| async move {
         host.reset().await;
         cx.now()
     });
@@ -150,16 +154,16 @@ fn a_host_starts_a_frame_every_millisecond_from_the_end_of_a_reset() {
 // USB 2.0 section 8.3.3.
 #[test]
 fn frame_numbers_count_up_from_0_after_a_reset() {
-    let (mut sim, pins, _) = bench(|mut host, _| async move { host.reset().await });
-    let numbers = frame_numbers(&mut sim, pins, 5);
+    let (mut sim, pins, bench, _) = bench(|mut host, _| async move { host.reset().await });
+    let numbers = frame_numbers(&mut sim, bench, pins, 5);
     assert_eq!(finish(&mut sim, &numbers, Time::from_ms(60)), [0, 1, 2, 3, 4]);
 }
 
 // USB 2.0 section 8.3.3.
 #[test]
 fn frame_numbers_roll_over_after_7ff() {
-    let (mut sim, pins, _) = bench(|mut host, _| async move { host.reset().await });
-    let numbers = frame_numbers(&mut sim, pins, 2050);
+    let (mut sim, pins, bench, _) = bench(|mut host, _| async move { host.reset().await });
+    let numbers = frame_numbers(&mut sim, bench, pins, 2050);
     let numbers = finish(&mut sim, &numbers, Time::from_ms(2110));
     assert_eq!(numbers[2046..], [0x7fe, 0x7ff, 0, 1]);
 }
@@ -168,11 +172,10 @@ fn frame_numbers_roll_over_after_7ff() {
 // and keep a function from suspending.
 #[test]
 fn a_function_does_not_suspend_while_the_host_sends_frames() {
-    let (mut sim, pins, _) = bench(|mut host, _| async move { host.reset().await });
-    let bench = sim.add_component("bench", None);
-    let mut transceiver =
-        Transceiver::new(&mut sim.build(bench), pins, Role::Device, "a USB listener");
-    let suspended = sim.spawn(move |cx| async move {
+    let (mut sim, pins, bench, _) = bench(|mut host, _| async move { host.reset().await });
+    let mut bench = sim.build(bench);
+    let mut transceiver = Transceiver::new(&mut bench, pins, Role::Device, "a USB listener");
+    let suspended = bench.spawn(move |cx| async move {
         loop {
             if let Event::Suspend | Event::Resume = transceiver.next_event().await {
                 return cx.now();
@@ -186,12 +189,12 @@ fn a_function_does_not_suspend_while_the_host_sends_frames() {
 // USB 2.0 sections 7.1.7.5 and 9.2.6.2: TRSTRCY is 10 ms.
 #[test]
 fn a_transaction_waits_for_10_ms_of_reset_recovery() {
-    let (mut sim, pins, task) = bench(|mut host, _| async move {
+    let (mut sim, pins, bench, task) = bench(|mut host, _| async move {
         host.reset().await;
         let mut endpoint = Endpoint::new(ADDRESS, 1);
         host.out(&mut endpoint, &[1, 2, 3]).await
     });
-    let function = function(&mut sim, pins, 1, OutReply::Accept, InReply::Nak);
+    let function = function(&mut sim, bench, pins, 1, OutReply::Accept, InReply::Nak);
     assert_eq!(finish(&mut sim, &task, Time::from_ms(70)), Ok(()));
     let [(at, ref taken)] = finish(&mut sim, &function, Time::from_ms(70))[..] else {
         panic!("not one token");
@@ -208,14 +211,14 @@ const LATE_FRAME: Time = Time::from_us(65_001);
 /// [`LATE_FRAME`]'s frame, and return when the function took its token and
 /// when the OUT returned.
 fn late_out(before: Time) -> (Sim, Pins, Time, Time) {
-    let (mut sim, pins, task) = bench(move |mut host, cx| async move {
+    let (mut sim, pins, bench, task) = bench(move |mut host, cx| async move {
         host.reset().await;
         cx.until(LATE_FRAME + Time::from_ms(1) - before).await;
         let mut endpoint = Endpoint::new(ADDRESS, 1);
         assert_eq!(host.out(&mut endpoint, &[0x55; MAX_PACKET]).await, Ok(()));
         cx.now()
     });
-    let function = function(&mut sim, pins, 1, OutReply::Accept, InReply::Nak);
+    let function = function(&mut sim, bench, pins, 1, OutReply::Accept, InReply::Nak);
     let done = finish(&mut sim, &task, Time::from_ms(80));
     let [(token, _)] = finish(&mut sim, &function, Time::from_ms(80))[..] else {
         panic!("not one token");
@@ -248,7 +251,7 @@ fn a_transaction_that_might_not_fit_in_the_frame_waits_for_the_next() {
 // bus layer, with their handshakes and toggles.
 #[test]
 fn a_host_passes_on_handshakes_and_keeps_the_toggles() {
-    let (mut sim, pins, task) = bench(|mut host, _| async move {
+    let (mut sim, pins, bench, task) = bench(|mut host, _| async move {
         host.reset().await;
         let mut control = Endpoint::new(ADDRESS, 0);
         let mut endpoint = Endpoint::new(ADDRESS, 1);
@@ -257,7 +260,7 @@ fn a_host_passes_on_handshakes_and_keeps_the_toggles() {
         let nak = host.out(&mut endpoint, &[1]).await;
         (setup, data, control.toggle, nak, endpoint.toggle)
     });
-    function(&mut sim, pins, 3, OutReply::Nak, InReply::Data(vec![0x12, 0x01]));
+    function(&mut sim, bench, pins, 3, OutReply::Nak, InReply::Data(vec![0x12, 0x01]));
     let (setup, data, toggle, nak, out_toggle) = finish(&mut sim, &task, Time::from_ms(70));
     assert_eq!(setup, Ok(()));
     assert_eq!(data, Ok(vec![0x12, 0x01]));
@@ -271,7 +274,7 @@ fn a_host_passes_on_handshakes_and_keeps_the_toggles() {
 #[test]
 #[should_panic(expected = "a USB host sends no transaction until it resets the bus")]
 fn a_transaction_before_the_first_reset_is_a_mistake_of_the_test() {
-    let (mut sim, _, _) = bench(|mut host, _| async move {
+    let (mut sim, _, _, _) = bench(|mut host, _| async move {
         let mut endpoint = Endpoint::new(0, 0);
         host.r#in(&mut endpoint).await
     });

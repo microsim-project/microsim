@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::{DateTime, Pins, Rtc, Timing, add};
 use microsim_logic::i2c;
@@ -35,6 +35,8 @@ const TIME: DateTime =
     DateTime { year: 2026, month: 12, date: 15, day: 4, hour: 9, minute: 30, second: 0 };
 
 struct Bench {
+    /// The bench's component, which holds its drivers and tasks.
+    bench: ComponentId,
     controller: Controller,
     pins: Pins,
     rtc: Rtc,
@@ -60,11 +62,11 @@ fn bench(sim: &mut Sim, time: DateTime) -> Bench {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     for net in [pins.int_sqw, pins.out_32khz] {
-        let pull_up = sim.add_driver(net);
+        let pull_up = sim.build(bench).add_driver(net);
         sim.drive(pull_up, Drive::PullUp);
     }
-    let button = sim.add_driver(pins.rst);
-    Bench { controller, pins, rtc, temperature, button }
+    let button = sim.build(bench).add_driver(pins.rst);
+    Bench { bench, controller, pins, rtc, temperature, button }
 }
 
 /// Write `data` from register `address` (figure 3).
@@ -146,8 +148,8 @@ fn at(year: u16, month: u8, date: u8, day: u8, hms: (u8, u8, u8)) -> DateTime {
 #[test]
 fn the_timekeeping_registers_hold_the_time_in_bcd() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| async move {
         quiet(controller).await;
         read(controller, SECONDS, 7).await
     });
@@ -161,8 +163,8 @@ fn the_timekeeping_registers_hold_the_time_in_bcd() {
 #[test]
 fn the_chip_answers_only_to_1101000() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut answered = Vec::new();
         for address in [0x68, 0x69, 0x48, 0x50] {
             controller.start().await;
@@ -180,8 +182,8 @@ fn the_chip_answers_only_to_1101000() {
 #[test]
 fn the_seconds_count_once_a_second() {
     let mut sim = Sim::new();
-    let Bench { controller, rtc, .. } = bench(&mut sim, TIME);
-    sim.spawn(move |_| quiet(controller));
+    let Bench { bench, controller, rtc, .. } = bench(&mut sim, TIME);
+    sim.build(bench).spawn(move |_| quiet(controller));
     assert_eq!(sim.run_until(Time::from_ms(999)), Ok(Stop::Deadline));
     assert_eq!(rtc.time(&mut sim), Some(TIME));
     assert_eq!(sim.run_until(Time::from_ms(2500)), Ok(Stop::Deadline));
@@ -191,8 +193,8 @@ fn the_seconds_count_once_a_second() {
 /// Runs the clock for a second from `from` and returns what it holds.
 fn a_second_after(from: DateTime) -> DateTime {
     let mut sim = Sim::new();
-    let Bench { controller, rtc, .. } = bench(&mut sim, from);
-    sim.spawn(move |_| quiet(controller));
+    let Bench { bench, controller, rtc, .. } = bench(&mut sim, from);
+    sim.build(bench).spawn(move |_| quiet(controller));
     assert_eq!(sim.run_until(Time::from_ms(1500)), Ok(Stop::Deadline));
     rtc.time(&mut sim).expect("the time is logical")
 }
@@ -261,8 +263,8 @@ fn the_century_bit_toggles_when_the_year_overflows() {
 fn twelve_hour_mode_counts_from_11_pm_to_12_am_and_from_11_am_to_12_pm() {
     for (hours, next) in [(0x71, 0x52), (0x51, 0x72), (0x52, 0x41), (0x72, 0x61)] {
         let mut sim = Sim::new();
-        let controller = bench(&mut sim, at(2026, 12, 15, 4, (0, 59, 59))).controller;
-        let task = sim.spawn(move |cx| async move {
+        let Bench { bench, controller, .. } = bench(&mut sim, at(2026, 12, 15, 4, (0, 59, 59)));
+        let task = sim.build(bench).spawn(move |cx| async move {
             quiet(controller).await;
             // 11:59:59 and so on, written at once after a second began.
             write(controller, SECONDS, &[0x59, 0x59, hours]).await;
@@ -281,8 +283,8 @@ fn twelve_hour_mode_counts_from_11_pm_to_12_am_and_from_11_am_to_12_pm() {
 #[test]
 fn a_read_gives_the_time_at_its_start_while_the_clock_runs_on() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 59))).controller;
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 59)));
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         // The repeated START comes 100 µs before the update, and the bytes
         // take 90 µs each.
@@ -309,8 +311,8 @@ fn a_read_gives_the_time_at_its_start_while_the_clock_runs_on() {
 #[test]
 fn writing_the_seconds_restarts_the_countdown_chain() {
     let mut sim = Sim::new();
-    let Bench { controller, rtc, .. } = bench(&mut sim, TIME);
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, rtc, .. } = bench(&mut sim, TIME);
+    sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         cx.until(Time::from_ms(700)).await;
         write(controller, SECONDS, &[0x10]).await;
@@ -333,8 +335,8 @@ fn writing_the_seconds_restarts_the_countdown_chain() {
 #[test]
 fn the_1_hz_square_wave_rises_500_ms_after_the_seconds_are_written() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         write(controller, CONTROL, &[0x00]).await;
         cx.until(Time::from_ms(300)).await;
@@ -370,8 +372,8 @@ fn the_1_hz_square_wave_rises_500_ms_after_the_seconds_are_written() {
 fn rs2_and_rs1_select_the_frequency_of_the_square_wave() {
     for (control, hz) in [(0x08, 1024), (0x10, 4096), (0x18, 8192)] {
         let mut sim = Sim::new();
-        let Bench { controller, pins, .. } = bench(&mut sim, TIME);
-        let task = sim.spawn(move |_| async move {
+        let Bench { bench, controller, pins, .. } = bench(&mut sim, TIME);
+        let task = sim.build(bench).spawn(move |_| async move {
             quiet(controller).await;
             write(controller, CONTROL, &[control]).await;
         });
@@ -409,8 +411,8 @@ fn the_32khz_pin_outputs_32768_hz_at_power_on() {
 #[test]
 fn clearing_en32khz_lets_the_32khz_pin_go() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         cx.now()
     });
@@ -426,8 +428,8 @@ fn clearing_en32khz_lets_the_32khz_pin_go() {
 #[test]
 fn the_control_register_powers_on_as_1ch() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| async move { read(controller, CONTROL, 1).await });
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| async move { read(controller, CONTROL, 1).await });
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [0x1C]);
 }
 
@@ -439,8 +441,8 @@ fn the_control_register_powers_on_as_1ch() {
 #[test]
 fn bsy_a2f_and_a1f_read_as_unknown_at_power_on() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| read_levels(controller, STATUS));
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| read_levels(controller, STATUS));
     let (low, high, x) = (Level::Low, Level::High, Level::Unknown);
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), [low, low, low, low, high, x, x, x]);
 }
@@ -452,8 +454,8 @@ fn bsy_a2f_and_a1f_read_as_unknown_at_power_on() {
 #[test]
 fn the_alarm_registers_read_as_unknown_until_written() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| async move {
         let before = read_levels(controller, ALARM_1).await;
         write(controller, ALARM_1, &[0x42]).await;
         (before, read(controller, ALARM_1, 1).await)
@@ -469,8 +471,8 @@ fn the_alarm_registers_read_as_unknown_until_written() {
 #[test]
 fn the_aging_offset_holds_what_is_written() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| async move {
         let before = read(controller, AGING, 1).await;
         write(controller, AGING, &[0xF6]).await;
         (before, read(controller, AGING, 1).await)
@@ -495,8 +497,8 @@ async fn alarm_1(controller: Controller, registers: [u8; 4], interrupts: u8) {
 #[test]
 fn alarm_1_sets_a1f_and_pulls_int_low_when_the_seconds_match() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         alarm_1(controller, [0x02, M, M, M], INTERRUPTS | 0x01).await;
         cx.until(Time::from_ms(1500)).await;
         let before = flags(controller).await;
@@ -521,8 +523,8 @@ fn alarm_1_sets_a1f_and_pulls_int_low_when_the_seconds_match() {
 #[test]
 fn alarm_1_with_all_masks_set_is_once_per_second() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         alarm_1(controller, [M, M, M, M], INTERRUPTS | 0x01).await;
         cx.until(Time::from_ms(1500)).await;
         write(controller, STATUS, &[0x00]).await;
@@ -545,8 +547,8 @@ fn alarm_1_with_all_masks_set_is_once_per_second() {
 fn dy_dt_chooses_between_the_day_and_the_date() {
     for (day_date, matches) in [(0x44, true), (0x45, false), (0x15, true), (0x16, false)] {
         let mut sim = Sim::new();
-        let controller = bench(&mut sim, TIME).controller;
-        let task = sim.spawn(move |cx| async move {
+        let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+        let task = sim.build(bench).spawn(move |cx| async move {
             alarm_1(controller, [0x01, 0x30, 0x09, day_date], INTERRUPTS).await;
             cx.until(Time::from_ms(1500)).await;
             flags(controller).await.0
@@ -566,8 +568,8 @@ fn dy_dt_chooses_between_the_day_and_the_date() {
 #[test]
 fn alarm_2_sets_a2f_at_00_seconds_without_its_interrupt() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 58)));
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 58)));
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         write(controller, ALARM_1, &[M, M, M, M, M, M, M]).await;
         write(controller, STATUS, &[0x00]).await;
@@ -587,8 +589,8 @@ fn alarm_2_sets_a2f_at_00_seconds_without_its_interrupt() {
 #[test]
 fn writing_1_to_an_alarm_flag_leaves_it_unchanged() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| async move {
         alarm_1(controller, [0x05, M, M, M], INTERRUPTS).await;
         write(controller, STATUS, &[0x03]).await;
         flags(controller).await
@@ -604,8 +606,8 @@ fn writing_1_to_an_alarm_flag_leaves_it_unchanged() {
 #[test]
 fn an_alarm_mask_table_2_does_not_list_makes_the_flag_unknown() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, .. } = bench(&mut sim, TIME);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         alarm_1(controller, [M, 0x30, M, M], INTERRUPTS | 0x01).await;
         cx.until(Time::from_ms(1500)).await;
         read_levels(controller, STATUS).await
@@ -622,8 +624,8 @@ fn an_alarm_mask_table_2_does_not_list_makes_the_flag_unknown() {
 #[test]
 fn alarm_hours_in_the_other_mode_from_the_clock_make_the_flag_unknown() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         alarm_1(controller, [0x01, 0x30, 0x49, M], INTERRUPTS).await;
         cx.until(Time::from_ms(1500)).await;
         read_levels(controller, STATUS).await
@@ -639,8 +641,8 @@ fn alarm_hours_in_the_other_mode_from_the_clock_make_the_flag_unknown() {
 #[test]
 fn the_pointer_wraps_from_12h_to_00h() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |_| async move {
         write(controller, AGING, &[0x01, 0xFF, 0xFF, 0x42]).await;
         read(controller, SECONDS, 1).await
     });
@@ -655,8 +657,8 @@ fn the_pointer_wraps_from_12h_to_00h() {
 #[test]
 fn a_read_before_the_pointer_is_set_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    sim.build(bench).spawn(move |_| async move {
         controller.start().await;
         controller.send(READ).await;
         controller.receive_all(1).await;
@@ -671,8 +673,8 @@ fn a_read_before_the_pointer_is_set_is_undefined() {
 #[test]
 fn an_access_past_12h_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    sim.spawn(move |_| read(controller, 0x13, 1));
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    sim.build(bench).spawn(move |_| read(controller, 0x13, 1));
     let what = "a DS3231 register address past 12h";
     assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
 }
@@ -684,8 +686,8 @@ fn an_access_past_12h_is_undefined() {
 #[test]
 fn counting_from_an_illogical_date_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, at(2026, 4, 1, 4, (9, 30, 0))).controller;
-    sim.spawn(move |_| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, at(2026, 4, 1, 4, (9, 30, 0)));
+    sim.build(bench).spawn(move |_| async move {
         quiet(controller).await;
         write(controller, DATE, &[0x31]).await;
     });
@@ -699,8 +701,8 @@ fn counting_from_an_illogical_date_is_undefined() {
 #[test]
 fn a_1_written_to_a_bit_figure_1_gives_as_0_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    sim.spawn(move |_| write(controller, HOURS, &[0x89]));
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    sim.build(bench).spawn(move |_| write(controller, HOURS, &[0x89]));
     let what = "a 1 written to a bit the DS3231 gives as 0";
     assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
 }
@@ -712,8 +714,8 @@ fn a_1_written_to_a_bit_figure_1_gives_as_0_is_undefined() {
 #[test]
 fn a_1_written_to_a_clear_osf_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    sim.spawn(move |_| write(controller, STATUS, &[0x88]));
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    sim.build(bench).spawn(move |_| write(controller, STATUS, &[0x88]));
     let what = "a 1 written to the DS3231's OSF while clear";
     assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
 }
@@ -746,7 +748,7 @@ fn levels(value: u16, unknown: u16) -> [Level; 16] {
 /// Runs a bench that reads the temperature registers at `at`.
 fn read_temperature(sim: &mut Sim, bench: &Bench, at: Time) -> [Level; 16] {
     let controller = bench.controller;
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench.bench).spawn(move |_| async move {
         quiet(controller).await;
         temperature(controller, at).await
     });
@@ -809,9 +811,9 @@ fn the_registers_hold_a_temperature_from_the_last_64_seconds() {
 #[test]
 fn conv_reads_1_until_its_conversion_is_over_and_the_registers_follow() {
     let mut sim = Sim::new();
-    let Bench { controller, temperature: celsius, .. } = bench(&mut sim, TIME);
+    let Bench { bench, controller, temperature: celsius, .. } = bench(&mut sim, TIME);
     celsius.set(&mut sim, Time::from_secs(1), 30.0);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         cx.until(Time::from_secs(2)).await;
         write(controller, CONTROL, &[0x3C]).await;
@@ -834,8 +836,8 @@ fn conv_reads_1_until_its_conversion_is_over_and_the_registers_follow() {
 #[test]
 fn setting_conv_while_its_conversion_may_still_run_is_undefined() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, TIME).controller;
-    sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    sim.build(bench).spawn(move |cx| async move {
         write(controller, CONTROL, &[0x3C]).await;
         cx.delay(Time::from_ms(150)).await;
         write(controller, CONTROL, &[0x3C]).await;
@@ -850,9 +852,9 @@ fn setting_conv_while_its_conversion_may_still_run_is_undefined() {
 #[test]
 fn a_temperature_outside_the_operating_range_is_undefined() {
     let mut sim = Sim::new();
-    let Bench { controller, temperature: celsius, .. } = bench(&mut sim, TIME);
+    let Bench { bench, controller, temperature: celsius, .. } = bench(&mut sim, TIME);
     celsius.set(&mut sim, Time::from_ms(1), 90.0);
-    sim.spawn(move |_| temperature(controller, Time::from_ms(2)));
+    sim.build(bench).spawn(move |_| temperature(controller, Time::from_ms(2)));
     let what = "a DS3231 temperature outside its operating range";
     assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
 }
@@ -864,8 +866,8 @@ fn a_temperature_outside_the_operating_range_is_undefined() {
 #[test]
 fn a_read_that_rolls_over_from_12h_gives_the_time_at_the_rollover() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 59))).controller;
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, at(2026, 12, 15, 4, (9, 30, 59)));
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         // The repeated START comes 100 µs before the update, and 12h is
         // over 80 µs after it.
@@ -903,8 +905,8 @@ fn rst_is_held_low_for_trec_after_power_on() {
 #[test]
 fn a_pushbutton_on_rst_is_debounced_then_followed_by_trst() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, button, .. } = bench(&mut sim, TIME);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, button, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         cx.until(Time::from_ms(400)).await;
         cx.drive(button, Drive::Low);
@@ -929,8 +931,8 @@ fn a_pushbutton_on_rst_is_debounced_then_followed_by_trst() {
 #[test]
 fn a_short_press_on_rst_is_followed_by_trst_after_pbdb() {
     let mut sim = Sim::new();
-    let Bench { controller, pins, button, .. } = bench(&mut sim, TIME);
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, pins, button, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         quiet(controller).await;
         cx.until(Time::from_ms(400)).await;
         cx.drive(button, Drive::Low);
@@ -955,8 +957,8 @@ fn a_short_press_on_rst_is_followed_by_trst_after_pbdb() {
 fn a_stop_too_soon_after_scl_rises_is_a_setup_time_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::SetupTime);
-    let controller = bench(&mut sim, TIME).controller;
-    let task = sim.spawn(move |cx| async move {
+    let Bench { bench, controller, .. } = bench(&mut sim, TIME);
+    let task = sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
         controller.send(WRITE).await;
         controller.sda(false);

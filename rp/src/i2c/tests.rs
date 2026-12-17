@@ -1,5 +1,6 @@
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
+use microsim_core::ComponentId;
 use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
@@ -134,9 +135,9 @@ fn chip() -> Standalone {
     chip_with(Sim::new(), &[])
 }
 
-/// [`chip_with`] with a PCF8574 on the bus, at 0x20, and the nets of its
-/// P0 to P7.
-fn chip_with_pcf8574() -> (Standalone, [NetId; 8]) {
+/// [`chip_with`] with a PCF8574 on the bus, at 0x20, the nets of its P0 to
+/// P7, and the test bench, which ties its address pins and pulls INT up.
+fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
     let mut sim = Sim::new();
     let (scl, sda) = (sim.add_net("SCL"), sim.add_net("SDA"));
     let mut net = |name: String| sim.add_net(name);
@@ -149,15 +150,16 @@ fn chip_with_pcf8574() -> (Standalone, [NetId; 8]) {
         int: net("INT".into()),
         p: std::array::from_fn(|bit| net(format!("P{bit}"))),
     };
+    let bench = sim.add_component("bench", None);
     for net in [pins.a0, pins.a1, pins.a2] {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, Drive::Low);
     }
-    let int = sim.add_driver(pins.int);
+    let int = sim.build(bench).add_driver(pins.int);
     sim.drive(int, Drive::PullUp);
     let u2 = sim.add_component("U2", Some("PCF8574"));
     pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
-    (chip_with(sim, &[("GPIO0", sda), ("GPIO1", scl)]), pins.p)
+    (chip_with(sim, &[("GPIO0", sda), ("GPIO1", scl)]), pins.p, bench)
 }
 
 /// Set I2C0 up as a master with `con` and the target `tar`, and enable
@@ -291,7 +293,7 @@ struct Bench {
 fn chip_with_bench() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
     let sda = sim.add_net("SDA");
-    let driver = sim.add_driver(sda);
+    let driver = sim.build_component("bench", None).add_driver(sda);
     (chip_with(sim, &[("GPIO0", sda)]), driver)
 }
 
@@ -353,7 +355,7 @@ fn after_reset_the_registers_have_their_reset_values() {
 /// the byte written sets P7 to P0.
 #[test]
 fn a_write_sets_the_port_of_a_pcf8574() {
-    let (mut chip, p) = chip_with_pcf8574();
+    let (mut chip, p, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let from = send(&mut chip, &[0xA5 | STOP]);
     finish(&mut chip);
@@ -375,9 +377,9 @@ fn a_write_sets_the_port_of_a_pcf8574() {
 /// marks the first byte received after the address.
 #[test]
 fn a_read_takes_the_port_of_a_pcf8574() {
-    let (mut chip, p) = chip_with_pcf8574();
+    let (mut chip, p, bench) = chip_with_pcf8574();
     for bit in [1, 6] {
-        let driver = chip.sim.add_driver(p[bit]);
+        let driver = chip.sim.build(bench).add_driver(p[bit]);
         chip.sim.drive(driver, Drive::Low);
     }
     enable(&mut chip, MASTER, PCF);
@@ -397,7 +399,7 @@ fn a_read_takes_the_port_of_a_pcf8574() {
 /// required before RESTART" or STOP.
 #[test]
 fn reads_are_acknowledged_until_the_last() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let from = send(&mut chip, &[READ, READ, READ | STOP]);
     finish(&mut chip);
@@ -417,7 +419,7 @@ fn reads_are_acknowledged_until_the_last() {
 /// TX_ABRT is bit 6.
 #[test]
 fn a_nack_to_the_address_aborts_the_transfer() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, 0x21);
     let from = send(&mut chip, &[0x01, 0x02, 0x03 | STOP]);
     finish(&mut chip);
@@ -436,7 +438,7 @@ fn a_nack_to_the_address_aborts_the_transfer() {
 /// reading it clears TX_ABRT and IC_TX_ABRT_SOURCE.
 #[test]
 fn the_fifos_stay_flushed_until_the_abort_is_cleared() {
-    let (mut chip, p) = chip_with_pcf8574();
+    let (mut chip, p, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, 0x21);
     send(&mut chip, &[0x01 | STOP]);
     finish(&mut chip);
@@ -540,7 +542,7 @@ fn sda_changes_the_hold_time_after_scl_falls() {
 /// has occurred".
 #[test]
 fn a_start_and_a_stop_hold_for_hcnt() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let from = send(&mut chip, &[STOP]);
     finish(&mut chip);
@@ -561,7 +563,7 @@ fn a_start_and_a_stop_hold_for_hcnt() {
 /// until a new command.
 #[test]
 fn the_master_holds_scl_low_for_the_next_command() {
-    let (mut chip, p) = chip_with_pcf8574();
+    let (mut chip, p, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let from = send(&mut chip, &[0xA5]);
     run_to(&mut chip, from + 40 * (LOW + HIGH));
@@ -589,7 +591,7 @@ fn the_master_holds_scl_low_for_the_next_command() {
 /// combined format is used".
 #[test]
 fn a_restart_turns_a_write_into_a_read() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let from = send(&mut chip, &[0x0F, READ | STOP]);
     finish(&mut chip);
@@ -608,7 +610,7 @@ fn a_restart_turns_a_write_into_a_read() {
 /// STOP followed by a START is issued instead".
 #[test]
 fn without_restart_en_a_change_of_direction_is_a_stop_and_a_start() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER & !RESTART_EN, PCF);
     let from = send(&mut chip, &[0x0F, READ | STOP]);
     finish(&mut chip);
@@ -630,7 +632,7 @@ fn without_restart_en_a_change_of_direction_is_a_stop_and_a_start() {
 fn a_device_holding_scl_low_stretches_the_clock() {
     let mut sim = Sim::new();
     let scl = sim.add_net("SCL");
-    let holder = sim.add_driver(scl);
+    let holder = sim.build_component("bench", None).add_driver(scl);
     let mut chip = chip_with(sim, &[("GPIO1", scl)]);
     enable(&mut chip, MASTER, 0x30);
     let from = send(&mut chip, &[STOP]);
@@ -684,7 +686,7 @@ fn a_master_that_reads_low_where_it_sends_a_1_loses_arbitration() {
 #[test]
 fn tx_empty_waits_for_the_byte_with_tx_empty_ctrl() {
     let raw = |chip: &mut Standalone| read(chip, I2C0 + RAW_INTR_STAT) & TX_EMPTY;
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     write(&mut chip, I2C0 + TX_TL, 1);
     enable(&mut chip, MASTER, PCF);
     // The master takes the first command at once.
@@ -694,7 +696,7 @@ fn tx_empty_waits_for_the_byte_with_tx_empty_ctrl() {
     assert_eq!(raw(&mut chip), 0, "two, above the threshold");
     run_to(&mut chip, from + 20 * (LOW + HIGH));
     assert_eq!(raw(&mut chip), TX_EMPTY, "one, after the first byte");
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER | TX_EMPTY_CTRL, PCF);
     let from = send(&mut chip, &[0x01]);
     run_to(&mut chip, from + 4);
@@ -710,7 +712,7 @@ fn tx_empty_waits_for_the_byte_with_tx_empty_ctrl() {
 /// 485: "A value of 0 sets the threshold for 1 entry".
 #[test]
 fn rx_full_follows_the_threshold() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     write(&mut chip, I2C0 + RX_TL, 1);
     enable(&mut chip, MASTER, PCF);
     send(&mut chip, &[READ, READ | STOP]);
@@ -728,7 +730,7 @@ fn rx_full_follows_the_threshold() {
 /// output". Table 81: I2C0_IRQ is 23.
 #[test]
 fn an_unmasked_interrupt_is_requested() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     write(&mut chip, I2C0 + INTR_MASK, STOP_DET);
     enable(&mut chip, MASTER, PCF);
     assert!(!chip.cpu.scs.is_pending(IRQ0 + IRQ));
@@ -747,7 +749,7 @@ fn an_unmasked_interrupt_is_requested() {
 /// to be set".
 #[test]
 fn reading_clr_intr_clears_the_interrupts() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let from = send(&mut chip, &[0x00]);
     run_to(&mut chip, from + 20 * (LOW + HIGH));
@@ -766,7 +768,7 @@ fn reading_clr_intr_clears_the_interrupts() {
 /// "16-element receive buffer".
 #[test]
 fn a_byte_received_into_a_full_fifo_sets_rx_over() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     send(&mut chip, &[READ; 16]);
     send(&mut chip, &[READ | STOP]);
@@ -860,7 +862,7 @@ fn the_counts_have_a_least_value() {
 /// IC_EN is 1 while the I2C is "in an enabled state".
 #[test]
 fn disabling_while_holding_keeps_the_bus_for_the_next_command() {
-    let (mut chip, p) = chip_with_pcf8574();
+    let (mut chip, p, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let from = send(&mut chip, &[0x81]);
     run_to(&mut chip, from + 20 * (LOW + HIGH));
@@ -1016,7 +1018,7 @@ fn a_start_with_the_bus_held_low_faults() {
 /// disabling while the master is idle or holds the bus.
 #[test]
 fn disabling_during_a_byte_is_not_modelled() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     enable(&mut chip, MASTER, PCF);
     let at = send(&mut chip, &[STOP]);
     run_to(&mut chip, at + 2 * (LOW + HIGH));
@@ -1089,7 +1091,7 @@ fn offered(chip: &Standalone, fifo: &str) -> u32 {
 /// DW_apb_i2c."
 #[test]
 fn the_dma_writes_commands_and_reads_bytes_through_the_dreqs() {
-    let (mut chip, p) = chip_with_pcf8574();
+    let (mut chip, p, _) = chip_with_pcf8574();
     release(&mut chip, "DMA");
     for (addr, command) in (FROM..).step_by(4).zip([0x3C, READ, READ | STOP]) {
         write(&mut chip, addr, command);
@@ -1139,7 +1141,7 @@ fn the_dreqs_request_only_with_the_i2c_and_its_dma_enabled() {
 /// field value + 1".
 #[test]
 fn the_dreqs_follow_the_watermarks() {
-    let (mut chip, _) = chip_with_pcf8574();
+    let (mut chip, _, _) = chip_with_pcf8574();
     write(&mut chip, I2C0 + DMA_TDLR, 15);
     write(&mut chip, I2C0 + DMA_RDLR, 1);
     write(&mut chip, I2C0 + DMA_CR, TDMAE | RDMAE);

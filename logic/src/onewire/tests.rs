@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentId, Fault, FindingKind};
 
 use super::testing::{Controller, SLOTS, search};
 use super::{Labels, Target, Timing, crc, rom};
@@ -58,10 +58,11 @@ fn target(sim: &mut Sim, reference: &str, dq: NetId, rom: [u8; 8], alarm: bool) 
     commands
 }
 
-fn bus(sim: &mut Sim) -> (NetId, Controller) {
+/// A bus with a controller on it, and the bench the controller is in.
+fn bus(sim: &mut Sim) -> (NetId, Controller, ComponentId) {
     let dq = sim.add_net("DQ");
     let bench = sim.add_component("bench", None);
-    (dq, Controller::on(&mut sim.build(bench), dq))
+    (dq, Controller::on(&mut sim.build(bench), dq), bench)
 }
 
 const ROM_A: [u8; 8] = [0x28, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
@@ -103,9 +104,9 @@ fn the_crc_of_application_note_27s_example_is_a2h() {
 #[test]
 fn a_reset_is_answered_by_a_presence_pulse_surely_low_from_60_to_75_us() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
-    let task = sim.spawn(move |_| controller.reset());
+    let task = sim.build(bench).spawn(move |_| controller.reset());
     assert_eq!(finish(&mut sim, &task), Level::Low);
     let released = SLOTS.reset_low;
     let expected = [
@@ -122,8 +123,8 @@ fn a_reset_is_answered_by_a_presence_pulse_surely_low_from_60_to_75_us() {
 #[test]
 fn a_reset_with_no_target_finds_no_presence() {
     let mut sim = Sim::new();
-    let (_, controller) = bus(&mut sim);
-    let task = sim.spawn(move |_| controller.reset());
+    let (_, controller, bench) = bus(&mut sim);
+    let task = sim.build(bench).spawn(move |_| controller.reset());
     assert_eq!(finish(&mut sim, &task), Level::High);
 }
 
@@ -134,9 +135,9 @@ fn a_reset_with_no_target_finds_no_presence() {
 #[test]
 fn read_rom_sends_the_rom_code_least_significant_bit_first() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_C), false);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(READ_ROM).await;
         let mut code = [0; 8];
@@ -156,10 +157,10 @@ fn read_rom_sends_the_rom_code_least_significant_bit_first() {
 #[test]
 fn a_0_sent_is_surely_low_only_for_trdv() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     // The family code's least significant bit is 0.
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
-    let task = sim.spawn(move |cx| async move {
+    let task = sim.build(bench).spawn(move |cx| async move {
         controller.reset().await;
         controller.write(READ_ROM).await;
         let fell = cx.now();
@@ -179,10 +180,10 @@ fn a_0_sent_is_surely_low_only_for_trdv() {
 #[test]
 fn match_rom_selects_only_the_target_with_that_code() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     let a = target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let b = target(&mut sim, "U2", dq, with_crc(ROM_B), false);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(MATCH_ROM).await;
         for byte in with_crc(ROM_B) {
@@ -202,10 +203,10 @@ fn match_rom_selects_only_the_target_with_that_code() {
 #[test]
 fn skip_rom_selects_every_target() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     let targets = [("U1", ROM_A), ("U2", ROM_B)]
         .map(|(reference, code)| target(&mut sim, reference, dq, with_crc(code), false));
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(SKIP_ROM).await;
         controller.write(0x44).await;
@@ -223,9 +224,9 @@ fn skip_rom_selects_every_target() {
 #[test]
 fn a_reset_ends_a_function_and_a_rom_command_follows() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     let commands = target(&mut sim, "U1", dq, with_crc(ROM_A), false);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(SKIP_ROM).await;
         controller.write_bit(true).await;
@@ -246,11 +247,11 @@ fn a_reset_ends_a_function_and_a_rom_command_follows() {
 #[test]
 fn search_rom_finds_every_target_on_the_bus() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     for (reference, code) in [("U1", ROM_C), ("U2", ROM_A), ("U3", ROM_B)] {
         target(&mut sim, reference, dq, with_crc(code), false);
     }
-    let task = sim.spawn(move |_| search(controller, SEARCH_ROM));
+    let task = sim.build(bench).spawn(move |_| search(controller, SEARCH_ROM));
     let mut found = finish(&mut sim, &task);
     found.sort_unstable();
     assert_eq!(found, [ROM_A, ROM_B, ROM_C].map(with_crc));
@@ -262,12 +263,12 @@ fn search_rom_finds_every_target_on_the_bus() {
 #[test]
 fn alarm_search_finds_only_the_targets_with_an_alarm() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     for (reference, code, alarm) in [("U1", ROM_A, true), ("U2", ROM_B, false), ("U3", ROM_C, true)]
     {
         target(&mut sim, reference, dq, with_crc(code), alarm);
     }
-    let task = sim.spawn(move |_| search(controller, ALARM_SEARCH));
+    let task = sim.build(bench).spawn(move |_| search(controller, ALARM_SEARCH));
     let mut found = finish(&mut sim, &task);
     found.sort_unstable();
     assert_eq!(found, [ROM_A, ROM_C].map(with_crc));
@@ -281,9 +282,9 @@ fn alarm_search_finds_only_the_targets_with_an_alarm() {
 #[test]
 fn a_slot_after_a_search_without_a_reset_is_undefined() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         search(controller, SEARCH_ROM).await;
         controller.write(0x44).await;
     });
@@ -298,9 +299,9 @@ fn a_slot_after_a_search_without_a_reset_is_undefined() {
 #[test]
 fn an_unknown_rom_command_is_undefined() {
     let mut sim = Sim::new();
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(0x3C).await;
     });
@@ -331,11 +332,11 @@ fn findings(sim: &Sim) -> Vec<&'static str> {
 fn a_write_whose_low_ends_in_the_sampling_window_is_a_finding_and_undefined() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let short =
         Controller { slots: super::testing::Slots { low_0: us(30), ..SLOTS }, ..controller };
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         short.reset().await;
         short.write(0x00).await;
     });
@@ -352,11 +353,11 @@ fn a_write_whose_low_ends_in_the_sampling_window_is_a_finding_and_undefined() {
 fn a_slot_less_than_trsth_after_a_reset_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let hasty =
         Controller { slots: super::testing::Slots { reset_high: us(400), ..SLOTS }, ..controller };
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         hasty.reset().await;
         hasty.write(SKIP_ROM).await;
     });
@@ -373,9 +374,9 @@ fn a_slot_less_than_trsth_after_a_reset_is_a_finding() {
 fn slots_closer_than_tslot_and_trec_are_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(SKIP_ROM).await;
         controller.write(ECHO).await;
@@ -395,13 +396,13 @@ fn slots_closer_than_tslot_and_trec_are_a_finding() {
 fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let slow = Controller {
         slots: super::testing::Slots { low_0: us(200), slot: us(210), ..SLOTS },
         ..controller
     };
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         slow.reset().await;
         slow.write_bit(false).await;
     });
@@ -418,9 +419,9 @@ fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
 fn a_slot_whose_low_is_shorter_than_tlow1_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
-    let (dq, controller) = bus(&mut sim);
+    let (dq, controller, bench) = bus(&mut sim);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         let brief = Controller {
             slots: super::testing::Slots { low_1: Time::from_ns(500), ..SLOTS },

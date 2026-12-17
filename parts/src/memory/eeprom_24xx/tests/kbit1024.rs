@@ -1,9 +1,9 @@
 //! Tests of the 24XX1025, which cite Microchip's 24AA1025/24LC1025/24FC1025
 //! data sheet, DS20001941M.
 
-use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
+use microsim_core::{ComponentId, Fault};
 
 use super::{chip, findings, of_u1};
 use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
@@ -24,7 +24,7 @@ struct AddressPins {
 
 /// One 24LC1025 with pull-ups on SCL and SDA, A2 high, A1, A0 and WP low,
 /// and a controller that leaves the bus idle.
-fn bench(sim: &mut Sim) -> (Controller, Eeprom, AddressPins) {
+fn bench(sim: &mut Sim) -> (ComponentId, Controller, Eeprom, AddressPins) {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins {
         a0: net("A0"),
@@ -40,7 +40,7 @@ fn bench(sim: &mut Sim) -> (Controller, Eeprom, AddressPins) {
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut drive = |net, drive| {
-        let driver = sim.add_driver(net);
+        let driver = sim.build(bench).add_driver(net);
         sim.drive(driver, drive);
         driver
     };
@@ -48,7 +48,7 @@ fn bench(sim: &mut Sim) -> (Controller, Eeprom, AddressPins) {
     drive(pins.a1, Drive::Low);
     let a2 = drive(pins.a2, Drive::High);
     drive(pins.wp, Drive::Low);
-    (controller, eeprom, AddressPins { a0, a2 })
+    (bench, controller, eeprom, AddressPins { a0, a2 })
 }
 
 /// The control byte with block select bit B0, chip select bits A1 and A0
@@ -106,8 +106,8 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 #[test]
 fn block_select_bit_b0_is_address_bit_16() {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim);
-    let task = sim.spawn(move |_| async move {
+    let (bench, controller, ..) = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         let low = read(controller, 0, 0, 0x1234, 1).await;
         let high = read(controller, 1, 0, 0x1234, 1).await;
         (low, high)
@@ -126,9 +126,9 @@ fn block_select_bit_b0_is_address_bit_16() {
 #[test]
 fn the_chip_answers_only_to_the_levels_of_a1_and_a0() {
     let mut sim = Sim::new();
-    let (controller, _, pins) = bench(&mut sim);
+    let (bench, controller, _, pins) = bench(&mut sim);
     sim.drive(pins.a0, Drive::High);
-    let task = sim.spawn(move |_| async move {
+    let task = sim.build(bench).spawn(move |_| async move {
         let mut answered = Vec::new();
         for chip in 0..4 {
             answered.push(read(controller, 0, chip, 0x0010, 1).await.is_some());
@@ -146,9 +146,9 @@ fn the_chip_answers_only_to_the_levels_of_a1_and_a0() {
 #[test]
 fn a2_not_tied_high_is_undefined() {
     let mut sim = Sim::new();
-    let (controller, _, pins) = bench(&mut sim);
+    let (bench, controller, _, pins) = bench(&mut sim);
     sim.drive(pins.a2, Drive::Low);
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         read(controller, 0, 0, 0x0010, 1).await;
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
@@ -166,8 +166,8 @@ fn a2_not_tied_high_is_undefined() {
 #[test]
 fn a_sequential_read_rolls_over_within_its_half() {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim);
-    let task = sim.spawn(move |_| async move {
+    let (bench, controller, ..) = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
         let low = read(controller, 0, 0, 0xFFFF, 2).await;
         let high = read(controller, 1, 0, 0xFFFF, 2).await;
         (low, high)
@@ -185,8 +185,8 @@ fn a_sequential_read_rolls_over_within_its_half() {
 #[test]
 fn a_page_write_wraps_within_128_bytes() {
     let mut sim = Sim::new();
-    let (controller, eeprom, _) = bench(&mut sim);
-    sim.spawn(move |_| async move {
+    let (bench, controller, eeprom, _) = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 1, 0x02FE, &[1, 2, 3, 4]).await);
     });
     sim.run_until(Time::from_ms(10)).unwrap();
@@ -206,8 +206,8 @@ fn a_page_write_wraps_within_128_bytes() {
 #[test]
 fn a_poll_with_the_control_byte_of_the_write_is_acknowledged_after_the_write_cycle() {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim);
-    let task = sim.spawn(move |cx| async move {
+    let (bench, controller, ..) = bench(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
         assert!(write(controller, 1, 0x0000, &[0xAA]).await);
         let written = cx.now();
         let mut polls = 0;
@@ -236,8 +236,8 @@ fn a_poll_with_the_control_byte_of_the_write_is_acknowledged_after_the_write_cyc
 #[test]
 fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim);
-    sim.spawn(move |_| async move {
+    let (bench, controller, ..) = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 1, 0x0000, &[0xAA]).await);
         controller.start().await;
         controller.send(control(0, 0, false)).await;
@@ -258,8 +258,8 @@ fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
 #[test]
 fn a_read_with_a_block_bit_other_than_the_counters_is_undefined() {
     let mut sim = Sim::new();
-    let (controller, ..) = bench(&mut sim);
-    sim.spawn(move |_| async move {
+    let (bench, controller, ..) = bench(&mut sim);
+    sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 1, 0x0040, &[]).await);
         controller.start().await;
         controller.send(control(0, 0, true)).await;

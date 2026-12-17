@@ -31,7 +31,7 @@
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Sim};
+use microsim_core::sim::{self, Clock};
 
 use crate::pio::just_before;
 
@@ -54,7 +54,7 @@ pub(crate) struct Dreq {
 impl Dreq {
     /// The DREQ called `name`, such as DREQ_PIO0_TX0 (table 120), with
     /// `words` and no channel.
-    pub(crate) fn new(sim: &mut Sim, name: &str, words: usize) -> Dreq {
+    pub(crate) fn new(sim: &mut sim::Builder, name: &str, words: usize) -> Dreq {
         let mut net = |name: String, high: bool| {
             let net = sim.add_net(&name);
             let driver = sim.add_driver(net);
@@ -124,7 +124,7 @@ pub(crate) struct Pulse {
 impl Pulse {
     /// The DREQ called `name`, such as DREQ_PWM_WRAP0 (table 120), low and
     /// with no channel.
-    pub(crate) fn new(sim: &mut Sim, name: &str) -> Pulse {
+    pub(crate) fn new(sim: &mut sim::Builder, name: &str) -> Pulse {
         let mut net = |name: String| {
             let net = sim.add_net(&name);
             let driver = sim.add_driver(net);

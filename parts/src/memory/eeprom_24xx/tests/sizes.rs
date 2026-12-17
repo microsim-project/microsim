@@ -15,16 +15,16 @@ use microsim_logic::i2c;
 /// for two bytes.
 fn read_over_the_end(size: Size, last: u16) -> Vec<u8> {
     let mut sim = Sim::new();
-    let controller = bench_of(&mut sim, size).controller;
-    let task = sim.spawn(move |_| read(controller, last, 2));
+    let Bench { bench, controller, .. } = bench_of(&mut sim, size);
+    let task = sim.build(bench).spawn(move |_| read(controller, last, 2));
     finish(&mut sim, &task)
 }
 
 /// What a random read of one byte from `address` sends.
 fn read_byte(size: Size, address: u16) -> u8 {
     let mut sim = Sim::new();
-    let controller = bench_of(&mut sim, size).controller;
-    let task = sim.spawn(move |_| read(controller, address, 1));
+    let Bench { bench, controller, .. } = bench_of(&mut sim, size);
+    let task = sim.build(bench).spawn(move |_| read(controller, address, 1));
     finish(&mut sim, &task)[0]
 }
 
@@ -33,10 +33,10 @@ fn read_byte(size: Size, address: u16) -> u8 {
 /// bytes.
 fn check_page_write_wraps(size: Size, page: usize) {
     let mut sim = Sim::new();
-    let Bench { controller, eeprom, .. } = bench_of(&mut sim, size);
+    let Bench { bench, controller, eeprom, .. } = bench_of(&mut sim, size);
     let start = 3 * page;
     let address = u16::try_from(start + page - 2).unwrap();
-    sim.spawn(move |_| async move {
+    sim.build(bench).spawn(move |_| async move {
         write(controller, address, &[1, 2, 3, 4]).await;
     });
     sim.run_until(Time::from_ms(10)).unwrap();

@@ -2,7 +2,7 @@
 //! as a script says. They cite the USB 2.0 specification of 27 April 2000.
 
 use microsim_core::sim::{Sim, State, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentId, Fault, FindingKind};
 use microsim_logic::usb::Pins;
 use microsim_logic::usb::packet::TokenPid;
 use microsim_logic::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
@@ -83,12 +83,12 @@ struct Seen {
 
 /// A function at [`ADDRESS`], of the bench's, that answers on endpoint 0 as
 /// `script` says.
-fn function(sim: &mut Sim, pins: Pins, script: Script) -> State<Seen> {
-    let bench = sim.add_component("bench", None);
-    let mut function = Function::new(&mut sim.build(bench), pins, "a USB function");
-    let seen = sim.state(Seen::default());
+fn function(sim: &mut Sim, bench: ComponentId, pins: Pins, script: Script) -> State<Seen> {
+    let mut bench = sim.build(bench);
+    let mut function = Function::new(&mut bench, pins, "a USB function");
+    let seen = bench.state(Seen::default());
     let mut record = seen.clone();
-    sim.spawn(move |cx| async move {
+    bench.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
         function.set_address(ADDRESS);
         let mut request = [0; 8];
@@ -171,11 +171,11 @@ const END: Time = Time::from_ms(70);
 /// Run a control read of `request` against `script` until `end`, and
 /// return its result and what the function saw.
 fn read(script: Script, request: [u8; 8], end: Time) -> (Result<Vec<u8>, ControlError>, Seen) {
-    let (mut sim, pins, task) = bench(move |mut host, _| async move {
+    let (mut sim, pins, bench, task) = bench(move |mut host, _| async move {
         host.reset().await;
         host.control_read(&mut endpoint(), request).await
     });
-    let seen = function(&mut sim, pins, script);
+    let seen = function(&mut sim, bench, pins, script);
     let result = finish(&mut sim, &task, end);
     (result, sim.with_state(&seen, std::mem::take))
 }
@@ -188,11 +188,11 @@ fn write(
     data: Vec<u8>,
     end: Time,
 ) -> (Result<(), ControlError>, Seen) {
-    let (mut sim, pins, task) = bench(move |mut host, _| async move {
+    let (mut sim, pins, bench, task) = bench(move |mut host, _| async move {
         host.reset().await;
         host.control_write(&mut endpoint(), request, &data).await
     });
-    let seen = function(&mut sim, pins, script);
+    let seen = function(&mut sim, bench, pins, script);
     let result = finish(&mut sim, &task, end);
     (result, sim.with_state(&seen, std::mem::take))
 }
@@ -200,7 +200,7 @@ fn write(
 /// What the run of a control transfer against `script` stops with a
 /// finding for.
 fn found_by(script: Script, request: [u8; 8], data: Option<Vec<u8>>, end: Time) -> &'static str {
-    let (mut sim, pins, _) = bench(move |mut host, _| async move {
+    let (mut sim, pins, bench, _) = bench(move |mut host, _| async move {
         host.reset().await;
         let mut endpoint = endpoint();
         match data {
@@ -208,7 +208,7 @@ fn found_by(script: Script, request: [u8; 8], data: Option<Vec<u8>>, end: Time) 
             Some(data) => host.control_write(&mut endpoint, request, &data).await,
         }
     });
-    function(&mut sim, pins, script);
+    function(&mut sim, bench, pins, script);
     match sim.run_until(end) {
         Err(Fault::Finding { kind: FindingKind::Protocol, by, .. }) => by,
         other => panic!("no finding but {other:?}"),

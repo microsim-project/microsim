@@ -74,9 +74,9 @@ mod tests;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
-use microsim_core::sim::{Clock, Sim, Time};
+use microsim_core::sim::{self, first};
+use microsim_core::sim::{Clock, Time};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
@@ -247,7 +247,7 @@ pub(crate) struct Outputs {
 
 impl Outputs {
     /// The outputs of PIO`block`, low as after reset.
-    pub(crate) fn new(sim: &mut Sim, block: usize) -> Outputs {
+    pub(crate) fn new(sim: &mut sim::Builder, block: usize) -> Outputs {
         let mut net = |name: String| {
             let net = sim.add_net(&name);
             let driver = sim.add_driver(net);
