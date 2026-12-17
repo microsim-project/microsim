@@ -1,2 +1,9 @@
 absolute-paths-max-segments = 3
 too-many-lines-threshold = 80
+too-many-arguments-threshold = 7
+disallowed-methods = [
+  "std::time::Instant::now",
+  "std::time::SystemTime::now",
+  "std::thread::sleep",
+  "std::env::var",
+]

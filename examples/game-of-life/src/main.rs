@@ -116,6 +116,7 @@ fn frame(grid: &Grid, generation: u64, board: &Board, simulating: Duration) -> S
 }
 
 /// Run the board, drawing as it goes. An error ends the run.
+#[expect(clippy::disallowed_methods)]
 fn run(options: &Options) -> Result<(), String> {
     let Options { size, seed, generations, delay } = *options;
     let started = Instant::now();

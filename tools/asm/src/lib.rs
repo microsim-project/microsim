@@ -778,6 +778,7 @@ enum Mode {
 }
 
 fn mode() -> Result<Mode, String> {
+    #[expect(clippy::disallowed_methods)]
     match env::var("MICROSIM_ASM") {
         Err(env::VarError::NotPresent) => Ok(Mode::Assemble),
         Ok(value) if value.is_empty() => Ok(Mode::Assemble),
@@ -789,6 +790,7 @@ fn mode() -> Result<Mode, String> {
 
 /// The cache of the crate being built.
 fn cache_dir() -> Result<PathBuf, String> {
+    #[expect(clippy::disallowed_methods)]
     let manifest = env::var("CARGO_MANIFEST_DIR")
         .map_err(|_| "CARGO_MANIFEST_DIR is not set, so there is no cache to use")?;
     Ok(Path::new(&manifest).join("tests").join("asm"))
