@@ -72,6 +72,8 @@ pub enum Requester {
     Rcc,
     /// The independent watchdog, once started.
     Iwdg,
+    /// The RTC, while RCC_CSR1 gives it the LSI and enables its clock.
+    Rtc,
 }
 
 /// The oscillator, in what an STM32's peripherals share.
@@ -80,6 +82,7 @@ pub struct Oscillator {
     lsi: Lsi,
     by_rcc: bool,
     by_iwdg: bool,
+    by_rtc: bool,
     /// When it last started, while it runs.
     started: Option<Time>,
     /// Until when LSIRDY stays set after it last stopped.
@@ -89,7 +92,14 @@ pub struct Oscillator {
 impl Oscillator {
     /// The oscillator `lsi`, off.
     pub fn new(lsi: Lsi) -> Self {
-        Oscillator { lsi, by_rcc: false, by_iwdg: false, started: None, ready_until: Time::ZERO }
+        Oscillator {
+            lsi,
+            by_rcc: false,
+            by_iwdg: false,
+            by_rtc: false,
+            started: None,
+            ready_until: Time::ZERO,
+        }
     }
 
     pub fn lsi(&self) -> Lsi {
@@ -101,8 +111,9 @@ impl Oscillator {
         match by {
             Requester::Rcc => self.by_rcc = on,
             Requester::Iwdg => self.by_iwdg = on,
+            Requester::Rtc => self.by_rtc = on,
         }
-        let wanted = self.by_rcc || self.by_iwdg;
+        let wanted = self.by_rcc || self.by_iwdg || self.by_rtc;
         match (self.started, wanted) {
             (None, true) => self.started = Some(now),
             (Some(_), false) => {
@@ -113,6 +124,18 @@ impl Oscillator {
             }
             _ => {}
         }
+    }
+
+    /// When the oscillator last started, while it runs.
+    pub fn started(&self) -> Option<Time> {
+        self.started
+    }
+
+    /// `by` asks for the oscillator, which has run since `started`, as it
+    /// did before a reset that put the shared state back.
+    pub fn resume(&mut self, by: Requester, started: Time) {
+        self.request(by, true, started);
+        self.started = Some(started);
     }
 
     /// One period, rounded down to a picosecond.

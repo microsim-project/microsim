@@ -69,7 +69,8 @@ use gate::{Gate, Gates};
 /// through [`BusCx::shared`].
 ///
 /// That is the clock tree, the clock gates that RCC opens and closes, the
-/// GPIO inputs that EXTI watches, the LSI, and the DMA requests' routes.
+/// GPIO inputs that EXTI watches, the LSI, the DMA requests' routes, and
+/// the RTC domain.
 #[derive(Clone, Debug)]
 pub struct Shared {
     pub clocks: Clocks,
@@ -78,6 +79,7 @@ pub struct Shared {
     pub inputs: BTreeMap<char, PortInputs>,
     pub lsi: lsi::Oscillator,
     pub dma: dmamux::Routes,
+    pub rtc: rcc::RtcDomain,
 }
 
 impl Shared {
@@ -90,6 +92,7 @@ impl Shared {
             inputs: BTreeMap::new(),
             lsi: lsi::Oscillator::new(lsi::Lsi::TYPICAL),
             dma: dmamux::Routes::default(),
+            rtc: rcc::RtcDomain::default(),
         }
     }
 }

@@ -27,9 +27,25 @@
 // inserted"). The model reads RMVF back as written, as the register map has
 // it read-write, and inserts no wait states.
 //!
+//! RCC_CSR1 selects and enables the RTC's clock, RTCCLK, and resets the RTC
+//! domain: the LSE oscillator, the RTC and RCC_CSR1 (section 6.1.3). Only a
+//! power-on reset or RTCRST resets the domain, and with the LSI as RTCCLK
+//! the RTC "remains clocked and functional under system reset" (section
+//! 6.2.10). So RCC_CSR1 is kept across other resets, and so is the LSI
+//! while the RTC asks for it (section 6.4.23: LSIRDY "can be set even if
+//! LSION = 0 if the LSI is requested [...] by the RTC"). RCC puts both back
+//! into what the peripherals share, which a reset puts back to power-on.
+//! The RTC sees its clock and its domain's resets in [`RtcDomain`]. RTCSEL
+//! is kept once set, until the domain is reset (section 6.4.22).
+// TODO: measure on hardware: whether the RTC asks for the LSI with RTCSEL
+// alone or only with RTCEN too (the model: with both), and what a write that
+// changes RTCSEL once it is set does (the model: a fault).
+//!
 //! Not modelled, and a fault: the HSE and LSE oscillators, system clocks
 //! other than HSISYS, the LSI's ready interrupt, the clock security system,
-//! the clock outputs MCO and MCO2, a USART1 or I2C1 kernel clock other
+//! the clock outputs MCO, MCO2 and LSCO, RTCCLK from the LSE or HSE/32, a
+//! write to RCC_CSR1's RTC bits while RTCRST holds the domain in reset, a
+//! USART1 or I2C1 kernel clock other
 //! than PCLK, an HCLK that is not a whole number of hertz (HSIDIV × AHB
 //! prescaler above 1024), and every register not mentioned here, among them
 //! the peripheral reset registers.
@@ -43,10 +59,12 @@ use crate::Shared;
 use crate::gate::Gate;
 use crate::lsi::Requester;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use microsim_core::sim::Time;
 
 const CR: u32 = 0x00;
 const CFGR: u32 = 0x08;
 const CCIPR: u32 = 0x54;
+const CSR1: u32 = 0x5C;
 const CSR2: u32 = 0x60;
 
 const HSI48: u64 = 48_000_000;
@@ -82,6 +100,32 @@ const I2C1SEL: u32 = 0b11 << 12;
 const I2S1SEL: u32 = 0b11 << 14;
 const ADCSEL: u32 = 0b11 << 30;
 const CCIPR_BITS: u32 = USART1SEL | I2C1SEL | I2S1SEL | ADCSEL;
+
+// RCC_CSR1 (RM0490 rev 6 section 6.4.22).
+const LSEON: u32 = 1 << 0;
+const LSERDY: u32 = 1 << 1;
+const LSEBYP: u32 = 1 << 2;
+const LSEDRV: u32 = 1 << 3;
+const LSECSSON: u32 = 1 << 5;
+const LSECSSD: u32 = 1 << 6;
+const RTCSEL: u32 = 0b11 << 8;
+const RTCSEL_LSE: u32 = 0b01 << 8;
+const RTCSEL_LSI: u32 = 0b10 << 8;
+const RTCEN: u32 = 1 << 15;
+const RTCRST: u32 = 1 << 16;
+const LSCOEN: u32 = 1 << 24;
+const LSCOSEL: u32 = 1 << 25;
+const CSR1_BITS: u32 = LSEON
+    | LSERDY
+    | LSEBYP
+    | LSEDRV
+    | LSECSSON
+    | LSECSSD
+    | RTCSEL
+    | RTCEN
+    | RTCRST
+    | LSCOEN
+    | LSCOSEL;
 
 // RCC_CSR2 (RM0490 rev 6 section 6.4.23).
 const LSION: u32 = 1 << 0;
@@ -131,6 +175,26 @@ fn hclk(cr: u32, cfgr: u32) -> Result<u64, Fault> {
     Ok(HSI48 / divider)
 }
 
+/// The RTC's clock, RTCCLK, as RCC_CSR1's RTCSEL selects it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtcClock {
+    Lsi,
+}
+
+/// The RTC domain as RCC_CSR1 sets it, in what an STM32's peripherals
+/// share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RtcDomain {
+    /// The clock RTCSEL selects, if it selects one.
+    pub source: Option<RtcClock>,
+    /// RTCEN: the clock reaches the RTC.
+    pub enabled: bool,
+    /// RTCRST holds the domain in reset.
+    pub held: bool,
+    /// When the domain was last reset, by RTCRST or at power-on.
+    pub reset_at: Time,
+}
+
 /// A peripheral clock enable register and the gates behind its bits.
 struct Enable {
     offset: u32,
@@ -152,6 +216,12 @@ pub struct Rcc {
     ccipr: u32,
     /// RCC_CSR2's reset flags, RMVF and LSION. LSIRDY is the LSI's.
     csr2: u32,
+    /// RCC_CSR1 but its read-only bits, which read 0: the LSE never runs.
+    csr1: u32,
+    /// When the RTC domain was last reset.
+    rtc_reset_at: Time,
+    /// When the LSI started, while the RTC asks for it.
+    lsi_since: Option<Time>,
     enables: Vec<Enable>,
 }
 
@@ -160,6 +230,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(CR_RESET) },
     ModelledRegister { name: "CFGR", offset: CFGR, reset: Some(0) },
     ModelledRegister { name: "CCIPR", offset: CCIPR, reset: Some(0) },
+    ModelledRegister { name: "CSR1", offset: CSR1, reset: Some(0) },
     ModelledRegister { name: "CSR2", offset: CSR2, reset: Some(PWRRSTF | PINRSTF) },
 ];
 
@@ -233,6 +304,9 @@ impl Rcc {
             cfgr: 0,
             ccipr: 0,
             csr2: flags(Reset::PowerOn),
+            csr1: 0,
+            rtc_reset_at: Time::ZERO,
+            lsi_since: None,
             enables,
         };
         assert_eq!(hclk(rcc.cr, rcc.cfgr), Ok(reset_hz), "the chip starts at the reset clock");
@@ -245,6 +319,7 @@ impl Rcc {
             // SWS follows SW, which stays HSISYS: both read 0.
             CFGR => Ok(self.cfgr),
             CCIPR => Ok(self.ccipr),
+            CSR1 => Ok(self.csr1),
             CSR2 => Ok(self.csr2),
             _ => match self.enables.iter().find(|enable| enable.offset == offset) {
                 Some(enable) => Ok(enable.value),
@@ -325,6 +400,84 @@ impl Rcc {
         }
         self.ccipr = value;
         Ok(())
+    }
+
+    /// Take a new RCC_CSR1.
+    ///
+    /// RM0490 rev 6 section 6.4.22: LSERDY and LSECSSD are read-only, and
+    /// RTCSEL "cannot be changed anymore unless the RTC domain is reset".
+    fn write_csr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        if value & !CSR1_BITS != 0 {
+            return Err(RESERVED);
+        }
+        let value = value & !(LSERDY | LSECSSD);
+        if value & (LSEON | LSEBYP) != 0 {
+            return Err(Fault::Unmodelled { what: "the LSE oscillator (RCC_CSR1 LSEON, LSEBYP)" });
+        }
+        if value & LSECSSON != 0 {
+            return Err(Fault::Unmodelled {
+                what: "the clock security system on LSE (RCC_CSR1 LSECSSON)",
+            });
+        }
+        if value & LSCOEN != 0 {
+            return Err(Fault::Unmodelled { what: "the clock output LSCO (RCC_CSR1 LSCOEN)" });
+        }
+        if value & RTCRST != 0 {
+            if value & (RTCSEL | RTCEN | LSEDRV) != 0 {
+                return Err(Fault::Unmodelled {
+                    what: "a write to RCC_CSR1's RTC domain bits while RTCRST holds it in reset",
+                });
+            }
+            if self.csr1 & RTCRST == 0 {
+                self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
+            }
+        } else {
+            let old = self.csr1 & RTCSEL;
+            if old != 0 && value & RTCSEL != old {
+                return Err(Fault::Unmodelled {
+                    what: "a change of RCC_CSR1's RTCSEL once set, which only an RTC domain reset \
+                           allows",
+                });
+            }
+            match value & RTCSEL {
+                RTCSEL_LSE => {
+                    return Err(Fault::Unmodelled {
+                        what: "the LSE as the RTC clock (RCC_CSR1 RTCSEL)",
+                    });
+                }
+                RTCSEL => {
+                    return Err(Fault::Unmodelled {
+                        what: "HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)",
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.csr1 = value;
+        self.publish_rtc(cx);
+        Ok(())
+    }
+
+    /// The RTC domain as RCC_CSR1 sets it.
+    fn rtc_domain(&self) -> RtcDomain {
+        RtcDomain {
+            source: (self.csr1 & RTCSEL == RTCSEL_LSI).then_some(RtcClock::Lsi),
+            enabled: self.csr1 & RTCEN != 0,
+            held: self.csr1 & RTCRST != 0,
+            reset_at: self.rtc_reset_at,
+        }
+    }
+
+    /// Tell the peripherals the RTC domain, and ask for the LSI while it
+    /// clocks the RTC.
+    fn publish_rtc(&mut self, cx: &mut BusCx) {
+        let domain = self.rtc_domain();
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let shared = cx.shared_mut::<Shared>();
+        let wanted = domain.enabled && domain.source == Some(RtcClock::Lsi);
+        shared.lsi.request(Requester::Rtc, wanted, now);
+        self.lsi_since = if wanted { shared.lsi.started() } else { None };
+        shared.rtc = domain;
     }
 
     /// Write the bits `mask` covers of RCC_CSR2. RMVF clears the reset flags,
@@ -421,12 +574,13 @@ impl Rcc {
         let (mask, shift) = lanes(offset, size);
         let value = value << shift & mask;
         match register {
-            CR | CFGR | CCIPR => {
+            CR | CFGR | CCIPR | CSR1 => {
                 // A narrow write keeps the other bytes as they read.
                 let new = (self.register(register)? & !mask) | value;
                 match register {
                     CR => self.write_cr(new, cx),
                     CFGR => self.write_cfgr(new, cx),
+                    CSR1 => self.write_csr1(new, cx),
                     _ => self.write_ccipr(new),
                 }
             }
@@ -467,7 +621,18 @@ impl Peripheral for Rcc {
     /// HSEBYP, which the model never lets firmware set. Section 6.4.23:
     /// RCC_CSR2 "is reset upon system reset, except for reset flags that are
     /// only reset upon power reset", and the reset sets its own flags.
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    /// Section 6.4.22: RCC_CSR1 is reset only with the RTC domain, which a
+    /// power-on reset resets (section 6.1.3). Other resets keep it, and the
+    /// LSI while the RTC asks for it.
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+        if cause == Reset::PowerOn {
+            self.csr1 = 0;
+            self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
+            self.lsi_since = None;
+        } else if let Some(started) = self.lsi_since {
+            cx.shared_mut::<Shared>().lsi.resume(Requester::Rtc, started);
+        }
+        cx.shared_mut::<Shared>().rtc = self.rtc_domain();
         (self.cr, self.cfgr, self.ccipr) = (CR_RESET & !HSIRDY, 0, 0);
         let kept = if cause == Reset::PowerOn { 0 } else { self.csr2 & RESET_FLAGS };
         self.csr2 = kept | flags(cause);
@@ -477,6 +642,9 @@ impl Peripheral for Rcc {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod rtc_tests;
 
 #[cfg(test)]
 mod tests {
@@ -570,9 +738,7 @@ mod tests {
         b.write(CCIPR, Size::Word, 0b10 << 14).unwrap(); // I2S1SEL
         b.write(0x40, Size::Word, 1 << 14).unwrap(); // USART1EN
         b.write(0x34, Size::Word, 1).unwrap(); // GPIOAEN
-        let mut effects = vec![];
-        let mut cx = BusCx::new(1, b.sim.nets(), &b.clock, &mut effects);
-        b.rcc.reset(Reset::External, &mut cx).unwrap();
+        reset(&mut b, Reset::External);
         assert_eq!(b.read(CR, Size::Word), Ok(0x0000_1540));
         assert_eq!((b.read(CFGR, Size::Word), b.read(CCIPR, Size::Word)), (Ok(0), Ok(0)));
         assert_eq!(b.read(0x38, Size::Word), Ok(0x0000_0100));
@@ -582,7 +748,7 @@ mod tests {
     /// Reset `b`'s RCC after `cause`.
     fn reset(b: &mut Bench, cause: Reset) {
         let mut effects = vec![];
-        let mut cx = BusCx::new(1, b.sim.nets(), &b.clock, &mut effects);
+        let mut cx = BusCx::new(1, b.sim.nets(), &b.clock, &mut effects).with_shared(&mut b.shared);
         b.rcc.reset(cause, &mut cx).unwrap();
     }
 
