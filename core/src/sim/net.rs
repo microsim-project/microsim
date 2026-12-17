@@ -101,14 +101,19 @@ impl NetId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DriverId(u32);
 
+/// One driver of a net.
+struct Driver {
+    drive: Drive,
+    /// The component it belongs to.
+    component: ComponentId,
+    /// What names it if it is a push-pull output: one that must be the
+    /// only driver forcing the net while it forces it.
+    push_pull: Option<&'static str>,
+}
+
 struct Net {
     name: String,
-    drives: Vec<Drive>,
-    /// For each driver, the component it belongs to.
-    components: Vec<ComponentId>,
-    /// For each driver, what names it if it is a push-pull output: one that
-    /// must be the only driver forcing the net while it forces it.
-    push_pull: Vec<Option<&'static str>>,
+    drivers: Vec<Driver>,
     /// Whether any driver is push-pull: most nets have none to look for.
     has_push_pull: bool,
     /// Whether a push-pull driver forces the net while another driver forces
@@ -144,9 +149,8 @@ impl Net {
             return None;
         }
         let forces = |drive: &Drive| matches!(drive, Drive::Low | Drive::High | Drive::Unknown);
-        let mut drivers = self.drives.iter().zip(&self.push_pull).zip(&self.components);
-        drivers.find_map(|((drive, by), &component)| {
-            by.filter(|_| forces(drive)).map(|by| (by, component))
+        self.drivers.iter().find_map(|driver| {
+            driver.push_pull.filter(|_| forces(&driver.drive)).map(|by| (by, driver.component))
         })
     }
 }
@@ -188,9 +192,8 @@ fn resolve(counts: &Counts) -> Level {
 #[derive(Default)]
 pub struct Nets {
     nets: Vec<Net>,
-    /// For each driver: its net, its index among that net's drivers, and
-    /// the component it belongs to.
-    drivers: Vec<(NetId, usize, ComponentId)>,
+    /// For each driver: its net, and its index among that net's drivers.
+    drivers: Vec<(NetId, usize)>,
     /// Watched nets that changed and have not been collected yet.
     changed: VecDeque<NetId>,
     /// Nets driven since the last commit, with their level before and the
@@ -213,9 +216,7 @@ impl Nets {
         let id = NetId(self.nets.len() as u32);
         self.nets.push(Net {
             name: name.into(),
-            drives: Vec::new(),
-            components: Vec::new(),
-            push_pull: Vec::new(),
+            drivers: Vec::new(),
             has_push_pull: false,
             contended: false,
             counts: Counts::default(),
@@ -231,11 +232,9 @@ impl Nets {
     /// driving.
     pub fn add_driver(&mut self, net: NetId, component: ComponentId) -> DriverId {
         let state = &mut self.nets[net.0 as usize];
-        state.drives.push(Drive::HighZ);
-        state.components.push(component);
-        state.push_pull.push(None);
+        state.drivers.push(Driver { drive: Drive::HighZ, component, push_pull: None });
         state.counts.add(Drive::HighZ);
-        self.drivers.push((net, state.drives.len() - 1, component));
+        self.drivers.push((net, state.drivers.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
     }
 
@@ -247,9 +246,9 @@ impl Nets {
     /// Open-drain outputs and pulls are not push-pull: several may drive a
     /// net low together, as on an I²C bus.
     pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
-        let (net, index, _) = self.drivers[driver.0 as usize];
+        let (net, index) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net.0 as usize];
-        net.push_pull[index] = Some(by);
+        net.drivers[index].push_pull = Some(by);
         net.has_push_pull = true;
     }
 
@@ -306,7 +305,7 @@ impl Nets {
 
     /// Change a driver and the history, without counting the change yet.
     fn set(&mut self, driver: DriverId, drive: Drive, time: Time) {
-        let (net_id, index, _) = self.drivers[driver.0 as usize];
+        let (net_id, index) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net_id.0 as usize];
         let &(last_time, last_level) = net.history.last().unwrap();
         assert!(
@@ -317,7 +316,7 @@ impl Nets {
         if !std::mem::replace(&mut net.touched, true) {
             self.touched.push((net_id, last_level, time));
         }
-        net.counts.remove(std::mem::replace(&mut net.drives[index], drive));
+        net.counts.remove(std::mem::replace(&mut net.drivers[index].drive, drive));
         net.counts.add(drive);
         let level = resolve(&net.counts);
         if level == last_level {
@@ -374,9 +373,11 @@ impl Nets {
     pub fn forcing(&self, net: NetId) -> Vec<ComponentId> {
         let net = &self.nets[net.0 as usize];
         let mut components = Vec::new();
-        for (drive, &component) in net.drives.iter().zip(&net.components) {
-            if matches!(drive, Drive::Low | Drive::High) && !components.contains(&component) {
-                components.push(component);
+        for driver in &net.drivers {
+            if matches!(driver.drive, Drive::Low | Drive::High)
+                && !components.contains(&driver.component)
+            {
+                components.push(driver.component);
             }
         }
         components
@@ -384,18 +385,23 @@ impl Nets {
 
     /// The component a driver belongs to.
     pub fn component_of(&self, driver: DriverId) -> ComponentId {
-        self.drivers[driver.0 as usize].2
+        self.driver(driver).component
     }
 
     /// What a driver contributes to its net.
     pub fn drive_of(&self, driver: DriverId) -> Drive {
-        let (net, index, _) = self.drivers[driver.0 as usize];
-        self.nets[net.0 as usize].drives[index]
+        self.driver(driver).drive
+    }
+
+    /// What the net of `driver` keeps of it.
+    fn driver(&self, driver: DriverId) -> &Driver {
+        let (net, index) = self.drivers[driver.0 as usize];
+        &self.nets[net.0 as usize].drivers[index]
     }
 
     /// How many drivers are attached to the net, driving or not.
     pub fn driver_count(&self, net: NetId) -> usize {
-        self.nets[net.0 as usize].drives.len()
+        self.nets[net.0 as usize].drivers.len()
     }
 
     pub fn name(&self, net: NetId) -> &str {
