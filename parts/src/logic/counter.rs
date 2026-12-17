@@ -27,7 +27,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time, first};
+use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::{Delays, In, Out};
@@ -153,7 +153,7 @@ fn take(input: In) -> Option<bool> {
 
 /// Put a counter on the board.
 pub(crate) fn add(
-    sim: &mut Sim,
+    sim: &mut Builder,
     pins: Pins,
     names: &'static Names,
     timing: Timing,

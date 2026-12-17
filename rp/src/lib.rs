@@ -264,7 +264,8 @@ mod tests {
         let nets = crate::rp2040::PINS.map(|name| sim.add_net(name));
         let [clk, cs, di, r#do, wp, hold] = nets;
         let pins = Pins { cs, clk, di, r#do, wp, hold };
-        w25q16jv::add(&mut sim, pins, Part::Iq, Timing::MAX_3V0, image);
+        let u2 = sim.add_component("U2", Some("W25Q16JV"));
+        w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
         sim.allow_on(FindingKind::FloatingInput, r#do);
         let mut config = crate::rp2040::Config::new(&rom_with(program));
         for (name, net) in crate::rp2040::PINS.into_iter().zip(nets) {

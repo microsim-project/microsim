@@ -24,7 +24,7 @@
 //! inputs change at once, it follows after the longest of their delays.
 
 use microsim_core::sim::net::{Drive, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out};
@@ -93,7 +93,7 @@ fn select(g: Option<bool>, select: Option<bool>, a: Option<bool>, b: Option<bool
 }
 
 /// Put a 74LS157 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let g = In::new(sim, pins.g);
     let s = In::new(sim, pins.select);
     for (pins, name) in pins.selectors.into_iter().zip(Y) {

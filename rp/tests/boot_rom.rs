@@ -83,7 +83,8 @@ fn pico_with(mut sim: Sim, image: &[u8], wired: &[(&str, NetId)]) -> Standalone 
     let nets = rp2040::PINS.map(|name| sim.add_net(name));
     let [clk, cs, di, r#do, wp, hold] = nets;
     let pins = Pins { cs, clk, di, r#do, wp, hold };
-    w25q16jv::add(&mut sim, pins, Part::Iq, Timing::MAX_3V0, image);
+    let u2 = sim.add_component("U2", Some("W25Q16JV"));
+    w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
     for net in [di, r#do, wp, hold] {
         sim.allow_on(FindingKind::FloatingInput, net);
     }
@@ -269,7 +270,8 @@ fn firmware_written_with_embassy_blinks_the_picos_led() {
 fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
     let mut chip = pico(&flash_image(include_bytes!("firmware/echo.elf")));
     let (tx, rx) = (chip.pin("GPIO0").unwrap(), chip.pin("GPIO1").unwrap());
-    let mut adapter = SerialPort::new(&mut chip.sim, rx, tx, 115_200);
+    let adapter = chip.sim.add_component("adapter", None);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
     let cx = chip.sim.cx();
     let session = chip.sim.spawn(|_| async move {
         // The firmware needs 128 ms for the crystal oscillator alone.

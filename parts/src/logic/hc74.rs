@@ -28,7 +28,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::check::check_pulse;
@@ -187,14 +187,14 @@ fn preset_clear(
 }
 
 /// Put a 74HC74 on the board: flip-flop 1, then flip-flop 2.
-pub fn add(sim: &mut Sim, flip_flops: [Pins; 2], timing: Timing) {
+pub fn add(sim: &mut Builder, flip_flops: [Pins; 2], timing: Timing) {
     for (pins, names) in flip_flops.into_iter().zip(&NAMES) {
         add_flip_flop(sim, pins, names, timing);
     }
 }
 
 /// Put one of the chip's flip-flops on the board.
-fn add_flip_flop(sim: &mut Sim, pins: Pins, names: &'static Names, timing: Timing) {
+fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: Timing) {
     let d = In::new(sim, pins.d).named(names.d);
     let clk = In::new(sim, pins.clk).named(names.clk);
     let pre = In::new(sim, pins.pre).named(names.pre);

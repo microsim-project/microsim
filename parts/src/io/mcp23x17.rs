@@ -5,7 +5,7 @@
 //! the parts put it on one and document what it does.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, State, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 use microsim_logic::{In, Out};
 
@@ -315,7 +315,7 @@ impl Expander {
     /// Put the chip's registers and pins on the board, with a task that
     /// watches its inputs and RESET.
     pub(crate) fn add(
-        sim: &mut Sim,
+        sim: &mut Builder,
         pins: Pins,
         timing: Timing,
         variant: &'static Variant,

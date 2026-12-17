@@ -1,7 +1,7 @@
 //! Tests cite Texas Instruments' SNx4HC153 datasheet, SCLS112 rev E.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
 
 use super::{Pins, Section, Timing, add};
@@ -9,7 +9,7 @@ use super::{Pins, Section, Timing, add};
 /// A 74HC153 with `timing` whose section `index` has its inputs on B, A, C0 to
 /// C3 and G, in the order of the function table's columns, and its Y on the
 /// output. The other section's pins are on nets of their own.
-fn one_section(timing: Timing, index: usize) -> impl Fn(&mut Sim, [NetId; 7], [NetId; 1]) {
+fn one_section(timing: Timing, index: usize) -> impl Fn(&mut Builder, [NetId; 7], [NetId; 1]) {
     move |sim, [b, a, c0, c1, c2, c3, g], [y]| {
         let mut sections: [Section; 2] = std::array::from_fn(|n| {
             let mut net = |name: &str| sim.add_net(format!("{}{name}", n + 1));
@@ -49,7 +49,7 @@ fn each_section_follows_the_function_table() {
 #[test]
 fn a_and_b_select_for_both_sections() {
     use Drive::{High, Low};
-    let chip = |sim: &mut Sim, [a, b, g1, g2, c2]: [NetId; 5], [y1, y2]: [NetId; 2]| {
+    let chip = |sim: &mut Builder, [a, b, g1, g2, c2]: [NetId; 5], [y1, y2]: [NetId; 2]| {
         // In each section, C2 is high and the other data inputs low.
         let mut net = |name: &str| {
             let net = sim.add_net(name);
@@ -123,7 +123,7 @@ fn y_follows_each_input_after_its_tpd() {
 /// Section 5.4: each output drives VOH and VOL at up to 6 mA at VCC = 4.5 V.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, inputs: [NetId; 12], [y1, y2]: [NetId; 2]| {
+    let chip = |sim: &mut Builder, inputs: [NetId; 12], [y1, y2]: [NetId; 2]| {
         let section = |at: usize, y| Section {
             g: inputs[at],
             c: [inputs[at + 1], inputs[at + 2], inputs[at + 3], inputs[at + 4]],

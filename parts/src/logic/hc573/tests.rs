@@ -1,8 +1,9 @@
 //! Tests cite Texas Instruments' SNx4HC573A datasheet, SCLS147 rev G.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use std::future::Future;
 
 use super::{Pins, Timing, add};
@@ -34,7 +35,8 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
         d: std::array::from_fn(|index| net(format!("{}D", index + 1))),
         q: std::array::from_fn(|index| net(format!("{}Q", index + 1))),
     };
-    add(sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74HC573"));
+    add(&mut sim.build(u1), pins, timing);
     let controls = Controls {
         oe: sim.add_driver(pins.oe),
         le: sim.add_driver(pins.le),
@@ -79,7 +81,7 @@ fn shown(cx: TaskCx, pins: Pins) -> Option<u8> {
 
 /// One latch of a 74HC573, with OE, LE and its D, and its Q, on the nets
 /// a bench gives, and the other pins on nets of their own.
-fn one_latch(timing: Timing, latch: usize) -> impl Fn(&mut Sim, [NetId; 3], [NetId; 1]) {
+fn one_latch(timing: Timing, latch: usize) -> impl Fn(&mut Builder, [NetId; 3], [NetId; 1]) {
     move |sim, [oe, le, d], [q]| {
         let mut pins = Pins {
             oe,
@@ -275,14 +277,19 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             net: Some("5Q".into()),
             time: Time::from_us(1),
             by: "5Q",
-            component: None,
+            component: Some(u1()),
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HC573".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

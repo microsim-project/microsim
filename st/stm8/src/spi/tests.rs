@@ -135,10 +135,12 @@ fn bench() -> Bench {
 /// [`bench`], running `hex`.
 fn bench_running(hex: &str) -> Bench {
     let mut b = board_running(stm8s103::device(), hex);
-    let (mosi, miso) = (In::new(&b.mcu.sim, b.mosi), b.miso);
-    let output = Out::delayed(&mut b.mcu.sim, miso, Time::ZERO);
+    let bench = b.mcu.sim.add_component("bench", None);
+    let mut bench = b.mcu.sim.build(bench);
+    let (mosi, miso) = (In::new(&bench, b.mosi), b.miso);
+    let output = Out::delayed(&mut bench, miso, Time::ZERO);
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
-    buffer(&mut b.mcu.sim, mosi, [], |_| Some(true), output, timing);
+    buffer(&mut bench, mosi, [], |_| Some(true), output, timing);
     // The buffer drives MISO, so PC7 needs no pull-up.
     b.set(PC_CR1, 0x60);
     b
@@ -732,7 +734,8 @@ fn firmware_reads_the_flash_jedec_id() {
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
-    w25q16jv::add(sim, pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
+    let u2 = sim.add_component("U2", Some("W25Q16JV"));
+    w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
     assert_eq!(mcu.run_to(Time::from_us(300)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let port = |port: char| {

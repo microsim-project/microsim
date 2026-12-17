@@ -9,7 +9,7 @@
 //!
 //! Each placed component is a component of the simulation too, with its
 //! reference and value, such as IC7, a 74HCT574. The findings of its model
-//! name it: see [`Sim::in_component`].
+//! name it: see [`Sim::build`].
 //!
 //! [`catalogue::standard`] has every part in `microsim-parts` that has a
 //! package. A component can also be placed with a part of its own, such as
@@ -59,8 +59,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use microsim_core::ComponentId;
-use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::{self, Sim};
 use microsim_logic::package::Package;
 use microsim_netlist::Netlist;
 
@@ -69,7 +69,7 @@ pub mod catalogue;
 pub use microsim_netlist as netlist;
 
 /// Adds a part's model to a simulation, given the net on each of its pins.
-type Add = dyn Fn(&mut Sim, &dyn Fn(u8) -> NetId);
+type Add = dyn Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId);
 
 /// How to put one kind of part on a board.
 #[derive(Clone)]
@@ -81,7 +81,10 @@ pub struct Part {
 
 impl Part {
     /// A part in `package`, added by `add` from the net on each of its pins.
-    pub fn new(package: Package, add: impl Fn(&mut Sim, &dyn Fn(u8) -> NetId) + 'static) -> Part {
+    pub fn new(
+        package: Package,
+        add: impl Fn(&mut sim::Builder, &dyn Fn(u8) -> NetId) + 'static,
+    ) -> Part {
         Part { package, add: Rc::new(add) }
     }
 }
@@ -249,7 +252,7 @@ impl<'a> Builder<'a> {
             let nets = self.pins(sim, &mut board, reference, part.package)?;
             let id = sim.add_component(reference, Some(&component.value));
             board.components.insert(reference.clone(), id);
-            sim.in_component(id, |sim| (part.add)(sim, &|pin| nets[usize::from(pin) - 1]));
+            (part.add)(&mut sim.build(id), &|pin| nets[usize::from(pin) - 1]);
         }
         Ok(board)
     }

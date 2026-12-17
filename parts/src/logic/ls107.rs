@@ -33,7 +33,7 @@
 //! but the datasheet gives them no level.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 use microsim_logic::Delays;
 use microsim_logic::package::Package;
 
@@ -149,7 +149,7 @@ const NAMES: [jk::Names; 2] = [
 ];
 
 /// Put a 74LS107 on the board: flip-flop 1, then flip-flop 2.
-pub fn add(sim: &mut Sim, flip_flops: [Pins; 2], timing: Timing) {
+pub fn add(sim: &mut Builder, flip_flops: [Pins; 2], timing: Timing) {
     let required = timing.requirements;
     let required = jk::Requirements {
         max_clock_hz: required.max_clock_hz,

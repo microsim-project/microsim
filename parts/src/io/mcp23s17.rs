@@ -46,7 +46,7 @@
 //! time and the clock's rise and fall times.
 
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time};
+use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::{Fault, Finding};
 use microsim_logic::In;
 
@@ -164,7 +164,7 @@ static VARIANT: Variant = Variant {
 };
 
 /// Put an MCP23S17 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let shared = mcp23x17::Pins {
         address: [pins.a0, pins.a1, pins.a2],
         reset: pins.reset,

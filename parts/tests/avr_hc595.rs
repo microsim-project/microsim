@@ -37,7 +37,8 @@ fn board(timing: Timing) -> (Standalone, Pins) {
         q: ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.add_net(name)),
         qh_serial: sim.add_net("QH_SERIAL"),
     };
-    hc595::add(sim, pins, timing);
+    let u2 = sim.add_component("U2", Some("74HC595"));
+    hc595::add(&mut sim.build(u2), pins, timing);
     (mcu, pins)
 }
 

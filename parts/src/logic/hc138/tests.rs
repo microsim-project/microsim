@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' SNx4HC138 datasheet, SCLS107 rev G.
 
-use microsim_core::sim::Sim;
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -10,7 +10,7 @@ use microsim_logic::testing::{check_function_table, contenders, output_delay, se
 
 /// A 74HC138 with its inputs in the order of table 8-1: G1, G2A, G2B, C, B
 /// and A.
-fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 8]) {
+fn chip(timing: Timing) -> impl Fn(&mut Builder, [NetId; 6], [NetId; 8]) {
     move |sim, [g1, g2a, g2b, c, b, a], y| {
         add(sim, Pins { select: [a, b, c], g1, g2a, g2b, y }, timing);
     }

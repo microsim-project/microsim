@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 
@@ -36,7 +36,8 @@ fn bench(timing: Timing, channel: usize, [oe, dir, a, b]: [Drive; 4]) -> Bench {
         a: std::array::from_fn(|index| net(format!("A{}", index + 1))),
         b: std::array::from_fn(|index| net(format!("B{}", index + 1))),
     };
-    add(&mut sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74HC245"));
+    add(&mut sim.build(u1), pins, timing);
     let mut driver = |net: NetId, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -160,7 +161,7 @@ fn contention(net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
         net: Some(net.into()),
         time,
         by,
-        component: None,
+        component: Some(u1()),
     })
 }
 
@@ -181,4 +182,9 @@ fn both_sides_driving_a_bus_is_a_contention() {
     turned.sim.schedule_drive(turned.dir, L, SETTLE);
     let found = contention("A1", SETTLE + ns(23), "A1");
     assert_eq!(turned.sim.run_until(SETTLE * 2), found);
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HC245".into()) }
 }

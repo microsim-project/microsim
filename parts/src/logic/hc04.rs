@@ -7,7 +7,7 @@
 //! by tpd (section 6.7). As with every [`gate`], while an input is not a
 //! plain 0 or 1, Y is driven to a level nobody knows.
 
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::{In, OneInput, Out, gate};
 
@@ -30,7 +30,7 @@ impl Timing {
 const Y: [&str; 6] = ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"];
 
 /// Put a 74HC04 on the board, with its 6 inverters on `inverters`.
-pub fn add(sim: &mut Sim, inverters: [OneInput; 6], timing: Timing) {
+pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
     for (pins, name) in inverters.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a)];
         let output = Out::delayed(sim, pins.y, timing.propagation).push_pull(sim, name);

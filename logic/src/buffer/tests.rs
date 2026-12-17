@@ -1,12 +1,12 @@
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Sim, Time};
 
 use super::{Timing, buffer, inverting_buffer};
 use crate::testing::{check_function_table, output_delay};
 use crate::{In, Out};
 
 /// A buffer enabled while its one control is low, with delays that differ.
-fn chip(sim: &mut Sim, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {
+fn chip(sim: &mut Builder, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {
     let delays = Timing::same(Time::from_ns(10), Time::from_ns(20), Time::from_ns(30));
     let control = In::new(sim, enable);
     let input = In::new(sim, input);
@@ -46,7 +46,8 @@ fn an_input_change_during_an_enable_waits_for_it() {
     // would take 10 ns: the output follows at 20 ns.
     let mut sim = Sim::new();
     let [enable, input, output] = ["EN", "IN", "OUT"].map(|name| sim.add_net(name));
-    chip(&mut sim, [enable, input], [output]);
+    let u1 = sim.add_component("U1", None);
+    chip(&mut sim.build(u1), [enable, input], [output]);
     let [en, data] = [enable, input].map(|net| sim.add_driver(net));
     sim.drive(en, Drive::High);
     sim.drive(data, Drive::Low);
@@ -69,7 +70,7 @@ fn an_input_change_during_an_enable_waits_for_it() {
 /// tests check their datasheets' function tables.
 #[test]
 fn an_inverting_buffer_drives_the_complement() {
-    let chip = |sim: &mut Sim, [enable, input]: [NetId; 2], [output]: [NetId; 1]| {
+    let chip = |sim: &mut Builder, [enable, input]: [NetId; 2], [output]: [NetId; 1]| {
         let delays = Timing::same(Time::from_ns(10), Time::from_ns(20), Time::from_ns(30));
         let (control, input) = (In::new(sim, enable), In::new(sim, input));
         let output = Out::delayed(sim, output, Time::ZERO);

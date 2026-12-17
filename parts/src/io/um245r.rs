@@ -68,7 +68,7 @@ use std::collections::VecDeque;
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Signal, Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
@@ -192,7 +192,7 @@ struct Read {
 }
 
 /// Put a UM245R on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Usb {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
     let fifo = sim.state(Fifo::default());
     let sent = sim.signal();
     for net in pins.data.into_iter().chain([pins.rd, pins.wr]) {

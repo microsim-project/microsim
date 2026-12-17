@@ -65,7 +65,7 @@
 
 use microsim_core::Fault;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, TaskCx, Time};
+use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_logic::In;
 
 use microsim_logic::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
@@ -241,7 +241,7 @@ static READ_CLOCK: ClockLabels =
 /// # Panics
 ///
 /// If the image is larger than the memory.
-pub fn add(sim: &mut Sim, pins: Pins, part: Part, timing: Timing, image: &[u8]) {
+pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u8]) {
     assert!(image.len() <= SIZE, "a W25Q16JV holds {SIZE} bytes, not {}", image.len());
     let mut memory = image.to_vec();
     memory.resize(SIZE, 0xFF);

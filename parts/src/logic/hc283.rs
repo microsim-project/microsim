@@ -27,7 +27,7 @@
 //! falling outputs take the same time.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::Delays;
 use microsim_logic::package::Package;
@@ -95,7 +95,7 @@ impl Timing {
 const NAMES: [&str; 5] = ["S0", "S1", "S2", "S3", "COUT"];
 
 /// Put a 74HC283 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let pins = adder::Pins {
         a: pins.a,
         b: pins.b,

@@ -13,7 +13,7 @@
 //! them no level.
 
 use microsim_core::sim::net::{Drive, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In, Out, TwoInputs};
@@ -42,7 +42,7 @@ impl Timing {
 const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 
 /// Put a 74LS86 on the board, with its 4 gates on `gates`.
-pub fn add(sim: &mut Sim, gates: [TwoInputs; 4], timing: Timing) {
+pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
         let mut output = Out::delayed(sim, pins.y, Time::ZERO).push_pull(sim, name);

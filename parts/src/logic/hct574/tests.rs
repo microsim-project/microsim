@@ -1,9 +1,10 @@
 //! Tests cite Texas Instruments' CDx4HC374 datasheet, SCHS183 rev E, for the
 //! CD74HCT574.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::settled;
@@ -34,7 +35,8 @@ fn bench(sim: &mut Sim, timing: Timing, d: u8) -> (Controls, Pins) {
         d: std::array::from_fn(|index| net(format!("D{index}"))),
         q: std::array::from_fn(|index| net(format!("Q{index}"))),
     };
-    add(sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74HCT574"));
+    add(&mut sim.build(u1), pins, timing);
     let controls = Controls {
         oe: sim.add_driver(pins.oe),
         cp: sim.add_driver(pins.cp),
@@ -79,7 +81,7 @@ fn shown(cx: TaskCx, pins: Pins) -> Option<u8> {
 
 /// One flip-flop of a 74HCT574, with OE and its D, and its Q, on the nets a
 /// bench gives. CP rises once, after `HALF`, and the other D are low.
-fn one_flip_flop(timing: Timing, bit: usize) -> impl Fn(&mut Sim, [NetId; 2], [NetId; 1]) {
+fn one_flip_flop(timing: Timing, bit: usize) -> impl Fn(&mut Builder, [NetId; 2], [NetId; 1]) {
     move |sim, [oe, d], [q]| {
         let cp = sim.add_net("CP");
         let mut pins = Pins {
@@ -294,14 +296,19 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             net: Some("Q4".into()),
             time: Time::from_us(1),
             by: "Q4",
-            component: None,
+            component: Some(u1()),
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HCT574".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

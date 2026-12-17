@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Signal, Sim, State, TaskCx, Time};
+use microsim_core::sim::{Builder, Signal, State, TaskCx, Time};
 
 /// One received frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +47,7 @@ impl SerialPort {
     /// Attach a port that drives `tx` and listens on `rx`. Seen from a
     /// chip, `tx` is the net of its RXD pin and `rx` that of its TXD pin.
     /// The line it drives is high, the idle level, from now on.
-    pub fn new(sim: &mut Sim, tx: NetId, rx: NetId, baud: u64) -> SerialPort {
+    pub fn new(sim: &mut Builder, tx: NetId, rx: NetId, baud: u64) -> SerialPort {
         assert!(baud > 0, "baud rate out of range");
         let tx = sim.add_driver(tx);
         sim.drive(tx, Drive::High);
@@ -145,13 +145,15 @@ async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use microsim_core::sim::Stop;
+    use microsim_core::sim::{Sim, Stop};
     use microsim_core::{Fault, FindingKind};
 
-    /// Two ports wired to each other.
+    /// Two ports wired to each other, U1 and U2.
     fn pair(sim: &mut Sim, baud_a: u64, baud_b: u64) -> (SerialPort, SerialPort) {
         let (a_to_b, b_to_a) = (sim.add_net("A_TO_B"), sim.add_net("B_TO_A"));
-        (SerialPort::new(sim, a_to_b, b_to_a, baud_a), SerialPort::new(sim, b_to_a, a_to_b, baud_b))
+        let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
+        let a = SerialPort::new(&mut sim.build(u1), a_to_b, b_to_a, baud_a);
+        (a, SerialPort::new(&mut sim.build(u2), b_to_a, a_to_b, baud_b))
     }
 
     /// A sender that lets go of the line in the middle of a frame leaves it
@@ -160,7 +162,8 @@ mod tests {
     fn a_line_released_mid_frame_is_a_finding() {
         let mut sim = Sim::new();
         let (tx, line) = (sim.add_net("TX"), sim.add_net("LINE"));
-        let _port = SerialPort::new(&mut sim, tx, line, 9600);
+        let u1 = sim.add_component("U1", None);
+        let _port = SerialPort::new(&mut sim.build(u1), tx, line, 9600);
         let sender = sim.add_driver(line);
         sim.drive(sender, Drive::High);
         sim.schedule_drive(sender, Drive::Low, Time::from_ms(1));

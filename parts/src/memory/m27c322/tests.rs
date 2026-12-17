@@ -1,5 +1,6 @@
 //! Tests cite ST's M27C322 datasheet, revision 3.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_logic::testing::contenders;
@@ -37,7 +38,8 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
         e: sim.add_net("E"),
         g: sim.add_net("GVPP"),
     };
-    add(&mut sim, pins, timing, (0..WORDS).map(word_at).collect());
+    let u1 = sim.add_component("U1", Some("M27C322"));
+    add(&mut sim.build(u1), pins, timing, (0..WORDS).map(word_at).collect());
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -200,7 +202,7 @@ fn unclear_inputs_give_levels_nobody_knows() {
 /// sinking it.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, inputs: [NetId; 23], data: [NetId; 16]| {
+    let chip = |sim: &mut Builder, inputs: [NetId; 23], data: [NetId; 16]| {
         let address = std::array::from_fn(|bit| inputs[bit]);
         let pins = Pins { address, data, e: inputs[21], g: inputs[22] };
         add(sim, pins, Timing::M27C322_80, vec![0; WORDS]);
@@ -222,7 +224,8 @@ fn the_contents_must_be_2097152_words() {
         e: sim.add_net("E"),
         g: sim.add_net("GVPP"),
     };
-    add(&mut sim, pins, Timing::M27C322_80, vec![0; 65536]);
+    let u1 = sim.add_component("U1", Some("M27C322"));
+    add(&mut sim.build(u1), pins, Timing::M27C322_80, vec![0; 65536]);
 }
 
 /// The 42-pin DIP puts A18 on pin 1, A17 on 2, A7 to A0 on 3 to 10, E on 11,

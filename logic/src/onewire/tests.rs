@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::testing::{Controller, SLOTS, search};
 use super::{Labels, Target, Timing, crc, rom};
@@ -33,13 +33,16 @@ const fn us(us: u64) -> Time {
     Time::from_us(us)
 }
 
-/// A target with ROM code `rom` whose part takes one function command.
+/// A target with ROM code `rom` whose part takes one function command, in
+/// a component of its own, `reference`.
 ///
 /// It answers [`ECHO`] with FFh and then waits for a reset. Returns the
 /// commands it took.
-fn target(sim: &mut Sim, dq: NetId, rom: [u8; 8], alarm: bool) -> State<Vec<u8>> {
+fn target(sim: &mut Sim, reference: &str, dq: NetId, rom: [u8; 8], alarm: bool) -> State<Vec<u8>> {
+    let component = sim.add_component(reference, None);
+    let mut sim = sim.build(component);
     let commands = sim.state(Vec::new());
-    let mut bus = Target::new(sim, dq, rom, Timing::STANDARD_SPEED, &LABELS);
+    let mut bus = Target::new(&mut sim, dq, rom, Timing::STANDARD_SPEED, &LABELS);
     let mut taken = commands.clone();
     sim.spawn(move |_| async move {
         loop {
@@ -57,7 +60,8 @@ fn target(sim: &mut Sim, dq: NetId, rom: [u8; 8], alarm: bool) -> State<Vec<u8>>
 
 fn bus(sim: &mut Sim) -> (NetId, Controller) {
     let dq = sim.add_net("DQ");
-    (dq, Controller::on(sim, dq))
+    let bench = sim.add_component("bench", None);
+    (dq, Controller::on(&mut sim.build(bench), dq))
 }
 
 const ROM_A: [u8; 8] = [0x28, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
@@ -100,7 +104,7 @@ fn the_crc_of_application_note_27s_example_is_a2h() {
 fn a_reset_is_answered_by_a_presence_pulse_surely_low_from_60_to_75_us() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let task = sim.spawn(move |_| controller.reset());
     assert_eq!(finish(&mut sim, &task), Level::Low);
     let released = SLOTS.reset_low;
@@ -131,7 +135,7 @@ fn a_reset_with_no_target_finds_no_presence() {
 fn read_rom_sends_the_rom_code_least_significant_bit_first() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_C), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_C), false);
     let task = sim.spawn(move |_| async move {
         controller.reset().await;
         controller.write(READ_ROM).await;
@@ -154,7 +158,7 @@ fn a_0_sent_is_surely_low_only_for_trdv() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
     // The family code's least significant bit is 0.
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let task = sim.spawn(move |cx| async move {
         controller.reset().await;
         controller.write(READ_ROM).await;
@@ -176,8 +180,8 @@ fn a_0_sent_is_surely_low_only_for_trdv() {
 fn match_rom_selects_only_the_target_with_that_code() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    let a = target(&mut sim, dq, with_crc(ROM_A), false);
-    let b = target(&mut sim, dq, with_crc(ROM_B), false);
+    let a = target(&mut sim, "U1", dq, with_crc(ROM_A), false);
+    let b = target(&mut sim, "U2", dq, with_crc(ROM_B), false);
     let task = sim.spawn(move |_| async move {
         controller.reset().await;
         controller.write(MATCH_ROM).await;
@@ -199,7 +203,8 @@ fn match_rom_selects_only_the_target_with_that_code() {
 fn skip_rom_selects_every_target() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    let targets = [ROM_A, ROM_B].map(|code| target(&mut sim, dq, with_crc(code), false));
+    let targets = [("U1", ROM_A), ("U2", ROM_B)]
+        .map(|(reference, code)| target(&mut sim, reference, dq, with_crc(code), false));
     let task = sim.spawn(move |_| async move {
         controller.reset().await;
         controller.write(SKIP_ROM).await;
@@ -219,7 +224,7 @@ fn skip_rom_selects_every_target() {
 fn a_reset_ends_a_function_and_a_rom_command_follows() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    let commands = target(&mut sim, dq, with_crc(ROM_A), false);
+    let commands = target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let task = sim.spawn(move |_| async move {
         controller.reset().await;
         controller.write(SKIP_ROM).await;
@@ -242,8 +247,8 @@ fn a_reset_ends_a_function_and_a_rom_command_follows() {
 fn search_rom_finds_every_target_on_the_bus() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    for code in [ROM_C, ROM_A, ROM_B] {
-        target(&mut sim, dq, with_crc(code), false);
+    for (reference, code) in [("U1", ROM_C), ("U2", ROM_A), ("U3", ROM_B)] {
+        target(&mut sim, reference, dq, with_crc(code), false);
     }
     let task = sim.spawn(move |_| search(controller, SEARCH_ROM));
     let mut found = finish(&mut sim, &task);
@@ -258,8 +263,9 @@ fn search_rom_finds_every_target_on_the_bus() {
 fn alarm_search_finds_only_the_targets_with_an_alarm() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    for (code, alarm) in [(ROM_A, true), (ROM_B, false), (ROM_C, true)] {
-        target(&mut sim, dq, with_crc(code), alarm);
+    for (reference, code, alarm) in [("U1", ROM_A, true), ("U2", ROM_B, false), ("U3", ROM_C, true)]
+    {
+        target(&mut sim, reference, dq, with_crc(code), alarm);
     }
     let task = sim.spawn(move |_| search(controller, ALARM_SEARCH));
     let mut found = finish(&mut sim, &task);
@@ -276,14 +282,14 @@ fn alarm_search_finds_only_the_targets_with_an_alarm() {
 fn a_slot_after_a_search_without_a_reset_is_undefined() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     sim.spawn(move |_| async move {
         search(controller, SEARCH_ROM).await;
         controller.write(0x44).await;
     });
     let what = "a 1-Wire slot after Search ROM without a reset, which the DS18B20 data sheet \
                 forbids and its figure 13 allows";
-    assert_eq!(sim.run_until(Time::from_ms(100)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(Time::from_ms(100)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// An unknown ROM command is undefined.
@@ -293,13 +299,21 @@ fn a_slot_after_a_search_without_a_reset_is_undefined() {
 fn an_unknown_rom_command_is_undefined() {
     let mut sim = Sim::new();
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     sim.spawn(move |_| async move {
         controller.reset().await;
         controller.write(0x3C).await;
     });
     let what = "a 1-Wire ROM command the target does not have";
-    assert_eq!(sim.run_until(Time::from_ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(Fault::Undefined { what })));
+}
+
+/// `fault`, as the target in U1 stops the run with it.
+fn in_u1(fault: Fault) -> Fault {
+    Fault::In {
+        component: Component { reference: "U1".into(), value: None },
+        fault: Box::new(fault),
+    }
 }
 
 /// The findings of a run, by what reported them.
@@ -318,7 +332,7 @@ fn a_write_whose_low_ends_in_the_sampling_window_is_a_finding_and_undefined() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let short =
         Controller { slots: super::testing::Slots { low_0: us(30), ..SLOTS }, ..controller };
     sim.spawn(move |_| async move {
@@ -326,7 +340,7 @@ fn a_write_whose_low_ends_in_the_sampling_window_is_a_finding_and_undefined() {
         short.write(0x00).await;
     });
     let what = "a 1-Wire bit the target could take either way";
-    assert_eq!(sim.run_until(Time::from_ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(Fault::Undefined { what })));
     assert_eq!(findings(&sim), ["target tLOW0 and tLOW1"]);
 }
 
@@ -339,7 +353,7 @@ fn a_slot_less_than_trsth_after_a_reset_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let hasty =
         Controller { slots: super::testing::Slots { reset_high: us(400), ..SLOTS }, ..controller };
     let task = sim.spawn(move |_| async move {
@@ -360,7 +374,7 @@ fn slots_closer_than_tslot_and_trec_are_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let task = sim.spawn(move |_| async move {
         controller.reset().await;
         controller.write(SKIP_ROM).await;
@@ -382,7 +396,7 @@ fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let slow = Controller {
         slots: super::testing::Slots { low_0: us(200), slot: us(210), ..SLOTS },
         ..controller
@@ -392,7 +406,7 @@ fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
         slow.write_bit(false).await;
     });
     let what = "a 1-Wire low too long for a slot and too short for a reset";
-    assert_eq!(sim.run_until(Time::from_ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(Fault::Undefined { what })));
     assert_eq!(findings(&sim), ["target tRSTL"]);
 }
 
@@ -405,7 +419,7 @@ fn a_slot_whose_low_is_shorter_than_tlow1_is_a_finding() {
     let mut sim = Sim::new();
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller) = bus(&mut sim);
-    target(&mut sim, dq, with_crc(ROM_A), false);
+    target(&mut sim, "U1", dq, with_crc(ROM_A), false);
     let task = sim.spawn(move |_| async move {
         controller.reset().await;
         let brief = Controller {

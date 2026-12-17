@@ -12,7 +12,7 @@
 //! enable input, unless the other enable is high.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
 use microsim_logic::package::Package;
@@ -60,7 +60,7 @@ const Y: [&str; 16] = [
 ];
 
 /// Put a 74HC154 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let address = pins.address.map(|net| In::new(sim, net));
     let enables = [pins.e1, pins.e2].map(|net| Enable { input: In::new(sim, net), active: false });
     let mut names = Y.into_iter();

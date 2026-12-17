@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Signal, Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 
 /// An input pin: a part's view of a net.
 #[derive(Clone, Copy, Debug)]
@@ -19,14 +19,14 @@ pub struct In {
 }
 
 impl In {
-    pub fn new(sim: &Sim, net: NetId) -> In {
+    pub fn new(sim: &Builder, net: NetId) -> In {
         In { cx: sim.cx(), net, by: "a logic input" }
     }
 
     /// Name the input in findings by its pin, such as "SER".
     ///
     /// The part is named by the component the input was made in, if any:
-    /// see [`Sim::in_component`].
+    /// see [`Sim::build`](microsim_core::sim::Sim::build).
     pub fn named(self, by: &'static str) -> In {
         In { by, ..self }
     }
@@ -166,21 +166,21 @@ struct Schedule {
 
 impl Out {
     /// An output that changes as soon as it is told to.
-    pub fn new(sim: &mut Sim, net: NetId) -> Out {
+    pub fn new(sim: &mut Builder, net: NetId) -> Out {
         Out { cx: sim.cx(), driver: sim.add_driver(net), delayed: None }
     }
 
     /// An output that changes `delay` after it is told to, unless told
     /// otherwise with [`Out::drive_after`]. See the crate's documentation for
     /// how delays work.
-    pub fn delayed(sim: &mut Sim, net: NetId, delay: Time) -> Out {
+    pub fn delayed(sim: &mut Builder, net: NetId, delay: Time) -> Out {
         Out::delayed_by_edge(sim, net, delay, delay)
     }
 
     /// An output that rises `rise` and falls `fall` after it is told to, as
     /// tPLH and tPHL say. Any other change, such as to a level nobody
     /// knows, comes after the shorter of the two.
-    pub fn delayed_by_edge(sim: &mut Sim, net: NetId, rise: Time, fall: Time) -> Out {
+    pub fn delayed_by_edge(sim: &mut Builder, net: NetId, rise: Time, fall: Time) -> Out {
         let mut out = Out::new(sim, net);
         let schedule = sim.state(Schedule { driven: Drive::HighZ, next: VecDeque::new() });
         let wake = sim.signal();
@@ -193,8 +193,8 @@ impl Out {
     /// Make the output push-pull, named `by`: while it drives its net,
     /// another driver that drives the net too is a
     /// [`Contention`](microsim_core::FindingKind::Contention) finding. See
-    /// [`Sim::push_pull`].
-    pub fn push_pull(self, sim: &mut Sim, by: &'static str) -> Out {
+    /// [`Builder::push_pull`].
+    pub fn push_pull(self, sim: &mut Builder, by: &'static str) -> Out {
         sim.push_pull(self.driver, by);
         self
     }

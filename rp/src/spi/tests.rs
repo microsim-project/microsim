@@ -849,7 +849,8 @@ fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
         ["SER", "SRCLK", "RCLK", "QH_SERIAL"].map(|name| sim.add_net(name));
     let q = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.add_net(name));
     let pins = Pins { ser, srclk, srclr, rclk, oe, q, qh_serial };
-    hc595::add(&mut sim, pins, Timing::TYPICAL_4V5);
+    let u2 = sim.add_component("U2", Some("74HC595"));
+    hc595::add(&mut sim.build(u2), pins, Timing::TYPICAL_4V5);
     let board = [("GPIO0", qh_serial), ("GPIO1", rclk), ("GPIO2", srclk), ("GPIO3", ser)];
     (chip_with(sim, &board), clear, q)
 }

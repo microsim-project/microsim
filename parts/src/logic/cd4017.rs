@@ -32,7 +32,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time, first};
+use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use microsim_logic::check::check_pulse;
 use microsim_logic::{In, Out};
@@ -138,7 +138,7 @@ const OUTPUTS: [&str; 10] = [
 ];
 
 /// Put a CD4017B on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut names = OUTPUTS.into_iter();
     let decoded = pins.outputs.map(|net| {
         let name = names.next().expect("a name for each output");

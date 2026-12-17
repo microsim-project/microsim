@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::i2c;
@@ -72,8 +72,11 @@ fn bench(sim: &mut Sim) -> Bench {
         extclk: net("EXTCLK".into()),
         led: std::array::from_fn(|channel| net(format!("LED{channel}"))),
     };
-    add(sim, pins, Timing::FAST_MODE_PLUS);
-    let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
+    let u1 = sim.add_component("U1", Some("PCA9685"));
+    add(&mut sim.build(u1), pins, Timing::FAST_MODE_PLUS);
+    let bench = sim.add_component("bench", None);
+    let controller =
+        Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -196,7 +199,7 @@ fn a_floating_address_pin_is_a_finding() {
     let undefined = Fault::Undefined {
         what: "whether a PCA9685 answers with an address pin that is not a plain 0 or 1",
     };
-    assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
     assert_eq!(found, [(FindingKind::FloatingInput, "A4")]);
 }
@@ -307,7 +310,7 @@ fn writing_test_mode_stops_the_run() {
     let undefined = Fault::Undefined {
         what: "a write to the PCA9685's TestMode register, which may cause unpredictable results",
     };
-    assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
 }
 
 /// Section 7.3.5: PRE_SCALE "can only be set when the SLEEP bit of MODE1
@@ -695,7 +698,7 @@ fn running_a_channel_on_invalidated_registers_stops_the_run() {
     let undefined = Fault::Undefined {
         what: "PWM from PCA9685 registers that an orderly shutdown invalidated",
     };
-    assert_eq!(sim.run_until(Time::from_ms(5)), Err(undefined));
+    assert_eq!(sim.run_until(Time::from_ms(5)), Err(in_u1(undefined)));
 }
 
 /// Table 5: EXTCLK must be set while SLEEP is set, and the counter then
@@ -742,7 +745,7 @@ fn setting_extclk_while_awake_stops_the_run() {
     let undefined = Fault::Undefined {
         what: "setting a PCA9685's EXTCLK bit other than while SLEEP is set (table 5)",
     };
-    assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
 }
 
 /// Section 7.6 and figure 12: the General Call address and 06h, each
@@ -791,7 +794,7 @@ fn a_bus_held_low_for_25_ms_in_a_transfer_stops_the_run() {
     let unmodelled = Fault::Unmodelled {
         what: "the PCA9685's bus time-out, with SDA or SCL held low for 25 ms",
     };
-    assert_eq!(sim.run_until(Time::from_ms(40)), Err(unmodelled));
+    assert_eq!(sim.run_until(Time::from_ms(40)), Err(in_u1(unmodelled)));
 }
 
 /// Section 7.4: OE decides between the PWM's level and OUTNE's. At a level
@@ -923,7 +926,7 @@ fn extclk_is_set_together_with_sleep_and_sticks() {
     let undefined = Fault::Undefined {
         what: "setting a PCA9685's EXTCLK bit other than while SLEEP is set (table 5)",
     };
-    assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
 }
 
 /// Section 7.3.1.1: after an orderly shutdown the PWM registers "must be
@@ -1008,4 +1011,14 @@ fn back_asleep_within_the_window_the_pwm_registers_may_be_accessed() {
         cx.now() - woke
     });
     assert!(finish(&mut sim, &task, Time::from_ms(10)) < START);
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("PCA9685".into()) }
+}
+
+/// `fault` as U1 stops the run with it.
+fn in_u1(fault: Fault) -> Fault {
+    Fault::In { component: u1(), fault: Box::new(fault) }
 }

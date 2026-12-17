@@ -12,7 +12,7 @@
 //! enable input, unless another enable is inactive.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
 use microsim_logic::{In, Out};
@@ -57,7 +57,7 @@ impl Timing {
 const Y: [&str; 8] = ["Y0", "Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "Y7"];
 
 /// Put a 74HC138 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let select = pins.select.map(|net| In::new(sim, net));
     let enable = |net, active| Enable { input: In::new(sim, net), active };
     let enables = [enable(pins.g1, true), enable(pins.g2a, false), enable(pins.g2b, false)];

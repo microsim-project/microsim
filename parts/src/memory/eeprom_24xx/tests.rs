@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Eeprom, Pins, Size, Timing, add};
 use microsim_logic::i2c;
@@ -18,6 +18,39 @@ const fn us(us: u64) -> Time {
 /// The byte at each address of the memory the benches start with.
 fn image_byte(address: usize) -> u8 {
     (address * 7 + 3) as u8
+}
+
+/// The name of a 24XX EEPROM of `size`.
+fn value(size: Size) -> &'static str {
+    match size {
+        Size::Kbit1 => "24XX01",
+        Size::Kbit2 => "24XX02",
+        Size::Kbit4 => "24XX04",
+        Size::Kbit8 => "24XX08",
+        Size::Kbit16 => "24XX16",
+        Size::Kbit32 => "24XX32A",
+        Size::Kbit64 => "24XX64",
+        Size::Kbit128 => "24XX128",
+        Size::Kbit256 => "24XX256",
+        Size::Kbit512 => "24XX512",
+        Size::Kbit1024 => "24XX1025",
+    }
+}
+
+/// The fault that U1, an EEPROM of `size`, stopped the run with. It panics
+/// on a fault of anything else.
+fn of_u1(fault: Fault, size: Size) -> Fault {
+    let u1 = Component { reference: "U1".into(), value: Some(value(size).into()) };
+    match fault {
+        Fault::In { component, fault } if component == u1 => *fault,
+        fault => panic!("not a fault of U1: {fault:?}"),
+    }
+}
+
+/// Put a 24XX EEPROM of `size` on the board as U1, holding `memory`.
+fn chip(sim: &mut Sim, pins: Pins, size: Size, timing: Timing, memory: Vec<u8>) -> Eeprom {
+    let component = sim.add_component("U1", Some(value(size)));
+    add(&mut sim.build(component), pins, size, timing, memory)
 }
 
 /// The nets of a bench.
@@ -53,8 +86,10 @@ fn bench_of(sim: &mut Sim, size: Size) -> Bench {
         wp: net("WP"),
     };
     let memory = (0..size.bytes()).map(image_byte).collect();
-    let eeprom = add(sim, pins, size, Timing::VCC_2V5, memory);
-    let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
+    let eeprom = chip(sim, pins, size, Timing::VCC_2V5, memory);
+    let bench = sim.add_component("bench", None);
+    let controller =
+        Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut low = |net| {
         let driver = sim.add_driver(net);
         sim.drive(driver, Drive::Low);
@@ -518,7 +553,9 @@ fn a_read_before_the_address_counter_is_set_is_undefined() {
     let fault = fault_of(|controller| async move {
         read_current(controller, 1).await;
     });
-    assert!(matches!(fault, Fault::Undefined { what } if what.contains("address counter")));
+    assert!(
+        matches!(of_u1(fault, Size::Kbit256), Fault::Undefined { what } if what.contains("address counter"))
+    );
 }
 
 /// A START after the data of a write is undefined.
@@ -534,7 +571,9 @@ fn data_followed_by_a_start_is_undefined() {
         }
         controller.start().await;
     });
-    assert!(matches!(fault, Fault::Undefined { what } if what.contains("ended by a START")));
+    assert!(
+        matches!(of_u1(fault, Size::Kbit256), Fault::Undefined { what } if what.contains("ended by a START"))
+    );
 }
 
 /// A poll, a control byte for a write followed by a STOP, writes nothing.

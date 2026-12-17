@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS157 datasheet, SDLS058, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -16,7 +17,7 @@ const fn ns(ns: u64) -> Time {
 /// A 74LS157 with G, A/B and one selector's A and B, in the order of the
 /// function table, and its Y on the nets a bench gives, and the other selectors
 /// on nets of their own.
-fn chip(timing: Timing, selector: usize) -> impl Fn(&mut Sim, [NetId; 4], [NetId; 1]) {
+fn chip(timing: Timing, selector: usize) -> impl Fn(&mut Builder, [NetId; 4], [NetId; 1]) {
     move |sim, [g, select, a, b], [y]| {
         let mut selectors = [1, 2, 3, 4].map(|number| Selector {
             a: sim.add_net(format!("{number}A")),
@@ -133,7 +134,8 @@ fn the_unselected_data_input_does_not_hasten_y() {
             y: sim.add_net(format!("Y{index}")),
         },
     });
-    add(&mut sim, Pins { select, g, selectors }, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("74LS157"));
+    add(&mut sim.build(u1), Pins { select, g, selectors }, Timing::TYPICAL_5V);
     let [g, select, a, b] = [g, select, a, b].map(|net| sim.add_driver(net));
     for (driver, level) in [(g, L), (select, L), (a, L), (b, H)] {
         sim.drive(driver, level);
@@ -176,7 +178,8 @@ fn the_outputs_settle_at_power_on() {
         Selector { a: a3, b: b3, y: y3 },
         Selector { a: a4, b: b4, y: y4 },
     ];
-    add(&mut sim, Pins { select, g, selectors }, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("74LS157"));
+    add(&mut sim.build(u1), Pins { select, g, selectors }, Timing::TYPICAL_5V);
     for (net, level) in [(g, L), (select, L), (a1, H), (a2, L), (a3, H), (a4, L)] {
         let driver = sim.add_driver(net);
         sim.drive(driver, level);

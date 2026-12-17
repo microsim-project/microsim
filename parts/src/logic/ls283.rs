@@ -24,7 +24,7 @@
 //! Σ and from C0 to any Σ, both of which run through the same look-ahead
 //! logic (page 2, logic diagram).
 
-use microsim_core::sim::Sim;
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::NetId;
 
 use microsim_logic::Delays;
@@ -83,7 +83,7 @@ impl Timing {
 const NAMES: [&str; 5] = ["Σ1", "Σ2", "Σ3", "Σ4", "C4"];
 
 /// Put a 74LS283 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let pins =
         adder::Pins { a: pins.a, b: pins.b, carry_in: pins.c0, sum: pins.sum, carry_out: pins.c4 };
     let timing = adder::Timing {

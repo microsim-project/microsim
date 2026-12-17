@@ -86,7 +86,7 @@
 //! suppression and the edge rate control of the outputs are not modelled.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Signal, Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 use microsim_logic::{In, Out};
 
@@ -674,7 +674,7 @@ impl Chip {
 }
 
 /// Put a PCA9685 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let chip = Chip {
         cx: sim.cx(),
         timing,

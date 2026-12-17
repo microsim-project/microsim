@@ -88,5 +88,7 @@ simulation was told to allow that kind of finding, everywhere or on the net it
 is about. Allowed findings are still recorded. `core/src/finding.rs` lists the kinds.
 
 A finding says what noticed it, such as the pin `CP`, and in which component.
-A model built with `Sim::in_component` names that component in its findings,
-as the board builder does with each part it places, such as "IC7 (74HCT574)".
+A model is built through the `Builder` of a component, which `Sim::build`
+gives, and its findings name that component. The board builder builds each
+part it places in its own, such as "IC7 (74HCT574)", and a chip is one too,
+such as "U1 (ATmega328P)".

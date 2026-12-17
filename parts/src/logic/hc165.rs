@@ -31,7 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time, first};
+use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 use microsim_logic::bits::{Bits, drive};
 use microsim_logic::check::check_pulse;
@@ -175,7 +175,7 @@ fn gated_clock(clk: Level, clk_inh: Level) -> Level {
 }
 
 /// Put a 74HC165 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let ser = In::new(sim, pins.ser).named("SER");
     let mut data = [ser; 8];
     for ((input, &net), [name, ..]) in data.iter_mut().zip(&pins.data).zip(DATA) {

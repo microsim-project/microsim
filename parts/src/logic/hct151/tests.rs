@@ -1,15 +1,16 @@
 //! Tests cite Texas Instruments' CDx4HC151 datasheet, SCHS150 rev D, for the
 //! CD74HCT151.
 
+use microsim_core::sim::Builder;
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time};
 use microsim_logic::testing::{check_function_table, contenders, output_delay, settled};
 
 use super::{Pins, Timing, add};
 
 /// A 74HCT151 with `timing` and its inputs in the order of the function table's
 /// columns, C, B, A, D0 to D7 and G, and its outputs W and Y.
-fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 12], [NetId; 2]) {
+fn chip(timing: Timing) -> impl Fn(&mut Builder, [NetId; 12], [NetId; 2]) {
     move |sim, [c, b, a, d0, d1, d2, d3, d4, d5, d6, d7, g], [w, y]| {
         let d = [d0, d1, d2, d3, d4, d5, d6, d7];
         add(sim, Pins { select: [a, b, c], g, d, y, w }, timing);

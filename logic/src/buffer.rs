@@ -1,7 +1,7 @@
 //! Buffers with 3-state outputs.
 
 use microsim_core::sim::net::{Drive, Level};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use crate::bits::drive;
 use crate::{Delays, In, Out};
@@ -51,7 +51,7 @@ impl Timing {
 /// output is still being enabled or disabled takes effect once that is
 /// done, if its own delay is shorter.
 pub fn buffer<const N: usize>(
-    sim: &mut Sim,
+    sim: &mut Builder,
     input: In,
     controls: [In; N],
     enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
@@ -64,7 +64,7 @@ pub fn buffer<const N: usize>(
 /// Put an inverting buffer on the board: as [`buffer`], but `output`
 /// shows the complement of `input` while it is enabled.
 pub fn inverting_buffer<const N: usize>(
-    sim: &mut Sim,
+    sim: &mut Builder,
     input: In,
     controls: [In; N],
     enabled: impl Fn([Level; N]) -> Option<bool> + Send + 'static,
@@ -76,7 +76,7 @@ pub fn inverting_buffer<const N: usize>(
 
 /// Put a buffer on the board that inverts its input if `invert` says so.
 fn add<const N: usize>(
-    sim: &mut Sim,
+    sim: &mut Builder,
     input: In,
     invert: bool,
     controls: [In; N],

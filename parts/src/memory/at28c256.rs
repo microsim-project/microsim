@@ -95,7 +95,7 @@
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
@@ -308,7 +308,7 @@ fn page_bytes(loads: &[(usize, u8)]) -> &[(usize, u8)] {
 /// # Panics
 ///
 /// If `bytes` is not [`BYTES`] long.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eeprom {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eeprom {
     assert_eq!(bytes.len(), BYTES, "an AT28C256 holds {BYTES} bytes");
     let memory = sim.state(Memory { bytes, protected: false });
     let mut chip = At28c256 {

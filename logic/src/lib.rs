@@ -10,9 +10,11 @@
 //! # use microsim_logic::{In, Out};
 //! # let mut sim = Sim::new();
 //! # let [d, clk, rst_n, q] = ["D", "CLK", "RST_N", "Q"].map(|name| sim.add_net(name));
-//! let (d, clk, rst_n) = (In::new(&sim, d), In::new(&sim, clk), In::new(&sim, rst_n));
-//! let mut q = Out::delayed(&mut sim, q, Time::from_ns(15));
-//! sim.spawn(move |_| async move {
+//! let u1 = sim.add_component("U1", None);
+//! let mut u1 = sim.build(u1);
+//! let (d, clk, rst_n) = (In::new(&u1, d), In::new(&u1, clk), In::new(&u1, rst_n));
+//! let mut q = Out::delayed(&mut u1, q, Time::from_ns(15));
+//! u1.spawn(move |_| async move {
 //!     loop {
 //!         match first([clk.rising(), rst_n.falling()]).await {
 //!             (0, ()) => q.set(d.is_high()),

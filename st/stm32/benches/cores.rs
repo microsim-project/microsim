@@ -75,7 +75,8 @@ fn blink(segments: &[Segment]) -> u64 {
 fn echo(segments: &[Segment]) -> u64 {
     let mut mcu = chip(segments);
     let (pa2, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
-    let mut adapter = SerialPort::new(&mut mcu.sim, pa3, pa2, 115_200);
+    let adapter = mcu.sim.add_component("adapter", None);
+    let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);
     let cx = mcu.sim.cx();
     let session = mcu.sim.spawn(|_| async move {
         cx.delay(Time::from_us(100)).await;

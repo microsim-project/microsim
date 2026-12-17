@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS139A datasheet, SDLS013A, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -16,7 +17,7 @@ const fn ns(ns: u64) -> Time {
 /// A 74LS139 with one decoder's inputs, in the order of the function table, G,
 /// B and A, and its outputs on the nets a bench gives, and the other decoder's
 /// pins on nets of their own.
-fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Sim, [NetId; 3], [NetId; 4]) {
+fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Builder, [NetId; 3], [NetId; 4]) {
     move |sim, [g, b, a], y| {
         let mut decoders = [1, 2].map(|number| Decoder {
             select: ["A", "B"].map(|pin| sim.add_net(format!("{number}{pin}"))),
@@ -147,7 +148,8 @@ fn the_outputs_settle_at_power_on() {
         Decoder { select: [a1, b1], g: g1, y: y1 },
         Decoder { select: [a2, b2], g: g2, y: [y2_0, y2_1, y2_2, y2_3] },
     ];
-    add(&mut sim, decoders, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("74LS139"));
+    add(&mut sim.build(u1), decoders, Timing::TYPICAL_5V);
     for (net, level) in [(a1, H), (b1, L), (g1, L), (a2, L), (b2, L), (g2, L)] {
         let driver = sim.add_driver(net);
         sim.drive(driver, level);

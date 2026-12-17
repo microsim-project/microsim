@@ -70,7 +70,7 @@ use std::collections::VecDeque;
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
@@ -239,7 +239,7 @@ struct Write {
 }
 
 /// Put an AS6C62256 on the board, holding nothing written yet.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Ram {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Ram {
     let memory = sim.state(vec![[None; 8]; BYTES]);
     let mut chip = As6c62256 {
         address: std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit])),

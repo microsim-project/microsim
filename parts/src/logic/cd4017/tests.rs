@@ -5,7 +5,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -41,7 +41,8 @@ fn pins(sim: &mut Sim, prefix: &str) -> Pins {
 /// INHIBIT and RESET low from the start.
 fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
     let pins = pins(sim, "");
-    add(sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("CD4017B"));
+    add(&mut sim.build(u1), pins, timing);
     let controls = Controls {
         clock: sim.add_driver(pins.clock),
         inhibit: sim.add_driver(pins.clock_inhibit),
@@ -253,8 +254,10 @@ fn carry_out_clocks_the_next_counter() {
     let (first, second) = (pins(&mut sim, "1"), pins(&mut sim, "2"));
     let second = Pins { clock: first.carry_out, clock_inhibit: first.clock_inhibit, ..second };
     let second = Pins { reset: first.reset, ..second };
-    add(&mut sim, first, Timing::TYPICAL_5V);
-    add(&mut sim, second, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("CD4017B"));
+    add(&mut sim.build(u1), first, Timing::TYPICAL_5V);
+    let u2 = sim.add_component("U2", Some("CD4017B"));
+    add(&mut sim.build(u2), second, Timing::TYPICAL_5V);
     let controls = Controls {
         clock: sim.add_driver(first.clock),
         inhibit: sim.add_driver(first.clock_inhibit),
@@ -274,8 +277,13 @@ fn carry_out_clocks_the_next_counter() {
     assert_eq!(sim.take_result(&task).unwrap(), (Some((2, true)), Some((7, false))));
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("CD4017B".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -440,7 +448,8 @@ fn another_driver_on_an_output_is_a_contention() {
         let mut sim = Sim::new();
         let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V);
         let net = if output < 10 { pins.outputs[output] } else { pins.carry_out };
-        contender(sim, net)
+        let bench = sim.add_component("bench", None);
+        contender(sim, bench, net)
     });
     let names: [_; 11] = std::array::from_fn(|output| match output {
         10 => "CD4017B CARRY OUT".to_string(),

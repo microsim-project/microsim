@@ -19,7 +19,7 @@
 //! knows. Section 9.1 says that inputs "must not ever be left floating".
 
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::buffer::{self, inverting_buffer};
 use microsim_logic::package::Package;
@@ -90,7 +90,7 @@ fn enabled(levels: [Level; 2]) -> Option<bool> {
 }
 
 /// Put a 74HC540 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let delays = buffer::Timing::same(timing.propagation, timing.enable, timing.disable);
     let oe = pins.oe.map(|net| In::new(sim, net));
     for ((a, y), name) in pins.a.into_iter().zip(pins.y).zip(Y) {

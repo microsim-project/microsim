@@ -90,7 +90,7 @@
 //! data sheet gives one, and not for its hold time after it.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, State, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, State, TaskCx, Time};
 use microsim_core::{Fault, Finding};
 use microsim_logic::In;
 
@@ -279,7 +279,7 @@ impl Eeprom {
 /// # Panics
 ///
 /// If `memory` is not [`Size::bytes`] long.
-pub fn add(sim: &mut Sim, pins: Pins, size: Size, timing: Timing, memory: Vec<u8>) -> Eeprom {
+pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Vec<u8>) -> Eeprom {
     let bytes = size.bytes();
     assert_eq!(memory.len(), bytes, "a {size:?} 24XX EEPROM holds {bytes} bytes");
     let memory = sim.state(memory);

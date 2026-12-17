@@ -16,7 +16,7 @@
 //! [`gate`](microsim_logic::gate), the output is driven to a level nobody knows.
 
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::buffer::{self, buffer};
 use microsim_logic::{In, Out};
@@ -65,7 +65,7 @@ impl Timing {
 const Y: [[&str; 4]; 2] = [["1Y1", "1Y2", "1Y3", "1Y4"], ["2Y1", "2Y2", "2Y3", "2Y4"]];
 
 /// Put a 74HC244 on the board: bank 1, then bank 2.
-pub fn add(sim: &mut Sim, banks: [Bank; 2], timing: Timing) {
+pub fn add(sim: &mut Builder, banks: [Bank; 2], timing: Timing) {
     let delays = buffer::Timing::same(timing.propagation, timing.enable, timing.disable);
     for (bank, names) in banks.into_iter().zip(Y) {
         let oe = In::new(sim, bank.oe);

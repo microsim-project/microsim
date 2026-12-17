@@ -21,7 +21,8 @@ fn bench(baud: u64) -> (Standalone, SerialPort) {
     let mut mcu = Standalone::new(crystal_16mhz()).unwrap();
     mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pin("PD0").unwrap(), mcu.pin("PD1").unwrap());
-    let port = SerialPort::new(&mut mcu.sim, rxd, txd, baud);
+    let adapter = mcu.sim.add_component("adapter", None);
+    let port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud);
     (mcu, port)
 }
 

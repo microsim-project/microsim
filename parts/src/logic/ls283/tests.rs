@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS283 datasheet, SDLS095A, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -15,7 +16,7 @@ const fn ns(ns: u64) -> Time {
 
 /// A 74LS283 with its inputs in the order C0, A1 to A4 and B1 to B4, and its
 /// outputs in the order Σ1 to Σ4 and C4.
-fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 9], [NetId; 5]) {
+fn chip(timing: Timing) -> impl Fn(&mut Builder, [NetId; 9], [NetId; 5]) {
     move |sim, [c0, a1, a2, a3, a4, b1, b2, b3, b4], [s1, s2, s3, s4, c4]| {
         let pins = Pins { a: [a1, a2, a3, a4], b: [b1, b2, b3, b4], c0, sum: [s1, s2, s3, s4], c4 };
         add(sim, pins, timing);
@@ -71,7 +72,9 @@ fn the_first_two_bits_follow_the_function_table() {
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
     let chip = chip(Timing::TYPICAL_5V);
     // C0, A1, A2, B1 and B2 from the bench. A3 and A4 high, B3 and B4 low.
-    let bits = move |sim: &mut Sim, [c0, a1, a2, b1, b2]: [NetId; 5], [s1, s2, c4]: [NetId; 3]| {
+    let bits = move |sim: &mut Builder,
+                     [c0, a1, a2, b1, b2]: [NetId; 5],
+                     [s1, s2, c4]: [NetId; 3]| {
         let [a3, a4, b3, b4, s3, s4] = ["A3", "A4", "B3", "B4", "Σ3", "Σ4"].map(|n| sim.add_net(n));
         for (net, drive) in [(a3, H), (a4, H), (b3, L), (b4, L)] {
             let driver = sim.add_driver(net);
@@ -249,7 +252,8 @@ fn the_outputs_settle_at_power_on() {
     let nets: [NetId; 14] = std::array::from_fn(|index| sim.add_net(format!("N{index}")));
     let [c0, a1, a2, a3, a4, b1, b2, b3, b4, s1, s2, s3, s4, c4] = nets;
     let pins = Pins { a: [a1, a2, a3, a4], b: [b1, b2, b3, b4], c0, sum: [s1, s2, s3, s4], c4 };
-    add(&mut sim, pins, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("74LS283"));
+    add(&mut sim.build(u1), pins, Timing::TYPICAL_5V);
     // 1 + 0 + 0.
     for (net, high) in [c0, a1, a2, a3, a4, b1, b2, b3, b4].into_iter().zip(word(false, 1, 0)) {
         let driver = sim.add_driver(net);

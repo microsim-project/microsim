@@ -21,7 +21,7 @@
 //! takes it back to the default address, 0 (sections 9.1.1.3 and 9.1.1.4).
 
 use microsim_core::Finding;
-use microsim_core::sim::{Clock, Sim, TaskCx, Time};
+use microsim_core::sim::{Builder, Clock, TaskCx, Time};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use super::{BIT_RATE, Event, INTER_PACKET, Pins, Role, Transceiver};
@@ -97,7 +97,7 @@ pub struct Host {
 
 impl Host {
     /// Connect a host to the bus. `by` names it in findings.
-    pub fn new(sim: &mut Sim, pins: Pins, by: &'static str) -> Host {
+    pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Host {
         let transceiver = Transceiver::new(sim, pins, Role::Host, by);
         Host { cx: sim.cx(), transceiver, quiet_until: Time::ZERO }
     }
@@ -280,7 +280,7 @@ impl Function {
     /// Connect a function to the bus, powered but not yet reset, at the
     /// default address, 0, with every toggle DATA0. `by` names it in
     /// findings.
-    pub fn new(sim: &mut Sim, pins: Pins, by: &'static str) -> Function {
+    pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Function {
         Function {
             cx: sim.cx(),
             transceiver: Transceiver::new(sim, pins, Role::Device, by),

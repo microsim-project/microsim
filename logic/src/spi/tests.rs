@@ -48,14 +48,17 @@ const SLOW: u8 = 0x5A;
 ///
 /// In each transfer the part takes a byte and answers with its complement,
 /// and then with the byte itself, its low four bits unknown. Then it
-/// ignores the clock. It keeps the bytes it took.
+/// ignores the clock. It keeps the bytes it took. The part is U1, and the
+/// controller is the bench's.
 fn bus(sim: &mut Sim) -> (Controller, State<Vec<u8>>) {
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("DI"), r#do: net("DO") };
-    let mut target = Target::new(sim, pins, TIMING, &LABELS);
-    let taken = sim.state(Vec::new());
+    let u1 = sim.add_component("U1", None);
+    let mut part = sim.build(u1);
+    let mut target = Target::new(&mut part, pins, TIMING, &LABELS);
+    let taken = part.state(Vec::new());
     let mut kept = taken.clone();
-    sim.spawn(move |_| async move {
+    part.spawn(move |_| async move {
         loop {
             target.select().await;
             let _: Result<(), Deselected> = async {
@@ -71,7 +74,8 @@ fn bus(sim: &mut Sim) -> (Controller, State<Vec<u8>>) {
             .await;
         }
     });
-    (Controller::on(sim, pins), taken)
+    let bench = sim.add_component("bench", None);
+    (Controller::on(&mut sim.build(bench), pins), taken)
 }
 
 /// Run the simulation to the end of a task and return its result.
@@ -380,12 +384,14 @@ fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
     let mut sim = Sim::new();
     let mut net = |name: &str| sim.add_net(name);
     let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("DI"), r#do: net("DO") };
-    let mut target = Target::new(&mut sim, pins, TIMING, &LABELS);
+    let u1 = sim.add_component("U1", None);
+    let mut part = sim.build(u1);
+    let mut target = Target::new(&mut part, pins, TIMING, &LABELS);
     // When each byte was loaded and taken, by its number.
-    let events = sim.state(Vec::new());
+    let events = part.state(Vec::new());
     let (mut loads, mut takes) = (events.clone(), events.clone());
-    let cx = sim.cx();
-    sim.spawn(move |_| async move {
+    let cx = part.cx();
+    part.spawn(move |_| async move {
         target.select().await;
         target.receive().await.expect("the controller sends a byte");
         for number in 0u8.. {
@@ -399,7 +405,8 @@ fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
             }
         }
     });
-    let controller = Controller::on(&mut sim, pins);
+    let bench = sim.add_component("bench", None);
+    let controller = Controller::on(&mut sim.build(bench), pins);
     let task = sim.spawn(move |_| async move { controller.ask(&[0x00], 2).await });
     assert_eq!(finish(&mut sim, &task), [Some(0xC3), Some(0xC2)]);
     // /CS falls at HALF. CLK rises at the end of the next HALF, and falls

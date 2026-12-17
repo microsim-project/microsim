@@ -4,7 +4,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -61,7 +61,8 @@ fn controls(sim: &mut Sim, pins: &Pins) -> Controls {
 /// One 74HC165 with `timing`, its inputs driven from a bench.
 fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
     let pins = pins(sim, "");
-    add(sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74HC165"));
+    add(&mut sim.build(u1), pins, timing);
     (controls(sim, &pins), pins)
 }
 
@@ -169,8 +170,10 @@ fn two_chips_cascade_into_sixteen_bits() {
     let (first, second) = (pins(&mut sim, "1"), pins(&mut sim, "2"));
     let second = Pins { sh_ld: first.sh_ld, clk: first.clk, clk_inh: first.clk_inh, ..second };
     let second = Pins { ser: first.qh, ..second };
-    add(&mut sim, first, Timing::TYPICAL_4V5);
-    add(&mut sim, second, Timing::TYPICAL_4V5);
+    let u1 = sim.add_component("U1", Some("74HC165"));
+    add(&mut sim.build(u1), first, Timing::TYPICAL_4V5);
+    let u2 = sim.add_component("U2", Some("74HC165"));
+    add(&mut sim.build(u2), second, Timing::TYPICAL_4V5);
     let controls = controls(&mut sim, &first);
     sim.drive(controls.ser, Drive::Low);
     let data = second.data.map(|net| sim.add_driver(net));
@@ -402,8 +405,13 @@ fn a_floating_sh_ld_loses_the_register() {
     );
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HC165".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -685,7 +693,8 @@ fn another_driver_on_an_output_is_a_contention() {
     let contenders = [|p: &Pins| p.qh, |p: &Pins| p.qh_bar].map(|output| {
         let mut sim = Sim::new();
         let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
-        contender(sim, output(&pins))
+        let bench = sim.add_component("bench", None);
+        contender(sim, bench, output(&pins))
     });
     assert_eq!(contenders, ["QH", "QH̄"]);
 }

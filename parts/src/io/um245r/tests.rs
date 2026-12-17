@@ -1,9 +1,10 @@
 //! Tests cite FTDI's FT245R datasheet, FT_000052 version 2.15, and its UM245R
 //! datasheet, FT_000202 version 1.05, by section.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
 use super::{Pins, Timing, Usb, add};
@@ -75,7 +76,8 @@ impl Bench {
             txe: sim.add_net("TXE#"),
             rxf: sim.add_net("RXF#"),
         };
-        let usb = add(&mut sim, pins, Timing::UM245R);
+        let u1 = sim.add_component("U1", Some("UM245R"));
+        let usb = add(&mut sim.build(u1), pins, Timing::UM245R);
         let mut driver = |net, drive| {
             let driver = sim.add_driver(net);
             sim.drive(driver, drive);
@@ -118,13 +120,18 @@ impl Bench {
     }
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("UM245R".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 /// A [`Busy`](FindingKind::Busy) finding, which names no net.
 fn busy(time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: None })
+    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -364,7 +371,8 @@ fn the_inputs_are_pulled_up() {
         txe: sim.add_net("TXE#"),
         rxf: sim.add_net("RXF#"),
     };
-    add(&mut sim, pins, Timing::UM245R);
+    let u1 = sim.add_component("U1", Some("UM245R"));
+    add(&mut sim.build(u1), pins, Timing::UM245R);
     assert_eq!(sim.run_until(ns(1000)), OK);
     for net in pins.data.into_iter().chain([pins.rd, pins.wr]) {
         assert_eq!(sim.nets().level(net), Level::High);
@@ -377,7 +385,7 @@ fn the_inputs_are_pulled_up() {
 /// UM245R table 6.3: VOH and VOL, driven.
 #[test]
 fn another_driver_on_txe_or_rxf_is_a_contention() {
-    let chip = |sim: &mut Sim, [rd, wr]: [NetId; 2], [txe, rxf]: [NetId; 2]| {
+    let chip = |sim: &mut Builder, [rd, wr]: [NetId; 2], [txe, rxf]: [NetId; 2]| {
         let data = std::array::from_fn(|bit| sim.add_net(format!("D{bit}")));
         add(sim, Pins { data, rd, wr, txe, rxf }, Timing::UM245R);
     };

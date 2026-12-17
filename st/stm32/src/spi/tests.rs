@@ -69,10 +69,12 @@ fn board(firmware: &[u8]) -> Bench {
 /// back to MISO.
 fn bench() -> Bench {
     let mut b = board(SLEEP);
-    let (mosi, miso) = (In::new(&b.mcu.sim, b.mosi), b.miso);
-    let output = Out::delayed(&mut b.mcu.sim, miso, Time::ZERO);
+    let bench = b.mcu.sim.add_component("bench", None);
+    let mut bench = b.mcu.sim.build(bench);
+    let (mosi, miso) = (In::new(&bench, b.mosi), b.miso);
+    let output = Out::delayed(&mut bench, miso, Time::ZERO);
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
-    buffer(&mut b.mcu.sim, mosi, [], |_| Some(true), output, timing);
+    buffer(&mut bench, mosi, [], |_| Some(true), output, timing);
     b.set_up();
     b
 }
@@ -619,7 +621,8 @@ fn flash_board(firmware: &[u8]) -> Bench {
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs: b.nss, clk: b.sck, di: b.mosi, r#do: b.miso, wp, hold };
-    w25q16jv::add(sim, pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
+    let u2 = sim.add_component("U2", Some("W25Q16JV"));
+    w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
     let pull = sim.add_driver(b.nss);
     sim.drive(pull, Drive::PullUp);
     b

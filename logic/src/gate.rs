@@ -1,7 +1,7 @@
 //! Combinational logic.
 
 use microsim_core::sim::net::{Drive, NetId};
-use microsim_core::sim::{Sim, first};
+use microsim_core::sim::{Builder, first};
 
 use crate::{In, Out};
 
@@ -14,12 +14,14 @@ use crate::{In, Out};
 /// # use microsim_logic::{In, Out, gate};
 /// # let mut sim = Sim::new();
 /// # let [a, b, y] = ["A", "B", "Y"].map(|name| sim.add_net(name));
-/// let inputs = [In::new(&sim, a), In::new(&sim, b)];
-/// let output = Out::delayed(&mut sim, y, Time::from_ns(9));
-/// gate(&mut sim, inputs, output, |[a, b]| !(a && b));
+/// let u1 = sim.add_component("U1", Some("74HC00"));
+/// let mut u1 = sim.build(u1);
+/// let inputs = [In::new(&u1, a), In::new(&u1, b)];
+/// let output = Out::delayed(&mut u1, y, Time::from_ns(9));
+/// gate(&mut u1, inputs, output, |[a, b]| !(a && b));
 /// ```
 pub fn gate<const N: usize>(
-    sim: &mut Sim,
+    sim: &mut Builder,
     inputs: [In; N],
     mut output: Out,
     function: impl Fn([bool; N]) -> bool + Send + 'static,

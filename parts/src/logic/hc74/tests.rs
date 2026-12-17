@@ -4,7 +4,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -38,7 +38,8 @@ fn bench(sim: &mut Sim, timing: Timing) -> ([Controls; 2], [Pins; 2]) {
         q: sim.add_net(format!("{n}Q")),
         q_bar: sim.add_net(format!("{n}Q_BAR")),
     });
-    add(sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74HC74"));
+    add(&mut sim.build(u1), pins, timing);
     let controls = pins.map(|pins| Controls {
         d: sim.add_driver(pins.d),
         clk: sim.add_driver(pins.clk),
@@ -328,7 +329,8 @@ fn with_d_tied_to_q_bar_it_divides_the_clock_by_two() {
         q: net(&mut sim, "2Q"),
         q_bar: net(&mut sim, "2Q_BAR"),
     };
-    add(&mut sim, [pins, unused], Timing::TYPICAL_4V5);
+    let u1 = sim.add_component("U1", Some("74HC74"));
+    add(&mut sim.build(u1), [pins, unused], Timing::TYPICAL_4V5);
     let (clk, clr) = (sim.add_driver(pins.clk), sim.add_driver(pins.clr));
     let pre = sim.add_driver(pins.pre);
     sim.drive(pre, Drive::High);
@@ -379,8 +381,13 @@ fn an_unknown_d_is_clocked_in_as_unknown() {
     );
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HC74".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -607,7 +614,8 @@ fn another_driver_on_an_output_is_a_contention() {
         for output in outputs {
             let mut sim = Sim::new();
             let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
-            contenders.push(contender(sim, output(&pins[flip_flop])));
+            let bench = sim.add_component("bench", None);
+            contenders.push(contender(sim, bench, output(&pins[flip_flop])));
         }
     }
     assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"]);

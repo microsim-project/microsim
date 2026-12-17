@@ -63,7 +63,7 @@
 //! at up to 100 kHz.
 
 use microsim_core::sim::net::{Drive, NetId};
-use microsim_core::sim::{Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, State, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 use microsim_logic::{In, Out};
 
@@ -324,7 +324,7 @@ impl Chip {
 }
 
 /// Put a PCF8574 or PCF8574A on the board.
-pub fn add(sim: &mut Sim, variant: Variant, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
     let names = variant.names();
     let address = [pins.a0, pins.a1, pins.a2];
     let mut chip = Chip {

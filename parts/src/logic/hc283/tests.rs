@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' CDx4HC283 datasheet, SCHS176 rev E.
 
-use microsim_core::sim::Sim;
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -14,7 +14,7 @@ const fn ns(ns: u64) -> Time {
 
 /// A 74HC283 with its inputs in the order CIN, A0 to A3 and B0 to B3, and its
 /// outputs in the order S0 to S3 and COUT.
-fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 9], [NetId; 5]) {
+fn chip(timing: Timing) -> impl Fn(&mut Builder, [NetId; 9], [NetId; 5]) {
     move |sim, [c_in, a0, a1, a2, a3, b0, b1, b2, b3], [s0, s1, s2, s3, c_out]| {
         let pins =
             Pins { a: [a0, a1, a2, a3], b: [b0, b1, b2, b3], c_in, s: [s0, s1, s2, s3], c_out };

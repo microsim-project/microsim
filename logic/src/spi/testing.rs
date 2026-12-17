@@ -2,7 +2,7 @@
 //! the bus.
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
-use microsim_core::sim::{Sim, TaskCx, Time};
+use microsim_core::sim::{Builder, Sim, TaskCx, Time};
 
 use super::Pins;
 
@@ -31,7 +31,7 @@ pub struct Controller {
 
 impl Controller {
     /// A controller in SPI mode 0 that holds /CS high and CLK and DI low.
-    pub fn on(sim: &mut Sim, pins: Pins) -> Controller {
+    pub fn on(sim: &mut Builder, pins: Pins) -> Controller {
         let controller = Controller {
             cx: sim.cx(),
             pins,

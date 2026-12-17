@@ -9,8 +9,8 @@ use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 
-use super::findings;
-use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing, add};
+use super::{chip, findings, of_u1};
+use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
 use microsim_logic::i2c;
 use microsim_logic::i2c::testing::Controller;
 
@@ -34,8 +34,10 @@ fn bench(sim: &mut Sim, size: Size) -> (Controller, Eeprom, DriverId) {
         wp: net("WP"),
     };
     let memory = (0..size.bytes()).map(image_byte).collect();
-    let eeprom = add(sim, pins, size, Timing::VCC_2V5_UP_TO_16_KBIT, memory);
-    let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
+    let eeprom = chip(sim, pins, size, Timing::VCC_2V5_UP_TO_16_KBIT, memory);
+    let bench = sim.add_component("bench", None);
+    let controller =
+        Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let wp = sim.add_driver(pins.wp);
     sim.drive(wp, Drive::Low);
     (controller, eeprom, wp)
@@ -299,7 +301,9 @@ fn a_read_with_block_bits_other_than_the_counters_is_undefined() {
         controller.receive_levels(false).await;
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
-    assert!(matches!(fault, Fault::Undefined { what } if what.contains("block select bits")));
+    assert!(
+        matches!(of_u1(fault, Size::Kbit16), Fault::Undefined { what } if what.contains("block select bits"))
+    );
 }
 
 /// Up to 16 Kbit the bus timing is that of the larger sizes, but TSU:WP is not

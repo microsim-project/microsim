@@ -73,7 +73,7 @@
 use std::iter;
 
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Clock, Sim, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 
 use crate::{In, Out};
@@ -270,7 +270,7 @@ pub struct Transceiver {
 impl Transceiver {
     /// Connect to the bus at the end that `role` says. `by` names the
     /// transceiver in findings, such as "a USB host".
-    pub fn new(sim: &mut Sim, pins: Pins, role: Role, by: &'static str) -> Transceiver {
+    pub fn new(sim: &mut Builder, pins: Pins, role: Role, by: &'static str) -> Transceiver {
         Transceiver {
             cx: sim.cx(),
             pins,

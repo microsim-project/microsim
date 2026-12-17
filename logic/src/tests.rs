@@ -1,5 +1,5 @@
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time, first};
+use microsim_core::sim::{Builder, Sim, Stop, Time, first};
 use microsim_core::{Fault, FindingKind};
 
 use crate::{In, Out, gate};
@@ -15,10 +15,10 @@ fn source(sim: &mut Sim, name: &str) -> (NetId, DriverId) {
 }
 
 /// An inverter from `input` to a new net `name`, with a delay.
-fn inverter(sim: &mut Sim, input: NetId, name: &str, delay: Time) -> NetId {
-    let output = sim.add_net(name);
-    let (input, output_pin) = (In::new(sim, input), Out::delayed(sim, output, delay));
-    gate(sim, [input], output_pin, |[a]| !a);
+fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId {
+    let output = chip.add_net(name);
+    let (input, output_pin) = (In::new(chip, input), Out::delayed(chip, output, delay));
+    gate(chip, [input], output_pin, |[a]| !a);
     output
 }
 
@@ -28,8 +28,9 @@ fn inverter(sim: &mut Sim, input: NetId, name: &str, delay: Time) -> NetId {
 #[test]
 fn a_gate_follows_its_inputs_after_its_delay() {
     let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
     let (a, stimulus) = source(&mut sim, "A");
-    let y = inverter(&mut sim, a, "Y", ns(10));
+    let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
     sim.schedule_drive(stimulus, Drive::Low, ns(50));
     sim.schedule_drive(stimulus, Drive::High, ns(200));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
@@ -54,8 +55,10 @@ fn an_output_rises_and_falls_after_delays_of_their_own() {
     let mut sim = Sim::new();
     let (a, stimulus) = source(&mut sim, "A");
     let y = sim.add_net("Y");
-    let (input, output) = (In::new(&sim, a), Out::delayed_by_edge(&mut sim, y, ns(15), ns(10)));
-    gate(&mut sim, [input], output, |[a]| !a);
+    let u1 = sim.add_component("U1", None);
+    let mut chip = sim.build(u1);
+    let (input, output) = (In::new(&chip, a), Out::delayed_by_edge(&mut chip, y, ns(15), ns(10)));
+    gate(&mut chip, [input], output, |[a]| !a);
     sim.schedule_drive(stimulus, Drive::Low, ns(50));
     sim.schedule_drive(stimulus, Drive::High, ns(200));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
@@ -77,8 +80,9 @@ fn an_output_rises_and_falls_after_delays_of_their_own() {
 #[test]
 fn a_pulse_shorter_than_the_delay_is_swallowed() {
     let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
     let (a, stimulus) = source(&mut sim, "A");
-    let y = inverter(&mut sim, a, "Y", ns(10));
+    let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
     sim.drive(stimulus, Drive::Low);
     for (at, drive) in
         [(100, Drive::High), (109, Drive::Low), (200, Drive::High), (210, Drive::Low)]
@@ -104,9 +108,11 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
     let mut sim = Sim::new();
     let ((a, drive_a), (b, drive_b)) = (source(&mut sim, "A"), source(&mut sim, "B"));
     let y = sim.add_net("Y");
+    let u1 = sim.add_component("U1", None);
+    let mut chip = sim.build(u1);
     let (inputs, output) =
-        ([In::new(&sim, a), In::new(&sim, b)], Out::delayed(&mut sim, y, ns(10)));
-    gate(&mut sim, inputs, output, |[a, b]| a || b);
+        ([In::new(&chip, a), In::new(&chip, b)], Out::delayed(&mut chip, y, ns(10)));
+    gate(&mut chip, inputs, output, |[a, b]| a || b);
     sim.drive(drive_a, Drive::Low);
     sim.drive(drive_b, Drive::Low);
     sim.schedule_drive(drive_a, Drive::High, ns(100));
@@ -126,10 +132,12 @@ fn an_input_change_that_keeps_the_output_does_not_delay_it() {
 #[test]
 fn an_unknown_level_passes_through_a_chain_of_gates() {
     let mut sim = Sim::new();
+    let u1 = sim.add_component("U1", None);
     let (a, stimulus) = source(&mut sim, "A");
-    let b = inverter(&mut sim, a, "B", ns(5));
-    let c = inverter(&mut sim, b, "C", ns(7));
-    let d = inverter(&mut sim, c, "D", ns(3));
+    let mut chip = sim.build(u1);
+    let b = inverter(&mut chip, a, "B", ns(5));
+    let c = inverter(&mut chip, b, "C", ns(7));
+    let d = inverter(&mut chip, c, "D", ns(3));
     sim.schedule_drive(stimulus, Drive::High, ns(100));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
     assert_eq!(
@@ -154,8 +162,9 @@ fn an_unknown_level_passes_through_a_chain_of_gates() {
 fn a_change_due_now_happens_whatever_runs_first() {
     for detour in [false, true] {
         let mut sim = Sim::new();
+        let u1 = sim.add_component("U1", None);
         let y = sim.add_net("Y");
-        let mut out = Out::delayed(&mut sim, y, ns(10));
+        let mut out = Out::delayed(&mut sim.build(u1), y, ns(10));
         sim.spawn(move |cx| async move {
             cx.until(ns(100)).await;
             out.set(true); // due at 110
@@ -182,10 +191,12 @@ fn flip_flop(sim: &mut Sim) -> ([DriverId; 3], NetId) {
     let [(d, drive_d), (clk, drive_clk), (rst_n, drive_rst)] =
         ["D", "CLK", "RST_N"].map(|name| source(sim, name));
     let q = sim.add_net("Q");
-    let d = In::new(sim, d).named("a flip-flop's D");
-    let (clk, rst_n) = (In::new(sim, clk), In::new(sim, rst_n));
-    let mut q_pin = Out::delayed(sim, q, ns(15));
-    sim.spawn(move |_| async move {
+    let u1 = sim.add_component("U1", None);
+    let mut chip = sim.build(u1);
+    let d = In::new(&chip, d).named("a flip-flop's D");
+    let (clk, rst_n) = (In::new(&chip, clk), In::new(&chip, rst_n));
+    let mut q_pin = Out::delayed(&mut chip, q, ns(15));
+    chip.spawn(move |_| async move {
         loop {
             match first([clk.rising(), rst_n.falling()]).await {
                 (0, ()) => q_pin.set(d.is_high()),
@@ -258,8 +269,10 @@ fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     let mut sim = Sim::new();
     let ([_, clk, rst_n], _) = flip_flop(&mut sim);
     let (unconnected, d) = (sim.add_net("UNCONNECTED"), sim.nets().find("D").unwrap());
-    let (input, output) = (In::new(&sim, unconnected), Out::delayed(&mut sim, d, ns(5)));
-    gate(&mut sim, [input], output, |[a]| a);
+    let u2 = sim.add_component("U2", None);
+    let mut driver = sim.build(u2);
+    let (input, output) = (In::new(&driver, unconnected), Out::delayed(&mut driver, d, ns(5)));
+    gate(&mut driver, [input], output, |[a]| a);
     sim.drive(rst_n, Drive::High);
     sim.drive(clk, Drive::Low);
     sim.schedule_drive(clk, Drive::High, ns(100));

@@ -1,9 +1,10 @@
 //! Tests cite Texas Instruments' SN54LS592/SN54LS593/SN74LS592/SN74LS593
 //! datasheet, SDLS004, by page, as it has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
 use super::{Pins, Timing, add};
@@ -82,7 +83,8 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
         g_bar: net("G bar"),
         rco: net("RCO"),
     };
-    add(&mut sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74LS593"));
+    add(&mut sim.build(u1), pins, timing);
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -164,8 +166,13 @@ fn last_change(sim: &Sim, net: NetId) -> (Time, Level) {
     *sim.nets().history(net).last().expect("never empty")
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74LS593".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -463,7 +470,7 @@ fn a_floating_input_that_decides_is_a_finding() {
 /// high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim,
+    let chip = |sim: &mut Builder,
                 [cload, cclr, cck, ccken, ccken_bar, rck, rcken, g, g_bar]: [NetId; 9],
                 [a, b, c, d, e, f, g_q, h, rco]: [NetId; 9]| {
         let io = [a, b, c, d, e, f, g_q, h];

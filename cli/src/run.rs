@@ -154,7 +154,8 @@ fn simulate<C: Core>(
     if let Some(baud) = args.uart {
         let (rxd, txd) = args.chip.serial_pins();
         let (rxd, txd) = (pin(&mcu, rxd)?, pin(&mcu, txd)?);
-        let mut port = SerialPort::new(&mut mcu.sim, rxd, txd, baud);
+        let adapter = mcu.sim.add_component("adapter", None);
+        let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud);
         let mut received = received.clone();
         mcu.sim.spawn(|_| async move {
             loop {

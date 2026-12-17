@@ -57,7 +57,8 @@ fn switching_to_48_mhz_without_a_wait_state_is_a_fault() {
 /// bit on PA2 is `bit_cycles` core cycles long.
 fn echo(mcu: &mut Standalone, bit_cycles: u64) {
     let (pa2, pa3) = (mcu.pin("PA2").unwrap(), mcu.pin("PA3").unwrap());
-    let mut adapter = SerialPort::new(&mut mcu.sim, pa3, pa2, 115_200);
+    let adapter = mcu.sim.add_component("adapter", None);
+    let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);
     let cx = mcu.sim.cx();
     let session = mcu.sim.spawn(|_| async move {
         // Give the firmware time to start, after tRSTTEMPO, and set up.

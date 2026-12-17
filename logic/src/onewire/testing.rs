@@ -2,7 +2,7 @@
 //! the bus.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time};
+use microsim_core::sim::{Builder, TaskCx, Time};
 
 /// The controller's timing, within the limits of the DS18B20 data sheet.
 ///
@@ -55,7 +55,7 @@ pub struct Controller {
 
 impl Controller {
     /// Put a pull-up on DQ, and a controller that leaves it high.
-    pub fn on(sim: &mut Sim, dq: NetId) -> Controller {
+    pub fn on(sim: &mut Builder, dq: NetId) -> Controller {
         let pull_up = sim.add_driver(dq);
         sim.drive(pull_up, Drive::PullUp);
         Controller { cx: sim.cx(), driver: sim.add_driver(dq), dq, slots: SLOTS }

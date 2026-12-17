@@ -1,8 +1,9 @@
 //! Tests cite Texas Instruments' SNx4HC244 datasheet, SCLS130 rev I.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Bank, Timing, add};
 use microsim_logic::testing::{check_function_table, output_delay, settled};
@@ -13,7 +14,7 @@ fn buffer(
     timing: Timing,
     bank: usize,
     channel: usize,
-) -> impl Fn(&mut Sim, [NetId; 2], [NetId; 1]) {
+) -> impl Fn(&mut Builder, [NetId; 2], [NetId; 1]) {
     move |sim, [oe, a], [y]| {
         let banks = [1, 2].map(|number| Bank {
             oe: sim.add_net(format!("{number}OE")),
@@ -100,7 +101,8 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     {
         let mut sim = Sim::new();
         let [oe_net, a_net, y] = ["1OE", "1A1", "BUS"].map(|name| sim.add_net(name));
-        buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim, [oe_net, a_net], [y]);
+        let chip = sim.add_component("U1", Some("74HC244"));
+        buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim.build(chip), [oe_net, a_net], [y]);
         for (net, drive) in [(oe_net, oe), (a_net, a)] {
             let driver = sim.add_driver(net);
             sim.drive(driver, drive);
@@ -112,17 +114,23 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             net: Some("BUS".into()),
             time: Time::from_us(1),
             by: "1Y1",
-            component: None,
+            component: Some(u1()),
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }
     // With OE high, the bank keeps off the bus.
     let mut sim = Sim::new();
     let [oe_net, a_net, y] = ["1OE", "1A1", "BUS"].map(|name| sim.add_net(name));
-    buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim, [oe_net, a_net], [y]);
+    let chip = sim.add_component("U1", Some("74HC244"));
+    buffer(Timing::TYPICAL_4V5, 0, 0)(&mut sim.build(chip), [oe_net, a_net], [y]);
     let oe = sim.add_driver(oe_net);
     sim.drive(oe, Drive::High);
     let other = sim.add_driver(y);
     sim.schedule_drive(other, Drive::Low, Time::from_us(1));
     assert_eq!(sim.run_until(Time::from_us(2)), Ok(Stop::Deadline));
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HC244".into()) }
 }

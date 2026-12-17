@@ -1,9 +1,10 @@
 //! Tests cite Texas Instruments' SN74LS76A datasheet, SDLS121, revised March
 //! 1988, by page, as it has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 use std::future::Future;
 
@@ -64,7 +65,8 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, [Pins; 2]) {
             q_bar: net("Q̄"),
         }
     });
-    add(sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74LS76"));
+    add(&mut sim.build(u1), pins, timing);
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -110,8 +112,13 @@ fn last_change(sim: &Sim, net: NetId) -> (Time, Level) {
     *sim.nets().history(net).last().expect("never empty")
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74LS76".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -354,20 +361,21 @@ fn a_floating_preset_or_clear_loses_q() {
 /// totem pole, which drives high and low.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, [clr1, clr2]: [NetId; 2], [q1, q_bar1, q2, q_bar2]: [NetId; 4]| {
-        let mut net = |name: &str| sim.add_net(name);
-        let flip_flops =
-            [(1, clr1, q1, q_bar1), (2, clr2, q2, q_bar2)].map(|(n, clr, q, q_bar)| Pins {
-                j: net(&format!("{n}J")),
-                k: net(&format!("{n}K")),
-                clk: net(&format!("{n}CLK")),
-                pre: net(&format!("{n}PRE")),
-                clr,
-                q,
-                q_bar,
-            });
-        add(sim, flip_flops, Timing::TYPICAL_5V);
-    };
+    let chip =
+        |sim: &mut Builder, [clr1, clr2]: [NetId; 2], [q1, q_bar1, q2, q_bar2]: [NetId; 4]| {
+            let mut net = |name: &str| sim.add_net(name);
+            let flip_flops =
+                [(1, clr1, q1, q_bar1), (2, clr2, q2, q_bar2)].map(|(n, clr, q, q_bar)| Pins {
+                    j: net(&format!("{n}J")),
+                    k: net(&format!("{n}K")),
+                    clk: net(&format!("{n}CLK")),
+                    pre: net(&format!("{n}PRE")),
+                    clr,
+                    q,
+                    q_bar,
+                });
+            add(sim, flip_flops, Timing::TYPICAL_5V);
+        };
     // CLR low, so that every output is driven: PRE floats, which leaves Q and Q̄
     // unknown, which is driven too.
     let contenders = contenders(chip, [Drive::Low; 2]);

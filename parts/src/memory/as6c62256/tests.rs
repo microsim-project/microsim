@@ -1,9 +1,10 @@
 //! Tests cite Alliance Memory's AS6C62256 datasheet, revision 1.2, by page, as
 //! it has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
 use super::{BYTES, Pins, Ram, Timing, add};
@@ -77,7 +78,8 @@ fn run(events: Vec<Event>) -> Run {
         oe: sim.add_net("OE#"),
         we: sim.add_net("WE#"),
     };
-    let ram = add(&mut sim, pins, Timing::AS6C62256_55);
+    let u1 = sim.add_component("U1", Some("AS6C62256"));
+    let ram = add(&mut sim.build(u1), pins, Timing::AS6C62256_55);
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -122,8 +124,13 @@ impl Run {
     }
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("AS6C62256".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -429,7 +436,7 @@ fn data_driven_before_twhz_in_a_write_is_a_contention() {
 /// it.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, inputs: [NetId; 18], data: [NetId; 8]| {
+    let chip = |sim: &mut Builder, inputs: [NetId; 18], data: [NetId; 8]| {
         let address = std::array::from_fn(|bit| inputs[bit]);
         let pins = Pins { address, data, ce: inputs[15], oe: inputs[16], we: inputs[17] };
         add(sim, pins, Timing::AS6C62256_55);

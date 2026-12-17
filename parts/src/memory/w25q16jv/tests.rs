@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Part, Pins, SIZE, Timing, UNMODELLED, add};
 use microsim_logic::spi;
@@ -42,9 +42,11 @@ fn wide_bench(sim: &mut Sim, part: Part) -> Wide {
         hold: net("HOLD"),
     };
     let image: Vec<u8> = (0..1024).map(image_byte).collect();
-    add(sim, pins, part, Timing::MAX_3V0, &image);
+    let u1 = sim.add_component("U1", Some("W25Q16JV"));
+    add(&mut sim.build(u1), pins, part, Timing::MAX_3V0, &image);
     let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
-    let controller = Controller::on(sim, bus);
+    let bench = sim.add_component("bench", None);
+    let controller = Controller::on(&mut sim.build(bench), bus);
     let [r#do, wp, hold] = [pins.r#do, pins.wp, pins.hold].map(|net| sim.add_driver(net));
     for driver in [hold, wp] {
         sim.drive(driver, Drive::High);
@@ -141,14 +143,14 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 }
 
 /// Run a bench that sends `bytes` as one instruction and clocks one more
-/// byte, and return what stops the run.
+/// byte, and return the fault U1 stops the run with.
 fn fault_of(part: Part, bytes: &'static [u8]) -> Fault {
     let mut sim = Sim::new();
     let controller = bench(&mut sim, part);
     sim.spawn(move |_| async move {
         controller.ask(bytes, 1).await;
     });
-    sim.run_until(Time::from_ms(1)).expect_err("the run stops with a fault")
+    of_u1(sim.run_until(Time::from_ms(1)).expect_err("the run stops with a fault"))
 }
 
 /// Read Data shifts out the addressed byte and then the bytes after it.
@@ -174,7 +176,8 @@ fn read_data_shifts_out_the_addressed_byte_and_then_the_ones_after_it() {
 #[test]
 fn mode_3_reads_as_mode_0_does() {
     let mut sim = Sim::new();
-    let controller = bench(&mut sim, Part::Iq).in_mode_3(&mut sim);
+    let wide = wide_bench(&mut sim, Part::Iq);
+    let controller = wide.controller.in_mode_3(&mut sim);
     let task =
         sim.spawn(move |_| async move { controller.ask(&[0x03, 0x00, 0x00, 0x10], 2).await });
     assert_eq!(finish(&mut sim, &task), [Some(image_byte(0x10)), Some(image_byte(0x11))]);
@@ -409,7 +412,7 @@ fn a_low_hold_is_not_modelled_and_does_nothing_with_quad_enable_set() {
         sim.run_until(Time::from_ms(1)).map(|_| sim.take_result(&task))
     };
     assert_eq!(run(Part::Iq), Ok(Some(vec![Some(0xEF)])));
-    assert_eq!(run(Part::Im), Err(Fault::Unmodelled { what: "the W25Q16JV's /HOLD" }));
+    assert_eq!(run(Part::Im), Err(in_u1(Fault::Unmodelled { what: "the W25Q16JV's /HOLD" })));
 }
 
 /// What stops a run in which the controller does `actions`, if it is a
@@ -698,9 +701,9 @@ fn mode_bits_other_than_fxh_and_axh_are_undefined() {
     });
     assert_eq!(
         sim.run_until(Time::from_ms(1)),
-        Err(Fault::Undefined {
+        Err(in_u1(Fault::Undefined {
             what: "what a W25Q16JV does with mode bits that are neither Fxh nor Axh"
-        })
+        }))
     );
 }
 
@@ -722,10 +725,10 @@ fn a_continuous_read_that_ends_before_its_mode_bits_is_undefined() {
     });
     assert_eq!(
         sim.run_until(Time::from_ms(1)),
-        Err(Fault::Undefined {
+        Err(in_u1(Fault::Undefined {
             what: "which mode a W25Q16JV in continuous read is in after /CS rises before the \
                    mode bits"
-        })
+        }))
     );
 }
 
@@ -781,4 +784,22 @@ fn an_io_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
             ..
         }) if net == "HOLD"
     ));
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("W25Q16JV".into()) }
+}
+
+/// `fault` as U1 stops the run with it.
+fn in_u1(fault: Fault) -> Fault {
+    Fault::In { component: u1(), fault: Box::new(fault) }
+}
+
+/// The fault U1 stopped the run with. It panics on a fault of anything else.
+fn of_u1(fault: Fault) -> Fault {
+    match fault {
+        Fault::In { component, fault } if component == u1() => *fault,
+        fault => panic!("not a fault of U1: {fault:?}"),
+    }
 }

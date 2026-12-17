@@ -24,7 +24,7 @@
 //! change at once, an output follows after the longest of their delays.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::decoder::{Enable, Input, decoder};
 use microsim_logic::package::Package;
@@ -74,7 +74,7 @@ impl Timing {
 const Y: [[&str; 4]; 2] = [["1Y0", "1Y1", "1Y2", "1Y3"], ["2Y0", "2Y1", "2Y2", "2Y3"]];
 
 /// Put a 74LS139 on the board, with decoders 1 and 2 on `decoders`.
-pub fn add(sim: &mut Sim, decoders: [Decoder; 2], timing: Timing) {
+pub fn add(sim: &mut Builder, decoders: [Decoder; 2], timing: Timing) {
     for (pins, names) in decoders.into_iter().zip(Y) {
         let select = pins.select.map(|net| In::new(sim, net));
         let enables = [Enable { input: In::new(sim, pins.g), active: false }];

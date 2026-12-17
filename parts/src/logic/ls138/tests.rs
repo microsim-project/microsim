@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS138 datasheet, SDLS014, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -15,7 +16,7 @@ const fn ns(ns: u64) -> Time {
 
 /// A 74LS138 with its inputs in the order of the function table: G1, G2A, G2B,
 /// C, B and A.
-fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 8]) {
+fn chip(timing: Timing) -> impl Fn(&mut Builder, [NetId; 6], [NetId; 8]) {
     move |sim, [g1, g2a, g2b, c, b, a], y| {
         add(sim, Pins { select: [a, b, c], g1, g2a, g2b, y }, timing);
     }
@@ -141,7 +142,8 @@ fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
     let nets: [NetId; 14] = std::array::from_fn(|index| sim.add_net(format!("N{index}")));
     let [a, b, c, g1, g2a, g2b, y @ ..] = nets;
-    add(&mut sim, Pins { select: [a, b, c], g1, g2a, g2b, y }, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("74LS138"));
+    add(&mut sim.build(u1), Pins { select: [a, b, c], g1, g2a, g2b, y }, Timing::TYPICAL_5V);
     for (net, level) in [(a, H), (b, L), (c, L), (g1, H), (g2a, L), (g2b, L)] {
         let driver = sim.add_driver(net);
         sim.drive(driver, level);

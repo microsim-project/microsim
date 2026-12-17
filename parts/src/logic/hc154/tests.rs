@@ -1,6 +1,6 @@
 //! Tests cite Texas Instruments' CD74HC154 datasheet, SCHS152 rev D.
 
-use microsim_core::sim::Sim;
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -10,7 +10,7 @@ use microsim_logic::testing::{check_function_table, contenders, output_delay, se
 
 /// A 74HC154 with its inputs in the order of the truth table: E1, E2, A3,
 /// A2, A1 and A0.
-fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 16]) {
+fn chip(timing: Timing) -> impl Fn(&mut Builder, [NetId; 6], [NetId; 16]) {
     move |sim, [e1, e2, a3, a2, a1, a0], y| {
         add(sim, Pins { address: [a0, a1, a2, a3], e1, e2, y }, timing);
     }

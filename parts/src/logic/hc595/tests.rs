@@ -4,7 +4,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -48,7 +48,8 @@ fn bench(sim: &mut Sim, tied_clocks: bool) -> (Controls, Pins) {
         q: ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(&mut net),
         qh_serial: net("QH_SERIAL"),
     };
-    add(sim, pins, Timing::TYPICAL_4V5);
+    let u1 = sim.add_component("U1", Some("74HC595"));
+    add(&mut sim.build(u1), pins, Timing::TYPICAL_4V5);
     let srclk_driver = sim.add_driver(pins.srclk);
     let controls = Controls {
         ser: sim.add_driver(pins.ser),
@@ -257,7 +258,8 @@ fn two_chips_cascade_into_sixteen_bits() {
         qh_serial: sim.add_net("QH_SERIAL2"),
         ..first
     };
-    add(&mut sim, second, Timing::TYPICAL_4V5);
+    let u2 = sim.add_component("U2", Some("74HC595"));
+    add(&mut sim.build(u2), second, Timing::TYPICAL_4V5);
     sim.spawn(move |cx| async move {
         shift_in(cx, controls, 0x12).await; // ends up in the second
         shift_in(cx, controls, 0x34).await;
@@ -305,8 +307,13 @@ where
     sim.run_until(Time::from_us(5))
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HC595".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -449,7 +456,8 @@ fn another_driver_on_an_output_is_a_contention() {
         let mut sim = Sim::new();
         let (_, pins) = bench(&mut sim, false);
         let net = if output < 8 { pins.q[output] } else { pins.qh_serial };
-        contender(sim, net)
+        let bench = sim.add_component("bench", None);
+        contender(sim, bench, net)
     });
     let names = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH", "QH′"];
     assert_eq!(contenders, names);

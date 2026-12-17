@@ -1,9 +1,10 @@
 //! Tests cite Atmel's AT28C16 datasheet, 0540B, by page, as it has no section
 //! numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 use std::future::Future;
 
@@ -43,7 +44,8 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins, Eeprom) {
         oe: sim.add_net("OE"),
         we: sim.add_net("WE"),
     };
-    let eeprom = add(sim, pins, timing, contents());
+    let u1 = sim.add_component("U1", Some("AT28C16"));
+    let eeprom = add(&mut sim.build(u1), pins, timing, contents());
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -106,13 +108,18 @@ fn levels(sim: &Sim, pins: Pins, at: Time) -> [Level; 8] {
     pins.data.map(|net| sim.nets().level_at(net, at))
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("AT28C16".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 /// A [`Busy`](FindingKind::Busy) finding, which names no net.
 fn busy(time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: None })
+    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -286,7 +293,7 @@ fn the_outputs_are_unclear_where_the_datasheet_does_not_say() {
 /// Page 4: VOL 0.4 V at most and VOH 2.4 V at least, driven.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, inputs: [NetId; 14], data: [NetId; 8]| {
+    let chip = |sim: &mut Builder, inputs: [NetId; 14], data: [NetId; 8]| {
         let [address @ .., ce, oe, we] = inputs;
         add(sim, Pins { address, data, ce, oe, we }, Timing::AT28C16_15, contents());
     };
@@ -616,7 +623,8 @@ fn the_contents_must_be_2048_bytes() {
         oe: sim.add_net("OE"),
         we: sim.add_net("WE"),
     };
-    add(&mut sim, pins, Timing::AT28C16_15, vec![0; 1024]);
+    let u1 = sim.add_component("U1", Some("AT28C16"));
+    add(&mut sim.build(u1), pins, Timing::AT28C16_15, vec![0; 1024]);
 }
 
 /// The AT28C16's PDIP and SOIC packages put A7 to A0 on pins 1 to 8, I/O0 to

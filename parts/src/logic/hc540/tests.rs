@@ -1,15 +1,16 @@
 //! Tests cite Texas Instruments' SNx4HC540 datasheet, SCLS007 rev F.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::{check_function_table, output_delay, settled};
 
 /// A 74HC540 with `timing`, with OE1, OE2 and the A of buffer `channel`, and
 /// its Y, on the nets a bench gives, and the other pins on nets of their own.
-fn buffer(timing: Timing, channel: usize) -> impl Fn(&mut Sim, [NetId; 3], [NetId; 1]) {
+fn buffer(timing: Timing, channel: usize) -> impl Fn(&mut Builder, [NetId; 3], [NetId; 1]) {
     move |sim, [oe1, oe2, a], [y]| {
         let mut pins = Pins {
             oe: [oe1, oe2],
@@ -102,7 +103,8 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     for (oe, a, bus) in [([Low, Low], High, Low), ([Low, HighZ], Low, Low)] {
         let mut sim = Sim::new();
         let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.add_net(name));
-        buffer(Timing::TYPICAL_4V5, 0)(&mut sim, [oe1, oe2, a_net], [y]);
+        let chip = sim.add_component("U1", Some("74HC540"));
+        buffer(Timing::TYPICAL_4V5, 0)(&mut sim.build(chip), [oe1, oe2, a_net], [y]);
         for (net, drive) in [(oe1, oe[0]), (oe2, oe[1]), (a_net, a)] {
             let driver = sim.add_driver(net);
             sim.drive(driver, drive);
@@ -114,14 +116,15 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             net: Some("BUS".into()),
             time: Time::from_us(1),
             by: "Y1",
-            component: None,
+            component: Some(u1()),
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }
     // With OE2 high, the outputs keep off the bus, whatever OE1 does.
     let mut sim = Sim::new();
     let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.add_net(name));
-    buffer(Timing::TYPICAL_4V5, 0)(&mut sim, [oe1, oe2, a_net], [y]);
+    let chip = sim.add_component("U1", Some("74HC540"));
+    buffer(Timing::TYPICAL_4V5, 0)(&mut sim.build(chip), [oe1, oe2, a_net], [y]);
     for (net, drive) in [(oe1, HighZ), (oe2, High), (a_net, Low)] {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -146,4 +149,9 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(pins.a.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(pins.y.map(pin_number), [18, 17, 16, 15, 14, 13, 12, 11]);
     check_pinout(PACKAGE, pins.oe.into_iter().chain(pins.a).chain(pins.y));
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74HC540".into()) }
 }

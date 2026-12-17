@@ -1,7 +1,7 @@
 //! Tests cite Texas Instruments' CDx4HC138 datasheet, SCHS147 rev J, for the
 //! CD74HCT138.
 
-use microsim_core::sim::Sim;
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -15,7 +15,7 @@ const fn ns(ns: u64) -> Time {
 
 /// A 74HCT138 with its inputs in the order of table 7-1: G2, G̅1, G̅0, A2, A1 and
 /// A0.
-fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 8]) {
+fn chip(timing: Timing) -> impl Fn(&mut Builder, [NetId; 6], [NetId; 8]) {
     move |sim, [g2, g1, g0, a2, a1, a0], y| {
         add(sim, Pins { address: [a0, a1, a2], g0, g1, g2, y }, timing);
     }

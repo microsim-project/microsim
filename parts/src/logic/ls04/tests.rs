@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS04 datasheet, SDLS029C, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
@@ -24,7 +25,7 @@ fn each_inverter_inverts() {
 #[test]
 fn y_follows_a_after_tplh_and_tphl() {
     for (timing, tplh, tphl) in [(Timing::TYPICAL_5V, 9, 10), (Timing::MAX_5V, 15, 15)] {
-        let add = |sim: &mut _, inverters| add(sim, inverters, timing);
+        let add = |sim: &mut Builder, inverters| add(sim, inverters, timing);
         let (rise, fall) = (inverter_delay_after(add, false), inverter_delay_after(add, true));
         assert_eq!((rise, fall), (Time::from_ns(tplh), Time::from_ns(tphl)));
     }

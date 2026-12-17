@@ -1,9 +1,10 @@
 //! Tests cite Fairchild's 74F189 datasheet, DS009493, revised June 2002, by
 //! page, as it has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 use std::future::Future;
 
@@ -36,7 +37,8 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins) {
         d: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
         o: std::array::from_fn(|bit| sim.add_net(format!("Ō{bit}"))),
     };
-    add(sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74F189"));
+    add(&mut sim.build(u1), pins, timing);
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -93,8 +95,13 @@ fn last_change(sim: &Sim, net: NetId) -> (Time, Level) {
     *sim.nets().history(net).last().expect("never empty")
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74F189".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -356,7 +363,7 @@ fn a_floating_we_while_selected_is_a_finding() {
 /// driven.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, inputs: [NetId; 10], o: [NetId; 4]| {
+    let chip = |sim: &mut Builder, inputs: [NetId; 10], o: [NetId; 4]| {
         let [a0, a1, a2, a3, cs, we, d @ ..] = inputs;
         add(sim, Pins { a: [a0, a1, a2, a3], cs, we, d, o }, Timing::TYPICAL_5V);
     };

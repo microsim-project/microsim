@@ -39,7 +39,7 @@
 
 use crate::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time};
+use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::{Fault, Finding};
 
 /// The ROM commands (DS18B20 section ROM Commands).
@@ -195,7 +195,7 @@ impl Target {
     ///
     /// It drives nothing until it answers a reset.
     pub fn new(
-        sim: &mut Sim,
+        sim: &mut Builder,
         dq: NetId,
         rom: [u8; 8],
         timing: Timing,

@@ -23,7 +23,7 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::sim::{Clock, Signal, Sim, State, TaskCx, Time};
+use microsim_core::sim::{Builder, Clock, Signal, State, TaskCx, Time};
 use microsim_logic::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
 use microsim_logic::usb::{BIT_RATE, Pins};
 
@@ -111,7 +111,7 @@ enum Answer {
 impl Host {
     /// Connect a host to the bus. `by` names it in findings. It does
     /// nothing until a test resets the bus.
-    pub fn new(sim: &mut Sim, pins: Pins, by: &'static str) -> Host {
+    pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Host {
         let bus = transaction::Host::new(sim, pins, by);
         let shared = sim.state(Shared::default());
         let requested = sim.signal();

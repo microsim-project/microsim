@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS86A datasheet, SDLS124, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -35,7 +36,7 @@ fn y_follows_an_input_after_delays_the_other_input_sets() {
     for (timing, expected) in
         [(Timing::TYPICAL_5V, [12, 10, 20, 13]), (Timing::MAX_5V, [23, 17, 30, 22])]
     {
-        let add = |sim: &mut _, gates| add(sim, gates, timing);
+        let add = |sim: &mut Builder, gates| add(sim, gates, timing);
         let delays = [
             // B low: A rising raises Y, A falling lowers it.
             two_input_delay_after(add, false, true),
@@ -56,7 +57,8 @@ fn y_follows_an_input_after_delays_the_other_input_sets() {
 fn a_floating_input_makes_y_unknown_after_the_shorter_delay() {
     let mut sim = Sim::new();
     let gates = four_gates(&mut sim);
-    add(&mut sim, gates, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("74LS86"));
+    add(&mut sim.build(u1), gates, Timing::TYPICAL_5V);
     let [a, b] = [gates[0].a, gates[0].b].map(|net| sim.add_driver(net));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);
@@ -78,7 +80,8 @@ fn a_floating_input_makes_y_unknown_after_the_shorter_delay() {
 fn both_inputs_changing_at_once_take_the_longer_delay() {
     let mut sim = Sim::new();
     let gates = four_gates(&mut sim);
-    add(&mut sim, gates, Timing::TYPICAL_5V);
+    let u1 = sim.add_component("U1", Some("74LS86"));
+    add(&mut sim.build(u1), gates, Timing::TYPICAL_5V);
     let [a, b] = [gates[0].a, gates[0].b].map(|net| sim.add_driver(net));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);

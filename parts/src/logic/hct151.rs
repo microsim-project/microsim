@@ -26,7 +26,7 @@
 //! rising and falling outputs take the same time.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
@@ -112,7 +112,7 @@ fn select(g: Option<bool>, select: [Option<bool>; 3], d: [Option<bool>; 8]) -> O
 }
 
 /// Put a 74HCT151 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let g = In::new(sim, pins.g);
     let select_inputs = pins.select.map(|net| In::new(sim, net));
     let d = pins.d.map(|net| In::new(sim, net));

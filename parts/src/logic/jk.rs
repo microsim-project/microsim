@@ -23,7 +23,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::check::{check_frequency, check_pulse};
 use microsim_logic::{Delays, In, Out};
@@ -131,7 +131,7 @@ fn take(input: In) -> Option<bool> {
 /// Put one flip-flop on the board, with Q and Q̄ `to_q` after the input
 /// that changes them.
 pub(crate) fn add(
-    sim: &mut Sim,
+    sim: &mut Builder,
     pins: Pins,
     names: &'static Names,
     to_q: Delays,

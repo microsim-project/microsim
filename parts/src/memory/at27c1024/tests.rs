@@ -1,5 +1,6 @@
 //! Tests cite Atmel's AT27C1024 datasheet, 0019N.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_logic::testing::contenders;
@@ -37,7 +38,8 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
         ce: sim.add_net("CE"),
         oe: sim.add_net("OE"),
     };
-    add(&mut sim, pins, timing, (0..WORDS).map(word_at).collect());
+    let u1 = sim.add_component("U1", Some("AT27C1024"));
+    add(&mut sim.build(u1), pins, timing, (0..WORDS).map(word_at).collect());
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -202,7 +204,7 @@ fn unclear_inputs_give_levels_nobody_knows() {
 /// sinking it.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, inputs: [NetId; 18], data: [NetId; 16]| {
+    let chip = |sim: &mut Builder, inputs: [NetId; 18], data: [NetId; 16]| {
         let address = std::array::from_fn(|bit| inputs[bit]);
         let pins = Pins { address, data, ce: inputs[16], oe: inputs[17] };
         add(sim, pins, Timing::AT27C1024_45, vec![0; WORDS]);
@@ -224,7 +226,8 @@ fn the_contents_must_be_65536_words() {
         ce: sim.add_net("CE"),
         oe: sim.add_net("OE"),
     };
-    add(&mut sim, pins, Timing::AT27C1024_45, vec![0; 32768]);
+    let u1 = sim.add_component("U1", Some("AT27C1024"));
+    add(&mut sim.build(u1), pins, Timing::AT27C1024_45, vec![0; 32768]);
 }
 
 /// The 40-lead PDIP puts VPP on pin 1, CE on 2, O15 to O8 on 3 to 10, O7 to O0

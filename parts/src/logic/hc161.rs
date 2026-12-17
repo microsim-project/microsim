@@ -46,7 +46,7 @@
 //! same time.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 use microsim_logic::Delays;
 use microsim_logic::package::Package;
 
@@ -200,7 +200,7 @@ const NAMES: counter::Names = counter::Names {
 };
 
 /// Put a 74HC161 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let pins = counter::Pins {
         clr: pins.clr,
         clk: pins.clk,

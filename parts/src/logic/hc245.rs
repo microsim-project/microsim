@@ -20,7 +20,7 @@
 //! and enable times from OE for them.
 
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::buffer::{self, buffer};
 use microsim_logic::{In, Out};
@@ -86,7 +86,7 @@ fn enabled([oe, dir]: [Level; 2], towards: bool) -> Option<bool> {
 }
 
 /// Put a 74HC245 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let delays = buffer::Timing::same(timing.propagation, timing.enable, timing.disable);
     let controls = [In::new(sim, pins.oe), In::new(sim, pins.dir)];
     for channel in 0..8 {

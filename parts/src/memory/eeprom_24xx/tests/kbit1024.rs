@@ -5,8 +5,8 @@ use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 
-use super::findings;
-use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing, add};
+use super::{chip, findings, of_u1};
+use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
 use microsim_logic::i2c;
 use microsim_logic::i2c::testing::Controller;
 
@@ -35,8 +35,10 @@ fn bench(sim: &mut Sim) -> (Controller, Eeprom, AddressPins) {
         wp: net("WP"),
     };
     let memory = (0..Size::Kbit1024.bytes()).map(image_byte).collect();
-    let eeprom = add(sim, pins, Size::Kbit1024, Timing::VCC_2V5, memory);
-    let controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
+    let eeprom = chip(sim, pins, Size::Kbit1024, Timing::VCC_2V5, memory);
+    let bench = sim.add_component("bench", None);
+    let controller =
+        Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut drive = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -150,7 +152,9 @@ fn a2_not_tied_high_is_undefined() {
         read(controller, 0, 0, 0x0010, 1).await;
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
-    assert!(matches!(fault, Fault::Undefined { what } if what.contains("A2")));
+    assert!(
+        matches!(of_u1(fault, Size::Kbit1024), Fault::Undefined { what } if what.contains("A2"))
+    );
 }
 
 /// A sequential read rolls over from the end of its half of the memory to the
@@ -240,7 +244,9 @@ fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
         controller.stop().await;
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
-    assert!(matches!(fault, Fault::Undefined { what } if what.contains("write cycle")));
+    assert!(
+        matches!(of_u1(fault, Size::Kbit1024), Fault::Undefined { what } if what.contains("write cycle"))
+    );
 }
 
 /// A current address read whose B0 differs from the address counter's is
@@ -260,5 +266,7 @@ fn a_read_with_a_block_bit_other_than_the_counters_is_undefined() {
         controller.receive_all(1).await;
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
-    assert!(matches!(fault, Fault::Undefined { what } if what.contains("block select bits")));
+    assert!(
+        matches!(of_u1(fault, Size::Kbit1024), Fault::Undefined { what } if what.contains("block select bits"))
+    );
 }

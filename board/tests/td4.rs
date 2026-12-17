@@ -87,7 +87,9 @@ fn td4(sim: &mut Sim) -> Board {
 /// low, nobody knows the lines its switches close.
 fn rom(sim: &mut Sim, board: &Board, program: [u8; 16]) {
     let pin = |reference: &str, pin: u8| board.pin(reference, &pin.to_string()).expect("a pin");
-    let rows = ROWS.map(|row| In::new(sim, pin("U13", row)));
+    let bench = sim.add_component("bench", None);
+    let bench = sim.build(bench);
+    let rows = ROWS.map(|row| In::new(&bench, pin("U13", row)));
     let lines: Vec<_> = (2..=9).map(|line| sim.add_driver(pin("U12", line))).collect();
     sim.spawn(move |cx| async move {
         loop {

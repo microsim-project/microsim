@@ -22,8 +22,9 @@ const LABELS: Labels = Labels {
 /// A bus with pull-ups, an idle controller and a Fast-mode target.
 fn bus(sim: &mut Sim) -> (Controller, Target) {
     let pins = Pins { scl: sim.add_net("SCL"), sda: sim.add_net("SDA") };
-    let target = Target::new(sim, pins, Timing::FAST_MODE, &LABELS);
-    (Controller::on(sim, pins), target)
+    let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
+    let target = Target::new(&mut sim.build(u1), pins, Timing::FAST_MODE, &LABELS);
+    (Controller::on(&mut sim.build(bench), pins), target)
 }
 
 /// Run the simulation until both sides are done and return their results.

@@ -45,7 +45,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time, first};
+use microsim_core::sim::{Builder, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::Disable;
 use microsim_logic::package::Package;
@@ -198,7 +198,7 @@ fn shows(enabled: Option<bool>, inside: Word) -> [Drive; 4] {
 }
 
 /// Put a 74F189 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let mut chip = F189 {
         a: std::array::from_fn(|bit| In::new(sim, pins.a[bit]).named(A[bit])),
         d: std::array::from_fn(|bit| In::new(sim, pins.d[bit]).named(D[bit])),

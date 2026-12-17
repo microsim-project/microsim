@@ -81,9 +81,11 @@ struct Seen {
     written: Vec<Vec<u8>>,
 }
 
-/// A function at [`ADDRESS`] that answers on endpoint 0 as `script` says.
+/// A function at [`ADDRESS`], of the bench's, that answers on endpoint 0 as
+/// `script` says.
 fn function(sim: &mut Sim, pins: Pins, script: Script) -> State<Seen> {
-    let mut function = Function::new(sim, pins, "a USB function");
+    let bench = sim.add_component("bench", None);
+    let mut function = Function::new(&mut sim.build(bench), pins, "a USB function");
     let seen = sim.state(Seen::default());
     let mut record = seen.clone();
     sim.spawn(move |cx| async move {

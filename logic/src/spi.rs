@@ -37,7 +37,7 @@
 use crate::{In, Out};
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time, first};
+use microsim_core::sim::{Builder, TaskCx, Time, first};
 
 /// The nets of the bus, by the part's names for its pins.
 #[derive(Clone, Copy, Debug)]
@@ -148,7 +148,7 @@ struct Quad {
 
 impl Target {
     /// Connect a part to the bus. It drives nothing until it sends.
-    pub fn new(sim: &mut Sim, pins: Pins, timing: Timing, labels: &'static Labels) -> Target {
+    pub fn new(sim: &mut Builder, pins: Pins, timing: Timing, labels: &'static Labels) -> Target {
         Target {
             cx: sim.cx(),
             cs: In::new(sim, pins.cs).named(labels.cs),
@@ -169,7 +169,7 @@ impl Target {
     /// IO2 and IO3 on the nets given.
     pub fn with_four_lines(
         mut self,
-        sim: &mut Sim,
+        sim: &mut Builder,
         io2: NetId,
         io3: NetId,
         labels: &'static QuadLabels,

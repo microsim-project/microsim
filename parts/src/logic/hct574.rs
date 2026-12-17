@@ -42,7 +42,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::{check_frequency, check_pulse};
@@ -178,7 +178,7 @@ fn output(register: Bits, bit: usize, oe: Level) -> Drive {
 }
 
 /// Put a 74HCT574 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let oe = In::new(sim, pins.oe).named("OE");
     let cp = In::new(sim, pins.cp).named("CP");
     let mut d = [oe; 8];

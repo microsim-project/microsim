@@ -25,7 +25,7 @@
 //! take the same time.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
@@ -90,7 +90,7 @@ fn select(g: Option<bool>, b: Option<bool>, a: Option<bool>, c: [Option<bool>; 4
 }
 
 /// Put a 74HC153 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let a = In::new(sim, pins.a);
     let b = In::new(sim, pins.b);
     for (section, name) in pins.sections.into_iter().zip(Y) {

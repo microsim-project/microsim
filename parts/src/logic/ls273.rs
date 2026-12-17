@@ -31,7 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
@@ -137,7 +137,7 @@ fn take(input: In) -> Option<bool> {
 }
 
 /// Put a 74LS273 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let clr = In::new(sim, pins.clr).named("CLR");
     let clk = In::new(sim, pins.clk).named("CLK");
     let mut d = [clk; 8];

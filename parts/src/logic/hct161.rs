@@ -50,7 +50,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 use microsim_logic::package::Package;
 use microsim_logic::{Delays, In};
 
@@ -228,7 +228,7 @@ const WHILE_CP_LOW: [&str; 3] =
     ["PE falling while CP low", "TE falling while CP low", "SPE rising while CP low"];
 
 /// Put a 74HCT161 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let counter_pins = counter::Pins {
         clr: pins.mr,
         clk: pins.cp,
@@ -267,7 +267,7 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
 
 /// Report PE or TE falling, or SPE rising, while CP is not high, at the
 /// next rising edge of CP: page 3, notes 2 and 3.
-fn check_changes_while_cp_high(sim: &mut Sim, pins: Pins) {
+fn check_changes_while_cp_high(sim: &mut Builder, pins: Pins) {
     let cp = In::new(sim, pins.cp);
     let inputs = [pins.pe, pins.te, pins.spe].map(|net| In::new(sim, net));
     // The level each input leaves when it makes the change the notes ask

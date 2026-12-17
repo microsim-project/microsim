@@ -12,7 +12,7 @@
 //! for "all unused inputs" to be held at VCC or GND.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::package::Package;
 use microsim_logic::{In, OneInput, Out, gate};
@@ -39,7 +39,7 @@ impl Timing {
 const Y: [&str; 6] = ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"];
 
 /// Put a 74LS04 on the board, with its 6 inverters on `inverters`.
-pub fn add(sim: &mut Sim, inverters: [OneInput; 6], timing: Timing) {
+pub fn add(sim: &mut Builder, inverters: [OneInput; 6], timing: Timing) {
     for (pins, name) in inverters.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a)];
         let output =

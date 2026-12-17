@@ -25,7 +25,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::{In, Out};
 
@@ -84,7 +84,7 @@ fn outputs(ce: Level, oe: Level) -> Outputs {
 ///
 /// If `words` does not have a word for each address.
 pub(crate) fn add<const A: usize>(
-    sim: &mut Sim,
+    sim: &mut Builder,
     pins: Pins<A>,
     names: [&'static str; 16],
     timing: Timing,

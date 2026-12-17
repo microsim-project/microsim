@@ -1,5 +1,6 @@
 //! Tests cite Texas Instruments' SN74LS00 datasheet, SDLS025D.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
@@ -23,7 +24,7 @@ fn each_gate_is_a_nand() {
 #[test]
 fn y_follows_its_inputs_after_tplh_and_tphl() {
     for (timing, tplh, tphl) in [(Timing::TYPICAL_5V, 9, 10), (Timing::MAX_5V, 15, 15)] {
-        let add = |sim: &mut _, gates| add(sim, gates, timing);
+        let add = |sim: &mut Builder, gates| add(sim, gates, timing);
         let a_rises = two_input_delay_after(add, true, true);
         let a_falls = two_input_delay_after(add, true, false);
         let (rise, fall) = (a_falls, a_rises);

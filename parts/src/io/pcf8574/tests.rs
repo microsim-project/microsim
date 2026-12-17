@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, Variant, add};
 use microsim_logic::i2c;
@@ -42,8 +42,15 @@ fn bench_of(sim: &mut Sim, variant: Variant) -> Bench {
         int: net("INT".into()),
         p: std::array::from_fn(|bit| net(format!("P{bit}"))),
     };
-    add(sim, variant, pins, Timing::MAX);
-    let mut controller = Controller::on(sim, i2c::Pins { scl: pins.scl, sda: pins.sda });
+    let value = match variant {
+        Variant::Pcf8574 => "PCF8574",
+        Variant::Pcf8574A => "PCF8574A",
+    };
+    let u1 = sim.add_component("U1", Some(value));
+    add(&mut sim.build(u1), variant, pins, Timing::MAX);
+    let bench = sim.add_component("bench", None);
+    let mut controller =
+        Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     controller.quarter = QUARTER;
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
@@ -150,7 +157,7 @@ fn a_floating_address_pin_is_a_finding() {
     let undefined = Fault::Undefined {
         what: "whether a PCF8574 answers with an address pin that is not a plain 0 or 1",
     };
-    assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
+    assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
     assert_eq!(found, [(FindingKind::FloatingInput, "A2")]);
 }
@@ -545,4 +552,14 @@ fn driving_a_pin_written_0_high_is_a_short_circuit() {
         panic!("no short circuit");
     };
     assert_eq!(net, "P0");
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("PCF8574".into()) }
+}
+
+/// `fault` as U1 stops the run with it.
+fn in_u1(fault: Fault) -> Fault {
+    Fault::In { component: u1(), fault: Box::new(fault) }
 }

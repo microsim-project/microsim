@@ -32,7 +32,7 @@ pub(super) fn bus(sim: &mut Sim) -> Pins {
     pins
 }
 
-/// A host on a new bus, and a task that runs `test` with it from
+/// A host, U1, on a new bus, and a task that runs `test` with it from
 /// [`START`].
 pub(super) fn bench<T, F>(
     test: impl FnOnce(Host, TaskCx) -> F + Send + 'static,
@@ -43,7 +43,8 @@ where
 {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
-    let host = Host::new(&mut sim, pins, "a USB host");
+    let u1 = sim.add_component("U1", None);
+    let host = Host::new(&mut sim.build(u1), pins, "a USB host");
     let task = sim.spawn(move |cx| async move {
         cx.until(START).await;
         test(host, cx).await
@@ -72,10 +73,12 @@ fn starts_of_packets(sim: &Sim, pins: Pins) -> Vec<Time> {
         .collect()
 }
 
-/// A listener on the bus that collects the frame numbers of the
-/// start-of-frame packets it hears, until it has `count`.
+/// A listener on the bus, of the bench's, that collects the frame numbers
+/// of the start-of-frame packets it hears, until it has `count`.
 fn frame_numbers(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<u16>> {
-    let mut transceiver = Transceiver::new(sim, pins, Role::Device, "a USB listener");
+    let bench = sim.add_component("bench", None);
+    let mut transceiver =
+        Transceiver::new(&mut sim.build(bench), pins, Role::Device, "a USB listener");
     sim.spawn(move |_| async move {
         let mut numbers = Vec::new();
         while numbers.len() < count {
@@ -87,9 +90,9 @@ fn frame_numbers(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<u16>> {
     })
 }
 
-/// A function at [`ADDRESS`] that, once reset, takes `count` tokens and
-/// answers each OUT with `out` and each IN with `in`. Returns when each
-/// token ended, with what it took.
+/// A function at [`ADDRESS`], of the bench's, that, once reset, takes
+/// `count` tokens and answers each OUT with `out` and each IN with `in`.
+/// Returns when each token ended, with what it took.
 fn function(
     sim: &mut Sim,
     pins: Pins,
@@ -97,7 +100,8 @@ fn function(
     out: OutReply,
     r#in: InReply,
 ) -> Task<Vec<(Time, Option<Vec<u8>>)>> {
-    let mut function = Function::new(sim, pins, "a USB function");
+    let bench = sim.add_component("bench", None);
+    let mut function = Function::new(&mut sim.build(bench), pins, "a USB function");
     sim.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
         function.set_address(ADDRESS);
@@ -165,7 +169,9 @@ fn frame_numbers_roll_over_after_7ff() {
 #[test]
 fn a_function_does_not_suspend_while_the_host_sends_frames() {
     let (mut sim, pins, _) = bench(|mut host, _| async move { host.reset().await });
-    let mut transceiver = Transceiver::new(&mut sim, pins, Role::Device, "a USB listener");
+    let bench = sim.add_component("bench", None);
+    let mut transceiver =
+        Transceiver::new(&mut sim.build(bench), pins, Role::Device, "a USB listener");
     let suspended = sim.spawn(move |cx| async move {
         loop {
             if let Event::Suspend | Event::Resume = transceiver.next_event().await {

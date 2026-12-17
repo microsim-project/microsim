@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN54LS02/SN74LS02 datasheet, SDLS027, revised
 //! March 1988, by page, as it has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
@@ -23,7 +24,7 @@ fn each_gate_is_a_nor() {
 #[test]
 fn y_follows_its_inputs_after_tplh_and_tphl() {
     for (timing, tpd) in [(Timing::TYPICAL_5V, 10), (Timing::MAX_5V, 15)] {
-        let add = |sim: &mut _, gates| add(sim, gates, timing);
+        let add = |sim: &mut Builder, gates| add(sim, gates, timing);
         let fall = two_input_delay_after(add, false, true);
         let rise = two_input_delay_after(add, false, false);
         assert_eq!((rise, fall), (Time::from_ns(tpd), Time::from_ns(tpd)));

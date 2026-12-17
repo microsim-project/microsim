@@ -10,7 +10,7 @@
 //! input no level of its own (section 8.3.2).
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out, ThreeInputs, gate};
@@ -34,7 +34,7 @@ impl Timing {
 const Y: [&str; 3] = ["1Y", "2Y", "3Y"];
 
 /// Put a 74HC10 on the board, with its 3 gates on `gates`.
-pub fn add(sim: &mut Sim, gates: [ThreeInputs; 3], timing: Timing) {
+pub fn add(sim: &mut Builder, gates: [ThreeInputs; 3], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [pins.a, pins.b, pins.c].map(|net| In::new(sim, net));
         let output = Out::delayed(sim, pins.y, timing.propagation).push_pull(sim, name);

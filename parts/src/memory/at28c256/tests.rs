@@ -1,8 +1,9 @@
 //! Tests cite Microchip's AT28C256 datasheet, DS20006386B, by section.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
 use super::{BYTES, Eeprom, Pins, Timing, add};
@@ -49,7 +50,8 @@ fn bench(sim: &mut Sim, timing: Timing) -> (Controls, Pins, Eeprom) {
         oe: sim.add_net("OE"),
         we: sim.add_net("WE"),
     };
-    let eeprom = add(sim, pins, timing, contents());
+    let u1 = sim.add_component("U1", Some("AT28C256"));
+    let eeprom = add(&mut sim.build(u1), pins, timing, contents());
     let mut driver = |net, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -134,13 +136,18 @@ fn polled(io6: Level, io7: Level) -> [Level; 8] {
     levels
 }
 
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("AT28C256".into()) }
+}
+
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: None })
+    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: Some(u1()) })
 }
 
 /// A [`Busy`](FindingKind::Busy) finding, which names no net.
 fn busy(time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: None })
+    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: Some(u1()) })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -255,7 +262,7 @@ fn the_outputs_are_unclear_where_the_datasheet_does_not_say() {
 /// Table 4-2: VOL 0.45 V at most and VOH 2.4 V at least, driven.
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
-    let chip = |sim: &mut Sim, inputs: [NetId; 18], data: [NetId; 8]| {
+    let chip = |sim: &mut Builder, inputs: [NetId; 18], data: [NetId; 8]| {
         let [address @ .., ce, oe, we] = inputs;
         add(sim, Pins { address, data, ce, oe, we }, Timing::AT28C256_15, contents());
     };
@@ -760,7 +767,8 @@ fn the_contents_must_be_32768_bytes() {
         oe: sim.add_net("OE"),
         we: sim.add_net("WE"),
     };
-    add(&mut sim, pins, Timing::AT28C256_15, vec![0; 2048]);
+    let u1 = sim.add_component("U1", Some("AT28C256"));
+    add(&mut sim.build(u1), pins, Timing::AT28C256_15, vec![0; 2048]);
 }
 
 /// The 28-lead PDIP and SOIC put A14 on pin 1, A12 on 2, A7 to A0 on 3 to 10,

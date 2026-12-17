@@ -53,7 +53,7 @@
 
 use microsim_core::Fault;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Quantity, Sim, State, TaskCx, Time};
+use microsim_core::sim::{Builder, Quantity, Sim, State, TaskCx, Time};
 
 use microsim_logic::onewire::{self, Labels, Reset, Target};
 
@@ -238,7 +238,7 @@ impl Ds18b20 {
 /// If the configuration register in `setup` does not have its reserved
 /// bits as figure 10 gives them.
 pub fn add(
-    sim: &mut Sim,
+    sim: &mut Builder,
     dq: NetId,
     timing: Timing,
     setup: Setup,

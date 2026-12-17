@@ -71,10 +71,12 @@ fn bench() -> Bench {
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0000, moder & !(0xFF << 8) | 0xAA << 8); // PA4 to PA7: AF0
     let (mosi, miso) = (mcu.pin("PA7").unwrap(), mcu.pin("PA6").unwrap());
-    let mosi = In::new(&mcu.sim, mosi);
-    let output = Out::delayed(&mut mcu.sim, miso, Time::ZERO);
+    let bench = mcu.sim.add_component("bench", None);
+    let mut bench = mcu.sim.build(bench);
+    let mosi = In::new(&bench, mosi);
+    let output = Out::delayed(&mut bench, miso, Time::ZERO);
     let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
-    buffer(&mut mcu.sim, mosi, [], |_| Some(true), output, timing);
+    buffer(&mut bench, mosi, [], |_| Some(true), output, timing);
     Bench { mcu }
 }
 

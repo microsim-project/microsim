@@ -19,7 +19,7 @@
 //!   that higher sum, both of which run through the same look-ahead logic.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use microsim_logic::bits::drive;
 use microsim_logic::{Delays, In, Out};
@@ -105,7 +105,7 @@ fn add_bits(
 
 /// Put an adder on the board, its outputs named in contention findings by
 /// `names`: the four sums, then the carry out.
-pub(crate) fn add(sim: &mut Sim, pins: Pins, timing: Timing, names: [&'static str; 5]) {
+pub(crate) fn add(sim: &mut Builder, pins: Pins, timing: Timing, names: [&'static str; 5]) {
     let a = pins.a.map(|net| In::new(sim, net));
     let b = pins.b.map(|net| In::new(sim, net));
     let carry_in = In::new(sim, pins.carry_in);

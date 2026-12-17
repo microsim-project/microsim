@@ -3,9 +3,9 @@
 //! They cite Maxim's DS18B20 data sheet, 19-7487 rev 6, by its section
 //! headings.
 
-use microsim_core::Fault;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
+use microsim_core::{Component, Fault};
 
 use super::{Ds18b20, Memory, Setup, Timing, add};
 use microsim_logic::onewire::testing::{Controller, search};
@@ -42,9 +42,11 @@ struct Bench {
 /// One DS18B20 with `setup`, at 25 °C from the start.
 fn bench(sim: &mut Sim, setup: Setup) -> Bench {
     let dq = sim.add_net("DQ");
-    let controller = Controller::on(sim, dq);
+    let bench = sim.add_component("bench", None);
+    let controller = Controller::on(&mut sim.build(bench), dq);
     let temperature = Quantity::new(sim, 25.0);
-    let chip = add(sim, dq, Timing::LONGEST, setup, temperature.clone());
+    let u1 = sim.add_component("U1", Some("DS18B20"));
+    let chip = add(&mut sim.build(u1), dq, Timing::LONGEST, setup, temperature.clone());
     Bench { controller, dq, chip, temperature }
 }
 
@@ -323,7 +325,7 @@ fn a_read_slot_after_recall_e2_is_undefined() {
     });
     let what = "a read slot after DS18B20 Recall E2, which takes a time the data sheet does \
                 not give";
-    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// Read Power Supply sends a 1 from a chip powered on VDD.
@@ -351,7 +353,8 @@ fn read_power_supply_sends_1_on_vdd() {
 fn alarm_search_finds_the_chips_at_or_beyond_th_or_tl() {
     let mut sim = Sim::new();
     let dq = sim.add_net("DQ");
-    let controller = Controller::on(&mut sim, dq);
+    let bench = sim.add_component("bench", None);
+    let controller = Controller::on(&mut sim.build(bench), dq);
     let chips: Vec<_> = [(1, 20.0), (2, 30.9), (3, 31.0), (4, 10.0), (5, 9.5)]
         .into_iter()
         .map(|(serial, celsius)| {
@@ -361,7 +364,8 @@ fn alarm_search_finds_the_chips_at_or_beyond_th_or_tl() {
                 ..SETUP
             };
             let temperature = Quantity::new(&sim, celsius);
-            add(&mut sim, dq, Timing::LONGEST, setup, temperature).rom()
+            let chip = sim.add_component(format!("U{serial}"), Some("DS18B20"));
+            add(&mut sim.build(chip), dq, Timing::LONGEST, setup, temperature).rom()
         })
         .collect();
     let task = sim.spawn(move |_| async move {
@@ -382,7 +386,7 @@ fn alarm_search_before_a_conversion_is_undefined() {
     let controller = bench(&mut sim, SETUP).controller;
     sim.spawn(move |_| search(controller, ALARM_SEARCH));
     let what = "the DS18B20's alarm flag, before a conversion has set it either way";
-    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// Match ROM picks one of several chips that convert together.
@@ -395,7 +399,8 @@ fn chips_convert_together_and_match_rom_reads_one() {
     let Bench { controller, dq, .. } = bench(&mut sim, SETUP);
     let other = Setup { serial: [9, 9, 9, 9, 9, 9], ..SETUP };
     let temperature = Quantity::new(&sim, -10.125);
-    let rom = add(&mut sim, dq, Timing::LONGEST, other, temperature).rom();
+    let u2 = sim.add_component("U2", Some("DS18B20"));
+    let rom = add(&mut sim.build(u2), dq, Timing::LONGEST, other, temperature).rom();
     let task = sim.spawn(move |_| async move {
         convert(controller, ms(800)).await;
         controller.reset().await;
@@ -423,7 +428,7 @@ fn a_reset_in_write_scratchpad_is_undefined() {
         controller.reset().await;
     });
     let what = "a reset before DS18B20 Write Scratchpad had its three bytes";
-    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// A tenth byte of Read Scratchpad is undefined.
@@ -440,7 +445,7 @@ fn a_slot_after_the_ninth_byte_of_read_scratchpad_is_undefined() {
         controller.read_bit().await;
     });
     let what = "a slot after a DS18B20 function command was over";
-    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// Convert T while a conversion runs is undefined.
@@ -455,7 +460,7 @@ fn convert_t_while_a_conversion_runs_is_undefined() {
         command(controller, CONVERT_T).await;
     });
     let what = "a DS18B20 command while it converts or copies";
-    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// A temperature outside the operating range is undefined.
@@ -471,7 +476,7 @@ fn a_temperature_outside_the_operating_range_is_undefined() {
         scratchpad(controller).await;
     });
     let what = "a DS18B20 temperature outside its operating range";
-    assert_eq!(sim.run_until(ms(900)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(ms(900)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// A function command the chip does not have is undefined.
@@ -483,7 +488,7 @@ fn an_unknown_function_command_is_undefined() {
     let controller = bench(&mut sim, SETUP).controller;
     sim.spawn(move |_| command(controller, 0xAA));
     let what = "a function command the DS18B20 does not have";
-    assert_eq!(sim.run_until(ms(10)), Err(Fault::Undefined { what }));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
 }
 
 /// The bus timing is checked with the DS18B20's names.
@@ -505,4 +510,14 @@ fn bus_findings_name_the_ds18b20() {
     finish(&mut sim, &task, ms(10));
     let by: Vec<_> = sim.findings().iter().map(|finding| finding.by).collect();
     assert_eq!(by, ["tRSTH, reset to the first slot"]);
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("DS18B20".into()) }
+}
+
+/// `fault` as U1 stops the run with it.
+fn in_u1(fault: Fault) -> Fault {
+    Fault::In { component: u1(), fault: Box::new(fault) }
 }

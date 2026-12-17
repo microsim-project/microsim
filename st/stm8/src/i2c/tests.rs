@@ -128,7 +128,8 @@ fn board(hex: &str, pcf: bool) -> Bench {
         }
         let int = sim.add_driver(pins.int);
         sim.drive(int, Drive::PullUp);
-        pcf8574::add(sim, Variant::Pcf8574, pins, Timing::MAX);
+        let u2 = sim.add_component("U2", Some("PCF8574"));
+        pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
         pins.p
     });
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));

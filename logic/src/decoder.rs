@@ -1,7 +1,7 @@
 //! Decoders: one active-low output for each value of the select inputs.
 
 use microsim_core::sim::net::Drive;
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Builder, Time, first};
 
 use crate::{In, Out};
 
@@ -58,7 +58,7 @@ fn decode<const S: usize, const E: usize, const Y: usize>(
 /// delays. At power-on, the outputs follow as if every select input had
 /// changed.
 pub fn decoder<const S: usize, const E: usize, const Y: usize>(
-    sim: &mut Sim,
+    sim: &mut Builder,
     select: [In; S],
     enables: [Enable; E],
     outputs: [Out; Y],

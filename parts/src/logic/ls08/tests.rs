@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS08 datasheet, SDLS033, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
@@ -24,7 +25,7 @@ fn each_gate_is_an_and() {
 #[test]
 fn y_follows_its_inputs_after_tplh_and_tphl() {
     for (timing, tplh, tphl) in [(Timing::TYPICAL_5V, 8, 10), (Timing::MAX_5V, 15, 20)] {
-        let add = |sim: &mut _, gates| add(sim, gates, timing);
+        let add = |sim: &mut Builder, gates| add(sim, gates, timing);
         let a_rises = two_input_delay_after(add, true, true);
         let a_falls = two_input_delay_after(add, true, false);
         let (rise, fall) = (a_rises, a_falls);

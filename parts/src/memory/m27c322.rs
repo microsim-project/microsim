@@ -31,7 +31,7 @@
 //! can happen.
 
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 use microsim_logic::package::Package;
 
 use super::eprom;
@@ -99,7 +99,7 @@ const DATA: [&str; 16] = [
 /// # Panics
 ///
 /// If `words` is not [`WORDS`] long.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, words: Vec<u16>) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, words: Vec<u16>) {
     assert_eq!(words.len(), WORDS, "an M27C322 holds 2097152 words");
     let pins = eprom::Pins { address: pins.address, data: pins.data, ce: pins.e, oe: pins.g };
     let timing = eprom::Timing {

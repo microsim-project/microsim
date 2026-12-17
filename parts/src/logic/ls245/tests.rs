@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 
@@ -36,7 +36,8 @@ fn bench(timing: Timing, channel: usize, [oe, dir, a, b]: [Drive; 4]) -> Bench {
         a: std::array::from_fn(|index| net(format!("A{}", index + 1))),
         b: std::array::from_fn(|index| net(format!("B{}", index + 1))),
     };
-    add(&mut sim, pins, timing);
+    let u1 = sim.add_component("U1", Some("74LS245"));
+    add(&mut sim.build(u1), pins, timing);
     let mut driver = |net: NetId, drive| {
         let driver = sim.add_driver(net);
         sim.drive(driver, drive);
@@ -161,7 +162,7 @@ fn contention(net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
         net: Some(net.into()),
         time,
         by,
-        component: None,
+        component: Some(u1()),
     })
 }
 
@@ -200,4 +201,9 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(pins.a.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(pins.b.map(pin_number), [18, 17, 16, 15, 14, 13, 12, 11]);
     check_pinout(PACKAGE, [pins.dir, pins.oe].into_iter().chain(pins.a).chain(pins.b));
+}
+
+/// U1, the chip under test, as faults name it.
+fn u1() -> Component {
+    Component { reference: "U1".into(), value: Some("74LS245".into()) }
 }

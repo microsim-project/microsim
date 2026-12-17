@@ -155,7 +155,8 @@ fn chip_with_pcf8574() -> (Standalone, [NetId; 8]) {
     }
     let int = sim.add_driver(pins.int);
     sim.drive(int, Drive::PullUp);
-    pcf8574::add(&mut sim, Variant::Pcf8574, pins, Timing::MAX);
+    let u2 = sim.add_component("U2", Some("PCF8574"));
+    pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
     (chip_with(sim, &[("GPIO0", sda), ("GPIO1", scl)]), pins.p)
 }
 

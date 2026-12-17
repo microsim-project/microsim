@@ -4,8 +4,8 @@
 //! reads its outputs. They panic where a test would fail.
 
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::sim::{Builder, Sim, Stop, Time};
+use microsim_core::{ComponentId, Fault, FindingKind};
 
 use crate::package::Package;
 use crate::{OneInput, TwoInputs};
@@ -13,10 +13,19 @@ use crate::{OneInput, TwoInputs};
 /// How long a bench waits for outputs to settle: longer than any delay.
 const SETTLE: Time = Time::from_us(1);
 
-/// Drive `net` from a new driver of its own.
-fn drive(sim: &mut Sim, net: NetId, high: bool) {
-    let driver = sim.add_driver(net);
-    sim.drive(driver, if high { Drive::High } else { Drive::Low });
+/// A simulation with two components: U1, the chip under test, and the
+/// bench that drives its inputs.
+fn board() -> (Sim, ComponentId, ComponentId) {
+    let mut sim = Sim::new();
+    let chip = sim.add_component("U1", None);
+    let bench = sim.add_component("bench", None);
+    (sim, chip, bench)
+}
+
+/// Drive `net` from a new driver of the bench's own.
+fn drive(bench: &mut Builder, net: NetId, high: bool) {
+    let driver = bench.add_driver(net);
+    bench.drive(driver, if high { Drive::High } else { Drive::Low });
 }
 
 /// The four gates of a chip, each on nets of its own.
@@ -37,12 +46,13 @@ fn six_inverters(sim: &mut Sim) -> [OneInput; 6] {
 }
 
 /// What the contention names when another driver forces `net` to the
-/// level the chip drives it to, a while after power-up.
+/// level the chip drives it to, a while after power-up. The other driver
+/// is `bench`'s.
 ///
 /// The same level isolates the contention: opposite levels would be a
 /// short circuit as well. It panics unless the chip drives `net`
 /// push-pull.
-pub fn contender(mut sim: Sim, net: NetId) -> &'static str {
+pub fn contender(mut sim: Sim, bench: ComponentId, net: NetId) -> &'static str {
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
     let same = match sim.nets().level_at(net, SETTLE) {
         Level::Low => Drive::Low,
@@ -50,7 +60,7 @@ pub fn contender(mut sim: Sim, net: NetId) -> &'static str {
         Level::Unknown => Drive::Unknown,
         level => panic!("the chip drives the output {level:?}"),
     };
-    let other = sim.add_driver(net);
+    let other = sim.build(bench).add_driver(net);
     sim.drive(other, same);
     match sim.run_until(SETTLE * 2) {
         Err(Fault::Finding { kind: FindingKind::Contention, time, by, .. }) if time == SETTLE => by,
@@ -59,38 +69,39 @@ pub fn contender(mut sim: Sim, net: NetId) -> &'static str {
 }
 
 /// What contentions on each Y of a chip's four gates name.
-pub fn two_input_contenders(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [&'static str; 4] {
+pub fn two_input_contenders(add: impl Fn(&mut Builder, [TwoInputs; 4])) -> [&'static str; 4] {
     std::array::from_fn(|gate| {
-        let mut sim = Sim::new();
+        let (mut sim, chip, bench) = board();
         let gates = four_gates(&mut sim);
-        add(&mut sim, gates);
-        contender(sim, gates[gate].y)
+        add(&mut sim.build(chip), gates);
+        contender(sim, bench, gates[gate].y)
     })
 }
 
 /// What contentions on each Y of a chip's six inverters name.
-pub fn inverter_contenders(add: impl Fn(&mut Sim, [OneInput; 6])) -> [&'static str; 6] {
+pub fn inverter_contenders(add: impl Fn(&mut Builder, [OneInput; 6])) -> [&'static str; 6] {
     std::array::from_fn(|inverter| {
-        let mut sim = Sim::new();
+        let (mut sim, chip, bench) = board();
         let inverters = six_inverters(&mut sim);
-        add(&mut sim, inverters);
-        contender(sim, inverters[inverter].y)
+        add(&mut sim.build(chip), inverters);
+        contender(sim, bench, inverters[inverter].y)
     })
 }
 
 /// What each of a chip's four gates drives on Y once settled, with A and B
 /// at L L, L H, H L and H H, in that order.
-pub fn two_input_table(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [[Level; 4]; 4] {
+pub fn two_input_table(add: impl Fn(&mut Builder, [TwoInputs; 4])) -> [[Level; 4]; 4] {
     std::array::from_fn(|gate| {
         std::array::from_fn(|row| {
-            let mut sim = Sim::new();
+            let (mut sim, chip, bench) = board();
             let gates = four_gates(&mut sim);
-            add(&mut sim, gates);
+            add(&mut sim.build(chip), gates);
+            let mut bench = sim.build(bench);
             for (other, pins) in gates.iter().enumerate() {
                 let (a, b) =
                     if other == gate { (row & 2 != 0, row & 1 != 0) } else { (false, false) };
-                drive(&mut sim, pins.a, a);
-                drive(&mut sim, pins.b, b);
+                drive(&mut bench, pins.a, a);
+                drive(&mut bench, pins.b, b);
             }
             assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
             sim.nets().level_at(gates[gate].y, SETTLE)
@@ -100,14 +111,15 @@ pub fn two_input_table(add: impl Fn(&mut Sim, [TwoInputs; 4])) -> [[Level; 4]; 4
 
 /// What each of a chip's six inverters drives on Y once settled, with A at
 /// L and then H.
-pub fn inverter_table(add: impl Fn(&mut Sim, [OneInput; 6])) -> [[Level; 2]; 6] {
+pub fn inverter_table(add: impl Fn(&mut Builder, [OneInput; 6])) -> [[Level; 2]; 6] {
     std::array::from_fn(|inverter| {
         std::array::from_fn(|row| {
-            let mut sim = Sim::new();
+            let (mut sim, chip, bench) = board();
             let inverters = six_inverters(&mut sim);
-            add(&mut sim, inverters);
+            add(&mut sim.build(chip), inverters);
+            let mut bench = sim.build(bench);
             for (other, pins) in inverters.iter().enumerate() {
-                drive(&mut sim, pins.a, other == inverter && row == 1);
+                drive(&mut bench, pins.a, other == inverter && row == 1);
             }
             assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
             sim.nets().level_at(inverters[inverter].y, SETTLE)
@@ -117,24 +129,29 @@ pub fn inverter_table(add: impl Fn(&mut Sim, [OneInput; 6])) -> [[Level; 2]; 6] 
 
 /// How long after A of a chip's first gate rises Y changes, with B held at
 /// `b`.
-pub fn two_input_delay(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool) -> Time {
+pub fn two_input_delay(add: impl Fn(&mut Builder, [TwoInputs; 4]), b: bool) -> Time {
     two_input_delay_after(add, b, true)
 }
 
 /// How long after A of a chip's first gate rises, or falls if not
 /// `rises`, Y changes, with B held at `b`.
-pub fn two_input_delay_after(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool, rises: bool) -> Time {
-    let mut sim = Sim::new();
+pub fn two_input_delay_after(
+    add: impl Fn(&mut Builder, [TwoInputs; 4]),
+    b: bool,
+    rises: bool,
+) -> Time {
+    let (mut sim, chip, bench) = board();
     let gates = four_gates(&mut sim);
-    add(&mut sim, gates);
-    let a = sim.add_driver(gates[0].a);
-    sim.drive(a, if rises { Drive::Low } else { Drive::High });
-    drive(&mut sim, gates[0].b, b);
+    add(&mut sim.build(chip), gates);
+    let mut bench = sim.build(bench);
+    let a = bench.add_driver(gates[0].a);
+    bench.drive(a, if rises { Drive::Low } else { Drive::High });
+    drive(&mut bench, gates[0].b, b);
     for pins in &gates[1..] {
-        drive(&mut sim, pins.a, false);
-        drive(&mut sim, pins.b, false);
+        drive(&mut bench, pins.a, false);
+        drive(&mut bench, pins.b, false);
     }
-    sim.spawn(move |cx| async move {
+    bench.spawn(move |cx| async move {
         cx.delay(SETTLE).await;
         cx.drive(a, if rises { Drive::High } else { Drive::Low });
     });
@@ -144,22 +161,23 @@ pub fn two_input_delay_after(add: impl Fn(&mut Sim, [TwoInputs; 4]), b: bool, ri
 }
 
 /// How long after A of a chip's first inverter rises Y falls.
-pub fn inverter_delay(add: impl Fn(&mut Sim, [OneInput; 6])) -> Time {
+pub fn inverter_delay(add: impl Fn(&mut Builder, [OneInput; 6])) -> Time {
     inverter_delay_after(add, true)
 }
 
 /// How long after A of a chip's first inverter rises, or falls if not
 /// `rises`, Y changes the other way.
-pub fn inverter_delay_after(add: impl Fn(&mut Sim, [OneInput; 6]), rises: bool) -> Time {
-    let mut sim = Sim::new();
+pub fn inverter_delay_after(add: impl Fn(&mut Builder, [OneInput; 6]), rises: bool) -> Time {
+    let (mut sim, chip, bench) = board();
     let inverters = six_inverters(&mut sim);
-    add(&mut sim, inverters);
-    let a = sim.add_driver(inverters[0].a);
-    sim.drive(a, if rises { Drive::Low } else { Drive::High });
+    add(&mut sim.build(chip), inverters);
+    let mut bench = sim.build(bench);
+    let a = bench.add_driver(inverters[0].a);
+    bench.drive(a, if rises { Drive::Low } else { Drive::High });
     for pins in &inverters[1..] {
-        drive(&mut sim, pins.a, false);
+        drive(&mut bench, pins.a, false);
     }
-    sim.spawn(move |cx| async move {
+    bench.spawn(move |cx| async move {
         cx.delay(SETTLE).await;
         cx.drive(a, if rises { Drive::High } else { Drive::Low });
     });
@@ -171,9 +189,9 @@ pub fn inverter_delay_after(add: impl Fn(&mut Sim, [OneInput; 6]), rises: bool) 
 
 /// A chip on the board, its inputs and outputs on the nets given, in the
 /// order a test chooses.
-pub trait Chip<const I: usize, const O: usize>: Fn(&mut Sim, [NetId; I], [NetId; O]) {}
+pub trait Chip<const I: usize, const O: usize>: Fn(&mut Builder, [NetId; I], [NetId; O]) {}
 
-impl<const I: usize, const O: usize, F: Fn(&mut Sim, [NetId; I], [NetId; O])> Chip<I, O> for F {}
+impl<const I: usize, const O: usize, F: Fn(&mut Builder, [NetId; I], [NetId; O])> Chip<I, O> for F {}
 
 /// Nets for a chip's inputs and outputs.
 fn nets<const I: usize, const O: usize>(sim: &mut Sim) -> ([NetId; I], [NetId; O]) {
@@ -188,12 +206,13 @@ pub fn settled<const I: usize, const O: usize>(
     add: impl Chip<I, O>,
     drives: [Drive; I],
 ) -> [Level; O] {
-    let mut sim = Sim::new();
+    let (mut sim, chip, bench) = board();
     let (inputs, outputs) = nets(&mut sim);
-    add(&mut sim, inputs, outputs);
+    add(&mut sim.build(chip), inputs, outputs);
+    let mut bench = sim.build(bench);
     for (net, drive) in inputs.into_iter().zip(drives) {
-        let driver = sim.add_driver(net);
-        sim.drive(driver, drive);
+        let driver = bench.add_driver(net);
+        bench.drive(driver, drive);
     }
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
     outputs.map(|net| sim.nets().level_at(net, SETTLE))
@@ -262,15 +281,16 @@ pub fn output_delay<const I: usize, const O: usize>(
     to: [bool; I],
     output: usize,
 ) -> Time {
-    let mut sim = Sim::new();
+    let (mut sim, chip, bench) = board();
     let (inputs, outputs) = nets(&mut sim);
-    add(&mut sim, inputs, outputs);
+    add(&mut sim.build(chip), inputs, outputs);
+    let mut bench = sim.build(bench);
     let level = |high| if high { Drive::High } else { Drive::Low };
-    let drivers = inputs.map(|net| sim.add_driver(net));
+    let drivers = inputs.map(|net| bench.add_driver(net));
     for (driver, high) in drivers.into_iter().zip(from) {
-        sim.drive(driver, level(high));
+        bench.drive(driver, level(high));
     }
-    sim.spawn(move |cx| async move {
+    bench.spawn(move |cx| async move {
         cx.delay(SETTLE).await;
         for (driver, high) in drivers.into_iter().zip(to) {
             cx.drive(driver, level(high));
@@ -288,14 +308,15 @@ pub fn contenders<const I: usize, const O: usize>(
     drives: [Drive; I],
 ) -> [&'static str; O] {
     std::array::from_fn(|output| {
-        let mut sim = Sim::new();
+        let (mut sim, chip, bench) = board();
         let (inputs, outputs) = nets(&mut sim);
-        add(&mut sim, inputs, outputs);
+        add(&mut sim.build(chip), inputs, outputs);
+        let mut b = sim.build(bench);
         for (net, drive) in inputs.into_iter().zip(drives) {
-            let driver = sim.add_driver(net);
-            sim.drive(driver, drive);
+            let driver = b.add_driver(net);
+            b.drive(driver, drive);
         }
-        contender(sim, outputs[output])
+        contender(sim, bench, outputs[output])
     })
 }
 

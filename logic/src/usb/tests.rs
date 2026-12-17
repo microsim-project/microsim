@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
 use super::{BIT_RATE, Event, LineState, Pins, RESET, Role, Transceiver};
@@ -24,6 +24,26 @@ fn bus(sim: &mut Sim) -> Pins {
     pins
 }
 
+/// A transceiver at the end that `role` says, in a component of its own:
+/// U1 for the host and U2 for the device.
+fn transceiver(sim: &mut Sim, pins: Pins, role: Role, by: &'static str) -> Transceiver {
+    let reference = match role {
+        Role::Host => "U1",
+        Role::Device => "U2",
+    };
+    let component = sim.add_component(reference, None);
+    Transceiver::new(&mut sim.build(component), pins, role, by)
+}
+
+/// The fault that the transceiver in `reference` stops the run with where
+/// `what` is not modelled.
+fn unmodelled_in(reference: &str, what: &'static str) -> Fault {
+    Fault::In {
+        component: Component { reference: reference.into(), value: None },
+        fault: Box::new(Fault::Unmodelled { what }),
+    }
+}
+
 fn setup() -> Packet {
     Packet::Token { pid: TokenPid::Setup, address: 0, endpoint: 0 }
 }
@@ -31,7 +51,7 @@ fn setup() -> Packet {
 /// A host that sends `packets` from [`START`], each two bit times after
 /// the last, the least that section 7.1.18.1 allows.
 fn host(sim: &mut Sim, pins: Pins, packets: Vec<Vec<u8>>) {
-    let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(sim, pins, Role::Host, "a USB host");
     sim.spawn(move |cx| async move {
         cx.until(START).await;
         for bytes in packets {
@@ -46,7 +66,7 @@ fn host(sim: &mut Sim, pins: Pins, packets: Vec<Vec<u8>>) {
 
 /// A device that receives `count` packets.
 fn device(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<Result<Packet, PacketError>>> {
-    let mut device = Transceiver::new(sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(sim, pins, Role::Device, "a USB device");
     sim.spawn(move |_| async move {
         let mut received = Vec::new();
         for _ in 0..count {
@@ -99,8 +119,9 @@ fn transmit(
     states: Vec<LineState>,
     shift: impl Fn(u64) -> i64 + Send + Sync + 'static,
 ) {
-    let mut dp = Out::new(sim, pins.dp);
-    let mut dm = Out::new(sim, pins.dm);
+    let bench = sim.add_component("bench", None);
+    let mut bench = sim.build(bench);
+    let (mut dp, mut dm) = (Out::new(&mut bench, pins.dp), Out::new(&mut bench, pins.dm));
     sim.spawn(move |cx| async move {
         let clock = Clock::starting(hz, START);
         let at = |bit: u64| {
@@ -227,7 +248,7 @@ fn a_receiver_that_starts_in_the_middle_of_a_packet_takes_the_next() {
         pins,
         vec![Packet::Data { pid: DataPid::Data0, data: vec![0; 8] }.to_bytes(), nak.to_bytes()],
     );
-    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
     let task = sim.spawn(move |cx| async move {
         cx.until(START + bit(20)).await;
         device.receive().await
@@ -264,7 +285,7 @@ fn seven_ones_in_a_row_are_a_finding() {
     let mut symbols = encode(&[]);
     symbols.extend([Symbol::K; 6]);
     let found = finding(|sim, pins| {
-        let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
+        let mut host = transceiver(sim, pins, Role::Host, "a USB host");
         sim.spawn(move |cx| async move {
             cx.until(START).await;
             host.send_symbols(&symbols).await;
@@ -407,10 +428,8 @@ fn a_pid_that_full_speed_has_no_use_for_is_not_modelled() {
     let pins = bus(&mut sim);
     host(&mut sim, pins, vec![vec![Pid::Ping.byte(), 0x00, 0x10]]);
     device(&mut sim, pins, 1);
-    let Err(Fault::Unmodelled { what }) = sim.run_until(Time::from_ms(1)) else {
-        panic!("no fault");
-    };
-    assert_eq!(what, "a USB PING token, which only high speed uses");
+    let what = "a USB PING token, which only high speed uses";
+    assert_eq!(sim.run_until(Time::from_ms(1)), Err(unmodelled_in("U2", what)));
 }
 
 #[test]
@@ -429,7 +448,7 @@ fn two_transceivers_that_send_at_once_contend() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
     host(&mut sim, pins, vec![setup().to_bytes()]);
-    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
     sim.spawn(move |cx| async move {
         cx.until(START + bit(4)).await;
         device.send(&Packet::Handshake(HandshakePid::Nak)).await;
@@ -454,7 +473,7 @@ fn ask(
     role: Role,
     packet: Packet,
 ) -> Task<(Option<Result<Packet, PacketError>>, Time)> {
-    let mut asker = Transceiver::new(sim, pins, role, "a USB asker");
+    let mut asker = transceiver(sim, pins, role, "a USB asker");
     sim.spawn(move |cx| async move {
         cx.until(START).await;
         asker.send(&packet).await;
@@ -466,7 +485,7 @@ fn ask(
 /// A transceiver at the `role` end that takes a packet and answers with
 /// `response`, starting `after` half bit times after the packet's end.
 fn answer(sim: &mut Sim, pins: Pins, role: Role, response: Packet, after: u64) {
-    let mut answerer = Transceiver::new(sim, pins, role, "a USB answerer");
+    let mut answerer = transceiver(sim, pins, role, "a USB answerer");
     sim.spawn(move |cx| async move {
         answerer.receive().await.expect("a packet");
         let end = answerer.last_end().expect("received");
@@ -489,7 +508,7 @@ fn a_response_sent_next_starts_two_bit_times_after_the_end_of_the_packet() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
     let asker = ask(&mut sim, pins, Role::Host, in_token());
-    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
     let started = sim.spawn(move |_| async move {
         device.receive().await.expect("a token");
         let end = device.last_end().expect("received");
@@ -595,7 +614,7 @@ const RESET_END: Time = Time::from_ms(20);
 /// A host that resets the bus from [`START`] for `span`, then sends a SETUP
 /// token a microsecond later.
 fn reset_then_setup(sim: &mut Sim, pins: Pins, span: Time) {
-    let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(sim, pins, Role::Host, "a USB host");
     sim.spawn(move |cx| async move {
         cx.until(START).await;
         host.send_reset(span).await;
@@ -607,7 +626,7 @@ fn reset_then_setup(sim: &mut Sim, pins: Pins, span: Time) {
 /// A device that takes two events, the second from `again` on, with when
 /// it took each.
 fn events(sim: &mut Sim, pins: Pins, again: Time) -> Task<[(Time, Event); 2]> {
-    let mut device = Transceiver::new(sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(sim, pins, Role::Device, "a USB device");
     sim.spawn(move |cx| async move {
         let first = device.next_event().await;
         let first = (cx.now(), first);
@@ -635,7 +654,7 @@ fn se0_shorter_than_2_5_us_is_no_reset() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
     reset_then_setup(&mut sim, pins, Time::from_ns(2400));
-    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
     let device = sim.spawn(move |_| async move { device.next_event().await });
     assert_eq!(finish_at(&mut sim, &device, RESET_END), Event::Packet(Ok(setup())));
 }
@@ -681,17 +700,14 @@ fn receiving_passes_over_a_reset() {
 fn se0_of_2_5_us_at_a_host_is_a_disconnect_which_is_not_modelled() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
-    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device");
     sim.spawn(move |cx| async move {
         cx.until(START).await;
         device.send_reset(Time::from_us(3)).await;
     });
-    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
     sim.spawn(move |_| async move { host.next_event().await });
-    let Err(Fault::Unmodelled { what }) = sim.run_until(RESET_END) else {
-        panic!("no fault");
-    };
-    assert_eq!(what, "a USB disconnect");
+    assert_eq!(sim.run_until(RESET_END), Err(unmodelled_in("U1", "a USB disconnect")));
 }
 
 /// How long the suspend and resume tests run: past 20 ms of resume
@@ -701,7 +717,7 @@ const RESUME_END: Time = Time::from_ms(40);
 /// A transceiver at the end that `role` says, which takes `count` events,
 /// with when it took each.
 fn listener(sim: &mut Sim, pins: Pins, role: Role, count: usize) -> Task<Vec<(Time, Event)>> {
-    let mut transceiver = Transceiver::new(sim, pins, role, "a USB listener");
+    let mut transceiver = transceiver(sim, pins, role, "a USB listener");
     sim.spawn(move |cx| async move {
         let mut events = Vec::new();
         for _ in 0..count {
@@ -723,8 +739,9 @@ fn found_by(sim: &mut Sim) -> &'static str {
 /// Drive K from `at` for `span`, then `end`, each state for its span, then
 /// let go: resume signalling of any shape.
 fn resume_shaped(sim: &mut Sim, pins: Pins, at: Time, span: Time, end: Vec<(LineState, Time)>) {
-    let mut dp = Out::new(sim, pins.dp);
-    let mut dm = Out::new(sim, pins.dm);
+    let bench = sim.add_component("bench", None);
+    let mut bench = sim.build(bench);
+    let (mut dp, mut dm) = (Out::new(&mut bench, pins.dp), Out::new(&mut bench, pins.dm));
     sim.spawn(move |cx| async move {
         cx.until(at).await;
         for (state, span) in [(LineState::K, span)].into_iter().chain(end) {
@@ -740,7 +757,7 @@ fn resume_shaped(sim: &mut Sim, pins: Pins, at: Time, span: Time, end: Vec<(Line
 /// A host that resumes the bus at `at` for `span`, then sends a SETUP
 /// token a microsecond later.
 fn resume_then_setup(sim: &mut Sim, pins: Pins, at: Time, span: Time) {
-    let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(sim, pins, Role::Host, "a USB host");
     sim.spawn(move |cx| async move {
         cx.until(at).await;
         host.send_resume(span).await;
@@ -763,7 +780,7 @@ fn a_bus_idle_for_3_ms_suspends() {
 fn a_packet_every_millisecond_keeps_the_bus_from_suspending() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
-    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
     let host = sim.spawn(move |cx| async move {
         for frame in 1..=4 {
             cx.until(Time::from_ms(frame)).await;
@@ -831,7 +848,7 @@ fn a_low_speed_eop_whose_se0_is_shorter_than_1_25_us_is_a_finding() {
 fn a_packet_on_a_suspended_bus_is_a_finding() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
-    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
     sim.spawn(move |cx| async move {
         cx.until(Time::from_ms(4)).await;
         host.send(&Packet::Sof { frame: 4 }).await;
@@ -846,7 +863,7 @@ fn a_packet_on_a_suspended_bus_is_a_finding() {
 fn a_reset_wakes_a_suspended_device() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
-    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
     sim.spawn(move |cx| async move {
         cx.until(Time::from_ms(4)).await;
         host.send_reset(RESET).await;
@@ -863,7 +880,7 @@ fn a_reset_wakes_a_suspended_device() {
 /// next event, which the host sends a SETUP token for after its own
 /// resume signalling.
 fn remote_wakeup(sim: &mut Sim, pins: Pins, at: Time, span: Time) -> Task<Event> {
-    let mut device = Transceiver::new(sim, pins, Role::Device, "a USB device");
+    let mut device = transceiver(sim, pins, Role::Device, "a USB device");
     sim.spawn(move |cx| async move {
         cx.until(at).await;
         device.send_resume(span).await;
@@ -878,7 +895,7 @@ fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
     let pins = bus(&mut sim);
     let at = Time::from_ms(5);
     let device = remote_wakeup(&mut sim, pins, at, Time::from_ms(2));
-    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host");
     let host = sim.spawn(move |cx| async move {
         let suspend = host.next_event().await;
         let resume = host.next_event().await;

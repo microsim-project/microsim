@@ -2,7 +2,7 @@
 //! on the bus.
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::sim::{Sim, TaskCx, Time};
+use microsim_core::sim::{Builder, TaskCx, Time};
 
 use super::Pins;
 
@@ -35,7 +35,7 @@ fn open_drain(high: bool) -> Drive {
 
 impl Controller {
     /// Put pull-ups on the bus, and a controller that leaves it idle.
-    pub fn on(sim: &mut Sim, pins: Pins) -> Controller {
+    pub fn on(sim: &mut Builder, pins: Pins) -> Controller {
         for net in [pins.scl, pins.sda] {
             let pull_up = sim.add_driver(net);
             sim.drive(pull_up, Drive::PullUp);

@@ -1,7 +1,7 @@
 //! Tests cite Texas Instruments' CDx4HC139 datasheet, SCHS148D, for the
 //! CD74HCT139, by page, as it has no section numbers.
 
-use microsim_core::sim::Sim;
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High as H, Low as L, Unknown as U};
 use microsim_core::sim::net::{Level, NetId};
@@ -16,7 +16,7 @@ const fn ns(ns: u64) -> Time {
 /// A 74HCT139 with one decoder's inputs, in the order of the truth table, E̅, A1
 /// and A0, and its outputs on the nets a bench gives, and the other decoder's
 /// pins on nets of their own.
-fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Sim, [NetId; 3], [NetId; 4]) {
+fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Builder, [NetId; 3], [NetId; 4]) {
     move |sim, [e, a1, a0], y| {
         let mut decoders = [1, 2].map(|number| Decoder {
             select: ["A0", "A1"].map(|pin| sim.add_net(format!("{number}{pin}"))),

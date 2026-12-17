@@ -63,14 +63,15 @@ where
 {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
-    let mut hosted = Host::new(&mut sim, pins, "a USB host");
+    let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
+    let mut hosted = Host::new(&mut sim.build(u1), pins, "a USB host");
     let host = sim.spawn(move |cx| async move {
         cx.until(START).await;
         hosted.reset().await;
         cx.delay(Time::from_us(1)).await;
         host(hosted, cx).await
     });
-    let mut functioned = Function::new(&mut sim, pins, "a USB function");
+    let mut functioned = Function::new(&mut sim.build(u2), pins, "a USB function");
     let function = sim.spawn(move |_| async move {
         assert_eq!(functioned.token().await, Err(Reset));
         functioned.set_address(ADDRESS);
@@ -446,7 +447,8 @@ fn a_nak_from_the_host_is_a_finding() {
 fn a_function_answers_nothing_until_it_is_reset() {
     let mut sim = Sim::new();
     let pins = bus(&mut sim);
-    let mut host = Host::new(&mut sim, pins, "a USB host");
+    let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
+    let mut host = Host::new(&mut sim.build(u1), pins, "a USB host");
     let host = sim.spawn(move |cx| async move {
         cx.until(START).await;
         let before = host.r#in(&mut Endpoint::new(0, 1)).await;
@@ -454,7 +456,7 @@ fn a_function_answers_nothing_until_it_is_reset() {
         let after = host.r#in(&mut Endpoint::new(0, 1)).await;
         (before, after)
     });
-    let mut function = Function::new(&mut sim, pins, "a USB function");
+    let mut function = Function::new(&mut sim.build(u2), pins, "a USB function");
     let function = sim.spawn(move |_| async move {
         let reset = function.token().await;
         let (_, endpoint) = function.token().await.expect("no reset");

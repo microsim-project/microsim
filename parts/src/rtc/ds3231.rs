@@ -93,7 +93,7 @@
 
 use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, NetId};
-use microsim_core::sim::{Quantity, Signal, Sim, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
@@ -493,7 +493,7 @@ impl Rtc {
 ///
 /// If `time` is illogical, such as 30 February.
 pub fn add(
-    sim: &mut Sim,
+    sim: &mut Builder,
     pins: Pins,
     timing: Timing,
     time: DateTime,

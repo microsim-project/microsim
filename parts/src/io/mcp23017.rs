@@ -44,7 +44,7 @@
 
 use microsim_core::Fault;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use super::mcp23x17::{self, Expander, Variant};
 use microsim_logic::i2c::registers::{self, Byte, RegisterMap};
@@ -140,7 +140,7 @@ static VARIANT: Variant = Variant {
 };
 
 /// Put an MCP23017 on the board.
-pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
+pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let shared = mcp23x17::Pins {
         address: [pins.a0, pins.a1, pins.a2],
         reset: pins.reset,

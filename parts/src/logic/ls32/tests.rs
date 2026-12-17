@@ -1,6 +1,7 @@
 //! Tests cite Texas Instruments' SN74LS32 datasheet, SDLS100, by page, as it
 //! has no section numbers.
 
+use microsim_core::sim::Builder;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level::{High as H, Low as L};
 
@@ -23,7 +24,7 @@ fn each_gate_is_an_or() {
 #[test]
 fn y_follows_its_inputs_after_tplh_and_tphl() {
     for (timing, tplh, tphl) in [(Timing::TYPICAL_5V, 14, 14), (Timing::MAX_5V, 22, 22)] {
-        let add = |sim: &mut _, gates| add(sim, gates, timing);
+        let add = |sim: &mut Builder, gates| add(sim, gates, timing);
         let a_rises = two_input_delay_after(add, false, true);
         let a_falls = two_input_delay_after(add, false, false);
         let (rise, fall) = (a_rises, a_falls);

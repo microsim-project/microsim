@@ -8,7 +8,7 @@
 //! [`gate`], while an input is not a plain 0 or 1, Y is driven to a level
 //! nobody knows.
 
-use microsim_core::sim::{Sim, Time};
+use microsim_core::sim::{Builder, Time};
 
 use microsim_logic::{In, Out, TwoInputs, gate};
 
@@ -31,7 +31,7 @@ impl Timing {
 const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 
 /// Put a 74HC00 on the board, with its 4 gates on `gates`.
-pub fn add(sim: &mut Sim, gates: [TwoInputs; 4], timing: Timing) {
+pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
         let output = Out::delayed(sim, pins.y, timing.propagation).push_pull(sim, name);
