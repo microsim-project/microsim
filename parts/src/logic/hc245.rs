@@ -69,28 +69,10 @@ impl Timing {
 }
 
 /// What contention findings name the A side by.
-const A: [&str; 8] = [
-    "74HC245 A1",
-    "74HC245 A2",
-    "74HC245 A3",
-    "74HC245 A4",
-    "74HC245 A5",
-    "74HC245 A6",
-    "74HC245 A7",
-    "74HC245 A8",
-];
+const A: [&str; 8] = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"];
 
 /// What contention findings name the B side by.
-const B: [&str; 8] = [
-    "74HC245 B1",
-    "74HC245 B2",
-    "74HC245 B3",
-    "74HC245 B4",
-    "74HC245 B5",
-    "74HC245 B6",
-    "74HC245 B7",
-    "74HC245 B8",
-];
+const B: [&str; 8] = ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"];
 
 /// Whether the side that DIR at `towards` drives is enabled, with OE and
 /// DIR at these levels, if anyone knows.

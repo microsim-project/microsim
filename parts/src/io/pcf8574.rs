@@ -158,29 +158,20 @@ struct Names {
 
 const PCF8574: Names = Names {
     labels: Labels {
-        scl: "PCF8574 SCL",
-        sda: "PCF8574 SDA",
-        clock_period: "PCF8574 fSCL, SCL period",
-        clock_high: "PCF8574 tHIGH, SCL high",
-        clock_low: "PCF8574 tLOW, SCL low",
-        start_hold: "PCF8574 tHD;STA, START to SCL falling",
-        start_setup: "PCF8574 tSU;STA, SCL rising to START",
-        data_setup: "PCF8574 tSU;DAT, SDA to SCL rising",
-        stop_setup: "PCF8574 tSU;STO, SCL rising to STOP",
-        bus_free: "PCF8574 tBUF, STOP to START",
+        scl: "SCL",
+        sda: "SDA",
+        clock_period: "fSCL, SCL period",
+        clock_high: "tHIGH, SCL high",
+        clock_low: "tLOW, SCL low",
+        start_hold: "tHD;STA, START to SCL falling",
+        start_setup: "tSU;STA, SCL rising to START",
+        data_setup: "tSU;DAT, SDA to SCL rising",
+        stop_setup: "tSU;STO, SCL rising to STOP",
+        bus_free: "tBUF, STOP to START",
     },
-    address: ["PCF8574 A0", "PCF8574 A1", "PCF8574 A2"],
-    p: [
-        "PCF8574 P0",
-        "PCF8574 P1",
-        "PCF8574 P2",
-        "PCF8574 P3",
-        "PCF8574 P4",
-        "PCF8574 P5",
-        "PCF8574 P6",
-        "PCF8574 P7",
-    ],
-    input_hold: "PCF8574 th(D), read pulse to P changing",
+    address: ["A0", "A1", "A2"],
+    p: ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7"],
+    input_hold: "th(D), read pulse to P changing",
 };
 
 const PCF8574A: Names = Names {

@@ -23,7 +23,10 @@ impl In {
         In { cx: sim.cx(), net, by: "a logic input" }
     }
 
-    /// Name the input in findings, such as "74HC595 SER".
+    /// Name the input in findings by its pin, such as "SER".
+    ///
+    /// The part is named by the component the input was made in, if any:
+    /// see [`Sim::in_component`].
     pub fn named(self, by: &'static str) -> In {
         In { by, ..self }
     }

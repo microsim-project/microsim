@@ -92,22 +92,8 @@ impl Timing {
 
 /// What contention findings name the outputs by.
 const DATA: [&str; 16] = [
-    "AT27C1024 O0",
-    "AT27C1024 O1",
-    "AT27C1024 O2",
-    "AT27C1024 O3",
-    "AT27C1024 O4",
-    "AT27C1024 O5",
-    "AT27C1024 O6",
-    "AT27C1024 O7",
-    "AT27C1024 O8",
-    "AT27C1024 O9",
-    "AT27C1024 O10",
-    "AT27C1024 O11",
-    "AT27C1024 O12",
-    "AT27C1024 O13",
-    "AT27C1024 O14",
-    "AT27C1024 O15",
+    "O0", "O1", "O2", "O3", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11", "O12", "O13", "O14",
+    "O15",
 ];
 
 /// Put an AT27C1024 on the board, holding `words`.

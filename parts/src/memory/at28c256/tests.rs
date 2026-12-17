@@ -261,7 +261,7 @@ fn another_driver_on_an_output_is_a_contention() {
     };
     let mut drives = [Drive::Low; 18];
     drives[17] = Drive::High;
-    let expected = (0..8).map(|bit| format!("AT28C256 I/O{bit}")).collect::<Vec<_>>();
+    let expected = (0..8).map(|bit| format!("I/O{bit}")).collect::<Vec<_>>();
     assert_eq!(contenders(chip, drives).to_vec(), expected);
 }
 
@@ -369,7 +369,7 @@ fn a_byte_loaded_after_tblc_is_a_finding() {
         load(cx, controls, 0x101, 2).await;
     });
     let falls = START + ns(100) + ns(400) + us(150);
-    assert_eq!(sim.run_until(START + us(200)), busy(falls, "AT28C256 write cycle"));
+    assert_eq!(sim.run_until(START + us(200)), busy(falls, "write cycle"));
 }
 
 /// A byte of a page write in another page is a finding.
@@ -387,7 +387,7 @@ fn a_page_write_across_pages_is_a_finding() {
         load(cx, controls, 0x140, 2).await;
     });
     // The second byte's pulse ends 300 ns after its load starts.
-    let by = "AT28C256 A6 to A14, the page of a page write";
+    let by = "A6 to A14, the page of a page write";
     let ends = START + ns(400 + 300);
     assert_eq!(sim.run_until(START + us(2)), found(FindingKind::HoldTime, "A6", ends, by));
 }
@@ -408,7 +408,7 @@ fn a_write_pulse_shorter_than_twp_is_a_finding() {
         cx.delay(ns(99)).await;
         cx.drive(controls.we, Drive::High);
     });
-    let by = "AT28C256 tWP, write pulse";
+    let by = "tWP, write pulse";
     let rises = START + ns(199);
     assert_eq!(sim.run_until(START + us(1)), found(FindingKind::PulseDuration, "WE", rises, by));
 }
@@ -431,7 +431,7 @@ fn write_pulses_closer_than_twph_are_a_finding() {
             cx.drive(controls.we, Drive::High);
         }
     });
-    let by = "AT28C256 tWPH, write pulse high";
+    let by = "tWPH, write pulse high";
     let falls = START + ns(49 + 100 + 49);
     assert_eq!(sim.run_until(START + us(1)), found(FindingKind::PulseDuration, "WE", falls, by));
 }
@@ -454,7 +454,7 @@ fn an_address_held_for_less_than_tah_is_a_finding() {
         cx.delay(ns(49)).await;
         cx.drive(controls.address[3], Drive::High);
     });
-    let by = "AT28C256 tAH, address after the write pulse starts";
+    let by = "tAH, address after the write pulse starts";
     let at = START + ns(149);
     assert_eq!(sim.run_until(START + us(1)), found(FindingKind::HoldTime, "A3", at, by));
 }
@@ -478,7 +478,7 @@ fn data_set_up_for_less_than_tds_is_a_finding() {
         cx.delay(ns(49)).await;
         cx.drive(controls.we, Drive::High);
     });
-    let by = "AT28C256 tDS, data before the write pulse ends";
+    let by = "tDS, data before the write pulse ends";
     let rises = START + ns(300);
     assert_eq!(sim.run_until(START + us(1)), found(FindingKind::SetupTime, "I/O5", rises, by));
 }
@@ -500,7 +500,7 @@ fn floating_data_at_the_end_of_a_write_is_a_finding() {
     });
     let rises = START + ns(300);
     let end = sim.run_until(START + us(1));
-    assert_eq!(end, found(FindingKind::FloatingInput, "I/O0", rises, "AT28C256 I/O0"));
+    assert_eq!(end, found(FindingKind::FloatingInput, "I/O0", rises, "I/O0"));
 }
 
 /// A write in the first 5 ms after power-up is a finding, and is ignored.
@@ -514,7 +514,7 @@ fn a_write_soon_after_power_up_is_a_finding() {
     sim.spawn(move |cx| async move {
         load(cx, controls, 0, 0).await;
     });
-    assert_eq!(sim.run_until(us(1)), busy(ns(100), "AT28C256 power-on delay"));
+    assert_eq!(sim.run_until(us(1)), busy(ns(100), "power-on delay"));
 }
 
 // ---- polling: sections 6, 6.14 to 6.17 ----

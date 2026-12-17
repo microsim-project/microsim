@@ -78,7 +78,7 @@ fn another_driver_on_an_output_is_a_contention() {
         });
         add(sim, gates, Timing::TYPICAL_4V5);
     };
-    assert_eq!(contenders(chip, [Drive::Low; 9]), ["74HC10 1Y", "74HC10 2Y", "74HC10 3Y"]);
+    assert_eq!(contenders(chip, [Drive::Low; 9]), ["1Y", "2Y", "3Y"]);
 }
 
 /// The D, N, NS, PW and J packages put 1A and 1B on pins 1 and 2, 2A, 2B, 2C

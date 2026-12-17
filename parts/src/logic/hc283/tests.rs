@@ -213,7 +213,7 @@ fn an_s_follows_a_lower_operand_after_the_longer_delay() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::TYPICAL_5V), [L; 9]);
-    let names = ["S0", "S1", "S2", "S3", "COUT"].map(|name| format!("74HC283 {name}"));
+    let names = ["S0", "S1", "S2", "S3", "COUT"];
     assert_eq!(contenders, names);
 }
 

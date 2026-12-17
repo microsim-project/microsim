@@ -174,11 +174,11 @@ fn both_sides_driving_a_bus_is_a_contention() {
     // A to B, while the bench drives B too.
     let mut b_driven = bench(Timing::TYPICAL_4V5, 2, [L, H, H, Z]);
     b_driven.sim.schedule_drive(b_driven.b, H, SETTLE);
-    assert_eq!(b_driven.sim.run_until(SETTLE * 2), contention("B3", SETTLE, "74HC245 B3"));
+    assert_eq!(b_driven.sim.run_until(SETTLE * 2), contention("B3", SETTLE, "B3"));
     // DIR turns to B to A while the bench still drives A: the A side meets
     // it once enabled, after ten.
     let mut turned = bench(Timing::TYPICAL_4V5, 0, [L, H, H, Z]);
     turned.sim.schedule_drive(turned.dir, L, SETTLE);
-    let found = contention("A1", SETTLE + ns(23), "74HC245 A1");
+    let found = contention("A1", SETTLE + ns(23), "A1");
     assert_eq!(turned.sim.run_until(SETTLE * 2), found);
 }

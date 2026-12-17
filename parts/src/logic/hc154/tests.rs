@@ -96,7 +96,7 @@ fn outputs_follow_their_inputs_after_tpd() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::MAX_25C_4V5), [L; 6]);
-    assert_eq!(contenders, std::array::from_fn(|y| format!("74HC154 Y{y}")));
+    assert_eq!(contenders, std::array::from_fn(|y| format!("Y{y}")));
 }
 
 /// The CD74HC154's PDIP and SOIC packages put Y0 to Y10 on pins 1 to 11, Y11 to

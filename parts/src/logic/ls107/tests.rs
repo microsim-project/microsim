@@ -278,7 +278,7 @@ fn an_unknown_j_makes_q_unknown() {
 /// left open tends to read high, but the datasheet does not say so.
 #[test]
 fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
-    let cases = [(Pin::J(0), 0, "1J", "74LS107 1J"), (Pin::K(1), 1, "2K", "74LS107 2K")];
+    let cases = [(Pin::J(0), 0, "1J", "1J"), (Pin::K(1), 1, "2K", "2K")];
     for (pin, index, net, by) in cases {
         let mut sim = Sim::new();
         let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
@@ -309,7 +309,7 @@ fn a_floating_clr_loses_q() {
         pulse(cx, controls, 0).await;
     });
     let result = sim.run_until(Time::from_us(1));
-    assert_eq!(result, found(FindingKind::FloatingInput, "1CLR", ns(400), "74LS107 1CLR"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "1CLR", ns(400), "1CLR"));
 }
 
 /// Another driver on an output is a contention, as the outputs drive both
@@ -334,7 +334,7 @@ fn another_driver_on_an_output_is_a_contention() {
     };
     // CLR low, so that every output is driven.
     let contenders = contenders(chip, [Drive::Low; 2]);
-    assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"].map(|name| format!("74LS107 {name}")));
+    assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"]);
 }
 
 // ---- timing requirements: page 5 ----
@@ -387,13 +387,13 @@ fn clock_and_clear_pulses_must_last() {
         ])
     };
     assert_eq!(high(20), OK);
-    assert_eq!(high(19), found(kind, "1CLK", EDGE + ns(119), "74LS107 1CLK high"));
+    assert_eq!(high(19), found(kind, "1CLK", EDGE + ns(119), "1CLK high"));
     let low = events(vec![(EDGE, Pin::Clk(0), Low), (EDGE + ns(1), Pin::Clk(0), High)]);
     assert_eq!(low, OK);
     let clear =
         |width| events(vec![(EDGE, Pin::Clr(0), Low), (EDGE + ns(width), Pin::Clr(0), High)]);
     assert_eq!(clear(25), OK);
-    assert_eq!(clear(24), found(kind, "1CLR", EDGE + ns(24), "74LS107 1CLR low"));
+    assert_eq!(clear(24), found(kind, "1CLR", EDGE + ns(24), "1CLR low"));
 }
 
 /// J and K must be steady 20 ns before a falling edge of CLK, and may change at
@@ -406,11 +406,11 @@ fn j_and_k_must_be_steady_before_the_falling_edge() {
     let setup = FindingKind::SetupTime;
     let change = |pin, at| events(vec![(EDGE, Pin::Clk(0), Low), (at, pin, High)]);
     assert_eq!(change(Pin::J(0), EDGE - ns(20)), OK);
-    let by = "74LS107 1J before 1CLK↓";
+    let by = "1J before 1CLK↓";
     assert_eq!(change(Pin::J(0), EDGE - ns(19)), found(setup, "1J", EDGE, by));
     assert_eq!(change(Pin::J(0), EDGE + Time::from_ps(1)), OK);
     assert_eq!(change(Pin::K(0), EDGE - ns(20)), OK);
-    let by = "74LS107 1K before 1CLK↓";
+    let by = "1K before 1CLK↓";
     assert_eq!(change(Pin::K(0), EDGE - ns(19)), found(setup, "1K", EDGE, by));
     assert_eq!(change(Pin::K(0), EDGE + Time::from_ps(1)), OK);
 }
@@ -429,7 +429,7 @@ fn clr_must_be_inactive_before_the_falling_edge() {
         ])
     };
     assert_eq!(clear(EDGE - ns(25)), OK);
-    let by = "74LS107 1CLR inactive before 1CLK↓";
+    let by = "1CLR inactive before 1CLK↓";
     assert_eq!(clear(EDGE - ns(24)), found(FindingKind::SetupTime, "1CLR", EDGE, by));
 }
 
@@ -450,7 +450,7 @@ fn the_clock_must_not_be_faster_than_30_mhz() {
         ])
     };
     assert_eq!(period(ps(33_334)), OK);
-    let by = "74LS107 1CLK frequency";
+    let by = "1CLK frequency";
     assert_eq!(
         period(ps(33_333)),
         found(FindingKind::ClockFrequency, "1CLK", EDGE + ps(33_333), by)

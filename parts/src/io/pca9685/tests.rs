@@ -198,7 +198,7 @@ fn a_floating_address_pin_is_a_finding() {
     };
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
-    assert_eq!(found, [(FindingKind::FloatingInput, "PCA9685 A4")]);
+    assert_eq!(found, [(FindingKind::FloatingInput, "A4")]);
 }
 
 /// Sections 7.1.3 and 7.3.6: the Sub Call addresses are answered only
@@ -542,7 +542,7 @@ fn a_floating_oe_is_a_finding() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim);
     sim.drive(bench.oe, Drive::HighZ);
-    assert_eq!(stopped_by(&mut sim, us(1)), (FindingKind::FloatingInput, "PCA9685 OE"));
+    assert_eq!(stopped_by(&mut sim, us(1)), (FindingKind::FloatingInput, "OE"));
 }
 
 /// Section 7.3.1.1: SLEEP lets the counter finish its cycle, with a
@@ -601,7 +601,7 @@ fn a_restart_within_500_us_of_waking_is_a_finding() {
         wake(controller).await;
         write(controller, MODE1, &[RESTART | AI]).await;
     });
-    let expected = (FindingKind::SetupTime, "PCA9685 500 µs, SLEEP cleared to RESTART");
+    let expected = (FindingKind::SetupTime, "500 µs, SLEEP cleared to RESTART");
     assert_eq!(stopped_by(&mut sim, Time::from_ms(5)), expected);
 }
 
@@ -615,7 +615,7 @@ fn a_pwm_register_access_within_500_us_of_waking_is_a_finding() {
         wake(controller).await;
         write(controller, LED0_ON_L, &[0]).await;
     });
-    let expected = (FindingKind::SetupTime, "PCA9685 500 µs, SLEEP cleared to a PWM register");
+    let expected = (FindingKind::SetupTime, "500 µs, SLEEP cleared to a PWM register");
     assert_eq!(stopped_by(&mut sim, Time::from_ms(1)), expected);
 }
 
@@ -887,7 +887,7 @@ fn a_restart_while_still_asleep_is_a_finding() {
         cx.delay(Time::from_ms(1)).await;
         write(controller, MODE1, &[RESTART | SLEEP | AI]).await;
     });
-    let expected = (FindingKind::SetupTime, "PCA9685 500 µs, SLEEP cleared to RESTART");
+    let expected = (FindingKind::SetupTime, "500 µs, SLEEP cleared to RESTART");
     assert_eq!(stopped_by(&mut sim, Time::from_ms(10)), expected);
 }
 

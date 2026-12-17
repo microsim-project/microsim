@@ -219,23 +219,21 @@ const UNMODELLED: &[(u8, &str)] = &[
 
 /// What the chip's findings name its inputs and requirements.
 const LABELS: Labels = Labels {
-    cs: "W25Q16JV /CS",
-    clk: "W25Q16JV CLK",
-    di: "W25Q16JV DI",
-    clock: ClockLabels { high: "W25Q16JV CLK high", low: "W25Q16JV CLK low" },
-    data_setup: "W25Q16JV DI before CLK↑",
-    deselect: "W25Q16JV /CS high",
+    cs: "/CS",
+    clk: "CLK",
+    di: "DI",
+    clock: ClockLabels { high: "CLK high", low: "CLK low" },
+    data_setup: "DI before CLK↑",
+    deselect: "/CS high",
 };
 
 /// What the chip's findings name IO0 to IO3 where they are inputs.
-const QUAD_LABELS: QuadLabels = QuadLabels {
-    io: ["W25Q16JV IO0", "W25Q16JV IO1", "W25Q16JV IO2", "W25Q16JV IO3"],
-    data_setup: "W25Q16JV IO before CLK↑",
-};
+const QUAD_LABELS: QuadLabels =
+    QuadLabels { io: ["IO0", "IO1", "IO2", "IO3"], data_setup: "IO before CLK↑" };
 
 /// What the findings name the clock of Read Data (03h) after its code.
 static READ_CLOCK: ClockLabels =
-    ClockLabels { high: "W25Q16JV CLK high, Read Data", low: "W25Q16JV CLK low, Read Data" };
+    ClockLabels { high: "CLK high, Read Data", low: "CLK low, Read Data" };
 
 /// Put a W25Q16JV on the board. Its memory holds `image` from address 0,
 /// and is erased, all ones, after it.
@@ -247,7 +245,7 @@ pub fn add(sim: &mut Sim, pins: Pins, part: Part, timing: Timing, image: &[u8]) 
     assert!(image.len() <= SIZE, "a W25Q16JV holds {SIZE} bytes, not {}", image.len());
     let mut memory = image.to_vec();
     memory.resize(SIZE, 0xFF);
-    let hold = In::new(sim, pins.hold).named("W25Q16JV /HOLD");
+    let hold = In::new(sim, pins.hold).named("/HOLD");
     let required = timing.requirements;
     let clock = |pulse| Clock { high: pulse, low: pulse };
     let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };

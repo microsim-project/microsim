@@ -99,5 +99,5 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::TYPICAL_4V5), [H, L, L, L, L, L]);
-    assert_eq!(contenders, std::array::from_fn(|y| format!("74HC138 Y{y}")));
+    assert_eq!(contenders, std::array::from_fn(|y| format!("Y{y}")));
 }

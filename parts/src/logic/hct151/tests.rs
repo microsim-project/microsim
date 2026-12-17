@@ -131,7 +131,7 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::MAX_25C_4V5), [Drive::Low; 12]);
-    assert_eq!(contenders, ["74HCT151 W", "74HCT151 Y"]);
+    assert_eq!(contenders, ["W", "Y"]);
 }
 
 /// The CD74HCT151's N and D packages put D3 to D0 on pins 1 to 4, Y, W and G on

@@ -293,7 +293,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             kind: FindingKind::Contention,
             net: Some("Q4".into()),
             time: Time::from_us(1),
-            by: "74HCT574 Q4",
+            by: "Q4",
             component: None,
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
@@ -317,7 +317,7 @@ fn clocking_in_a_floating_d_is_a_finding() {
     sim.schedule_drive(controls.cp, Drive::High, HALF);
     assert_eq!(
         sim.run_until(Time::from_us(1)),
-        found(FindingKind::FloatingInput, "D6", HALF, "74HCT574 D6")
+        found(FindingKind::FloatingInput, "D6", HALF, "D6")
     );
 }
 
@@ -361,7 +361,7 @@ fn clock_pulses_must_last() {
         let high = |width| events(timing, vec![(EDGE, cp, High), (EDGE + ns(width), cp, Low)]);
         assert_eq!(high(width), OK);
         let at = EDGE + ns(width - 1);
-        assert_eq!(high(width - 1), found(kind, "CP", at, "74HCT574 CP high"));
+        assert_eq!(high(width - 1), found(kind, "CP", at, "CP high"));
         // A low pulse between two rising edges far enough apart for the clock
         // frequency.
         let low = |width| {
@@ -370,7 +370,7 @@ fn clock_pulses_must_last() {
         };
         assert_eq!(low(width), OK);
         let at = EDGE + ns(100 + width - 1);
-        assert_eq!(low(width - 1), found(kind, "CP", at, "74HCT574 CP low"));
+        assert_eq!(low(width - 1), found(kind, "CP", at, "CP low"));
     }
 }
 
@@ -390,7 +390,7 @@ fn the_clock_must_not_be_too_fast() {
         )
     };
     assert_eq!(clock(18), OK);
-    let by = "74HCT574 CP frequency";
+    let by = "CP frequency";
     assert_eq!(clock(17), found(FindingKind::ClockFrequency, "CP", EDGE + ns(33), by));
 }
 
@@ -406,9 +406,9 @@ fn d_must_be_steady_around_cp_rising() {
     for (timing, tsu) in cases {
         let d = |at| events(timing, vec![(EDGE, cp, Drive::High), (at, d1, Drive::High)]);
         assert_eq!(d(EDGE - ns(tsu)), OK);
-        let by = "74HCT574 D1 before CP↑";
+        let by = "D1 before CP↑";
         assert_eq!(d(EDGE - ns(tsu - 1)), found(setup, "D1", EDGE, by));
-        let by = "74HCT574 D1 after CP↑";
+        let by = "D1 after CP↑";
         assert_eq!(d(EDGE + ns(4)), found(hold, "D1", EDGE + ns(4), by));
         assert_eq!(d(EDGE + ns(5)), OK);
     }

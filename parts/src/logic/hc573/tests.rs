@@ -274,7 +274,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             kind: FindingKind::Contention,
             net: Some("5Q".into()),
             time: Time::from_us(1),
-            by: "74HC573 5Q",
+            by: "5Q",
             component: None,
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
@@ -303,10 +303,7 @@ fn latching_a_floating_d_is_a_finding() {
         cx.drive(controls.le, Drive::Low);
     });
     let at = HALF * 2;
-    assert_eq!(
-        sim.run_until(Time::from_us(1)),
-        found(FindingKind::FloatingInput, "7D", at, "74HC573 7D")
-    );
+    assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "7D", at, "7D"));
 }
 
 // ---- timing requirements: section 6.6, at 4.5 V ----
@@ -347,7 +344,7 @@ fn le_and_d(timing: Timing, rise: Time, d: Time) -> Result<Stop, Fault> {
 /// SN74HC573A.
 #[test]
 fn le_pulses_must_last() {
-    let (kind, by) = (FindingKind::PulseDuration, "74HC573 LE high");
+    let (kind, by) = (FindingKind::PulseDuration, "LE high");
     for (timing, width) in [(Timing::TYPICAL_4V5, 16), (Timing::MAX_SN74_4V5, 20)] {
         assert_eq!(le_and_d(timing, EDGE - ns(width), HALF), OK);
         assert_eq!(le_and_d(timing, EDGE - ns(width - 1), HALF), found(kind, "LE", EDGE, by));
@@ -365,10 +362,10 @@ fn d_must_be_steady_around_le_falling() {
     for (timing, tsu) in [(Timing::TYPICAL_4V5, 10), (Timing::MAX_SN74_4V5, 13)] {
         let d = |at| le_and_d(timing, HALF, at);
         assert_eq!(d(EDGE - ns(tsu)), OK);
-        let by = "74HC573 2D before LE↓";
+        let by = "2D before LE↓";
         assert_eq!(d(EDGE - ns(tsu - 1)), found(setup, "2D", EDGE, by));
         assert_eq!(d(EDGE), found(setup, "2D", EDGE, by));
-        let by = "74HC573 2D after LE↓";
+        let by = "2D after LE↓";
         assert_eq!(d(EDGE + ns(4)), found(hold, "2D", EDGE + ns(4), by));
         assert_eq!(d(EDGE + ns(5)), OK);
     }

@@ -447,7 +447,7 @@ fn a_floating_hold_is_a_finding_while_quad_enable_is_0() {
     assert_eq!(floating(Part::Iq), Ok(Stop::Deadline));
     assert!(matches!(
         floating(Part::Im),
-        Err(Fault::Finding { kind: FindingKind::FloatingInput, net: Some(net), by: "W25Q16JV /HOLD", .. })
+        Err(Fault::Finding { kind: FindingKind::FloatingInput, net: Some(net), by: "/HOLD", .. })
             if net == "HOLD"
     ));
 }
@@ -468,11 +468,11 @@ fn a_floating_cs_or_clk_during_an_instruction_is_a_finding() {
     };
     assert_eq!(
         released(|controller| controller.cs),
-        Some((FindingKind::FloatingInput, "CS".into(), "W25Q16JV /CS"))
+        Some((FindingKind::FloatingInput, "CS".into(), "/CS"))
     );
     assert_eq!(
         released(|controller| controller.clk),
-        Some((FindingKind::FloatingInput, "CLK".into(), "W25Q16JV CLK"))
+        Some((FindingKind::FloatingInput, "CLK".into(), "CLK"))
     );
 }
 
@@ -490,7 +490,7 @@ fn a_clock_level_shorter_than_45_percent_of_the_fastest_period_is_a_finding() {
     assert_eq!(clocked(Time::from_ps(3384)), None);
     assert_eq!(
         clocked(Time::from_ps(3383)),
-        Some((FindingKind::PulseDuration, "CLK".into(), "W25Q16JV CLK high"))
+        Some((FindingKind::PulseDuration, "CLK".into(), "CLK high"))
     );
 }
 
@@ -508,7 +508,7 @@ fn read_data_needs_a_slower_clock_than_the_other_instructions() {
     assert_eq!(read(ns(9)), None);
     assert_eq!(
         read(ns(8)),
-        Some((FindingKind::PulseDuration, "CLK".into(), "W25Q16JV CLK high, Read Data"))
+        Some((FindingKind::PulseDuration, "CLK".into(), "CLK high, Read Data"))
     );
 }
 
@@ -530,7 +530,7 @@ fn di_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
     assert_eq!(changed(ns(1)), None);
     assert_eq!(
         changed(Time::from_ps(999)),
-        Some((FindingKind::SetupTime, "DI".into(), "W25Q16JV DI before CLK↑"))
+        Some((FindingKind::SetupTime, "DI".into(), "DI before CLK↑"))
     );
 }
 
@@ -550,10 +550,7 @@ fn cs_high_for_less_than_10_ns_between_instructions_is_a_finding() {
         })
     };
     assert_eq!(deselected(ns(10)), None);
-    assert_eq!(
-        deselected(ns(9)),
-        Some((FindingKind::PulseDuration, "CS".into(), "W25Q16JV /CS high"))
-    );
+    assert_eq!(deselected(ns(9)), Some((FindingKind::PulseDuration, "CS".into(), "/CS high")));
 }
 
 /// The bytes of the image from `address` on.
@@ -780,7 +777,7 @@ fn an_io_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
         Err(Fault::Finding {
             kind: FindingKind::SetupTime,
             net: Some(net),
-            by: "W25Q16JV IO before CLK↑",
+            by: "IO before CLK↑",
             ..
         }) if net == "HOLD"
     ));

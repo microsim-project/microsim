@@ -287,7 +287,7 @@ fn a_write_pulse_shorter_than_twp_is_a_finding() {
     events.extend(data(ns(100), Some(1)));
     events.push((ns(144), Pin::We, Drive::High));
     let end = run(events).end;
-    let by = "AS6C62256 tWP, write pulse";
+    let by = "tWP, write pulse";
     assert_eq!(end, found(FindingKind::PulseDuration, "WE#", ns(144), by));
 }
 
@@ -301,7 +301,7 @@ fn ce_low_for_less_than_tcw_is_a_finding() {
     events.extend(data(ns(100), Some(1)));
     events.push((ns(149), Pin::Ce, Drive::High));
     let end = run(events).end;
-    let by = "AS6C62256 tCW, CE# low before the end of write";
+    let by = "tCW, CE# low before the end of write";
     assert_eq!(end, found(FindingKind::PulseDuration, "CE#", ns(149), by));
 }
 
@@ -316,7 +316,7 @@ fn an_address_steady_for_less_than_taw_is_a_finding() {
     events.extend(data(ns(100), Some(1)));
     events.push((ns(148), Pin::We, Drive::High));
     let end = run(events).end;
-    let by = "AS6C62256 tAW, address before the end of write";
+    let by = "tAW, address before the end of write";
     assert_eq!(end, found(FindingKind::SetupTime, "A14", ns(148), by));
 }
 
@@ -328,7 +328,7 @@ fn data_steady_for_less_than_tdw_is_a_finding() {
     let mut events = write(ns(0), 0, 0);
     events.push((ns(46), Pin::Data(3), Drive::High));
     let end = run(events).end;
-    let by = "AS6C62256 tDW, data before the end of write";
+    let by = "tDW, data before the end of write";
     assert_eq!(end, found(FindingKind::SetupTime, "DQ3", ns(70), by));
 }
 
@@ -341,7 +341,7 @@ fn an_address_change_during_a_write_is_a_finding() {
     let mut events = write(ns(0), 0, 0x42);
     events.push((ns(50), Pin::Address(7), Drive::High));
     let end = run(events).end;
-    let by = "AS6C62256 address while CE# and WE# are low";
+    let by = "address while CE# and WE# are low";
     assert_eq!(end, found(FindingKind::HoldTime, "A7", ns(50), by));
 }
 
@@ -363,7 +363,7 @@ fn a_write_cycle_shorter_than_twc_is_a_finding() {
     events.extend(data(ns(100), Some(1)));
     events.extend(address(ns(147), 2));
     let end = run(events).end;
-    let by = "AS6C62256 tWC, write cycle";
+    let by = "tWC, write cycle";
     assert_eq!(end, found(FindingKind::PulseDuration, "A0", ns(147), by));
 }
 
@@ -375,7 +375,7 @@ fn floating_data_at_the_end_of_a_write_is_a_finding() {
     let mut events = write(ns(0), 0, 0);
     events.push((ns(40), Pin::Data(6), Drive::HighZ));
     let end = run(events).end;
-    assert_eq!(end, found(FindingKind::FloatingInput, "DQ6", ns(70), "AS6C62256 DQ6"));
+    assert_eq!(end, found(FindingKind::FloatingInput, "DQ6", ns(70), "DQ6"));
 }
 
 /// An address input that floats when a write starts is a finding.
@@ -386,7 +386,7 @@ fn a_floating_address_at_the_start_of_a_write_is_a_finding() {
     let mut events = vec![(ns(0), Pin::Ce, Drive::Low), (ns(50), Pin::Address(2), Drive::HighZ)];
     events.push((ns(100), Pin::We, Drive::Low));
     let end = run(events).end;
-    assert_eq!(end, found(FindingKind::FloatingInput, "A2", ns(100), "AS6C62256 A2"));
+    assert_eq!(end, found(FindingKind::FloatingInput, "A2", ns(100), "A2"));
 }
 
 /// A WE# that floats while CE# is low is a finding, as it could make a write.
@@ -396,7 +396,7 @@ fn a_floating_address_at_the_start_of_a_write_is_a_finding() {
 fn a_floating_we_while_ce_is_low_is_a_finding() {
     let events = vec![(ns(0), Pin::Ce, Drive::Low), (ns(100), Pin::We, Drive::HighZ)];
     let end = run(events).end;
-    assert_eq!(end, found(FindingKind::FloatingInput, "WE#", ns(100), "AS6C62256 WE#"));
+    assert_eq!(end, found(FindingKind::FloatingInput, "WE#", ns(100), "WE#"));
 }
 
 /// Data driven before the outputs turn off in a write with OE# low is a
@@ -436,7 +436,7 @@ fn another_driver_on_an_output_is_a_contention() {
     };
     let mut drives = [Drive::Low; 18];
     drives[17] = Drive::High;
-    let expected: Vec<String> = (0..8).map(|bit| format!("AS6C62256 DQ{bit}")).collect();
+    let expected: Vec<String> = (0..8).map(|bit| format!("DQ{bit}")).collect();
     assert_eq!(contenders(chip, drives).to_vec(), expected);
 }
 

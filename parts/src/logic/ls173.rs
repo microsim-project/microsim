@@ -139,41 +139,15 @@ impl Timing {
 /// What findings name each flip-flop's pins by: D, D before CLK↑, D after
 /// CLK↑, Q and the net inside the chip that its flip-flop drives.
 const NAMES: [[&str; 5]; 4] = [
-    [
-        "74LS173 1D",
-        "74LS173 1D before CLK↑",
-        "74LS173 1D after CLK↑",
-        "74LS173 1Q",
-        "74LS173 1Q inside",
-    ],
-    [
-        "74LS173 2D",
-        "74LS173 2D before CLK↑",
-        "74LS173 2D after CLK↑",
-        "74LS173 2Q",
-        "74LS173 2Q inside",
-    ],
-    [
-        "74LS173 3D",
-        "74LS173 3D before CLK↑",
-        "74LS173 3D after CLK↑",
-        "74LS173 3Q",
-        "74LS173 3Q inside",
-    ],
-    [
-        "74LS173 4D",
-        "74LS173 4D before CLK↑",
-        "74LS173 4D after CLK↑",
-        "74LS173 4Q",
-        "74LS173 4Q inside",
-    ],
+    ["1D", "1D before CLK↑", "1D after CLK↑", "1Q", "1Q inside"],
+    ["2D", "2D before CLK↑", "2D after CLK↑", "2Q", "2Q inside"],
+    ["3D", "3D before CLK↑", "3D after CLK↑", "3Q", "3Q inside"],
+    ["4D", "4D before CLK↑", "4D after CLK↑", "4Q", "4Q inside"],
 ];
 
 /// What findings name G1 and G2 by: the pin, before CLK↑ and after CLK↑.
-const G: [[&str; 3]; 2] = [
-    ["74LS173 G1", "74LS173 G1 before CLK↑", "74LS173 G1 after CLK↑"],
-    ["74LS173 G2", "74LS173 G2 before CLK↑", "74LS173 G2 after CLK↑"],
-];
+const G: [[&str; 3]; 2] =
+    [["G1", "G1 before CLK↑", "G1 after CLK↑"], ["G2", "G2 before CLK↑", "G2 after CLK↑"]];
 
 /// What the flip-flops hold while CLR is at `clr`: cleared while it is
 /// high, what they held while it is low, and nothing anyone knows else.
@@ -206,9 +180,8 @@ fn enabled([m, n]: [Level; 2]) -> Option<bool> {
 
 /// Put a 74LS173 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let clk = In::new(sim, pins.clk).named("74LS173 CLK");
-    let controls =
-        [In::new(sim, pins.m).named("74LS173 M"), In::new(sim, pins.n).named("74LS173 N")];
+    let clk = In::new(sim, pins.clk).named("CLK");
+    let controls = [In::new(sim, pins.m).named("M"), In::new(sim, pins.n).named("N")];
     let mut d = [clk; 4];
     let mut inside = Vec::with_capacity(4);
     let delays = buffer::Timing {
@@ -224,7 +197,7 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         buffer(sim, In::new(sim, net), controls, enabled, output, delays);
     }
     let mut chip = Ls173 {
-        clr: In::new(sim, pins.clr).named("74LS173 CLR"),
+        clr: In::new(sim, pins.clr).named("CLR"),
         clk,
         g: [(pins.g1, G[0][0]), (pins.g2, G[1][0])]
             .map(|(net, name)| In::new(sim, net).named(name)),
@@ -336,8 +309,8 @@ impl Ls173 {
     /// Report the CLR and CLK pulses that just ended too short.
     fn check_pulses(&self, cx: TaskCx) {
         let pulse = self.timing.requirements.pulse;
-        check_pulse(cx, self.clr, self.before.clr, None, Some(("74LS173 CLR high", pulse)));
-        let (low, high) = (("74LS173 CLK low", pulse), ("74LS173 CLK high", pulse));
+        check_pulse(cx, self.clr, self.before.clr, None, Some(("CLR high", pulse)));
+        let (low, high) = (("CLK low", pulse), ("CLK high", pulse));
         check_pulse(cx, self.clk, self.before.clk, Some(low), Some(high));
     }
 
@@ -370,7 +343,7 @@ impl Ls173 {
         let at = cx.now();
         let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
         if too_soon(self.clr, required.clr_before_clk) {
-            let by = "74LS173 CLR inactive before CLK↑";
+            let by = "CLR inactive before CLK↑";
             cx.report(Finding::setup_time(self.clr.net(), at, by));
         }
         for (&input, [_, before_clk, _]) in self.g.iter().zip(G) {

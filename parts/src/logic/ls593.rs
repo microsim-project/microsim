@@ -235,14 +235,14 @@ impl Timing {
 /// What findings name the pins A/QA to H/QH by: the input, before RCK↑,
 /// and the output.
 const IO: [[&str; 3]; 8] = [
-    ["74LS593 A/QA", "74LS593 A/QA before RCK↑", "74LS593 QA"],
-    ["74LS593 B/QB", "74LS593 B/QB before RCK↑", "74LS593 QB"],
-    ["74LS593 C/QC", "74LS593 C/QC before RCK↑", "74LS593 QC"],
-    ["74LS593 D/QD", "74LS593 D/QD before RCK↑", "74LS593 QD"],
-    ["74LS593 E/QE", "74LS593 E/QE before RCK↑", "74LS593 QE"],
-    ["74LS593 F/QF", "74LS593 F/QF before RCK↑", "74LS593 QF"],
-    ["74LS593 G/QG", "74LS593 G/QG before RCK↑", "74LS593 QG"],
-    ["74LS593 H/QH", "74LS593 H/QH before RCK↑", "74LS593 QH"],
+    ["A/QA", "A/QA before RCK↑", "QA"],
+    ["B/QB", "B/QB before RCK↑", "QB"],
+    ["C/QC", "C/QC before RCK↑", "QC"],
+    ["D/QD", "D/QD before RCK↑", "QD"],
+    ["E/QE", "E/QE before RCK↑", "QE"],
+    ["F/QF", "F/QF before RCK↑", "QF"],
+    ["G/QG", "G/QG before RCK↑", "QG"],
+    ["H/QH", "H/QH before RCK↑", "QH"],
 ];
 
 /// Eight bits, bit 0 for A/QA, each `None` if nobody knows it.
@@ -342,15 +342,15 @@ fn switch(enable: Enable, disable: Disable, was: Drive, is: Drive) -> Time {
 /// Put a 74LS593 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let named = |net, name| In::new(sim, net).named(name);
-    let cload = named(pins.cload, "74LS593 CLOAD");
-    let cclr = named(pins.cclr, "74LS593 CCLR");
-    let cck = named(pins.cck, "74LS593 CCK");
-    let ccken = named(pins.ccken, "74LS593 CCKEN");
-    let ccken_bar = named(pins.ccken_bar, "74LS593 CCKEN bar");
-    let rck = named(pins.rck, "74LS593 RCK");
-    let rcken = named(pins.rcken, "74LS593 RCKEN");
-    let g = named(pins.g, "74LS593 G");
-    let g_bar = named(pins.g_bar, "74LS593 G bar");
+    let cload = named(pins.cload, "CLOAD");
+    let cclr = named(pins.cclr, "CCLR");
+    let cck = named(pins.cck, "CCK");
+    let ccken = named(pins.ccken, "CCKEN");
+    let ccken_bar = named(pins.ccken_bar, "CCKEN bar");
+    let rck = named(pins.rck, "RCK");
+    let rcken = named(pins.rcken, "RCKEN");
+    let g = named(pins.g, "G");
+    let g_bar = named(pins.g_bar, "G bar");
     let mut io = [cload; 8];
     let mut q = Vec::with_capacity(8);
     for (index, [name, _, q_name]) in IO.into_iter().enumerate() {
@@ -373,7 +373,7 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         g_bar,
         io,
         q,
-        rco: Out::delayed(sim, pins.rco, Time::ZERO).push_pull(sim, "74LS593 RCO"),
+        rco: Out::delayed(sim, pins.rco, Time::ZERO).push_pull(sim, "RCO"),
         timing,
         register: [None; 8],
         count: [None; 8],
@@ -475,15 +475,14 @@ impl Ls593 {
     fn check_pulses(&self, cx: TaskCx, before: [Level; 9]) {
         let required = self.timing.requirements;
         let clock = required.counter_clock_pulse;
-        let (low, high) = (("74LS593 CCK low", clock), ("74LS593 CCK high", clock));
+        let (low, high) = (("CCK low", clock), ("CCK high", clock));
         check_pulse(cx, self.cck, before[CCK], Some(low), Some(high));
         let register_clock = required.register_clock_pulse;
-        let (low, high) =
-            (("74LS593 RCK low", register_clock), ("74LS593 RCK high", register_clock));
+        let (low, high) = (("RCK low", register_clock), ("RCK high", register_clock));
         check_pulse(cx, self.rck, before[RCK], Some(low), Some(high));
-        let clear = ("74LS593 CCLR low", required.clear_pulse);
+        let clear = ("CCLR low", required.clear_pulse);
         check_pulse(cx, self.cclr, before[CCLR], Some(clear), None);
-        let load = ("74LS593 CLOAD low", required.load_pulse);
+        let load = ("CLOAD low", required.load_pulse);
         check_pulse(cx, self.cload, before[CLOAD], Some(load), None);
     }
 
@@ -493,7 +492,7 @@ impl Ls593 {
         let cload_rose = before[CLOAD] == Level::Low && now[CLOAD] == Level::High;
         let limit = self.timing.requirements.rck_before_cload;
         if cload_rose && self.registered_at.is_some_and(|edge| at - edge < limit) {
-            cx.report(Finding::setup_time(self.rck.net(), at, "74LS593 RCK↑ before CLOAD↑"));
+            cx.report(Finding::setup_time(self.rck.net(), at, "RCK↑ before CLOAD↑"));
         }
     }
 
@@ -504,7 +503,7 @@ impl Ls593 {
         let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
         if before[RCK] == Level::Low && now[RCK] == Level::High {
             if too_soon(self.rcken, required.rcken_before_rck) {
-                cx.report(Finding::setup_time(self.rcken.net(), at, "74LS593 RCKEN before RCK↑"));
+                cx.report(Finding::setup_time(self.rcken.net(), at, "RCKEN before RCK↑"));
             }
             let taken = self.io.map(|input| match input.level() {
                 Level::Unknown => None,
@@ -575,14 +574,14 @@ impl Ls593 {
     fn check_count_setup(&mut self, cx: TaskCx) {
         let required = self.timing.requirements;
         let at = cx.now();
-        let by = "74LS593 CCK frequency";
+        let by = "CCK frequency";
         check_frequency(cx, self.cck, self.counted_at, required.max_clock_hz, by);
         self.counted_at = Some(at);
         let setups = [
-            (self.cload, required.cload_before_cck, "74LS593 CLOAD inactive before CCK↑"),
-            (self.cclr, required.cclr_before_cck, "74LS593 CCLR inactive before CCK↑"),
-            (self.ccken, required.enable_before_cck, "74LS593 CCKEN before CCK↑"),
-            (self.ccken_bar, required.enable_before_cck, "74LS593 CCKEN bar before CCK↑"),
+            (self.cload, required.cload_before_cck, "CLOAD inactive before CCK↑"),
+            (self.cclr, required.cclr_before_cck, "CCLR inactive before CCK↑"),
+            (self.ccken, required.enable_before_cck, "CCKEN before CCK↑"),
+            (self.ccken_bar, required.enable_before_cck, "CCKEN bar before CCK↑"),
         ];
         for (input, limit, by) in setups {
             if at - input.changed_at() < limit {

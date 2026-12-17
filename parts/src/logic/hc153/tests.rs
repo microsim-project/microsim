@@ -132,7 +132,7 @@ fn another_driver_on_an_output_is_a_contention() {
         let sections = [section(2, y1), section(7, y2)];
         add(sim, Pins { a: inputs[0], b: inputs[1], sections }, Timing::TYPICAL_4V5);
     };
-    assert_eq!(contenders(chip, [Drive::Low; 12]), ["74HC153 1Y", "74HC153 2Y"]);
+    assert_eq!(contenders(chip, [Drive::Low; 12]), ["1Y", "2Y"]);
 }
 
 /// The J, W, D, N, NS and PW packages put 1G and B on pins 1 and 2, 1C3 to 1C0

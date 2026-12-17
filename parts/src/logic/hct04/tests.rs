@@ -35,7 +35,7 @@ fn y_follows_a_after_tpd() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = inverter_contenders(|sim, inverters| add(sim, inverters, Timing::TYPICAL_4V5));
-    assert_eq!(contenders, std::array::from_fn(|y| format!("74HCT04 {}Y", y + 1)));
+    assert_eq!(contenders, std::array::from_fn(|y| format!("{}Y", y + 1)));
 }
 
 /// The SN74HCT04's D, N, NS and PW packages put the inverters' A and Y on pins

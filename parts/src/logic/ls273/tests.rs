@@ -231,7 +231,7 @@ fn clocking_in_a_floating_d_is_a_finding() {
         cx.drive(controls.clk, Drive::High);
     });
     let result = sim.run_until(Time::from_us(1));
-    assert_eq!(result, found(FindingKind::FloatingInput, "7D", HALF, "74LS273 7D"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "7D", HALF, "7D"));
 }
 
 /// While CLR floats, nobody knows what the flip-flops hold, and a clock edge
@@ -252,7 +252,7 @@ fn a_floating_clr_loses_the_flip_flops() {
         cx.drive(controls.clk, Drive::High);
     });
     let result = sim.run_until(Time::from_us(1));
-    assert_eq!(result, found(FindingKind::FloatingInput, "CLR", ns(400), "74LS273 CLR"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "CLR", ns(400), "CLR"));
 }
 
 /// Another driver on an output is a contention, as the outputs drive both
@@ -267,7 +267,7 @@ fn another_driver_on_an_output_is_a_contention() {
         add(sim, Pins { clr, clk, d, q }, Timing::TYPICAL_5V);
     };
     let contenders = contenders(chip, [Drive::Low, Drive::Low]);
-    assert_eq!(contenders, std::array::from_fn(|q| format!("74LS273 {}Q", q + 1)));
+    assert_eq!(contenders, std::array::from_fn(|q| format!("{}Q", q + 1)));
 }
 
 // ---- timing requirements: page 4 ----
@@ -332,7 +332,7 @@ fn clock_and_clear_pulses_must_last() {
         let high =
             |width| events(timing, vec![(EDGE, Pin::Clk, High), (EDGE + ns(width), Pin::Clk, Low)]);
         assert_eq!(high(20), OK);
-        assert_eq!(high(19), found(kind, "CLK", EDGE + ns(19), "74LS273 CLK high"));
+        assert_eq!(high(19), found(kind, "CLK", EDGE + ns(19), "CLK high"));
         // CLK low, between two rising edges.
         let low = |width| {
             let fall = EDGE + ns(50);
@@ -344,12 +344,12 @@ fn clock_and_clear_pulses_must_last() {
             events(timing, script)
         };
         assert_eq!(low(20), OK);
-        assert_eq!(low(19), found(kind, "CLK", EDGE + ns(69), "74LS273 CLK low"));
+        assert_eq!(low(19), found(kind, "CLK", EDGE + ns(69), "CLK low"));
         // CLR low.
         let clear =
             |width| events(timing, vec![(EDGE, Pin::Clr, Low), (EDGE + ns(width), Pin::Clr, High)]);
         assert_eq!(clear(20), OK);
-        assert_eq!(clear(19), found(kind, "CLR", EDGE + ns(19), "74LS273 CLR low"));
+        assert_eq!(clear(19), found(kind, "CLR", EDGE + ns(19), "CLR low"));
     }
 }
 
@@ -366,10 +366,10 @@ fn d_must_be_steady_around_the_clock_edge() {
         let d =
             |at| events(timing, vec![(EDGE, Pin::Clk, Drive::High), (at, Pin::D2, Drive::High)]);
         assert_eq!(d(EDGE - ns(20)), OK);
-        let by = "74LS273 2D before CLK↑";
+        let by = "2D before CLK↑";
         assert_eq!(d(EDGE - ns(19)), found(setup, "2D", EDGE, by));
         assert_eq!(d(EDGE), found(setup, "2D", EDGE, by));
-        let by = "74LS273 2D after CLK↑";
+        let by = "2D after CLK↑";
         assert_eq!(d(EDGE + ns(4)), found(hold, "2D", EDGE + ns(4), by));
         assert_eq!(d(EDGE + ns(5)), OK);
     }
@@ -391,7 +391,7 @@ fn clr_must_be_inactive_before_the_clock_edge() {
             )
         };
         assert_eq!(clear(EDGE - ns(25)), OK);
-        let by = "74LS273 CLR inactive before CLK↑";
+        let by = "CLR inactive before CLK↑";
         assert_eq!(clear(EDGE - ns(24)), found(kind, "CLR", EDGE, by));
     }
 }

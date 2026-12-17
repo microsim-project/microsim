@@ -207,7 +207,7 @@ fn another_driver_on_an_output_is_a_contention() {
         let pins = Pins { address, data, ce: inputs[16], oe: inputs[17] };
         add(sim, pins, Timing::AT27C1024_45, vec![0; WORDS]);
     };
-    let expected: Vec<String> = (0..16).map(|bit| format!("AT27C1024 O{bit}")).collect();
+    let expected: Vec<String> = (0..16).map(|bit| format!("O{bit}")).collect();
     assert_eq!(contenders(chip, [Drive::Low; 18]).to_vec(), expected);
 }
 

@@ -76,16 +76,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const Y: [&str; 8] = [
-    "74HC540 Y1",
-    "74HC540 Y2",
-    "74HC540 Y3",
-    "74HC540 Y4",
-    "74HC540 Y5",
-    "74HC540 Y6",
-    "74HC540 Y7",
-    "74HC540 Y8",
-];
+const Y: [&str; 8] = ["Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "Y7", "Y8"];
 
 /// Whether the outputs are enabled while OE1 and OE2 are at `levels`: not
 /// while either is high, and nobody knows while neither is and one is not

@@ -128,7 +128,7 @@ impl Timing {
 
 /// How a target names DQ and its timing limits in findings.
 ///
-/// Such as "DS18B20 tRSTH, reset to the first slot".
+/// Such as "tRSTH, reset to the first slot".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Labels {
     pub dq: &'static str,

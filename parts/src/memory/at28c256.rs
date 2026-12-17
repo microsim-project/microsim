@@ -191,35 +191,11 @@ impl Timing {
 }
 
 /// What findings name the address inputs by.
-const ADDRESS: [&str; 15] = [
-    "AT28C256 A0",
-    "AT28C256 A1",
-    "AT28C256 A2",
-    "AT28C256 A3",
-    "AT28C256 A4",
-    "AT28C256 A5",
-    "AT28C256 A6",
-    "AT28C256 A7",
-    "AT28C256 A8",
-    "AT28C256 A9",
-    "AT28C256 A10",
-    "AT28C256 A11",
-    "AT28C256 A12",
-    "AT28C256 A13",
-    "AT28C256 A14",
-];
+const ADDRESS: [&str; 15] =
+    ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "A13", "A14"];
 
 /// What findings name the data inputs and outputs by.
-const DATA: [&str; 8] = [
-    "AT28C256 I/O0",
-    "AT28C256 I/O1",
-    "AT28C256 I/O2",
-    "AT28C256 I/O3",
-    "AT28C256 I/O4",
-    "AT28C256 I/O5",
-    "AT28C256 I/O6",
-    "AT28C256 I/O7",
-];
+const DATA: [&str; 8] = ["I/O0", "I/O1", "I/O2", "I/O3", "I/O4", "I/O5", "I/O6", "I/O7"];
 
 /// The command that turns software data protection on, as bytes at their
 /// addresses (section 6.11).
@@ -341,9 +317,9 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eeprom 
         outputs: (0..8)
             .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
             .collect(),
-        ce: In::new(sim, pins.ce).named("AT28C256 CE"),
-        oe: In::new(sim, pins.oe).named("AT28C256 OE"),
-        we: In::new(sim, pins.we).named("AT28C256 WE"),
+        ce: In::new(sim, pins.ce).named("CE"),
+        oe: In::new(sim, pins.oe).named("OE"),
+        we: In::new(sim, pins.we).named("WE"),
         timing,
         stored: memory.clone(),
         shown: Outputs::Disabled,
@@ -499,7 +475,7 @@ impl At28c256 {
         }
         for (input, (was, is)) in self.address.iter().zip(before.address.iter().zip(&now.address)) {
             if was != is {
-                let by = "AT28C256 tAH, address after the write pulse starts";
+                let by = "tAH, address after the write pulse starts";
                 cx.report(Finding::hold_time(input.net(), at, by));
             }
         }
@@ -513,7 +489,7 @@ impl At28c256 {
             && let Some(ended) = self.ended_at
             && at - ended < self.timing.requirements.write_pulse_high
         {
-            let by = "AT28C256 tWPH, write pulse high";
+            let by = "tWPH, write pulse high";
             cx.report(Finding::pulse_duration(started_by.net(), at, by));
         }
         self.started_at = Some(at);
@@ -529,12 +505,12 @@ impl At28c256 {
         self.pulse = None;
         self.ended_at = Some(at);
         if at - pulse.started < required.write_pulse {
-            let by = "AT28C256 tWP, write pulse";
+            let by = "tWP, write pulse";
             cx.report(Finding::pulse_duration(ended_by.net(), at, by));
         }
         for input in self.data {
             if at - input.changed_at() < required.data_before_end {
-                let by = "AT28C256 tDS, data before the write pulse ends";
+                let by = "tDS, data before the write pulse ends";
                 cx.report(Finding::setup_time(input.net(), at, by));
             }
         }
@@ -659,11 +635,11 @@ fn start_load(
     timing: Timing,
 ) -> Option<usize> {
     if cycle.is_some_and(|cycle| cycle.ends.is_some()) {
-        cx.report(Finding::busy(at, "AT28C256 write cycle"));
+        cx.report(Finding::busy(at, "write cycle"));
         return None;
     }
     if at < timing.requirements.power_on_delay {
-        cx.report(Finding::busy(at, "AT28C256 power-on delay"));
+        cx.report(Finding::busy(at, "power-on delay"));
         return None;
     }
     let mut latched = 0;
@@ -681,7 +657,7 @@ fn check_page(cx: TaskCx, at: Time, address: &[In; 15], loads: &[(usize, u8)]) {
         let differs = (first ^ last) & PAGE;
         if differs != 0 {
             let bit = differs.trailing_zeros() as usize;
-            let by = "AT28C256 A6 to A14, the page of a page write";
+            let by = "A6 to A14, the page of a page write";
             cx.report(Finding::hold_time(address[bit].net(), at, by));
         }
     }

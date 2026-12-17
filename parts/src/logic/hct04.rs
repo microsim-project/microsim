@@ -35,8 +35,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const Y: [&str; 6] =
-    ["74HCT04 1Y", "74HCT04 2Y", "74HCT04 3Y", "74HCT04 4Y", "74HCT04 5Y", "74HCT04 6Y"];
+const Y: [&str; 6] = ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"];
 
 /// Put a 74HCT04 on the board, with its 6 inverters on `inverters`.
 pub fn add(sim: &mut Sim, inverters: [OneInput; 6], timing: Timing) {

@@ -158,14 +158,14 @@ impl Timing {
 
 /// What findings name each flip-flop's D, its timing and its Q by.
 const NAMES: [[&str; 4]; 8] = [
-    ["74HCT574 D0", "74HCT574 D0 before CP↑", "74HCT574 D0 after CP↑", "74HCT574 Q0"],
-    ["74HCT574 D1", "74HCT574 D1 before CP↑", "74HCT574 D1 after CP↑", "74HCT574 Q1"],
-    ["74HCT574 D2", "74HCT574 D2 before CP↑", "74HCT574 D2 after CP↑", "74HCT574 Q2"],
-    ["74HCT574 D3", "74HCT574 D3 before CP↑", "74HCT574 D3 after CP↑", "74HCT574 Q3"],
-    ["74HCT574 D4", "74HCT574 D4 before CP↑", "74HCT574 D4 after CP↑", "74HCT574 Q4"],
-    ["74HCT574 D5", "74HCT574 D5 before CP↑", "74HCT574 D5 after CP↑", "74HCT574 Q5"],
-    ["74HCT574 D6", "74HCT574 D6 before CP↑", "74HCT574 D6 after CP↑", "74HCT574 Q6"],
-    ["74HCT574 D7", "74HCT574 D7 before CP↑", "74HCT574 D7 after CP↑", "74HCT574 Q7"],
+    ["D0", "D0 before CP↑", "D0 after CP↑", "Q0"],
+    ["D1", "D1 before CP↑", "D1 after CP↑", "Q1"],
+    ["D2", "D2 before CP↑", "D2 after CP↑", "Q2"],
+    ["D3", "D3 before CP↑", "D3 after CP↑", "Q3"],
+    ["D4", "D4 before CP↑", "D4 after CP↑", "Q4"],
+    ["D5", "D5 before CP↑", "D5 after CP↑", "Q5"],
+    ["D6", "D6 before CP↑", "D6 after CP↑", "Q6"],
+    ["D7", "D7 before CP↑", "D7 after CP↑", "Q7"],
 ];
 
 /// How an output that shows `bit` of `register` is driven, with OE at `oe`.
@@ -179,8 +179,8 @@ fn output(register: Bits, bit: usize, oe: Level) -> Drive {
 
 /// Put a 74HCT574 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let oe = In::new(sim, pins.oe).named("74HCT574 OE");
-    let cp = In::new(sim, pins.cp).named("74HCT574 CP");
+    let oe = In::new(sim, pins.oe).named("OE");
+    let cp = In::new(sim, pins.cp).named("CP");
     let mut d = [oe; 8];
     let mut q = Vec::with_capacity(8);
     for (index, [name, .., q_name]) in NAMES.into_iter().enumerate() {
@@ -204,7 +204,7 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
             let now = (oe.level(), cp.level(), d.map(In::level));
             let at = cx.now();
             let pulse = required.clock_pulse;
-            let (low, high) = (("74HCT574 CP low", pulse), ("74HCT574 CP high", pulse));
+            let (low, high) = (("CP low", pulse), ("CP high", pulse));
             check_pulse(cx, cp, before.1, Some(low), Some(high));
             for ((input, [.., after, _]), (was, is)) in
                 d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
@@ -221,7 +221,7 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
             before = now;
 
             if cp_rose {
-                let by = "74HCT574 CP frequency";
+                let by = "CP frequency";
                 check_frequency(cx, cp, clocked_at, required.max_clock_hz, by);
                 for (&input, [_, before_cp, ..]) in d.iter().zip(NAMES) {
                     if at - input.changed_at() < required.d_before_cp {

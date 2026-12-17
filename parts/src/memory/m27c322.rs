@@ -90,22 +90,8 @@ impl Timing {
 
 /// What contention findings name the outputs by.
 const DATA: [&str; 16] = [
-    "M27C322 Q0",
-    "M27C322 Q1",
-    "M27C322 Q2",
-    "M27C322 Q3",
-    "M27C322 Q4",
-    "M27C322 Q5",
-    "M27C322 Q6",
-    "M27C322 Q7",
-    "M27C322 Q8",
-    "M27C322 Q9",
-    "M27C322 Q10",
-    "M27C322 Q11",
-    "M27C322 Q12",
-    "M27C322 Q13",
-    "M27C322 Q14",
-    "M27C322 Q15",
+    "Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11", "Q12", "Q13", "Q14",
+    "Q15",
 ];
 
 /// Put an M27C322 on the board, holding `words`.

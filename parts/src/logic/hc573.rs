@@ -120,14 +120,14 @@ impl Timing {
 
 /// What findings name each latch's D, its timing and its Q by.
 const NAMES: [[&str; 4]; 8] = [
-    ["74HC573 1D", "74HC573 1D before LE↓", "74HC573 1D after LE↓", "74HC573 1Q"],
-    ["74HC573 2D", "74HC573 2D before LE↓", "74HC573 2D after LE↓", "74HC573 2Q"],
-    ["74HC573 3D", "74HC573 3D before LE↓", "74HC573 3D after LE↓", "74HC573 3Q"],
-    ["74HC573 4D", "74HC573 4D before LE↓", "74HC573 4D after LE↓", "74HC573 4Q"],
-    ["74HC573 5D", "74HC573 5D before LE↓", "74HC573 5D after LE↓", "74HC573 5Q"],
-    ["74HC573 6D", "74HC573 6D before LE↓", "74HC573 6D after LE↓", "74HC573 6Q"],
-    ["74HC573 7D", "74HC573 7D before LE↓", "74HC573 7D after LE↓", "74HC573 7Q"],
-    ["74HC573 8D", "74HC573 8D before LE↓", "74HC573 8D after LE↓", "74HC573 8Q"],
+    ["1D", "1D before LE↓", "1D after LE↓", "1Q"],
+    ["2D", "2D before LE↓", "2D after LE↓", "2Q"],
+    ["3D", "3D before LE↓", "3D after LE↓", "3Q"],
+    ["4D", "4D before LE↓", "4D after LE↓", "4Q"],
+    ["5D", "5D before LE↓", "5D after LE↓", "5Q"],
+    ["6D", "6D before LE↓", "6D after LE↓", "6Q"],
+    ["7D", "7D before LE↓", "7D after LE↓", "7Q"],
+    ["8D", "8D before LE↓", "8D after LE↓", "8Q"],
 ];
 
 /// How an output that shows `bit` of `latches` is driven, with OE at `oe`.
@@ -141,8 +141,8 @@ fn output(latches: Bits, bit: usize, oe: Level) -> Drive {
 
 /// Put a 74HC573 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let oe = In::new(sim, pins.oe).named("74HC573 OE");
-    let le = In::new(sim, pins.le).named("74HC573 LE");
+    let oe = In::new(sim, pins.oe).named("OE");
+    let le = In::new(sim, pins.le).named("LE");
     let mut d = [oe; 8];
     let mut q = Vec::with_capacity(8);
     for (index, [name, .., q_name]) in NAMES.into_iter().enumerate() {
@@ -168,7 +168,7 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
             first([oe, le].into_iter().chain(d).map(In::changed)).await;
             let now = (oe.level(), le.level(), d.map(In::level));
             let at = cx.now();
-            check_pulse(cx, le, before.1, None, Some(("74HC573 LE high", required.le_pulse)));
+            check_pulse(cx, le, before.1, None, Some(("LE high", required.le_pulse)));
             for ((input, [.., after, _]), (was, is)) in
                 d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
             {

@@ -69,10 +69,7 @@ impl Timing {
 }
 
 /// What contention findings name each decoder's outputs by.
-const Y: [[&str; 4]; 2] = [
-    ["74HCT139 1Y0", "74HCT139 1Y1", "74HCT139 1Y2", "74HCT139 1Y3"],
-    ["74HCT139 2Y0", "74HCT139 2Y1", "74HCT139 2Y2", "74HCT139 2Y3"],
-];
+const Y: [[&str; 4]; 2] = [["1Y0", "1Y1", "1Y2", "1Y3"], ["2Y0", "2Y1", "2Y2", "2Y3"]];
 
 /// Put a 74HCT139 on the board, with decoders 1 and 2 on `decoders`.
 pub fn add(sim: &mut Sim, decoders: [Decoder; 2], timing: Timing) {

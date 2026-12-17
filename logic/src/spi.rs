@@ -83,7 +83,7 @@ pub struct Clock {
 }
 
 /// What the findings of a target name its inputs and requirements, such
-/// as "W25Q16JV CLK" and "W25Q16JV CLK high".
+/// as "CLK" and "CLK high".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Labels {
     pub cs: &'static str,
@@ -95,7 +95,7 @@ pub struct Labels {
 }
 
 /// What the findings of a target with four data lines name them, IO0 to
-/// IO3, and their set-up time, such as "W25Q16JV IO before CLK↑".
+/// IO3, and their set-up time, such as "IO before CLK↑".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuadLabels {
     pub io: [&'static str; 4],

@@ -185,24 +185,23 @@ impl Timing {
 }
 
 const LABELS: Labels = Labels {
-    scl: "PCA9685 SCL",
-    sda: "PCA9685 SDA",
-    clock_period: "PCA9685 fSCL, SCL period",
-    clock_high: "PCA9685 tHIGH, SCL high",
-    clock_low: "PCA9685 tLOW, SCL low",
-    start_hold: "PCA9685 tHD;STA, START to SCL falling",
-    start_setup: "PCA9685 tSU;STA, SCL rising to START",
-    data_setup: "PCA9685 tSU;DAT, SDA to SCL rising",
-    stop_setup: "PCA9685 tSU;STO, SCL rising to STOP",
-    bus_free: "PCA9685 tBUF, STOP to START",
+    scl: "SCL",
+    sda: "SDA",
+    clock_period: "fSCL, SCL period",
+    clock_high: "tHIGH, SCL high",
+    clock_low: "tLOW, SCL low",
+    start_hold: "tHD;STA, START to SCL falling",
+    start_setup: "tSU;STA, SCL rising to START",
+    data_setup: "tSU;DAT, SDA to SCL rising",
+    stop_setup: "tSU;STO, SCL rising to STOP",
+    bus_free: "tBUF, STOP to START",
 };
 
-const ADDRESS_NAMES: [&str; 6] =
-    ["PCA9685 A0", "PCA9685 A1", "PCA9685 A2", "PCA9685 A3", "PCA9685 A4", "PCA9685 A5"];
+const ADDRESS_NAMES: [&str; 6] = ["A0", "A1", "A2", "A3", "A4", "A5"];
 
 /// Who reports a restart or PWM access too soon after SLEEP is cleared.
-const SLEEP_TO_RESTART: &str = "PCA9685 500 µs, SLEEP cleared to RESTART";
-const SLEEP_TO_PWM: &str = "PCA9685 500 µs, SLEEP cleared to a PWM register";
+const SLEEP_TO_RESTART: &str = "500 µs, SLEEP cleared to RESTART";
+const SLEEP_TO_PWM: &str = "500 µs, SLEEP cleared to a PWM register";
 
 /// How long SDA or SCL may be held low before the bus interface may reset
 /// itself (table 15 note 1).
@@ -682,8 +681,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         address: std::array::from_fn(|bit| {
             In::new(sim, pins.address[bit]).named(ADDRESS_NAMES[bit])
         }),
-        oe: In::new(sim, pins.oe).named("PCA9685 OE"),
-        extclk: In::new(sim, pins.extclk).named("PCA9685 EXTCLK"),
+        oe: In::new(sim, pins.oe).named("OE"),
+        extclk: In::new(sim, pins.extclk).named("EXTCLK"),
         sda: pins.sda,
         led: pins.led.map(|net| Out::delayed(sim, net, Time::ZERO)),
         registers: sim.state(POWER_ON),

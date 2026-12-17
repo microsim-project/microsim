@@ -315,9 +315,7 @@ fn an_unclear_address_reads_as_levels_nobody_knows() {
 /// left open tends to read high, but the datasheet does not say so.
 #[test]
 fn a_floating_address_or_data_input_at_a_write_is_a_finding() {
-    for (floats, net, at, by) in
-        [(true, "A1", ns(20), "74F189 A1"), (false, "D2", ns(40), "74F189 D2")]
-    {
+    for (floats, net, at, by) in [(true, "A1", ns(20), "A1"), (false, "D2", ns(40), "D2")] {
         let mut sim = Sim::new();
         let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
         sim.drive(controls.cs, Drive::Low);
@@ -348,7 +346,7 @@ fn a_floating_we_while_selected_is_a_finding() {
         cx.drive(controls.cs, Drive::Low);
     });
     let result = sim.run_until(Time::from_us(1));
-    assert_eq!(result, found(FindingKind::FloatingInput, "WE", ns(200), "74F189 WE"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "WE", ns(200), "WE"));
 }
 
 /// Another driver on an output while the chip reads is a contention, as the
@@ -365,7 +363,7 @@ fn another_driver_on_an_output_is_a_contention() {
     let mut drives = [Drive::Low; 10];
     drives[5] = Drive::High;
     let contenders = contenders(chip, drives);
-    assert_eq!(contenders, ["Ō0", "Ō1", "Ō2", "Ō3"].map(|name| format!("74F189 {name}")));
+    assert_eq!(contenders, ["Ō0", "Ō1", "Ō2", "Ō3"]);
 }
 
 // ---- timing requirements: page 4 ----
@@ -436,7 +434,7 @@ fn a_write_within_every_requirement_is_no_finding() {
 #[test]
 fn the_address_must_be_steady_through_a_write() {
     let kind = FindingKind::HoldTime;
-    let by = "74F189 An after WE↑";
+    let by = "An after WE↑";
     let change = |at| write_with(vec![(at, Pin::A(2), Drive::High)]);
     assert_eq!(change(FALL), OK);
     assert_eq!(change(FALL + ns(50)), found(kind, "A2", FALL + ns(50), by));
@@ -451,7 +449,7 @@ fn the_address_must_be_steady_through_a_write() {
 fn the_data_must_be_steady_before_we_rises() {
     let change = |at| write_with(vec![(at, Pin::D(3), Drive::High)]);
     assert_eq!(change(RISE - ns(10)), OK);
-    let by = "74F189 Dn before WE↑";
+    let by = "Dn before WE↑";
     assert_eq!(change(RISE - ns(9)), found(FindingKind::SetupTime, "D3", RISE, by));
     assert_eq!(change(RISE), found(FindingKind::SetupTime, "D3", RISE, by));
     assert_eq!(change(RISE + ps(1)), OK);
@@ -475,10 +473,10 @@ fn cs_must_be_low_through_a_write() {
         })
     };
     assert_eq!(falls(FALL), OK);
-    let by = "74F189 CS before WE↓";
+    let by = "CS before WE↓";
     assert_eq!(falls(FALL + ns(1)), found(setup, "CS", FALL + ns(1), by));
     let rises = |at| write_with(vec![(at, Pin::Cs, Drive::High)]);
-    let by = "74F189 CS after WE↑";
+    let by = "CS after WE↑";
     assert_eq!(rises(RISE - ns(1)), found(hold, "CS", RISE - ns(1), by));
     assert_eq!(rises(RISE + ps(5_999)), found(hold, "CS", RISE + ps(5_999), by));
     assert_eq!(rises(RISE + ns(6)), OK);
@@ -499,7 +497,7 @@ fn a_write_pulse_must_last_6_ns() {
         })
     };
     assert_eq!(pulse(ns(6)), OK);
-    let by = "74F189 WE low";
+    let by = "WE low";
     assert_eq!(pulse(ps(5_999)), found(FindingKind::PulseDuration, "WE", FALL + ps(5_999), by));
 }
 

@@ -111,7 +111,7 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
             kind: FindingKind::Contention,
             net: Some("BUS".into()),
             time: Time::from_us(1),
-            by: "74HC244 1Y1",
+            by: "1Y1",
             component: None,
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));

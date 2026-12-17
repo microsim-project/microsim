@@ -130,7 +130,7 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
 fn another_driver_on_an_output_is_a_contention() {
     for (decoder, number) in [(0, 1), (1, 2)] {
         let contenders = contenders(chip(Timing::TYPICAL_5V, decoder), [L, L, L]);
-        assert_eq!(contenders, std::array::from_fn(|y| format!("74LS139 {number}Y{y}")));
+        assert_eq!(contenders, std::array::from_fn(|y| format!("{number}Y{y}")));
     }
 }
 

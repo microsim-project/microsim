@@ -163,31 +163,10 @@ impl Timing {
 }
 
 /// What findings name the address inputs by.
-const ADDRESS: [&str; 11] = [
-    "AT28C16 A0",
-    "AT28C16 A1",
-    "AT28C16 A2",
-    "AT28C16 A3",
-    "AT28C16 A4",
-    "AT28C16 A5",
-    "AT28C16 A6",
-    "AT28C16 A7",
-    "AT28C16 A8",
-    "AT28C16 A9",
-    "AT28C16 A10",
-];
+const ADDRESS: [&str; 11] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10"];
 
 /// What findings name the data inputs and outputs by.
-const DATA: [&str; 8] = [
-    "AT28C16 I/O0",
-    "AT28C16 I/O1",
-    "AT28C16 I/O2",
-    "AT28C16 I/O3",
-    "AT28C16 I/O4",
-    "AT28C16 I/O5",
-    "AT28C16 I/O6",
-    "AT28C16 I/O7",
-];
+const DATA: [&str; 8] = ["I/O0", "I/O1", "I/O2", "I/O3", "I/O4", "I/O5", "I/O6", "I/O7"];
 
 /// An AT28C16 on the board, as seen by a test.
 #[derive(Clone, Debug)]
@@ -237,9 +216,9 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, memory: Vec<u8>) -> Eeprom
         outputs: (0..8)
             .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
             .collect(),
-        ce: In::new(sim, pins.ce).named("AT28C16 CE"),
-        oe: In::new(sim, pins.oe).named("AT28C16 OE"),
-        we: In::new(sim, pins.we).named("AT28C16 WE"),
+        ce: In::new(sim, pins.ce).named("CE"),
+        oe: In::new(sim, pins.oe).named("OE"),
+        we: In::new(sim, pins.we).named("WE"),
         timing,
         stored: memory.clone(),
         shown: Outputs::Disabled,
@@ -388,7 +367,7 @@ impl At28c16 {
         }
         for (input, (was, is)) in self.address.iter().zip(before.address.iter().zip(&now.address)) {
             if was != is {
-                let by = "AT28C16 tAH, address after the write pulse starts";
+                let by = "tAH, address after the write pulse starts";
                 cx.report(Finding::hold_time(input.net(), at, by));
             }
         }
@@ -401,20 +380,20 @@ impl At28c16 {
         let at = cx.now();
         for input in self.address {
             if at - input.changed_at() < required.address_before_write {
-                let by = "AT28C16 tAS, address before the write pulse starts";
+                let by = "tAS, address before the write pulse starts";
                 cx.report(Finding::setup_time(input.net(), at, by));
             }
         }
         if at - self.oe.changed_at() < required.oe_before_write {
-            let by = "AT28C16 tOES, OE high before the write pulse starts";
+            let by = "tOES, OE high before the write pulse starts";
             cx.report(Finding::setup_time(self.oe.net(), at, by));
         }
         if self.cycle.is_some() {
-            cx.report(Finding::busy(at, "AT28C16 write cycle"));
+            cx.report(Finding::busy(at, "write cycle"));
             return None;
         }
         if at < required.power_on_delay {
-            cx.report(Finding::busy(at, "AT28C16 power-on delay"));
+            cx.report(Finding::busy(at, "power-on delay"));
             return None;
         }
         let mut latched = 0;
@@ -434,12 +413,12 @@ impl At28c16 {
         self.ended_at = Some(at);
         let width = at - pulse.started;
         if width < required.write_pulse_min || width > required.write_pulse_max {
-            let by = "AT28C16 tWP, write pulse";
+            let by = "tWP, write pulse";
             cx.report(Finding::pulse_duration(ended_by.net(), at, by));
         }
         for input in self.data {
             if at - input.changed_at() < required.data_before_end {
-                let by = "AT28C16 tDS, data before the write pulse ends";
+                let by = "tDS, data before the write pulse ends";
                 cx.report(Finding::setup_time(input.net(), at, by));
             }
         }
@@ -466,13 +445,13 @@ impl At28c16 {
         if before.data != now.data && soon_after(required.data_after_end) {
             for (input, (was, is)) in self.data.iter().zip(before.data.iter().zip(&now.data)) {
                 if was != is {
-                    let by = "AT28C16 tDH, data after the write pulse ends";
+                    let by = "tDH, data after the write pulse ends";
                     cx.report(Finding::hold_time(input.net(), at, by));
                 }
             }
         }
         if oe_changed && soon_after(required.oe_after_end) {
-            let by = "AT28C16 tOEH, OE high after the write pulse ends";
+            let by = "tOEH, OE high after the write pulse ends";
             cx.report(Finding::hold_time(self.oe.net(), at, by));
         }
     }

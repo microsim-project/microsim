@@ -40,7 +40,7 @@ fn y_follows_its_inputs_after_tplh_and_tphl() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = two_input_contenders(|sim, gates| add(sim, gates, Timing::TYPICAL_5V));
-    assert_eq!(contenders, ["74LS08 1Y", "74LS08 2Y", "74LS08 3Y", "74LS08 4Y"]);
+    assert_eq!(contenders, ["1Y", "2Y", "3Y", "4Y"]);
 }
 
 /// The SN74LS08's D, J and N packages put 1A, 1B and 1Y on pins 1, 2 and 3, 2A,

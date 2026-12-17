@@ -176,35 +176,11 @@ impl Timing {
 }
 
 /// What findings name the address inputs by.
-const ADDRESS: [&str; 15] = [
-    "AS6C62256 A0",
-    "AS6C62256 A1",
-    "AS6C62256 A2",
-    "AS6C62256 A3",
-    "AS6C62256 A4",
-    "AS6C62256 A5",
-    "AS6C62256 A6",
-    "AS6C62256 A7",
-    "AS6C62256 A8",
-    "AS6C62256 A9",
-    "AS6C62256 A10",
-    "AS6C62256 A11",
-    "AS6C62256 A12",
-    "AS6C62256 A13",
-    "AS6C62256 A14",
-];
+const ADDRESS: [&str; 15] =
+    ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "A13", "A14"];
 
 /// What findings name the data inputs and outputs by.
-const DATA: [&str; 8] = [
-    "AS6C62256 DQ0",
-    "AS6C62256 DQ1",
-    "AS6C62256 DQ2",
-    "AS6C62256 DQ3",
-    "AS6C62256 DQ4",
-    "AS6C62256 DQ5",
-    "AS6C62256 DQ6",
-    "AS6C62256 DQ7",
-];
+const DATA: [&str; 8] = ["DQ0", "DQ1", "DQ2", "DQ3", "DQ4", "DQ5", "DQ6", "DQ7"];
 
 /// A byte as the RAM holds it: each bit, if it was ever written.
 type Byte = [Option<bool>; 8];
@@ -271,9 +247,9 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Ram {
         outputs: (0..8)
             .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
             .collect(),
-        ce: In::new(sim, pins.ce).named("AS6C62256 CE#"),
-        oe: In::new(sim, pins.oe).named("AS6C62256 OE#"),
-        we: In::new(sim, pins.we).named("AS6C62256 WE#"),
+        ce: In::new(sim, pins.ce).named("CE#"),
+        oe: In::new(sim, pins.oe).named("OE#"),
+        we: In::new(sim, pins.we).named("WE#"),
         timing,
         stored: memory.clone(),
         schedule: VecDeque::new(),
@@ -414,15 +390,15 @@ impl As6c62256 {
         let soon_after = self.ended_at.is_some_and(|edge| at - edge < required.address_after_end);
         for input in changed(&self.address, &before.address, &now.address) {
             if self.write.is_some() && writing {
-                let by = "AS6C62256 address while CE# and WE# are low";
+                let by = "address while CE# and WE# are low";
                 cx.report(Finding::hold_time(input.net(), at, by));
             }
             if soon_after {
-                let by = "AS6C62256 tWR, address after the end of write";
+                let by = "tWR, address after the end of write";
                 cx.report(Finding::hold_time(input.net(), at, by));
             }
             if self.wrote && at - self.address_since < required.write_cycle {
-                let by = "AS6C62256 tWC, write cycle";
+                let by = "tWC, write cycle";
                 cx.report(Finding::pulse_duration(input.net(), at, by));
             }
         }
@@ -438,7 +414,7 @@ impl As6c62256 {
             return;
         }
         for input in changed(&self.data, &before.data, &now.data) {
-            let by = "AS6C62256 tDH, data after the end of write";
+            let by = "tDH, data after the end of write";
             cx.report(Finding::hold_time(input.net(), at, by));
         }
     }
@@ -448,7 +424,7 @@ impl As6c62256 {
         let at = cx.now();
         for input in self.address {
             if at - input.changed_at() < self.timing.requirements.address_before_write {
-                let by = "AS6C62256 tAS, address before the write";
+                let by = "tAS, address before the write";
                 cx.report(Finding::setup_time(input.net(), at, by));
             }
         }
@@ -467,22 +443,22 @@ impl As6c62256 {
         let required = self.timing.requirements;
         let at = cx.now();
         if at - write.we_low_since < required.write_pulse {
-            let by = "AS6C62256 tWP, write pulse";
+            let by = "tWP, write pulse";
             cx.report(Finding::pulse_duration(self.we.net(), at, by));
         }
         if at - write.ce_low_since < required.ce_before_end {
-            let by = "AS6C62256 tCW, CE# low before the end of write";
+            let by = "tCW, CE# low before the end of write";
             cx.report(Finding::pulse_duration(self.ce.net(), at, by));
         }
         for input in self.address {
             if at - input.changed_at() < required.address_before_end {
-                let by = "AS6C62256 tAW, address before the end of write";
+                let by = "tAW, address before the end of write";
                 cx.report(Finding::setup_time(input.net(), at, by));
             }
         }
         for input in self.data {
             if at - input.changed_at() < required.data_before_end {
-                let by = "AS6C62256 tDW, data before the end of write";
+                let by = "tDW, data before the end of write";
                 cx.report(Finding::setup_time(input.net(), at, by));
             }
         }

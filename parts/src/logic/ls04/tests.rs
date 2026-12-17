@@ -38,10 +38,7 @@ fn y_follows_a_after_tplh_and_tphl() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = inverter_contenders(|sim, inverters| add(sim, inverters, Timing::TYPICAL_5V));
-    assert_eq!(
-        contenders,
-        ["74LS04 1Y", "74LS04 2Y", "74LS04 3Y", "74LS04 4Y", "74LS04 5Y", "74LS04 6Y"]
-    );
+    assert_eq!(contenders, ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"]);
 }
 
 /// The SN74LS04's D, DB, N and NS packages put 1A and 1Y on pins 1 and 2, 2A

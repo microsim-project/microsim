@@ -202,36 +202,30 @@ impl Timing {
 
 /// What findings name the chip's pins and requirements by.
 const NAMES: counter::Names = counter::Names {
-    clr: "74HCT161 MR",
-    clk: "74HCT161 CP",
-    load: "74HCT161 SPE",
-    enables: [
-        ["74HCT161 PE", "74HCT161 PE before CP↑", "74HCT161 PE after CP↑"],
-        ["74HCT161 TE", "74HCT161 TE before CP↑", "74HCT161 TE after CP↑"],
-    ],
+    clr: "MR",
+    clk: "CP",
+    load: "SPE",
+    enables: [["PE", "PE before CP↑", "PE after CP↑"], ["TE", "TE before CP↑", "TE after CP↑"]],
     data: [
-        ["74HCT161 P0", "74HCT161 P0 before CP↑", "74HCT161 P0 after CP↑", "74HCT161 Q0"],
-        ["74HCT161 P1", "74HCT161 P1 before CP↑", "74HCT161 P1 after CP↑", "74HCT161 Q1"],
-        ["74HCT161 P2", "74HCT161 P2 before CP↑", "74HCT161 P2 after CP↑", "74HCT161 Q2"],
-        ["74HCT161 P3", "74HCT161 P3 before CP↑", "74HCT161 P3 after CP↑", "74HCT161 Q3"],
+        ["P0", "P0 before CP↑", "P0 after CP↑", "Q0"],
+        ["P1", "P1 before CP↑", "P1 after CP↑", "Q1"],
+        ["P2", "P2 before CP↑", "P2 after CP↑", "Q2"],
+        ["P3", "P3 before CP↑", "P3 after CP↑", "Q3"],
     ],
-    rco: "74HCT161 TC",
-    clr_low: "74HCT161 MR low",
-    clk_low: "74HCT161 CP low",
-    clk_high: "74HCT161 CP high",
-    clk_frequency: "74HCT161 CP frequency",
-    clr_before_clk: "74HCT161 MR inactive before CP↑",
-    load_before_clk: "74HCT161 SPE before CP↑",
-    load_after_clk: "74HCT161 SPE after CP↑",
+    rco: "TC",
+    clr_low: "MR low",
+    clk_low: "CP low",
+    clk_high: "CP high",
+    clk_frequency: "CP frequency",
+    clr_before_clk: "MR inactive before CP↑",
+    load_before_clk: "SPE before CP↑",
+    load_after_clk: "SPE after CP↑",
 };
 
 /// What findings name the changes that notes 2 and 3 ask for while CP is
 /// high, by PE, TE and SPE.
-const WHILE_CP_LOW: [&str; 3] = [
-    "74HCT161 PE falling while CP low",
-    "74HCT161 TE falling while CP low",
-    "74HCT161 SPE rising while CP low",
-];
+const WHILE_CP_LOW: [&str; 3] =
+    ["PE falling while CP low", "TE falling while CP low", "SPE rising while CP low"];
 
 /// Put a 74HCT161 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {

@@ -147,27 +147,27 @@ impl Timing {
 
 /// What findings name the chip's pins and requirements by.
 const NAMES: counter::Names = counter::Names {
-    clr: "74LS161 CLR",
-    clk: "74LS161 CLK",
-    load: "74LS161 LOAD",
+    clr: "CLR",
+    clk: "CLK",
+    load: "LOAD",
     enables: [
-        ["74LS161 ENP", "74LS161 ENP before CLK↑", "74LS161 ENP after CLK↑"],
-        ["74LS161 ENT", "74LS161 ENT before CLK↑", "74LS161 ENT after CLK↑"],
+        ["ENP", "ENP before CLK↑", "ENP after CLK↑"],
+        ["ENT", "ENT before CLK↑", "ENT after CLK↑"],
     ],
     data: [
-        ["74LS161 A", "74LS161 A before CLK↑", "74LS161 A after CLK↑", "74LS161 QA"],
-        ["74LS161 B", "74LS161 B before CLK↑", "74LS161 B after CLK↑", "74LS161 QB"],
-        ["74LS161 C", "74LS161 C before CLK↑", "74LS161 C after CLK↑", "74LS161 QC"],
-        ["74LS161 D", "74LS161 D before CLK↑", "74LS161 D after CLK↑", "74LS161 QD"],
+        ["A", "A before CLK↑", "A after CLK↑", "QA"],
+        ["B", "B before CLK↑", "B after CLK↑", "QB"],
+        ["C", "C before CLK↑", "C after CLK↑", "QC"],
+        ["D", "D before CLK↑", "D after CLK↑", "QD"],
     ],
-    rco: "74LS161 RCO",
-    clr_low: "74LS161 CLR low",
-    clk_low: "74LS161 CLK low",
-    clk_high: "74LS161 CLK high",
-    clk_frequency: "74LS161 CLK frequency",
-    clr_before_clk: "74LS161 CLR inactive before CLK↑",
-    load_before_clk: "74LS161 LOAD before CLK↑",
-    load_after_clk: "74LS161 LOAD after CLK↑",
+    rco: "RCO",
+    clr_low: "CLR low",
+    clk_low: "CLK low",
+    clk_high: "CLK high",
+    clk_frequency: "CLK frequency",
+    clr_before_clk: "CLR inactive before CLK↑",
+    load_before_clk: "LOAD before CLK↑",
+    load_after_clk: "LOAD after CLK↑",
 };
 
 /// Put a 74LS161 on the board.

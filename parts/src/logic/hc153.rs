@@ -77,7 +77,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const Y: [&str; 2] = ["74HC153 1Y", "74HC153 2Y"];
+const Y: [&str; 2] = ["1Y", "2Y"];
 
 /// What a section shows on Y, from G, B and A, and C0 to C3, if anyone
 /// knows.

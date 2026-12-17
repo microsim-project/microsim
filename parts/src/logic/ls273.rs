@@ -107,14 +107,14 @@ impl Timing {
 /// What findings name each flip-flop's pins by: D, D before CLK↑, D after
 /// CLK↑ and Q.
 const NAMES: [[&str; 4]; 8] = [
-    ["74LS273 1D", "74LS273 1D before CLK↑", "74LS273 1D after CLK↑", "74LS273 1Q"],
-    ["74LS273 2D", "74LS273 2D before CLK↑", "74LS273 2D after CLK↑", "74LS273 2Q"],
-    ["74LS273 3D", "74LS273 3D before CLK↑", "74LS273 3D after CLK↑", "74LS273 3Q"],
-    ["74LS273 4D", "74LS273 4D before CLK↑", "74LS273 4D after CLK↑", "74LS273 4Q"],
-    ["74LS273 5D", "74LS273 5D before CLK↑", "74LS273 5D after CLK↑", "74LS273 5Q"],
-    ["74LS273 6D", "74LS273 6D before CLK↑", "74LS273 6D after CLK↑", "74LS273 6Q"],
-    ["74LS273 7D", "74LS273 7D before CLK↑", "74LS273 7D after CLK↑", "74LS273 7Q"],
-    ["74LS273 8D", "74LS273 8D before CLK↑", "74LS273 8D after CLK↑", "74LS273 8Q"],
+    ["1D", "1D before CLK↑", "1D after CLK↑", "1Q"],
+    ["2D", "2D before CLK↑", "2D after CLK↑", "2Q"],
+    ["3D", "3D before CLK↑", "3D after CLK↑", "3Q"],
+    ["4D", "4D before CLK↑", "4D after CLK↑", "4Q"],
+    ["5D", "5D before CLK↑", "5D after CLK↑", "5Q"],
+    ["6D", "6D before CLK↑", "6D after CLK↑", "6Q"],
+    ["7D", "7D before CLK↑", "7D after CLK↑", "7Q"],
+    ["8D", "8D before CLK↑", "8D after CLK↑", "8Q"],
 ];
 
 /// What the flip-flops hold while CLR is at `clr`: cleared while it is
@@ -138,8 +138,8 @@ fn take(input: In) -> Option<bool> {
 
 /// Put a 74LS273 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let clr = In::new(sim, pins.clr).named("74LS273 CLR");
-    let clk = In::new(sim, pins.clk).named("74LS273 CLK");
+    let clr = In::new(sim, pins.clr).named("CLR");
+    let clk = In::new(sim, pins.clk).named("CLK");
     let mut d = [clk; 8];
     let mut q = Vec::with_capacity(8);
     for (index, [name, .., q_name]) in NAMES.into_iter().enumerate() {
@@ -165,8 +165,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
             let now = (clr.level(), clk.level(), d.map(In::level));
             let at = cx.now();
             let pulse = required.pulse;
-            check_pulse(cx, clr, before.0, Some(("74LS273 CLR low", pulse)), None);
-            let (low, high) = (("74LS273 CLK low", pulse), ("74LS273 CLK high", pulse));
+            check_pulse(cx, clr, before.0, Some(("CLR low", pulse)), None);
+            let (low, high) = (("CLK low", pulse), ("CLK high", pulse));
             check_pulse(cx, clk, before.1, Some(low), Some(high));
             for ((input, [_, _, after, _]), (was, is)) in
                 d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
@@ -195,7 +195,7 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
                     }
                 }
                 if too_soon(clr, required.clr_before_clk) {
-                    let by = "74LS273 CLR inactive before CLK↑";
+                    let by = "CLR inactive before CLK↑";
                     cx.report(Finding::setup_time(clr.net(), at, by));
                 }
                 held = Bits::new(d.map(take));

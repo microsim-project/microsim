@@ -75,7 +75,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const Y: [&str; 4] = ["74LS157 1Y", "74LS157 2Y", "74LS157 3Y", "74LS157 4Y"];
+const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 
 /// What a selector drives Y to, from G, A/B, A and B.
 fn select(g: Option<bool>, select: Option<bool>, a: Option<bool>, b: Option<bool>) -> Drive {

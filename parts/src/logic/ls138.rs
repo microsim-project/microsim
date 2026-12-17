@@ -80,16 +80,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const Y: [&str; 8] = [
-    "74LS138 Y0",
-    "74LS138 Y1",
-    "74LS138 Y2",
-    "74LS138 Y3",
-    "74LS138 Y4",
-    "74LS138 Y5",
-    "74LS138 Y6",
-    "74LS138 Y7",
-];
+const Y: [&str; 8] = ["Y0", "Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "Y7"];
 
 /// Put a 74LS138 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {

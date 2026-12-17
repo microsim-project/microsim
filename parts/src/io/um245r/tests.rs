@@ -185,7 +185,7 @@ fn a_read_shows_the_byte_and_turns_rxf_high_for_t6() {
 fn a_read_while_rxf_is_high_is_a_finding() {
     let mut bench = Bench::new(read(ns(100)));
     let end = bench.sim.run_until(ns(1000));
-    assert_eq!(end, busy(ns(100), "UM245R RD# while RXF# is high"));
+    assert_eq!(end, busy(ns(100), "RD# while RXF# is high"));
 }
 
 /// RD# low for less than T1 is a finding.
@@ -196,7 +196,7 @@ fn rd_low_for_less_than_t1_is_a_finding() {
     let events = vec![(ns(100), Pin::Rd, Drive::Low), (ns(149), Pin::Rd, Drive::High)];
     let mut bench = Bench::new(events);
     bench.usb.send(&mut bench.sim, b"A");
-    let by = "UM245R T1, RD# active pulse width";
+    let by = "T1, RD# active pulse width";
     assert_eq!(
         bench.sim.run_until(ns(1000)),
         found(FindingKind::PulseDuration, "RD#", ns(149), by)
@@ -212,7 +212,7 @@ fn rd_high_for_less_than_t2_is_a_finding() {
     events.extend(read(ns(329)));
     let mut bench = Bench::new(events);
     bench.usb.send(&mut bench.sim, b"AB");
-    let by = "UM245R T2, RD# to RD# pre-charge";
+    let by = "T2, RD# to RD# pre-charge";
     assert_eq!(
         bench.sim.run_until(ns(1000)),
         found(FindingKind::PulseDuration, "RD#", ns(329), by)
@@ -230,7 +230,7 @@ fn an_unclear_rd_with_a_byte_to_read_is_a_finding() {
     let mut bench = Bench::new(vec![(ns(100), Pin::Rd, Drive::Unknown)]);
     bench.usb.send(&mut bench.sim, b"A");
     let end = bench.sim.run_until(ns(1000));
-    assert_eq!(end, found(FindingKind::UnknownInput, "RD#", ns(100), "UM245R RD#"));
+    assert_eq!(end, found(FindingKind::UnknownInput, "RD#", ns(100), "RD#"));
 
     let mut bench = Bench::new(vec![(ns(100), Pin::Rd, Drive::Unknown)]);
     assert_eq!(bench.sim.run_until(ns(1000)), OK);
@@ -284,7 +284,7 @@ fn a_write_while_txe_is_high_is_a_finding() {
     events.extend(data(ns(200), Some(2)));
     let mut bench = Bench::new(events);
     let end = bench.sim.run_until(ns(1000));
-    assert_eq!(end, busy(ns(250), "UM245R WR while TXE# is high"));
+    assert_eq!(end, busy(ns(250), "WR while TXE# is high"));
     assert_eq!(bench.usb.received(&mut bench.sim), [1]);
 }
 
@@ -296,7 +296,7 @@ fn wr_high_for_less_than_t7_is_a_finding() {
     let mut events = data(ns(0), Some(1));
     events.extend([(ns(50), Pin::Wr, Drive::High), (ns(99), Pin::Wr, Drive::Low)]);
     let mut bench = Bench::new(events);
-    let by = "UM245R T7, WR active pulse width";
+    let by = "T7, WR active pulse width";
     assert_eq!(bench.sim.run_until(ns(1000)), found(FindingKind::PulseDuration, "WR", ns(99), by));
 }
 
@@ -308,7 +308,7 @@ fn wr_low_for_less_than_t8_is_a_finding() {
     let mut events = write(ns(0), 1);
     events.push((ns(199), Pin::Wr, Drive::High));
     let mut bench = Bench::new(events);
-    let by = "UM245R T8, WR to WR pre-charge";
+    let by = "T8, WR to WR pre-charge";
     assert_eq!(bench.sim.run_until(ns(1000)), found(FindingKind::PulseDuration, "WR", ns(199), by));
 }
 
@@ -320,7 +320,7 @@ fn data_set_up_for_less_than_t9_is_a_finding() {
     let mut events = write(ns(0), 0);
     events.push((ns(131), Pin::Data(2), Drive::High));
     let mut bench = Bench::new(events);
-    let by = "UM245R T9, data before WR falls";
+    let by = "T9, data before WR falls";
     assert_eq!(bench.sim.run_until(ns(1000)), found(FindingKind::SetupTime, "D2", ns(150), by));
 }
 
@@ -333,7 +333,7 @@ fn unclear_data_at_a_write_is_a_finding() {
     events.push((ns(10), Pin::Data(7), Drive::Unknown));
     let mut bench = Bench::new(events);
     let end = bench.sim.run_until(ns(1000));
-    assert_eq!(end, found(FindingKind::UnknownInput, "D7", ns(150), "UM245R DB7"));
+    assert_eq!(end, found(FindingKind::UnknownInput, "D7", ns(150), "DB7"));
 }
 
 /// While WR is at a level nobody knows and TXE# is low, it may hide a strobe,
@@ -345,7 +345,7 @@ fn unclear_data_at_a_write_is_a_finding() {
 fn an_unclear_wr_that_could_write_is_a_finding() {
     let mut bench = Bench::new(vec![(ns(100), Pin::Wr, Drive::Unknown)]);
     let end = bench.sim.run_until(ns(1000));
-    assert_eq!(end, found(FindingKind::UnknownInput, "WR", ns(100), "UM245R WR"));
+    assert_eq!(end, found(FindingKind::UnknownInput, "WR", ns(100), "WR"));
 }
 
 // ---- pins ----
@@ -381,7 +381,7 @@ fn another_driver_on_txe_or_rxf_is_a_contention() {
         let data = std::array::from_fn(|bit| sim.add_net(format!("D{bit}")));
         add(sim, Pins { data, rd, wr, txe, rxf }, Timing::UM245R);
     };
-    assert_eq!(contenders(chip, [Drive::High, Drive::Low]), ["UM245R TXE#", "UM245R RXF#"]);
+    assert_eq!(contenders(chip, [Drive::High, Drive::Low]), ["TXE#", "RXF#"]);
 }
 
 /// The module's 24-pin DIP puts DB0 on pin 1, DB4 on 2, DB2 on 3, DB1 on 5, DB7

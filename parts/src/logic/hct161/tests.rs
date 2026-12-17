@@ -343,10 +343,10 @@ fn a_partly_unknown_count_counts_where_it_can() {
 #[test]
 fn a_floating_input_at_a_clock_edge_is_a_finding() {
     let cases = [
-        (Pin::Spe, None, "SPE", "74HCT161 SPE"),
-        (Pin::Pe, None, "PE", "74HCT161 PE"),
-        (Pin::Te, None, "TE", "74HCT161 TE"),
-        (Pin::P(2), Some(Drive::Low), "P2", "74HCT161 P2"),
+        (Pin::Spe, None, "SPE", "SPE"),
+        (Pin::Pe, None, "PE", "PE"),
+        (Pin::Te, None, "TE", "TE"),
+        (Pin::P(2), Some(Drive::Low), "P2", "P2"),
     ];
     for (pin, spe, net, by) in cases {
         let mut sim = Sim::new();
@@ -379,7 +379,7 @@ fn a_floating_mr_loses_the_count() {
         cx.drive(controls.cp, Drive::High);
     });
     let result = sim.run_until(Time::from_us(1));
-    assert_eq!(result, found(FindingKind::FloatingInput, "MR", ns(300), "74HCT161 MR"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "MR", ns(300), "MR"));
 }
 
 /// Another driver on an output is a contention, as the outputs drive both
@@ -396,7 +396,7 @@ fn another_driver_on_an_output_is_a_contention() {
         };
     // MR low, so that every output is driven low.
     let contenders = contenders(chip, [Drive::Low; 5]);
-    assert_eq!(contenders, ["Q0", "Q1", "Q2", "Q3", "TC"].map(|name| format!("74HCT161 {name}")));
+    assert_eq!(contenders, ["Q0", "Q1", "Q2", "Q3", "TC"]);
 }
 
 // ---- prerequisites for switching specifications: page 7 ----
@@ -457,12 +457,12 @@ fn clock_low_and_reset_pulses_must_last() {
         };
         assert_eq!(low(clock), OK);
         let rise = EDGE + ns(60 + clock - 1);
-        assert_eq!(low(clock - 1), found(kind, "CP", rise, "74HCT161 CP low"));
+        assert_eq!(low(clock - 1), found(kind, "CP", rise, "CP low"));
         let mr = |width| {
             events_with(timing, vec![(EDGE, Pin::Mr, Low), (EDGE + ns(width), Pin::Mr, High)])
         };
         assert_eq!(mr(reset), OK);
-        assert_eq!(mr(reset - 1), found(kind, "MR", EDGE + ns(reset - 1), "74HCT161 MR low"));
+        assert_eq!(mr(reset - 1), found(kind, "MR", EDGE + ns(reset - 1), "MR low"));
         let high = events_with(timing, vec![(EDGE, Pin::Cp, High), (EDGE + ns(1), Pin::Cp, Low)]);
         assert_eq!(high, OK);
     }
@@ -482,7 +482,7 @@ fn the_clock_must_not_be_too_fast() {
         ])
     };
     assert_eq!(clock(34), OK);
-    let by = "74HCT161 CP frequency";
+    let by = "CP frequency";
     assert_eq!(clock(33), found(FindingKind::ClockFrequency, "CP", EDGE + ns(33), by));
 }
 
@@ -497,10 +497,10 @@ fn data_must_be_steady_around_a_loading_edge() {
     let loading =
         |at| events(vec![(HALF, Pin::Spe, Low), (EDGE, Pin::Cp, High), (at, Pin::P(1), High)]);
     assert_eq!(loading(EDGE - ns(10)), OK);
-    let before = "74HCT161 P1 before CP↑";
+    let before = "P1 before CP↑";
     assert_eq!(loading(EDGE - ns(9)), found(FindingKind::SetupTime, "P1", EDGE, before));
     assert_eq!(loading(EDGE + ns(5)), OK);
-    let after = "74HCT161 P1 after CP↑";
+    let after = "P1 after CP↑";
     assert_eq!(loading(EDGE + ns(4)), found(FindingKind::HoldTime, "P1", EDGE + ns(4), after));
     let counting = |at| events(vec![(EDGE, Pin::Cp, High), (at, Pin::P(1), High)]);
     assert_eq!(counting(EDGE - ns(1)), OK);
@@ -529,11 +529,11 @@ fn the_count_enables_must_be_steady_around_a_counting_edge() {
             ])
         };
         assert_eq!(rising(EDGE - ns(13)), OK);
-        let before: &str = format!("74HCT161 {name} before CP↑").leak();
+        let before: &str = format!("{name} before CP↑").leak();
         assert_eq!(rising(EDGE - ns(12)), found(FindingKind::SetupTime, name, EDGE, before));
         let falling = |at| events(vec![(EDGE, Pin::Cp, High), (at, pin, Low)]);
         assert_eq!(falling(EDGE + ns(3)), OK);
-        let after: &str = format!("74HCT161 {name} after CP↑").leak();
+        let after: &str = format!("{name} after CP↑").leak();
         let hold = found(FindingKind::HoldTime, name, EDGE + ns(2), after);
         assert_eq!(falling(EDGE + ns(2)), hold);
         let loading =
@@ -552,10 +552,10 @@ fn spe_must_be_steady_around_every_edge() {
     use Drive::{High, Low};
     let spe = |at| events(vec![(EDGE, Pin::Cp, High), (at, Pin::Spe, Low)]);
     assert_eq!(spe(EDGE - ns(12)), OK);
-    let before = "74HCT161 SPE before CP↑";
+    let before = "SPE before CP↑";
     assert_eq!(spe(EDGE - ns(11)), found(FindingKind::SetupTime, "SPE", EDGE, before));
     assert_eq!(spe(EDGE + ns(3)), OK);
-    let after = "74HCT161 SPE after CP↑";
+    let after = "SPE after CP↑";
     assert_eq!(spe(EDGE + ns(2)), found(FindingKind::HoldTime, "SPE", EDGE + ns(2), after));
 }
 
@@ -569,7 +569,7 @@ fn mr_must_recover_before_the_clock_edge() {
         events(vec![(HALF, Pin::Mr, Low), (release, Pin::Mr, High), (EDGE, Pin::Cp, High)])
     };
     assert_eq!(reset(EDGE - ns(15)), OK);
-    let by = "74HCT161 MR inactive before CP↑";
+    let by = "MR inactive before CP↑";
     assert_eq!(reset(EDGE - ns(14)), found(FindingKind::SetupTime, "MR", EDGE, by));
 }
 
@@ -585,7 +585,7 @@ fn some_changes_must_come_while_cp_is_high() {
     use Drive::{High, Low};
     let setup = FindingKind::SetupTime;
     for (pin, name) in [(Pin::Pe, "PE"), (Pin::Te, "TE")] {
-        let by: &str = format!("74HCT161 {name} falling while CP low").leak();
+        let by: &str = format!("{name} falling while CP low").leak();
         let while_low = events(vec![(HALF, pin, Low), (EDGE, Pin::Cp, High)]);
         assert_eq!(while_low, found(setup, name, EDGE, by));
         let while_high = events(vec![
@@ -609,7 +609,7 @@ fn some_changes_must_come_while_cp_is_high() {
         ])
     };
     assert_eq!(spe_rising(EDGE + ns(50)), OK);
-    let by = "74HCT161 SPE rising while CP low";
+    let by = "SPE rising while CP low";
     let late = EDGE + ns(200);
     assert_eq!(spe_rising(EDGE + ns(150)), found(setup, "SPE", late, by));
     let spe_falling = events(vec![(HALF, Pin::Spe, Low), (EDGE, Pin::Cp, High)]);

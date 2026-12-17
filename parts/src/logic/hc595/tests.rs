@@ -287,7 +287,7 @@ fn shifting_in_a_floating_ser_is_a_finding() {
     };
     assert_eq!(
         (kind, net.as_deref(), time, by),
-        (FindingKind::FloatingInput, Some("SER"), HALF, "74HC595 SER")
+        (FindingKind::FloatingInput, Some("SER"), HALF, "SER")
     );
 }
 
@@ -325,7 +325,7 @@ fn ser_must_settle_before_the_shift_clock() {
         })
     };
     assert_eq!(ser_then_srclk(ns(20)), OK);
-    let by = "74HC595 SER before SRCLK↑";
+    let by = "SER before SRCLK↑";
     assert_eq!(ser_then_srclk(ns(19)), found(FindingKind::SetupTime, "SER", HALF + ns(19), by));
     // A change at the edge itself: the hold time is 0 ns, so this is the
     // set-up time missed.
@@ -351,9 +351,9 @@ fn clock_pulses_must_last() {
     };
     assert_eq!(srclk(ns(16), ns(16)), OK);
     let (kind, at) = (FindingKind::PulseDuration, HALF + ns(15));
-    assert_eq!(srclk(ns(15), HALF), found(kind, "SRCLK", at, "74HC595 SRCLK high"));
+    assert_eq!(srclk(ns(15), HALF), found(kind, "SRCLK", at, "SRCLK high"));
     let at = HALF * 2 + ns(15);
-    assert_eq!(srclk(HALF, ns(15)), found(kind, "SRCLK", at, "74HC595 SRCLK low"));
+    assert_eq!(srclk(HALF, ns(15)), found(kind, "SRCLK", at, "SRCLK low"));
 
     let rclk_high = |high| {
         run_bench(move |cx, controls| async move {
@@ -364,7 +364,7 @@ fn clock_pulses_must_last() {
         })
     };
     assert_eq!(rclk_high(ns(16)), OK);
-    assert_eq!(rclk_high(ns(15)), found(kind, "RCLK", HALF + ns(15), "74HC595 RCLK high"));
+    assert_eq!(rclk_high(ns(15)), found(kind, "RCLK", HALF + ns(15), "RCLK high"));
 }
 
 /// RCLK that rises less than 15 ns after SRCLK is a finding, unless both rise
@@ -384,7 +384,7 @@ fn the_storage_clock_must_follow_the_shift_clock_or_come_with_it() {
     };
     assert_eq!(srclk_then_rclk(ns(15)), OK);
     assert_eq!(srclk_then_rclk(ns(0)), OK, "as if tied");
-    let by = "74HC595 SRCLK↑ before RCLK↑";
+    let by = "SRCLK↑ before RCLK↑";
     assert_eq!(srclk_then_rclk(ns(14)), found(FindingKind::SetupTime, "SRCLK", HALF + ns(14), by));
 }
 
@@ -426,17 +426,17 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
     let kind = FindingKind::SetupTime;
 
     assert_eq!(clear(HALF, Then::Rclk, ns(10)), OK);
-    let by = "74HC595 SRCLR low before RCLK↑";
+    let by = "SRCLR low before RCLK↑";
     assert_eq!(clear(HALF, Then::Rclk, ns(9)), found(kind, "SRCLR", HALF + ns(9), by));
 
     assert_eq!(clear(HALF, Then::Srclk, ns(10)), OK);
-    let by = "74HC595 SRCLR high before SRCLK↑";
+    let by = "SRCLR high before SRCLK↑";
     let at = HALF * 2 + ns(9);
     assert_eq!(clear(HALF, Then::Srclk, ns(9)), found(kind, "SRCLR", at, by));
 
     assert_eq!(clear(ns(16), Then::Srclk, HALF), OK);
     let (kind, at) = (FindingKind::PulseDuration, HALF + ns(15));
-    assert_eq!(clear(ns(15), Then::Srclk, HALF), found(kind, "SRCLR", at, "74HC595 SRCLR low"));
+    assert_eq!(clear(ns(15), Then::Srclk, HALF), found(kind, "SRCLR", at, "SRCLR low"));
 }
 
 /// While OE is low, another driver on an output is a contention.
@@ -452,5 +452,5 @@ fn another_driver_on_an_output_is_a_contention() {
         contender(sim, net)
     });
     let names = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH", "QH′"];
-    assert_eq!(contenders, names.map(|name| format!("74HC595 {name}")));
+    assert_eq!(contenders, names);
 }

@@ -504,5 +504,5 @@ fn bus_findings_name_the_ds18b20() {
     });
     finish(&mut sim, &task, ms(10));
     let by: Vec<_> = sim.findings().iter().map(|finding| finding.by).collect();
-    assert_eq!(by, ["DS18B20 tRSTH, reset to the first slot"]);
+    assert_eq!(by, ["tRSTH, reset to the first slot"]);
 }

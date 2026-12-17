@@ -152,16 +152,7 @@ impl Timing {
 }
 
 /// What findings name the data pins by.
-const DATA: [&str; 8] = [
-    "UM245R DB0",
-    "UM245R DB1",
-    "UM245R DB2",
-    "UM245R DB3",
-    "UM245R DB4",
-    "UM245R DB5",
-    "UM245R DB6",
-    "UM245R DB7",
-];
+const DATA: [&str; 8] = ["DB0", "DB1", "DB2", "DB3", "DB4", "DB5", "DB6", "DB7"];
 
 /// The bytes between the board and the USB host.
 #[derive(Debug, Default)]
@@ -213,10 +204,10 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Usb {
         outputs: (0..8)
             .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
             .collect(),
-        rd: In::new(sim, pins.rd).named("UM245R RD#"),
-        wr: In::new(sim, pins.wr).named("UM245R WR"),
-        rxf: Out::delayed(sim, pins.rxf, Time::ZERO).push_pull(sim, "UM245R RXF#"),
-        txe: Out::delayed(sim, pins.txe, Time::ZERO).push_pull(sim, "UM245R TXE#"),
+        rd: In::new(sim, pins.rd).named("RD#"),
+        wr: In::new(sim, pins.wr).named("WR"),
+        rxf: Out::delayed(sim, pins.rxf, Time::ZERO).push_pull(sim, "RXF#"),
+        txe: Out::delayed(sim, pins.txe, Time::ZERO).push_pull(sim, "TXE#"),
         timing,
         fifo: fifo.clone(),
         sent,
@@ -320,13 +311,13 @@ impl Um245r {
                 if let Some(rose) = self.rd_rose
                     && at - rose < required.rd_high
                 {
-                    let by = "UM245R T2, RD# to RD# pre-charge";
+                    let by = "T2, RD# to RD# pre-charge";
                     cx.report(Finding::pulse_duration(self.rd.net(), at, by));
                 }
                 let byte = if self.rxf_at(at) == Drive::Low {
                     self.fifo.with(|fifo| fifo.to_board.pop_front())
                 } else {
-                    cx.report(Finding::busy(at, "UM245R RD# while RXF# is high"));
+                    cx.report(Finding::busy(at, "RD# while RXF# is high"));
                     None
                 };
                 self.read = Some(Read { fell: at, byte });
@@ -337,7 +328,7 @@ impl Um245r {
                 if let Some(done) = self.read.take()
                     && at - done.fell < required.rd_low
                 {
-                    let by = "UM245R T1, RD# active pulse width";
+                    let by = "T1, RD# active pulse width";
                     cx.report(Finding::pulse_duration(self.rd.net(), at, by));
                 }
                 self.rd_rose = Some(at);
@@ -362,7 +353,7 @@ impl Um245r {
                 if let Some(fell) = self.wr_fell
                     && at - fell < required.wr_low
                 {
-                    let by = "UM245R T8, WR to WR pre-charge";
+                    let by = "T8, WR to WR pre-charge";
                     cx.report(Finding::pulse_duration(self.wr.net(), at, by));
                 }
                 self.wr_rose = Some(at);
@@ -383,12 +374,12 @@ impl Um245r {
     fn write(&mut self, cx: TaskCx, rose: Time) {
         let (at, required) = (cx.now(), self.timing.requirements);
         if at - rose < required.wr_high {
-            let by = "UM245R T7, WR active pulse width";
+            let by = "T7, WR active pulse width";
             cx.report(Finding::pulse_duration(self.wr.net(), at, by));
         }
         for input in self.data {
             if at - input.changed_at() < required.data_before_wr {
-                let by = "UM245R T9, data before WR falls";
+                let by = "T9, data before WR falls";
                 cx.report(Finding::setup_time(input.net(), at, by));
             }
         }
@@ -400,7 +391,7 @@ impl Um245r {
                 .fold(0, |byte, (bit, input)| byte | u8::from(input.is_high()) << bit);
             self.fifo.with(|fifo| fifo.from_board.push(byte));
         } else {
-            cx.report(Finding::busy(at, "UM245R WR while TXE# is high"));
+            cx.report(Finding::busy(at, "WR while TXE# is high"));
         }
         self.wr_fell = Some(at);
     }

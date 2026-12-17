@@ -152,7 +152,7 @@ fn a_floating_address_pin_is_a_finding() {
     };
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(undefined));
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
-    assert_eq!(found, [(FindingKind::FloatingInput, "PCF8574 A2")]);
+    assert_eq!(found, [(FindingKind::FloatingInput, "A2")]);
 }
 
 /// Every pin is an input pulled weakly high at power-on.
@@ -273,10 +273,7 @@ fn a_pin_changing_within_th_d_of_a_read_pulse_is_a_finding() {
         let result = sim.run_until(Time::from_ms(1));
         if finding {
             let Err(Fault::Finding { kind, by, .. }) = result else { panic!("no finding") };
-            assert_eq!(
-                (kind, by),
-                (FindingKind::HoldTime, "PCF8574 th(D), read pulse to P changing")
-            );
+            assert_eq!((kind, by), (FindingKind::HoldTime, "th(D), read pulse to P changing"));
         } else {
             assert_eq!(result, Ok(Stop::Deadline));
         }
@@ -438,7 +435,7 @@ fn a_start_held_under_4_us_is_a_finding() {
     let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(1)) else {
         panic!("no finding");
     };
-    assert_eq!((kind, by), (FindingKind::SetupTime, "PCF8574 tHD;STA, START to SCL falling"));
+    assert_eq!((kind, by), (FindingKind::SetupTime, "tHD;STA, START to SCL falling"));
 }
 
 /// Reading a pin at a level nobody knows is a finding, and the bit goes out
@@ -463,7 +460,7 @@ fn reading_a_pin_at_an_unknown_level_is_a_finding() {
     expected[6] = Level::Unknown;
     assert_eq!(finish(&mut sim, &task), expected);
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
-    assert_eq!(found, [(FindingKind::UnknownInput, "PCF8574 P1")]);
+    assert_eq!(found, [(FindingKind::UnknownInput, "P1")]);
 }
 
 /// A pin at an unknown level leaves INT unknown, unless another pin certainly

@@ -293,7 +293,7 @@ fn another_driver_on_an_output_is_a_contention() {
     let mut drives = [Drive::Low; 14];
     drives[13] = Drive::High;
     let contenders = contenders(chip, drives);
-    let expected = (0..8).map(|bit| format!("AT28C16 I/O{bit}")).collect::<Vec<_>>();
+    let expected = (0..8).map(|bit| format!("I/O{bit}")).collect::<Vec<_>>();
     assert_eq!(contenders.to_vec(), expected);
 }
 
@@ -401,7 +401,7 @@ fn a_write_during_a_write_is_a_finding() {
     // 300 ns.
     let at = START + ns(500) + Time::from_us(500);
     let result = sim.run_until(START + Time::from_ms(3));
-    assert_eq!(result, busy(at, "AT28C16 write cycle"));
+    assert_eq!(result, busy(at, "write cycle"));
 }
 
 /// A write in the first 5 ms after power-up is a finding: the chip may ignore
@@ -415,7 +415,7 @@ fn a_write_soon_after_power_up_is_a_finding() {
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15);
     sim.spawn(move |cx| write(cx, controls, 1, 2));
     let result = sim.run_until(Time::from_ms(10));
-    assert_eq!(result, busy(ns(100), "AT28C16 power-on delay"));
+    assert_eq!(result, busy(ns(100), "power-on delay"));
 }
 
 /// Data that floats when a write latches it is a finding.
@@ -438,7 +438,7 @@ fn floating_data_at_a_write_is_a_finding() {
     // WE rises, latching the data, at START + 300 ns.
     let result = sim.run_until(START + Time::from_ms(2));
     let at = START + ns(300);
-    assert_eq!(result, found(FindingKind::FloatingInput, "I/O3", at, "AT28C16 I/O3"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "I/O3", at, "I/O3"));
 }
 
 /// A WE that floats while CE is low and OE high is a finding, as nobody knows
@@ -456,7 +456,7 @@ fn a_floating_we_that_could_write_is_a_finding() {
         cx.drive(controls.ce, Drive::Low);
     });
     let result = sim.run_until(Time::from_us(1));
-    assert_eq!(result, found(FindingKind::FloatingInput, "WE", ns(200), "AT28C16 WE"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "WE", ns(200), "WE"));
 }
 
 // ---- write timing requirements: page 6 ----
@@ -528,9 +528,9 @@ fn the_address_must_be_steady_around_the_start_of_a_write() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
     let change = |at| write_with(vec![(at, Pin::A(5), Drive::High)]);
     assert_eq!(change(FALL - ns(10)), OK);
-    let by = "AT28C16 tAS, address before the write pulse starts";
+    let by = "tAS, address before the write pulse starts";
     assert_eq!(change(FALL - ns(9)), found(setup, "A5", FALL, by));
-    let by = "AT28C16 tAH, address after the write pulse starts";
+    let by = "tAH, address after the write pulse starts";
     assert_eq!(change(FALL + ns(49)), found(hold, "A5", FALL + ns(49), by));
     assert_eq!(change(FALL + ns(50)), OK);
 }
@@ -544,12 +544,12 @@ fn oe_must_be_high_around_a_write() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
     let rises = |at| write_with(vec![(START, Pin::Oe, Drive::Low), (at, Pin::Oe, Drive::High)]);
     assert_eq!(rises(FALL - ns(10)), OK);
-    let by = "AT28C16 tOES, OE high before the write pulse starts";
+    let by = "tOES, OE high before the write pulse starts";
     assert_eq!(rises(FALL - ns(9)), found(setup, "OE", FALL, by));
     // CE rises first, so that the outputs stay off.
     let falls =
         |at| write_with(vec![(RISE + ns(5), Pin::Ce, Drive::High), (at, Pin::Oe, Drive::Low)]);
-    let by = "AT28C16 tOEH, OE high after the write pulse ends";
+    let by = "tOEH, OE high after the write pulse ends";
     assert_eq!(falls(RISE + ns(9)), found(hold, "OE", RISE + ns(9), by));
     assert_eq!(falls(RISE + ns(10)), OK);
 }
@@ -563,9 +563,9 @@ fn the_data_must_be_steady_around_the_end_of_a_write() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
     let change = |at| write_with(vec![(at, Pin::Data(6), Drive::High)]);
     assert_eq!(change(RISE - ns(50)), OK);
-    let by = "AT28C16 tDS, data before the write pulse ends";
+    let by = "tDS, data before the write pulse ends";
     assert_eq!(change(RISE - ns(49)), found(setup, "I/O6", RISE, by));
-    let by = "AT28C16 tDH, data after the write pulse ends";
+    let by = "tDH, data after the write pulse ends";
     assert_eq!(change(RISE + ns(9)), found(hold, "I/O6", RISE + ns(9), by));
     assert_eq!(change(RISE + ns(10)), OK);
 }
@@ -577,7 +577,7 @@ fn the_data_must_be_steady_around_the_end_of_a_write() {
 #[test]
 fn a_write_pulse_must_last_100_to_1000_ns() {
     let kind = FindingKind::PulseDuration;
-    let by = "AT28C16 tWP, write pulse";
+    let by = "tWP, write pulse";
     // CE rises to end the pulse at `at`, before WE does.
     let ends = |at| write_with(vec![(at, Pin::Ce, Drive::High)]);
     assert_eq!(ends(FALL + ns(100)), OK);

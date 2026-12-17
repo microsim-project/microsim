@@ -80,7 +80,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const NAMES: [&str; 5] = ["74LS283 Σ1", "74LS283 Σ2", "74LS283 Σ3", "74LS283 Σ4", "74LS283 C4"];
+const NAMES: [&str; 5] = ["Σ1", "Σ2", "Σ3", "Σ4", "C4"];
 
 /// Put a 74LS283 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {

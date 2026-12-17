@@ -156,7 +156,7 @@ fn the_unselected_data_input_does_not_hasten_y() {
 fn another_driver_on_an_output_is_a_contention() {
     for selector in 0..4 {
         let contenders = contenders(chip(Timing::TYPICAL_5V, selector), [L, L, L, L]);
-        assert_eq!(contenders, [format!("74LS157 {}Y", selector + 1)]);
+        assert_eq!(contenders, [format!("{}Y", selector + 1)]);
     }
 }
 

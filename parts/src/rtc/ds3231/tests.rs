@@ -964,5 +964,5 @@ fn a_stop_too_soon_after_scl_rises_is_a_setup_time_finding() {
     });
     finish(&mut sim, &task, Time::from_ms(10));
     let by: Vec<_> = sim.findings().iter().map(|finding| finding.by).collect();
-    assert_eq!(by, ["DS3231 tSU:STO, SCL rising to STOP"]);
+    assert_eq!(by, ["tSU:STO, SCL rising to STOP"]);
 }

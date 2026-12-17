@@ -55,22 +55,8 @@ impl Timing {
 
 /// What contention findings name the outputs by.
 const Y: [&str; 16] = [
-    "74HC154 Y0",
-    "74HC154 Y1",
-    "74HC154 Y2",
-    "74HC154 Y3",
-    "74HC154 Y4",
-    "74HC154 Y5",
-    "74HC154 Y6",
-    "74HC154 Y7",
-    "74HC154 Y8",
-    "74HC154 Y9",
-    "74HC154 Y10",
-    "74HC154 Y11",
-    "74HC154 Y12",
-    "74HC154 Y13",
-    "74HC154 Y14",
-    "74HC154 Y15",
+    "Y0", "Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "Y7", "Y8", "Y9", "Y10", "Y11", "Y12", "Y13", "Y14",
+    "Y15",
 ];
 
 /// Put a 74HC154 on the board.

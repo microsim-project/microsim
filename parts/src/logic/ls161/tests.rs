@@ -316,10 +316,10 @@ fn a_partly_unknown_count_counts_where_it_can() {
 #[test]
 fn a_floating_input_at_a_clock_edge_is_a_finding() {
     let cases = [
-        (Pin::Load, None, "LOAD", "74LS161 LOAD"),
-        (Pin::Enp, None, "ENP", "74LS161 ENP"),
-        (Pin::Ent, None, "ENT", "74LS161 ENT"),
-        (Pin::Data(2), Some(Drive::Low), "C", "74LS161 C"),
+        (Pin::Load, None, "LOAD", "LOAD"),
+        (Pin::Enp, None, "ENP", "ENP"),
+        (Pin::Ent, None, "ENT", "ENT"),
+        (Pin::Data(2), Some(Drive::Low), "C", "C"),
     ];
     for (pin, load, net, by) in cases {
         let mut sim = Sim::new();
@@ -353,7 +353,7 @@ fn a_floating_clr_loses_the_count() {
         cx.drive(controls.clk, Drive::High);
     });
     let result = sim.run_until(Time::from_us(1));
-    assert_eq!(result, found(FindingKind::FloatingInput, "CLR", ns(300), "74LS161 CLR"));
+    assert_eq!(result, found(FindingKind::FloatingInput, "CLR", ns(300), "CLR"));
 }
 
 /// Another driver on an output is a contention, as the outputs drive both
@@ -375,7 +375,7 @@ fn another_driver_on_an_output_is_a_contention() {
     };
     // CLR low, so that every output is driven low.
     let contenders = contenders(chip, [Drive::Low; 5]);
-    assert_eq!(contenders, ["QA", "QB", "QC", "QD", "RCO"].map(|name| format!("74LS161 {name}")));
+    assert_eq!(contenders, ["QA", "QB", "QC", "QD", "RCO"]);
 }
 
 // ---- timing requirements: page 14 ----
@@ -417,7 +417,7 @@ fn clock_and_clear_pulses_must_last() {
     let kind = FindingKind::PulseDuration;
     let high = |width| events(vec![(EDGE, Pin::Clk, High), (EDGE + ns(width), Pin::Clk, Low)]);
     assert_eq!(high(25), OK);
-    assert_eq!(high(24), found(kind, "CLK", EDGE + ns(24), "74LS161 CLK high"));
+    assert_eq!(high(24), found(kind, "CLK", EDGE + ns(24), "CLK high"));
     let low = |width| {
         let fall = EDGE + ns(50);
         events(vec![
@@ -427,10 +427,10 @@ fn clock_and_clear_pulses_must_last() {
         ])
     };
     assert_eq!(low(25), OK);
-    assert_eq!(low(24), found(kind, "CLK", EDGE + ns(74), "74LS161 CLK low"));
+    assert_eq!(low(24), found(kind, "CLK", EDGE + ns(74), "CLK low"));
     let clear = |width| events(vec![(EDGE, Pin::Clr, Low), (EDGE + ns(width), Pin::Clr, High)]);
     assert_eq!(clear(20), OK);
-    assert_eq!(clear(19), found(kind, "CLR", EDGE + ns(19), "74LS161 CLR low"));
+    assert_eq!(clear(19), found(kind, "CLR", EDGE + ns(19), "CLR low"));
 }
 
 /// A to D must be steady 20 ns before and 3 ns after an edge that loads, and
@@ -444,9 +444,9 @@ fn data_must_be_steady_around_a_loading_edge() {
     let loading =
         |at| events(vec![(HALF, Pin::Load, Low), (EDGE, Pin::Clk, High), (at, Pin::Data(1), High)]);
     assert_eq!(loading(EDGE - ns(20)), OK);
-    let by = "74LS161 B before CLK↑";
+    let by = "B before CLK↑";
     assert_eq!(loading(EDGE - ns(19)), found(setup, "B", EDGE, by));
-    let by = "74LS161 B after CLK↑";
+    let by = "B after CLK↑";
     assert_eq!(loading(EDGE + ns(2)), found(hold, "B", EDGE + ns(2), by));
     assert_eq!(loading(EDGE + ns(3)), OK);
     let counting = |at| events(vec![(EDGE, Pin::Clk, High), (at, Pin::Data(1), High)]);
@@ -466,11 +466,9 @@ fn the_count_enables_must_be_steady_around_a_counting_edge() {
     for (pin, name) in [(Pin::Enp, "ENP"), (Pin::Ent, "ENT")] {
         let counting = |at| events(vec![(EDGE, Pin::Clk, High), (at, pin, Low)]);
         assert_eq!(counting(EDGE - ns(20)), OK);
-        let before =
-            if name == "ENP" { "74LS161 ENP before CLK↑" } else { "74LS161 ENT before CLK↑" };
+        let before = if name == "ENP" { "ENP before CLK↑" } else { "ENT before CLK↑" };
         assert_eq!(counting(EDGE - ns(19)), found(setup, name, EDGE, before));
-        let after =
-            if name == "ENP" { "74LS161 ENP after CLK↑" } else { "74LS161 ENT after CLK↑" };
+        let after = if name == "ENP" { "ENP after CLK↑" } else { "ENT after CLK↑" };
         assert_eq!(counting(EDGE + ns(2)), found(hold, name, EDGE + ns(2), after));
         assert_eq!(counting(EDGE + ns(3)), OK);
         let loading =
@@ -489,15 +487,12 @@ fn load_must_be_steady_around_every_edge() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
     let load = |at, drive| events(vec![(EDGE, Pin::Clk, High), (at, Pin::Load, drive)]);
     assert_eq!(load(EDGE - ns(20), Low), OK);
-    assert_eq!(load(EDGE - ns(19), Low), found(setup, "LOAD", EDGE, "74LS161 LOAD before CLK↑"));
+    assert_eq!(load(EDGE - ns(19), Low), found(setup, "LOAD", EDGE, "LOAD before CLK↑"));
     let release =
         |at| events(vec![(HALF, Pin::Load, Low), (at, Pin::Load, High), (EDGE, Pin::Clk, High)]);
     assert_eq!(release(EDGE - ns(20)), OK);
-    assert_eq!(release(EDGE - ns(19)), found(setup, "LOAD", EDGE, "74LS161 LOAD before CLK↑"));
-    assert_eq!(
-        load(EDGE + ns(2), Low),
-        found(hold, "LOAD", EDGE + ns(2), "74LS161 LOAD after CLK↑")
-    );
+    assert_eq!(release(EDGE - ns(19)), found(setup, "LOAD", EDGE, "LOAD before CLK↑"));
+    assert_eq!(load(EDGE + ns(2), Low), found(hold, "LOAD", EDGE + ns(2), "LOAD after CLK↑"));
     assert_eq!(load(EDGE + ns(3), Low), OK);
 }
 
@@ -511,7 +506,7 @@ fn clr_must_be_inactive_before_the_clock_edge() {
         events(vec![(HALF, Pin::Clr, Low), (release, Pin::Clr, High), (EDGE, Pin::Clk, High)])
     };
     assert_eq!(clear(EDGE - ns(25)), OK);
-    let by = "74LS161 CLR inactive before CLK↑";
+    let by = "CLR inactive before CLK↑";
     assert_eq!(clear(EDGE - ns(24)), found(FindingKind::SetupTime, "CLR", EDGE, by));
 }
 

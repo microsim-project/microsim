@@ -116,8 +116,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let g = In::new(sim, pins.g);
     let select_inputs = pins.select.map(|net| In::new(sim, net));
     let d = pins.d.map(|net| In::new(sim, net));
-    let mut y = Out::delayed(sim, pins.y, Time::ZERO).push_pull(sim, "74HCT151 Y");
-    let mut w = Out::delayed(sim, pins.w, Time::ZERO).push_pull(sim, "74HCT151 W");
+    let mut y = Out::delayed(sim, pins.y, Time::ZERO).push_pull(sim, "Y");
+    let mut w = Out::delayed(sim, pins.w, Time::ZERO).push_pull(sim, "W");
     sim.spawn(move |cx| async move {
         loop {
             let shown = select(g.bit(), select_inputs.map(In::bit), d.map(In::bit));

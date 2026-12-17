@@ -150,16 +150,16 @@ impl Timing {
 }
 
 const LABELS: Labels = Labels {
-    scl: "DS3231 SCL",
-    sda: "DS3231 SDA",
-    clock_period: "DS3231 fSCL, SCL period",
-    clock_high: "DS3231 tHIGH, SCL high",
-    clock_low: "DS3231 tLOW, SCL low",
-    start_hold: "DS3231 tHD:STA, START to SCL falling",
-    start_setup: "DS3231 tSU:STA, SCL rising to START",
-    data_setup: "DS3231 tSU:DAT, SDA to SCL rising",
-    stop_setup: "DS3231 tSU:STO, SCL rising to STOP",
-    bus_free: "DS3231 tBUF, STOP to START",
+    scl: "SCL",
+    sda: "SDA",
+    clock_period: "fSCL, SCL period",
+    clock_high: "tHIGH, SCL high",
+    clock_low: "tLOW, SCL low",
+    start_hold: "tHD:STA, START to SCL falling",
+    start_setup: "tSU:STA, SCL rising to START",
+    data_setup: "tSU:DAT, SDA to SCL rising",
+    stop_setup: "tSU:STO, SCL rising to STOP",
+    bus_free: "tBUF, STOP to START",
 };
 
 /// A date and time, as the timekeeping registers hold them.
@@ -524,7 +524,7 @@ pub fn add(
     let out_32khz = Out::new(sim, pins.out_32khz);
     let khz_registers = registers.clone();
     sim.spawn(move |cx| oscillator(cx, khz_registers, wake, out_32khz));
-    let rst = (In::new(sim, pins.rst).named("DS3231 RST"), Out::new(sim, pins.rst));
+    let rst = (In::new(sim, pins.rst).named("RST"), Out::new(sim, pins.rst));
     sim.spawn(move |cx| reset(cx, rst.0, rst.1, timing));
     Rtc { registers }
 }

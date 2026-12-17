@@ -236,7 +236,7 @@ fn outputs_follow_simultaneous_changes_after_the_longest_delay() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::TYPICAL_5V), [L; 9]);
-    assert_eq!(contenders, ["Σ1", "Σ2", "Σ3", "Σ4", "C4"].map(|name| format!("74LS283 {name}")));
+    assert_eq!(contenders, ["Σ1", "Σ2", "Σ3", "Σ4", "C4"]);
 }
 
 /// The outputs at power-on take the longest delay of the inputs they depend on.

@@ -167,7 +167,7 @@ fn a_floating_address_pin_is_a_finding() {
     sim.spawn(move |_| write(controller, OLATA, &[0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
     assert!(
-        matches!(fault, Fault::Finding { kind: FindingKind::FloatingInput, by: "MCP23017 A0", .. }),
+        matches!(fault, Fault::Finding { kind: FindingKind::FloatingInput, by: "A0", .. }),
         "{fault:?}"
     );
 }
@@ -292,7 +292,7 @@ fn reading_a_floating_input_is_a_finding() {
     });
     sim.run_until(Time::from_ms(1)).unwrap();
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
-    assert_eq!(found, [(FindingKind::FloatingInput, "MCP23017 GPA0")]);
+    assert_eq!(found, [(FindingKind::FloatingInput, "GPA0")]);
 }
 
 /// In Sequential mode the pointer rolls over from the last register to address
@@ -628,7 +628,7 @@ fn a_reset_pulse_too_short_is_a_finding() {
     });
     sim.run_until(Time::from_us(100)).unwrap();
     let found: Vec<_> = sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect();
-    assert_eq!(found, [(FindingKind::PulseDuration, "MCP23017 TRSTL, RESET low")]);
+    assert_eq!(found, [(FindingKind::PulseDuration, "TRSTL, RESET low")]);
 }
 
 /// A transfer on the bus while RESET is low is undefined.

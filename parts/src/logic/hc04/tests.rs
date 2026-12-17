@@ -33,8 +33,5 @@ fn y_follows_a_after_tpd() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = inverter_contenders(|sim, inverters| add(sim, inverters, Timing::TYPICAL_4V5));
-    assert_eq!(
-        contenders,
-        ["74HC04 1Y", "74HC04 2Y", "74HC04 3Y", "74HC04 4Y", "74HC04 5Y", "74HC04 6Y"]
-    );
+    assert_eq!(contenders, ["1Y", "2Y", "3Y", "4Y", "5Y", "6Y"]);
 }

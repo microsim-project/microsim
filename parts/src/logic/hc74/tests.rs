@@ -426,7 +426,7 @@ fn clocking_in_a_floating_d_is_a_finding() {
     });
     assert_eq!(
         sim.run_until(Time::from_us(5)),
-        found(FindingKind::FloatingInput, "2D", HALF, "74HC74 2D")
+        found(FindingKind::FloatingInput, "2D", HALF, "2D")
     );
 }
 
@@ -450,7 +450,7 @@ fn a_floating_preset_is_a_finding_at_a_clock_edge() {
     });
     assert_eq!(
         sim.run_until(Time::from_us(5)),
-        found(FindingKind::FloatingInput, "1PRE", HALF * 2, "74HC74 1PRE")
+        found(FindingKind::FloatingInput, "1PRE", HALF * 2, "1PRE")
     );
     assert_eq!(
         history(&sim, pins[0].q),
@@ -474,7 +474,7 @@ fn d_must_settle_before_the_clock() {
             cx.drive(one.clk, Drive::High);
         })
     };
-    let by = "74HC74 1D before 1CLK↑";
+    let by = "1D before 1CLK↑";
     assert_eq!(d_then_clk(ns(20)), OK);
     assert_eq!(d_then_clk(ns(19)), found(FindingKind::SetupTime, "1D", HALF + ns(19), by));
     assert_eq!(d_then_clk(ns(0)), found(FindingKind::SetupTime, "1D", HALF, by));
@@ -499,9 +499,9 @@ fn clock_pulses_must_last() {
     };
     assert_eq!(clk(ns(16), ns(16)), OK);
     let (kind, at) = (FindingKind::PulseDuration, HALF + ns(15));
-    assert_eq!(clk(ns(15), HALF), found(kind, "1CLK", at, "74HC74 1CLK high"));
+    assert_eq!(clk(ns(15), HALF), found(kind, "1CLK", at, "1CLK high"));
     let at = HALF * 2 + ns(15);
-    assert_eq!(clk(HALF, ns(15)), found(kind, "1CLK", at, "74HC74 1CLK low"));
+    assert_eq!(clk(HALF, ns(15)), found(kind, "1CLK", at, "1CLK low"));
 }
 
 /// Which of PRE and CLR a test pulses.
@@ -541,15 +541,15 @@ fn preset_and_clear_have_a_minimum_pulse_and_set_up_time() {
     };
     for (input, net) in [(Input::Pre, "1PRE"), (Input::Clr, "1CLR")] {
         assert_eq!(low_then_clk(input, ns(20), ns(5)), OK);
-        let by = if net == "1PRE" { "74HC74 1PRE low" } else { "74HC74 1CLR low" };
+        let by = if net == "1PRE" { "1PRE low" } else { "1CLR low" };
         let at = HALF + ns(19);
         assert_eq!(
             low_then_clk(input, ns(19), HALF),
             found(FindingKind::PulseDuration, net, at, by)
         );
         let by = match input {
-            Input::Pre => "74HC74 1PRE inactive before 1CLK↑",
-            Input::Clr => "74HC74 1CLR inactive before 1CLK↑",
+            Input::Pre => "1PRE inactive before 1CLK↑",
+            Input::Clr => "1CLR inactive before 1CLK↑",
         };
         let at = HALF * 2 + ns(4);
         assert_eq!(low_then_clk(input, HALF, ns(4)), found(FindingKind::SetupTime, net, at, by));
@@ -585,14 +585,14 @@ fn over_its_temperature_range_the_sn74hc74_asks_for_more() {
     };
     let (setup, pulse) = (FindingKind::SetupTime, FindingKind::PulseDuration);
     assert_eq!(run(HALF + ns(25), CLK - ns(25), ns(20)), OK);
-    let by = "74HC74 1PRE low";
+    let by = "1PRE low";
     assert_eq!(run(HALF + ns(24), CLK - ns(25), ns(20)), found(pulse, "1PRE", HALF + ns(24), by));
-    let by = "74HC74 1D before 1CLK↑";
+    let by = "1D before 1CLK↑";
     assert_eq!(run(HALF + ns(25), CLK - ns(24), ns(20)), found(setup, "1D", CLK, by));
-    let by = "74HC74 1CLK high";
+    let by = "1CLK high";
     assert_eq!(run(HALF + ns(25), CLK - ns(25), ns(19)), found(pulse, "1CLK", CLK + ns(19), by));
     assert_eq!(run(CLK - ns(6), HALF, ns(20)), OK);
-    let by = "74HC74 1PRE inactive before 1CLK↑";
+    let by = "1PRE inactive before 1CLK↑";
     assert_eq!(run(CLK - ns(5), HALF, ns(20)), found(setup, "1PRE", CLK, by));
 }
 
@@ -610,7 +610,7 @@ fn another_driver_on_an_output_is_a_contention() {
             contenders.push(contender(sim, output(&pins[flip_flop])));
         }
     }
-    assert_eq!(contenders, ["74HC74 1Q", "74HC74 1Q̄", "74HC74 2Q", "74HC74 2Q̄"]);
+    assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"]);
 }
 
 /// The SN74HC74's D, DB, N, NS and PW packages put 1CLR, 1D, 1CLK, 1PRE, 1Q and

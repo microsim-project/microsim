@@ -139,16 +139,7 @@ impl Timing {
 }
 
 /// What contention findings name QA to QH by.
-const Q: [&str; 8] = [
-    "74HC595 QA",
-    "74HC595 QB",
-    "74HC595 QC",
-    "74HC595 QD",
-    "74HC595 QE",
-    "74HC595 QF",
-    "74HC595 QG",
-    "74HC595 QH",
-];
+const Q: [&str; 8] = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"];
 
 /// Put a 74HC595 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
@@ -158,14 +149,14 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
         Out::delayed(sim, net, timing.rclk_to_q).push_pull(sim, name)
     });
     let mut chip = Hc595 {
-        ser: In::new(sim, pins.ser).named("74HC595 SER"),
-        srclk: In::new(sim, pins.srclk).named("74HC595 SRCLK"),
-        srclr: In::new(sim, pins.srclr).named("74HC595 SRCLR"),
-        rclk: In::new(sim, pins.rclk).named("74HC595 RCLK"),
-        oe: In::new(sim, pins.oe).named("74HC595 OE"),
+        ser: In::new(sim, pins.ser).named("SER"),
+        srclk: In::new(sim, pins.srclk).named("SRCLK"),
+        srclr: In::new(sim, pins.srclr).named("SRCLR"),
+        rclk: In::new(sim, pins.rclk).named("RCLK"),
+        oe: In::new(sim, pins.oe).named("OE"),
         q,
         qh_serial: Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial)
-            .push_pull(sim, "74HC595 QH′"),
+            .push_pull(sim, "QH′"),
         timing,
         shift: Bits::UNKNOWN,
         storage: Bits::UNKNOWN,
@@ -252,22 +243,22 @@ impl Hc595 {
             cx,
             self.srclk,
             self.before[0],
-            Some(("74HC595 SRCLK low", clock)),
-            Some(("74HC595 SRCLK high", clock)),
+            Some(("SRCLK low", clock)),
+            Some(("SRCLK high", clock)),
         );
         check_pulse(
             cx,
             self.srclr,
             self.before[1],
-            Some(("74HC595 SRCLR low", required.clear_pulse)),
+            Some(("SRCLR low", required.clear_pulse)),
             None,
         );
         check_pulse(
             cx,
             self.rclk,
             self.before[2],
-            Some(("74HC595 RCLK low", clock)),
-            Some(("74HC595 RCLK high", clock)),
+            Some(("RCLK low", clock)),
+            Some(("RCLK high", clock)),
         );
     }
 
@@ -280,11 +271,11 @@ impl Hc595 {
         let srclr = self.srclr;
         if edges.srclk_rose && srclr.level() == Level::High {
             if too_soon(self.ser, required.ser_before_srclk) {
-                cx.report(Finding::setup_time(self.ser.net(), at, "74HC595 SER before SRCLK↑"));
+                cx.report(Finding::setup_time(self.ser.net(), at, "SER before SRCLK↑"));
             }
             let recovered = srclr.previous().is_some_and(|(_, level)| level == Level::Low);
             if recovered && too_soon(srclr, required.srclr_high_before_srclk) {
-                let by = "74HC595 SRCLR high before SRCLK↑";
+                let by = "SRCLR high before SRCLK↑";
                 cx.report(Finding::setup_time(srclr.net(), at, by));
             }
         }
@@ -293,11 +284,11 @@ impl Hc595 {
                 .srclk_rose_at
                 .is_some_and(|rose| rose < at && at - rose < required.srclk_before_rclk)
             {
-                let by = "74HC595 SRCLK↑ before RCLK↑";
+                let by = "SRCLK↑ before RCLK↑";
                 cx.report(Finding::setup_time(self.srclk.net(), at, by));
             }
             if srclr.level() == Level::Low && too_soon(srclr, required.srclr_low_before_rclk) {
-                let by = "74HC595 SRCLR low before RCLK↑";
+                let by = "SRCLR low before RCLK↑";
                 cx.report(Finding::setup_time(srclr.net(), at, by));
             }
         }

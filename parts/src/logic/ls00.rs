@@ -34,7 +34,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const Y: [&str; 4] = ["74LS00 1Y", "74LS00 2Y", "74LS00 3Y", "74LS00 4Y"];
+const Y: [&str; 4] = ["1Y", "2Y", "3Y", "4Y"];
 
 /// Put a 74LS00 on the board, with its 4 gates on `gates`.
 pub fn add(sim: &mut Sim, gates: [TwoInputs; 4], timing: Timing) {

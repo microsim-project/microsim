@@ -448,12 +448,12 @@ fn a_floating_input_that_decides_is_a_finding() {
             (ns(100), Pin::Cck, Drive::High),
         ])
     };
-    assert_eq!(disabled(Drive::High), found(kind, "CCKEN", ns(100), "74LS593 CCKEN"));
+    assert_eq!(disabled(Drive::High), found(kind, "CCKEN", ns(100), "CCKEN"));
     assert_eq!(disabled(Drive::Low), OK);
     let rcken = events(vec![(ns(0), Pin::Rcken, Drive::HighZ), (ns(100), Pin::Rck, Drive::High)]);
-    assert_eq!(rcken, found(kind, "RCKEN", ns(100), "74LS593 RCKEN"));
+    assert_eq!(rcken, found(kind, "RCKEN", ns(100), "RCKEN"));
     let cclr = events(vec![(ns(0), Pin::Cclr, Drive::HighZ), (ns(100), Pin::Cck, Drive::High)]);
-    assert_eq!(cclr, found(kind, "CCLR", ns(100), "74LS593 CCLR"));
+    assert_eq!(cclr, found(kind, "CCLR", ns(100), "CCLR"));
 }
 
 /// Another driver on an output is a contention, as the outputs drive both
@@ -473,8 +473,7 @@ fn another_driver_on_an_output_is_a_contention() {
     use Drive::{High, Low};
     // C̅C̅L̅R̅ low and the outputs on, so that every output is driven.
     let contenders = contenders(chip, [High, Low, Low, Low, Low, Low, Low, High, Low]);
-    let expected = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH", "RCO"]
-        .map(|name| format!("74LS593 {name}"));
+    let expected = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH", "RCO"];
     assert_eq!(contenders, expected);
 }
 
@@ -496,7 +495,7 @@ fn pulses_must_last() {
     for (pin, net, width) in [(Pin::Cck, "CCK", 25), (Pin::Rck, "RCK", 20)] {
         let high = |width| events(vec![(EDGE, pin, High), (EDGE + ns(width), pin, Low)]);
         assert_eq!(high(width), OK);
-        let by: &str = format!("74LS593 {net} high").leak();
+        let by: &str = format!("{net} high").leak();
         assert_eq!(high(width - 1), found(kind, net, EDGE + ns(width - 1), by));
         let low = |width| {
             events(vec![
@@ -506,13 +505,13 @@ fn pulses_must_last() {
             ])
         };
         assert_eq!(low(width), OK);
-        let by: &str = format!("74LS593 {net} low").leak();
+        let by: &str = format!("{net} low").leak();
         assert_eq!(low(width - 1), found(kind, net, EDGE + ns(50 + width - 1), by));
     }
     for (pin, net, width) in [(Pin::Cclr, "CCLR", 20), (Pin::Cload, "CLOAD", 40)] {
         let low = |width| events(vec![(EDGE, pin, Low), (EDGE + ns(width), pin, High)]);
         assert_eq!(low(width), OK);
-        let by: &str = format!("74LS593 {net} low").leak();
+        let by: &str = format!("{net} low").leak();
         assert_eq!(low(width - 1), found(kind, net, EDGE + ns(width - 1), by));
     }
 }
@@ -534,7 +533,7 @@ fn the_counter_clock_must_not_be_too_fast() {
         ])
     };
     assert_eq!(clock(50), OK);
-    let by = "74LS593 CCK low";
+    let by = "CCK low";
     assert_eq!(clock(49), found(FindingKind::PulseDuration, "CCK", EDGE + ns(49), by));
 }
 
@@ -548,7 +547,7 @@ fn the_counter_clock_must_not_be_too_fast() {
 fn the_register_inputs_must_be_steady_before_rck_rises() {
     use Drive::{High, Low};
     let setup = FindingKind::SetupTime;
-    let by = "74LS593 RCKEN before RCK↑";
+    let by = "RCKEN before RCK↑";
     let rcken = |at, drive| {
         events(vec![(ns(50), Pin::Rcken, High), (at, Pin::Rcken, drive), (EDGE, Pin::Rck, High)])
     };
@@ -559,7 +558,7 @@ fn the_register_inputs_must_be_steady_before_rck_rises() {
     assert_eq!(rcken_high(EDGE - ns(19)), found(setup, "RCKEN", EDGE, by));
     let data = |at| events(vec![(at, Pin::Io(3), Low), (EDGE, Pin::Rck, High)]);
     assert_eq!(data(EDGE - ns(20)), OK);
-    let by = "74LS593 D/QD before RCK↑";
+    let by = "D/QD before RCK↑";
     assert_eq!(data(EDGE - ns(19)), found(setup, "D/QD", EDGE, by));
     // An edge that does not clock the register asks nothing of the data.
     let disabled = |at| {
@@ -580,8 +579,8 @@ fn the_counter_inputs_must_be_steady_before_cck_rises() {
     use Drive::{High, Low};
     let setup = FindingKind::SetupTime;
     let cases = [
-        (Pin::CckenBar, High, "CCKEN bar", "74LS593 CCKEN bar before CCK↑"),
-        (Pin::Ccken, High, "CCKEN", "74LS593 CCKEN before CCK↑"),
+        (Pin::CckenBar, High, "CCKEN bar", "CCKEN bar before CCK↑"),
+        (Pin::Ccken, High, "CCKEN", "CCKEN before CCK↑"),
     ];
     for (pin, drive, net, by) in cases {
         let enable = |at| events(vec![(at, pin, drive), (EDGE, Pin::Cck, High)]);
@@ -589,8 +588,8 @@ fn the_counter_inputs_must_be_steady_before_cck_rises() {
         assert_eq!(enable(EDGE - ns(29)), found(setup, net, EDGE, by));
     }
     let cases = [
-        (Pin::Cclr, "CCLR", "74LS593 CCLR inactive before CCK↑"),
-        (Pin::Cload, "CLOAD", "74LS593 CLOAD inactive before CCK↑"),
+        (Pin::Cclr, "CCLR", "CCLR inactive before CCK↑"),
+        (Pin::Cload, "CLOAD", "CLOAD inactive before CCK↑"),
     ];
     for (pin, net, by) in cases {
         let release =
@@ -613,7 +612,7 @@ fn rck_must_rise_before_cload_does() {
         events(vec![(ns(100), Pin::Cload, Low), (EDGE, Pin::Rck, High), (at, Pin::Cload, High)])
     };
     assert_eq!(release(EDGE + ns(30)), OK);
-    let by = "74LS593 RCK↑ before CLOAD↑";
+    let by = "RCK↑ before CLOAD↑";
     assert_eq!(release(EDGE + ns(29)), found(FindingKind::SetupTime, "RCK", EDGE + ns(29), by));
 }
 

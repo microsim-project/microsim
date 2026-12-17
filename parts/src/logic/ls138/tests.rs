@@ -129,7 +129,7 @@ fn outputs_follow_simultaneous_changes_after_the_longer_delay() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let contenders = contenders(chip(Timing::TYPICAL_5V), [H, L, L, L, L, L]);
-    assert_eq!(contenders, std::array::from_fn(|y| format!("74LS138 Y{y}")));
+    assert_eq!(contenders, std::array::from_fn(|y| format!("Y{y}")));
 }
 
 /// The outputs at power-on take the select inputs' delays.

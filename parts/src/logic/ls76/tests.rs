@@ -310,7 +310,7 @@ fn an_unknown_j_makes_q_unknown() {
 /// left open tends to read high, but the datasheet does not say so.
 #[test]
 fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
-    let cases = [(Pin::J(0), 0, "1J", "74LS76 1J"), (Pin::K(1), 1, "2K", "74LS76 2K")];
+    let cases = [(Pin::J(0), 0, "1J", "1J"), (Pin::K(1), 1, "2K", "2K")];
     for (pin, index, net, by) in cases {
         let mut sim = Sim::new();
         let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V);
@@ -331,9 +331,7 @@ fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
 /// does not describe a floating input.
 #[test]
 fn a_floating_preset_or_clear_loses_q() {
-    for (pin, net, by) in
-        [(Pin::Pre(0), "1PRE", "74LS76 1PRE"), (Pin::Clr(0), "1CLR", "74LS76 1CLR")]
-    {
+    for (pin, net, by) in [(Pin::Pre(0), "1PRE", "1PRE"), (Pin::Clr(0), "1CLR", "1CLR")] {
         let mut sim = Sim::new();
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V);
         sim.spawn(move |cx| async move {
@@ -373,7 +371,7 @@ fn another_driver_on_an_output_is_a_contention() {
     // CLR low, so that every output is driven: PRE floats, which leaves Q and Q̄
     // unknown, which is driven too.
     let contenders = contenders(chip, [Drive::Low; 2]);
-    assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"].map(|name| format!("74LS76 {name}")));
+    assert_eq!(contenders, ["1Q", "1Q̄", "2Q", "2Q̄"]);
 }
 
 // ---- timing requirements: page 6 ----
@@ -426,12 +424,10 @@ fn clock_preset_and_clear_pulses_must_last() {
         ])
     };
     assert_eq!(high(20), OK);
-    assert_eq!(high(19), found(kind, "1CLK", EDGE + ns(119), "74LS76 1CLK high"));
+    assert_eq!(high(19), found(kind, "1CLK", EDGE + ns(119), "1CLK high"));
     let low = events(vec![(EDGE, Pin::Clk(0), Low), (EDGE + ns(1), Pin::Clk(0), High)]);
     assert_eq!(low, OK);
-    for (pin, net, by) in
-        [(Pin::Pre(0), "1PRE", "74LS76 1PRE low"), (Pin::Clr(0), "1CLR", "74LS76 1CLR low")]
-    {
+    for (pin, net, by) in [(Pin::Pre(0), "1PRE", "1PRE low"), (Pin::Clr(0), "1CLR", "1CLR low")] {
         let pulse = |width| events(vec![(EDGE, pin, Low), (EDGE + ns(width), pin, High)]);
         assert_eq!(pulse(25), OK);
         assert_eq!(pulse(24), found(kind, net, EDGE + ns(24), by));
@@ -448,11 +444,11 @@ fn j_and_k_must_be_steady_before_the_falling_edge() {
     let setup = FindingKind::SetupTime;
     let change = |pin, at| events(vec![(EDGE, Pin::Clk(0), Low), (at, pin, High)]);
     assert_eq!(change(Pin::J(0), EDGE - ns(20)), OK);
-    let by = "74LS76 1J before 1CLK↓";
+    let by = "1J before 1CLK↓";
     assert_eq!(change(Pin::J(0), EDGE - ns(19)), found(setup, "1J", EDGE, by));
     assert_eq!(change(Pin::J(0), EDGE + Time::from_ps(1)), OK);
     assert_eq!(change(Pin::K(0), EDGE - ns(20)), OK);
-    let by = "74LS76 1K before 1CLK↓";
+    let by = "1K before 1CLK↓";
     assert_eq!(change(Pin::K(0), EDGE - ns(19)), found(setup, "1K", EDGE, by));
     assert_eq!(change(Pin::K(0), EDGE + Time::from_ps(1)), OK);
 }
@@ -465,8 +461,8 @@ fn j_and_k_must_be_steady_before_the_falling_edge() {
 fn preset_and_clear_must_be_inactive_before_the_falling_edge() {
     use Drive::{High, Low};
     let cases = [
-        (Pin::Clr(0), 20, "1CLR", "74LS76 1CLR inactive before 1CLK↓"),
-        (Pin::Pre(0), 25, "1PRE", "74LS76 1PRE inactive before 1CLK↓"),
+        (Pin::Clr(0), 20, "1CLR", "1CLR inactive before 1CLK↓"),
+        (Pin::Pre(0), 25, "1PRE", "1PRE inactive before 1CLK↓"),
     ];
     for (pin, setup, net, by) in cases {
         let release = |release| {
@@ -495,7 +491,7 @@ fn the_clock_must_not_be_faster_than_30_mhz() {
         ])
     };
     assert_eq!(period(ps(33_334)), OK);
-    let by = "74LS76 1CLK frequency";
+    let by = "1CLK frequency";
     assert_eq!(
         period(ps(33_333)),
         found(FindingKind::ClockFrequency, "1CLK", EDGE + ps(33_333), by)

@@ -388,7 +388,7 @@ fn a_floating_sh_ld_loses_the_register() {
         pulse(cx, controls.clk).await;
     });
     let at = HALF * 4;
-    let by = "74HC165 SH/LD";
+    let by = "SH/LD";
     assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "SH/LD", at, by));
     // The load ends at 3 HALF, and SH/LD is released at once.
     let released = HALF * 3;
@@ -420,7 +420,7 @@ fn shifting_in_a_floating_ser_is_a_finding() {
         cx.delay(HALF).await;
         pulse(cx, controls.clk).await;
     });
-    let by = "74HC165 SER";
+    let by = "SER";
     assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "SER", HALF, by));
 }
 
@@ -442,7 +442,7 @@ fn loading_a_floating_input_is_a_finding() {
         cx.delay(HALF).await;
         cx.drive(controls.sh_ld, Drive::High);
     });
-    let by = "74HC165 H";
+    let by = "H";
     let at = HALF * 2;
     assert_eq!(sim.run_until(Time::from_us(1)), found(FindingKind::FloatingInput, "H", at, by));
 }
@@ -503,8 +503,8 @@ fn clock_pulses_must_last() {
     };
     let kind = FindingKind::PulseDuration;
     assert_eq!(clk(ns(16), ns(16)), OK);
-    assert_eq!(clk(ns(15), HALF), found(kind, "CLK", EDGE + ns(15), "74HC165 CLK high"));
-    assert_eq!(clk(HALF, ns(15)), found(kind, "CLK", EDGE + HALF + ns(15), "74HC165 CLK low"));
+    assert_eq!(clk(ns(15), HALF), found(kind, "CLK", EDGE + ns(15), "CLK high"));
+    assert_eq!(clk(HALF, ns(15)), found(kind, "CLK", EDGE + HALF + ns(15), "CLK low"));
 }
 
 /// An SH/LD pulse shorter than 16 ns is a finding.
@@ -517,7 +517,7 @@ fn load_pulses_must_last() {
     };
     let kind = FindingKind::PulseDuration;
     assert_eq!(load(ns(16)), OK);
-    assert_eq!(load(ns(15)), found(kind, "SH/LD", EDGE + ns(15), "74HC165 SH/LD low"));
+    assert_eq!(load(ns(15)), found(kind, "SH/LD", EDGE + ns(15), "SH/LD low"));
 }
 
 /// SH/LD that returns high less than 16 ns before CLK rises is a finding.
@@ -534,7 +534,7 @@ fn sh_ld_must_be_high_before_the_clock() {
             ]
         })
     };
-    let by = "74HC165 SH/LD high before CLK↑";
+    let by = "SH/LD high before CLK↑";
     assert_eq!(load_then_clk(ns(16)), OK);
     assert_eq!(load_then_clk(ns(15)), found(FindingKind::SetupTime, "SH/LD", EDGE, by));
 }
@@ -548,10 +548,10 @@ fn ser_must_be_steady_around_the_clock() {
     let ser =
         |at: Time| typical(move |c| vec![(at, c.ser, Drive::High), (EDGE, c.clk, Drive::High)]);
     assert_eq!(ser(EDGE - ns(8)), OK);
-    let by = "74HC165 SER before CLK↑";
+    let by = "SER before CLK↑";
     assert_eq!(ser(EDGE - ns(7)), found(FindingKind::SetupTime, "SER", EDGE, by));
     assert_eq!(ser(EDGE), found(FindingKind::SetupTime, "SER", EDGE, by));
-    let by = "74HC165 SER after CLK↑";
+    let by = "SER after CLK↑";
     assert_eq!(ser(EDGE + ns(4)), found(FindingKind::HoldTime, "SER", EDGE + ns(4), by));
     assert_eq!(ser(EDGE + ns(5)), OK);
 }
@@ -578,12 +578,12 @@ fn clk_inh_must_settle_before_the_clock() {
     };
     let kind = FindingKind::SetupTime;
     assert_eq!(inh(EDGE - ns(20), None), OK);
-    let by = "74HC165 CLK INH low before CLK↑";
+    let by = "CLK INH low before CLK↑";
     assert_eq!(inh(EDGE - ns(19), None), found(kind, "CLK_INH", EDGE, by));
     // CLK INH rises again, while CLK is low, which shifts. CLK then rises
     // while it is high, and must find it so.
     assert_eq!(inh(HALF * 2 + ns(20), Some(EDGE - ns(8))), OK);
-    let by = "74HC165 CLK INH high before CLK↑";
+    let by = "CLK INH high before CLK↑";
     assert_eq!(inh(HALF * 2 + ns(20), Some(EDGE - ns(7))), found(kind, "CLK_INH", EDGE, by));
 }
 
@@ -604,9 +604,9 @@ fn parallel_data_must_be_steady_around_the_load() {
         })
     };
     assert_eq!(data(EDGE - ns(20)), OK);
-    let by = "74HC165 C before SH/LD↓";
+    let by = "C before SH/LD↓";
     assert_eq!(data(EDGE - ns(19)), found(FindingKind::SetupTime, "C", EDGE, by));
-    let by = "74HC165 C after SH/LD↓";
+    let by = "C after SH/LD↓";
     assert_eq!(data(EDGE + ns(4)), found(FindingKind::HoldTime, "C", EDGE + ns(4), by));
     assert_eq!(data(EDGE + ns(5)), OK);
 }
@@ -634,23 +634,23 @@ fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
 
     let clock_pulse = |width| run(vec![(EDGE, clk, high), (EDGE + width, clk, low)]);
     assert_eq!(clock_pulse(ns(20)), OK);
-    let by = "74HC165 CLK high";
+    let by = "CLK high";
     assert_eq!(clock_pulse(ns(19)), found(pulse, "CLK", EDGE + ns(19), by));
 
     let load_pulse =
         |width| run(vec![(HALF, sh_ld, low), (HALF + width, sh_ld, high), (EDGE, clk, high)]);
     assert_eq!(load_pulse(ns(20)), OK);
-    assert_eq!(load_pulse(ns(19)), found(pulse, "SH/LD", HALF + ns(19), "74HC165 SH/LD low"));
+    assert_eq!(load_pulse(ns(19)), found(pulse, "SH/LD", HALF + ns(19), "SH/LD low"));
 
     let load_high =
         |gap| run(vec![(HALF, sh_ld, low), (EDGE - gap, sh_ld, high), (EDGE, clk, high)]);
     assert_eq!(load_high(ns(20)), OK);
-    let by = "74HC165 SH/LD high before CLK↑";
+    let by = "SH/LD high before CLK↑";
     assert_eq!(load_high(ns(19)), found(setup, "SH/LD", EDGE, by));
 
     let ser_before = |gap| run(vec![(EDGE - gap, ser, high), (EDGE, clk, high)]);
     assert_eq!(ser_before(ns(10)), OK);
-    assert_eq!(ser_before(ns(9)), found(setup, "SER", EDGE, "74HC165 SER before CLK↑"));
+    assert_eq!(ser_before(ns(9)), found(setup, "SER", EDGE, "SER before CLK↑"));
 
     let inh_low = |gap| {
         run(vec![
@@ -662,18 +662,18 @@ fn over_its_temperature_range_the_sn74hc165_asks_for_more() {
         ])
     };
     assert_eq!(inh_low(ns(25)), OK);
-    let by = "74HC165 CLK INH low before CLK↑";
+    let by = "CLK INH low before CLK↑";
     assert_eq!(inh_low(ns(24)), found(setup, "CLK_INH", EDGE, by));
 
     let inh_high = |gap| run(vec![(EDGE - gap, clk_inh, high), (EDGE, clk, high)]);
     assert_eq!(inh_high(ns(10)), OK);
-    let by = "74HC165 CLK INH high before CLK↑";
+    let by = "CLK INH high before CLK↑";
     assert_eq!(inh_high(ns(9)), found(setup, "CLK_INH", EDGE, by));
 
     let data_before =
         |gap| run(vec![(EDGE - gap, c, high), (EDGE, sh_ld, low), (EDGE + HALF, sh_ld, high)]);
     assert_eq!(data_before(ns(25)), OK);
-    assert_eq!(data_before(ns(24)), found(setup, "C", EDGE, "74HC165 C before SH/LD↓"));
+    assert_eq!(data_before(ns(24)), found(setup, "C", EDGE, "C before SH/LD↓"));
 }
 
 /// Another driver on an output is a contention.
@@ -687,5 +687,5 @@ fn another_driver_on_an_output_is_a_contention() {
         let (_, pins) = bench(&mut sim, Timing::TYPICAL_4V5);
         contender(sim, output(&pins))
     });
-    assert_eq!(contenders, ["74HC165 QH", "74HC165 QH̄"]);
+    assert_eq!(contenders, ["QH", "QH̄"]);
 }

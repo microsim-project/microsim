@@ -152,9 +152,9 @@ impl Timing {
 }
 
 /// What findings name the inputs and outputs by.
-const A: [&str; 4] = ["74F189 A0", "74F189 A1", "74F189 A2", "74F189 A3"];
-const D: [&str; 4] = ["74F189 D0", "74F189 D1", "74F189 D2", "74F189 D3"];
-const O: [&str; 4] = ["74F189 Ō0", "74F189 Ō1", "74F189 Ō2", "74F189 Ō3"];
+const A: [&str; 4] = ["A0", "A1", "A2", "A3"];
+const D: [&str; 4] = ["D0", "D1", "D2", "D3"];
+const O: [&str; 4] = ["Ō0", "Ō1", "Ō2", "Ō3"];
 
 /// A word, each bit `None` if nobody knows it.
 type Word = [Option<bool>; 4];
@@ -202,8 +202,8 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
     let mut chip = F189 {
         a: std::array::from_fn(|bit| In::new(sim, pins.a[bit]).named(A[bit])),
         d: std::array::from_fn(|bit| In::new(sim, pins.d[bit]).named(D[bit])),
-        cs: In::new(sim, pins.cs).named("74F189 CS"),
-        we: In::new(sim, pins.we).named("74F189 WE"),
+        cs: In::new(sim, pins.cs).named("CS"),
+        we: In::new(sim, pins.we).named("WE"),
         o: (0..4)
             .map(|bit| Out::delayed(sim, pins.o[bit], Time::ZERO).push_pull(sim, O[bit]))
             .collect(),
@@ -329,19 +329,19 @@ impl F189 {
         if self.write.is_some() || soon_after(required.address_after_we) {
             for (input, (was, is)) in self.a.iter().zip(before.a.iter().zip(&now.a)) {
                 if was != is {
-                    cx.report(Finding::hold_time(input.net(), at, "74F189 An after WE↑"));
+                    cx.report(Finding::hold_time(input.net(), at, "An after WE↑"));
                 }
             }
         }
         if soon_after(required.data_after_we) {
             for (input, (was, is)) in self.d.iter().zip(before.d.iter().zip(&now.d)) {
                 if was != is {
-                    cx.report(Finding::hold_time(input.net(), at, "74F189 Dn after WE↑"));
+                    cx.report(Finding::hold_time(input.net(), at, "Dn after WE↑"));
                 }
             }
         }
         if cs_changed && soon_after(required.cs_after_we) {
-            cx.report(Finding::hold_time(self.cs.net(), at, "74F189 CS after WE↑"));
+            cx.report(Finding::hold_time(self.cs.net(), at, "CS after WE↑"));
         }
     }
 
@@ -352,12 +352,12 @@ impl F189 {
         let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
         for input in self.a {
             if too_soon(input, required.address_before_we) {
-                cx.report(Finding::setup_time(input.net(), at, "74F189 An before WE↓"));
+                cx.report(Finding::setup_time(input.net(), at, "An before WE↓"));
             }
         }
         // A write started by CS falling, after WE, has CS late.
         if !we_changed || too_soon(self.cs, required.cs_before_we) {
-            cx.report(Finding::setup_time(self.cs.net(), at, "74F189 CS before WE↓"));
+            cx.report(Finding::setup_time(self.cs.net(), at, "CS before WE↓"));
         }
         let mut latched = Some(0);
         for (bit, input) in self.a.iter().enumerate() {
@@ -378,13 +378,13 @@ impl F189 {
         self.ended_at = Some(at);
         if cs_changed {
             // CS rose before WE: it was not low tH after WE rose.
-            cx.report(Finding::hold_time(self.cs.net(), at, "74F189 CS after WE↑"));
+            cx.report(Finding::hold_time(self.cs.net(), at, "CS after WE↑"));
         } else if at - write.started < required.we_low {
-            cx.report(Finding::pulse_duration(self.we.net(), at, "74F189 WE low"));
+            cx.report(Finding::pulse_duration(self.we.net(), at, "WE low"));
         }
         for input in self.d {
             if at - input.changed_at() < required.data_before_we {
-                cx.report(Finding::setup_time(input.net(), at, "74F189 Dn before WE↑"));
+                cx.report(Finding::setup_time(input.net(), at, "Dn before WE↑"));
             }
         }
         let word: Word = self.d.map(|input| match input.level() {

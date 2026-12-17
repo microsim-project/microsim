@@ -145,14 +145,14 @@ impl Timing {
 
 /// What findings name the parallel inputs by, and their timing.
 const DATA: [[&str; 3]; 8] = [
-    ["74HC165 A", "74HC165 A before SH/LD↓", "74HC165 A after SH/LD↓"],
-    ["74HC165 B", "74HC165 B before SH/LD↓", "74HC165 B after SH/LD↓"],
-    ["74HC165 C", "74HC165 C before SH/LD↓", "74HC165 C after SH/LD↓"],
-    ["74HC165 D", "74HC165 D before SH/LD↓", "74HC165 D after SH/LD↓"],
-    ["74HC165 E", "74HC165 E before SH/LD↓", "74HC165 E after SH/LD↓"],
-    ["74HC165 F", "74HC165 F before SH/LD↓", "74HC165 F after SH/LD↓"],
-    ["74HC165 G", "74HC165 G before SH/LD↓", "74HC165 G after SH/LD↓"],
-    ["74HC165 H", "74HC165 H before SH/LD↓", "74HC165 H after SH/LD↓"],
+    ["A", "A before SH/LD↓", "A after SH/LD↓"],
+    ["B", "B before SH/LD↓", "B after SH/LD↓"],
+    ["C", "C before SH/LD↓", "C after SH/LD↓"],
+    ["D", "D before SH/LD↓", "D after SH/LD↓"],
+    ["E", "E before SH/LD↓", "E after SH/LD↓"],
+    ["F", "F before SH/LD↓", "F after SH/LD↓"],
+    ["G", "G before SH/LD↓", "G after SH/LD↓"],
+    ["H", "H before SH/LD↓", "H after SH/LD↓"],
 ];
 
 /// The bit an input gives the register: none for a level nobody knows. A
@@ -176,19 +176,19 @@ fn gated_clock(clk: Level, clk_inh: Level) -> Level {
 
 /// Put a 74HC165 on the board.
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let ser = In::new(sim, pins.ser).named("74HC165 SER");
+    let ser = In::new(sim, pins.ser).named("SER");
     let mut data = [ser; 8];
     for ((input, &net), [name, ..]) in data.iter_mut().zip(&pins.data).zip(DATA) {
         *input = In::new(sim, net).named(name);
     }
     let mut chip = Hc165 {
-        sh_ld: In::new(sim, pins.sh_ld).named("74HC165 SH/LD"),
-        clk: In::new(sim, pins.clk).named("74HC165 CLK"),
-        clk_inh: In::new(sim, pins.clk_inh).named("74HC165 CLK INH"),
+        sh_ld: In::new(sim, pins.sh_ld).named("SH/LD"),
+        clk: In::new(sim, pins.clk).named("CLK"),
+        clk_inh: In::new(sim, pins.clk_inh).named("CLK INH"),
         ser,
         data,
-        qh: Out::delayed(sim, pins.qh, timing.clock_to_qh).push_pull(sim, "74HC165 QH"),
-        qh_bar: Out::delayed(sim, pins.qh_bar, timing.clock_to_qh).push_pull(sim, "74HC165 QH̄"),
+        qh: Out::delayed(sim, pins.qh, timing.clock_to_qh).push_pull(sim, "QH"),
+        qh_bar: Out::delayed(sim, pins.qh_bar, timing.clock_to_qh).push_pull(sim, "QH̄"),
         timing,
         register: Bits::UNKNOWN,
         before: Levels { controls: [Level::Unknown; 4], data: [Level::Unknown; 8] },
@@ -294,9 +294,9 @@ impl Hc165 {
         let [sh_ld_was, clk_was, ..] = self.before.controls;
         let required = self.timing.requirements;
         let clock = required.clock_pulse;
-        let (clk_low, clk_high) = (("74HC165 CLK low", clock), ("74HC165 CLK high", clock));
+        let (clk_low, clk_high) = (("CLK low", clock), ("CLK high", clock));
         check_pulse(cx, self.clk, clk_was, Some(clk_low), Some(clk_high));
-        let load_low = ("74HC165 SH/LD low", required.load_pulse);
+        let load_low = ("SH/LD low", required.load_pulse);
         check_pulse(cx, self.sh_ld, sh_ld_was, Some(load_low), None);
     }
 
@@ -309,7 +309,7 @@ impl Hc165 {
         if before.controls[3] != now.controls[3]
             && soon_after(self.clocked_at, required.ser_after_clk)
         {
-            cx.report(Finding::hold_time(self.ser.net(), at, "74HC165 SER after CLK↑"));
+            cx.report(Finding::hold_time(self.ser.net(), at, "SER after CLK↑"));
         }
         for ((input, [_, _, after]), (was, is)) in
             self.data.iter().zip(DATA).zip(before.data.iter().zip(&now.data))
@@ -363,7 +363,7 @@ impl Hc165 {
             && clk_inh.level() == Level::High
             && too_soon(clk_inh, required.inhibit_high_before_clk)
         {
-            let by = "74HC165 CLK INH high before CLK↑";
+            let by = "CLK INH high before CLK↑";
             cx.report(Finding::setup_time(clk_inh.net(), at, by));
         }
         if !(clocked && self.sh_ld.is_high()) {
@@ -371,14 +371,14 @@ impl Hc165 {
         }
         if clk_rose {
             if too_soon(self.ser, required.ser_before_clk) {
-                cx.report(Finding::setup_time(self.ser.net(), at, "74HC165 SER before CLK↑"));
+                cx.report(Finding::setup_time(self.ser.net(), at, "SER before CLK↑"));
             }
             if too_soon(self.sh_ld, required.load_high_before_clk) {
-                let by = "74HC165 SH/LD high before CLK↑";
+                let by = "SH/LD high before CLK↑";
                 cx.report(Finding::setup_time(self.sh_ld.net(), at, by));
             }
             if too_soon(clk_inh, required.inhibit_low_before_clk) {
-                let by = "74HC165 CLK INH low before CLK↑";
+                let by = "CLK INH low before CLK↑";
                 cx.report(Finding::setup_time(clk_inh.net(), at, by));
             }
             self.clocked_at = Some(at);

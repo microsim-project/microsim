@@ -62,10 +62,7 @@ impl Timing {
 }
 
 /// What contention findings name the outputs by.
-const Y: [[&str; 4]; 2] = [
-    ["74HC244 1Y1", "74HC244 1Y2", "74HC244 1Y3", "74HC244 1Y4"],
-    ["74HC244 2Y1", "74HC244 2Y2", "74HC244 2Y3", "74HC244 2Y4"],
-];
+const Y: [[&str; 4]; 2] = [["1Y1", "1Y2", "1Y3", "1Y4"], ["2Y1", "2Y2", "2Y3", "2Y4"]];
 
 /// Put a 74HC244 on the board: bank 1, then bank 2.
 pub fn add(sim: &mut Sim, banks: [Bank; 2], timing: Timing) {

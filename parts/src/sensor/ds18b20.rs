@@ -96,13 +96,13 @@ impl Timing {
 }
 
 const LABELS: Labels = Labels {
-    dq: "DS18B20 DQ",
-    reset_high: "DS18B20 tRSTH, reset to the first slot",
-    slot: "DS18B20 tSLOT, slot to slot",
-    recovery: "DS18B20 tREC, high between slots",
-    low_min: "DS18B20 tLOW1, low that starts a slot",
-    write_low: "DS18B20 tLOW0 and tLOW1, low ending in the sampling window",
-    reset_low: "DS18B20 tRSTL, low too long for a slot",
+    dq: "DQ",
+    reset_high: "tRSTH, reset to the first slot",
+    slot: "tSLOT, slot to slot",
+    recovery: "tREC, high between slots",
+    low_min: "tLOW1, low that starts a slot",
+    write_low: "tLOW0 and tLOW1, low ending in the sampling window",
+    reset_low: "tRSTL, low too long for a slot",
 };
 
 /// What the EEPROM holds: TH, TL and the configuration register.
