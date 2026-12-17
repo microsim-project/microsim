@@ -44,6 +44,7 @@ use std::any::Any;
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -284,6 +285,16 @@ fn mark(marks: &mut Vec<bool>, index: usize) -> bool {
     std::mem::replace(&mut marks[index], true)
 }
 
+/// Have the findings among `effects` that name no component name
+/// `component`, the one of the device that made them.
+fn name_findings(effects: &mut [Effect], component: Option<ComponentId>) {
+    for effect in effects {
+        if let Effect::Finding(finding) = effect {
+            finding.component = finding.component.or(component);
+        }
+    }
+}
+
 pub struct Sim {
     nets: Nets,
     queue: Scheduler<Event>,
@@ -308,6 +319,9 @@ pub struct Sim {
     woken: Arc<Woken<DeviceId>>,
     /// For each device, its waker.
     device_wakers: Vec<Waker>,
+    /// For each device, the component it was built in, which its findings
+    /// name.
+    device_components: Vec<Option<ComponentId>>,
     /// The time up to which everything has been processed.
     now: Time,
     /// For each device, whether it is a CPU that reported being blocked
@@ -338,6 +352,81 @@ pub struct Sim {
     component: Option<ComponentId>,
 }
 
+/// Builds the model of one component in a [`Sim`]: its devices, tasks and
+/// outputs.
+///
+/// Everything it makes belongs to the component, and the findings of
+/// everything it makes name it. Made with [`Sim::build`]. What does not
+/// build, such as adding a net or reading the time, goes through to the
+/// [`Sim`].
+pub struct Builder<'a> {
+    sim: &'a mut Sim,
+    component: ComponentId,
+}
+
+impl Builder<'_> {
+    /// The component it builds.
+    pub fn component(&self) -> ComponentId {
+        self.component
+    }
+
+    /// Add a device. It is polled for the first time at the current
+    /// instant, the next time the simulation runs.
+    pub fn add<T: Device>(&mut self, device: T) -> Id<T> {
+        self.add_with(|_, _| device)
+    }
+
+    /// Add a device that needs the builder, or its own id, to be built.
+    pub fn add_with<T: Device>(
+        &mut self,
+        build: impl FnOnce(&mut Builder, DeviceId) -> T,
+    ) -> Id<T> {
+        let component = self.component;
+        self.sim.add_device(Some(component), |sim, id| build(&mut Builder { sim, component }, id))
+    }
+
+    /// Add a driver of `net`.
+    pub fn add_driver(&mut self, net: NetId) -> DriverId {
+        self.sim.nets.add_driver(net)
+    }
+
+    /// Mark a driver as a push-pull output, named `by`. See
+    /// [`Sim::push_pull`].
+    pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
+        self.sim.nets.push_pull(driver, (by, Some(self.component)));
+    }
+
+    /// Start a task. It first runs at the current instant, the next time
+    /// the simulation runs.
+    pub fn spawn<T, F>(&mut self, task: impl FnOnce(TaskCx) -> F) -> Task<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        self.sim.spawn_in(Some(self.component), task)
+    }
+
+    /// A handle to the simulation for code that runs inside tasks. Its
+    /// findings and faults name the component.
+    pub fn cx(&self) -> TaskCx {
+        TaskCx { sim: self.sim.scope.sim, component: Some(self.component) }
+    }
+}
+
+impl Deref for Builder<'_> {
+    type Target = Sim;
+
+    fn deref(&self) -> &Sim {
+        self.sim
+    }
+}
+
+impl DerefMut for Builder<'_> {
+    fn deref_mut(&mut self) -> &mut Sim {
+        self.sim
+    }
+}
+
 impl Default for Sim {
     fn default() -> Self {
         Self::new()
@@ -365,6 +454,7 @@ impl Sim {
             ready: Vec::new(),
             woken: Arc::default(),
             device_wakers: Vec::new(),
+            device_components: Vec::new(),
             now: Time::ZERO,
             blocked: Vec::new(),
             unblocked: Vec::new(),
@@ -463,6 +553,12 @@ impl Sim {
         built
     }
 
+    /// Build the model of `component`: what the [`Builder`] makes belongs
+    /// to it, and its findings name it.
+    pub fn build(&mut self, component: ComponentId) -> Builder<'_> {
+        Builder { sim: self, component }
+    }
+
     /// Add a device. It is polled for the first time at the current
     /// instant, the next time the simulation runs.
     pub fn add<T: Device>(&mut self, device: T) -> Id<T> {
@@ -471,6 +567,15 @@ impl Sim {
 
     /// Add a device that needs the simulation, or its own id, to be built.
     pub fn add_with<T: Device>(&mut self, build: impl FnOnce(&mut Sim, DeviceId) -> T) -> Id<T> {
+        self.add_device(self.component, build)
+    }
+
+    /// Add a device built in `component`.
+    fn add_device<T: Device>(
+        &mut self,
+        component: Option<ComponentId>,
+        build: impl FnOnce(&mut Sim, DeviceId) -> T,
+    ) -> Id<T> {
         let index = self.devices.len();
         let id = DeviceId(index as u32);
         self.devices.push(None);
@@ -479,6 +584,7 @@ impl Sim {
         self.waiting.push(false);
         let waker = DeviceWaker { device: id, woken: self.woken.clone() };
         self.device_wakers.push(Waker::from(Arc::new(waker)));
+        self.device_components.push(component);
         let device = build(self, id);
         self.devices[index] = Some(Box::new(device));
         self.ready.push(id);
@@ -542,8 +648,21 @@ impl Sim {
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
+        self.spawn_in(self.component, task)
+    }
+
+    /// Start a task built in `component`.
+    fn spawn_in<T, F>(
+        &mut self,
+        component: Option<ComponentId>,
+        task: impl FnOnce(TaskCx) -> F,
+    ) -> Task<T>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
         let id = TaskId(self.tasks.len() as u32);
-        let future = task(self.cx());
+        let future = task(TaskCx { sim: self.scope.sim, component });
         let future: TaskFuture =
             Box::pin(async move { Box::new(future.await) as Box<dyn Any + Send> });
         self.tasks.push(TaskSlot {
@@ -742,6 +861,7 @@ impl Sim {
         for &device in &batch.devices {
             let target =
                 self.devices[device.0 as usize].as_deref_mut().expect("device is in its slot");
+            let start = effects.len();
             let mut cx = DeviceCx {
                 time,
                 nets: &self.nets,
@@ -751,10 +871,11 @@ impl Sim {
                 waker: &self.device_wakers[device.0 as usize],
             };
             target.poll(&mut cx);
+            next_wakes.push((device, cx.wake));
+            name_findings(&mut effects[start..], self.device_components[device.0 as usize]);
             if std::mem::take(&mut self.blocked[device.0 as usize]) {
                 self.unblocked.push(device);
             }
-            next_wakes.push((device, cx.wake));
             device_watches.extend(new_watches.drain(..).map(|net| (net, device)));
         }
 
@@ -989,6 +1110,7 @@ impl Sim {
         };
         let result = act(target, &mut cx);
         let wake = cx.wake;
+        name_findings(&mut effects, self.device_components[device.0 as usize]);
         for net in watch.drain(..) {
             self.watch(net, device);
         }
@@ -1419,6 +1541,76 @@ mod tests {
         );
         assert_eq!(sim.component(u1).reference, "U1");
         assert_eq!(sim.component(u1).value.as_deref(), Some("74HC74"));
+    }
+
+    /// What a builder makes names its component in its findings: its tasks,
+    /// the handles it gives, its push-pull outputs and its devices. What
+    /// does not build, such as adding a net, goes through to the simulation.
+    #[test]
+    fn findings_name_the_component_whose_builder_made_them() {
+        let mut sim = Sim::new();
+        let u1 = sim.add_component("U1", Some("74HC74"));
+        let bench = sim.add_component("bench", None);
+        let mut b = sim.build(u1);
+        let d = b.add_net("D");
+        let bus = b.add_net("BUS");
+        b.spawn(move |cx| async move {
+            cx.delay(Time::from_us(1)).await;
+            cx.report(Finding::floating_input(d, cx.now(), "D"));
+        });
+        let output = b.add_driver(bus);
+        b.push_pull(output, "Q");
+        let handle = b.cx();
+        b.add(Probe(move |cx: &mut DeviceCx| {
+            if cx.time < Time::from_us(4) {
+                cx.wake_at(Time::from_us(4));
+            } else {
+                cx.report(Finding::busy(cx.time, "a probe"));
+            }
+        }));
+        let mut b = sim.build(bench);
+        let other = b.add_driver(bus);
+        b.spawn(move |cx| async move {
+            cx.delay(Time::from_us(3)).await;
+            handle.report(Finding::hold_time(d, cx.now(), "D after CLK"));
+        });
+        sim.drive(output, Drive::High);
+        sim.schedule_drive(other, Drive::High, Time::from_us(2));
+        for kind in [
+            FindingKind::FloatingInput,
+            FindingKind::Contention,
+            FindingKind::HoldTime,
+            FindingKind::Busy,
+        ] {
+            sim.allow(kind);
+        }
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
+        let named: Vec<_> =
+            sim.findings().iter().map(|finding| (finding.by, finding.component)).collect();
+        assert_eq!(
+            named,
+            [("D", Some(u1)), ("Q", Some(u1)), ("D after CLK", Some(u1)), ("a probe", Some(u1))]
+        );
+        assert_eq!(sim.nets().name(d), "D");
+    }
+
+    /// A fault that a task of a builder stops the run with names the
+    /// builder's component.
+    #[test]
+    fn a_fault_names_the_component_whose_builder_made_its_task() {
+        let mut sim = Sim::new();
+        let ic3 = sim.add_component("IC3", Some("PCF8574"));
+        sim.build(ic3).spawn(|cx| async move {
+            cx.delay(Time::from_us(2)).await;
+            cx.fault(Fault::Unmodelled { what: "a 10-bit address" });
+        });
+        assert_eq!(
+            sim.run_until(Time::from_us(10)),
+            Err(Fault::In {
+                component: Component { reference: "IC3".into(), value: Some("PCF8574".into()) },
+                fault: Box::new(Fault::Unmodelled { what: "a 10-bit address" }),
+            })
+        );
     }
 
     /// A finding that stops the run gives the name of its component.

@@ -15,7 +15,7 @@ pub mod task;
 
 pub use loan::{Loan, LoanMut, Taken};
 pub use quantity::Quantity;
-pub use root::{Activity, Device, DeviceCx, DeviceId, Effect, Id, Sim, Stop};
+pub use root::{Activity, Builder, Device, DeviceCx, DeviceId, Effect, Id, Sim, Stop};
 pub use scheduler::{EventId, Scheduler};
 pub use task::{Signal, State, Task, TaskCx, TaskId, Woken, first, join};
 
