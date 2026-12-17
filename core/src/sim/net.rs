@@ -197,10 +197,10 @@ pub struct Nets {
     /// time of the batch.
     touched: Vec<(NetId, Level, Time)>,
     /// Nets that a batch left shorted, and when, not collected yet.
-    shorts: Vec<(NetId, Time)>,
+    shorts: VecDeque<(NetId, Time)>,
     /// Nets that a batch left contended, when, and the push-pull driver
     /// that found it so, not collected yet.
-    contentions: Vec<Contention>,
+    contentions: VecDeque<Contention>,
 }
 
 impl Nets {
@@ -289,12 +289,12 @@ impl Nets {
             if contender.is_some() != std::mem::replace(&mut net.contended, contender.is_some())
                 && let Some((by, component)) = contender
             {
-                self.contentions.push(Contention { net: net_id, time: batch, by, component });
+                self.contentions.push_back(Contention { net: net_id, time: batch, by, component });
             }
             let &(time, level) = net.history.last().unwrap();
             if level != before {
                 if level == Level::Conflict {
-                    self.shorts.push((net_id, time));
+                    self.shorts.push_back((net_id, time));
                 }
                 net.changes += 1;
                 if net.watched {
@@ -337,14 +337,14 @@ impl Nets {
     /// first. A short within a batch that the batch itself resolves, such
     /// as one driver taking over as another lets go, does not count.
     pub fn take_short(&mut self) -> Option<(NetId, Time)> {
-        (!self.shorts.is_empty()).then(|| self.shorts.remove(0))
+        self.shorts.pop_front()
     }
 
     /// A net that a batch of drives left contended, oldest first: see
     /// [`Nets::push_pull`]. Like a short, a contention that the batch itself
     /// resolves does not count.
     pub fn take_contention(&mut self) -> Option<Contention> {
-        (!self.contentions.is_empty()).then(|| self.contentions.remove(0))
+        self.contentions.pop_front()
     }
 
     /// Ask for changes of this net to be reported by [`Nets::take_change`].
