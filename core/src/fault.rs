@@ -59,6 +59,10 @@ pub enum Fault {
         by: &'static str,
         component: Option<Component>,
     },
+    /// A fault that the model of `component` stopped the run with, such as
+    /// a command to it that is not modelled. See
+    /// [`Sim::in_component`](crate::sim::Sim::in_component).
+    In { component: Component, fault: Box<Fault> },
 }
 
 impl fmt::Display for Fault {
@@ -79,6 +83,7 @@ impl fmt::Display for Fault {
             Fault::UnmodelledIn { ref peripheral, what } => {
                 write!(f, "{peripheral}: {what} is not modelled yet")
             }
+            Fault::In { ref component, ref fault } => write!(f, "{component}: {fault}"),
             Fault::NoModel { ref peripheral, register: Some(ref register), .. } => {
                 write!(f, "{peripheral}.{register} is not modelled yet")
             }
@@ -127,6 +132,16 @@ mod tests {
     fn an_unmodelled_fault_in_a_peripheral_names_it() {
         let fault = Fault::UnmodelledIn { peripheral: "USART2".into(), what: "USART parity (PCE)" };
         assert_eq!(fault.to_string(), "USART2: USART parity (PCE) is not modelled yet");
+    }
+
+    /// A fault in a component says which, before the fault.
+    #[test]
+    fn a_fault_in_a_component_names_it() {
+        let fault = Fault::In {
+            component: Component { reference: "IC3".into(), value: Some("PCF8574".into()) },
+            fault: Box::new(Fault::Unmodelled { what: "a 10-bit address" }),
+        };
+        assert_eq!(fault.to_string(), "IC3 (PCF8574): a 10-bit address is not modelled yet");
     }
 
     /// A component is named by its reference, then its value in brackets,

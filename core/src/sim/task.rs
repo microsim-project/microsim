@@ -176,8 +176,9 @@ pub(super) struct Scope {
     next_wait: Cell<WaitId>,
     /// A task asked for the run to end.
     pub(super) stop: Cell<bool>,
-    /// The first fault a task asked the run to stop with.
-    pub(super) fault: RefCell<Option<Fault>>,
+    /// The first fault a task asked the run to stop with, and the component
+    /// of the handle it asked with.
+    pub(super) fault: RefCell<Option<(Fault, Option<ComponentId>)>>,
     signals: RefCell<Vec<SignalSlot>>,
     /// The values of [`State`]s. One is out of its slot while it is used.
     states: RefCell<Vec<Option<Box<dyn Any + Send>>>>,
@@ -380,9 +381,12 @@ impl TaskCx {
     /// Stop the run with a fault: something this model refuses to guess
     /// its way past, such as an instruction of its part that it does not
     /// model. See [`crate::Fault`].
+    ///
+    /// If this handle was made in a component, the run stops with
+    /// [`Fault::In`] naming it: see [`Sim::in_component`](super::Sim::in_component).
     pub fn fault(&self, fault: Fault) {
         self.scope(|scope| {
-            scope.fault.borrow_mut().get_or_insert(fault);
+            scope.fault.borrow_mut().get_or_insert((fault, self.component));
         });
     }
 

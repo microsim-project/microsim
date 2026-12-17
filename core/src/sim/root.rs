@@ -412,8 +412,14 @@ impl Sim {
         if let Some((net, time)) = self.nets.take_short() {
             return Err(Fault::ShortCircuit { net: self.nets.name(net).to_owned(), time });
         }
-        if let Some(fault) = self.scope.fault.take() {
-            return Err(fault);
+        if let Some((fault, component)) = self.scope.fault.take() {
+            return Err(match component {
+                Some(component) => {
+                    let component = self.component(component).clone();
+                    Fault::In { component, fault: Box::new(fault) }
+                }
+                None => fault,
+            });
         }
         if let Some(Finding { kind, net, time, by, component }) = self.disallowed.take() {
             let net = net.map(|net| self.nets.name(net).to_owned());
@@ -1435,6 +1441,27 @@ mod tests {
                 time: Time::from_us(2),
                 by: "D",
                 component: Some(Component { reference: "U1".into(), value: None }),
+            })
+        );
+    }
+
+    /// A fault that a component's model stops the run with names the
+    /// component.
+    #[test]
+    fn a_fault_names_the_component_whose_model_raised_it() {
+        let mut sim = Sim::new();
+        let ic3 = sim.add_component("IC3", Some("PCF8574"));
+        sim.in_component(ic3, |sim| {
+            sim.spawn(|cx| async move {
+                cx.delay(Time::from_us(2)).await;
+                cx.fault(Fault::Unmodelled { what: "a 10-bit address" });
+            })
+        });
+        assert_eq!(
+            sim.run_until(Time::from_us(10)),
+            Err(Fault::In {
+                component: Component { reference: "IC3".into(), value: Some("PCF8574".into()) },
+                fault: Box::new(Fault::Unmodelled { what: "a 10-bit address" }),
             })
         );
     }

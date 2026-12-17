@@ -73,6 +73,8 @@ The simulation refuses to guess. A `Fault` stops the run and says why:
 - An access to an address with nothing there faults with the address.
 - What the architecture leaves UNPREDICTABLE faults, rather than taking one
   chip's behaviour.
+- A fault from the model of a component on a board names the component
+  first, as in "IC3 (PCF8574): …".
 
 A register without a model that acted as plain memory could make broken
 firmware look like it works. A fault shows what to model next.
