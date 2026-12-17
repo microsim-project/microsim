@@ -11,8 +11,8 @@
 //! transfers of a control endpoint, its UEINTX, UEDATX and byte count.
 
 use super::{
-    Fault, UEBCHX, UEBCLX, UECFG0X, UECFG1X, UECONX, UEDATX, UEIENX, UEINT, UEINTX, UENUM, UERST,
-    UESTA0X, UESTA1X,
+    PeripheralFault, UEBCHX, UEBCLX, UECFG0X, UECFG1X, UECONX, UEDATX, UEIENX, UEINT, UEINTX,
+    UENUM, UERST, UESTA0X, UESTA1X,
 };
 
 /// UENUM's EPNUM, the selected endpoint, section 22.18.2. Bits 7 to 3 are
@@ -245,9 +245,9 @@ impl Endpoints {
 
     /// Fault where the transfers of endpoint `n` are accessed while it is an
     /// active control endpoint.
-    fn transfers(&self, n: usize) -> Result<(), Fault> {
+    fn transfers(&self, n: usize) -> Result<(), PeripheralFault> {
         if self.active(n) && self.endpoints[n].is_control() {
-            Err(Fault::Unmodelled { what: CONTROL })
+            Err(PeripheralFault::Unmodelled { what: CONTROL })
         } else {
             Ok(())
         }
@@ -285,7 +285,7 @@ impl Endpoints {
     /// Moving an endpoint that holds data faults, as the datasheet does not
     /// say what becomes of its banks. So does sliding past the end of the
     /// DPRAM. Nothing is changed where it faults.
-    fn slide(&self, n: usize, start: u16) -> Result<Option<(usize, u16)>, Fault> {
+    fn slide(&self, n: usize, start: u16) -> Result<Option<(usize, u16)>, PeripheralFault> {
         let Some(next) = self.endpoints.get(n + 1).filter(|next| next.allocated()) else {
             return Ok(None);
         };
@@ -293,7 +293,7 @@ impl Endpoints {
             return Ok(None);
         }
         if next.holds_data() {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "moving the memory of a USB endpoint that holds data (UECFG1X ALLOC)",
             });
         }
@@ -305,9 +305,9 @@ impl Endpoints {
     /// DPRAM. Section 22.6: "CFGOK is will not be sent if the Endpoint size
     /// parameter is bigger than the DPRAM size", but the datasheet does not
     /// say what allocating more than is left does.
-    fn fits(&self, start: u16, length: u16) -> Result<(), Fault> {
+    fn fits(&self, start: u16, length: u16) -> Result<(), PeripheralFault> {
         if u32::from(start) + u32::from(length) > u32::from(self.dpram.size) {
-            Err(Fault::Undefined {
+            Err(PeripheralFault::Undefined {
                 what: "allocating USB endpoint memory past the end of the DPRAM (UECFG1X ALLOC)",
             })
         } else {
@@ -346,7 +346,7 @@ impl Endpoints {
     }
 
     /// Read the register at `addr`, one of UEINTX to UEINT.
-    pub fn read(&self, addr: u16) -> Result<u8, Fault> {
+    pub fn read(&self, addr: u16) -> Result<u8, PeripheralFault> {
         let n = self.selected();
         let endpoint = &self.endpoints[n];
         Ok(match addr {
@@ -378,14 +378,16 @@ impl Endpoints {
             UEDATX => {
                 self.transfers(n)?;
                 if !self.active(n) {
-                    return Err(Fault::Undefined { what: INACTIVE });
+                    return Err(PeripheralFault::Undefined { what: INACTIVE });
                 }
                 // The datasheet has the CPU write an IN endpoint's banks and
                 // read an OUT endpoint's.
                 if endpoint.is_in() {
-                    return Err(Fault::Undefined { what: "reading UEDATX of a USB IN endpoint" });
+                    return Err(PeripheralFault::Undefined {
+                        what: "reading UEDATX of a USB IN endpoint",
+                    });
                 }
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)",
                 });
             }
@@ -403,9 +405,9 @@ impl Endpoints {
     ///
     /// Section 22.18.2: the reserved bits are "always 0. Do not set these
     /// bits." Setting one faults.
-    pub fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+    pub fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         let reserved = |bits: u8, what| {
-            if value & !bits != 0 { Err(Fault::Undefined { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Undefined { what }) } else { Ok(()) }
         };
         let n = self.selected();
         match addr {
@@ -413,7 +415,7 @@ impl Endpoints {
                 reserved(UENUM_EPNUM, "setting a reserved bit of UENUM")?;
                 // Section 22.18.2: "EPNUM = 111b is forbidden".
                 if usize::from(value) >= self.endpoints.len() {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: "selecting a USB endpoint the controller does not have (UENUM)",
                     });
                 }
@@ -488,18 +490,20 @@ impl Endpoints {
     /// for a control endpoint: setting it on one faults. So does changing
     /// the type or direction of an endpoint whose memory is allocated, which
     /// the activation flow of section 22.6 does not do.
-    fn write_uecfg0(&mut self, n: usize, value: u8) -> Result<(), Fault> {
+    fn write_uecfg0(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.endpoints[n];
         if value & UECFG0X_EPTYPE == EPTYPE_ISOCHRONOUS {
-            return Err(Fault::Unmodelled { what: "USB isochronous endpoints (UECFG0X EPTYPE)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "USB isochronous endpoints (UECFG0X EPTYPE)",
+            });
         }
         if value & UECFG0X_EPTYPE == EPTYPE_CONTROL && value & UECFG0X_EPDIR != 0 {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "setting the IN direction of a USB control endpoint (UECFG0X EPDIR)",
             });
         }
         if endpoint.allocated() && value != endpoint.uecfg0 {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "changing the type or direction of an allocated USB endpoint (UECFG0X)",
             });
         }
@@ -516,12 +520,14 @@ impl Endpoints {
     /// EPEN before ALLOC: setting ALLOC with EPEN clear faults. So does
     /// changing the size or banks while ALLOC is set, which the flow does not
     /// do either.
-    fn write_uecfg1(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write_uecfg1(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         if value & UECFG1X_EPSIZE == UECFG1X_EPSIZE {
-            return Err(Fault::Undefined { what: "a reserved USB endpoint size (UECFG1X EPSIZE)" });
+            return Err(PeripheralFault::Undefined {
+                what: "a reserved USB endpoint size (UECFG1X EPSIZE)",
+            });
         }
         if value & EPBK_RESERVED != 0 {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "a reserved USB endpoint bank count (UECFG1X EPBK)",
             });
         }
@@ -529,7 +535,7 @@ impl Endpoints {
         let parameters = UECFG1X_EPSIZE | UECFG1X_EPBK;
         match (endpoint.allocated(), value & UECFG1X_ALLOC != 0) {
             (true, true) if (value ^ endpoint.uecfg1) & parameters != 0 => {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "changing the size or banks of an allocated USB endpoint (UECFG1X)",
                 });
             }
@@ -555,9 +561,9 @@ impl Endpoints {
     /// parameter (EPSIZE) and the bank parametrization (EPBK) are correct
     /// compared to the maximum FIFO capacity and the maximum number of
     /// allowed bank. This bit is updated when the bit ALLOC is set."
-    fn allocate(&mut self, n: usize, value: u8) -> Result<(), Fault> {
+    fn allocate(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
         if self.endpoints[n].uecon & UECONX_EPEN == 0 {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "allocating the memory of a disabled USB endpoint (UECFG1X ALLOC, \
                        UECONX EPEN)",
             });
@@ -586,7 +592,7 @@ impl Endpoints {
     /// always be cleared before clearing FIFOCON": a write that clears
     /// FIFOCON while TXINI stays set faults, and one that clears both is
     /// taken as clearing TXINI first.
-    fn write_ueint(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write_ueint(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.endpoints[n];
         let flags = endpoint.flags & (value | UEINTX_FIFOCON);
         if !endpoint.is_in() {
@@ -597,11 +603,13 @@ impl Endpoints {
         }
         let release = endpoint.flags & UEINTX_FIFOCON != 0 && value & UEINTX_FIFOCON == 0;
         if release && flags & UEINTX_TXINI != 0 {
-            return Err(Fault::Undefined { what: "clearing FIFOCON before TXINI (UEINTX)" });
+            return Err(PeripheralFault::Undefined {
+                what: "clearing FIFOCON before TXINI (UEINTX)",
+            });
         }
         let kill = value & UEINTX_KILLBK != 0;
         if kill && endpoint.busy.is_empty() {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "killing a bank of a USB IN endpoint with no busy bank (UEINTX KILLBK)",
             });
         }
@@ -616,23 +624,25 @@ impl Endpoints {
     }
 
     /// Write `value` to UEDATX of endpoint `n`, into the bank the CPU has.
-    fn write_uedat(&mut self, n: usize, value: u8) -> Result<(), Fault> {
+    fn write_uedat(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
         if !self.active(n) {
-            return Err(Fault::Undefined { what: INACTIVE });
+            return Err(PeripheralFault::Undefined { what: INACTIVE });
         }
         if self.conflicts(n) {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "using a USB endpoint whose memory overlaps another's (UECFG1X ALLOC)",
             });
         }
         let endpoint = &mut self.endpoints[n];
         if !endpoint.is_in() {
-            return Err(Fault::Undefined { what: "writing UEDATX of a USB OUT endpoint" });
+            return Err(PeripheralFault::Undefined {
+                what: "writing UEDATX of a USB OUT endpoint",
+            });
         }
         // Section 22.18.2: RWAL is set when "the current bank is not full
         // i.e. the firmware can push data into the FIFO".
         if !endpoint.writable() {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "writing UEDATX while the USB endpoint's bank cannot be written (UEINTX \
                        RWAL)",
             });

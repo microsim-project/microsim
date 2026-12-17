@@ -52,7 +52,7 @@
 //! HSIKERDIV and the kernel clock selections of I2S1 and the ADC are kept,
 //! for when those have models.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Shared;
@@ -140,7 +140,8 @@ const WWDGRSTF: u32 = 1 << 30;
 const RESET_FLAGS: u32 = 0b111_1111 << 25;
 const CSR2_BITS: u32 = RESET_FLAGS | RMVF | LSIRDY | LSION;
 
-const RESERVED: Fault = Fault::Unmodelled { what: "setting a reserved bit in an RCC register" };
+const RESERVED: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "setting a reserved bit in an RCC register" };
 
 /// HSI48 divided by HSIDIV.
 fn hsidiv(cr: u32) -> u64 {
@@ -165,10 +166,10 @@ fn ppre(cfgr: u32) -> u64 {
 }
 
 /// HCLK's frequency.
-fn hclk(cr: u32, cfgr: u32) -> Result<u64, Fault> {
+fn hclk(cr: u32, cfgr: u32) -> Result<u64, PeripheralFault> {
     let divider = hsidiv(cr) * hpre(cfgr);
     if !HSI48.is_multiple_of(divider) {
-        return Err(Fault::Unmodelled {
+        return Err(PeripheralFault::Unmodelled {
             what: "an HCLK frequency that is not a whole number of hertz (HSIDIV × HPRE above 1024)",
         });
     }
@@ -313,7 +314,7 @@ impl Rcc {
         rcc
     }
 
-    fn register(&self, offset: u32) -> Result<u32, Fault> {
+    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         match offset {
             CR => Ok(self.cr | HSION | HSIRDY),
             // SWS follows SW, which stays HSISYS: both read 0.
@@ -328,15 +329,19 @@ impl Rcc {
         }
     }
 
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CR_BITS != 0 {
             return Err(RESERVED);
         }
         if value & (HSEON | HSEBYP) != 0 {
-            return Err(Fault::Unmodelled { what: "the HSE oscillator (RCC_CR HSEON, HSEBYP)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the HSE oscillator (RCC_CR HSEON, HSEBYP)",
+            });
         }
         if value & CSSON != 0 {
-            return Err(Fault::Unmodelled { what: "the clock security system (RCC_CR CSSON)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the clock security system (RCC_CR CSSON)",
+            });
         }
         // HSION is "kept high by hardware as long as the system is clocked
         // with a clock derived from HSI48", which it always is here.
@@ -344,24 +349,26 @@ impl Rcc {
         self.switch(cr, self.cfgr, cx)
     }
 
-    fn write_cfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CFGR_BITS != 0 {
             return Err(RESERVED);
         }
         if value & SW != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a system clock other than HSISYS (RCC_CFGR SW)",
             });
         }
         if value & MCO != 0 {
-            return Err(Fault::Unmodelled { what: "the clock outputs MCO and MCO2 (RCC_CFGR)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the clock outputs MCO and MCO2 (RCC_CFGR)",
+            });
         }
         self.switch(self.cr, value & (HPRE | PPRE), cx)
     }
 
     /// Take a new RCC_CR and RCC_CFGR, with the clocks they give, or
     /// refuse them and change nothing.
-    fn switch(&mut self, cr: u32, cfgr: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn switch(&mut self, cr: u32, cfgr: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let hz = hclk(cr, cfgr)?;
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         let old_divider = clocks.apb_divider();
@@ -377,24 +384,24 @@ impl Rcc {
         Ok(())
     }
 
-    fn write_ccipr(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_ccipr(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !CCIPR_BITS != 0 {
             return Err(RESERVED);
         }
         if value & USART1SEL != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a USART1 kernel clock other than PCLK (RCC_CCIPR USART1SEL)",
             });
         }
         if value & I2C1SEL != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an I2C1 kernel clock other than PCLK (RCC_CCIPR I2C1SEL)",
             });
         }
         let field = |mask: u32| (value & mask) >> mask.trailing_zeros();
         // "Reserved" selections: ADCSEL 01 and 11, I2S1SEL 01.
         if matches!(field(ADCSEL), 0b01 | 0b11) || field(I2S1SEL) == 0b01 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a reserved kernel clock selection in RCC_CCIPR",
             });
         }
@@ -406,25 +413,29 @@ impl Rcc {
     ///
     /// RM0490 rev 6 section 6.4.22: LSERDY and LSECSSD are read-only, and
     /// RTCSEL "cannot be changed anymore unless the RTC domain is reset".
-    fn write_csr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_csr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CSR1_BITS != 0 {
             return Err(RESERVED);
         }
         let value = value & !(LSERDY | LSECSSD);
         if value & (LSEON | LSEBYP) != 0 {
-            return Err(Fault::Unmodelled { what: "the LSE oscillator (RCC_CSR1 LSEON, LSEBYP)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the LSE oscillator (RCC_CSR1 LSEON, LSEBYP)",
+            });
         }
         if value & LSECSSON != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the clock security system on LSE (RCC_CSR1 LSECSSON)",
             });
         }
         if value & LSCOEN != 0 {
-            return Err(Fault::Unmodelled { what: "the clock output LSCO (RCC_CSR1 LSCOEN)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the clock output LSCO (RCC_CSR1 LSCOEN)",
+            });
         }
         if value & RTCRST != 0 {
             if value & (RTCSEL | RTCEN | LSEDRV) != 0 {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a write to RCC_CSR1's RTC domain bits while RTCRST holds it in reset",
                 });
             }
@@ -434,19 +445,19 @@ impl Rcc {
         } else {
             let old = self.csr1 & RTCSEL;
             if old != 0 && value & RTCSEL != old {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a change of RCC_CSR1's RTCSEL once set, which only an RTC domain reset \
                            allows",
                 });
             }
             match value & RTCSEL {
                 RTCSEL_LSE => {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "the LSE as the RTC clock (RCC_CSR1 RTCSEL)",
                     });
                 }
                 RTCSEL => {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "HSE/32 as the RTC clock (RCC_CSR1 RTCSEL)",
                     });
                 }
@@ -485,7 +496,7 @@ impl Rcc {
     ///
     /// RM0490 rev 6 section 6.4.23: the reset flags are read-only, RMVF "Set
     /// by software to clear the reset flags", and LSIRDY read-only.
-    fn write_csr2(&mut self, mask: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_csr2(&mut self, mask: u32, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & mask & !CSR2_BITS != 0 {
             return Err(RESERVED);
         }
@@ -509,13 +520,13 @@ impl Rcc {
         mask: u32,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == register) else {
             return Err(self.names.no_model(register));
         };
         let new = (enable.value & !mask) | (value & mask);
         if new & !enable.mask != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "setting a reserved bit in an RCC clock enable register",
             });
         }
@@ -526,13 +537,15 @@ impl Rcc {
             if *peripheral == "FLASH" && !on {
                 // RM0490 rev 6 section 6.4.13: FLASHEN "can only be cleared
                 // when the flash memory is in power down mode".
-                return Err(Fault::Unmodelled { what: "stopping the flash memory's clock" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "stopping the flash memory's clock",
+                });
             }
         }
         let gates = &mut cx.shared_mut::<Shared>().gates;
         for &(bit, _, gate) in &enable.gates {
             if new >> bit & 1 == 0 && gates.is_held(gate) {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "stopping the clock of a peripheral that is running",
                 });
             }
@@ -546,10 +559,10 @@ impl Rcc {
 }
 
 impl Rcc {
-    fn read_register(&mut self, addr: u32, size: Size) -> Result<u32, Fault> {
+    fn read_register(&mut self, addr: u32, size: Size) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
         if offset & !3 == CR && size == Size::Byte {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a byte access to RCC_CR, which the bus does not support",
             });
         }
@@ -563,11 +576,11 @@ impl Rcc {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         let offset = addr - self.base;
         let register = offset & !3;
         if register == CR && size == Size::Byte {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a byte access to RCC_CR, which the bus does not support",
             });
         }
@@ -593,7 +606,7 @@ impl Rcc {
 /// RCC takes byte, halfword and word accesses, except RCC_CR, which takes
 /// no byte accesses (RM0490 rev 6 section 6.4).
 impl MemoryMapped for Rcc {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
         if offset & !3 == CSR2 {
             // LSIRDY, from the oscillator.
@@ -602,11 +615,17 @@ impl MemoryMapped for Rcc {
             let csr2 = self.csr2 | if ready { LSIRDY } else { 0 };
             return Ok((csr2 & mask) >> shift);
         }
-        self.read_register(addr, size).map_err(|fault| self.names.name(fault))
+        self.read_register(addr, size)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_register(addr, size, value, cx)
     }
 }
 
@@ -624,7 +643,7 @@ impl Peripheral for Rcc {
     /// Section 6.4.22: RCC_CSR1 is reset only with the RTC domain, which a
     /// power-on reset resets (section 6.1.3). Other resets keep it, and the
     /// LSI while the RTC asks for it.
-    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if cause == Reset::PowerOn {
             self.csr1 = 0;
             self.rtc_reset_at = cx.clock.time_of_edge(cx.cycle);
@@ -657,14 +676,13 @@ mod tests {
     use crate::stm32c031::device;
 
     /// RCC refusing something it does not model.
-    fn refused<T>(what: &'static str) -> Result<T, Fault> {
-        Err(Fault::UnmodelledIn { peripheral: "RCC".into(), what })
+    fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// An RCC register the model does not implement.
-    fn no_model<T>(register: &str, offset: u32) -> Result<T, Fault> {
-        let peripheral = "RCC".into();
-        Err(Fault::NoModel { peripheral, register: Some(register.into()), offset })
+    fn no_model<T>(register: &str, offset: u32) -> Result<T, PeripheralFault> {
+        Err(PeripheralFault::NoModel { register: Some(register.into()), offset })
     }
 
     struct Bench {
@@ -694,14 +712,14 @@ mod tests {
     }
 
     impl Bench {
-        fn read(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
+        fn read(&mut self, offset: u32, size: Size) -> Result<u32, PeripheralFault> {
             let mut effects = vec![];
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             self.rcc.read(self.rcc.base + offset, size, &mut cx)
         }
 
-        fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
+        fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), PeripheralFault> {
             let mut effects = vec![];
             let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);

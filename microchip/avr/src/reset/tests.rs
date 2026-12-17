@@ -7,7 +7,7 @@ use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{crystal, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_core::sim::net::{Drive, DriverId};
-use microsim_core::{Component, FindingKind};
+use microsim_core::{Component, Fault, FindingKind};
 
 /// Turns PB5 on and spins.
 const PB5_ON: &[u8] = avr_asm!(

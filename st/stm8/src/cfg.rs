@@ -9,7 +9,7 @@
 //!
 //! The register only holds a value: nothing happens over time.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::description::ModelledRegister;
@@ -49,10 +49,11 @@ impl Cfg {
 }
 
 /// An access wider than a byte.
-const WIDE: Fault = Fault::Unmodelled { what: "an access to CFG_GCR wider than a byte" };
+const WIDE: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "an access to CFG_GCR wider than a byte" };
 
 impl MemoryMapped for Cfg {
-    fn read(&mut self, _: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(WIDE);
         }
@@ -61,18 +62,24 @@ impl MemoryMapped for Cfg {
 
     /// Bits 7:2 are reserved, RM0016 rev 14, section 1.3.3: setting one
     /// faults.
-    fn write(&mut self, _: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        _: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
             return Err(WIDE);
         }
         let value = value as u8;
         if value & !(AL | SWD) != 0 {
-            return Err(Fault::Unmodelled { what: "setting a reserved bit of CFG_GCR" });
+            return Err(PeripheralFault::Unmodelled { what: "setting a reserved bit of CFG_GCR" });
         }
         match (self.swd(), value & SWD != 0) {
             (false, true) => cx.shared_mut::<Shared>().swim_disabled = true,
             (true, false) => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "giving the SWIM pin back to SWIM (clearing CFG_GCR.SWD)",
                 });
             }
@@ -86,7 +93,7 @@ impl MemoryMapped for Cfg {
 impl Peripheral for Cfg {
     fn poll(&mut self, _: &mut BusCx) {}
 
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.gcr = 0;
         Ok(())
     }

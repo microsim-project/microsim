@@ -70,8 +70,8 @@ impl Block for Watchdog {
 
 #[cfg(test)]
 mod tests {
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
+    use microsim_core::{Fault, PeripheralFault};
 
     const WATCHDOG: u32 = 0x4005_8000;
 
@@ -116,7 +116,10 @@ mod tests {
         let what = "a read of TICK, whose COUNT is the running count";
         assert_eq!(
             chip.read(WATCHDOG + 0x2C, Size::Word),
-            Err(Fault::UnmodelledIn { peripheral: "WATCHDOG".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "WATCHDOG".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
     }
 
@@ -130,10 +133,9 @@ mod tests {
         for (offset, name) in [(0x00, "CTRL"), (0x04, "LOAD"), (0x08, "REASON")] {
             assert_eq!(
                 chip.read(WATCHDOG + offset, Size::Word),
-                Err(Fault::NoModel {
+                Err(Fault::Peripheral {
                     peripheral: "WATCHDOG".into(),
-                    register: Some(name.into()),
-                    offset
+                    fault: PeripheralFault::NoModel { register: Some(name.into()), offset }
                 })
             );
         }

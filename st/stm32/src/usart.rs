@@ -80,7 +80,7 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::join;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::dmamux::Requests;
@@ -546,9 +546,9 @@ impl Regs {
         self.tdr = None;
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(&(_, what)) = CR1_UNMODELLED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         debug_assert_eq!(value & !CR1_MODELLED, 0);
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
@@ -556,14 +556,14 @@ impl Regs {
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
         if (sending || receiving) && self.brr < 16 {
             self.cr1 = old;
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)",
             });
         }
         if was_sending && !sending {
             if self.tx_busy || self.tdr.is_some() {
                 self.cr1 = old;
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "disabling the USART transmitter while it is sending",
                 });
             }
@@ -602,16 +602,23 @@ impl Regs {
     }
 
     /// Registers and fields that can only be written while UE is clear.
-    fn while_disabled(&self, old: u32, new: u32, what: &'static str) -> Result<(), Fault> {
+    fn while_disabled(
+        &self,
+        old: u32,
+        new: u32,
+        what: &'static str,
+    ) -> Result<(), PeripheralFault> {
         if self.cr1 & UE != 0 && old != new {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
-    fn check_access(&self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check_access(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled { what: "a USART with its clock disabled in RCC" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "a USART with its clock disabled in RCC",
+            });
         }
         Ok(())
     }
@@ -634,7 +641,7 @@ impl Regs {
 }
 
 impl Regs {
-    fn read_register(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check_access(cx)?;
         Ok(match addr - self.base {
             reg::CR1 => self.cr1,
@@ -654,18 +661,23 @@ impl Regs {
     }
 
     #[expect(clippy::too_many_lines, reason = "one match over the USART's registers")]
-    fn write_register(&mut self, addr: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        addr: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.check_access(cx)?;
         match addr - self.base {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => {
                 if value & !STOP != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "this USART_CR2 setting (only STOP is modelled)",
                     });
                 }
                 if value & STOP != STOP_1 && value & STOP != STOP_2 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "USART 0.5 or 1.5 stop bits (smartcard mode)",
                     });
                 }
@@ -674,7 +686,7 @@ impl Regs {
             }
             reg::CR3 => {
                 if value & !(EIE | DMAR | DMAT) != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "this USART_CR3 setting (only EIE, DMAR and DMAT are modelled)",
                     });
                 }
@@ -687,14 +699,14 @@ impl Regs {
             }
             reg::GTPR | reg::RTOR => {
                 if value != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "USART guard time, IrDA prescaler or receiver timeout",
                     });
                 }
             }
             reg::RQR => {
                 if value & !RXFRQ != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "this USART_RQR request (only RXFRQ is modelled)",
                     });
                 }
@@ -706,7 +718,9 @@ impl Regs {
             reg::ISR | reg::RDR => {}
             reg::ICR => {
                 if value & !ICR_BITS != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of USART_ICR" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of USART_ICR",
+                    });
                 }
                 self.fe &= value & FE == 0;
                 self.ne &= value & NE == 0;
@@ -715,13 +729,15 @@ impl Regs {
             }
             reg::TDR => {
                 if !self.transmitter_on() {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "writing USART_TDR while the transmitter is disabled",
                     });
                 }
                 if !self.txe {
                     // "This register must be written only when TXE/TXFNF = 1."
-                    return Err(Fault::Unmodelled { what: "writing USART_TDR while TXE is clear" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "writing USART_TDR while TXE is clear",
+                    });
                 }
                 self.tdr_value = value & 0x1FF;
                 self.tdr = Some(value as u8);
@@ -730,7 +746,7 @@ impl Regs {
             }
             reg::PRESC => {
                 if !self.full && value != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "the prescaler of a USART with the basic feature set",
                     });
                 }
@@ -755,19 +771,25 @@ impl Regs {
 /// Each access drives the DMA requests that it changes. A byte or half-word
 /// access is the word that the APB bridge makes of it.
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let word = Word::of(addr, size);
         let value = self.read_register(word.addr, cx).map(|value| word.read(value));
         self.drive_requests(cx);
-        value.map_err(|fault| self.names.name(fault))
+        value
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let word = Word::of(addr, size);
         let reserved = if word.addr - self.base == reg::ICR { !ICR_BITS } else { 0 };
         let written = self.write_register(word.addr, word.written_but(value, reserved), cx);
         self.drive_requests(cx);
-        written.map_err(|fault| self.names.name(fault))
+        written
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

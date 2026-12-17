@@ -11,7 +11,7 @@ use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Fault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::sbc;
@@ -363,7 +363,10 @@ fn a_byte_to_send_while_ctsb_is_high_faults() {
     let bench = mcu.sim.add_component("bench", None);
     let driver = mcu.nets_mut().add_driver(net, bench);
     mcu.drive(driver, Drive::High);
-    assert!(matches!(run_to(&mut mcu, 100), Err(Fault::UnmodelledIn { .. })));
+    assert!(matches!(
+        run_to(&mut mcu, 100),
+        Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+    ));
 }
 
 /// A change of the control register while a byte goes out faults, as the
@@ -386,7 +389,10 @@ fn a_change_of_the_control_register_while_a_byte_goes_out_faults() {
         ),
         &[],
     );
-    assert!(matches!(run_to(&mut mcu, 100), Err(Fault::UnmodelledIn { .. })));
+    assert!(matches!(
+        run_to(&mut mcu, 100),
+        Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+    ));
 }
 
 // ---- receiving ----
@@ -498,7 +504,10 @@ fn a_byte_received_before_the_last_was_read_is_an_overrun() {
     put_on_rxd(&mut mcu, 100, 19_200, &bits);
     let result = run_to(&mut mcu, 3_000);
     assert_eq!(peek(&mcu, 0x00), 0x1C, "RDRF and OVRN");
-    assert!(matches!(result, Err(Fault::Undefined { .. })), "{result:?}");
+    assert!(
+        matches!(result, Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "ACIA"),
+        "{result:?}"
+    );
 }
 
 /// With DTR set and IRD clear in the command register, a received byte sets the
@@ -673,7 +682,13 @@ fn parity_echo_and_transmitter_control_01_fault() {
             &[command],
         );
         let result = run_to(&mut mcu, 100);
-        assert!(matches!(result, Err(Fault::UnmodelledIn { .. })), "{command:#04x}: {result:?}");
+        assert!(
+            matches!(
+                result,
+                Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+            ),
+            "{command:#04x}: {result:?}"
+        );
     }
 }
 

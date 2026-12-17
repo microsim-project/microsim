@@ -39,9 +39,9 @@
 
 use std::collections::VecDeque;
 
-use super::Fault;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
@@ -300,11 +300,11 @@ impl Regs {
         }
     }
 
-    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         match self.layout.model(addr) {
             UCSR0A => {
                 if value & MPCM != 0 {
-                    return Err(Fault::Unmodelled { what: "USART multi-processor mode" });
+                    return Err(PeripheralFault::Unmodelled { what: "USART multi-processor mode" });
                 }
                 if value & TXC != 0 {
                     self.txc = false;
@@ -313,11 +313,13 @@ impl Regs {
             }
             UCSR0B => {
                 if value & UCSZ02 != 0 {
-                    return Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "USART frame formats other than 8N1",
+                    });
                 }
                 let sending = self.tx_busy || self.tx_buffer.is_some();
                 if sending && self.tx_enabled() && value & TXEN == 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "disabling the USART transmitter while it is sending",
                     });
                 }
@@ -329,7 +331,9 @@ impl Regs {
             }
             UCSR0C => {
                 if value != FRAME_8N1 {
-                    return Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "USART frame formats other than 8N1",
+                    });
                 }
             }
             UBRR0H => self.ubrr = (self.ubrr & 0x00FF) | (u16::from(value & 0x0F) << 8),
@@ -339,7 +343,7 @@ impl Regs {
             }
             UDR0 => {
                 if !self.tx_enabled() {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "writing UDR0 while the transmitter is disabled",
                     });
                 }
@@ -498,14 +502,20 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(Regs::read(self, addr as u16)))
     }
 
     /// Also makes the transmitter and the receiver take or release their
     /// pins when TXEN0 or RXEN0 changes.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let was_enabled = (self.tx_enabled(), self.rx_enabled());
         Regs::write(self, addr as u16, value as u8, cx.cycle)?;

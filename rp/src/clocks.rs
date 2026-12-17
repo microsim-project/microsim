@@ -613,8 +613,8 @@ impl Block for Clocks {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
+    use microsim_core::{Fault, PeripheralFault};
 
     const CLOCKS: u32 = 0x4000_8000;
     const CLK_REF_CTRL: u32 = CLOCKS + 0x30;
@@ -637,7 +637,10 @@ mod tests {
     const ROSC_HZ: u64 = 6_500_000;
 
     fn unmodelled(what: &'static str) -> Result<(), Fault> {
-        Err(Fault::UnmodelledIn { peripheral: "CLOCKS".into(), what })
+        Err(Fault::Peripheral {
+            peripheral: "CLOCKS".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        })
     }
 
     fn chip() -> Standalone {
@@ -676,9 +679,11 @@ mod tests {
     /// awake". Stopping a peripheral's clock has no model.
     #[test]
     fn disabling_a_clock_is_not_modelled() {
-        let unmodelled = Err(Fault::UnmodelledIn {
+        let unmodelled = Err(Fault::Peripheral {
             peripheral: "CLOCKS".into(),
-            what: "a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)",
+            fault: PeripheralFault::Unmodelled {
+                what: "a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)",
+            },
         });
         // CLK_SYS_SIO, and CLK_SYS_XOSC.
         assert_eq!(chip().write(WAKE_EN0, Size::Word, !(1 << 23)), unmodelled);
@@ -932,7 +937,10 @@ mod tests {
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 4 << 5).unwrap();
         assert_eq!(
             chip.write(0x4002_4000, Size::Word, 0xD1E_AA0),
-            Err(Fault::UnmodelledIn { peripheral: "XOSC".into(), what: unstable })
+            Err(Fault::Peripheral {
+                peripheral: "XOSC".into(),
+                fault: PeripheralFault::Unmodelled { what: unstable }
+            })
         );
     }
 
@@ -976,7 +984,10 @@ mod tests {
     /// CLK_PERI_SELECTED.
     #[test]
     fn the_peripheral_clock_has_no_divider() {
-        let fault = Fault::NoModel { peripheral: "CLOCKS".into(), register: None, offset: 0x4C };
+        let fault = Fault::Peripheral {
+            peripheral: "CLOCKS".into(),
+            fault: PeripheralFault::NoModel { register: None, offset: 0x4C },
+        };
         assert_eq!(chip().read(CLOCKS + 0x4C, Size::Word), Err(fault));
     }
 

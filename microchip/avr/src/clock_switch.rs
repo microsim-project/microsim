@@ -11,9 +11,9 @@
 //! The model does not say when an oscillator stops: it can be started again
 //! at once. Nothing on the chip can tell.
 
-use super::Fault;
 use crate::fuses::{self, Board, Clocks, RC_HZ, Source};
 use crate::layout::ModelledRegister;
+use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
 
 /// Oscillator control register, section 6.5.2.
@@ -149,9 +149,9 @@ impl ClockSwitch {
     /// Section 6.7: "The Low Frequency Crystal Oscillator must not be used
     /// with this feature." With it selected, CLKSEL0, CLKSEL1 and CLKSTA
     /// are not described, so an access to them is a fault.
-    fn usable(&self) -> Result<(), Fault> {
+    fn usable(&self) -> Result<(), PeripheralFault> {
         match self.fused.clocks.sources[usize::from(self.fused.cksel)] {
-            Source::LowFrequencyCrystal => Err(Fault::Undefined {
+            Source::LowFrequencyCrystal => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the low-frequency crystal oscillator (CLKSEL0)",
             }),
             _ => Ok(()),
@@ -159,7 +159,7 @@ impl ClockSwitch {
     }
 
     /// Read one of the clock switch's registers at `now`.
-    pub fn read(&self, addr: u16, now: Time) -> Result<u8, Fault> {
+    pub fn read(&self, addr: u16, now: Time) -> Result<u8, PeripheralFault> {
         if addr == RCCTRL {
             return Ok(self.rcctrl);
         }
@@ -178,7 +178,7 @@ impl ClockSwitch {
 
     /// Write one of the clock switch's registers at `now`. The source it
     /// selects may change, which [`ClockSwitch::source_hz`] then gives.
-    pub fn write(&mut self, addr: u16, value: u8, now: Time) -> Result<(), Fault> {
+    pub fn write(&mut self, addr: u16, value: u8, now: Time) -> Result<(), PeripheralFault> {
         match addr {
             RCCTRL => self.write_rcctrl(value),
             CLKSEL0 => {
@@ -189,7 +189,7 @@ impl ClockSwitch {
             // switching to RC oscillator is prohibited because the RC clock
             // will not start."
             CLKSEL1 if value & 0xF0 != CLKSEL1_RCCKSEL => {
-                Err(Fault::Undefined { what: "an RCCKSEL other than 0010 (CLKSEL1)" })
+                Err(PeripheralFault::Undefined { what: "an RCCKSEL other than 0010 (CLKSEL1)" })
             }
             CLKSEL1 => {
                 self.usable()?;
@@ -205,9 +205,9 @@ impl ClockSwitch {
     /// Section 6.5.2: bits 7 to 1 are reserved, "Do not set these bits".
     /// The section does not say when a new RCFREQ takes effect. The model
     /// changes the frequency at once, as the clock prescaler does.
-    fn write_rcctrl(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_rcctrl(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & !RCCTRL_RCFREQ != 0 {
-            return Err(Fault::Undefined { what: "setting a reserved bit of RCCTRL" });
+            return Err(PeripheralFault::Undefined { what: "setting a reserved bit of RCCTRL" });
         }
         self.rcctrl = value;
         Ok(())
@@ -217,7 +217,7 @@ impl ClockSwitch {
     /// 6.11.1: "The firmware has to check if the clock is correctly started
     /// before selected it". Selecting one that is not running, or stopping
     /// the one selected, is a fault.
-    fn write_clksel0(&mut self, value: u8, now: Time) -> Result<(), Fault> {
+    fn write_clksel0(&mut self, value: u8, now: Time) -> Result<(), PeripheralFault> {
         if (value ^ self.clksel0) & CLKSEL0_CLKS != 0 {
             let running = if value & CLKSEL0_CLKS != 0 {
                 self.ext.is_some_and(|(from, _)| from <= now)
@@ -225,7 +225,7 @@ impl ClockSwitch {
                 self.rc.is_some_and(|from| from <= now)
             };
             if !running {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "selecting a clock source that is not running (CLKSEL0 CLKS)",
                 });
             }
@@ -244,7 +244,7 @@ impl ClockSwitch {
         let stopped =
             if value & CLKSEL0_CLKS != 0 { ext.is_none() } else { value & CLKSEL0_RCE == 0 };
         if stopped {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "stopping the clock source the CPU runs on (CLKSEL0)",
             });
         }
@@ -269,17 +269,17 @@ impl ClockSwitch {
     /// Section 6.11.2: "Only Low Power Crystal Oscillator, Calibrated
     /// Internal RC Oscillator, and External Clock modes are allowed". The
     /// RC oscillator as the external clock is not modelled.
-    fn start_ext(&self, clksel0: u8, now: Time) -> Result<(Time, u64), Fault> {
+    fn start_ext(&self, clksel0: u8, now: Time) -> Result<(Time, u64), PeripheralFault> {
         let excksel = self.clksel1 & 0x0F;
         let exsut = (clksel0 & CLKSEL0_EXSUT) >> 4;
         let Board { crystal, external } = self.fused.board;
-        let no_clock = Fault::Undefined {
+        let no_clock = PeripheralFault::Undefined {
             what: "starting a clock that the board does not have (CLKSEL0 EXTE)",
         };
         let (ck, hz) = match self.fused.clocks.sources[usize::from(excksel)] {
             // Table 6-9: SUT 11 is reserved.
             Source::External if exsut == 0b11 => {
-                return Err(Fault::Undefined { what: "a reserved EXSUT, 11 (CLKSEL0)" });
+                return Err(PeripheralFault::Undefined { what: "a reserved EXSUT, 11 (CLKSEL0)" });
             }
             Source::External => {
                 let max = self.fused.clocks.external_max_hz;
@@ -292,7 +292,7 @@ impl ClockSwitch {
                 let (low, high) = fuses::low_power_crystal_range(excksel);
                 let hz = crystal.ok_or(no_clock)?;
                 if !(low..=high).contains(&hz) {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: "a crystal outside the range EXCKSEL selects (CLKSEL1)",
                     });
                 }
@@ -304,12 +304,12 @@ impl ClockSwitch {
                 (ck, hz)
             }
             Source::Rc => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "the RC oscillator as the external clock (CLKSEL1 EXCKSEL)",
                 });
             }
             _ => {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "an EXCKSEL that the clock switch cannot start (CLKSEL1)",
                 });
             }

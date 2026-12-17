@@ -50,10 +50,11 @@
 //! accessed, as the 16-bit timers' do.
 // TODO: measure the synchronisers' delays on hardware.
 
-use super::{Fault, Shared};
+use super::Shared;
 use crate::layout::Layout;
 use crate::layout::ModelledRegister;
 use crate::pll::TimerClock;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId};
@@ -416,7 +417,7 @@ pub struct Timer10 {
     prescaled_from: u64,
     /// What the counter did that the datasheet does not cover, for the next
     /// catch-up to fault with.
-    undefined: Option<Fault>,
+    undefined: Option<PeripheralFault>,
     /// PWM6 mode is selected: OCW4A makes the waveform of every output
     /// (section 15.8.4).
     pwm6: bool,
@@ -549,7 +550,7 @@ impl Timer10 {
                 }
                 *tifr |= raised;
                 if events & WRAPPED != 0 {
-                    undefined.get_or_insert(Fault::Undefined {
+                    undefined.get_or_insert(PeripheralFault::Undefined {
                         what: "Timer/Counter4's counter wrapping from MAX past TOP (OCR4C)",
                     });
                 }
@@ -572,12 +573,12 @@ impl Timer10 {
     /// Section 15.3.1 sets PLLTM up before the timer starts. The model
     /// faults, and restarts the prescaler on the new clock of a stopped
     /// timer.
-    pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), Fault> {
+    pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.count(cycle, cx.clock);
         let timer_clock = cx.shared::<Shared>().timer_clock;
         if timer_clock != self.clock {
             if self.division().is_some() {
-                self.undefined.get_or_insert(Fault::Unmodelled {
+                self.undefined.get_or_insert(PeripheralFault::Unmodelled {
                     what: "changing Timer/Counter4's clock while it counts (PLLFRQ PLLTM)",
                 });
             }
@@ -695,7 +696,7 @@ impl Timer10 {
             }
             Some(_) => return,
         };
-        self.undefined.get_or_insert(Fault::Undefined { what });
+        self.undefined.get_or_insert(PeripheralFault::Undefined { what });
     }
 
     /// The cycle at which a count next raises one of the `wanted` flags or
@@ -776,7 +777,7 @@ impl Timer10 {
     }
 
     /// Read the register at `addr` during `cx.cycle`.
-    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, Fault> {
+    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         self.catch_up(cx.cycle, cx)?;
         // Section 15.4: "the most recently written value always will read
         // out of OCR4A, OCR4B, OCR4C, or OCR4D".
@@ -806,7 +807,7 @@ impl Timer10 {
     /// `cx.cycle`. A count at that same edge still sees the old value, and a
     /// write to TCNT4 wins over it (section 15.3: "A CPU write overrides
     /// (has priority over) all counter clear or count operations").
-    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle, cx)?;
         match self.layout.model(addr) {
             // Flags are cleared by writing 1 to them (section 15.12.13).
@@ -821,7 +822,7 @@ impl Timer10 {
             }
             TC4H => {
                 if value & !TC4H_BITS & 0b111 != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "Timer/Counter4's enhanced mode (TC4H TC410)",
                     });
                 }
@@ -846,7 +847,7 @@ impl Timer10 {
             // COM4B. The datasheet does not say whether writing them changes
             // TCCR4A, so the model faults where a write would.
             TCCR4C if value & TCCR4C_SHADOWS != self.tccra & TCCR4C_SHADOWS => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "writing COM4A and COM4B through their shadow bits in TCCR4C",
                 });
             }
@@ -857,7 +858,7 @@ impl Timer10 {
             }
             TCCR4D => {
                 if value & TCCR4D_FAULT_PROTECTION != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "Timer/Counter4's fault protection unit (TCCR4D)",
                     });
                 }
@@ -867,7 +868,7 @@ impl Timer10 {
             }
             TCCR4E => {
                 if value & TCCR4E_LOCK_ENHANCED != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "Timer/Counter4's register update lock and enhanced mode \
                                (TCCR4E TLOCK4, ENHC4)",
                     });
@@ -924,7 +925,13 @@ impl Timer10 {
     /// and 15-9), PWM4A clear, outputs of OCW4A with COM4A at 0, and the
     /// complementary output /OC4A of COM4B or COM4D = 1 without COM4A = 1,
     /// which inserts its dead times.
-    fn configure(&mut self, tccra: u8, tccrb: u8, tccrc: u8, tccrd: u8) -> Result<(), Fault> {
+    fn configure(
+        &mut self,
+        tccra: u8,
+        tccrb: u8,
+        tccrc: u8,
+        tccrd: u8,
+    ) -> Result<(), PeripheralFault> {
         let pwm = [tccra & TCCR4A_PWM_A != 0, tccra & TCCR4A_PWM_B != 0, false, tccrc & 1 != 0];
         let com = [tccra >> 6 & 0b11, tccra >> 4 & 0b11, 0, tccrc >> 2 & 0b11];
         let mode = match (pwm.contains(&true), tccrd & TCCR4D_WGM40 != 0) {
@@ -933,7 +940,7 @@ impl Timer10 {
             (true, true) => Mode::PhaseAndFrequencyCorrect,
         };
         let pwm6 = mode != Mode::Normal && tccrd & TCCR4D_WGM41 != 0;
-        let undefined = |what| Err(Fault::Undefined { what });
+        let undefined = |what| Err(PeripheralFault::Undefined { what });
         if pwm6 {
             if !pwm[A] {
                 return undefined("Timer/Counter4's PWM6 mode without PWM4A (TCCR4D WGM41)");
@@ -994,7 +1001,7 @@ impl Timer10 {
         bit: u8,
         value: bool,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(self.layout.model(addr), TIFR4, "SBI and CBI reach TIFR4 only");
         self.write(addr, if value { 1 << bit } else { 0 }, cx)
     }
@@ -1029,17 +1036,29 @@ async fn behaviour(cx: Cx<Timer10>) {
 }
 
 impl Registers for Timer10 {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Timer10::read(self, addr as u16, cx).map(u32::from)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Timer10::write(self, addr as u16, value as u8, cx)
     }
 
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         Timer10::write_bit(self, addr as u16, bit, value, cx)
     }
 

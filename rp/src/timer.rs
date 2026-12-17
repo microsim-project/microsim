@@ -274,9 +274,9 @@ impl Block for Timer {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_arm::scs::exception::IRQ0;
-    use microsim_core::Fault;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
+    use microsim_core::{Fault, PeripheralFault};
 
     const TIMER: u32 = 0x4005_4000;
     const TIMEHW: u32 = TIMER;
@@ -298,7 +298,10 @@ mod tests {
     const TICK: u32 = 0x4005_802C;
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "TIMER".into(), what }
+        Fault::Peripheral {
+            peripheral: "TIMER".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     /// An RP2040 whose reference clock is its 12 MHz crystal, with a tick
@@ -521,11 +524,17 @@ mod tests {
         let what = "a change of the system clock or the tick while an alarm of the timer is armed";
         assert_eq!(
             chip.write(TICK, Size::Word, 1 << 9 | 6),
-            Err(Fault::UnmodelledIn { peripheral: "WATCHDOG".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "WATCHDOG".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
         assert_eq!(
             chip.write(0x4000_8034, Size::Word, 2 << 8),
-            Err(Fault::UnmodelledIn { peripheral: "CLOCKS".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "CLOCKS".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
         chip.write(ARMED, Size::Word, 1).unwrap();
         assert_eq!(chip.write(TICK, Size::Word, 1 << 9 | 6), Ok(()));

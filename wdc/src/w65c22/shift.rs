@@ -27,7 +27,7 @@
 // whether T2's low counter runs freely in the T2 modes rather than starting
 // at the access, as the datasheet does not say.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::finding::Finding;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
@@ -334,30 +334,34 @@ impl Via {
 
     /// Fault where the shift register's use of CB1 and CB2 meets something
     /// else that wants them, which the datasheet does not describe.
-    pub(super) fn check_shift(&self, acr: u8, ier: u8) -> Result<(), Fault> {
+    pub(super) fn check_shift(&self, acr: u8, ier: u8) -> Result<(), PeripheralFault> {
         if !Mode::of(acr).on() {
             return Ok(());
         }
         if ier & (CB1 | CB2) != 0 {
-            return Err(
-                self.unmodelled("CB1's or CB2's interrupt while the shift register has them")
-            );
+            return Err(PeripheralFault::Unmodelled {
+                what: "CB1's or CB2's interrupt while the shift register has them",
+            });
         }
         if acr & 0x02 != 0 {
-            return Err(self.unmodelled("latching PB while the shift register has CB1"));
+            return Err(PeripheralFault::Unmodelled {
+                what: "latching PB while the shift register has CB1",
+            });
         }
         Ok(())
     }
 
     /// Change the shift register's mode to that of `acr`.
-    pub(super) fn set_shift_mode(&mut self, acr: u8, cx: &BusCx) -> Result<(), Fault> {
+    pub(super) fn set_shift_mode(&mut self, acr: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         let (from, to) = (self.mode(), Mode::of(acr));
         if from == to {
             return Ok(());
         }
         // Mode 100 shifts until the mode changes.
         if self.shift.run.is_some() && !from.endless() {
-            return Err(self.unmodelled("a change of the shift register's mode while it shifts"));
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of the shift register's mode while it shifts",
+            });
         }
         self.shift.run = None;
         // Data out is unknown until the first bit. Figures 2-9 to 2-12.
@@ -378,10 +382,10 @@ impl Via {
     }
 
     /// A read of SR in the cycle being processed: what it holds.
-    pub(super) fn read_shift(&mut self, cx: &BusCx) -> Result<u8, Fault> {
+    pub(super) fn read_shift(&mut self, cx: &BusCx) -> Result<u8, PeripheralFault> {
         let bits = self.shift.bits;
         if self.shift.defined != 0xFF {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "the shift register before eight bits were in it",
             });
         }
@@ -390,7 +394,7 @@ impl Via {
     }
 
     /// A write of SR in the cycle being processed.
-    pub(super) fn write_shift(&mut self, value: u8, cx: &BusCx) -> Result<(), Fault> {
+    pub(super) fn write_shift(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         self.start_shift(cx)?;
         self.shift.bits = value;
         self.shift.defined = 0xFF;
@@ -400,10 +404,12 @@ impl Via {
     /// An access to SR clears the flag, and starts the counter afresh:
     /// eight pulses on CB1 in the modes that make them, or a count of
     /// eight from outside. Sections 2.12 and 2.13.
-    fn start_shift(&mut self, cx: &BusCx) -> Result<(), Fault> {
+    fn start_shift(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let mode = self.mode();
         if self.shift.run.is_some() {
-            return Err(self.unmodelled("an access to the shift register while it shifts"));
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to the shift register while it shifts",
+            });
         }
         self.ifr &= !SR;
         if let Some(external) = &mut self.shift.external {
@@ -413,7 +419,7 @@ impl Via {
             return Ok(());
         }
         let half = if mode.under_t2() {
-            let latch = self.t2_latch.ok_or(Fault::Undefined {
+            let latch = self.t2_latch.ok_or(PeripheralFault::Undefined {
                 what: "T2's low latch, which sets the shift register's rate",
             })?;
             u64::from(latch) + 2

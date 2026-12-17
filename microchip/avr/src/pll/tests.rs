@@ -5,7 +5,7 @@ use crate::atmega32u4;
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
 use crate::fuses::{ATMEGA32U4_CLOCKS, Board};
 use crate::mega::{Config, Standalone, StartUp, Stop};
-use crate::testing::build_for;
+use crate::testing::{build_for, in_peripheral};
 use microsim_core::peripheral::{Reset, Size};
 
 /// CLKSTA's RCON, section 6.11.3.
@@ -88,8 +88,9 @@ fn the_pll_takes_an_8_mhz_input_through_pindiv() {
         let mut switch = on_a_crystal(hz);
         Pll::new().write(PLLCSR, pindiv | PLLCSR_PLLE, Time::ZERO, &mut switch)
     };
-    let fault =
-        Fault::Undefined { what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)" };
+    let fault = PeripheralFault::Undefined {
+        what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)",
+    };
     assert_eq!(enable(16_000_000, PLLCSR_PINDIV), Ok(()));
     assert_eq!(enable(8_000_000, 0), Ok(()));
     assert_eq!(enable(16_000_000, 0), Err(fault.clone()));
@@ -122,8 +123,9 @@ fn the_rc_oscillator_at_1_mhz_is_no_input_for_the_pll() {
     let (mut pll, mut switch) = pll();
     assert_eq!(switch.write(RCCTRL, 1, Time::ZERO), Ok(()));
     assert_eq!(pll.write(PLLFRQ, PLLFRQ_PINMUX | 0b0100, Time::ZERO, &mut switch), Ok(()));
-    let fault =
-        Fault::Undefined { what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)" };
+    let fault = PeripheralFault::Undefined {
+        what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)",
+    };
     assert_eq!(pll.write(PLLCSR, PLLCSR_PLLE, Time::ZERO, &mut switch), Err(fault));
 }
 
@@ -140,8 +142,9 @@ fn pdiv_selects_the_frequencies_the_table_allows() {
     for (pdiv, mhz) in allowed {
         assert_eq!(output_hz(pdiv), Some(mhz * 1_000_000), "PDIV {pdiv:04b}");
     }
-    let fault =
-        Fault::Undefined { what: "a PLL output frequency that is not allowed (PLLFRQ PDIV)" };
+    let fault = PeripheralFault::Undefined {
+        what: "a PLL output frequency that is not allowed (PLLFRQ PDIV)",
+    };
     for pdiv in [0b0000, 0b0001, 0b0010, 0b0110, 0b1011, 0b1100, 0b1101, 0b1110, 0b1111] {
         let (mut pll, mut switch) = pll();
         // Writing it with the PLL off is fine.
@@ -159,7 +162,7 @@ fn pdiv_selects_the_frequencies_the_table_allows() {
 /// PLL, and not what changing it after does.
 #[test]
 fn changing_the_plls_input_or_frequency_while_it_runs_is_unmodelled() {
-    let fault = Fault::Unmodelled {
+    let fault = PeripheralFault::Unmodelled {
         what: "changing the PLL's input or frequency while it runs (PLLCSR, PLLFRQ)",
     };
     let running = || {
@@ -230,8 +233,9 @@ fn chip(program: impl FnOnce(&mut crate::asm::Asm)) -> Standalone {
 /// the RC oscillator's frequency while the PLL runs from it.
 #[test]
 fn changing_the_plls_input_through_the_clock_switch_is_unmodelled() {
-    let fault =
-        Fault::Unmodelled { what: "changing the PLL's input while it runs (CLKSEL0, RCCTRL)" };
+    let fault = PeripheralFault::Unmodelled {
+        what: "changing the PLL's input while it runs (CLKSEL0, RCCTRL)",
+    };
     // From the crystal to the RC oscillator.
     let mut mcu = chip(|p| {
         p.ldi(16, PLLCSR_PINDIV | PLLCSR_PLLE).sts(PLLCSR, 16);
@@ -240,14 +244,14 @@ fn changing_the_plls_input_through_the_clock_switch_is_unmodelled() {
         p.lds(17, CLKSTA).cpi(17, 0b11).brne(wait);
         p.ldi(16, 0b0001_1100).sts(CLKSEL0, 16).halt();
     });
-    assert_eq!(mcu.run(1000), Err(fault.clone()));
+    assert_eq!(mcu.run(1000), Err(in_peripheral("SYSTEM", fault.clone())));
     // RCFREQ with PINMUX.
     let mut mcu = chip(|p| {
         p.ldi(16, PLLFRQ_PINMUX | 0b0100).sts(PLLFRQ, 16);
         p.ldi(16, PLLCSR_PLLE).sts(PLLCSR, 16);
         p.ldi(16, 1).sts(RCCTRL, 16).halt();
     });
-    assert_eq!(mcu.run(1000), Err(fault));
+    assert_eq!(mcu.run(1000), Err(in_peripheral("SYSTEM", fault)));
 }
 
 /// Firmware that enables the PLL and polls PLOCK, as section 21.12 has it,

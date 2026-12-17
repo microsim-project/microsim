@@ -11,5 +11,5 @@ pub mod peripheral;
 pub mod sim;
 pub mod vcd;
 
-pub use fault::Fault;
+pub use fault::{Fault, PeripheralFault};
 pub use finding::{Component, ComponentId, Finding, FindingKind};

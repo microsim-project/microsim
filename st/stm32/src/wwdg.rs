@@ -48,7 +48,7 @@
 //! WWDG_SW has to be as shipped, a software watchdog. The core never halts
 //! for a debugger in the model, so DBG_WWDG_STOP does not apply.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::first;
@@ -216,9 +216,9 @@ impl Regs {
 
     /// Start the prescaler at the first access, and hold the clocks it
     /// counts.
-    fn start(&mut self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the WWDG with its clock disabled in RCC_APBENR1",
             });
         }
@@ -235,10 +235,10 @@ impl Regs {
 
     // ---- registers ----
 
-    fn register(&self, offset: u32, cycle: u64) -> Result<u32, Fault> {
+    fn register(&self, offset: u32, cycle: u64) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR => {
-                let count = self.count_at(cycle).ok_or(Fault::Unmodelled {
+                let count = self.count_at(cycle).ok_or(PeripheralFault::Unmodelled {
                     what: "reading WWDG_CR before writing it, when the counter has counted from \
                            whenever its clock was enabled",
                 })?;
@@ -278,9 +278,14 @@ impl Regs {
         self.cfr = value | self.cfr & EWI;
     }
 
-    fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let reserved = |bits: u32, what: &'static str| {
-            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
         match offset {
             reg::CR => {
@@ -302,16 +307,21 @@ impl Regs {
         Ok(())
     }
 
-    fn check_size(size: Size) -> Result<(), Fault> {
+    fn check_size(size: Size) -> Result<(), PeripheralFault> {
         // Section 23.5: "The peripheral registers can be accessed by
         // halfwords (16-bit) or words (32-bit)."
         if size == Size::Byte {
-            return Err(Fault::Unmodelled { what: "a byte access to a WWDG register" });
+            return Err(PeripheralFault::Unmodelled { what: "a byte access to a WWDG register" });
         }
         Ok(())
     }
 
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         Regs::check_size(size)?;
         self.start(cx)?;
         let offset = addr - self.base;
@@ -329,14 +339,16 @@ impl Regs {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         Regs::check_size(size)?;
         self.start(cx)?;
         let offset = addr - self.base;
         if offset & 2 != 0 {
             // The upper half of every register is reserved.
             if value != 0 {
-                return Err(Fault::Unmodelled { what: "a reserved bit of a WWDG register" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reserved bit of a WWDG register",
+                });
             }
             return Ok(());
         }
@@ -346,12 +358,18 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_sized(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_sized(addr, size, value, cx)
     }
 
     /// The WWDG interrupt: EWIF with EWI (section 23.4).

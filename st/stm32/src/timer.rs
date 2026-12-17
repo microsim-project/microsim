@@ -205,7 +205,7 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, input_signal};
@@ -877,8 +877,8 @@ pub struct Regs {
 }
 
 /// Refuse a `value` that sets a bit outside `bits`, as `what`.
-fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), Fault> {
-    if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralFault> {
+    if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
 }
 
 impl Regs {
@@ -1588,7 +1588,7 @@ impl Regs {
     // ---- registers ----
 
     /// The register at `offset`, a multiple of four, as a word.
-    fn register(&self, offset: u32) -> Result<u32, Fault> {
+    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         let general = self.kind.general();
         let (breaks, dma) = (self.kind.breaks(), self.kind.dma());
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
@@ -1632,7 +1632,12 @@ impl Regs {
         (0..self.kind.pins() as u32).map(|index| bit << (step * index)).fold(0, |a, b| a | b)
     }
 
-    fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let general = self.kind.general();
         let (breaks, dma) = (self.kind.breaks(), self.kind.dma());
         match offset {
@@ -1658,7 +1663,7 @@ impl Regs {
                 if value == 0 {
                     // Section 18.4.15: "The counter is blocked while the
                     // auto-reload value is null."
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "a timer auto-reload value of 0, which blocks the counter",
                     });
                 }
@@ -1684,7 +1689,9 @@ impl Regs {
                 // Sections 17.4.21, 18.4.20 and 20.6.15: DBL goes up to
                 // "10001: 18 transfers".
                 if (value & DBL) >> 8 > 17 {
-                    return Err(Fault::Unmodelled { what: "a reserved DBL value in TIMx_DCR" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved DBL value in TIMx_DCR",
+                    });
                 }
                 self.dcr = value;
                 self.burst = 0;
@@ -1696,7 +1703,7 @@ impl Regs {
                     "a reserved bit of TIMx_AF1",
                 )?;
                 if value & ETRSEL != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "timer ETR sources other than the pin (ETRSEL)",
                     });
                 }
@@ -1720,20 +1727,20 @@ impl Regs {
 
     /// Take a write of TIMx_SMCR, whose slave modes, trigger and ETR settings
     /// are refused.
-    fn write_smcr(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_smcr(&mut self, value: u32) -> Result<(), PeripheralFault> {
         reserved(value, 0xFFFF | 0b11 << 20 | SMS_3, "a reserved bit of TIMx_SMCR")?;
         let sms = value & SMS | (value & SMS_3) >> 13;
         if (1..=3).contains(&sms) {
-            return Err(Fault::Unmodelled { what: "timer encoder mode (SMS)" });
+            return Err(PeripheralFault::Unmodelled { what: "timer encoder mode (SMS)" });
         }
         if sms != 0 {
-            return Err(Fault::Unmodelled { what: "the timer slave modes (SMS)" });
+            return Err(PeripheralFault::Unmodelled { what: "the timer slave modes (SMS)" });
         }
         if value & ECE != 0 {
-            return Err(Fault::Unmodelled { what: "timer external clock mode 2 (ECE)" });
+            return Err(PeripheralFault::Unmodelled { what: "timer external clock mode 2 (ECE)" });
         }
         if value != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the timer trigger and ETR settings in TIMx_SMCR",
             });
         }
@@ -1742,7 +1749,7 @@ impl Regs {
 
     /// Take a write of TIMx_DIER, with the interrupt and DMA request enables
     /// this timer has.
-    fn write_dier(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_dier(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let general = self.kind.general();
         let breaks = self.kind.breaks();
         let dma = self.kind.dma();
@@ -1764,7 +1771,7 @@ impl Regs {
         }
         reserved(value, interrupts | requests, "a reserved bit of TIMx_DIER")?;
         if value & (TDE | COMDE) != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "timer DMA requests on the trigger and commutation events (TDE, \
                        COMDE)",
             });
@@ -1774,7 +1781,7 @@ impl Regs {
     }
 
     /// Generate the events that a write of TIMx_EGR asks for.
-    fn write_egr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_egr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let general = self.kind.general();
         let breaks = self.kind.breaks();
         let mut known = UG | self.per_channel(CC1G, 1);
@@ -1789,11 +1796,11 @@ impl Regs {
         }
         reserved(value, known, "a reserved bit of TIMx_EGR")?;
         if value & COMG != 0 {
-            return Err(Fault::Unmodelled { what: "the timer commutation event (COMG)" });
+            return Err(PeripheralFault::Unmodelled { what: "the timer commutation event (COMG)" });
         }
         // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
         if value & B2G != 0 && self.bdtr & (OSSI | OSSR) != OSSI | OSSR {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the timer break 2 event (B2G) without OSSI and OSSR set",
             });
         }
@@ -1833,7 +1840,7 @@ impl Regs {
 
     /// Take a write of TIMx_CCER, and start capturing on the input channels it
     /// enables.
-    fn write_ccer(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_ccer(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let complementary = (0..self.kind.pins())
             .filter(|&index| self.kind.complementary(index))
             .fold(0, |bits, index| bits | CC1NE << (4 * index));
@@ -1858,9 +1865,9 @@ impl Regs {
     }
 
     /// Take a write of channel `index`'s TIMx_CCRx.
-    fn write_ccr(&mut self, index: usize, value: u32) -> Result<(), Fault> {
+    fn write_ccr(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
         if index == 4 && value & GC5C != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "timer channel 5 grouped with channels 1 to 3 (GC5Cx)",
             });
         }
@@ -1869,7 +1876,7 @@ impl Regs {
             // Section 18.4.16: "The TIMx_CCR1 register is read-only
             // and cannot be programmed."
             if value != self.channels[index].ccr {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "writing TIMx_CCRx of a channel that captures",
                 });
             }
@@ -1884,7 +1891,7 @@ impl Regs {
     }
 
     /// Take a write of TIMx_TISEL, of which only the pins are modelled.
-    fn write_tisel(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_tisel(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let general = self.kind.general();
         let breaks = self.kind.breaks();
         if general {
@@ -1896,14 +1903,18 @@ impl Regs {
             // Sections 20.6.18 and 20.6.20: TI1SEL also selects
             // clocks, which differ between TIM16 and TIM17.
             if value != 0 {
-                return Err(Fault::Unmodelled { what: "timer inputs other than the pin (TISEL)" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "timer inputs other than the pin (TISEL)",
+                });
             }
         } else {
             reserved(value, 0xF, "a reserved bit of TIMx_TISEL")?;
             // Section 19.4.12: values above 0100 are reserved. Input
             // capture alone uses the selection.
             if value > 0b0100 {
-                return Err(Fault::Unmodelled { what: "a reserved TIMx_TISEL TI1SEL value" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reserved TIMx_TISEL TI1SEL value",
+                });
             }
         }
         self.tisel = value;
@@ -1911,15 +1922,17 @@ impl Regs {
     }
 
     /// Whether ARR can take `arr` at once, without preload.
-    fn check_arr(&self, arr: u32) -> Result<(), Fault> {
+    fn check_arr(&self, arr: u32) -> Result<(), PeripheralFault> {
         // Counting up centre-aligned, the counter would never reach ARR = CNT.
         if arr < self.cnt || (self.centre() && !self.down && arr == self.cnt) {
-            return Err(Fault::Unmodelled { what: "TIMx_ARR set below TIMx_CNT without preload" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "TIMx_ARR set below TIMx_CNT without preload",
+            });
         }
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let mut known = CCDS;
         if self.kind.general() {
             known |= MMS | TI1S;
@@ -1953,31 +1966,33 @@ impl Regs {
             self.cr2 = value;
             return Ok(());
         };
-        Err(Fault::Unmodelled { what })
+        Err(PeripheralFault::Unmodelled { what })
     }
 
-    fn write_bdtr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bdtr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mut known = DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID;
         if self.kind == Kind::Tim1 {
             known |= BK2F | BK2E | BK2P | BK2DSRM | BK2BID;
         }
         if value & !known != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of TIMx_BDTR" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_BDTR" });
         }
         if value & LOCK != 0 {
-            return Err(Fault::Unmodelled { what: "timer register locking (LOCK)" });
+            return Err(PeripheralFault::Unmodelled { what: "timer register locking (LOCK)" });
         }
         if value & (BKF | BK2F) != 0 {
-            return Err(Fault::Unmodelled { what: "the timer break input filters (BKF, BK2F)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the timer break input filters (BKF, BK2F)",
+            });
         }
         if value & (BKDSRM | BKBID | BK2DSRM | BK2BID) != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the timer bidirectional break inputs (BKBID, BKDSRM, BK2BID, BK2DSRM)",
             });
         }
         // Table 82: "BRK2 can only be used if OSSI = OSSR = 1."
         if value & BK2E != 0 && value & (OSSI | OSSR) != OSSI | OSSR {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the timer break 2 input (BK2E) without OSSI and OSSR set",
             });
         }
@@ -2006,7 +2021,7 @@ impl Regs {
     /// have them: with MOE clear, the model refuses an idle level OISx other
     /// than CCxP, or OISxN other than CCxNP, which tables 82 and 94 reach
     /// through CCxP and CCxNP after a dead-time.
-    fn check_idle(&self, cr2: u32, ccer: u32, bdtr: u32) -> Result<(), Fault> {
+    fn check_idle(&self, cr2: u32, ccer: u32, bdtr: u32) -> Result<(), PeripheralFault> {
         if bdtr & (MOE | OSSI) != OSSI {
             return Ok(());
         }
@@ -2019,7 +2034,7 @@ impl Regs {
             let idle = (cr2 & ois(n) != 0) == (ccer & ccp(n) != 0);
             let idle_n = !complementary || (cr2 & oisn(n) != 0) == (ccer & ccnp(n) != 0);
             if !(idle && idle_n) {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a timer output idle level (OISx, OISxN) other than the inactive level",
                 });
             }
@@ -2027,20 +2042,20 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let general = self.kind.general();
         let mut known = CEN | UDIS | URS | OPM | ARPE | CKD | UIFREMAP;
         if general {
             known |= DIR | CMS;
         }
         if value & !known != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of TIMx_CR1" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CR1" });
         }
         if value & OPM != 0 {
-            return Err(Fault::Unmodelled { what: "timer one-pulse mode (OPM)" });
+            return Err(PeripheralFault::Unmodelled { what: "timer one-pulse mode (OPM)" });
         }
         if value & CKD == CKD {
-            return Err(Fault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
+            return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
         self.check_channels(value, self.ccmr, self.ccer)?;
         let old = self.cr1;
@@ -2050,18 +2065,24 @@ impl Regs {
         if running && cms_changed {
             // Section 18.4.1: "It is not allowed to switch from edge-aligned
             // mode to center-aligned mode as long as the counter is enabled".
-            return Err(Fault::Unmodelled { what: "changing TIMx_CR1 CMS while the counter runs" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing TIMx_CR1 CMS while the counter runs",
+            });
         }
         if cms_changed && dir != self.down {
             // Section 18.3.9: "the DIR and CMS bits must not be changed at
             // the same time by the software".
-            return Err(Fault::Unmodelled { what: "changing TIMx_CR1 DIR and CMS at once" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing TIMx_CR1 DIR and CMS at once",
+            });
         }
         // DIR is read-only centre-aligned (section 18.4.1).
         let centre = value & CMS != 0;
         let down = if centre { self.down } else { dir };
         if running && down != self.down {
-            return Err(Fault::Unmodelled { what: "changing TIMx_CR1 DIR while the counter runs" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing TIMx_CR1 DIR while the counter runs",
+            });
         }
         if value & ARPE == 0 && self.arr != self.arr_now {
             self.check_arr(self.arr)?;
@@ -2069,7 +2090,7 @@ impl Regs {
         let arr_now = if value & ARPE == 0 { self.arr } else { self.arr_now };
         let start = !running && value & CEN != 0;
         if start && centre && (if down { self.cnt == 0 } else { self.cnt >= arr_now }) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "starting centre-aligned counting where the counter turns",
             });
         }
@@ -2104,18 +2125,18 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cnt(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_cnt(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !0xFFFF != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of TIMx_CNT" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CNT" });
         }
         if value > self.arr_now {
-            return Err(Fault::Unmodelled { what: "TIMx_CNT set above TIMx_ARR" });
+            return Err(PeripheralFault::Unmodelled { what: "TIMx_CNT set above TIMx_ARR" });
         }
         if self.centre() {
             if self.running() {
                 // The hints under figure 148: "Writing to the counter while
                 // running in center-aligned mode is not recommended".
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "writing TIMx_CNT while centre-aligned counting runs",
                 });
             }
@@ -2157,7 +2178,7 @@ impl Regs {
     }
 
     /// TIMx_CCMR1, or for `index` 1 TIMx_CCMR2 and for 2 TIM1_CCMR3.
-    fn write_ccmr(&mut self, index: usize, value: u32) -> Result<(), Fault> {
+    fn write_ccmr(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
         let general = self.kind.general();
         let first = 2 * index;
         let channels = first..self.channels.len().min(first + 2);
@@ -2178,7 +2199,7 @@ impl Regs {
             }
         }
         if value & !known != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of TIMx_CCMRx" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CCMRx" });
         }
         let mut ccmr = self.ccmr;
         ccmr[index] = value;
@@ -2189,7 +2210,7 @@ impl Regs {
             if selection != self.ccmr[index / 2] & ccmr_bit(n, CC1S) && self.ccer & cce(n) != 0 {
                 // Section 18.4.7: "CC1S bits are writable only when the
                 // channel is OFF (CC1E = 0 in TIMx_CCER)."
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "changing TIMx_CCMRx CCxS while CCxE is set",
                 });
             }
@@ -2197,22 +2218,26 @@ impl Regs {
                 continue;
             }
             if value & ccmr_bit(n, OC1CE) != 0 {
-                return Err(Fault::Unmodelled { what: "timer OCREF clear (OCxCE)" });
+                return Err(PeripheralFault::Unmodelled { what: "timer OCREF clear (OCxCE)" });
             }
             let ccmr = value >> ccmr_shift(n);
             match (ccmr & OC1M) >> 4 | (ccmr & OC1M_3) >> 13 {
                 0b0000..=0b0111 => {}
                 0b1000 | 0b1001 if general => {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "timer retriggerable one-pulse mode (OCxM)",
                     });
                 }
                 0b1100..=0b1111 if general => {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "timer combined and asymmetric PWM (OCxM)",
                     });
                 }
-                _ => return Err(Fault::Unmodelled { what: "a reserved TIMx_CCMRx OCxM value" }),
+                _ => {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved TIMx_CCMRx OCxM value",
+                    });
+                }
             }
         }
         let old: Vec<u32> = channels.clone().map(|index| self.mode(index)).collect();
@@ -2243,7 +2268,7 @@ impl Regs {
 
     /// Whether the channels can be set up as `cr1`, `ccmr` and `ccer` would
     /// have them.
-    fn check_channels(&self, cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), Fault> {
+    fn check_channels(&self, cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
         for index in 0..self.channels.len() {
             let n = index + 1;
             let bits = ccmr[index / 2] >> ccmr_shift(n);
@@ -2276,14 +2301,16 @@ impl Regs {
                 }
                 _ => continue,
             };
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
-    fn check_gate(&self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check_gate(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled { what: "a timer with its clock disabled in RCC" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "a timer with its clock disabled in RCC",
+            });
         }
         Ok(())
     }
@@ -2324,17 +2351,22 @@ fn size_mask(size: Size) -> u32 {
 }
 
 impl Regs {
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         self.check_gate(cx)?;
         if size == Size::Byte && self.kind != Kind::Tim14 {
             // Sections 18.4 and 20.6: "The peripheral registers can be
             // accessed by half-words (16-bit) or words (32-bit)."
-            return Err(Fault::Unmodelled { what: "a byte access to a timer register" });
+            return Err(PeripheralFault::Unmodelled { what: "a byte access to a timer register" });
         }
         self.catch_up(cx);
         let offset = addr - self.base;
         if offset & !3 == reg::BDTR && self.kind.breaks() && cx.cycle < self.bdtr_settled {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "reading TIMx_BDTR before a write that sets MOE or changes BKE or BKP shows",
             });
         }
@@ -2356,12 +2388,12 @@ impl Regs {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         self.check_gate(cx)?;
         if size == Size::Byte {
             // Sections 18.4, 19.4 and 20.6: registers are written by
             // half-words or words.
-            return Err(Fault::Unmodelled { what: "a byte access to a timer register" });
+            return Err(PeripheralFault::Unmodelled { what: "a byte access to a timer register" });
         }
         self.catch_up(cx);
         let offset = addr - self.base;
@@ -2379,14 +2411,14 @@ impl Regs {
 impl Regs {
     /// The address that an access to TIMx_DMAR at `addr` reaches, or None
     /// for another register.
-    fn burst_target(&self, addr: u32, cx: &mut BusCx) -> Result<Option<u32>, Fault> {
+    fn burst_target(&self, addr: u32, cx: &mut BusCx) -> Result<Option<u32>, PeripheralFault> {
         let offset = addr - self.base;
         if !self.kind.dma() || offset & !3 != reg::DMAR {
             return Ok(None);
         }
         self.check_gate(cx)?;
         if !cx.outside() {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an access to TIMx_DMAR from the core, which the manual describes for DMA \
                        bursts only",
             });
@@ -2395,7 +2427,7 @@ impl Regs {
         // DMA index) x 4".
         let target = ((self.dcr & DBA) + self.burst) * 4;
         if target == reg::DCR || target == reg::DMAR {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a timer DMA burst that reaches TIMx_DCR or TIMx_DMAR",
             });
         }
@@ -2428,24 +2460,30 @@ impl Regs {
     fn null_to_reserved(&self, addr: u32, value: u32) -> bool {
         let unnamed = matches!(
             self.register((addr - self.base) & !3),
-            Err(Fault::NoModel { register: None, .. })
+            Err(PeripheralFault::NoModel { register: None, .. })
         );
         value == 0 && unnamed
     }
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let value = match self.burst_target(addr, cx) {
             Ok(Some(target)) => self.read_register(target, size, cx).inspect(|_| self.burst_step()),
             Ok(None) => self.read_register(addr, size, cx),
             Err(fault) => Err(fault),
         };
         self.drive_requests(cx);
-        value.map_err(|fault| self.names.name(fault))
+        value
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let written = match self.burst_target(addr, cx) {
             Ok(Some(target)) if self.null_to_reserved(target, value) => {
                 self.burst_step();
@@ -2458,7 +2496,7 @@ impl Registers for Regs {
             Err(fault) => Err(fault),
         };
         self.drive_requests(cx);
-        written.map_err(|fault| self.names.name(fault))
+        written
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

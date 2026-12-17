@@ -37,10 +37,10 @@
 
 use std::iter;
 
-use super::Fault;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
@@ -191,7 +191,7 @@ struct Mode {
 
 impl Mode {
     /// The mode WGMn3:0 selects (table 16-4). Mode 13 is reserved.
-    fn of(wgm: u8) -> Result<Mode, Fault> {
+    fn of(wgm: u8) -> Result<Mode, PeripheralFault> {
         use {Overflow as O, Slope::*, Top::*, Update as U};
         let fixed = |bits: u8| Fixed((1u16 << bits) - 1);
         let (top, slope, update, overflow) = match wgm {
@@ -207,7 +207,7 @@ impl Mode {
             14 => (Icr, Single, U::Bottom, O::Top),
             15 => (OcrA, Single, U::Bottom, O::Top),
             _ => {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "the reserved waveform generation mode 13 (WGMn)",
                 });
             }
@@ -404,7 +404,7 @@ pub struct Timer16 {
     driven: [Drive; 3],
     /// What the counter did that the datasheet does not cover, for the next
     /// catch-up to fault with.
-    undefined: Option<Fault>,
+    undefined: Option<PeripheralFault>,
     /// The input capture pin.
     icp: NetId,
     /// ICPn's level as the edge detector last saw it, at edge `detected`.
@@ -497,12 +497,12 @@ impl Timer16 {
                     *oc = compare_output(mode, tccra, x, *oc, events);
                 }
                 if events & WRAPPED != 0 {
-                    undefined.get_or_insert(Fault::Undefined {
+                    undefined.get_or_insert(PeripheralFault::Undefined {
                         what: "a 16-bit timer's PWM counter wrapping from MAX past TOP",
                     });
                 }
                 if events & TOP_AT_BOTTOM != 0 {
-                    undefined.get_or_insert(Fault::Undefined {
+                    undefined.get_or_insert(PeripheralFault::Undefined {
                         what: "a 16-bit timer counting up and down with TOP at 0",
                     });
                 }
@@ -586,7 +586,7 @@ impl Timer16 {
     /// 16.9.4 and 16.9.5): with TOP at 0 the counter turns at TOP and at
     /// BOTTOM at once. That happens where OCRnA is TOP and was written in a
     /// PWM mode, into its buffer, before the timer started.
-    pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), Fault> {
+    pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.detect(cycle, cx);
         let mut captures = std::mem::take(&mut self.captures);
         captures.retain(|&at| {
@@ -721,7 +721,7 @@ impl Timer16 {
     }
 
     /// Read the register at `addr` during `cx.cycle`.
-    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, Fault> {
+    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         self.catch_up(cx.cycle, cx)?;
         // Section 16.7: "When the double buffering is enabled, the CPU has
         // access to the OCR1x Buffer Register".
@@ -766,7 +766,7 @@ impl Timer16 {
     /// Write a register. The new value takes effect at the clock edge
     /// `cx.cycle`. A count at that same edge still sees the old value, and a
     /// write to TCNTn wins over it (section 16.5).
-    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle, cx)?;
         match self.layout.model(addr) {
             // Flags are cleared by writing 1 to them.
@@ -777,12 +777,12 @@ impl Timer16 {
             TCCR1A => self.set_mode(value & (self.com | 0b11), self.tccrb)?,
             TCCR1B => {
                 if value & ICNC != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "the input capture noise canceler (ICNCn)",
                     });
                 }
                 if value & CS > 5 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "the 16-bit timer's external clock on pin Tn",
                     });
                 }
@@ -834,12 +834,12 @@ impl Timer16 {
     /// Section 16.6: "The ICR1 Register can only be written when using a
     /// Waveform Generation mode that utilizes the ICR1 Register for defining
     /// the counter’s TOP value."
-    fn write_icr(&mut self, low: u8) -> Result<(), Fault> {
+    fn write_icr(&mut self, low: u8) -> Result<(), PeripheralFault> {
         if !self.capturing() {
             self.counter.icr = self.word(low);
             return Ok(());
         }
-        Err(Fault::Undefined { what: "writing ICRn where it does not set TOP" })
+        Err(PeripheralFault::Undefined { what: "writing ICRn where it does not set TOP" })
     }
 
     /// SBI or CBI, which reach TIFRn only. There only setting a bit does
@@ -850,14 +850,14 @@ impl Timer16 {
         bit: u8,
         value: bool,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(self.layout.model(addr), TIFR1, "SBI and CBI reach TIFRn only");
         self.write(addr, if value { 1 << bit } else { 0 }, cx)
     }
 
     /// Set the waveform generation mode from WGMn3:0 in TCCRnA and TCCRnB
     /// (table 16-4). A single-slope mode counts up.
-    fn set_mode(&mut self, tccra: u8, tccrb: u8) -> Result<(), Fault> {
+    fn set_mode(&mut self, tccra: u8, tccrb: u8) -> Result<(), PeripheralFault> {
         let wgm = tccra & 0b11 | (tccrb >> 1) & 0b1100;
         let mode = Mode::of(wgm)?;
         self.counter.mode = mode;
@@ -955,17 +955,29 @@ async fn behaviour(cx: Cx<Timer16>) {
 }
 
 impl Registers for Timer16 {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Timer16::read(self, addr as u16, cx).map(u32::from)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Timer16::write(self, addr as u16, value as u8, cx)
     }
 
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         Timer16::write_bit(self, addr as u16, bit, value, cx)
     }
 

@@ -4,13 +4,13 @@ use super::*;
 use crate::device::{Model, Pin, ResetPin};
 use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::load_elf_for;
+use crate::testing::{in_peripheral, load_elf_for};
 use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
-use microsim_core::{Fault, Finding, FindingKind};
+use microsim_core::{Fault, Finding, FindingKind, PeripheralFault};
 
 /// An ATmega32U4 on a 16 MHz crystal, undivided, with the JTAG interface
 /// and the hardware boot entry off, so that port F is the firmware's. Many
@@ -461,7 +461,10 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
         "
     );
     let mut mcu = load_elf_for(board(), program);
-    let fault = Fault::Unmodelled { what: "an EEPROM read past its end" };
+    let fault = in_peripheral(
+        "EEPROM",
+        PeripheralFault::Unmodelled { what: "an EEPROM read past its end" },
+    );
     assert_eq!(mcu.run(100), Err(fault));
     assert_eq!(mcu.cpu.r[20], 0x0F);
 }
@@ -857,7 +860,7 @@ fn a_low_hwb_as_a_power_on_reset_ends_is_not_modelled() {
     let (mut mcu, _, hwb) = with_buttons(config);
     mcu.drive(hwb, Drive::Low);
     let what = "a low HWB as a power-on reset ends";
-    let fault = Fault::UnmodelledIn { peripheral: "RESET".into(), what };
+    let fault = in_peripheral("RESET", PeripheralFault::Unmodelled { what });
     assert_eq!(mcu.run_to(us(10)), Err(fault));
 }
 
@@ -1062,7 +1065,7 @@ fn tck_rising_with_tms_low_faults() {
     mcu.drive(tms, Drive::Low);
     mcu.schedule_drive(tck, Drive::High, us(2));
     let what = "the JTAG TAP controller leaving Test-Logic-Reset";
-    let fault = Fault::UnmodelledIn { peripheral: "JTAG".into(), what };
+    let fault = in_peripheral("JTAG", PeripheralFault::Unmodelled { what });
     assert_eq!(mcu.run_to(us(5)), Err(fault));
 }
 

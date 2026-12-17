@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::task::Waker;
 
 use crate::chip::IoAccess;
-use crate::fault::Fault;
+use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Clock, Effect, Time};
@@ -40,12 +40,12 @@ pub struct BusCx<'a> {
     frequency: Option<(u64, u64)>,
     halt: u64,
     deferred: bool,
-    answer: Option<Result<u32, Fault>>,
+    answer: Option<Result<u32, PeripheralFault>>,
     /// The access is not the core's: see [`BusCx::from_outside`].
     outside: bool,
     reset: Option<ResetRequest>,
     /// See [`BusCx::fault`].
-    fault: Option<Fault>,
+    fault: Option<PeripheralFault>,
     /// See [`BusCx::last_reset`].
     last_reset: Option<(Reset, u64)>,
     /// See [`BusCx::running_since`].
@@ -245,9 +245,9 @@ impl<'a> BusCx<'a> {
     ///
     /// Only an access by the core can wait. For any other this is a
     /// fault, so ask before the access changes anything: `cx.defer()?`.
-    pub fn defer(&mut self) -> Result<(), Fault> {
+    pub fn defer(&mut self) -> Result<(), PeripheralFault> {
         if self.outside {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an access from outside the core that is answered later",
             });
         }
@@ -268,12 +268,12 @@ impl<'a> BusCx<'a> {
     /// Answer the access that was left with [`BusCx::defer`], at
     /// `cx.cycle`: what a read reads, or anything for a write. The
     /// instruction that waits for it carries on from this cycle.
-    pub fn answer(&mut self, answer: Result<u32, Fault>) {
+    pub fn answer(&mut self, answer: Result<u32, PeripheralFault>) {
         self.answer = Some(answer);
     }
 
     /// The answer a peripheral gave to a deferred access.
-    pub fn take_answer(&mut self) -> Option<Result<u32, Fault>> {
+    pub fn take_answer(&mut self) -> Option<Result<u32, PeripheralFault>> {
         self.answer.take()
     }
 
@@ -308,12 +308,12 @@ impl<'a> BusCx<'a> {
     /// peripheral meets that its model does not cover, such as another
     /// device on a bus it controls. A register access returns its fault
     /// instead. The first fault is kept.
-    pub fn fault(&mut self, fault: Fault) {
+    pub fn fault(&mut self, fault: PeripheralFault) {
         self.fault.get_or_insert(fault);
     }
 
     /// The fault a peripheral stopped the machine with, if any.
-    pub fn take_fault(&mut self) -> Option<Fault> {
+    pub fn take_fault(&mut self) -> Option<PeripheralFault> {
         self.fault.take()
     }
 
@@ -492,16 +492,28 @@ impl Size {
 /// accesses, such as an AVR, only ever passes [`Size::Byte`].
 pub trait MemoryMapped {
     /// Read a register during `cx.cycle`. The value is zero-extended.
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault>;
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault>;
 
     /// Write the low `size` bytes of `value` to a register. The new value
     /// takes effect at the clock edge `cx.cycle`.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault>;
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault>;
 
     /// Change a single bit of a byte, for chips that have instructions
     /// which do that. Registers with bits that react to being written need
     /// their own version of this.
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let old = self.read(addr, Size::Byte, cx)?;
         self.write(addr, Size::Byte, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
     }
@@ -605,7 +617,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// stopping its clock, faults, and the chip names it.
     ///
     /// [`Request::Sleep`]: crate::chip::Request::Sleep
-    fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<(), Fault> {
+    fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Ok(())
     }
 
@@ -630,8 +642,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     ///
     /// The chip forgets the peripheral's waits first, and polls it after.
     /// A peripheral that has not been taught to reset faults.
-    fn reset(&mut self, _cause: Reset, _cx: &mut BusCx) -> Result<(), Fault> {
-        Err(Fault::Unmodelled { what: "its reset" })
+    fn reset(&mut self, _cause: Reset, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "its reset" })
     }
 }
 

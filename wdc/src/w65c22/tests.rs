@@ -14,7 +14,7 @@ use microsim_core::chip::Standalone;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{ComponentId, Fault, FindingKind};
+use microsim_core::{ComponentId, Fault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::sbc;
@@ -543,7 +543,9 @@ fn loading_t1_with_its_low_latch_undefined_is_undefined() {
             .word reset, reset, reset
         "#
     ));
-    assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
+    assert!(
+        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+    );
 }
 
 /// A program that has T1 interrupt with N = 100, in the mode that `acr`
@@ -611,7 +613,9 @@ fn reading_t1_before_it_is_loaded_is_undefined() {
             .word reset, reset, reset
         "#
     ));
-    assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
+    assert!(
+        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+    );
 }
 
 // ---- T2 ----
@@ -823,7 +827,13 @@ fn register_15_with_ca1s_flag_set_faults() {
     let at = mcu.time_of_cycle(100);
     mcu.schedule_drive(ca1, Drive::Low, at);
     let what = "an access to ORA without handshake while CA1's or CA2's flag is set";
-    assert_eq!(mcu.run(10_000), Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what }));
+    assert_eq!(
+        mcu.run(10_000),
+        Err(Fault::Peripheral {
+            peripheral: "VIA".to_owned(),
+            fault: PeripheralFault::Unmodelled { what },
+        })
+    );
 }
 
 /// PCR selects CA2 and CB2 as fixed low or high outputs.
@@ -945,7 +955,9 @@ fn a_latched_ira_before_ca1s_first_edge_is_undefined() {
         "#
     ));
     port_drivers(&mut mcu, "VIA.PA", 0x00);
-    assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
+    assert!(
+        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+    );
 }
 
 /// A second read of a latched IRA before CA1's next active edge faults.
@@ -977,7 +989,10 @@ fn a_second_read_of_a_latched_ira_before_the_next_edge_faults() {
     mcu.drive(ca1, Drive::High);
     let at = mcu.time_of_cycle(100);
     mcu.schedule_drive(ca1, Drive::Low, at);
-    assert!(matches!(mcu.run(10_000), Err(Fault::UnmodelledIn { .. })));
+    assert!(matches!(
+        mcu.run(10_000),
+        Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+    ));
 }
 
 /// Port data that changes within tIL, 62 ns at 5 V, before the active edge that
@@ -1257,9 +1272,11 @@ fn irb_bit_7_reads_t1s_output_on_pb7() {
 // TODO: settle on hardware whether ACR7 drives PB7 with DDRB7 clear.
 #[test]
 fn t1s_output_on_pb7_while_pb7_is_an_input_faults() {
-    let unmodelled = Err(Fault::UnmodelledIn {
+    let unmodelled = Err(Fault::Peripheral {
         peripheral: "VIA".to_owned(),
-        what: "T1's output on PB7 while DDRB makes PB7 an input",
+        fault: PeripheralFault::Unmodelled {
+            what: "T1's output on PB7 while DDRB makes PB7 an input",
+        },
     });
     let mut mcu = board(w65c02_asm!(
         r#"
@@ -1389,9 +1406,11 @@ fn counting_pulses_on_pb6_while_pb6_is_an_output_faults() {
     ));
     assert_eq!(
         mcu.run(100),
-        Err(Fault::UnmodelledIn {
+        Err(Fault::Peripheral {
             peripheral: "VIA".to_owned(),
-            what: "counting pulses on PB6 while DDRB makes PB6 an output",
+            fault: PeripheralFault::Unmodelled {
+                what: "counting pulses on PB6 while DDRB makes PB6 an output"
+            },
         })
     );
 }
@@ -1762,7 +1781,9 @@ fn reading_the_shift_register_before_it_is_full_is_undefined() {
             .word reset, reset, reset
         "#
     ));
-    assert!(matches!(mcu.run(100), Err(Fault::Undefined { .. })));
+    assert!(
+        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+    );
 }
 
 /// What the datasheet does not say of the shift register faults.
@@ -1772,7 +1793,12 @@ fn reading_the_shift_register_before_it_is_full_is_undefined() {
 /// rate.
 #[test]
 fn what_the_shift_register_does_not_describe_faults() {
-    let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
+    let unmodelled = |what| {
+        Err(Fault::Peripheral {
+            peripheral: "VIA".to_owned(),
+            fault: PeripheralFault::Unmodelled { what },
+        })
+    };
     let mut mcu = board(w65c02_asm!(
         r#"
         reset:
@@ -1828,7 +1854,12 @@ fn what_the_shift_register_does_not_describe_faults() {
 /// The features not modelled fault, naming the W65C22.
 #[test]
 fn what_is_not_modelled_faults() {
-    let unmodelled = |what| Err(Fault::UnmodelledIn { peripheral: "VIA".to_owned(), what });
+    let unmodelled = |what| {
+        Err(Fault::Peripheral {
+            peripheral: "VIA".to_owned(),
+            fault: PeripheralFault::Unmodelled { what },
+        })
+    };
     // Table 2-7 has a read of T1L-H give T1's high counter byte, as a read
     // of T1C-H does, where the latch would be expected. Unsettled on
     // hardware.

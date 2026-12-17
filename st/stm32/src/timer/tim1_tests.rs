@@ -10,6 +10,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -24,7 +25,10 @@ const IRQ_TIM1_CC: u32 = 14;
 
 /// TIM1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "TIM1".into(), what })
+    Err(Fault::Peripheral {
+        peripheral: "TIM1".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 struct Bench {

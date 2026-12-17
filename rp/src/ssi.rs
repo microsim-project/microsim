@@ -57,6 +57,7 @@
 
 use std::collections::VecDeque;
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId};
@@ -729,7 +730,7 @@ impl Wires<'_> {
         let answer = cx.access(|xip, bus| {
             xip.ssi.block.busy = false;
             if let Some(what) = xip.ssi.block.failed {
-                return Err(xip.ssi.names.unmodelled(what));
+                return Err(PeripheralFault::Unmodelled { what });
             }
             xip.fill(miss, data, bus);
             Ok(lanes(data, access.addr, access.size))
@@ -788,10 +789,10 @@ pub(crate) async fn shift(cx: Cx<Xip>, outputs: [DriverId; 6]) {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
     use microsim_core::sim::net::{Drive, Level};
+    use microsim_core::{Fault, PeripheralFault};
 
     use crate::tests::{chip_with_flash, release};
 
@@ -897,7 +898,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "XIP_SSI".into(), what }
+        Fault::Peripheral {
+            peripheral: "XIP_SSI".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     /// In the standard format the SSI sends its frames on SD0 and receives the
@@ -1224,7 +1228,10 @@ mod tests {
         let mut chip = crate::tests::chip();
         let no_model = |register: Option<&str>, offset| {
             let register = register.map(String::from);
-            Err(Fault::NoModel { peripheral: "XIP_SSI".into(), register, offset })
+            Err(Fault::Peripheral {
+                peripheral: "XIP_SSI".into(),
+                fault: PeripheralFault::NoModel { register, offset },
+            })
         };
         assert_eq!(chip.read(SSI + 0x0C, Size::Word), no_model(Some("MWCR"), 0x0C));
         assert_eq!(chip.read(SSI + 0x64, Size::Word), no_model(None, 0x64));

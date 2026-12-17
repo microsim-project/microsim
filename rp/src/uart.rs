@@ -606,10 +606,10 @@ impl Block for Uart {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_arm::scs::exception::IRQ0;
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId, Level};
     use microsim_core::sim::{Sim, Time};
+    use microsim_core::{Fault, PeripheralFault};
 
     use crate::rp2040::{self, Config};
     use crate::tests::{release, rom_with};
@@ -686,7 +686,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "UART0".into(), what }
+        Fault::Peripheral {
+            peripheral: "UART0".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     fn read(chip: &mut Standalone, register: u32) -> u32 {
@@ -1247,7 +1250,10 @@ mod tests {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(UART0 + offset, Size::Word),
-                Err(Fault::NoModel { peripheral: "UART0".into(), register, offset })
+                Err(Fault::Peripheral {
+                    peripheral: "UART0".into(),
+                    fault: PeripheralFault::NoModel { register, offset }
+                })
             );
         }
     }
@@ -1288,7 +1294,10 @@ mod tests {
     fn the_clocks_cannot_change_while_a_uart_is_enabled() {
         let (mut chip, _) = enabled();
         let what = "a change of the system clock or clk_peri while a UART is enabled";
-        let clocks = |what| Fault::UnmodelledIn { peripheral: "CLOCKS".into(), what };
+        let clocks = |what| Fault::Peripheral {
+            peripheral: "CLOCKS".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        };
         assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(clocks(what)));
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Err(clocks(what)));
         write(&mut chip, CR, 0x300);

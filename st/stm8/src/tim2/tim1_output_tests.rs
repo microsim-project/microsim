@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
@@ -16,6 +16,7 @@ use microsim_loader::parse_ihex;
 
 use crate::Description;
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::stm8s207;
 
 /// The STM8S207MB, in an LQFP80.
@@ -359,7 +360,7 @@ fn lock_is_taken_from_the_first_write_of_bkr() {
     let mut mcu = idle();
     assert_eq!(
         mcu.write(BKR, Size::Byte, 0x01),
-        Err(Fault::Unmodelled { what: "TIM1's write protection (LOCK)" })
+        Err(named("TIM1", PeripheralFault::Unmodelled { what: "TIM1's write protection (LOCK)" }))
     );
     let mut mcu = idle();
     write(&mut mcu, BKR, MOE);
@@ -380,7 +381,12 @@ fn idle_levels_active_on_both_outputs_fault() {
     write(&mut mcu, BKR, OSSI);
     assert_eq!(
         mcu.write(OISR, Size::Byte, OIS1 | OIS1N),
-        Err(Fault::Unmodelled { what: "TIM1's OISi and OISiN both at the active level with OSSI" })
+        Err(named(
+            "TIM1",
+            PeripheralFault::Unmodelled {
+                what: "TIM1's OISi and OISiN both at the active level with OSSI"
+            }
+        ))
     );
 }
 

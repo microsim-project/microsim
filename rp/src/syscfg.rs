@@ -46,8 +46,8 @@ impl Block for Syscfg {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
+    use microsim_core::{Fault, PeripheralFault};
 
     const PROC0_NMI_MASK: u32 = 0x4000_4000;
     const PROC1_NMI_MASK: u32 = 0x4000_4004;
@@ -84,9 +84,11 @@ mod tests {
         for mask in [PROC0_NMI_MASK, PROC1_NMI_MASK] {
             assert_eq!(
                 chip().write(mask, Size::Word, 1 << 20),
-                Err(Fault::UnmodelledIn {
+                Err(Fault::Peripheral {
                     peripheral: "SYSCFG".into(),
-                    what: "an interrupt routed to the NMI (PROC0_NMI_MASK)"
+                    fault: PeripheralFault::Unmodelled {
+                        what: "an interrupt routed to the NMI (PROC0_NMI_MASK)"
+                    }
                 })
             );
         }

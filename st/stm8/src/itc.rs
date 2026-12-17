@@ -9,7 +9,7 @@
 //!
 //! The registers only hold values: nothing happens over time.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::description::ModelledRegister;
@@ -55,21 +55,29 @@ impl Itc {
     }
 
     /// The register at `addr`, 0 for ITC_SPR1.
-    fn index(&self, addr: u32, size: Size) -> Result<usize, Fault> {
+    fn index(&self, addr: u32, size: Size) -> Result<usize, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to ITC_SPRx wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to ITC_SPRx wider than a byte",
+            });
         }
         Ok((addr - self.base) as usize)
     }
 }
 
 impl MemoryMapped for Itc {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(self.spr[self.index(addr, size)?].into())
     }
 
     /// Each priority takes its two bits, unless they are 10, level 0.
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let index = self.index(addr, size)?;
         let mut spr = self.spr[index];
         for shift in (0..8).step_by(2) {
@@ -86,7 +94,7 @@ impl MemoryMapped for Itc {
 impl Peripheral for Itc {
     fn poll(&mut self, _: &mut BusCx) {}
 
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.spr = [0xFF; 8];
         Ok(())
     }

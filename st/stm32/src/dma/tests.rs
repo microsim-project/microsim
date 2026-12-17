@@ -7,6 +7,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
 use microsim_loader::{EM_ARM, parse_elf};
@@ -33,7 +34,10 @@ const E: u64 = 100;
 
 /// DMA1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "DMA1".into(), what })
+    Err(Fault::Peripheral {
+        peripheral: "DMA1".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 /// The offset of channel `x`'s register `register`, as `reg` gives it for
@@ -698,9 +702,11 @@ fn a_transfer_with_a_peripheral_off_the_apb_is_refused() {
     let time = b.mcu.time_of_cycle(E + 10);
     assert_eq!(
         b.mcu.run_to(time),
-        Err(Fault::UnmodelledIn {
+        Err(Fault::Peripheral {
             peripheral: "DMA1".into(),
-            what: "a DMA transfer to or from the registers of a peripheral off the APB",
+            fault: PeripheralFault::Unmodelled {
+                what: "a DMA transfer to or from the registers of a peripheral off the APB"
+            },
         })
     );
 }
@@ -726,9 +732,11 @@ fn accesses_are_words_with_the_clock_on() {
     assert_eq!(b.mcu.read(DMA, Size::Byte), refused(refusal));
     assert_eq!(b.mcu.write(DMA + reg::CCR, Size::Half, 0), refused(refusal));
     b.set(reg::CCR, EN);
-    let rcc = Err(Fault::UnmodelledIn {
+    let rcc = Err(Fault::Peripheral {
         peripheral: "RCC".into(),
-        what: "stopping the clock of a peripheral that is running",
+        fault: PeripheralFault::Unmodelled {
+            what: "stopping the clock of a peripheral that is running",
+        },
     });
     assert_eq!(b.mcu.write(RCC_AHBENR, Size::Word, FLASHEN), rcc);
     b.set(reg::CCR, 0);
@@ -747,7 +755,10 @@ fn the_registers_reset_to_zero() {
         assert_eq!(b.read(offset), 0, "{offset:#x}");
     }
     for offset in [0x18, 0x40, 0x44] {
-        let no_model = Err(Fault::NoModel { peripheral: "DMA1".into(), register: None, offset });
+        let no_model = Err(Fault::Peripheral {
+            peripheral: "DMA1".into(),
+            fault: PeripheralFault::NoModel { register: None, offset },
+        });
         assert_eq!(b.mcu.read(DMA + offset, Size::Word), no_model, "{offset:#x}");
     }
 }

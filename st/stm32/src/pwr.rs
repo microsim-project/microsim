@@ -32,7 +32,7 @@
 //! 5.4.18 give accesses to most registers are not modelled, as the core's
 //! accesses to peripherals take no bus time (see `docs/peripherals.md`).
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::gate::Gate;
@@ -168,17 +168,19 @@ fn pull_bits(offset: u32) -> Option<u32> {
 }
 
 impl Pwr {
-    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled { what: "PWR with its clock disabled in RCC_APBENR1" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "PWR with its clock disabled in RCC_APBENR1",
+            });
         }
         if size == Size::Byte {
-            return Err(Fault::Unmodelled { what: "a byte access to PWR" });
+            return Err(PeripheralFault::Unmodelled { what: "a byte access to PWR" });
         }
         Ok(())
     }
 
-    fn register(&self, offset: u32) -> Result<u32, Fault> {
+    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR3 => self.cr3,
@@ -197,11 +199,11 @@ impl Pwr {
         self.pulls.iter().any(|&pulls| pulls != 0)
     }
 
-    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    fn write_register(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
         let reserved = |bits: u32, what: &'static str| {
-            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
-        const APPLIED: Fault = Fault::Unmodelled {
+        const APPLIED: PeripheralFault = PeripheralFault::Unmodelled {
             what: "PWR_CR3's APC with a pull set in PWR_PUCRx or PWR_PDCRx, which the manual \
                    does not say acts outside Standby and Shutdown",
         };
@@ -211,13 +213,15 @@ impl Pwr {
                 // reset value".
                 let kept = LPMS | FPD_STOP | FPD_SLP;
                 if value & !kept != CR1_RESET & !kept {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of PWR_CR1" });
+                    return Err(PeripheralFault::Unmodelled { what: "a reserved bit of PWR_CR1" });
                 }
                 if matches!(value & LPMS, 0b001 | 0b010) {
-                    return Err(Fault::Unmodelled { what: "a reserved value of PWR_CR1's LPMS" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved value of PWR_CR1's LPMS",
+                    });
                 }
                 if value & FPD_SLP != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "PWR_CR1's FPD_SLP, the flash memory powered down in Sleep mode",
                     });
                 }
@@ -226,7 +230,7 @@ impl Pwr {
             reg::CR3 => {
                 reserved(EIWUL | APC | WKUP, "a reserved bit of PWR_CR3")?;
                 if value & WKUP != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "a wake-up pin enabled in PWR_CR3, whose flag the model does not set",
                     });
                 }
@@ -268,7 +272,7 @@ impl Pwr {
 }
 
 impl Pwr {
-    fn read_register(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
@@ -282,7 +286,7 @@ impl Pwr {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
@@ -293,12 +297,18 @@ impl Pwr {
 }
 
 impl MemoryMapped for Pwr {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_lanes(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_lanes(addr, size, value, cx)
     }
 }
 
@@ -307,7 +317,7 @@ impl Peripheral for Pwr {
     fn poll(&mut self, _: &mut BusCx) {}
 
     /// Every reset puts the registers back: RM0490 rev 6 section 6.1.2.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.cr1 = CR1_RESET;
         self.cr3 = CR3_RESET;
         self.cr4 = 0;

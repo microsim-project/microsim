@@ -50,7 +50,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, first};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::{ModelledRegister, PadDescription, PeripheralDescription};
 use crate::remap::{self, Remap, When};
@@ -207,7 +207,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             let mut driven = levels.filter(|&level| level != Level::Floating);
             let level = driven.next();
             if driven.next().is_some() {
-                cx.fault(Fault::Unmodelled { what: "two peripheral outputs on one pin" });
+                cx.fault(PeripheralFault::Unmodelled { what: "two peripheral outputs on one pin" });
             }
             level
         });
@@ -326,15 +326,15 @@ impl Regs {
     }
 
     /// Check what the registers set up, before it takes effect.
-    fn check(&self, cx: &BusCx) -> Result<(), Fault> {
+    fn check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.interrupts_enabled().count_ones() > 1 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the external interrupts of two pins of a port, which RM0016 rev 14 \
                        ORs without saying how",
             });
         }
         if self.ddr & self.swim != 0 && !cx.shared::<Shared>().swim_disabled {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)",
             });
         }
@@ -343,10 +343,11 @@ impl Regs {
 }
 
 /// An access wider than a byte.
-const WIDE: Fault = Fault::Unmodelled { what: "an access to a GPIO port wider than a byte" };
+const WIDE: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "an access to a GPIO port wider than a byte" };
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(WIDE);
         }
@@ -356,14 +357,20 @@ impl Registers for Regs {
             DDR => self.ddr,
             CR1 => self.cr1,
             CR2 => self.cr2,
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
         Ok(value.into())
     }
 
     /// A write that sets up what is not modelled faults, and changes
     /// nothing.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
             return Err(WIDE);
         }
@@ -376,7 +383,7 @@ impl Registers for Regs {
             DDR => new.ddr = value,
             CR1 => new.cr1 = value,
             CR2 => new.cr2 = value,
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         new.check(cx)?;
         *self = new;
@@ -385,9 +392,9 @@ impl Registers for Regs {
 
     /// The datasheets disagree on whether PA1's interrupt wakes the chip
     /// from Halt mode, so it faults enabled.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.interrupts_enabled() & self.no_wakeup != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "Halt mode with the external interrupt of PA1 enabled, which the \
                        datasheets' interrupt tables except from waking the chip",
             });

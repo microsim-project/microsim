@@ -2,15 +2,16 @@
 //! at reset.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
+use microsim_core::{Fault, PeripheralFault};
 
 use super::{
     DUL, EOP, FPR, HVOFF, IAPSR, NFPR, PUL, TPROG, WR_PG_DIS, about, chip_of, marks, read, run,
 };
 use crate::chip::Standalone;
+use crate::halt::tests::named;
 use crate::{Description, stm8s103, stm8s105, stm8s207};
 
 /// UBC and NUBC, OPT1 and NOPT1. DS6120 rev 15 table 11.
@@ -102,7 +103,7 @@ fn a_write_to_the_locked_option_bytes_sets_wr_pg_dis() {
 /// can only be modified in ICP mode (via SWIM)".
 #[test]
 fn option_bytes_written_other_than_as_documented_fault() {
-    let unmodelled = |what| Err(Fault::Unmodelled { what });
+    let unmodelled = |what| Err(named("FLASH", PeripheralFault::Unmodelled { what }));
     for (program, fault) in [
         (
             stm8_asm!("mov 0x5064, #0xAE\n mov 0x5064, #0x56\n mov 0x4801, #0x02\n jra ."),
@@ -224,13 +225,14 @@ fn the_stm8s105s_user_boot_code_area_counts_pages_of_512_bytes() {
 /// in OPT4 (DS6120 rev 15 table 12).
 #[test]
 fn option_bytes_the_model_does_not_cover_fault_at_reset() {
-    let flash = |what| Err(Fault::UnmodelledIn { peripheral: "FLASH".into(), what });
+    let flash = |fault| Err(Fault::Peripheral { peripheral: "FLASH".into(), fault });
+    let unmodelled = |what| flash(PeripheralFault::Unmodelled { what });
     let program = stm8_asm!("jra .");
     for (device, options, fault) in [
         (
             stm8s103::device(),
             [(UBC, 0x02), (NUBC, 0xFF)],
-            flash(
+            unmodelled(
                 "an option byte and its complement not complementary, which RM0016 rev 14 \
                  section 8.3.6 says causes an EMC reset",
             ),
@@ -238,17 +240,19 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
         (
             stm8s105::device(),
             [(UBC, 0x3F), (NUBC, 0xC0)],
-            Err(Fault::Undefined { what: "a value of UBC that the datasheet reserves" }),
+            flash(PeripheralFault::Undefined {
+                what: "a value of UBC that the datasheet reserves",
+            }),
         ),
         (
             stm8s103::device(),
             [(0x4807, 0x08), (0x4808, 0xF7)],
-            flash("OPT4 or NOPT4 other than as shipped"),
+            unmodelled("OPT4 or NOPT4 other than as shipped"),
         ),
         (
             stm8s105::device(),
             [(0x487E, 0x55), (0x487F, 0xAA)],
-            flash("the bootloader, which OPTBL and NOPTBL other than as shipped can enable"),
+            unmodelled("the bootloader, which OPTBL and NOPTBL other than as shipped can enable"),
         ),
     ] {
         let mut mcu = chip_with_options(device, program, &options);
@@ -276,11 +280,16 @@ fn opt0_to_opt3_load_with_any_documented_value() {
 /// reset, which is not modelled.
 #[test]
 fn opt3_with_a_reserved_bit_or_not_complementary_faults() {
-    let reserved = Err(Fault::Undefined { what: "an option bit that the datasheet reserves" });
-    let complement = Err(Fault::UnmodelledIn {
+    let reserved = Err(named(
+        "FLASH",
+        PeripheralFault::Undefined { what: "an option bit that the datasheet reserves" },
+    ));
+    let complement = Err(Fault::Peripheral {
         peripheral: "FLASH".into(),
-        what: "an option byte and its complement not complementary, which RM0016 rev 14 section \
-               8.3.6 says causes an EMC reset",
+        fault: PeripheralFault::Unmodelled {
+            what: "an option byte and its complement not complementary, which RM0016 rev 14 \
+                   section 8.3.6 says causes an EMC reset",
+        },
     });
     let program = stm8_asm!("jra .");
     for (device, options, fault) in [

@@ -27,7 +27,6 @@
 use std::collections::BTreeMap;
 
 use microsim_chipdesc::Chip as Description;
-use microsim_core::Fault;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, NoSuchPin, Request,
     Step as CoreStep,
@@ -37,6 +36,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Time, join};
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
@@ -520,12 +520,12 @@ impl Lines {
 
 impl Registers for Lines {
     /// It has no registers, and so no addresses.
-    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        Err(Fault::BadDataAddress { addr })
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Err(PeripheralFault::BadDataAddress { addr })
     }
 
-    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        Err(Fault::BadDataAddress { addr })
+    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::BadDataAddress { addr })
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

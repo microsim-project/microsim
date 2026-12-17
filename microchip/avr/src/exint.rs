@@ -43,10 +43,10 @@
 
 use std::iter;
 
-use super::Fault;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
@@ -571,18 +571,30 @@ async fn behaviour(cx: Cx<Exint>) {
 }
 
 impl Registers for Exint {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(Exint::read(self, addr as u16, cx)))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Exint::write(self, addr as u16, value as u8, cx);
         Ok(())
     }
 
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         Exint::write_bit(self, addr as u16, bit, value, cx);
         Ok(())
     }

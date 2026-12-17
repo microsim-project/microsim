@@ -134,9 +134,9 @@ impl Block for Xosc {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
+    use microsim_core::{Fault, PeripheralFault};
 
     use crate::rp2040::{Config, standalone};
 
@@ -152,7 +152,7 @@ mod tests {
     const ENABLED: u32 = 1 << 12;
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "XOSC".into(), what }
+        Fault::Peripheral { peripheral: "XOSC".into(), fault: PeripheralFault::Unmodelled { what } }
     }
 
     fn chip() -> Standalone {
@@ -358,7 +358,10 @@ mod tests {
         let register = Some("DORMANT".into());
         assert_eq!(
             chip().write(DORMANT, Size::Word, 0x636F_6D61),
-            Err(Fault::NoModel { peripheral: "XOSC".into(), register, offset: 8 })
+            Err(Fault::Peripheral {
+                peripheral: "XOSC".into(),
+                fault: PeripheralFault::NoModel { register, offset: 8 }
+            })
         );
     }
 }

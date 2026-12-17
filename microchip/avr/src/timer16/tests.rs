@@ -61,7 +61,7 @@ impl Bench {
         self.at(cycle, |timer, cx| timer.read(addr, cx)).unwrap()
     }
 
-    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         self.at(cycle, |timer, cx| timer.write(addr, value, cx))
     }
 
@@ -90,7 +90,7 @@ impl Bench {
 
     /// Write a 16-bit register at `low`, the high byte first (section
     /// 16.3).
-    fn write16(&mut self, low: u16, value: u16, cycle: u64) -> Result<(), Fault> {
+    fn write16(&mut self, low: u16, value: u16, cycle: u64) -> Result<(), PeripheralFault> {
         self.write(low + 1, (value >> 8) as u8, cycle)?;
         self.write(low, value as u8, cycle)
     }
@@ -378,7 +378,7 @@ fn writing_icr1_where_it_is_not_top_is_undefined() {
     let mut bench = bench();
     bench.write(ICR1H, 0x12, 0).unwrap();
     let what = "writing ICRn where it does not set TOP";
-    assert_eq!(bench.write(ICR1L, 0x34, 0), Err(Fault::Undefined { what }));
+    assert_eq!(bench.write(ICR1L, 0x34, 0), Err(PeripheralFault::Undefined { what }));
 }
 
 /// What the model does not have faults: the noise canceler of section
@@ -388,12 +388,14 @@ fn writing_icr1_where_it_is_not_top_is_undefined() {
 fn what_the_model_does_not_have_faults() {
     let mut bench = bench();
     assert_eq!(bench.write(TCCR1B, WGM13 | WGM12, 0), Ok(()));
-    let reserved = Fault::Undefined { what: "the reserved waveform generation mode 13 (WGMn)" };
+    let reserved =
+        PeripheralFault::Undefined { what: "the reserved waveform generation mode 13 (WGMn)" };
     assert_eq!(bench.write(TCCR1A, 1, 0), Err(reserved));
     bench.write(TCCR1B, 0, 0).unwrap();
-    let icnc = Fault::Unmodelled { what: "the input capture noise canceler (ICNCn)" };
+    let icnc = PeripheralFault::Unmodelled { what: "the input capture noise canceler (ICNCn)" };
     assert_eq!(bench.write(TCCR1B, 1 << 7, 0), Err(icnc));
-    let external = Fault::Unmodelled { what: "the 16-bit timer's external clock on pin Tn" };
+    let external =
+        PeripheralFault::Unmodelled { what: "the 16-bit timer's external clock on pin Tn" };
     assert_eq!(bench.write(TCCR1B, 6, 0), Err(external.clone()));
     assert_eq!(bench.write(TCCR1B, 7, 0), Err(external));
 }
@@ -846,7 +848,7 @@ fn a_pwm_counter_wrapping_past_top_is_undefined() {
     bench.mode(14, 0, 1, 0);
     let what = "a 16-bit timer's PWM counter wrapping from MAX past TOP";
     let caught = bench.at(5, |timer, cx| timer.catch_up(5, cx));
-    assert_eq!(caught, Err(Fault::Undefined { what }));
+    assert_eq!(caught, Err(PeripheralFault::Undefined { what }));
 }
 
 /// Sections 16.9.4 and 16.9.5: the dual-slope modes take a TOP of 0x0003 at
@@ -863,7 +865,7 @@ fn a_dual_slope_counter_with_top_at_bottom_is_undefined() {
     bench.mode(11, 0, 1, 0);
     let what = "a 16-bit timer counting up and down with TOP at 0";
     let caught = bench.at(1, |timer, cx| timer.catch_up(1, cx));
-    assert_eq!(caught, Err(Fault::Undefined { what }));
+    assert_eq!(caught, Err(PeripheralFault::Undefined { what }));
 }
 
 mod at_the_pins {

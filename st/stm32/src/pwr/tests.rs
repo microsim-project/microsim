@@ -3,6 +3,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -15,7 +16,7 @@ const PWREN: u32 = 1 << 28;
 
 /// PWR refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "PWR".into(), what })
+    Err(Fault::Peripheral { peripheral: "PWR".into(), fault: PeripheralFault::Unmodelled { what } })
 }
 
 /// Sleeps in a WFI loop.
@@ -251,7 +252,13 @@ fn pull_registers_refuse_reserved_bits() {
 fn absent_registers_are_not_modelled() {
     let mut mcu = bench();
     for offset in [0x04, 0x40, 0x44] {
-        assert!(matches!(read(&mut mcu, offset), Err(Fault::NoModel { .. })), "{offset:#x}");
+        assert!(
+            matches!(
+                read(&mut mcu, offset),
+                Err(Fault::Peripheral { fault: PeripheralFault::NoModel { .. }, .. })
+            ),
+            "{offset:#x}"
+        );
     }
 }
 

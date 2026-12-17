@@ -36,7 +36,7 @@
 //! OPT4.CKAWUSEL set (see [`crate::flash`]), BEEPEN with BEEP on no pin, as
 //! the AFR bits of OPT2 have it, and accesses wider than a byte.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, PeekCx, Size};
 use microsim_core::sim::first;
@@ -133,16 +133,16 @@ impl Regs {
         (if high { Drive::High } else { Drive::Low }, Some(next))
     }
 
-    fn write_csr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_csr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let enable = value & BEEPEN != 0;
         if enable && value & BEEPDIV == CSR_RESET {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "BEEP_CSR.BEEPEN with BEEPDIV at its reset value, which \"must not be \
                        kept\" (RM0016 rev 14 section 13.3.1)",
             });
         }
         if enable && self.route.now(cx).is_none() {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the beeper enabled with BEEP on no pin, as the AFR bits of OPT2 have it",
             });
         }
@@ -167,23 +167,33 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to BEEP wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to BEEP wider than a byte",
+            });
         }
         match addr - self.base {
             CSR => Ok(self.csr.into()),
-            _ => Err(Fault::BadDataAddress { addr }),
+            _ => Err(PeripheralFault::BadDataAddress { addr }),
         }
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to BEEP wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to BEEP wider than a byte",
+            });
         }
         match addr - self.base {
             CSR => self.write_csr(value as u8, cx),
-            _ => Err(Fault::BadDataAddress { addr }),
+            _ => Err(PeripheralFault::BadDataAddress { addr }),
         }
     }
 

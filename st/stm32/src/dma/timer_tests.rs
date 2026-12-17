@@ -9,6 +9,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
 use microsim_loader::{EM_ARM, parse_elf};
@@ -403,7 +404,10 @@ fn a_burst_that_writes_a_value_to_a_reserved_offset_is_refused() {
     b.set(TIM3 + timer::reg::DCR, 0xC);
     b.channel(1, TIM3_UP, TIM3 + timer::reg::DMAR, SOURCE, 1, DIR | HALVES);
     b.at(100).set(TIM3 + timer::reg::CR1, CEN);
-    let fault = Fault::NoModel { peripheral: "TIM3".into(), register: None, offset: 0x30 };
+    let fault = Fault::Peripheral {
+        peripheral: "TIM3".into(),
+        fault: PeripheralFault::NoModel { register: None, offset: 0x30 },
+    };
     assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(300)), Err(fault));
 }
 
@@ -450,6 +454,9 @@ fn the_core_may_not_use_dmar() {
     b.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let what = "an access to TIMx_DMAR from the core, which the manual describes for DMA bursts \
                 only";
-    let fault = Fault::UnmodelledIn { peripheral: "TIM3".into(), what };
+    let fault = Fault::Peripheral {
+        peripheral: "TIM3".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    };
     assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(100)), Err(fault));
 }

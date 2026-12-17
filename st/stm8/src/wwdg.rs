@@ -42,7 +42,7 @@
 //! WWDG_HALT in OPT3 has HALT reset the chip while the watchdog runs
 //! (section 15.3), which the fault covers.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::first;
@@ -130,9 +130,10 @@ async fn behaviour(cx: Cx<Regs>) {
 
 impl Regs {
     /// The cycle the chip left reset, from which the prescaler counts.
-    fn since(cx: &BusCx) -> Result<u64, Fault> {
-        cx.running_since()
-            .ok_or(Fault::Unmodelled { what: "an access to the WWDG while the chip is in reset" })
+    fn since(cx: &BusCx) -> Result<u64, PeripheralFault> {
+        cx.running_since().ok_or(PeripheralFault::Unmodelled {
+            what: "an access to the WWDG while the chip is in reset",
+        })
     }
 
     /// The prescaler's steps from `since` to `cycle`.
@@ -169,7 +170,7 @@ impl Regs {
         Some(since + step * PRESCALER)
     }
 
-    fn write_cr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.halted && value & WDGA != 0 {
             return Err(AFTER_HALT);
         }
@@ -180,7 +181,7 @@ impl Regs {
             return Ok(());
         }
         if !self.active && value & WDGA != 0 && count > self.wr {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "starting the WWDG while its counter is above WWDG_WR",
             });
         }
@@ -195,9 +196,11 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to the WWDG wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to the WWDG wider than a byte",
+            });
         }
         let value = match addr - self.base {
             CR if self.halted => return Err(AFTER_HALT),
@@ -206,35 +209,45 @@ impl Registers for Regs {
                 wdga | self.count_at(Regs::since(cx)?, cx.cycle)
             }
             WR => self.wr,
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
         Ok(value.into())
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to the WWDG wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to the WWDG wider than a byte",
+            });
         }
         let value = value as u8;
         match addr - self.base {
             CR => self.write_cr(value, cx)?,
             WR if value & !COUNTER != 0 => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "WWDG_WR's reserved bit 7 (RM0016 rev 14 section 15.9.2)",
                 });
             }
             WR => self.wr = value,
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         Ok(())
     }
 
     /// Halt mode stops fCPU, and with it the counter, even while the
     /// watchdog is stopped (section 15.3). The model cannot stop it.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() {
             if self.active {
-                return Err(Fault::Unmodelled { what: "Halt mode while the watchdog runs" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Halt mode while the watchdog runs",
+                });
             }
             self.halted = true;
         }
@@ -245,7 +258,7 @@ impl Registers for Regs {
 /// What reading the counter, or starting the watchdog, faults with once
 /// Halt mode has stopped the counter for a while that the model does not
 /// count.
-const AFTER_HALT: Fault = Fault::Unmodelled {
+const AFTER_HALT: PeripheralFault = PeripheralFault::Unmodelled {
     what: "the WWDG's counter after Halt mode, which stops it for a while the model does not count",
 };
 

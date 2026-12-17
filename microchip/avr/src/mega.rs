@@ -638,10 +638,15 @@ impl Bus for InstructionBus<'_> {
 
     /// The sleep-enable bit is the core's to change, so it is as the core
     /// left it.
+    ///
+    /// The core asks the system registers directly, so the chip names them in
+    /// their fault.
     fn sleep(&mut self) -> Result<bool, Stopped> {
         let peripherals = &self.io.peripherals;
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
-        Ok(peripherals.typed::<System>(system).sleep()?)
+        let sleep = peripherals.typed::<System>(system).sleep();
+        let peripheral = peripherals.name(system).to_owned();
+        Ok(sleep.map_err(|fault| Fault::Peripheral { peripheral, fault })?)
     }
 }
 

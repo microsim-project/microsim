@@ -1,9 +1,9 @@
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
-use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::{Fault, PeripheralFault};
 
 use crate::tests::{release, rom_with};
 
@@ -108,7 +108,7 @@ fn run_wave(chip: &mut Standalone, pin: u32, from: u64, cycles: u64) -> String {
 }
 
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::UnmodelledIn { peripheral: "PWM".into(), what }
+    Fault::Peripheral { peripheral: "PWM".into(), fault: PeripheralFault::Unmodelled { what } }
 }
 
 /// The registers after reset.
@@ -760,9 +760,9 @@ fn two_channels_paced_by_one_slices_wraps_are_not_modelled() {
     write(&mut chip, DMA_CH0 + 0x40 + 8, 2);
     assert_eq!(
         chip.write(DMA_CH0 + 0x40 + 0xC, Size::Word, PACED_BY_WRAP0 | 1 << 11),
-        Err(Fault::UnmodelledIn {
+        Err(Fault::Peripheral {
             peripheral: "DMA".into(),
-            what: "two busy DMA channels paced by one DREQ"
+            fault: PeripheralFault::Unmodelled { what: "two busy DMA channels paced by one DREQ" }
         })
     );
 }

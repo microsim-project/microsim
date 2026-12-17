@@ -3,11 +3,11 @@
 //! The clock runs at 1 MHz, so a cycle is a microsecond.
 
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::exception_tests::label;
@@ -15,6 +15,11 @@ use crate::mcu::{Builder, Describe, Mcu, Standalone};
 use microsim_core::chip::BuildError;
 
 use crate::{Config, Size};
+
+/// `fault`, raised by the peripheral `peripheral`, as the chip names it.
+fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> Fault {
+    Fault::Peripheral { peripheral: peripheral.into(), fault }
+}
 
 /// A chip that a closure describes, adding the nets and drivers of its
 /// peripherals to the chip's component.
@@ -77,11 +82,17 @@ struct Led {
 }
 
 impl MemoryMapped for Led {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(self.value)
     }
 
-    fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.value = value;
         cx.drive(self.driver, if value & 1 != 0 { Drive::High } else { Drive::Low });
         Ok(())
@@ -92,7 +103,7 @@ impl Peripheral for Led {
     fn poll(&mut self, _: &mut BusCx) {}
 
     /// Off, and the pin let go, as at power-on.
-    fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.value = 0;
         cx.drive(self.driver, Drive::HighZ);
         Ok(())
@@ -104,11 +115,17 @@ impl Peripheral for Led {
 struct ClockControl;
 
 impl MemoryMapped for ClockControl {
-    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(cx.clock.hz() as u32)
     }
 
-    fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         cx.set_frequency(cx.cycle, u64::from(value));
         *cx.shared_mut::<u32>() += 1;
         Ok(())
@@ -118,7 +135,7 @@ impl MemoryMapped for ClockControl {
 impl Peripheral for ClockControl {
     fn poll(&mut self, _: &mut BusCx) {}
 
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         Ok(())
     }
 }
@@ -129,12 +146,12 @@ impl Peripheral for ClockControl {
 struct SlowRegs;
 
 impl Registers for SlowRegs {
-    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         cx.defer()?;
         Ok(0)
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, _: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.defer()
     }
 }
@@ -166,14 +183,15 @@ struct Code {
 impl Code {
     const HALVES: [u16; 4] = [0xF000, 0xF800, 0x6019, 0xE7FE];
 
-    fn half(addr: u32) -> Result<u32, Fault> {
+    fn half(addr: u32) -> Result<u32, PeripheralFault> {
         let half = Self::HALVES.get((addr & 0xF) as usize / 2);
-        half.map(|&half| half.into()).ok_or(Fault::Unmodelled { what: "code after the program" })
+        let after = PeripheralFault::Unmodelled { what: "code after the program" };
+        half.map(|&half| half.into()).ok_or(after)
     }
 }
 
 impl Registers for Code {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         assert_eq!(size, Size::Half, "a fetch reads a halfword");
         if self.slow {
             cx.defer()?;
@@ -181,8 +199,8 @@ impl Registers for Code {
         Self::half(addr)
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        Err(Fault::Unmodelled { what: "a write to the code" })
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a write to the code" })
     }
 
     fn peek(&self, addr: u32, _: Size, _: &PeekCx) -> Option<u32> {
@@ -208,11 +226,11 @@ struct TimerRegs {
 }
 
 impl Registers for TimerRegs {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(u32::from(self.flag_at.is_some()))
     }
 
-    fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & 1 != 0 {
             self.start = true;
         } else {
@@ -248,11 +266,17 @@ struct CopyRegs {
 }
 
 impl Registers for CopyRegs {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        Err(Fault::Unmodelled { what: "a read of the copier" })
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a read of the copier" })
     }
 
-    fn write(&mut self, addr: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match addr - COPY {
             0 => self.from = value,
             _ => self.to = Some(value),
@@ -281,12 +305,12 @@ async fn copy(cx: Cx<CopyRegs>) {
 struct ResetLogic;
 
 impl Registers for ResetLogic {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        Err(Fault::Unmodelled { what: "a read of the reset logic" })
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a read of the reset logic" })
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        Err(Fault::Unmodelled { what: "a write to the reset logic" })
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a write to the reset logic" })
     }
 
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
@@ -555,8 +579,8 @@ fn only_the_core_can_wait_for_an_answer() {
         "
     ));
     mcu.cpu.r[0] = SLOW;
-    let refused =
-        Err(Fault::Unmodelled { what: "an access from outside the core that is answered later" });
+    let what = "an access from outside the core that is answered later";
+    let refused = Err(in_peripheral("SLOW", PeripheralFault::Unmodelled { what }));
     assert_eq!(mcu.read(SLOW, Size::Word), refused);
     assert_eq!(mcu.run_until(us(10)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(SLOW, Size::Word), refused);
@@ -616,7 +640,8 @@ fn code_that_a_peripheral_lets_the_core_read_ahead_runs_without_accesses() {
     // What the peripheral does not answer ahead is read.
     mcu.reset_core();
     mcu.cpu.r[4] = (PEEKED_CODE + 8) | 1;
-    assert_eq!(mcu.run(1_000), Err(Fault::Unmodelled { what: "code after the program" }));
+    let after = PeripheralFault::Unmodelled { what: "code after the program" };
+    assert_eq!(mcu.run(1_000), Err(in_peripheral("PEEKED_CODE", after)));
 }
 
 #[test]
@@ -627,10 +652,11 @@ fn a_fetch_from_an_address_that_nothing_has_is_a_bad_program_address() {
 }
 
 #[test]
-fn a_fault_of_the_peripheral_that_holds_the_code_is_reported_as_it_is() {
+fn a_fault_of_the_peripheral_that_holds_the_code_names_it() {
     let (mut mcu, _) = chip(BX_R4);
     mcu.cpu.r[4] = (CODE + 8) | 1;
-    assert_eq!(mcu.run(1_000), Err(Fault::Unmodelled { what: "code after the program" }));
+    let after = PeripheralFault::Unmodelled { what: "code after the program" };
+    assert_eq!(mcu.run(1_000), Err(in_peripheral("CODE", after)));
 }
 
 #[test]
@@ -914,11 +940,17 @@ fn an_unknown_pin_is_named_with_the_pins_there_are() {
 struct OpenDrain(DriverId);
 
 impl MemoryMapped for OpenDrain {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(0)
     }
 
-    fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         cx.drive(self.0, if value & 1 != 0 { Drive::Low } else { Drive::HighZ });
         Ok(())
     }
@@ -1034,12 +1066,12 @@ struct ResetPin {
 }
 
 impl Registers for ResetPin {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-        Err(Fault::Unmodelled { what: "a register of the reset pin" })
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a register of the reset pin" })
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-        Err(Fault::Unmodelled { what: "a register of the reset pin" })
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a register of the reset pin" })
     }
 }
 
@@ -1161,7 +1193,7 @@ fn a_reset_from_a_peripheral_stops_the_run_if_another_cannot_reset() {
     mcu.schedule_drive(nrst, Drive::Low, us(30));
     assert_eq!(
         mcu.run_to(us(50)),
-        Err(Fault::UnmodelledIn { peripheral: "I2C".into(), what: "its reset" })
+        Err(in_peripheral("I2C", PeripheralFault::Unmodelled { what: "its reset" }))
     );
 }
 

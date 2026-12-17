@@ -24,7 +24,13 @@ impl Bench {
     /// Select endpoint `n` and activate it as the flow of section 22.6 has
     /// it: set EPEN, write UECFG0X with `uecfg0`, then UECFG1X with
     /// `uecfg1` and ALLOC, at `cycle`.
-    fn activate(&mut self, n: u8, uecfg0: u8, uecfg1: u8, cycle: u64) -> Result<(), Fault> {
+    fn activate(
+        &mut self,
+        n: u8,
+        uecfg0: u8,
+        uecfg1: u8,
+        cycle: u64,
+    ) -> Result<(), PeripheralFault> {
         self.write(UENUM, n, cycle)?;
         self.write(UECONX, UECONX_EPEN, cycle)?;
         self.write(UECFG0X, uecfg0, cycle)?;
@@ -65,14 +71,14 @@ impl Bench {
 
     /// Clear TXINI and then FIFOCON in one write, leaving the other bits as
     /// read, as section 22.14.1 has the CPU do once it has written a bank.
-    fn send(&mut self) -> Result<(), Fault> {
+    fn send(&mut self) -> Result<(), PeripheralFault> {
         let ueintx = self.ueintx();
         self.write(UEINTX, ueintx & !(UEINTX_TXINI | UEINTX_FIFOCON), 0)
     }
 }
 
-fn undefined(what: &'static str) -> Result<(), Fault> {
-    Err(Fault::Undefined { what })
+fn undefined(what: &'static str) -> Result<(), PeripheralFault> {
+    Err(PeripheralFault::Undefined { what })
 }
 
 /// Section 22.18.2 gives each endpoint register as 0 after reset. UEDATX
@@ -194,7 +200,7 @@ fn an_out_endpoint_has_no_data_until_the_host_sends_some() {
     bench.activate(2, BULK, epsize(64), 0).unwrap();
     assert_eq!(bench.ueintx(), 0);
     assert_eq!(bench.byte_count(), 0);
-    let fault = Fault::Undefined {
+    let fault = PeripheralFault::Undefined {
         what: "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)",
     };
     assert_eq!(bench.read(UEDATX, 0), Err(fault));
@@ -219,7 +225,7 @@ fn uedatx_of_an_endpoint_that_cannot_be_used_faults() {
     bench.activate(2, BULK | IN, epsize(128), 0).unwrap();
     assert_eq!(bench.write(UEDATX, 0, 0), inactive);
     let mut bench = Bench::with_in_endpoint(1, 1);
-    let fault = Fault::Undefined { what: "reading UEDATX of a USB IN endpoint" };
+    let fault = PeripheralFault::Undefined { what: "reading UEDATX of a USB IN endpoint" };
     assert_eq!(bench.read(UEDATX, 0), Err(fault));
 }
 
@@ -539,10 +545,11 @@ fn an_in_control_endpoint_faults() {
 #[test]
 fn isochronous_endpoints_and_control_transfers_fault() {
     let mut bench = Bench::enabled();
-    let isochronous = Fault::Unmodelled { what: "USB isochronous endpoints (UECFG0X EPTYPE)" };
+    let isochronous =
+        PeripheralFault::Unmodelled { what: "USB isochronous endpoints (UECFG0X EPTYPE)" };
     assert_eq!(bench.activate(1, 0b01 << 6, epsize(64), 0), Err(isochronous));
     bench.activate(0, 0, epsize(64), 0).unwrap();
-    let control = Fault::Unmodelled { what: CONTROL };
+    let control = PeripheralFault::Unmodelled { what: CONTROL };
     for addr in [UEINTX, UEDATX, UEBCLX, UEBCHX] {
         assert_eq!(bench.read(addr, 0), Err(control.clone()), "{addr:#x}");
     }

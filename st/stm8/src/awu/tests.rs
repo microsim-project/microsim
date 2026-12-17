@@ -262,7 +262,7 @@ fn active_halt_with_apr_at_its_reset_value_faults() {
 fn measuring_the_lsi_faults() {
     let mut mcu = running(stm8_asm!("mov 0x50F0, #0x01\n loop: jra loop"));
     let what = "measuring the LSI with a timer (AWU_CSR.MSR)";
-    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), Fault::Unmodelled { what });
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("AWU", what));
 }
 
 /// DS6120 rev 15 table 12: OPT4's CKAWUSEL selects the HSE, through its
@@ -322,7 +322,7 @@ fn the_registers_reset_and_keep_awuf_from_writes() {
 /// 7:6 of AWU_APR and 7:4 of AWU_TBR are reserved.
 #[test]
 fn setting_a_reserved_bit_faults() {
-    let reserved = Fault::Unmodelled { what: "setting a reserved bit of an AWU register" };
+    let reserved = unmodelled_in("AWU", "setting a reserved bit of an AWU register");
     for (addr, value) in [(0x50F0, 0x02), (0x50F0, 0x40), (0x50F1, 0x40), (0x50F2, 0x10)] {
         let mut mcu = running(stm8_asm!("loop: jra loop"));
         assert_eq!(mcu.write(addr, Size::Byte, value), Err(reserved.clone()), "{addr:#x}");

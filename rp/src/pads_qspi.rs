@@ -98,9 +98,9 @@ impl Block for PadsQspi {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::net::Level;
+    use microsim_core::{Fault, PeripheralFault};
 
     use crate::tests::release;
 
@@ -172,7 +172,10 @@ mod tests {
         let what = "a pad's bus keeper mode, with both pulls enabled";
         assert_eq!(
             chip.write(SD0, Size::Word, 0x5E),
-            Err(Fault::UnmodelledIn { peripheral: "PADS_QSPI".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "PADS_QSPI".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
         assert_eq!(chip.read(SD0, Size::Word), Ok(0x52));
     }
@@ -219,7 +222,10 @@ mod tests {
         release(&mut chip, "PADS_QSPI");
         let no_model = |register: Option<&str>, offset| {
             let register = register.map(String::from);
-            Err(Fault::NoModel { peripheral: "PADS_QSPI".into(), register, offset })
+            Err(Fault::Peripheral {
+                peripheral: "PADS_QSPI".into(),
+                fault: PeripheralFault::NoModel { register, offset },
+            })
         };
         assert_eq!(chip.read(PADS_QSPI, Size::Word), no_model(Some("VOLTAGE_SELECT"), 0));
         assert_eq!(chip.read(PADS_QSPI + 0x1C, Size::Word), no_model(None, 0x1C));

@@ -57,7 +57,7 @@ impl Bench {
 
     /// Have the PLL select `timer_clock` at `cycle`, and poll the timer as
     /// the chip does when what the peripherals share changes.
-    fn select(&mut self, timer_clock: TimerClock, cycle: u64) -> Result<(), Fault> {
+    fn select(&mut self, timer_clock: TimerClock, cycle: u64) -> Result<(), PeripheralFault> {
         self.shared.timer_clock = timer_clock;
         self.at(cycle, |timer, cx| timer.catch_up(cycle, cx))
     }
@@ -66,12 +66,12 @@ impl Bench {
         self.at(cycle, |timer, cx| timer.read(addr, cx)).unwrap()
     }
 
-    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         self.at(cycle, |timer, cx| timer.write(addr, value, cx))
     }
 
     /// Write a 10-bit register, its high bits to TC4H first (section 15.11).
-    fn write10(&mut self, addr: u16, value: u16, cycle: u64) -> Result<(), Fault> {
+    fn write10(&mut self, addr: u16, value: u16, cycle: u64) -> Result<(), PeripheralFault> {
         self.write(TC4H, (value >> 8) as u8, cycle)?;
         self.write(addr, value as u8, cycle)
     }
@@ -89,7 +89,7 @@ impl Bench {
 
     /// Run the timer to `cycle` as its `async` function does: catching up
     /// at each cycle it wakes for.
-    fn run_to(&mut self, cycle: u64) -> Result<(), Fault> {
+    fn run_to(&mut self, cycle: u64) -> Result<(), PeripheralFault> {
         loop {
             let synced = self.timer.synced;
             match self.timer.next_wake(synced, &self.clock) {
@@ -197,7 +197,8 @@ fn tc4h_has_two_bits_and_tc410_faults() {
     let mut bench = bench();
     bench.write(TC4H, 0xF8 | 0b11, 0).unwrap();
     assert_eq!(bench.read(TC4H, 0), 0b11);
-    let enhanced = Fault::Unmodelled { what: "Timer/Counter4's enhanced mode (TC4H TC410)" };
+    let enhanced =
+        PeripheralFault::Unmodelled { what: "Timer/Counter4's enhanced mode (TC4H TC410)" };
     assert_eq!(bench.write(TC4H, 0b100, 0), Err(enhanced));
 }
 
@@ -284,8 +285,9 @@ fn a_counter_past_top_faults_as_it_wraps() {
     bench.write10(TCNT4, 0x10, 0).unwrap();
     bench.start(1, 0);
     assert_eq!(bench.read10(TCNT4, 1), 0x11, "the clear at TOP is blocked");
-    let wrapped =
-        Fault::Undefined { what: "Timer/Counter4's counter wrapping from MAX past TOP (OCR4C)" };
+    let wrapped = PeripheralFault::Undefined {
+        what: "Timer/Counter4's counter wrapping from MAX past TOP (OCR4C)",
+    };
     assert_eq!(bench.run_to(0x3FF - 0x11), Ok(()));
     assert_eq!(bench.run_to(0x400), Err(wrapped));
     assert_eq!(bench.timer.synced, 0x3F0, "it wakes as the counter wraps");
@@ -347,7 +349,7 @@ fn the_force_output_compare_strobes_read_zero() {
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = bench();
-    let fault = |what| Err(Fault::Unmodelled { what });
+    let fault = |what| Err(PeripheralFault::Unmodelled { what });
     let protection = fault("Timer/Counter4's fault protection unit (TCCR4D)");
     for bit in 3..8 {
         assert_eq!(bench.write(TCCR4D, 1 << bit, 0), protection);
@@ -370,7 +372,7 @@ fn what_the_model_does_not_have_faults() {
 #[test]
 fn what_the_datasheet_does_not_cover_is_undefined() {
     let mut bench = bench();
-    let fault = |what| Err(Fault::Undefined { what });
+    let fault = |what| Err(PeripheralFault::Undefined { what });
     let mixed = fault(
         "a Timer/Counter4 compare output outside PWM while the counter counts for PWM \
          (PWM4x, COM4x)",
@@ -393,7 +395,7 @@ fn what_the_datasheet_does_not_cover_is_undefined() {
 #[test]
 fn what_the_datasheet_does_not_cover_in_pwm6_mode_is_undefined() {
     let mut bench = bench();
-    let fault = |what| Err(Fault::Undefined { what });
+    let fault = |what| Err(PeripheralFault::Undefined { what });
     bench.write(TCCR4D, TCCR4D_WGM41, 0).unwrap();
     let without_pwm4a = fault("Timer/Counter4's PWM6 mode without PWM4A (TCCR4D WGM41)");
     assert_eq!(bench.write(TCCR4C, TCCR4C_PWM, 0), without_pwm4a);
@@ -423,8 +425,9 @@ fn tccr4cs_shadow_bits_read_com4a_and_com4b() {
     assert_eq!(bench.read(TCCR4C, 0), 0b1001_0000);
     bench.write(TCCR4C, 0b1001_0000 | com_d(0b11), 0).unwrap();
     assert_eq!(bench.read(TCCR4C, 0), 0b1001_1100);
-    let shadows =
-        Fault::Unmodelled { what: "writing COM4A and COM4B through their shadow bits in TCCR4C" };
+    let shadows = PeripheralFault::Unmodelled {
+        what: "writing COM4A and COM4B through their shadow bits in TCCR4C",
+    };
     assert_eq!(bench.write(TCCR4C, com_d(0b11), 0), Err(shadows));
 }
 
@@ -706,7 +709,7 @@ fn a_stopped_timer_takes_a_new_clock_with_its_prescaler_restarted() {
 fn changing_the_clock_of_a_running_timer_is_unmodelled() {
     let mut bench = bench();
     bench.start(1, 0);
-    let fault = Fault::Unmodelled {
+    let fault = PeripheralFault::Unmodelled {
         what: "changing Timer/Counter4's clock while it counts (PLLFRQ PLLTM)",
     };
     assert_eq!(bench.select(pck(64, Time::ZERO), 10), Err(fault));
@@ -719,7 +722,7 @@ fn changing_the_clock_of_a_running_timer_is_unmodelled() {
 /// 15.2.4).
 #[test]
 fn counting_on_a_pck_the_datasheet_does_not_cover_is_undefined() {
-    let undefined = |what| Err(Fault::Undefined { what });
+    let undefined = |what| Err(PeripheralFault::Undefined { what });
     let running_on = |timer_clock| {
         let mut bench = bench();
         bench.select(timer_clock, 0).unwrap();

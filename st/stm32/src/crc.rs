@@ -35,7 +35,7 @@
 //! data written, and REV_OUT with a polynomial narrower than 32 bits, which
 //! neither document describes.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 
@@ -151,17 +151,16 @@ impl Regs {
     }
 
     /// Make a deferred access, which can be made now.
-    fn make(&mut self, access: &Deferred, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn make(&mut self, access: &Deferred, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         match access.write {
             Some(value) => self.feed(access.size, value, cx).map(|()| 0),
             None => Ok(self.read_dr(access.size)),
         }
-        .map_err(|fault| self.names.name(fault))
     }
 
     /// The input data as the computation takes it, reversed as REV_IN says
     /// (section 15.3.3).
-    fn reversed_input(&self, size: Size, value: u32) -> Result<u32, Fault> {
+    fn reversed_input(&self, size: Size, value: u32) -> Result<u32, PeripheralFault> {
         let width = bits(size);
         let unit = match (self.cr & REV_IN) >> 5 {
             0b00 => return Ok(value),
@@ -170,7 +169,7 @@ impl Regs {
             _ => 32,
         };
         if unit > width {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a write to CRC_DR narrower than the unit of REV_IN's bit reversal",
             });
         }
@@ -184,15 +183,17 @@ impl Regs {
 
     /// Feed `value` of `size` into the CRC at the cycle being processed,
     /// which must not be before the buffered computation starts.
-    fn feed(&mut self, size: Size, value: u32, cx: &BusCx) -> Result<(), Fault> {
+    fn feed(&mut self, size: Size, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let size_bits = self.size();
         let pol = self.pol & self.mask();
         if self.pol != pol {
-            return Err(Fault::Unmodelled { what: "bits of CRC_POL above the polynomial's size" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "bits of CRC_POL above the polynomial's size",
+            });
         }
         if pol & 1 == 0 {
             // Section 15.3.3: "Even polynomials are not supported."
-            return Err(Fault::Unmodelled { what: "an even polynomial in CRC_POL" });
+            return Err(PeripheralFault::Unmodelled { what: "an even polynomial in CRC_POL" });
         }
         let data = self.reversed_input(size, value & mask(size))?;
         self.dr = crc(self.dr & self.mask(), data, bits(size), pol, size_bits);
@@ -211,17 +212,22 @@ impl Regs {
         dr & mask(size)
     }
 
-    /// Fault if the computation runs at the cycle being processed, as
+    /// PeripheralFault if the computation runs at the cycle being processed, as
     /// section 15.3.3 rules out changing what it uses then.
-    fn idle(&self, cx: &BusCx, what: &'static str) -> Result<(), Fault> {
-        if self.computing(cx.cycle) { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+    fn idle(&self, cx: &BusCx, what: &'static str) -> Result<(), PeripheralFault> {
+        if self.computing(cx.cycle) { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
     }
 
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
         if offset == reg::DR {
             if self.cr & REV_OUT != 0 && self.size() < 32 {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "REV_OUT with a polynomial narrower than 32 bits",
                 });
             }
@@ -247,7 +253,7 @@ impl Regs {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         let offset = addr - self.base;
         if offset == reg::DR {
             if cx.cycle < self.starts {
@@ -262,7 +268,7 @@ impl Regs {
             reg::IDR => self.idr = value,
             reg::CR => {
                 if value & !(RESET | POLYSIZE | REV_IN | REV_OUT) != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of CRC_CR" });
+                    return Err(PeripheralFault::Unmodelled { what: "a reserved bit of CRC_CR" });
                 }
                 let changed = (self.cr ^ value) & (POLYSIZE | REV_IN);
                 if changed != 0 {
@@ -297,9 +303,9 @@ impl Regs {
     /// Section 15.4: "For the other registers only 32-bit accesses are
     /// allowed." CRC_DR takes "right-aligned half-words and right-aligned
     /// bytes" too.
-    fn word_only(offset: u32, size: Size) -> Result<(), Fault> {
+    fn word_only(offset: u32, size: Size) -> Result<(), PeripheralFault> {
         if size != Size::Word {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: if offset & !3 == reg::DR {
                     "an access to CRC_DR that is not right-aligned"
                 } else {
@@ -336,12 +342,18 @@ fn crc(mut crc: u32, data: u32, bits: u32, pol: u32, size: u32) -> u32 {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_register(addr, size, value, cx)
     }
 }
 

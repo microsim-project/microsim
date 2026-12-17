@@ -33,7 +33,7 @@ use std::task::{Wake, Waker};
 
 use microsim_loader::{LoadError, Segment};
 
-use crate::fault::Fault;
+use crate::fault::{Fault, PeripheralFault};
 use crate::finding::{Finding, FindingKind};
 use crate::peripheral::{
     AddressMap, BusCx, BusError, PeekCx, PeripheralId, Peripherals, Reset, ResetRequest, Size,
@@ -85,6 +85,9 @@ pub struct Io {
     clock_seen: usize,
     /// A fault a peripheral stopped the machine with from a poll.
     fault: Option<Fault>,
+    /// A peripheral's answer to a deferred access, from its poll, with
+    /// its fault named.
+    answer: Option<Result<u32, Fault>>,
     /// Every peripheral has been polled once.
     started: bool,
     /// For each peripheral, its interrupt requests as of its last poll.
@@ -221,6 +224,7 @@ impl Io {
             running_waits: Vec::new(),
             clock_seen: 0,
             fault: None,
+            answer: None,
             wakes_through,
             woken: vec![0; words],
             requests_changed: true,
@@ -414,6 +418,9 @@ impl Io {
             let fault = self.named(id, fault);
             self.fault.get_or_insert(fault);
         }
+        if let Some(answer) = cx.take_answer() {
+            self.answer = Some(answer.map_err(|fault| self.named(id, fault)));
+        }
         let peripheral = self.peripherals.get_mut(id);
         let (now, next) = (peripheral.interrupts(cx.cycle), peripheral.interrupts(cx.cycle + 1));
         // Nothing new is the same request as at its last poll, now and from
@@ -521,7 +528,10 @@ impl Io {
             });
             let answer = match answer {
                 Ok(value) => Ok(value),
-                Err(Fault::BadDataAddress { addr }) => Err(BusError { addr }),
+                Err(
+                    Fault::BadDataAddress { addr }
+                    | Fault::Peripheral { fault: PeripheralFault::BadDataAddress { addr }, .. },
+                ) => Err(BusError { addr }),
                 Err(fault) => {
                     self.fault.get_or_insert(fault);
                     continue;
@@ -588,7 +598,8 @@ impl Io {
         assert!(cx.take_frequency().is_none(), "only a register write changes the clock");
         assert_eq!(cx.take_halt(), 0, "only a register access halts the core");
         assert!(!cx.take_deferred(), "only a register access is deferred");
-        let answer = cx.take_answer();
+        assert!(cx.take_answer().is_none(), "only a poll answers a deferred access");
+        let answer = self.answer.take();
         let (reset, fault) = (cx.take_reset(), self.fault.take());
         Performed { result, frequency, halt, deferred, answer, reset, fault }
     }
@@ -623,7 +634,7 @@ impl Io {
                 peripheral.write_bit(addr, bit, value, cx).map(|()| Some(0))
             }
         };
-        (result, Also::One(id))
+        (result.map_err(|fault| self.named(id, fault)), Also::One(id))
     }
 
     /// Offer every peripheral the core's request for a reset, until one
@@ -654,15 +665,9 @@ impl Io {
         (Ok(()), Also::All)
     }
 
-    /// `fault`, with the name of the peripheral `id` if it is one that
-    /// leaves the peripheral out.
-    fn named(&self, id: PeripheralId, fault: Fault) -> Fault {
-        match fault {
-            Fault::Unmodelled { what } => {
-                Fault::UnmodelledIn { peripheral: self.peripherals.name(id).to_owned(), what }
-            }
-            fault => fault,
-        }
+    /// `fault`, raised by the peripheral `id`, with its name.
+    fn named(&self, id: PeripheralId, fault: PeripheralFault) -> Fault {
+        Fault::Peripheral { peripheral: self.peripherals.name(id).to_owned(), fault }
     }
 
     /// Reset every peripheral, after forgetting their waits, which belong
@@ -1658,14 +1663,20 @@ mod tests {
     const HALT: u32 = 4;
 
     impl MemoryMapped for Probe {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(0)
         }
 
         /// Writing [`SHARE`] changes what the peripherals share, writing
         /// [`CLOCK`] the clock, writing [`DEFER`] is answered later, and
         /// writing [`HALT`] halts the core.
-        fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            cx: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
             match value {
                 SHARE => *cx.shared_mut::<u32>() += 1,
                 CLOCK => cx.set_frequency(cx.cycle, 2_000_000),
@@ -1707,10 +1718,10 @@ mod tests {
             self.acknowledged.push(vector);
         }
 
-        fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), Fault> {
+        fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), PeripheralFault> {
             self.slept.push(mode);
             match mode {
-                Some(0) => Err(Fault::Unmodelled { what: "mode 0" }),
+                Some(0) => Err(PeripheralFault::Unmodelled { what: "mode 0" }),
                 _ => Ok(()),
             }
         }
@@ -1720,12 +1731,12 @@ mod tests {
     struct Unmodelled;
 
     impl MemoryMapped for Unmodelled {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
-            Err(Fault::Unmodelled { what: "this register" })
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+            Err(PeripheralFault::Unmodelled { what: "this register" })
         }
 
-        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-            Err(Fault::Unmodelled { what: "this register" })
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+            Err(PeripheralFault::Unmodelled { what: "this register" })
         }
     }
 
@@ -1924,6 +1935,66 @@ mod tests {
         assert_eq!(bench.polls(), [&[0, 7][..], &[0, 8]]);
     }
 
+    /// A peripheral that leaves each write unanswered, and answers it with
+    /// a fault at a poll of a later cycle.
+    #[derive(Default)]
+    struct Refuser {
+        /// The cycle of the write that waits for its answer.
+        pending: Option<u64>,
+    }
+
+    impl MemoryMapped for Refuser {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+            Ok(0)
+        }
+
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            _: u32,
+            cx: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
+            cx.defer()?;
+            self.pending = Some(cx.cycle);
+            Ok(())
+        }
+    }
+
+    impl Peripheral for Refuser {
+        fn poll(&mut self, cx: &mut BusCx) {
+            if self.pending.is_some_and(|cycle| cx.cycle > cycle) {
+                self.pending = None;
+                cx.answer(Err(PeripheralFault::Unmodelled { what: "this write" }));
+            }
+        }
+    }
+
+    /// A fault that answers a deferred access names the peripheral that
+    /// answered.
+    #[test]
+    fn a_deferred_answer_that_faults_names_its_peripheral() {
+        let mut bench = Bench::of(|_| (Probe::default(), Refuser::default()));
+        let write = IoAccess::Write(0x20, Size::Word, 0);
+        assert!(bench.performing(5, |io, cx| io.access(write, cx)).deferred);
+        let id = bench.ids[1];
+        let answer = bench.performing(6, |_, _| ((), Also::One(id))).answer;
+        let fault = PeripheralFault::Unmodelled { what: "this write" };
+        let fault = Fault::Peripheral { peripheral: "SECOND".into(), fault };
+        assert_eq!(answer, Some(Err(fault)));
+    }
+
+    /// A fault of a register access names the peripheral the register is
+    /// in, as a fault from a poll does.
+    #[test]
+    fn a_register_access_that_faults_names_its_peripheral() {
+        let mut bench = Bench::of(|_| (Probe::default(), Unmodelled));
+        let read = IoAccess::Read(0x20, Size::Word);
+        let fault = PeripheralFault::Unmodelled { what: "this register" };
+        let fault = Fault::Peripheral { peripheral: "SECOND".into(), fault };
+        assert_eq!(bench.at(8, |io, cx| io.access(read, cx)), Err(fault));
+    }
+
     #[test]
     fn an_access_to_an_address_nobody_has_polls_nobody() {
         let mut bench = Bench::new(Probe::default(), Probe::default());
@@ -1987,7 +2058,10 @@ mod tests {
     fn a_peripheral_that_cannot_sleep_faults_by_its_name() {
         let mut bench = Bench::new(Probe::default(), Probe::default());
         let name = bench.io.peripherals.name(bench.ids[0]).to_owned();
-        let fault = Fault::UnmodelledIn { peripheral: name, what: "mode 0" };
+        let fault = Fault::Peripheral {
+            peripheral: name,
+            fault: PeripheralFault::Unmodelled { what: "mode 0" },
+        };
         assert_eq!(bench.at(7, |io, cx| io.sleep(Some(0), cx)), Err(fault));
     }
 
@@ -2052,12 +2126,18 @@ mod tests {
     }
 
     impl Registers for Notes {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(0)
         }
 
         /// Writing [`SHARE`] changes what the peripherals share.
-        fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            cx: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
             if value == SHARE {
                 *cx.shared_mut::<u32>() += 1;
             }
@@ -2265,7 +2345,7 @@ mod tests {
     fn a_function_that_faults_stops_the_machine_by_its_name() {
         let function = |cx: Cx<Notes>, _| async move {
             cx.until(5).await;
-            cx.fault(Fault::Unmodelled { what: "a second controller" });
+            cx.fault(PeripheralFault::Unmodelled { what: "a second controller" });
         };
         let mut bench = Bench::with_function(function);
         let mut effects = Vec::new();
@@ -2274,7 +2354,10 @@ mod tests {
         let performed = bench
             .io
             .perform(&mut cx, &mut bench.watched, &mut bench.mem, |_, _| ((), Also::Nothing));
-        let fault = Fault::UnmodelledIn { peripheral: "FIRST".into(), what: "a second controller" };
+        let fault = Fault::Peripheral {
+            peripheral: "FIRST".into(),
+            fault: PeripheralFault::Unmodelled { what: "a second controller" },
+        };
         assert_eq!(performed.fault, Some(fault));
     }
 
@@ -2282,7 +2365,10 @@ mod tests {
     #[test]
     fn a_peripheral_that_cannot_reset_faults_by_its_name() {
         let mut bench = Bench::new(Probe::default(), Probe::default());
-        let fault = Fault::UnmodelledIn { peripheral: "FIRST".into(), what: "its reset" };
+        let fault = Fault::Peripheral {
+            peripheral: "FIRST".into(),
+            fault: PeripheralFault::Unmodelled { what: "its reset" },
+        };
         assert_eq!(bench.at(5, |io, cx| io.reset(Reset::External, cx)), Err(fault));
     }
 
@@ -2421,7 +2507,8 @@ mod tests {
     }
 
     /// A register without a model is not passed off to the bus master as
-    /// a bus error: the run stops.
+    /// a bus error: the run stops, naming the peripheral the register is
+    /// in.
     #[test]
     fn a_fault_other_than_a_bus_error_stops_the_run_and_is_not_answered() {
         let mut bench = Bench::of(|_| {
@@ -2431,7 +2518,8 @@ mod tests {
             });
             (master, Unmodelled)
         });
-        let fault = Fault::Unmodelled { what: "this register" };
+        let fault = PeripheralFault::Unmodelled { what: "this register" };
+        let fault = Fault::Peripheral { peripheral: "SECOND".into(), fault };
         assert_eq!(bench.start_master(5), Some(fault));
         assert_eq!(bench.answers(), []);
     }
@@ -2455,7 +2543,9 @@ mod tests {
             note(&cx, cx.bus_write(0x20, Size::Word, DEFER).await.map(|()| 0));
         });
         let what = "an access from outside the core that is answered later";
-        assert_eq!(bench.start_master(5), Some(Fault::Unmodelled { what }));
+        let fault = PeripheralFault::Unmodelled { what };
+        let fault = Fault::Peripheral { peripheral: "SECOND".into(), fault };
+        assert_eq!(bench.start_master(5), Some(fault));
         assert_eq!(bench.answers(), []);
     }
 
@@ -2527,11 +2617,11 @@ mod tests {
     }
 
     impl MemoryMapped for Late {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(0)
         }
 
-        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
             Ok(())
         }
     }
@@ -2587,12 +2677,15 @@ mod tests {
     fn a_peripheral_stops_the_run_with_the_first_fault_found_while_polled() {
         let mut bench = Bench::with_function(|cx, _| async move {
             cx.until(5).await;
-            cx.fault(Fault::Unmodelled { what: "the first" });
-            cx.fault(Fault::Unmodelled { what: "the second" });
+            cx.fault(PeripheralFault::Unmodelled { what: "the first" });
+            cx.fault(PeripheralFault::Unmodelled { what: "the second" });
         });
         assert_eq!(bench.performing(4, |_, _| ((), Also::Nothing)).fault, None);
         let fault = bench.performing(5, |_, _| ((), Also::Nothing)).fault;
-        let first = Fault::UnmodelledIn { peripheral: "FIRST".into(), what: "the first" };
+        let first = Fault::Peripheral {
+            peripheral: "FIRST".into(),
+            fault: PeripheralFault::Unmodelled { what: "the first" },
+        };
         assert_eq!(fault, Some(first));
     }
 

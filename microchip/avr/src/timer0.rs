@@ -28,8 +28,8 @@
 
 use std::iter;
 
-use super::Fault;
 use crate::layout::{Layout, ModelledRegister};
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
@@ -320,14 +320,14 @@ impl Timer0 {
     /// Write a register. The new value takes effect at the clock edge
     /// `cycle`. A count at that same edge still sees the old value, and a
     /// write to TCNT0 wins over it.
-    pub fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+    pub fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         self.sync(cycle);
         match self.layout.model(addr) {
             // Flags are cleared by writing 1 to them.
             TIFR0 => self.tifr &= !(value & FLAGS),
             TCCR0A => {
                 if value & 0xF0 != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "Timer0 output-compare pins (COM0A/COM0B)",
                     });
                 }
@@ -335,7 +335,9 @@ impl Timer0 {
             }
             TCCR0B => {
                 if value & 7 > 5 {
-                    return Err(Fault::Unmodelled { what: "Timer0 external clock on pin T0" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "Timer0 external clock on pin T0",
+                    });
                 }
                 // The force-compare strobes only act on the output pins,
                 // which are disconnected here, and always read as zero.
@@ -355,7 +357,13 @@ impl Timer0 {
 
     /// SBI or CBI on a register. Only TIFR0 is in range of those
     /// instructions, and there only setting a bit does anything.
-    pub fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: u64) -> Result<(), Fault> {
+    pub fn write_bit(
+        &mut self,
+        addr: u16,
+        bit: u8,
+        value: bool,
+        cycle: u64,
+    ) -> Result<(), PeripheralFault> {
         if self.layout.model(addr) == TIFR0 {
             return self.write(addr, if value { 1 << bit } else { 0 }, cycle);
         }
@@ -364,12 +372,12 @@ impl Timer0 {
         self.write(addr, new, cycle)
     }
 
-    fn set_mode(&mut self, tccr0a: u8, tccr0b: u8) -> Result<(), Fault> {
+    fn set_mode(&mut self, tccr0a: u8, tccr0b: u8) -> Result<(), PeripheralFault> {
         let wgm = (tccr0a & (WGM01 | WGM00)) | (tccr0b & WGM02) >> 1;
         self.counter.ctc = match wgm {
             0 => false,
             2 => true,
-            _ => return Err(Fault::Unmodelled { what: "Timer0 PWM modes" }),
+            _ => return Err(PeripheralFault::Unmodelled { what: "Timer0 PWM modes" }),
         };
         self.tccr0a = tccr0a;
         self.tccr0b = tccr0b;
@@ -401,17 +409,29 @@ async fn behaviour(cx: Cx<Timer0>) {
 }
 
 impl Registers for Timer0 {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(Timer0::read(self, addr as u16, cx.cycle)))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Timer0::write(self, addr as u16, value as u8, cx.cycle)
     }
 
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         Timer0::write_bit(self, addr as u16, bit, value, cx.cycle)
     }
 
@@ -692,10 +712,10 @@ mod tests {
     #[test]
     fn unmodelled_configurations_are_faults() {
         let mut timer = Timer0::new();
-        assert!(matches!(timer.write(TCCR0A, 0x03, 0), Err(Fault::Unmodelled { .. }))); // fast PWM
-        assert!(matches!(timer.write(TCCR0A, 0x80, 0), Err(Fault::Unmodelled { .. }))); // OC0A pin
-        assert!(matches!(timer.write(TCCR0B, 0x07, 0), Err(Fault::Unmodelled { .. }))); // T0 pin
-        assert!(matches!(timer.write(TCCR0B, 0x08, 0), Err(Fault::Unmodelled { .. }))); // WGM02
+        assert!(matches!(timer.write(TCCR0A, 0x03, 0), Err(PeripheralFault::Unmodelled { .. }))); // fast PWM
+        assert!(matches!(timer.write(TCCR0A, 0x80, 0), Err(PeripheralFault::Unmodelled { .. }))); // OC0A pin
+        assert!(matches!(timer.write(TCCR0B, 0x07, 0), Err(PeripheralFault::Unmodelled { .. }))); // T0 pin
+        assert!(matches!(timer.write(TCCR0B, 0x08, 0), Err(PeripheralFault::Unmodelled { .. }))); // WGM02
         // Nothing was changed by the rejected writes.
         assert_eq!((timer.read(TCCR0A, 0), timer.read(TCCR0B, 0)), (0, 0));
     }

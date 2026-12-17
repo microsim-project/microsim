@@ -61,6 +61,7 @@
 
 use std::collections::VecDeque;
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
@@ -694,7 +695,7 @@ impl Master<'_> {
         self.cx.access(|i2c, bus| match i2c.block.line(line, bus) {
             Ok(level) => level.unwrap_or(false),
             Err(what) => {
-                bus.fault(i2c.names.unmodelled(what));
+                bus.fault(PeripheralFault::Unmodelled { what });
                 false
             }
         })
@@ -944,7 +945,7 @@ pub(crate) async fn run(cx: Cx<Bus<I2c>>) {
             (i2c.counts(), i2c.resets, checked)
         });
         if let Err(what) = checked {
-            cx.fault(cx.regs(|i2c| i2c.names.unmodelled(what)));
+            cx.fault(PeripheralFault::Unmodelled { what });
             return;
         }
         let mut master = Master { cx: &cx, outputs, counts, resets, fall: 0 };

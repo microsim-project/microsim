@@ -35,7 +35,7 @@
 //! polls, which is one shorter than a cycle of the chip.
 
 use microsim_core::Finding;
-use microsim_core::fault::Fault;
+use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::net::{Level, NetId, Nets};
@@ -92,11 +92,11 @@ pub(crate) fn logic(
 /// The reset logic has no registers, so the chip never maps an address to
 /// it.
 impl Registers for Logic {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
 }
@@ -188,12 +188,12 @@ fn boot(
     net: NetId,
     rose: Option<Time>,
     released: Time,
-) -> (Result<Start, Fault>, Option<Finding<()>>) {
+) -> (Result<Start, PeripheralFault>, Option<Finding<()>>) {
     let Some(rose) = rose else {
         let level = nets.level_at(net, released);
         if level == Level::Low {
             let what = "a low HWB as a power-on reset ends";
-            return (Err(Fault::Unmodelled { what }), None);
+            return (Err(PeripheralFault::Unmodelled { what }), None);
         }
         let finding = Finding::unclear_input(level, net, released, BY_HWB);
         return (Ok(Start::Application), finding);

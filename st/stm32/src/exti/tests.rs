@@ -7,6 +7,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId};
@@ -23,7 +24,10 @@ const GPIOB: u32 = 0x5000_0400;
 
 /// EXTI refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "EXTI".into(), what })
+    Err(Fault::Peripheral {
+        peripheral: "EXTI".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 struct Bench {

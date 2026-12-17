@@ -28,7 +28,7 @@
 //! priority over AFR3", both on PD0, which the rule of one port leaves a
 //! fault.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::NetId;
 
@@ -148,23 +148,25 @@ impl Remap {
     }
 
     /// Check the AFR bits `afr`, as the FLASH loads them at reset.
-    pub fn check(&self, afr: u8) -> Result<(), Fault> {
+    pub fn check(&self, afr: u8) -> Result<(), PeripheralFault> {
         for bit in (0..8).filter(|bit| afr & 1 << bit != 0) {
             let remapped = || self.pads.iter().filter(move |pad| pad.remapped.contains_key(&bit));
             if remapped().next().is_none() {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "an AFR bit of OPT2 that the datasheet reserves",
                 });
             }
             if remapped().any(|pad| pad.remapped[&bit] == "EXTI.TLI") {
-                return Err(Fault::Unmodelled { what: "remapping TLI with an AFR bit of OPT2" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "remapping TLI with an AFR bit of OPT2",
+                });
             }
             let others = (0..bit).filter(|other| afr & 1 << other != 0);
             let mut ports = others.flat_map(|other| {
                 self.pads.iter().filter(move |pad| pad.remapped.contains_key(&other))
             });
             if ports.any(|pad| remapped().any(|mine| mine.port == pad.port)) {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "two AFR bits of OPT2 that remap pads of one port, which the \
                            datasheets forbid",
                 });

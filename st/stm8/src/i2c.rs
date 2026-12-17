@@ -96,7 +96,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first, join};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
@@ -434,13 +434,13 @@ impl<'a> Master<'a> {
         }
     }
 
-    fn fault(&self, fault: Fault) -> Stopped {
-        self.cx.fault(named(fault));
+    fn fault(&self, fault: PeripheralFault) -> Stopped {
+        self.cx.fault(fault);
         Stopped::Faulted
     }
 
     fn unmodelled(&self, what: &'static str) -> Stopped {
-        self.fault(Fault::Unmodelled { what })
+        self.fault(PeripheralFault::Unmodelled { what })
     }
 
     /// Change the registers at the cycle being processed.
@@ -755,31 +755,33 @@ impl Regs {
 
     /// Check the clock settings as a START is about to go out, with
     /// fMASTER at `hz`. Sections 21.4.2, 21.7.3 and 21.7.11.
-    fn check_timing(&self, hz: u64) -> Result<(), Fault> {
+    fn check_timing(&self, hz: u64) -> Result<(), PeripheralFault> {
         let freq = u64::from(self.freqr & 0x3F);
         if !(1..=24).contains(&freq) {
-            return Err(Fault::Unmodelled { what: "FREQR outside 1 to 24 MHz" });
+            return Err(PeripheralFault::Unmodelled { what: "FREQR outside 1 to 24 MHz" });
         }
         if freq * 1_000_000 != hz {
-            return Err(Fault::Unmodelled { what: "FREQR other than fMASTER in MHz" });
+            return Err(PeripheralFault::Unmodelled { what: "FREQR other than fMASTER in MHz" });
         }
         let fast = self.ccrh & FS != 0;
         if fast && freq < 4 {
-            return Err(Fault::Unmodelled { what: "fast mode with fMASTER below 4 MHz" });
+            return Err(PeripheralFault::Unmodelled { what: "fast mode with fMASTER below 4 MHz" });
         }
         let least = if fast && self.ccrh & DUTY != 0 { 1 } else { 4 };
         if self.ccr() < least {
-            return Err(Fault::Unmodelled { what: "CCR below its least, 4, or 1 with DUTY" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "CCR below its least, 4, or 1 with DUTY",
+            });
         }
         if !fast && self.ccr() < 9 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "standard mode with CCR below 9, where the flags' clearing sequences need \
                        extra cycles (RM0016 rev 14 section 21.7.7, note 8)",
             });
         }
         let timing = self.timing();
         if timing.trise >= timing.high {
-            return Err(Fault::Unmodelled { what: "TRISE as long as SCL's high time" });
+            return Err(PeripheralFault::Unmodelled { what: "TRISE as long as SCL's high time" });
         }
         Ok(())
     }
@@ -870,7 +872,7 @@ impl Regs {
 
     /// Take the changes of the lines up to now: BUSY, and a START by
     /// another device.
-    fn watch_bus(&mut self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn watch_bus(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.wire(cx);
         let now = cx.time();
         let mut changes = Vec::new();
@@ -897,7 +899,7 @@ impl Regs {
             }
             match (previous, level) {
                 (Level::High, Level::Low) if !self.own && self.cr1 & PE != 0 => {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "a START by another device, which needs I2C slave mode",
                     });
                 }
@@ -950,22 +952,22 @@ impl Regs {
 
     /// A clearing sequence's last access, which needs a read of SR1 before
     /// it. Section 21.7.7.
-    fn after_sr1(&mut self, what: &'static str) -> Result<(), Fault> {
+    fn after_sr1(&mut self, what: &'static str) -> Result<(), PeripheralFault> {
         if !std::mem::take(&mut self.sr1_read) {
-            return Err(Fault::Undefined { what });
+            return Err(PeripheralFault::Undefined { what });
         }
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & CR1_RESERVED != 0 {
-            return Err(Fault::Unmodelled { what: "setting a reserved bit of CR1" });
+            return Err(PeripheralFault::Unmodelled { what: "setting a reserved bit of CR1" });
         }
         let (was_on, on) = (self.cr1 & PE != 0, value & PE != 0);
         if was_on && !on && self.own {
             // Section 21.7.1, note: "the peripheral is disabled at the end of
             // the current communication".
-            return Err(Fault::Unmodelled { what: "clearing PE during a transfer" });
+            return Err(PeripheralFault::Unmodelled { what: "clearing PE during a transfer" });
         }
         self.cr1 = value;
         if on != was_on {
@@ -985,32 +987,32 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_cr2(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & SWRST != 0 {
-            return Err(Fault::Unmodelled { what: "the software reset (CR2.SWRST)" });
+            return Err(PeripheralFault::Unmodelled { what: "the software reset (CR2.SWRST)" });
         }
         if value & CR2_RESERVED != 0 {
-            return Err(Fault::Unmodelled { what: "setting a reserved bit of CR2" });
+            return Err(PeripheralFault::Unmodelled { what: "setting a reserved bit of CR2" });
         }
         if self.cr2 & (START | STOP) != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "writing CR2 before the hardware cleared START or STOP, which may ask for \
                        a second one (RM0016 rev 14 section 21.7.2, note)",
             });
         }
         if self.cr1 & PE == 0 && value & (START | STOP | ACK | POS) != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "setting START, STOP, ACK or POS with PE clear, which clears them",
             });
         }
         if value & STOP != 0 && !self.msl {
-            return Err(Fault::Unmodelled { what: "STOP outside a transfer as master" });
+            return Err(PeripheralFault::Unmodelled { what: "STOP outside a transfer as master" });
         }
         self.cr2 = value;
         Ok(())
     }
 
-    fn write_dr(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_dr(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.sb {
             self.after_sr1("an address written to DR without a read of SR1 after SB")?;
             self.sb = false;
@@ -1019,7 +1021,7 @@ impl Regs {
             return Ok(());
         }
         if !(self.msl && self.tra && !self.addr) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "writing DR other than for an address or as a master transmitter",
             });
         }
@@ -1036,7 +1038,7 @@ impl Regs {
             return Ok(());
         }
         if !self.txe {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "writing DR while TXE is clear, over the byte waiting to be sent",
             });
         }
@@ -1045,7 +1047,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_dr(&mut self, cx: &mut BusCx) -> Result<u8, Fault> {
+    fn read_dr(&mut self, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         let value = self.dr;
         if self.btf && !self.tra {
             self.after_sr1("DR read to clear BTF without a read of SR1 before")?;
@@ -1078,30 +1080,39 @@ impl Regs {
     }
 
     /// A register that section 21.7 allows to change only with PE clear.
-    fn while_disabled(&self, old: u8, new: u8, what: &'static str) -> Result<(), Fault> {
+    fn while_disabled(&self, old: u8, new: u8, what: &'static str) -> Result<(), PeripheralFault> {
         if self.cr1 & PE != 0 && old != new {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
-    fn write_register(&mut self, offset: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match offset {
             CR1 => self.write_cr1(value, cx)?,
             CR2 => self.write_cr2(value)?,
             FREQR => {
                 if value & 0xC0 != 0 {
-                    return Err(Fault::Unmodelled { what: "setting a reserved bit of FREQR" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "setting a reserved bit of FREQR",
+                    });
                 }
                 self.freqr = value;
             }
             OARL => self.oarl = value,
             OARH => {
                 if value & OARH_RESERVED != 0 {
-                    return Err(Fault::Unmodelled { what: "setting a reserved bit of OARH" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "setting a reserved bit of OARH",
+                    });
                 }
                 if value & ADDCONF == 0 {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: "I2C_OARH written with ADDCONF clear, which RM0016 rev 14 section \
                                21.7.5 says must always be written as 1",
                     });
@@ -1115,7 +1126,9 @@ impl Regs {
             SR2 => self.sr2 &= value | !SR2_FLAGS,
             ITR => {
                 if value & ITR_RESERVED != 0 {
-                    return Err(Fault::Unmodelled { what: "setting a reserved bit of ITR" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "setting a reserved bit of ITR",
+                    });
                 }
                 self.itr = value;
             }
@@ -1125,25 +1138,29 @@ impl Regs {
             }
             CCRH => {
                 if value & CCRH_RESERVED != 0 {
-                    return Err(Fault::Unmodelled { what: "setting a reserved bit of CCRH" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "setting a reserved bit of CCRH",
+                    });
                 }
                 self.while_disabled(self.ccrh, value, "changing CCR with PE set")?;
                 self.ccrh = value;
             }
             TRISER => {
                 if value & 0xC0 != 0 {
-                    return Err(Fault::Unmodelled { what: "setting a reserved bit of TRISER" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "setting a reserved bit of TRISER",
+                    });
                 }
                 self.while_disabled(self.trise, value, "changing TRISE with PE set")?;
                 self.trise = value;
             }
-            PECR if self.pec => return Err(Fault::Unmodelled { what: "PEC (PECR)" }),
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            PECR if self.pec => return Err(PeripheralFault::Unmodelled { what: "PEC (PECR)" }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         }
         Ok(())
     }
 
-    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u8, Fault> {
+    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         Ok(match offset {
             CR1 => self.cr1,
             CR2 => self.cr2,
@@ -1161,19 +1178,19 @@ impl Regs {
             CCRL => self.ccrl,
             CCRH => self.ccrh,
             TRISER => self.trise,
-            PECR if self.pec => return Err(Fault::Unmodelled { what: "PEC (PECR)" }),
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            PECR if self.pec => return Err(PeripheralFault::Unmodelled { what: "PEC (PECR)" }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         })
     }
 
     /// Check an access, which has to be a byte, with the gate open, and
     /// bring BUSY up to now.
-    fn prepare(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn prepare(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access wider than a byte" });
+            return Err(PeripheralFault::Unmodelled { what: "an access wider than a byte" });
         }
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an access with the I2C's clock gated off in CLK_PCKENR1",
             });
         }
@@ -1191,14 +1208,6 @@ impl Regs {
     }
 }
 
-/// `fault`, naming the I2C if it is one of what the model leaves out.
-fn named(fault: Fault) -> Fault {
-    match fault {
-        Fault::Unmodelled { what } => Fault::UnmodelledIn { peripheral: "I2C".into(), what },
-        fault => fault,
-    }
-}
-
 impl Regs {
     /// Look up the pins with the AFR bits the FLASH loaded. One on no pin
     /// keeps its last, which [`Regs::unrouted`] keeps the interface from
@@ -1212,25 +1221,31 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;
             regs.read_register(offset, cx)
         });
-        result.map(u32::from).map_err(named)
+        result.map(u32::from)
     }
 
     /// A write that sets up what is not modelled faults, and changes
     /// nothing. The pins are looked up again, as a write is what makes the
     /// interface use them.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.wire(cx);
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;
             if offset == CR1 && value as u8 & PE != 0 && regs.unrouted {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "the I2C enabled with I2C_SCL or I2C_SDA on no pin, as the AFR bits of \
                            OPT2 have it",
                 });
@@ -1238,7 +1253,7 @@ impl Registers for Regs {
             regs.write_register(offset, value as u8, cx)
         });
         self.hold_gate(cx);
-        result.map_err(named)
+        result
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -1249,9 +1264,9 @@ impl Registers for Regs {
 
     /// Halt mode stops fMASTER. The model neither stops the I2C nor wakes
     /// the chip on its address, RM0016 rev 14 section 21.5 table 48.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.cr1 & PE != 0 {
-            return Err(named(Fault::Unmodelled { what: "Halt mode with the I2C enabled" }));
+            return Err(PeripheralFault::Unmodelled { what: "Halt mode with the I2C enabled" });
         }
         Ok(false)
     }

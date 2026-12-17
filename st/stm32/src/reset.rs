@@ -38,7 +38,7 @@
 use microsim_arm::mcu::Builder;
 use microsim_core::Finding;
 use microsim_core::chip::StartUp;
-use microsim_core::fault::Fault;
+use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -160,11 +160,11 @@ pub(crate) fn add(
 /// The reset logic has no registers, so the chip never maps an address to
 /// it.
 impl Registers for Logic {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
 

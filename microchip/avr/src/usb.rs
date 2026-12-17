@@ -22,10 +22,10 @@
 
 pub mod endpoints;
 
-use super::Fault;
 use crate::layout::{Layout, ModelledRegister};
 use endpoints::{Dpram, Endpoints};
 use microsim_core::Finding;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
@@ -246,8 +246,8 @@ impl Usb {
     /// still possible to access to the following registers: USBCON, USBSTA,
     /// USBINT, UDCON (detach, ..), UDINT, UDIEN". Clearing USBE disables
     /// "the USB controller clock inputs" too (section 21.13.1).
-    fn needs_clock(&self, what: &'static str) -> Result<(), Fault> {
-        if self.clocked() { Ok(()) } else { Err(Fault::Undefined { what }) }
+    fn needs_clock(&self, what: &'static str) -> Result<(), PeripheralFault> {
+        if self.clocked() { Ok(()) } else { Err(PeripheralFault::Undefined { what }) }
     }
 
     /// Interrupt requests visible to the CPU at the instruction boundary at
@@ -267,7 +267,7 @@ impl Usb {
     }
 
     /// Read the register at `addr` during `cx.cycle`.
-    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, Fault> {
+    pub fn read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         self.catch_up(cx);
         Ok(match self.layout.model(addr) {
             UHWCON => self.uhwcon,
@@ -303,10 +303,10 @@ impl Usb {
     ///
     /// Each register's reserved bits are "reserved" and not to be set or
     /// modified (sections 21.13.1 and 22.18.1): setting one faults.
-    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx);
         let reserved = |bits: u8, what| {
-            if value & !bits != 0 { Err(Fault::Undefined { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Undefined { what }) } else { Ok(()) }
         };
         match self.layout.model(addr) {
             UHWCON => {
@@ -383,16 +383,20 @@ impl Usb {
     /// Fault with `what` where a device register is written while USBE holds
     /// the device in reset (section 22.2). The datasheet does not say what such
     /// a write does.
-    fn device_enabled(&self, what: &'static str) -> Result<(), Fault> {
-        if self.usbcon & USBCON_USBE != 0 { Ok(()) } else { Err(Fault::Undefined { what }) }
+    fn device_enabled(&self, what: &'static str) -> Result<(), PeripheralFault> {
+        if self.usbcon & USBCON_USBE != 0 {
+            Ok(())
+        } else {
+            Err(PeripheralFault::Undefined { what })
+        }
     }
 
     /// Write UDCON: what the model does not have faults, attaching to the
     /// bus, low speed and remote wake-up. RSTCPU is kept: it acts on a USB
     /// reset, which comes only once the device is attached.
-    fn write_udcon(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_udcon(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.device_enabled(DISABLED_UDCON)?;
-        let unmodelled = |what| Err(Fault::Unmodelled { what });
+        let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
         if value & UDCON_DETACH == 0 {
             return unmodelled("attaching the USB device to the bus (UDCON DETACH)");
         }
@@ -414,10 +418,10 @@ impl Usb {
     /// The register table marks ADDEN write-only, but has hardware clear it,
     /// which only something that reads it back could tell. The model reads
     /// it back.
-    fn write_udaddr(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_udaddr(&mut self, value: u8) -> Result<(), PeripheralFault> {
         let address = |udaddr: u8| udaddr & !UDADDR_ADDEN;
         if value & UDADDR_ADDEN != 0 && address(value) != address(self.udaddr) {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "writing the USB address and ADDEN at the same time (UDADDR)",
             });
         }
@@ -448,12 +452,18 @@ async fn behaviour(cx: Cx<Usb>) {
 }
 
 impl Registers for Usb {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Usb::read(self, addr as u16, cx).map(u32::from)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Usb::write(self, addr as u16, value as u8, cx)
     }

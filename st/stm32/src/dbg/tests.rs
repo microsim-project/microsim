@@ -3,6 +3,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
@@ -15,7 +16,7 @@ const DBGEN: u32 = 1 << 27;
 
 /// DBG refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "DBG".into(), what })
+    Err(Fault::Peripheral { peripheral: "DBG".into(), fault: PeripheralFault::Unmodelled { what } })
 }
 
 /// Sleeps in a WFI loop.

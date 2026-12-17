@@ -8,11 +8,12 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Fault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
 use crate::description::Description;
+use crate::halt::tests::named;
 use crate::{stm8s103, stm8s105};
 
 /// TIM2's registers on the STM8S103F3. DS6120 rev 15 table 8.
@@ -385,7 +386,10 @@ fn tim1s_break_input_without_a_pin_faults() {
     let mut mcu = idle();
     assert_eq!(
         mcu.write(0x526D, Size::Byte, 0x10),
-        Err(Fault::Unmodelled { what: "TIM1's break input without a pin" })
+        Err(named(
+            "TIM1",
+            PeripheralFault::Unmodelled { what: "TIM1's break input without a pin" }
+        ))
     );
 }
 
@@ -560,13 +564,18 @@ fn tim2_with_its_clock_gated_off_faults() {
     write(&mut mcu, CLK_PCKENR1, 0xDF);
     assert_eq!(
         mcu.read(CR1, Size::Byte),
-        Err(Fault::Unmodelled { what: "TIM2 or TIM3 with its clock gated off in CLK_PCKENR1" })
+        Err(named(
+            "TIM2",
+            PeripheralFault::Unmodelled {
+                what: "TIM2 or TIM3 with its clock gated off in CLK_PCKENR1"
+            }
+        ))
     );
 }
 
 #[test]
 fn what_is_not_modelled_faults() {
-    let unmodelled = |what| Err(Fault::Unmodelled { what });
+    let unmodelled = |what| Err(named("TIM2", PeripheralFault::Unmodelled { what }));
     let mut mcu = idle();
     board(&mut mcu, "PD3");
     assert_eq!(
@@ -609,7 +618,10 @@ fn what_is_not_modelled_faults() {
     assert_eq!(mcu.write(CNTRL, Size::Byte, 11), unmodelled("a timer's counter set above its ARR"));
     assert_eq!(
         mcu.read(CR1, Size::Half),
-        Err(Fault::Unmodelled { what: "an access to TIM2 or TIM3 wider than a byte" })
+        Err(named(
+            "TIM2",
+            PeripheralFault::Unmodelled { what: "an access to TIM2 or TIM3 wider than a byte" }
+        ))
     );
     assert_eq!(read(&mut mcu, IER), 0);
 }

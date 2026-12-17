@@ -419,9 +419,9 @@ impl Block for IoBank0 {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::net::Level;
+    use microsim_core::{Fault, PeripheralFault};
 
     use crate::tests::release;
 
@@ -455,7 +455,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "IO_BANK0".into(), what }
+        Fault::Peripheral {
+            peripheral: "IO_BANK0".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     /// After reset every pin of the user bank has the null function and no
@@ -756,7 +759,10 @@ mod tests {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(IO_BANK0 + offset, Size::Word),
-                Err(Fault::NoModel { peripheral: "IO_BANK0".into(), register, offset })
+                Err(Fault::Peripheral {
+                    peripheral: "IO_BANK0".into(),
+                    fault: PeripheralFault::NoModel { register, offset }
+                })
             );
         }
     }
@@ -769,7 +775,7 @@ mod interrupt_tests {
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId};
     use microsim_core::sim::{Sim, Time};
-    use microsim_core::{Fault, FindingKind};
+    use microsim_core::{Fault, FindingKind, PeripheralFault};
 
     use crate::rp2040::{self, Config};
     use crate::tests::{release, rom_with};
@@ -823,7 +829,10 @@ mod interrupt_tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "IO_BANK0".into(), what }
+        Fault::Peripheral {
+            peripheral: "IO_BANK0".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     /// A pin's level is a raw interrupt for as long as it lasts.

@@ -511,8 +511,8 @@ impl Describe for Config {
 
 #[cfg(test)]
 mod tests {
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
+    use microsim_core::{Fault, PeripheralFault};
 
     use super::*;
     use crate::tests::rom;
@@ -641,7 +641,10 @@ mod tests {
 
     fn no_model(peripheral: &str, register: Option<&str>, offset: u32) -> Fault {
         let register = register.map(str::to_owned);
-        Fault::NoModel { peripheral: peripheral.to_owned(), register, offset }
+        Fault::Peripheral {
+            peripheral: peripheral.to_owned(),
+            fault: PeripheralFault::NoModel { register, offset },
+        }
     }
 
     /// The core starts at the reset vector of the boot ROM.
@@ -713,7 +716,7 @@ mod tests {
         );
         assert_eq!(
             chip.read(0x4000_C004, Size::Word).unwrap_err().to_string(),
-            "RESETS.WDSEL is not modelled yet"
+            "RESETS: WDSEL is not modelled yet"
         );
     }
 

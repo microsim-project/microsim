@@ -1,12 +1,19 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
 use crate::asm::Asm;
 use crate::atmega328p;
 use crate::device::Device;
 use crate::mega::{Config, Standalone, StartUp, Stop};
+
+/// The fault a chip stops with where its peripheral `peripheral` raises
+/// `fault`.
+pub fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> Fault {
+    Fault::Peripheral { peripheral: peripheral.into(), fault }
+}
 
 /// A `device` on a crystal of `hz`, with the fuses set to run from it
 /// undivided: the full swing crystal oscillator (DS40002061B table 9-5)

@@ -43,6 +43,7 @@
 
 use std::collections::VecDeque;
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::{Time, first};
@@ -473,7 +474,7 @@ pub(crate) async fn run(cx: Cx<Bus<Rtc>>) {
                 first([cx.written(), cx.clock_changed()]).await;
             }
             Err(what) => {
-                cx.fault(cx.regs(|rtc| rtc.names.unmodelled(what)));
+                cx.fault(PeripheralFault::Unmodelled { what });
                 return;
             }
         }

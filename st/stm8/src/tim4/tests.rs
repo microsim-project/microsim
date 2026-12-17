@@ -3,14 +3,15 @@
 //! cycle, while the core sleeps.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::{stm8s103, stm8s105};
 
 const CR1: u32 = 0x5340;
@@ -224,7 +225,10 @@ fn tim4_with_its_clock_gated_off_faults() {
     write(&mut mcu, CLK_PCKENR1, 0xEF);
     assert_eq!(
         mcu.read(CNTR, Size::Byte),
-        Err(Fault::Unmodelled { what: "TIM4 with its clock gated off in CLK_PCKENR1" })
+        Err(named(
+            "TIM4",
+            PeripheralFault::Unmodelled { what: "TIM4 with its clock gated off in CLK_PCKENR1" }
+        ))
     );
 }
 
@@ -236,7 +240,12 @@ fn gating_off_the_clock_of_a_running_tim4_faults() {
     start(&mut mcu, 0);
     assert_eq!(
         mcu.write(CLK_PCKENR1, Size::Byte, 0xEF),
-        Err(Fault::Unmodelled { what: "stopping the clock of a running peripheral (CLK_PCKENRx)" })
+        Err(named(
+            "CLK",
+            PeripheralFault::Unmodelled {
+                what: "stopping the clock of a running peripheral (CLK_PCKENRx)"
+            }
+        ))
     );
     write(&mut mcu, CR1, 0);
     write(&mut mcu, CLK_PCKENR1, 0xEF);
@@ -246,7 +255,7 @@ fn gating_off_the_clock_of_a_running_tim4_faults() {
 /// 19.6.9 give the reserved bits.
 #[test]
 fn what_is_not_modelled_faults() {
-    let unmodelled = |what| Err(Fault::Unmodelled { what });
+    let unmodelled = |what| Err(named("TIM4", PeripheralFault::Unmodelled { what }));
     let mut mcu = idle();
     assert_eq!(mcu.write(CR1, Size::Byte, OPM), unmodelled("TIM4 one-pulse mode (OPM)"));
     assert_eq!(

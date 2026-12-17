@@ -50,7 +50,7 @@ use std::thread::LocalKey;
 
 use super::{BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Size, WaitRequest};
 use crate::chip::IoAccess;
-use crate::fault::Fault;
+use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use crate::sim::{Clock, Effect, LoanMut, Taken};
@@ -58,16 +58,28 @@ use crate::sim::{Clock, Effect, LoanMut, Taken};
 /// The register side of an async peripheral.
 pub trait Registers: Send + 'static {
     /// Read a register during `cx.cycle`. The value is zero-extended.
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault>;
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault>;
 
     /// Write the low `size` bytes of `value` to a register. The new value
     /// takes effect at the clock edge `cx.cycle`.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault>;
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault>;
 
     /// Change a single bit of a byte, for chips that have instructions
     /// which do that. Registers with bits that react to being written need
     /// their own version of this.
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let old = self.read(addr, Size::Byte, cx)?;
         self.write(addr, Size::Byte, if value { old | 1 << bit } else { old & !(1 << bit) }, cx)
     }
@@ -96,7 +108,7 @@ pub trait Registers: Send + 'static {
     /// `cx.cycle`. Returns whether that changed a register. Like a write,
     /// such a change wakes the function's waits for writes. See
     /// [`Peripheral::sleep`].
-    fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         Ok(false)
     }
 
@@ -277,7 +289,7 @@ impl<R> Cx<R> {
 
     /// Stop the machine with `fault`, for something the model does not
     /// cover: see [`BusCx::fault`].
-    pub fn fault(&self, fault: Fault) {
+    pub fn fault(&self, fault: PeripheralFault) {
         self.access(|_, bus| bus.fault(fault));
     }
 
@@ -312,7 +324,7 @@ impl<R> Cx<R> {
     /// Answer the access that the registers deferred with
     /// [`BusCx::defer`], at this cycle: what a read reads, or anything
     /// for a write. The instruction that waits for it carries on.
-    pub fn answer(&self, _: Deferred, answer: Result<u32, Fault>) {
+    pub fn answer(&self, _: Deferred, answer: Result<u32, PeripheralFault>) {
         self.access(|_, bus| bus.answer(answer));
     }
 
@@ -595,7 +607,7 @@ impl<R: Registers> MemoryMapped for Async<R> {
 
     /// A read that is deferred, or that asks with [`BusCx::wake`], wakes
     /// the function's waits for writes.
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.noting(cx, |this, cx| {
             let value = this.shared.regs.read(addr, size, cx);
             // Taken before `?`, so that a read that faults leaves no wake
@@ -612,7 +624,13 @@ impl<R: Registers> MemoryMapped for Async<R> {
         })
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.noting(cx, |this, cx| {
             // A refused write is no write: `written()` waiters stay asleep.
             this.shared.regs.write(addr, size, value, cx)?;
@@ -624,11 +642,19 @@ impl<R: Registers> MemoryMapped for Async<R> {
         })
     }
 
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.noting(cx, |this, cx| {
             this.shared.regs.write_bit(addr, bit, value, cx)?;
             if cx.take_deferred() {
-                return Err(Fault::Unmodelled { what: "a write of a bit that is answered later" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a write of a bit that is answered later",
+                });
             }
             this.shared.wrote();
             Ok(())
@@ -656,7 +682,7 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         });
     }
 
-    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), Fault> {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.noting(cx, |this, cx| {
             if this.shared.regs.sleep(mode, cx)? {
                 this.shared.wrote();
@@ -675,7 +701,7 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
 
     /// Put the registers back as they were built, start the function
     /// again, and drive the pins as at power-on.
-    fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // Its waits go with it, which the chip has forgotten: nothing is
         // lent, so they do not try to take their wakers back.
         self.behaviour = None;
@@ -732,11 +758,17 @@ mod tests {
     }
 
     impl Registers for Pulse {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(self.queued.len() as u32)
         }
 
-        fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            _: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
             self.queued.push(value as u8);
             Ok(())
         }
@@ -970,11 +1002,11 @@ mod tests {
     }
 
     impl Registers for ReadOnly {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(self.seen)
         }
-        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
-            Err(Fault::Unmodelled { what: "a read-only register" })
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+            Err(PeripheralFault::Unmodelled { what: "a read-only register" })
         }
     }
 
@@ -1000,14 +1032,26 @@ mod tests {
     struct Toggle(u8);
 
     impl Registers for Toggle {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(u32::from(self.0))
         }
-        fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            _: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
             self.0 ^= value as u8;
             Ok(())
         }
-        fn write_bit(&mut self, _: u32, bit: u8, value: bool, _: &mut BusCx) -> Result<(), Fault> {
+        fn write_bit(
+            &mut self,
+            _: u32,
+            bit: u8,
+            value: bool,
+            _: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
             self.0 ^= u8::from(value) << bit;
             Ok(())
         }
@@ -1039,14 +1083,14 @@ mod tests {
     }
 
     impl Registers for Handshake {
-        fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
             if addr == 0 {
                 self.reads += 1;
                 cx.wake();
             }
             Ok(self.seen)
         }
-        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
             Ok(())
         }
     }
@@ -1081,10 +1125,10 @@ mod tests {
     }
 
     impl Registers for Flag {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(self.seen)
         }
-        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
             self.set = true;
             Ok(())
         }
@@ -1130,15 +1174,15 @@ mod tests {
     }
 
     impl Registers for Asleep {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(self.seen)
         }
-        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+        fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
             Ok(())
         }
-        fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+        fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
             if mode == Some(0) {
-                return Err(Fault::Unmodelled { what: "mode 0" });
+                return Err(PeripheralFault::Unmodelled { what: "mode 0" });
             }
             Ok(std::mem::replace(&mut self.mode, mode) != mode)
         }
@@ -1168,15 +1212,21 @@ mod tests {
         assert_eq!(seen(&mut peripheral, &mut cx), 1, "no change");
         assert_eq!(peripheral.sleep(None, &mut cx), Ok(()));
         assert_eq!(seen(&mut peripheral, &mut cx), 2, "awake");
-        let refused = Err(Fault::Unmodelled { what: "mode 0" });
+        let refused = Err(PeripheralFault::Unmodelled { what: "mode 0" });
         assert_eq!(peripheral.sleep(Some(0), &mut cx), refused);
     }
 
     impl Registers for u8 {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(u32::from(*self))
         }
-        fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            _: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
             *self = value as u8;
             Ok(())
         }
@@ -1191,11 +1241,17 @@ mod tests {
     }
 
     impl Registers for Enable {
-        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+        fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(u32::from(self.on))
         }
 
-        fn write(&mut self, _: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+        fn write(
+            &mut self,
+            _: u32,
+            _: Size,
+            value: u32,
+            cx: &mut BusCx,
+        ) -> Result<(), PeripheralFault> {
             self.on = value != 0;
             cx.drive(self.pin, if self.on { Drive::High } else { Drive::HighZ });
             Ok(())

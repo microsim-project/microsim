@@ -71,7 +71,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::dmamux::Requests;
 use crate::gate::Gate;
@@ -544,7 +544,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn read_register(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
+    fn read_register(&mut self, offset: u32, size: Size) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -563,7 +563,7 @@ impl Regs {
             reg::DR => self.read_dr(size)?,
             reg::CRCPR => self.crcpr,
             reg::RXCRCR | reg::TXCRCR => {
-                return Err(Fault::Unmodelled { what: "the SPI CRC registers" });
+                return Err(PeripheralFault::Unmodelled { what: "the SPI CRC registers" });
             }
             reg::I2SCFGR => self.i2scfgr,
             reg::I2SPR => self.i2spr,
@@ -572,15 +572,17 @@ impl Regs {
     }
 
     /// Take a byte from RXFIFO, or two for a half-word.
-    fn read_dr(&mut self, size: Size) -> Result<u32, Fault> {
+    fn read_dr(&mut self, size: Size) -> Result<u32, PeripheralFault> {
         let bytes = if size == Size::Byte { 1 } else { 2 };
         if bytes < self.frame_bytes() {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a byte read of SPIx_DR with frames of more than 8 bits",
             });
         }
         if self.rx.len() < bytes {
-            return Err(Fault::Unmodelled { what: "reading SPIx_DR with too little in RXFIFO" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "reading SPIx_DR with too little in RXFIFO",
+            });
         }
         let low = self.rx.pop_front().expect("RXFIFO has it");
         let high = if bytes == 2 { self.rx.pop_front().expect("RXFIFO has it") } else { 0 };
@@ -589,15 +591,15 @@ impl Regs {
     }
 
     /// Put a byte in TXFIFO, or two for a half-word.
-    fn write_dr(&mut self, value: u32, size: Size) -> Result<(), Fault> {
+    fn write_dr(&mut self, value: u32, size: Size) -> Result<(), PeripheralFault> {
         let bytes = if size == Size::Byte { 1 } else { 2 };
         if bytes < self.frame_bytes() {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a byte write to SPIx_DR with frames of more than 8 bits",
             });
         }
         if self.tx.len() + bytes > FIFO {
-            return Err(Fault::Unmodelled { what: "writing SPIx_DR with TXFIFO full" });
+            return Err(PeripheralFault::Unmodelled { what: "writing SPIx_DR with TXFIFO full" });
         }
         // Section 27.9.4: "Unused bits are ignored when writing to the
         // register".
@@ -612,24 +614,24 @@ impl Regs {
     }
 
     /// A change that section 27.9 allows only while SPE is clear.
-    fn while_disabled(&self, changed: u32, what: &'static str) -> Result<(), Fault> {
+    fn while_disabled(&self, changed: u32, what: &'static str) -> Result<(), PeripheralFault> {
         if self.cr1 & SPE != 0 && changed != 0 {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
     /// A change that section 27.9 allows only while no frame is under way.
-    fn while_idle(&self, changed: u32, what: &'static str) -> Result<(), Fault> {
+    fn while_idle(&self, changed: u32, what: &'static str) -> Result<(), PeripheralFault> {
         if self.busy() && changed != 0 {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         let changed = self.cr1 ^ value;
         // Section 27.5.6: "Prior to changing the CPOL/CPHA bits the SPI must
@@ -643,7 +645,7 @@ impl Regs {
             // Section 27.5.9: when "the SPI is disabled at the master
             // transmitter while a frame transaction is ongoing or next data
             // frame is stored in TXFIFO, the SPI behavior is not guaranteed."
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "clearing SPE while a frame is under way or waits in TXFIFO",
             });
         }
@@ -659,10 +661,10 @@ impl Regs {
             }
         }
         if value & SPE != 0 && value & MSTR == 0 {
-            return Err(Fault::Unmodelled { what: "SPI target mode (SPE without MSTR)" });
+            return Err(PeripheralFault::Unmodelled { what: "SPI target mode (SPE without MSTR)" });
         }
         if value & SPE != 0 && value & SSM == 0 && self.cr2 & SSOE == 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "hardware NSS as an input of an SPI controller (SSM and SSOE clear)",
             });
         }
@@ -698,12 +700,12 @@ impl Regs {
         self.enable_pins(on, cx);
     }
 
-    fn write_cr2(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & 1 << 15 != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of SPIx_CR2" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPIx_CR2" });
         }
         if let Some(&(_, what)) = CR2_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         // Section 27.9.2: "If software attempts to write one of the “Not
         // used” values, they are forced to the value “0111” (8-bit)".
@@ -721,7 +723,7 @@ impl Regs {
         value: u32,
         size: Size,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => self.write_cr2(value)?,
@@ -732,7 +734,7 @@ impl Regs {
             reg::RXCRCR | reg::TXCRCR => {}
             reg::I2SCFGR => {
                 if value & I2SMOD != 0 {
-                    return Err(Fault::Unmodelled { what: "I2S mode (I2SMOD)" });
+                    return Err(PeripheralFault::Unmodelled { what: "I2S mode (I2SMOD)" });
                 }
                 self.i2scfgr = value;
             }
@@ -745,15 +747,15 @@ impl Regs {
     /// The offset of the register an access is to. A word covers a 16-bit
     /// register and the 16 bits after it, which section 27.9's accesses by
     /// words take.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an SPI interface with its clock disabled in RCC",
             });
         }
         let offset = addr - self.base;
         if offset & 3 != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an access to a reserved half of an SPI register",
             });
         }
@@ -761,7 +763,7 @@ impl Regs {
             // Section 27.9: "The peripheral registers can be accessed by
             // half-words (16-bit) or words (32-bit). SPI_DR in addition can
             // be accessed by 8-bit access."
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a byte access to an SPI register other than DR",
             });
         }
@@ -771,24 +773,32 @@ impl Regs {
 
 /// Each access drives the DMA requests that it changes.
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let result = self
             .check_access(addr, size, cx)
             .and_then(|offset| self.noting(cx.cycle, |regs| regs.read_register(offset, size)));
         self.drive_requests(cx);
-        result.map_err(|fault| self.names.name(fault))
+        result
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let result = self.check_access(addr, size, cx).and_then(|offset| {
             if size == Size::Word && value >> 16 != 0 {
-                return Err(Fault::Unmodelled { what: "a reserved bit of an SPI register" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reserved bit of an SPI register",
+                });
             }
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.write_register(offset, value, size, cx))
         });
         self.drive_requests(cx);
-        result.map_err(|fault| self.names.name(fault))
+        result
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

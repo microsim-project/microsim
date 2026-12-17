@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::ComponentId;
+use microsim_core::Fault;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -32,7 +33,10 @@ const GPIOAEN: u32 = 1 << 0;
 
 /// SYSCFG refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "SYSCFG".into(), what })
+    Err(Fault::Peripheral {
+        peripheral: "SYSCFG".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 /// Sleeps in a WFI loop.
@@ -240,10 +244,9 @@ fn cfgr3_is_reserved_on_the_stm32c031() {
 #[test]
 fn the_interrupt_line_status_registers_are_refused() {
     let mut b = bench();
-    let fault = Fault::NoModel {
+    let fault = Fault::Peripheral {
         peripheral: "SYSCFG".into(),
-        register: Some("ITLINE0".into()),
-        offset: 0x80,
+        fault: PeripheralFault::NoModel { register: Some("ITLINE0".into()), offset: 0x80 },
     };
     assert_eq!(b.read(0x80), Err(fault));
 }
@@ -342,9 +345,11 @@ fn a_remap_under_an_armed_exti_line_is_refused() {
     b.mcu.write(EXTI_RTSR1, Size::Word, 1 << 9).unwrap();
     b.mcu.write(EXTI_IMR1, Size::Word, 0xFFF8_0000 | 1 << 9).unwrap();
     b.settle();
-    let fault = Fault::UnmodelledIn {
+    let fault = Fault::Peripheral {
         peripheral: "EXTI".into(),
-        what: "a SYSCFG remap of a pin under an EXTI line that can set its pending bit",
+        fault: PeripheralFault::Unmodelled {
+            what: "a SYSCFG remap of a pin under an EXTI line that can set its pending bit",
+        },
     };
     let time = b.mcu.time_of_cycle(b.mcu.cycles() + 10);
     let result = b.write(reg::CFGR1, PA11_RMP).and_then(|()| b.mcu.run_to(time).map(|_| ()));

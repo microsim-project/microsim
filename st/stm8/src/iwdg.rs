@@ -43,7 +43,7 @@
 //! wider than a byte. The watchdog runs on in Halt mode, on the LSI (see
 //! [`crate::halt`]).
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::{Time, first};
@@ -196,21 +196,26 @@ impl Regs {
     }
 
     /// Whether IWDG_PR and IWDG_RLR take a write.
-    fn writable(&self) -> Result<bool, Fault> {
+    fn writable(&self) -> Result<bool, PeripheralFault> {
         if self.unlocked && !self.started {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "configuring the IWDG before starting it with 0xCC in IWDG_KR",
             });
         }
         Ok(self.unlocked)
     }
 
-    fn write_register(&mut self, offset: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match offset {
             KR => self.write_kr(value, cx),
             PR => {
                 if value > 0b110 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "a reserved IWDG_PR value or bit (section 14.3.2)",
                     });
                 }
@@ -226,33 +231,43 @@ impl Regs {
                     self.rlr = value;
                 }
             }
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         }
         Ok(())
     }
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to the IWDG wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to the IWDG wider than a byte",
+            });
         }
         let value = match addr - self.base {
             KR => {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "a read of IWDG_KR, which is write-only (RM0016 rev 14 section 14.3.1)",
                 });
             }
             PR => self.pr,
             RLR => self.rlr,
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
         Ok(value.into())
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to the IWDG wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to the IWDG wider than a byte",
+            });
         }
         self.write_register(addr - self.base, value as u8, cx)
     }

@@ -7,6 +7,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
@@ -32,7 +33,10 @@ const PERIOD: u64 = 375;
 
 /// IWDG refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "IWDG".into(), what })
+    Err(Fault::Peripheral {
+        peripheral: "IWDG".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 /// The cycle of LSI edge `k` after the LSI was started at cycle `start`.

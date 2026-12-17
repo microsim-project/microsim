@@ -41,11 +41,11 @@ impl Bench {
         result
     }
 
-    fn read(&mut self, addr: u16, cycle: u64) -> Result<u8, Fault> {
+    fn read(&mut self, addr: u16, cycle: u64) -> Result<u8, PeripheralFault> {
         self.at(cycle, |usb, cx| usb.read(addr, cx))
     }
 
-    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         self.at(cycle, |usb, cx| usb.write(addr, value, cx))
     }
 
@@ -188,18 +188,24 @@ fn udints_flags_cannot_be_set_by_software() {
 /// other registers does then: it faults.
 #[test]
 fn registers_that_need_the_clock_fault_while_it_is_stopped() {
-    let fault = |what| Err(Fault::Undefined { what });
+    let fault = |what| Err(PeripheralFault::Undefined { what });
     for usbcon in [USBCON_USBE | USBCON_FRZCLK, USBCON_FRZCLK, 0] {
         let mut bench = bench();
         bench.write(USBCON, usbcon, 0).unwrap();
         assert_eq!(bench.read(UDADDR, 0), fault(STOPPED_UDADDR), "{usbcon:#x}");
-        assert_eq!(bench.write(UDADDR, 5, 0), Err(Fault::Undefined { what: STOPPED_UDADDR }));
+        assert_eq!(
+            bench.write(UDADDR, 5, 0),
+            Err(PeripheralFault::Undefined { what: STOPPED_UDADDR })
+        );
         assert_eq!(bench.read(UDFNUML, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
         assert_eq!(bench.read(UDFNUMH, 0), fault(STOPPED_UDFNUM), "{usbcon:#x}");
         assert_eq!(bench.read(UDMFN, 0), fault(STOPPED_UDMFN), "{usbcon:#x}");
         for addr in UEINTX..=UEINT {
             assert_eq!(bench.read(addr, 0), fault(STOPPED_ENDPOINTS), "{addr:#x}");
-            assert_eq!(bench.write(addr, 0, 0), Err(Fault::Undefined { what: STOPPED_ENDPOINTS }));
+            assert_eq!(
+                bench.write(addr, 0, 0),
+                Err(PeripheralFault::Undefined { what: STOPPED_ENDPOINTS })
+            );
         }
         for addr in [USBCON, USBSTA, USBINT, UDCON, UDINT, UDIEN] {
             assert!(bench.read(addr, 0).is_ok(), "{addr:#x}");
@@ -212,7 +218,7 @@ fn registers_that_need_the_clock_fault_while_it_is_stopped() {
 #[test]
 fn writing_the_device_while_it_is_disabled_faults() {
     let mut bench = bench();
-    let fault = |what| Err(Fault::Undefined { what });
+    let fault = |what| Err(PeripheralFault::Undefined { what });
     assert_eq!(bench.write(UDCON, UDCON_DETACH, 0), fault(DISABLED_UDCON));
     assert_eq!(bench.write(UDINT, 0, 0), fault(DISABLED_UDINT));
     assert_eq!(bench.write(UDIEN, 0, 0), fault(DISABLED_UDIEN));
@@ -253,8 +259,9 @@ fn adden_is_set_after_uadd_and_not_cleared_by_software() {
     assert_eq!(bench.read(UDADDR, 0), Ok(UDADDR_ADDEN | 0x2A));
     bench.write(UDADDR, 0x2A, 0).unwrap();
     assert_eq!(bench.read(UDADDR, 0), Ok(UDADDR_ADDEN | 0x2A));
-    let together =
-        Fault::Undefined { what: "writing the USB address and ADDEN at the same time (UDADDR)" };
+    let together = PeripheralFault::Undefined {
+        what: "writing the USB address and ADDEN at the same time (UDADDR)",
+    };
     let mut bench = Bench::enabled();
     assert_eq!(bench.write(UDADDR, UDADDR_ADDEN | 0x2A, 0), Err(together));
 }
@@ -265,7 +272,7 @@ fn adden_is_set_after_uadd_and_not_cleared_by_software() {
 #[test]
 fn setting_a_reserved_bit_faults_and_read_only_registers_stay() {
     let mut bench = Bench::enabled();
-    let fault = |what| Err(Fault::Undefined { what });
+    let fault = |what| Err(PeripheralFault::Undefined { what });
     for bit in 1..8 {
         assert_eq!(bench.write(UHWCON, 1 << bit, 0), fault("setting a reserved bit of UHWCON"));
         assert_eq!(bench.write(USBINT, 1 << bit, 0), fault("setting a reserved bit of USBINT"));
@@ -298,7 +305,7 @@ fn setting_a_reserved_bit_faults_and_read_only_registers_stay() {
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = Bench::enabled();
-    let fault = |what| Err(Fault::Unmodelled { what });
+    let fault = |what| Err(PeripheralFault::Unmodelled { what });
     let attach = fault("attaching the USB device to the bus (UDCON DETACH)");
     assert_eq!(bench.write(UDCON, 0, 0), attach);
     let low_speed = fault("USB low speed (UDCON LSM)");

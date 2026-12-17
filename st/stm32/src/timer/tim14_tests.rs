@@ -8,6 +8,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -23,7 +24,10 @@ const RCC_APBENR2: u32 = 0x4002_1040;
 
 /// TIM14 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "TIM14".into(), what })
+    Err(Fault::Peripheral {
+        peripheral: "TIM14".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 struct Bench {
@@ -453,7 +457,12 @@ fn with_the_apb_prescaler_dividing_the_timer_clock_is_twice_pclk() {
 fn the_clock_stays_while_the_counter_runs() {
     let mut b = bench();
     b.set(reg::CR1, CEN);
-    let refused_by_rcc = |what| Err(Fault::UnmodelledIn { peripheral: "RCC".into(), what });
+    let refused_by_rcc = |what| {
+        Err(Fault::Peripheral {
+            peripheral: "RCC".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        })
+    };
     assert_eq!(
         b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 12),
         refused_by_rcc("changing the APB prescaler while a peripheral counts PCLK cycles")

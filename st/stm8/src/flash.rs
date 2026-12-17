@@ -115,7 +115,7 @@
 
 use std::ops::Range;
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::{Time, first};
@@ -426,7 +426,7 @@ async fn behaviour(cx: Cx<Regs>) {
             Kind::FastBlock => {
                 let block = addr..addr + operation.bytes.len() as u32;
                 if !erased(&cx, block).await {
-                    cx.fault(Fault::Undefined {
+                    cx.fault(PeripheralFault::Undefined {
                         what: "fast block programming of a block that is not erased, whose \
                                contents RM0016 rev 14 section 4.6.4 does not guarantee",
                     });
@@ -457,7 +457,7 @@ async fn behaviour(cx: Cx<Regs>) {
 }
 
 /// Load the option bytes, as the chip does at reset.
-async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
+async fn load(cx: &Cx<Regs>) -> Result<(), PeripheralFault> {
     let options = cx.regs(|regs| regs.memories.options.clone());
     let (mut ubc, mut nubc, mut afr, mut nafr) = (0x00, 0xFF, 0x00, 0xFF);
     let (mut opt3, mut nopt3) = (0x00, 0xFF);
@@ -465,7 +465,7 @@ async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
         let value = cx.bus_read(option.addr, Size::Byte).await;
         let value = value.expect("the FLASH reads the option bytes") as u8;
         if option.forbidden.iter().any(|&set| value & set == set) {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "option bits that the datasheet forbids setting together",
             });
         }
@@ -476,7 +476,9 @@ async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
             "OPT2" => afr = value,
             "NOPT2" => nafr = value,
             "OPT3" if value & !option.defined() != 0 => {
-                return Err(Fault::Undefined { what: "an option bit that the datasheet reserves" });
+                return Err(PeripheralFault::Undefined {
+                    what: "an option bit that the datasheet reserves",
+                });
             }
             "OPT3" => opt3 = value,
             "NOPT3" => nopt3 = value,
@@ -496,10 +498,10 @@ async fn load(cx: &Cx<Regs>) -> Result<(), Fault> {
 
 /// Check that an option byte, `value`, and its complement, `complement`,
 /// are complementary.
-fn complementary(value: u8, complement: u8) -> Result<(), Fault> {
+fn complementary(value: u8, complement: u8) -> Result<(), PeripheralFault> {
     match value == !complement {
         true => Ok(()),
-        false => Err(Fault::Unmodelled {
+        false => Err(PeripheralFault::Unmodelled {
             what: "an option byte and its complement not complementary, which RM0016 rev 14 \
                    section 8.3.6 says causes an EMC reset",
         }),
@@ -508,7 +510,7 @@ fn complementary(value: u8, complement: u8) -> Result<(), Fault> {
 
 /// What an option byte called `name`, or its complement, other than as
 /// shipped faults with.
-fn unshipped(name: &str) -> Fault {
+fn unshipped(name: &str) -> PeripheralFault {
     let what = match name.strip_prefix('N').unwrap_or(name) {
         "OPT4" => "OPT4 or NOPT4 other than as shipped",
         "OPT5" => "OPT5 or NOPT5 other than as shipped",
@@ -517,7 +519,7 @@ fn unshipped(name: &str) -> Fault {
         "OPTBL" => "the bootloader, which OPTBL and NOPTBL other than as shipped can enable",
         _ => "an option byte other than as shipped",
     };
-    Fault::Unmodelled { what }
+    PeripheralFault::Unmodelled { what }
 }
 
 /// Whether the bytes at `addrs` are all erased, 0x00.
@@ -552,9 +554,11 @@ impl Regs {
     }
 
     /// Take UBC and NUBC, the option bytes of the user boot code area.
-    fn load(&mut self, ubc: u8, nubc: u8) -> Result<(), Fault> {
+    fn load(&mut self, ubc: u8, nubc: u8) -> Result<(), PeripheralFault> {
         let Some(pages) = self.density.ubc_pages(ubc) else {
-            return Err(Fault::Undefined { what: "a value of UBC that the datasheet reserves" });
+            return Err(PeripheralFault::Undefined {
+                what: "a value of UBC that the datasheet reserves",
+            });
         };
         let program = &self.memories.program;
         let end = program.start + (pages * self.density.page()).min(program.len() as u32);
@@ -566,7 +570,7 @@ impl Regs {
 
     /// The end of programming at `cx.cycle`: EOP is set, and so are WPRG
     /// and NWPRG back. The answer to the access that waits for it.
-    fn finish(&mut self, cx: &mut BusCx) -> Option<Result<u32, Fault>> {
+    fn finish(&mut self, cx: &mut BusCx) -> Option<Result<u32, PeripheralFault>> {
         self.busy = None;
         self.cr2 &= !MODES;
         self.ncr2 |= MODES;
@@ -611,10 +615,10 @@ impl Regs {
 
     /// Whether FLASH_CR2 and FLASH_NCR2 select the same mode, and which,
     /// with OPT.
-    fn mode(&self) -> Result<u8, Fault> {
+    fn mode(&self) -> Result<u8, PeripheralFault> {
         let mode = self.cr2 & (OPT | MODES);
         if mode != !self.ncr2 & (OPT | MODES) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "programming with FLASH_CR2 and FLASH_NCR2 not complementary",
             });
         }
@@ -623,7 +627,7 @@ impl Regs {
 
     /// Whether a write of `area` at `addr` with `mode` is one the model
     /// has. Sections 4.4.6 and 4.6.5.
-    fn check_option(&self, area: Area, addr: u32, mode: u8) -> Result<(), Fault> {
+    fn check_option(&self, area: Area, addr: u32, mode: u8) -> Result<(), PeripheralFault> {
         let what = match (area, mode & OPT != 0) {
             (Area::Option, false) => "a write to the option bytes without OPT in FLASH_CR2",
             (Area::Option, true) if mode != OPT => {
@@ -637,7 +641,7 @@ impl Regs {
             }
             _ => return Ok(()),
         };
-        Err(Fault::Unmodelled { what })
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// Whether `addr` is OPT0, ROP.
@@ -652,9 +656,9 @@ impl Regs {
         addr: u32,
         value: u8,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         if self.busy.is_some() {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a write to the flash or data EEPROM while one is being programmed",
             });
         }
@@ -667,7 +671,7 @@ impl Regs {
             FPRG => (Kind::FastBlock, self.density.block()),
             PRG => (Kind::Block, self.density.block()),
             _ => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "programming with more than one mode of FLASH_CR2 set",
                 });
             }
@@ -690,7 +694,7 @@ impl Regs {
         // block of data to be programmed must be loaded sequentially".
         let next = self.latch.last().map_or(addr & !(size - 1), |&(last, _)| last + 1);
         if addr != next {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a word or block of the flash written other than in order from its \
                        first byte",
             });
@@ -698,7 +702,7 @@ impl Regs {
         // Section 4.6.4: "The block is then erased by writing '0x00 00 00
         // 00' to any word inside the block."
         if kind == Kind::Erase && value != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "erasing a block of the flash with a word other than 0x00000000",
             });
         }
@@ -736,14 +740,14 @@ impl Regs {
         self.busy.is_some() && matches!(offset, CR1 | CR2)
     }
 
-    fn reserved(value: u8, bits: u8) -> Result<(), Fault> {
+    fn reserved(value: u8, bits: u8) -> Result<(), PeripheralFault> {
         match value & !bits {
             0 => Ok(()),
-            _ => Err(Fault::Unmodelled { what: "setting a reserved bit of the FLASH" }),
+            _ => Err(PeripheralFault::Unmodelled { what: "setting a reserved bit of the FLASH" }),
         }
     }
 
-    fn write_register(&mut self, offset: u32, value: u8) -> Result<(), Fault> {
+    fn write_register(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
         match offset {
             CR1 => {
                 Regs::reserved(value, HALT | AHALT | IE | FIX)?;
@@ -770,12 +774,12 @@ impl Regs {
                     self.iapsr |= DUL;
                 }
             }
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         }
         Ok(())
     }
 
-    fn read_register(&mut self, offset: u32) -> Result<u8, Fault> {
+    fn read_register(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
         Ok(match offset {
             CR1 => self.cr1,
             CR2 => self.cr2,
@@ -790,7 +794,7 @@ impl Regs {
             }
             // "It returns 0x00 when read" (sections 4.8.6 and 4.8.7).
             PUKR | DUKR => 0x00,
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         })
     }
 }
@@ -799,12 +803,12 @@ impl Regs {
 const WIDE: &str = "an access to the FLASH wider than a byte";
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: WIDE });
+            return Err(PeripheralFault::Unmodelled { what: WIDE });
         }
         // The core reads the memories directly.
-        let offset = addr.checked_sub(self.base).ok_or(Fault::BadDataAddress { addr })?;
+        let offset = addr.checked_sub(self.base).ok_or(PeripheralFault::BadDataAddress { addr })?;
         if self.stalls(offset) {
             cx.defer()?;
             self.waiting = Some(Waiting::Read(offset));
@@ -813,9 +817,15 @@ impl Registers for Regs {
         self.read_register(offset).map(u32::from)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: WIDE });
+            return Err(PeripheralFault::Unmodelled { what: WIDE });
         }
         if let Some(area) = self.area(addr) {
             return self.write_memory(area, addr, value as u8, cx);
@@ -836,9 +846,11 @@ impl Registers for Regs {
     }
 
     /// Halt mode while a memory is programmed is not modelled.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.busy.is_some() {
-            return Err(Fault::Unmodelled { what: "Halt mode while a memory is programmed" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt mode while a memory is programmed",
+            });
         }
         Ok(false)
     }

@@ -8,12 +8,13 @@ use microsim_core::chip::{Core, StartUp};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Fault, FindingKind, PeripheralFault};
 use microsim_loader::{Segment, parse_ihex};
 
 use super::{Config, RESET_HZ, Standalone};
 use crate::description::Description;
 use crate::flag::I0;
+use crate::halt::tests::named;
 use crate::{Error, Sleep, stm8s, stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The most cycles a test program runs.
@@ -203,7 +204,7 @@ fn the_stm8s105s_boot_rom_and_unique_id_fault_when_touched() {
 fn the_stm8s105s_adc1_faults_naming_its_register_and_it_has_no_uart1() {
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5400\n jra ."));
     let no_model =
-        Fault::NoModel { peripheral: "ADC1".into(), register: Some("CSR".into()), offset: 0x20 };
+        named("ADC1", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0x20 });
     assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5230\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x5230 }));
@@ -237,7 +238,7 @@ fn the_stm8s207rbs_flash_runs_to_0x27fff() {
 fn the_stm8s207s_adc2_faults_naming_its_register_and_it_has_no_i2c_pecr() {
     let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x5400\n jra ."));
     let no_model =
-        Fault::NoModel { peripheral: "ADC2".into(), register: Some("CSR".into()), offset: 0 };
+        named("ADC2", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0 });
     assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
     let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x521E\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x521E }));
@@ -260,12 +261,12 @@ fn a_debugger_reads_words_most_significant_byte_first() {
 fn a_peripheral_without_a_model_faults_naming_its_register() {
     assert_eq!(
         fault(stm8_asm!("ld a, 0x5400\n jra .")),
-        Fault::NoModel { peripheral: "ADC1".into(), register: Some("CSR".into()), offset: 0x20 }
+        named("ADC1", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0x20 })
     );
     // DS6120 rev 15 table 8: ADC1 has no register from 0x53F4 to 0x53FF.
     assert_eq!(
         fault(stm8_asm!("ld a, #1\n ld 0x53F4, a\n jra .")),
-        Fault::NoModel { peripheral: "ADC1".into(), register: None, offset: 0x14 }
+        named("ADC1", PeripheralFault::NoModel { register: None, offset: 0x14 })
     );
 }
 
@@ -275,7 +276,7 @@ fn a_peripheral_without_a_model_faults_naming_its_register() {
 fn the_core_cannot_reach_its_own_registers_on_the_bus() {
     assert_eq!(
         fault(stm8_asm!("ld a, 0x7F0A\n jra .")),
-        Fault::NoModel { peripheral: "CPU".into(), register: Some("CCR".into()), offset: 0x0A }
+        named("CPU", PeripheralFault::NoModel { register: Some("CCR".into()), offset: 0x0A })
     );
 }
 
@@ -338,7 +339,7 @@ fn the_core_takes_the_activation_level_from_cfg_gcr() {
 fn setting_a_reserved_bit_of_cfg_gcr_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x7F60, #0x04\n jra .")),
-        Fault::Unmodelled { what: "setting a reserved bit of CFG_GCR" }
+        named("CFG", PeripheralFault::Unmodelled { what: "setting a reserved bit of CFG_GCR" })
     );
 }
 
@@ -503,7 +504,12 @@ fn a_bit_of_a_pad_the_package_does_not_bond_reads_as_0() {
 fn the_swim_pin_is_an_output_only_once_swim_is_disabled() {
     assert_eq!(
         fault(stm8_asm!("mov 0x5011, #0x02\n jra .")),
-        Fault::Unmodelled { what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)" }
+        named(
+            "PD",
+            PeripheralFault::Unmodelled {
+                what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)"
+            }
+        )
     );
     let mut mcu = chip(stm8_asm!("mov 0x7F60, #0x01\n mov 0x5011, #0x02\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -519,9 +525,12 @@ fn a_reset_gives_the_swim_pin_back_to_swim() {
     mcu.reset(Reset::External).unwrap();
     assert_eq!(
         mcu.write(0x5011, Size::Byte, 0x02),
-        Err(Fault::Unmodelled {
-            what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)"
-        })
+        Err(named(
+            "PD",
+            PeripheralFault::Unmodelled {
+                what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)"
+            }
+        ))
     );
 }
 
@@ -531,7 +540,12 @@ fn a_reset_gives_the_swim_pin_back_to_swim() {
 fn giving_the_swim_pin_back_to_swim_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x7F60, #0x01\n mov 0x7F60, #0x00\n jra .")),
-        Fault::Unmodelled { what: "giving the SWIM pin back to SWIM (clearing CFG_GCR.SWD)" }
+        named(
+            "CFG",
+            PeripheralFault::Unmodelled {
+                what: "giving the SWIM pin back to SWIM (clearing CFG_GCR.SWD)"
+            }
+        )
     );
 }
 
@@ -762,10 +776,13 @@ fn on_the_stm8s105_pa2_has_an_external_interrupt_and_pa1_none() {
 fn enabling_the_external_interrupts_of_two_pins_of_a_port_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x5013, #0x0C\n jra .")),
-        Fault::Unmodelled {
-            what: "the external interrupts of two pins of a port, which RM0016 rev 14 ORs \
+        named(
+            "PD",
+            PeripheralFault::Unmodelled {
+                what: "the external interrupts of two pins of a port, which RM0016 rev 14 ORs \
                    without saying how"
-        }
+            }
+        )
     );
 }
 
@@ -800,7 +817,7 @@ fn writing_the_sensitivity_below_interrupt_level_3_faults() {
 fn setting_a_reserved_bit_of_exti_cr2_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x50A1, #0x08\n jra .")),
-        Fault::Unmodelled { what: "setting a reserved bit of EXTI_CR2" }
+        named("EXTI", PeripheralFault::Unmodelled { what: "setting a reserved bit of EXTI_CR2" })
     );
 }
 
@@ -877,7 +894,12 @@ fn hsidiv_divides_the_master_clock() {
 fn a_cpu_clock_slower_than_the_master_clock_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x50C6, #0x19\n jra .")),
-        Fault::Unmodelled { what: "a CPU clock slower than fMASTER (CLK_CKDIVR.CPUDIV)" }
+        named(
+            "CLK",
+            PeripheralFault::Unmodelled {
+                what: "a CPU clock slower than fMASTER (CLK_CKDIVR.CPUDIV)"
+            }
+        )
     );
 }
 
@@ -908,11 +930,11 @@ fn the_hsi_is_on_and_ready_and_stays_on() {
 fn turning_on_the_lsi_or_the_hse_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x50C0, #0x09\n jra .")),
-        Fault::Unmodelled { what: "the LSI oscillator (CLK_ICKR.LSIEN)" }
+        named("CLK", PeripheralFault::Unmodelled { what: "the LSI oscillator (CLK_ICKR.LSIEN)" })
     );
     assert_eq!(
         fault(stm8_asm!("mov 0x50C1, #0x01\n jra .")),
-        Fault::Unmodelled { what: "the HSE oscillator (CLK_ECKR.HSEEN)" }
+        named("CLK", PeripheralFault::Unmodelled { what: "the HSE oscillator (CLK_ECKR.HSEEN)" })
     );
 }
 
@@ -931,7 +953,7 @@ fn the_master_clock_is_the_hsi() {
 fn switching_the_master_clock_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x50C4, #0xB4\n jra .")),
-        Fault::Unmodelled { what: "switching the master clock (CLK_SWR)" }
+        named("CLK", PeripheralFault::Unmodelled { what: "switching the master clock (CLK_SWR)" })
     );
 }
 
@@ -940,9 +962,12 @@ fn switching_the_master_clock_faults() {
 fn clk_swcr_is_undefined_until_written() {
     assert_eq!(
         fault(stm8_asm!("ld a, 0x50C5\n jra .")),
-        Fault::Undefined {
-            what: "CLK_SWCR before it is written, as RM0016 rev 14 resets it to 0xXX"
-        }
+        named(
+            "CLK",
+            PeripheralFault::Undefined {
+                what: "CLK_SWCR before it is written, as RM0016 rev 14 resets it to 0xXX"
+            }
+        )
     );
     let mut mcu = chip(stm8_asm!("clr 0x50C5\n ld a, 0x50C5\n ld 0x0000, a\n jra ."));
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -954,7 +979,7 @@ fn clk_swcr_is_undefined_until_written() {
 fn starting_a_clock_switch_faults() {
     assert_eq!(
         fault(stm8_asm!("mov 0x50C5, #0x02\n jra .")),
-        Fault::Unmodelled { what: "the clock switch (CLK_SWCR)" }
+        named("CLK", PeripheralFault::Unmodelled { what: "the clock switch (CLK_SWCR)" })
     );
 }
 
@@ -982,7 +1007,7 @@ fn the_clock_security_system_clock_output_trimming_and_swim_clock_fault() {
         (stm8_asm!("mov 0x50CC, #0x01\n jra ."), "trimming the HSI (CLK_HSITRIMR)"),
         (stm8_asm!("ld a, 0x50CD\n jra ."), "the SWIM clock (CLK_SWIMCCR)"),
     ] {
-        assert_eq!(fault(hex), Fault::Unmodelled { what });
+        assert_eq!(fault(hex), named("CLK", PeripheralFault::Unmodelled { what }));
     }
 }
 
@@ -1007,7 +1032,10 @@ fn setting_a_reserved_bit_of_a_clk_register_faults() {
     ] {
         assert_eq!(
             fault(hex),
-            Fault::Unmodelled { what: "setting a reserved bit of a CLK register" }
+            named(
+                "CLK",
+                PeripheralFault::Unmodelled { what: "setting a reserved bit of a CLK register" }
+            )
         );
     }
 }

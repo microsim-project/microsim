@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
@@ -161,7 +161,13 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let id = rp2040::add_to(&mut sim, "U1", config).unwrap();
     let mut chip = Standalone { sim, id };
     let what = "an invalid FREQ_RANGE";
-    assert_eq!(chip.run(1_000_000), Err(Fault::UnmodelledIn { peripheral: "ROSC".into(), what }));
+    assert_eq!(
+        chip.run(1_000_000),
+        Err(Fault::Peripheral {
+            peripheral: "ROSC".into(),
+            fault: PeripheralFault::Unmodelled { what }
+        })
+    );
 }
 
 /// The second stage sets up the SSI, and the chip then runs code from the

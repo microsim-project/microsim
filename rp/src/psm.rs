@@ -120,9 +120,9 @@ impl Block for Psm {
 
 #[cfg(test)]
 mod tests {
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::Level;
+    use microsim_core::{Fault, PeripheralFault};
 
     use super::{PROC1, SIO};
     use crate::tests::{chip, release};
@@ -139,7 +139,10 @@ mod tests {
     const GPIO_HI_OE: u32 = 0xD000_0040;
 
     fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: peripheral.into(), what }
+        Fault::Peripheral {
+            peripheral: peripheral.into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     /// After power-on every block is done, and no block is forced on or off.
@@ -237,7 +240,10 @@ mod tests {
         let register = Some("WDSEL".into());
         assert_eq!(
             chip.read(WDSEL, Size::Word),
-            Err(Fault::NoModel { peripheral: "PSM".into(), register, offset: 8 })
+            Err(Fault::Peripheral {
+                peripheral: "PSM".into(),
+                fault: PeripheralFault::NoModel { register, offset: 8 }
+            })
         );
         assert_eq!(
             chip.write(DONE, Size::Word, 0),

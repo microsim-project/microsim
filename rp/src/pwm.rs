@@ -64,6 +64,7 @@
 #[cfg(test)]
 mod tests;
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim;
@@ -773,7 +774,7 @@ pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
             match pwm.block.catch_up(bus) {
                 Ok(()) => Ok(pwm.block.next(bus)),
                 Err(Refused::Unmodelled(what)) => {
-                    bus.fault(pwm.names.unmodelled(what));
+                    bus.fault(PeripheralFault::Unmodelled { what });
                     Err(())
                 }
                 Err(Refused::NoModel) => unreachable!("catching up refuses only what has no model"),

@@ -8,6 +8,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_logic::buffer::{Timing, buffer};
@@ -232,9 +233,9 @@ fn packed_reads_with_rxne_at_a_byte_are_refused() {
     b.fill(SOURCE, &[0x11, 0x22]);
     b.at(100).exchange(BYTES, 1, HALVES);
     let result = b.mcu.run_to(b.mcu.time_of_cycle(1000));
-    let refusal = Fault::UnmodelledIn {
+    let refusal = Fault::Peripheral {
         peripheral: "SPI1".into(),
-        what: "reading SPIx_DR with too little in RXFIFO",
+        fault: PeripheralFault::Unmodelled { what: "reading SPIx_DR with too little in RXFIFO" },
     };
     assert_eq!(result, Err(refusal));
 }

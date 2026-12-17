@@ -10,6 +10,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, FindingKind};
@@ -41,7 +42,10 @@ const PCF8574: u32 = 0x20 << 1;
 
 /// I2C1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "I2C1".into(), what })
+    Err(Fault::Peripheral {
+        peripheral: "I2C1".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 /// Sleeps in a WFI loop.

@@ -7,9 +7,9 @@
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
 use microsim_asm::{pio_asm, thumb_asm};
-use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
+use microsim_core::{Fault, PeripheralFault};
 
 use crate::rp2040::{self, Config};
 use crate::tests::{chip_running, code, release, rom_with};
@@ -168,7 +168,7 @@ const TO: u32 = SRAM + 0x2000;
 
 /// The DMA's fault for `what`.
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::UnmodelledIn { peripheral: "DMA".into(), what }
+    Fault::Peripheral { peripheral: "DMA".into(), fault: PeripheralFault::Unmodelled { what } }
 }
 
 // ---- transfers ----
@@ -855,8 +855,10 @@ fn the_sniffer_and_fifo_levels_are_not_modelled() {
     let mut chip = chip();
     for (offset, register) in [(SNIFF_CTRL, "SNIFF_CTRL"), (FIFO_LEVELS, "FIFO_LEVELS")] {
         let read = chip.read(DMA + offset, Size::Word);
-        let fault =
-            Fault::NoModel { peripheral: "DMA".into(), register: Some(register.into()), offset };
+        let fault = Fault::Peripheral {
+            peripheral: "DMA".into(),
+            fault: PeripheralFault::NoModel { register: Some(register.into()), offset },
+        };
         assert_eq!(read, Err(fault));
     }
 }
@@ -1215,7 +1217,13 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
     let cycle = chip.cycles();
     let stopped = chip.run_to(chip.time_of_cycle(cycle + 20));
     let what = "a core's access to a PIO FIFO that the DMA serves";
-    assert_eq!(stopped, Err(Fault::UnmodelledIn { peripheral: "PIO0".into(), what }));
+    assert_eq!(
+        stopped,
+        Err(Fault::Peripheral {
+            peripheral: "PIO0".into(),
+            fault: PeripheralFault::Unmodelled { what }
+        })
+    );
 }
 
 /// A pacing timer whose rate the datasheet does not give has no model: Y

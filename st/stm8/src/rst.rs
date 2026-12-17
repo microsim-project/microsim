@@ -22,7 +22,7 @@
 //!
 //! The register only holds flags: nothing happens over time.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::description::ModelledRegister;
@@ -62,25 +62,33 @@ impl Rst {
     }
 
     /// Check an access, which has to be a byte of RST_SR.
-    fn check(&self, addr: u32, size: Size) -> Result<(), Fault> {
+    fn check(&self, addr: u32, size: Size) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to RST_SR wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to RST_SR wider than a byte",
+            });
         }
         if addr != self.base {
-            return Err(Fault::BadDataAddress { addr });
+            return Err(PeripheralFault::BadDataAddress { addr });
         }
         Ok(())
     }
 }
 
 impl MemoryMapped for Rst {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check(addr, size)?;
         Ok(self.sr.into())
     }
 
     /// Writing 1 to a flag clears it. The reserved bits are read-only.
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.check(addr, size)?;
         self.sr &= !(value as u8 & FLAGS);
         Ok(())
@@ -92,13 +100,13 @@ impl Peripheral for Rst {
 
     /// Power-on clears the flags, NRST keeps them, the watchdogs set IWDGF
     /// and WWDGF, and an internal reset that RST asked for sets its flag.
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         match cause {
             Reset::PowerOn => self.sr = 0,
             Reset::External => {}
             Reset::Software if self.pending != 0 => self.sr |= std::mem::take(&mut self.pending),
             Reset::Software => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a software reset that RST did not ask for",
                 });
             }

@@ -23,7 +23,7 @@
 use std::iter;
 
 use microsim_chipdesc::Peripheral as Description;
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -149,7 +149,6 @@ struct Pb6 {
 /// The registers and the state of a W65C22.
 #[derive(Clone, Debug)]
 pub struct Via {
-    name: String,
     base: u32,
     /// The bytes from one copy of the registers to the next.
     repeat: u32,
@@ -223,7 +222,6 @@ pub fn new(
         irqb: nets.add_driver(pins.irqb, component),
     };
     let via = Via {
-        name: name.clone(),
         base,
         repeat,
         pins,
@@ -278,10 +276,6 @@ async fn behaviour(cx: Cx<Via>) {
 }
 
 impl Via {
-    fn unmodelled(&self, what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: self.name.clone(), what }
-    }
-
     /// Whether T1 runs freely, ACR6. Table 2-8.
     fn free_run(&self) -> bool {
         self.acr & 0x40 != 0
@@ -519,12 +513,16 @@ impl Via {
     /// pulses on PB6 while DDRB makes it an output, which the datasheet
     /// does not describe.
     // TODO: settle on hardware whether ACR7 drives PB7 with DDRB7 clear.
-    fn check_pb6_and_pb7(&self, acr: u8, ddrb: u8) -> Result<(), Fault> {
+    fn check_pb6_and_pb7(&self, acr: u8, ddrb: u8) -> Result<(), PeripheralFault> {
         if acr & 0x80 != 0 && ddrb & 0x80 == 0 {
-            return Err(self.unmodelled("T1's output on PB7 while DDRB makes PB7 an input"));
+            return Err(PeripheralFault::Unmodelled {
+                what: "T1's output on PB7 while DDRB makes PB7 an input",
+            });
         }
         if acr & 0x20 != 0 && ddrb & 0x40 != 0 {
-            return Err(self.unmodelled("counting pulses on PB6 while DDRB makes PB6 an output"));
+            return Err(PeripheralFault::Unmodelled {
+                what: "counting pulses on PB6 while DDRB makes PB6 an output",
+            });
         }
         Ok(())
     }
@@ -579,19 +577,19 @@ impl Via {
     // until the next CA1 latching transition", and that IRB "operates
     // similar". A second read before the next edge faults.
     // TODO: settle on hardware what a second read gives.
-    fn latched(&mut self, port: usize) -> Result<Option<u8>, Fault> {
+    fn latched(&mut self, port: usize) -> Result<Option<u8>, PeripheralFault> {
         match self.latch[port] {
             None => Ok(None),
             Some(Latch::Held(value)) => {
                 self.latch[port] = Some(Latch::Read);
                 Ok(Some(value))
             }
-            Some(Latch::Empty) => Err(Fault::Undefined {
+            Some(Latch::Empty) => Err(PeripheralFault::Undefined {
                 what: "a latched input register before the active edge that latches it",
             }),
-            Some(Latch::Read) => Err(self.unmodelled(
-                "a second read of a latched input register before the next active edge",
-            )),
+            Some(Latch::Read) => Err(PeripheralFault::Unmodelled {
+                what: "a second read of a latched input register before the next active edge",
+            }),
         }
     }
 
@@ -630,9 +628,11 @@ impl Via {
     /// Fault on an access to T2 that would disturb its timing of the shift
     /// register, which the datasheet does not describe. T2's low latch sets
     /// the rate in modes 001, 100 and 101. Sections 2.12.2 and 2.13.1.
-    fn check_t2_free(&self) -> Result<(), Fault> {
+    fn check_t2_free(&self) -> Result<(), PeripheralFault> {
         if self.mode().under_t2() {
-            return Err(self.unmodelled("T2 while it times the shift register"));
+            return Err(PeripheralFault::Unmodelled {
+                what: "T2 while it times the shift register",
+            });
         }
         Ok(())
     }
@@ -642,17 +642,17 @@ impl Via {
     /// access while either is set faults.
     // TODO: settle on hardware whether an access to register 15 clears
     // IFR0 and IFR1.
-    fn check_ora_nh(&self) -> Result<(), Fault> {
+    fn check_ora_nh(&self) -> Result<(), PeripheralFault> {
         if self.ifr & (CA1 | CA2) != 0 {
-            return Err(self.unmodelled(
-                "an access to ORA without handshake while CA1's or CA2's flag is set",
-            ));
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to ORA without handshake while CA1's or CA2's flag is set",
+            });
         }
         Ok(())
     }
 
-    fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, Fault> {
-        let undefined = |what| Fault::Undefined { what };
+    fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
+        let undefined = |what| PeripheralFault::Undefined { what };
         Ok(match register {
             // IRB: the pins where an input, or what CB1 latched, and ORB
             // where an output. Table 2-2.
@@ -704,7 +704,7 @@ impl Via {
             0x6 => self.t1_latch[0].ok_or(undefined("T1's low latch before it was written"))?,
             // TODO: table 2-7 has a read of T1L-H give T1's high counter
             // byte, as a read of T1C-H does. This needs a test on hardware.
-            0x7 => return Err(self.unmodelled("a read of T1L-H")),
+            0x7 => return Err(PeripheralFault::Unmodelled { what: "a read of T1L-H" }),
             // Reading T2C-L clears T2's flag. Table 2-9.
             0x8 | 0x9 => {
                 self.check_t2_free()?;
@@ -734,7 +734,12 @@ impl Via {
     }
 
     #[expect(clippy::too_many_lines, reason = "one match over the W65C22's registers")]
-    fn write_register(&mut self, register: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        register: u32,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match register {
             // Only a write to ORB starts a handshake on CB2. Section 2.2.
             0x0 => {
@@ -763,7 +768,7 @@ impl Via {
             0x5 => {
                 self.t1_latch[1] = Some(value);
                 if self.t1_latch[0].is_none() {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: "T1's low latch, loaded into its counter by a write to T1C-H",
                     });
                 }
@@ -781,7 +786,9 @@ impl Via {
             }
             0x8 => {
                 if self.mode().under_t2() && self.shift.running() {
-                    return Err(self.unmodelled("T2 while it times the shift register"));
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "T2 while it times the shift register",
+                    });
                 }
                 self.t2_latch = Some(value);
             }
@@ -789,7 +796,7 @@ impl Via {
             0x9 => {
                 self.check_t2_free()?;
                 let Some(low) = self.t2_latch else {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: "T2's low latch, loaded into its counter by a write to T2C-H",
                     });
                 };
@@ -859,7 +866,7 @@ impl Via {
 }
 
 impl Registers for Via {
-    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.catch_up(cx.cycle);
         self.count_pulses(cx);
         self.shift(cx);
@@ -872,7 +879,13 @@ impl Registers for Via {
         Ok(value.into())
     }
 
-    fn write(&mut self, addr: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle);
         self.count_pulses(cx);
         self.shift(cx);

@@ -86,7 +86,7 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::join;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
@@ -293,9 +293,9 @@ const CR6_UNMODELLED: &[(u8, &str)] = &[
 ];
 
 /// The first of `unmodelled` that `value` sets, as a fault.
-fn refuse(value: u8, unmodelled: &[(u8, &'static str)]) -> Result<(), Fault> {
+fn refuse(value: u8, unmodelled: &[(u8, &'static str)]) -> Result<(), PeripheralFault> {
     match unmodelled.iter().find(|&&(bits, _)| value & bits != 0) {
-        Some(&(_, what)) => Err(Fault::Unmodelled { what }),
+        Some(&(_, what)) => Err(PeripheralFault::Unmodelled { what }),
         None => Ok(()),
     }
 }
@@ -313,8 +313,6 @@ enum Flag {
 /// A UART's registers and flags.
 #[derive(Clone, Debug)]
 pub struct Regs {
-    /// The peripheral's name, such as `"UART1"`, for its faults.
-    name: String,
     kind: Kind,
     base: u32,
     gate: Gate,
@@ -373,22 +371,13 @@ pub struct Regs {
 
 pub type Uart = Async<Regs>;
 
-/// The UART `name`, of kind `kind`, at `base`, behind `gate`, requesting
-/// the transmitter's and the receiver's IRQs `irqs`.
+/// A UART of kind `kind` at `base`, behind `gate`, requesting the transmitter's
+/// and the receiver's IRQs `irqs`.
 ///
 /// It drives `tx`, a driver on the net `UARTn.TX`, and reads `rx`, the net
 /// of the pin that carries UARTn_RX.
-pub fn new(
-    name: &str,
-    kind: Kind,
-    base: u32,
-    gate: Gate,
-    irqs: [u32; 2],
-    tx: DriverId,
-    rx: NetId,
-) -> Uart {
+pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: NetId) -> Uart {
     let regs = Regs {
-        name: name.to_owned(),
         kind,
         base,
         gate,
@@ -562,7 +551,9 @@ async fn until_awake(cx: &Cx<Regs>, cycle: u64) {
 /// something to do that the model cannot stop, and then never return.
 async fn awake(cx: &Cx<Regs>) {
     if cx.regs(|regs| regs.halted) {
-        cx.fault(Fault::Unmodelled { what: "the receiver in Halt mode, which stops its clock" });
+        cx.fault(PeripheralFault::Unmodelled {
+            what: "the receiver in Halt mode, which stops its clock",
+        });
         std::future::pending::<()>().await;
     }
 }
@@ -687,10 +678,10 @@ impl Regs {
             | bit(self.fe, FE)
     }
 
-    fn write_sr(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_sr(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.rxne && value & RXNE == 0 {
             if self.kind == Kind::Uart1 {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "clearing UART1_SR.RXNE by writing 0, which RM0016 rev 14 section \
                            22.3.3 allows and section 22.7.1 allows only on UART2 and UART3",
                 });
@@ -702,13 +693,13 @@ impl Regs {
         Ok(())
     }
 
-    fn read_dr(&mut self) -> Result<u8, Fault> {
+    fn read_dr(&mut self) -> Result<u8, PeripheralFault> {
         let what = self.kind.pick([
             "UART1_DR read before UART1 received a byte",
             "UART2_DR read before UART2 received a byte",
             "UART3_DR read before UART3 received a byte",
         ]);
-        let value = self.rdr.ok_or(Fault::Undefined { what })?;
+        let value = self.rdr.ok_or(PeripheralFault::Undefined { what })?;
         self.rxne = false;
         let seen = std::mem::take(&mut self.seen);
         self.or &= seen & OR == 0;
@@ -718,12 +709,14 @@ impl Regs {
         Ok(value)
     }
 
-    fn write_dr(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_dr(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if !self.transmitter_on() {
-            return Err(Fault::Unmodelled { what: "writing DR while the transmitter is disabled" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "writing DR while the transmitter is disabled",
+            });
         }
         if !self.txe {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "writing DR while TXE is clear, over the byte waiting to be sent",
             });
         }
@@ -739,12 +732,14 @@ impl Regs {
     /// Check that the baud counters can run, when the transmitter or the
     /// receiver starts. Section 22.7.3. UART_DIV is at least 16, as section
     /// 22.3.4 requires, with any BRR1 but 0.
-    fn check_baud_rate(&self) -> Result<(), Fault> {
+    fn check_baud_rate(&self) -> Result<(), PeripheralFault> {
         if self.brr1 == 0 {
-            return Err(Fault::Unmodelled { what: "the UART's clock disabled by BRR1 = 0" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the UART's clock disabled by BRR1 = 0",
+            });
         }
         if self.brr2_after_brr1 {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: self.kind.pick([
                     "a UART1_BRR2 written after UART1_BRR1, which RM0016 rev 14 says the \
                      baud counters take only at a write to BRR1",
@@ -758,7 +753,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr2(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         refuse(value, CR2_UNMODELLED)?;
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
         let (sending, receiving) = (value & TEN != 0, value & REN != 0);
@@ -767,7 +762,7 @@ impl Regs {
         }
         if was_sending && !sending && (self.tx_busy || self.tdr.is_some()) {
             // Note 1 of section 22.3.2: this corrupts the frame being sent.
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "disabling the transmitter while it is sending",
             });
         }
@@ -795,16 +790,21 @@ impl Regs {
 
     /// A register that cannot change while the transmitter or the receiver
     /// is enabled.
-    fn while_disabled(&self, old: u8, new: u8, what: &'static str) -> Result<(), Fault> {
+    fn while_disabled(&self, old: u8, new: u8, what: &'static str) -> Result<(), PeripheralFault> {
         if (self.transmitter_on() || self.receiver_on()) && old != new {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
-    fn write_register(&mut self, offset: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let Some(register) = Register::at(self.kind, offset) else {
-            return Err(Fault::BadDataAddress { addr: self.base + offset });
+            return Err(PeripheralFault::BadDataAddress { addr: self.base + offset });
         };
         match register {
             Register::Sr => self.write_sr(value)?,
@@ -839,9 +839,15 @@ impl Regs {
                 match value & STOP {
                     STOP_1 | STOP_2 => {}
                     0b11_0000 => {
-                        return Err(Fault::Unmodelled { what: "1.5 stop bits (smartcard)" });
+                        return Err(PeripheralFault::Unmodelled {
+                            what: "1.5 stop bits (smartcard)",
+                        });
                     }
-                    _ => return Err(Fault::Unmodelled { what: "the reserved STOP value" }),
+                    _ => {
+                        return Err(PeripheralFault::Unmodelled {
+                            what: "the reserved STOP value",
+                        });
+                    }
                 }
                 let what = "changing the stop bits while the UART is enabled";
                 self.while_disabled(self.cr3 & STOP, value & STOP, what)?;
@@ -863,32 +869,27 @@ impl Regs {
     }
 
     /// Check an access, which has to be a byte, with the gate open.
-    fn check_access(&self, size: Size, cx: &BusCx) -> Result<(), Fault> {
+    fn check_access(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access wider than a byte" });
+            return Err(PeripheralFault::Unmodelled { what: "an access wider than a byte" });
         }
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an access with the UART's clock gated off in CLK_PCKENR1",
             });
         }
         Ok(())
     }
 
-    /// `fault`, naming the UART if it is one of what the model leaves out.
-    fn named(&self, fault: Fault) -> Fault {
-        match fault {
-            Fault::Unmodelled { what } => {
-                Fault::UnmodelledIn { peripheral: self.name.clone(), what }
-            }
-            fault => fault,
-        }
-    }
-
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u8, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u8, PeripheralFault> {
         self.check_access(size, cx)?;
         let Some(register) = Register::at(self.kind, addr - self.base) else {
-            return Err(Fault::BadDataAddress { addr });
+            return Err(PeripheralFault::BadDataAddress { addr });
         };
         let value = match register {
             Register::Sr => {
@@ -913,16 +914,21 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map(u32::from).map_err(|fault| self.named(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx).map(u32::from)
     }
 
     /// A write that sets up what is not modelled faults, and changes
     /// nothing.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.check_access(size, cx)
             .and_then(|()| self.write_register(addr - self.base, value as u8, cx))
-            .map_err(|fault| self.named(fault))
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -942,11 +948,11 @@ impl Registers for Regs {
     /// anything to do while the chip halts, as "the UART stops
     /// transmitting/receiving until Halt mode is exited", RM0016 rev 14
     /// section 22.5 table 59.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && (self.tx_busy || self.tdr.is_some()) {
-            return Err(
-                self.named(Fault::Unmodelled { what: "Halt mode while the transmitter sends" })
-            );
+            return Err(PeripheralFault::Unmodelled {
+                what: "Halt mode while the transmitter sends",
+            });
         }
         self.halted = mode.is_some();
         Ok(false)

@@ -72,7 +72,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::dmamux::Requests;
@@ -291,7 +291,7 @@ impl<'a> Controller<'a> {
     }
 
     fn fault(&self, what: &'static str) -> Stopped {
-        self.cx.fault(Fault::Unmodelled { what });
+        self.cx.fault(PeripheralFault::Unmodelled { what });
         Stopped::Faulted
     }
 
@@ -751,9 +751,9 @@ impl Regs {
 
     // ---- registers ----
 
-    fn check_access(&self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check_access(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an I2C interface with its clock disabled in RCC",
             });
         }
@@ -772,7 +772,7 @@ impl Regs {
         }
     }
 
-    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -796,19 +796,24 @@ impl Regs {
     }
 
     /// A change that sections 25.4.5 and 25.9 allow only while PE is clear.
-    fn while_disabled(&self, old: u32, new: u32, what: &'static str) -> Result<(), Fault> {
+    fn while_disabled(
+        &self,
+        old: u32,
+        new: u32,
+        what: &'static str,
+    ) -> Result<(), PeripheralFault> {
         if self.cr1 & PE != 0 && old != new {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & CR1_RESERVED != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of I2C_CR1" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_CR1" });
         }
         if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         let filters = DNF | ANFOFF;
         self.while_disabled(
@@ -848,32 +853,38 @@ impl Regs {
         self.writing = false;
     }
 
-    fn write_cr2(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & CR2_RESERVED != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of I2C_CR2" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_CR2" });
         }
         if value & (ADD10 | HEAD10R) != 0 {
-            return Err(Fault::Unmodelled { what: "I2C 10-bit addressing (ADD10, HEAD10R)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "I2C 10-bit addressing (ADD10, HEAD10R)",
+            });
         }
         if value & PECBYTE != 0 {
-            return Err(Fault::Unmodelled { what: "SMBus packet error checking (PECBYTE)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "SMBus packet error checking (PECBYTE)",
+            });
         }
         if value & NACK != 0 {
-            return Err(Fault::Unmodelled { what: "I2C target mode (NACK)" });
+            return Err(PeripheralFault::Unmodelled { what: "I2C target mode (NACK)" });
         }
         let fixed = SADD | RD_WRN | NBYTES;
         if self.cr2 & START != 0 && (self.cr2 ^ value) & fixed != 0 {
             // Section 25.9.2: "Changing these bits when the START bit is set
             // is not allowed."
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "changing SADD, RD_WRN or NBYTES while START is set",
             });
         }
         if value & STOP != 0 && !self.busy {
-            return Err(Fault::Unmodelled { what: "setting STOP outside an I2C transfer" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "setting STOP outside an I2C transfer",
+            });
         }
         if value & START != 0 && value & STOP != 0 {
-            return Err(Fault::Unmodelled { what: "setting START and STOP together" });
+            return Err(PeripheralFault::Unmodelled { what: "setting START and STOP together" });
         }
         // START and STOP stay set until the hardware clears them: writing 0
         // has no effect.
@@ -889,19 +900,28 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CR1 => self.write_cr1(value, cx)?,
             reg::CR2 => self.write_cr2(value)?,
             reg::OAR1 | reg::OAR2 => {
                 if value & OA_EN != 0 {
-                    return Err(Fault::Unmodelled { what: "I2C target mode (OA1EN, OA2EN)" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "I2C target mode (OA1EN, OA2EN)",
+                    });
                 }
                 if offset == reg::OAR1 { self.oar1 = value } else { self.oar2 = value }
             }
             reg::TIMINGR => {
                 if value & TIMINGR_RESERVED != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of I2C_TIMINGR" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of I2C_TIMINGR",
+                    });
                 }
                 // Section 25.9.5: "This register must be configured when the
                 // I2C peripheral is disabled (PE = 0)."
@@ -910,7 +930,9 @@ impl Regs {
             }
             reg::TIMEOUTR => {
                 if value & TIMEOUT_EN != 0 {
-                    return Err(Fault::Unmodelled { what: "SMBus timeouts (TIMOUTEN, TEXTEN)" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "SMBus timeouts (TIMOUTEN, TEXTEN)",
+                    });
                 }
                 self.timeoutr = value;
             }
@@ -923,7 +945,7 @@ impl Regs {
             }
             reg::ICR => {
                 if value & ICR_RESERVED != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of I2C_ICR" });
+                    return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_ICR" });
                 }
                 self.nackf &= value & NACKCF == 0;
                 self.stopf &= value & STOPCF == 0;
@@ -931,12 +953,14 @@ impl Regs {
             reg::PECR | reg::RXDR => {}
             reg::TXDR => {
                 if value & TXDR_RESERVED != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of I2C_TXDR" });
+                    return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_TXDR" });
                 }
                 if !self.txe {
                     // Section 25.9.11: "These bits can be written only when
                     // TXE = 1."
-                    return Err(Fault::Unmodelled { what: "writing I2C_TXDR while TXE is clear" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "writing I2C_TXDR while TXE is clear",
+                    });
                 }
                 self.txdr = value as u8;
                 self.txe = false;
@@ -950,17 +974,23 @@ impl Regs {
 /// A byte or half-word access is the word that the APB bridge makes of it.
 /// Each access drives the DMA requests that it changes.
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let word = Word::of(addr, size);
         let result = self.check_access(cx).and_then(|()| {
             let cycle = cx.cycle;
             self.noting(cycle, |regs| regs.read_register(word.addr - regs.base, cx))
         });
         self.drive_requests(cx);
-        result.map(|value| word.read(value)).map_err(|fault| self.names.name(fault))
+        result.map(|value| word.read(value))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let word = Word::of(addr, size);
         let offset = word.addr - self.base;
         let value = word.written_but(value, Regs::reserved(offset));
@@ -969,7 +999,7 @@ impl Registers for Regs {
             self.noting(cycle, |regs| regs.write_register(offset, value, cx))
         });
         self.drive_requests(cx);
-        result.map_err(|fault| self.names.name(fault))
+        result
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

@@ -20,7 +20,7 @@
 use std::iter;
 
 use microsim_core::Finding;
-use microsim_core::fault::Fault;
+use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -240,12 +240,18 @@ impl Regs {
 /// A write only changes the registers: the `async` function sees to the
 /// pins.
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(self.get(addr as u16, cx)))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         self.set(addr as u16, value as u8);
         Ok(())
@@ -253,7 +259,13 @@ impl Registers for Regs {
 
     /// SBI or CBI on a register. On PINx only the one bit counts: setting
     /// it toggles the PORTx bit, and clearing it does nothing.
-    fn write_bit(&mut self, addr: u32, bit: u8, value: bool, _: &mut BusCx) -> Result<(), Fault> {
+    fn write_bit(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let (addr, mask) = (addr as u16, 1 << bit);
         let register = if addr - self.base == 1 { self.ddr } else { self.port };
         match (addr - self.base, value) {

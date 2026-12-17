@@ -48,6 +48,7 @@
 
 use std::collections::VecDeque;
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, NetId};
@@ -524,7 +525,7 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
             set(cx, outputs.sck, active != frame.sph);
             let high = cx.access(|spi, bus| {
                 spi.block.sample(bus).unwrap_or_else(|what| {
-                    bus.fault(spi.names.unmodelled(what));
+                    bus.fault(PeripheralFault::Unmodelled { what });
                     false
                 })
             });

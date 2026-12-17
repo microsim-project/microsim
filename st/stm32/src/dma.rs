@@ -68,7 +68,7 @@
 //! DMA do not wait for each other on the bus, as they would when both use the
 //! same memory (AN2548 rev 9 section 5.3).
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, BusError, Size};
 use microsim_core::sim::first;
@@ -238,7 +238,7 @@ async fn item(
     let bus = cx.access(|regs, bus| {
         let found = regs.bus(addr);
         if let Err(what) = found {
-            bus.fault(regs.names.name(Fault::Unmodelled { what }));
+            bus.fault(PeripheralFault::Unmodelled { what });
         }
         found.ok().map(|on| (on, bus.shared::<Shared>().clocks.apb_divider()))
     });
@@ -565,7 +565,7 @@ impl Regs {
         (x < self.channels.len() && register <= reg::CMAR).then_some((x, register))
     }
 
-    fn register(&self, offset: u32) -> Result<u32, Fault> {
+    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         if let Some((x, register)) = self.channel_register(offset) {
             let channel = &self.channels[x];
             return Ok(match register {
@@ -583,10 +583,10 @@ impl Regs {
         })
     }
 
-    fn write_ifcr(&mut self, value: u32) -> Result<(), Fault> {
+    fn write_ifcr(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let bits = (1 << (4 * self.channels.len())) - 1;
         if value & !bits != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a bit of DMA_IFCR that is reserved, or for a channel the chip does not have",
             });
         }
@@ -599,21 +599,21 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ccr(&mut self, x: usize, value: u32, cx: &BusCx) -> Result<(), Fault> {
+    fn write_ccr(&mut self, x: usize, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !0x7FFF != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of DMA_CCRx" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of DMA_CCRx" });
         }
         let channel = &self.channels[x];
         let old = channel.ccr;
         if old & EN != 0 && (old ^ value) & !WHILE_ENABLED != 0 {
             // Section 11.6.3: the fields "must not be written when the channel
             // is enabled".
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a change of DMA_CCRx other than of TCIE, HTIE, TEIE or EN while EN is set",
             });
         }
         if value & PSIZE == PSIZE || value & MSIZE == MSIZE {
-            return Err(Fault::Unmodelled { what: "a reserved size (11) in DMA_CCRx" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved size (11) in DMA_CCRx" });
         }
         let mut value = value;
         if channel.flags & TEIF != 0 {
@@ -627,12 +627,12 @@ impl Regs {
             if value & (MEM2MEM | CIRC) == MEM2MEM | CIRC {
                 // Section 11.4.5: "The memory-to-memory mode must not be used
                 // in circular mode."
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a DMA channel enabled with both MEM2MEM and CIRC",
                 });
             }
             if channel.stopped {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a DMA channel enabled again without a new DMA_CNDTRx after it was \
                            stopped, which RM0490 rev 6 section 11.4.5 does not support",
                 });
@@ -644,7 +644,9 @@ impl Regs {
             self.serving == Some(x) || channel.memory_to_memory() && channel.ndt != 0;
         if disabling && transferring {
             // A memory-to-memory channel transfers until its last item.
-            return Err(Fault::Unmodelled { what: "a DMA channel disabled while it transfers" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "a DMA channel disabled while it transfers",
+            });
         }
         let channel = &mut self.channels[x];
         if disabling && channel.ndt != 0 {
@@ -661,7 +663,7 @@ impl Regs {
 
     /// The request line that DMAMUX channel x - 1 routes to channel `x`, as
     /// it is when the channel is enabled.
-    fn line(&self, x: usize, cx: &BusCx) -> Result<Option<usize>, Fault> {
+    fn line(&self, x: usize, cx: &BusCx) -> Result<Option<usize>, PeripheralFault> {
         let routes = &cx.shared::<Shared>().dma;
         let line = routes.lines.get(x).copied().unwrap_or(0);
         let others = self.channels.iter().enumerate().filter(|&(y, c)| y != x && c.enabled());
@@ -672,7 +674,7 @@ impl Regs {
             // Section 12.4.4: "A same non-null DMAREQ_ID cannot be programmed
             // to different x and y DMAMUX request multiplexer channels",
             // unless their DMA channels are never active at once.
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a DMA channel enabled for a request line that another enabled channel \
                        serves",
             });
@@ -703,7 +705,12 @@ impl Regs {
         }
     }
 
-    fn write_register(&mut self, offset: u32, value: u32, cx: &BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
         let Some((x, register)) = self.channel_register(offset) else {
             return match offset {
                 // Read-only.
@@ -725,7 +732,7 @@ impl Regs {
             if value != old {
                 // Sections 11.6.4 to 11.6.6: "It must not be written when the
                 // channel is enabled".
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a change of DMA_CNDTRx, DMA_CPARx or DMA_CMARx while EN is set",
                 });
             }
@@ -734,7 +741,9 @@ impl Regs {
         match register {
             reg::CNDTR => {
                 if value > 0xFFFF {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of DMA_CNDTRx" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of DMA_CNDTRx",
+                    });
                 }
                 channel.ndt = value;
                 channel.programmed = value;
@@ -746,14 +755,18 @@ impl Regs {
         Ok(())
     }
 
-    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled { what: "a DMA with its clock disabled in RCC" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "a DMA with its clock disabled in RCC",
+            });
         }
         if size != Size::Word {
             // Section 11.6: "The DMA registers have to be accessed by words
             // (32-bit)."
-            return Err(Fault::Unmodelled { what: "a byte or halfword access to a DMA register" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "a byte or halfword access to a DMA register",
+            });
         }
         Ok(())
     }
@@ -770,17 +783,22 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        let value = self.check_access(size, cx).and_then(|()| self.register(addr - self.base));
-        value.map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.check_access(size, cx).and_then(|()| self.register(addr - self.base))
     }
 
     /// While a channel is enabled, RCC keeps the clock on. A transfer error
     /// that disables the last one lets it go at the next write.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let written = self.check_access(size, cx);
         let written = written.and_then(|()| self.write_register(addr - self.base, value, cx));
-        written.map_err(|fault| self.names.name(fault))?;
+        written?;
         self.drive_ready(cx);
         let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
         let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);

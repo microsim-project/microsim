@@ -11,6 +11,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_loader::{EM_ARM, parse_elf};
@@ -32,7 +33,10 @@ const DESTINATION: u32 = 0x2000_0200;
 
 /// `peripheral` refusing something it does not model.
 fn refused<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: peripheral.into(), what })
+    Err(Fault::Peripheral {
+        peripheral: peripheral.into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 /// The offset of channel `x`'s register `register`, as `reg` gives it for

@@ -804,7 +804,7 @@ fn new_uart(
     let rx = pins[&carrying("RX")?.name];
     let tx = sim.add_driver(outputs[&format!("{name}.TX")]);
     let irqs = [tx_irq, rx_irq];
-    Ok(uart::new(name, kind, peripheral.base, gate, irqs, tx, rx))
+    Ok(uart::new(kind, peripheral.base, gate, irqs, tx, rx))
 }
 
 /// The FLASH, and the address ranges of the memories it writes: flash, data

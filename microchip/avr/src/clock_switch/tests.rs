@@ -142,7 +142,7 @@ fn an_external_clock_runs_6_ck_after_exte_is_set() {
     let switch = start(0b00).unwrap();
     assert_eq!(clksta(&switch, at_ns(749)), CLKSTA_RCON);
     assert_eq!(clksta(&switch, at_ns(750)), CLKSTA_RCON | CLKSTA_EXTON);
-    let fault = Fault::Undefined { what: "a reserved EXSUT, 11 (CLKSEL0)" };
+    let fault = PeripheralFault::Undefined { what: "a reserved EXSUT, 11 (CLKSEL0)" };
     assert_eq!(start(0b11).err(), Some(fault));
 }
 
@@ -156,10 +156,13 @@ fn starting_a_clock_that_the_board_does_not_give_is_a_fault() {
         switch.write(CLKSEL1, 0b0010_0000 | excksel, Time::ZERO).unwrap();
         switch.write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)
     };
-    let fault =
-        Fault::Undefined { what: "starting a clock that the board does not have (CLKSEL0 EXTE)" };
+    let fault = PeripheralFault::Undefined {
+        what: "starting a clock that the board does not have (CLKSEL0 EXTE)",
+    };
     assert_eq!(start(0b0000), Err(fault), "an external clock");
-    let fault = Fault::Undefined { what: "a crystal outside the range EXCKSEL selects (CLKSEL1)" };
+    let fault = PeripheralFault::Undefined {
+        what: "a crystal outside the range EXCKSEL selects (CLKSEL1)",
+    };
     assert_eq!(start(0b1100), Err(fault), "3 to 8 MHz");
 }
 
@@ -173,13 +176,15 @@ fn excksel_selects_only_what_the_clock_switch_can_start() {
         switch.write(CLKSEL1, 0b0010_0000 | excksel, Time::ZERO).unwrap();
         switch.write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, Time::ZERO)
     };
-    let fault =
-        Fault::Undefined { what: "an EXCKSEL that the clock switch cannot start (CLKSEL1)" };
+    let fault = PeripheralFault::Undefined {
+        what: "an EXCKSEL that the clock switch cannot start (CLKSEL1)",
+    };
     for excksel in [0b0001, 0b0011, 0b0100, 0b0101, 0b0110, 0b0111] {
         assert_eq!(start(excksel), Err(fault.clone()), "EXCKSEL {excksel:04b}");
     }
-    let fault =
-        Fault::Unmodelled { what: "the RC oscillator as the external clock (CLKSEL1 EXCKSEL)" };
+    let fault = PeripheralFault::Unmodelled {
+        what: "the RC oscillator as the external clock (CLKSEL1 EXCKSEL)",
+    };
     assert_eq!(start(0b0010), Err(fault));
 }
 
@@ -190,8 +195,9 @@ fn excksel_selects_only_what_the_clock_switch_can_start() {
 #[test]
 fn selecting_a_clock_that_is_not_running_is_a_fault() {
     let mut switch = on_the_crystal();
-    let fault =
-        Fault::Undefined { what: "selecting a clock source that is not running (CLKSEL0 CLKS)" };
+    let fault = PeripheralFault::Undefined {
+        what: "selecting a clock source that is not running (CLKSEL0 CLKS)",
+    };
     let clksel0 = CLKSEL0_RCE | CLKSEL0_EXTE | CLKSEL0_CLKS;
     assert_eq!(switch.write(CLKSEL0, clksel0, Time::ZERO), Ok(()));
     assert_eq!(switch.write(CLKSEL0, CLKSEL0_RCE | CLKSEL0_EXTE, at_ns(749)), Err(fault));
@@ -203,7 +209,8 @@ fn selecting_a_clock_that_is_not_running_is_a_fault() {
 /// a source only after selecting the other.
 #[test]
 fn stopping_the_clock_the_cpu_runs_on_is_a_fault() {
-    let fault = Fault::Undefined { what: "stopping the clock source the CPU runs on (CLKSEL0)" };
+    let fault =
+        PeripheralFault::Undefined { what: "stopping the clock source the CPU runs on (CLKSEL0)" };
     let mut switch = on_the_crystal();
     assert_eq!(switch.write(CLKSEL0, CLKSEL0_CLKS, Time::ZERO), Err(fault.clone()));
     let mut switch = on_the_rc_oscillator();
@@ -243,7 +250,7 @@ fn rcfreq_runs_the_rc_oscillator_at_1_mhz() {
 #[test]
 fn setting_a_reserved_bit_of_rcctrl_is_a_fault() {
     let mut switch = on_the_rc_oscillator();
-    let fault = Fault::Undefined { what: "setting a reserved bit of RCCTRL" };
+    let fault = PeripheralFault::Undefined { what: "setting a reserved bit of RCCTRL" };
     assert_eq!(switch.write(RCCTRL, 0x02, Time::ZERO), Err(fault));
 }
 
@@ -252,7 +259,7 @@ fn setting_a_reserved_bit_of_rcctrl_is_a_fault() {
 #[test]
 fn changing_rccksel_is_a_fault() {
     let mut switch = on_the_crystal();
-    let fault = Fault::Undefined { what: "an RCCKSEL other than 0010 (CLKSEL1)" };
+    let fault = PeripheralFault::Undefined { what: "an RCCKSEL other than 0010 (CLKSEL1)" };
     assert_eq!(switch.write(CLKSEL1, 0b0000_1111, Time::ZERO), Err(fault));
     assert_eq!(switch.write(CLKSEL1, 0b0010_1110, Time::ZERO), Ok(()));
     assert_eq!(switch.read(CLKSEL1, Time::ZERO), Ok(0b0010_1110));
@@ -277,7 +284,7 @@ fn the_clock_switch_with_the_low_frequency_crystal_is_a_fault() {
     let mut fused = fused(0b0100, 0b00);
     fused.source_hz = 32_768;
     let mut switch = ClockSwitch::new(fused);
-    let fault = Fault::Undefined {
+    let fault = PeripheralFault::Undefined {
         what: "the clock switch with the low-frequency crystal oscillator (CLKSEL0)",
     };
     assert_eq!(switch.read(CLKSTA, Time::ZERO), Err(fault.clone()));

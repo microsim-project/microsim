@@ -2,6 +2,7 @@
 //! sections 5.2.1, 6.1.2 and 8.3.15, and DS13867 rev 4 tables 26 and 53.
 
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
@@ -415,7 +416,10 @@ fn as_the_reset_pin_pf2_is_no_gpio_pin() {
         let mut mcu = with(Config::new(device()).option("NRST_MODE", mode), PF2_ON);
         assert_eq!(
             mcu.run_to(Time::from_ms(1)),
-            Err(Fault::UnmodelledIn { peripheral: "GPIOF".into(), what }),
+            Err(Fault::Peripheral {
+                peripheral: "GPIOF".into(),
+                fault: PeripheralFault::Unmodelled { what },
+            }),
             "NRST_MODE {mode:#04b}"
         );
     }

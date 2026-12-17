@@ -35,7 +35,7 @@
 //! all of SYSCFG_CFGR3 on the STM32C031, and the interrupt line status
 //! registers SYSCFG_ITLINEx.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId};
@@ -163,21 +163,26 @@ pub struct Regs {
 }
 
 impl Regs {
-    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "SYSCFG with its clock disabled in RCC_APBENR2",
             });
         }
         if size != Size::Word {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an access to SYSCFG narrower than a word, which the APB bridge widens",
             });
         }
         Ok(())
     }
 
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         let offset = addr - self.base;
         Ok(match offset {
@@ -194,14 +199,16 @@ impl Regs {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         let offset = addr - self.base;
         match offset {
             reg::CFGR1 => self.write_cfgr1(value, cx)?,
             reg::CFGR2 => {
                 if value & !LOCKUP_LOCK != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR2" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of SYSCFG_CFGR2",
+                    });
                 }
                 // Section 9.1.2: LOCKUP_LOCK "is set by software and cleared
                 // by system reset".
@@ -212,7 +219,9 @@ impl Regs {
                 // conditions, "consider the bitfield as reserved and keep it
                 // at its reset value". None lists the STM32C031.
                 if value != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR3" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of SYSCFG_CFGR3",
+                    });
                 }
             }
             offset => return Err(self.names.no_model(offset)),
@@ -220,17 +229,19 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.cfgr1_bits != 0 {
-            return Err(Fault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR1" });
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR1" });
         }
         if value & IR_MOD == IR_MOD {
-            return Err(Fault::Unmodelled { what: "the reserved IR_MOD value 11 in SYSCFG_CFGR1" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the reserved IR_MOD value 11 in SYSCFG_CFGR1",
+            });
         }
         // Section 9.1.1: "x0: Main flash memory", "01: System flash memory",
         // "11: Embedded SRAM".
         if value & 1 != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "system flash or SRAM at address 0 (SYSCFG_CFGR1 MEM_MODE)",
             });
         }
@@ -247,12 +258,18 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_register(addr, size, value, cx)
     }
 }
 

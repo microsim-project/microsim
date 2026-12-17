@@ -6,15 +6,16 @@
 //! (DS6120 rev 15 table 6).
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{Kind, Register};
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::{stm8s103, stm8s105, stm8s207};
 
 const SR: u32 = 0x5230;
@@ -52,7 +53,7 @@ fn unmodelled(what: &'static str) -> Fault {
 
 /// The fault of `peripheral`'s leaving out `what`.
 fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
-    Fault::UnmodelledIn { peripheral: peripheral.into(), what }
+    Fault::Peripheral { peripheral: peripheral.into(), fault: PeripheralFault::Unmodelled { what } }
 }
 
 /// The bit time of most tests, in cycles: UART_DIV = 0x20, BRR1 = 0x02.
@@ -338,10 +339,13 @@ fn enabling_uart1_with_brr2_written_after_brr1_is_undefined() {
     write(&mut mcu, BRR2, 0x03);
     assert_eq!(
         mcu.write(CR2, Size::Byte, TEN),
-        Err(Fault::Undefined {
-            what: "a UART1_BRR2 written after UART1_BRR1, which RM0016 rev 14 says the baud \
+        Err(named(
+            "UART1",
+            PeripheralFault::Undefined {
+                what: "a UART1_BRR2 written after UART1_BRR1, which RM0016 rev 14 says the baud \
                    counters take only at a write to BRR1",
-        })
+            }
+        ))
     );
     write(&mut mcu, BRR1, 0x68);
     write(&mut mcu, CR2, TEN);
@@ -460,7 +464,9 @@ fn clearing_rxne_by_writing_0_is_undefined() {
     let driver = line(&mut mcu);
     send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
     run_to(&mut mcu, ren, 11 * DIV);
-    assert!(matches!(mcu.write(SR, Size::Byte, 0), Err(Fault::Undefined { .. })));
+    assert!(
+        matches!(mcu.write(SR, Size::Byte, 0), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "UART1")
+    );
     write(&mut mcu, SR, RXNE);
     assert_eq!(read(&mut mcu, SR), TXE | RXNE);
 }
@@ -471,7 +477,10 @@ fn reading_dr_before_a_byte_arrives_is_undefined() {
     let mut mcu = idle();
     assert_eq!(
         mcu.read(DR, Size::Byte),
-        Err(Fault::Undefined { what: "UART1_DR read before UART1 received a byte" })
+        Err(named(
+            "UART1",
+            PeripheralFault::Undefined { what: "UART1_DR read before UART1 received a byte" }
+        ))
     );
 }
 
@@ -742,7 +751,12 @@ fn gating_off_the_clock_of_an_enabled_uart1_faults() {
     let (mut mcu, _) = uart(REN);
     assert_eq!(
         mcu.write(CLK_PCKENR1, Size::Byte, 0xF7),
-        Err(Fault::Unmodelled { what: "stopping the clock of a running peripheral (CLK_PCKENRx)" })
+        Err(named(
+            "CLK",
+            PeripheralFault::Unmodelled {
+                what: "stopping the clock of a running peripheral (CLK_PCKENRx)"
+            }
+        ))
     );
     write(&mut mcu, CR2, 0);
     write(&mut mcu, CLK_PCKENR1, 0xF7);
@@ -972,7 +986,12 @@ fn uart2s_cr5_and_cr6_fault_on_what_is_not_modelled_and_gtr_and_pscr_follow() {
 #[test]
 fn uart3_has_no_cr5_gtr_pscr_or_clock_bits() {
     let mut mcu = idle_with(Config::new(stm8s207::device()));
-    for addr in [X_CR5, UART2_GTR, UART2_PSCR] {
+    let addr = X_CR5;
+    assert_eq!(
+        mcu.read(addr, Size::Byte),
+        Err(named("UART3", PeripheralFault::BadDataAddress { addr }))
+    );
+    for addr in [UART2_GTR, UART2_PSCR] {
         assert_eq!(mcu.read(addr, Size::Byte), Err(Fault::BadDataAddress { addr }));
     }
     assert_eq!(read(&mut mcu, X_CR6), 0);

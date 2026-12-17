@@ -247,8 +247,8 @@ impl Block for Sio {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
+    use microsim_core::{Fault, PeripheralFault};
 
     const SIO: u32 = 0xD000_0000;
 
@@ -272,9 +272,9 @@ mod tests {
     fn a_write_to_cpuid_is_not_modelled() {
         assert_eq!(
             chip().write(SIO, Size::Word, 1),
-            Err(Fault::UnmodelledIn {
+            Err(Fault::Peripheral {
                 peripheral: "SIO".into(),
-                what: "a write to the read-only CPUID"
+                fault: PeripheralFault::Unmodelled { what: "a write to the read-only CPUID" }
             })
         );
     }
@@ -313,7 +313,10 @@ mod tests {
         let what = "a write to the read-only SPINLOCK_ST";
         assert_eq!(
             chip().write(SIO + 0x05C, Size::Word, 0),
-            Err(Fault::UnmodelledIn { peripheral: "SIO".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "SIO".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
     }
 
@@ -338,7 +341,7 @@ mod pin_tests {
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId};
     use microsim_core::sim::{Sim, Time};
-    use microsim_core::{Component, Fault, FindingKind};
+    use microsim_core::{Component, Fault, FindingKind, PeripheralFault};
 
     use crate::rp2040::{self, Config};
     use crate::tests::{release, rom};
@@ -449,7 +452,10 @@ mod pin_tests {
         let what = "a read of a pin whose pad has its input disabled";
         assert_eq!(
             chip.read(GPIO_HI_IN, Size::Word),
-            Err(Fault::UnmodelledIn { peripheral: "SIO".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "SIO".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
     }
 
@@ -462,7 +468,10 @@ mod pin_tests {
         let what = "a write to the read-only GPIO_HI_IN";
         assert_eq!(
             chip.write(GPIO_HI_IN, Size::Word, 0),
-            Err(Fault::UnmodelledIn { peripheral: "SIO".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "SIO".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
     }
 
@@ -529,7 +538,10 @@ mod pin_tests {
         for alias in [0x14, 0x18, 0x1C, 0x24, 0x28, 0x2C, 0x34, 0x38, 0x3C, 0x44, 0x48, 0x4C] {
             assert_eq!(
                 chip.read(0xD000_0000 + alias, Size::Word),
-                Err(Fault::UnmodelledIn { peripheral: "SIO".into(), what }),
+                Err(Fault::Peripheral {
+                    peripheral: "SIO".into(),
+                    fault: PeripheralFault::Unmodelled { what }
+                }),
                 "{alias:#x}"
             );
         }

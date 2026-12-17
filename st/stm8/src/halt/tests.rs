@@ -10,7 +10,7 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentId, Fault};
+use microsim_core::{ComponentId, Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{ACTIVE_HALT_NAME, HALT_NAME};
@@ -76,7 +76,12 @@ pub(crate) fn fault_by(mcu: &mut Standalone, time: Time) -> Fault {
 
 /// A fault that a peripheral of the model meets, naming it.
 pub(crate) fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
-    Fault::UnmodelledIn { peripheral: peripheral.into(), what }
+    named(peripheral, PeripheralFault::Unmodelled { what })
+}
+
+/// `fault` in `peripheral`, as the chip names it.
+pub(crate) fn named(peripheral: &str, fault: PeripheralFault) -> Fault {
+    Fault::Peripheral { peripheral: peripheral.into(), fault }
 }
 
 /// RM0016 rev 14 section 10.2.2: in Halt mode "the master clock is
@@ -280,7 +285,7 @@ fn the_wwdg_counter_after_halt_mode_faults() {
     fall_at_edge(&mut mcu, bench);
     let what = "the WWDG's counter after Halt mode, which stops it for a while the model does \
                 not count";
-    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), Fault::Unmodelled { what });
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("WWDG", what));
 }
 
 /// RM0016 rev 14 section 22.5 table 59: "In Halt mode, the UART stops

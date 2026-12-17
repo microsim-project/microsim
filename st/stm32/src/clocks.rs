@@ -9,7 +9,7 @@
 // prescaler changes. The model counts PCLK cycles from wherever a
 // peripheral starts counting.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 
 #[derive(Clone, Debug)]
 pub struct Clocks {
@@ -55,18 +55,18 @@ impl Clocks {
     }
 
     /// Change HCLK, if the flash keeps up with it.
-    pub fn set_hclk(&mut self, hz: u64) -> Result<(), Fault> {
+    pub fn set_hclk(&mut self, hz: u64) -> Result<(), PeripheralFault> {
         if hz > max_hclk(self.flash_latency) {
-            return Err(Fault::Unmodelled { what: TOO_FAST });
+            return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
         self.hclk = hz;
         Ok(())
     }
 
     /// Change the flash wait states, if they are enough for HCLK.
-    pub fn set_flash_latency(&mut self, latency: u32) -> Result<(), Fault> {
+    pub fn set_flash_latency(&mut self, latency: u32) -> Result<(), PeripheralFault> {
         if self.hclk > max_hclk(latency) {
-            return Err(Fault::Unmodelled { what: TOO_FAST });
+            return Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         }
         self.flash_latency = latency;
         Ok(())
@@ -74,11 +74,11 @@ impl Clocks {
 
     /// Change the APB prescaler, unless a peripheral is counting PCLK
     /// cycles.
-    pub fn set_apb_divider(&mut self, divider: u64) -> Result<(), Fault> {
+    pub fn set_apb_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
         if divider != self.apb_divider && self.on_pclk > 0 {
             // A USART, a timer or the WWDG works out its timing in HCLK cycles
             // from the divider when it starts, so a change would go unnoticed.
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "changing the APB prescaler while a peripheral counts PCLK cycles",
             });
         }
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn hclk_is_limited_by_the_flash_wait_states() {
         let mut clocks = Clocks::new(12_000_000);
-        let too_fast = Err(Fault::Unmodelled { what: TOO_FAST });
+        let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         assert_eq!(clocks.set_hclk(24_000_000), Ok(()));
         assert_eq!(clocks.set_hclk(48_000_000), too_fast);
         assert_eq!(clocks.set_flash_latency(1), Ok(()));
@@ -124,7 +124,7 @@ mod tests {
     fn the_apb_prescaler_stays_while_a_peripheral_counts_pclk() {
         let mut clocks = Clocks::new(12_000_000);
         clocks.hold_pclk(true);
-        let refusal = Fault::Unmodelled {
+        let refusal = PeripheralFault::Unmodelled {
             what: "changing the APB prescaler while a peripheral counts PCLK cycles",
         };
         assert_eq!(clocks.set_apb_divider(2), Err(refusal));

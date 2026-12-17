@@ -17,7 +17,7 @@
 //!
 //! The registers only hold values: nothing happens over time.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::description::ModelledRegister;
@@ -128,23 +128,24 @@ impl Clk {
         HSI_HZ >> ((self.ckdivr & HSIDIV) >> 3)
     }
 
-    fn offset(&self, addr: u32, size: Size) -> Result<u32, Fault> {
+    fn offset(&self, addr: u32, size: Size) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to CLK wider than a byte" });
+            return Err(PeripheralFault::Unmodelled { what: "an access to CLK wider than a byte" });
         }
         Ok(addr - self.base)
     }
 }
 
 /// A write that sets a reserved bit.
-const RESERVED: Fault = Fault::Unmodelled { what: "setting a reserved bit of a CLK register" };
+const RESERVED: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "setting a reserved bit of a CLK register" };
 
 impl MemoryMapped for Clk {
     #[expect(
         clippy::match_same_arms,
         reason = "one arm per register, in the order of the register map"
     )]
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let value = match self.offset(addr, size)? {
             // The HSI is on and ready: it is the master clock, which is
             // released only once it is ready, section 9.1.2. The reset
@@ -153,7 +154,7 @@ impl MemoryMapped for Clk {
             // The HSE is off.
             ECKR => 0,
             CMSR | SWR => HSI,
-            SWCR => self.swcr.ok_or(Fault::Undefined {
+            SWCR => self.swcr.ok_or(PeripheralFault::Undefined {
                 what: "CLK_SWCR before it is written, as RM0016 rev 14 resets it to 0xXX",
             })?,
             CKDIVR => self.ckdivr,
@@ -163,12 +164,18 @@ impl MemoryMapped for Clk {
             CCOR => self.ccor,
             HSITRIMR => 0,
             SWIMCCR => return Err(SWIM_CLOCK),
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
         Ok(value.into())
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let offset = self.offset(addr, size)?;
         let value = value as u8;
         let reserved = |bits: u8| if value & !bits != 0 { Err(RESERVED) } else { Ok(()) };
@@ -176,7 +183,9 @@ impl MemoryMapped for Clk {
             ICKR => {
                 reserved(ICKR_BITS)?;
                 if value & LSIEN != 0 {
-                    return Err(Fault::Unmodelled { what: "the LSI oscillator (CLK_ICKR.LSIEN)" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the LSI oscillator (CLK_ICKR.LSIEN)",
+                    });
                 }
                 // HSIEN "cannot be cleared when HSI is selected as clock
                 // master", section 9.9.1, and the ready flags are read-only.
@@ -185,16 +194,20 @@ impl MemoryMapped for Clk {
             ECKR => {
                 reserved(ECKR_BITS)?;
                 if value & HSEEN != 0 {
-                    return Err(Fault::Unmodelled { what: "the HSE oscillator (CLK_ECKR.HSEEN)" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the HSE oscillator (CLK_ECKR.HSEEN)",
+                    });
                 }
             }
             // Read-only, section 9.9.3.
             CMSR => {}
-            SWR => return Err(Fault::Unmodelled { what: "switching the master clock (CLK_SWR)" }),
+            SWR => return Err(SWITCH),
             SWCR => {
                 reserved(SWCR_BITS)?;
                 if value != 0 {
-                    return Err(Fault::Unmodelled { what: "the clock switch (CLK_SWCR)" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the clock switch (CLK_SWCR)",
+                    });
                 }
                 // No switch, no flag and no interrupt: what the firmware
                 // asks for, and what a switch that is not modelled leaves.
@@ -203,7 +216,7 @@ impl MemoryMapped for Clk {
             CKDIVR => {
                 reserved(HSIDIV | CPUDIV)?;
                 if value & CPUDIV != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "a CPU clock slower than fMASTER (CLK_CKDIVR.CPUDIV)",
                     });
                 }
@@ -218,7 +231,7 @@ impl MemoryMapped for Clk {
             CSSR => {
                 reserved(CSSR_BITS)?;
                 if value & CSSEN != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "the clock security system (CLK_CSSR.CSSEN)",
                     });
                 }
@@ -229,7 +242,7 @@ impl MemoryMapped for Clk {
             CCOR => {
                 reserved(CCOR_BITS)?;
                 if value & CCOEN != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "the configurable clock output (CLK_CCOR.CCOEN)",
                     });
                 }
@@ -240,21 +253,23 @@ impl MemoryMapped for Clk {
             HSITRIMR => {
                 reserved(HSITRIM)?;
                 if value != 0 {
-                    return Err(Fault::Unmodelled { what: "trimming the HSI (CLK_HSITRIMR)" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "trimming the HSI (CLK_HSITRIMR)",
+                    });
                 }
             }
             SWIMCCR => return Err(SWIM_CLOCK),
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         Ok(())
     }
 }
 
 /// Set the gates of CLK_PCKENR1, `register` 0, or CLK_PCKENR2, 1.
-fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), Fault> {
+fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), PeripheralFault> {
     let shared = cx.shared::<Shared>();
     if shared.held[register] & !value != 0 {
-        return Err(Fault::Unmodelled {
+        return Err(PeripheralFault::Unmodelled {
             what: "stopping the clock of a running peripheral (CLK_PCKENRx)",
         });
     }
@@ -265,14 +280,17 @@ fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), Fault> {
 }
 
 /// CLK_SWIMCCR, which only SWIM uses.
-const SWIM_CLOCK: Fault = Fault::Unmodelled { what: "the SWIM clock (CLK_SWIMCCR)" };
+const SWIM_CLOCK: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "the SWIM clock (CLK_SWIMCCR)" };
+const SWITCH: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "switching the master clock (CLK_SWR)" };
 
 impl Peripheral for Clk {
     fn poll(&mut self, _: &mut BusCx) {}
 
     /// The registers go back to their values after reset. The chip puts its
     /// clock back to the frequency at power-on, HSI/8, itself.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         *self = Clk::new(self.base);
         Ok(())
     }

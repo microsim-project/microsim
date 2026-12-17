@@ -20,8 +20,8 @@
 //! [`Eeprom::contents_mut`].
 // TODO: confirm the read's timing on hardware.
 
-use super::Fault;
 use crate::layout::{Layout, ModelledRegister};
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 const EECR: u16 = 0x3F;
@@ -117,14 +117,14 @@ impl Eeprom {
     }
 
     /// EEAR, if all of `bits` that address the EEPROM have been written.
-    fn eear(&self, bits: u16, what: &'static str) -> Result<u16, Fault> {
+    fn eear(&self, bits: u16, what: &'static str) -> Result<u16, PeripheralFault> {
         if bits & self.mask() & !self.eear_written != 0 {
-            return Err(Fault::Undefined { what });
+            return Err(PeripheralFault::Undefined { what });
         }
         Ok(self.eear)
     }
 
-    fn read(&self, addr: u16) -> Result<u8, Fault> {
+    fn read(&self, addr: u16) -> Result<u8, PeripheralFault> {
         Ok(match self.layout.model(addr) {
             EEARL => self.eear(0x00FF, "a read of EEARL before it was written")? as u8,
             EEARH => (self.eear(0xFF00, "a read of EEARH before it was written")? >> 8) as u8,
@@ -134,7 +134,7 @@ impl Eeprom {
         })
     }
 
-    fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match self.layout.model(addr) {
             EEARL => {
                 self.eear = self.eear & 0xFF00 | u16::from(value);
@@ -148,7 +148,7 @@ impl Eeprom {
             EECR => {
                 // Section 8.6.3: setting EEPE without EEMPE has no effect.
                 if value & EEMPE != 0 {
-                    return Err(Fault::Unmodelled { what: "writing the EEPROM" });
+                    return Err(PeripheralFault::Unmodelled { what: "writing the EEPROM" });
                 }
                 self.eerie_before = self.eerie(cx.cycle);
                 self.written_at = cx.cycle;
@@ -159,7 +159,9 @@ impl Eeprom {
                     // Atmel-7766J section 5.3.2 does not say what a read
                     // past the end of the EEPROM does.
                     let Some(&byte) = self.contents.get(usize::from(address)) else {
-                        return Err(Fault::Unmodelled { what: "an EEPROM read past its end" });
+                        return Err(PeripheralFault::Unmodelled {
+                            what: "an EEPROM read past its end",
+                        });
                     };
                     self.eedr = byte;
                     cx.halt_core(READ_HALT);
@@ -177,12 +179,18 @@ impl Eeprom {
 }
 
 impl MemoryMapped for Eeprom {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Eeprom::read(self, addr as u16).map(u32::from)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Eeprom::write(self, addr as u16, value as u8, cx)
     }
@@ -198,7 +206,7 @@ impl Peripheral for Eeprom {
 
     /// The registers as built, EEAR undefined again. The EEPROM keeps what
     /// it holds: it is non-volatile.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         let contents = std::mem::take(&mut self.contents);
         let eear_bits = self.eear_bits;
         *self = Eeprom::placed(contents.len(), self.layout.clone(), self.vector);

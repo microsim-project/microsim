@@ -4,15 +4,16 @@
 //! drives PD3, which it makes a push-pull output.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::Description;
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::{stm8s103, stm8s105};
 
 mod options;
@@ -420,7 +421,7 @@ fn programming_the_program_memory_stalls_the_core() {
 /// programmed.
 #[test]
 fn what_is_not_modelled_faults() {
-    let unmodelled = |what| Err(Fault::Unmodelled { what });
+    let unmodelled = |what| Err(named("FLASH", PeripheralFault::Unmodelled { what }));
     for (hex, what) in [
         (
             stm8_asm!(
@@ -451,7 +452,10 @@ fn what_is_not_modelled_faults() {
     let mut mcu = chip_of(stm8s103::device(), stm8_asm!("loop: jra loop"));
     assert_eq!(
         mcu.write(CR1, Size::Byte, 0x10),
-        Err(Fault::Unmodelled { what: "setting a reserved bit of the FLASH" })
+        Err(named(
+            "FLASH",
+            PeripheralFault::Unmodelled { what: "setting a reserved bit of the FLASH" }
+        ))
     );
 }
 
@@ -594,10 +598,13 @@ fn fast_block_programming_takes_half_tprog_and_needs_an_erased_block() {
     mcu.load(&[microsim_loader::Segment { addr: 0x4050, data: vec![1] }]).unwrap();
     assert_eq!(
         mcu.run_to(Time::from_ms(1)),
-        Err(Fault::Undefined {
-            what: "fast block programming of a block that is not erased, whose contents RM0016 \
+        Err(named(
+            "FLASH",
+            PeripheralFault::Undefined {
+                what: "fast block programming of a block that is not erased, whose contents RM0016 \
                    rev 14 section 4.6.4 does not guarantee"
-        })
+            }
+        ))
     );
 }
 
@@ -803,6 +810,11 @@ fn more_than_one_mode_faults() {
     let mut mcu = chip_with_routine(stm8s103::device(), TO_RAM, both);
     assert_eq!(
         mcu.run_to(Time::from_ms(1)),
-        Err(Fault::Unmodelled { what: "programming with more than one mode of FLASH_CR2 set" })
+        Err(named(
+            "FLASH",
+            PeripheralFault::Unmodelled {
+                what: "programming with more than one mode of FLASH_CR2 set"
+            }
+        ))
     );
 }

@@ -4,6 +4,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_loader::{EM_ARM, parse_elf};
 
@@ -18,7 +19,7 @@ const RESULT: u32 = PARAMETERS + 8;
 
 /// The CRC refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "CRC".into(), what })
+    Err(Fault::Peripheral { peripheral: "CRC".into(), fault: PeripheralFault::Unmodelled { what } })
 }
 
 /// Sleeps in a WFI loop.

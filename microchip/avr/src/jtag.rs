@@ -20,7 +20,7 @@
 //! of its polls.
 
 use microsim_core::Finding;
-use microsim_core::fault::Fault;
+use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::Time;
@@ -49,11 +49,11 @@ pub fn controller(enabled: NetId, tck: NetId, tms: NetId) -> Controller {
 /// The TAP controller has no registers, so the chip never maps an address
 /// to it.
 impl Registers for Tap {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the TAP controller has no registers")
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
         unreachable!("the TAP controller has no registers")
     }
 }
@@ -85,7 +85,7 @@ impl Tap {
     /// to report of them: an unclear TCK, or an unclear TMS at a rising edge,
     /// after which the model takes the controller to have stayed where it
     /// was.
-    fn edges(&self, nets: &Nets, since: Time) -> (Result<Time, Fault>, Vec<Finding<()>>) {
+    fn edges(&self, nets: &Nets, since: Time) -> (Result<Time, PeripheralFault>, Vec<Finding<()>>) {
         let history = nets.history(self.tck);
         // Changes are looked at as they come, so the new ones are at the end.
         let start = history.iter().rposition(|&(at, _)| at <= since).unwrap_or(0);
@@ -105,7 +105,7 @@ impl Tap {
                 Level::High => {}
                 Level::Low => {
                     let what = "the JTAG TAP controller leaving Test-Logic-Reset";
-                    return (Err(Fault::Unmodelled { what }), findings);
+                    return (Err(PeripheralFault::Unmodelled { what }), findings);
                 }
                 level => findings.extend(Finding::unclear_input(level, self.tms, at, BY_TAP)),
             }
@@ -152,7 +152,7 @@ mod tests {
         nets.drive(tms, Drive::Low, ns(250));
         nets.drive(tck, Drive::High, ns(300));
         let what = "the JTAG TAP controller leaving Test-Logic-Reset";
-        assert_eq!(tap.edges(nets, ns(100)), (Err(Fault::Unmodelled { what }), vec![]));
+        assert_eq!(tap.edges(nets, ns(100)), (Err(PeripheralFault::Unmodelled { what }), vec![]));
     }
 
     /// Section 25.3: the state changes at the rising edge of TCK. A falling

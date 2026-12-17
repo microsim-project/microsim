@@ -32,7 +32,7 @@
 // replaced, and how long after the transfer the access is answered. The
 // counters of XIP_CTRL can tell the first two.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 
@@ -48,8 +48,8 @@ const WORD: u32 = 0x00FF_FFFC;
 /// The sets of the cache: 16 kB in lines of 8 bytes, two to a set.
 const SETS: usize = 1024;
 
-fn unmodelled(what: &'static str) -> Fault {
-    Fault::UnmodelledIn { peripheral: "XIP".into(), what }
+fn unmodelled(what: &'static str) -> PeripheralFault {
+    PeripheralFault::Unmodelled { what }
 }
 
 /// The bytes of `word` that an access of `size` at `address` reads.
@@ -199,7 +199,12 @@ impl Xip {
         }
     }
 
-    fn window_read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn window_read(
+        &mut self,
+        address: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         let (enabled, _) = self.flush(cx);
         let (alias, word) = (address >> 24 & 3, address & WORD);
         if enabled
@@ -219,7 +224,7 @@ impl Xip {
     /// "A write to the 0x10… mirror will look up the addressed location
     /// in the cache, and delete any matching entry found" (section
     /// 2.6.3.2).
-    fn window_write(&mut self, address: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn window_write(&mut self, address: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if address >> 24 & 3 != 0 {
             return Err(unmodelled("a write to the XIP address window at 0x11 to 0x13"));
         }
@@ -249,7 +254,7 @@ impl Registers for Xip {
         Some(lanes(self.cache.get(address & WORD)?, address, size))
     }
 
-    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         match address >> 24 {
             0x10..=0x13 => self.window_read(address, size, cx),
             0x15 => Err(unmodelled(CACHE_AS_SRAM)),
@@ -257,7 +262,13 @@ impl Registers for Xip {
         }
     }
 
-    fn write(&mut self, address: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        address: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match address >> 24 {
             0x10..=0x13 => self.window_write(address, cx),
             0x15 => Err(unmodelled(CACHE_AS_SRAM)),
@@ -270,11 +281,11 @@ impl Registers for Xip {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_asm::thumb_asm;
+    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::Stop;
     use microsim_core::sim::net::Level;
 
-    use super::*;
     use crate::tests::{chip_with_flash_running, code, release};
 
     const IO_QSPI: u32 = 0x4001_8000;
@@ -370,7 +381,7 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "XIP".into(), what }
+        Fault::Peripheral { peripheral: "XIP_SSI".into(), fault: super::unmodelled(what) }
     }
 
     /// A read from the XIP window reads the flash at its address through an SSI
@@ -723,8 +734,7 @@ mod tests {
     #[test]
     fn a_read_from_outside_the_core_that_the_cache_cannot_answer_is_refused() {
         let mut chip = chip(READS, [0x1000_0040, SRAM, SRAM, SRAM]);
-        let outside =
-            Fault::Unmodelled { what: "an access from outside the core that is answered later" };
+        let outside = unmodelled("an access from outside the core that is answered later");
         assert_eq!(chip.read(0x1000_0040, Size::Word), Err(outside));
         assert_eq!(chip.run(10_000), Ok(Stop::Halted));
         assert_eq!(chip.read(0x1000_0040, Size::Word), Ok(word(0x40)));

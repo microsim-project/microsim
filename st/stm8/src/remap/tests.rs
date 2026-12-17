@@ -2,15 +2,16 @@
 //! and an STM8S105 with AFR bits set in OPT2, as a programmer writes them.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::Remap;
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::{Description, stm8s103, stm8s105};
 
 /// OPT2 and NOPT2. DS6120 rev 15 table 11.
@@ -47,11 +48,12 @@ fn an_afr_bit_moves_a_function_to_its_remapped_pad() {
 #[test]
 fn a_reserved_afr_bit_or_one_for_tli_faults() {
     let remap = Remap::new(&stm8s103::device().pads);
-    let reserved = Err(Fault::Undefined { what: "an AFR bit of OPT2 that the datasheet reserves" });
+    let reserved =
+        Err(PeripheralFault::Undefined { what: "an AFR bit of OPT2 that the datasheet reserves" });
     for bit in [2, 5, 6] {
         assert_eq!(remap.check(1 << bit), reserved, "AFR{bit}");
     }
-    let tli = Err(Fault::Unmodelled { what: "remapping TLI with an AFR bit of OPT2" });
+    let tli = Err(PeripheralFault::Unmodelled { what: "remapping TLI with an AFR bit of OPT2" });
     assert_eq!(remap.check(1 << 3), tli);
     assert_eq!(remap.check(1 << 7 | 1 << 4), Ok(()), "PC3 and PC4, and PB4 and PB5");
 }
@@ -63,7 +65,7 @@ fn a_reserved_afr_bit_or_one_for_tli_faults() {
 #[test]
 fn two_afr_bits_that_remap_one_port_fault() {
     let remap = Remap::new(&stm8s105::device().pads);
-    let one_port = Err(Fault::Undefined {
+    let one_port = Err(PeripheralFault::Undefined {
         what: "two AFR bits of OPT2 that remap pads of one port, which the datasheets forbid",
     });
     assert_eq!(remap.check(1 << 5 | 1 << 6), one_port);
@@ -120,12 +122,14 @@ fn enabling_a_peripheral_that_afr_bits_leave_on_no_pin_faults() {
     let mut mcu = chip_with_afr(stm8s103::device(), spi, 1 << 0);
     let what = "the SPI enabled with SPI_SCK, SPI_MOSI or SPI_MISO on no pin, as the AFR bits \
                 of OPT2 have it";
-    let fault = Fault::UnmodelledIn { peripheral: "SPI".into(), what };
+    let fault = PeripheralFault::Unmodelled { what };
+    let fault = Fault::Peripheral { peripheral: "SPI".into(), fault };
     assert_eq!(mcu.run_to(Time::from_us(100)), Err(fault));
     let i2c = stm8_asm!("mov 0x5212, #2\n mov 0x5210, #0x01\n jra .");
     let mut mcu = chip_with_afr(stm8s103::device(), i2c, 1 << 4);
     let what = "the I2C enabled with I2C_SCL or I2C_SDA on no pin, as the AFR bits of OPT2 have it";
-    let fault = Fault::UnmodelledIn { peripheral: "I2C".into(), what };
+    let fault = PeripheralFault::Unmodelled { what };
+    let fault = Fault::Peripheral { peripheral: "I2C".into(), fault };
     assert_eq!(mcu.run_to(Time::from_us(100)), Err(fault));
 }
 
@@ -168,12 +172,16 @@ fn afr_bits_that_cannot_be_loaded_fault_at_reset() {
     let program = stm8_asm!("jra .");
     let mut mcu = chip_with_afr(stm8s103::device(), program, 1 << 1 | 1 << 0);
     let forbidden = "option bits that the datasheet forbids setting together";
-    assert_eq!(mcu.run_to(Time::from_us(100)), Err(Fault::Undefined { what: forbidden }));
+    assert_eq!(
+        mcu.run_to(Time::from_us(100)),
+        Err(named("FLASH", PeripheralFault::Undefined { what: forbidden }))
+    );
     let mut mcu = chip_with_afr(stm8s103::device(), program, 1 << 1);
     mcu.write(NOPT2, Size::Byte, 0xFF).unwrap();
     let what = "an option byte and its complement not complementary, which RM0016 rev 14 section \
                 8.3.6 says causes an EMC reset";
-    let fault = Fault::UnmodelledIn { peripheral: "FLASH".into(), what };
+    let fault = PeripheralFault::Unmodelled { what };
+    let fault = Fault::Peripheral { peripheral: "FLASH".into(), fault };
     assert_eq!(mcu.run_to(Time::from_us(100)), Err(fault));
 }
 
@@ -186,7 +194,10 @@ fn afr4_gives_tim1s_break_input_pb5() {
     let program = stm8_asm!("mov 0x526D, #0x10\n jra .");
     let mut shipped = chip_with_afr(stm8s103::device(), program, 0);
     let what = "TIM1's break input without a pin";
-    assert_eq!(shipped.run_to(Time::from_us(100)), Err(Fault::Unmodelled { what }));
+    assert_eq!(
+        shipped.run_to(Time::from_us(100)),
+        Err(named("TIM1", PeripheralFault::Unmodelled { what }))
+    );
     let mut remapped = chip_with_afr(stm8s103::device(), program, 1 << 4);
     let net = remapped.pin("PB5").unwrap();
     let driver = remapped.sim.build_component("bench", None).add_driver(net);

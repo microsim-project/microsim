@@ -85,7 +85,7 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
@@ -623,7 +623,7 @@ impl Regs {
 
     /// Take the edges of SCK up to now, and drive MISO as the selection
     /// says.
-    fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let now = cx.time();
         let changes: Vec<(Time, Level)> = cx
             .nets
@@ -646,7 +646,7 @@ impl Regs {
             cx.report(finding);
         }
         if high && self.slave.edges != 0 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the SPI deselected as slave in the middle of a byte",
             });
         }
@@ -665,7 +665,7 @@ impl Regs {
         level: Level,
         previous: Level,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         let mut findings = Vec::new();
         let high = self.internal_nss(cx.nets, time, &mut |finding| findings.push(finding));
         let selected = !high;
@@ -691,7 +691,7 @@ impl Regs {
         let leading = (level == Level::High) != idle;
         if self.slave.edges == 0 {
             if !leading {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a slave byte that starts with SCK away from CPOL's idle level",
                 });
             }
@@ -762,23 +762,23 @@ impl Regs {
     // ---- registers ----
 
     /// A change that section 20.4.1 rules out while SPE is set.
-    fn while_disabled(&self, changed: u8, what: &'static str) -> Result<(), Fault> {
+    fn while_disabled(&self, changed: u8, what: &'static str) -> Result<(), PeripheralFault> {
         if self.cr1 & SPE != 0 && changed != 0 {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
     /// A change that section 20.4.1 rules out "when the communication is
     /// ongoing".
-    fn while_idle(&self, changed: u8, what: &'static str) -> Result<(), Fault> {
+    fn while_idle(&self, changed: u8, what: &'static str) -> Result<(), PeripheralFault> {
         if (self.busy() || (self.tdr.is_some() && self.cr1 & SPE != 0)) && changed != 0 {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let changed = self.cr1 ^ value;
         let stays_on = self.cr1 & value & SPE != 0;
         // Section 20.3.1, note 1: "Prior to changing the CPOL/CPHA bits the
@@ -789,12 +789,12 @@ impl Regs {
             "changing BR, MSTR or LSBFIRST during a byte",
         )?;
         if stays_on && changed & MSTR != 0 {
-            return Err(Fault::Unmodelled { what: "changing MSTR while SPE is set" });
+            return Err(PeripheralFault::Unmodelled { what: "changing MSTR while SPE is set" });
         }
         if changed & SPE != 0 && value & SPE == 0 && (self.busy() || self.tdr.is_some()) {
             // Section 20.3.8: disabling the SPI during a transfer "can cause
             // the current transfer to be corrupted".
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "clearing SPE during a byte, or with one waiting in DR",
             });
         }
@@ -810,13 +810,13 @@ impl Regs {
             }
         }
         if value & SPE != 0 && self.unrouted {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the SPI enabled with SPI_SCK, SPI_MOSI or SPI_MISO on no pin, as the AFR \
                        bits of OPT2 have it",
             });
         }
         if value & SPE != 0 && self.cr2 & SSM == 0 && self.pins.nss_pin.is_none() {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "the SPI enabled with hardware NSS (SSM clear) on a chip whose option \
                        bytes put SPI_NSS on no pin",
             });
@@ -831,12 +831,12 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr2(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(&(_, what)) = CR2_UNMODELLED.iter().find(|&&(bits, _)| value & bits != 0) {
-            return Err(Fault::Unmodelled { what });
+            return Err(PeripheralFault::Unmodelled { what });
         }
         if value & SSM == 0 && self.cr1 & SPE != 0 && self.pins.nss_pin.is_none() {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "the SPI enabled with hardware NSS (SSM clear) on a chip whose option \
                        bytes put SPI_NSS on no pin",
             });
@@ -846,9 +846,9 @@ impl Regs {
         Ok(())
     }
 
-    fn write_sr(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_sr(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if (self.ovr && value & OVR == 0) || (self.modf && value & MODF == 0) {
-            return Err(Fault::Undefined {
+            return Err(PeripheralFault::Undefined {
                 what: "writing 0 to SPI_SR.OVR or MODF, which RM0016 rev 14 section 20.4.4 \
                        marks rc_w0, but section 20.3.9 clears by a sequence of accesses",
             });
@@ -863,14 +863,14 @@ impl Regs {
         self.rdr
     }
 
-    fn write_dr(&mut self, value: u8, cycle: u64) -> Result<(), Fault> {
+    fn write_dr(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         if self.cr1 & SPE == 0 {
-            return Err(Fault::Unmodelled { what: "writing DR while SPE is clear" });
+            return Err(PeripheralFault::Unmodelled { what: "writing DR while SPE is clear" });
         }
         if !self.txe() {
             // Section 20.3.5: "Otherwise, it will overwrite the data which was
             // previously written in the Tx buffer."
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "writing DR while TXE is clear, over the byte waiting to be sent",
             });
         }
@@ -882,13 +882,20 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(&mut self, offset: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match offset {
             CR1 => self.write_cr1(value, cx)?,
             CR2 => self.write_cr2(value, cx)?,
             ICR => {
                 if value & ICR_RESERVED != 0 {
-                    return Err(Fault::Unmodelled { what: "setting a reserved bit of ICR" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "setting a reserved bit of ICR",
+                    });
                 }
                 self.icr = value;
             }
@@ -897,12 +904,12 @@ impl Regs {
             CRCPR => self.crcpr = value,
             // Read-only.
             RXCRCR | TXCRCR => {}
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         }
         Ok(())
     }
 
-    fn read_register(&mut self, offset: u32) -> Result<u8, Fault> {
+    fn read_register(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
         Ok(match offset {
             CR1 => self.cr1,
             CR2 => self.cr2,
@@ -921,23 +928,23 @@ impl Regs {
             DR => self.read_dr(),
             CRCPR => self.crcpr,
             RXCRCR | TXCRCR => {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "a read of SPI_RXCRCR or TXCRCR, which RM0016 rev 14 says reset to \
                            0x00 and the datasheets to 0xFF",
                 });
             }
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         })
     }
 
     /// Check an access, which has to be a byte, with the gate open, and
     /// bring a slave up to now.
-    fn prepare(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn prepare(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access wider than a byte" });
+            return Err(PeripheralFault::Unmodelled { what: "an access wider than a byte" });
         }
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "an access with the SPI's clock gated off in CLK_PCKENR1",
             });
         }
@@ -959,29 +966,27 @@ impl Regs {
     }
 }
 
-/// `fault`, naming the SPI if it is one of what the model leaves out.
-fn named(fault: Fault) -> Fault {
-    match fault {
-        Fault::Unmodelled { what } => Fault::UnmodelledIn { peripheral: "SPI".into(), what },
-        fault => fault,
-    }
-}
-
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;
             regs.read_register(offset)
         });
         self.hold_gate(cx);
-        result.map(u32::from).map_err(named)
+        result.map(u32::from)
     }
 
     /// A write that sets up what is not modelled faults, and changes
     /// nothing. The pins are looked up again, as a write is what makes the
     /// SPI use them.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.wire(cx);
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
@@ -989,7 +994,7 @@ impl Registers for Regs {
             regs.write_register(offset, value as u8, cx)
         });
         self.hold_gate(cx);
-        result.map_err(named)
+        result
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -1000,9 +1005,9 @@ impl Registers for Regs {
 
     /// Halt mode stops fMASTER. The model neither stops the SPI nor wakes
     /// the chip as a slave, RM0016 rev 14 section 20.3.10 table 45.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.cr1 & SPE != 0 {
-            return Err(named(Fault::Unmodelled { what: "Halt mode with the SPI enabled" }));
+            return Err(PeripheralFault::Unmodelled { what: "Halt mode with the SPI enabled" });
         }
         Ok(false)
     }

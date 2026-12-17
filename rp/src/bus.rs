@@ -1,18 +1,17 @@
 //! What every peripheral of an RP2040 has in common on the bus.
 
 use microsim_chipdesc::Peripheral as Described;
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::{BLOCK, Shared};
 
-/// The names of a peripheral and of its registers, for the faults it
-/// raises.
+/// The names of a peripheral's registers, for the faults it raises. The
+/// chip names the peripheral.
 #[derive(Clone, Debug)]
 pub(crate) struct Names {
-    peripheral: String,
     base: u32,
     /// The offset, size in bytes and name of each register.
     registers: Vec<(u32, u32, String)>,
@@ -25,25 +24,20 @@ impl Names {
             .iter()
             .map(|register| (register.address - base, register.size / 8, register.name.clone()))
             .collect();
-        Names { peripheral: peripheral.name.clone(), base, registers }
+        Names { base, registers }
     }
 
     /// The fault for an access at `address` that has no model, naming the
     /// register the description has there. At an alias for atomic access
     /// it names the register the alias is of.
-    pub(crate) fn no_model(&self, address: u32) -> Fault {
+    pub(crate) fn no_model(&self, address: u32) -> PeripheralFault {
         let offset = address - self.base;
         let register = self
             .registers
             .iter()
             .find(|(start, size, _)| (*start..start + size).contains(&(offset % BLOCK)))
             .map(|(_, _, name)| name.clone());
-        Fault::NoModel { peripheral: self.peripheral.clone(), register, offset }
-    }
-
-    /// The fault for something of this peripheral that has no model.
-    pub(crate) fn unmodelled(&self, what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: self.peripheral.clone(), what }
+        PeripheralFault::NoModel { register, offset }
     }
 }
 
@@ -220,22 +214,25 @@ impl<B: Block> Bus<B> {
         held
     }
 
-    fn fault(&self, address: u32, refused: Refused) -> Fault {
+    fn fault(&self, address: u32, refused: Refused) -> PeripheralFault {
         match refused {
             Refused::NoModel => self.names.no_model(address),
-            Refused::Unmodelled(what) => self.names.unmodelled(what),
+            Refused::Unmodelled(what) => PeripheralFault::Unmodelled { what },
         }
     }
 }
 
 impl<B: Block> MemoryMapped for Bus<B> {
-    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if self.in_reset(cx) && !self.block.reads_in_reset() {
-            return Err(self.names.unmodelled("a read while RESETS holds it in reset"));
+            let what = "a read while RESETS holds it in reset";
+            return Err(PeripheralFault::Unmodelled { what });
         }
         let offset = (address - self.names.base) & !3;
         if offset >= BLOCK {
-            return Err(self.names.unmodelled("a read at an alias for atomic access"));
+            return Err(PeripheralFault::Unmodelled {
+                what: "a read at an alias for atomic access",
+            });
         }
         let register =
             self.block.read(offset, cx).map_err(|refused| self.fault(address, refused))?;
@@ -247,7 +244,13 @@ impl<B: Block> MemoryMapped for Bus<B> {
         })
     }
 
-    fn write(&mut self, address: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        address: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let replicated = match size {
             Size::Byte => (value & 0xFF) * 0x0101_0101,
             Size::Half => (value & 0xFFFF) * 0x0001_0001,
@@ -270,9 +273,9 @@ impl<B: Block> MemoryMapped for Bus<B> {
             self.block.reset();
             return match unchanged {
                 true => Ok(()),
-                false => Err(self
-                    .names
-                    .unmodelled("a write that changes a register while RESETS holds it in reset")),
+                false => Err(PeripheralFault::Unmodelled {
+                    what: "a write that changes a register while RESETS holds it in reset",
+                }),
             };
         }
         self.block.write(offset, new, cx).map_err(|refused| self.fault(address, refused))
@@ -290,7 +293,7 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.interrupts(cycle)
     }
 
-    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.block.chip_reset(cause, cx);
         Ok(())
     }
@@ -299,11 +302,17 @@ impl<B: Block> Peripheral for Bus<B> {
 /// So that a block with a function that runs alongside it can be an
 /// [`Async`](microsim_core::peripheral::task::Async) peripheral.
 impl<B: Block> Registers for Bus<B> {
-    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         MemoryMapped::read(self, address, size, cx)
     }
 
-    fn write(&mut self, address: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        address: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         MemoryMapped::write(self, address, size, value, cx)
     }
 
@@ -317,11 +326,17 @@ impl<B: Block> Registers for Bus<B> {
 pub(crate) struct Unmodelled(pub Names);
 
 impl MemoryMapped for Unmodelled {
-    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, address: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Err(self.0.no_model(address))
     }
 
-    fn write(&mut self, address: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        address: u32,
+        _: Size,
+        _: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         Err(self.0.no_model(address))
     }
 }
@@ -330,7 +345,7 @@ impl Peripheral for Unmodelled {
     fn poll(&mut self, _: &mut BusCx) {}
 
     /// It has no state to reset.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         Ok(())
     }
 }
@@ -339,7 +354,7 @@ impl Peripheral for Unmodelled {
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::{Builder, Describe, Standalone};
-    use microsim_core::sim;
+    use microsim_core::{Fault, sim};
 
     use super::*;
     use crate::resets::Resets;
@@ -368,8 +383,8 @@ mod tests {
         }
     }
 
-    fn names(peripheral: &str, base: u32) -> Names {
-        Names { peripheral: peripheral.into(), base, registers: vec![(4, 4, "SECOND".into())] }
+    fn names(base: u32) -> Names {
+        Names { base, registers: vec![(4, 4, "SECOND".into())] }
     }
 
     /// A chip with the two registers at `BASE`, with aliases, on bit 0 of
@@ -386,10 +401,9 @@ mod tests {
         fn describe(self: Box<Self>, sim: &mut sim::Builder) -> Result<Builder, BuildError> {
             let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
             builder.memory("ram", 0, 0x100, true, 0);
-            let plain =
-                Bus { block: Plain::default(), names: names("PLAIN", BASE), reset: Some(1) };
+            let plain = Bus { block: Plain::default(), names: names(BASE), reset: Some(1) };
             builder.peripheral("PLAIN", BASE, BASE + 4 * BLOCK - 1, plain);
-            let resets = Bus { block: Resets, names: names("RESETS", RESETS), reset: None };
+            let resets = Bus { block: Resets, names: names(RESETS), reset: None };
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
             let nets = crate::pad::QSPI.map(|name| sim.add_net(name));
             let gpios = crate::pad::GPIOS.map(|name| sim.add_net(name));
@@ -407,7 +421,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "PLAIN".into(), what }
+        Fault::Peripheral {
+            peripheral: "PLAIN".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     /// A narrow read picks its bytes out of the whole register.
@@ -479,15 +496,18 @@ mod tests {
     /// A register the block refuses faults with its name, at an alias too.
     #[test]
     fn a_register_without_a_model_is_named() {
-        let named = |offset: u32, register: Option<&str>| Fault::NoModel {
-            peripheral: "PLAIN".into(),
+        let fault = |offset: u32, register: Option<&str>| PeripheralFault::NoModel {
             register: register.map(str::to_owned),
             offset,
+        };
+        let named = |offset, register| Fault::Peripheral {
+            peripheral: "PLAIN".into(),
+            fault: fault(offset, register),
         };
         let mut chip = chip(false);
         assert_eq!(chip.read(BASE + 8, Size::Word), Err(named(8, None)));
         assert_eq!(chip.write(BASE + 0x3008, Size::Word, 0), Err(named(0x3008, None)));
-        assert_eq!(names("PLAIN", BASE).no_model(BASE + 0x2004), named(0x2004, Some("SECOND")));
+        assert_eq!(names(BASE).no_model(BASE + 0x2004), fault(0x2004, Some("SECOND")));
     }
 
     /// A peripheral held in reset faults on a read and on a write that changes

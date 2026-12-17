@@ -8,12 +8,13 @@ use super::asm::Asm;
 use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::testing::{
-    build, build_for, crystal, elf_flash, label, load_elf, load_elf_for, mcu_with, run_to_halt,
-    step_to,
+    build, build_for, crystal, elf_flash, in_peripheral, label, load_elf, load_elf_for, mcu_with,
+    run_to_halt, step_to,
 };
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
+use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{Reset, Size};
@@ -1341,7 +1342,8 @@ fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
             sleep
         "
     ));
-    assert!(matches!(mcu.run(100), Err(Fault::Unmodelled { .. })));
+    let fault = PeripheralFault::Unmodelled { what: "sleep modes other than idle" };
+    assert_eq!(mcu.run(100), Err(in_peripheral("SYSTEM", fault)));
     assert_eq!(mcu.cpu.pc, 2);
 }
 
@@ -1353,7 +1355,8 @@ fn unmodelled_timer_modes_stop_the_run() {
             out TCCR0A, r16         ; fast PWM
         "
     ));
-    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "Timer0 PWM modes" }));
+    let fault = PeripheralFault::Unmodelled { what: "Timer0 PWM modes" };
+    assert_eq!(mcu.run(100), Err(in_peripheral("TC0", fault)));
     assert_eq!(mcu.cpu.pc, 1);
 }
 
@@ -1606,7 +1609,8 @@ fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
         ),
     ] {
         let mut mcu = load_elf(program);
-        assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what }));
+        let fault = PeripheralFault::Unmodelled { what };
+        assert_eq!(mcu.run(100), Err(in_peripheral("SYSTEM", fault)));
     }
     // The values that leave things as they are go through.
     let mut mcu = load_elf(avr_asm!(
@@ -1718,11 +1722,19 @@ fn clock_prescaler_settings_that_cannot_be_modelled_are_faults() {
     assert_eq!(set(16_000_000, 8), Ok(Stop::Halted));
     assert_eq!(
         set(16_000_000, 9),
-        Err(Fault::Unmodelled { what: "a reserved clock prescaler setting (CLKPS)" })
+        Err(in_peripheral(
+            "SYSTEM",
+            PeripheralFault::Unmodelled { what: "a reserved clock prescaler setting (CLKPS)" }
+        ))
     );
     assert_eq!(
         set(1_000_000, 8),
-        Err(Fault::Unmodelled { what: "a prescaled clock that is not a whole number of hertz" })
+        Err(in_peripheral(
+            "SYSTEM",
+            PeripheralFault::Unmodelled {
+                what: "a prescaled clock that is not a whole number of hertz"
+            }
+        ))
     );
 }
 

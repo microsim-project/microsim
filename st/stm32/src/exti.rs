@@ -41,7 +41,7 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, PortInputs, Shared,
@@ -229,9 +229,9 @@ impl Regs {
             cx.report(finding);
         }
         if remapped {
-            cx.fault(self.names.name(Fault::Unmodelled {
+            cx.fault(PeripheralFault::Unmodelled {
                 what: "a SYSCFG remap of a pin under an EXTI line that can set its pending bit",
-            }));
+            });
         }
         self.sync(cx.cycle);
     }
@@ -268,18 +268,18 @@ impl Regs {
 
     /// Check that the active lines are on pins that exist, and report the
     /// newly active lines whose pin is unclear now.
-    fn check_lines(&self, was_active: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check_lines(&self, was_active: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let active = self.active();
         let shared = cx.shared::<Shared>();
         let mut findings = Vec::new();
         for line in (0..16).filter(|line| active >> line & 1 != 0) {
             let Some(inputs) = self.source(line, shared) else {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "an EXTI line on a port the chip does not have",
                 });
             };
             if inputs.reserved >> line & 1 != 0 {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "an EXTI line on a pin that the option bytes make the NRST pin",
                 });
             }
@@ -297,7 +297,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn register(&self, offset: u32) -> Result<u32, Fault> {
+    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::RTSR1 => self.rtsr,
             reg::FTSR1 => self.ftsr,
@@ -321,10 +321,10 @@ impl Regs {
         value: u32,
         mask: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         let value = value & mask;
         let reserved = |bits: u32, what: &'static str| {
-            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
         let merge = |old: u32| old & !mask | value;
         let was_active = self.active();
@@ -361,7 +361,9 @@ impl Regs {
                 // port F, and the rest are reserved.
                 let bytes = (0..4).filter(|byte| mask >> (8 * byte) & 0xFF != 0);
                 if bytes.map(|byte| value >> (8 * byte) & 0xFF).any(|port| port == 4 || port > 5) {
-                    return Err(Fault::Unmodelled { what: "a reserved EXTI_EXTICRx port value" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved EXTI_EXTICRx port value",
+                    });
                 }
                 let index = ((offset - reg::EXTICR1) / 4) as usize;
                 self.exticr[index] = merge(self.exticr[index]);
@@ -370,13 +372,17 @@ impl Regs {
                 // Section 14.5.12: the reserved bits "must be kept at reset
                 // value", which is 1 for bits 20 to 22, 24 and 26 to 30.
                 if (value ^ IMR_RESET) & mask & !IMR_BITS != 0 {
-                    return Err(Fault::Unmodelled { what: "a reserved bit of EXTI_IMR1" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved bit of EXTI_IMR1",
+                    });
                 }
                 self.imr = merge(self.imr);
             }
             reg::EMR1 => {
                 if value != 0 {
-                    return Err(Fault::Unmodelled { what: "CPU events from EXTI (EXTI_EMR1)" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "CPU events from EXTI (EXTI_EMR1)",
+                    });
                 }
             }
             offset => return Err(self.names.no_model(offset)),
@@ -414,7 +420,12 @@ fn size_mask(size: Size) -> u32 {
 }
 
 impl Regs {
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         self.catch_up(cx);
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
@@ -427,7 +438,7 @@ impl Regs {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         self.catch_up(cx);
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
@@ -438,12 +449,18 @@ impl Regs {
 /// Section 14.5: "All the registers can be accessed with word (32-bit),
 /// half-word (16-bit) and byte (8-bit) access."
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_sized(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_sized(addr, size, value, cx)
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

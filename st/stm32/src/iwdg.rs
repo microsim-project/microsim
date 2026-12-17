@@ -41,7 +41,7 @@
 //! exist in the model, so the options IWDG_STOP and IWDG_STDBY have to be as
 //! shipped.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::{Time, first};
@@ -261,7 +261,7 @@ impl Regs {
         self.updates.iter().fold(0, |sr, &(value, ..)| sr | value.bit())
     }
 
-    fn register(&self, offset: u32) -> Result<u32, Fault> {
+    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             // Section 22.4.1: "write only, read 0x0000".
             reg::KR => 0,
@@ -300,18 +300,18 @@ impl Regs {
     }
 
     /// Start the update of `value` to `new`.
-    fn update(&mut self, value: Value, new: u32, cx: &BusCx) -> Result<(), Fault> {
+    fn update(&mut self, value: Value, new: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if !self.unlocked {
             // Section 22.3.4: the register is write-protected.
             return Ok(());
         }
         if !self.started {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "configuring the IWDG before starting it with 0xCCCC in IWDG_KR",
             });
         }
         if self.updates.iter().any(|&(under_way, ..)| under_way == value) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: match value {
                     Value::Prescaler => "writing IWDG_PR while PVU is set",
                     Value::Reload => "writing IWDG_RLR while RVU is set",
@@ -328,9 +328,14 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let reserved = |bits: u32, what: &'static str| {
-            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
         match offset {
             reg::KR => {
@@ -356,16 +361,21 @@ impl Regs {
         Ok(())
     }
 
-    fn check_size(size: Size) -> Result<(), Fault> {
+    fn check_size(size: Size) -> Result<(), PeripheralFault> {
         // Section 22.4: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
         if size == Size::Byte {
-            return Err(Fault::Unmodelled { what: "a byte access to an IWDG register" });
+            return Err(PeripheralFault::Unmodelled { what: "a byte access to an IWDG register" });
         }
         Ok(())
     }
 
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         Regs::check_size(size)?;
         self.sync(cx);
         let offset = addr - self.base;
@@ -379,14 +389,16 @@ impl Regs {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         Regs::check_size(size)?;
         self.sync(cx);
         let offset = addr - self.base;
         if offset & 2 != 0 {
             // The upper half of every register is reserved.
             if value != 0 {
-                return Err(Fault::Unmodelled { what: "a reserved bit of an IWDG register" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reserved bit of an IWDG register",
+                });
             }
             return Ok(());
         }
@@ -396,12 +408,18 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_sized(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_sized(addr, size, value, cx)
     }
 }
 

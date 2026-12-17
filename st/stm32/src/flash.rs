@@ -20,7 +20,7 @@
 //! The other registers, for programming and erasing flash and the option
 //! bytes, are a fault.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Shared;
@@ -62,20 +62,22 @@ impl Flash {
         Flash { base: description.base, names: Names::new(description), gate, acr: ACR_RESET }
     }
 
-    fn write_acr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_acr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if (new ^ ACR_RESET) & !ACR_FIELDS != 0 {
-            return Err(Fault::Unmodelled { what: "changing a reserved bit of FLASH_ACR" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing a reserved bit of FLASH_ACR",
+            });
         }
         let latency = new & LATENCY;
         if latency > 1 {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a reserved FLASH_ACR LATENCY value (only 0 and 1 exist)",
             });
         }
         if new & ICRST != 0 && new & ICEN != 0 {
             // "This bit can be written only when the instruction cache is
             // disabled."
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "resetting the instruction cache while it is enabled (FLASH_ACR ICRST)",
             });
         }
@@ -89,10 +91,15 @@ impl Flash {
 }
 
 impl Flash {
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the flash interface with its clock disabled in RCC",
             });
         }
@@ -109,10 +116,10 @@ impl Flash {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         let offset = addr - self.base;
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "the flash interface with its clock disabled in RCC",
             });
         }
@@ -127,12 +134,18 @@ impl Flash {
 /// FLASH_ACR takes byte, halfword and word accesses. The other registers,
 /// for programming flash, are faults.
 impl MemoryMapped for Flash {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_register(addr, size, value, cx)
     }
 }
 
@@ -142,7 +155,7 @@ impl Peripheral for Flash {
 
     /// FLASH_ACR goes back to its reset value. The flash latency it sets
     /// is the clock tree's, which the chip puts back itself.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.acr = ACR_RESET;
         Ok(())
     }
@@ -157,14 +170,13 @@ mod tests {
     use crate::stm32c031::device;
 
     /// FLASH refusing something it does not model.
-    fn refused<T>(what: &'static str) -> Result<T, Fault> {
-        Err(Fault::UnmodelledIn { peripheral: "FLASH".into(), what })
+    fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// A FLASH register the model does not implement.
-    fn no_model<T>(register: &str, offset: u32) -> Result<T, Fault> {
-        let peripheral = "FLASH".into();
-        Err(Fault::NoModel { peripheral, register: Some(register.into()), offset })
+    fn no_model<T>(register: &str, offset: u32) -> Result<T, PeripheralFault> {
+        Err(PeripheralFault::NoModel { register: Some(register.into()), offset })
     }
 
     struct Bench {
@@ -181,14 +193,14 @@ mod tests {
     }
 
     impl Bench {
-        fn read(&mut self, offset: u32, size: Size) -> Result<u32, Fault> {
+        fn read(&mut self, offset: u32, size: Size) -> Result<u32, PeripheralFault> {
             let mut effects = vec![];
             let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             self.flash.read(0x4002_2000 + offset, size, &mut cx)
         }
 
-        fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), Fault> {
+        fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<(), PeripheralFault> {
             let mut effects = vec![];
             let mut cx = BusCx::new(1, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);

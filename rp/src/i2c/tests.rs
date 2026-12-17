@@ -1,10 +1,10 @@
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::ComponentId;
-use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Fault, PeripheralFault};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
 use crate::rp2040::{self, Config};
@@ -274,7 +274,7 @@ fn port(chip: &Standalone, p: [NetId; 8]) -> u32 {
 }
 
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::UnmodelledIn { peripheral: "I2C0".into(), what }
+    Fault::Peripheral { peripheral: "I2C0".into(), fault: PeripheralFault::Unmodelled { what } }
 }
 
 /// A target on the bench, a test's own: it pulls SDA low through `driver`

@@ -12,11 +12,12 @@
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
 
-use super::{Fault, Shared};
+use super::Shared;
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fuses::SystemClock;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 
@@ -162,13 +163,13 @@ impl System {
     ];
 
     /// What SLEEP does: `Ok(true)` if the CPU stops.
-    pub fn sleep(&self) -> Result<bool, Fault> {
+    pub fn sleep(&self) -> Result<bool, PeripheralFault> {
         if self.smcr & SMCR_SE == 0 {
             return Ok(false);
         }
         if self.smcr & SMCR_MODE != 0 {
             // The deeper modes stop clocks that the timers run from.
-            return Err(Fault::Unmodelled { what: "sleep modes other than idle" });
+            return Err(PeripheralFault::Unmodelled { what: "sleep modes other than idle" });
         }
         Ok(true)
     }
@@ -191,7 +192,7 @@ impl System {
         }
     }
 
-    fn write_clkpr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_clkpr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let cycle = cx.cycle;
         let armed = self.clkpce_until.is_some_and(|until| cycle <= until);
         if value == CLKPR_CLKPCE {
@@ -199,7 +200,7 @@ impl System {
         } else if armed && value & CLKPR_CLKPCE == 0 {
             let clkps = value & CLKPR_CLKPS;
             if clkps > 8 {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a reserved clock prescaler setting (CLKPS)",
                 });
             }
@@ -212,10 +213,10 @@ impl System {
 
     /// Ask the chip to run at the source's frequency divided as CLKPS
     /// says, from the edge after the access.
-    fn retime(&mut self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn retime(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let division = 1 << self.clkps;
         if !self.source_hz.is_multiple_of(division) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "a prescaled clock that is not a whole number of hertz",
             });
         }
@@ -231,7 +232,12 @@ impl System {
     /// Section 6.7 of Atmel-7766J does not say how long the switch takes.
     /// The model switches from the edge after the write, as the clock
     /// prescaler does.
-    fn write_switch(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_switch(
+        &mut self,
+        addr: u16,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let switch =
             self.switch.as_mut().expect("only a chip with a clock switch has its registers");
         let pll = self.pll.as_ref().filter(|pll| pll.enabled());
@@ -240,7 +246,7 @@ impl System {
         // Section 6.10.1 disables the PLL before switching from the clock
         // it runs on, and 6.10.2 enables it after.
         if pll.map(|pll| pll.input_hz(switch)) != input_hz {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "changing the PLL's input while it runs (CLKSEL0, RCCTRL)",
             });
         }
@@ -259,7 +265,7 @@ impl System {
 }
 
 impl MemoryMapped for System {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(match self.layout.model(addr as u16) {
             SMCR => self.smcr,
@@ -281,7 +287,13 @@ impl MemoryMapped for System {
         }))
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let value = value as u8;
         match self.layout.model(addr as u16) {
@@ -289,16 +301,20 @@ impl MemoryMapped for System {
             // Section 11.9.1 says how to clear a flag, by writing a zero,
             // and not what writing a one to a clear flag does.
             MCUSR if value & MCUSR_FLAGS & !self.mcusr != 0 => {
-                return Err(Fault::Undefined {
+                return Err(PeripheralFault::Undefined {
                     what: "writing a one to a clear reset flag in MCUSR",
                 });
             }
             MCUSR => self.mcusr &= value,
             MCUCR if value & MCUCR_PUD != 0 => {
-                return Err(Fault::Unmodelled { what: "the global pull-up disable (PUD)" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the global pull-up disable (PUD)",
+                });
             }
             MCUCR if value & MCUCR_IVSEL != 0 => {
-                return Err(Fault::Unmodelled { what: "moving the interrupt vectors (IVSEL)" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "moving the interrupt vectors (IVSEL)",
+                });
             }
             MCUCR => {
                 self.mcucr = value & !MCUCR_JTD | self.mcucr & MCUCR_JTD;
@@ -342,20 +358,20 @@ impl Peripheral for System {
     /// JTD is cleared, Atmel-7766J section 26.5.1, which enables the JTAG
     /// interface again if JTAGEN is programmed. The clock switch starts
     /// again as the fuses select, and the PLL disabled.
-    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mcusr = match cause {
             Reset::PowerOn => MCUSR_PORF,
             Reset::External => self.mcusr | MCUSR_EXTRF,
             Reset::Software => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a software reset, which an AVR cannot have",
                 });
             }
             Reset::Watchdog => {
-                return Err(Fault::Unmodelled { what: "a watchdog reset (MCUSR WDRF)" });
+                return Err(PeripheralFault::Unmodelled { what: "a watchdog reset (MCUSR WDRF)" });
             }
             Reset::WindowWatchdog => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "a window watchdog reset, which an AVR cannot have",
                 });
             }

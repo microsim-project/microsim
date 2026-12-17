@@ -36,7 +36,7 @@
 
 use std::iter;
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
@@ -259,15 +259,20 @@ impl Regs {
     // ---- registers ----
 
     /// Write `value` to the register at `addr`.
-    fn write_register(&mut self, addr: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        addr: u32,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let reserved = |bits: u8, what: &'static str| {
-            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
         match self.layout.spaced(addr - self.base) {
             CR1 => {
                 reserved(ARPE | OPM | URS | UDIS | CEN, "setting a reserved bit of TIM4_CR1")?;
                 if value & OPM != 0 {
-                    return Err(Fault::Unmodelled { what: "TIM4 one-pulse mode (OPM)" });
+                    return Err(PeripheralFault::Unmodelled { what: "TIM4 one-pulse mode (OPM)" });
                 }
                 self.write_cr1(value, cx)?;
             }
@@ -286,7 +291,9 @@ impl Regs {
             }
             CNTR => {
                 if value > self.arr_now {
-                    return Err(Fault::Unmodelled { what: "TIM4_CNTR set above TIM4_ARR" });
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "TIM4_CNTR set above TIM4_ARR",
+                    });
                 }
                 self.cnt = value;
             }
@@ -296,7 +303,7 @@ impl Regs {
             }
             ARR => {
                 if value == 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "a TIM4 auto-reload value of 0, which RM0016 does not describe",
                     });
                 }
@@ -305,21 +312,23 @@ impl Regs {
                     self.load_arr()?;
                 }
             }
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         Ok(())
     }
 
     /// ARR without preload: the active register takes it at once.
-    fn load_arr(&mut self) -> Result<(), Fault> {
+    fn load_arr(&mut self) -> Result<(), PeripheralFault> {
         if self.arr < self.cnt {
-            return Err(Fault::Unmodelled { what: "TIM4_ARR set below TIM4_CNTR without preload" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "TIM4_ARR set below TIM4_CNTR without preload",
+            });
         }
         self.arr_now = self.arr;
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & ARPE == 0 && self.arr != self.arr_now {
             self.load_arr()?;
         }
@@ -360,19 +369,23 @@ impl Regs {
         }
     }
 
-    fn check(&self, size: Size, cx: &BusCx) -> Result<(), Fault> {
+    fn check(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to TIM4 wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to TIM4 wider than a byte",
+            });
         }
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled { what: "TIM4 with its clock gated off in CLK_PCKENR1" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "TIM4 with its clock gated off in CLK_PCKENR1",
+            });
         }
         Ok(())
     }
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx.cycle);
         let value = match self.layout.spaced(addr - self.base) {
@@ -383,12 +396,18 @@ impl Registers for Regs {
             CNTR => self.cnt,
             PSCR => self.psc,
             ARR => self.arr,
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
         Ok(value.into())
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx.cycle);
         self.write_register(addr, value as u8, cx)
@@ -400,9 +419,9 @@ impl Registers for Regs {
 
     /// Halt mode stops fMASTER, which the model cannot stop under a counter
     /// that runs. RM0016 rev 14 section 10.2.2.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.cr1 & CEN != 0 {
-            return Err(Fault::Unmodelled { what: "Halt mode while the counter runs" });
+            return Err(PeripheralFault::Unmodelled { what: "Halt mode while the counter runs" });
         }
         Ok(false)
     }

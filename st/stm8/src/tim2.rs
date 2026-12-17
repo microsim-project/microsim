@@ -126,7 +126,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
-use microsim_core::{Fault, Finding};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::description::ModelledRegister;
 use crate::gate::Gate;
@@ -1126,12 +1126,12 @@ impl Regs {
 
     // ---- registers ----
 
-    fn unmodelled(&self, what: &'static str) -> Result<(), Fault> {
-        Err(Fault::Unmodelled { what })
+    fn unmodelled(&self, what: &'static str) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// Fault if `value` sets a bit outside `bits`.
-    fn reserved(&self, value: u8, bits: u8) -> Result<(), Fault> {
+    fn reserved(&self, value: u8, bits: u8) -> Result<(), PeripheralFault> {
         match value & !bits {
             0 => Ok(()),
             _ => self.unmodelled(self.kind.faults().reserved),
@@ -1155,7 +1155,7 @@ impl Regs {
         register: Register,
         value: u8,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         match register {
             Cr1 => self.write_cr1(value, cx)?,
             Cr2 => {
@@ -1305,7 +1305,7 @@ impl Regs {
     }
 
     /// ARR without preload: the active register takes it at once.
-    fn load_arr(&mut self) -> Result<(), Fault> {
+    fn load_arr(&mut self) -> Result<(), PeripheralFault> {
         if self.arr < self.cnt {
             return self.unmodelled("a timer's ARR set below its counter without preload");
         }
@@ -1313,7 +1313,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let faults = self.kind.faults();
         match self.kind {
             Kind::Tim1 => self.reserved(value, ARPE | CMS | DIR | OPM | URS | UDIS | CEN)?,
@@ -1363,7 +1363,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cnt(&mut self, cnt: u16) -> Result<(), Fault> {
+    fn write_cnt(&mut self, cnt: u16) -> Result<(), PeripheralFault> {
         if cnt > self.arr_now {
             return self.unmodelled("a timer's counter set above its ARR");
         }
@@ -1377,7 +1377,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ccmr(&mut self, index: usize, value: u8) -> Result<(), Fault> {
+    fn write_ccmr(&mut self, index: usize, value: u8) -> Result<(), PeripheralFault> {
         let (cnt, down) = (self.cnt, self.down);
         let tim1 = self.kind == Kind::Tim1;
         let channel = &self.channels[index];
@@ -1420,7 +1420,7 @@ impl Regs {
 
     /// The bits of channel `index`'s half of TIMx_CCERi, if it has one.
     /// Clearing CCiE resets the input prescaler (section 17.7.9).
-    fn write_ccer(&mut self, index: usize, bits: u8) -> Result<(), Fault> {
+    fn write_ccer(&mut self, index: usize, bits: u8) -> Result<(), PeripheralFault> {
         let Some(channel) = self.channels.get_mut(index) else { return Ok(()) };
         channel.ccer = bits;
         if !channel.enabled() {
@@ -1520,15 +1520,15 @@ impl Regs {
     }
 
     /// The register at `addr`, after checking the access.
-    fn register(&self, addr: u32, size: Size, cx: &BusCx) -> Result<Register, Fault> {
+    fn register(&self, addr: u32, size: Size, cx: &BusCx) -> Result<Register, PeripheralFault> {
         let faults = self.kind.faults();
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: faults.wide });
+            return Err(PeripheralFault::Unmodelled { what: faults.wide });
         }
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled { what: faults.gated });
+            return Err(PeripheralFault::Unmodelled { what: faults.gated });
         }
-        self.kind.register(addr - self.base).ok_or(Fault::BadDataAddress { addr })
+        self.kind.register(addr - self.base).ok_or(PeripheralFault::BadDataAddress { addr })
     }
 
     /// With MOE clear and OSSI set, that no channel in use with a
@@ -1536,7 +1536,7 @@ impl Regs {
     /// 17.5.8: "OCi and OCiN cannot be driven to their active level
     /// together", and table 38 assumes "that OISi and OISiN do not
     /// correspond with OCi and OCiN in active state".
-    fn check_idle_states(&self) -> Result<(), Fault> {
+    fn check_idle_states(&self) -> Result<(), PeripheralFault> {
         let both = |(index, channel): (usize, &Channel)| {
             let active = |bit: usize, polarity: u8| {
                 (self.oisr & 1 << bit != 0) != (channel.ccer & polarity != 0)
@@ -1555,7 +1555,7 @@ impl Regs {
     }
 
     /// The pin a channel that captures reads, which it must have.
-    fn check_pins(&self) -> Result<(), Fault> {
+    fn check_pins(&self) -> Result<(), PeripheralFault> {
         match (0..self.channels.len()).any(|index| self.input(index) == Some(None)) {
             true => self.unmodelled("a capture from a timer channel without a pin"),
             false => Ok(()),
@@ -1564,7 +1564,7 @@ impl Regs {
 }
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let register = self.register(addr, size, cx)?;
         self.sync(cx.cycle, cx.nets, cx.clock);
         Ok(self.read_register(register).into())
@@ -1572,7 +1572,13 @@ impl Registers for Regs {
 
     /// The pins are looked up again, as a write is what makes the timer use
     /// them.
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let register = self.register(addr, size, cx)?;
         self.sync(cx.cycle, cx.nets, cx.clock);
         self.pins = self.routes.inputs.each_ref().map(|route| route.now(cx));
@@ -1598,9 +1604,9 @@ impl Registers for Regs {
 
     /// Halt mode stops fMASTER, which the model cannot stop under a counter
     /// that runs. RM0016 rev 14 section 10.2.2.
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.cr1 & CEN != 0 {
-            return Err(Fault::Unmodelled { what: "Halt mode while the counter runs" });
+            return Err(PeripheralFault::Unmodelled { what: "Halt mode while the counter runs" });
         }
         Ok(false)
     }

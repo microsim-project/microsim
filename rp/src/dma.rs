@@ -45,6 +45,7 @@
 // TODO: an interrupt stays requested while RESETS holds the DMA in reset,
 // until the DMA is next accessed or transfers.
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, BusError, Size};
 use microsim_core::sim::first;
@@ -1065,7 +1066,7 @@ pub(crate) async fn run(cx: Cx<Bus<Dma>>) {
             // A trigger after this cycle's step waits for the next.
             cx.until(now + 1).await;
         } else if let Err(what) = step(&cx).await {
-            cx.access(|dma, bus| bus.fault(dma.names.unmodelled(what)));
+            cx.fault(PeripheralFault::Unmodelled { what });
             return;
         }
     }

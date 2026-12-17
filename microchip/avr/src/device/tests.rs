@@ -5,6 +5,7 @@ use crate::mega::Stop;
 use crate::testing::{crystal, crystal_for, load_elf_for};
 use crate::{Fault, atmega168p, timer16};
 use microsim_asm::avr_asm;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Level;
 
@@ -381,7 +382,8 @@ fn reads_as_described_after_reset(
             Ok(Stop::Halted) => assert_eq!(mcu.cpu.r[16] & defined, expected, "{name}"),
             // A model may refuse to read a value the datasheet leaves
             // undefined.
-            Err(Fault::Undefined { .. }) if defined != 0xFF => {}
+            Err(Fault::Peripheral { peripheral: by, fault: PeripheralFault::Undefined { .. } })
+                if defined != 0xFF && by == peripheral.name => {}
             other => panic!("{name}: {other:?}"),
         }
     }

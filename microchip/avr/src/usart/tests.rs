@@ -7,9 +7,10 @@
 use super::{DOR, FE, RXC, TXC, UDRE};
 use crate::Fault;
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{label, load_elf};
+use crate::testing::{in_peripheral, label, load_elf};
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
+use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
@@ -618,7 +619,10 @@ fn unmodelled_settings_are_faults() {
             sts UCSR0C, r16         ; even parity
         "
         )),
-        Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" })
+        Err(in_peripheral(
+            "USART0",
+            PeripheralFault::Unmodelled { what: "USART frame formats other than 8N1" }
+        ))
     );
     assert_eq!(
         fault(avr_asm!(
@@ -627,7 +631,10 @@ fn unmodelled_settings_are_faults() {
             sts UCSR0B, r16         ; nine data bits
         "
         )),
-        Err(Fault::Unmodelled { what: "USART frame formats other than 8N1" })
+        Err(in_peripheral(
+            "USART0",
+            PeripheralFault::Unmodelled { what: "USART frame formats other than 8N1" }
+        ))
     );
     assert_eq!(
         fault(avr_asm!(
@@ -636,7 +643,10 @@ fn unmodelled_settings_are_faults() {
             sts UDR0, r16
         "
         )),
-        Err(Fault::Unmodelled { what: "writing UDR0 while the transmitter is disabled" })
+        Err(in_peripheral(
+            "USART0",
+            PeripheralFault::Unmodelled { what: "writing UDR0 while the transmitter is disabled" }
+        ))
     );
     assert_eq!(
         fault(avr_asm!(
@@ -649,7 +659,12 @@ fn unmodelled_settings_are_faults() {
             sts UCSR0B, r16
         "
         )),
-        Err(Fault::Unmodelled { what: "disabling the USART transmitter while it is sending" })
+        Err(in_peripheral(
+            "USART0",
+            PeripheralFault::Unmodelled {
+                what: "disabling the USART transmitter while it is sending"
+            }
+        ))
     );
     // The reset value of UCSR0C is accepted.
     assert_eq!(

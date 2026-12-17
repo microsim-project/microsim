@@ -7,10 +7,10 @@
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
 use microsim_asm::pio_asm;
-use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Time};
+use microsim_core::{Fault, PeripheralFault};
 
 use crate::rp2040::{self, Config};
 use crate::tests::{release, rom_with};
@@ -203,7 +203,7 @@ fn host_drives(chip: &mut Standalone, host: DriverId, drive: Drive, time: Time) 
 }
 
 fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
-    Fault::UnmodelledIn { peripheral: peripheral.into(), what }
+    Fault::Peripheral { peripheral: peripheral.into(), fault: PeripheralFault::Unmodelled { what } }
 }
 
 /// The block's registers after reset.

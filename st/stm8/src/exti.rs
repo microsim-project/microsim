@@ -22,7 +22,7 @@
 
 use std::iter;
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
@@ -118,21 +118,28 @@ impl Regs {
 }
 
 /// An access wider than a byte.
-const WIDE: Fault = Fault::Unmodelled { what: "an access to EXTI wider than a byte" };
+const WIDE: PeripheralFault =
+    PeripheralFault::Unmodelled { what: "an access to EXTI wider than a byte" };
 
 impl Registers for Regs {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(WIDE);
         }
         match addr - self.base {
             CR1 => Ok(self.cr1.into()),
             CR2 => Ok(self.cr2.into()),
-            _ => Err(Fault::BadDataAddress { addr }),
+            _ => Err(PeripheralFault::BadDataAddress { addr }),
         }
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
             return Err(WIDE);
         }
@@ -140,10 +147,12 @@ impl Registers for Regs {
         match addr - self.base {
             CR1 => self.cr1 = value,
             CR2 if value & !CR2_BITS != 0 => {
-                return Err(Fault::Unmodelled { what: "setting a reserved bit of EXTI_CR2" });
+                return Err(PeripheralFault::Unmodelled {
+                    what: "setting a reserved bit of EXTI_CR2",
+                });
             }
             CR2 => self.cr2 = value,
-            _ => return Err(Fault::BadDataAddress { addr }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         Ok(())
     }

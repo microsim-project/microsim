@@ -2,15 +2,16 @@
 //! without a vector table.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{ILLOPF, IWDGF, WWDGF};
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The most cycles a test program runs before it loops.
@@ -123,6 +124,9 @@ fn an_access_wider_than_a_byte_faults() {
     let mut mcu = chip(stm8_asm!("loop: jra loop"));
     assert_eq!(
         mcu.read(RST_SR, Size::Half),
-        Err(Fault::Unmodelled { what: "an access to RST_SR wider than a byte" })
+        Err(named(
+            "RST",
+            PeripheralFault::Unmodelled { what: "an access to RST_SR wider than a byte" }
+        ))
     );
 }

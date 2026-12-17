@@ -18,7 +18,7 @@
 //! with the clock disabled in RCC, and reserved bits, among them those for
 //! TIM2 and TIM15, which the STM32C031 does not have.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::gate::Gate;
@@ -99,17 +99,26 @@ pub struct Dbg {
 }
 
 impl Dbg {
-    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), Fault> {
+    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled { what: "DBG with its clock disabled in RCC_APBENR1" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "DBG with its clock disabled in RCC_APBENR1",
+            });
         }
         if size != Size::Word {
-            return Err(Fault::Unmodelled { what: "an access to DBG narrower than a word" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to DBG narrower than a word",
+            });
         }
         Ok(())
     }
 
-    fn read_register(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read_register(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         Ok(match addr - self.base {
             reg::IDCODE => self.idcode,
@@ -126,10 +135,10 @@ impl Dbg {
         size: Size,
         value: u32,
         cx: &mut BusCx,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         let reserved = |bits: u32, what: &'static str| {
-            if value & !bits != 0 { Err(Fault::Unmodelled { what }) } else { Ok(()) }
+            if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
         match addr - self.base {
             // Read-only.
@@ -153,12 +162,18 @@ impl Dbg {
 }
 
 impl MemoryMapped for Dbg {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, Fault> {
-        self.read_register(addr, size, cx).map_err(|fault| self.names.name(fault))
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.read_register(addr, size, cx)
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
-        self.write_register(addr, size, value, cx).map_err(|fault| self.names.name(fault))
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.write_register(addr, size, value, cx)
     }
 }
 
@@ -169,7 +184,7 @@ impl Peripheral for Dbg {
     /// Only a power-on reset clears the registers: sections 30.10.2 to
     /// 30.10.4, "asynchronously reset by the POR, but not affected by the
     /// system reset".
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), Fault> {
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
         if cause == Reset::PowerOn {
             self.cr = 0;
             self.fz = [0; 2];

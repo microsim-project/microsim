@@ -24,7 +24,10 @@ const IRQ_USART2: u32 = 28;
 
 /// `peripheral` refusing something it does not model.
 fn refused<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
-    Err(Fault::UnmodelledIn { peripheral: peripheral.into(), what })
+    Err(Fault::Peripheral {
+        peripheral: peripheral.into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 struct Bench {
@@ -596,7 +599,10 @@ fn unmodelled_settings_and_misuse_are_faults() {
     let refusal = refused("USART2", "writing USART_TDR while TXE is clear");
     assert_eq!(b.write(reg::TDR, 3), refusal);
     // Past the last register.
-    let no_model = Fault::NoModel { peripheral: "USART2".into(), register: None, offset: 0x30 };
+    let no_model = Fault::Peripheral {
+        peripheral: "USART2".into(),
+        fault: PeripheralFault::NoModel { register: None, offset: 0x30 },
+    };
     assert_eq!(b.mcu.write(USART2 + 0x30, Size::Word, 0), Err(no_model));
     b.at(1000).set(reg::CR1, 0);
     b.mcu.write(0x4002_103C, Size::Word, 0).unwrap();

@@ -9,7 +9,7 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentId, Fault, FindingKind};
+use microsim_core::{ComponentId, Fault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 use microsim_logic::buffer::{Timing, buffer};
 use microsim_logic::{In, Out};
@@ -67,7 +67,7 @@ const RXNE: u32 = 1 << 0;
 
 /// The SPI refusing something it does not model.
 fn refused(what: &'static str) -> Result<(), Fault> {
-    Err(Fault::UnmodelledIn { peripheral: "SPI".into(), what })
+    Err(Fault::Peripheral { peripheral: "SPI".into(), fault: PeripheralFault::Unmodelled { what } })
 }
 
 struct Bench {
@@ -484,9 +484,14 @@ fn a_master_with_hardware_nss_sets_modf_when_nss_goes_low() {
 fn hardware_nss_is_undefined_where_no_pin_carries_it() {
     let mut b = bench();
     let fault = b.write(SPI_CR1, MASTER | SPE);
-    assert!(matches!(fault, Err(Fault::Undefined { .. })), "{fault:?}");
+    assert!(
+        matches!(fault, Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI"),
+        "{fault:?}"
+    );
     b.set(SPI_CR2, SOFTWARE_NSS).set(SPI_CR1, MASTER | SPE);
-    assert!(matches!(b.write(SPI_CR2, 0), Err(Fault::Undefined { .. })));
+    assert!(
+        matches!(b.write(SPI_CR2, 0), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI")
+    );
 }
 
 /// A slave selected through SSI takes MOSI on the rising edges of SCK and
@@ -568,9 +573,11 @@ fn a_slave_deselected_in_the_middle_of_a_byte_faults() {
     let fault = b.mcu.run_to(b.mcu.time_of_cycle(now + 10));
     assert_eq!(
         fault,
-        Err(Fault::UnmodelledIn {
+        Err(Fault::Peripheral {
             peripheral: "SPI".into(),
-            what: "the SPI deselected as slave in the middle of a byte"
+            fault: PeripheralFault::Unmodelled {
+                what: "the SPI deselected as slave in the middle of a byte"
+            },
         })
     );
 }
@@ -654,7 +661,10 @@ fn a_read_of_rxcrcr_or_txcrcr_is_undefined() {
     let mut b = bench();
     for addr in [SPI_RXCRCR, SPI_TXCRCR] {
         let read = b.mcu.read(addr, Size::Byte);
-        assert!(matches!(read, Err(Fault::Undefined { .. })), "{read:?}");
+        assert!(
+            matches!(read, Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI"),
+            "{read:?}"
+        );
     }
 }
 

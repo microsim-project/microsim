@@ -3,7 +3,7 @@
 //! NRST.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
@@ -11,6 +11,7 @@ use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::rst::WWDGF;
 use crate::stm8s103;
 
@@ -241,7 +242,12 @@ fn starting_the_watchdog_above_the_window_faults() {
     write(&mut mcu, WR, 0x60);
     assert_eq!(
         mcu.write(CR, Size::Byte, 0xFF),
-        Err(Fault::Unmodelled { what: "starting the WWDG while its counter is above WWDG_WR" })
+        Err(named(
+            "WWDG",
+            PeripheralFault::Unmodelled {
+                what: "starting the WWDG while its counter is above WWDG_WR"
+            }
+        ))
     );
 }
 
@@ -251,7 +257,12 @@ fn the_reserved_bit_of_wwdg_wr_faults() {
     let mut mcu = chip();
     assert_eq!(
         mcu.write(WR, Size::Byte, 0xFF),
-        Err(Fault::Unmodelled { what: "WWDG_WR's reserved bit 7 (RM0016 rev 14 section 15.9.2)" })
+        Err(named(
+            "WWDG",
+            PeripheralFault::Unmodelled {
+                what: "WWDG_WR's reserved bit 7 (RM0016 rev 14 section 15.9.2)"
+            }
+        ))
     );
     write(&mut mcu, WR, 0x55);
     assert_eq!(read(&mut mcu, WR), 0x55);
@@ -262,7 +273,10 @@ fn an_access_wider_than_a_byte_faults() {
     let mut mcu = chip();
     assert_eq!(
         mcu.read(CR, Size::Half),
-        Err(Fault::Unmodelled { what: "an access to the WWDG wider than a byte" })
+        Err(named(
+            "WWDG",
+            PeripheralFault::Unmodelled { what: "an access to the WWDG wider than a byte" }
+        ))
     );
 }
 

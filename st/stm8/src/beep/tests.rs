@@ -2,7 +2,6 @@
 //! PD_CR1 makes push-pull. DS6120 rev 15 table 6.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
@@ -142,7 +141,7 @@ fn beepen_with_beepdiv_at_its_reset_value_faults() {
     let mut mcu = beeping(stm8s103::device(), 0x3F);
     let what = "BEEP_CSR.BEEPEN with BEEPDIV at its reset value, which \"must not be kept\" \
                 (RM0016 rev 14 section 13.3.1)";
-    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), Fault::Unmodelled { what });
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("BEEP", what));
 }
 
 /// DS5855 rev 16 table 5 and section 4.9: the STM8S105 has BEEP on PD4
@@ -151,7 +150,7 @@ fn beepen_with_beepdiv_at_its_reset_value_faults() {
 fn the_stm8s105_beeps_on_pd4_only_with_afr7() {
     let mut mcu = beeping(stm8s105::device(), 0x2E);
     let what = "the beeper enabled with BEEP on no pin, as the AFR bits of OPT2 have it";
-    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), Fault::Unmodelled { what });
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("BEEP", what));
 
     let mut mcu = beeping(stm8s105::device(), 0x2E);
     // OPT2 and NOPT2, DS5855 rev 16 table 12.

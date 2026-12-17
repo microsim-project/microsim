@@ -70,9 +70,9 @@ impl Block for PadsBank0 {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::Level;
+    use microsim_core::{Fault, PeripheralFault};
 
     const PADS_BANK0: u32 = 0x4001_C000;
     const GPIO0: u32 = PADS_BANK0 + 0x04;
@@ -130,7 +130,10 @@ mod tests {
         let what = "a pad's bus keeper mode, with both pulls enabled";
         assert_eq!(
             chip.write(GPIO0, Size::Word, 0x5E),
-            Err(Fault::UnmodelledIn { peripheral: "PADS_BANK0".into(), what })
+            Err(Fault::Peripheral {
+                peripheral: "PADS_BANK0".into(),
+                fault: PeripheralFault::Unmodelled { what }
+            })
         );
         assert_eq!(chip.read(GPIO0, Size::Word), Ok(0x56));
     }
@@ -179,10 +182,9 @@ mod tests {
         for (offset, name) in [(0x00, "VOLTAGE_SELECT"), (0x7C, "SWCLK"), (0x80, "SWD")] {
             assert_eq!(
                 chip.read(PADS_BANK0 + offset, Size::Word),
-                Err(Fault::NoModel {
+                Err(Fault::Peripheral {
                     peripheral: "PADS_BANK0".into(),
-                    register: Some(name.into()),
-                    offset
+                    fault: PeripheralFault::NoModel { register: Some(name.into()), offset }
                 })
             );
         }

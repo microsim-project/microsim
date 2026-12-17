@@ -72,9 +72,9 @@ impl Block for IoQspi {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::Fault;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::net::Level;
+    use microsim_core::{Fault, PeripheralFault};
 
     use crate::tests::release;
 
@@ -106,7 +106,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: "IO_QSPI".into(), what }
+        Fault::Peripheral {
+            peripheral: "IO_QSPI".into(),
+            fault: PeripheralFault::Unmodelled { what },
+        }
     }
 
     /// After reset every pin of the QSPI bank has the null function and no
@@ -335,7 +338,10 @@ mod tests {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(IO_QSPI + offset, Size::Word),
-                Err(Fault::NoModel { peripheral: "IO_QSPI".into(), register, offset })
+                Err(Fault::Peripheral {
+                    peripheral: "IO_QSPI".into(),
+                    fault: PeripheralFault::NoModel { register, offset }
+                })
             );
         }
     }

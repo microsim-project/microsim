@@ -24,7 +24,7 @@
 use std::iter;
 
 use microsim_chipdesc::Peripheral as Description;
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Size};
@@ -101,7 +101,6 @@ enum Receiving {
 /// The registers and the state of a W65C51N.
 #[derive(Clone, Debug)]
 pub struct Acia {
-    name: String,
     base: u32,
     /// The bytes from one copy of the registers to the next.
     repeat: u32,
@@ -166,7 +165,6 @@ pub fn new(
         irqb: nets.add_driver(pins.irqb, component),
     };
     let acia = Acia {
-        name: name.clone(),
         base,
         repeat,
         xtli,
@@ -203,10 +201,6 @@ async fn behaviour(cx: Cx<Acia>) {
 }
 
 impl Acia {
-    fn unmodelled(&self, what: &'static str) -> Fault {
-        Fault::UnmodelledIn { peripheral: self.name.clone(), what }
-    }
-
     /// The data bits of a frame, from control register bits 5 and 6.
     fn word_length(&self) -> u32 {
         8 - u32::from((self.control >> 5) & 3)
@@ -458,16 +452,16 @@ impl Acia {
     /// Start sending `value` in the cycle being processed.
     // TODO: the datasheet does not say how soon after the write the start
     // bit begins. This begins it at once. It needs a test on hardware.
-    fn start_sending(&mut self, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn start_sending(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.breaking() {
-            return Err(self.unmodelled("a byte to send during a break"));
+            return Err(PeripheralFault::Unmodelled { what: "a byte to send during a break" });
         }
         let level = cx.nets.level_at(self.pins.ctsb, cx.time());
         if let Some(finding) = Finding::unclear_input(level, self.pins.ctsb, cx.time(), TRANSMITTER)
         {
             cx.report(finding);
         } else if level == Level::High {
-            return Err(self.unmodelled("a byte to send while CTSB is high"));
+            return Err(PeripheralFault::Unmodelled { what: "a byte to send while CTSB is high" });
         }
         // "Transmitter Data Register Empty (Bit 4)": the shift register is
         // loaded at once, so a byte that has not gone out yet is lost, at
@@ -490,14 +484,14 @@ impl Acia {
         Ok(())
     }
 
-    fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, Fault> {
+    fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         Ok(match register {
             // Reading the receiver data register clears RDRF, "Receiver
             // Data Register Full (Bit 3)", and the error bits, "Status
             // Register Bit Description".
             0 => {
                 let Some(data) = self.rdr else {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: if self.status & OVRN != 0 {
                             "the W65C51N's receiver data register after an overrun"
                         } else {
@@ -530,15 +524,21 @@ impl Acia {
         })
     }
 
-    fn write_register(&mut self, register: u32, value: u8, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write_register(
+        &mut self,
+        register: u32,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         match register {
             0 => self.start_sending(value, cx)?,
             // A programmed reset clears command register bits 0 to 4 and
             // the overrun bit. Table 1.
             1 => {
                 if self.busy(cx.cycle) {
-                    return Err(self
-                        .unmodelled("a programmed reset while a byte is being sent or received"));
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a programmed reset while a byte is being sent or received",
+                    });
                 }
                 self.command &= 0xE0;
                 self.status &= !OVRN;
@@ -546,27 +546,31 @@ impl Acia {
             // "Command Register".
             2 => {
                 if value & 0x20 != 0 {
-                    return Err(self.unmodelled("parity, which the datasheet says not to enable"));
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "parity, which the datasheet says not to enable",
+                    });
                 }
                 if value & 0x10 != 0 {
-                    return Err(self.unmodelled("the receiver echo mode"));
+                    return Err(PeripheralFault::Unmodelled { what: "the receiver echo mode" });
                 }
                 if value & 0x0C == 0x04 {
-                    return Err(self.unmodelled(
-                        "transmitter interrupt control 01, which the datasheet says not to use",
-                    ));
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "transmitter interrupt control 01, which the datasheet says not to use",
+                    });
                 }
                 if value & 0x0C == 0x0C && self.sending_in(cx.cycle) {
-                    return Err(self.unmodelled("a break while a byte is being sent"));
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a break while a byte is being sent",
+                    });
                 }
                 self.command = value;
             }
             // "Control Register".
             3 => {
                 if value != self.control && self.busy(cx.cycle) {
-                    return Err(self.unmodelled(
-                        "a change of the control register while a byte is being sent or received",
-                    ));
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a change of the control register while a byte is being sent or received",
+                    });
                 }
                 self.control = value;
             }
@@ -577,9 +581,9 @@ impl Acia {
 
     /// Fault with what happened since the last access that the model does
     /// not follow, if anything did.
-    fn check(&mut self) -> Result<(), Fault> {
+    fn check(&mut self) -> Result<(), PeripheralFault> {
         match self.unmodelled.take() {
-            Some(what) => Err(self.unmodelled(what)),
+            Some(what) => Err(PeripheralFault::Unmodelled { what }),
             None => Ok(()),
         }
     }
@@ -596,7 +600,7 @@ fn fall(history: &[(Time, Level)], after: Time, now: Time) -> Option<Time> {
 }
 
 impl Registers for Acia {
-    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.catch_up(cx);
         self.check()?;
         let value = self.read_register(self.register(addr), cx)?;
@@ -604,7 +608,13 @@ impl Registers for Acia {
         Ok(value.into())
     }
 
-    fn write(&mut self, addr: u32, _: Size, value: u32, cx: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         self.catch_up(cx);
         self.check()?;
         self.write_register(self.register(addr), value as u8, cx)?;

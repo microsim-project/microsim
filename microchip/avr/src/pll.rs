@@ -9,9 +9,9 @@
 //! system model shares with the timer as a [`TimerClock`]. USB is not
 //! modelled.
 
-use super::Fault;
 use crate::clock_switch::ClockSwitch;
 use crate::layout::ModelledRegister;
+use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
 
 /// PLL control and status register, section 6.11.5. The ATmega328P has no
@@ -171,7 +171,7 @@ impl Pll {
         value: u8,
         now: Time,
         switch: &mut ClockSwitch,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), PeripheralFault> {
         let mut next = self.clone();
         match addr {
             // Bits 7 to 5, 3, 2 and 0 are read-only.
@@ -188,20 +188,20 @@ impl Pll {
             |pll: &Pll| (pll.pllcsr & PLLCSR_PINDIV, pll.pllfrq & (PLLFRQ_PINMUX | PLLFRQ_PDIV));
         match (self.enabled(), next.enabled()) {
             (true, true) if setup(self) != setup(&next) => {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "changing the PLL's input or frequency while it runs (PLLCSR, PLLFRQ)",
                 });
             }
             (false, true) => {
                 if output_hz(next.pllfrq & PLLFRQ_PDIV).is_none() {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: "a PLL output frequency that is not allowed (PLLFRQ PDIV)",
                     });
                 }
                 // Section 6.11.5: PINDIV "must be set to 0" for an 8 MHz
                 // source and to 1 for a 16 MHz one.
                 if next.input_hz(switch) != INPUT_HZ {
-                    return Err(Fault::Undefined {
+                    return Err(PeripheralFault::Undefined {
                         what: "a PLL input that is not 8 MHz (PLLCSR PINDIV, PLLFRQ PINMUX)",
                     });
                 }

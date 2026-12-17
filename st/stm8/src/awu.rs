@@ -39,7 +39,7 @@
 //! the AWU wake the chip from too (see [`crate::chip`]), reserved bits and
 //! accesses wider than a byte.
 
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, PeekCx, Size};
 use microsim_core::sim::first;
@@ -153,14 +153,14 @@ impl Regs {
     }
 
     /// Enter Active-halt mode: hold the LSI and reload the counters.
-    fn enter(&mut self, cx: &mut BusCx) -> Result<(), Fault> {
+    fn enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "Active-halt mode with the AWU's clock gate closed (CLK_PCKENR2)",
             });
         }
         if self.apr == APR_RESET {
-            return Err(Fault::Unmodelled {
+            return Err(PeripheralFault::Unmodelled {
                 what: "Active-halt mode with AWU_APR at its reset value, which \"must not be \
                        kept\" (RM0016 rev 14 section 12.4.2)",
             });
@@ -198,10 +198,10 @@ impl Regs {
         awuf | awuen
     }
 
-    fn write_register(&mut self, offset: u32, value: u8) -> Result<(), Fault> {
+    fn write_register(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
         let reserved = |bits: u8| {
             if value & !bits != 0 {
-                return Err(Fault::Unmodelled {
+                return Err(PeripheralFault::Unmodelled {
                     what: "setting a reserved bit of an AWU register",
                 });
             }
@@ -213,7 +213,7 @@ impl Regs {
                 // its value" (section 12.4.1).
                 reserved(AWUF | AWUEN | MSR)?;
                 if value & MSR != 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(PeripheralFault::Unmodelled {
                         what: "measuring the LSI with a timer (AWU_CSR.MSR)",
                     });
                 }
@@ -227,7 +227,7 @@ impl Regs {
                 reserved(AWUTB)?;
                 self.tbr = value;
             }
-            _ => return Err(Fault::BadDataAddress { addr: self.base + offset }),
+            _ => return Err(PeripheralFault::BadDataAddress { addr: self.base + offset }),
         }
         Ok(())
     }
@@ -235,20 +235,30 @@ impl Regs {
 
 impl Registers for Regs {
     /// A read of AWU_CSR clears AWUF. Section 12.4.1.
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, Fault> {
+    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to the AWU wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to the AWU wider than a byte",
+            });
         }
-        let value = self.value(addr).ok_or(Fault::BadDataAddress { addr })?;
+        let value = self.value(addr).ok_or(PeripheralFault::BadDataAddress { addr })?;
         if addr - self.base == CSR {
             self.awuf = false;
         }
         Ok(value.into())
     }
 
-    fn write(&mut self, addr: u32, size: Size, value: u32, _: &mut BusCx) -> Result<(), Fault> {
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        _: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
-            return Err(Fault::Unmodelled { what: "an access to the AWU wider than a byte" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to the AWU wider than a byte",
+            });
         }
         self.write_register(addr - self.base, value as u8)
     }
@@ -263,7 +273,7 @@ impl Registers for Regs {
     }
 
     /// The counters run in Active-halt mode, and stop as the chip wakes.
-    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, Fault> {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         match mode {
             Some(halt::ACTIVE_HALT) => self.enter(cx)?,
             Some(_) => return Ok(false),

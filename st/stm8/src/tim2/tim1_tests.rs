@@ -5,7 +5,7 @@
 //! channels at the pins.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
@@ -13,6 +13,7 @@ use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::named;
 use crate::stm8s105;
 
 /// TIM1's registers. DS5855 rev 16 table 8, RM0016 rev 14 table 39.
@@ -405,7 +406,7 @@ fn reading_cntrh_buffers_cntrl() {
 #[test]
 fn what_is_not_modelled_faults() {
     let mut mcu = idle();
-    let unmodelled = |what| Err(Fault::Unmodelled { what });
+    let unmodelled = |what| Err(named("TIM1", PeripheralFault::Unmodelled { what }));
     let mut fault = |addr, value| mcu.write(addr, Size::Byte, value);
     assert_eq!(fault(SMCR, 0x01), unmodelled("TIM1's clock/trigger controller (SMCR)"));
     assert_eq!(fault(ETR, 0x40), unmodelled("TIM1's external trigger (ETR)"));
