@@ -68,7 +68,7 @@ use std::collections::VecDeque;
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Signal, Sim, State, Time, first};
+use microsim_core::sim::{Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
@@ -201,10 +201,6 @@ struct Read {
 }
 
 /// Put a UM245R on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Usb {
     let fifo = sim.state(Fifo::default());
     let sent = sim.signal();
@@ -212,181 +208,245 @@ pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Usb {
         let pull_up = sim.add_driver(net);
         sim.drive(pull_up, Drive::PullUp);
     }
-    let data: [In; 8] = std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit]));
-    let mut outputs: Vec<Out> = (0..8)
-        .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
-        .collect();
-    let rd = In::new(sim, pins.rd).named("UM245R RD#");
-    let wr = In::new(sim, pins.wr).named("UM245R WR");
-    let mut rxf_out = Out::delayed(sim, pins.rxf, Time::ZERO).push_pull(sim, "UM245R RXF#");
-    let mut txe_out = Out::delayed(sim, pins.txe, Time::ZERO).push_pull(sim, "UM245R TXE#");
-    let required = timing.requirements;
-
-    let mut queue = fifo.clone();
+    let mut module = Um245r {
+        data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
+        outputs: (0..8)
+            .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
+            .collect(),
+        rd: In::new(sim, pins.rd).named("UM245R RD#"),
+        wr: In::new(sim, pins.wr).named("UM245R WR"),
+        rxf: Out::delayed(sim, pins.rxf, Time::ZERO).push_pull(sim, "UM245R RXF#"),
+        txe: Out::delayed(sim, pins.txe, Time::ZERO).push_pull(sim, "UM245R TXE#"),
+        timing,
+        fifo: fifo.clone(),
+        sent,
+        waiting: false,
+        read: None,
+        rd_rose: None,
+        wr_rose: None,
+        wr_fell: None,
+        levels: None,
+        rd_clear: None,
+        wr_clear: None,
+    };
     sim.spawn(move |cx| async move {
-        let mut read: Option<Read> = None;
-        let mut rd_rose: Option<Time> = None;
-        let mut wr_rose: Option<Time> = None;
-        let mut wr_fell: Option<Time> = None;
-        // The levels of RD# and WR when last looked at, and their last plain
-        // levels, which are `None` until they have had one.
-        let mut levels: Option<(Option<bool>, Option<bool>)> = None;
-        let mut rd_clear: Option<bool> = None;
-        let mut wr_clear: Option<bool> = None;
         loop {
-            let at = cx.now();
-            let waiting = queue.get(|fifo| !fifo.to_board.is_empty());
-
-            // RXF#, TXE# and the outputs, as functions of the time.
-            let rxf = |at: Time, read: Option<Read>, rd_rose: Option<Time>| match (read, rd_rose) {
-                (Some(Read { byte: Some(_), .. }), _) => Drive::Low,
-                (_, Some(rose)) if at < rose + timing.rd_to_rxf => Drive::Unknown,
-                (_, Some(rose)) if at < rose + timing.rd_to_rxf + timing.rxf_high => Drive::High,
-                _ if waiting => Drive::Low,
-                _ => Drive::High,
-            };
-            let txe = |at: Time, wr_fell: Option<Time>| match wr_fell {
-                Some(fell) if at < fell + timing.wr_to_txe => Drive::Unknown,
-                Some(fell) if at < fell + timing.wr_to_txe + timing.txe_high => Drive::High,
-                _ => Drive::Low,
-            };
-
-            let (rd_is, wr_is) = (rd.bit(), wr.bit());
-            let (rd_changed, wr_changed) = match levels {
-                Some((rd_was, wr_was)) => (rd_is != rd_was, wr_is != wr_was),
-                None => (true, true),
-            };
-            levels = Some((rd_is, wr_is));
-
-            // RD#: a fetch when it falls, the end of the read when it rises.
-            if rd_changed {
-                match (rd_clear, rd_is) {
-                    // An edge may hide in a level nobody knows, which matters
-                    // only if there is a byte to fetch.
-                    (Some(_), None) => {
-                        if rxf(at, read, rd_rose) == Drive::Low {
-                            rd.sample();
-                        }
-                    }
-                    (Some(true), Some(false)) => {
-                        if let Some(rose) = rd_rose
-                            && at - rose < required.rd_high
-                        {
-                            let by = "UM245R T2, RD# to RD# pre-charge";
-                            cx.report(Finding::pulse_duration(rd.net(), at, by));
-                        }
-                        let byte = if rxf(at, read, rd_rose) == Drive::Low {
-                            queue.with(|fifo| fifo.to_board.pop_front())
-                        } else {
-                            cx.report(Finding::busy(at, "UM245R RD# while RXF# is high"));
-                            None
-                        };
-                        read = Some(Read { fell: at, byte });
-                    }
-                    // Low from power-up: the outputs drive, with nothing
-                    // fetched.
-                    (None, Some(false)) => read = Some(Read { fell: at, byte: None }),
-                    (Some(false), Some(true)) => {
-                        if let Some(done) = read.take()
-                            && at - done.fell < required.rd_low
-                        {
-                            let by = "UM245R T1, RD# active pulse width";
-                            cx.report(Finding::pulse_duration(rd.net(), at, by));
-                        }
-                        rd_rose = Some(at);
-                    }
-                    _ => {}
-                }
-                rd_clear = rd_is.or(rd_clear);
-            }
-
-            // WR: a strobe high, then low, writes the byte when it falls.
-            if wr_changed {
-                match (wr_clear, wr_is) {
-                    // An edge may hide in a level nobody knows, which matters
-                    // only if a byte can be written.
-                    (Some(_), None) => {
-                        if txe(at, wr_fell) == Drive::Low {
-                            wr.sample();
-                        }
-                    }
-                    (Some(false), Some(true)) => {
-                        if let Some(fell) = wr_fell
-                            && at - fell < required.wr_low
-                        {
-                            let by = "UM245R T8, WR to WR pre-charge";
-                            cx.report(Finding::pulse_duration(wr.net(), at, by));
-                        }
-                        wr_rose = Some(at);
-                    }
-                    // High from power-up is no strobe.
-                    (Some(true), Some(false)) => {
-                        if let Some(rose) = wr_rose.take() {
-                            if at - rose < required.wr_high {
-                                let by = "UM245R T7, WR active pulse width";
-                                cx.report(Finding::pulse_duration(wr.net(), at, by));
-                            }
-                            for input in data {
-                                if at - input.changed_at() < required.data_before_wr {
-                                    let by = "UM245R T9, data before WR falls";
-                                    cx.report(Finding::setup_time(input.net(), at, by));
-                                }
-                            }
-                            if txe(at, wr_fell) == Drive::Low {
-                                let byte = data.iter().enumerate().fold(0, |byte, (bit, input)| {
-                                    byte | u8::from(input.is_high()) << bit
-                                });
-                                queue.with(|fifo| fifo.from_board.push(byte));
-                            } else {
-                                cx.report(Finding::busy(at, "UM245R WR while TXE# is high"));
-                            }
-                            wr_fell = Some(at);
-                        }
-                    }
-                    _ => {}
-                }
-                wr_clear = wr_is.or(wr_clear);
-            }
-
-            rxf_out.drive_after(rxf(at, read, rd_rose), Time::ZERO);
-            txe_out.drive_after(txe(at, wr_fell), Time::ZERO);
-            let drives = match (read, rd_rose) {
-                _ if rd_is.is_none() => [Drive::Unknown; 8],
-                (Some(Read { fell, .. }), _) if at < fell + timing.rd_to_data => {
-                    [Drive::Unknown; 8]
-                }
-                (Some(Read { byte, .. }), _) => {
-                    std::array::from_fn(|bit| drive(byte.map(|byte| byte >> bit & 1 != 0)))
-                }
-                (None, Some(rose)) if at < rose + timing.rd_to_float => [Drive::Unknown; 8],
-                (None, _) => [Drive::HighZ; 8],
-            };
-            for (output, drive) in outputs.iter_mut().zip(drives) {
-                output.drive_after(drive, Time::ZERO);
-            }
-
-            // Wait for an input, a byte from the host, or the next change
-            // of an output.
-            let due = [
-                read.map(|read| read.fell + timing.rd_to_data),
-                rd_rose.map(|rose| rose + timing.rd_to_float),
-                rd_rose.map(|rose| rose + timing.rd_to_rxf),
-                rd_rose.map(|rose| rose + timing.rd_to_rxf + timing.rxf_high),
-                wr_fell.map(|fell| fell + timing.wr_to_txe),
-                wr_fell.map(|fell| fell + timing.wr_to_txe + timing.txe_high),
-            ]
-            .into_iter()
-            .flatten()
-            .filter(|&due| due > at)
-            .min();
-            let mut waits: Vec<Wait> = vec![rd.changed(), wr.changed(), sent.wait()];
-            if let Some(due) = due {
-                waits.push(cx.until(due));
-            }
-            first(waits).await;
+            module.step(cx);
+            first(module.waits(cx)).await;
         }
     });
     Usb { fifo, sent }
+}
+
+/// A UM245R on the board: its pins, its FIFOs and what its task has seen of
+/// RD# and WR.
+struct Um245r {
+    data: [In; 8],
+    outputs: Vec<Out>,
+    rd: In,
+    wr: In,
+    rxf: Out,
+    txe: Out,
+    timing: Timing,
+    fifo: State<Fifo>,
+    sent: Signal,
+    /// Whether the host had a byte waiting at the start of this instant.
+    waiting: bool,
+    read: Option<Read>,
+    rd_rose: Option<Time>,
+    wr_rose: Option<Time>,
+    wr_fell: Option<Time>,
+    /// The levels of RD# and WR when last looked at.
+    levels: Option<(Option<bool>, Option<bool>)>,
+    /// The last plain level of RD#, `None` until it has had one.
+    rd_clear: Option<bool>,
+    /// The last plain level of WR, `None` until it has had one.
+    wr_clear: Option<bool>,
+}
+
+impl Um245r {
+    /// How RXF# is driven at `at`.
+    fn rxf_at(&self, at: Time) -> Drive {
+        let timing = self.timing;
+        match (self.read, self.rd_rose) {
+            (Some(Read { byte: Some(_), .. }), _) => Drive::Low,
+            (_, Some(rose)) if at < rose + timing.rd_to_rxf => Drive::Unknown,
+            (_, Some(rose)) if at < rose + timing.rd_to_rxf + timing.rxf_high => Drive::High,
+            _ if self.waiting => Drive::Low,
+            _ => Drive::High,
+        }
+    }
+
+    /// How TXE# is driven at `at`.
+    fn txe_at(&self, at: Time) -> Drive {
+        let timing = self.timing;
+        match self.wr_fell {
+            Some(fell) if at < fell + timing.wr_to_txe => Drive::Unknown,
+            Some(fell) if at < fell + timing.wr_to_txe + timing.txe_high => Drive::High,
+            _ => Drive::Low,
+        }
+    }
+
+    /// Act on RD# and WR as they are now, and drive the outputs.
+    fn step(&mut self, cx: TaskCx) {
+        self.waiting = self.fifo.get(|fifo| !fifo.to_board.is_empty());
+        let (rd_is, wr_is) = (self.rd.bit(), self.wr.bit());
+        let (rd_changed, wr_changed) = match self.levels {
+            Some((rd_was, wr_was)) => (rd_is != rd_was, wr_is != wr_was),
+            None => (true, true),
+        };
+        self.levels = Some((rd_is, wr_is));
+        if rd_changed {
+            self.rd_changed(cx, rd_is);
+        }
+        if wr_changed {
+            self.wr_changed(cx, wr_is);
+        }
+        self.drive_outputs(cx.now(), rd_is);
+    }
+
+    /// RD#: a fetch when it falls, the end of the read when it rises.
+    fn rd_changed(&mut self, cx: TaskCx, rd_is: Option<bool>) {
+        let (at, required) = (cx.now(), self.timing.requirements);
+        match (self.rd_clear, rd_is) {
+            // An edge may hide in a level nobody knows, which matters only if
+            // there is a byte to fetch.
+            (Some(_), None) => {
+                if self.rxf_at(at) == Drive::Low {
+                    self.rd.sample();
+                }
+            }
+            (Some(true), Some(false)) => {
+                if let Some(rose) = self.rd_rose
+                    && at - rose < required.rd_high
+                {
+                    let by = "UM245R T2, RD# to RD# pre-charge";
+                    cx.report(Finding::pulse_duration(self.rd.net(), at, by));
+                }
+                let byte = if self.rxf_at(at) == Drive::Low {
+                    self.fifo.with(|fifo| fifo.to_board.pop_front())
+                } else {
+                    cx.report(Finding::busy(at, "UM245R RD# while RXF# is high"));
+                    None
+                };
+                self.read = Some(Read { fell: at, byte });
+            }
+            // Low from power-up: the outputs drive, with nothing fetched.
+            (None, Some(false)) => self.read = Some(Read { fell: at, byte: None }),
+            (Some(false), Some(true)) => {
+                if let Some(done) = self.read.take()
+                    && at - done.fell < required.rd_low
+                {
+                    let by = "UM245R T1, RD# active pulse width";
+                    cx.report(Finding::pulse_duration(self.rd.net(), at, by));
+                }
+                self.rd_rose = Some(at);
+            }
+            _ => {}
+        }
+        self.rd_clear = rd_is.or(self.rd_clear);
+    }
+
+    /// WR: a strobe high, then low, writes the byte when it falls.
+    fn wr_changed(&mut self, cx: TaskCx, wr_is: Option<bool>) {
+        let (at, required) = (cx.now(), self.timing.requirements);
+        match (self.wr_clear, wr_is) {
+            // An edge may hide in a level nobody knows, which matters only if
+            // a byte can be written.
+            (Some(_), None) => {
+                if self.txe_at(at) == Drive::Low {
+                    self.wr.sample();
+                }
+            }
+            (Some(false), Some(true)) => {
+                if let Some(fell) = self.wr_fell
+                    && at - fell < required.wr_low
+                {
+                    let by = "UM245R T8, WR to WR pre-charge";
+                    cx.report(Finding::pulse_duration(self.wr.net(), at, by));
+                }
+                self.wr_rose = Some(at);
+            }
+            // High from power-up is no strobe.
+            (Some(true), Some(false)) => {
+                if let Some(rose) = self.wr_rose.take() {
+                    self.write(cx, rose);
+                }
+            }
+            _ => {}
+        }
+        self.wr_clear = wr_is.or(self.wr_clear);
+    }
+
+    /// Write the byte on D0 to D7 for the host, at the end of a strobe that
+    /// rose at `rose`.
+    fn write(&mut self, cx: TaskCx, rose: Time) {
+        let (at, required) = (cx.now(), self.timing.requirements);
+        if at - rose < required.wr_high {
+            let by = "UM245R T7, WR active pulse width";
+            cx.report(Finding::pulse_duration(self.wr.net(), at, by));
+        }
+        for input in self.data {
+            if at - input.changed_at() < required.data_before_wr {
+                let by = "UM245R T9, data before WR falls";
+                cx.report(Finding::setup_time(input.net(), at, by));
+            }
+        }
+        if self.txe_at(at) == Drive::Low {
+            let byte = self
+                .data
+                .iter()
+                .enumerate()
+                .fold(0, |byte, (bit, input)| byte | u8::from(input.is_high()) << bit);
+            self.fifo.with(|fifo| fifo.from_board.push(byte));
+        } else {
+            cx.report(Finding::busy(at, "UM245R WR while TXE# is high"));
+        }
+        self.wr_fell = Some(at);
+    }
+
+    /// Drive RXF#, TXE# and D0 to D7 as they are at `at`.
+    fn drive_outputs(&mut self, at: Time, rd_is: Option<bool>) {
+        let timing = self.timing;
+        let (rxf, txe) = (self.rxf_at(at), self.txe_at(at));
+        self.rxf.drive_after(rxf, Time::ZERO);
+        self.txe.drive_after(txe, Time::ZERO);
+        let drives = match (self.read, self.rd_rose) {
+            _ if rd_is.is_none() => [Drive::Unknown; 8],
+            (Some(Read { fell, .. }), _) if at < fell + timing.rd_to_data => [Drive::Unknown; 8],
+            (Some(Read { byte, .. }), _) => {
+                std::array::from_fn(|bit| drive(byte.map(|byte| byte >> bit & 1 != 0)))
+            }
+            (None, Some(rose)) if at < rose + timing.rd_to_float => [Drive::Unknown; 8],
+            (None, _) => [Drive::HighZ; 8],
+        };
+        for (output, drive) in self.outputs.iter_mut().zip(drives) {
+            output.drive_after(drive, Time::ZERO);
+        }
+    }
+
+    /// What the task waits for: RD# or WR, a byte from the host, or the next
+    /// change of an output.
+    fn waits(&self, cx: TaskCx) -> Vec<Wait> {
+        let (timing, at) = (self.timing, cx.now());
+        let due = [
+            self.read.map(|read| read.fell + timing.rd_to_data),
+            self.rd_rose.map(|rose| rose + timing.rd_to_float),
+            self.rd_rose.map(|rose| rose + timing.rd_to_rxf),
+            self.rd_rose.map(|rose| rose + timing.rd_to_rxf + timing.rxf_high),
+            self.wr_fell.map(|fell| fell + timing.wr_to_txe),
+            self.wr_fell.map(|fell| fell + timing.wr_to_txe + timing.txe_high),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|&due| due > at)
+        .min();
+        let mut waits: Vec<Wait> = vec![self.rd.changed(), self.wr.changed(), self.sent.wait()];
+        if let Some(due) = due {
+            waits.push(cx.until(due));
+        }
+        waits
+    }
 }
 
 /// The pins of the UM245R's 24-pin DIP: VCC on 15 and 21, GND on 7 and 24.
