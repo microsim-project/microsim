@@ -12,18 +12,18 @@ use microsim_logic::usb::{Event, Pins, Role, Transceiver};
 use super::{Host, MAX_PACKET, bit_span};
 
 /// When the test starts the host, with the bus long settled as idle.
-const START: Time = Time::from_us(1);
+pub(super) const START: Time = Time::from_us(1);
 
 /// When the host's reset of 50 ms from [`START`] ends.
-const RESET_END: Time = Time::from_us(50_001);
+pub(super) const RESET_END: Time = Time::from_us(50_001);
 
 /// The function's address.
-const ADDRESS: u8 = 3;
+pub(super) const ADDRESS: u8 = 3;
 
 /// The bus with the pulls that hold it idle: the device's on D+ and the
 /// host's on D−. The host's pull-down on D+ is left out, as a net cannot
 /// yet resolve it against the stronger pull-up.
-fn bus(sim: &mut Sim) -> Pins {
+pub(super) fn bus(sim: &mut Sim) -> Pins {
     let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
     let pull_up = sim.add_driver(pins.dp);
     sim.drive(pull_up, Drive::PullUp);
@@ -34,7 +34,9 @@ fn bus(sim: &mut Sim) -> Pins {
 
 /// A host on a new bus, and a task that runs `test` with it from
 /// [`START`].
-fn bench<T, F>(test: impl FnOnce(Host, TaskCx) -> F + Send + 'static) -> (Sim, Pins, Task<T>)
+pub(super) fn bench<T, F>(
+    test: impl FnOnce(Host, TaskCx) -> F + Send + 'static,
+) -> (Sim, Pins, Task<T>)
 where
     T: Send + 'static,
     F: Future<Output = T> + Send + 'static,
@@ -50,7 +52,7 @@ where
 }
 
 /// Run until `end`, and return what `task` returned.
-fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>, end: Time) -> T {
+pub(super) fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>, end: Time) -> T {
     assert_eq!(sim.run_until(end), Ok(Stop::Deadline));
     sim.take_result(task).expect("the task is done")
 }

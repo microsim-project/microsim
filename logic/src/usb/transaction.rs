@@ -41,22 +41,30 @@ const FALSE_EOP: u64 = 16;
 /// ports for (section 7.1.7.5, table 7-13).
 const ROOT_RESET: Time = Time::from_ms(50);
 
+/// The most data that a packet carries outside isochronous transfers at
+/// full speed (sections 5.5.3, 5.7.3 and 5.8.3).
+pub const MAX_PACKET: usize = 64;
+
 const UNEXPECTED: &str = "USB, a response that the transaction does not allow";
 
-/// An endpoint of a function as the host sees it: its address, and the
-/// data toggle that its next data packet has.
+/// An endpoint of a function as the host sees it: its address, the data
+/// toggle that its next data packet has, and the most data that a packet
+/// of it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub address: u8,
     pub number: u8,
     pub toggle: DataPid,
+    pub max_packet: usize,
 }
 
 impl Endpoint {
     /// Endpoint `number` of the function at `address`, its toggle DATA0
-    /// as after a configuration event (section 8.5.2).
+    /// as after a configuration event (section 8.5.2). Its maximum packet
+    /// size is [`MAX_PACKET`] until set to the one that the endpoint's
+    /// descriptor gives.
     pub fn new(address: u8, number: u8) -> Endpoint {
-        Endpoint { address, number, toggle: DataPid::Data0 }
+        Endpoint { address, number, toggle: DataPid::Data0, max_packet: MAX_PACKET }
     }
 }
 

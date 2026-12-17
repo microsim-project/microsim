@@ -24,11 +24,14 @@
 use std::collections::VecDeque;
 
 use microsim_core::sim::{Clock, Signal, Sim, State, TaskCx, Time};
-use microsim_logic::usb::transaction::{self, Endpoint, Failure};
+use microsim_logic::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
 use microsim_logic::usb::{BIT_RATE, Pins};
 
+mod control;
 #[cfg(test)]
 mod tests;
+
+pub use control::{ControlError, Stage};
 
 /// TFRAME, the time from one start-of-frame packet to the next (section
 /// 7.1.12).
@@ -47,10 +50,6 @@ const RESET_RECOVERY: Time = Time::from_ms(10);
 /// (sections 11.3.1 and 11.3.3).
 const END_OF_FRAME: u64 = 42;
 
-/// The most data that a packet carries outside isochronous transfers at
-/// full speed (sections 5.5.3, 5.7.3 and 5.8.3).
-pub const MAX_PACKET: usize = 64;
-
 /// The most bit times between two packets of a transaction: a host waits
 /// 18 for a response before it gives up (section 7.1.19.1).
 const GAP: u64 = 18;
@@ -63,6 +62,8 @@ const EOP: u64 = 3;
 /// for tasks of their own.
 #[derive(Clone)]
 pub struct Host {
+    cx: TaskCx,
+    pins: Pins,
     shared: State<Shared>,
     requested: Signal,
     answered: Signal,
@@ -96,7 +97,7 @@ impl Request {
             Request::Reset => None,
             Request::Setup(_, request) => Some(transaction_bits(request.len())),
             Request::Out(_, data) => Some(transaction_bits(data.len())),
-            Request::In(_) => Some(transaction_bits(MAX_PACKET)),
+            Request::In(endpoint) => Some(transaction_bits(endpoint.max_packet)),
         }
     }
 }
@@ -119,7 +120,7 @@ impl Host {
             let shared = shared.clone();
             move |cx| run(cx, bus, shared, requested, answered)
         });
-        Host { shared, requested, answered }
+        Host { cx: sim.cx(), pins, shared, requested, answered }
     }
 
     /// Reset the bus for 50 ms (section 7.1.7.5). Returns at the end of
@@ -160,7 +161,7 @@ impl Host {
     }
 
     /// Send an IN transaction to `endpoint`, as [`transaction::Host::in`]
-    /// does. Bus time is kept for [`MAX_PACKET`] bytes of data.
+    /// does. Bus time is kept for the endpoint's maximum packet size.
     pub async fn r#in(&mut self, endpoint: &mut Endpoint) -> Result<Vec<u8>, Failure> {
         let Answer::Received(after, result) = self.ask(Request::In(*endpoint)).await else {
             unreachable!("an IN is answered as received");
