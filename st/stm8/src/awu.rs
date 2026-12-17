@@ -41,7 +41,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, PeekCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 use microsim_core::sim::first;
 
 use crate::description::ModelledRegister;
@@ -233,7 +233,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     /// A read of AWU_CSR clears AWUF. Section 12.4.1.
     fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
@@ -266,7 +266,9 @@ impl Registers for Regs {
     fn peek(&self, addr: u32, size: Size, _: &PeekCx) -> Option<u32> {
         (size == Size::Byte).then(|| self.value(addr)).flatten().map(u32::from)
     }
+}
 
+impl Registers for Regs {
     /// AWUF requests the interrupt.
     fn interrupts(&self, _cycle: u64) -> u64 {
         if self.awuf { 1 << self.irq } else { 0 }

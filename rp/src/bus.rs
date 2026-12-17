@@ -302,20 +302,6 @@ impl<B: Block> Peripheral for Bus<B> {
 /// So that a block with a function that runs alongside it can be an
 /// [`Async`](microsim_core::peripheral::task::Async) peripheral.
 impl<B: Block> Registers for Bus<B> {
-    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        MemoryMapped::read(self, address, size, cx)
-    }
-
-    fn write(
-        &mut self,
-        address: u32,
-        size: Size,
-        value: u32,
-        cx: &mut BusCx,
-    ) -> Result<(), PeripheralFault> {
-        MemoryMapped::write(self, address, size, value, cx)
-    }
-
     fn interrupts(&self, cycle: u64) -> u64 {
         self.block.interrupts(cycle)
     }

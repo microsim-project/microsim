@@ -82,7 +82,7 @@
 //! the bits that a kind does not have.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::join;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
@@ -913,7 +913,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.read_register(addr, size, cx).map(u32::from)
     }
@@ -930,7 +930,9 @@ impl Registers for Regs {
         self.check_access(size, cx)
             .and_then(|()| self.write_register(addr - self.base, value as u8, cx))
     }
+}
 
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         let on = |set: bool, enabled: u8, flag: Flag| {
             set && self.cr2 & enabled != 0 && self.raised_at[flag as usize] < cycle

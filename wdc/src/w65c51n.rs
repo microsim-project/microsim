@@ -27,7 +27,7 @@ use microsim_chipdesc::Peripheral as Description;
 use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 
@@ -599,7 +599,7 @@ fn fall(history: &[(Time, Level)], after: Time, now: Time) -> Option<Time> {
     )
 }
 
-impl Registers for Acia {
+impl MemoryMapped for Acia {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.catch_up(cx);
         self.check()?;
@@ -623,6 +623,8 @@ impl Registers for Acia {
         Ok(())
     }
 }
+
+impl Registers for Acia {}
 
 #[cfg(test)]
 mod tests;

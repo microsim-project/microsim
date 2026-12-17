@@ -151,7 +151,7 @@ impl Peripheral for ClockControl {
 #[derive(Clone, Default)]
 struct SlowRegs;
 
-impl Registers for SlowRegs {
+impl MemoryMapped for SlowRegs {
     fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         cx.defer()?;
         Ok(0)
@@ -161,6 +161,8 @@ impl Registers for SlowRegs {
         cx.defer()
     }
 }
+
+impl Registers for SlowRegs {}
 
 async fn answer_slowly(cx: Cx<SlowRegs>) {
     loop {
@@ -196,7 +198,7 @@ impl Code {
     }
 }
 
-impl Registers for Code {
+impl MemoryMapped for Code {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         assert_eq!(size, Size::Half, "a fetch reads a halfword");
         if self.slow {
@@ -213,6 +215,8 @@ impl Registers for Code {
         if self.peeks { Self::half(addr).ok() } else { None }
     }
 }
+
+impl Registers for Code {}
 
 async fn answer_fetches_slowly(cx: Cx<Code>) {
     loop {
@@ -231,7 +235,7 @@ struct TimerRegs {
     flag_at: Option<u64>,
 }
 
-impl Registers for TimerRegs {
+impl MemoryMapped for TimerRegs {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(u32::from(self.flag_at.is_some()))
     }
@@ -244,7 +248,9 @@ impl Registers for TimerRegs {
         }
         Ok(())
     }
+}
 
+impl Registers for TimerRegs {
     /// A flag raised at one edge requests its interrupt from the next.
     fn interrupts(&self, cycle: u64) -> u64 {
         u64::from(self.flag_at.is_some_and(|at| cycle > at))
@@ -271,7 +277,7 @@ struct CopyRegs {
     to: Option<u32>,
 }
 
-impl Registers for CopyRegs {
+impl MemoryMapped for CopyRegs {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "a read of the copier" })
     }
@@ -290,6 +296,8 @@ impl Registers for CopyRegs {
         Ok(())
     }
 }
+
+impl Registers for CopyRegs {}
 
 async fn copy(cx: Cx<CopyRegs>) {
     loop {
@@ -310,7 +318,7 @@ async fn copy(cx: Cx<CopyRegs>) {
 #[derive(Clone, Default)]
 struct ResetLogic;
 
-impl Registers for ResetLogic {
+impl MemoryMapped for ResetLogic {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "a read of the reset logic" })
     }
@@ -318,7 +326,9 @@ impl Registers for ResetLogic {
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "a write to the reset logic" })
     }
+}
 
+impl Registers for ResetLogic {
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
         cx.hold_in_reset(Reset::Software);
         true
@@ -1077,7 +1087,7 @@ struct ResetPin {
     net: NetId,
 }
 
-impl Registers for ResetPin {
+impl MemoryMapped for ResetPin {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Err(PeripheralFault::Unmodelled { what: "a register of the reset pin" })
     }
@@ -1086,6 +1096,8 @@ impl Registers for ResetPin {
         Err(PeripheralFault::Unmodelled { what: "a register of the reset pin" })
     }
 }
+
+impl Registers for ResetPin {}
 
 async fn hold_while_low(cx: Cx<ResetPin>) {
     let net = cx.regs(|pin| pin.net);

@@ -48,7 +48,7 @@ use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
 
@@ -570,7 +570,7 @@ async fn behaviour(cx: Cx<Exint>) {
     }
 }
 
-impl Registers for Exint {
+impl MemoryMapped for Exint {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(Exint::read(self, addr as u16, cx)))
@@ -598,7 +598,9 @@ impl Registers for Exint {
         Exint::write_bit(self, addr as u16, bit, value, cx);
         Ok(())
     }
+}
 
+impl Registers for Exint {
     fn interrupts(&self, cycle: u64) -> u64 {
         Exint::interrupts(self, cycle)
     }

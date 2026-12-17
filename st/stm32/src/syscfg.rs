@@ -37,7 +37,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId};
 
 use crate::gate::Gate;
@@ -257,7 +257,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.read_register(addr, size, cx)
     }
@@ -272,6 +272,8 @@ impl Registers for Regs {
         self.write_register(addr, size, value, cx)
     }
 }
+
+impl Registers for Regs {}
 
 #[cfg(test)]
 mod tests;

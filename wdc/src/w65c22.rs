@@ -26,7 +26,7 @@ use microsim_chipdesc::Peripheral as Description;
 use microsim_core::PeripheralFault;
 use microsim_core::finding::{ComponentId, Finding};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
 
@@ -865,7 +865,7 @@ impl Via {
     }
 }
 
-impl Registers for Via {
+impl MemoryMapped for Via {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.catch_up(cx.cycle);
         self.count_pulses(cx);
@@ -895,6 +895,8 @@ impl Registers for Via {
         Ok(())
     }
 }
+
+impl Registers for Via {}
 
 #[cfg(test)]
 mod tests;

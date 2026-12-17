@@ -43,7 +43,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::lsi::{Oscillator, Requester};
@@ -407,7 +407,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.read_register(addr, size, cx)
     }
@@ -422,6 +422,8 @@ impl Registers for Regs {
         self.write_sized(addr, size, value, cx)
     }
 }
+
+impl Registers for Regs {}
 
 #[cfg(test)]
 mod tests;

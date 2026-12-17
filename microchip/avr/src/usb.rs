@@ -27,7 +27,7 @@ use endpoints::{Dpram, Endpoints};
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
 
@@ -451,7 +451,7 @@ async fn behaviour(cx: Cx<Usb>) {
     }
 }
 
-impl Registers for Usb {
+impl MemoryMapped for Usb {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Usb::read(self, addr as u16, cx).map(u32::from)
@@ -467,7 +467,9 @@ impl Registers for Usb {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Usb::write(self, addr as u16, value as u8, cx)
     }
+}
 
+impl Registers for Usb {
     fn interrupts(&self, cycle: u64) -> u64 {
         Usb::interrupts(self, cycle)
     }

@@ -42,7 +42,7 @@ use crate::layout::{Layout, ModelledRegister};
 use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
@@ -954,7 +954,7 @@ async fn behaviour(cx: Cx<Timer16>) {
     }
 }
 
-impl Registers for Timer16 {
+impl MemoryMapped for Timer16 {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Timer16::read(self, addr as u16, cx).map(u32::from)
@@ -980,7 +980,9 @@ impl Registers for Timer16 {
     ) -> Result<(), PeripheralFault> {
         Timer16::write_bit(self, addr as u16, bit, value, cx)
     }
+}
 
+impl Registers for Timer16 {
     fn interrupts(&self, cycle: u64) -> u64 {
         Timer16::interrupts(self, cycle)
     }

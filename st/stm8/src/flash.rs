@@ -117,7 +117,7 @@ use std::ops::Range;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionByte};
@@ -802,7 +802,7 @@ impl Regs {
 /// What an access wider than a byte faults with.
 const WIDE: &str = "an access to the FLASH wider than a byte";
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(PeripheralFault::Unmodelled { what: WIDE });
@@ -838,7 +838,9 @@ impl Registers for Regs {
         }
         self.write_register(offset, value as u8)
     }
+}
 
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         let requested =
             self.cr1 & IE != 0 && self.iapsr & (EOP | WR_PG_DIS) != 0 && self.raised_at < cycle;

@@ -40,7 +40,7 @@ use microsim_core::Finding;
 use microsim_core::chip::StartUp;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{self, Clock, Time, first};
 
@@ -157,9 +157,7 @@ pub(crate) fn add(
     builder.unmapped("RESET", Async::new(logic, behaviour));
 }
 
-/// The reset logic has no registers, so the chip never maps an address to
-/// it.
-impl Registers for Logic {
+impl MemoryMapped for Logic {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
@@ -167,7 +165,11 @@ impl Registers for Logic {
     fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
+}
 
+/// The reset logic has no registers, so the chip never maps an address to
+/// it.
+impl Registers for Logic {
     /// A software reset: the chip is reset at once, and the function sees
     /// it through when the reset starts it again.
     ///

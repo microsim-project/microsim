@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
 use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, first};
 use microsim_core::{Finding, PeripheralFault};
@@ -346,7 +346,7 @@ impl Regs {
 const WIDE: PeripheralFault =
     PeripheralFault::Unmodelled { what: "an access to a GPIO port wider than a byte" };
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(WIDE);
@@ -389,7 +389,9 @@ impl Registers for Regs {
         *self = new;
         Ok(())
     }
+}
 
+impl Registers for Regs {
     /// The datasheets disagree on whether PA1's interrupt wakes the chip
     /// from Halt mode, so it faults enabled.
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {

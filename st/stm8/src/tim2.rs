@@ -123,7 +123,7 @@
 use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
@@ -1563,7 +1563,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let register = self.register(addr, size, cx)?;
         self.sync(cx.cycle, cx.nets, cx.clock);
@@ -1588,7 +1588,9 @@ impl Registers for Regs {
         self.check_pins()?;
         self.check_idle_states()
     }
+}
 
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         let requested = |bits: u8| {
             let pending = self.sr1 & self.ier & bits;

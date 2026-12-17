@@ -38,7 +38,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, PeekCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId};
 
@@ -166,7 +166,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(PeripheralFault::Unmodelled {
@@ -201,6 +201,8 @@ impl Registers for Regs {
         (size == Size::Byte && addr - self.base == CSR).then_some(self.csr.into())
     }
 }
+
+impl Registers for Regs {}
 
 #[cfg(test)]
 mod tests;

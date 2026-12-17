@@ -22,7 +22,7 @@ use std::iter;
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
@@ -237,9 +237,7 @@ impl Regs {
     }
 }
 
-/// A write only changes the registers: the `async` function sees to the
-/// pins.
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(self.get(addr as u16, cx)))
@@ -277,6 +275,10 @@ impl Registers for Regs {
         Ok(())
     }
 }
+
+/// A write only changes the registers: the `async` function sees to the
+/// pins.
+impl Registers for Regs {}
 
 #[cfg(test)]
 mod tests {

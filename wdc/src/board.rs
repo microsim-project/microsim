@@ -33,7 +33,7 @@ use microsim_core::chip::{
 };
 use microsim_core::finding::{ComponentId, Finding, FindingKind};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{AddressMap, BusCx, Peripherals, Size};
+use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Time, join};
 use microsim_core::{ComponentFault, PeripheralFault};
@@ -528,7 +528,7 @@ impl Lines {
     }
 }
 
-impl Registers for Lines {
+impl MemoryMapped for Lines {
     /// It has no registers, and so no addresses.
     fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         Err(PeripheralFault::BadDataAddress { addr })
@@ -537,7 +537,9 @@ impl Registers for Lines {
     fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
         Err(PeripheralFault::BadDataAddress { addr })
     }
+}
 
+impl Registers for Lines {
     fn interrupts(&self, cycle: u64) -> u64 {
         if cycle > self.changed { self.lines } else { self.before }
     }

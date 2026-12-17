@@ -37,7 +37,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 
@@ -341,7 +341,7 @@ fn crc(mut crc: u32, data: u32, bits: u32, pol: u32, size: u32) -> u32 {
     crc
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.read_register(addr, size, cx)
     }
@@ -356,6 +356,8 @@ impl Registers for Regs {
         self.write_register(addr, size, value, cx)
     }
 }
+
+impl Registers for Regs {}
 
 #[cfg(test)]
 mod tests;

@@ -28,7 +28,7 @@ use microsim_core::Finding;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
@@ -77,9 +77,7 @@ pub struct Logic {
     delay: Option<Time>,
 }
 
-/// The reset logic has no registers, so the chip never maps an address to
-/// it.
-impl Registers for Logic {
+impl MemoryMapped for Logic {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
@@ -88,6 +86,10 @@ impl Registers for Logic {
         unreachable!("the reset logic has no registers")
     }
 }
+
+/// The reset logic has no registers, so the chip never maps an address to
+/// it.
+impl Registers for Logic {}
 
 /// The reset logic, with the NRST pin on `nrst`, holding the chip in reset
 /// for `delay` after power-on if that is given. The pin has its pull-up

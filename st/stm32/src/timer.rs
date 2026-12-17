@@ -201,7 +201,7 @@
 use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -2466,7 +2466,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let value = match self.burst_target(addr, cx) {
             Ok(Some(target)) => self.read_register(target, size, cx).inspect(|_| self.burst_step()),
@@ -2498,7 +2498,9 @@ impl Registers for Regs {
         self.drive_requests(cx);
         written
     }
+}
 
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }

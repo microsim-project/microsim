@@ -37,7 +37,7 @@
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 
@@ -89,9 +89,7 @@ pub(crate) fn logic(
     Async::new(Logic { pin, delay, power_on, hwb }, behaviour)
 }
 
-/// The reset logic has no registers, so the chip never maps an address to
-/// it.
-impl Registers for Logic {
+impl MemoryMapped for Logic {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the reset logic has no registers")
     }
@@ -100,6 +98,10 @@ impl Registers for Logic {
         unreachable!("the reset logic has no registers")
     }
 }
+
+/// The reset logic has no registers, so the chip never maps an address to
+/// it.
+impl Registers for Logic {}
 
 /// What is to be done.
 #[derive(Debug, PartialEq, Eq)]

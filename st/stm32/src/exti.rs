@@ -37,7 +37,7 @@
 use std::iter;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
@@ -446,9 +446,7 @@ impl Regs {
     }
 }
 
-/// Section 14.5: "All the registers can be accessed with word (32-bit),
-/// half-word (16-bit) and byte (8-bit) access."
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.read_register(addr, size, cx)
     }
@@ -462,7 +460,11 @@ impl Registers for Regs {
     ) -> Result<(), PeripheralFault> {
         self.write_sized(addr, size, value, cx)
     }
+}
 
+/// Section 14.5: "All the registers can be accessed with word (32-bit),
+/// half-word (16-bit) and byte (8-bit) access."
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }

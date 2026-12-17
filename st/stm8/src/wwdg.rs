@@ -44,7 +44,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
 use std::iter;
 
@@ -195,7 +195,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(PeripheralFault::Unmodelled {
@@ -239,7 +239,9 @@ impl Registers for Regs {
         }
         Ok(())
     }
+}
 
+impl Registers for Regs {
     /// Halt mode stops fCPU, and with it the counter, even while the
     /// watchdog is stopped (section 15.3). The model cannot stop it.
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {

@@ -45,7 +45,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionBit};
@@ -237,7 +237,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         if size != Size::Byte {
             return Err(PeripheralFault::Unmodelled {
@@ -272,6 +272,8 @@ impl Registers for Regs {
         self.write_register(addr - self.base, value as u8, cx)
     }
 }
+
+impl Registers for Regs {}
 
 #[cfg(test)]
 mod tests;

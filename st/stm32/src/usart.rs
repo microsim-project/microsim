@@ -76,7 +76,7 @@
 //! the transmitter or the USART while it is sending.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::join;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
@@ -768,9 +768,7 @@ impl Regs {
     }
 }
 
-/// Each access drives the DMA requests that it changes. A byte or half-word
-/// access is the word that the APB bridge makes of it.
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let word = Word::of(addr, size);
         let value = self.read_register(word.addr, cx).map(|value| word.read(value));
@@ -791,7 +789,11 @@ impl Registers for Regs {
         self.drive_requests(cx);
         written
     }
+}
 
+/// Each access drives the DMA requests that it changes. A byte or half-word
+/// access is the word that the APB bridge makes of it.
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }

@@ -22,7 +22,7 @@
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Level, NetId, Nets};
 
@@ -46,9 +46,7 @@ pub fn controller(enabled: NetId, tck: NetId, tms: NetId) -> Controller {
     Async::new(Tap { enabled, tck, tms }, behaviour)
 }
 
-/// The TAP controller has no registers, so the chip never maps an address
-/// to it.
-impl Registers for Tap {
+impl MemoryMapped for Tap {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         unreachable!("the TAP controller has no registers")
     }
@@ -57,6 +55,10 @@ impl Registers for Tap {
         unreachable!("the TAP controller has no registers")
     }
 }
+
+/// The TAP controller has no registers, so the chip never maps an address
+/// to it.
+impl Registers for Tap {}
 
 /// Look at each change of TCK as it comes.
 async fn behaviour(cx: Cx<Tap>) {

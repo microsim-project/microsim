@@ -241,7 +241,7 @@ impl Xip {
 /// bank" (section 2.6.3.1).
 const CACHE_AS_SRAM: &str = "the XIP cache as SRAM";
 
-impl Registers for Xip {
+impl MemoryMapped for Xip {
     /// A read that the cache answers does nothing else. XIP_CTRL's
     /// counters of accesses and hits have no model.
     fn peek(&self, address: u32, size: Size, cx: &PeekCx) -> Option<u32> {
@@ -276,6 +276,8 @@ impl Registers for Xip {
         }
     }
 }
+
+impl Registers for Xip {}
 
 #[cfg(test)]
 mod tests {

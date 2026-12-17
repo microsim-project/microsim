@@ -50,7 +50,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
 
 use crate::gate::Gate;
@@ -357,7 +357,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.read_register(addr, size, cx)
     }
@@ -371,7 +371,9 @@ impl Registers for Regs {
     ) -> Result<(), PeripheralFault> {
         self.write_sized(addr, size, value, cx)
     }
+}
 
+impl Registers for Regs {
     /// The WWDG interrupt: EWIF with EWI (section 23.4).
     fn interrupts(&self, _cycle: u64) -> u64 {
         if self.ewif && self.cfr & EWI != 0 { 1 << self.irq } else { 0 }

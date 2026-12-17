@@ -70,7 +70,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, BusError, Size};
+use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Nets};
 
@@ -782,7 +782,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check_access(size, cx).and_then(|()| self.register(addr - self.base))
     }
@@ -808,7 +808,9 @@ impl Registers for Regs {
         shared.dma.enabled = enabled;
         Ok(())
     }
+}
 
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }

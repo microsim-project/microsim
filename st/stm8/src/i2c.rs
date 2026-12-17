@@ -93,7 +93,7 @@
 //! sequences that skip their read of SR1 are undefined.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
@@ -1220,7 +1220,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
@@ -1255,7 +1255,9 @@ impl Registers for Regs {
         self.hold_gate(cx);
         result
     }
+}
 
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         let requested =
             if cycle > self.changed_at { self.request_interrupt() } else { self.requested_before };

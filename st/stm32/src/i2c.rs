@@ -69,7 +69,7 @@
 //! and a START or STOP from another device.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
@@ -971,9 +971,7 @@ impl Regs {
     }
 }
 
-/// A byte or half-word access is the word that the APB bridge makes of it.
-/// Each access drives the DMA requests that it changes.
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let word = Word::of(addr, size);
         let result = self.check_access(cx).and_then(|()| {
@@ -1001,7 +999,11 @@ impl Registers for Regs {
         self.drive_requests(cx);
         result
     }
+}
 
+/// A byte or half-word access is the word that the APB bridge makes of it.
+/// Each access drives the DMA requests that it changes.
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }

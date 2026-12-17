@@ -38,7 +38,7 @@ use std::iter;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
 
 use crate::description::ModelledRegister;
@@ -384,7 +384,7 @@ impl Regs {
     }
 }
 
-impl Registers for Regs {
+impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx.cycle);
@@ -412,7 +412,9 @@ impl Registers for Regs {
         self.sync(cx.cycle);
         self.write_register(addr, value as u8, cx)
     }
+}
 
+impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         if self.uif && self.ier & UIE != 0 && self.raised_at < cycle { 1 << self.irq } else { 0 }
     }

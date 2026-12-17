@@ -2165,7 +2165,7 @@ mod tests {
         answers: Vec<(Result<u32, BusError>, u64)>,
     }
 
-    impl Registers for Notes {
+    impl MemoryMapped for Notes {
         fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
             Ok(0)
         }
@@ -2183,7 +2183,9 @@ mod tests {
             }
             Ok(())
         }
+    }
 
+    impl Registers for Notes {
         /// The handler of vector 3 clears a flag of theirs.
         fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
             vector == 3
