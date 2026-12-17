@@ -1,16 +1,20 @@
 //! The LSI, the low-speed internal RC oscillator of 128 kHz. RM0016 rev 14,
-//! section 9.1.3. It clocks the independent watchdog.
+//! section 9.1.3. It clocks the independent watchdog and the auto-wakeup
+//! unit.
 //!
 //! Its frequency differs from chip to chip and with voltage and
 //! temperature, so a test chooses it, within what the datasheets allow.
 //! [`Lsi::TYPICAL`] is the default.
 //!
-//! The oscillator runs once the independent watchdog is started, which
-//! forces it on (RM0016 rev 14 table 20 note 2: "If activated, BEEP or IWDG
-//! stay switched on. In this case, the LSI clock is forced to run."). It is
-//! ready after its start-up time, and its edges count from then. A reset
-//! stops it, as it stops the watchdog. Switching it on with CLK_ICKR.LSIEN
-//! is not modelled, see [`crate::clk`].
+//! The oscillator runs while one of its users needs it: once the
+//! independent watchdog is started, which forces it on (RM0016 rev 14 table
+//! 20 note 2: "If activated, BEEP or IWDG stay switched on. In this case,
+//! the LSI clock is forced to run."), and in Active-halt mode, in which
+//! "Only the LSI RC or HSE oscillators are running to drive the AWU
+//! counters" (section 10.2.3). It is ready after its start-up time, and its
+//! edges count from then. It stops once no user needs it, and a reset stops
+//! it, as it stops the watchdog. Switching it on with CLK_ICKR.LSIEN is not
+//! modelled, see [`crate::clk`].
 
 use microsim_core::sim::Time;
 
@@ -68,23 +72,53 @@ impl Default for Lsi {
     }
 }
 
+/// What needs the oscillator to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum User {
+    /// The independent watchdog, once it is started.
+    Iwdg,
+    /// The auto-wakeup unit, in Active-halt mode.
+    Awu,
+}
+
+impl User {
+    fn bit(self) -> u8 {
+        match self {
+            User::Iwdg => 1 << 0,
+            User::Awu => 1 << 1,
+        }
+    }
+}
+
 /// The oscillator, in what an STM8's peripherals share.
 #[derive(Clone, Debug)]
 pub struct Oscillator {
     lsi: Lsi,
     /// When it started, while it runs.
     started: Option<Time>,
+    /// The users that need it, one bit each.
+    users: u8,
 }
 
 impl Oscillator {
     /// The oscillator `lsi`, off.
     pub fn new(lsi: Lsi) -> Self {
-        Oscillator { lsi, started: None }
+        Oscillator { lsi, started: None, users: 0 }
     }
 
-    /// Start the oscillator at `now`, unless it runs.
-    pub fn start(&mut self, now: Time) {
+    /// `user` needs the oscillator from `now`: start it, unless it runs.
+    pub fn start(&mut self, now: Time, user: User) {
+        self.users |= user.bit();
         self.started.get_or_insert(now);
+    }
+
+    /// `user` no longer needs the oscillator: stop it if no other user
+    /// does.
+    pub fn release(&mut self, user: User) {
+        self.users &= !user.bit();
+        if self.users == 0 {
+            self.started = None;
+        }
     }
 
     /// When the oscillator is ready, while it runs.
@@ -119,6 +153,13 @@ impl Oscillator {
         self.ready_at()?;
         Some(self.edge_at_or_before(time).map_or(0, |k| k + 1))
     }
+
+    /// The first edge at or after `time`, while it runs: edge 0 while it
+    /// starts.
+    pub fn edge_at_or_after(&self, time: Time) -> Option<u64> {
+        let k = self.edge_after(time)?;
+        Some(if k > 0 && self.edge(k - 1) == Some(time) { k - 1 } else { k })
+    }
 }
 
 #[cfg(test)]
@@ -146,8 +187,8 @@ mod tests {
     fn edges_count_from_ready() {
         let mut lsi = Oscillator::new(Lsi { hz: 120_000, ..Lsi::TYPICAL });
         assert_eq!(lsi.edge(0), None, "not running");
-        lsi.start(Time::from_us(3));
-        lsi.start(Time::from_us(5));
+        lsi.start(Time::from_us(3), User::Iwdg);
+        lsi.start(Time::from_us(5), User::Awu);
         let ready = Time::from_us(10);
         assert_eq!(lsi.ready_at(), Some(ready), "started once");
         assert_eq!(lsi.edge(0), Some(ready));
@@ -158,5 +199,23 @@ mod tests {
         assert_eq!(lsi.edge_after(ready + Time::from_ps(8_333_333)), Some(2));
         assert_eq!(lsi.edge_after(Time::ZERO), Some(0));
         assert_eq!(lsi.edge_at_or_before(Time::ZERO), None);
+        assert_eq!(lsi.edge_at_or_after(ready + Time::from_ps(8_333_333)), Some(1));
+        assert_eq!(lsi.edge_at_or_after(ready + Time::from_ps(8_333_334)), Some(2));
+        assert_eq!(lsi.edge_at_or_after(Time::ZERO), Some(0));
+    }
+
+    /// The oscillator runs while any user needs it, and starts again, with
+    /// its start-up time, once one needs it after it stopped.
+    #[test]
+    fn it_runs_while_a_user_needs_it() {
+        let mut lsi = Oscillator::new(Lsi::TYPICAL);
+        lsi.start(Time::ZERO, User::Iwdg);
+        lsi.start(Time::from_us(20), User::Awu);
+        lsi.release(User::Awu);
+        assert_eq!(lsi.ready_at(), Some(Time::from_us(7)), "the IWDG needs it");
+        lsi.release(User::Iwdg);
+        assert_eq!(lsi.ready_at(), None);
+        lsi.start(Time::from_us(30), User::Awu);
+        assert_eq!(lsi.ready_at(), Some(Time::from_us(37)));
     }
 }

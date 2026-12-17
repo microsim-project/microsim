@@ -49,7 +49,7 @@ use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::{Time, first};
 
 use crate::description::{ModelledRegister, OptionBit};
-use crate::lsi::Oscillator;
+use crate::lsi::{Oscillator, User};
 use crate::shared::Shared;
 
 const KR: u32 = 0x00;
@@ -177,7 +177,7 @@ impl Regs {
     fn start(&mut self, cx: &mut BusCx) {
         self.started = true;
         let now = Regs::now(cx);
-        cx.shared_mut::<Shared>().lsi.start(now);
+        cx.shared_mut::<Shared>().lsi.start(now, User::Iwdg);
         self.from = Some((Regs::next_edge(cx), START));
     }
 

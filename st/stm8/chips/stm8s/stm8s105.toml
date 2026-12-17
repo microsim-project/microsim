@@ -143,6 +143,7 @@ kind = "awu"
 base = 0x50F0
 interrupts = { global = { number = 1, wakeup = ["active_halt"] } }
 gate = { register = "CLK.PCKENR2", bit = 2, reset = true }
+checked = true
 
 [peripheral.BEEP]
 kind = "beep"

@@ -99,7 +99,8 @@ const HSITRIM: u8 = 0x0F;
 #[derive(Clone, Debug)]
 pub struct Clk {
     base: u32,
-    /// CLK_ICKR's REGAH and FHWU, which matter only in Halt mode.
+    /// CLK_ICKR's REGAH and FHWU, which matter only in Halt and Active-halt
+    /// mode.
     ickr: u8,
     /// CLK_SWCR, once a write has defined it.
     swcr: Option<u8>,
@@ -114,6 +115,12 @@ impl Clk {
     /// The registers at `base`, as after reset.
     pub fn new(base: u32) -> Clk {
         Clk { base, ickr: 0, swcr: None, ckdivr: 0x18, cssr: 0, ccor: 0 }
+    }
+
+    /// Whether the main voltage regulator is off in Active-halt mode,
+    /// CLK_ICKR's REGAH. Section 9.9.1.
+    pub fn regulator_off_in_active_halt(&self) -> bool {
+        self.ickr & REGAH != 0
     }
 
     /// fMASTER: the HSI divided by HSIDIV.

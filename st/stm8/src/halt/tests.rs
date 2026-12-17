@@ -13,18 +13,18 @@ use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_loader::parse_ihex;
 
-use super::HALT_NAME;
+use super::{ACTIVE_HALT_NAME, HALT_NAME};
 use crate::Description;
 use crate::chip::{Config, Standalone, wake_lines};
 use crate::rst::IWDGF;
 use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The time of PD3's falling edge in the tests.
-const EDGE: Time = Time::from_ms(1);
+pub(crate) const EDGE: Time = Time::from_ms(1);
 
 /// The longest the handler takes from its vector to marking PD2, at 0.5 µs
 /// a cycle.
-const SLACK: Time = Time::from_us(5);
+pub(crate) const SLACK: Time = Time::from_us(5);
 
 /// A chip of `device` running `hex`, starting at once. The program pulls
 /// PD3 up.
@@ -36,7 +36,7 @@ fn chip_of(device: &'static Description, hex: &str) -> Standalone {
 }
 
 /// A driver on the chip's pin `name`, as something on the board.
-fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
+pub(crate) fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pin(name).unwrap();
     mcu.nets_mut().add_driver(net)
 }
@@ -47,35 +47,35 @@ fn chip(hex: &str) -> Standalone {
 }
 
 /// Run `mcu` to `time`.
-fn run(mcu: &mut Standalone, time: Time) {
+pub(crate) fn run(mcu: &mut Standalone, time: Time) {
     assert_eq!(mcu.run_to(time), Ok(Stop::Deadline));
 }
 
 /// Drive PD3 low at [`EDGE`], with the driver that it gives.
-fn fall_at_edge(mcu: &mut Standalone) -> DriverId {
+pub(crate) fn fall_at_edge(mcu: &mut Standalone) -> DriverId {
     let pd3 = driver(mcu, "PD3");
     mcu.schedule_drive(pd3, Drive::Low, EDGE);
     pd3
 }
 
 /// When the pin `name` went high, if it did.
-fn marked(mcu: &Standalone, name: &str) -> Option<Time> {
+pub(crate) fn marked(mcu: &Standalone, name: &str) -> Option<Time> {
     let pin = mcu.pin(name).unwrap();
     let history = mcu.nets().history(pin);
     history.iter().find(|&&(_, level)| level == Level::High).map(|&(time, _)| time)
 }
 
-fn read(mcu: &mut Standalone, addr: u32) -> u32 {
+pub(crate) fn read(mcu: &mut Standalone, addr: u32) -> u32 {
     mcu.read(addr, Size::Byte).unwrap()
 }
 
 /// The fault that `mcu` stops with by `time`.
-fn fault_by(mcu: &mut Standalone, time: Time) -> Fault {
+pub(crate) fn fault_by(mcu: &mut Standalone, time: Time) -> Fault {
     mcu.run_to(time).unwrap_err()
 }
 
 /// A fault that a peripheral of the model meets, naming it.
-fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
+pub(crate) fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
     Fault::UnmodelledIn { peripheral: peripheral.into(), what }
 }
 
@@ -339,6 +339,6 @@ fn the_interrupts_that_wake_the_chip_are_the_datasheets() {
     let halt = 0b1111_1000 | 1 << 10 | 1 << 19;
     for device in [stm8s003::device(), stm8s103::device(), stm8s105::device(), stm8s207::device()] {
         assert_eq!(wake_lines(device, HALT_NAME), halt, "{}", device.name);
-        assert_eq!(wake_lines(device, "active_halt"), halt | 1 << 1, "{}", device.name);
+        assert_eq!(wake_lines(device, ACTIVE_HALT_NAME), halt | 1 << 1, "{}", device.name);
     }
 }

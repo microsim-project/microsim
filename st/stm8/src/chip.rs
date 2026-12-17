@@ -49,7 +49,10 @@
 //! An illegal opcode resets the chip, RM0016 rev 14, section 8.3.5: the core
 //! asks the chip for a reset, which RST takes, see [`crate::rst`]. Without
 //! RST, the request faults. HALT stops the clocks until an interrupt that
-//! wakes the chip, see [`crate::halt`].
+//! wakes the chip, in Halt mode, or in Active-halt mode with AWU_CSR.AWUEN
+//! set, see [`crate::halt`]. WFI with AWUEN set faults, as RM0016 rev 14
+//! section 12.4.1 has the AWU wake the chip from Wait mode too, which is
+//! not modelled.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -76,10 +79,10 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, exti, flash, gpio, halt, i2c, iwdg,
-    reset, spi, tim2, tim4, uart, wwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, awu, exti, flash, gpio, halt, i2c,
+    iwdg, reset, spi, tim2, tim4, uart, wwdg,
 };
-use halt::Halted;
+use halt::{Halted, Mode};
 
 /// The frequency of the core and the peripherals after reset: HSI/8.
 /// RM0016 rev 14, section 9.1.2, and DS6120 rev 15, table 34.
@@ -142,6 +145,10 @@ pub struct Processor {
     cfg: PeripheralId,
     /// The FLASH, which programs the flash and the data EEPROM.
     flash: Option<PeripheralId>,
+    /// CLK, whose REGAH sets the wakeup time from Active-halt mode.
+    clk: Option<PeripheralId>,
+    /// The AWU, whose AWUEN has HALT enter Active-halt mode.
+    awu: Option<PeripheralId>,
     /// The instruction being executed was fetched from RAM.
     from_ram: bool,
     /// Where EXTI's registers start, if the chip has it.
@@ -150,7 +157,11 @@ pub struct Processor {
     priorities: [u8; 8],
     /// The interrupt request lines that wake the chip from Halt mode.
     wake_halt: u64,
-    /// Where the core stands in Halt mode, while it is in it.
+    /// The interrupt request lines that wake the chip from Active-halt
+    /// mode.
+    wake_active_halt: u64,
+    /// Where the core stands in Halt or Active-halt mode, while it is in
+    /// it.
     halted: Option<Halted>,
     /// The interrupt requests as the last step took them.
     lines: u64,
@@ -449,23 +460,17 @@ impl Processor {
         Ok(())
     }
 
-    /// The requests that the core sees in Halt mode, given `lines`: none
-    /// until one that wakes the chip has waited tWU(H), and then those
-    /// that wake it. See [`crate::halt`].
+    /// The requests that the core sees in Halt or Active-halt mode, given
+    /// `lines`: none until one that wakes the chip has waited tWU(H) or
+    /// tWU(AH), and then those that wake it. See [`crate::halt`].
     fn halt_lines(&mut self, halted: Halted, lines: u64, chip: &Chip) -> Result<u64, Fault> {
-        let waking = lines & self.wake_halt;
         Ok(match halted {
-            Halted::Asleep if waking != 0 => {
-                let operating = self.flash.is_some_and(|id| {
-                    let flash = chip.io.peripherals.typed::<flash::Flash>(id);
-                    flash.regs(flash::Regs::operating_in_halt)
-                });
-                let clock = chip.clock();
-                let at = clock.time_of_edge(self.cpu.now()) + halt::wakeup_time(operating);
-                self.halted = Some(Halted::Waking(clock.edge_at_or_after(at)));
+            Halted::Asleep(mode) if lines & self.wake(mode) != 0 => {
+                self.halted = Some(Halted::Waking(mode, self.woken_at(mode, chip)));
                 0
             }
-            Halted::Waking(at) if self.cpu.now() >= at => {
+            Halted::Waking(mode, at) if self.cpu.now() >= at => {
+                let waking = lines & self.wake(mode);
                 if waking == 0 {
                     return Err(Fault::Unmodelled {
                         what: "a wakeup from Halt mode whose interrupt request went away",
@@ -473,8 +478,47 @@ impl Processor {
                 }
                 waking
             }
-            Halted::Asleep | Halted::Waking(_) => 0,
+            Halted::Asleep(_) | Halted::Waking(..) => 0,
         })
+    }
+
+    /// The interrupt request lines that wake the chip from `mode`.
+    fn wake(&self, mode: Mode) -> u64 {
+        match mode {
+            Mode::Halt => self.wake_halt,
+            Mode::ActiveHalt => self.wake_active_halt,
+        }
+    }
+
+    /// The cycle at which the core takes the interrupt that wakes the chip
+    /// from `mode` now: tWU(H) later, or the first LSI edge at or after
+    /// tWU(AH). See [`crate::halt`].
+    fn woken_at(&self, mode: Mode, chip: &Chip) -> u64 {
+        let peripherals = &chip.io.peripherals;
+        let flash = |operating: fn(&flash::Regs) -> bool| {
+            self.flash.is_some_and(|id| peripherals.typed::<flash::Flash>(id).regs(operating))
+        };
+        let clock = chip.clock();
+        let now = clock.time_of_edge(self.cpu.now());
+        let at = match mode {
+            Mode::Halt => now + halt::wakeup_time(flash(flash::Regs::operating_in_halt)),
+            Mode::ActiveHalt => {
+                let clk = self.clk.map(|id| peripherals.typed::<Clk>(id));
+                let regulator_off = clk.is_some_and(Clk::regulator_off_in_active_halt);
+                let operating = flash(flash::Regs::operating_in_active_halt);
+                let typical = now + halt::active_wakeup_time(regulator_off, operating);
+                let lsi = &chip.shared::<Shared>().lsi;
+                let edge = lsi.edge_at_or_after(typical).expect("the LSI runs in Active-halt mode");
+                lsi.edge(edge).expect("the LSI runs in Active-halt mode")
+            }
+        };
+        clock.edge_at_or_after(at)
+    }
+
+    /// Whether the AWU's AWUEN is set, for HALT to enter Active-halt mode.
+    fn awu_enabled(&self, chip: &Chip) -> bool {
+        self.awu
+            .is_some_and(|id| chip.io.peripherals.typed::<awu::Awu>(id).regs(awu::Regs::enabled))
     }
 
     /// Whether the core takes an interrupt of `lines`, with the priorities
@@ -540,18 +584,36 @@ impl Processor {
     /// jumped to itself without touching the stack changes nothing, as it
     /// touched only memory: its repetitions can be skipped, in whole
     /// repetitions, until an interrupt. HALT has the peripherals hear that
-    /// the core halted.
-    fn ran(&mut self, step: Step, before: Registers, mem: &Memory) -> Result<CoreStep, Fault> {
-        if self.cpu.sleeping() == Some(Sleep::Halt) && self.halted.is_none() {
-            if self.would_take(self.lines & !self.wake_halt) {
+    /// the core halted, in Halt mode or, with the AWU enabled, Active-halt
+    /// mode.
+    fn ran(
+        &mut self,
+        step: Step,
+        before: Registers,
+        mem: &Memory,
+        chip: &Chip,
+    ) -> Result<CoreStep, Fault> {
+        match self.cpu.sleeping() {
+            Some(Sleep::Halt) if self.halted.is_none() => {
+                let mode = if self.awu_enabled(chip) { Mode::ActiveHalt } else { Mode::Halt };
+                if self.would_take(self.lines & !self.wake(mode)) {
+                    return Err(Fault::Unmodelled {
+                        what: "HALT with an interrupt pending that cannot wake the chip from \
+                               Halt mode, which RM0016 rev 14 section 6.3 has wake it",
+                    });
+                }
+                self.halted = Some(Halted::Asleep(mode));
+                self.waiting = Some(Waiting::Halted);
+                let sleep = Request::Sleep(Some(mode.code()));
+                return Ok(CoreStep::Waiting(self.cpu.now(), sleep));
+            }
+            Some(Sleep::Wait) if self.awu_enabled(chip) => {
                 return Err(Fault::Unmodelled {
-                    what: "HALT with an interrupt pending that cannot wake the chip from Halt \
-                           mode, which RM0016 rev 14 section 6.3 has wake it",
+                    what: "WFI with the AWU enabled, which wakes the chip from Wait mode \
+                           (AWU_CSR.AWUEN)",
                 });
             }
-            self.halted = Some(Halted::Asleep);
-            self.waiting = Some(Waiting::Halted);
-            return Ok(CoreStep::Waiting(self.cpu.now(), Request::Sleep(Some(halt::HALT))));
+            _ => {}
         }
         let after = self.cpu.registers();
         match step {
@@ -692,6 +754,14 @@ fn new_i2c(
     Ok(i2c)
 }
 
+/// The AWU, behind its gate, requesting its interrupt.
+fn new_awu(peripheral: &PeripheralDescription) -> Result<awu::Awu, String> {
+    let (Some(gate), Some(irq)) = (peripheral.gate, peripheral.interrupt("global")) else {
+        return Err(format!("{} needs a gate and an interrupt", peripheral.name));
+    };
+    Ok(awu::new(peripheral.base, gate, irq))
+}
+
 /// TIM4, in the layout its variant names.
 fn new_tim4(peripheral: &PeripheralDescription) -> Result<tim4::Tim4, String> {
     let name = &peripheral.name;
@@ -778,6 +848,7 @@ impl Core for Processor {
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         let (mut itc, mut cfg, mut flash_id) = (None, None, None);
+        let (mut clk, mut awu) = (None, None);
         let mut pins = BTreeMap::new();
         // The line of each port that EXTI has an interrupt for, from the port
         // to EXTI.
@@ -826,7 +897,11 @@ impl Core for Processor {
                     let i2c = new_i2c(peripheral, sim, &outputs, &route).map_err(refuse)?;
                     peripherals.push(name, i2c)
                 }
-                ("clk", _) => peripherals.push(name, Clk::new(peripheral.base)),
+                ("clk", _) => *clk.insert(peripherals.push(name, Clk::new(peripheral.base))),
+                ("awu", _) => {
+                    let new = new_awu(peripheral).map_err(refuse)?;
+                    *awu.insert(peripherals.push(name, new))
+                }
                 ("gpio", _) => {
                     let line = line(name);
                     let pads = &device.pads;
@@ -875,10 +950,13 @@ impl Core for Processor {
             itc,
             cfg,
             flash: flash_id,
+            clk,
+            awu,
             from_ram: false,
             exti: exti_base,
             priorities: [0xFF; 8],
             wake_halt: wake_lines(device, halt::HALT_NAME),
+            wake_active_halt: wake_lines(device, halt::ACTIVE_HALT_NAME),
             halted: None,
             lines: 0,
         };
@@ -902,7 +980,7 @@ impl Core for Processor {
         self.from_ram = mem.is_ram(before.pc);
         let (busy, from_ram) = (self.busy(chip), self.from_ram);
         let step = self.cpu.step(&mut ChipBus { mem, busy, from_ram })?;
-        self.ran(step, before, mem)
+        self.ran(step, before, mem, chip)
     }
 
     fn resume(
@@ -933,12 +1011,12 @@ impl Core for Processor {
 
     /// With the priorities that the last step took: only an access
     /// changes them, and an access by the core ends its idling. In Halt
-    /// mode, a request that wakes the chip is work, for the core to start
-    /// waking, and so is the end of its wakeup.
+    /// or Active-halt mode, a request that wakes the chip is work, for the
+    /// core to start waking, and so is the end of its wakeup.
     fn has_work(&mut self, lines: u64) -> bool {
         match self.halted {
-            Some(Halted::Asleep) => lines & self.wake_halt != 0,
-            Some(Halted::Waking(at)) => self.cpu.now() >= at,
+            Some(Halted::Asleep(mode)) => lines & self.wake(mode) != 0,
+            Some(Halted::Waking(_, at)) => self.cpu.now() >= at,
             None => self.would_take(lines),
         }
     }
@@ -946,8 +1024,8 @@ impl Core for Processor {
     /// The end of a wakeup from Halt mode.
     fn next_event(&self) -> Option<u64> {
         match self.halted {
-            Some(Halted::Waking(at)) => Some(at),
-            Some(Halted::Asleep) | None => None,
+            Some(Halted::Waking(_, at)) => Some(at),
+            Some(Halted::Asleep(_)) | None => None,
         }
     }
 

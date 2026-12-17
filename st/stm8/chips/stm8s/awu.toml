@@ -1,8 +1,9 @@
-# The auto-wakeup unit. DS6120 rev 15 table 8, not compared with RM0016.
+# The auto-wakeup unit. RM0016 rev 14 table 26, as DS6120 rev 15, DS7147 rev
+# 10, DS5855 rev 16 and DS5839 rev 13 have it, which name AWU_CSR AWU_CSR1.
 
 interrupts = ["global"]
 
 [register]
-CSR1 = { offset = 0x00, reset = 0x00 }
-APR = { offset = 0x01, reset = 0x3F }
-TBR = { offset = 0x02, reset = 0x00 }
+CSR1 = { offset = 0x00, reset = 0x00, checked = true }
+APR = { offset = 0x01, reset = 0x3F, checked = true }
+TBR = { offset = 0x02, reset = 0x00, checked = true }

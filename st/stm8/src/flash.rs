@@ -537,6 +537,12 @@ impl Regs {
         self.cr1 & HALT != 0
     }
 
+    /// Whether the flash stays in operating mode in Active-halt mode,
+    /// FLASH_CR1's AHALT clear, rather than in power-down. Section 4.8.1.
+    pub fn operating_in_active_halt(&self) -> bool {
+        self.cr1 & AHALT == 0
+    }
+
     /// What the core cannot do now. Sections 4.6.1 and 4.6.4.
     pub fn busy(&self) -> Busy {
         let loading = self.cr2 & (PRG | FPRG | ERASE) != 0;
