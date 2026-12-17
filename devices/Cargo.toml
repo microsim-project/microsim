@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 microsim-core.workspace = true
+microsim-logic.workspace = true
 
 [lints]
 workspace = true

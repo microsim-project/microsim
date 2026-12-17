@@ -2,3 +2,4 @@
 //! has on it.
 
 pub mod serial;
+pub mod usb;

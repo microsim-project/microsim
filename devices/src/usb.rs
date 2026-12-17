@@ -1,0 +1,306 @@
+//! A USB host at full speed on D+ and D−, which a test drives through
+//! `async` methods.
+//!
+//! Written from the USB 2.0 specification of 27 April 2000. The host runs
+//! as a task of its own. Once it has reset the bus, it divides time into
+//! frames of 1 ms and starts each with a start-of-frame packet, whatever
+//! else goes on (sections 8.4.3 and 10.2.3), so that the function on the
+//! bus does not suspend. The frame number counts up from 0 after each reset
+//! and rolls over after 7FFh (section 8.3.3).
+//!
+//! The transactions that tests ask for go out in the order asked, between
+//! the start-of-frame packets. A transaction waits:
+//!
+//! - until 10 ms after the end of a reset, the reset recovery time TRSTRCY
+//!   (sections 7.1.7.5 and 9.2.6.2).
+//! - until the next frame, if it might not end 42 bit times before the next
+//!   start-of-frame packet. That is a more conservative rule than the
+//!   prediction of section 11.3, which it allows.
+//!
+//! Transactions are those of [`microsim_logic::usb::transaction`]: SETUP,
+//! OUT and IN, with their handshakes and data toggles. Attach and detach
+//! are not modelled: a disconnect faults.
+
+use std::collections::VecDeque;
+
+use microsim_core::sim::{Clock, Signal, Sim, State, TaskCx, Time};
+use microsim_logic::usb::transaction::{self, Endpoint, Failure};
+use microsim_logic::usb::{BIT_RATE, Pins};
+
+#[cfg(test)]
+mod tests;
+
+/// TFRAME, the time from one start-of-frame packet to the next (section
+/// 7.1.12).
+const FRAME: Time = Time::from_ms(1);
+
+/// The frame numbers: 11 bits (section 8.3.3).
+const FRAME_NUMBERS: u16 = 0x800;
+
+/// TRSTRCY, the time after a reset in which the host leaves the function
+/// to recover (section 7.1.7.5).
+const RESET_RECOVERY: Time = Time::from_ms(10);
+
+/// The bit times before the next start-of-frame packet by which a
+/// transaction must have ended. A host may not start a packet later than
+/// bit time 42 before it, and a function's packet must end by bit time 41
+/// (sections 11.3.1 and 11.3.3).
+const END_OF_FRAME: u64 = 42;
+
+/// The most data that a packet carries outside isochronous transfers at
+/// full speed (sections 5.5.3, 5.7.3 and 5.8.3).
+pub const MAX_PACKET: usize = 64;
+
+/// The most bit times between two packets of a transaction: a host waits
+/// 18 for a response before it gives up (section 7.1.19.1).
+const GAP: u64 = 18;
+
+/// The bit times of an EOP: two of SE0 and one of J (section 7.1.13.2).
+const EOP: u64 = 3;
+
+/// A USB host. Its methods are for use inside tasks, and each returns once
+/// the host has done what it asked. Clones are handles on the same host,
+/// for tasks of their own.
+#[derive(Clone)]
+pub struct Host {
+    shared: State<Shared>,
+    requested: Signal,
+    answered: Signal,
+}
+
+/// What the handles and the host's task share.
+#[derive(Default)]
+struct Shared {
+    /// The number of the next request.
+    next: u64,
+    /// Requests the task has yet to start, oldest first, each with its
+    /// number.
+    queue: VecDeque<(u64, Request)>,
+    /// Answers that their requests have yet to take, each with the number
+    /// of its request.
+    answers: Vec<(u64, Answer)>,
+}
+
+enum Request {
+    Reset,
+    Setup(Endpoint, [u8; 8]),
+    Out(Endpoint, Vec<u8>),
+    In(Endpoint),
+}
+
+impl Request {
+    /// The most bit times that the request takes on the bus, if it is a
+    /// transaction.
+    fn transaction_bits(&self) -> Option<u64> {
+        match self {
+            Request::Reset => None,
+            Request::Setup(_, request) => Some(transaction_bits(request.len())),
+            Request::Out(_, data) => Some(transaction_bits(data.len())),
+            Request::In(_) => Some(transaction_bits(MAX_PACKET)),
+        }
+    }
+}
+
+enum Answer {
+    Reset,
+    Sent(Endpoint, Result<(), Failure>),
+    Received(Endpoint, Result<Vec<u8>, Failure>),
+}
+
+impl Host {
+    /// Connect a host to the bus. `by` names it in findings. It does
+    /// nothing until a test resets the bus.
+    pub fn new(sim: &mut Sim, pins: Pins, by: &'static str) -> Host {
+        let bus = transaction::Host::new(sim, pins, by);
+        let shared = sim.state(Shared::default());
+        let requested = sim.signal();
+        let answered = sim.signal();
+        sim.spawn({
+            let shared = shared.clone();
+            move |cx| run(cx, bus, shared, requested, answered)
+        });
+        Host { shared, requested, answered }
+    }
+
+    /// Reset the bus for 50 ms (section 7.1.7.5). Returns at the end of
+    /// the reset. Frames start then, and transactions wait for the 10 ms of
+    /// reset recovery.
+    pub async fn reset(&mut self) {
+        let Answer::Reset = self.ask(Request::Reset).await else {
+            unreachable!("a reset is answered as one");
+        };
+    }
+
+    /// Send a SETUP transaction with `request` to `endpoint`, as
+    /// [`transaction::Host::setup`] does.
+    pub async fn setup(
+        &mut self,
+        endpoint: &mut Endpoint,
+        request: [u8; 8],
+    ) -> Result<(), Failure> {
+        let Answer::Sent(after, result) = self.ask(Request::Setup(*endpoint, request)).await else {
+            unreachable!("a SETUP is answered as sent");
+        };
+        *endpoint = after;
+        result
+    }
+
+    /// Send an OUT transaction with `data` to `endpoint`, as
+    /// [`transaction::Host::out`] does.
+    ///
+    /// Panics if `data` is longer than [`MAX_PACKET`].
+    pub async fn out(&mut self, endpoint: &mut Endpoint, data: &[u8]) -> Result<(), Failure> {
+        assert!(data.len() <= MAX_PACKET, "a full-speed data packet carries at most 64 bytes");
+        let Answer::Sent(after, result) = self.ask(Request::Out(*endpoint, data.to_vec())).await
+        else {
+            unreachable!("an OUT is answered as sent");
+        };
+        *endpoint = after;
+        result
+    }
+
+    /// Send an IN transaction to `endpoint`, as [`transaction::Host::in`]
+    /// does. Bus time is kept for [`MAX_PACKET`] bytes of data.
+    pub async fn r#in(&mut self, endpoint: &mut Endpoint) -> Result<Vec<u8>, Failure> {
+        let Answer::Received(after, result) = self.ask(Request::In(*endpoint)).await else {
+            unreachable!("an IN is answered as received");
+        };
+        *endpoint = after;
+        result
+    }
+
+    /// Queue a request for the host's task, and wait for its answer.
+    async fn ask(&mut self, request: Request) -> Answer {
+        let id = self.shared.with(|shared| {
+            let id = shared.next;
+            shared.next += 1;
+            shared.queue.push_back((id, request));
+            id
+        });
+        self.requested.raise();
+        loop {
+            let answer = self.shared.with(|shared| {
+                let index = shared.answers.iter().position(|&(of, _)| of == id)?;
+                Some(shared.answers.swap_remove(index).1)
+            });
+            if let Some(answer) = answer {
+                return answer;
+            }
+            self.answered.wait().await;
+        }
+    }
+}
+
+/// The frame to come.
+struct Frame {
+    /// When its start-of-frame packet starts.
+    start: Time,
+    number: u16,
+}
+
+/// The host's task: send a start-of-frame packet at the start of each
+/// frame, and the requests between them.
+async fn run(
+    cx: TaskCx,
+    mut bus: transaction::Host,
+    mut shared: State<Shared>,
+    requested: Signal,
+    answered: Signal,
+) {
+    // Frames start with the first reset, which enables the port.
+    let mut frame: Option<Frame> = None;
+    // When the function has recovered from the last reset.
+    let mut recovered = Time::ZERO;
+    loop {
+        let now = cx.now();
+        if let Some(frame) = &mut frame
+            && now >= frame.start
+        {
+            bus.sof(frame.number).await;
+            frame.start += FRAME;
+            frame.number = (frame.number + 1) % FRAME_NUMBERS;
+            continue;
+        }
+        let next = shared
+            .get(|shared| shared.queue.front().map(|(_, request)| request.transaction_bits()));
+        match (next, &frame) {
+            (None, None) => requested.wait().await,
+            (None, Some(frame)) => {
+                cx.within(frame.start - now, requested.wait()).await;
+            }
+            (Some(None), _) => {
+                let (id, _) = pop(&mut shared);
+                bus.reset().await;
+                frame = Some(Frame { start: cx.now() + FRAME, number: 0 });
+                recovered = cx.now() + RESET_RECOVERY;
+                answer(&mut shared, answered, id, Answer::Reset);
+            }
+            (Some(Some(_)), None) => {
+                panic!("a USB host sends no transaction until it resets the bus")
+            }
+            (Some(Some(bits)), Some(frame)) => {
+                let latest = frame.start - bit_span(END_OF_FRAME + bits);
+                if now < recovered {
+                    cx.until(recovered.min(frame.start)).await;
+                } else if now > latest {
+                    cx.until(frame.start).await;
+                } else {
+                    let (id, request) = pop(&mut shared);
+                    let done = transact(&mut bus, request).await;
+                    answer(&mut shared, answered, id, done);
+                }
+            }
+        }
+    }
+}
+
+/// Take the oldest request off the queue.
+fn pop(shared: &mut State<Shared>) -> (u64, Request) {
+    shared.with(|shared| shared.queue.pop_front()).expect("a request is queued")
+}
+
+/// Give the answer to request `id`.
+fn answer(shared: &mut State<Shared>, answered: Signal, id: u64, answer: Answer) {
+    shared.with(|shared| shared.answers.push((id, answer)));
+    answered.raise();
+}
+
+/// Run a transaction on the bus.
+async fn transact(bus: &mut transaction::Host, request: Request) -> Answer {
+    match request {
+        Request::Reset => unreachable!("a reset is no transaction"),
+        Request::Setup(mut endpoint, request) => {
+            let result = bus.setup(&mut endpoint, request).await;
+            Answer::Sent(endpoint, result)
+        }
+        Request::Out(mut endpoint, data) => {
+            let result = bus.out(&mut endpoint, &data).await;
+            Answer::Sent(endpoint, result)
+        }
+        Request::In(mut endpoint) => {
+            let result = bus.r#in(&mut endpoint).await;
+            Answer::Received(endpoint, result)
+        }
+    }
+}
+
+/// The most bit times that a SETUP, OUT or IN transaction with `data`
+/// bytes of data takes: the token, the data and the handshake, with the
+/// longest gaps between them.
+const fn transaction_bits(data: usize) -> u64 {
+    let data = data as u64;
+    // A token and a handshake have 16 bits after the PID and none.
+    packet_bits(16) + GAP + packet_bits(16 + 8 * data) + GAP + packet_bits(0)
+}
+
+/// The most bit times that a packet with `bits` bits after its PID takes:
+/// SYNC and PID, those bits, a stuffed bit after every six (section
+/// 7.1.9), and the EOP.
+const fn packet_bits(bits: u64) -> u64 {
+    (16 + bits) * 7 / 6 + 1 + EOP
+}
+
+/// The span of `bits` bit times.
+fn bit_span(bits: u64) -> Time {
+    Clock::new(BIT_RATE).time_of_edge(bits)
+}
