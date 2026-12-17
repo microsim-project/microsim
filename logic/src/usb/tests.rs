@@ -693,3 +693,244 @@ fn se0_of_2_5_us_at_a_host_is_a_disconnect_which_is_not_modelled() {
     };
     assert_eq!(what, "a USB disconnect");
 }
+
+/// How long the suspend and resume tests run: past 20 ms of resume
+/// signalling from a few milliseconds in, and what follows.
+const RESUME_END: Time = Time::from_ms(40);
+
+/// A transceiver at the end that `role` says, which takes `count` events,
+/// with when it took each.
+fn listener(sim: &mut Sim, pins: Pins, role: Role, count: usize) -> Task<Vec<(Time, Event)>> {
+    let mut transceiver = Transceiver::new(sim, pins, role, "a USB listener");
+    sim.spawn(move |cx| async move {
+        let mut events = Vec::new();
+        for _ in 0..count {
+            let event = transceiver.next_event().await;
+            events.push((cx.now(), event));
+        }
+        events
+    })
+}
+
+/// What the run until [`RESUME_END`] stops with a finding for.
+fn found_by(sim: &mut Sim) -> &'static str {
+    match sim.run_until(RESUME_END) {
+        Err(Fault::Finding { kind: FindingKind::Protocol, by, .. }) => by,
+        other => panic!("no finding but {other:?}"),
+    }
+}
+
+/// Drive K from `at` for `span`, then `end`, each state for its span, then
+/// let go: resume signalling of any shape.
+fn resume_shaped(sim: &mut Sim, pins: Pins, at: Time, span: Time, end: Vec<(LineState, Time)>) {
+    let mut dp = Out::new(sim, pins.dp);
+    let mut dm = Out::new(sim, pins.dm);
+    sim.spawn(move |cx| async move {
+        cx.until(at).await;
+        for (state, span) in [(LineState::K, span)].into_iter().chain(end) {
+            dp.set(matches!(state, LineState::J | LineState::Se1));
+            dm.set(matches!(state, LineState::K | LineState::Se1));
+            cx.delay(span).await;
+        }
+        dp.release();
+        dm.release();
+    });
+}
+
+/// A host that resumes the bus at `at` for `span`, then sends a SETUP
+/// token a microsecond later.
+fn resume_then_setup(sim: &mut Sim, pins: Pins, at: Time, span: Time) {
+    let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
+    sim.spawn(move |cx| async move {
+        cx.until(at).await;
+        host.send_resume(span).await;
+        cx.delay(Time::from_us(1)).await;
+        host.send(&setup()).await;
+    });
+}
+
+// USB 2.0 section 7.1.7.6.
+#[test]
+fn a_bus_idle_for_3_ms_suspends() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let device = listener(&mut sim, pins, Role::Device, 1);
+    assert_eq!(finish_at(&mut sim, &device, RESUME_END), [(Time::from_ms(3), Event::Suspend)]);
+}
+
+// USB 2.0 section 7.1.7.6.
+#[test]
+fn a_packet_every_millisecond_keeps_the_bus_from_suspending() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    let host = sim.spawn(move |cx| async move {
+        for frame in 1..=4 {
+            cx.until(Time::from_ms(frame)).await;
+            host.send(&Packet::Sof { frame: frame as u16 }).await;
+        }
+        host.last_end().expect("sent")
+    });
+    let device = listener(&mut sim, pins, Role::Device, 5);
+    let events = finish_at(&mut sim, &device, RESUME_END);
+    let last_end = sim.take_result(&host).expect("the host is done");
+    assert!(events[..4].iter().all(|(_, event)| matches!(event, Event::Packet(Ok(_)))));
+    assert_eq!(events[4], (last_end + Time::from_ms(3), Event::Suspend));
+}
+
+// USB 2.0 section 7.1.7.7, table 7-13 and table 7-10.
+#[test]
+fn a_host_resumes_a_suspended_device_with_20_ms_of_k_and_a_low_speed_eop() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let at = Time::from_ms(5);
+    resume_then_setup(&mut sim, pins, at, Time::from_ms(20));
+    let device = listener(&mut sim, pins, Role::Device, 3);
+    let events = finish_at(&mut sim, &device, RESUME_END);
+    assert_eq!(events[0], (Time::from_ms(3), Event::Suspend));
+    assert_eq!(events[1], (at + bit(8), Event::Resume), "K longer than a packet holds a state");
+    assert_eq!(events[2].1, Event::Packet(Ok(setup())));
+}
+
+// USB 2.0 section 7.1.7.7, table 7-13.
+#[test]
+fn resume_signalling_from_a_host_shorter_than_20_ms_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    resume_then_setup(&mut sim, pins, Time::from_ms(5), Time::from_ms(20) - Time::from_ns(1));
+    listener(&mut sim, pins, Role::Device, 3);
+    let by = "USB TDRSMDN, the duration of resume signalling from the host";
+    assert_eq!(found_by(&mut sim), by);
+}
+
+// USB 2.0 section 7.1.7.7.
+#[test]
+fn resume_signalling_that_does_not_end_with_a_low_speed_eop_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    resume_shaped(&mut sim, pins, Time::from_ms(5), Time::from_ms(20), vec![]);
+    listener(&mut sim, pins, Role::Device, 3);
+    let by = "USB, resume signalling that does not end with a low-speed EOP";
+    assert_eq!(found_by(&mut sim), by);
+}
+
+// USB 2.0 section 7.1.7.7, table 7-10.
+#[test]
+fn a_low_speed_eop_whose_se0_is_shorter_than_1_25_us_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let end = vec![(LineState::Se0, Time::from_ns(1249)), (LineState::J, Time::from_ns(667))];
+    resume_shaped(&mut sim, pins, Time::from_ms(5), Time::from_ms(20), end);
+    listener(&mut sim, pins, Role::Device, 3);
+    let by = "USB TLEOPT, the SE0 of the low-speed EOP that ends resume signalling";
+    assert_eq!(found_by(&mut sim), by);
+}
+
+// USB 2.0 section 7.1.7.6 and section 7.1.7.7.
+#[test]
+fn a_packet_on_a_suspended_bus_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    sim.spawn(move |cx| async move {
+        cx.until(Time::from_ms(4)).await;
+        host.send(&Packet::Sof { frame: 4 }).await;
+    });
+    listener(&mut sim, pins, Role::Device, 2);
+    let by = "USB, signalling on a suspended bus that is neither resume nor reset";
+    assert_eq!(found_by(&mut sim), by);
+}
+
+// USB 2.0 section 7.1.7.5.
+#[test]
+fn a_reset_wakes_a_suspended_device() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    sim.spawn(move |cx| async move {
+        cx.until(Time::from_ms(4)).await;
+        host.send_reset(RESET).await;
+        cx.delay(Time::from_us(1)).await;
+        host.send(&setup()).await;
+    });
+    let device = listener(&mut sim, pins, Role::Device, 3);
+    let events: Vec<Event> =
+        finish_at(&mut sim, &device, RESUME_END).into_iter().map(|(_, event)| event).collect();
+    assert_eq!(events, [Event::Suspend, Event::Reset, Event::Packet(Ok(setup()))]);
+}
+
+/// A device that wakes its host at `at` for `span`, and then takes the
+/// next event, which the host sends a SETUP token for after its own
+/// resume signalling.
+fn remote_wakeup(sim: &mut Sim, pins: Pins, at: Time, span: Time) -> Task<Event> {
+    let mut device = Transceiver::new(sim, pins, Role::Device, "a USB device");
+    sim.spawn(move |cx| async move {
+        cx.until(at).await;
+        device.send_resume(span).await;
+        device.next_event().await
+    })
+}
+
+// USB 2.0 section 7.1.7.7, table 7-13 and table 7-14.
+#[test]
+fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let at = Time::from_ms(5);
+    let device = remote_wakeup(&mut sim, pins, at, Time::from_ms(2));
+    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    let host = sim.spawn(move |cx| async move {
+        let suspend = host.next_event().await;
+        let resume = host.next_event().await;
+        let heard = cx.now();
+        // The host takes over within 1 ms (TURSM), while the device still
+        // drives K.
+        cx.delay(Time::from_us(100)).await;
+        host.send_resume(Time::from_ms(20)).await;
+        cx.delay(Time::from_us(1)).await;
+        host.send(&setup()).await;
+        (suspend, resume, heard)
+    });
+    assert_eq!(sim.run_until(RESUME_END), Ok(Stop::Deadline));
+    let host = sim.take_result(&host).expect("the host is done");
+    assert_eq!(host, (Event::Suspend, Event::Resume, at + bit(8)));
+    assert_eq!(sim.take_result(&device), Some(Event::Packet(Ok(setup()))));
+}
+
+// USB 2.0 section 7.1.7.7, table 7-14.
+#[test]
+fn a_device_that_wakes_its_host_before_5_ms_of_idle_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    remote_wakeup(&mut sim, pins, Time::from_ms(5) - Time::from_ns(1), Time::from_ms(2));
+    listener(&mut sim, pins, Role::Host, 2);
+    assert_eq!(found_by(&mut sim), "USB TWTRSM, the idle time before remote wakeup");
+}
+
+// USB 2.0 section 7.1.7.7, table 7-14.
+#[test]
+fn remote_wakeup_shorter_than_1_ms_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    remote_wakeup(&mut sim, pins, Time::from_ms(5), Time::from_ms(1) - Time::from_ns(1));
+    assert_eq!(found_by(&mut sim), "USB TDRSMUP, the duration of remote wakeup signalling");
+}
+
+// USB 2.0 section 7.1.7.7, table 7-14.
+#[test]
+fn remote_wakeup_longer_than_15_ms_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    remote_wakeup(&mut sim, pins, Time::from_ms(5), Time::from_ms(15) + Time::from_ns(1));
+    assert_eq!(found_by(&mut sim), "USB TDRSMUP, the duration of remote wakeup signalling");
+}
+
+// USB 2.0 section 7.1.7.7, table 7-13.
+#[test]
+fn a_remote_wakeup_that_the_host_does_not_take_over_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    remote_wakeup(&mut sim, pins, Time::from_ms(5), Time::from_ms(2));
+    let by = "USB TDRSMDN, the duration of resume signalling from the host";
+    assert_eq!(found_by(&mut sim), by);
+}

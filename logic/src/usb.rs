@@ -51,6 +51,22 @@
 //! disconnect, which is not modelled, as it needs the resistances of the
 //! pulls.
 //!
+//! # Suspend and resume
+//!
+//! The bus suspends when it has been idle for 3 ms, and
+//! [`Transceiver::next_event`] returns [`Event::Suspend`] then (section
+//! 7.1.7.6). A host's start-of-frame packet, once a millisecond, keeps it
+//! awake. On a suspended bus, K for longer than a packet holds a state is
+//! resume signalling, and returns [`Event::Resume`]. Anything else that
+//! wakes the bus but a reset, such as a packet, is a finding, as a device
+//! that has stopped its clock may miss it.
+//!
+//! A host resumes the bus with K for at least 20 ms and a low-speed EOP,
+//! which a device checks. A device that wakes its host drives K for 1 to
+//! 15 ms, after the bus has been idle for 5 ms, which the host checks, and
+//! the host then takes over ([`Transceiver::send_resume`], section
+//! 7.1.7.7).
+//!
 //! Not modelled: rise and fall times and the crossover of D+ and D−, which
 //! change at once, the brief SE0 of a slow transition (TFST), and hubs.
 
@@ -108,6 +124,29 @@ const RESET_DETECT: Time = Time::from_ns(2500);
 
 /// TDRST, the least time that a reset lasts (section 7.1.7.5, table 7-13).
 const RESET: Time = Time::from_ms(10);
+
+/// How long the bus is idle before a device suspends (section 7.1.7.6).
+const SUSPEND: Time = Time::from_ms(3);
+
+/// TDRSMDN, the least time that a host drives resume signalling for
+/// (section 7.1.7.7, table 7-13).
+const RESUME: Time = Time::from_ms(20);
+
+/// TDRSMUP, the least and most time that a device drives resume signalling
+/// for to wake its host (section 7.1.7.7, table 7-14).
+const REMOTE_WAKEUP: (Time, Time) = (Time::from_ms(1), Time::from_ms(15));
+
+/// TWTRSM, the least time that the bus is idle before a device may wake
+/// its host (section 7.1.7.7, table 7-14).
+const REMOTE_WAKEUP_IDLE: Time = Time::from_ms(5);
+
+/// The bit rate of low speed, 1.5 Mb/s (section 7.1.11), whose EOP ends
+/// resume signalling from a host.
+const LOW_SPEED_BIT_RATE: u64 = 1_500_000;
+
+/// TLEOPT, the width of the SE0 of a low-speed EOP that a source sends
+/// (table 7-10).
+const LOW_SPEED_EOP_SE0: (Time, Time) = (Time::from_ns(1250), Time::from_ns(1500));
 
 /// The most bit times a packet holds one state for: six ones and a stuffed
 /// zero (section 7.1.9). J for longer is idle.
@@ -176,6 +215,10 @@ pub enum Event {
     /// SE0 that has lasted long enough to be a reset, which is still going
     /// on.
     Reset,
+    /// The bus has been idle for 3 ms, so that a device suspends.
+    Suspend,
+    /// Signalling that ends a suspend, after [`Event::Suspend`].
+    Resume,
 }
 
 /// What [`Transceiver::start_of_packet`] waited for.
@@ -183,6 +226,8 @@ enum Start {
     /// A packet that started then.
     Packet(Time),
     Reset,
+    Suspend,
+    Resume,
 }
 
 /// A transition of a packet being received: when, and how many bit times
@@ -205,10 +250,21 @@ pub struct Transceiver {
     /// When the SE0 of the last reset that this transceiver heard started,
     /// until it has seen the reset end.
     reset: Option<Time>,
+    /// Whether the bus has been idle for long enough to suspend, and has
+    /// not resumed since.
+    suspended: bool,
+    /// When the K of resume signalling started, if a device's transceiver
+    /// has yet to see it end.
+    resume: Option<Time>,
     dp: In,
     dm: In,
     dp_out: Out,
     dm_out: Out,
+    /// Drivers for resume signalling, which may overlap: a host takes
+    /// over the resume signalling of a device while the device still
+    /// drives it (section 7.1.7.7).
+    dp_resume: Out,
+    dm_resume: Out,
 }
 
 impl Transceiver {
@@ -221,10 +277,14 @@ impl Transceiver {
             role,
             last_end: None,
             reset: None,
+            suspended: false,
+            resume: None,
             dp: In::new(sim, pins.dp).named(by),
             dm: In::new(sim, pins.dm).named(by),
             dp_out: Out::new(sim, pins.dp).push_pull(sim, by),
             dm_out: Out::new(sim, pins.dm).push_pull(sim, by),
+            dp_resume: Out::new(sim, pins.dp),
+            dm_resume: Out::new(sim, pins.dm),
         }
     }
 
@@ -286,6 +346,37 @@ impl Transceiver {
         self.last_end = None;
     }
 
+    /// Drive resume signalling, K, for `span`, to end a suspend (section
+    /// 7.1.7.7). Returns at its end, with the bus let go.
+    ///
+    /// A host then ends it with a low-speed EOP: two low-speed bit times of
+    /// SE0 and one of J. A device lets go, as its host takes over, and then
+    /// checks the host's resume signalling as if it had sent it. A device
+    /// that drives it for less than 1 ms or more than 15 ms is a finding.
+    pub async fn send_resume(&mut self, span: Time) {
+        let start = self.cx.now();
+        if self.role == Role::Device && !(REMOTE_WAKEUP.0..=REMOTE_WAKEUP.1).contains(&span) {
+            let by = "USB TDRSMUP, the duration of remote wakeup signalling";
+            self.cx.report(Finding::protocol(self.pins.dp, start, by));
+        }
+        self.dp_resume.set(false);
+        self.dm_resume.set(true);
+        self.cx.delay(span).await;
+        if self.role == Role::Host {
+            let clock = Clock::starting(LOW_SPEED_BIT_RATE, self.cx.now());
+            self.dm_resume.set(false);
+            self.cx.until(clock.time_of_edge(2)).await;
+            self.dp_resume.set(true);
+            self.cx.until(clock.time_of_edge(3)).await;
+        } else {
+            self.resume = Some(start);
+        }
+        self.dp_resume.release();
+        self.dm_resume.release();
+        self.suspended = false;
+        self.last_end = None;
+    }
+
     /// Drive the bus to each state for a bit time, from now, whatever they
     /// are. Returns after the last, with the bus let go.
     pub async fn send_states(&mut self, states: &[LineState]) {
@@ -314,7 +405,7 @@ impl Transceiver {
         self.dm_out.release();
     }
 
-    /// Wait for the next packet or reset.
+    /// Wait for the next packet, reset, suspend or resume.
     ///
     /// A packet with an error is a finding and is returned as the error. A
     /// PID that full speed has no use for faults.
@@ -322,10 +413,13 @@ impl Transceiver {
         match self.start_of_packet().await {
             Start::Packet(start) => Event::Packet(self.packet(start).await),
             Start::Reset => Event::Reset,
+            Start::Suspend => Event::Suspend,
+            Start::Resume => Event::Resume,
         }
     }
 
-    /// Wait for the next packet and take it, passing over resets.
+    /// Wait for the next packet and take it, passing over resets, suspends
+    /// and resumes.
     ///
     /// A packet with an error is a finding and is returned as the error. A
     /// PID that full speed has no use for faults.
@@ -335,7 +429,8 @@ impl Transceiver {
     }
 
     /// Wait for the next packet and take its bytes, from its PID to its
-    /// CRC, without looking at them. Resets are passed over.
+    /// CRC, without looking at them. Resets, suspends and resumes are
+    /// passed over.
     ///
     /// A packet whose symbols have an error is a finding and is returned as
     /// the error.
@@ -411,8 +506,8 @@ impl Transceiver {
         }
     }
 
-    /// Wait for the bus to go from idle to K, and return when, or for SE0
-    /// to last long enough to be a reset.
+    /// Wait for the bus to go from idle to K, and return when, or for a
+    /// reset, suspend or resume.
     ///
     /// J is idle if it followed SE0, as at the end of a packet or when a
     /// device attaches, or if it lasted longer than a packet holds a state.
@@ -420,46 +515,58 @@ impl Transceiver {
     /// last is a finding.
     async fn start_of_packet(&mut self) -> Start {
         let mut was = self.line_state();
-        let last_change = self.dp.changed_at().max(self.dm.changed_at());
+        let mut since = self.dp.changed_at().max(self.dm.changed_at());
         if was != LineState::Se0
-            && let Some(since) = self.reset.take()
+            && let Some(start) = self.reset.take()
         {
-            self.check_reset(since, self.end_of_se0(since));
+            self.check_reset(start, self.end_of_se0(start));
         }
-        let mut idle = (was == LineState::J).then(|| {
-            let (dp, dm) = (self.dp.changed_at(), self.dm.changed_at());
-            (dp.max(dm), dm < dp)
-        });
-        let mut se0 = (was == LineState::Se0).then_some(last_change);
+        if was == LineState::J
+            && let Some(start) = self.resume.take()
+        {
+            self.check_resume(start);
+        }
+        let mut idle = (was == LineState::J).then(|| (since, self.dm.changed_at() < since));
         loop {
-            let (now, state) = match se0 {
-                Some(since) if self.reset.is_none() => {
-                    let now = self.cx.now();
-                    let wait = (since + RESET_DETECT).max(now) - now;
-                    let cx = self.cx;
-                    match cx.within(wait, self.next_state()).await {
-                        Some(change) => change,
-                        None => {
-                            if self.role == Role::Host {
-                                self.cx.fault(Fault::Unmodelled { what: "a USB disconnect" });
-                            }
-                            self.reset = Some(since);
-                            return Start::Reset;
-                        }
-                    }
-                }
-                _ => self.next_state().await,
+            let deadline = match was {
+                LineState::Se0 if self.reset.is_none() => Some(since + RESET_DETECT),
+                LineState::J if !self.suspended => Some(since + SUSPEND),
+                LineState::K if self.suspended => Some(since + bit_span(LONGEST_RUN + 1)),
+                _ => None,
             };
-            if was == LineState::Se0
-                && state != LineState::Se0
-                && let Some(since) = self.reset.take()
-            {
-                self.check_reset(since, now);
+            let change = match deadline {
+                Some(deadline) => {
+                    let now = self.cx.now();
+                    let cx = self.cx;
+                    cx.within(deadline.max(now) - now, self.next_state()).await
+                }
+                None => Some(self.next_state().await),
+            };
+            let Some((now, state)) = change else {
+                return self.lasted(was, since);
+            };
+            if state == was {
+                continue;
             }
-            se0 = None;
+            if was == LineState::Se0
+                && let Some(start) = self.reset.take()
+            {
+                self.check_reset(start, now);
+            }
+            if self.suspended && was != LineState::J {
+                let by = "USB, signalling on a suspended bus that is neither resume nor reset";
+                self.cx.report(Finding::protocol(self.pins.dp, now, by));
+                self.suspended = false;
+                return Start::Resume;
+            }
+            if state == LineState::J
+                && let Some(start) = self.resume.take()
+            {
+                self.check_resume(start);
+            }
             match state {
                 LineState::J => idle = Some((now, was == LineState::Se0)),
-                LineState::K => {
+                LineState::K if !self.suspended => {
                     if let Some((since, after_se0)) = idle
                         && (after_se0 || bit_times(now - since) > LONGEST_RUN)
                     {
@@ -471,13 +578,44 @@ impl Transceiver {
                     }
                     idle = None;
                 }
-                LineState::Se0 => {
-                    idle = None;
-                    se0 = Some(now);
-                }
-                LineState::Se1 => idle = None,
+                _ => idle = None,
             }
             was = state;
+            since = now;
+        }
+    }
+
+    /// What the bus going on in `state` since `since` for as long as
+    /// [`Transceiver::start_of_packet`] waits means.
+    fn lasted(&mut self, state: LineState, since: Time) -> Start {
+        match state {
+            LineState::Se0 => {
+                if self.role == Role::Host {
+                    self.cx.fault(Fault::Unmodelled { what: "a USB disconnect" });
+                }
+                self.reset = Some(since);
+                self.resume = None;
+                self.suspended = false;
+                Start::Reset
+            }
+            LineState::J => {
+                self.suspended = true;
+                Start::Suspend
+            }
+            LineState::K => {
+                self.suspended = false;
+                match self.role {
+                    Role::Host => {
+                        if since - self.last_change_before(since) < REMOTE_WAKEUP_IDLE {
+                            let by = "USB TWTRSM, the idle time before remote wakeup";
+                            self.cx.report(Finding::protocol(self.pins.dp, since, by));
+                        }
+                    }
+                    Role::Device => self.resume = Some(since),
+                }
+                Start::Resume
+            }
+            LineState::Se1 => unreachable!("no wait for SE1 to last"),
         }
     }
 
@@ -502,6 +640,59 @@ impl Transceiver {
         if end - since < RESET {
             let by = "USB TDRST, the duration of a reset";
             self.cx.report(Finding::protocol(self.pins.dp, end, by));
+        }
+    }
+
+    /// Check the resume signalling that started at `start` and has ended,
+    /// as a device sees it: K for at least 20 ms, then a low-speed EOP
+    /// (section 7.1.7.7).
+    fn check_resume(&self, start: Time) {
+        let report = |at: Time, by| self.cx.report(Finding::protocol(self.pins.dp, at, by));
+        let k_end = self.next_change(start).expect("the resume has ended");
+        if k_end - start < RESUME {
+            report(k_end, "USB TDRSMDN, the duration of resume signalling from the host");
+        }
+        let eop = self.state_at(k_end) == LineState::Se0
+            && self.next_change(k_end).is_some_and(|end| {
+                if !(LOW_SPEED_EOP_SE0.0..=LOW_SPEED_EOP_SE0.1).contains(&(end - k_end)) {
+                    let by = "USB TLEOPT, the SE0 of the low-speed EOP that ends resume signalling";
+                    report(end, by);
+                }
+                self.state_at(end) == LineState::J
+            });
+        if !eop {
+            report(k_end, "USB, resume signalling that does not end with a low-speed EOP");
+        }
+    }
+
+    /// The first time after `after` that D+ or D− changed, if one has.
+    fn next_change(&self, after: Time) -> Option<Time> {
+        let next = |net| {
+            self.cx.nets(|nets| {
+                nets.history(net).iter().find(|&&(at, _)| at > after).map(|&(at, _)| at)
+            })
+        };
+        next(self.pins.dp).into_iter().chain(next(self.pins.dm)).min()
+    }
+
+    /// The last time before `before` that D+ or D− changed, or zero.
+    fn last_change_before(&self, before: Time) -> Time {
+        let last = |net| {
+            self.cx.nets(|nets| {
+                nets.history(net).iter().rev().find(|&&(at, _)| at < before).map(|&(at, _)| at)
+            })
+        };
+        last(self.pins.dp).into_iter().chain(last(self.pins.dm)).max().unwrap_or(Time::ZERO)
+    }
+
+    /// The state of the bus at `at`, from the history of its lines.
+    fn state_at(&self, at: Time) -> LineState {
+        let high = |net| self.cx.nets(|nets| nets.level_at(net, at)) == Level::High;
+        match (high(self.pins.dp), high(self.pins.dm)) {
+            (true, false) => LineState::J,
+            (false, true) => LineState::K,
+            (false, false) => LineState::Se0,
+            (true, true) => LineState::Se1,
         }
     }
 

@@ -313,7 +313,8 @@ impl Function {
     /// 9.1.1.3).
     ///
     /// Returns [`Reset`] as soon as a reset starts, with the function back
-    /// at the default address, 0 (section 9.1.1.4).
+    /// at the default address, 0 (section 9.1.1.4). Suspends and resumes
+    /// are passed over.
     pub async fn token(&mut self) -> Result<(TokenPid, u8), Reset> {
         loop {
             match self.transceiver.next_event().await {
@@ -327,7 +328,7 @@ impl Function {
                 {
                     return Ok((pid, endpoint));
                 }
-                Event::Packet(_) => {}
+                Event::Packet(_) | Event::Suspend | Event::Resume => {}
             }
         }
     }
