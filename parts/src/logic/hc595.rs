@@ -30,7 +30,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
 
 use microsim_logic::bits::Bits;
 use microsim_logic::check::check_pulse;
@@ -151,131 +151,203 @@ const Q: [&str; 8] = [
 ];
 
 /// Put a 74HC595 on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let ser = In::new(sim, pins.ser).named("74HC595 SER");
-    let srclk = In::new(sim, pins.srclk).named("74HC595 SRCLK");
-    let srclr = In::new(sim, pins.srclr).named("74HC595 SRCLR");
-    let rclk = In::new(sim, pins.rclk).named("74HC595 RCLK");
-    let oe = In::new(sim, pins.oe).named("74HC595 OE");
     let mut names = Q.into_iter();
-    let mut q = pins.q.map(|net| {
+    let q = pins.q.map(|net| {
         let name = names.next().expect("a name for each output");
         Out::delayed(sim, net, timing.rclk_to_q).push_pull(sim, name)
     });
-    let mut qh_serial =
-        Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial).push_pull(sim, "74HC595 QH′");
-
-    let required = timing.requirements;
+    let mut chip = Hc595 {
+        ser: In::new(sim, pins.ser).named("74HC595 SER"),
+        srclk: In::new(sim, pins.srclk).named("74HC595 SRCLK"),
+        srclr: In::new(sim, pins.srclr).named("74HC595 SRCLR"),
+        rclk: In::new(sim, pins.rclk).named("74HC595 RCLK"),
+        oe: In::new(sim, pins.oe).named("74HC595 OE"),
+        q,
+        qh_serial: Out::delayed(sim, pins.qh_serial, timing.srclk_to_qh_serial)
+            .push_pull(sim, "74HC595 QH′"),
+        timing,
+        shift: Bits::UNKNOWN,
+        storage: Bits::UNKNOWN,
+        srclk_rose_at: None,
+        before: [Level::Unknown; 4],
+    };
     sim.spawn(move |cx| async move {
-        let controls = [srclk, srclr, rclk, oe];
-        let mut srclk_rose_at = None;
-        let (mut shift, mut storage) = (Bits::UNKNOWN, Bits::UNKNOWN);
-        let mut before = controls.map(In::level);
-        // From power-up, QH′ is driven, and so are QA – QH if OE is low,
-        // to levels nobody knows.
-        qh_serial.drive_after(Drive::Unknown, Time::ZERO);
-        if oe.level() == Level::Low {
-            for output in &mut q {
-                output.drive_after(Drive::Unknown, Time::ZERO);
-            }
-        }
+        chip.power_up();
         loop {
             // Edges are found here rather than waited for one by one, so
             // that edges at the same instant, as of tied clocks, are all
             // seen.
-            first(controls.map(In::changed)).await;
-            let now = controls.map(In::level);
-            let rose = |index: usize| before[index] != Level::High && now[index] == Level::High;
-            let (srclk_rose, rclk_rose, oe_changed) = (rose(0), rose(2), before[3] != now[3]);
-            let clock = required.clock_pulse;
-            check_pulse(
-                cx,
-                srclk,
-                before[0],
-                Some(("74HC595 SRCLK low", clock)),
-                Some(("74HC595 SRCLK high", clock)),
-            );
-            check_pulse(
-                cx,
-                srclr,
-                before[1],
-                Some(("74HC595 SRCLR low", required.clear_pulse)),
-                None,
-            );
-            check_pulse(
-                cx,
-                rclk,
-                before[2],
-                Some(("74HC595 RCLK low", clock)),
-                Some(("74HC595 RCLK high", clock)),
-            );
-            before = now;
-            let at = cx.now();
-            let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-
-            if srclk_rose && srclr.level() == Level::High {
-                if too_soon(ser, required.ser_before_srclk) {
-                    cx.report(Finding::setup_time(ser.net(), at, "74HC595 SER before SRCLK↑"));
-                }
-                let recovered = srclr.previous().is_some_and(|(_, level)| level == Level::Low);
-                if recovered && too_soon(srclr, required.srclr_high_before_srclk) {
-                    let by = "74HC595 SRCLR high before SRCLK↑";
-                    cx.report(Finding::setup_time(srclr.net(), at, by));
-                }
-            }
-            if rclk_rose {
-                if srclk_rose_at
-                    .is_some_and(|rose: Time| rose < at && at - rose < required.srclk_before_rclk)
-                {
-                    let by = "74HC595 SRCLK↑ before RCLK↑";
-                    cx.report(Finding::setup_time(srclk.net(), at, by));
-                }
-                if srclr.level() == Level::Low && too_soon(srclr, required.srclr_low_before_rclk) {
-                    let by = "74HC595 SRCLR low before RCLK↑";
-                    cx.report(Finding::setup_time(srclr.net(), at, by));
-                }
-            }
-            if srclk_rose {
-                srclk_rose_at = Some(at);
-            }
-
-            if rclk_rose {
-                storage = shift;
-            }
-            let shifted = shift;
-            if srclk_rose && srclr.is_high() {
-                let bit = match ser.level() {
-                    Level::Unknown => None,
-                    _ => Some(ser.is_high()),
-                };
-                shift = shift.shift(bit);
-                qh_serial.drive_after(shift.drive(7), timing.srclk_to_qh_serial);
-            }
-            if srclr.level() == Level::Low {
-                shift = Bits::CLEAR;
-                if shifted != shift {
-                    qh_serial.drive_after(shift.drive(7), timing.srclr_to_qh_serial);
-                }
-            }
-
-            if rclk_rose || oe_changed {
-                let enabled = !oe.is_high();
-                let delay = match (oe_changed, enabled) {
-                    (false, _) => timing.rclk_to_q,
-                    (true, true) => timing.enable,
-                    (true, false) => timing.disable,
-                };
-                for (stage, output) in q.iter_mut().enumerate() {
-                    let drive = if enabled { storage.drive(stage) } else { Drive::HighZ };
-                    output.drive_after(drive, delay);
-                }
-            }
+            first(chip.controls().map(In::changed)).await;
+            chip.step(cx);
         }
     });
+}
+
+/// A 74HC595 on the board: its pins, its registers and what its task has
+/// seen of its inputs.
+struct Hc595 {
+    ser: In,
+    srclk: In,
+    srclr: In,
+    rclk: In,
+    oe: In,
+    q: [Out; 8],
+    qh_serial: Out,
+    timing: Timing,
+    shift: Bits,
+    storage: Bits,
+    /// When SRCLK last rose.
+    srclk_rose_at: Option<Time>,
+    /// The levels of [`Hc595::controls`] before this instant's changes.
+    before: [Level; 4],
+}
+
+/// What the control inputs did at one instant.
+#[derive(Clone, Copy)]
+struct Edges {
+    srclk_rose: bool,
+    rclk_rose: bool,
+    oe_changed: bool,
+}
+
+impl Hc595 {
+    /// The inputs whose changes the chip acts on: SRCLK, SRCLR, RCLK and OE.
+    fn controls(&self) -> [In; 4] {
+        [self.srclk, self.srclr, self.rclk, self.oe]
+    }
+
+    /// Drive the outputs as they are from power-up.
+    ///
+    /// QH′ is driven, and so are QA – QH if OE is low, to levels nobody
+    /// knows.
+    fn power_up(&mut self) {
+        self.before = self.controls().map(In::level);
+        self.qh_serial.drive_after(Drive::Unknown, Time::ZERO);
+        if self.oe.level() == Level::Low {
+            for output in &mut self.q {
+                output.drive_after(Drive::Unknown, Time::ZERO);
+            }
+        }
+    }
+
+    /// Act on the control inputs' changes at this instant.
+    fn step(&mut self, cx: TaskCx) {
+        self.check_pulses(cx);
+        let now = self.controls().map(In::level);
+        let rose = |index: usize| self.before[index] != Level::High && now[index] == Level::High;
+        let edges =
+            Edges { srclk_rose: rose(0), rclk_rose: rose(2), oe_changed: self.before[3] != now[3] };
+        self.before = now;
+        self.check_setup(cx, edges);
+        self.clock(edges);
+        self.drive_outputs(edges);
+    }
+
+    /// Report the clock and clear pulses that just ended too short.
+    fn check_pulses(&self, cx: TaskCx) {
+        let required = self.timing.requirements;
+        let clock = required.clock_pulse;
+        check_pulse(
+            cx,
+            self.srclk,
+            self.before[0],
+            Some(("74HC595 SRCLK low", clock)),
+            Some(("74HC595 SRCLK high", clock)),
+        );
+        check_pulse(
+            cx,
+            self.srclr,
+            self.before[1],
+            Some(("74HC595 SRCLR low", required.clear_pulse)),
+            None,
+        );
+        check_pulse(
+            cx,
+            self.rclk,
+            self.before[2],
+            Some(("74HC595 RCLK low", clock)),
+            Some(("74HC595 RCLK high", clock)),
+        );
+    }
+
+    /// Report the inputs that changed too soon before a clock edge, and
+    /// note when SRCLK rose.
+    fn check_setup(&mut self, cx: TaskCx, edges: Edges) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+        let srclr = self.srclr;
+        if edges.srclk_rose && srclr.level() == Level::High {
+            if too_soon(self.ser, required.ser_before_srclk) {
+                cx.report(Finding::setup_time(self.ser.net(), at, "74HC595 SER before SRCLK↑"));
+            }
+            let recovered = srclr.previous().is_some_and(|(_, level)| level == Level::Low);
+            if recovered && too_soon(srclr, required.srclr_high_before_srclk) {
+                let by = "74HC595 SRCLR high before SRCLK↑";
+                cx.report(Finding::setup_time(srclr.net(), at, by));
+            }
+        }
+        if edges.rclk_rose {
+            if self
+                .srclk_rose_at
+                .is_some_and(|rose| rose < at && at - rose < required.srclk_before_rclk)
+            {
+                let by = "74HC595 SRCLK↑ before RCLK↑";
+                cx.report(Finding::setup_time(self.srclk.net(), at, by));
+            }
+            if srclr.level() == Level::Low && too_soon(srclr, required.srclr_low_before_rclk) {
+                let by = "74HC595 SRCLR low before RCLK↑";
+                cx.report(Finding::setup_time(srclr.net(), at, by));
+            }
+        }
+        if edges.srclk_rose {
+            self.srclk_rose_at = Some(at);
+        }
+    }
+
+    /// Take the clock edges and the clear into the registers, and drive QH′.
+    ///
+    /// The storage register takes the shift register as it was before this
+    /// instant's shift, so that tied clocks leave it one pulse behind.
+    fn clock(&mut self, edges: Edges) {
+        if edges.rclk_rose {
+            self.storage = self.shift;
+        }
+        let shifted = self.shift;
+        if edges.srclk_rose && self.srclr.is_high() {
+            let bit = match self.ser.level() {
+                Level::Unknown => None,
+                _ => Some(self.ser.is_high()),
+            };
+            self.shift = self.shift.shift(bit);
+            self.qh_serial.drive_after(self.shift.drive(7), self.timing.srclk_to_qh_serial);
+        }
+        if self.srclr.level() == Level::Low {
+            self.shift = Bits::CLEAR;
+            if shifted != self.shift {
+                self.qh_serial.drive_after(self.shift.drive(7), self.timing.srclr_to_qh_serial);
+            }
+        }
+    }
+
+    /// Drive QA – QH from the storage register after RCLK, or after OE
+    /// changes.
+    fn drive_outputs(&mut self, edges: Edges) {
+        if !(edges.rclk_rose || edges.oe_changed) {
+            return;
+        }
+        let enabled = !self.oe.is_high();
+        let delay = match (edges.oe_changed, enabled) {
+            (false, _) => self.timing.rclk_to_q,
+            (true, true) => self.timing.enable,
+            (true, false) => self.timing.disable,
+        };
+        for (stage, output) in self.q.iter_mut().enumerate() {
+            let drive = if enabled { self.storage.drive(stage) } else { Drive::HighZ };
+            output.drive_after(drive, delay);
+        }
+    }
 }
 
 #[cfg(test)]
