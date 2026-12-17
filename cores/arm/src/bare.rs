@@ -6,7 +6,7 @@
 
 use std::convert::Infallible;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
 use crate::{Answer, Bus, Config, Cpu, Cycles, Size};
@@ -63,14 +63,19 @@ impl Bus for Memory {
     /// Everything is memory on a bare machine.
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, ComponentFault> {
         self.peek(addr, Size::Half)
             .map(|half| Answer::Now(half as u16))
-            .ok_or(Fault::BadProgramAddress { word_addr: addr })
+            .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
-        self.peek(addr, size).map(Answer::Now).ok_or(Fault::BadDataAddress { addr })
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        _: Cycles,
+    ) -> Result<Answer<u32, Infallible>, ComponentFault> {
+        self.peek(addr, size).map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
     }
 
     fn write(
@@ -79,13 +84,13 @@ impl Bus for Memory {
         size: Size,
         value: u32,
         _: Cycles,
-    ) -> Result<Answer<(), Infallible>, Fault> {
+    ) -> Result<Answer<(), Infallible>, ComponentFault> {
         self.store(addr, size, value).map(Answer::Now)
     }
 }
 
 impl Memory {
-    fn store(&mut self, addr: u32, size: Size, value: u32) -> Result<(), Fault> {
+    fn store(&mut self, addr: u32, size: Size, value: u32) -> Result<(), ComponentFault> {
         match self.locate(addr, size) {
             Some((false, offset)) => {
                 for i in 0..size.bytes() as usize {
@@ -95,7 +100,7 @@ impl Memory {
             }
             // Writing flash takes the flash controller, which a bare
             // machine does not have.
-            _ => Err(Fault::BadDataAddress { addr }),
+            _ => Err(ComponentFault::BadDataAddress { addr }),
         }
     }
 }
@@ -157,19 +162,19 @@ impl Machine {
     }
 
     /// Reset the core from the vector table.
-    pub fn reset(&mut self) -> Result<(), Fault> {
+    pub fn reset(&mut self) -> Result<(), ComponentFault> {
         self.cpu.reset(&mut self.mem)
     }
 
     /// Execute one instruction or take one exception. Returns the cycles
     /// that took: 0 if the core is asleep.
-    pub fn step(&mut self) -> Result<u32, Fault> {
+    pub fn step(&mut self) -> Result<u32, ComponentFault> {
         self.cpu.step(&mut self.mem)
     }
 
     /// Run until the program halts or `max_steps` instructions and
     /// exceptions have run. A sleeping core sleeps until SysTick wakes it.
-    pub fn run(&mut self, max_steps: u64) -> Result<Stop, Fault> {
+    pub fn run(&mut self, max_steps: u64) -> Result<Stop, ComponentFault> {
         for _ in 0..max_steps {
             let at = self.cpu.pc;
             if self.step()? == 0 {

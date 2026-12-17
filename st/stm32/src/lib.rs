@@ -58,6 +58,9 @@ pub mod timer;
 pub mod usart;
 pub mod wwdg;
 
+#[cfg(test)]
+mod testing;
+
 pub use microsim_arm::mcu::{Mcu, Standalone};
 pub use microsim_core::chip::StartUp;
 pub use microsim_core::sim::Stop;
@@ -911,11 +914,12 @@ impl Peripheral for Unmodelled {
 #[cfg(test)]
 mod tests {
     use microsim_asm::thumb_asm;
-    use microsim_core::Fault;
     use microsim_core::sim::Sim;
+    use microsim_core::{ComponentFault, Fault};
     use microsim_loader::{EM_ARM, parse_elf};
 
     use super::*;
+    use crate::testing::in_u1;
 
     /// `device`, running its first instruction at power-on, for tests that
     /// step instruction by instruction.
@@ -1273,8 +1277,9 @@ TSSOP20 = { pins = {} }
         let fault = load_from(&mut mcu, 0x4001_2404).unwrap_err();
         let register = Some("IER".into());
         let no_model = PeripheralFault::NoModel { register, offset: 4 };
-        assert_eq!(fault, Fault::Peripheral { peripheral: "ADC".into(), fault: no_model });
-        assert_eq!(fault.to_string(), "ADC: IER is not modelled yet");
+        let in_adc = ComponentFault::Peripheral { peripheral: "ADC".into(), fault: no_model };
+        assert_eq!(fault, in_u1(in_adc));
+        assert_eq!(fault.to_string(), "U1 (STM32C031C6T): ADC: IER is not modelled yet");
     }
 
     #[test]
@@ -1282,7 +1287,8 @@ TSSOP20 = { pins = {} }
         let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
         let fault = load_from(&mut mcu, 0x4001_27FC).unwrap_err();
         let no_model = PeripheralFault::NoModel { register: None, offset: 0x3FC };
-        assert_eq!(fault, Fault::Peripheral { peripheral: "ADC".into(), fault: no_model });
+        let in_adc = ComponentFault::Peripheral { peripheral: "ADC".into(), fault: no_model };
+        assert_eq!(fault, in_u1(in_adc));
     }
 
     /// RCC_IOPENR switches the clock of each GPIO port, and no port is clocked
@@ -1292,11 +1298,13 @@ TSSOP20 = { pins = {} }
     /// register resets to 0.
     #[test]
     fn rcc_iopenr_switches_the_gpio_clocks() {
-        let unclocked = |port: &str| Fault::Peripheral {
-            peripheral: port.into(),
-            fault: PeripheralFault::Unmodelled {
-                what: "a GPIO port with its clock disabled in RCC_IOPENR",
-            },
+        let unclocked = |port: &str| {
+            in_u1(ComponentFault::Peripheral {
+                peripheral: port.into(),
+                fault: PeripheralFault::Unmodelled {
+                    what: "a GPIO port with its clock disabled in RCC_IOPENR",
+                },
+            })
         };
         let mut mcu = Standalone::new(skip(stm32c031::device())).unwrap();
         let refusal = Err(unclocked("GPIOB"));

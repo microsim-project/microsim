@@ -14,10 +14,11 @@ use microsim_core::chip::Standalone;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{ComponentId, Fault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::sbc;
+use crate::tests::{in_u1, of_u1};
 use crate::{Config, Processor};
 
 const HZ: u64 = 1_000_000;
@@ -239,7 +240,9 @@ fn reading_a_floating_input_is_a_finding() {
             .word reset, reset, reset
         "#
     ));
-    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
+    let Err(ComponentFault::Finding { kind, net, by, .. }) = mcu.run(100).map_err(of_u1) else {
+        panic!("no finding")
+    };
     assert_eq!(
         (kind, net.as_deref(), by),
         (FindingKind::FloatingInput, Some("VIA.PA0"), "the W65C22's IRA")
@@ -544,7 +547,7 @@ fn loading_t1_with_its_low_latch_undefined_is_undefined() {
         "#
     ));
     assert!(
-        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+        matches!(mcu.run(100).map_err(of_u1), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
     );
 }
 
@@ -614,7 +617,7 @@ fn reading_t1_before_it_is_loaded_is_undefined() {
         "#
     ));
     assert!(
-        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+        matches!(mcu.run(100).map_err(of_u1), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
     );
 }
 
@@ -829,10 +832,10 @@ fn register_15_with_ca1s_flag_set_faults() {
     let what = "an access to ORA without handshake while CA1's or CA2's flag is set";
     assert_eq!(
         mcu.run(10_000),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "VIA".to_owned(),
             fault: PeripheralFault::Unmodelled { what },
-        })
+        }))
     );
 }
 
@@ -956,7 +959,7 @@ fn a_latched_ira_before_ca1s_first_edge_is_undefined() {
     ));
     port_drivers(&mut mcu, "VIA.PA", 0x00);
     assert!(
-        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+        matches!(mcu.run(100).map_err(of_u1), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
     );
 }
 
@@ -990,8 +993,8 @@ fn a_second_read_of_a_latched_ira_before_the_next_edge_faults() {
     let at = mcu.time_of_cycle(100);
     mcu.schedule_drive(ca1, Drive::Low, at);
     assert!(matches!(
-        mcu.run(10_000),
-        Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+        mcu.run(10_000).map_err(of_u1),
+        Err(ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
     ));
 }
 
@@ -1010,10 +1013,10 @@ fn port_data_that_changes_within_til_of_the_latching_edge_is_a_finding() {
         let edge = mcu.time_of_cycle(100);
         mcu.schedule_drive(ca1, Drive::Low, edge);
         mcu.schedule_drive(pa[3], Drive::High, Time::from_ps(edge.as_ps() - before));
-        let result = mcu.run(10_000);
+        let result = mcu.run(10_000).map_err(of_u1);
         if finding {
             assert!(
-                matches!(&result, Err(Fault::Finding { kind: FindingKind::SetupTime, net, .. })
+                matches!(&result, Err(ComponentFault::Finding { kind: FindingKind::SetupTime, net, .. })
                     if net.as_deref() == Some("VIA.PA3")),
                 "{result:?}"
             );
@@ -1272,12 +1275,12 @@ fn irb_bit_7_reads_t1s_output_on_pb7() {
 // TODO: settle on hardware whether ACR7 drives PB7 with DDRB7 clear.
 #[test]
 fn t1s_output_on_pb7_while_pb7_is_an_input_faults() {
-    let unmodelled = Err(Fault::Peripheral {
+    let unmodelled = Err(in_u1(ComponentFault::Peripheral {
         peripheral: "VIA".to_owned(),
         fault: PeripheralFault::Unmodelled {
             what: "T1's output on PB7 while DDRB makes PB7 an input",
         },
-    });
+    }));
     let mut mcu = board(w65c02_asm!(
         r#"
         reset:
@@ -1373,17 +1376,17 @@ fn t2_counting_pulses_sets_no_flag_before_it_reaches_0() {
 fn a_pulse_on_pb6_shorter_than_2_cycles_is_a_finding() {
     let mut mcu = t2_counting_pulses();
     pulse_pb6(&mut mcu, &[100], 1);
-    let result = mcu.run(1000);
+    let result = mcu.run(1000).map_err(of_u1);
     assert!(
-        matches!(&result, Err(Fault::Finding { kind: FindingKind::PulseDuration, net, .. })
+        matches!(&result, Err(ComponentFault::Finding { kind: FindingKind::PulseDuration, net, .. })
             if net.as_deref() == Some("VIA.PB6")),
         "{result:?}"
     );
     let mut mcu = t2_counting_pulses();
     pulse_pb6(&mut mcu, &[100, 103], 2);
-    let result = mcu.run(1000);
+    let result = mcu.run(1000).map_err(of_u1);
     assert!(
-        matches!(&result, Err(Fault::Finding { kind: FindingKind::PulseDuration, net, .. })
+        matches!(&result, Err(ComponentFault::Finding { kind: FindingKind::PulseDuration, net, .. })
             if net.as_deref() == Some("VIA.PB6")),
         "{result:?}"
     );
@@ -1406,12 +1409,12 @@ fn counting_pulses_on_pb6_while_pb6_is_an_output_faults() {
     ));
     assert_eq!(
         mcu.run(100),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "VIA".to_owned(),
             fault: PeripheralFault::Unmodelled {
                 what: "counting pulses on PB6 while DDRB makes PB6 an output"
             },
-        })
+        }))
     );
 }
 
@@ -1632,9 +1635,9 @@ fn data_in_that_changes_within_tsr2_of_its_sample_is_a_finding() {
     let mut mcu = shifting_in_under_phi2();
     // 450 ns into cycle 22 is 50 ns before the sample.
     drive_cb2_bits(&mut mcu, 0xFF, 22, 450_000);
-    let result = mcu.run(1000);
+    let result = mcu.run(1000).map_err(of_u1);
     assert!(
-        matches!(&result, Err(Fault::Finding { kind: FindingKind::SetupTime, net, .. })
+        matches!(&result, Err(ComponentFault::Finding { kind: FindingKind::SetupTime, net, .. })
             if net.as_deref() == Some("VIA.CB2")),
         "{result:?}"
     );
@@ -1702,9 +1705,9 @@ fn a_shift_clock_pulse_shorter_than_2_cycles_is_a_finding() {
     let cb2 = driver(&mut mcu, "VIA.CB2");
     mcu.drive(cb2, Drive::Low);
     pulse_cb1(&mut mcu, [100], 1);
-    let result = mcu.run(1000);
+    let result = mcu.run(1000).map_err(of_u1);
     assert!(
-        matches!(&result, Err(Fault::Finding { kind: FindingKind::PulseDuration, net, .. })
+        matches!(&result, Err(ComponentFault::Finding { kind: FindingKind::PulseDuration, net, .. })
             if net.as_deref() == Some("VIA.CB1")),
         "{result:?}"
     );
@@ -1782,7 +1785,7 @@ fn reading_the_shift_register_before_it_is_full_is_undefined() {
         "#
     ));
     assert!(
-        matches!(mcu.run(100), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
+        matches!(mcu.run(100).map_err(of_u1), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "VIA")
     );
 }
 
@@ -1794,10 +1797,10 @@ fn reading_the_shift_register_before_it_is_full_is_undefined() {
 #[test]
 fn what_the_shift_register_does_not_describe_faults() {
     let unmodelled = |what| {
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "VIA".to_owned(),
             fault: PeripheralFault::Unmodelled { what },
-        })
+        }))
     };
     let mut mcu = board(w65c02_asm!(
         r#"
@@ -1855,10 +1858,10 @@ fn what_the_shift_register_does_not_describe_faults() {
 #[test]
 fn what_is_not_modelled_faults() {
     let unmodelled = |what| {
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "VIA".to_owned(),
             fault: PeripheralFault::Unmodelled { what },
-        })
+        }))
     };
     // Table 2-7 has a read of T1L-H give T1's high counter byte, as a read
     // of T1C-H does, where the latch would be expected. Unsettled on

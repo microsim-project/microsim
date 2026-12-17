@@ -5,7 +5,7 @@
 //! The core includes its own registers at 0xE000_E000: the NVIC, SysTick
 //! and the System Control Block, in [`scs`].
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 pub use microsim_core::peripheral::Size;
 
 pub mod bare;
@@ -41,9 +41,9 @@ pub trait Bus {
     /// Read one halfword of an instruction.
     ///
     /// A fetch that is left to whoever runs the core is a read of a
-    /// halfword. If it ends with [`Fault::BadDataAddress`] for its
-    /// address, the core reports [`Fault::BadProgramAddress`].
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, Fault>;
+    /// halfword. If it ends with [`ComponentFault::BadDataAddress`] for its
+    /// address, the core reports [`ComponentFault::BadProgramAddress`].
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault>;
 
     /// Read data, zero-extended to 32 bits.
     ///
@@ -54,7 +54,7 @@ pub trait Bus {
         addr: u32,
         size: Size,
         cycle: Cycles,
-    ) -> Result<Answer<u32, Self::Io>, Fault>;
+    ) -> Result<Answer<u32, Self::Io>, ComponentFault>;
 
     /// Write the low `size` bytes of `value`.
     fn write(
@@ -63,7 +63,7 @@ pub trait Bus {
         size: Size,
         value: u32,
         cycle: Cycles,
-    ) -> Result<Answer<(), Self::Io>, Fault>;
+    ) -> Result<Answer<(), Self::Io>, ComponentFault>;
 }
 
 /// How a [`Bus`] answers an access.

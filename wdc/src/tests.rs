@@ -5,11 +5,24 @@
 //! the comment over the test names the sources and what each says.
 
 use microsim_asm::w65c02_asm;
-use microsim_core::Fault;
+use microsim_core::{Component, ComponentFault, Fault};
 use microsim_loader::parse_ihex;
 
 use crate::cpu::flag;
 use crate::{Access, Answer, Bus, Cpu, Inputs, Registers, Step};
+
+/// `fault` in U1, the board of `sbc.toml` under test.
+pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some("W65C02S-SBC".into()) };
+    Fault::Component { component, fault }
+}
+
+/// The fault of U1, the board under test, that `fault` is.
+pub(crate) fn of_u1(fault: Fault) -> ComponentFault {
+    let Fault::Component { component, fault } = fault else { panic!("not U1's: {fault}") };
+    assert_eq!(component.reference, "U1");
+    fault
+}
 
 /// 64 KiB of RAM with a program in it, recording every bus cycle as
 /// `(address, value, write)`. Accesses to `io` are left to the test.
@@ -41,7 +54,7 @@ impl Board {
 }
 
 impl Bus for Board {
-    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+    fn read(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault> {
         if self.io == Some(addr) {
             return Ok(Answer::Io);
         }
@@ -50,7 +63,7 @@ impl Bus for Board {
         Ok(Answer::Now(value))
     }
 
-    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, ComponentFault> {
         if self.io == Some(addr) {
             return Ok(Answer::Io);
         }
@@ -167,7 +180,7 @@ fn a_register_used_before_firmware_sets_it_is_undefined() {
                 Err(fault) => break fault,
             }
         };
-        assert!(matches!(fault, Fault::Undefined { .. }), "{program}: {fault}");
+        assert!(matches!(fault, ComponentFault::Undefined { .. }), "{program}: {fault}");
     }
 }
 
@@ -667,6 +680,6 @@ fn a_fault_in_a_bus_cycle_left_to_the_caller_stops_the_step() {
     board.io = Some(0x6000);
     let mut cpu = ready();
     assert!(matches!(cpu.step(&mut board), Ok(Step::Waiting { .. })));
-    let fault = Fault::BadDataAddress { addr: 0x6000 };
+    let fault = ComponentFault::BadDataAddress { addr: 0x6000 };
     assert_eq!(cpu.resume(&mut board, Err(fault.clone())), Err(fault));
 }

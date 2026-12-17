@@ -11,14 +11,14 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Component, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::device;
+use crate::testing::in_u1;
 
 const TIM16: u32 = 0x4001_4400;
 const TIM17: u32 = 0x4001_4800;
@@ -27,10 +27,10 @@ const IRQ_TIM16: u32 = 21;
 
 /// TIM16 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "TIM16".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 struct Bench {
@@ -604,14 +604,13 @@ fn a_break_holds_both_outputs_of_a_pair_at_their_inactive_levels_with_ossi() {
 fn a_floating_break_input_is_a_finding() {
     let mut b = bench();
     b.at(50).set(reg::BDTR, BKE);
-    let finding = Fault::Finding {
+    let finding = ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
         net: Some("TIM16_BKIN".into()),
         time: b.mcu.time_of_cycle(52),
         by: "a timer break",
-        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(60)), Err(finding));
+    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(60)), Err(in_u1(finding)));
 }
 
 // ---- input capture ----

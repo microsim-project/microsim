@@ -215,6 +215,13 @@ impl Shared {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::Size;
+    use microsim_core::{Component, ComponentFault, Fault};
+
+    /// The fault `fault` in U1, the RP2040 under test.
+    pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
+        let component = Component { reference: "U1".into(), value: Some("RP2040".into()) };
+        Fault::Component { component, fault }
+    }
 
     /// An RP2040 with [`rom`] as its boot ROM.
     pub(crate) fn chip() -> Standalone {

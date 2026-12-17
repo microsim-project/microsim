@@ -5,14 +5,14 @@
 //! out by hand from the timing model in `usart.rs`.
 
 use super::{DOR, FE, RXC, TXC, UDRE};
-use crate::Fault;
+use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{in_peripheral, label, load_elf};
+use crate::testing::{in_atmega328p, in_peripheral, label, load_elf};
 use microsim_asm::avr_asm;
-use microsim_core::FindingKind;
 use microsim_core::PeripheralFault;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Fault, FindingKind};
 
 const BIT_CYCLES: u64 = 32;
 const CYCLE_PS: u64 = 62_500;
@@ -340,7 +340,11 @@ fn a_line_released_mid_frame_is_a_finding() {
     let sender = attach_sender(&mut mcu);
     mcu.schedule_drive(sender, Drive::Low, START);
     mcu.schedule_drive(sender, Drive::HighZ, START + BIT * 2);
-    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100_000) else { panic!("no finding") };
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
+        mcu.run(100_000)
+    else {
+        panic!("no finding")
+    };
     assert_eq!(
         (kind, net.as_deref(), by),
         (FindingKind::FloatingInput, Some("PD0"), "a USART receiver")
@@ -619,10 +623,10 @@ fn unmodelled_settings_are_faults() {
             sts UCSR0C, r16         ; even parity
         "
         )),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "USART0",
             PeripheralFault::Unmodelled { what: "USART frame formats other than 8N1" }
-        ))
+        )))
     );
     assert_eq!(
         fault(avr_asm!(
@@ -631,10 +635,10 @@ fn unmodelled_settings_are_faults() {
             sts UCSR0B, r16         ; nine data bits
         "
         )),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "USART0",
             PeripheralFault::Unmodelled { what: "USART frame formats other than 8N1" }
-        ))
+        )))
     );
     assert_eq!(
         fault(avr_asm!(
@@ -643,10 +647,10 @@ fn unmodelled_settings_are_faults() {
             sts UDR0, r16
         "
         )),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "USART0",
             PeripheralFault::Unmodelled { what: "writing UDR0 while the transmitter is disabled" }
-        ))
+        )))
     );
     assert_eq!(
         fault(avr_asm!(
@@ -659,12 +663,12 @@ fn unmodelled_settings_are_faults() {
             sts UCSR0B, r16
         "
         )),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "USART0",
             PeripheralFault::Unmodelled {
                 what: "disabling the USART transmitter while it is sending"
             }
-        ))
+        )))
     );
     // The reset value of UCSR0C is accepted.
     assert_eq!(

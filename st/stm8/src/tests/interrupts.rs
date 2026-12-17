@@ -4,7 +4,7 @@
 //! IRQ 2, at 0x8000, 0x8004, 0x8008, 0x800C and 0x8010.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use super::{machine, ram};
 use crate::bare::Stop;
@@ -285,5 +285,5 @@ fn iret_with_al_set_from_another_interrupt_is_unsupported() {
     machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
     machine.step().unwrap();
     machine.step().unwrap();
-    assert!(matches!(machine.step(), Err(Fault::Unsupported { .. })), "IRET");
+    assert!(matches!(machine.step(), Err(ComponentFault::Unsupported { .. })), "IRET");
 }

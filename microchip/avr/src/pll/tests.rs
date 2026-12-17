@@ -5,7 +5,7 @@ use crate::atmega32u4;
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
 use crate::fuses::{ATMEGA32U4_CLOCKS, Board};
 use crate::mega::{Config, Standalone, StartUp, Stop};
-use crate::testing::{build_for, in_peripheral};
+use crate::testing::{build_for, in_peripheral, in_u1};
 use microsim_core::peripheral::{Reset, Size};
 
 /// CLKSTA's RCON, section 6.11.3.
@@ -244,14 +244,15 @@ fn changing_the_plls_input_through_the_clock_switch_is_unmodelled() {
         p.lds(17, CLKSTA).cpi(17, 0b11).brne(wait);
         p.ldi(16, 0b0001_1100).sts(CLKSEL0, 16).halt();
     });
-    assert_eq!(mcu.run(1000), Err(in_peripheral("SYSTEM", fault.clone())));
+    let in_system = |fault| Err(in_u1("ATmega32U4", in_peripheral("SYSTEM", fault)));
+    assert_eq!(mcu.run(1000), in_system(fault.clone()));
     // RCFREQ with PINMUX.
     let mut mcu = chip(|p| {
         p.ldi(16, PLLFRQ_PINMUX | 0b0100).sts(PLLFRQ, 16);
         p.ldi(16, PLLCSR_PLLE).sts(PLLCSR, 16);
         p.ldi(16, 1).sts(RCCTRL, 16).halt();
     });
-    assert_eq!(mcu.run(1000), Err(in_peripheral("SYSTEM", fault)));
+    assert_eq!(mcu.run(1000), in_system(fault));
 }
 
 /// Firmware that enables the PLL and polls PLOCK, as section 21.12 has it,

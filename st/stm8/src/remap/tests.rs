@@ -6,12 +6,12 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::Remap;
 use crate::chip::{Config, Standalone};
-use crate::halt::tests::named;
+use crate::halt::tests::{in_u1, named};
 use crate::{Description, stm8s103, stm8s105};
 
 /// OPT2 and NOPT2. DS6120 rev 15 table 11.
@@ -123,14 +123,14 @@ fn enabling_a_peripheral_that_afr_bits_leave_on_no_pin_faults() {
     let what = "the SPI enabled with SPI_SCK, SPI_MOSI or SPI_MISO on no pin, as the AFR bits \
                 of OPT2 have it";
     let fault = PeripheralFault::Unmodelled { what };
-    let fault = Fault::Peripheral { peripheral: "SPI".into(), fault };
-    assert_eq!(mcu.run_to(Time::from_us(100)), Err(fault));
+    let fault = ComponentFault::Peripheral { peripheral: "SPI".into(), fault };
+    assert_eq!(mcu.run_to(Time::from_us(100)), Err(in_u1(fault)));
     let i2c = stm8_asm!("mov 0x5212, #2\n mov 0x5210, #0x01\n jra .");
     let mut mcu = chip_with_afr(stm8s103::device(), i2c, 1 << 4);
     let what = "the I2C enabled with I2C_SCL or I2C_SDA on no pin, as the AFR bits of OPT2 have it";
     let fault = PeripheralFault::Unmodelled { what };
-    let fault = Fault::Peripheral { peripheral: "I2C".into(), fault };
-    assert_eq!(mcu.run_to(Time::from_us(100)), Err(fault));
+    let fault = ComponentFault::Peripheral { peripheral: "I2C".into(), fault };
+    assert_eq!(mcu.run_to(Time::from_us(100)), Err(in_u1(fault)));
 }
 
 /// Sets up the I2C in standard mode at 2 MHz, sets PE, and sends a START.
@@ -174,15 +174,15 @@ fn afr_bits_that_cannot_be_loaded_fault_at_reset() {
     let forbidden = "option bits that the datasheet forbids setting together";
     assert_eq!(
         mcu.run_to(Time::from_us(100)),
-        Err(named("FLASH", PeripheralFault::Undefined { what: forbidden }))
+        Err(in_u1(named("FLASH", PeripheralFault::Undefined { what: forbidden })))
     );
     let mut mcu = chip_with_afr(stm8s103::device(), program, 1 << 1);
     mcu.write(NOPT2, Size::Byte, 0xFF).unwrap();
     let what = "an option byte and its complement not complementary, which RM0016 rev 14 section \
                 8.3.6 says causes an EMC reset";
     let fault = PeripheralFault::Unmodelled { what };
-    let fault = Fault::Peripheral { peripheral: "FLASH".into(), fault };
-    assert_eq!(mcu.run_to(Time::from_us(100)), Err(fault));
+    let fault = ComponentFault::Peripheral { peripheral: "FLASH".into(), fault };
+    assert_eq!(mcu.run_to(Time::from_us(100)), Err(in_u1(fault)));
 }
 
 /// DS6120 rev 15 table 14: AFR4 makes PB5 TIM1_BKIN, which the STM8S103F3
@@ -196,7 +196,7 @@ fn afr4_gives_tim1s_break_input_pb5() {
     let what = "TIM1's break input without a pin";
     assert_eq!(
         shipped.run_to(Time::from_us(100)),
-        Err(named("TIM1", PeripheralFault::Unmodelled { what }))
+        Err(in_u1(named("TIM1", PeripheralFault::Unmodelled { what })))
     );
     let mut remapped = chip_with_afr(stm8s103::device(), program, 1 << 4);
     let net = remapped.pin("PB5").unwrap();

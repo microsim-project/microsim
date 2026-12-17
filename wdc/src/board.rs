@@ -36,7 +36,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, Peripherals, Size};
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
 use microsim_core::sim::{Builder, Time, join};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cpu::{Access, Answer, Bus, Cpu, Inputs, Step};
@@ -194,7 +194,12 @@ impl CoreMemory for Memory {
     }
 
     /// A debugger writes ROM too, as a programmer would.
-    fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+    fn debug_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
         let span = self.span(addr, size)?;
         for (index, byte) in self.bytes[span.clone()].iter_mut().enumerate() {
             *byte = (value >> (8 * index)) as u8;
@@ -214,7 +219,7 @@ struct BoardBus<'a> {
 impl Bus for BoardBus<'_> {
     /// A read of RAM that nothing has written is left to the chip too, as
     /// [`Processor::step`] reports it.
-    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+    fn read(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault> {
         let index = usize::from(addr);
         Ok(match self.mem.decode[index] {
             Decode::Ram if !self.mem.written[index] => Answer::Io,
@@ -225,14 +230,14 @@ impl Bus for BoardBus<'_> {
 
     /// The value of a cycle that the core throws away does not matter,
     /// whether or not the RAM was written.
-    fn discard(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+    fn discard(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault> {
         Ok(match self.mem.decode[usize::from(addr)] {
             Decode::Io => Answer::Io,
             Decode::Ram | Decode::Rom => Answer::Now(self.mem.bytes[usize::from(addr)]),
         })
     }
 
-    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, ComponentFault> {
         match self.mem.decode[usize::from(addr)] {
             Decode::Io => Ok(Answer::Io),
             Decode::Ram => {
@@ -240,7 +245,7 @@ impl Bus for BoardBus<'_> {
                 self.mem.written[usize::from(addr)] = true;
                 Ok(Answer::Now(()))
             }
-            Decode::Rom => Err(Fault::ReadOnly { addr: u32::from(addr) }),
+            Decode::Rom => Err(ComponentFault::ReadOnly { addr: u32::from(addr) }),
         }
     }
 
@@ -432,7 +437,12 @@ impl Core for Processor {
         self.cpu.reset();
     }
 
-    fn advance(&mut self, _: u64, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
+    fn advance(
+        &mut self,
+        _: u64,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<CoreStep, ComponentFault> {
         let io = &chip.io;
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut BoardBus { mem, io })?;
@@ -441,10 +451,10 @@ impl Core for Processor {
 
     fn resume(
         &mut self,
-        answer: Result<u32, Fault>,
+        answer: Result<u32, ComponentFault>,
         mem: &mut Memory,
         chip: &Chip,
-    ) -> Result<CoreStep, Fault> {
+    ) -> Result<CoreStep, ComponentFault> {
         let io = &chip.io;
         match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Report => Ok(CoreStep::Running),

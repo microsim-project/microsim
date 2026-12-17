@@ -10,10 +10,10 @@ use microsim_asm::pio_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Time};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use crate::rp2040::{self, Config};
-use crate::tests::{release, rom_with};
+use crate::tests::{in_u1, release, rom_with};
 
 const PIO0: u32 = 0x5020_0000;
 const PIO1: u32 = 0x5030_0000;
@@ -203,7 +203,8 @@ fn host_drives(chip: &mut Standalone, host: DriverId, drive: Drive, time: Time) 
 }
 
 fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
-    Fault::Peripheral { peripheral: peripheral.into(), fault: PeripheralFault::Unmodelled { what } }
+    let fault = PeripheralFault::Unmodelled { what };
+    in_u1(ComponentFault::Peripheral { peripheral: peripheral.into(), fault })
 }
 
 /// The block's registers after reset.

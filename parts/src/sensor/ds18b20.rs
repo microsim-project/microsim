@@ -36,7 +36,7 @@
 //!
 //! # What the data sheet leaves open
 //!
-//! These stop the run with [`Fault::Undefined`], which names them:
+//! These stop the run with [`ComponentFault::Undefined`], which names them:
 //!
 //! - Alarm Search before the first conversion, or after one whose alarm could
 //!   go either way;
@@ -51,7 +51,7 @@
 //! - a function command the chip does not have;
 //! - a temperature outside the operating range of -55 °C to +125 °C.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Quantity, Sim, State, TaskCx, Time};
 
@@ -282,11 +282,12 @@ struct Device {
     timing: Timing,
 }
 
-const BUSY: Fault = Fault::Undefined { what: "a DS18B20 command while it converts or copies" };
+const BUSY: ComponentFault =
+    ComponentFault::Undefined { what: "a DS18B20 command while it converts or copies" };
 
 impl Device {
     /// Finish a conversion or a copy that is over by now.
-    fn settle(&mut self) -> Result<(), Fault> {
+    fn settle(&mut self) -> Result<(), ComponentFault> {
         let now = self.cx.now();
         self.chip.with(|chip| chip.settle_copy(now));
         let Some((started, done)) = self.chip.get(|chip| chip.conversion) else { return Ok(()) };
@@ -298,7 +299,7 @@ impl Device {
         let mut codes = Vec::new();
         for celsius in celsius {
             if !(-55.0..=125.0).contains(&celsius) {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "a DS18B20 temperature outside its operating range",
                 });
             }
@@ -341,7 +342,7 @@ impl Device {
         match self.chip.get(|chip| chip.alarm) {
             Some(alarm) => alarm,
             None => {
-                self.cx.fault(Fault::Undefined {
+                self.cx.fault(ComponentFault::Undefined {
                     what: "the DS18B20's alarm flag, before a conversion has set it either way",
                 });
                 false
@@ -350,12 +351,13 @@ impl Device {
     }
 
     /// A function command and what follows it, up to the reset after it.
-    async fn function(&mut self, bus: &mut Target) -> Result<(), Fault> {
+    async fn function(&mut self, bus: &mut Target) -> Result<(), ComponentFault> {
         let Ok(command) = bus.receive().await else { return Ok(()) };
         self.settle()?;
         let now = self.cx.now();
         let busy = self.chip.get(|chip| chip.busy(now));
-        let over = Fault::Undefined { what: "a slot after a DS18B20 function command was over" };
+        let over =
+            ComponentFault::Undefined { what: "a slot after a DS18B20 function command was over" };
         match command {
             CONVERT_T | WRITE_SCRATCHPAD | COPY_SCRATCHPAD | RECALL_E2 if busy => return Err(BUSY),
             CONVERT_T => {
@@ -375,7 +377,7 @@ impl Device {
             WRITE_SCRATCHPAD => {
                 let mut bytes = [0; 3];
                 for byte in &mut bytes {
-                    *byte = bus.receive().await.map_err(|Reset| Fault::Undefined {
+                    *byte = bus.receive().await.map_err(|Reset| ComponentFault::Undefined {
                         what: "a reset before DS18B20 Write Scratchpad had its three bytes",
                     })?;
                 }
@@ -398,7 +400,7 @@ impl Device {
                     (chip.th, chip.tl, chip.config) =
                         (chip.eeprom.th, chip.eeprom.tl, chip.eeprom.config);
                 });
-                bus.expect_reset(Fault::Undefined {
+                bus.expect_reset(ComponentFault::Undefined {
                     what: "a read slot after DS18B20 Recall E2, which takes a time the data \
                            sheet does not give",
                 })
@@ -412,7 +414,7 @@ impl Device {
                 }
             }
             _ => {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "a function command the DS18B20 does not have",
                 });
             }

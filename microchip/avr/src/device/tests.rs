@@ -2,12 +2,12 @@ use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
-use crate::testing::{crystal, crystal_for, load_elf_for};
-use crate::{Fault, atmega168p, timer16};
+use crate::testing::{crystal, crystal_for, in_u1, load_elf_for};
+use crate::{ComponentFault, atmega168p, timer16};
 use microsim_asm::avr_asm;
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Level;
+use microsim_core::{Fault, PeripheralFault};
 
 /// The ATmega328P's chip file with one piece of text replaced.
 fn altered(from: &str, to: &str) -> String {
@@ -184,7 +184,8 @@ fn a_program_on_the_atmega168p_ends_where_its_memory_does() {
     );
     let mut mcu = load_elf_for(crystal_for(atmega168p::device(), 16_000_000), program);
     assert_eq!(mcu.cpu.sp, 0x04FF, "the stack starts at the end of SRAM");
-    assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x0500 }));
+    let fault = in_u1("ATmega168P", ComponentFault::BadDataAddress { addr: 0x0500 });
+    assert_eq!(mcu.run(100), Err(fault));
     assert_eq!(mcu.cpu.r[17], 0x5A);
     assert_eq!(mcu.mem.load_flash(0x3FFF, &[0]), Ok(()));
     assert!(mcu.mem.load_flash(0x4000, &[0]).is_err(), "16 KiB of flash");
@@ -382,8 +383,14 @@ fn reads_as_described_after_reset(
             Ok(Stop::Halted) => assert_eq!(mcu.cpu.r[16] & defined, expected, "{name}"),
             // A model may refuse to read a value the datasheet leaves
             // undefined.
-            Err(Fault::Peripheral { peripheral: by, fault: PeripheralFault::Undefined { .. } })
-                if defined != 0xFF && by == peripheral.name => {}
+            Err(Fault::Component {
+                fault:
+                    ComponentFault::Peripheral {
+                        peripheral: by,
+                        fault: PeripheralFault::Undefined { .. },
+                    },
+                ..
+            }) if defined != 0xFF && by == peripheral.name => {}
             other => panic!("{name}: {other:?}"),
         }
     }

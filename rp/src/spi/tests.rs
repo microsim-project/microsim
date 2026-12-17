@@ -3,10 +3,10 @@ use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use crate::rp2040::{self, Config};
-use crate::tests::{release, rom_with};
+use crate::tests::{in_u1, release, rom_with};
 
 const SPI0: u32 = 0x4003_C000;
 const SPI1: u32 = 0x4004_0000;
@@ -153,7 +153,8 @@ fn waves(chip: &mut Standalone, from: u64, cycles: u64) -> [String; 3] {
 }
 
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::Peripheral { peripheral: "SPI0".into(), fault: PeripheralFault::Unmodelled { what } }
+    let fault = PeripheralFault::Unmodelled { what };
+    in_u1(ComponentFault::Peripheral { peripheral: "SPI0".into(), fault })
 }
 
 /// The registers after reset.
@@ -677,11 +678,11 @@ fn a_change_of_the_clocks_while_enabled_is_not_modelled() {
     let mut chip = chip();
     enable(&mut chip, BITS8);
     let what = "a change of the system clock or clk_peri while an SPI is enabled";
-    let fault = Fault::Peripheral {
+    let fault = ComponentFault::Peripheral {
         peripheral: "CLOCKS".into(),
         fault: PeripheralFault::Unmodelled { what },
     };
-    assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(fault));
+    assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(in_u1(fault)));
 }
 
 /// A change of the format or the enable while a frame is on the line

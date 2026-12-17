@@ -115,9 +115,9 @@ impl Block for XipCtrl {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::{Reset, Size};
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, PeripheralFault};
 
-    use crate::tests::chip_running;
+    use crate::tests::{chip_running, in_u1};
 
     const CTRL: u32 = 0x1400_0000;
     const FLUSH: u32 = 0x1400_0004;
@@ -163,10 +163,10 @@ mod tests {
         let what = "powering the XIP cache down";
         assert_eq!(
             chip.write(CTRL, Size::Word, 1 << 3),
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "XIP_CTRL".into(),
                 fault: PeripheralFault::Unmodelled { what }
-            })
+            }))
         );
     }
 

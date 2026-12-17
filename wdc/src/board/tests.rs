@@ -6,11 +6,12 @@ use microsim_core::chip::{BuildError, Standalone};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Sim, Stop};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{LoadError, Segment, parse_ihex};
 
 use super::*;
 use crate::sbc;
+use crate::tests::{in_u1, of_u1};
 
 const HZ: u64 = 1_000_000;
 
@@ -67,7 +68,7 @@ fn a_write_to_rom_faults() {
             .word reset, reset, reset
         "#
     ));
-    assert_eq!(mcu.run(100), Err(Fault::ReadOnly { addr: 0x8000 }));
+    assert_eq!(mcu.run(100), Err(in_u1(ComponentFault::ReadOnly { addr: 0x8000 })));
 }
 
 /// The board of `sbc.toml` without its W65C51N, so that nothing answers
@@ -90,7 +91,7 @@ fn an_address_that_nothing_decodes_faults() {
             .word reset, reset, reset
         "#
     ));
-    assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x4000 }));
+    assert_eq!(mcu.run(100), Err(in_u1(ComponentFault::BadDataAddress { addr: 0x4000 })));
 
     let mut mcu = board_without_acia(w65c02_asm!(
         r#"
@@ -101,7 +102,7 @@ fn an_address_that_nothing_decodes_faults() {
             .word reset, reset, reset
         "#
     ));
-    assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x5FFF }));
+    assert_eq!(mcu.run(100), Err(in_u1(ComponentFault::BadDataAddress { addr: 0x5FFF })));
 }
 
 #[test]
@@ -178,7 +179,9 @@ fn a_reserved_opcode_is_a_finding() {
         "#
     );
     let mut mcu = board(program);
-    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
+    let Err(ComponentFault::Finding { kind, net, by, .. }) = mcu.run(100).map_err(of_u1) else {
+        panic!("no finding")
+    };
     assert_eq!((kind, net, by), (FindingKind::ReservedOpcode, None, "a W65C02S"));
 
     let mut mcu = board(program);
@@ -205,7 +208,9 @@ const COPIES: &str = w65c02_asm!(
 #[test]
 fn reading_ram_that_nothing_wrote_is_a_finding() {
     let mut mcu = board(COPIES);
-    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
+    let Err(ComponentFault::Finding { kind, net, by, .. }) = mcu.run(100).map_err(of_u1) else {
+        panic!("no finding")
+    };
     assert_eq!((kind, net, by), (FindingKind::UnwrittenMemory, None, "a W65C02S"));
 
     let mut mcu = board(COPIES);
@@ -401,7 +406,9 @@ fn wai_sleeps_until_irqb() {
 fn irqb_at_a_level_nobody_knows_is_a_finding() {
     let mut mcu = board(WAITS);
     drive_at(&mut mcu, "IRQB", Drive::Unknown, 100);
-    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(1000) else { panic!("no finding") };
+    let Err(ComponentFault::Finding { kind, net, by, .. }) = mcu.run(1000).map_err(of_u1) else {
+        panic!("no finding")
+    };
     assert_eq!((kind, net.as_deref(), by), (FindingKind::UnknownInput, Some("IRQB"), "a W65C02S"));
 }
 

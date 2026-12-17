@@ -5,13 +5,13 @@ use microsim_asm::stm8_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, PeripheralFault};
 
 use super::{
     DUL, EOP, FPR, HVOFF, IAPSR, NFPR, PUL, TPROG, WR_PG_DIS, about, chip_of, marks, read, run,
 };
 use crate::chip::Standalone;
-use crate::halt::tests::named;
+use crate::halt::tests::{in_chip, named, of_u1};
 use crate::{Description, stm8s103, stm8s105, stm8s207};
 
 /// UBC and NUBC, OPT1 and NOPT1. DS6120 rev 15 table 11.
@@ -150,7 +150,7 @@ fn option_bytes_written_other_than_as_documented_fault() {
         ),
     ] {
         let mut mcu = chip_of(stm8s103::device(), program);
-        assert_eq!(mcu.run_to(Time::from_ms(1)), fault);
+        assert_eq!(mcu.run_to(Time::from_ms(1)).map_err(of_u1), fault);
     }
 }
 
@@ -225,7 +225,7 @@ fn the_stm8s105s_user_boot_code_area_counts_pages_of_512_bytes() {
 /// in OPT4 (DS6120 rev 15 table 12).
 #[test]
 fn option_bytes_the_model_does_not_cover_fault_at_reset() {
-    let flash = |fault| Err(Fault::Peripheral { peripheral: "FLASH".into(), fault });
+    let flash = |fault| Err(ComponentFault::Peripheral { peripheral: "FLASH".into(), fault });
     let unmodelled = |what| flash(PeripheralFault::Unmodelled { what });
     let program = stm8_asm!("jra .");
     for (device, options, fault) in [
@@ -256,7 +256,7 @@ fn option_bytes_the_model_does_not_cover_fault_at_reset() {
         ),
     ] {
         let mut mcu = chip_with_options(device, program, &options);
-        assert_eq!(mcu.run_to(Time::from_ms(1)), fault);
+        assert_eq!(mcu.run_to(Time::from_ms(1)).map_err(of_u1), fault);
     }
 }
 
@@ -284,7 +284,7 @@ fn opt3_with_a_reserved_bit_or_not_complementary_faults() {
         "FLASH",
         PeripheralFault::Undefined { what: "an option bit that the datasheet reserves" },
     ));
-    let complement = Err(Fault::Peripheral {
+    let complement = Err(ComponentFault::Peripheral {
         peripheral: "FLASH".into(),
         fault: PeripheralFault::Unmodelled {
             what: "an option byte and its complement not complementary, which RM0016 rev 14 \
@@ -298,7 +298,7 @@ fn opt3_with_a_reserved_bit_or_not_complementary_faults() {
         (stm8s103::device(), [(OPT3, 0x04), (NOPT3, 0xFF)], complement),
     ] {
         let mut mcu = chip_with_options(device, program, &options);
-        assert_eq!(mcu.run_to(Time::from_ms(1)), fault);
+        assert_eq!(mcu.run_to(Time::from_ms(1)).map_err(of_u1), fault);
     }
 }
 
@@ -363,5 +363,6 @@ fn an_option_byte_cannot_be_read_while_one_is_programmed() {
         ),
     );
     let what = "a read of the data EEPROM or the option bytes while a memory is being programmed";
-    assert_eq!(mcu.run_to(Time::from_ms(1)), Err(Fault::Unmodelled { what }));
+    let fault = ComponentFault::Unmodelled { what };
+    assert_eq!(mcu.run_to(Time::from_ms(1)), Err(in_chip(stm8s105::PART, fault)));
 }

@@ -8,7 +8,7 @@
 //! For running programs and comparing the core against other simulators.
 //! Everything else in the address space faults.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
 use crate::{Answer, Bus, Config, Cpu, Step};
@@ -64,24 +64,24 @@ impl Memory {
 }
 
 impl Bus for Memory {
-    fn fetch(&mut self, addr: u32) -> Result<u8, Fault> {
-        self.peek(addr).ok_or(Fault::BadProgramAddress { word_addr: addr })
+    fn fetch(&mut self, addr: u32) -> Result<u8, ComponentFault> {
+        self.peek(addr).ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32) -> Result<Answer<u8>, Fault> {
-        self.peek(addr).map(Answer::Now).ok_or(Fault::BadDataAddress { addr })
+    fn read(&mut self, addr: u32) -> Result<Answer<u8>, ComponentFault> {
+        self.peek(addr).map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
     }
 
     /// Writing flash takes a flash controller, which a bare machine does
     /// not have.
-    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, ComponentFault> {
         match Self::locate(addr) {
             Some((false, offset)) => {
                 self.ram[offset] = value;
                 Ok(Answer::Now(()))
             }
-            Some((true, _)) => Err(Fault::ReadOnly { addr }),
-            None => Err(Fault::BadDataAddress { addr }),
+            Some((true, _)) => Err(ComponentFault::ReadOnly { addr }),
+            None => Err(ComponentFault::BadDataAddress { addr }),
         }
     }
 }
@@ -140,20 +140,20 @@ impl Machine {
     /// Take an interrupt or execute one instruction, and return the cycles
     /// it took: none while the core sleeps.
     ///
-    /// An illegal opcode stops the run with [`Fault::InvalidOpcode`]. On
-    /// hardware it resets the MCU, which a bare machine does not model.
-    pub fn step(&mut self) -> Result<u32, Fault> {
+    /// An illegal opcode stops the run with [`ComponentFault::InvalidOpcode`].
+    /// On hardware it resets the MCU, which a bare machine does not model.
+    pub fn step(&mut self) -> Result<u32, ComponentFault> {
         match self.cpu.step(&mut self.mem)? {
             Step::Ran(cycles) | Step::Entered { cycles, .. } => Ok(cycles),
             Step::Asleep => Ok(0),
-            Step::Illegal { pc, opcode } => Err(Fault::InvalidOpcode { pc, opcode }),
+            Step::Illegal { pc, opcode } => Err(ComponentFault::InvalidOpcode { pc, opcode }),
             Step::Waiting { .. } => unreachable!("a bare machine answers every access at once"),
         }
     }
 
     /// Run until the program halts or sleeps with nothing to wake it, or
     /// `max_steps` steps have run.
-    pub fn run(&mut self, max_steps: u64) -> Result<Stop, Fault> {
+    pub fn run(&mut self, max_steps: u64) -> Result<Stop, ComponentFault> {
         for _ in 0..max_steps {
             if self.cpu.sleeping().is_some() && self.cpu.next_interrupt().is_none() {
                 return Ok(Stop::Asleep);

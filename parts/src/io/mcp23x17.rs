@@ -6,7 +6,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
-use microsim_core::{Fault, Finding};
+use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::Byte;
@@ -43,11 +43,11 @@ pub(crate) struct Variant {
     pub(crate) reset_pulse: &'static str,
     /// GPA7 and GPB7 are outputs only, as on the MCP23017 (table 2-1).
     pub(crate) pin_7_output_only: bool,
-    /// What the [`Fault::Undefined`] of an address with no register in
+    /// What the [`ComponentFault::Undefined`] of an address with no register in
     /// the layout names.
     pub(crate) no_register: &'static str,
-    /// What the [`Fault::Undefined`] of a transfer to the chip while it is
-    /// in reset names.
+    /// What the [`ComponentFault::Undefined`] of a transfer to the chip while
+    /// it is in reset names.
     pub(crate) in_reset: &'static str,
 }
 
@@ -178,10 +178,10 @@ impl Registers {
     /// Look at a port's levels for an interrupt (sections 3.6.2 to
     /// 3.6.5). The first condition captures the port. Later ones wait
     /// until the interrupt is cleared.
-    fn evaluate(&mut self, port: usize, levels: Levels) -> Result<(), Fault> {
+    fn evaluate(&mut self, port: usize, levels: Levels) -> Result<(), ComponentFault> {
         let enabled = self.can_interrupt(port);
         if enabled & self.output_only != 0 {
-            return Err(Fault::Undefined {
+            return Err(ComponentFault::Undefined {
                 what: "interrupt-on-change on the MCP23017's pin 7 as an input, which it does \
                        not have",
             });
@@ -202,7 +202,7 @@ impl Registers {
         Ok(())
     }
 
-    fn evaluate_ports(&mut self, levels: [Levels; 2]) -> Result<(), Fault> {
+    fn evaluate_ports(&mut self, levels: [Levels; 2]) -> Result<(), ComponentFault> {
         self.evaluate(0, levels[0])?;
         self.evaluate(1, levels[1])
     }
@@ -210,7 +210,7 @@ impl Registers {
     /// Clear a port's interrupt, after a read of its GPIO or INTCAP, and
     /// look again: a condition that remains raises it again (section
     /// 3.6.4 and figure 3-9).
-    fn clear(&mut self, port: usize, levels: Levels) -> Result<(), Fault> {
+    fn clear(&mut self, port: usize, levels: Levels) -> Result<(), ComponentFault> {
         if self.active[port] {
             self.active[port] = false;
             self.intf[port] = 0;
@@ -364,9 +364,9 @@ impl Expander {
     }
 
     /// The fault of a transfer to the chip while RESET holds it in reset.
-    pub(crate) fn check_reset(&self) -> Result<(), Fault> {
+    pub(crate) fn check_reset(&self) -> Result<(), ComponentFault> {
         match self.reset.sample() {
-            Some(false) => Err(Fault::Undefined { what: self.variant.in_reset }),
+            Some(false) => Err(ComponentFault::Undefined { what: self.variant.in_reset }),
             _ => Ok(()),
         }
     }
@@ -397,7 +397,7 @@ impl Expander {
     }
 
     /// Write a register, at the last bit of the byte.
-    pub(crate) fn write(&mut self, address: u8, value: u8) -> Result<(), Fault> {
+    pub(crate) fn write(&mut self, address: u8, value: u8) -> Result<(), ComponentFault> {
         let (register, port) = self.decode(address)?;
         self.registers.with(|r| match register {
             Register::Iodir => r.iodir[port] = value,
@@ -417,7 +417,7 @@ impl Expander {
     }
 
     /// Read a register, just before its first bit is sent.
-    pub(crate) fn read(&mut self, address: u8) -> Result<Byte, Fault> {
+    pub(crate) fn read(&mut self, address: u8) -> Result<Byte, ComponentFault> {
         let (byte, findings) = self.load(address)?;
         for finding in findings {
             self.cx.report(finding);
@@ -427,7 +427,7 @@ impl Expander {
 
     /// Read a register as [`Expander::read`] does, but return the
     /// findings of reading it rather than report them.
-    pub(crate) fn load(&self, address: u8) -> Result<(Byte, Vec<Finding<()>>), Fault> {
+    pub(crate) fn load(&self, address: u8) -> Result<(Byte, Vec<Finding<()>>), ComponentFault> {
         let (register, port) = self.decode(address)?;
         if register == Register::Gpio {
             return Ok(self.gpio(port));
@@ -453,7 +453,7 @@ impl Expander {
     /// Section 3.6.4: "The interrupt condition is cleared after the LSb
     /// of the data is clocked out during a read command of GPIO or
     /// INTCAP."
-    pub(crate) fn read_over(&mut self, address: u8) -> Result<(), Fault> {
+    pub(crate) fn read_over(&mut self, address: u8) -> Result<(), ComponentFault> {
         let (register, port) = self.decode(address)?;
         if matches!(register, Register::Gpio | Register::Intcap) {
             let levels = self.inputs.ports(&self.registers);
@@ -464,10 +464,10 @@ impl Expander {
     }
 
     /// The register at an address, or the fault of one with none.
-    fn decode(&self, address: u8) -> Result<(Register, usize), Fault> {
+    fn decode(&self, address: u8) -> Result<(Register, usize), ComponentFault> {
         self.registers
             .get(|r| r.decode(address))
-            .ok_or(Fault::Undefined { what: self.variant.no_register })
+            .ok_or(ComponentFault::Undefined { what: self.variant.no_register })
     }
 
     /// What GPIO reads for a port: the pins as they were TGPIV ago, with
@@ -503,7 +503,7 @@ impl Expander {
     }
 
     /// Look at both ports for interrupts, after a register changed.
-    fn evaluate(&mut self) -> Result<(), Fault> {
+    fn evaluate(&mut self) -> Result<(), ComponentFault> {
         let levels = self.inputs.ports(&self.registers);
         self.registers.with(|r| r.evaluate_ports(levels))?;
         self.apply();

@@ -17,7 +17,7 @@ use std::convert::Infallible;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, parse_elf};
 use microsim_riscv::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
 
@@ -137,18 +137,23 @@ impl Bench {
 impl Bus for Bench {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
         self.load(addr, Size::Half)
             .map(|half| half as u16)
-            .ok_or(Fault::BadProgramAddress { word_addr: addr })
+            .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        _: Cycles,
+    ) -> Result<Answer<u32, Infallible>, ComponentFault> {
         let value = match addr.checked_sub(IO_BASE) {
             Some(reg) if size == Size::Word => self.io_read(reg),
             _ => self.load(addr, size),
         };
-        value.map(Answer::Now).ok_or(Fault::BadDataAddress { addr })
+        value.map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
     }
 
     fn write(
@@ -157,14 +162,14 @@ impl Bus for Bench {
         size: Size,
         value: u32,
         _: Cycles,
-    ) -> Result<Answer<(), Infallible>, Fault> {
+    ) -> Result<Answer<(), Infallible>, ComponentFault> {
         if let Some(reg) = addr.checked_sub(IO_BASE) {
             return self
                 .io_write(reg, value)
                 .map(Answer::Now)
-                .ok_or(Fault::BadDataAddress { addr });
+                .ok_or(ComponentFault::BadDataAddress { addr });
         }
-        let offset = Self::ram_offset(addr, size).ok_or(Fault::BadDataAddress { addr })?;
+        let offset = Self::ram_offset(addr, size).ok_or(ComponentFault::BadDataAddress { addr })?;
         for i in 0..size.bytes() as usize {
             self.ram[offset + i] = (value >> (8 * i)) as u8;
         }
@@ -351,7 +356,8 @@ fn the_zihintpause_programs_pass() {
 
 /// Programs that make an access the bus fails, to check the access-fault
 /// exceptions. The core stops the run on a failed access instead, as a
-/// [`Fault`], until it tells a bus error from an unmodelled peripheral.
+/// [`ComponentFault`], until it tells a bus error from an unmodelled
+/// peripheral.
 const ACCESS_FAULTS: [&str; 4] =
     ["Exceptions_Sm-00", "Exceptions_U-00", "Exceptions_Zc-00", "Sm_Zicntr-00"];
 

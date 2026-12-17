@@ -2,7 +2,7 @@
 //! carries on after them.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::parse_ihex;
 
 use crate::{Access, Answer, Bus, Config, Cpu, Requests, Step};
@@ -33,11 +33,11 @@ impl Waits {
 }
 
 impl Bus for Waits {
-    fn fetch(&mut self, addr: u32) -> Result<u8, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<u8, ComponentFault> {
         Ok(self.mem[addr as usize])
     }
 
-    fn read(&mut self, addr: u32) -> Result<Answer<u8>, Fault> {
+    fn read(&mut self, addr: u32) -> Result<Answer<u8>, ComponentFault> {
         if Waits::is_io(addr) {
             self.asked.push(Access::Read(addr));
             return Ok(Answer::Io);
@@ -45,7 +45,7 @@ impl Bus for Waits {
         Ok(Answer::Now(self.mem[addr as usize]))
     }
 
-    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, ComponentFault> {
         if Waits::is_io(addr) {
             self.asked.push(Access::Write(addr, value));
             return Ok(Answer::Io);
@@ -124,7 +124,7 @@ fn a_fault_in_an_access_leaves_the_core_as_it_was() {
     cpu.step(&mut bus).unwrap();
     let before = cpu.registers();
     cpu.step(&mut bus).unwrap();
-    let fault = Fault::BadDataAddress { addr: 0x5000 };
+    let fault = ComponentFault::BadDataAddress { addr: 0x5000 };
     assert_eq!(cpu.resume(&mut bus, Err(fault.clone())), Err(fault));
     assert_eq!((cpu.registers(), cpu.now()), (before, 1));
 }

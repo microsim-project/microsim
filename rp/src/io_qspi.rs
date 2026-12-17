@@ -74,9 +74,9 @@ mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::net::Level;
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::tests::release;
+    use crate::tests::{in_u1, release};
 
     const IO_QSPI: u32 = 0x4001_8000;
     const SCLK_CTRL: u32 = IO_QSPI + 0x04;
@@ -106,10 +106,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral {
+        in_u1(ComponentFault::Peripheral {
             peripheral: "IO_QSPI".into(),
             fault: PeripheralFault::Unmodelled { what },
-        }
+        })
     }
 
     /// After reset every pin of the QSPI bank has the null function and no
@@ -338,10 +338,10 @@ mod tests {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(IO_QSPI + offset, Size::Word),
-                Err(Fault::Peripheral {
+                Err(in_u1(ComponentFault::Peripheral {
                     peripheral: "IO_QSPI".into(),
                     fault: PeripheralFault::NoModel { register, offset }
-                })
+                }))
             );
         }
     }

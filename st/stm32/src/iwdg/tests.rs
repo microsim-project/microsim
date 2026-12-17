@@ -7,15 +7,16 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::lsi::Lsi;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 
 const IWDG: u32 = 0x4000_3000;
 const RCC_CR: u32 = 0x4002_1000;
@@ -33,10 +34,10 @@ const PERIOD: u64 = 375;
 
 /// IWDG refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "IWDG".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 /// The cycle of LSI edge `k` after the LSI was started at cycle `start`.

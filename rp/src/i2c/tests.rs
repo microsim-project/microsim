@@ -4,11 +4,11 @@ use microsim_core::ComponentId;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
 use crate::rp2040::{self, Config};
-use crate::tests::{release, rom_with};
+use crate::tests::{in_u1, release, rom_with};
 
 const I2C0: u32 = 0x4004_4000;
 const I2C1: u32 = 0x4004_8000;
@@ -274,7 +274,8 @@ fn port(chip: &Standalone, p: [NetId; 8]) -> u32 {
 }
 
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::Peripheral { peripheral: "I2C0".into(), fault: PeripheralFault::Unmodelled { what } }
+    let fault = PeripheralFault::Unmodelled { what };
+    in_u1(ComponentFault::Peripheral { peripheral: "I2C0".into(), fault })
 }
 
 /// A target on the bench, a test's own: it pulls SDA low through `driver`

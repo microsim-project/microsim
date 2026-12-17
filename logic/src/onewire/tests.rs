@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::testing::{Controller, SLOTS, search};
 use super::{Labels, Target, Timing, crc, rom};
@@ -290,7 +290,7 @@ fn a_slot_after_a_search_without_a_reset_is_undefined() {
     });
     let what = "a 1-Wire slot after Search ROM without a reset, which the DS18B20 data sheet \
                 forbids and its figure 13 allows";
-    assert_eq!(sim.run_until(Time::from_ms(100)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(Time::from_ms(100)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// An unknown ROM command is undefined.
@@ -306,15 +306,12 @@ fn an_unknown_rom_command_is_undefined() {
         controller.write(0x3C).await;
     });
     let what = "a 1-Wire ROM command the target does not have";
-    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// `fault`, as the target in U1 stops the run with it.
-fn in_u1(fault: Fault) -> Fault {
-    Fault::In {
-        component: Component { reference: "U1".into(), value: None },
-        fault: Box::new(fault),
-    }
+fn in_u1(fault: ComponentFault) -> Fault {
+    Fault::Component { component: Component { reference: "U1".into(), value: None }, fault }
 }
 
 /// The findings of a run, by what reported them.
@@ -341,7 +338,7 @@ fn a_write_whose_low_ends_in_the_sampling_window_is_a_finding_and_undefined() {
         short.write(0x00).await;
     });
     let what = "a 1-Wire bit the target could take either way";
-    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
     assert_eq!(findings(&sim), ["target tLOW0 and tLOW1"]);
 }
 
@@ -407,7 +404,7 @@ fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
         slow.write_bit(false).await;
     });
     let what = "a 1-Wire low too long for a slot and too short for a reset";
-    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
     assert_eq!(findings(&sim), ["target tRSTL"]);
 }
 

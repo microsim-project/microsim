@@ -74,7 +74,7 @@ use std::iter;
 
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
-use microsim_core::{Fault, Finding};
+use microsim_core::{ComponentFault, Finding};
 
 use crate::{In, Out};
 use packet::{Packet, PacketError, Symbol};
@@ -591,7 +591,7 @@ impl Transceiver {
         match state {
             LineState::Se0 => {
                 if self.role == Role::Host {
-                    self.cx.fault(Fault::Unmodelled { what: "a USB disconnect" });
+                    self.cx.fault(ComponentFault::Unmodelled { what: "a USB disconnect" });
                 }
                 self.reset = Some(since);
                 self.resume = None;
@@ -735,7 +735,7 @@ impl Transceiver {
     /// and return it.
     fn reject(&self, error: PacketError) -> PacketError {
         match error {
-            PacketError::Unmodelled(what) => self.cx.fault(Fault::Unmodelled { what }),
+            PacketError::Unmodelled(what) => self.cx.fault(ComponentFault::Unmodelled { what }),
             _ => self.cx.report(Finding::protocol(self.pins.dp, self.cx.now(), error.describe())),
         }
         error

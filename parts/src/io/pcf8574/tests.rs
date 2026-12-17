@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, Variant, add};
 use microsim_logic::i2c;
@@ -156,7 +156,7 @@ fn a_floating_address_pin_is_a_finding() {
     sim.allow(FindingKind::FloatingInput);
     let controller = bench.controller;
     sim.build(bench.bench).spawn(move |_| write(controller, &[0x00]));
-    let undefined = Fault::Undefined {
+    let undefined = ComponentFault::Undefined {
         what: "whether a PCF8574 answers with an address pin that is not a plain 0 or 1",
     };
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
@@ -282,7 +282,11 @@ fn a_pin_changing_within_th_d_of_a_read_pulse_is_a_finding() {
         });
         let result = sim.run_until(Time::from_ms(1));
         if finding {
-            let Err(Fault::Finding { kind, by, .. }) = result else { panic!("no finding") };
+            let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+                result
+            else {
+                panic!("no finding")
+            };
             assert_eq!((kind, by), (FindingKind::HoldTime, "th(D), read pulse to P changing"));
         } else {
             assert_eq!(result, Ok(Stop::Deadline));
@@ -442,7 +446,9 @@ fn a_start_held_under_4_us_is_a_finding() {
     let Bench { bench, mut controller, .. } = bench(&mut sim);
     controller.quarter = Time::from_ns(3900);
     sim.build(bench).spawn(move |_| write(controller, &[0x00]));
-    let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(1)) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+        sim.run_until(Time::from_ms(1))
+    else {
         panic!("no finding");
     };
     assert_eq!((kind, by), (FindingKind::SetupTime, "tHD;STA, START to SCL falling"));
@@ -551,10 +557,11 @@ fn driving_a_pin_written_0_high_is_a_short_circuit() {
         write(controller, &[0xFE]).await;
         cx.drive(p[0], Drive::High);
     });
-    let Err(Fault::ShortCircuit { net, .. }) = sim.run_until(Time::from_ms(1)) else {
+    let Err(Fault::ShortCircuit { net, components, .. }) = sim.run_until(Time::from_ms(1)) else {
         panic!("no short circuit");
     };
     assert_eq!(net, "P0");
+    assert_eq!(components, [u1(), Component { reference: "bench".into(), value: None }]);
 }
 
 /// U1, the chip under test, as faults name it.
@@ -563,6 +570,6 @@ fn u1() -> Component {
 }
 
 /// `fault` as U1 stops the run with it.
-fn in_u1(fault: Fault) -> Fault {
-    Fault::In { component: u1(), fault: Box::new(fault) }
+fn in_u1(fault: ComponentFault) -> Fault {
+    Fault::Component { component: u1(), fault }
 }

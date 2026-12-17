@@ -13,13 +13,13 @@
 //! for the external interrupts. An illegal instruction traps too, but the
 //! core reports it, as firmware that runs one has almost always gone
 //! astray. An instruction or CSR for hardware the core does not model
-//! stops the run with a [`Fault`] that names it. So does an access the bus
-//! fails, which would raise a fault exception, and an AMO the PMP refuses,
-//! which locks Hazard3 up.
+//! stops the run with a [`ComponentFault`] that names it. So does an access
+//! the bus fails, which would raise a fault exception, and an AMO the PMP
+//! refuses, which locks Hazard3 up.
 
 use std::convert::Infallible;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use crate::bitmanip;
 use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
@@ -116,7 +116,7 @@ const INTERRUPT: u32 = 1 << 31;
 /// Why an instruction did not finish.
 enum Trap {
     /// Stop the run.
-    Fault(Fault),
+    Fault(ComponentFault),
     /// The instruction raises an exception.
     Exception(Exception),
     /// The instruction raises an exception this many cycles later than
@@ -126,8 +126,8 @@ enum Trap {
     Illegal(u32),
 }
 
-impl From<Fault> for Trap {
-    fn from(fault: Fault) -> Trap {
+impl From<ComponentFault> for Trap {
+    fn from(fault: ComponentFault) -> Trap {
         Trap::Fault(fault)
     }
 }
@@ -515,7 +515,7 @@ impl Cpu {
     pub fn step(
         &mut self,
         bus: &mut impl Bus<Io = Infallible>,
-    ) -> Result<Progress<Infallible>, Fault> {
+    ) -> Result<Progress<Infallible>, ComponentFault> {
         self.begin(bus)
     }
 
@@ -524,7 +524,7 @@ impl Cpu {
     ///
     /// [`Cpu::resume`] then finishes it. Panics while an instruction
     /// waits.
-    pub fn begin<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Fault> {
+    pub fn begin<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, ComponentFault> {
         assert!(self.pending.is_none(), "an instruction waits for its access");
         self.at = self.pc;
         // WFI sleeps until an interrupt is pending and enabled in mie,
@@ -912,8 +912,8 @@ impl Cpu {
     pub fn resume<B: Bus>(
         &mut self,
         bus: &mut B,
-        answer: Result<u32, Fault>,
-    ) -> Result<Cycles, Fault> {
+        answer: Result<u32, ComponentFault>,
+    ) -> Result<Cycles, ComponentFault> {
         let pending = self.pending.take().expect("an instruction waits for its access");
         let value = answer?;
         let busy = match pending {
@@ -928,7 +928,7 @@ impl Cpu {
     }
 
     fn unsupported(&self, what: &'static str) -> Trap {
-        Trap::Fault(Fault::Unsupported { pc: self.at, what })
+        Trap::Fault(ComponentFault::Unsupported { pc: self.at, what })
     }
 
     fn invalid(&self, op: u32) -> Trap {
@@ -1405,7 +1405,7 @@ impl Cpu {
     /// RP2350's. No test on hardware settles it yet.
     fn amo_lockup(&self) -> Trap {
         let why = "an AMO the PMP refuses waits for ever, in Hazard3 at commit 86fc4e3";
-        Trap::Fault(Fault::Lockup { pc: self.at, why })
+        Trap::Fault(ComponentFault::Lockup { pc: self.at, why })
     }
 
     /// Run a Zcmp instruction, which has taken `cycles` so far.
@@ -1601,11 +1601,16 @@ struct TrialBus;
 impl Bus for TrialBus {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
-        Err(Fault::BadProgramAddress { word_addr: addr })
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+        Err(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, _: u32, _: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
+    fn read(
+        &mut self,
+        _: u32,
+        _: Size,
+        _: Cycles,
+    ) -> Result<Answer<u32, Infallible>, ComponentFault> {
         Ok(Answer::Now(0))
     }
 
@@ -1615,7 +1620,7 @@ impl Bus for TrialBus {
         _: Size,
         _: u32,
         _: Cycles,
-    ) -> Result<Answer<(), Infallible>, Fault> {
+    ) -> Result<Answer<(), Infallible>, ComponentFault> {
         Ok(Answer::Now(()))
     }
 

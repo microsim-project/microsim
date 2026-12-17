@@ -31,7 +31,7 @@ use std::task::{Context, Poll, Waker};
 
 use microsim_core::sim::LoanMut;
 
-use super::{Answer, Bus, Fault, Size};
+use super::{Answer, Bus, ComponentFault, Size};
 use crate::scs::{self, Scs, exception};
 
 /// CPU cycles taken by an instruction.
@@ -74,7 +74,7 @@ pub struct Config {
     pub systick_divider: Option<u32>,
     /// What SYST_CALIB reads as.
     pub systick_calib: u32,
-    /// Stop the run with [`Fault::HardFault`] instead of running the
+    /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler. For machines without a vector table, and for
     /// finding the cause of a HardFault.
     pub stop_on_hard_fault: bool,
@@ -128,15 +128,15 @@ const PPB_LAST: u32 = 0xE00F_FFFF;
 #[derive(Clone, Debug)]
 enum Trap {
     /// Stop the run.
-    Fault(Fault),
+    Fault(ComponentFault),
     /// The architecture raises a HardFault.
     HardFault(&'static str),
     /// SVC: a supervisor call.
     Svc,
 }
 
-impl From<Fault> for Trap {
-    fn from(fault: Fault) -> Trap {
+impl From<ComponentFault> for Trap {
+    fn from(fault: ComponentFault) -> Trap {
         Trap::Fault(fault)
     }
 }
@@ -147,7 +147,8 @@ type Exec = Result<Cycles, Trap>;
 /// chip (ARMv6-M ARM B3.2.7). On the STM32C0 it is Stop or Standby mode,
 /// with the clocks stopped (RM0490 rev 6 section 5.3.2), which is not
 /// modelled.
-const DEEP_SLEEP: Fault = Fault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" };
+const DEEP_SLEEP: ComponentFault =
+    ComponentFault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" };
 
 /// How the core sleeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +213,7 @@ pub struct Cpu {
 /// The slow part of a step that waits for an access, and the type of the
 /// bus's requests it was started with.
 struct Waiting {
-    future: Pin<Box<dyn Future<Output = Result<Cycles, Fault>> + Send>>,
+    future: Pin<Box<dyn Future<Output = Result<Cycles, ComponentFault>> + Send>>,
     io: TypeId,
 }
 
@@ -224,7 +225,7 @@ impl std::fmt::Debug for Waiting {
 
 /// How the slow part of a step went.
 pub(crate) enum Slowly<Io> {
-    Done(Result<Cycles, Fault>),
+    Done(Result<Cycles, ComponentFault>),
     /// It waits for this access, which the bus left to whoever runs the
     /// core. [`Cpu::resume`] carries on with the result.
     Waiting(Io),
@@ -300,7 +301,7 @@ enum Return {
 enum Exchange<Io> {
     Idle,
     Asked(Io),
-    Answered(Result<u32, Fault>),
+    Answered(Result<u32, ComponentFault>),
 }
 
 /// What the slow part of a step is lent while it runs.
@@ -357,7 +358,7 @@ impl<Io> Cx<Io> {
     }
 
     /// Wait for whoever runs the core to perform `io`, and take its result.
-    async fn ask(&self, io: Io) -> Result<u32, Fault> {
+    async fn ask(&self, io: Io) -> Result<u32, ComponentFault> {
         self.parts(|parts| *parts.exchange = Exchange::Asked(io));
         Suspend(false).await;
         self.parts(|parts| match std::mem::replace(parts.exchange, Exchange::Idle) {
@@ -366,14 +367,20 @@ impl<Io> Cx<Io> {
         })
     }
 
-    async fn read(&self, addr: u32, size: Size, cycle: Cycles) -> Result<u32, Fault> {
+    async fn read(&self, addr: u32, size: Size, cycle: Cycles) -> Result<u32, ComponentFault> {
         match self.with(|_, bus| bus.read(addr, size, cycle))? {
             Answer::Now(value) => Ok(value),
             Answer::Io(io) => self.ask(io).await,
         }
     }
 
-    async fn write(&self, addr: u32, size: Size, value: u32, cycle: Cycles) -> Result<(), Fault> {
+    async fn write(
+        &self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cycle: Cycles,
+    ) -> Result<(), ComponentFault> {
         match self.with(|_, bus| bus.write(addr, size, value, cycle))? {
             Answer::Now(()) => Ok(()),
             Answer::Io(io) => self.ask(io).await.map(|_| ()),
@@ -381,7 +388,7 @@ impl<Io> Cx<Io> {
     }
 
     /// The slow part of a step: what [`Cpu::begin`] left.
-    async fn finish(self) -> Result<Cycles, Fault> {
+    async fn finish(self) -> Result<Cycles, ComponentFault> {
         let slow = self.with(|cpu, _| cpu.slow.take().expect("begin left something to finish"));
         let cycles = match slow {
             Slow::Exception(number) => {
@@ -404,7 +411,7 @@ impl<Io> Cx<Io> {
 
     /// Do the access that an instruction left, if it left one, and deal
     /// with its outcome.
-    async fn complete(&self, result: Exec) -> Result<Cycles, Fault> {
+    async fn complete(&self, result: Exec) -> Result<Cycles, ComponentFault> {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
             (Ok(cycles), Some(access)) => self.perform(access).await.map(|()| cycles),
@@ -426,7 +433,7 @@ impl<Io> Cx<Io> {
     }
 
     /// Fetch one halfword of an instruction.
-    async fn fetch(&self, addr: u32) -> Result<u16, Fault> {
+    async fn fetch(&self, addr: u32) -> Result<u16, ComponentFault> {
         let io = match self.with(|_, bus| bus.fetch(addr))? {
             Answer::Now(half) => return Ok(half),
             Answer::Io(io) => io,
@@ -434,8 +441,8 @@ impl<Io> Cx<Io> {
         match self.ask(io).await {
             Ok(half) => Ok(half as u16),
             // Nothing is at the address: say that it was a fetch.
-            Err(Fault::BadDataAddress { addr: bad }) if bad == addr => {
-                Err(Fault::BadProgramAddress { word_addr: addr })
+            Err(ComponentFault::BadDataAddress { addr: bad }) if bad == addr => {
+                Err(ComponentFault::BadProgramAddress { word_addr: addr })
             }
             Err(fault) => Err(fault),
         }
@@ -458,7 +465,7 @@ impl<Io> Cx<Io> {
 
     /// What an instruction's result comes to: an exception return, a
     /// HardFault, an SVC, or just its cycles.
-    async fn outcome(&self, result: Exec) -> Result<Cycles, Fault> {
+    async fn outcome(&self, result: Exec) -> Result<Cycles, ComponentFault> {
         match result {
             Ok(cycles) => match self.with(|cpu, _| cpu.exc_return.take()) {
                 Some(exc_return) => self.exception_return(exc_return).await,
@@ -484,7 +491,7 @@ impl<Io> Cx<Io> {
 
     /// Stack the registers, and enter the handler for exception `number`.
     /// `return_address` is where the interrupted code carries on.
-    async fn take_exception(&self, number: u32, return_address: u32) -> Result<(), Fault> {
+    async fn take_exception(&self, number: u32, return_address: u32) -> Result<(), ComponentFault> {
         let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address));
         for (i, word) in words.into_iter().enumerate() {
             self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
@@ -495,7 +502,7 @@ impl<Io> Cx<Io> {
 
     /// Switch to Handler mode and branch to the vector. The registers are
     /// already stacked.
-    async fn enter_handler(&self, number: u32) -> Result<(), Fault> {
+    async fn enter_handler(&self, number: u32) -> Result<(), ComponentFault> {
         let vector = self.with(|cpu, _| cpu.activate(number));
         let vector = self.read(vector, Size::Word, 9).await?;
         self.with(|cpu, _| cpu.vectored(vector));
@@ -504,7 +511,7 @@ impl<Io> Cx<Io> {
 
     /// Return from the handler being run to what it interrupted, or go
     /// straight to the next handler if one is waiting.
-    async fn exception_return(&self, exc_return: u32) -> Result<Cycles, Fault> {
+    async fn exception_return(&self, exc_return: u32) -> Result<Cycles, ComponentFault> {
         match self.with(|cpu, _| cpu.leave_handler(exc_return))? {
             Return::Chain(next) => {
                 self.enter_handler(next).await?;
@@ -521,7 +528,7 @@ impl<Io> Cx<Io> {
     }
 
     /// Raise a HardFault for the instruction at `self.at`, or stop.
-    async fn hard_fault(&self, why: &'static str) -> Result<Cycles, Fault> {
+    async fn hard_fault(&self, why: &'static str) -> Result<Cycles, ComponentFault> {
         let at = self.with(|cpu, _| cpu.can_take_hard_fault(why).map(|()| cpu.at))?;
         self.take_exception(exception::HARD_FAULT, at).await?;
         Ok(ENTRY_CYCLES)
@@ -585,7 +592,7 @@ impl Cpu {
 
     /// Reset: take the main stack pointer and the entry point from the
     /// vector table at address 0.
-    pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), Fault> {
+    pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), ComponentFault> {
         let (now, id) = (self.now, self.id);
         *self = Cpu { now, id, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
@@ -740,13 +747,13 @@ impl Cpu {
             return Err(Trap::HardFault("an unprivileged access to the System Control Space"));
         }
         if !(scs::BASE..=scs::LAST).contains(&addr) {
-            return Err(Fault::Unmodelled {
+            return Err(ComponentFault::Unmodelled {
                 what: "the private peripheral bus outside the System Control Space",
             }
             .into());
         }
         if size != Size::Word {
-            return Err(Fault::Unpredictable {
+            return Err(ComponentFault::Unpredictable {
                 pc: self.at,
                 what: "a byte or halfword access to the System Control Space",
             }
@@ -849,7 +856,7 @@ impl Cpu {
     /// The first part of an exception return: check EXC_RETURN, and leave
     /// the handler. Then the next handler runs at once, or the frame is
     /// unstacked. ARMv6-M ARM B1.5.8, "Exception return behavior".
-    fn leave_handler(&mut self, exc_return: u32) -> Result<Return, Fault> {
+    fn leave_handler(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
         let (to_handler, use_psp) = match exc_return {
             0xFFFF_FFF1 => (true, false),
             0xFFFF_FFF9 => (false, false),
@@ -890,7 +897,7 @@ impl Cpu {
         frame: u32,
         to_handler: bool,
         use_psp: bool,
-    ) -> Result<Cycles, Fault> {
+    ) -> Result<Cycles, ComponentFault> {
         let [r0, r1, r2, r3, r12, lr, pc, xpsr] = words;
         if pc & 1 != 0 {
             return Err(self.unpredictable_return("an exception return to an odd address"));
@@ -924,7 +931,7 @@ impl Cpu {
 
     /// Sleep, unless SCR.SLEEPDEEP selects deep sleep, which is not
     /// modelled. WFI, WFE and sleep-on-exit all come here.
-    fn go_to_sleep(&mut self, sleep: Sleep) -> Result<(), Fault> {
+    fn go_to_sleep(&mut self, sleep: Sleep) -> Result<(), ComponentFault> {
         if self.scs.sleep_deep {
             return Err(DEEP_SLEEP);
         }
@@ -932,19 +939,19 @@ impl Cpu {
         Ok(())
     }
 
-    fn unpredictable_return(&self, what: &'static str) -> Fault {
-        Fault::Unpredictable { pc: self.at, what }
+    fn unpredictable_return(&self, what: &'static str) -> ComponentFault {
+        ComponentFault::Unpredictable { pc: self.at, what }
     }
 
     /// Whether a HardFault for the instruction at `self.at` can be taken.
     /// If not, the run stops.
-    fn can_take_hard_fault(&self, why: &'static str) -> Result<(), Fault> {
+    fn can_take_hard_fault(&self, why: &'static str) -> Result<(), ComponentFault> {
         if self.config.stop_on_hard_fault {
-            return Err(Fault::HardFault { pc: self.at, why });
+            return Err(ComponentFault::HardFault { pc: self.at, why });
         }
         // In the HardFault or NMI handler, no handler can run.
         if self.scs.execution_priority(self.primask) <= self.scs.priority(exception::HARD_FAULT) {
-            return Err(Fault::Lockup { pc: self.at, why });
+            return Err(ComponentFault::Lockup { pc: self.at, why });
         }
         Ok(())
     }
@@ -1006,14 +1013,14 @@ impl Cpu {
     // ---- execution ----
 
     fn unpredictable(&self, what: &'static str) -> Trap {
-        Trap::Fault(Fault::Unpredictable { pc: self.at, what })
+        Trap::Fault(ComponentFault::Unpredictable { pc: self.at, what })
     }
 
     /// Run until the next instruction boundary: take an exception, or
     /// execute one instruction. Returns the cycles that took, or 0 if the
     /// core is asleep and nothing wakes it: then let time pass with
     /// [`Cpu::skip_until`].
-    pub fn step(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, Fault> {
+    pub fn step(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, ComponentFault> {
         match self.begin(bus) {
             Some(cycles) => Ok(cycles),
             None => self.finish_at_once(bus),
@@ -1025,7 +1032,10 @@ impl Cpu {
     /// weigh on every step.
     #[cold]
     #[inline(never)]
-    fn finish_at_once(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, Fault> {
+    fn finish_at_once(
+        &mut self,
+        bus: &mut impl Bus<Io = Infallible>,
+    ) -> Result<Cycles, ComponentFault> {
         let future = pin!(Cx::<Infallible>::new(self.id).finish());
         match self.poll_slow(future, bus, &mut Exchange::Idle) {
             Poll::Ready(result) => result,
@@ -1050,7 +1060,7 @@ impl Cpu {
     pub(crate) fn resume<B: Bus>(
         &mut self,
         bus: &mut B,
-        answer: Result<u32, Fault>,
+        answer: Result<u32, ComponentFault>,
     ) -> Slowly<B::Io>
     where
         B::Io: 'static,
@@ -1669,7 +1679,10 @@ impl Cpu {
                     self.event = true;
                     Ok(1)
                 }
-                _ => Err(Fault::Unsupported { pc: self.at, what: "an unallocated hint" }.into()),
+                _ => {
+                    Err(ComponentFault::Unsupported { pc: self.at, what: "an unallocated hint" }
+                        .into())
+                }
             },
             _ => Err(self.undefined()),
         }

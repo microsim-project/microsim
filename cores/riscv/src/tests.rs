@@ -6,7 +6,7 @@
 //! about another extension.
 
 use microsim_asm::riscv_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, parse_elf};
 
 use crate::bare::{Machine, RAM_BASE, Stop};
@@ -86,7 +86,7 @@ fn cycles(elf: &[u8]) -> Vec<Cycles> {
 }
 
 /// The fault the program stops with.
-fn fault(elf: &[u8]) -> Fault {
+fn fault(elf: &[u8]) -> ComponentFault {
     let mut machine = machine(elf);
     for _ in 0..MAX_STEPS {
         if let Err(fault) = machine.step() {
@@ -860,7 +860,7 @@ fn reserved_zcb_and_zcmp_encodings_are_no_instructions() {
         (riscv_asm!(".2byte 0xb802"), 0xB802),
     ];
     for (elf, opcode) in cases {
-        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+        assert_eq!(fault(elf), ComponentFault::InvalidOpcode { pc: 0, opcode });
     }
 }
 
@@ -957,7 +957,7 @@ fn reserved_compressed_encodings_are_no_instructions() {
         (riscv_asm!(".2byte 0x9C01"), 0x9C01),
     ];
     for (elf, opcode) in cases {
-        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+        assert_eq!(fault(elf), ComponentFault::InvalidOpcode { pc: 0, opcode });
     }
 }
 
@@ -1533,7 +1533,7 @@ fn reserved_bit_manipulation_encodings_are_no_instructions() {
         (riscv_asm!(march = "rv32i", ".insn i CUSTOM_0, 4, a0, a1, 0x20"), 0x0205_C50B),
     ];
     for (elf, opcode) in cases {
-        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+        assert_eq!(fault(elf), ComponentFault::InvalidOpcode { pc: 0, opcode });
     }
 }
 
@@ -1607,7 +1607,7 @@ impl Rigged {
 impl Bus for Rigged {
     type Io = std::convert::Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
         self.mem.fetch(addr)
     }
 
@@ -1616,7 +1616,7 @@ impl Bus for Rigged {
         addr: u32,
         size: Size,
         cycle: Cycles,
-    ) -> Result<Answer<u32, Self::Io>, Fault> {
+    ) -> Result<Answer<u32, Self::Io>, ComponentFault> {
         self.mem.read(addr, size, cycle)
     }
 
@@ -1626,7 +1626,7 @@ impl Bus for Rigged {
         size: Size,
         value: u32,
         cycle: Cycles,
-    ) -> Result<Answer<(), Self::Io>, Fault> {
+    ) -> Result<Answer<(), Self::Io>, ComponentFault> {
         self.mem.write(addr, size, value, cycle)
     }
 
@@ -1788,7 +1788,7 @@ fn sc_without_exclusive_support_stores_regardless() {
         sc.w a2, a0, (zero)
         "
     ));
-    assert_eq!(fault, Fault::ReadOnly { addr: 0 });
+    assert_eq!(fault, ComponentFault::ReadOnly { addr: 0 });
 }
 
 /// The AMOs store the result of their operation on the word and rs2, and
@@ -1990,7 +1990,7 @@ fn reserved_atomic_encodings_are_no_instructions() {
         (riscv_asm!(".word 0x00c5b52f"), 0x00C5_B52F),
     ];
     for (elf, opcode) in cases {
-        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+        assert_eq!(fault(elf), ComponentFault::InvalidOpcode { pc: 0, opcode });
     }
 }
 
@@ -2443,7 +2443,11 @@ fn fences_with_reserved_fields_set_are_illegal() {
         let mut machine = Machine::new();
         machine.load(&[microsim_loader::Segment { addr: 0, data: image }]).unwrap();
         machine.reset();
-        assert_eq!(machine.step(), Err(Fault::InvalidOpcode { pc: 0, opcode }), "{opcode:#010x}");
+        assert_eq!(
+            machine.step(),
+            Err(ComponentFault::InvalidOpcode { pc: 0, opcode }),
+            "{opcode:#010x}"
+        );
     }
 }
 
@@ -2770,7 +2774,7 @@ fn illegal_csr_accesses_are_illegal_instructions() {
         (riscv_asm!(march = "rv32i_zicsr", "csrr a0, dcsr"), 0x7B00_2573),
     ];
     for (elf, opcode) in cases {
-        assert_eq!(fault(elf), Fault::InvalidOpcode { pc: 0, opcode });
+        assert_eq!(fault(elf), ComponentFault::InvalidOpcode { pc: 0, opcode });
     }
     let machine = run(riscv_asm!(march = "rv32i_zicsr", "csrr a0, cycle\nj ."));
     assert_eq!(machine.cpu.pc, 4);
@@ -2811,7 +2815,7 @@ fn an_allowed_illegal_instruction_traps() {
 #[test]
 fn an_illegal_instruction_stops_the_run_unless_allowed() {
     let mut machine = machine(riscv_asm!(march = "rv32i", ".word 0"));
-    assert_eq!(machine.step(), Err(Fault::InvalidOpcode { pc: 0, opcode: 0 }));
+    assert_eq!(machine.step(), Err(ComponentFault::InvalidOpcode { pc: 0, opcode: 0 }));
     assert_eq!(machine.cpu.pc, 0x7FFC, "at mtvec");
 }
 
@@ -3724,7 +3728,7 @@ fn an_amo_the_pmp_refuses_locks_the_core_up() {
             "
         ));
         machine.cpu.set_x(A0, cfg);
-        let Err(Fault::Lockup { pc, .. }) = machine.run(MAX_STEPS as u64) else {
+        let Err(ComponentFault::Lockup { pc, .. }) = machine.run(MAX_STEPS as u64) else {
             panic!("cfg {cfg:#x}: no lockup");
         };
         assert_eq!(machine.mem.peek(pc, Size::Word), Some(0x00B5_262F), "at the AMO");
@@ -4338,7 +4342,7 @@ fn wfi_into_a_deep_sleep_state_stops_the_run() {
         riscv_asm!(march = "rv32i_zicsr", "csrwi 0xbf0, 2\nwfi"),
     ] {
         let what = "WFI with msleep.DEEPSLEEP or msleep.POWERDOWN";
-        assert_eq!(fault(elf), Fault::Unsupported { pc: 4, what });
+        assert_eq!(fault(elf), ComponentFault::Unsupported { pc: 4, what });
     }
 }
 
@@ -4489,7 +4493,7 @@ fn h3_block_into_a_deep_sleep_state_stops_the_run() {
         let mut deep = machine(elf);
         deep.cpu.set_x(A0, msleep | 4);
         let what = "h3.block with msleep.SLEEPONBLOCK and msleep.DEEPSLEEP or msleep.POWERDOWN";
-        assert_eq!(deep.run(MAX_STEPS as u64), Err(Fault::Unsupported { pc: 8, what }));
+        assert_eq!(deep.run(MAX_STEPS as u64), Err(ComponentFault::Unsupported { pc: 8, what }));
     }
 }
 
@@ -4500,7 +4504,7 @@ fn h3_block_into_a_deep_sleep_state_stops_the_run() {
 #[test]
 fn instructions_outside_rv32imac_stop_the_run() {
     let tselect = fault(riscv_asm!(march = "rv32i_zicsr", "csrr a0, tselect"));
-    assert_eq!(tselect, Fault::Unsupported { pc: 0, what: "a trigger CSR (debug)" });
+    assert_eq!(tselect, ComponentFault::Unsupported { pc: 0, what: "a trigger CSR (debug)" });
 }
 
 /// An encoding that is no instruction stops the run with its opcode.
@@ -4510,7 +4514,7 @@ fn instructions_outside_rv32imac_stop_the_run() {
 #[test]
 fn an_encoding_that_is_no_instruction_stops_the_run() {
     let fault = fault(riscv_asm!(march = "rv32i", ".word 0x00003003"));
-    assert_eq!(fault, Fault::InvalidOpcode { pc: 0, opcode: 0x0000_3003 });
+    assert_eq!(fault, ComponentFault::InvalidOpcode { pc: 0, opcode: 0x0000_3003 });
 }
 
 // ---- the bus ----
@@ -4525,15 +4529,20 @@ impl Bus for Deferred {
     type Io = (u32, Size, Option<u32>);
 
     /// The code, from address 0. A fetch past it fails.
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
         let at = addr as usize;
         match self.code.get(at..at + 2) {
             Some(half) => Ok(u16::from_le_bytes([half[0], half[1]])),
-            None => Err(Fault::BadProgramAddress { word_addr: addr }),
+            None => Err(ComponentFault::BadProgramAddress { word_addr: addr }),
         }
     }
 
-    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Self::Io>, Fault> {
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        _: Cycles,
+    ) -> Result<Answer<u32, Self::Io>, ComponentFault> {
         Ok(Answer::Io((addr, size, None)))
     }
 
@@ -4543,7 +4552,7 @@ impl Bus for Deferred {
         size: Size,
         value: u32,
         _: Cycles,
-    ) -> Result<Answer<(), Self::Io>, Fault> {
+    ) -> Result<Answer<(), Self::Io>, ComponentFault> {
         Ok(Answer::Io((addr, size, Some(value))))
     }
 
@@ -4592,7 +4601,7 @@ fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((8, Size::Word, Some(0)))));
     assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(1));
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((12, Size::Word, Some(0)))));
-    let fault = Fault::BadDataAddress { addr: 12 };
+    let fault = ComponentFault::BadDataAddress { addr: 12 };
     assert_eq!(cpu.resume(&mut bus, Err(fault.clone())), Err(fault));
 }
 
@@ -4624,7 +4633,7 @@ fn an_amo_the_bus_does_not_answer_at_once_stops_the_run() {
     let mut bus = deferred(riscv_asm!("amoswap.w a0, a1, (a4)"));
     let mut cpu = Cpu::new(CONFIG);
     let what = "an AMO the bus does not answer at once";
-    assert_eq!(cpu.begin(&mut bus), Err(Fault::Unsupported { pc: 0, what }));
+    assert_eq!(cpu.begin(&mut bus), Err(ComponentFault::Unsupported { pc: 0, what }));
 }
 
 // ---- the bare machine ----
@@ -4633,7 +4642,7 @@ fn an_amo_the_bus_does_not_answer_at_once_stops_the_run() {
 #[test]
 fn a_store_to_the_bare_machines_flash_stops_the_run() {
     let fault = fault(riscv_asm!(march = "rv32i", "sw zero, 0(zero)"));
-    assert_eq!(fault, Fault::ReadOnly { addr: 0 });
+    assert_eq!(fault, ComponentFault::ReadOnly { addr: 0 });
 }
 
 /// An access outside the bare machine's flash and RAM stops the run.
@@ -4646,5 +4655,5 @@ fn an_access_outside_the_bare_machines_memory_stops_the_run() {
         lw a0, 0(t0)
         "
     ));
-    assert_eq!(fault, Fault::BadDataAddress { addr: 0x1000_0000 });
+    assert_eq!(fault, ComponentFault::BadDataAddress { addr: 0x1000_0000 });
 }

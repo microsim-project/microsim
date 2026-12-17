@@ -512,10 +512,10 @@ impl Describe for Config {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::Size;
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
     use super::*;
-    use crate::tests::rom;
+    use crate::tests::{in_u1, rom};
 
     /// The interrupts of a peripheral, by number.
     fn interrupts(chip: &Chip, name: &str) -> Vec<u32> {
@@ -641,10 +641,10 @@ mod tests {
 
     fn no_model(peripheral: &str, register: Option<&str>, offset: u32) -> Fault {
         let register = register.map(str::to_owned);
-        Fault::Peripheral {
+        in_u1(ComponentFault::Peripheral {
             peripheral: peripheral.to_owned(),
             fault: PeripheralFault::NoModel { register, offset },
-        }
+        })
     }
 
     /// The core starts at the reset vector of the boot ROM.
@@ -698,7 +698,7 @@ mod tests {
         }
         assert_eq!(
             chip.read(0x2004_2000, Size::Word),
-            Err(Fault::BadDataAddress { addr: 0x2004_2000 })
+            Err(in_u1(ComponentFault::BadDataAddress { addr: 0x2004_2000 }))
         );
     }
 
@@ -716,7 +716,7 @@ mod tests {
         );
         assert_eq!(
             chip.read(0x4000_C004, Size::Word).unwrap_err().to_string(),
-            "RESETS: WDSEL is not modelled yet"
+            "U1 (RP2040): RESETS: WDSEL is not modelled yet"
         );
     }
 
@@ -753,7 +753,7 @@ mod tests {
         assert_eq!(chip.read(0xD000_0FFC, Size::Word), Err(no_model("SIO", None, 0xFFC)));
         assert_eq!(
             chip.write(0xD000_1000, Size::Word, 1),
-            Err(Fault::BadDataAddress { addr: 0xD000_1000 })
+            Err(in_u1(ComponentFault::BadDataAddress { addr: 0xD000_1000 }))
         );
     }
 

@@ -5,7 +5,7 @@
 //! encoding the assembler refuses or would encode differently.
 
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::Size;
@@ -53,7 +53,7 @@ fn cycles(code: &[u16], setup: impl FnOnce(&mut Machine)) -> Vec<u32> {
     result
 }
 
-fn fault(code: &[u16], setup: impl FnOnce(&mut Machine)) -> Fault {
+fn fault(code: &[u16], setup: impl FnOnce(&mut Machine)) -> ComponentFault {
     let mut machine = machine(code);
     setup(&mut machine);
     loop {
@@ -382,7 +382,7 @@ fn unaligned_accesses_fault() {
     ] {
         assert_eq!(
             fault(&code(program), setup),
-            Fault::HardFault { pc: CODE, why: "an unaligned access" },
+            ComponentFault::HardFault { pc: CODE, why: "an unaligned access" },
             "{name}"
         );
     }
@@ -414,7 +414,7 @@ fn branching_without_the_thumb_bit_faults() {
     m.step().unwrap();
     assert_eq!(
         m.step(),
-        Err(Fault::HardFault { pc: CODE + 4, why: "execution without the Thumb bit" })
+        Err(ComponentFault::HardFault { pc: CODE + 4, why: "execution without the Thumb bit" })
     );
     // MOV pc does not interwork: bit 0 is ignored.
     let mut m = machine(&code(thumb_asm!(
@@ -438,11 +438,11 @@ fn branching_without_the_thumb_bit_faults() {
 fn bkpt_and_udf_raise_a_hard_fault() {
     assert_eq!(
         fault(&code(thumb_asm!("bkpt #0")), |_| {}),
-        Fault::HardFault { pc: CODE, why: "BKPT without a debugger" }
+        ComponentFault::HardFault { pc: CODE, why: "BKPT without a debugger" }
     );
     assert_eq!(
         fault(&code(thumb_asm!("udf #0")), |_| {}),
-        Fault::HardFault { pc: CODE, why: "an undefined instruction" }
+        ComponentFault::HardFault { pc: CODE, why: "an undefined instruction" }
     );
 }
 
@@ -456,7 +456,7 @@ fn undefined_encodings_are_invalid() {
     for code in [&[0xB100][..], &[0xBF08], &[0xF8D0, 0x0004], &[0xE800, 0x0000]] {
         assert_eq!(
             fault(code, |_| {}),
-            Fault::HardFault { pc: CODE, why: "an undefined instruction" },
+            ComponentFault::HardFault { pc: CODE, why: "an undefined instruction" },
             "{code:04x?}"
         );
     }
@@ -469,7 +469,7 @@ fn undefined_encodings_are_invalid() {
 #[test]
 fn unpredictable_encodings_are_refused() {
     let unsupported = |code: &[u16]| {
-        matches!(fault(code, |m| m.cpu.r[0] = RAM_BASE), Fault::Unpredictable { .. })
+        matches!(fault(code, |m| m.cpu.r[0] = RAM_BASE), ComponentFault::Unpredictable { .. })
     };
     assert!(unsupported(&[0x44FF]), "ADD pc, pc");
     assert!(unsupported(&[0x4508]), "CMP with two low registers");
@@ -488,7 +488,7 @@ fn unpredictable_encodings_are_refused() {
 /// them".
 #[test]
 fn unallocated_hints_are_refused() {
-    assert!(matches!(fault(&[0xBF50], |_| {}), Fault::Unsupported { .. }));
+    assert!(matches!(fault(&[0xBF50], |_| {}), ComponentFault::Unsupported { .. }));
 }
 
 /// STM with write-back stores its base register's original value when it is
@@ -511,8 +511,8 @@ fn stm_may_store_its_base_register_as_the_lowest() {
 fn writes_to_flash_and_unmapped_addresses_fault() {
     let setup = |m: &mut Machine| m.cpu.r[1] = FLASH_BASE;
     let str = code(thumb_asm!("str r0, [r1]"));
-    assert_eq!(fault(&str, setup), Fault::BadDataAddress { addr: FLASH_BASE });
+    assert_eq!(fault(&str, setup), ComponentFault::BadDataAddress { addr: FLASH_BASE });
     let setup = |m: &mut Machine| m.cpu.r[1] = 0x4000_0000;
     let ldr = code(thumb_asm!("ldr r0, [r1]"));
-    assert_eq!(fault(&ldr, setup), Fault::BadDataAddress { addr: 0x4000_0000 });
+    assert_eq!(fault(&ldr, setup), ComponentFault::BadDataAddress { addr: 0x4000_0000 });
 }

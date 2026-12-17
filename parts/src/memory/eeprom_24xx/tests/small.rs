@@ -7,7 +7,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{ComponentId, Fault};
+use microsim_core::{ComponentFault, ComponentId};
 
 use super::{chip, findings, of_u1};
 use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
@@ -302,7 +302,7 @@ fn a_read_with_block_bits_other_than_the_counters_is_undefined() {
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
     assert!(
-        matches!(of_u1(fault, Size::Kbit16), Fault::Undefined { what } if what.contains("block select bits"))
+        matches!(of_u1(fault, Size::Kbit16), ComponentFault::Undefined { what } if what.contains("block select bits"))
     );
 }
 

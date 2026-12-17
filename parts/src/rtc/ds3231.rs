@@ -64,7 +64,7 @@
 //!
 //! # What the datasheet leaves open
 //!
-//! These stop the run with [`Fault::Undefined`], which names them:
+//! These stop the run with [`ComponentFault::Undefined`], which names them:
 //!
 //! - a read before anything has set the register pointer, which the data sheet
 //!   gives no value at power-on;
@@ -91,7 +91,7 @@
 //! - BSY, as temperature conversions run every 64 seconds from a time the data
 //!   sheet does not give.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, first};
 use microsim_logic::{In, Out};
@@ -343,9 +343,9 @@ struct Registers {
 impl Registers {
     /// Count a second, then check the alarms against the new time (Alarms:
     /// "The match is tested on the once-per-second update").
-    fn tick(&mut self) -> Result<(), Fault> {
+    fn tick(&mut self) -> Result<(), ComponentFault> {
         self.second_began += SECOND;
-        let (time, twelve) = DateTime::decode(&self.time).ok_or(Fault::Undefined {
+        let (time, twelve) = DateTime::decode(&self.time).ok_or(ComponentFault::Undefined {
             what: "the DS3231 counting from an illogical time or date",
         })?;
         self.time = time.next().encode(twelve);
@@ -436,14 +436,16 @@ impl Registers {
 
     /// Write the status register. A1F and A2F are only cleared, OSF too as
     /// far as the data sheet says (Status Register). BSY only reads.
-    fn set_status(&mut self, value: u8) -> Result<(), Fault> {
+    fn set_status(&mut self, value: u8) -> Result<(), ComponentFault> {
         if value & STATUS_ZERO != 0 {
             return Err(FIXED);
         }
         if value & OSF == 0 {
             self.osf = false;
         } else if !self.osf {
-            return Err(Fault::Undefined { what: "a 1 written to the DS3231's OSF while clear" });
+            return Err(ComponentFault::Undefined {
+                what: "a 1 written to the DS3231's OSF while clear",
+            });
         }
         self.en32khz = value & EN32KHZ != 0;
         for (bit, flag) in self.flags.iter_mut().enumerate() {
@@ -455,7 +457,8 @@ impl Registers {
     }
 }
 
-const FIXED: Fault = Fault::Undefined { what: "a 1 written to a bit the DS3231 gives as 0" };
+const FIXED: ComponentFault =
+    ComponentFault::Undefined { what: "a 1 written to a bit the DS3231 gives as 0" };
 
 /// Drive an open-drain output.
 fn open_drain(high: bool) -> Drive {
@@ -602,7 +605,7 @@ impl Chip {
 
     /// The temperature registers 11h and 12h: the temperature in quarters
     /// of a degree, from any time a conversion could have measured it.
-    fn temperature(&self) -> Result<[Byte; 2], Fault> {
+    fn temperature(&self) -> Result<[Byte; 2], ComponentFault> {
         let now = self.cx.now();
         let span = CONVERSION_PERIOD + CONVERSION[1];
         let mut from = if now > span { now - span } else { Time::ZERO };
@@ -614,7 +617,7 @@ impl Chip {
         let mut codes = Vec::new();
         for celsius in self.temperature.during(from, now) {
             if !(-40.0..=85.0).contains(&celsius) {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "a DS3231 temperature outside its operating range",
                 });
             }
@@ -635,11 +638,13 @@ impl Chip {
     }
 }
 
-const PAST_12H: Fault = Fault::Undefined { what: "a DS3231 register address past 12h" };
+const PAST_12H: ComponentFault =
+    ComponentFault::Undefined { what: "a DS3231 register address past 12h" };
 
 impl RegisterMap for Chip {
-    const UNSET_POINTER: Fault =
-        Fault::Undefined { what: "what a DS3231 reads before its register pointer is set" };
+    const UNSET_POINTER: ComponentFault = ComponentFault::Undefined {
+        what: "what a DS3231 reads before its register pointer is set",
+    };
 
     /// Address Map: "the user buffers are synchronized to the internal
     /// registers on any START".
@@ -647,7 +652,7 @@ impl RegisterMap for Chip {
         self.registers.with(|r| r.user = r.time);
     }
 
-    fn answers_to(&mut self, address: u8) -> Result<bool, Fault> {
+    fn answers_to(&mut self, address: u8) -> Result<bool, ComponentFault> {
         Ok(address == 0b110_1000)
     }
 
@@ -663,7 +668,7 @@ impl RegisterMap for Chip {
         if register >= 0x12 { 0 } else { register + 1 }
     }
 
-    fn write(&mut self, register: u8, value: u8) -> Result<(), Fault> {
+    fn write(&mut self, register: u8, value: u8) -> Result<(), ComponentFault> {
         let now = self.cx.now();
         self.registers.with(|r| {
             match register {
@@ -683,7 +688,7 @@ impl RegisterMap for Chip {
                 0x0E => {
                     if value & CONV != 0 {
                         if r.conversion.is_some_and(|began| now < began + CONVERSION[1]) {
-                            return Err(Fault::Undefined {
+                            return Err(ComponentFault::Undefined {
                                 what: "CONV set while a DS3231 conversion may still run",
                             });
                         }
@@ -703,7 +708,7 @@ impl RegisterMap for Chip {
         Ok(())
     }
 
-    fn read(&mut self, register: u8) -> Result<Byte, Fault> {
+    fn read(&mut self, register: u8) -> Result<Byte, ComponentFault> {
         match register {
             0x0E => {
                 let conv = self.converting();
@@ -728,7 +733,7 @@ impl RegisterMap for Chip {
 
     /// Address Map: the user buffers are synchronized "when the register
     /// pointer rolls over to zero".
-    fn read_over(&mut self, register: u8) -> Result<(), Fault> {
+    fn read_over(&mut self, register: u8) -> Result<(), ComponentFault> {
         if register == 0x12 {
             self.started();
         }

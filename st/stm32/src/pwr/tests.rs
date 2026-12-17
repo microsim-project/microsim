@@ -3,11 +3,12 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
+use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::device;
+use crate::testing::in_u1;
 
 const PWR: u32 = 0x4000_7000;
 const RCC_APBENR1: u32 = 0x4002_103C;
@@ -16,7 +17,10 @@ const PWREN: u32 = 1 << 28;
 
 /// PWR refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral { peripheral: "PWR".into(), fault: PeripheralFault::Unmodelled { what } })
+    Err(in_u1(ComponentFault::Peripheral {
+        peripheral: "PWR".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    }))
 }
 
 /// Sleeps in a WFI loop.
@@ -255,7 +259,13 @@ fn absent_registers_are_not_modelled() {
         assert!(
             matches!(
                 read(&mut mcu, offset),
-                Err(Fault::Peripheral { fault: PeripheralFault::NoModel { .. }, .. })
+                Err(Fault::Component {
+                    fault: ComponentFault::Peripheral {
+                        fault: PeripheralFault::NoModel { .. },
+                        ..
+                    },
+                    ..
+                })
             ),
             "{offset:#x}"
         );

@@ -1,6 +1,6 @@
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time, first};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 
 use crate::{In, Out, gate};
 
@@ -241,7 +241,10 @@ fn sampling_a_floating_input_is_a_finding() {
     sim.drive(rst_n, Drive::High);
     sim.drive(clk, Drive::Low);
     sim.schedule_drive(clk, Drive::High, ns(100));
-    let Err(Fault::Finding { kind, net, time, by, .. }) = sim.run_until(ns(500)) else {
+    let Err(Fault::Component {
+        fault: ComponentFault::Finding { kind, net, time, by, .. }, ..
+    }) = sim.run_until(ns(500))
+    else {
         panic!("no finding")
     };
     assert_eq!(
@@ -278,7 +281,9 @@ fn sampling_an_unknown_level_is_a_finding_of_its_own() {
     sim.drive(rst_n, Drive::High);
     sim.drive(clk, Drive::Low);
     sim.schedule_drive(clk, Drive::High, ns(100));
-    let Err(Fault::Finding { kind, net, .. }) = sim.run_until(ns(500)) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, .. }, .. }) =
+        sim.run_until(ns(500))
+    else {
         panic!("no finding")
     };
     assert_eq!((kind, net.as_deref()), (FindingKind::UnknownInput, Some("D")));

@@ -421,9 +421,9 @@ mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::net::Level;
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::tests::release;
+    use crate::tests::{in_u1, release};
 
     const IO_BANK0: u32 = 0x4001_4000;
     const GPIO0_CTRL: u32 = IO_BANK0 + 0x04;
@@ -455,10 +455,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral {
+        in_u1(ComponentFault::Peripheral {
             peripheral: "IO_BANK0".into(),
             fault: PeripheralFault::Unmodelled { what },
-        }
+        })
     }
 
     /// After reset every pin of the user bank has the null function and no
@@ -759,10 +759,10 @@ mod tests {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(IO_BANK0 + offset, Size::Word),
-                Err(Fault::Peripheral {
+                Err(in_u1(ComponentFault::Peripheral {
                     peripheral: "IO_BANK0".into(),
                     fault: PeripheralFault::NoModel { register, offset }
-                })
+                }))
             );
         }
     }
@@ -775,10 +775,10 @@ mod interrupt_tests {
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId};
     use microsim_core::sim::{Sim, Time};
-    use microsim_core::{Fault, FindingKind, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
     use crate::rp2040::{self, Config};
-    use crate::tests::{release, rom_with};
+    use crate::tests::{in_u1, release, rom_with};
 
     const IO_BANK0: u32 = 0x4001_4000;
     /// The registers that have GPIO15, in their bits 31 to 28, and those that
@@ -829,10 +829,10 @@ mod interrupt_tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral {
+        in_u1(ComponentFault::Peripheral {
             peripheral: "IO_BANK0".into(),
             fault: PeripheralFault::Unmodelled { what },
-        }
+        })
     }
 
     /// A pin's level is a raw interrupt for as long as it lasts.
@@ -989,7 +989,9 @@ mod interrupt_tests {
         let (mut chip, host) = chip();
         chip.write(GPIO15_PAD, Size::Word, 0x52).unwrap();
         drive(&mut chip, host, Drive::HighZ);
-        let Err(Fault::Finding { kind, net, by, .. }) = chip.write(INTE1, Size::Word, EDGE_LOW)
+        let written = chip.write(INTE1, Size::Word, EDGE_LOW);
+        let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
+            written
         else {
             panic!("no finding");
         };

@@ -7,14 +7,14 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
-use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::device;
+use crate::testing::in_u1;
 
 const EXTI: u32 = 0x4002_1800;
 /// EXTI0_1, EXTI2_3 and EXTI4_15. RM0490 rev 6 table 56.
@@ -24,10 +24,10 @@ const GPIOB: u32 = 0x5000_0400;
 
 /// EXTI refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "EXTI".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 struct Bench {
@@ -250,7 +250,9 @@ fn a_floating_line_is_a_finding() {
     let mut b = bench();
     let pa0 = b.pa0;
     b.line0(1, 0).drive(pa0, Drive::HighZ, 100);
-    let Err(Fault::Finding { kind, net, by, .. }) = b.mcu.run_to(b.mcu.time_of_cycle(150)) else {
+    let result = b.mcu.run_to(b.mcu.time_of_cycle(150));
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) = result
+    else {
         panic!("no finding")
     };
     assert_eq!((kind, net.as_deref(), by), (FindingKind::FloatingInput, Some("PA0"), BY));
@@ -258,7 +260,9 @@ fn a_floating_line_is_a_finding() {
     let mut b = bench();
     b.mcu.drive(b.pb0, Drive::HighZ);
     b.set(reg::EXTICR1, 0x01).set(reg::RTSR1, 1);
-    let Err(Fault::Finding { kind, net, .. }) = b.write(reg::IMR1, IMR_RESET | 1) else {
+    let result = b.write(reg::IMR1, IMR_RESET | 1);
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, .. }, .. }) = result
+    else {
         panic!("no finding")
     };
     assert_eq!((kind, net.as_deref()), (FindingKind::FloatingInput, Some("PB0")));

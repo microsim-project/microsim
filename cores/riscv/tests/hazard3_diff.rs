@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use microsim_asm::riscv_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, Segment, parse_elf};
 use microsim_riscv::Size;
 use microsim_riscv::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
@@ -82,7 +82,7 @@ fn compare(name: &str, image: &[u8]) -> u64 {
                 let ran = machine.step();
                 let next = machine.cpu.pc;
                 match machine.step() {
-                    Err(Fault::Lockup { .. }) if ran.is_ok() => {
+                    Err(ComponentFault::Lockup { .. }) if ran.is_ok() => {
                         assert!(child.wait().unwrap().success());
                         return steps;
                     }

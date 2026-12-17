@@ -6,7 +6,7 @@
 //! the behaviour they describe were checked against that revision's text.
 
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{EM_ARM, elf_symbol, parse_elf};
 
 use crate::bare::{Machine, RAM_BASE, RAM_SIZE};
@@ -472,7 +472,7 @@ fn deep_sleep_is_not_modelled() {
     );
     const SLEEPONEXIT: u32 = 1 << 1;
     const SLEEPDEEP: u32 = 1 << 2;
-    let deep_sleep = Err(Fault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" });
+    let deep_sleep = Err(ComponentFault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" });
     for (name, elf, scr, steps) in [
         ("WFI", wfi, SLEEPDEEP, 2),
         ("WFE", wfe, SLEEPDEEP, 2),
@@ -543,7 +543,7 @@ fn a_fault_in_the_hard_fault_handler_locks_up() {
         "a fault stacks the faulting instruction's address"
     );
     let pc = label(elf, "hard_fault");
-    assert_eq!(m.step(), Err(Fault::Lockup { pc, why: "an undefined instruction" }));
+    assert_eq!(m.step(), Err(ComponentFault::Lockup { pc, why: "an undefined instruction" }));
 }
 
 /// An unaligned LDR runs the HardFault handler, which finds the faulting
@@ -684,7 +684,7 @@ fn byte_accesses_to_the_scs_are_refused() {
         "
     ));
     m.cpu.r[0] = ICSR;
-    assert!(matches!(m.step(), Err(Fault::Unpredictable { .. })));
+    assert!(matches!(m.step(), Err(ComponentFault::Unpredictable { .. })));
 }
 
 /// An EXC_RETURN other than the three the architecture defines stops the run.
@@ -709,7 +709,7 @@ fn an_invalid_exc_return_is_refused() {
     ));
     m.cpu.r[3] = 0xFFFF_FFF5;
     step(&mut m);
-    assert!(matches!(m.step(), Err(Fault::Unpredictable { .. })));
+    assert!(matches!(m.step(), Err(ComponentFault::Unpredictable { .. })));
 }
 
 /// With the reload at 99, SysTick reaches zero every 100 cycles, and its

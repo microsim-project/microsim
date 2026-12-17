@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
 use super::{BIT_RATE, Event, LineState, Pins, RESET, Role, Transceiver};
@@ -41,10 +41,8 @@ fn transceiver(sim: &mut Sim, pins: Pins, role: Role, by: &'static str) -> Trans
 /// The fault that the transceiver in `reference` stops the run with where
 /// `what` is not modelled.
 fn unmodelled_in(reference: &str, what: &'static str) -> Fault {
-    Fault::In {
-        component: Component { reference: reference.into(), value: None },
-        fault: Box::new(Fault::Unmodelled { what }),
-    }
+    let component = Component { reference: reference.into(), value: None };
+    Fault::Component { component, fault: ComponentFault::Unmodelled { what } }
 }
 
 fn setup() -> Packet {
@@ -112,7 +110,7 @@ fn finding(transmit: impl FnOnce(&mut Sim, ComponentId, Pins)) -> (FindingKind, 
     transmit(&mut sim, bench, pins);
     device(&mut sim, bench, pins, 2);
     match sim.run_until(Time::from_ms(1)) {
-        Err(Fault::Finding { kind, by, .. }) => (kind, by),
+        Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) => (kind, by),
         other => panic!("no finding but {other:?}"),
     }
 }
@@ -449,7 +447,9 @@ fn receiving_on_a_floating_bus_is_a_finding() {
     let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
     let bench = sim.add_component("bench", None);
     device(&mut sim, bench, pins, 1);
-    let Err(Fault::Finding { kind, by, .. }) = sim.run_until(Time::from_ms(1)) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+        sim.run_until(Time::from_ms(1))
+    else {
         panic!("no finding");
     };
     assert_eq!((kind, by), (FindingKind::FloatingInput, "a USB device"));
@@ -465,7 +465,9 @@ fn two_transceivers_that_send_at_once_contend() {
         cx.until(START + bit(4)).await;
         device.send(&Packet::Handshake(HandshakePid::Nak)).await;
     });
-    let Err(Fault::Finding { kind, .. }) = sim.run_until(Time::from_ms(1)) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, .. }, .. }) =
+        sim.run_until(Time::from_ms(1))
+    else {
         panic!("no finding");
     };
     assert_eq!(kind, FindingKind::Contention);
@@ -587,7 +589,7 @@ fn finding_of(
     let other = if role == Role::Host { Role::Device } else { Role::Host };
     answer(&mut sim, bench, pins, other, response, after);
     match sim.run_until(Time::from_ms(1)) {
-        Err(Fault::Finding { kind, by, .. }) => (kind, by),
+        Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) => (kind, by),
         other => panic!("no finding but {other:?}"),
     }
 }
@@ -679,7 +681,9 @@ fn a_reset_shorter_than_10_ms_is_a_finding() {
     let (pins, bench) = bus(&mut sim);
     reset_then_setup(&mut sim, bench, pins, RESET - Time::from_ns(1));
     events(&mut sim, bench, pins, Time::ZERO);
-    let Err(Fault::Finding { kind, by, .. }) = sim.run_until(RESET_END) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+        sim.run_until(RESET_END)
+    else {
         panic!("no finding");
     };
     assert_eq!((kind, by), (FindingKind::Protocol, "USB TDRST, the duration of a reset"));
@@ -692,7 +696,9 @@ fn a_short_reset_is_a_finding_even_when_the_device_looks_again_after_it() {
     let (pins, bench) = bus(&mut sim);
     reset_then_setup(&mut sim, bench, pins, Time::from_ms(5));
     events(&mut sim, bench, pins, Time::from_ms(8));
-    let Err(Fault::Finding { by, time, .. }) = sim.run_until(RESET_END) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { by, time, .. }, .. }) =
+        sim.run_until(RESET_END)
+    else {
         panic!("no finding");
     };
     assert_eq!(by, "USB TDRST, the duration of a reset");
@@ -750,7 +756,10 @@ fn listener(
 /// What the run until [`RESUME_END`] stops with a finding for.
 fn found_by(sim: &mut Sim) -> &'static str {
     match sim.run_until(RESUME_END) {
-        Err(Fault::Finding { kind: FindingKind::Protocol, by, .. }) => by,
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind: FindingKind::Protocol, by, .. },
+            ..
+        }) => by,
         other => panic!("no finding but {other:?}"),
     }
 }

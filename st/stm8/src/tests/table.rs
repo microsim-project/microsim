@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use crate::Registers;
 use crate::bare::Machine;
@@ -167,7 +167,7 @@ fn every_instruction_takes_its_cycles_and_length() {
         machine.cpu.set_registers(registers);
         let result = machine.step();
         if row.unsupported() {
-            if !matches!(result, Err(Fault::Unsupported { .. })) {
+            if !matches!(result, Err(ComponentFault::Unsupported { .. })) {
                 wrong.push(format!("{}: {result:?}, not unsupported", row.asm));
             }
             continue;

@@ -579,8 +579,8 @@ impl Acia {
         Ok(())
     }
 
-    /// Fault with what happened since the last access that the model does
-    /// not follow, if anything did.
+    /// Fault with what happened since the last access that the model
+    /// does not follow, if anything did.
     fn check(&mut self) -> Result<(), PeripheralFault> {
         match self.unmodelled.take() {
             Some(what) => Err(PeripheralFault::Unmodelled { what }),

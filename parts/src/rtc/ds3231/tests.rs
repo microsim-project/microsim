@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{DateTime, Pins, Rtc, Timing, add};
 use microsim_logic::i2c;
@@ -664,7 +664,7 @@ fn a_read_before_the_pointer_is_set_is_undefined() {
         controller.receive_all(1).await;
     });
     let what = "what a DS3231 reads before its register pointer is set";
-    assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
+    assert_eq!(fault(&mut sim), in_u1(ComponentFault::Undefined { what }));
 }
 
 /// An access to a register past 12h is undefined.
@@ -676,7 +676,7 @@ fn an_access_past_12h_is_undefined() {
     let Bench { bench, controller, .. } = bench(&mut sim, TIME);
     sim.build(bench).spawn(move |_| read(controller, 0x13, 1));
     let what = "a DS3231 register address past 12h";
-    assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
+    assert_eq!(fault(&mut sim), in_u1(ComponentFault::Undefined { what }));
 }
 
 /// Counting from an illogical date is undefined.
@@ -692,7 +692,7 @@ fn counting_from_an_illogical_date_is_undefined() {
         write(controller, DATE, &[0x31]).await;
     });
     let what = "the DS3231 counting from an illogical time or date";
-    assert_eq!(sim.run_until(Time::from_ms(1500)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(Time::from_ms(1500)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// A 1 written to a bit that figure 1 gives as 0 is undefined.
@@ -704,7 +704,7 @@ fn a_1_written_to_a_bit_figure_1_gives_as_0_is_undefined() {
     let Bench { bench, controller, .. } = bench(&mut sim, TIME);
     sim.build(bench).spawn(move |_| write(controller, HOURS, &[0x89]));
     let what = "a 1 written to a bit the DS3231 gives as 0";
-    assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
+    assert_eq!(fault(&mut sim), in_u1(ComponentFault::Undefined { what }));
 }
 
 /// A 1 written to OSF while it is clear is undefined.
@@ -717,7 +717,7 @@ fn a_1_written_to_a_clear_osf_is_undefined() {
     let Bench { bench, controller, .. } = bench(&mut sim, TIME);
     sim.build(bench).spawn(move |_| write(controller, STATUS, &[0x88]));
     let what = "a 1 written to the DS3231's OSF while clear";
-    assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
+    assert_eq!(fault(&mut sim), in_u1(ComponentFault::Undefined { what }));
 }
 
 /// Read the temperature registers 11h and 12h as levels, at `at`.
@@ -843,7 +843,7 @@ fn setting_conv_while_its_conversion_may_still_run_is_undefined() {
         write(controller, CONTROL, &[0x3C]).await;
     });
     let what = "CONV set while a DS3231 conversion may still run";
-    assert_eq!(sim.run_until(Time::from_ms(300)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(Time::from_ms(300)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// A temperature outside the operating range is undefined.
@@ -856,7 +856,7 @@ fn a_temperature_outside_the_operating_range_is_undefined() {
     celsius.set(&mut sim, Time::from_ms(1), 90.0);
     sim.build(bench).spawn(move |_| temperature(controller, Time::from_ms(2)));
     let what = "a DS3231 temperature outside its operating range";
-    assert_eq!(fault(&mut sim), in_u1(Fault::Undefined { what }));
+    assert_eq!(fault(&mut sim), in_u1(ComponentFault::Undefined { what }));
 }
 
 /// A read that rolls over from 12h to 00h gives the time at the rollover.
@@ -978,6 +978,6 @@ fn u1() -> Component {
 }
 
 /// `fault` as U1 stops the run with it.
-fn in_u1(fault: Fault) -> Fault {
-    Fault::In { component: u1(), fault: Box::new(fault) }
+fn in_u1(fault: ComponentFault) -> Fault {
+    Fault::Component { component: u1(), fault }
 }

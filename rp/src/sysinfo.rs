@@ -62,17 +62,19 @@ impl Block for Sysinfo {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::Size;
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
+
+    use crate::tests::in_u1;
 
     const CHIP_ID: u32 = 0x4000_0000;
     const PLATFORM: u32 = 0x4000_0004;
     const GITREF_RP2040: u32 = 0x4000_0040;
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral {
+        in_u1(ComponentFault::Peripheral {
             peripheral: "SYSINFO".into(),
             fault: PeripheralFault::Unmodelled { what },
-        }
+        })
     }
 
     /// CHIP_ID names a B2 chip of Raspberry Pi's: revision 2 of part 2.
@@ -174,7 +176,10 @@ mod tests {
         crate::tests::release(&mut chip, "SYSINFO");
         let fault = chip.read(0x4000_0008, Size::Word);
         let fault = match fault {
-            Err(Fault::Peripheral { peripheral, fault }) if peripheral == "SYSINFO" => fault,
+            Err(Fault::Component {
+                fault: ComponentFault::Peripheral { peripheral, fault },
+                ..
+            }) if peripheral == "SYSINFO" => fault,
             other => panic!("expected a fault in SYSINFO, got {other:?}"),
         };
         assert!(matches!(fault, PeripheralFault::NoModel { .. }));

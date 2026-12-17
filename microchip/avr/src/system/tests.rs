@@ -3,7 +3,7 @@
 use super::*;
 use crate::atmega328p;
 use crate::mega::{Config, Standalone};
-use crate::testing::in_peripheral;
+use crate::testing::{in_atmega328p, in_peripheral};
 use microsim_core::Fault;
 
 /// A chip as shipped, as after a power-on reset.
@@ -77,7 +77,8 @@ fn a_flag_is_cleared_by_writing_a_zero() {
 fn writing_a_one_to_a_clear_flag_is_undefined() {
     let mut mcu = chip();
     let fault = PeripheralFault::Undefined { what: "writing a one to a clear reset flag in MCUSR" };
-    assert_eq!(write_mcusr(&mut mcu, 0b0011), Err(in_peripheral("SYSTEM", fault)));
+    let fault = in_atmega328p(in_peripheral("SYSTEM", fault));
+    assert_eq!(write_mcusr(&mut mcu, 0b0011), Err(fault));
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }
 

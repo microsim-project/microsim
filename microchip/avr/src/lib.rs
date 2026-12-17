@@ -52,7 +52,7 @@ mod tests;
 
 pub use cpu::{Cpu, Cycles};
 
-pub use microsim_core::Fault;
+pub use microsim_core::ComponentFault;
 use microsim_core::FindingKind;
 
 /// What an AVR chip's peripherals share, through
@@ -72,7 +72,7 @@ pub struct Shared {
 pub trait Bus {
     /// What ends an instruction early: a fault, or whatever else the bus
     /// stops an instruction for.
-    type Error: From<Fault>;
+    type Error: From<ComponentFault>;
 
     /// Read one word of program memory.
     fn fetch(&mut self, word_addr: u32) -> Result<u16, Self::Error>;

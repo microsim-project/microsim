@@ -185,7 +185,9 @@ impl Block for Rosc {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
+
+    use crate::tests::in_u1;
 
     const ROSC: u32 = 0x4006_0000;
     const CTRL: u32 = ROSC;
@@ -207,10 +209,10 @@ mod tests {
     const ROSC_HZ: u64 = 6_500_000;
 
     fn unmodelled(what: &'static str) -> Result<(), Fault> {
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "ROSC".into(),
             fault: PeripheralFault::Unmodelled { what },
-        })
+        }))
     }
 
     fn chip() -> Standalone {
@@ -413,10 +415,10 @@ mod tests {
     /// DORMANT.
     #[test]
     fn the_dormant_mode_has_no_model() {
-        let no_model = Fault::Peripheral {
+        let no_model = ComponentFault::Peripheral {
             peripheral: "ROSC".into(),
             fault: PeripheralFault::NoModel { register: Some("DORMANT".into()), offset: 0xC },
         };
-        assert_eq!(chip().write(DORMANT, Size::Word, 0x636F_6D61), Err(no_model));
+        assert_eq!(chip().write(DORMANT, Size::Word, 0x636F_6D61), Err(in_u1(no_model)));
     }
 }

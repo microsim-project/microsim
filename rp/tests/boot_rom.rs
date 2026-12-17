@@ -10,11 +10,17 @@ use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Fault, FindingKind, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 use microsim_rp::rp2040::{self, Config};
+
+/// The fault `fault` in U1, the RP2040 under test.
+fn in_u1(fault: ComponentFault) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some("RP2040".into()) };
+    Fault::Component { component, fault }
+}
 
 fn boot_rom() -> Vec<u8> {
     let path = std::env::var_os("RP2040_BOOTROM")
@@ -163,10 +169,10 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let what = "an invalid FREQ_RANGE";
     assert_eq!(
         chip.run(1_000_000),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "ROSC".into(),
             fault: PeripheralFault::Unmodelled { what }
-        })
+        }))
     );
 }
 

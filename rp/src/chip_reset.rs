@@ -97,7 +97,9 @@ impl Block for ChipReset {
 mod tests {
     use microsim_core::peripheral::{Reset, Size};
 
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, PeripheralFault};
+
+    use crate::tests::in_u1;
 
     const VREG: u32 = 0x4006_4000;
     const CHIP_RESET: u32 = 0x4006_4008;
@@ -137,12 +139,12 @@ mod tests {
     /// or stops the chip. None of it has a model. Table 190: 1100 is 1.15 V.
     #[test]
     fn another_setting_of_the_regulator_is_not_modelled() {
-        let unmodelled = Err(Fault::Peripheral {
+        let unmodelled = Err(in_u1(ComponentFault::Peripheral {
             peripheral: "VREG_AND_CHIP_RESET".into(),
             fault: PeripheralFault::Unmodelled {
                 what: "a setting of the voltage regulator other than the one after reset",
             },
-        });
+        }));
         for value in [0xC1, 0xB3, 0xB0] {
             assert_eq!(crate::tests::chip().write(VREG, Size::Word, value), unmodelled);
         }

@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::spi;
@@ -119,7 +119,9 @@ fn changes(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
 /// What stops a run, if it is a finding: its kind and what noticed it.
 fn finding(sim: &mut Sim) -> Option<(FindingKind, &'static str)> {
     match sim.run_until(Time::from_ms(1)) {
-        Err(Fault::Finding { kind, by, .. }) => Some((kind, by)),
+        Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) => {
+            Some((kind, by))
+        }
         Ok(Stop::Deadline) => None,
         other => panic!("unexpected {other:?}"),
     }
@@ -486,7 +488,9 @@ fn a_byte_loaded_but_not_taken_reports_nothing() {
     assert_eq!(read_bank_1(1).0, Ok(Stop::Deadline));
     let (stop, so) = read_bank_1(2);
     let fault = stop.expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("register address")));
+    assert!(
+        matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("register address"))
+    );
     // The byte that the chip has no register for is sent as unknown.
     assert_eq!(so, Level::Unknown);
 }
@@ -504,7 +508,9 @@ fn in_mode_1_1_cs_must_be_toggled_once_after_power_up() {
     let controller = setup.controller.in_mode_3(&mut sim);
     sim.build(setup.bench).spawn(move |_| write(controller, OLATA, &[0x01]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("mode 1,1")));
+    assert!(
+        matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("mode 1,1"))
+    );
 
     let mut sim = Sim::new();
     let setup = bench(&mut sim);
@@ -639,7 +645,9 @@ fn a_transfer_during_reset_is_undefined() {
     sim.drive(reset, Drive::Low);
     sim.build(bench).spawn(move |_| write(controller, OLATA, &[0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("in reset")));
+    assert!(
+        matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("in reset"))
+    );
 }
 
 /// A RESET pulse shorter than 1 µs is a finding, named for the MCP23S17.
@@ -664,9 +672,9 @@ fn u1() -> Component {
 }
 
 /// The fault U1 stopped the run with. It panics on a fault of anything else.
-fn of_u1(fault: Fault) -> Fault {
+fn of_u1(fault: Fault) -> ComponentFault {
     match fault {
-        Fault::In { component, fault } if component == u1() => *fault,
+        Fault::Component { component, fault } if component == u1() => fault,
         fault => panic!("not a fault of U1: {fault:?}"),
     }
 }

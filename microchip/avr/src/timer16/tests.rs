@@ -871,7 +871,7 @@ fn a_dual_slope_counter_with_top_at_bottom_is_undefined() {
 mod at_the_pins {
     use microsim_asm::avr_asm;
     use microsim_core::peripheral::Reset;
-    use microsim_core::{Fault, FindingKind};
+    use microsim_core::{ComponentFault, Fault, FindingKind};
 
     use super::*;
     use crate::mega::Stop;
@@ -964,7 +964,11 @@ mod at_the_pins {
         let button = mcu.nets_mut().add_driver(pb0, bench);
         mcu.drive(button, Drive::Low);
         mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(100));
-        let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(1000) else { panic!("no finding") };
+        let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
+            mcu.run(1000)
+        else {
+            panic!("no finding")
+        };
         let finding = (kind, net.as_deref(), by);
         assert_eq!(finding, (FindingKind::FloatingInput, Some("PB0"), "an input capture"));
     }

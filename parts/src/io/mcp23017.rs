@@ -21,7 +21,7 @@
 //!
 //! # What the datasheet leaves open
 //!
-//! These stop the run with [`Fault::Undefined`], which names them:
+//! These stop the run with [`ComponentFault::Undefined`], which names them:
 //!
 //! - a read before anything has set the register pointer, which the data sheet
 //!   gives no value at power-on or after RESET, or after a read that a START or
@@ -42,7 +42,7 @@
 //! at their worst. GPIO reads the pins as they were TGPIV before. The
 //! glitch filter on the GP pins is not modelled.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 
@@ -165,11 +165,12 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
 struct Chip(Expander);
 
 impl RegisterMap for Chip {
-    const UNSET_POINTER: Fault =
-        Fault::Undefined { what: "what an MCP23017 reads before its register pointer is set" };
+    const UNSET_POINTER: ComponentFault = ComponentFault::Undefined {
+        what: "what an MCP23017 reads before its register pointer is set",
+    };
 
     /// Section 3.3.1: `0100` and the levels of A2, A1 and A0.
-    fn answers_to(&mut self, address: u8) -> Result<bool, Fault> {
+    fn answers_to(&mut self, address: u8) -> Result<bool, ComponentFault> {
         if address != 0b010_0000 | self.0.hardware_address() {
             return Ok(false);
         }
@@ -189,15 +190,15 @@ impl RegisterMap for Chip {
         self.0.next(register)
     }
 
-    fn write(&mut self, register: u8, value: u8) -> Result<(), Fault> {
+    fn write(&mut self, register: u8, value: u8) -> Result<(), ComponentFault> {
         self.0.write(register, value)
     }
 
-    fn read(&mut self, register: u8) -> Result<Byte, Fault> {
+    fn read(&mut self, register: u8) -> Result<Byte, ComponentFault> {
         self.0.read(register)
     }
 
-    fn read_over(&mut self, register: u8) -> Result<(), Fault> {
+    fn read_over(&mut self, register: u8) -> Result<(), ComponentFault> {
         self.0.read_over(register)
     }
 }

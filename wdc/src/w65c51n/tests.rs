@@ -11,10 +11,11 @@ use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Level};
-use microsim_core::{Fault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::sbc;
+use crate::tests::of_u1;
 use crate::{Config, Processor};
 
 const HZ: u64 = 1_000_000;
@@ -34,9 +35,9 @@ fn board(hex: &str, ram: &[u8]) -> Board {
 }
 
 /// Run until `cycle`, whatever the core does.
-fn run_to(mcu: &mut Board, cycle: u64) -> Result<(), Fault> {
+fn run_to(mcu: &mut Board, cycle: u64) -> Result<(), ComponentFault> {
     let time = mcu.time_of_cycle(cycle);
-    mcu.run_to(time).map(drop)
+    mcu.run_to(time).map(drop).map_err(of_u1)
 }
 
 fn level(mcu: &Board, pin: &str) -> Level {
@@ -235,8 +236,8 @@ fn two_bytes(control: u8, loops: u8) -> Board {
 /// baud, 86.8 µs, and one with 2 stop bits 95.5 µs, "Stop Bit Number (Bit 7)".
 #[test]
 fn a_byte_written_while_the_last_goes_out_is_a_finding() {
-    let busy = |result: Result<(), Fault>| {
-        matches!(result, Err(Fault::Finding { kind: FindingKind::Busy, .. }))
+    let busy = |result: Result<(), ComponentFault>| {
+        matches!(result, Err(ComponentFault::Finding { kind: FindingKind::Busy, .. }))
     };
     // 1 stop bit: 82 µs is too soon, 87 µs is not.
     assert!(busy(run_to(&mut two_bytes(0x10, 15), 1_000)));
@@ -365,7 +366,7 @@ fn a_byte_to_send_while_ctsb_is_high_faults() {
     mcu.drive(driver, Drive::High);
     assert!(matches!(
         run_to(&mut mcu, 100),
-        Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+        Err(ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
     ));
 }
 
@@ -391,7 +392,7 @@ fn a_change_of_the_control_register_while_a_byte_goes_out_faults() {
     );
     assert!(matches!(
         run_to(&mut mcu, 100),
-        Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+        Err(ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
     ));
 }
 
@@ -505,7 +506,7 @@ fn a_byte_received_before_the_last_was_read_is_an_overrun() {
     let result = run_to(&mut mcu, 3_000);
     assert_eq!(peek(&mcu, 0x00), 0x1C, "RDRF and OVRN");
     assert!(
-        matches!(result, Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "ACIA"),
+        matches!(result, Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "ACIA"),
         "{result:?}"
     );
 }
@@ -621,7 +622,7 @@ fn a_byte_for_a_receiver_clocked_from_an_unconnected_rxc_is_a_finding() {
     put_on_rxd(&mut mcu, 100, 19_200, &frame(0x42));
     let result = run_to(&mut mcu, 2_000);
     assert!(
-        matches!(result, Err(Fault::Finding { kind: FindingKind::FloatingInput, ref net, .. })
+        matches!(result, Err(ComponentFault::Finding { kind: FindingKind::FloatingInput, ref net, .. })
             if net.as_deref() == Some("ACIA.RxC")),
         "{result:?}"
     );
@@ -685,7 +686,7 @@ fn parity_echo_and_transmitter_control_01_fault() {
         assert!(
             matches!(
                 result,
-                Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
+                Err(ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { .. }, .. })
             ),
             "{command:#04x}: {result:?}"
         );

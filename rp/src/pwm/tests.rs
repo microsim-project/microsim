@@ -3,9 +3,9 @@ use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Drive, DriverId, Level};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-use crate::tests::{release, rom_with};
+use crate::tests::{in_u1, release, rom_with};
 
 const PWM: u32 = 0x4005_0000;
 const IO_BANK0: u32 = 0x4001_4000;
@@ -108,7 +108,8 @@ fn run_wave(chip: &mut Standalone, pin: u32, from: u64, cycles: u64) -> String {
 }
 
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::Peripheral { peripheral: "PWM".into(), fault: PeripheralFault::Unmodelled { what } }
+    let fault = PeripheralFault::Unmodelled { what };
+    in_u1(ComponentFault::Peripheral { peripheral: "PWM".into(), fault })
 }
 
 /// The registers after reset.
@@ -760,10 +761,10 @@ fn two_channels_paced_by_one_slices_wraps_are_not_modelled() {
     write(&mut chip, DMA_CH0 + 0x40 + 8, 2);
     assert_eq!(
         chip.write(DMA_CH0 + 0x40 + 0xC, Size::Word, PACED_BY_WRAP0 | 1 << 11),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "DMA".into(),
             fault: PeripheralFault::Unmodelled { what: "two busy DMA channels paced by one DREQ" }
-        })
+        }))
     );
 }
 

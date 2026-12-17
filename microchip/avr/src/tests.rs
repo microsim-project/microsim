@@ -3,22 +3,22 @@
 //! Flag tests compare the core, which uses the bitwise formulas from the
 //! datasheet, against a reference written with plain wide arithmetic.
 
-use super::Fault;
+use super::ComponentFault;
 use super::asm::Asm;
 use super::atmega328p::{Mcu, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::testing::{
-    build, build_for, crystal, elf_flash, in_peripheral, label, load_elf, load_elf_for, mcu_with,
-    run_to_halt, step_to,
+    build, build_for, crystal, elf_flash, in_atmega328p, in_peripheral, label, load_elf,
+    load_elf_for, mcu_with, run_to_halt, step_to,
 };
 use super::timer0::Timer0;
 use microsim_asm::avr_asm;
-use microsim_core::FindingKind;
 use microsim_core::PeripheralFault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Clock;
+use microsim_core::{Component, Fault, FindingKind};
 use microsim_loader::{EM_AVR, Segment, parse_elf};
 
 // ---- the assembler itself ----
@@ -539,7 +539,9 @@ fn stack_at(sp: u16, reach: impl FnOnce(&mut Asm)) -> Result<Stop, Fault> {
 /// What a run that reached a stack outside SRAM stops with, if it did.
 fn stack_finding(stop: Result<Stop, Fault>) -> Option<(FindingKind, Option<String>, &'static str)> {
     match stop {
-        Err(Fault::Finding { kind, net, by, .. }) => Some((kind, net, by)),
+        Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) => {
+            Some((kind, net, by))
+        }
         Ok(Stop::Halted) => None,
         other => panic!("{other:?}"),
     }
@@ -649,7 +651,13 @@ fn an_interrupt_entry_below_sram_is_a_finding() {
         "
     );
     let stop = load_elf(elf).run(1_000);
-    assert!(matches!(stop, Err(Fault::Finding { kind: FindingKind::StackOutsideRam, .. })));
+    assert!(matches!(
+        stop,
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind: FindingKind::StackOutsideRam, .. },
+            ..
+        })
+    ));
     let mut mcu = load_elf(elf);
     mcu.sim.allow(FindingKind::StackOutsideRam);
     let _ = mcu.run(2_000);
@@ -953,11 +961,12 @@ fn unmodelled_io_registers_are_faults() {
             rjmp done
         "
     ));
-    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "ADCSRA" }));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "ADCSRA" })));
     let mut mcu = load_elf(avr_asm!("in r16, SPCR ; through the I/O space"));
-    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "SPCR" }));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::Unmodelled { what: "SPCR" })));
     let mut mcu = load_elf(avr_asm!("in r16, 0x00 ; data address 0x20: reserved"));
-    assert_eq!(mcu.run(100), Err(Fault::Unmodelled { what: "a reserved I/O register" }));
+    let reserved = ComponentFault::Unmodelled { what: "a reserved I/O register" };
+    assert_eq!(mcu.run(100), Err(in_atmega328p(reserved)));
 
     // Opting in, for comparing against simulators that do this, makes them
     // plain memory.
@@ -1012,8 +1021,10 @@ fn a_debugger_reads_and_writes_sram_and_registers() {
     mcu.write(0x003E, Size::Byte, 0xA5).unwrap(); // GPIOR0
     assert_eq!(mcu.read(0x003E, Size::Byte), Ok(0xA5));
 
-    assert_eq!(mcu.read(0x007A, Size::Byte), Err(Fault::Unmodelled { what: "ADCSRA" }));
-    assert_eq!(mcu.read(0x0900, Size::Byte), Err(Fault::BadDataAddress { addr: 0x0900 }));
+    let fault = in_atmega328p(ComponentFault::Unmodelled { what: "ADCSRA" });
+    assert_eq!(mcu.read(0x007A, Size::Byte), Err(fault));
+    let fault = in_atmega328p(ComponentFault::BadDataAddress { addr: 0x0900 });
+    assert_eq!(mcu.read(0x0900, Size::Byte), Err(fault));
 }
 
 /// A chip can move to another thread. This test fails to compile if not.
@@ -1051,22 +1062,24 @@ fn reloading_firmware_keeps_the_time() {
 fn faults_stop_execution_at_the_faulting_instruction() {
     // Running into erased flash.
     let mut mcu = load_elf(avr_asm!("nop"));
-    assert_eq!(mcu.run(100), Err(Fault::InvalidOpcode { pc: 1, opcode: 0xFFFF }));
+    let erased = in_atmega328p(ComponentFault::InvalidOpcode { pc: 1, opcode: 0xFFFF });
+    assert_eq!(mcu.run(100), Err(erased.clone()));
     assert_eq!((mcu.cpu.pc, mcu.cycles()), (1, 1));
-    assert_eq!(mcu.step(), Err(Fault::InvalidOpcode { pc: 1, opcode: 0xFFFF }));
+    assert_eq!(mcu.step(), Err(erased));
 
     // Reserved encodings.
     for opcode in [0x0001, 0x9003, 0x9204, 0x9404, 0x940B, 0x9419, 0x95F8, 0xF808, 0xFE08] {
         assert_eq!(
             mcu_with(&[opcode]).step(),
-            Err(Fault::InvalidOpcode { pc: 0, opcode: u32::from(opcode) }),
+            Err(in_atmega328p(ComponentFault::InvalidOpcode { pc: 0, opcode: u32::from(opcode) })),
             "{opcode:#06x}"
         );
     }
 
     // Real instructions that are not modelled yet.
     for (opcode, what) in [(0x9598, "BREAK"), (0x95E8, "SPM")] {
-        assert_eq!(mcu_with(&[opcode]).step(), Err(Fault::Unsupported { pc: 0, what }));
+        let fault = in_atmega328p(ComponentFault::Unsupported { pc: 0, what });
+        assert_eq!(mcu_with(&[opcode]).step(), Err(fault));
     }
 
     // Data access past the end of RAM.
@@ -1076,7 +1089,7 @@ fn faults_stop_execution_at_the_faulting_instruction() {
             sts RAMEND + 1, r0
         "
     ));
-    assert_eq!(mcu.run(100), Err(Fault::BadDataAddress { addr: 0x0900 }));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(ComponentFault::BadDataAddress { addr: 0x0900 })));
     assert_eq!(mcu.cpu.pc, 1);
 
     // LPM past the end of flash.
@@ -1087,7 +1100,8 @@ fn faults_stop_execution_at_the_faulting_instruction() {
             lpm
         "
     ));
-    assert_eq!(mcu.run(100), Err(Fault::BadProgramAddress { word_addr: 0x4000 }));
+    let fault = in_atmega328p(ComponentFault::BadProgramAddress { word_addr: 0x4000 });
+    assert_eq!(mcu.run(100), Err(fault));
 }
 
 #[test]
@@ -1343,7 +1357,7 @@ fn sleep_needs_the_enable_bit_and_only_idle_mode_is_modelled() {
         "
     ));
     let fault = PeripheralFault::Unmodelled { what: "sleep modes other than idle" };
-    assert_eq!(mcu.run(100), Err(in_peripheral("SYSTEM", fault)));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("SYSTEM", fault))));
     assert_eq!(mcu.cpu.pc, 2);
 }
 
@@ -1356,7 +1370,7 @@ fn unmodelled_timer_modes_stop_the_run() {
         "
     ));
     let fault = PeripheralFault::Unmodelled { what: "Timer0 PWM modes" };
-    assert_eq!(mcu.run(100), Err(in_peripheral("TC0", fault)));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("TC0", fault))));
     assert_eq!(mcu.cpu.pc, 1);
 }
 
@@ -1521,7 +1535,11 @@ fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
     mcu.drive(switch3, Drive::Low);
     assert_eq!(mcu.nets().level(pd3), Level::Conflict);
     let time = mcu.sim.now();
-    assert_eq!(mcu.run(100), Err(Fault::ShortCircuit { net: "PD3".into(), time }));
+    let components = vec![
+        Component { reference: "U1".into(), value: Some("ATmega328P".into()) },
+        Component { reference: "bench".into(), value: None },
+    ];
+    assert_eq!(mcu.run(100), Err(Fault::ShortCircuit { net: "PD3".into(), time, components }));
 }
 
 /// Firmware reading a button that has no pull-up: while the button is
@@ -1542,7 +1560,11 @@ fn reading_a_floating_button_is_a_finding() {
     let pd2 = mcu.pin("PD2").unwrap();
     let bench = mcu.sim.add_component("bench", None);
     mcu.nets_mut().add_driver(pd2, bench); // the open button
-    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(100) else { panic!("no finding") };
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
+        mcu.run(100)
+    else {
+        panic!("no finding")
+    };
     assert_eq!(
         (kind, net.as_deref(), by),
         (FindingKind::FloatingInput, Some("PD2"), "a PINx register")
@@ -1610,7 +1632,7 @@ fn settings_the_model_treats_as_fixed_are_faults_when_changed() {
     ] {
         let mut mcu = load_elf(program);
         let fault = PeripheralFault::Unmodelled { what };
-        assert_eq!(mcu.run(100), Err(in_peripheral("SYSTEM", fault)));
+        assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("SYSTEM", fault))));
     }
     // The values that leave things as they are go through.
     let mut mcu = load_elf(avr_asm!(
@@ -1722,19 +1744,19 @@ fn clock_prescaler_settings_that_cannot_be_modelled_are_faults() {
     assert_eq!(set(16_000_000, 8), Ok(Stop::Halted));
     assert_eq!(
         set(16_000_000, 9),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "SYSTEM",
             PeripheralFault::Unmodelled { what: "a reserved clock prescaler setting (CLKPS)" }
-        ))
+        )))
     );
     assert_eq!(
         set(1_000_000, 8),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "SYSTEM",
             PeripheralFault::Unmodelled {
                 what: "a prescaled clock that is not a whole number of hertz"
             }
-        ))
+        )))
     );
 }
 

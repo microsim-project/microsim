@@ -62,8 +62,8 @@ pub enum Level {
     /// driving 0 or 1, because nobody knows whether they oppose.
     Unknown,
     /// Two drivers force opposite levels: a short circuit. A simulation
-    /// stops with [`Fault::ShortCircuit`](crate::Fault::ShortCircuit) when a
-    /// round leaves a net like this.
+    /// stops with [`Fault::ShortCircuit`](crate::Fault::ShortCircuit) when a round leaves a
+    /// net like this.
     Conflict,
 }
 
@@ -104,9 +104,11 @@ pub struct DriverId(u32);
 struct Net {
     name: String,
     drives: Vec<Drive>,
+    /// For each driver, the component it belongs to.
+    components: Vec<ComponentId>,
     /// For each driver, what names it if it is a push-pull output: one that
     /// must be the only driver forcing the net while it forces it.
-    push_pull: Vec<Option<(&'static str, ComponentId)>>,
+    push_pull: Vec<Option<&'static str>>,
     /// Whether any driver is push-pull: most nets have none to look for.
     has_push_pull: bool,
     /// Whether a push-pull driver forces the net while another driver forces
@@ -142,7 +144,10 @@ impl Net {
             return None;
         }
         let forces = |drive: &Drive| matches!(drive, Drive::Low | Drive::High | Drive::Unknown);
-        self.drives.iter().zip(&self.push_pull).find_map(|(drive, by)| by.filter(|_| forces(drive)))
+        let mut drivers = self.drives.iter().zip(&self.push_pull).zip(&self.components);
+        drivers.find_map(|((drive, by), &component)| {
+            by.filter(|_| forces(drive)).map(|by| (by, component))
+        })
     }
 }
 
@@ -209,6 +214,7 @@ impl Nets {
         self.nets.push(Net {
             name: name.into(),
             drives: Vec::new(),
+            components: Vec::new(),
             push_pull: Vec::new(),
             has_push_pull: false,
             contended: false,
@@ -226,6 +232,7 @@ impl Nets {
     pub fn add_driver(&mut self, net: NetId, component: ComponentId) -> DriverId {
         let state = &mut self.nets[net.0 as usize];
         state.drives.push(Drive::HighZ);
+        state.components.push(component);
         state.push_pull.push(None);
         state.counts.add(Drive::HighZ);
         self.drivers.push((net, state.drives.len() - 1, component));
@@ -240,9 +247,9 @@ impl Nets {
     /// Open-drain outputs and pulls are not push-pull: several may drive a
     /// net low together, as on an I²C bus.
     pub fn push_pull(&mut self, driver: DriverId, by: &'static str) {
-        let (net, index, component) = self.drivers[driver.0 as usize];
+        let (net, index, _) = self.drivers[driver.0 as usize];
         let net = &mut self.nets[net.0 as usize];
-        net.push_pull[index] = Some((by, component));
+        net.push_pull[index] = Some(by);
         net.has_push_pull = true;
     }
 
@@ -359,6 +366,20 @@ impl Nets {
     /// whether anything happened on the net in between.
     pub fn changes(&self, net: NetId) -> u64 {
         self.nets[net.0 as usize].changes
+    }
+
+    /// The components of the drivers that drive `net` low or high, each
+    /// once, in the order their drivers were added: those of a short
+    /// circuit, while there is one.
+    pub fn forcing(&self, net: NetId) -> Vec<ComponentId> {
+        let net = &self.nets[net.0 as usize];
+        let mut components = Vec::new();
+        for (drive, &component) in net.drives.iter().zip(&net.components) {
+            if matches!(drive, Drive::Low | Drive::High) && !components.contains(&component) {
+                components.push(component);
+            }
+        }
+        components
     }
 
     /// The component a driver belongs to.

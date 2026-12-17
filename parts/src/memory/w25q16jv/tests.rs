@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Part, Pins, SIZE, Timing, UNMODELLED, add};
 use microsim_logic::spi;
@@ -148,7 +148,7 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 
 /// Run a bench that sends `bytes` as one instruction and clocks one more
 /// byte, and return the fault U1 stops the run with.
-fn fault_of(part: Part, bytes: &'static [u8]) -> Fault {
+fn fault_of(part: Part, bytes: &'static [u8]) -> ComponentFault {
     let mut sim = Sim::new();
     let (bench, controller) = bench(&mut sim, part);
     sim.build(bench).spawn(move |_| async move {
@@ -363,13 +363,13 @@ fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
 fn an_instruction_without_a_model_stops_the_run_and_is_named() {
     assert_eq!(
         fault_of(Part::Iq, &[0x6B]),
-        Fault::Unmodelled { what: "the W25Q16JV's Fast Read Quad Output (6Bh)" }
+        ComponentFault::Unmodelled { what: "the W25Q16JV's Fast Read Quad Output (6Bh)" }
     );
     for &(code, what) in UNMODELLED {
         assert!(![0x03, 0x05, 0x35, 0x9F, 0xEB, 0xFF].contains(&code), "{code:#x} has a model");
         assert!(what.contains(&format!("({code:02X}h)")), "{what} is not {code:#x}");
         let bytes: &'static [u8] = vec![code].leak();
-        assert_eq!(fault_of(Part::Iq, bytes), Fault::Unmodelled { what });
+        assert_eq!(fault_of(Part::Iq, bytes), ComponentFault::Unmodelled { what });
     }
     // The tables have 43 codes, and five of them have a model.
     assert_eq!(UNMODELLED.len(), 43 - 5);
@@ -383,7 +383,9 @@ fn an_instruction_without_a_model_stops_the_run_and_is_named() {
 fn a_code_that_is_not_an_instruction_is_undefined() {
     assert_eq!(
         fault_of(Part::Iq, &[0x00]),
-        Fault::Undefined { what: "what a W25Q16JV does with a code that is not an instruction" }
+        ComponentFault::Undefined {
+            what: "what a W25Q16JV does with a code that is not an instruction"
+        }
     );
 }
 
@@ -418,7 +420,10 @@ fn a_low_hold_is_not_modelled_and_does_nothing_with_quad_enable_set() {
         sim.run_until(Time::from_ms(1)).map(|_| sim.take_result(&task))
     };
     assert_eq!(run(Part::Iq), Ok(Some(vec![Some(0xEF)])));
-    assert_eq!(run(Part::Im), Err(in_u1(Fault::Unmodelled { what: "the W25Q16JV's /HOLD" })));
+    assert_eq!(
+        run(Part::Im),
+        Err(in_u1(ComponentFault::Unmodelled { what: "the W25Q16JV's /HOLD" }))
+    );
 }
 
 /// What stops a run in which the controller does `actions`, if it is a
@@ -434,7 +439,10 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
     let actions = actions(controller);
     sim.build(bench).spawn(move |_| actions);
     match sim.run_until(Time::from_ms(1)) {
-        Err(Fault::Finding { kind, net: Some(net), by, .. }) => Some((kind, net, by)),
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind, net: Some(net), by, .. },
+            ..
+        }) => Some((kind, net, by)),
         Ok(Stop::Deadline) => None,
         other => panic!("unexpected {other:?}"),
     }
@@ -457,8 +465,15 @@ fn a_floating_hold_is_a_finding_while_quad_enable_is_0() {
     assert_eq!(floating(Part::Iq), Ok(Stop::Deadline));
     assert!(matches!(
         floating(Part::Im),
-        Err(Fault::Finding { kind: FindingKind::FloatingInput, net: Some(net), by: "/HOLD", .. })
-            if net == "HOLD"
+        Err(Fault::Component {
+            component,
+            fault: ComponentFault::Finding {
+                kind: FindingKind::FloatingInput,
+                net: Some(net),
+                by: "/HOLD",
+                ..
+            },
+        }) if net == "HOLD" && component == u1()
     ));
 }
 
@@ -652,7 +667,7 @@ fn the_ios_are_released_through_the_dummy_clocks_and_after_deselect() {
 fn fast_read_quad_io_without_quad_enable_is_undefined() {
     assert_eq!(
         fault_of(Part::Im, &[0xEB]),
-        Fault::Undefined {
+        ComponentFault::Undefined {
             what: "what a W25Q16JV does with Fast Read Quad I/O (EBh) while Quad Enable is 0"
         }
     );
@@ -708,7 +723,7 @@ fn mode_bits_other_than_fxh_and_axh_are_undefined() {
     });
     assert_eq!(
         sim.run_until(Time::from_ms(1)),
-        Err(in_u1(Fault::Undefined {
+        Err(in_u1(ComponentFault::Undefined {
             what: "what a W25Q16JV does with mode bits that are neither Fxh nor Axh"
         }))
     );
@@ -732,7 +747,7 @@ fn a_continuous_read_that_ends_before_its_mode_bits_is_undefined() {
     });
     assert_eq!(
         sim.run_until(Time::from_ms(1)),
-        Err(in_u1(Fault::Undefined {
+        Err(in_u1(ComponentFault::Undefined {
             what: "which mode a W25Q16JV in continuous read is in after /CS rises before the \
                    mode bits"
         }))
@@ -784,10 +799,13 @@ fn an_io_that_changes_less_than_1_ns_before_the_rising_clock_is_a_finding() {
     assert_eq!(changed(ns(1)), Ok(Stop::Deadline));
     assert!(matches!(
         changed(Time::from_ps(999)),
-        Err(Fault::Finding {
-            kind: FindingKind::SetupTime,
-            net: Some(net),
-            by: "IO before CLK↑",
+        Err(Fault::Component {
+            fault: ComponentFault::Finding {
+                kind: FindingKind::SetupTime,
+                net: Some(net),
+                by: "IO before CLK↑",
+                ..
+            },
             ..
         }) if net == "HOLD"
     ));
@@ -799,14 +817,14 @@ fn u1() -> Component {
 }
 
 /// `fault` as U1 stops the run with it.
-fn in_u1(fault: Fault) -> Fault {
-    Fault::In { component: u1(), fault: Box::new(fault) }
+fn in_u1(fault: ComponentFault) -> Fault {
+    Fault::Component { component: u1(), fault }
 }
 
 /// The fault U1 stopped the run with. It panics on a fault of anything else.
-fn of_u1(fault: Fault) -> Fault {
+fn of_u1(fault: Fault) -> ComponentFault {
     match fault {
-        Fault::In { component, fault } if component == u1() => *fault,
+        Fault::Component { component, fault } if component == u1() => fault,
         fault => panic!("not a fault of U1: {fault:?}"),
     }
 }

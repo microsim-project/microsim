@@ -10,12 +10,12 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{Kind, Register};
 use crate::chip::{Config, Standalone};
-use crate::halt::tests::named;
+use crate::halt::tests::{in_chip, in_u1, named, of_u1};
 use crate::{stm8s103, stm8s105, stm8s207};
 
 const SR: u32 = 0x5230;
@@ -47,13 +47,16 @@ const TEN: u32 = 1 << 3;
 const REN: u32 = 1 << 2;
 
 /// The fault of UART1's leaving out `what`.
-fn unmodelled(what: &'static str) -> Fault {
+fn unmodelled(what: &'static str) -> ComponentFault {
     unmodelled_in("UART1", what)
 }
 
 /// The fault of `peripheral`'s leaving out `what`.
-fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
-    Fault::Peripheral { peripheral: peripheral.into(), fault: PeripheralFault::Unmodelled { what } }
+fn unmodelled_in(peripheral: &str, what: &'static str) -> ComponentFault {
+    ComponentFault::Peripheral {
+        peripheral: peripheral.into(),
+        fault: PeripheralFault::Unmodelled { what },
+    }
 }
 
 /// The bit time of most tests, in cycles: UART_DIV = 0x20, BRR1 = 0x02.
@@ -339,13 +342,13 @@ fn enabling_uart1_with_brr2_written_after_brr1_is_undefined() {
     write(&mut mcu, BRR2, 0x03);
     assert_eq!(
         mcu.write(CR2, Size::Byte, TEN),
-        Err(named(
+        Err(in_u1(named(
             "UART1",
             PeripheralFault::Undefined {
                 what: "a UART1_BRR2 written after UART1_BRR1, which RM0016 rev 14 says the baud \
                    counters take only at a write to BRR1",
             }
-        ))
+        )))
     );
     write(&mut mcu, BRR1, 0x68);
     write(&mut mcu, CR2, TEN);
@@ -465,7 +468,7 @@ fn clearing_rxne_by_writing_0_is_undefined() {
     send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
     run_to(&mut mcu, ren, 11 * DIV);
     assert!(
-        matches!(mcu.write(SR, Size::Byte, 0), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "UART1")
+        matches!(mcu.write(SR, Size::Byte, 0).map_err(of_u1), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "UART1")
     );
     write(&mut mcu, SR, RXNE);
     assert_eq!(read(&mut mcu, SR), TXE | RXNE);
@@ -477,10 +480,10 @@ fn reading_dr_before_a_byte_arrives_is_undefined() {
     let mut mcu = idle();
     assert_eq!(
         mcu.read(DR, Size::Byte),
-        Err(named(
+        Err(in_u1(named(
             "UART1",
             PeripheralFault::Undefined { what: "UART1_DR read before UART1 received a byte" }
-        ))
+        )))
     );
 }
 
@@ -706,7 +709,7 @@ fn uart1_with_its_clock_gated_off_faults() {
     write(&mut mcu, CLK_PCKENR1, 0xF7);
     assert_eq!(
         mcu.read(SR, Size::Byte),
-        Err(unmodelled("an access with the UART's clock gated off in CLK_PCKENR1"))
+        Err(in_u1(unmodelled("an access with the UART's clock gated off in CLK_PCKENR1")))
     );
 }
 
@@ -722,7 +725,10 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
     write(&mut mcu, CLK_PCKENR1, 0xFB);
     assert_eq!(
         mcu.read(SR, Size::Byte),
-        Err(unmodelled("an access with the UART's clock gated off in CLK_PCKENR1"))
+        Err(in_chip(
+            stm8s207::PART,
+            unmodelled("an access with the UART's clock gated off in CLK_PCKENR1")
+        ))
     );
     write(&mut mcu, CLK_PCKENR1, 0xFF);
     let ten = mcu.cycles();
@@ -751,12 +757,12 @@ fn gating_off_the_clock_of_an_enabled_uart1_faults() {
     let (mut mcu, _) = uart(REN);
     assert_eq!(
         mcu.write(CLK_PCKENR1, Size::Byte, 0xF7),
-        Err(named(
+        Err(in_u1(named(
             "CLK",
             PeripheralFault::Unmodelled {
                 what: "stopping the clock of a running peripheral (CLK_PCKENRx)"
             }
-        ))
+        )))
     );
     write(&mut mcu, CR2, 0);
     write(&mut mcu, CLK_PCKENR1, 0xF7);
@@ -788,12 +794,12 @@ fn what_is_not_modelled_faults() {
     ] {
         assert_eq!(
             mcu.write(addr, Size::Byte, value),
-            Err(unmodelled(what)),
+            Err(in_u1(unmodelled(what))),
             "{addr:#x} {value:#x}"
         );
         assert_eq!(read(&mut mcu, addr), 0);
     }
-    assert_eq!(mcu.read(SR, Size::Word), Err(unmodelled("an access wider than a byte")));
+    assert_eq!(mcu.read(SR, Size::Word), Err(in_u1(unmodelled("an access wider than a byte"))));
 }
 
 /// RM0016 rev 14 section 22.7.3: "BRR1 = 00h means UART clock is
@@ -805,7 +811,7 @@ fn enabling_uart1_with_brr1_0_faults() {
     write(&mut mcu, BRR1, 0x00);
     assert_eq!(
         mcu.write(CR2, Size::Byte, REN),
-        Err(unmodelled("the UART's clock disabled by BRR1 = 0"))
+        Err(in_u1(unmodelled("the UART's clock disabled by BRR1 = 0")))
     );
     assert_eq!(read(&mut mcu, CR2), 0);
 }
@@ -818,29 +824,29 @@ fn changing_the_baud_rate_or_stopping_the_transmitter_mid_frame_faults() {
     let (mut mcu, ten) = uart(TEN);
     assert_eq!(
         mcu.write(BRR1, Size::Byte, 0x03),
-        Err(unmodelled("changing the baud rate while the UART is enabled"))
+        Err(in_u1(unmodelled("changing the baud rate while the UART is enabled")))
     );
     write(&mut mcu, BRR1, 0x02);
     assert_eq!(
         mcu.write(CR3, Size::Byte, 0b10 << 4),
-        Err(unmodelled("changing the stop bits while the UART is enabled"))
+        Err(in_u1(unmodelled("changing the stop bits while the UART is enabled")))
     );
     assert_eq!(
         mcu.write(CR2, Size::Byte, 0),
-        Err(unmodelled("disabling the transmitter while it is sending")),
+        Err(in_u1(unmodelled("disabling the transmitter while it is sending"))),
         "the idle frame"
     );
     run_to(&mut mcu, ten, 11 * DIV);
     write(&mut mcu, DR, 0x55);
     assert_eq!(
         mcu.write(DR, Size::Byte, 0x55).and(mcu.write(DR, Size::Byte, 0x55)),
-        Err(unmodelled("writing DR while TXE is clear, over the byte waiting to be sent"))
+        Err(in_u1(unmodelled("writing DR while TXE is clear, over the byte waiting to be sent")))
     );
     run_to(&mut mcu, ten, 31 * DIV);
     write(&mut mcu, CR2, 0);
     assert_eq!(
         mcu.write(DR, Size::Byte, 0x55),
-        Err(unmodelled("writing DR while the transmitter is disabled"))
+        Err(in_u1(unmodelled("writing DR while the transmitter is disabled")))
     );
 }
 
@@ -912,7 +918,10 @@ fn on_the_stm8s105_uart2_is_at_0x5240_on_pd5_and_pd6_behind_pcken13() {
     write(&mut mcu, CLK_PCKENR1, 0xF7);
     assert_eq!(
         mcu.read(X_SR, Size::Byte),
-        Err(unmodelled_in("UART2", "an access with the UART's clock gated off in CLK_PCKENR1"))
+        Err(in_chip(
+            stm8s105::PART,
+            unmodelled_in("UART2", "an access with the UART's clock gated off in CLK_PCKENR1")
+        ))
     );
     write(&mut mcu, CLK_PCKENR1, 0xFF);
     send_and_receive_at_0x5240(&mut mcu, driver);
@@ -926,8 +935,14 @@ fn on_the_stm8s207_uart3_is_at_0x5240_on_pd5_and_pd6_behind_pcken13() {
     let (mut mcu, driver) = uart_at_0x5240(Config::new(stm8s207::device()));
     write(&mut mcu, CLK_PCKENR1, 0xF3);
     let gated = "an access with the UART's clock gated off in CLK_PCKENR1";
-    assert_eq!(mcu.read(SR, Size::Byte), Err(unmodelled_in("UART1", gated)));
-    assert_eq!(mcu.read(X_SR, Size::Byte), Err(unmodelled_in("UART3", gated)));
+    assert_eq!(
+        mcu.read(SR, Size::Byte),
+        Err(in_chip(stm8s207::PART, unmodelled_in("UART1", gated)))
+    );
+    assert_eq!(
+        mcu.read(X_SR, Size::Byte),
+        Err(in_chip(stm8s207::PART, unmodelled_in("UART3", gated)))
+    );
     write(&mut mcu, CLK_PCKENR1, 0xFB);
     send_and_receive_at_0x5240(&mut mcu, driver);
 }
@@ -974,7 +989,7 @@ fn uart2s_cr5_and_cr6_fault_on_what_is_not_modelled_and_gtr_and_pscr_follow() {
         (X_CR6, 1 << 6, "setting a reserved bit of CR6"),
         (X_CR6, 1 << 3, "setting a reserved bit of CR6"),
     ] {
-        let fault = Err(unmodelled_in("UART2", what));
+        let fault = Err(in_chip(stm8s105::PART, unmodelled_in("UART2", what)));
         assert_eq!(mcu.write(addr, Size::Byte, value), fault, "{addr:#x} {value:#x}");
         assert_eq!(read(&mut mcu, addr), 0);
     }
@@ -989,19 +1004,28 @@ fn uart3_has_no_cr5_gtr_pscr_or_clock_bits() {
     let addr = X_CR5;
     assert_eq!(
         mcu.read(addr, Size::Byte),
-        Err(named("UART3", PeripheralFault::BadDataAddress { addr }))
+        Err(in_chip(stm8s207::PART, named("UART3", PeripheralFault::BadDataAddress { addr })))
     );
     for addr in [UART2_GTR, UART2_PSCR] {
-        assert_eq!(mcu.read(addr, Size::Byte), Err(Fault::BadDataAddress { addr }));
+        assert_eq!(
+            mcu.read(addr, Size::Byte),
+            Err(in_chip(stm8s207::PART, ComponentFault::BadDataAddress { addr }))
+        );
     }
     assert_eq!(read(&mut mcu, X_CR6), 0);
     assert_eq!(
         mcu.write(X_CR6, Size::Byte, 1 << 5),
-        Err(unmodelled_in("UART3", "LIN slave mode (CR6.LDUM, LSLV, LASE, LHDIEN)"))
+        Err(in_chip(
+            stm8s207::PART,
+            unmodelled_in("UART3", "LIN slave mode (CR6.LDUM, LSLV, LASE, LHDIEN)")
+        ))
     );
     let what = "setting CR3.CLKEN, CPOL, CPHA or LBCL, which UART3 does not have";
     for bit in 0..4 {
-        assert_eq!(mcu.write(X_CR3, Size::Byte, 1 << bit), Err(unmodelled_in("UART3", what)));
+        assert_eq!(
+            mcu.write(X_CR3, Size::Byte, 1 << bit),
+            Err(in_chip(stm8s207::PART, unmodelled_in("UART3", what)))
+        );
     }
     write(&mut mcu, X_CR3, 0b10 << 4);
     assert_eq!(read(&mut mcu, X_CR3), 0b10 << 4);

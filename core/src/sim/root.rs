@@ -52,7 +52,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use super::net::{Contention, Drive, DriverId, NetId, Nets};
 use super::task::{self, Request, Scope, Signal, State, Task, TaskCx, TaskId, WaitId, Woken};
 use super::{EventId, Scheduler, Time};
-use crate::fault::Fault;
+use crate::fault::{ComponentFault, Fault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
 
 /// Rounds at one instant before the simulation is declared stuck.
@@ -172,13 +172,13 @@ pub trait Device: Any + Send {
     }
 
     /// Execute one step: an instruction or an interrupt entry.
-    fn step(&mut self) -> Result<Activity, Fault> {
+    fn step(&mut self) -> Result<Activity, ComponentFault> {
         unreachable!("only active devices are stepped")
     }
 
     /// Execute until `limit`, or until blocked, or until the device waits
     /// for something outside it.
-    fn execute(&mut self, _limit: Time) -> Result<Activity, Fault> {
+    fn execute(&mut self, _limit: Time) -> Result<Activity, ComponentFault> {
         unreachable!("only active devices are executed")
     }
 
@@ -186,7 +186,7 @@ pub trait Device: Any + Send {
     /// with the instruction that waits for it. Like a poll, the device puts
     /// what it changes into `cx`. Called only after the device reported
     /// [`Activity::Waiting`].
-    fn resume(&mut self, _cx: &mut DeviceCx) -> Result<Activity, Fault> {
+    fn resume(&mut self, _cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
         unreachable!("only a device that waits is resumed")
     }
 
@@ -227,6 +227,8 @@ struct TaskSlot {
     result: Option<Box<dyn Any + Send>>,
     /// What the task is polled with.
     waker: Waker,
+    /// The component it was built in.
+    component: ComponentId,
 }
 
 /// A device's waker. See [`DeviceCx::waker`].
@@ -516,18 +518,31 @@ impl Sim {
             self.record(Finding::contention(net, time, by).of(component));
         }
         if let Some((net, time)) = self.nets.take_short() {
-            return Err(Fault::ShortCircuit { net: self.nets.name(net).to_owned(), time });
+            let components =
+                self.nets.forcing(net).into_iter().map(|id| self.component(id).clone());
+            let (net, components) = (self.nets.name(net).to_owned(), components.collect());
+            return Err(Fault::ShortCircuit { net, time, components });
         }
         if let Some((fault, component)) = self.scope.fault.take() {
-            let component = self.component(component).clone();
-            return Err(Fault::In { component, fault: Box::new(fault) });
+            return Err(self.in_component(component, fault));
         }
         if let Some(Finding { kind, net, time, by, component }) = self.disallowed.take() {
             let net = net.map(|net| self.nets.name(net).to_owned());
-            let component = self.component(component).clone();
-            return Err(Fault::Finding { kind, net, time, by, component });
+            return Err(
+                self.in_component(component, ComponentFault::Finding { kind, net, time, by })
+            );
         }
         Ok(())
+    }
+
+    /// `fault`, which the model of `component` stopped the run with, named.
+    fn in_component(&self, component: ComponentId, fault: ComponentFault) -> Fault {
+        Fault::Component { component: self.component(component).clone(), fault }
+    }
+
+    /// `fault`, which `device` stopped the run with, named.
+    pub(crate) fn of_device(&self, device: DeviceId, fault: ComponentFault) -> Fault {
+        self.in_component(self.device_components[device.0 as usize], fault)
     }
 
     // ---- building ----
@@ -651,6 +666,7 @@ impl Sim {
             future: Some(future),
             result: None,
             waker: self.scope.waker(id),
+            component,
         });
         self.scope.woken.add(id);
         Task { id, sim: self.scope.sim, marker: PhantomData }
@@ -816,12 +832,27 @@ impl Sim {
             }
             rounds += 1;
             if rounds > MAX_DELTA_CYCLES {
-                return Err(Fault::Oscillation { time: self.now });
+                let components = self.batch_components(&batch);
+                return Err(Fault::Oscillation { time: self.now, components });
             }
         }
         self.batch = batch;
         self.now = self.now.max(time);
         Ok(())
+    }
+
+    /// The components of the devices and tasks in `batch`, each once, in
+    /// the order they were added.
+    fn batch_components(&self, batch: &Batch) -> Vec<Component> {
+        let devices = batch.devices.iter().map(|device| self.device_components[device.0 as usize]);
+        let tasks = batch.tasks.iter().map(|task| self.tasks[task.0 as usize].component);
+        let mut ids: Vec<ComponentId> = Vec::new();
+        for id in devices.chain(tasks) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids.into_iter().map(|id| self.component(id).clone()).collect()
     }
 
     /// One round: run the given devices and tasks against the state as it
@@ -1025,7 +1056,9 @@ impl Sim {
                 .min(self.queue.next_time().unwrap_or(deadline))
                 .min(other.unwrap_or(deadline));
             let device = self.devices[index].as_mut().expect("device is in its slot");
-            let activity = device.execute(limit)?;
+            let activity = device
+                .execute(limit)
+                .map_err(|fault| self.of_device(DeviceId(index as u32), fault))?;
             self.carry_on(index, activity, &mut ready);
             self.take_up_unblocked(&mut ready);
         }
@@ -1066,7 +1099,7 @@ impl Sim {
     /// Have a CPU perform the access its instruction waits for, at `time`,
     /// in a round of its own. Everything up to `time` has happened.
     fn resume(&mut self, device: DeviceId, time: Time) -> Result<Activity, Fault> {
-        self.round(device, time, Device::resume)
+        self.round(device, time, Device::resume).map_err(|fault| self.of_device(device, fault))
     }
 
     /// One round at `time` in which only `device` acts: on its own, not
@@ -1171,7 +1204,8 @@ impl Sim {
         let index = device.0 as usize;
         let local = |sim: &Sim| sim.local_time(index).expect("only active devices can be stepped");
         self.settle(local(self))?;
-        let mut activity = self.devices[index].as_mut().expect("device is in its slot").step()?;
+        let device_slot = self.devices[index].as_mut().expect("device is in its slot");
+        let mut activity = device_slot.step().map_err(|fault| self.of_device(device, fault))?;
         while let Activity::Waiting(at) = activity {
             self.settle(at)?;
             activity = self.resume(device, at)?;
@@ -1285,16 +1319,19 @@ mod tests {
     }
 
     #[test]
-    fn a_short_circuit_stops_the_run() {
+    fn a_short_circuit_stops_the_run_naming_the_components_of_its_drivers() {
         let mut sim = Sim::new();
-        let bench = sim.add_component("bench", None);
+        let (u1, bench) =
+            (sim.add_component("U1", Some("74HC74")), sim.add_component("bench", None));
         let net = sim.add_net("PA5");
-        let (low, high) = (sim.build(bench).add_driver(net), sim.build(bench).add_driver(net));
+        let (low, high) = (sim.build(u1).add_driver(net), sim.build(bench).add_driver(net));
         sim.drive(low, Drive::Low);
         sim.schedule_drive(high, Drive::High, Time::from_us(3));
+        let components =
+            vec![Component { reference: "U1".into(), value: Some("74HC74".into()) }, the_bench()];
         assert_eq!(
             sim.run_until(Time::from_us(10)),
-            Err(Fault::ShortCircuit { net: "PA5".into(), time: Time::from_us(3) })
+            Err(Fault::ShortCircuit { net: "PA5".into(), time: Time::from_us(3), components })
         );
     }
 
@@ -1350,12 +1387,14 @@ mod tests {
         let finding = Finding::contention(net, Time::from_us(3), "a buffer");
         assert_eq!(
             sim.run_until(Time::from_us(10)),
-            Err(Fault::Finding {
-                kind: FindingKind::Contention,
-                net: Some("BUS".into()),
-                time: finding.time,
-                by: "a buffer",
-                component: the_bench()
+            Err(Fault::Component {
+                component: the_bench(),
+                fault: ComponentFault::Finding {
+                    kind: FindingKind::Contention,
+                    net: Some("BUS".into()),
+                    time: finding.time,
+                    by: "a buffer",
+                },
             })
         );
         assert_eq!(sim.findings(), [of_bench(finding)]);
@@ -1454,17 +1493,19 @@ mod tests {
         let fault = sim.run_until(Time::from_us(10)).unwrap_err();
         assert_eq!(
             fault,
-            Fault::Finding {
-                kind: FindingKind::FloatingInput,
-                net: Some("BUTTON".into()),
-                time: Time::from_us(2),
-                by: "a probe",
-                component: the_bench()
+            Fault::Component {
+                component: the_bench(),
+                fault: ComponentFault::Finding {
+                    kind: FindingKind::FloatingInput,
+                    net: Some("BUTTON".into()),
+                    time: Time::from_us(2),
+                    by: "a probe",
+                },
             }
         );
         assert_eq!(
             fault.to_string(),
-            "bench a probe read a floating input on BUTTON at 2 µs \
+            "bench: a probe read a floating input on BUTTON at 2 µs \
              (allow FloatingInput findings if intended)"
         );
 
@@ -1508,7 +1549,10 @@ mod tests {
         sim.allow_on(FindingKind::FloatingInput, other);
         assert!(matches!(
             sim.run_until(Time::from_us(10)),
-            Err(Fault::Finding { kind: FindingKind::FloatingInput, .. })
+            Err(Fault::Component {
+                fault: ComponentFault::Finding { kind: FindingKind::FloatingInput, .. },
+                ..
+            })
         ));
     }
 
@@ -1518,11 +1562,14 @@ mod tests {
         let bench = sim.add_component("bench", None);
         sim.build(bench).spawn(|cx| async move {
             cx.delay(Time::from_us(2)).await;
-            cx.fault(Fault::Unmodelled { what: "the part's self-test" });
+            cx.fault(ComponentFault::Unmodelled { what: "the part's self-test" });
         });
         let fault = sim.run_until(Time::from_us(10)).unwrap_err();
-        let fault_in_bench = |fault| Fault::In { component: the_bench(), fault: Box::new(fault) };
-        assert_eq!(fault, fault_in_bench(Fault::Unmodelled { what: "the part's self-test" }));
+        let fault_in_bench = |fault| Fault::Component { component: the_bench(), fault };
+        assert_eq!(
+            fault,
+            fault_in_bench(ComponentFault::Unmodelled { what: "the part's self-test" })
+        );
         assert_eq!(sim.now(), Time::from_us(2));
     }
 
@@ -1583,13 +1630,13 @@ mod tests {
         let ic3 = sim.add_component("IC3", Some("PCF8574"));
         sim.build(ic3).spawn(|cx| async move {
             cx.delay(Time::from_us(2)).await;
-            cx.fault(Fault::Unmodelled { what: "a 10-bit address" });
+            cx.fault(ComponentFault::Unmodelled { what: "a 10-bit address" });
         });
         assert_eq!(
             sim.run_until(Time::from_us(10)),
-            Err(Fault::In {
+            Err(Fault::Component {
                 component: Component { reference: "IC3".into(), value: Some("PCF8574".into()) },
-                fault: Box::new(Fault::Unmodelled { what: "a 10-bit address" }),
+                fault: ComponentFault::Unmodelled { what: "a 10-bit address" },
             })
         );
     }
@@ -1605,12 +1652,14 @@ mod tests {
         });
         assert_eq!(
             sim.run_until(Time::from_us(10)),
-            Err(Fault::Finding {
-                kind: FindingKind::FloatingInput,
-                net: Some("D".into()),
-                time: Time::from_us(2),
-                by: "D",
+            Err(Fault::Component {
                 component: Component { reference: "U1".into(), value: None },
+                fault: ComponentFault::Finding {
+                    kind: FindingKind::FloatingInput,
+                    net: Some("D".into()),
+                    time: Time::from_us(2),
+                    by: "D",
+                },
             })
         );
     }
@@ -1660,7 +1709,7 @@ mod tests {
             Some(self.time)
         }
 
-        fn execute(&mut self, _: Time) -> Result<Activity, Fault> {
+        fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
             self.log.lock().unwrap().push((self.name, self.time));
             self.time += Time::from_us(1);
             Ok(Activity::Blocked { wake: None })
@@ -1715,14 +1764,14 @@ mod tests {
             Some(self.time)
         }
 
-        fn execute(&mut self, _: Time) -> Result<Activity, Fault> {
+        fn execute(&mut self, _: Time) -> Result<Activity, ComponentFault> {
             Ok(match self.accesses.first() {
                 Some(&at) => Activity::Waiting(at),
                 None => Activity::Blocked { wake: None },
             })
         }
 
-        fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, Fault> {
+        fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
             let at = self.accesses.remove(0);
             assert_eq!(cx.time, at, "an access is resumed at its time");
             self.log.lock().unwrap().push((self.name, at, cx.nets.level(self.input)));
@@ -1829,7 +1878,7 @@ mod tests {
         sim.watch(net, id.device());
         assert_eq!(
             sim.run_until(Time::from_ms(1)),
-            Err(Fault::Oscillation { time: Time::from_us(3) })
+            Err(Fault::Oscillation { time: Time::from_us(3), components: vec![the_bench()] })
         );
     }
 

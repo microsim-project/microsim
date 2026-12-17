@@ -6,10 +6,9 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Component, ComponentId, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_logic::buffer::{Timing, buffer};
 use microsim_logic::{In, Out};
@@ -17,6 +16,7 @@ use microsim_parts::memory::w25q16jv::{self, Part};
 
 use super::*;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 
 const SPI1: u32 = 0x4001_3000;
 const GPIOA: u32 = 0x5000_0000;
@@ -36,10 +36,10 @@ const SIXTEEN: u32 = 0xF << 8;
 
 /// SPI1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "SPI1".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 /// Sleeps in a WFI loop.
@@ -532,14 +532,13 @@ fn a_floating_miso_is_a_finding() {
     b.send(0);
     let capture = written + 1 + HALF;
     let result = b.mcu.run_to(b.mcu.time_of_cycle(capture + HALF + 1));
-    let finding = Fault::Finding {
+    let finding = ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
         net: Some("SPI1_MISO".into()),
         time: b.mcu.time_of_cycle(capture),
         by: "an SPI controller",
-        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
-    assert_eq!(result, Err(finding));
+    assert_eq!(result, Err(in_u1(finding)));
 }
 
 /// Settings the model does not cover are faults, and so are the changes

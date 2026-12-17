@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_wdc::{Answer, Bus, Cpu, Inputs, Registers, Step};
 
 /// Instructions run from random states, for each opcode.
@@ -76,11 +76,11 @@ impl Ram {
 }
 
 impl Bus for Ram {
-    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+    fn read(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault> {
         Ok(Answer::Now(Ram::read(self, addr)))
     }
 
-    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, ComponentFault> {
         Ram::write(self, addr, value);
         Ok(Answer::Now(()))
     }

@@ -11,11 +11,12 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::device;
+use crate::testing::in_u1;
 
 const USART1: u32 = 0x4001_3800;
 const USART2: u32 = 0x4000_4400;
@@ -24,10 +25,10 @@ const IRQ_USART2: u32 = 28;
 
 /// `peripheral` refusing something it does not model.
 fn refused<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: peripheral.into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 struct Bench {
@@ -347,7 +348,9 @@ fn a_line_released_mid_frame_is_a_finding() {
     let (low, released) = (b.mcu.time_of_cycle(1000), b.mcu.time_of_cycle(1000 + 2 * BIT));
     b.mcu.schedule_drive(b.sender, Drive::Low, low);
     b.mcu.schedule_drive(b.sender, Drive::HighZ, released);
-    let Err(Fault::Finding { kind, net, by, .. }) = b.mcu.run_to(b.mcu.time_of_cycle(1200)) else {
+    let result = b.mcu.run_to(b.mcu.time_of_cycle(1200));
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) = result
+    else {
         panic!("no finding")
     };
     // The receiver sees the signal the GPIO passes on, not the pin.
@@ -599,11 +602,11 @@ fn unmodelled_settings_and_misuse_are_faults() {
     let refusal = refused("USART2", "writing USART_TDR while TXE is clear");
     assert_eq!(b.write(reg::TDR, 3), refusal);
     // Past the last register.
-    let no_model = Fault::Peripheral {
+    let no_model = ComponentFault::Peripheral {
         peripheral: "USART2".into(),
         fault: PeripheralFault::NoModel { register: None, offset: 0x30 },
     };
-    assert_eq!(b.mcu.write(USART2 + 0x30, Size::Word, 0), Err(no_model));
+    assert_eq!(b.mcu.write(USART2 + 0x30, Size::Word, 0), Err(in_u1(no_model)));
     b.at(1000).set(reg::CR1, 0);
     b.mcu.write(0x4002_103C, Size::Word, 0).unwrap();
     let refusal = refused("USART2", "a USART with its clock disabled in RCC");

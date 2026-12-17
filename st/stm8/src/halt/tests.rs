@@ -10,7 +10,7 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentId, Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{ACTIVE_HALT_NAME, HALT_NAME};
@@ -69,19 +69,38 @@ pub(crate) fn read(mcu: &mut Standalone, addr: u32) -> u32 {
     mcu.read(addr, Size::Byte).unwrap()
 }
 
-/// The fault that `mcu` stops with by `time`.
-pub(crate) fn fault_by(mcu: &mut Standalone, time: Time) -> Fault {
-    mcu.run_to(time).unwrap_err()
+/// The fault that `mcu` stops with by `time`, which must be one of U1, the
+/// chip under test.
+pub(crate) fn fault_by(mcu: &mut Standalone, time: Time) -> ComponentFault {
+    of_u1(mcu.run_to(time).unwrap_err())
+}
+
+/// The fault of U1, the chip under test, that `fault` is.
+pub(crate) fn of_u1(fault: Fault) -> ComponentFault {
+    let Fault::Component { component, fault } = fault else { panic!("not U1's: {fault}") };
+    assert_eq!(component.reference, "U1");
+    fault
+}
+
+/// `fault` in U1, the chip `part` under test, such as [`stm8s105::PART`].
+pub(crate) fn in_chip(part: &str, fault: ComponentFault) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some(part.into()) };
+    Fault::Component { component, fault }
+}
+
+/// `fault` in U1, the STM8S103F3 under test.
+pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
+    in_chip(stm8s103::PART, fault)
 }
 
 /// A fault that a peripheral of the model meets, naming it.
-pub(crate) fn unmodelled_in(peripheral: &str, what: &'static str) -> Fault {
+pub(crate) fn unmodelled_in(peripheral: &str, what: &'static str) -> ComponentFault {
     named(peripheral, PeripheralFault::Unmodelled { what })
 }
 
 /// `fault` in `peripheral`, as the chip names it.
-pub(crate) fn named(peripheral: &str, fault: PeripheralFault) -> Fault {
-    Fault::Peripheral { peripheral: peripheral.into(), fault }
+pub(crate) fn named(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
+    ComponentFault::Peripheral { peripheral: peripheral.into(), fault }
 }
 
 /// RM0016 rev 14 section 10.2.2: in Halt mode "the master clock is
@@ -227,7 +246,7 @@ fn halt_with_an_interrupt_pending_that_cannot_wake_the_chip_faults() {
          ldw x, #100\n wait: decw x\n jrne wait\n mov 0x5340, #0x00\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let fault = Fault::Unmodelled {
+    let fault = ComponentFault::Unmodelled {
         what: "HALT with an interrupt pending that cannot wake the chip from Halt mode, which \
                RM0016 rev 14 section 6.3 has wake it",
     };

@@ -62,7 +62,7 @@ mod tests;
 pub use cpu::{Access, Config, Cpu, Registers, Requests, Sleep, Step, flag};
 pub use description::{Description, Error};
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 /// The memory and peripherals around the core.
 ///
@@ -78,13 +78,13 @@ use microsim_core::Fault;
 /// wait.
 pub trait Bus {
     /// Read a byte of an instruction at `addr`, a 24-bit address.
-    fn fetch(&mut self, addr: u32) -> Result<u8, Fault>;
+    fn fetch(&mut self, addr: u32) -> Result<u8, ComponentFault>;
 
     /// Read a byte of data at `addr`, a 24-bit address.
-    fn read(&mut self, addr: u32) -> Result<Answer<u8>, Fault>;
+    fn read(&mut self, addr: u32) -> Result<Answer<u8>, ComponentFault>;
 
     /// Write a byte of data to `addr`, a 24-bit address.
-    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, Fault>;
+    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, ComponentFault>;
 }
 
 /// How a [`Bus`] answers a data access.

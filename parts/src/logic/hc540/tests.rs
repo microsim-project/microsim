@@ -3,7 +3,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::{check_function_table, output_delay, settled};
@@ -112,12 +112,14 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         }
         let other = sim.build(bench).add_driver(y);
         sim.schedule_drive(other, bus, Time::from_us(1));
-        let found = Fault::Finding {
-            kind: FindingKind::Contention,
-            net: Some("BUS".into()),
-            time: Time::from_us(1),
-            by: "Y1",
+        let found = Fault::Component {
             component: u1(),
+            fault: ComponentFault::Finding {
+                kind: FindingKind::Contention,
+                net: Some("BUS".into()),
+                time: Time::from_us(1),
+                by: "Y1",
+            },
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }

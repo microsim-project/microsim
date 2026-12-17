@@ -9,7 +9,7 @@
 //! and 0x0003, and port D's at 0x0001.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
@@ -19,7 +19,7 @@ use microsim_loader::parse_ihex;
 use super::*;
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{
-    EDGE, SLACK, driver, fall_at_edge, fault_by, marked, read, run, unmodelled_in,
+    EDGE, SLACK, driver, fall_at_edge, fault_by, in_u1, marked, read, run, unmodelled_in,
 };
 use crate::lsi::Lsi;
 use crate::rst::IWDGF;
@@ -299,7 +299,7 @@ fn wfi_with_awuen_set_faults() {
     let mut mcu =
         running(stm8_asm!("mov 0x50F1, #0x2E\n mov 0x50F2, #0x05\n mov 0x50F0, #0x10\n wfi"));
     let what = "WFI with the AWU enabled, which wakes the chip from Wait mode (AWU_CSR.AWUEN)";
-    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), Fault::Unmodelled { what });
+    assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), ComponentFault::Unmodelled { what });
 }
 
 /// RM0016 rev 14 table 26: AWU_CSR, AWU_APR and AWU_TBR reset to 0x00,
@@ -325,6 +325,6 @@ fn setting_a_reserved_bit_faults() {
     let reserved = unmodelled_in("AWU", "setting a reserved bit of an AWU register");
     for (addr, value) in [(0x50F0, 0x02), (0x50F0, 0x40), (0x50F1, 0x40), (0x50F2, 0x10)] {
         let mut mcu = running(stm8_asm!("loop: jra loop"));
-        assert_eq!(mcu.write(addr, Size::Byte, value), Err(reserved.clone()), "{addr:#x}");
+        assert_eq!(mcu.write(addr, Size::Byte, value), Err(in_u1(reserved.clone())), "{addr:#x}");
     }
 }

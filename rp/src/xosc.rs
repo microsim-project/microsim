@@ -136,9 +136,11 @@ mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
     use crate::rp2040::{Config, standalone};
+
+    use crate::tests::in_u1;
 
     const XOSC: u32 = 0x4002_4000;
     const CTRL: u32 = XOSC;
@@ -152,7 +154,8 @@ mod tests {
     const ENABLED: u32 = 1 << 12;
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral { peripheral: "XOSC".into(), fault: PeripheralFault::Unmodelled { what } }
+        let fault = PeripheralFault::Unmodelled { what };
+        in_u1(ComponentFault::Peripheral { peripheral: "XOSC".into(), fault })
     }
 
     fn chip() -> Standalone {
@@ -358,10 +361,10 @@ mod tests {
         let register = Some("DORMANT".into());
         assert_eq!(
             chip().write(DORMANT, Size::Word, 0x636F_6D61),
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "XOSC".into(),
                 fault: PeripheralFault::NoModel { register, offset: 8 }
-            })
+            }))
         );
     }
 }

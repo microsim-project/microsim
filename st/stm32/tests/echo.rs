@@ -4,7 +4,7 @@
 
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_stm32::reset::TYPICAL;
@@ -45,10 +45,14 @@ fn the_firmware_echoes_at_48_mhz() {
 #[test]
 fn switching_to_48_mhz_without_a_wait_state_is_a_fault() {
     let mut mcu = chip("echo-no-wait-state.elf");
-    let Err(Fault::Peripheral { peripheral, fault: PeripheralFault::Unmodelled { what } }) =
-        mcu.run_until(Time::from_ms(1))
-    else {
+    let Err(Fault::Component { component, fault }) = mcu.run_until(Time::from_ms(1)) else {
         panic!("no fault")
+    };
+    assert_eq!(component.reference, "U1");
+    let ComponentFault::Peripheral { peripheral, fault: PeripheralFault::Unmodelled { what } } =
+        fault
+    else {
+        panic!("{fault}")
     };
     assert_eq!(peripheral, "RCC", "the write that switches");
     assert!(what.contains("LATENCY"), "{what}");

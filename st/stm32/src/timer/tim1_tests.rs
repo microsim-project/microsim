@@ -10,13 +10,14 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::device;
+use crate::testing::in_u1;
 
 const TIM1: u32 = 0x4001_2C00;
 /// RM0490 rev 6 table 56.
@@ -25,10 +26,10 @@ const IRQ_TIM1_CC: u32 = 14;
 
 /// TIM1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "TIM1".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 struct Bench {

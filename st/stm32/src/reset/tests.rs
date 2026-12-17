@@ -2,16 +2,16 @@
 //! sections 5.2.1, 6.1.2 and 8.3.15, and DS13867 rev 4 tables 26 and 53.
 
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{Component, FindingKind};
+use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::{Config, Standalone, Stop, device};
+use crate::testing::in_u1;
 
 /// Enables GPIOA, drives PA5 high and spins.
 const PA5_ON: &[u8] = thumb_asm!(
@@ -416,10 +416,10 @@ fn as_the_reset_pin_pf2_is_no_gpio_pin() {
         let mut mcu = with(Config::new(device()).option("NRST_MODE", mode), PF2_ON);
         assert_eq!(
             mcu.run_to(Time::from_ms(1)),
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "GPIOF".into(),
                 fault: PeripheralFault::Unmodelled { what },
-            }),
+            })),
             "NRST_MODE {mode:#04b}"
         );
     }
@@ -437,14 +437,13 @@ fn a_pulse_on_nrst_shorter_than_350_ns_is_a_finding() {
     let (_, button) = nrst_button(&mut mcu);
     let rose = us(20) + Time::from_ns(349);
     press(&mut mcu, button, us(20), rose);
-    let fault = Fault::Finding {
+    let fault = ComponentFault::Finding {
         kind: FindingKind::PulseDuration,
         net: Some("PF2".into()),
         time: rose,
         by: BY,
-        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
-    assert_eq!(mcu.run_to(us(100)), Err(fault));
+    assert_eq!(mcu.run_to(us(100)), Err(in_u1(fault)));
 
     let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
     let (_, button) = nrst_button(&mut mcu);
@@ -478,14 +477,13 @@ fn nrst_at_a_level_nobody_knows_is_a_finding() {
     let mut mcu = chip(Config::new(device()).start_up(StartUp::Skip));
     let (_, button) = nrst_button(&mut mcu);
     mcu.schedule_drive(button, Drive::Unknown, us(20));
-    let fault = Fault::Finding {
+    let fault = ComponentFault::Finding {
         kind: FindingKind::UnknownInput,
         net: Some("PF2".into()),
         time: us(20),
         by: BY,
-        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
-    assert_eq!(mcu.run_to(us(100)), Err(fault));
+    assert_eq!(mcu.run_to(us(100)), Err(in_u1(fault)));
 }
 
 /// The options are as the chip is shipped: NRST_MODE bidirectional.

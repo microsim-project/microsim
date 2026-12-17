@@ -509,8 +509,8 @@ impl Via {
         }
     }
 
-    /// Fault where T1 drives PB7 while DDRB makes it an input, or T2 counts
-    /// pulses on PB6 while DDRB makes it an output, which the datasheet
+    /// Fault where T1 drives PB7 while DDRB makes it an input, or T2
+    /// counts pulses on PB6 while DDRB makes it an output, which the datasheet
     /// does not describe.
     // TODO: settle on hardware whether ACR7 drives PB7 with DDRB7 clear.
     fn check_pb6_and_pb7(&self, acr: u8, ddrb: u8) -> Result<(), PeripheralFault> {
@@ -625,9 +625,9 @@ impl Via {
         }
     }
 
-    /// Fault on an access to T2 that would disturb its timing of the shift
-    /// register, which the datasheet does not describe. T2's low latch sets
-    /// the rate in modes 001, 100 and 101. Sections 2.12.2 and 2.13.1.
+    /// Fault on an access to T2 that would disturb its timing of the
+    /// shift register, which the datasheet does not describe. T2's low latch
+    /// sets the rate in modes 001, 100 and 101. Sections 2.12.2 and 2.13.1.
     fn check_t2_free(&self) -> Result<(), PeripheralFault> {
         if self.mode().under_t2() {
             return Err(PeripheralFault::Unmodelled {

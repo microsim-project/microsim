@@ -281,12 +281,12 @@ impl Registers for Xip {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_asm::thumb_asm;
-    use microsim_core::Fault;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::Stop;
     use microsim_core::sim::net::Level;
+    use microsim_core::{ComponentFault, Fault};
 
-    use crate::tests::{chip_with_flash_running, code, release};
+    use crate::tests::{chip_with_flash_running, code, in_u1, release};
 
     const IO_QSPI: u32 = 0x4001_8000;
     const PADS_QSPI: u32 = 0x4002_0000;
@@ -381,7 +381,8 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral { peripheral: "XIP_SSI".into(), fault: super::unmodelled(what) }
+        let fault = super::unmodelled(what);
+        in_u1(ComponentFault::Peripheral { peripheral: "XIP_SSI".into(), fault })
     }
 
     /// A read from the XIP window reads the flash at its address through an SSI

@@ -10,16 +10,16 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Component, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
 
 use super::*;
 use crate::dma;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 
 const I2C1: u32 = 0x4000_5400;
 const GPIOB: u32 = 0x5000_0400;
@@ -42,10 +42,10 @@ const PCF8574: u32 = 0x20 << 1;
 
 /// I2C1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "I2C1".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 /// Sleeps in a WFI loop.
@@ -505,16 +505,15 @@ fn a_line_without_a_pull_up_is_a_finding() {
     b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
     let at = b.now();
     let result = b.mcu.run_to(b.mcu.time_of_cycle(at + 100));
-    let fault = |net: &str| Fault::Finding {
+    let fault = |net: &str| ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
         net: Some(net.into()),
         // The bus has been free since reset, so the START waits only for
         // the low time that stands in for tBUF.
         time: b.mcu.time_of_cycle(at.max(SCLL)),
         by: "an I2C controller",
-        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
-    assert_eq!(result, Err(fault("I2C1_SCL_IN")));
+    assert_eq!(result, Err(in_u1(fault("I2C1_SCL_IN"))));
 }
 
 /// A byte or half-word write is the word that the APB bridge makes of it,

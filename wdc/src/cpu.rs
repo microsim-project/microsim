@@ -33,7 +33,7 @@
 //! to the firmware (W65C02S datasheet of 2022-04-08, section 3.11: "All
 //! Registers are initialized by software except the Decimal and Interrupt
 //! disable mode select bits"). Using one before the firmware set it is a
-//! [`Fault::Undefined`].
+//! [`ComponentFault::Undefined`].
 //!
 //! The flags are copied onto the stack by PHP, BRK and the interrupts. An
 //! undefined flag is copied as 0, and is defined after PLP or RTI pulls it
@@ -41,7 +41,7 @@
 // TODO: carry undefined flags through the stack, so that one pulled back
 // is still undefined.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 /// The vectors. W65C02S datasheet of 2022-04-08, table 3-1.
 pub const NMI_VECTOR: u16 = 0xFFFA;
@@ -68,16 +68,16 @@ pub mod flag {
 /// every cycle.
 pub trait Bus {
     /// Read `addr`.
-    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault>;
+    fn read(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault>;
 
     /// Read `addr` in a cycle whose data the core throws away. The access
     /// is the same on the bus, but its value does not matter.
-    fn discard(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+    fn discard(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault> {
         self.read(addr)
     }
 
     /// Write `value` to `addr`.
-    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault>;
+    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, ComponentFault>;
 
     /// The interrupt inputs as they were at `cycle`, counted as
     /// [`Cpu::now`] counts. The core asks for the cycle it is at, or for an
@@ -195,11 +195,11 @@ pub(crate) struct State {
 pub(crate) enum Stop {
     /// It waits for whoever runs the core to do this access.
     Io(Access),
-    Fault(Fault),
+    Fault(ComponentFault),
 }
 
-impl From<Fault> for Stop {
-    fn from(fault: Fault) -> Stop {
+impl From<ComponentFault> for Stop {
+    fn from(fault: ComponentFault) -> Stop {
         Stop::Fault(fault)
     }
 }
@@ -321,7 +321,7 @@ impl Cpu {
 
     /// Do the next thing: the reset sequence, the entry to an interrupt,
     /// or one instruction.
-    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
+    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, ComponentFault> {
         assert!(!self.waiting, "a step while another waits for its access");
         self.journal.clear();
         self.sample(bus);
@@ -334,8 +334,8 @@ impl Cpu {
     pub fn resume<B: Bus>(
         &mut self,
         bus: &mut B,
-        answer: Result<u8, Fault>,
-    ) -> Result<Step, Fault> {
+        answer: Result<u8, ComponentFault>,
+    ) -> Result<Step, ComponentFault> {
         assert!(self.waiting, "a resume without a step that waits");
         self.waiting = false;
         self.journal.push(answer?);
@@ -344,7 +344,7 @@ impl Cpu {
 
     /// Run the operation in progress from its start, replaying what is
     /// in the journal.
-    fn run<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
+    fn run<B: Bus>(&mut self, bus: &mut B) -> Result<Step, ComponentFault> {
         self.st = self.start;
         self.cycle = 0;
         self.poll_i = None;
@@ -516,7 +516,7 @@ impl Cpu {
         &mut self,
         bus: &mut B,
         addr: u16,
-        read: fn(&mut B, u16) -> Result<Answer<u8>, Fault>,
+        read: fn(&mut B, u16) -> Result<Answer<u8>, ComponentFault>,
     ) -> Result<u8, Stop> {
         if let Some(&value) = self.journal.get(self.cycle) {
             self.cycle += 1;
@@ -583,7 +583,7 @@ impl Cpu {
 
     fn defined(&self, bit: u16, what: &'static str) -> Result<(), Stop> {
         if self.st.known & bit == 0 {
-            return Err(Stop::Fault(Fault::Undefined { what }));
+            return Err(Stop::Fault(ComponentFault::Undefined { what }));
         }
         Ok(())
     }

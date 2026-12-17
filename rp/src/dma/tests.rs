@@ -9,10 +9,10 @@ use microsim_arm::scs::exception::IRQ0;
 use microsim_asm::{pio_asm, thumb_asm};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use crate::rp2040::{self, Config};
-use crate::tests::{chip_running, code, release, rom_with};
+use crate::tests::{chip_running, code, in_u1, release, rom_with};
 
 const DMA: u32 = 0x5000_0000;
 const SRAM: u32 = 0x2000_0000;
@@ -168,7 +168,8 @@ const TO: u32 = SRAM + 0x2000;
 
 /// The DMA's fault for `what`.
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::Peripheral { peripheral: "DMA".into(), fault: PeripheralFault::Unmodelled { what } }
+    let fault = PeripheralFault::Unmodelled { what };
+    in_u1(ComponentFault::Peripheral { peripheral: "DMA".into(), fault })
 }
 
 // ---- transfers ----
@@ -855,11 +856,11 @@ fn the_sniffer_and_fifo_levels_are_not_modelled() {
     let mut chip = chip();
     for (offset, register) in [(SNIFF_CTRL, "SNIFF_CTRL"), (FIFO_LEVELS, "FIFO_LEVELS")] {
         let read = chip.read(DMA + offset, Size::Word);
-        let fault = Fault::Peripheral {
+        let fault = ComponentFault::Peripheral {
             peripheral: "DMA".into(),
             fault: PeripheralFault::NoModel { register: Some(register.into()), offset },
         };
-        assert_eq!(read, Err(fault));
+        assert_eq!(read, Err(in_u1(fault)));
     }
 }
 
@@ -1219,10 +1220,10 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
     let what = "a core's access to a PIO FIFO that the DMA serves";
     assert_eq!(
         stopped,
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "PIO0".into(),
             fault: PeripheralFault::Unmodelled { what }
-        })
+        }))
     );
 }
 

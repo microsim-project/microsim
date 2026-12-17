@@ -4,10 +4,10 @@
 use super::*;
 use crate::atmega328p::{self, Config, Standalone, StartUp, Stop};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{crystal, load_elf_for};
+use crate::testing::{crystal, in_atmega328p, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_core::sim::net::{Drive, DriverId};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{ComponentFault, FindingKind};
 
 /// Turns PB5 on and spins.
 const PB5_ON: &[u8] = avr_asm!(
@@ -186,14 +186,13 @@ fn a_reset_pulse_shorter_than_trst_is_a_finding() {
     let (mut mcu, _, button, _) = chip(quick());
     press(&mut mcu, button, us(20), us(20) + Time::from_ns(2_437));
     let finding = Finding::pulse_duration(mcu.pin("PC6").unwrap(), Time::from_ns(22_437), BY);
-    let fault = Fault::Finding {
+    let fault = ComponentFault::Finding {
         kind: FindingKind::PulseDuration,
         net: Some("PC6".into()),
         time: finding.time,
         by: BY,
-        component: Component { reference: "U1".into(), value: Some("ATmega328P".into()) },
     };
-    assert_eq!(mcu.run_to(us(100)), Err(fault));
+    assert_eq!(mcu.run_to(us(100)), Err(in_atmega328p(fault)));
 
     let (mut mcu, _, button, _) = chip(quick());
     press(&mut mcu, button, us(20), us(20) + MIN_PULSE);
@@ -246,14 +245,13 @@ fn a_later_reset_is_not_taken_for_one_of_the_reset_pin() {
 fn reset_at_a_level_nobody_knows_is_a_finding() {
     let (mut mcu, _, button, _) = chip(quick());
     mcu.schedule_drive(button, Drive::Unknown, us(20));
-    let fault = Fault::Finding {
+    let fault = ComponentFault::Finding {
         kind: FindingKind::UnknownInput,
         net: Some("PC6".into()),
         time: us(20),
         by: BY,
-        component: Component { reference: "U1".into(), value: Some("ATmega328P".into()) },
     };
-    assert_eq!(mcu.run_to(us(100)), Err(fault));
+    assert_eq!(mcu.run_to(us(100)), Err(in_atmega328p(fault)));
 }
 
 /// A pulse between two slow cycles of the chip still resets it for a cycle.

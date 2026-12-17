@@ -7,7 +7,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, Segment, parse_elf};
 
 use crate::exception_tests::label;
@@ -17,8 +17,14 @@ use microsim_core::chip::BuildError;
 use crate::{Config, Size};
 
 /// `fault`, raised by the peripheral `peripheral`, as the chip names it.
-fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> Fault {
-    Fault::Peripheral { peripheral: peripheral.into(), fault }
+fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
+    ComponentFault::Peripheral { peripheral: peripheral.into(), fault }
+}
+
+/// The fault `fault` in U1, the chip "TEST" that most tests build.
+fn in_u1(fault: ComponentFault) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some("TEST".into()) };
+    Fault::Component { component, fault }
 }
 
 /// A chip that a closure describes, adding the nets and drivers of its
@@ -560,7 +566,9 @@ fn a_reset_request_that_no_peripheral_takes_is_unmodelled() {
     let (mut mcu, _) = chip(RESETS_ITSELF_TWICE);
     assert_eq!(
         mcu.run(1_000),
-        Err(Fault::Unmodelled { what: "a system reset request (AIRCR.SYSRESETREQ)" })
+        Err(in_u1(ComponentFault::Unmodelled {
+            what: "a system reset request (AIRCR.SYSRESETREQ)"
+        }))
     );
     assert_eq!(starts(&mcu), 1);
 }
@@ -580,7 +588,7 @@ fn only_the_core_can_wait_for_an_answer() {
     ));
     mcu.cpu.r[0] = SLOW;
     let what = "an access from outside the core that is answered later";
-    let refused = Err(in_peripheral("SLOW", PeripheralFault::Unmodelled { what }));
+    let refused = Err(in_u1(in_peripheral("SLOW", PeripheralFault::Unmodelled { what })));
     assert_eq!(mcu.read(SLOW, Size::Word), refused);
     assert_eq!(mcu.run_until(us(10)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(SLOW, Size::Word), refused);
@@ -641,14 +649,15 @@ fn code_that_a_peripheral_lets_the_core_read_ahead_runs_without_accesses() {
     mcu.reset_core();
     mcu.cpu.r[4] = (PEEKED_CODE + 8) | 1;
     let after = PeripheralFault::Unmodelled { what: "code after the program" };
-    assert_eq!(mcu.run(1_000), Err(in_peripheral("PEEKED_CODE", after)));
+    assert_eq!(mcu.run(1_000), Err(in_u1(in_peripheral("PEEKED_CODE", after))));
 }
 
 #[test]
 fn a_fetch_from_an_address_that_nothing_has_is_a_bad_program_address() {
     let (mut mcu, _) = chip(BX_R4);
     mcu.cpu.r[4] = 0x6000_0001;
-    assert_eq!(mcu.run(1_000), Err(Fault::BadProgramAddress { word_addr: 0x6000_0000 }));
+    let fault = ComponentFault::BadProgramAddress { word_addr: 0x6000_0000 };
+    assert_eq!(mcu.run(1_000), Err(in_u1(fault)));
 }
 
 #[test]
@@ -656,7 +665,7 @@ fn a_fault_of_the_peripheral_that_holds_the_code_names_it() {
     let (mut mcu, _) = chip(BX_R4);
     mcu.cpu.r[4] = (CODE + 8) | 1;
     let after = PeripheralFault::Unmodelled { what: "code after the program" };
-    assert_eq!(mcu.run(1_000), Err(in_peripheral("CODE", after)));
+    assert_eq!(mcu.run(1_000), Err(in_u1(in_peripheral("CODE", after))));
 }
 
 #[test]
@@ -676,7 +685,8 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
     mcu.write(0x5000_0000, Size::Word, 1).unwrap();
     assert_eq!(mcu.read(LED, Size::Word), Ok(1));
     assert_eq!(mcu.read(0x5000_0000, Size::Word), Ok(1));
-    assert_eq!(mcu.read(0x5000_0004, Size::Word), Err(Fault::BadDataAddress { addr: 0x5000_0004 }));
+    let fault = ComponentFault::BadDataAddress { addr: 0x5000_0004 };
+    assert_eq!(mcu.read(0x5000_0004, Size::Word), Err(in_u1(fault)));
 }
 
 #[test]
@@ -903,10 +913,12 @@ fn a_write_to_a_rom_has_no_effect_and_one_to_flash_is_not_modelled() {
     let mut mcu = Standalone::new(builder).unwrap();
     assert_eq!(mcu.write(0, Size::Word, 0xFFFF_FFFF), Ok(()));
     assert_eq!(mcu.read(0, Size::Word), Ok(0x4433_2211));
-    assert_eq!(
-        mcu.write(FLASH, Size::Word, 0),
-        Err(Fault::Unmodelled { what: "writing to flash" })
-    );
+    let component = Component { reference: "U1".into(), value: Some("SAMPLE".into()) };
+    let fault = ComponentFault::Unmodelled { what: "writing to flash" };
+    let result = mcu.write(FLASH, Size::Word, 0);
+    assert_eq!(result, Err(Fault::Component { component, fault }));
+    let message = "U1 (SAMPLE): writing to flash is not modelled yet";
+    assert_eq!(result.unwrap_err().to_string(), message);
 }
 
 /// Without memory at address 0 the core has no vector table to reset
@@ -1193,7 +1205,7 @@ fn a_reset_from_a_peripheral_stops_the_run_if_another_cannot_reset() {
     mcu.schedule_drive(nrst, Drive::Low, us(30));
     assert_eq!(
         mcu.run_to(us(50)),
-        Err(in_peripheral("I2C", PeripheralFault::Unmodelled { what: "its reset" }))
+        Err(in_u1(in_peripheral("I2C", PeripheralFault::Unmodelled { what: "its reset" })))
     );
 }
 
@@ -1231,5 +1243,5 @@ fn a_fault_in_a_bus_masters_access_stops_the_run() {
     let (mut mcu, _) = chip(COPIES_A_WORD);
     (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[4], mcu.cpu.r[5]) = (RAM, 1, COPY, CLOCK);
     let what = "a bus master's write that changes the clock";
-    assert_eq!(mcu.run_to(us(30)), Err(Fault::Unmodelled { what }));
+    assert_eq!(mcu.run_to(us(30)), Err(in_u1(ComponentFault::Unmodelled { what })));
 }

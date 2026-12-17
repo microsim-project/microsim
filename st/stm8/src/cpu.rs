@@ -87,12 +87,12 @@
 //! After DIVW by zero, "the quotient and remainder values are
 //! indeterminate", PM0044 rev 3, section 7.4. X and Y are then undefined
 //! until the firmware loads them, and using one is a
-//! [`Fault::Undefined`].
+//! [`ComponentFault::Undefined`].
 
 // TODO: measure the pipeline's stalls on an STM8S, and count them.
 // TODO: measure how many cycles waking from WFI and HALT takes.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use crate::decode::Index;
 use crate::{Answer, Bus};
@@ -262,13 +262,13 @@ pub(crate) struct State {
 pub(crate) enum Stop {
     /// It waits for whoever runs the core to do this access.
     Io(Access),
-    Fault(Fault),
+    Fault(ComponentFault),
     /// The opcode, with its prefix in the byte above it, is illegal.
     Illegal(u32),
 }
 
-impl From<Fault> for Stop {
-    fn from(fault: Fault) -> Stop {
+impl From<ComponentFault> for Stop {
+    fn from(fault: ComponentFault) -> Stop {
         Stop::Fault(fault)
     }
 }
@@ -430,7 +430,7 @@ impl Cpu {
     }
 
     /// Take an interrupt, or run one instruction, or, asleep, nothing.
-    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
+    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, ComponentFault> {
         assert!(!self.waiting, "a step while another waits for its access");
         self.entering = self.next_interrupt();
         if self.st.sleep.is_some() && self.entering.is_none() {
@@ -446,8 +446,8 @@ impl Cpu {
     pub fn resume<B: Bus>(
         &mut self,
         bus: &mut B,
-        answer: Result<u8, Fault>,
-    ) -> Result<Step, Fault> {
+        answer: Result<u8, ComponentFault>,
+    ) -> Result<Step, ComponentFault> {
         assert!(self.waiting, "a resume without a step that waits");
         self.waiting = false;
         self.journal.push(answer?);
@@ -456,7 +456,7 @@ impl Cpu {
 
     /// Run the instruction in progress from its start, replaying what is
     /// in the journal.
-    fn run<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Fault> {
+    fn run<B: Bus>(&mut self, bus: &mut B) -> Result<Step, ComponentFault> {
         self.st = self.start;
         self.access = 0;
         self.cycles = 0;
@@ -617,7 +617,7 @@ impl Cpu {
 
     fn defined(&self, bits: u8, what: &'static str) -> Result<(), Stop> {
         if self.st.known & bits != bits {
-            return Err(Stop::Fault(Fault::Undefined { what }));
+            return Err(Stop::Fault(ComponentFault::Undefined { what }));
         }
         Ok(())
     }

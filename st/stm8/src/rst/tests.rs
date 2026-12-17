@@ -6,12 +6,12 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use super::{ILLOPF, IWDGF, WWDGF};
 use crate::chip::{Config, Standalone};
-use crate::halt::tests::named;
+use crate::halt::tests::{in_u1, named, of_u1};
 use crate::{stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The most cycles a test program runs before it loops.
@@ -33,8 +33,8 @@ fn chip(hex: &str) -> Standalone {
     mcu
 }
 
-fn rst_sr(mcu: &mut Standalone) -> Result<u32, Fault> {
-    mcu.read(RST_SR, Size::Byte)
+fn rst_sr(mcu: &mut Standalone) -> Result<u32, ComponentFault> {
+    mcu.read(RST_SR, Size::Byte).map_err(of_u1)
 }
 
 /// A chip that has run the illegal opcode, and been reset for it.
@@ -124,9 +124,9 @@ fn an_access_wider_than_a_byte_faults() {
     let mut mcu = chip(stm8_asm!("loop: jra loop"));
     assert_eq!(
         mcu.read(RST_SR, Size::Half),
-        Err(named(
+        Err(in_u1(named(
             "RST",
             PeripheralFault::Unmodelled { what: "an access to RST_SR wider than a byte" }
-        ))
+        )))
     );
 }

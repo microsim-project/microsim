@@ -5,7 +5,7 @@
 //! levels of A2, A1 and A0 follow (section 7.1.1). The address pins have
 //! no pull-ups and must be held high or low (section 7.1): one that floats
 //! is a finding, and since nobody knows whether the chip answers then,
-//! the run stops with [`Fault::Undefined`].
+//! the run stops with [`ComponentFault::Undefined`].
 //!
 //! The chip has no registers but the port (section 8). Each byte written
 //! to it sets P7 to P0, and each byte read from it gives their levels.
@@ -64,7 +64,7 @@
 
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
-use microsim_core::{Fault, Finding};
+use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::{self, Interrupted, Labels, Requirements, Target};
@@ -275,11 +275,11 @@ impl Chip {
     }
 
     /// Whether the chip answers to a 7-bit address.
-    fn answers_to(&self, address: u8) -> Result<bool, Fault> {
+    fn answers_to(&self, address: u8) -> Result<bool, ComponentFault> {
         let mut pins = 0;
         for (bit, input) in self.address.iter().enumerate() {
             let Some(high) = input.sample() else {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "whether a PCF8574 answers with an address pin that is not a plain 0 \
                            or 1",
                 });
@@ -379,7 +379,10 @@ async fn watch(chip: &mut Chip) {
 
 /// Serve one transfer, from its START. A START or STOP that cuts it short
 /// ends it as `Ok(Err(..))`.
-async fn transfer(bus: &mut Target, chip: &mut Chip) -> Result<Result<(), Interrupted>, Fault> {
+async fn transfer(
+    bus: &mut Target,
+    chip: &mut Chip,
+) -> Result<Result<(), Interrupted>, ComponentFault> {
     let address = match bus.receive().await {
         Ok(address) => address,
         Err(interrupted) => return Ok(Err(interrupted)),

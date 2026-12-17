@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::parse_ihex;
 use microsim_stm8::Registers;
 use microsim_stm8::bare::{Machine, RAM_SIZE};
@@ -161,7 +161,7 @@ fn compare(name: &str, hex: &str) -> u32 {
             Record::Stop(at, 106, reason) => {
                 assert_eq!(at, pc, "{name}: step {steps}: ucsim stopped elsewhere: {reason}");
                 match machine.step() {
-                    Err(Fault::InvalidOpcode { .. }) => break,
+                    Err(ComponentFault::InvalidOpcode { .. }) => break,
                     other => panic!("{name}: step {steps}: ucsim: {reason}, microsim: {other:?}"),
                 }
             }

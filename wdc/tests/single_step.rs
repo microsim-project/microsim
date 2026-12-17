@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_wdc::{Answer, Bus, Cpu, Inputs, Registers, Step};
 use serde::Deserialize;
 
@@ -52,13 +52,13 @@ struct Ram {
 }
 
 impl Bus for Ram {
-    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+    fn read(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault> {
         let value = self.memory[usize::from(addr)];
         self.cycles.push((addr, value, "read"));
         Ok(Answer::Now(value))
     }
 
-    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, ComponentFault> {
         self.memory[usize::from(addr)] = value;
         self.cycles.push((addr, value, "write"));
         Ok(Answer::Now(()))

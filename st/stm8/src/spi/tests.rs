@@ -9,7 +9,7 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentId, Fault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 use microsim_logic::buffer::{Timing, buffer};
 use microsim_logic::{In, Out};
@@ -17,6 +17,7 @@ use microsim_parts::memory::w25q16jv::{self, Part};
 
 use crate::chip::{Config, Standalone};
 use crate::description::Description;
+use crate::halt::tests::{in_chip, of_u1};
 use crate::{stm8s103, stm8s105};
 
 /// The SPI's registers. DS6120 rev 15 table 8.
@@ -66,8 +67,11 @@ const TXE: u32 = 1 << 1;
 const RXNE: u32 = 1 << 0;
 
 /// The SPI refusing something it does not model.
-fn refused(what: &'static str) -> Result<(), Fault> {
-    Err(Fault::Peripheral { peripheral: "SPI".into(), fault: PeripheralFault::Unmodelled { what } })
+fn refused(what: &'static str) -> Result<(), ComponentFault> {
+    Err(ComponentFault::Peripheral {
+        peripheral: "SPI".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 struct Bench {
@@ -167,8 +171,8 @@ impl Bench {
         self.mcu.cycles()
     }
 
-    fn write(&mut self, addr: u32, value: u32) -> Result<(), Fault> {
-        self.mcu.write(addr, Size::Byte, value)
+    fn write(&mut self, addr: u32, value: u32) -> Result<(), ComponentFault> {
+        self.mcu.write(addr, Size::Byte, value).map_err(of_u1)
     }
 
     fn set(&mut self, addr: u32, value: u32) -> &mut Self {
@@ -485,12 +489,12 @@ fn hardware_nss_is_undefined_where_no_pin_carries_it() {
     let mut b = bench();
     let fault = b.write(SPI_CR1, MASTER | SPE);
     assert!(
-        matches!(fault, Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI"),
+        matches!(fault, Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI"),
         "{fault:?}"
     );
     b.set(SPI_CR2, SOFTWARE_NSS).set(SPI_CR1, MASTER | SPE);
     assert!(
-        matches!(b.write(SPI_CR2, 0), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI")
+        matches!(b.write(SPI_CR2, 0), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI")
     );
 }
 
@@ -573,12 +577,15 @@ fn a_slave_deselected_in_the_middle_of_a_byte_faults() {
     let fault = b.mcu.run_to(b.mcu.time_of_cycle(now + 10));
     assert_eq!(
         fault,
-        Err(Fault::Peripheral {
-            peripheral: "SPI".into(),
-            fault: PeripheralFault::Unmodelled {
-                what: "the SPI deselected as slave in the middle of a byte"
-            },
-        })
+        Err(in_chip(
+            stm8s105::PART,
+            ComponentFault::Peripheral {
+                peripheral: "SPI".into(),
+                fault: PeripheralFault::Unmodelled {
+                    what: "the SPI deselected as slave in the middle of a byte"
+                },
+            }
+        ))
     );
 }
 
@@ -660,9 +667,9 @@ fn writes_that_rm0016_rules_out_fault() {
 fn a_read_of_rxcrcr_or_txcrcr_is_undefined() {
     let mut b = bench();
     for addr in [SPI_RXCRCR, SPI_TXCRCR] {
-        let read = b.mcu.read(addr, Size::Byte);
+        let read = b.mcu.read(addr, Size::Byte).map_err(of_u1);
         assert!(
-            matches!(read, Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI"),
+            matches!(read, Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "SPI"),
             "{read:?}"
         );
     }

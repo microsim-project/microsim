@@ -10,12 +10,12 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
-use microsim_core::{ComponentId, Fault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
 use microsim_loader::parse_ihex;
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 
 use crate::chip::{Config, Standalone};
-use crate::halt::tests::named;
+use crate::halt::tests::{in_u1, named, of_u1};
 use crate::stm8s103;
 
 /// The I2C's registers. DS6120 rev 15 table 8.
@@ -86,8 +86,11 @@ const DUTY: u32 = 1 << 6;
 const ADDCONF: u32 = 1 << 6;
 
 /// The I2C refusing something it does not model.
-fn refused(what: &'static str) -> Result<(), Fault> {
-    Err(Fault::Peripheral { peripheral: "I2C".into(), fault: PeripheralFault::Unmodelled { what } })
+fn refused(what: &'static str) -> Result<(), ComponentFault> {
+    Err(ComponentFault::Peripheral {
+        peripheral: "I2C".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    })
 }
 
 struct Bench {
@@ -204,8 +207,8 @@ impl Bench {
         self.mcu.cycles()
     }
 
-    fn write(&mut self, addr: u32, value: u32) -> Result<(), Fault> {
-        self.mcu.write(addr, Size::Byte, value)
+    fn write(&mut self, addr: u32, value: u32) -> Result<(), ComponentFault> {
+        self.mcu.write(addr, Size::Byte, value).map_err(of_u1)
     }
 
     fn set(&mut self, addr: u32, value: u32) -> &mut Self {
@@ -683,18 +686,18 @@ fn a_start_checks_the_clock_settings() {
     let time = b.mcu.time_of_cycle(next);
     assert_eq!(
         b.mcu.run_to(time),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "I2C".into(),
             fault: PeripheralFault::Unmodelled { what: "FREQR other than fMASTER in MHz" },
-        })
+        }))
     );
     let mut b = board(stm8_asm!("wfi"), false);
     b.set(FREQR, 2).set(CCRL, 8).set(TRISER, TRISE as u32).set(CR1, PE);
     b.set(CR2, START);
     let next = b.now() + 2;
     let time = b.mcu.time_of_cycle(next);
-    let Err(Fault::Peripheral { fault: PeripheralFault::Unmodelled { what }, .. }) =
-        b.mcu.run_to(time)
+    let Err(ComponentFault::Peripheral { fault: PeripheralFault::Unmodelled { what }, .. }) =
+        b.mcu.run_to(time).map_err(of_u1)
     else {
         panic!()
     };
@@ -725,19 +728,19 @@ fn what_the_model_leaves_out_faults() {
     assert_eq!(b.write(PECR, 0), refused("PEC (PECR)"));
     assert_eq!(b.write(OARH, ADDCONF), Ok(()));
     assert!(
-        matches!(b.write(OARH, 0), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "I2C")
+        matches!(b.write(OARH, 0), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "I2C")
     );
     b.start().set(DR, 0xF0);
     let next = b.now() + 2;
     let time = b.mcu.time_of_cycle(next);
     assert_eq!(
         b.mcu.run_to(time),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "I2C".into(),
             fault: PeripheralFault::Unmodelled {
                 what: "10-bit addresses (a header 11110xx in DR)"
             },
-        })
+        }))
     );
 }
 
@@ -752,12 +755,12 @@ fn a_start_by_another_device_faults() {
     let time = b.mcu.time_of_cycle(next);
     assert_eq!(
         b.mcu.run_to(time),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "I2C".into(),
             fault: PeripheralFault::Unmodelled {
                 what: "a START by another device, which needs I2C slave mode"
             },
-        })
+        }))
     );
 }
 

@@ -8,13 +8,13 @@ use microsim_core::chip::{Core, StartUp};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{Segment, parse_ihex};
 
 use super::{Config, RESET_HZ, Standalone};
 use crate::description::Description;
 use crate::flag::I0;
-use crate::halt::tests::named;
+use crate::halt::tests::{in_chip, in_u1, named, of_u1};
 use crate::{Error, Sleep, stm8s, stm8s003, stm8s103, stm8s105, stm8s207};
 
 /// The most cycles a test program runs.
@@ -35,8 +35,8 @@ fn chip(hex: &str) -> Standalone {
 }
 
 /// The fault that the program `hex` stops with.
-fn fault(hex: &str) -> Fault {
-    chip(hex).run(MAX_CYCLES).unwrap_err()
+fn fault(hex: &str) -> ComponentFault {
+    of_u1(chip(hex).run(MAX_CYCLES).unwrap_err())
 }
 
 // ---- memories ----
@@ -61,15 +61,21 @@ fn the_stack_starts_at_the_top_of_ram() {
 
 #[test]
 fn an_address_that_nothing_has_faults() {
-    assert_eq!(fault(stm8_asm!("ld a, 0x0400\n jra .")), Fault::BadDataAddress { addr: 0x0400 });
-    assert_eq!(fault(stm8_asm!("jpf 0x00A000")), Fault::BadProgramAddress { word_addr: 0xA000 });
+    assert_eq!(
+        fault(stm8_asm!("ld a, 0x0400\n jra .")),
+        ComponentFault::BadDataAddress { addr: 0x0400 }
+    );
+    assert_eq!(
+        fault(stm8_asm!("jpf 0x00A000")),
+        ComponentFault::BadProgramAddress { word_addr: 0xA000 }
+    );
 }
 
 /// SRAM powers up holding no known value.
 #[test]
 fn a_read_of_ram_that_nothing_has_written_is_a_finding() {
     let hex = stm8_asm!("ld a, 0x0100\n ld 0x0000, a\n jra .");
-    let Fault::Finding { kind, by, .. } = fault(hex) else { panic!("not a finding") };
+    let ComponentFault::Finding { kind, by, .. } = fault(hex) else { panic!("not a finding") };
     assert_eq!((kind, by), (FindingKind::UnwrittenMemory, "the STM8 core"));
     let mut mcu = chip(hex);
     mcu.sim.allow(FindingKind::UnwrittenMemory);
@@ -80,7 +86,7 @@ fn a_read_of_ram_that_nothing_has_written_is_a_finding() {
 fn running_code_from_ram_that_nothing_has_written_faults() {
     assert_eq!(
         fault(stm8_asm!("jp 0x0100")),
-        Fault::Undefined { what: "an instruction fetched from RAM nothing has written" }
+        ComponentFault::Undefined { what: "an instruction fetched from RAM nothing has written" }
     );
 }
 
@@ -110,10 +116,11 @@ fn erased_flash_reads_as_0x00() {
 fn the_unique_id_faults_when_touched() {
     assert_eq!(
         fault(stm8_asm!("ld a, 0x4865\n jra .")),
-        Fault::Unmodelled { what: "access to the unique ID" }
+        ComponentFault::Unmodelled { what: "access to the unique ID" }
     );
     let mut s003 = chip_of(stm8s003::device(), stm8_asm!("ld a, 0x4865\n jra ."));
-    assert_eq!(s003.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x4865 }));
+    let fault = ComponentFault::BadDataAddress { addr: 0x4865 };
+    assert_eq!(s003.run(MAX_CYCLES), Err(in_chip(stm8s003::PART, fault)));
 }
 
 /// DS5855 rev 16 table 6: the STM8S105 has 2 Kbytes of RAM from 0x0000.
@@ -181,7 +188,8 @@ fn a_reserved_option_byte_faults_when_touched() {
     for program in [stm8_asm!("ld a, 0x480F\n jra ."), stm8_asm!("mov 0x487D, #0x00\n jra .")] {
         let mut mcu = chip_of(stm8s105::device(), program);
         let what = "an access to a reserved option byte";
-        assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::Unmodelled { what }));
+        let fault = ComponentFault::Unmodelled { what };
+        assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s105::PART, fault)));
     }
 }
 
@@ -194,7 +202,8 @@ fn the_stm8s105s_boot_rom_and_unique_id_fault_when_touched() {
         (stm8_asm!("ld a, 0x6000\n jra ."), "access to the boot ROM"),
     ] {
         let mut mcu = chip_of(stm8s105::device(), program);
-        assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::Unmodelled { what }));
+        let fault = ComponentFault::Unmodelled { what };
+        assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s105::PART, fault)));
     }
 }
 
@@ -205,9 +214,10 @@ fn the_stm8s105s_adc1_faults_naming_its_register_and_it_has_no_uart1() {
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5400\n jra ."));
     let no_model =
         named("ADC1", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0x20 });
-    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+    assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s105::PART, no_model)));
     let mut mcu = chip_of(stm8s105::device(), stm8_asm!("ld a, 0x5230\n jra ."));
-    assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x5230 }));
+    let fault = ComponentFault::BadDataAddress { addr: 0x5230 };
+    assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s105::PART, fault)));
 }
 
 /// DS5839 rev 13 table 10: SP is 0x17FF after reset, the end of the 6 Kbytes
@@ -239,9 +249,10 @@ fn the_stm8s207s_adc2_faults_naming_its_register_and_it_has_no_i2c_pecr() {
     let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x5400\n jra ."));
     let no_model =
         named("ADC2", PeripheralFault::NoModel { register: Some("CSR".into()), offset: 0 });
-    assert_eq!(mcu.run(MAX_CYCLES), Err(no_model));
+    assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s207::PART, no_model)));
     let mut mcu = chip_of(stm8s207::device(), stm8_asm!("ld a, 0x521E\n jra ."));
-    assert_eq!(mcu.run(MAX_CYCLES), Err(Fault::BadDataAddress { addr: 0x521E }));
+    let fault = ComponentFault::BadDataAddress { addr: 0x521E };
+    assert_eq!(mcu.run(MAX_CYCLES), Err(in_chip(stm8s207::PART, fault)));
 }
 
 /// PM0044 rev 3 section 4.2: the most significant byte of a word is at the
@@ -525,12 +536,12 @@ fn a_reset_gives_the_swim_pin_back_to_swim() {
     mcu.reset(Reset::External).unwrap();
     assert_eq!(
         mcu.write(0x5011, Size::Byte, 0x02),
-        Err(named(
+        Err(in_u1(named(
             "PD",
             PeripheralFault::Unmodelled {
                 what: "an output on the SWIM pin while SWIM has it (CFG_GCR.SWD = 0)"
             }
-        ))
+        )))
     );
 }
 
@@ -805,7 +816,7 @@ fn enabling_the_interrupt_of_a_floating_pin_is_a_finding() {
 fn writing_the_sensitivity_below_interrupt_level_3_faults() {
     assert_eq!(
         fault(stm8_asm!("rim\n mov 0x50A0, #0x80\n jra .")),
-        Fault::Undefined {
+        ComponentFault::Undefined {
             what: "a write to EXTI_CR1 or EXTI_CR2 below interrupt level 3, which RM0016 rev \
                    14 forbids"
         }

@@ -7,13 +7,14 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
+use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 
 const DMA: u32 = 0x4002_0000;
 const RCC_AHBENR: u32 = 0x4002_1038;
@@ -34,10 +35,10 @@ const E: u64 = 100;
 
 /// DMA1 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "DMA1".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 /// The offset of channel `x`'s register `register`, as `reg` gives it for
@@ -702,12 +703,12 @@ fn a_transfer_with_a_peripheral_off_the_apb_is_refused() {
     let time = b.mcu.time_of_cycle(E + 10);
     assert_eq!(
         b.mcu.run_to(time),
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "DMA1".into(),
             fault: PeripheralFault::Unmodelled {
                 what: "a DMA transfer to or from the registers of a peripheral off the APB"
             },
-        })
+        }))
     );
 }
 
@@ -717,7 +718,8 @@ fn a_transfer_to_flash_is_refused() {
     let mut b = bench();
     b.at(E).copy(1, SOURCE, 0x0800_1000, 1, WORDS);
     let time = b.mcu.time_of_cycle(E + 10);
-    assert_eq!(b.mcu.run_to(time), Err(Fault::Unmodelled { what: "writing to flash" }));
+    let fault = ComponentFault::Unmodelled { what: "writing to flash" };
+    assert_eq!(b.mcu.run_to(time), Err(in_u1(fault)));
 }
 
 /// Byte and halfword accesses are faults, and so are accesses with the clock
@@ -732,12 +734,12 @@ fn accesses_are_words_with_the_clock_on() {
     assert_eq!(b.mcu.read(DMA, Size::Byte), refused(refusal));
     assert_eq!(b.mcu.write(DMA + reg::CCR, Size::Half, 0), refused(refusal));
     b.set(reg::CCR, EN);
-    let rcc = Err(Fault::Peripheral {
+    let rcc = Err(in_u1(ComponentFault::Peripheral {
         peripheral: "RCC".into(),
         fault: PeripheralFault::Unmodelled {
             what: "stopping the clock of a peripheral that is running",
         },
-    });
+    }));
     assert_eq!(b.mcu.write(RCC_AHBENR, Size::Word, FLASHEN), rcc);
     b.set(reg::CCR, 0);
     b.mcu.write(RCC_AHBENR, Size::Word, FLASHEN).unwrap();
@@ -755,10 +757,10 @@ fn the_registers_reset_to_zero() {
         assert_eq!(b.read(offset), 0, "{offset:#x}");
     }
     for offset in [0x18, 0x40, 0x44] {
-        let no_model = Err(Fault::Peripheral {
+        let no_model = Err(in_u1(ComponentFault::Peripheral {
             peripheral: "DMA1".into(),
             fault: PeripheralFault::NoModel { register: None, offset },
-        });
+        }));
         assert_eq!(b.mcu.read(DMA + offset, Size::Word), no_model, "{offset:#x}");
     }
 }

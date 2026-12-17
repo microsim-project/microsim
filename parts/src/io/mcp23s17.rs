@@ -33,8 +33,8 @@
 //! # What the data sheet leaves open
 //!
 //! Besides what the MCP23017's documentation lists, this stops the run
-//! with [`Fault::Undefined`]: an opcode clocked in in SPI mode 1,1 before
-//! CS has been toggled once after power-up, which note 1 of figure 1-5
+//! with [`ComponentFault::Undefined`]: an opcode clocked in in SPI mode 1,1
+//! before CS has been toggled once after power-up, which note 1 of figure 1-5
 //! asks for.
 //!
 //! # Timing
@@ -47,7 +47,7 @@
 
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
-use microsim_core::{Fault, Finding};
+use microsim_core::{ComponentFault, Finding};
 use microsim_logic::In;
 
 use super::mcp23x17::{self, Expander, Variant};
@@ -211,10 +211,10 @@ async fn transfer(
     bus: &mut Target,
     chip: &mut Expander,
     untoggled_mode_1_1: bool,
-) -> Result<(), Fault> {
+) -> Result<(), ComponentFault> {
     let Ok(opcode) = bus.receive().await else { return Ok(()) };
     if untoggled_mode_1_1 {
-        return Err(Fault::Undefined {
+        return Err(ComponentFault::Undefined {
             what: "an MCP23S17 transfer in SPI mode 1,1 before CS has been toggled once after \
                    power-up",
         });
@@ -240,7 +240,7 @@ async fn transfer(
                 Ok((byte, findings)) => (byte.value, byte.unknown, Ok(findings)),
                 Err(fault) => (0, 0xFF, Err(fault)),
             };
-            let taken = |loaded: Result<Vec<Finding<()>>, Fault>| match loaded {
+            let taken = |loaded: Result<Vec<Finding<()>>, ComponentFault>| match loaded {
                 Ok(findings) => findings.into_iter().for_each(|finding| cx.report(finding)),
                 Err(fault) => cx.fault(fault),
             };

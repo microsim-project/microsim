@@ -7,13 +7,14 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::sim::{Stop, Time};
+use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 
 const WWDG: u32 = 0x4000_2C00;
 const RCC_CFGR: u32 = 0x4002_1008;
@@ -32,10 +33,10 @@ const STEP: u64 = 4096;
 
 /// WWDG refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "WWDG".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 /// Sleeps in a WFI loop.
@@ -496,10 +497,10 @@ fn the_wwdg_keeps_its_clock_and_the_apb_prescaler() {
     let mut b = bench();
     b.at(START).set(reg::CFR, COUNTER);
     let rcc = |what| {
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "RCC".into(),
             fault: PeripheralFault::Unmodelled { what },
-        })
+        }))
     };
     let enabled = b.mcu.read(RCC_APBENR1, Size::Word).unwrap();
     assert_eq!(

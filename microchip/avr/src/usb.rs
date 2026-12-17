@@ -241,11 +241,11 @@ impl Usb {
         self.usbcon & (USBCON_USBE | USBCON_FRZCLK) == USBCON_USBE
     }
 
-    /// Fault with `what` where a register is accessed while the controller's
-    /// clock inputs are stopped. Section 21.7.3: with FRZCLK set "it is
-    /// still possible to access to the following registers: USBCON, USBSTA,
-    /// USBINT, UDCON (detach, ..), UDINT, UDIEN". Clearing USBE disables
-    /// "the USB controller clock inputs" too (section 21.13.1).
+    /// Fault with `what` where a register is accessed while the
+    /// controller's clock inputs are stopped. Section 21.7.3: with FRZCLK set
+    /// "it is still possible to access to the following registers: USBCON,
+    /// USBSTA, USBINT, UDCON (detach, ..), UDINT, UDIEN". Clearing USBE
+    /// disables "the USB controller clock inputs" too (section 21.13.1).
     fn needs_clock(&self, what: &'static str) -> Result<(), PeripheralFault> {
         if self.clocked() { Ok(()) } else { Err(PeripheralFault::Undefined { what }) }
     }
@@ -380,9 +380,9 @@ impl Usb {
         }
     }
 
-    /// Fault with `what` where a device register is written while USBE holds
-    /// the device in reset (section 22.2). The datasheet does not say what such
-    /// a write does.
+    /// Fault with `what` where a device register is written while USBE
+    /// holds the device in reset (section 22.2). The datasheet does not say
+    /// what such a write does.
     fn device_enabled(&self, what: &'static str) -> Result<(), PeripheralFault> {
         if self.usbcon & USBCON_USBE != 0 {
             Ok(())

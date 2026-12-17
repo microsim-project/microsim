@@ -2,7 +2,7 @@
 //!
 //! Each follows its operation and flags in PM0044 rev 3, section 7.4.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use crate::Bus;
 use crate::cpu::{Cpu, MAIN_LEVEL, Sleep, Stop, TOP_LEVEL, flag, known};
@@ -31,7 +31,7 @@ impl Cpu {
     }
 
     fn unsupported(&self, what: &'static str) -> Stop {
-        Stop::Fault(Fault::Unsupported { pc: self.start_pc(), what })
+        Stop::Fault(ComponentFault::Unsupported { pc: self.start_pc(), what })
     }
 
     /// The address of the instruction in progress.

@@ -171,7 +171,9 @@ impl Block for Pll {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
+
+    use crate::tests::in_u1;
 
     const PLL_SYS: u32 = 0x4002_8000;
     const PLL_USB: u32 = 0x4002_C000;
@@ -188,10 +190,10 @@ mod tests {
     const VCO_ON: u32 = 0x0C;
 
     fn unmodelled(peripheral: &str, what: &'static str) -> Result<(), Fault> {
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: peripheral.into(),
             fault: PeripheralFault::Unmodelled { what },
-        })
+        }))
     }
 
     /// An RP2040 with a stable crystal oscillator of 12 MHz and both PLLs out

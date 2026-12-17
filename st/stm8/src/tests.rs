@@ -14,7 +14,7 @@ mod replay;
 mod table;
 mod words;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::parse_ihex;
 
 use crate::bare::{Machine, Stop};
@@ -53,7 +53,7 @@ fn cycles(hex: &str) -> Vec<u32> {
 }
 
 /// The fault the program stops with.
-fn fault(hex: &str) -> Fault {
+fn fault(hex: &str) -> ComponentFault {
     let mut machine = machine(hex);
     for _ in 0..MAX_STEPS {
         if let Err(fault) = machine.step() {

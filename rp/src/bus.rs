@@ -354,7 +354,7 @@ impl Peripheral for Unmodelled {
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::{Builder, Describe, Standalone};
-    use microsim_core::{Fault, sim};
+    use microsim_core::{Component, ComponentFault, Fault, sim};
 
     use super::*;
     use crate::resets::Resets;
@@ -420,11 +420,15 @@ mod tests {
         }
     }
 
+    /// The fault `fault` of the block PLAIN in U1, the sample chip.
+    fn in_plain(fault: PeripheralFault) -> Fault {
+        let component = Component { reference: "U1".into(), value: Some("SAMPLE".into()) };
+        let fault = ComponentFault::Peripheral { peripheral: "PLAIN".into(), fault };
+        Fault::Component { component, fault }
+    }
+
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral {
-            peripheral: "PLAIN".into(),
-            fault: PeripheralFault::Unmodelled { what },
-        }
+        in_plain(PeripheralFault::Unmodelled { what })
     }
 
     /// A narrow read picks its bytes out of the whole register.
@@ -500,10 +504,7 @@ mod tests {
             register: register.map(str::to_owned),
             offset,
         };
-        let named = |offset, register| Fault::Peripheral {
-            peripheral: "PLAIN".into(),
-            fault: fault(offset, register),
-        };
+        let named = |offset, register| in_plain(fault(offset, register));
         let mut chip = chip(false);
         assert_eq!(chip.read(BASE + 8, Size::Word), Err(named(8, None)));
         assert_eq!(chip.write(BASE + 0x3008, Size::Word, 0), Err(named(0x3008, None)));

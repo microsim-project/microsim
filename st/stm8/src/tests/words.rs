@@ -1,7 +1,7 @@
 //! Words: the index registers, their arithmetic, and the stack.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use super::{fault, ram, run};
 use crate::Registers;
@@ -135,9 +135,9 @@ fn divw_divides_x_by_y() {
 #[test]
 fn divw_by_zero_leaves_x_and_y_undefined() {
     let hex = stm8_asm!("ldw x, #1000\n clrw y\n divw x, y\n ldw y, x\n jra .");
-    assert!(matches!(fault(hex), Fault::Undefined { .. }));
+    assert!(matches!(fault(hex), ComponentFault::Undefined { .. }));
     let hex = stm8_asm!("ldw x, #1000\n clrw y\n divw x, y\n ld a, yl\n jra .");
-    assert!(matches!(fault(hex), Fault::Undefined { .. }));
+    assert!(matches!(fault(hex), ComponentFault::Undefined { .. }));
     let hex = stm8_asm!("ldw x, #1000\n clrw y\n divw x, y\n ldw x, #1\n ldw y, x\n jra .");
     let registers = after(hex);
     assert_eq!((registers.y, registers.cc & C), (1, C), "DIVW by zero sets C");

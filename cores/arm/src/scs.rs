@@ -10,9 +10,13 @@
 // counter is plain arithmetic on the core's cycle count, and reaching zero
 // sets a bit in ICSR, which belongs to the core.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use crate::Config;
+
+/// The fault for an access to a System Control Space register without a model.
+const UNMODELLED: ComponentFault =
+    ComponentFault::Unmodelled { what: "this System Control Space register" };
 
 pub const BASE: u32 = 0xE000_E000;
 pub const LAST: u32 = 0xE000_EFFF;
@@ -344,7 +348,7 @@ impl Scs {
     // ---- registers ----
 
     /// Read a register. `ipsr` is the core's, for ICSR.
-    pub fn read(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, Fault> {
+    pub fn read(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, ComponentFault> {
         self.sync(cycle);
         let pending_irqs = (self.pending >> IRQ0) as u32;
         Ok(match offset {
@@ -390,7 +394,7 @@ impl Scs {
             reg::SHPR3 => {
                 u32::from(self.systick_priority) << 24 | u32::from(self.pendsv_priority) << 16
             }
-            _ => return Err(Fault::Unmodelled { what: "this System Control Space register" }),
+            _ => return Err(UNMODELLED),
         })
     }
 
@@ -401,7 +405,7 @@ impl Scs {
         value: u32,
         cycle: u64,
         pc: u32,
-    ) -> Result<Requests, Fault> {
+    ) -> Result<Requests, ComponentFault> {
         self.sync(cycle);
         let mut requests = Requests::default();
         match offset {
@@ -447,7 +451,7 @@ impl Scs {
                 for (set, clear, number) in [(28, 27, PENDSV), (26, 25, SYSTICK)] {
                     match (value >> set & 1 != 0, value >> clear & 1 != 0) {
                         (true, true) => {
-                            return Err(Fault::Unpredictable {
+                            return Err(ComponentFault::Unpredictable {
                                 pc,
                                 what: "setting and clearing a pending bit in ICSR at once",
                             });
@@ -465,7 +469,7 @@ impl Scs {
                 // Without the key, the write is ignored.
                 if value >> 16 == 0x05FA {
                     if value & 2 != 0 {
-                        return Err(Fault::Unpredictable {
+                        return Err(ComponentFault::Unpredictable {
                             pc,
                             what: "VECTCLRACTIVE written outside debug state",
                         });
@@ -483,7 +487,7 @@ impl Scs {
                 self.systick_priority = self.priority_bits(value >> 24);
                 self.pendsv_priority = self.priority_bits(value >> 16);
             }
-            _ => return Err(Fault::Unmodelled { what: "this System Control Space register" }),
+            _ => return Err(UNMODELLED),
         }
         Ok(requests)
     }
@@ -669,7 +673,10 @@ mod tests {
         assert_eq!(scs.read(reg::ICSR, 0, 0).unwrap() >> 12 & 0x1FF, 14);
         scs.write(reg::ICSR, 1 << 27, 0, 0).unwrap();
         assert_eq!(scs.read(reg::ICSR, 0, 0).unwrap() >> 12 & 0x1FF, 15);
-        assert!(matches!(scs.write(reg::ICSR, 3 << 25, 0, 0), Err(Fault::Unpredictable { .. })));
+        assert!(matches!(
+            scs.write(reg::ICSR, 3 << 25, 0, 0),
+            Err(ComponentFault::Unpredictable { .. })
+        ));
     }
 
     /// SysTick reloads, counts down and sets COUNTFLAG on reaching 0, which a

@@ -2,10 +2,11 @@
 //! a debugger would.
 
 use microsim_arm::mcu::Standalone;
-use microsim_core::Fault;
+use microsim_core::{ComponentFault, Fault};
 
 use super::*;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 
 const DMAMUX: u32 = 0x4002_0800;
 const RCC_AHBENR: u32 = 0x4002_1038;
@@ -16,10 +17,10 @@ const FLASHEN: u32 = 1 << 8;
 
 /// The DMAMUX refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "DMAMUX".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 /// A C031 with the DMAMUX clocked.
@@ -182,10 +183,10 @@ fn reserved_bits_are_refused() {
 fn other_offsets_have_no_model() {
     let mut mcu = bench();
     for offset in [0x0C, 0x7C, 0x88, 0x110, 0x148] {
-        let no_model = Err(Fault::Peripheral {
+        let no_model = Err(in_u1(ComponentFault::Peripheral {
             peripheral: "DMAMUX".into(),
             fault: PeripheralFault::NoModel { register: None, offset },
-        });
+        }));
         assert_eq!(mcu.read(DMAMUX + offset, Size::Word), no_model, "{offset:#x}");
     }
 }

@@ -7,7 +7,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
-use microsim_core::{ComponentId, Fault, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::testing::{Controller, HALF};
 use super::{Clock, ClockLabels, Deselected, Labels, Pins, Requirements, Target, Timing};
@@ -224,7 +224,10 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
     let actions = actions(controller);
     sim.build(bench).spawn(move |_| actions);
     match sim.run_until(Time::from_ms(1)) {
-        Err(Fault::Finding { kind, net: Some(net), by, .. }) => Some((kind, net, by)),
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind, net: Some(net), by, .. },
+            ..
+        }) => Some((kind, net, by)),
         Ok(Stop::Deadline) => None,
         other => panic!("unexpected {other:?}"),
     }

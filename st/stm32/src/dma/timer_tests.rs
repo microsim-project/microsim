@@ -9,13 +9,13 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
-use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 use crate::timer::{self, CC1G, CCDS, CEN, UDE, UG, UIF, URS, ccde};
 
 const DMA: u32 = 0x4002_0000;
@@ -301,7 +301,8 @@ fn an_event_before_the_grant_is_an_overrun() {
     b.channel(1, TIM3_UP, TIM3 + timer::reg::CNT, DESTINATION, 10, MINC | HALVES);
     b.at(100).set(TIM3 + timer::reg::CR1, CEN);
     let result = b.mcu.run_to(b.mcu.time_of_cycle(200));
-    let Err(Fault::Finding { kind, net, by, .. }) = result else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) = result
+    else {
         panic!("{result:?}");
     };
     assert_eq!(kind, FindingKind::Overrun);
@@ -404,11 +405,11 @@ fn a_burst_that_writes_a_value_to_a_reserved_offset_is_refused() {
     b.set(TIM3 + timer::reg::DCR, 0xC);
     b.channel(1, TIM3_UP, TIM3 + timer::reg::DMAR, SOURCE, 1, DIR | HALVES);
     b.at(100).set(TIM3 + timer::reg::CR1, CEN);
-    let fault = Fault::Peripheral {
+    let fault = ComponentFault::Peripheral {
         peripheral: "TIM3".into(),
         fault: PeripheralFault::NoModel { register: None, offset: 0x30 },
     };
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(300)), Err(fault));
+    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(300)), Err(in_u1(fault)));
 }
 
 /// An update event while a burst is under way is an overrun finding, as for a
@@ -428,7 +429,8 @@ fn an_event_during_a_burst_is_an_overrun() {
     let update = b.until(UIF);
     b.at(update + 2).set(TIM3 + timer::reg::EGR, UG);
     let result = b.mcu.run_to(b.mcu.time_of_cycle(update + 50));
-    let Err(Fault::Finding { kind, net, .. }) = result else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, .. }, .. }) = result
+    else {
         panic!("{result:?}");
     };
     assert_eq!((kind, net.as_deref()), (FindingKind::Overrun, Some("TIM3_UP_DMA")));
@@ -454,9 +456,9 @@ fn the_core_may_not_use_dmar() {
     b.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let what = "an access to TIMx_DMAR from the core, which the manual describes for DMA bursts \
                 only";
-    let fault = Fault::Peripheral {
+    let fault = ComponentFault::Peripheral {
         peripheral: "TIM3".into(),
         fault: PeripheralFault::Unmodelled { what },
     };
-    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(100)), Err(fault));
+    assert_eq!(b.mcu.run_to(b.mcu.time_of_cycle(100)), Err(in_u1(fault)));
 }

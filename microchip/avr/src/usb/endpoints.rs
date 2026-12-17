@@ -243,8 +243,8 @@ impl Endpoints {
             && self.uerst & 1 << n == 0
     }
 
-    /// Fault where the transfers of endpoint `n` are accessed while it is an
-    /// active control endpoint.
+    /// Fault where the transfers of endpoint `n` are accessed while it
+    /// is an active control endpoint.
     fn transfers(&self, n: usize) -> Result<(), PeripheralFault> {
         if self.active(n) && self.endpoints[n].is_control() {
             Err(PeripheralFault::Unmodelled { what: CONTROL })

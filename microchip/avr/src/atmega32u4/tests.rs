@@ -4,13 +4,13 @@ use super::*;
 use crate::device::{Model, Pin, ResetPin};
 use crate::fuses::{Delay, SystemClock};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{in_peripheral, load_elf_for};
+use crate::testing::{in_peripheral, in_u1, load_elf_for};
 use crate::{exint, timer10, timer16, usb};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
-use microsim_core::{Fault, Finding, FindingKind, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
 
 /// An ATmega32U4 on a 16 MHz crystal, undivided, with the JTAG interface
 /// and the hardware boot entry off, so that port F is the firmware's. Many
@@ -22,6 +22,12 @@ fn board() -> Config {
         .unprogram("JTAGEN")
         .unprogram("HWBE")
         .start_up(StartUp::Skip)
+}
+
+/// The fault a run stops with where U1, the ATmega32U4 under test, faults
+/// with `fault`.
+fn in_atmega32u4(fault: ComponentFault) -> Fault {
+    in_u1("ATmega32U4", fault)
 }
 
 /// A part other than [`PART`], for as long as the tests run.
@@ -465,6 +471,7 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
         "EEPROM",
         PeripheralFault::Unmodelled { what: "an EEPROM read past its end" },
     );
+    let fault = in_atmega32u4(fault);
     assert_eq!(mcu.run(100), Err(fault));
     assert_eq!(mcu.cpu.r[20], 0x0F);
 }
@@ -475,8 +482,9 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = Standalone::new(board()).unwrap();
-    assert_eq!(mcu.read(0xCB, Size::Byte), Err(Fault::Unmodelled { what: "UCSR1D" }));
-    assert_eq!(mcu.read(0x66, Size::Byte), Err(Fault::Unmodelled { what: "OSCCAL" }));
+    let unmodelled = |what| Err(in_atmega32u4(ComponentFault::Unmodelled { what }));
+    assert_eq!(mcu.read(0xCB, Size::Byte), unmodelled("UCSR1D"));
+    assert_eq!(mcu.read(0x66, Size::Byte), unmodelled("OSCCAL"));
 }
 
 /// The core enters the handlers of vectors past 31. Table 9-1 has the 43rd
@@ -846,7 +854,9 @@ fn hwb_falling_after_reset_rises_is_a_finding() {
 fn a_floating_hwb_as_an_external_reset_ends_is_a_finding() {
     let (mut mcu, reset, hwb) = with_buttons(hwbe());
     mcu.drive(hwb, Drive::HighZ);
-    let Err(Fault::Finding { kind, net, .. }) = reset_pulse(&mut mcu, reset) else {
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, .. }, .. }) =
+        reset_pulse(&mut mcu, reset)
+    else {
         panic!("no finding");
     };
     assert_eq!((kind, net), (FindingKind::FloatingInput, Some("PE2".into())));
@@ -860,7 +870,7 @@ fn a_low_hwb_as_a_power_on_reset_ends_is_not_modelled() {
     let (mut mcu, _, hwb) = with_buttons(config);
     mcu.drive(hwb, Drive::Low);
     let what = "a low HWB as a power-on reset ends";
-    let fault = in_peripheral("RESET", PeripheralFault::Unmodelled { what });
+    let fault = in_atmega32u4(in_peripheral("RESET", PeripheralFault::Unmodelled { what }));
     assert_eq!(mcu.run_to(us(10)), Err(fault));
 }
 
@@ -1065,7 +1075,7 @@ fn tck_rising_with_tms_low_faults() {
     mcu.drive(tms, Drive::Low);
     mcu.schedule_drive(tck, Drive::High, us(2));
     let what = "the JTAG TAP controller leaving Test-Logic-Reset";
-    let fault = in_peripheral("JTAG", PeripheralFault::Unmodelled { what });
+    let fault = in_atmega32u4(in_peripheral("JTAG", PeripheralFault::Unmodelled { what }));
     assert_eq!(mcu.run_to(us(5)), Err(fault));
 }
 

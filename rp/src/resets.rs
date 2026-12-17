@@ -175,10 +175,12 @@ impl Block for Resets {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::{Reset, Size};
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, PeripheralFault};
 
     use super::*;
     use crate::rp2040;
+
+    use crate::tests::in_u1;
 
     const RESET: u32 = 0x4000_C000;
     const RESET_DONE: u32 = 0x4000_C008;
@@ -281,12 +283,12 @@ mod tests {
         assert_eq!(chip.write(0x4000_4000, Size::Word, 0), Ok(()));
         assert_eq!(
             chip.read(0x4000_4000, Size::Word),
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "SYSCFG".into(),
                 fault: PeripheralFault::Unmodelled {
                     what: "a read while RESETS holds it in reset"
                 }
-            })
+            }))
         );
         crate::tests::release(&mut chip, "SYSCFG");
         assert_eq!(chip.read(0x4000_4000, Size::Word), Ok(0));
@@ -309,10 +311,10 @@ mod tests {
         let what = "a clock from a PLL that has no output";
         assert_eq!(
             chip.write(RESET + 0x2000, Size::Word, 1 << 12),
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "RESETS".into(),
                 fault: PeripheralFault::Unmodelled { what }
-            })
+            }))
         );
         chip.write(0x4000_803C, Size::Word, 0).unwrap();
         chip.write(RESET + 0x2000, Size::Word, 1 << 12).unwrap();
@@ -322,10 +324,10 @@ mod tests {
         assert_eq!(chip.read(0x4002_8004, Size::Word), Ok(0x2D));
         assert_eq!(
             chip.write(0x4000_803C, Size::Word, 1),
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "CLOCKS".into(),
                 fault: PeripheralFault::Unmodelled { what }
-            })
+            }))
         );
     }
 }

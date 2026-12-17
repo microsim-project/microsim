@@ -57,7 +57,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::chip::{
     BuildError, Chip, Core, Io, IoAccess, Machine, Memory as CoreMemory, Request, SharedState,
     StartUp, Step as CoreStep,
@@ -276,7 +276,8 @@ fn reserved(region: &Region, offset: usize) -> bool {
 }
 
 /// What an access to a reserved option byte faults with.
-const RESERVED: Fault = Fault::Unmodelled { what: "an access to a reserved option byte" };
+const RESERVED: ComponentFault =
+    ComponentFault::Unmodelled { what: "an access to a reserved option byte" };
 
 impl CoreMemory for Memory {
     /// Put the segments into flash, the EEPROM or the option bytes. A
@@ -307,27 +308,37 @@ impl CoreMemory for Memory {
 
     /// The FLASH reads flash, the data EEPROM and the option bytes, which
     /// it programs.
-    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, Fault>> {
+    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
         let value = self.debug_read(addr, size)?;
         Some(match self.programmable(addr) {
             true => Ok(value),
-            false => Err(Fault::Unmodelled { what: "a bus master's access to RAM" }),
+            false => Err(ComponentFault::Unmodelled { what: "a bus master's access to RAM" }),
         })
     }
 
     /// The FLASH writes flash, the data EEPROM and the option bytes, as it
     /// programs them.
-    fn master_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+    fn master_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
         self.span(addr, size)?;
         if !self.programmable(addr) {
-            return Some(Err(Fault::Unmodelled { what: "a bus master's access to RAM" }));
+            return Some(Err(ComponentFault::Unmodelled { what: "a bus master's access to RAM" }));
         }
         self.debug_write(addr, size, value)
     }
 
     /// A debugger writes flash, EEPROM and the option bytes too, as a
     /// programmer does.
-    fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+    fn debug_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
         let span = self.span(addr, size)?;
         let last = span.end - 1;
         for addr in span {
@@ -357,44 +368,46 @@ impl ChipBus<'_> {
     /// cannot be read while writing to the program memory". It says nothing
     /// of reading the data EEPROM while it is programmed, nor the option
     /// bytes, which are in its array (section 4.4.1).
-    fn unreadable(&self, region: &Region) -> Option<Fault> {
+    fn unreadable(&self, region: &Region) -> Option<ComponentFault> {
         match region.kind {
-            MemoryKind::Flash if self.busy.program => Some(Fault::Unmodelled {
+            MemoryKind::Flash if self.busy.program => Some(ComponentFault::Unmodelled {
                 what: "a read of the program memory while it cannot be read for programming",
             }),
-            MemoryKind::Eeprom | MemoryKind::Option if self.busy.data => Some(Fault::Unmodelled {
-                what: "a read of the data EEPROM or the option bytes while a memory is being \
+            MemoryKind::Eeprom | MemoryKind::Option if self.busy.data => {
+                Some(ComponentFault::Unmodelled {
+                    what: "a read of the data EEPROM or the option bytes while a memory is being \
                        programmed",
-            }),
+                })
+            }
             _ => None,
         }
     }
 }
 
 impl Bus for ChipBus<'_> {
-    fn fetch(&mut self, addr: u32) -> Result<u8, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<u8, ComponentFault> {
         match self.mem.find(addr) {
             Some((Region { kind: MemoryKind::Unmodelled(what), .. }, _)) => {
-                Err(Fault::Unmodelled { what })
+                Err(ComponentFault::Unmodelled { what })
             }
             Some((region, offset)) if reserved(region, offset) => Err(RESERVED),
-            Some((region, offset)) if !region.written[offset] => Err(Fault::Undefined {
+            Some((region, offset)) if !region.written[offset] => Err(ComponentFault::Undefined {
                 what: "an instruction fetched from RAM nothing has written",
             }),
             Some((region, offset)) => match self.unreadable(region) {
                 Some(fault) => Err(fault),
                 None => Ok(region.bytes[offset]),
             },
-            None => Err(Fault::BadProgramAddress { word_addr: addr }),
+            None => Err(ComponentFault::BadProgramAddress { word_addr: addr }),
         }
     }
 
     /// A read of RAM that nothing has written is left to the chip too, as
     /// [`Processor::step`] reports it.
-    fn read(&mut self, addr: u32) -> Result<Answer<u8>, Fault> {
+    fn read(&mut self, addr: u32) -> Result<Answer<u8>, ComponentFault> {
         match self.mem.find(addr) {
             Some((Region { kind: MemoryKind::Unmodelled(what), .. }, _)) => {
-                Err(Fault::Unmodelled { what })
+                Err(ComponentFault::Unmodelled { what })
             }
             Some((region, offset)) if reserved(region, offset) => Err(RESERVED),
             Some((region, offset)) if !region.written[offset] => Ok(Answer::Io),
@@ -406,7 +419,7 @@ impl Bus for ChipBus<'_> {
         }
     }
 
-    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u32, value: u8) -> Result<Answer<()>, ComponentFault> {
         let Some((region, offset)) = self.mem.find_mut(addr) else { return Ok(Answer::Io) };
         if reserved(region, offset) {
             return Err(RESERVED);
@@ -423,13 +436,13 @@ impl Bus for ChipBus<'_> {
             MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option
                 if self.busy.loading && !self.from_ram =>
             {
-                Err(Fault::Undefined {
+                Err(ComponentFault::Undefined {
                     what: "loading a block of the flash or data EEPROM other than from RAM, \
                            which RM0016 rev 14 section 4.6.4 forbids",
                 })
             }
             MemoryKind::Flash | MemoryKind::Eeprom | MemoryKind::Option => Ok(Answer::Io),
-            MemoryKind::Unmodelled(what) => Err(Fault::Unmodelled { what }),
+            MemoryKind::Unmodelled(what) => Err(ComponentFault::Unmodelled { what }),
         }
     }
 }
@@ -445,7 +458,7 @@ impl Processor {
     /// and activation level that the chip's registers hold now. "During
     /// block programming, interrupts are masked by hardware" (RM0016 rev 14
     /// section 4.6.4).
-    fn take_inputs(&mut self, lines: u64, chip: &Chip) -> Result<(), Fault> {
+    fn take_inputs(&mut self, lines: u64, chip: &Chip) -> Result<(), ComponentFault> {
         let peripherals = &chip.io.peripherals;
         self.priorities = peripherals.typed::<Itc>(self.itc).priorities();
         self.cpu.set_al(peripherals.typed::<Cfg>(self.cfg).al());
@@ -463,7 +476,12 @@ impl Processor {
     /// The requests that the core sees in Halt or Active-halt mode, given
     /// `lines`: none until one that wakes the chip has waited tWU(H) or
     /// tWU(AH), and then those that wake it. See [`crate::halt`].
-    fn halt_lines(&mut self, halted: Halted, lines: u64, chip: &Chip) -> Result<u64, Fault> {
+    fn halt_lines(
+        &mut self,
+        halted: Halted,
+        lines: u64,
+        chip: &Chip,
+    ) -> Result<u64, ComponentFault> {
         Ok(match halted {
             Halted::Asleep(mode) if lines & self.wake(mode) != 0 => {
                 self.halted = Some(Halted::Waking(mode, self.woken_at(mode, chip)));
@@ -472,7 +490,7 @@ impl Processor {
             Halted::Waking(mode, at) if self.cpu.now() >= at => {
                 let waking = lines & self.wake(mode);
                 if waking == 0 {
-                    return Err(Fault::Unmodelled {
+                    return Err(ComponentFault::Unmodelled {
                         what: "a wakeup from Halt mode whose interrupt request went away",
                     });
                 }
@@ -542,7 +560,7 @@ impl Processor {
     /// What a step of the core comes to for the chip. A step that waits
     /// to read RAM waits for the finding of a read of RAM that nothing has
     /// written.
-    fn step(&mut self, step: Step, mem: &Memory) -> Result<CoreStep, Fault> {
+    fn step(&mut self, step: Step, mem: &Memory) -> Result<CoreStep, ComponentFault> {
         Ok(match step {
             Step::Ran(_) => CoreStep::Running,
             Step::Entered { irq, .. } if self.halted.take().is_some() => {
@@ -564,7 +582,7 @@ impl Processor {
             Step::Waiting { access: Access::Write(addr, _), .. }
                 if self.writes_exti_early(addr) =>
             {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "a write to EXTI_CR1 or EXTI_CR2 below interrupt level 3, \
                            which RM0016 rev 14 forbids",
                 });
@@ -592,12 +610,12 @@ impl Processor {
         before: Registers,
         mem: &Memory,
         chip: &Chip,
-    ) -> Result<CoreStep, Fault> {
+    ) -> Result<CoreStep, ComponentFault> {
         match self.cpu.sleeping() {
             Some(Sleep::Halt) if self.halted.is_none() => {
                 let mode = if self.awu_enabled(chip) { Mode::ActiveHalt } else { Mode::Halt };
                 if self.would_take(self.lines & !self.wake(mode)) {
-                    return Err(Fault::Unmodelled {
+                    return Err(ComponentFault::Unmodelled {
                         what: "HALT with an interrupt pending that cannot wake the chip from \
                                Halt mode, which RM0016 rev 14 section 6.3 has wake it",
                     });
@@ -608,7 +626,7 @@ impl Processor {
                 return Ok(CoreStep::Waiting(self.cpu.now(), sleep));
             }
             Some(Sleep::Wait) if self.awu_enabled(chip) => {
-                return Err(Fault::Unmodelled {
+                return Err(ComponentFault::Unmodelled {
                     what: "WFI with the AWU enabled, which wakes the chip from Wait mode \
                            (AWU_CSR.AWUEN)",
                 });
@@ -985,7 +1003,12 @@ impl Core for Processor {
         self.cpu.reset();
     }
 
-    fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<CoreStep, Fault> {
+    fn advance(
+        &mut self,
+        lines: u64,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<CoreStep, ComponentFault> {
         self.take_inputs(lines, chip)?;
         let before = self.cpu.registers();
         self.from_ram = mem.is_ram(before.pc);
@@ -996,10 +1019,10 @@ impl Core for Processor {
 
     fn resume(
         &mut self,
-        answer: Result<u32, Fault>,
+        answer: Result<u32, ComponentFault>,
         mem: &mut Memory,
         chip: &Chip,
-    ) -> Result<CoreStep, Fault> {
+    ) -> Result<CoreStep, ComponentFault> {
         let answer = match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Entered => return answer.map(|_| CoreStep::Running),
             Waiting::Halted => return answer.map(|_| CoreStep::Idle(1)),

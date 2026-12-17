@@ -332,8 +332,8 @@ impl Via {
         if self.mode().out() { self.shift.cb2.unwrap_or(Drive::Unknown) } else { Drive::HighZ }
     }
 
-    /// Fault where the shift register's use of CB1 and CB2 meets something
-    /// else that wants them, which the datasheet does not describe.
+    /// Fault where the shift register's use of CB1 and CB2 meets
+    /// something else that wants them, which the datasheet does not describe.
     pub(super) fn check_shift(&self, acr: u8, ier: u8) -> Result<(), PeripheralFault> {
         if !Mode::of(acr).on() {
             return Ok(());

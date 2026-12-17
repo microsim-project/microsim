@@ -4,7 +4,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use std::future::Future;
 
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::contender;
@@ -288,7 +288,10 @@ fn shifting_in_a_floating_ser_is_a_finding() {
         cx.delay(HALF).await;
         pulse(cx, controls.srclk).await;
     });
-    let Err(Fault::Finding { kind, net, time, by, .. }) = sim.run_until(Time::from_us(5)) else {
+    let Err(Fault::Component {
+        fault: ComponentFault::Finding { kind, net, time, by, .. }, ..
+    }) = sim.run_until(Time::from_us(5))
+    else {
         panic!("no finding")
     };
     assert_eq!(
@@ -317,7 +320,10 @@ fn u1() -> Component {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: u1() })
+    Err(Fault::Component {
+        component: u1(),
+        fault: ComponentFault::Finding { kind, net: Some(net.into()), time, by },
+    })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

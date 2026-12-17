@@ -676,9 +676,9 @@ impl Timer10 {
         if connected { OUTPUT | WRAPPED } else { WRAPPED }
     }
 
-    /// Fault where the timer counts on a PCK the datasheet does not cover:
-    /// one that does not run, one from a PLL that has not locked, and one
-    /// too slow for the system clock.
+    /// Fault where the timer counts on a PCK the datasheet does not
+    /// cover: one that does not run, one from a PLL that has not locked, and
+    /// one too slow for the system clock.
     fn check_clock(&mut self, cycle: u64, clock: &Clock) {
         let TimerClock::Pll(pck) = self.clock else { return };
         let what = match pck {

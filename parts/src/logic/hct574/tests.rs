@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::testing::settled;
@@ -299,12 +299,14 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
         sim.drive(controls.oe, oe);
         let other = sim.build(controls.bench).add_driver(pins.q[4]);
         sim.schedule_drive(other, Drive::Low, Time::from_us(1));
-        let found = Fault::Finding {
-            kind: FindingKind::Contention,
-            net: Some("Q4".into()),
-            time: Time::from_us(1),
-            by: "Q4",
+        let found = Fault::Component {
             component: u1(),
+            fault: ComponentFault::Finding {
+                kind: FindingKind::Contention,
+                net: Some("Q4".into()),
+                time: Time::from_us(1),
+                by: "Q4",
+            },
         };
         assert_eq!(sim.run_until(Time::from_us(2)), Err(found));
     }
@@ -316,7 +318,10 @@ fn u1() -> Component {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: u1() })
+    Err(Fault::Component {
+        component: u1(),
+        fault: ComponentFault::Finding { kind, net: Some(net.into()), time, by },
+    })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);

@@ -9,14 +9,14 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Component, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::device;
+use crate::testing::in_u1;
 
 const TIM3: u32 = 0x4000_0400;
 /// RM0490 rev 6 table 56.
@@ -24,10 +24,10 @@ const IRQ_TIM3: u32 = 16;
 
 /// TIM3 refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "TIM3".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 struct Bench {
@@ -759,14 +759,13 @@ fn an_input_channel_does_not_drive_its_pin() {
 fn a_floating_input_is_a_finding() {
     let mut b = bench();
     b.set(reg::CCMR1, TI_OWN);
-    let finding = Fault::Finding {
+    let finding = ComponentFault::Finding {
         kind: FindingKind::FloatingInput,
         net: Some("TIM3_CH1_IN".into()),
         time: b.mcu.time_of_cycle(b.mcu.cycles()),
         by: "a timer's input capture",
-        component: Component { reference: "U1".into(), value: Some("STM32C031C6T".into()) },
     };
-    assert_eq!(b.write(reg::CCER, CC1E), Err(finding.clone()));
+    assert_eq!(b.write(reg::CCER, CC1E), Err(in_u1(finding)));
 }
 
 /// A capture writes CCRx, which section 18.4.16 makes read-only on an input

@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
-use microsim_core::{ComponentId, Fault, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 use crate::package::Package;
 use crate::{OneInput, TwoInputs};
@@ -63,7 +63,10 @@ pub fn contender(mut sim: Sim, bench: ComponentId, net: NetId) -> &'static str {
     let other = sim.build(bench).add_driver(net);
     sim.drive(other, same);
     match sim.run_until(SETTLE * 2) {
-        Err(Fault::Finding { kind: FindingKind::Contention, time, by, .. }) if time == SETTLE => by,
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind: FindingKind::Contention, time, by, .. },
+            ..
+        }) if time == SETTLE => by,
         result => panic!("no contention on the output: {result:?}"),
     }
 }

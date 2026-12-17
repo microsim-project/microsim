@@ -49,7 +49,9 @@ impl Block for Tbman {
 #[cfg(test)]
 mod tests {
     use microsim_core::peripheral::Size;
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, PeripheralFault};
+
+    use crate::tests::in_u1;
 
     const PLATFORM: u32 = 0x4006_C000;
 
@@ -77,10 +79,10 @@ mod tests {
         crate::tests::release(&mut chip, "TBMAN");
         assert_eq!(
             chip.write(PLATFORM, Size::Word, 2),
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "TBMAN".into(),
                 fault: PeripheralFault::Unmodelled { what: "a write to the read-only PLATFORM" }
-            })
+            }))
         );
     }
 }

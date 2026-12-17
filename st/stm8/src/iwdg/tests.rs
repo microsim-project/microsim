@@ -6,11 +6,11 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::parse_ihex;
 
 use crate::chip::{Config, Standalone};
-use crate::halt::tests::named;
+use crate::halt::tests::{in_u1, named, of_u1};
 use crate::lsi::Lsi;
 use crate::rst::IWDGF;
 use crate::stm8s103;
@@ -255,27 +255,27 @@ fn iwdg_pr_and_iwdg_rlr_take_writes_only_after_0x55() {
 fn what_is_not_modelled_or_undefined_faults() {
     let mut mcu = chip();
     assert!(
-        matches!(mcu.read(KR, Size::Byte), Err(Fault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "IWDG")
+        matches!(mcu.read(KR, Size::Byte).map_err(of_u1), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "IWDG")
     );
     key(&mut mcu, 0x55);
     let before = "configuring the IWDG before starting it with 0xCC in IWDG_KR";
     assert_eq!(
         mcu.write(RLR, Size::Byte, 0x12),
-        Err(named("IWDG", PeripheralFault::Unmodelled { what: before }))
+        Err(in_u1(named("IWDG", PeripheralFault::Unmodelled { what: before })))
     );
     key(&mut mcu, 0xCC);
     for value in [0b111, 0b1000] {
         let reserved = "a reserved IWDG_PR value or bit (section 14.3.2)";
         assert_eq!(
             mcu.write(PR, Size::Byte, value),
-            Err(named("IWDG", PeripheralFault::Unmodelled { what: reserved }))
+            Err(in_u1(named("IWDG", PeripheralFault::Unmodelled { what: reserved })))
         );
     }
     assert_eq!(
         mcu.read(PR, Size::Half),
-        Err(named(
+        Err(in_u1(named(
             "IWDG",
             PeripheralFault::Unmodelled { what: "an access to the IWDG wider than a byte" }
-        ))
+        )))
     );
 }

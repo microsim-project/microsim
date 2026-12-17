@@ -4,7 +4,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
-use microsim_core::{Component, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
 use super::{BYTES, Pins, Ram, Timing, add};
@@ -131,7 +131,10 @@ fn u1() -> Component {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: u1() })
+    Err(Fault::Component {
+        component: u1(),
+        fault: ComponentFault::Finding { kind, net: Some(net.into()), time, by },
+    })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
@@ -425,7 +428,13 @@ fn data_driven_before_twhz_in_a_write_is_a_contention() {
     events.extend(data(ns(225), Some(0)));
     let end = run(events).end;
     assert!(
-        matches!(end, Err(Fault::Finding { kind: FindingKind::Contention, time, .. }) if time == ns(225)),
+        matches!(
+            end,
+            Err(Fault::Component {
+                fault: ComponentFault::Finding { kind: FindingKind::Contention, time, .. },
+                ..
+            }) if time == ns(225)
+        ),
         "{end:?}"
     );
 }

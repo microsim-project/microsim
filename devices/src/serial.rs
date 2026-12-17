@@ -146,7 +146,7 @@ async fn listen(
 mod tests {
     use super::*;
     use microsim_core::sim::{Sim, Stop};
-    use microsim_core::{Fault, FindingKind};
+    use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
     /// Two ports wired to each other, U1 and U2.
     fn pair(sim: &mut Sim, baud_a: u64, baud_b: u64) -> (SerialPort, SerialPort) {
@@ -168,9 +168,14 @@ mod tests {
         sim.drive(sender, Drive::High);
         sim.schedule_drive(sender, Drive::Low, Time::from_ms(1));
         sim.schedule_drive(sender, Drive::HighZ, Time::from_us(1300));
-        let Err(Fault::Finding { kind, net, by, .. }) = sim.run_until(Time::from_ms(3)) else {
+        let Err(Fault::Component {
+            component,
+            fault: ComponentFault::Finding { kind, net, by, .. },
+        }) = sim.run_until(Time::from_ms(3))
+        else {
             panic!("no finding")
         };
+        assert_eq!(component, Component { reference: "U1".into(), value: None });
         assert_eq!(
             (kind, net.as_deref(), by),
             (FindingKind::FloatingInput, Some("LINE"), "a serial port")

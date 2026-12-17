@@ -5,7 +5,7 @@ use std::future::Future;
 
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Clock, Sim, Stop, TaskCx, Time};
-use microsim_core::{ComponentId, Fault, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Direction, Endpoint, Failure, Function, Host, InReply, OutReply, Reset};
 use crate::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
@@ -95,7 +95,9 @@ impl<H, F> Bench<H, F> {
     /// Run, and return the finding the run stops with.
     fn finding(mut self) -> (FindingKind, &'static str) {
         match self.sim.run_until(END) {
-            Err(Fault::Finding { kind, by, .. }) => (kind, by),
+            Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) => {
+                (kind, by)
+            }
             other => panic!("no finding but {other:?}"),
         }
     }

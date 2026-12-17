@@ -6,7 +6,7 @@
 use super::*;
 use crate::atmega168p;
 use crate::mega::{Mega, Standalone, Stop};
-use crate::testing::{crystal, crystal_for, in_peripheral, load_elf, load_elf_for};
+use crate::testing::{crystal, crystal_for, in_atmega328p, in_peripheral, load_elf, load_elf_for};
 use microsim_asm::avr_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
@@ -169,7 +169,7 @@ fn eear_is_undefined_until_written() {
             rjmp done
         "
     ));
-    assert_eq!(mcu.run(100), Err(in_peripheral("EEPROM", read.clone())));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("EEPROM", read.clone()))));
 
     let mut mcu = load_elf(avr_asm!(
         "
@@ -180,7 +180,7 @@ fn eear_is_undefined_until_written() {
             rjmp done
         "
     ));
-    assert_eq!(mcu.run(100), Err(in_peripheral("EEPROM", read)));
+    assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("EEPROM", read))));
 
     let mut mcu = load_elf(avr_asm!(
         "
@@ -191,10 +191,10 @@ fn eear_is_undefined_until_written() {
     ));
     assert_eq!(
         mcu.run(100),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "EEPROM",
             PeripheralFault::Undefined { what: "a read of EEARL before it was written" }
-        ))
+        )))
     );
 
     let mut mcu = load_elf(avr_asm!(
@@ -208,10 +208,10 @@ fn eear_is_undefined_until_written() {
     ));
     assert_eq!(
         mcu.run(100),
-        Err(in_peripheral(
+        Err(in_atmega328p(in_peripheral(
             "EEPROM",
             PeripheralFault::Undefined { what: "a read of EEARH before it was written" }
-        ))
+        )))
     );
 }
 
@@ -236,7 +236,10 @@ fn a_write_faults() {
     ));
     assert_eq!(
         mcu.run(100),
-        Err(in_peripheral("EEPROM", PeripheralFault::Unmodelled { what: "writing the EEPROM" }))
+        Err(in_atmega328p(in_peripheral(
+            "EEPROM",
+            PeripheralFault::Unmodelled { what: "writing the EEPROM" }
+        )))
     );
 }
 
@@ -319,6 +322,7 @@ fn a_reset_keeps_the_contents_and_leaves_eear_undefined() {
     assert_eq!(mcu.read(u32::from(EEARL), Size::Byte), Ok(0x05));
     assert_eq!(mcu.reset(Reset::External), Ok(()));
     let undefined = PeripheralFault::Undefined { what: "a read of EEARL before it was written" };
-    assert_eq!(mcu.read(u32::from(EEARL), Size::Byte), Err(in_peripheral("EEPROM", undefined)));
+    let fault = in_atmega328p(in_peripheral("EEPROM", undefined));
+    assert_eq!(mcu.read(u32::from(EEARL), Size::Byte), Err(fault));
     assert_eq!(mcu.eeprom().contents()[0x305], 0x5A);
 }

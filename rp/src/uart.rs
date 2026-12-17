@@ -609,10 +609,10 @@ mod tests {
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::{Drive, DriverId, Level};
     use microsim_core::sim::{Sim, Time};
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
     use crate::rp2040::{self, Config};
-    use crate::tests::{release, rom_with};
+    use crate::tests::{in_u1, release, rom_with};
 
     const UART0: u32 = 0x4003_4000;
     const UART1: u32 = 0x4003_8000;
@@ -686,10 +686,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral {
+        in_u1(ComponentFault::Peripheral {
             peripheral: "UART0".into(),
             fault: PeripheralFault::Unmodelled { what },
-        }
+        })
     }
 
     fn read(chip: &mut Standalone, register: u32) -> u32 {
@@ -1250,10 +1250,10 @@ mod tests {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(UART0 + offset, Size::Word),
-                Err(Fault::Peripheral {
+                Err(in_u1(ComponentFault::Peripheral {
                     peripheral: "UART0".into(),
                     fault: PeripheralFault::NoModel { register, offset }
-                })
+                }))
             );
         }
     }
@@ -1294,12 +1294,12 @@ mod tests {
     fn the_clocks_cannot_change_while_a_uart_is_enabled() {
         let (mut chip, _) = enabled();
         let what = "a change of the system clock or clk_peri while a UART is enabled";
-        let clocks = |what| Fault::Peripheral {
+        let clocks = |what| ComponentFault::Peripheral {
             peripheral: "CLOCKS".into(),
             fault: PeripheralFault::Unmodelled { what },
         };
-        assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(clocks(what)));
-        assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Err(clocks(what)));
+        assert_eq!(chip.write(CLK_SYS_DIV, Size::Word, 2 << 8), Err(in_u1(clocks(what))));
+        assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Err(in_u1(clocks(what))));
         write(&mut chip, CR, 0x300);
         assert_eq!(chip.write(CLK_PERI_CTRL, Size::Word, 0), Ok(()));
     }

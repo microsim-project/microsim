@@ -1,7 +1,7 @@
 //! Jumps, calls, returns, TRAP and reset.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::parse_ihex;
 
 use super::{cycles, fault, machine, ram, run};
@@ -124,8 +124,8 @@ fn relative_jumps_take_a_cycle_more_to_jump() {
 /// name for the STM8S, so they fault.
 #[test]
 fn jril_and_jrih_are_unsupported() {
-    assert!(matches!(fault(stm8_asm!("jril .")), Fault::Unsupported { .. }));
-    assert!(matches!(fault(stm8_asm!("jrih .")), Fault::Unsupported { .. }));
+    assert!(matches!(fault(stm8_asm!("jril .")), ComponentFault::Unsupported { .. }));
+    assert!(matches!(fault(stm8_asm!("jrih .")), ComponentFault::Unsupported { .. }));
 }
 
 /// CALL pushes the return address, PCL first, and RET pops it. PM0044
@@ -285,7 +285,7 @@ fn break_is_a_nop() {
 /// WFE. RM0016 rev 14 names none for the STM8S, so it faults.
 #[test]
 fn wfe_is_unsupported() {
-    assert!(matches!(fault(stm8_asm!("wfe")), Fault::Unsupported { .. }));
+    assert!(matches!(fault(stm8_asm!("wfe")), ComponentFault::Unsupported { .. }));
 }
 
 /// An illegal opcode stops the step, and the core is as it was before.
@@ -296,7 +296,7 @@ fn an_illegal_opcode_leaves_the_core_as_it_was() {
     machine.step().unwrap();
     let before = machine.cpu.registers();
     let now = machine.cycles();
-    assert_eq!(machine.step(), Err(Fault::InvalidOpcode { pc: 0x8002, opcode: 0x75 }));
+    assert_eq!(machine.step(), Err(ComponentFault::InvalidOpcode { pc: 0x8002, opcode: 0x75 }));
     assert_eq!((machine.cpu.registers(), machine.cycles()), (before, now));
 }
 
@@ -305,5 +305,5 @@ fn an_illegal_opcode_leaves_the_core_as_it_was() {
 #[test]
 fn an_illegal_opcode_after_a_prefix() {
     let hex = stm8_asm!(".db 0x90, 0x00");
-    assert_eq!(fault(hex), Fault::InvalidOpcode { pc: 0x8000, opcode: 0x9000 });
+    assert_eq!(fault(hex), ComponentFault::InvalidOpcode { pc: 0x8000, opcode: 0x9000 });
 }

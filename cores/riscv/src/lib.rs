@@ -21,7 +21,7 @@ mod tests;
 
 pub use cpu::{Config, Cpu, Cycles, Progress};
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 /// What the CPU core needs from the rest of the chip.
 ///
@@ -44,7 +44,7 @@ pub trait Bus {
     type Io;
 
     /// Read one halfword of an instruction.
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault>;
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault>;
 
     /// Read data, zero-extended to 32 bits.
     ///
@@ -55,7 +55,7 @@ pub trait Bus {
         addr: u32,
         size: Size,
         cycle: Cycles,
-    ) -> Result<Answer<u32, Self::Io>, Fault>;
+    ) -> Result<Answer<u32, Self::Io>, ComponentFault>;
 
     /// Write the low `size` bytes of `value`.
     fn write(
@@ -64,7 +64,7 @@ pub trait Bus {
         size: Size,
         value: u32,
         cycle: Cycles,
-    ) -> Result<Answer<(), Self::Io>, Fault>;
+    ) -> Result<Answer<(), Self::Io>, ComponentFault>;
 
     /// Reserve the word at `addr` for an exclusive read, and say whether
     /// the global monitor granted the reservation.

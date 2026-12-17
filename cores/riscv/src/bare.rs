@@ -13,7 +13,7 @@
 
 use std::convert::Infallible;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
 use crate::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
@@ -81,7 +81,7 @@ impl Memory {
         &self.ram
     }
 
-    fn store(&mut self, addr: u32, size: Size, value: u32) -> Result<(), Fault> {
+    fn store(&mut self, addr: u32, size: Size, value: u32) -> Result<(), ComponentFault> {
         match self.locate(addr, size) {
             Some((false, offset)) => {
                 for i in 0..size.bytes() as usize {
@@ -91,8 +91,8 @@ impl Memory {
             }
             // Writing flash takes a flash controller, which a bare machine
             // does not have.
-            Some((true, _)) => Err(Fault::ReadOnly { addr }),
-            None => Err(Fault::BadDataAddress { addr }),
+            Some((true, _)) => Err(ComponentFault::ReadOnly { addr }),
+            None => Err(ComponentFault::BadDataAddress { addr }),
         }
     }
 }
@@ -101,14 +101,19 @@ impl Bus for Memory {
     /// Everything is memory on a bare machine.
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
         self.peek(addr, Size::Half)
             .map(|half| half as u16)
-            .ok_or(Fault::BadProgramAddress { word_addr: addr })
+            .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
-        self.peek(addr, size).map(Answer::Now).ok_or(Fault::BadDataAddress { addr })
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        _: Cycles,
+    ) -> Result<Answer<u32, Infallible>, ComponentFault> {
+        self.peek(addr, size).map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
     }
 
     fn write(
@@ -117,7 +122,7 @@ impl Bus for Memory {
         size: Size,
         value: u32,
         _: Cycles,
-    ) -> Result<Answer<(), Infallible>, Fault> {
+    ) -> Result<Answer<(), Infallible>, ComponentFault> {
         self.store(addr, size, value).map(Answer::Now)
     }
 
@@ -167,8 +172,8 @@ pub struct Machine {
     /// Whether an illegal instruction only traps, as on hardware.
     ///
     /// Off by default: then it stops the run with
-    /// [`Fault::InvalidOpcode`] after the trap, as firmware that runs one
-    /// has almost always gone astray.
+    /// [`ComponentFault::InvalidOpcode`] after the trap, as firmware that runs
+    /// one has almost always gone astray.
     pub allow_illegal: bool,
 }
 
@@ -212,7 +217,7 @@ impl Machine {
 
     /// Execute one instruction or take an interrupt. Returns the cycles it
     /// took: 0 if the core is asleep.
-    pub fn step(&mut self) -> Result<Cycles, Fault> {
+    pub fn step(&mut self) -> Result<Cycles, ComponentFault> {
         let progress = self.cpu.step(&mut self.mem)?;
         if self.cpu.take_unblock() {
             self.cpu.unblock();
@@ -221,14 +226,16 @@ impl Machine {
             Progress::Done(cycles) => Ok(cycles),
             Progress::Asleep => Ok(0),
             Progress::Illegal { cycles, .. } if self.allow_illegal => Ok(cycles),
-            Progress::Illegal { pc, opcode, .. } => Err(Fault::InvalidOpcode { pc, opcode }),
+            Progress::Illegal { pc, opcode, .. } => {
+                Err(ComponentFault::InvalidOpcode { pc, opcode })
+            }
             Progress::Waiting(never) => match never {},
         }
     }
 
     /// Run until the program halts, the core falls asleep, or `max_steps`
     /// instructions and interrupts have run.
-    pub fn run(&mut self, max_steps: u64) -> Result<Stop, Fault> {
+    pub fn run(&mut self, max_steps: u64) -> Result<Stop, ComponentFault> {
         for _ in 0..max_steps {
             let at = self.cpu.pc;
             self.step()?;

@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{ComponentId, Fault};
+use microsim_core::{ComponentFault, ComponentId};
 
 use super::{chip, findings, of_u1};
 use crate::memory::eeprom_24xx::{Eeprom, Pins, Size, Timing};
@@ -153,7 +153,7 @@ fn a2_not_tied_high_is_undefined() {
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
     assert!(
-        matches!(of_u1(fault, Size::Kbit1024), Fault::Undefined { what } if what.contains("A2"))
+        matches!(of_u1(fault, Size::Kbit1024), ComponentFault::Undefined { what } if what.contains("A2"))
     );
 }
 
@@ -245,7 +245,7 @@ fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
     assert!(
-        matches!(of_u1(fault, Size::Kbit1024), Fault::Undefined { what } if what.contains("write cycle"))
+        matches!(of_u1(fault, Size::Kbit1024), ComponentFault::Undefined { what } if what.contains("write cycle"))
     );
 }
 
@@ -267,6 +267,6 @@ fn a_read_with_a_block_bit_other_than_the_counters_is_undefined() {
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
     assert!(
-        matches!(of_u1(fault, Size::Kbit1024), Fault::Undefined { what } if what.contains("block select bits"))
+        matches!(of_u1(fault, Size::Kbit1024), ComponentFault::Undefined { what } if what.contains("block select bits"))
     );
 }

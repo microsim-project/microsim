@@ -1,7 +1,7 @@
 //! Arithmetic and logic on bytes: on A, and read-modify-write in memory.
 
 use microsim_asm::stm8_asm;
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 
 use super::{ram, run};
 use crate::flag::{C, H, I0, I1, N, V, Z};
@@ -171,7 +171,7 @@ fn tnz_does_not_write() {
     let hex = stm8_asm!("tnz 0x8000\n jra .");
     assert_eq!(run(hex).cpu.registers().cc & FLAGS, 0);
     let hex = stm8_asm!("inc 0x8000\n jra .");
-    assert_eq!(super::fault(hex), Fault::ReadOnly { addr: 0x8000 });
+    assert_eq!(super::fault(hex), ComponentFault::ReadOnly { addr: 0x8000 });
 }
 
 /// SCF, RCF, CCF and RVF set, clear and complement C, and clear V.

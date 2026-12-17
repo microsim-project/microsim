@@ -28,7 +28,7 @@
 //!
 //! A target samples a bit in a window from 15 µs to 60 µs after the slot
 //! starts. A bit whose level changes in the window, or is not 0 or 1, is a
-//! finding, and stops the run with [`Fault::Undefined`], as the target
+//! finding, and stops the run with [`ComponentFault::Undefined`], as the target
 //! could take it either way.
 //!
 //! # Findings
@@ -40,7 +40,7 @@
 use crate::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
-use microsim_core::{Fault, Finding};
+use microsim_core::{ComponentFault, Finding};
 
 /// The ROM commands (DS18B20 section ROM Commands).
 const SEARCH_ROM: u8 = 0xF0;
@@ -241,7 +241,7 @@ impl Target {
     /// Wait for a reset that must come next.
     ///
     /// A slot before it stops the run with `fault`.
-    pub async fn expect_reset(&mut self, fault: Fault) {
+    pub async fn expect_reset(&mut self, fault: ComponentFault) {
         if self.slot(Part::None).await.is_ok() {
             self.cx.fault(fault);
             self.idle().await;
@@ -310,7 +310,7 @@ impl Target {
             ALARM_SEARCH if alarm() => self.search().await,
             ALARM_SEARCH => Ok(Rom::Deselected),
             _ => {
-                self.cx.fault(Fault::Undefined {
+                self.cx.fault(ComponentFault::Undefined {
                     what: "a 1-Wire ROM command the target does not have",
                 });
                 Ok(Rom::Deselected)
@@ -342,7 +342,7 @@ impl Target {
     /// but its figure 13 has the function command follow. A slot
     /// stops the run.
     async fn searched(&mut self) {
-        self.expect_reset(Fault::Undefined {
+        self.expect_reset(ComponentFault::Undefined {
             what: "a 1-Wire slot after Search ROM without a reset, which the DS18B20 data \
                    sheet forbids and its figure 13 allows",
         })
@@ -421,8 +421,9 @@ impl Target {
         };
         if let Some(finding) = finding {
             self.cx.report(finding);
-            self.cx
-                .fault(Fault::Undefined { what: "a 1-Wire bit the target could take either way" });
+            self.cx.fault(ComponentFault::Undefined {
+                what: "a 1-Wire bit the target could take either way",
+            });
         }
         level == Level::High
     }
@@ -454,7 +455,7 @@ impl Target {
             self.cx.report(Finding::pulse_duration(net, fell, self.labels.low_min));
         } else if low > self.timing.low_max {
             self.cx.report(Finding::pulse_duration(net, fell + low, self.labels.reset_low));
-            self.cx.fault(Fault::Undefined {
+            self.cx.fault(ComponentFault::Undefined {
                 what: "a 1-Wire low too long for a slot and too short for a reset",
             });
         }

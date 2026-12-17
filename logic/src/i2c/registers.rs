@@ -7,7 +7,7 @@
 //! fall back on: a part's `read` and `write` fault on a register it does
 //! not define.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::sim::TaskCx;
 
 use super::Target;
@@ -29,14 +29,14 @@ impl From<u8> for Byte {
 /// What a part does with its registers. An error stops the run.
 pub trait RegisterMap {
     /// The fault of a read before anything has set the pointer.
-    const UNSET_POINTER: Fault;
+    const UNSET_POINTER: ComponentFault;
 
     /// What the part does at a START or repeated START on the bus, if
     /// anything.
     fn started(&mut self) {}
 
     /// Whether the part answers to a 7-bit address.
-    fn answers_to(&mut self, address: u8) -> Result<bool, Fault>;
+    fn answers_to(&mut self, address: u8) -> Result<bool, ComponentFault>;
 
     /// The register the pointer is at, if anything has set it.
     fn pointer(&self) -> Option<u8>;
@@ -47,14 +47,14 @@ pub trait RegisterMap {
     fn next(&self, register: u8) -> u8;
 
     /// Write a register, at the eighth clock of the byte.
-    fn write(&mut self, register: u8, value: u8) -> Result<(), Fault>;
+    fn write(&mut self, register: u8, value: u8) -> Result<(), ComponentFault>;
 
     /// Read a register, just before its first bit is sent.
-    fn read(&mut self, register: u8) -> Result<Byte, Fault>;
+    fn read(&mut self, register: u8) -> Result<Byte, ComponentFault>;
 
     /// What reading a register does once its last bit is sent, if
     /// anything.
-    fn read_over(&mut self, _register: u8) -> Result<(), Fault> {
+    fn read_over(&mut self, _register: u8) -> Result<(), ComponentFault> {
         Ok(())
     }
 }
@@ -72,7 +72,7 @@ pub async fn serve(cx: TaskCx, bus: &mut Target, map: &mut impl RegisterMap) {
 
 /// One transfer, from just after its START to the START or STOP that ends
 /// it.
-async fn transfer(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), Fault> {
+async fn transfer(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), ComponentFault> {
     let Ok(control) = bus.receive().await else { return Ok(()) };
     if !map.answers_to(control >> 1)? || bus.respond(true).await.is_err() {
         return Ok(());
@@ -83,7 +83,7 @@ async fn transfer(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), Fa
 /// A write: the register's address, then data for as long as the
 /// controller sends it. A byte that a START or STOP cuts short is not
 /// written.
-async fn write(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), Fault> {
+async fn write(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), ComponentFault> {
     let Ok(register) = bus.receive().await else { return Ok(()) };
     map.set_pointer(Some(register));
     if bus.respond(true).await.is_err() {
@@ -102,7 +102,7 @@ async fn write(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), Fault
 
 /// A read: data from the pointer on, for as long as the controller
 /// acknowledges it.
-async fn read<M: RegisterMap>(bus: &mut Target, map: &mut M) -> Result<(), Fault> {
+async fn read<M: RegisterMap>(bus: &mut Target, map: &mut M) -> Result<(), ComponentFault> {
     loop {
         let Some(register) = map.pointer() else { return Err(M::UNSET_POINTER) };
         let byte = map.read(register)?;

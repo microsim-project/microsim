@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Eeprom, Pins, Size, Timing, add};
 use microsim_logic::i2c;
@@ -39,10 +39,10 @@ fn value(size: Size) -> &'static str {
 
 /// The fault that U1, an EEPROM of `size`, stopped the run with. It panics
 /// on a fault of anything else.
-fn of_u1(fault: Fault, size: Size) -> Fault {
+fn of_u1(fault: Fault, size: Size) -> ComponentFault {
     let u1 = Component { reference: "U1".into(), value: Some(value(size).into()) };
     match fault {
-        Fault::In { component, fault } if component == u1 => *fault,
+        Fault::Component { component, fault } if component == u1 => fault,
         fault => panic!("not a fault of U1: {fault:?}"),
     }
 }
@@ -557,7 +557,7 @@ fn a_read_before_the_address_counter_is_set_is_undefined() {
         read_current(controller, 1).await;
     });
     assert!(
-        matches!(of_u1(fault, Size::Kbit256), Fault::Undefined { what } if what.contains("address counter"))
+        matches!(of_u1(fault, Size::Kbit256), ComponentFault::Undefined { what } if what.contains("address counter"))
     );
 }
 
@@ -575,7 +575,7 @@ fn data_followed_by_a_start_is_undefined() {
         controller.start().await;
     });
     assert!(
-        matches!(of_u1(fault, Size::Kbit256), Fault::Undefined { what } if what.contains("ended by a START"))
+        matches!(of_u1(fault, Size::Kbit256), ComponentFault::Undefined { what } if what.contains("ended by a START"))
     );
 }
 

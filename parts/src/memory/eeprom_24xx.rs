@@ -47,7 +47,7 @@
 //!
 //! # What the data sheets leave open
 //!
-//! These stop the run with [`Fault::Undefined`], which names them:
+//! These stop the run with [`ComponentFault::Undefined`], which names them:
 //!
 //! - a read before anything has set the address counter, which the data sheets
 //!   give no value at power-up, or after a read that a START or STOP cut short
@@ -91,7 +91,7 @@
 
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Sim, State, TaskCx, Time};
-use microsim_core::{Fault, Finding};
+use microsim_core::{ComponentFault, Finding};
 use microsim_logic::In;
 
 use microsim_logic::i2c::{self, Condition, Interrupted, Labels, Requirements, Target};
@@ -306,7 +306,7 @@ pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Ve
         loop {
             chip.bus.start().await;
             if let Err(what) = chip.transfer().await {
-                cx.fault(Fault::Undefined { what });
+                cx.fault(ComponentFault::Undefined { what });
             }
         }
     });

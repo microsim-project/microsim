@@ -5,7 +5,7 @@
 
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Quantity, Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault};
 
 use super::{Ds18b20, Memory, Setup, Timing, add};
 use microsim_logic::onewire::testing::{Controller, search};
@@ -327,7 +327,7 @@ fn a_read_slot_after_recall_e2_is_undefined() {
     });
     let what = "a read slot after DS18B20 Recall E2, which takes a time the data sheet does \
                 not give";
-    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// Read Power Supply sends a 1 from a chip powered on VDD.
@@ -388,7 +388,7 @@ fn alarm_search_before_a_conversion_is_undefined() {
     let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
     sim.build(bench).spawn(move |_| search(controller, ALARM_SEARCH));
     let what = "the DS18B20's alarm flag, before a conversion has set it either way";
-    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// Match ROM picks one of several chips that convert together.
@@ -430,7 +430,7 @@ fn a_reset_in_write_scratchpad_is_undefined() {
         controller.reset().await;
     });
     let what = "a reset before DS18B20 Write Scratchpad had its three bytes";
-    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// A tenth byte of Read Scratchpad is undefined.
@@ -447,7 +447,7 @@ fn a_slot_after_the_ninth_byte_of_read_scratchpad_is_undefined() {
         controller.read_bit().await;
     });
     let what = "a slot after a DS18B20 function command was over";
-    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// Convert T while a conversion runs is undefined.
@@ -462,7 +462,7 @@ fn convert_t_while_a_conversion_runs_is_undefined() {
         command(controller, CONVERT_T).await;
     });
     let what = "a DS18B20 command while it converts or copies";
-    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// A temperature outside the operating range is undefined.
@@ -478,7 +478,7 @@ fn a_temperature_outside_the_operating_range_is_undefined() {
         scratchpad(controller).await;
     });
     let what = "a DS18B20 temperature outside its operating range";
-    assert_eq!(sim.run_until(ms(900)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(ms(900)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// A function command the chip does not have is undefined.
@@ -490,7 +490,7 @@ fn an_unknown_function_command_is_undefined() {
     let Bench { bench, controller, .. } = bench(&mut sim, SETUP);
     sim.build(bench).spawn(move |_| command(controller, 0xAA));
     let what = "a function command the DS18B20 does not have";
-    assert_eq!(sim.run_until(ms(10)), Err(in_u1(Fault::Undefined { what })));
+    assert_eq!(sim.run_until(ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
 }
 
 /// The bus timing is checked with the DS18B20's names.
@@ -520,6 +520,6 @@ fn u1() -> Component {
 }
 
 /// `fault` as U1 stops the run with it.
-fn in_u1(fault: Fault) -> Fault {
-    Fault::In { component: u1(), fault: Box::new(fault) }
+fn in_u1(fault: ComponentFault) -> Fault {
+    Fault::Component { component: u1(), fault }
 }

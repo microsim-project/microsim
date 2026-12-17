@@ -7,12 +7,13 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::sim::Stop;
+use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::{Config, StartUp, device};
+use crate::testing::in_u1;
 
 const RCC: u32 = 0x4002_1000;
 /// The LSI's start-up, in cycles at 12 MHz.
@@ -20,7 +21,10 @@ const START_UP: u64 = 960;
 
 /// RCC refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral { peripheral: "RCC".into(), fault: PeripheralFault::Unmodelled { what } })
+    Err(in_u1(ComponentFault::Peripheral {
+        peripheral: "RCC".into(),
+        fault: PeripheralFault::Unmodelled { what },
+    }))
 }
 
 /// Sleeps in a WFI loop.

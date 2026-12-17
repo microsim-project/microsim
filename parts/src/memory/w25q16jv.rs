@@ -22,15 +22,15 @@
 //! - Fast Read Quad I/O (EBh), without Set Burst with Wrap.
 //!
 //! Any other instruction of the tables stops the run with
-//! [`Fault::Unmodelled`], which names it. So does a low /HOLD while the
-//! chip is selected and the Quad Enable bit is 0. Nothing can change the
+//! [`ComponentFault::Unmodelled`], which names it. So does a low /HOLD while
+//! the chip is selected and the Quad Enable bit is 0. Nothing can change the
 //! memory or the status registers yet, so the chip is never busy.
 //!
 //! # What the datasheet leaves open
 //!
 //! A code that is not in the tables stops the run with
-//! [`Fault::Undefined`]. For an address beyond the memory, and after the
-//! last byte of the JEDEC ID, DO is driven to a level nobody knows, which
+//! [`ComponentFault::Undefined`]. For an address beyond the memory, and after
+//! the last byte of the JEDEC ID, DO is driven to a level nobody knows, which
 //! is a finding for whoever samples it.
 //!
 //! FFh is the exception. It is not in the tables either, but the RP2040's
@@ -50,8 +50,8 @@
 //! the next instruction starts at the address of a Fast Read Quad I/O, and
 //! so on until one has mode bits of Fxh.
 //!
-//! Other mode bits stop the run with [`Fault::Undefined`]. So does a /CS
-//! that rises before the mode bits of a read without its code, as nothing
+//! Other mode bits stop the run with [`ComponentFault::Undefined`]. So does a
+//! /CS that rises before the mode bits of a read without its code, as nothing
 //! says which mode the chip is in after that.
 //!
 //! # Timing
@@ -63,7 +63,7 @@
 //! or [`SetupTime`](microsim_core::FindingKind::SetupTime) finding, and
 //! the model carries on as if it had been met.
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_logic::In;
@@ -272,7 +272,7 @@ pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u
         loop {
             target.select().await;
             if part == Part::Im && hold.sample() == Some(false) {
-                cx.fault(Fault::Unmodelled { what: "the W25Q16JV's /HOLD" });
+                cx.fault(ComponentFault::Unmodelled { what: "the W25Q16JV's /HOLD" });
             }
             let _: Result<(), Deselected> =
                 instruction(&cx, &mut target, part, read_clock, &memory, &mut continuous).await;
@@ -298,7 +298,7 @@ async fn quad_address(
         0xF => false,
         0xA => true,
         _ => {
-            cx.fault(Fault::Undefined {
+            cx.fault(ComponentFault::Undefined {
                 what: "what a W25Q16JV does with mode bits that are neither Fxh nor Axh",
             });
             false
@@ -332,7 +332,7 @@ async fn instruction(
         let address = match quad_address(cx, spi, continuous).await {
             Ok(address) => address,
             Err(deselected) => {
-                cx.fault(Fault::Undefined {
+                cx.fault(ComponentFault::Undefined {
                     what: "which mode a W25Q16JV in continuous read is in after /CS rises before \
                            the mode bits",
                 });
@@ -350,7 +350,7 @@ async fn instruction(
         }
         // Page 31: "The Quad Enable bit (QE) of Status Register-2 must be
         // set to enable the Fast Read Quad I/O Instruction."
-        0xEB => cx.fault(Fault::Undefined {
+        0xEB => cx.fault(ComponentFault::Undefined {
             what: "what a W25Q16JV does with Fast Read Quad I/O (EBh) while Quad Enable is 0",
         }),
         // "Read Data (03h)", page 26.
@@ -392,8 +392,8 @@ async fn instruction(
         _ => {
             let unmodelled = UNMODELLED.iter().find(|&&(other, _)| other == code);
             cx.fault(match unmodelled {
-                Some(&(_, what)) => Fault::Unmodelled { what },
-                None => Fault::Undefined {
+                Some(&(_, what)) => ComponentFault::Unmodelled { what },
+                None => ComponentFault::Undefined {
                     what: "what a W25Q16JV does with a code that is not an instruction",
                 },
             });

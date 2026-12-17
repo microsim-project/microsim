@@ -64,7 +64,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use super::loan::Loan;
 use super::net::{Drive, DriverId, Level, NetId, Nets};
 use super::{Effect, Time};
-use crate::Fault;
+use crate::ComponentFault;
 use crate::finding::{ComponentId, Finding};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -181,7 +181,7 @@ pub(super) struct Scope {
     pub(super) stop: Cell<bool>,
     /// The first fault a task asked the run to stop with, and the component
     /// of the handle it asked with.
-    pub(super) fault: RefCell<Option<(Fault, ComponentId)>>,
+    pub(super) fault: RefCell<Option<(ComponentFault, ComponentId)>>,
     signals: RefCell<Vec<SignalSlot>>,
     /// The values of [`State`]s. One is out of its slot while it is used.
     states: RefCell<Vec<Option<Box<dyn Any + Send>>>>,
@@ -384,11 +384,12 @@ impl TaskCx {
 
     /// Stop the run with a fault: something this model refuses to guess
     /// its way past, such as an instruction of its part that it does not
-    /// model. See [`crate::Fault`].
+    /// model. See [`crate::ComponentFault`].
     ///
-    /// The run stops with [`Fault::In`] naming the component this handle
-    /// was made in: see [`Sim::build`](super::Sim::build).
-    pub fn fault(&self, fault: Fault) {
+    /// The run stops with [`Fault::Component`](crate::Fault::Component),
+    /// naming the component this handle was made in: see
+    /// [`Sim::build`](super::Sim::build).
+    pub fn fault(&self, fault: ComponentFault) {
         self.scope(|scope| {
             scope.fault.borrow_mut().get_or_insert((fault, self.component));
         });

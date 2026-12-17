@@ -1,7 +1,7 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
 
 use crate::asm::Asm;
@@ -9,10 +9,23 @@ use crate::atmega328p;
 use crate::device::Device;
 use crate::mega::{Config, Standalone, StartUp, Stop};
 
+/// The fault a run stops with where U1, the chip under test named `chip`,
+/// faults with `fault`.
+pub fn in_u1(chip: &str, fault: ComponentFault) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some(chip.into()) };
+    Fault::Component { component, fault }
+}
+
+/// The fault a run stops with where U1, the ATmega328P that most tests
+/// build, faults with `fault`.
+pub fn in_atmega328p(fault: ComponentFault) -> Fault {
+    in_u1("ATmega328P", fault)
+}
+
 /// The fault a chip stops with where its peripheral `peripheral` raises
 /// `fault`.
-pub fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> Fault {
-    Fault::Peripheral { peripheral: peripheral.into(), fault }
+pub fn in_peripheral(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
+    ComponentFault::Peripheral { peripheral: peripheral.into(), fault }
 }
 
 /// A `device` on a crystal of `hz`, with the fuses set to run from it

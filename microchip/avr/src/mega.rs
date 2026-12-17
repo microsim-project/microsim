@@ -28,7 +28,7 @@ use super::fuses::{self, Place};
 use super::gpio::{self, Pins, Takeover};
 use super::gpior::Gpior;
 use super::system::{Jtd, System};
-use super::{Bus, Cycles, Fault};
+use super::{Bus, ComponentFault, Cycles};
 use super::{jtag, reset, timer0, timer10, timer16, usart, usb};
 use crate::clock_switch::Fused;
 use microsim_core::FindingKind;
@@ -415,11 +415,11 @@ impl Memory {
         self.flash.get(word_addr as usize).copied()
     }
 
-    fn check(&self, addr: u16) -> Result<usize, Fault> {
+    fn check(&self, addr: u16) -> Result<usize, ComponentFault> {
         if addr <= self.device.ram_end {
             Ok(usize::from(addr))
         } else {
-            Err(Fault::BadDataAddress { addr: u32::from(addr) })
+            Err(ComponentFault::BadDataAddress { addr: u32::from(addr) })
         }
     }
 
@@ -465,7 +465,12 @@ impl chip::Memory for Memory {
         Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
     }
 
-    fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+    fn debug_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
         let range = self.sram(addr, size)?;
         for (i, byte) in self.data[range].iter_mut().enumerate() {
             *byte = (value >> (8 * i)) as u8;
@@ -475,13 +480,13 @@ impl chip::Memory for Memory {
 
     /// An I/O register that no peripheral has: plain memory if unmodelled
     /// registers act as such, otherwise a fault that names the register.
-    fn unclaimed(&mut self, access: IoAccess) -> Result<u32, Fault> {
+    fn unclaimed(&mut self, access: IoAccess) -> Result<u32, ComponentFault> {
         let addr = u16::try_from(access.addr())
             .ok()
             .filter(|&addr| (0x20..self.device.ram_start).contains(&addr))
-            .ok_or(Fault::BadDataAddress { addr: access.addr() })?;
+            .ok_or(ComponentFault::BadDataAddress { addr: access.addr() })?;
         let Some(plain) = &mut self.plain_io else {
-            return Err(Fault::Unmodelled {
+            return Err(ComponentFault::Unmodelled {
                 what: self.device.io_name(addr).unwrap_or("a reserved I/O register"),
             });
         };
@@ -499,13 +504,13 @@ impl chip::Memory for Memory {
 
 /// What ends an instruction early on a chip.
 enum Stopped {
-    Fault(Fault),
+    Fault(ComponentFault),
     /// The instruction needs the chip to do something at this cycle.
     Waiting(u64, Request),
 }
 
-impl From<Fault> for Stopped {
-    fn from(fault: Fault) -> Self {
+impl From<ComponentFault> for Stopped {
+    fn from(fault: ComponentFault) -> Self {
         Stopped::Fault(fault)
     }
 }
@@ -603,7 +608,7 @@ impl Bus for InstructionBus<'_> {
     type Error = Stopped;
 
     fn fetch(&mut self, word_addr: u32) -> Result<u16, Stopped> {
-        Ok(self.mem.flash_word(word_addr).ok_or(Fault::BadProgramAddress { word_addr })?)
+        Ok(self.mem.flash_word(word_addr).ok_or(ComponentFault::BadProgramAddress { word_addr })?)
     }
 
     fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Stopped> {
@@ -646,7 +651,7 @@ impl Bus for InstructionBus<'_> {
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
         let sleep = peripherals.typed::<System>(system).sleep();
         let peripheral = peripherals.name(system).to_owned();
-        Ok(sleep.map_err(|fault| Fault::Peripheral { peripheral, fault })?)
+        Ok(sleep.map_err(|fault| ComponentFault::Peripheral { peripheral, fault })?)
     }
 }
 
@@ -672,7 +677,7 @@ impl Cpu {
         &mut self,
         result: Result<(), Stopped>,
         mut replay: Replay,
-    ) -> Result<Step, Fault> {
+    ) -> Result<Step, ComponentFault> {
         match result {
             Ok(()) => Ok(Step::Running),
             Err(Stopped::Fault(fault)) => Err(fault),
@@ -1067,7 +1072,12 @@ impl Core for Cpu {
         Cpu::start_from(self, address);
     }
 
-    fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
+    fn advance(
+        &mut self,
+        lines: u64,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
         let io = &chip.io;
         let entry = if lines != 0 && self.can_interrupt() {
             Some(lines.trailing_zeros())
@@ -1098,10 +1108,10 @@ impl Core for Cpu {
     /// never idle.
     fn resume(
         &mut self,
-        answer: Result<u32, Fault>,
+        answer: Result<u32, ComponentFault>,
         mem: &mut Memory,
         chip: &Chip,
-    ) -> Result<Step, Fault> {
+    ) -> Result<Step, ComponentFault> {
         let io = &chip.io;
         let mut replay = self.waiting.take().expect("the core waits for the chip");
         self.restore(replay.before);

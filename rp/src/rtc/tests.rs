@@ -1,10 +1,10 @@
 use microsim_arm::mcu::Standalone;
 use microsim_arm::scs::exception::IRQ0;
 use microsim_core::peripheral::Size;
-use microsim_core::{Fault, PeripheralFault};
+use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use crate::rp2040::{self, Config};
-use crate::tests::{release, rom_with};
+use crate::tests::{in_u1, release, rom_with};
 
 const RTC: u32 = 0x4005_C000;
 const CLK_RTC_CTRL: u32 = 0x4000_806C;
@@ -104,7 +104,8 @@ fn now(chip: &mut Standalone) -> (u32, u32) {
 }
 
 fn unmodelled(what: &'static str) -> Fault {
-    Fault::Peripheral { peripheral: "RTC".into(), fault: PeripheralFault::Unmodelled { what } }
+    let fault = PeripheralFault::Unmodelled { what };
+    in_u1(ComponentFault::Peripheral { peripheral: "RTC".into(), fault })
 }
 
 /// The registers after reset.
@@ -486,9 +487,9 @@ fn a_change_of_clk_rtc_while_enabled_is_not_modelled() {
     let what = "a change of clk_rtc while the RTC is enabled or a write is on its way to it";
     assert_eq!(
         refused,
-        Err(Fault::Peripheral {
+        Err(in_u1(ComponentFault::Peripheral {
             peripheral: "CLOCKS".into(),
             fault: PeripheralFault::Unmodelled { what }
-        })
+        }))
     );
 }

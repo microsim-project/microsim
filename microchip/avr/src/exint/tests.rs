@@ -10,7 +10,7 @@ use microsim_asm::avr_asm;
 use microsim_core::peripheral::{MemoryMapped, Waits};
 use microsim_core::sim::Clock;
 use microsim_core::sim::net::{Drive, DriverId, Nets};
-use microsim_core::{ComponentId, Fault, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 // The programs start with a jump over the vector table, as firmware does,
 // and leave the vectors they do not use erased, so that a stray interrupt
@@ -512,7 +512,11 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
     let button = mcu.nets_mut().add_driver(pd2, bench);
     mcu.drive(button, Drive::Low);
     mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(5));
-    let Err(Fault::Finding { kind, net, by, .. }) = mcu.run(1000) else { panic!("no finding") };
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
+        mcu.run(1000)
+    else {
+        panic!("no finding")
+    };
     assert_eq!(
         (kind, net.as_deref(), by),
         (FindingKind::FloatingInput, Some("PD2"), "an external interrupt")

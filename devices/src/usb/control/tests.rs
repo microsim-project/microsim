@@ -2,7 +2,7 @@
 //! as a script says. They cite the USB 2.0 specification of 27 April 2000.
 
 use microsim_core::sim::{Sim, State, Time};
-use microsim_core::{ComponentId, Fault, FindingKind};
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_logic::usb::Pins;
 use microsim_logic::usb::packet::TokenPid;
 use microsim_logic::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
@@ -210,7 +210,10 @@ fn found_by(script: Script, request: [u8; 8], data: Option<Vec<u8>>, end: Time) 
     });
     function(&mut sim, bench, pins, script);
     match sim.run_until(end) {
-        Err(Fault::Finding { kind: FindingKind::Protocol, by, .. }) => by,
+        Err(Fault::Component {
+            fault: ComponentFault::Finding { kind: FindingKind::Protocol, by, .. },
+            ..
+        }) => by,
         other => panic!("no finding but {other:?}"),
     }
 }

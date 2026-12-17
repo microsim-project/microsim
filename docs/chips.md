@@ -66,15 +66,18 @@ through nets.
 The simulation refuses to guess. A `Fault` stops the run and says why:
 
 - A register the description has but no model implements faults with the
-  peripheral's and the register's names: "TIM3.CR1 is not modelled yet".
+  peripheral's and the register's names: "TIM3: CR1 is not modelled yet".
 - A setting a model does not cover, such as a timer's PWM mode or the
   Cortex-M0+'s deep sleep, faults naming the setting, and its peripheral if it
   has one.
 - An access to an address with nothing there faults with the address.
 - What the architecture leaves UNPREDICTABLE faults, rather than taking one
   chip's behaviour.
-- A fault from the model of a component on a board names the component
-  first, as in "IC3 (PCF8574): …".
+- Every fault names the component it happened in first, as in
+  "IC3 (PCF8574): …", and a fault in a peripheral names the peripheral next.
+- A short circuit names the net and the components that force it high and
+  low. A simulation that does not settle names the components that keep
+  waking each other.
 
 A register without a model that acted as plain memory could make broken
 firmware look like it works. A fault shows what to model next.

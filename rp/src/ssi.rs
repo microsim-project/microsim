@@ -792,9 +792,9 @@ mod tests {
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::Time;
     use microsim_core::sim::net::{Drive, Level};
-    use microsim_core::{Fault, PeripheralFault};
+    use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::tests::{chip_with_flash, release};
+    use crate::tests::{chip_with_flash, in_u1, release};
 
     const SSI: u32 = 0x1800_0000;
     const CTRLR0: u32 = SSI;
@@ -898,10 +898,10 @@ mod tests {
     }
 
     fn unmodelled(what: &'static str) -> Fault {
-        Fault::Peripheral {
+        in_u1(ComponentFault::Peripheral {
             peripheral: "XIP_SSI".into(),
             fault: PeripheralFault::Unmodelled { what },
-        }
+        })
     }
 
     /// In the standard format the SSI sends its frames on SD0 and receives the
@@ -1228,10 +1228,10 @@ mod tests {
         let mut chip = crate::tests::chip();
         let no_model = |register: Option<&str>, offset| {
             let register = register.map(String::from);
-            Err(Fault::Peripheral {
+            Err(in_u1(ComponentFault::Peripheral {
                 peripheral: "XIP_SSI".into(),
                 fault: PeripheralFault::NoModel { register, offset },
-            })
+            }))
         };
         assert_eq!(chip.read(SSI + 0x0C, Size::Word), no_model(Some("MWCR"), 0x0C));
         assert_eq!(chip.read(SSI + 0x64, Size::Word), no_model(None, 0x64));

@@ -15,7 +15,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_core::chip::{self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step};
 use microsim_core::peripheral::{AddressMap, Peripheral, PeripheralId, Peripherals};
 use microsim_core::sim::net::NetId;
@@ -86,14 +86,14 @@ impl Memory {
     }
 
     /// Write by the core. `None` if no memory is there.
-    fn store(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+    fn store(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), ComponentFault>> {
         let (region, offset) = self.locate(addr, size)?;
         let region = &mut self.regions[region];
         match region.writes {
             Writes::Stored => {}
             Writes::Ignored => return Some(Ok(())),
             Writes::Unmodelled => {
-                return Some(Err(Fault::Unmodelled { what: "writing to flash" }));
+                return Some(Err(ComponentFault::Unmodelled { what: "writing to flash" }));
             }
         }
         for (i, byte) in region.data[offset..offset + size.bytes() as usize].iter_mut().enumerate()
@@ -135,17 +135,27 @@ impl chip::Memory for Memory {
         self.peek(addr, size)
     }
 
-    fn debug_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+    fn debug_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
         self.store(addr, size, value)
     }
 
     /// A bus master reads as the core does.
-    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, Fault>> {
+    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
         self.peek(addr, size).map(Ok)
     }
 
     /// A bus master writes as the core does.
-    fn master_write(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), Fault>> {
+    fn master_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
         self.store(addr, size, value)
     }
 }
@@ -172,7 +182,7 @@ struct InstructionBus<'a> {
 impl Bus for InstructionBus<'_> {
     type Io = IoRequest;
 
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, IoRequest>, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, IoRequest>, ComponentFault> {
         if let Some(half) = self.mem.peek(addr, Size::Half) {
             return Ok(Answer::Now(half as u16));
         }
@@ -188,7 +198,7 @@ impl Bus for InstructionBus<'_> {
         addr: u32,
         size: Size,
         cycle: Cycles,
-    ) -> Result<Answer<u32, IoRequest>, Fault> {
+    ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
         if let Some(value) = self.mem.peek(addr, size) {
             return Ok(Answer::Now(value));
         }
@@ -205,7 +215,7 @@ impl Bus for InstructionBus<'_> {
         size: Size,
         value: u32,
         cycle: Cycles,
-    ) -> Result<Answer<(), IoRequest>, Fault> {
+    ) -> Result<Answer<(), IoRequest>, ComponentFault> {
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
@@ -221,15 +231,20 @@ struct MemoryBus<'a>(&'a mut Memory);
 impl Bus for MemoryBus<'_> {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, Fault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, ComponentFault> {
         self.0
             .peek(addr, Size::Half)
             .map(|half| Answer::Now(half as u16))
-            .ok_or(Fault::BadProgramAddress { word_addr: addr })
+            .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 
-    fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Result<Answer<u32, Infallible>, Fault> {
-        self.0.peek(addr, size).map(Answer::Now).ok_or(Fault::BadDataAddress { addr })
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        _: Cycles,
+    ) -> Result<Answer<u32, Infallible>, ComponentFault> {
+        self.0.peek(addr, size).map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
     }
 
     fn write(
@@ -238,8 +253,8 @@ impl Bus for MemoryBus<'_> {
         _: Size,
         _: u32,
         _: Cycles,
-    ) -> Result<Answer<(), Infallible>, Fault> {
-        Err(Fault::BadDataAddress { addr })
+    ) -> Result<Answer<(), Infallible>, ComponentFault> {
+        Err(ComponentFault::BadDataAddress { addr })
     }
 }
 
@@ -413,7 +428,12 @@ impl Core for Cpu {
         Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable");
     }
 
-    fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
+    fn advance(
+        &mut self,
+        lines: u64,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
         if std::mem::take(&mut self.reset_requested) {
             let what = "a system reset request (AIRCR.SYSRESETREQ)";
             return Ok(Step::Waiting(Cpu::now(self), Request::Reset(what)));
@@ -446,10 +466,10 @@ impl Core for Cpu {
     /// itself unchanged, so it is never idle.
     fn resume(
         &mut self,
-        answer: Result<u32, Fault>,
+        answer: Result<u32, ComponentFault>,
         mem: &mut Memory,
         chip: &Chip,
-    ) -> Result<Step, Fault> {
+    ) -> Result<Step, ComponentFault> {
         let mut bus = InstructionBus { mem, chip, start: Cpu::now(self) };
         match Cpu::resume(self, &mut bus, answer) {
             Slowly::Done(result) => result.map(|_| Step::Running),

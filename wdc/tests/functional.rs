@@ -11,18 +11,18 @@
 use std::fs;
 use std::path::Path;
 
-use microsim_core::Fault;
+use microsim_core::ComponentFault;
 use microsim_wdc::{Answer, Bus, Cpu, Inputs, Registers, Step};
 
 /// All 64 KiB as RAM.
 struct Ram(Vec<u8>);
 
 impl Bus for Ram {
-    fn read(&mut self, addr: u16) -> Result<Answer<u8>, Fault> {
+    fn read(&mut self, addr: u16) -> Result<Answer<u8>, ComponentFault> {
         Ok(Answer::Now(self.0[usize::from(addr)]))
     }
 
-    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, Fault> {
+    fn write(&mut self, addr: u16, value: u8) -> Result<Answer<()>, ComponentFault> {
         self.0[usize::from(addr)] = value;
         Ok(Answer::Now(()))
     }

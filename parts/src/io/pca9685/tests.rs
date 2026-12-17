@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::i2c;
@@ -158,7 +158,10 @@ fn changes(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
 /// The first finding the run stops with.
 fn stopped_by(sim: &mut Sim, until: Time) -> (FindingKind, &'static str) {
     let result = sim.run_until(until);
-    let Err(Fault::Finding { kind, by, .. }) = result else { panic!("no finding: {result:?}") };
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) = result
+    else {
+        panic!("no finding: {result:?}")
+    };
     (kind, by)
 }
 
@@ -198,7 +201,7 @@ fn a_floating_address_pin_is_a_finding() {
     sim.allow(FindingKind::FloatingInput);
     let controller = bench.controller;
     sim.build(bench.bench).spawn(move |_| write(controller, MODE1, &[0]));
-    let undefined = Fault::Undefined {
+    let undefined = ComponentFault::Undefined {
         what: "whether a PCA9685 answers with an address pin that is not a plain 0 or 1",
     };
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
@@ -309,7 +312,7 @@ fn writing_test_mode_stops_the_run() {
     let mut sim = Sim::new();
     let Bench { bench, controller, .. } = bench(&mut sim);
     sim.build(bench).spawn(move |_| write(controller, 0xFF, &[0]));
-    let undefined = Fault::Undefined {
+    let undefined = ComponentFault::Undefined {
         what: "a write to the PCA9685's TestMode register, which may cause unpredictable results",
     };
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
@@ -698,7 +701,7 @@ fn running_a_channel_on_invalidated_registers_stops_the_run() {
         write(controller, LED0_ON_L + 3, &[0]).await;
         wake(controller).await;
     });
-    let undefined = Fault::Undefined {
+    let undefined = ComponentFault::Undefined {
         what: "PWM from PCA9685 registers that an orderly shutdown invalidated",
     };
     assert_eq!(sim.run_until(Time::from_ms(5)), Err(in_u1(undefined)));
@@ -745,7 +748,7 @@ fn setting_extclk_while_awake_stops_the_run() {
         write(controller, MODE1, &[AI]).await;
         write(controller, MODE1, &[EXTCLK | AI]).await;
     });
-    let undefined = Fault::Undefined {
+    let undefined = ComponentFault::Undefined {
         what: "setting a PCA9685's EXTCLK bit other than while SLEEP is set (table 5)",
     };
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
@@ -794,7 +797,7 @@ fn a_bus_held_low_for_25_ms_in_a_transfer_stops_the_run() {
         controller.send(WRITE).await;
         cx.delay(Time::from_ms(30)).await;
     });
-    let unmodelled = Fault::Unmodelled {
+    let unmodelled = ComponentFault::Unmodelled {
         what: "the PCA9685's bus time-out, with SDA or SCL held low for 25 ms",
     };
     assert_eq!(sim.run_until(Time::from_ms(40)), Err(in_u1(unmodelled)));
@@ -926,7 +929,7 @@ fn extclk_is_set_together_with_sleep_and_sticks() {
     let mut sim = Sim::new();
     let Bench { bench, controller, .. } = bench(&mut sim);
     sim.build(bench).spawn(move |_| write(controller, MODE1, &[EXTCLK | AI]));
-    let undefined = Fault::Undefined {
+    let undefined = ComponentFault::Undefined {
         what: "setting a PCA9685's EXTCLK bit other than while SLEEP is set (table 5)",
     };
     assert_eq!(sim.run_until(Time::from_ms(1)), Err(in_u1(undefined)));
@@ -1022,6 +1025,6 @@ fn u1() -> Component {
 }
 
 /// `fault` as U1 stops the run with it.
-fn in_u1(fault: Fault) -> Fault {
-    Fault::In { component: u1(), fault: Box::new(fault) }
+fn in_u1(fault: ComponentFault) -> Fault {
+    Fault::Component { component: u1(), fault }
 }

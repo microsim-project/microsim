@@ -7,7 +7,7 @@
 use microsim_core::FindingKind;
 
 use super::mega::Replay;
-use super::{Bus, Fault};
+use super::{Bus, ComponentFault};
 
 /// CPU clock cycles taken by one instruction.
 pub type Cycles = u8;
@@ -200,7 +200,7 @@ impl Cpu {
 
     #[expect(clippy::too_many_lines, reason = "one match over the AVR opcodes")]
     fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
-        let invalid = Fault::InvalidOpcode { pc: at, opcode: u32::from(op) };
+        let invalid = ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         // Common operand fields.
         let d = usize::from((op >> 4) & 0x1F);
         let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
@@ -406,8 +406,8 @@ impl Cpu {
     /// Instructions whose top nibble is 9.
     #[expect(clippy::too_many_lines, reason = "one match over the AVR opcodes that start with 0x9")]
     fn exec_9<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
-        let invalid = Fault::InvalidOpcode { pc: at, opcode: u32::from(op) };
-        let unsupported = |what| Fault::Unsupported { pc: at, what };
+        let invalid = ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
+        let unsupported = |what| ComponentFault::Unsupported { pc: at, what };
         let d = usize::from((op >> 4) & 0x1F);
 
         match (op >> 8) & 0xF {

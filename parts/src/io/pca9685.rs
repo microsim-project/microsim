@@ -87,7 +87,7 @@
 
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
-use microsim_core::{Fault, Finding};
+use microsim_core::{ComponentFault, Finding};
 use microsim_logic::{In, Out};
 
 use microsim_logic::i2c::registers::Byte;
@@ -486,11 +486,11 @@ impl Chip {
 
     /// Whether the chip answers to a 7-bit address, and whether as the
     /// Software Reset.
-    fn answers_to(&self, address: u8) -> Result<bool, Fault> {
+    fn answers_to(&self, address: u8) -> Result<bool, ComponentFault> {
         let mut pins = 0;
         for (bit, input) in self.address.iter().enumerate() {
             let Some(high) = input.sample() else {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "whether a PCA9685 answers with an address pin that is not a plain 0 \
                            or 1",
                 });
@@ -533,7 +533,7 @@ impl Chip {
         self.cx.report(Finding::setup_time(self.sda, self.cx.now(), by));
     }
 
-    fn write(&mut self, register: u8, value: u8) -> Result<(), Fault> {
+    fn write(&mut self, register: u8, value: u8) -> Result<(), ComponentFault> {
         self.check_pwm_access(register);
         match register {
             MODE1 => self.write_mode1(value)?,
@@ -554,7 +554,7 @@ impl Chip {
                 }
             }),
             TEST_MODE => {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "a write to the PCA9685's TestMode register, which may cause \
                            unpredictable results",
                 });
@@ -575,11 +575,11 @@ impl Chip {
         Ok(())
     }
 
-    fn write_mode1(&mut self, value: u8) -> Result<(), Fault> {
+    fn write_mode1(&mut self, value: u8) -> Result<(), ComponentFault> {
         let now = self.cx.now();
         let was = self.registers.get(|r| r.mode1);
         if value & EXTCLK != 0 && was & EXTCLK == 0 && (was & SLEEP == 0 || value & SLEEP == 0) {
-            return Err(Fault::Undefined {
+            return Err(ComponentFault::Undefined {
                 what: "setting a PCA9685's EXTCLK bit other than while SLEEP is set (table 5)",
             });
         }
@@ -605,9 +605,11 @@ impl Chip {
         Ok(())
     }
 
-    fn read(&mut self, register: u8) -> Result<Byte, Fault> {
+    fn read(&mut self, register: u8) -> Result<Byte, ComponentFault> {
         if register == TEST_MODE {
-            return Err(Fault::Undefined { what: "what the PCA9685's TestMode register reads" });
+            return Err(ComponentFault::Undefined {
+                what: "what the PCA9685's TestMode register reads",
+            });
         }
         self.check_pwm_access(register);
         Ok(self.registers.get(|r| match register {
@@ -735,7 +737,7 @@ async fn watch_bus_timeout(cx: TaskCx, line: In, registers: State<Registers>) {
         }
         if cx.within(BUS_TIMEOUT, line.changed()).await.is_none() && registers.get(|r| r.addressed)
         {
-            cx.fault(Fault::Unmodelled {
+            cx.fault(ComponentFault::Unmodelled {
                 what: "the PCA9685's bus time-out, with SDA or SCL held low for 25 ms",
             });
             return;
@@ -747,7 +749,7 @@ async fn watch_bus_timeout(cx: TaskCx, line: In, registers: State<Registers>) {
 }
 
 /// Take part in the transfers on the bus, for ever.
-async fn serve(bus: &mut Target, chip: &mut Chip) -> Result<(), Fault> {
+async fn serve(bus: &mut Target, chip: &mut Chip) -> Result<(), ComponentFault> {
     loop {
         if bus.condition().await == Condition::Stop {
             chip.stopped();
@@ -764,7 +766,7 @@ async fn serve(bus: &mut Target, chip: &mut Chip) -> Result<(), Fault> {
 
 /// One transfer, from just after its START. Returns the condition that
 /// ended it, if it waited for one.
-async fn transfer(bus: &mut Target, chip: &mut Chip) -> Result<Option<Condition>, Fault> {
+async fn transfer(bus: &mut Target, chip: &mut Chip) -> Result<Option<Condition>, ComponentFault> {
     let ended = |interrupted: Interrupted| Ok(Some(interrupted.by));
     let address = match bus.receive().await {
         Ok(address) => address,
@@ -790,7 +792,10 @@ async fn transfer(bus: &mut Target, chip: &mut Chip) -> Result<Option<Condition>
 
 /// The Software Reset (section 7.6): the General Call address, then 06h,
 /// each acknowledged, then the STOP. Other data is not acknowledged.
-async fn software_reset(bus: &mut Target, chip: &mut Chip) -> Result<Option<Condition>, Fault> {
+async fn software_reset(
+    bus: &mut Target,
+    chip: &mut Chip,
+) -> Result<Option<Condition>, ComponentFault> {
     let interrupted = async {
         bus.respond(true).await?;
         let byte = bus.receive().await?;
@@ -811,7 +816,10 @@ async fn software_reset(bus: &mut Target, chip: &mut Chip) -> Result<Option<Cond
 
 /// A write: the Control register, then data for as long as the controller
 /// sends it. A byte that a START or STOP cuts short is not written.
-async fn write(bus: &mut Target, chip: &mut Chip) -> Result<Result<(), Interrupted>, Fault> {
+async fn write(
+    bus: &mut Target,
+    chip: &mut Chip,
+) -> Result<Result<(), Interrupted>, ComponentFault> {
     let register = match bus.receive().await {
         Ok(register) => register,
         Err(interrupted) => return Ok(Err(interrupted)),
@@ -846,10 +854,13 @@ async fn write(bus: &mut Target, chip: &mut Chip) -> Result<Result<(), Interrupt
 
 /// A read: data from the pointer on, for as long as the controller
 /// acknowledges it.
-async fn read(bus: &mut Target, chip: &mut Chip) -> Result<Result<(), Interrupted>, Fault> {
+async fn read(
+    bus: &mut Target,
+    chip: &mut Chip,
+) -> Result<Result<(), Interrupted>, ComponentFault> {
     loop {
         let Some(register) = chip.registers.get(|r| r.pointer) else {
-            return Err(Fault::Undefined {
+            return Err(ComponentFault::Undefined {
                 what: "what a PCA9685 reads after a read cut short in the middle of a byte",
             });
         };
@@ -872,7 +883,7 @@ async fn read(bus: &mut Target, chip: &mut Chip) -> Result<Result<(), Interrupte
 }
 
 /// Run the PWM counter, for ever.
-async fn count(chip: &mut Chip) -> Result<(), Fault> {
+async fn count(chip: &mut Chip) -> Result<(), ComponentFault> {
     loop {
         let resets = chip.registers.get(|r| r.resets);
         // Wait for the oscillator, and for no restart to be pending.
@@ -911,13 +922,13 @@ async fn count(chip: &mut Chip) -> Result<(), Fault> {
 
 /// One cycle of the counter, from 0 to 4095. Returns whether a reset cut
 /// it short.
-async fn cycle(chip: &mut Chip, resets: u32) -> Result<bool, Fault> {
+async fn cycle(chip: &mut Chip, resets: u32) -> Result<bool, ComponentFault> {
     let (taken, invalid, prescale, external) =
         chip.registers.get(|r| (r.taken, r.invalid, r.prescale, r.mode1 & EXTCLK != 0));
     let settings = taken.map(Setting::of);
     for (setting, invalid) in settings.iter().zip(invalid) {
         if !setting.full_off && invalid != 0 {
-            return Err(Fault::Undefined {
+            return Err(ComponentFault::Undefined {
                 what: "PWM from PCA9685 registers that an orderly shutdown invalidated",
             });
         }
@@ -968,7 +979,12 @@ async fn wait_until(chip: &Chip, at: Time, resets: u32) -> bool {
 
 /// Count rising edges of EXTCLK up to `due`, or wait for a reset.
 /// Returns whether a reset came.
-async fn wait_edges(chip: &Chip, edges: &mut u64, due: u64, resets: u32) -> Result<bool, Fault> {
+async fn wait_edges(
+    chip: &Chip,
+    edges: &mut u64,
+    due: u64,
+    resets: u32,
+) -> Result<bool, ComponentFault> {
     loop {
         if chip.registers.get(|r| r.resets) != resets {
             return Ok(true);
@@ -986,7 +1002,7 @@ async fn wait_edges(chip: &Chip, edges: &mut u64, due: u64, resets: u32) -> Resu
             Some(true) => *edges += 1,
             Some(false) => {}
             None => {
-                return Err(Fault::Undefined {
+                return Err(ComponentFault::Undefined {
                     what: "whether a PCA9685 counts an EXTCLK edge at an unclear level",
                 });
             }

@@ -5,15 +5,15 @@ use std::collections::BTreeMap;
 
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
-use microsim_core::ComponentId;
-use microsim_core::Fault;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{ComponentFault, ComponentId, Fault};
 use microsim_loader::{EM_ARM, parse_elf};
 
 use super::*;
 use crate::stm32c031::{device, part};
+use crate::testing::in_u1;
 
 const SYSCFG: u32 = 0x4001_0000;
 const RCC_IOPENR: u32 = 0x4002_1034;
@@ -33,10 +33,10 @@ const GPIOAEN: u32 = 1 << 0;
 
 /// SYSCFG refusing something it does not model.
 fn refused<T>(what: &'static str) -> Result<T, Fault> {
-    Err(Fault::Peripheral {
+    Err(in_u1(ComponentFault::Peripheral {
         peripheral: "SYSCFG".into(),
         fault: PeripheralFault::Unmodelled { what },
-    })
+    }))
 }
 
 /// Sleeps in a WFI loop.
@@ -244,11 +244,11 @@ fn cfgr3_is_reserved_on_the_stm32c031() {
 #[test]
 fn the_interrupt_line_status_registers_are_refused() {
     let mut b = bench();
-    let fault = Fault::Peripheral {
+    let fault = ComponentFault::Peripheral {
         peripheral: "SYSCFG".into(),
         fault: PeripheralFault::NoModel { register: Some("ITLINE0".into()), offset: 0x80 },
     };
-    assert_eq!(b.read(0x80), Err(fault));
+    assert_eq!(b.read(0x80), Err(in_u1(fault)));
 }
 
 /// The APB bridge turns a narrower access into a word access, "the bridge
@@ -345,7 +345,7 @@ fn a_remap_under_an_armed_exti_line_is_refused() {
     b.mcu.write(EXTI_RTSR1, Size::Word, 1 << 9).unwrap();
     b.mcu.write(EXTI_IMR1, Size::Word, 0xFFF8_0000 | 1 << 9).unwrap();
     b.settle();
-    let fault = Fault::Peripheral {
+    let fault = ComponentFault::Peripheral {
         peripheral: "EXTI".into(),
         fault: PeripheralFault::Unmodelled {
             what: "a SYSCFG remap of a pin under an EXTI line that can set its pending bit",
@@ -353,5 +353,5 @@ fn a_remap_under_an_armed_exti_line_is_refused() {
     };
     let time = b.mcu.time_of_cycle(b.mcu.cycles() + 10);
     let result = b.write(reg::CFGR1, PA11_RMP).and_then(|()| b.mcu.run_to(time).map(|_| ()));
-    assert_eq!(result, Err(fault));
+    assert_eq!(result, Err(in_u1(fault)));
 }

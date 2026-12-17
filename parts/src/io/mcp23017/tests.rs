@@ -2,7 +2,7 @@
 
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, Task, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
 use microsim_logic::i2c;
@@ -172,7 +172,13 @@ fn a_floating_address_pin_is_a_finding() {
     sim.build(bench).spawn(move |_| write(controller, OLATA, &[0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
     assert!(
-        matches!(fault, Fault::Finding { kind: FindingKind::FloatingInput, by: "A0", .. }),
+        matches!(
+            fault,
+            Fault::Component {
+                fault: ComponentFault::Finding { kind: FindingKind::FloatingInput, by: "A0", .. },
+                ..
+            }
+        ),
         "{fault:?}"
     );
 }
@@ -365,7 +371,9 @@ fn writing_on_past_bank_reaches_an_address_with_no_register() {
     let Bench { bench, controller, .. } = bench(&mut sim);
     sim.build(bench).spawn(move |_| write(controller, IOCON, &[0x80, 0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("register address")));
+    assert!(
+        matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("register address"))
+    );
 }
 
 /// Writes to unimplemented and read-only bits change nothing.
@@ -397,7 +405,9 @@ fn a_read_before_the_pointer_is_set_is_undefined() {
         controller.receive_all(1).await;
     });
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("register pointer")));
+    assert!(
+        matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("register pointer"))
+    );
 }
 
 /// Port A as inputs but pin 7, which drives 0, with GPA0 to GPA6 driven
@@ -569,7 +579,7 @@ fn interrupt_on_change_on_pin_7_as_an_input_is_undefined() {
     let Bench { bench, controller, .. } = bench(&mut sim);
     sim.build(bench).spawn(move |_| write(controller, GPINTENA, &[0x80]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("pin 7")));
+    assert!(matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("pin 7")));
 }
 
 /// Pin 7 is still output only after RESET.
@@ -588,7 +598,7 @@ fn pin_7_is_still_output_only_after_reset() {
         write(controller, GPINTENA, &[0x80]).await;
     });
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("pin 7")));
+    assert!(matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("pin 7")));
 }
 
 /// RESET low restores the registers and puts the outputs in high impedance
@@ -647,7 +657,9 @@ fn a_transfer_during_reset_is_undefined() {
     sim.drive(reset, Drive::Low);
     sim.build(bench).spawn(move |_| write(controller, OLATB, &[0x00]));
     let fault = sim.run_until(Time::from_ms(1)).expect_err("the run stops");
-    assert!(matches!(of_u1(fault), Fault::Undefined { what } if what.contains("in reset")));
+    assert!(
+        matches!(of_u1(fault), ComponentFault::Undefined { what } if what.contains("in reset"))
+    );
 }
 
 /// U1, the chip under test, as faults name it.
@@ -656,9 +668,9 @@ fn u1() -> Component {
 }
 
 /// The fault U1 stopped the run with. It panics on a fault of anything else.
-fn of_u1(fault: Fault) -> Fault {
+fn of_u1(fault: Fault) -> ComponentFault {
     match fault {
-        Fault::In { component, fault } if component == u1() => *fault,
+        Fault::Component { component, fault } if component == u1() => fault,
         fault => panic!("not a fault of U1: {fault:?}"),
     }
 }

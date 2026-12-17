@@ -6,11 +6,12 @@ use microsim_core::chip::StartUp;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{Fault, FindingKind};
+use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::parse_ihex;
 
 use super::{MAXIMUM, PULSE};
 use crate::chip::{Config, Standalone};
+use crate::halt::tests::of_u1;
 use crate::stm8s103;
 
 /// The most cycles a test program runs before it loops.
@@ -127,7 +128,9 @@ fn a_pulse_shorter_than_t_infp_is_a_finding() {
     let driver = button(&mut mcu);
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
     press(&mut mcu, driver, pressed, Time::from_ns(499));
-    let Err(Fault::Finding { kind, by, .. }) = mcu.run_to(pressed + Time::from_us(30)) else {
+    let Err(ComponentFault::Finding { kind, by, .. }) =
+        mcu.run_to(pressed + Time::from_us(30)).map_err(of_u1)
+    else {
         panic!("no finding");
     };
     assert_eq!((kind, by), (FindingKind::PulseDuration, "the NRST pin"));
@@ -180,7 +183,9 @@ fn an_unknown_level_on_nrst_is_a_finding() {
     let driver = button(&mut mcu);
     let at = mcu.time_of_cycle(mcu.cycles() + 10);
     mcu.schedule_drive(driver, Drive::Unknown, at);
-    let Err(Fault::Finding { kind, by, .. }) = mcu.run_to(at + Time::from_us(10)) else {
+    let Err(ComponentFault::Finding { kind, by, .. }) =
+        mcu.run_to(at + Time::from_us(10)).map_err(of_u1)
+    else {
         panic!("no finding");
     };
     assert_eq!((kind, by), (FindingKind::UnknownInput, "the NRST pin"));

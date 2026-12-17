@@ -3,7 +3,7 @@
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Sim, Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentId, Fault, FindingKind};
+use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_logic::testing::contenders;
 
 use super::{BYTES, Eeprom, Pins, Timing, add};
@@ -146,12 +146,18 @@ fn u1() -> Component {
 }
 
 fn found(kind: FindingKind, net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind, net: Some(net.into()), time, by, component: u1() })
+    Err(Fault::Component {
+        component: u1(),
+        fault: ComponentFault::Finding { kind, net: Some(net.into()), time, by },
+    })
 }
 
 /// A [`Busy`](FindingKind::Busy) finding, which names no net.
 fn busy(time: Time, by: &'static str) -> Result<Stop, Fault> {
-    Err(Fault::Finding { kind: FindingKind::Busy, net: None, time, by, component: u1() })
+    Err(Fault::Component {
+        component: u1(),
+        fault: ComponentFault::Finding { kind: FindingKind::Busy, net: None, time, by },
+    })
 }
 
 const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
