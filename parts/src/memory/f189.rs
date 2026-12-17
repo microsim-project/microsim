@@ -45,7 +45,7 @@
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, Level, NetId};
-use microsim_core::sim::{Sim, Time, first};
+use microsim_core::sim::{Sim, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::buffer::Disable;
 use microsim_logic::package::Package;
@@ -188,157 +188,251 @@ fn enabled(cs: Level, we: Level) -> Option<bool> {
     }
 }
 
+/// How the outputs are driven while `enabled` says, to show `inside`.
+fn shows(enabled: Option<bool>, inside: Word) -> [Drive; 4] {
+    match enabled {
+        Some(true) => inside.map(drive),
+        Some(false) => [Drive::HighZ; 4],
+        None => [Drive::Unknown; 4],
+    }
+}
+
 /// Put a 74F189 on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) {
-    let a = std::array::from_fn(|bit| In::new(sim, pins.a[bit]).named(A[bit]));
-    let d: [In; 4] = std::array::from_fn(|bit| In::new(sim, pins.d[bit]).named(D[bit]));
-    let cs = In::new(sim, pins.cs).named("74F189 CS");
-    let we = In::new(sim, pins.we).named("74F189 WE");
-    let mut o: Vec<Out> = (0..4)
-        .map(|bit| Out::delayed(sim, pins.o[bit], Time::ZERO).push_pull(sim, O[bit]))
-        .collect();
-    let required = timing.requirements;
-
+    let mut chip = F189 {
+        a: std::array::from_fn(|bit| In::new(sim, pins.a[bit]).named(A[bit])),
+        d: std::array::from_fn(|bit| In::new(sim, pins.d[bit]).named(D[bit])),
+        cs: In::new(sim, pins.cs).named("74F189 CS"),
+        we: In::new(sim, pins.we).named("74F189 WE"),
+        o: (0..4)
+            .map(|bit| Out::delayed(sim, pins.o[bit], Time::ZERO).push_pull(sim, O[bit]))
+            .collect(),
+        timing,
+        memory: [[None; 4]; 16],
+        enabled: None,
+        driven: [Drive::HighZ; 4],
+        switched: Time::ZERO,
+        write: None,
+        ended_at: None,
+        before: Levels {
+            a: [Level::Unknown; 4],
+            d: [Level::Unknown; 4],
+            cs: Level::Unknown,
+            we: Level::Unknown,
+        },
+    };
     sim.spawn(move |cx| async move {
-        let mut memory: [Word; 16] = [[None; 4]; 16];
-        // What the outputs show while enabled: the complement of the word
-        // at the address.
-        let inside = |memory: &[Word; 16]| match address(a) {
-            Some(address) => memory[address].map(|bit| bit.map(|bit| !bit)),
-            None => [None; 4],
-        };
-        let shows = |enabled: Option<bool>, inside: Word| -> [Drive; 4] {
-            match enabled {
-                Some(true) => inside.map(drive),
-                Some(false) => [Drive::HighZ; 4],
-                None => [Drive::Unknown; 4],
-            }
-        };
-        let mut was = enabled(cs.level(), we.level());
-        let mut driven = shows(was, inside(&memory));
-        for (output, drive) in o.iter_mut().zip(driven) {
-            output.drive_after(drive, Time::ZERO);
-        }
-        // When the last enable is done.
-        let mut switched = Time::ZERO;
-        // The write: when it started, and the address it latched, if any.
-        let mut write: Option<(Time, Option<usize>)> = None;
-        let mut ended_at: Option<Time> = None;
-        let mut before = (a.map(In::level), d.map(In::level), cs.level(), we.level());
+        chip.power_up();
         loop {
-            let inputs = a.into_iter().chain(d).chain([cs, we]);
-            first(inputs.map(In::changed)).await;
-            let at = cx.now();
-            let now = (a.map(In::level), d.map(In::level), cs.level(), we.level());
-            let (cs_changed, we_changed) = (before.2 != now.2, before.3 != now.3);
-            let soon_after = |limit: Time| ended_at.is_some_and(|end| at - end < limit);
-
-            // The address must be steady from the start of a write to tH
-            // after its end.
-            if write.is_some() || soon_after(required.address_after_we) {
-                for (input, (was, is)) in a.iter().zip(before.0.iter().zip(&now.0)) {
-                    if was != is {
-                        let by = "74F189 An after WE↑";
-                        cx.report(Finding::hold_time(input.net(), at, by));
-                    }
-                }
-            }
-            if soon_after(required.data_after_we) {
-                for (input, (was, is)) in d.iter().zip(before.1.iter().zip(&now.1)) {
-                    if was != is {
-                        cx.report(Finding::hold_time(input.net(), at, "74F189 Dn after WE↑"));
-                    }
-                }
-            }
-            if cs_changed && soon_after(required.cs_after_we) {
-                cx.report(Finding::hold_time(cs.net(), at, "74F189 CS after WE↑"));
-            }
-            before = now;
-
-            match (write, writing(cs, we)) {
-                (None, true) => {
-                    let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
-                    for input in a {
-                        if too_soon(input, required.address_before_we) {
-                            let by = "74F189 An before WE↓";
-                            cx.report(Finding::setup_time(input.net(), at, by));
-                        }
-                    }
-                    // A write started by CS falling, after WE, has CS late.
-                    let cs_late = !we_changed || too_soon(cs, required.cs_before_we);
-                    if cs_late {
-                        cx.report(Finding::setup_time(cs.net(), at, "74F189 CS before WE↓"));
-                    }
-                    let mut latched = Some(0);
-                    for (bit, input) in a.iter().enumerate() {
-                        latched = match (latched, input.sample()) {
-                            (Some(address), Some(high)) => Some(address | usize::from(high) << bit),
-                            _ => None,
-                        };
-                    }
-                    write = Some((at, latched));
-                }
-                (Some((started, latched)), false) => {
-                    write = None;
-                    ended_at = Some(at);
-                    if cs_changed {
-                        // CS rose before WE: it was not low tH after WE rose.
-                        cx.report(Finding::hold_time(cs.net(), at, "74F189 CS after WE↑"));
-                    } else if at - started < required.we_low {
-                        cx.report(Finding::pulse_duration(we.net(), at, "74F189 WE low"));
-                    }
-                    for input in d {
-                        if at - input.changed_at() < required.data_before_we {
-                            cx.report(Finding::setup_time(input.net(), at, "74F189 Dn before WE↑"));
-                        }
-                    }
-                    let word: Word = d.map(|input| match input.level() {
-                        Level::Unknown => None,
-                        _ => Some(input.is_high()),
-                    });
-                    match latched {
-                        Some(address) => memory[address] = word,
-                        None => memory = [[None; 4]; 16],
-                    }
-                }
-                _ => {}
-            }
-
-            // The outputs.
-            let is = enabled(cs.level(), we.level());
-            let drives = shows(is, inside(&memory));
-            for ((output, drive), was_driving) in o.iter_mut().zip(drives).zip(&mut driven) {
-                let delay = if was == is {
-                    timing.access.to(drive).max(switched.max(at) - at)
-                } else {
-                    // The control that changed, or the slower if both did.
-                    let by_cs = cs_changed.then_some((timing.cs_enable, timing.cs_disable));
-                    let by_we = we_changed.then_some((timing.we_enable, timing.we_disable));
-                    [by_cs, by_we]
-                        .into_iter()
-                        .flatten()
-                        .map(|(enable, disable)| match (is, *was_driving) {
-                            (Some(false), Drive::High) => disable.from_high,
-                            (Some(false), Drive::Low) => disable.from_low,
-                            (Some(false), _) => disable.from_high.min(disable.from_low),
-                            _ => enable.to(drive),
-                        })
-                        .max()
-                        .unwrap_or(Time::ZERO)
-                };
-                if was != is && is != Some(false) {
-                    switched = switched.max(at + delay);
-                }
-                output.drive_after(drive, delay);
-                *was_driving = drive;
-            }
-            was = is;
+            first(chip.inputs().map(In::changed)).await;
+            chip.step(cx);
         }
     });
+}
+
+/// The levels of the 74F189's inputs at one instant.
+#[derive(Clone, Copy)]
+struct Levels {
+    a: [Level; 4],
+    d: [Level; 4],
+    cs: Level,
+    we: Level,
+}
+
+/// A write in progress.
+#[derive(Clone, Copy)]
+struct Write {
+    started: Time,
+    /// The address it latched, if every bit was known.
+    latched: Option<usize>,
+}
+
+/// A 74F189 on the board: its pins, its memory and what its task has seen
+/// of its inputs.
+struct F189 {
+    a: [In; 4],
+    d: [In; 4],
+    cs: In,
+    we: In,
+    o: Vec<Out>,
+    timing: Timing,
+    memory: [Word; 16],
+    /// Whether the outputs were enabled, after this instant's changes.
+    enabled: Option<bool>,
+    /// How each output was last driven.
+    driven: [Drive; 4],
+    /// When the last enable is done.
+    switched: Time,
+    write: Option<Write>,
+    /// When the last write ended.
+    ended_at: Option<Time>,
+    /// The levels of the inputs before this instant's changes.
+    before: Levels,
+}
+
+impl F189 {
+    /// Every input, each of whose changes the chip looks at.
+    fn inputs(&self) -> impl Iterator<Item = In> + use<> {
+        self.a.into_iter().chain(self.d).chain([self.cs, self.we])
+    }
+
+    fn levels(&self) -> Levels {
+        Levels {
+            a: self.a.map(In::level),
+            d: self.d.map(In::level),
+            cs: self.cs.level(),
+            we: self.we.level(),
+        }
+    }
+
+    /// What the outputs show while enabled: the complement of the word at
+    /// the address.
+    fn inside(&self) -> Word {
+        match address(self.a) {
+            Some(address) => self.memory[address].map(|bit| bit.map(|bit| !bit)),
+            None => [None; 4],
+        }
+    }
+
+    /// Drive the outputs as they are from power-up.
+    fn power_up(&mut self) {
+        self.enabled = enabled(self.cs.level(), self.we.level());
+        self.driven = shows(self.enabled, self.inside());
+        for (output, drive) in self.o.iter_mut().zip(self.driven) {
+            output.drive_after(drive, Time::ZERO);
+        }
+        self.before = self.levels();
+    }
+
+    /// Act on the inputs' changes at this instant.
+    fn step(&mut self, cx: TaskCx) {
+        let now = self.levels();
+        let (cs_changed, we_changed) = (self.before.cs != now.cs, self.before.we != now.we);
+        self.check_holds(cx, now, cs_changed);
+        self.before = now;
+        match (self.write, writing(self.cs, self.we)) {
+            (None, true) => self.start_write(cx, we_changed),
+            (Some(write), false) => self.end_write(cx, write, cs_changed),
+            _ => {}
+        }
+        self.drive_outputs(cx, cs_changed, we_changed);
+    }
+
+    /// Report the inputs that changed during a write or too soon after it.
+    ///
+    /// The address must be steady from the start of a write to tH after its
+    /// end.
+    fn check_holds(&self, cx: TaskCx, now: Levels, cs_changed: bool) {
+        let (required, before) = (self.timing.requirements, self.before);
+        let at = cx.now();
+        let soon_after = |limit: Time| self.ended_at.is_some_and(|end| at - end < limit);
+        if self.write.is_some() || soon_after(required.address_after_we) {
+            for (input, (was, is)) in self.a.iter().zip(before.a.iter().zip(&now.a)) {
+                if was != is {
+                    cx.report(Finding::hold_time(input.net(), at, "74F189 An after WE↑"));
+                }
+            }
+        }
+        if soon_after(required.data_after_we) {
+            for (input, (was, is)) in self.d.iter().zip(before.d.iter().zip(&now.d)) {
+                if was != is {
+                    cx.report(Finding::hold_time(input.net(), at, "74F189 Dn after WE↑"));
+                }
+            }
+        }
+        if cs_changed && soon_after(required.cs_after_we) {
+            cx.report(Finding::hold_time(self.cs.net(), at, "74F189 CS after WE↑"));
+        }
+    }
+
+    /// Start a write: check the set-up times and latch the address.
+    fn start_write(&mut self, cx: TaskCx, we_changed: bool) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
+        for input in self.a {
+            if too_soon(input, required.address_before_we) {
+                cx.report(Finding::setup_time(input.net(), at, "74F189 An before WE↓"));
+            }
+        }
+        // A write started by CS falling, after WE, has CS late.
+        if !we_changed || too_soon(self.cs, required.cs_before_we) {
+            cx.report(Finding::setup_time(self.cs.net(), at, "74F189 CS before WE↓"));
+        }
+        let mut latched = Some(0);
+        for (bit, input) in self.a.iter().enumerate() {
+            latched = match (latched, input.sample()) {
+                (Some(address), Some(high)) => Some(address | usize::from(high) << bit),
+                _ => None,
+            };
+        }
+        self.write = Some(Write { started: at, latched });
+    }
+
+    /// End a write: check its timing and store D at the latched address, or
+    /// lose the whole memory if nobody knows the address.
+    fn end_write(&mut self, cx: TaskCx, write: Write, cs_changed: bool) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        self.write = None;
+        self.ended_at = Some(at);
+        if cs_changed {
+            // CS rose before WE: it was not low tH after WE rose.
+            cx.report(Finding::hold_time(self.cs.net(), at, "74F189 CS after WE↑"));
+        } else if at - write.started < required.we_low {
+            cx.report(Finding::pulse_duration(self.we.net(), at, "74F189 WE low"));
+        }
+        for input in self.d {
+            if at - input.changed_at() < required.data_before_we {
+                cx.report(Finding::setup_time(input.net(), at, "74F189 Dn before WE↑"));
+            }
+        }
+        let word: Word = self.d.map(|input| match input.level() {
+            Level::Unknown => None,
+            _ => Some(input.is_high()),
+        });
+        match write.latched {
+            Some(address) => self.memory[address] = word,
+            None => self.memory = [[None; 4]; 16],
+        }
+    }
+
+    /// Drive the outputs to show the word at the address, after the access
+    /// time, or after the enable or disable time of the control that
+    /// changed.
+    fn drive_outputs(&mut self, cx: TaskCx, cs_changed: bool, we_changed: bool) {
+        let timing = self.timing;
+        let at = cx.now();
+        let was = self.enabled;
+        let is = enabled(self.cs.level(), self.we.level());
+        let drives = shows(is, self.inside());
+        for ((output, drive), was_driving) in self.o.iter_mut().zip(drives).zip(&mut self.driven) {
+            let delay = if was == is {
+                timing.access.to(drive).max(self.switched.max(at) - at)
+            } else {
+                // The control that changed, or the slower if both did.
+                let by_cs = cs_changed.then_some((timing.cs_enable, timing.cs_disable));
+                let by_we = we_changed.then_some((timing.we_enable, timing.we_disable));
+                [by_cs, by_we]
+                    .into_iter()
+                    .flatten()
+                    .map(|(enable, disable)| match (is, *was_driving) {
+                        (Some(false), Drive::High) => disable.from_high,
+                        (Some(false), Drive::Low) => disable.from_low,
+                        (Some(false), _) => disable.from_high.min(disable.from_low),
+                        _ => enable.to(drive),
+                    })
+                    .max()
+                    .unwrap_or(Time::ZERO)
+            };
+            if was != is && is != Some(false) {
+                self.switched = self.switched.max(at + delay);
+            }
+            output.drive_after(drive, delay);
+            *was_driving = drive;
+        }
+        self.enabled = is;
+    }
 }
 
 /// The pins of the 74F189's SOIC, SOP and PDIP packages: 16, with VCC on 16 and

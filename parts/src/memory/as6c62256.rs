@@ -68,9 +68,9 @@
 use std::collections::VecDeque;
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
-use microsim_core::sim::{Sim, State, Time, first};
+use microsim_core::sim::{Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
 use microsim_logic::package::Package;
 use microsim_logic::{In, Out};
@@ -263,211 +263,298 @@ struct Write {
 }
 
 /// Put an AS6C62256 on the board, holding nothing written yet.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing) -> Ram {
     let memory = sim.state(vec![[None; 8]; BYTES]);
-    let address = std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit]));
-    let data: [In; 8] = std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit]));
-    let mut outputs: Vec<Out> = (0..8)
-        .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
-        .collect();
-    let ce = In::new(sim, pins.ce).named("AS6C62256 CE#");
-    let oe = In::new(sim, pins.oe).named("AS6C62256 OE#");
-    let we = In::new(sim, pins.we).named("AS6C62256 WE#");
-    let required = timing.requirements;
-
-    let mut stored = memory.clone();
+    let mut chip = As6c62256 {
+        address: std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit])),
+        data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
+        outputs: (0..8)
+            .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
+            .collect(),
+        ce: In::new(sim, pins.ce).named("AS6C62256 CE#"),
+        oe: In::new(sim, pins.oe).named("AS6C62256 OE#"),
+        we: In::new(sim, pins.we).named("AS6C62256 WE#"),
+        timing,
+        stored: memory.clone(),
+        schedule: VecDeque::new(),
+        shown: Outputs::Off,
+        write: None,
+        ended_at: None,
+        address_since: Time::ZERO,
+        wrote: false,
+        before: Levels {
+            address: [Level::Unknown; 15],
+            data: [Level::Unknown; 8],
+            controls: [Level::Unknown; 3],
+        },
+    };
     sim.spawn(move |cx| async move {
-        let controls = [ce, oe, we];
-        let levels = || (address.map(In::level), data.map(In::level), controls.map(In::level));
-        // What the outputs are to drive next, and when, in order.
-        let mut schedule: VecDeque<(Time, [Drive; 8])> = VecDeque::new();
-        let mut shown = Outputs::Off;
-        let mut write: Option<Write> = None;
-        let mut ended_at: Option<Time> = None;
-        // When the address last changed, and whether a write ended since.
-        let mut address_since = Time::ZERO;
-        let mut wrote = false;
-        let mut before = levels();
-        let mut first_pass = true;
+        chip.power_up(cx);
         loop {
-            if !first_pass {
-                let mut waits: Vec<Wait> = address
-                    .iter()
-                    .chain(&data)
-                    .chain(&controls)
-                    .map(|input| input.changed())
-                    .collect();
-                if let Some(&(due, _)) = schedule.front() {
-                    waits.push(cx.until(due));
-                }
-                first(waits).await;
-            }
-            let at = cx.now();
-            while let Some(&(_, drives)) = schedule.front().filter(|&&(due, _)| due <= at) {
-                for (output, drive) in outputs.iter_mut().zip(drives) {
-                    output.drive_after(drive, Time::ZERO);
-                }
-                schedule.pop_front();
-            }
-            let now = levels();
-            if !first_pass && now == before {
-                continue;
-            }
-            let address_changed = before.0 != now.0;
-            let data_changed = before.1 != now.1;
-            let controls_changed = before.2 != now.2;
-            let changed = |inputs: &[In], was: &[_], is: &[_]| {
-                inputs
-                    .iter()
-                    .zip(was.iter().zip(is))
-                    .filter(|(_, (was, is))| was != is)
-                    .map(|(input, _)| *input)
-                    .collect::<Vec<In>>()
-            };
-            let soon_after =
-                |edge: Option<Time>, limit: Time| edge.is_some_and(|edge| at - edge < limit);
-
-            // The write: CE# and WE# low.
-            let writing = write_pulse(ce, we);
-            if address_changed {
-                for input in changed(&address, &before.0, &now.0) {
-                    if write.is_some() && writing {
-                        let by = "AS6C62256 address while CE# and WE# are low";
-                        cx.report(Finding::hold_time(input.net(), at, by));
-                    }
-                    if soon_after(ended_at, required.address_after_end) {
-                        let by = "AS6C62256 tWR, address after the end of write";
-                        cx.report(Finding::hold_time(input.net(), at, by));
-                    }
-                    if wrote && at - address_since < required.write_cycle {
-                        let by = "AS6C62256 tWC, write cycle";
-                        cx.report(Finding::pulse_duration(input.net(), at, by));
-                    }
-                }
-                address_since = at;
-                wrote = false;
-            }
-            if data_changed && soon_after(ended_at, required.data_after_end) {
-                for input in changed(&data, &before.1, &now.1) {
-                    let by = "AS6C62256 tDH, data after the end of write";
-                    cx.report(Finding::hold_time(input.net(), at, by));
-                }
-            }
-            match (write, writing) {
-                (None, true) => {
-                    for input in address {
-                        if at - input.changed_at() < required.address_before_write {
-                            let by = "AS6C62256 tAS, address before the write";
-                            cx.report(Finding::setup_time(input.net(), at, by));
-                        }
-                    }
-                    let latched =
-                        address.iter().enumerate().try_fold(0, |latched, (bit, input)| {
-                            Some(latched | usize::from(input.sample()?) << bit)
-                        });
-                    write = Some(Write {
-                        address: latched,
-                        ce_low_since: ce.changed_at(),
-                        we_low_since: we.changed_at(),
-                    });
-                }
-                (Some(done), false) => {
-                    if at - done.we_low_since < required.write_pulse {
-                        let by = "AS6C62256 tWP, write pulse";
-                        cx.report(Finding::pulse_duration(we.net(), at, by));
-                    }
-                    if at - done.ce_low_since < required.ce_before_end {
-                        let by = "AS6C62256 tCW, CE# low before the end of write";
-                        cx.report(Finding::pulse_duration(ce.net(), at, by));
-                    }
-                    for input in address {
-                        if at - input.changed_at() < required.address_before_end {
-                            let by = "AS6C62256 tAW, address before the end of write";
-                            cx.report(Finding::setup_time(input.net(), at, by));
-                        }
-                    }
-                    for input in data {
-                        if at - input.changed_at() < required.data_before_end {
-                            let by = "AS6C62256 tDW, data before the end of write";
-                            cx.report(Finding::setup_time(input.net(), at, by));
-                        }
-                    }
-                    let byte = data.map(In::sample);
-                    if let Some(address) = done.address {
-                        stored.with(|memory| memory[address] = byte);
-                    }
-                    write = None;
-                    ended_at = Some(at);
-                    wrote = true;
-                }
-                _ => {}
-            }
-            before = now;
-            if !(first_pass || address_changed || controls_changed) {
-                continue;
-            }
-            first_pass = false;
-
-            let showing = showing(ce, oe, we);
-            schedule.clear();
-            let mut step = |when: Time, drives: [Drive; 8]| {
-                if when <= at {
-                    for (output, drive) in outputs.iter_mut().zip(drives) {
-                        output.drive_after(drive, Time::ZERO);
-                    }
-                } else {
-                    schedule.push_back((when, drives));
-                }
-            };
-            match showing {
-                Outputs::On => {
-                    let bits: Byte = match read_address(&address) {
-                        Some(address) => stored.get(|memory| memory[address]),
-                        None => [None; 8],
-                    };
-                    let valid_at = (address_since + timing.address_to_output)
-                        .max(ce.changed_at() + timing.ce_to_output)
-                        .max(oe.changed_at() + timing.oe_to_output);
-                    let low_z = (ce.changed_at() + timing.ce_to_low_z)
-                        .max(oe.changed_at() + timing.oe_to_low_z)
-                        .max(we.changed_at() + timing.we_to_low_z);
-                    // Outputs that drive already hold what they show for tOH.
-                    let starts_at = if shown == Outputs::On && low_z <= at {
-                        at + timing.output_hold
-                    } else {
-                        low_z
-                    };
-                    if starts_at < valid_at {
-                        step(starts_at, [Drive::Unknown; 8]);
-                    }
-                    step(valid_at.max(starts_at), bits.map(drive));
-                }
-                Outputs::Off if shown != Outputs::Off => {
-                    step(at, [Drive::Unknown; 8]);
-                    let turned_off = [
-                        (ce.bit() == Some(true), ce.changed_at() + timing.ce_to_high_z),
-                        (oe.bit() == Some(true), oe.changed_at() + timing.oe_to_high_z),
-                        (we.bit() == Some(false), we.changed_at() + timing.we_to_high_z),
-                    ];
-                    let floats_at = turned_off
-                        .iter()
-                        .filter(|(off, _)| *off)
-                        .map(|&(_, floats_at)| floats_at)
-                        .min()
-                        .expect("an input turned the outputs off");
-                    step(floats_at.max(at), [Drive::HighZ; 8]);
-                }
-                Outputs::Off => {}
-                Outputs::Unclear => step(at, [Drive::Unknown; 8]),
-            }
-            shown = showing;
+            first(chip.waits(cx)).await;
+            chip.step(cx, false);
         }
     });
     Ram { memory }
+}
+
+/// The levels of the AS6C62256's inputs at one instant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Levels {
+    address: [Level; 15],
+    data: [Level; 8],
+    /// CE#, OE# and WE#.
+    controls: [Level; 3],
+}
+
+/// The inputs of `inputs` whose levels differ between `was` and `is`.
+fn changed(inputs: &[In], was: &[Level], is: &[Level]) -> Vec<In> {
+    inputs
+        .iter()
+        .zip(was.iter().zip(is))
+        .filter(|(_, (was, is))| was != is)
+        .map(|(input, _)| *input)
+        .collect()
+}
+
+/// An AS6C62256 on the board: its pins, its memory and what its task has
+/// seen of its inputs.
+struct As6c62256 {
+    address: [In; 15],
+    data: [In; 8],
+    outputs: Vec<Out>,
+    ce: In,
+    oe: In,
+    we: In,
+    timing: Timing,
+    stored: State<Vec<Byte>>,
+    /// What the outputs are to drive next, and when, in order.
+    schedule: VecDeque<(Time, [Drive; 8])>,
+    /// What the outputs were last set to do.
+    shown: Outputs,
+    write: Option<Write>,
+    /// When the last write ended.
+    ended_at: Option<Time>,
+    /// When the address last changed.
+    address_since: Time,
+    /// Whether a write ended since the address last changed.
+    wrote: bool,
+    /// The levels of the inputs before this instant's changes.
+    before: Levels,
+}
+
+impl As6c62256 {
+    /// CE#, OE# and WE#.
+    fn controls(&self) -> [In; 3] {
+        [self.ce, self.oe, self.we]
+    }
+
+    fn levels(&self) -> Levels {
+        Levels {
+            address: self.address.map(In::level),
+            data: self.data.map(In::level),
+            controls: self.controls().map(In::level),
+        }
+    }
+
+    /// What the task waits for: a change of any input, or the next change
+    /// of the outputs.
+    fn waits(&self, cx: TaskCx) -> Vec<Wait> {
+        let inputs = self.address.into_iter().chain(self.data).chain(self.controls());
+        let mut waits: Vec<Wait> = inputs.map(In::changed).collect();
+        if let Some(&(due, _)) = self.schedule.front() {
+            waits.push(cx.until(due));
+        }
+        waits
+    }
+
+    /// Take the inputs as they are from power-up, and drive the outputs.
+    fn power_up(&mut self, cx: TaskCx) {
+        self.before = self.levels();
+        self.step(cx, true);
+    }
+
+    /// Act on the inputs' changes at this instant, and on the outputs'
+    /// changes that are due. `refresh` drives the outputs even if nothing
+    /// changed them.
+    fn step(&mut self, cx: TaskCx, refresh: bool) {
+        let at = cx.now();
+        while let Some(&(_, drives)) = self.schedule.front().filter(|&&(due, _)| due <= at) {
+            for (output, drive) in self.outputs.iter_mut().zip(drives) {
+                output.drive_after(drive, Time::ZERO);
+            }
+            self.schedule.pop_front();
+        }
+        let now = self.levels();
+        if !refresh && now == self.before {
+            return;
+        }
+        let before = std::mem::replace(&mut self.before, now);
+        // The write: CE# and WE# low.
+        let writing = write_pulse(self.ce, self.we);
+        if before.address != now.address {
+            self.address_changed(cx, before, now, writing);
+        }
+        self.check_data_hold(cx, before, now);
+        match (self.write, writing) {
+            (None, true) => self.start_write(cx),
+            (Some(write), false) => self.end_write(cx, write),
+            _ => {}
+        }
+        if refresh || before.address != now.address || before.controls != now.controls {
+            self.drive_outputs(cx);
+        }
+    }
+
+    /// Check an address that changed against a write it may be part of, and
+    /// start timing the next cycle from it.
+    fn address_changed(&mut self, cx: TaskCx, before: Levels, now: Levels, writing: bool) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let soon_after = self.ended_at.is_some_and(|edge| at - edge < required.address_after_end);
+        for input in changed(&self.address, &before.address, &now.address) {
+            if self.write.is_some() && writing {
+                let by = "AS6C62256 address while CE# and WE# are low";
+                cx.report(Finding::hold_time(input.net(), at, by));
+            }
+            if soon_after {
+                let by = "AS6C62256 tWR, address after the end of write";
+                cx.report(Finding::hold_time(input.net(), at, by));
+            }
+            if self.wrote && at - self.address_since < required.write_cycle {
+                let by = "AS6C62256 tWC, write cycle";
+                cx.report(Finding::pulse_duration(input.net(), at, by));
+            }
+        }
+        self.address_since = at;
+        self.wrote = false;
+    }
+
+    /// Report data that changed too soon after the end of a write.
+    fn check_data_hold(&self, cx: TaskCx, before: Levels, now: Levels) {
+        let at = cx.now();
+        let limit = self.timing.requirements.data_after_end;
+        if before.data == now.data || !self.ended_at.is_some_and(|edge| at - edge < limit) {
+            return;
+        }
+        for input in changed(&self.data, &before.data, &now.data) {
+            let by = "AS6C62256 tDH, data after the end of write";
+            cx.report(Finding::hold_time(input.net(), at, by));
+        }
+    }
+
+    /// Start a write: check the address's set-up time and latch it.
+    fn start_write(&mut self, cx: TaskCx) {
+        let at = cx.now();
+        for input in self.address {
+            if at - input.changed_at() < self.timing.requirements.address_before_write {
+                let by = "AS6C62256 tAS, address before the write";
+                cx.report(Finding::setup_time(input.net(), at, by));
+            }
+        }
+        let latched = self.address.iter().enumerate().try_fold(0, |latched, (bit, input)| {
+            Some(latched | usize::from(input.sample()?) << bit)
+        });
+        self.write = Some(Write {
+            address: latched,
+            ce_low_since: self.ce.changed_at(),
+            we_low_since: self.we.changed_at(),
+        });
+    }
+
+    /// End a write: check its timing and store the data.
+    fn end_write(&mut self, cx: TaskCx, write: Write) {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        if at - write.we_low_since < required.write_pulse {
+            let by = "AS6C62256 tWP, write pulse";
+            cx.report(Finding::pulse_duration(self.we.net(), at, by));
+        }
+        if at - write.ce_low_since < required.ce_before_end {
+            let by = "AS6C62256 tCW, CE# low before the end of write";
+            cx.report(Finding::pulse_duration(self.ce.net(), at, by));
+        }
+        for input in self.address {
+            if at - input.changed_at() < required.address_before_end {
+                let by = "AS6C62256 tAW, address before the end of write";
+                cx.report(Finding::setup_time(input.net(), at, by));
+            }
+        }
+        for input in self.data {
+            if at - input.changed_at() < required.data_before_end {
+                let by = "AS6C62256 tDW, data before the end of write";
+                cx.report(Finding::setup_time(input.net(), at, by));
+            }
+        }
+        let byte = self.data.map(In::sample);
+        if let Some(address) = write.address {
+            self.stored.with(|memory| memory[address] = byte);
+        }
+        self.write = None;
+        self.ended_at = Some(at);
+        self.wrote = true;
+    }
+
+    /// Drive the outputs now, or schedule them, if `when` is later.
+    fn drive_at(&mut self, at: Time, when: Time, drives: [Drive; 8]) {
+        if when <= at {
+            for (output, drive) in self.outputs.iter_mut().zip(drives) {
+                output.drive_after(drive, Time::ZERO);
+            }
+        } else {
+            self.schedule.push_back((when, drives));
+        }
+    }
+
+    /// Schedule the outputs anew, as CE#, OE# and WE# say.
+    fn drive_outputs(&mut self, cx: TaskCx) {
+        let (timing, at) = (self.timing, cx.now());
+        let (ce, oe, we) = (self.ce, self.oe, self.we);
+        let showing = showing(ce, oe, we);
+        self.schedule.clear();
+        match showing {
+            Outputs::On => {
+                let bits: Byte = match read_address(&self.address) {
+                    Some(address) => self.stored.get(|memory| memory[address]),
+                    None => [None; 8],
+                };
+                let valid_at = (self.address_since + timing.address_to_output)
+                    .max(ce.changed_at() + timing.ce_to_output)
+                    .max(oe.changed_at() + timing.oe_to_output);
+                let low_z = (ce.changed_at() + timing.ce_to_low_z)
+                    .max(oe.changed_at() + timing.oe_to_low_z)
+                    .max(we.changed_at() + timing.we_to_low_z);
+                // Outputs that drive already hold what they show for tOH.
+                let starts_at = if self.shown == Outputs::On && low_z <= at {
+                    at + timing.output_hold
+                } else {
+                    low_z
+                };
+                if starts_at < valid_at {
+                    self.drive_at(at, starts_at, [Drive::Unknown; 8]);
+                }
+                self.drive_at(at, valid_at.max(starts_at), bits.map(drive));
+            }
+            Outputs::Off if self.shown != Outputs::Off => {
+                self.drive_at(at, at, [Drive::Unknown; 8]);
+                let turned_off = [
+                    (ce.bit() == Some(true), ce.changed_at() + timing.ce_to_high_z),
+                    (oe.bit() == Some(true), oe.changed_at() + timing.oe_to_high_z),
+                    (we.bit() == Some(false), we.changed_at() + timing.we_to_high_z),
+                ];
+                let floats_at = turned_off
+                    .iter()
+                    .filter(|(off, _)| *off)
+                    .map(|&(_, floats_at)| floats_at)
+                    .min()
+                    .expect("an input turned the outputs off");
+                self.drive_at(at, floats_at.max(at), [Drive::HighZ; 8]);
+            }
+            Outputs::Off => {}
+            Outputs::Unclear => self.drive_at(at, at, [Drive::Unknown; 8]),
+        }
+        self.shown = showing;
+    }
 }
 
 /// Whether CE# and WE# make a write: both low. Where one of them floats or

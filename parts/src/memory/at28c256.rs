@@ -93,7 +93,7 @@
 //! not know it, and loads its bytes as any others.
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
 use microsim_core::sim::{Sim, State, TaskCx, Time, first};
 use microsim_logic::bits::drive;
@@ -332,219 +332,306 @@ fn page_bytes(loads: &[(usize, u8)]) -> &[(usize, u8)] {
 /// # Panics
 ///
 /// If `bytes` is not [`BYTES`] long.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the part's behaviour is one task whose loop keeps its state in locals"
-)]
 pub fn add(sim: &mut Sim, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eeprom {
     assert_eq!(bytes.len(), BYTES, "an AT28C256 holds {BYTES} bytes");
     let memory = sim.state(Memory { bytes, protected: false });
-    let address = std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit]));
-    let data: [In; 8] = std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit]));
-    let mut outputs: Vec<Out> = (0..8)
-        .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
-        .collect();
-    let ce = In::new(sim, pins.ce).named("AT28C256 CE");
-    let oe = In::new(sim, pins.oe).named("AT28C256 OE");
-    let we = In::new(sim, pins.we).named("AT28C256 WE");
-    let required = timing.requirements;
-
-    let mut stored = memory.clone();
+    let mut chip = At28c256 {
+        address: std::array::from_fn(|bit| In::new(sim, pins.address[bit]).named(ADDRESS[bit])),
+        data: std::array::from_fn(|bit| In::new(sim, pins.data[bit]).named(DATA[bit])),
+        outputs: (0..8)
+            .map(|bit| Out::delayed(sim, pins.data[bit], Time::ZERO).push_pull(sim, DATA[bit]))
+            .collect(),
+        ce: In::new(sim, pins.ce).named("AT28C256 CE"),
+        oe: In::new(sim, pins.oe).named("AT28C256 OE"),
+        we: In::new(sim, pins.we).named("AT28C256 WE"),
+        timing,
+        stored: memory.clone(),
+        shown: Outputs::Disabled,
+        pulse: None,
+        started_at: None,
+        ended_at: None,
+        cycle: None,
+        before: Levels { address: [Level::Unknown; 15], controls: [Level::Unknown; 3] },
+    };
     sim.spawn(move |cx| async move {
-        let controls = [ce, oe, we];
-        let mut shown = Outputs::Disabled;
-        // The write pulse: when it started, and the address it latched, if
-        // the byte is not ignored.
-        let mut pulse: Option<(Time, Option<usize>)> = None;
-        let mut started_at: Option<Time> = None;
-        let mut ended_at: Option<Time> = None;
-        let mut cycle: Option<Cycle> = None;
-        let mut before = (address.map(In::level), data.map(In::level), controls.map(In::level));
-        let mut first_pass = true;
+        chip.power_up(cx);
         loop {
-            if !first_pass {
-                let mut waits: Vec<Wait> = address
-                    .iter()
-                    .chain(&data)
-                    .chain(&controls)
-                    .map(|input| input.changed())
-                    .collect();
-                if let Some(cycle) = &cycle {
-                    waits.push(cx.until(cycle.due(timing)));
-                }
-                first(waits).await;
-            }
-            let at = cx.now();
-            let now = (address.map(In::level), data.map(In::level), controls.map(In::level));
-            let address_changed = before.0 != now.0;
-            let [ce_changed, oe_changed, we_changed] =
-                std::array::from_fn(|index| before.2[index] != now.2[index]);
-            let mut refresh =
-                first_pass || address_changed || ce_changed || oe_changed || we_changed;
-            first_pass = false;
-
-            // The chip stops taking bytes once tBLC has passed since the
-            // last, and ends the write tWC later.
-            if let Some(current) = &mut cycle
-                && current.ends.is_none()
-                && current.due(timing) <= at
-            {
-                current.ends = Some(at + timing.write_cycle);
-            }
-            if let Some(done) = cycle.take_if(|cycle| cycle.ends.is_some_and(|ends| ends <= at)) {
-                stored.with(|memory| {
-                    let (writes, protect) = command(&done.loads, memory.protected);
-                    for &(address, byte) in writes {
-                        memory.bytes[address] = byte;
-                    }
-                    if let Some(protect) = protect {
-                        memory.protected = protect;
-                    }
-                });
-                refresh = true;
-            }
-
-            // Hold times: a change soon after the start of the pulse.
-            if address_changed
-                && started_at.is_some_and(|edge| at - edge < required.address_after_write)
-            {
-                for (input, (was, is)) in address.iter().zip(before.0.iter().zip(&now.0)) {
-                    if was != is {
-                        let by = "AT28C256 tAH, address after the write pulse starts";
-                        cx.report(Finding::hold_time(input.net(), at, by));
-                    }
-                }
-            }
-
-            // The write pulse: CE and WE low with OE high.
-            let writing = write_pulse(ce, oe, we);
-            match (pulse, writing) {
-                (None, true) => {
-                    let started_by = if we_changed { we } else { ce };
-                    if cycle.as_ref().is_some_and(|cycle| cycle.ends.is_none())
-                        && let Some(ended) = ended_at
-                        && at - ended < required.write_pulse_high
-                    {
-                        let by = "AT28C256 tWPH, write pulse high";
-                        cx.report(Finding::pulse_duration(started_by.net(), at, by));
-                    }
-                    started_at = Some(at);
-                    pulse = Some((at, start_load(cx, at, &address, cycle.as_ref(), timing)));
-                }
-                (Some((started, latched)), false) => {
-                    pulse = None;
-                    ended_at = Some(at);
-                    if at - started < required.write_pulse {
-                        let ended_by = if we_changed {
-                            we
-                        } else if ce_changed {
-                            ce
-                        } else {
-                            oe
-                        };
-                        let by = "AT28C256 tWP, write pulse";
-                        cx.report(Finding::pulse_duration(ended_by.net(), at, by));
-                    }
-                    for input in data {
-                        if at - input.changed_at() < required.data_before_end {
-                            let by = "AT28C256 tDS, data before the write pulse ends";
-                            cx.report(Finding::setup_time(input.net(), at, by));
-                        }
-                    }
-                    let byte = data
-                        .iter()
-                        .enumerate()
-                        .fold(0, |byte, (bit, input)| byte | u8::from(input.is_high()) << bit);
-                    if let Some(latched) = latched {
-                        let current = cycle.get_or_insert_with(|| Cycle {
-                            loads: Vec::new(),
-                            last_load: started,
-                            ends: None,
-                            toggle: Some(true),
-                        });
-                        current.loads.push((latched, byte));
-                        current.last_load = started;
-                        check_page(cx, at, &address, &current.loads);
-                        refresh = true;
-                    }
-                }
-                _ => {}
-            }
-            before = now;
-
-            if !refresh {
-                continue;
-            }
-            let showing = match (ce.bit(), oe.bit(), we.bit()) {
-                (Some(true), _, _) | (_, Some(true), _) => Outputs::Disabled,
-                (Some(false), Some(false), Some(true)) => Outputs::Enabled,
-                _ => Outputs::Unclear,
-            };
-            match showing {
-                Outputs::Disabled if shown != Outputs::Disabled => {
-                    for output in &mut outputs {
-                        output.drive_after(Drive::Unknown, Time::ZERO);
-                        output.drive_after(Drive::HighZ, timing.output_float);
-                    }
-                }
-                Outputs::Disabled => {}
-                Outputs::Unclear => {
-                    for output in &mut outputs {
-                        output.drive_after(Drive::Unknown, Time::ZERO);
-                    }
-                }
-                Outputs::Enabled => {
-                    let reading = read_address(&address);
-                    let bits = match &mut cycle {
-                        Some(current) => {
-                            if shown != Outputs::Enabled {
-                                // A new read: the toggle bit turns, if the
-                                // read meets what the toggle bit asks.
-                                let too_soon = ended_at
-                                    .is_some_and(|ended| at - ended < required.oe_after_end_toggle);
-                                let oe_high = oe.previous().map(|(since, _)| at - since);
-                                let too_short = oe.changed_at() == at
-                                    && oe_high.is_some_and(|high| high < required.oe_high_toggle);
-                                current.toggle = if too_soon || too_short {
-                                    None
-                                } else {
-                                    current.toggle.map(|toggle| !toggle)
-                                };
-                            }
-                            let &(last, byte) = current.loads.last().expect("a byte loaded");
-                            let mut bits = [None; 8];
-                            bits[6] = current.toggle;
-                            bits[7] = (reading == Some(last)).then_some(byte & 0x80 == 0);
-                            bits
-                        }
-                        None => match reading {
-                            Some(address) => {
-                                let byte = stored.get(|memory| memory.bytes[address]);
-                                std::array::from_fn(|bit| Some(byte >> bit & 1 != 0))
-                            }
-                            None => [None; 8],
-                        },
-                    };
-                    let changed_at = |inputs: &[In]| {
-                        inputs.iter().map(|input| input.changed_at()).max().expect("not empty")
-                    };
-                    let valid_at = (changed_at(&address) + timing.address_to_output)
-                        .max(ce.changed_at() + timing.ce_to_output)
-                        .max(oe.changed_at() + timing.oe_to_output);
-                    for (output, bit) in outputs.iter_mut().zip(bits) {
-                        if valid_at > at {
-                            output.drive_after(Drive::Unknown, Time::ZERO);
-                            output.drive_after(drive(bit), valid_at - at);
-                        } else {
-                            output.drive_after(drive(bit), Time::ZERO);
-                        }
-                    }
-                }
-            }
-            shown = showing;
+            first(chip.waits(cx)).await;
+            chip.step(cx, false);
         }
     });
     Eeprom { memory }
+}
+
+/// The levels of the AT28C256's address and control inputs at one instant.
+#[derive(Clone, Copy)]
+struct Levels {
+    address: [Level; 15],
+    /// CE, OE and WE.
+    controls: [Level; 3],
+}
+
+/// A write pulse in progress.
+#[derive(Clone, Copy, Debug)]
+struct Pulse {
+    started: Time,
+    /// The address it latched, unless the byte is ignored.
+    latched: Option<usize>,
+}
+
+/// An AT28C256 on the board: its pins, its memory and what its task has
+/// seen of its inputs.
+struct At28c256 {
+    address: [In; 15],
+    data: [In; 8],
+    outputs: Vec<Out>,
+    ce: In,
+    oe: In,
+    we: In,
+    timing: Timing,
+    stored: State<Memory>,
+    /// What the outputs were last set to do.
+    shown: Outputs,
+    pulse: Option<Pulse>,
+    /// When the last write pulse started, for the hold time of the address.
+    started_at: Option<Time>,
+    /// When the last write pulse ended.
+    ended_at: Option<Time>,
+    cycle: Option<Cycle>,
+    /// The levels of the inputs before this instant's changes.
+    before: Levels,
+}
+
+impl At28c256 {
+    /// CE, OE and WE.
+    fn controls(&self) -> [In; 3] {
+        [self.ce, self.oe, self.we]
+    }
+
+    fn levels(&self) -> Levels {
+        Levels { address: self.address.map(In::level), controls: self.controls().map(In::level) }
+    }
+
+    /// What the task waits for: a change of any input, or the next thing the
+    /// write cycle does by itself.
+    fn waits(&self, cx: TaskCx) -> Vec<Wait> {
+        let inputs = self.address.into_iter().chain(self.data).chain(self.controls());
+        let mut waits: Vec<Wait> = inputs.map(In::changed).collect();
+        if let Some(cycle) = &self.cycle {
+            waits.push(cx.until(cycle.due(self.timing)));
+        }
+        waits
+    }
+
+    /// Take the inputs as they are from power-up, and drive the outputs.
+    fn power_up(&mut self, cx: TaskCx) {
+        self.before = self.levels();
+        self.step(cx, true);
+    }
+
+    /// Act on the inputs' changes at this instant, and on what the write
+    /// cycle does by itself. `refresh` drives the outputs even if nothing
+    /// changed them.
+    fn step(&mut self, cx: TaskCx, refresh: bool) {
+        let now = self.levels();
+        let before = std::mem::replace(&mut self.before, now);
+        let address_changed = before.address != now.address;
+        let [ce_changed, oe_changed, we_changed] =
+            std::array::from_fn(|index| before.controls[index] != now.controls[index]);
+        let mut refresh = refresh || address_changed || ce_changed || oe_changed || we_changed;
+        refresh |= self.advance_cycle(cx);
+        if address_changed {
+            self.check_address_hold(cx, before, now);
+        }
+        // The write pulse: CE and WE low with OE high.
+        match (self.pulse, write_pulse(self.ce, self.oe, self.we)) {
+            (None, true) => self.start_pulse(cx, if we_changed { self.we } else { self.ce }),
+            (Some(pulse), false) => {
+                let ended_by = if we_changed {
+                    self.we
+                } else if ce_changed {
+                    self.ce
+                } else {
+                    self.oe
+                };
+                refresh |= self.end_pulse(cx, pulse, ended_by);
+            }
+            _ => {}
+        }
+        if refresh {
+            self.drive_outputs(cx);
+        }
+    }
+
+    /// Stop taking bytes once tBLC has passed since the last, and end the
+    /// write tWC later, storing the bytes. Gives whether the write ended.
+    fn advance_cycle(&mut self, cx: TaskCx) -> bool {
+        let at = cx.now();
+        let timing = self.timing;
+        if let Some(current) = &mut self.cycle
+            && current.ends.is_none()
+            && current.due(timing) <= at
+        {
+            current.ends = Some(at + timing.write_cycle);
+        }
+        let Some(done) = self.cycle.take_if(|cycle| cycle.ends.is_some_and(|ends| ends <= at))
+        else {
+            return false;
+        };
+        self.stored.with(|memory| {
+            let (writes, protect) = command(&done.loads, memory.protected);
+            for &(address, byte) in writes {
+                memory.bytes[address] = byte;
+            }
+            if let Some(protect) = protect {
+                memory.protected = protect;
+            }
+        });
+        true
+    }
+
+    /// Report an address that changed too soon after a write pulse started.
+    fn check_address_hold(&self, cx: TaskCx, before: Levels, now: Levels) {
+        let at = cx.now();
+        let limit = self.timing.requirements.address_after_write;
+        if !self.started_at.is_some_and(|edge| at - edge < limit) {
+            return;
+        }
+        for (input, (was, is)) in self.address.iter().zip(before.address.iter().zip(&now.address)) {
+            if was != is {
+                let by = "AT28C256 tAH, address after the write pulse starts";
+                cx.report(Finding::hold_time(input.net(), at, by));
+            }
+        }
+    }
+
+    /// Start a write pulse, which `started_by` started, and latch its
+    /// address unless the byte is to be ignored.
+    fn start_pulse(&mut self, cx: TaskCx, started_by: In) {
+        let at = cx.now();
+        if self.cycle.as_ref().is_some_and(|cycle| cycle.ends.is_none())
+            && let Some(ended) = self.ended_at
+            && at - ended < self.timing.requirements.write_pulse_high
+        {
+            let by = "AT28C256 tWPH, write pulse high";
+            cx.report(Finding::pulse_duration(started_by.net(), at, by));
+        }
+        self.started_at = Some(at);
+        let latched = start_load(cx, at, &self.address, self.cycle.as_ref(), self.timing);
+        self.pulse = Some(Pulse { started: at, latched });
+    }
+
+    /// End a write pulse, which `ended_by` ended: check its timing, and load
+    /// its byte unless it is ignored. Gives whether it loaded one.
+    fn end_pulse(&mut self, cx: TaskCx, pulse: Pulse, ended_by: In) -> bool {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        self.pulse = None;
+        self.ended_at = Some(at);
+        if at - pulse.started < required.write_pulse {
+            let by = "AT28C256 tWP, write pulse";
+            cx.report(Finding::pulse_duration(ended_by.net(), at, by));
+        }
+        for input in self.data {
+            if at - input.changed_at() < required.data_before_end {
+                let by = "AT28C256 tDS, data before the write pulse ends";
+                cx.report(Finding::setup_time(input.net(), at, by));
+            }
+        }
+        let byte = self
+            .data
+            .iter()
+            .enumerate()
+            .fold(0, |byte, (bit, input)| byte | u8::from(input.is_high()) << bit);
+        let Some(latched) = pulse.latched else { return false };
+        let current = self.cycle.get_or_insert_with(|| Cycle {
+            loads: Vec::new(),
+            last_load: pulse.started,
+            ends: None,
+            toggle: Some(true),
+        });
+        current.loads.push((latched, byte));
+        current.last_load = pulse.started;
+        check_page(cx, at, &self.address, &current.loads);
+        true
+    }
+
+    /// Drive the data pins as CE, OE and WE say: what a read gives, or
+    /// nothing.
+    fn drive_outputs(&mut self, cx: TaskCx) {
+        let timing = self.timing;
+        let at = cx.now();
+        let showing = match (self.ce.bit(), self.oe.bit(), self.we.bit()) {
+            (Some(true), _, _) | (_, Some(true), _) => Outputs::Disabled,
+            (Some(false), Some(false), Some(true)) => Outputs::Enabled,
+            _ => Outputs::Unclear,
+        };
+        match showing {
+            Outputs::Disabled if self.shown != Outputs::Disabled => {
+                for output in &mut self.outputs {
+                    output.drive_after(Drive::Unknown, Time::ZERO);
+                    output.drive_after(Drive::HighZ, timing.output_float);
+                }
+            }
+            Outputs::Disabled => {}
+            Outputs::Unclear => {
+                for output in &mut self.outputs {
+                    output.drive_after(Drive::Unknown, Time::ZERO);
+                }
+            }
+            Outputs::Enabled => {
+                let bits = self.read(cx);
+                let changed_at = |inputs: &[In]| {
+                    inputs.iter().map(|input| input.changed_at()).max().expect("not empty")
+                };
+                let valid_at = (changed_at(&self.address) + timing.address_to_output)
+                    .max(self.ce.changed_at() + timing.ce_to_output)
+                    .max(self.oe.changed_at() + timing.oe_to_output);
+                for (output, bit) in self.outputs.iter_mut().zip(bits) {
+                    if valid_at > at {
+                        output.drive_after(Drive::Unknown, Time::ZERO);
+                        output.drive_after(drive(bit), valid_at - at);
+                    } else {
+                        output.drive_after(drive(bit), Time::ZERO);
+                    }
+                }
+            }
+        }
+        self.shown = showing;
+    }
+
+    /// What a read gives: the byte at the address, or during a write cycle
+    /// the toggle bit and DATA polling.
+    fn read(&mut self, cx: TaskCx) -> [Option<bool>; 8] {
+        let required = self.timing.requirements;
+        let at = cx.now();
+        let reading = read_address(&self.address);
+        let Some(current) = &mut self.cycle else {
+            return match reading {
+                Some(address) => {
+                    let byte = self.stored.get(|memory| memory.bytes[address]);
+                    std::array::from_fn(|bit| Some(byte >> bit & 1 != 0))
+                }
+                None => [None; 8],
+            };
+        };
+        if self.shown != Outputs::Enabled {
+            // A new read: the toggle bit turns, if the read meets what the
+            // toggle bit asks.
+            let too_soon =
+                self.ended_at.is_some_and(|ended| at - ended < required.oe_after_end_toggle);
+            let oe_high = self.oe.previous().map(|(since, _)| at - since);
+            let too_short = self.oe.changed_at() == at
+                && oe_high.is_some_and(|high| high < required.oe_high_toggle);
+            current.toggle =
+                if too_soon || too_short { None } else { current.toggle.map(|toggle| !toggle) };
+        }
+        let &(last, byte) = current.loads.last().expect("a byte loaded");
+        let mut bits = [None; 8];
+        bits[6] = current.toggle;
+        bits[7] = (reading == Some(last)).then_some(byte & 0x80 == 0);
+        bits
+    }
 }
 
 /// Whether CE, OE and WE make a write pulse: CE and WE low with OE high.
