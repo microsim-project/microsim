@@ -19,10 +19,12 @@
 //! net, it takes the pin over from ODR and DDR, and CR1 makes the output
 //! push-pull or pseudo-open-drain (section 11.8.1): without CR1 set, a high
 //! leaves the pin floating. While the peripheral leaves its net undriven,
-//! the pin is the port's again. Which pin carries an output, the AFR bits of
-//! OPT2 decide, as the FLASH loaded them at reset: see [`crate::remap`]. A
-//! peripheral's input needs no route, as it reads the pin, whatever the port
-//! does with it (section 11.7.1).
+//! the pin is the port's again. A pin can carry several outputs, such as
+//! the STM8S103's PD4, TIM2_CH1 and BEEP, and two that drive it at once
+//! fault, as RM0016 does not say which wins. Which pin carries an output,
+//! the AFR bits of OPT2 decide, as the FLASH loaded them at reset: see
+//! [`crate::remap`]. A peripheral's input needs no route, as it reads the
+//! pin, whatever the port does with it (section 11.7.1).
 // TODO: check on hardware whether UART1's TX is push-pull with PD_CR1
 // clear. RM0016 rev 14 section 11.8.1 says CR1 decides, and ST's library
 // leaves PD5 as a floating input.
@@ -156,13 +158,7 @@ pub fn new(
         let carried = remap
             .functions(pad)
             .filter_map(|(function, when)| outputs.get(function).map(|&net| (when, net)));
-        let carried: Vec<_> = carried.collect();
-        for (index, &(when, _)) in carried.iter().enumerate() {
-            if carried[..index].iter().any(|&(other, _)| other.overlaps(when)) {
-                return Err(format!("pad {} carries two peripheral outputs", pad.name));
-            }
-        }
-        routes[pad.bit as usize] = carried;
+        routes[pad.bit as usize] = carried.collect();
         let bit = 1 << pad.bit;
         let net = sim.add_net(&pad.name);
         pins.insert(pad.name.clone(), net);
@@ -206,9 +202,14 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
         // The outputs that their peripheral drives, which take their pins.
         let afr = cx.access(|_, bus| remap::afr(bus));
         let taken: [Option<Level>; 8] = std::array::from_fn(|pin| {
-            let (_, net) = pins.outputs[pin].iter().find(|(when, _)| when.holds(afr))?;
-            let level = cx.level(*net);
-            (level != Level::Floating).then_some(level)
+            let carried = pins.outputs[pin].iter().filter(|(when, _)| when.holds(afr));
+            let levels = carried.map(|&(_, net)| cx.level(net));
+            let mut driven = levels.filter(|&level| level != Level::Floating);
+            let level = driven.next();
+            if driven.next().is_some() {
+                cx.fault(Fault::Unmodelled { what: "two peripheral outputs on one pin" });
+            }
+            level
         });
         let drives: [Drive; 8] =
             cx.regs(|regs| std::array::from_fn(|pin| regs.drive_of(pin, taken[pin])));

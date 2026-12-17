@@ -23,6 +23,7 @@
 
 pub mod awu;
 pub mod bare;
+pub mod beep;
 pub mod cfg;
 pub mod chip;
 pub mod clk;

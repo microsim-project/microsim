@@ -156,6 +156,7 @@ checked = true
 [peripheral.BEEP]
 kind = "beep"
 base = 0x50F3
+checked = true
 
 [peripheral.SPI]
 kind = "spi"

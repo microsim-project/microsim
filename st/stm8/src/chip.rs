@@ -79,8 +79,8 @@ use crate::rst::Rst;
 use crate::shared::Shared;
 use crate::unmodelled::Unmodelled;
 use crate::{
-    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, awu, exti, flash, gpio, halt, i2c,
-    iwdg, reset, spi, tim2, tim4, uart, wwdg,
+    Access, Answer, Bus, Cpu, Registers, Requests, Sleep, Step, awu, beep, exti, flash, gpio, halt,
+    i2c, iwdg, reset, spi, tim2, tim4, uart, wwdg,
 };
 use halt::{Halted, Mode};
 
@@ -641,6 +641,10 @@ fn output_nets(device: &Description, sim: &mut Sim) -> BTreeMap<String, NetId> {
             outputs.insert(name.clone(), sim.add_net(name));
         }
     }
+    for peripheral in device.peripherals.iter().filter(|p| p.kind == "beep") {
+        let name = format!("{}.BEEP", peripheral.name);
+        outputs.insert(name.clone(), sim.add_net(name));
+    }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "i2c") {
         for signal in ["SCL", "SDA"] {
             let name = format!("{}.{signal}", peripheral.name);
@@ -898,6 +902,13 @@ impl Core for Processor {
                     peripherals.push(name, i2c)
                 }
                 ("clk", _) => *clk.insert(peripherals.push(name, Clk::new(peripheral.base))),
+                ("beep", _) => {
+                    let function = format!("{name}.BEEP");
+                    let driver = sim.add_driver(outputs[&function]);
+                    let beep =
+                        beep::new(peripheral.base, driver, route(&function).map_err(refuse)?);
+                    peripherals.push(name, beep)
+                }
                 ("awu", _) => {
                     let new = new_awu(peripheral).map_err(refuse)?;
                     *awu.insert(peripherals.push(name, new))

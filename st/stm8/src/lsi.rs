@@ -1,6 +1,6 @@
 //! The LSI, the low-speed internal RC oscillator of 128 kHz. RM0016 rev 14,
-//! section 9.1.3. It clocks the independent watchdog and the auto-wakeup
-//! unit.
+//! section 9.1.3. It clocks the independent watchdog, the auto-wakeup unit
+//! and the beeper.
 //!
 //! Its frequency differs from chip to chip and with voltage and
 //! temperature, so a test chooses it, within what the datasheets allow.
@@ -9,7 +9,8 @@
 //! The oscillator runs while one of its users needs it: once the
 //! independent watchdog is started, which forces it on (RM0016 rev 14 table
 //! 20 note 2: "If activated, BEEP or IWDG stay switched on. In this case,
-//! the LSI clock is forced to run."), and in Active-halt mode, in which
+//! the LSI clock is forced to run."), once the beeper is enabled, and in
+//! Active-halt mode, in which
 //! "Only the LSI RC or HSE oscillators are running to drive the AWU
 //! counters" (section 10.2.3). It is ready after its start-up time, and its
 //! edges count from then. It stops once no user needs it, and a reset stops
@@ -79,6 +80,8 @@ pub enum User {
     Iwdg,
     /// The auto-wakeup unit, in Active-halt mode.
     Awu,
+    /// The beeper, while BEEPEN is set.
+    Beep,
 }
 
 impl User {
@@ -86,6 +89,7 @@ impl User {
         match self {
             User::Iwdg => 1 << 0,
             User::Awu => 1 << 1,
+            User::Beep => 1 << 2,
         }
     }
 }

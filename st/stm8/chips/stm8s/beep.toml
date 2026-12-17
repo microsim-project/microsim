@@ -1,6 +1,7 @@
-# The beeper. DS6120 rev 15 table 8, not compared with RM0016.
+# The beeper. RM0016 rev 14 table 27, as DS6120 rev 15, DS7147 rev 10, DS5855
+# rev 16 and DS5839 rev 13 have it.
 
 signals = { BEEP = "out" }
 
 [register]
-CSR = { offset = 0x00, reset = 0x1F }
+CSR = { offset = 0x00, reset = 0x1F, checked = true }

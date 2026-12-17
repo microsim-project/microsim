@@ -7,7 +7,9 @@ use std::fmt;
 use microsim_chipdesc::{Chip, Core, Fuse, Interrupt, Register};
 
 use crate::gate::Gate;
-use crate::{awu, cfg, clk, exti, flash, gpio, i2c, itc, iwdg, rst, spi, tim2, tim4, uart, wwdg};
+use crate::{
+    awu, beep, cfg, clk, exti, flash, gpio, i2c, itc, iwdg, rst, spi, tim2, tim4, uart, wwdg,
+};
 
 /// Where the vector table starts, with reset's vector: the start of flash.
 /// PM0044 rev 3, section 4.1.
@@ -202,6 +204,7 @@ pub struct ModelledRegister {
 pub fn model(kind: &str, variant: Option<&str>) -> Option<&'static [ModelledRegister]> {
     match kind {
         "awu" => Some(awu::REGISTERS),
+        "beep" => Some(beep::REGISTERS),
         "cfg" => Some(cfg::REGISTERS),
         "gpio" => Some(gpio::REGISTERS),
         "i2c" => i2c::variant(variant).map(|_| i2c::REGISTERS),
