@@ -16,12 +16,15 @@
 //! A response that the transaction does not allow, such as an ACK to an IN
 //! token or a NAK from the host, is a
 //! [`Protocol`](microsim_core::FindingKind::Protocol) finding.
+//!
+//! A function answers nothing until the host has reset it, and a reset
+//! takes it back to the default address, 0 (sections 9.1.1.3 and 9.1.1.4).
 
 use microsim_core::Finding;
 use microsim_core::sim::{Clock, Sim, TaskCx, Time};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
-use super::{BIT_RATE, Pins, Role, Transceiver};
+use super::{BIT_RATE, Event, INTER_PACKET, Pins, Role, Transceiver};
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +36,10 @@ const HOST_TIMEOUT: u64 = 18;
 /// The bit times after a corrupted packet in which a host looks for more of
 /// it, in case a false EOP cut it short (section 8.7.3).
 const FALSE_EOP: u64 = 16;
+
+/// TDRSTR, the least time that a host resets a device on one of its own
+/// ports for (section 7.1.7.5, table 7-13).
+const ROOT_RESET: Time = Time::from_ms(50);
 
 const UNEXPECTED: &str = "USB, a response that the transaction does not allow";
 
@@ -90,6 +97,18 @@ impl Host {
     /// The host's transceiver, to send and receive packets of its own.
     pub fn transceiver(&mut self) -> &mut Transceiver {
         &mut self.transceiver
+    }
+
+    /// Reset the function on the bus: drive SE0 for 50 ms, as a host does
+    /// on its own ports (section 7.1.7.5). Returns at the end of the reset.
+    ///
+    /// The 10 ms of recovery that the host then gives the function before
+    /// it sets its address (TRSTRCY), and the start-of-frame packets that
+    /// keep it from suspending meanwhile, are the caller's.
+    pub async fn reset(&mut self) {
+        self.quiet().await;
+        self.transceiver.send_reset(ROOT_RESET).await;
+        self.quiet_until = self.cx.now() + bit_span(INTER_PACKET);
     }
 
     /// Send a start-of-frame packet.
@@ -232,10 +251,17 @@ pub enum InReply {
     Stall,
 }
 
+/// The bus reset a function, while it waited for a token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reset;
+
 /// A function's end of the bus, which answers the host's transactions.
 pub struct Function {
     cx: TaskCx,
     transceiver: Transceiver,
+    /// Whether the host has reset the function since it was powered, so
+    /// that it answers transactions (section 9.1.1.3).
+    reset: bool,
     address: u8,
     /// The toggle of each endpoint, for data the function takes and for
     /// data it sends.
@@ -243,12 +269,14 @@ pub struct Function {
 }
 
 impl Function {
-    /// Connect a function to the bus, at the default address, 0, with every
-    /// toggle DATA0. `by` names it in findings.
+    /// Connect a function to the bus, powered but not yet reset, at the
+    /// default address, 0, with every toggle DATA0. `by` names it in
+    /// findings.
     pub fn new(sim: &mut Sim, pins: Pins, by: &'static str) -> Function {
         Function {
             cx: sim.cx(),
             transceiver: Transceiver::new(sim, pins, Role::Device, by),
+            reset: false,
             address: 0,
             toggles: [[DataPid::Data0; 16]; 2],
         }
@@ -280,13 +308,26 @@ impl Function {
     }
 
     /// Wait for a token sent to the function's address, and return its PID
-    /// and endpoint. Other packets are ignored (section 8.3.2).
-    pub async fn token(&mut self) -> (TokenPid, u8) {
+    /// and endpoint. Other packets are ignored (section 8.3.2), and so is
+    /// every token until the host has reset the function (section
+    /// 9.1.1.3).
+    ///
+    /// Returns [`Reset`] as soon as a reset starts, with the function back
+    /// at the default address, 0 (section 9.1.1.4).
+    pub async fn token(&mut self) -> Result<(TokenPid, u8), Reset> {
         loop {
-            if let Ok(Packet::Token { pid, address, endpoint }) = self.transceiver.receive().await
-                && address == self.address
-            {
-                return (pid, endpoint);
+            match self.transceiver.next_event().await {
+                Event::Reset => {
+                    self.reset = true;
+                    self.address = 0;
+                    return Err(Reset);
+                }
+                Event::Packet(Ok(Packet::Token { pid, address, endpoint }))
+                    if self.reset && address == self.address =>
+                {
+                    return Ok((pid, endpoint));
+                }
+                Event::Packet(_) => {}
             }
         }
     }

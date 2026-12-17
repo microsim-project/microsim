@@ -41,12 +41,22 @@
 //! that starts later than the other end may take, and a packet that starts
 //! less than two bit times after the last, are findings too.
 //!
+//! # Reset
+//!
+//! A host resets a device by driving SE0 for at least 10 ms
+//! ([`Transceiver::send_reset`]). A device's transceiver takes SE0 that
+//! lasts 2.5 µs as a reset, and [`Transceiver::next_event`] returns
+//! [`Event::Reset`] then, before the reset ends (section 7.1.7.5). A reset
+//! shorter than 10 ms is a finding. To a host, such an SE0 is a
+//! disconnect, which is not modelled, as it needs the resistances of the
+//! pulls.
+//!
 //! Not modelled: rise and fall times and the crossover of D+ and D−, which
 //! change at once, the brief SE0 of a slow transition (TFST), and hubs.
 
 use std::iter;
 
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Clock, Sim, TaskCx, Time, first};
 use microsim_core::{Fault, Finding};
 
@@ -91,6 +101,13 @@ const INTER_PACKET: u64 = 2;
 /// or the transceiver that waits for it times out: no fewer than 16 and
 /// fewer than 18 (section 7.1.19.1).
 const TIMEOUT: u64 = 16;
+
+/// TDETRST, how long SE0 lasts before a device takes it as a reset: the
+/// least that table 7-14 allows (section 7.1.7.5).
+const RESET_DETECT: Time = Time::from_ns(2500);
+
+/// TDRST, the least time that a reset lasts (section 7.1.7.5, table 7-13).
+const RESET: Time = Time::from_ms(10);
 
 /// The most bit times a packet holds one state for: six ones and a stuffed
 /// zero (section 7.1.9). J for longer is idle.
@@ -151,6 +168,23 @@ impl From<Symbol> for LineState {
     }
 }
 
+/// What a transceiver heard on the bus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A packet, or the error that made it be ignored.
+    Packet(Result<Packet, PacketError>),
+    /// SE0 that has lasted long enough to be a reset, which is still going
+    /// on.
+    Reset,
+}
+
+/// What [`Transceiver::start_of_packet`] waited for.
+enum Start {
+    /// A packet that started then.
+    Packet(Time),
+    Reset,
+}
+
 /// A transition of a packet being received: when, and how many bit times
 /// of it came before.
 #[derive(Clone, Copy, Debug)]
@@ -168,6 +202,9 @@ pub struct Transceiver {
     /// When the last packet that this transceiver sent or received ended:
     /// when its EOP went from SE0 to J.
     last_end: Option<Time>,
+    /// When the SE0 of the last reset that this transceiver heard started,
+    /// until it has seen the reset end.
+    reset: Option<Time>,
     dp: In,
     dm: In,
     dp_out: Out,
@@ -183,6 +220,7 @@ impl Transceiver {
             pins,
             role,
             last_end: None,
+            reset: None,
             dp: In::new(sim, pins.dp).named(by),
             dm: In::new(sim, pins.dm).named(by),
             dp_out: Out::new(sim, pins.dp).push_pull(sim, by),
@@ -237,6 +275,17 @@ impl Transceiver {
         self.send_states(&states).await;
     }
 
+    /// Drive SE0 for `span`, as a host resets the device on the bus
+    /// (section 7.1.7.5). Returns at its end, with the bus let go.
+    pub async fn send_reset(&mut self, span: Time) {
+        self.dp_out.set(false);
+        self.dm_out.set(false);
+        self.cx.delay(span).await;
+        self.dp_out.release();
+        self.dm_out.release();
+        self.last_end = None;
+    }
+
     /// Drive the bus to each state for a bit time, from now, whatever they
     /// are. Returns after the last, with the bus let go.
     pub async fn send_states(&mut self, states: &[LineState]) {
@@ -265,7 +314,18 @@ impl Transceiver {
         self.dm_out.release();
     }
 
-    /// Wait for the next packet and take it.
+    /// Wait for the next packet or reset.
+    ///
+    /// A packet with an error is a finding and is returned as the error. A
+    /// PID that full speed has no use for faults.
+    pub async fn next_event(&mut self) -> Event {
+        match self.start_of_packet().await {
+            Start::Packet(start) => Event::Packet(self.packet(start).await),
+            Start::Reset => Event::Reset,
+        }
+    }
+
+    /// Wait for the next packet and take it, passing over resets.
     ///
     /// A packet with an error is a finding and is returned as the error. A
     /// PID that full speed has no use for faults.
@@ -275,13 +335,16 @@ impl Transceiver {
     }
 
     /// Wait for the next packet and take its bytes, from its PID to its
-    /// CRC, without looking at them.
+    /// CRC, without looking at them. Resets are passed over.
     ///
     /// A packet whose symbols have an error is a finding and is returned as
     /// the error.
     pub async fn receive_bytes(&mut self) -> Result<Vec<u8>, PacketError> {
-        let start = self.start_of_packet().await;
-        self.rest_of_packet(start).await
+        loop {
+            if let Start::Packet(start) = self.start_of_packet().await {
+                return self.rest_of_packet(start).await;
+            }
+        }
     }
 
     /// Wait for the response to the last packet that this transceiver sent
@@ -301,16 +364,20 @@ impl Transceiver {
         let now = self.cx.now();
         let wait = deadline.max(now) - now;
         let cx = self.cx;
-        let start = cx.within(wait, self.start_of_packet()).await?;
+        let Start::Packet(start) = cx.within(wait, self.start_of_packet()).await? else {
+            return None;
+        };
         let (half_bits, by) = self.role.response_limit();
         if start - end > Clock::new(2 * BIT_RATE).time_of_edge(half_bits) {
             self.cx.report(Finding::protocol(self.pins.dp, start, by));
         }
-        let bytes = match self.rest_of_packet(start).await {
-            Ok(bytes) => bytes,
-            Err(error) => return Some(Err(error)),
-        };
-        Some(Packet::from_bytes(&bytes).map_err(|error| self.reject(error)))
+        Some(self.packet(start).await)
+    }
+
+    /// Take the packet that started at `start`.
+    async fn packet(&mut self, start: Time) -> Result<Packet, PacketError> {
+        let bytes = self.rest_of_packet(start).await?;
+        Packet::from_bytes(&bytes).map_err(|error| self.reject(error))
     }
 
     /// Take the rest of a packet that started at `start`.
@@ -344,20 +411,52 @@ impl Transceiver {
         }
     }
 
-    /// Wait for the bus to go from idle to K, and return when.
+    /// Wait for the bus to go from idle to K, and return when, or for SE0
+    /// to last long enough to be a reset.
     ///
     /// J is idle if it followed SE0, as at the end of a packet or when a
     /// device attaches, or if it lasted longer than a packet holds a state.
     /// A packet that starts less than two bit times after the end of the
     /// last is a finding.
-    async fn start_of_packet(&mut self) -> Time {
+    async fn start_of_packet(&mut self) -> Start {
         let mut was = self.line_state();
+        let last_change = self.dp.changed_at().max(self.dm.changed_at());
+        if was != LineState::Se0
+            && let Some(since) = self.reset.take()
+        {
+            self.check_reset(since, self.end_of_se0(since));
+        }
         let mut idle = (was == LineState::J).then(|| {
             let (dp, dm) = (self.dp.changed_at(), self.dm.changed_at());
             (dp.max(dm), dm < dp)
         });
+        let mut se0 = (was == LineState::Se0).then_some(last_change);
         loop {
-            let (now, state) = self.next_state().await;
+            let (now, state) = match se0 {
+                Some(since) if self.reset.is_none() => {
+                    let now = self.cx.now();
+                    let wait = (since + RESET_DETECT).max(now) - now;
+                    let cx = self.cx;
+                    match cx.within(wait, self.next_state()).await {
+                        Some(change) => change,
+                        None => {
+                            if self.role == Role::Host {
+                                self.cx.fault(Fault::Unmodelled { what: "a USB disconnect" });
+                            }
+                            self.reset = Some(since);
+                            return Start::Reset;
+                        }
+                    }
+                }
+                _ => self.next_state().await,
+            };
+            if was == LineState::Se0
+                && state != LineState::Se0
+                && let Some(since) = self.reset.take()
+            {
+                self.check_reset(since, now);
+            }
+            se0 = None;
             match state {
                 LineState::J => idle = Some((now, was == LineState::Se0)),
                 LineState::K => {
@@ -368,13 +467,41 @@ impl Transceiver {
                             let by = "USB TIPD, the inter-packet delay";
                             self.cx.report(Finding::protocol(self.pins.dp, now, by));
                         }
-                        return now;
+                        return Start::Packet(now);
                     }
                     idle = None;
                 }
-                _ => idle = None,
+                LineState::Se0 => {
+                    idle = None;
+                    se0 = Some(now);
+                }
+                LineState::Se1 => idle = None,
             }
             was = state;
+        }
+    }
+
+    /// When the bus left the SE0 that started at `since`: when D+ or D−
+    /// first went to anything but low after it.
+    fn end_of_se0(&self, since: Time) -> Time {
+        let left = |net| {
+            self.cx.nets(|nets| {
+                nets.history(net)
+                    .iter()
+                    .find(|&&(at, level)| at > since && level != Level::Low)
+                    .map(|&(at, _)| at)
+            })
+        };
+        let (dp, dm) = (left(self.pins.dp), left(self.pins.dm));
+        dp.into_iter().chain(dm).min().expect("the bus has left SE0")
+    }
+
+    /// Check that a reset from `since` to `end` lasted as long as section
+    /// 7.1.7.5 asks.
+    fn check_reset(&self, since: Time, end: Time) {
+        if end - since < RESET {
+            let by = "USB TDRST, the duration of a reset";
+            self.cx.report(Finding::protocol(self.pins.dp, end, by));
         }
     }
 

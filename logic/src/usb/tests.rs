@@ -6,14 +6,15 @@ use microsim_core::sim::{Clock, Sim, Stop, Task, Time};
 use microsim_core::{Fault, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
-use super::{BIT_RATE, LineState, Pins, Role, Transceiver};
+use super::{BIT_RATE, Event, LineState, Pins, RESET, Role, Transceiver};
 use crate::Out;
 
 /// When the host starts to send, long after the bus has settled as idle.
 const START: Time = Time::from_us(1);
 
 /// The bus with the pulls that hold it idle: the device's on D+ and the
-/// host's on D−.
+/// host's on D−. The host's pull-down on D+ is left out, as a net cannot
+/// yet resolve it against the stronger pull-up.
 fn bus(sim: &mut Sim) -> Pins {
     let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
     let pull_up = sim.add_driver(pins.dp);
@@ -57,7 +58,12 @@ fn device(sim: &mut Sim, pins: Pins, count: usize) -> Task<Vec<Result<Packet, Pa
 
 /// Run to the end of a task and return its result.
 fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
-    assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
+    finish_at(sim, task, Time::from_ms(1))
+}
+
+/// Run until `end` and return the result of a task, which is done by then.
+fn finish_at<T: 'static>(sim: &mut Sim, task: &Task<T>, end: Time) -> T {
+    assert_eq!(sim.run_until(end), Ok(Stop::Deadline));
     sim.take_result(task).expect("the task is done")
 }
 
@@ -581,4 +587,109 @@ fn a_packet_less_than_two_bit_times_after_the_end_of_the_last_is_a_finding() {
     let both = [ack.clone(), ack].concat();
     let found = finding(|sim, pins| transmit(sim, pins, BIT_RATE, both, |_| 0));
     assert_eq!(found, (FindingKind::Protocol, "USB TIPD, the inter-packet delay"));
+}
+
+/// How long the reset tests run: past a reset of 10 ms and what follows.
+const RESET_END: Time = Time::from_ms(20);
+
+/// A host that resets the bus from [`START`] for `span`, then sends a SETUP
+/// token a microsecond later.
+fn reset_then_setup(sim: &mut Sim, pins: Pins, span: Time) {
+    let mut host = Transceiver::new(sim, pins, Role::Host, "a USB host");
+    sim.spawn(move |cx| async move {
+        cx.until(START).await;
+        host.send_reset(span).await;
+        cx.delay(Time::from_us(1)).await;
+        host.send(&setup()).await;
+    });
+}
+
+/// A device that takes two events, the second from `again` on, with when
+/// it took each.
+fn events(sim: &mut Sim, pins: Pins, again: Time) -> Task<[(Time, Event); 2]> {
+    let mut device = Transceiver::new(sim, pins, Role::Device, "a USB device");
+    sim.spawn(move |cx| async move {
+        let first = device.next_event().await;
+        let first = (cx.now(), first);
+        cx.until(again).await;
+        let second = device.next_event().await;
+        [first, (cx.now(), second)]
+    })
+}
+
+// USB 2.0 section 7.1.7.5, table 7-14.
+#[test]
+fn a_device_takes_se0_of_2_5_us_as_a_reset_before_it_ends() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    reset_then_setup(&mut sim, pins, RESET);
+    let device = events(&mut sim, pins, Time::ZERO);
+    let [(at, reset), (_, packet)] = finish_at(&mut sim, &device, RESET_END);
+    assert_eq!((at - START, reset), (Time::from_ns(2500), Event::Reset));
+    assert_eq!(packet, Event::Packet(Ok(setup())));
+}
+
+// USB 2.0 section 7.1.7.5, table 7-14.
+#[test]
+fn se0_shorter_than_2_5_us_is_no_reset() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    reset_then_setup(&mut sim, pins, Time::from_ns(2400));
+    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    let device = sim.spawn(move |_| async move { device.next_event().await });
+    assert_eq!(finish_at(&mut sim, &device, RESET_END), Event::Packet(Ok(setup())));
+}
+
+// USB 2.0 section 7.1.7.5, table 7-13.
+#[test]
+fn a_reset_shorter_than_10_ms_is_a_finding() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    reset_then_setup(&mut sim, pins, RESET - Time::from_ns(1));
+    events(&mut sim, pins, Time::ZERO);
+    let Err(Fault::Finding { kind, by, .. }) = sim.run_until(RESET_END) else {
+        panic!("no finding");
+    };
+    assert_eq!((kind, by), (FindingKind::Protocol, "USB TDRST, the duration of a reset"));
+}
+
+// USB 2.0 section 7.1.7.5, table 7-13.
+#[test]
+fn a_short_reset_is_a_finding_even_when_the_device_looks_again_after_it() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    reset_then_setup(&mut sim, pins, Time::from_ms(5));
+    events(&mut sim, pins, Time::from_ms(8));
+    let Err(Fault::Finding { by, time, .. }) = sim.run_until(RESET_END) else {
+        panic!("no finding");
+    };
+    assert_eq!(by, "USB TDRST, the duration of a reset");
+    assert_eq!(time, START + Time::from_ms(5), "found at the end of the reset");
+}
+
+#[test]
+fn receiving_passes_over_a_reset() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    reset_then_setup(&mut sim, pins, RESET);
+    let device = device(&mut sim, pins, 1);
+    assert_eq!(finish_at(&mut sim, &device, RESET_END), [Ok(setup())]);
+}
+
+// USB 2.0 section 7.1.7.3, table 7-13.
+#[test]
+fn se0_of_2_5_us_at_a_host_is_a_disconnect_which_is_not_modelled() {
+    let mut sim = Sim::new();
+    let pins = bus(&mut sim);
+    let mut device = Transceiver::new(&mut sim, pins, Role::Device, "a USB device");
+    sim.spawn(move |cx| async move {
+        cx.until(START).await;
+        device.send_reset(Time::from_us(3)).await;
+    });
+    let mut host = Transceiver::new(&mut sim, pins, Role::Host, "a USB host");
+    sim.spawn(move |_| async move { host.next_event().await });
+    let Err(Fault::Unmodelled { what }) = sim.run_until(RESET_END) else {
+        panic!("no fault");
+    };
+    assert_eq!(what, "a USB disconnect");
 }
