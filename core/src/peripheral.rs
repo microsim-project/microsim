@@ -70,22 +70,10 @@ pub enum ResetRequest {
 /// What a wait of a peripheral asks its chip to arrange. The number tells
 /// the waits of one peripheral apart.
 pub enum WaitRequest {
-    /// Wake the waker at a cycle.
-    Until(u64, u64, Waker),
-    /// Wake the waker at the next change of a net.
-    Changed(u64, NetId, Waker),
-    /// The wait for a cycle is gone before the cycle came.
-    CancelUntil(u64, u64),
-    /// The wait for a net is gone before the net changed.
-    CancelChanged(u64, NetId),
-    /// Wake the waker at the next change of the clock's frequency.
-    ClockChanged(u64, Waker),
-    /// The wait for the clock is gone before the clock changed.
-    CancelClockChanged(u64),
-    /// Wake the waker when the chip leaves reset.
-    Running(u64, Waker),
-    /// The wait for the chip to leave reset is gone before it did.
-    CancelRunning(u64),
+    /// Wake the waker when what the wait is for comes.
+    Wait(u64, WaitFor, Waker),
+    /// The wait is gone before what it was for came.
+    Cancel(u64, WaitFor),
     /// Make an access on the chip's bus, as a bus master such as a DMA
     /// does, and wake the waker with the answer: see [`BusCx::bus_answer`].
     ///
@@ -100,6 +88,19 @@ pub enum WaitRequest {
     Access(u64, IoAccess, Waker),
     /// The wait for an access is gone: its answer is not wanted.
     CancelAccess(u64),
+}
+
+/// What a peripheral's wait is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitFor {
+    /// A cycle.
+    Cycle(u64),
+    /// The next change of a net.
+    Net(NetId),
+    /// The next change of the clock's frequency.
+    Clock,
+    /// The chip leaving reset.
+    Running,
 }
 
 /// An access by a bus master to an address that neither memory nor a
@@ -435,20 +436,18 @@ impl Waits {
         peripheral.poll(cx);
         for request in cx.take_waits() {
             match request {
-                WaitRequest::Until(wait, cycle, _) => self.cycles.push((wait, cycle)),
-                WaitRequest::Changed(wait, net, _) => {
-                    self.nets.push((wait, net, cx.nets.changes(net)));
-                }
-                WaitRequest::CancelUntil(wait, _) => self.cycles.retain(|&(left, _)| left != wait),
-                WaitRequest::CancelChanged(wait, _) => {
-                    self.nets.retain(|&(left, _, _)| left != wait);
-                }
-                WaitRequest::ClockChanged(wait, _) => self.clock.push((wait, cx.clock.changes())),
-                WaitRequest::CancelClockChanged(wait) => {
-                    self.clock.retain(|&(left, _)| left != wait);
-                }
-                WaitRequest::Running(wait, _) => self.running.push(wait),
-                WaitRequest::CancelRunning(wait) => self.running.retain(|&left| left != wait),
+                WaitRequest::Wait(wait, on, _) => match on {
+                    WaitFor::Cycle(cycle) => self.cycles.push((wait, cycle)),
+                    WaitFor::Net(net) => self.nets.push((wait, net, cx.nets.changes(net))),
+                    WaitFor::Clock => self.clock.push((wait, cx.clock.changes())),
+                    WaitFor::Running => self.running.push(wait),
+                },
+                WaitRequest::Cancel(wait, on) => match on {
+                    WaitFor::Cycle(_) => self.cycles.retain(|&(left, _)| left != wait),
+                    WaitFor::Net(_) => self.nets.retain(|&(left, _, _)| left != wait),
+                    WaitFor::Clock => self.clock.retain(|&(left, _)| left != wait),
+                    WaitFor::Running => self.running.retain(|&left| left != wait),
+                },
                 WaitRequest::Access(..) | WaitRequest::CancelAccess(_) => {
                     panic!("a peripheral polled by hand has no bus to make an access on")
                 }

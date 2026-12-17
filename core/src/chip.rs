@@ -37,7 +37,7 @@ use crate::fault::{ComponentFault, Fault, PeripheralFault};
 use crate::finding::{Finding, FindingKind};
 use crate::peripheral::{
     AddressMap, BusCx, BusError, PeekCx, PeripheralId, Peripherals, Reset, ResetRequest, Size,
-    WaitRequest,
+    WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, NetId, Nets};
 use crate::sim::{Activity, Builder, Clock, Device, DeviceCx, Id, Sim, Stop, Time};
@@ -433,31 +433,31 @@ impl Io {
         self.requests[index] = Requests { polled: cx.cycle, now, next };
         for request in cx.take_waits() {
             match request {
-                WaitRequest::Until(wait, cycle, waker) => {
-                    self.timers_changed = true;
-                    self.timers.push(Timer { cycle, wait: (id, wait), waker });
+                WaitRequest::Wait(wait, on, waker) => {
+                    let key = (id, wait);
+                    match on {
+                        WaitFor::Cycle(cycle) => {
+                            self.timers_changed = true;
+                            self.timers.push(Timer { cycle, wait: key, waker });
+                        }
+                        WaitFor::Net(net) => self.watched(net, cx, watch).waits.push((key, waker)),
+                        WaitFor::Clock => self.clock_waits.push((key, waker)),
+                        WaitFor::Running => self.running_waits.push((key, waker)),
+                    }
                 }
-                WaitRequest::Changed(wait, net, waker) => {
-                    self.watched(net, cx, watch).waits.push(((id, wait), waker));
-                }
-                WaitRequest::CancelUntil(wait, _) => {
-                    self.timers_changed = true;
-                    self.timers.retain(|timer| timer.wait != (id, wait));
-                }
-                WaitRequest::CancelChanged(wait, net) => {
-                    self.watched(net, cx, watch).waits.retain(|&(key, _)| key != (id, wait));
-                }
-                WaitRequest::ClockChanged(wait, waker) => {
-                    self.clock_waits.push(((id, wait), waker));
-                }
-                WaitRequest::CancelClockChanged(wait) => {
-                    self.clock_waits.retain(|&(key, _)| key != (id, wait));
-                }
-                WaitRequest::Running(wait, waker) => {
-                    self.running_waits.push(((id, wait), waker));
-                }
-                WaitRequest::CancelRunning(wait) => {
-                    self.running_waits.retain(|&(key, _)| key != (id, wait));
+                WaitRequest::Cancel(wait, on) => {
+                    let key = (id, wait);
+                    match on {
+                        WaitFor::Cycle(_) => {
+                            self.timers_changed = true;
+                            self.timers.retain(|timer| timer.wait != key);
+                        }
+                        WaitFor::Net(net) => {
+                            self.watched(net, cx, watch).waits.retain(|&(left, _)| left != key);
+                        }
+                        WaitFor::Clock => self.clock_waits.retain(|&(left, _)| left != key),
+                        WaitFor::Running => self.running_waits.retain(|&(left, _)| left != key),
+                    }
                 }
                 WaitRequest::Access(wait, access, waker) => {
                     self.accesses.push(((id, wait), access, Some(waker)));
@@ -1726,14 +1726,14 @@ mod tests {
             self.polls.push(cx.cycle);
             let waker = || self.waker.clone().unwrap();
             if let Some(wake) = self.wake {
-                cx.wait(WaitRequest::CancelUntil(0, wake));
+                cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(wake)));
                 if wake > cx.cycle {
-                    cx.wait(WaitRequest::Until(0, wake, waker()));
+                    cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(wake), waker()));
                 }
             }
             if let Some(net) = self.watch {
-                cx.wait(WaitRequest::CancelChanged(1, net));
-                cx.wait(WaitRequest::Changed(1, net, waker()));
+                cx.wait(WaitRequest::Cancel(1, WaitFor::Net(net)));
+                cx.wait(WaitRequest::Wait(1, WaitFor::Net(net), waker()));
             }
         }
 

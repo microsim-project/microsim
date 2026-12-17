@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread::LocalKey;
 
-use super::{BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Size, WaitRequest};
+use super::{BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Size, WaitFor, WaitRequest};
 use crate::chip::IoAccess;
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
@@ -330,6 +330,19 @@ enum On {
     Running,
 }
 
+impl On {
+    /// What the chip is asked to wait for, unless the registers see to it.
+    fn for_chip(self) -> Option<WaitFor> {
+        match self {
+            On::Cycle(cycle) => Some(WaitFor::Cycle(cycle)),
+            On::Net(net, _) => Some(WaitFor::Net(net)),
+            On::Clock(_) => Some(WaitFor::Clock),
+            On::Running => Some(WaitFor::Running),
+            On::Written(_) => None,
+        }
+    }
+}
+
 /// A wait for one thing. Created by the methods of [`Cx`].
 pub struct Wait<'a, R> {
     cx: &'a Cx<R>,
@@ -343,18 +356,9 @@ impl<R> Wait<'_, R> {
     /// come.
     fn cancel(&mut self) {
         let Some((id, _)) = self.registered.take() else { return };
-        match self.on {
-            On::Cycle(cycle) => {
-                self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelUntil(id, cycle)));
-            }
-            On::Net(net, _) => {
-                self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelChanged(id, net)));
-            }
-            On::Clock(_) => {
-                self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelClockChanged(id)));
-            }
-            On::Running => self.cx.with_bus(|bus| bus.wait(WaitRequest::CancelRunning(id))),
-            On::Written(_) => {
+        match self.on.for_chip() {
+            Some(on) => self.cx.with_bus(|bus| bus.wait(WaitRequest::Cancel(id, on))),
+            None => {
                 // The waker is dropped after the use of what is shared
                 // ends: dropping it may run code of its own.
                 let waker = self.cx.with_shared(|shared| {
@@ -378,20 +382,8 @@ impl<R> Wait<'_, R> {
             }
             id
         });
-        match on {
-            On::Cycle(cycle) => {
-                self.cx.with_bus(|bus| bus.wait(WaitRequest::Until(id, cycle, left.clone())));
-            }
-            On::Net(net, _) => {
-                self.cx.with_bus(|bus| bus.wait(WaitRequest::Changed(id, net, left.clone())));
-            }
-            On::Clock(_) => {
-                self.cx.with_bus(|bus| bus.wait(WaitRequest::ClockChanged(id, left.clone())));
-            }
-            On::Running => {
-                self.cx.with_bus(|bus| bus.wait(WaitRequest::Running(id, left.clone())));
-            }
-            On::Written(_) => {}
+        if let Some(on) = on.for_chip() {
+            self.cx.with_bus(|bus| bus.wait(WaitRequest::Wait(id, on, left.clone())));
         }
         self.registered = Some((id, left));
     }
