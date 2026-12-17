@@ -2,7 +2,7 @@
 //!
 //! Baud settings: UBRR0 = 1 gives 2 cycles per receiver sample and 32 cycles
 //! per bit, which is 500 kBd at 16 MHz. Expected cycle numbers are worked
-//! out by hand from the timing model in `usart/mod.rs`.
+//! out by hand from the timing model in `usart.rs`.
 
 use super::{DOR, FE, RXC, TXC, UDRE};
 use crate::Fault;
