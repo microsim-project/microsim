@@ -51,7 +51,7 @@ struct Bench {
 
 /// A C031 sleeping in a WFI loop, without the WWDG's clock.
 fn unclocked() -> Bench {
-    let mut mcu = crate::Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }
@@ -363,7 +363,7 @@ fn a_change_of_wdgtb_keeps_the_counter() {
 /// WWDG is interrupt 0.
 #[test]
 fn an_ewi_handler_can_keep_the_chip_running() {
-    let mut mcu = crate::Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(REFRESHED, EM_ARM).unwrap()).unwrap();
     // 20 ms is 240,000 cycles: about 11 rounds of 5 steps.
     assert_eq!(mcu.run_to(Time::from_ms(20)), Ok(Stop::Deadline));
@@ -379,7 +379,7 @@ fn an_ewi_handler_can_keep_the_chip_running() {
 /// Section 23.5.3: EWIF "is also set if the interrupt is not enabled".
 #[test]
 fn without_ewi_there_is_no_interrupt() {
-    let mut mcu = crate::Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(UNREFRESHED, EM_ARM).unwrap()).unwrap();
     // 0x45 reaches 0x40 after 5 steps, 20,480 cycles, and resets the chip
     // after 6, 24,576. 2 ms is 24,000 cycles.
@@ -547,7 +547,7 @@ fn reserved_bits_are_refused() {
 /// section 23.3.2 has "always enabled after a reset".
 #[test]
 fn a_hardware_window_watchdog_is_refused() {
-    let error = crate::Standalone::new(Config::new(device()).option("WWDG_SW", 0)).err();
+    let error = Standalone::new(Config::new(device()).option("WWDG_SW", 0)).err();
     let why = "option WWDG_SW is 0b0, not 0b1 as shipped, and what it does is not modelled";
     assert_eq!(error, Some(BuildError::Config { chip: device().name.clone(), why: why.into() }));
 }

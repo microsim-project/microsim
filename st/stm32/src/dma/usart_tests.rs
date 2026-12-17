@@ -60,7 +60,7 @@ struct Bench {
 /// holds PA3 high.
 fn bench_with(apb: u32) -> Bench {
     let config = Config::new(device()).start_up(StartUp::Skip);
-    let mut mcu = crate::Standalone::new(config).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -537,7 +537,7 @@ fn firmware_sends_a_string_with_the_dma() {
         "
     );
     let config = Config::new(device()).start_up(StartUp::Skip);
-    let mut mcu = crate::Standalone::new(config).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     let tx = mcu.pin("PA2").unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));

@@ -255,6 +255,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u16> {
 
 #[test]
 #[ignore = "needs the simavr tracer"]
+#[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
 fn random_instruction_streams_run_as_on_simavr() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let mut total = 0;

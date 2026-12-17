@@ -388,7 +388,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
             Item::Code(ref halfwords) => code.extend(halfwords),
             // Offsets count from the instruction's address + 4.
             Item::Branch { cond: Some(cond), skip } => {
-                code.push(0xD000 | (cond << 8) | (after(skip) as u16 - 1))
+                code.push(0xD000 | (cond << 8) | (after(skip) as u16 - 1));
             }
             Item::Branch { cond: None, skip } => code.push(0xE000 | (after(skip) as u16 - 1)),
             Item::Call { skip } => {
@@ -408,6 +408,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u8> {
 
 #[test]
 #[ignore = "needs the Unicorn tracer"]
+#[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
 fn random_instruction_streams_run_as_on_unicorn() {
     let mut total = 0;
     for seed in 1..=40u64 {

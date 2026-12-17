@@ -35,7 +35,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with GPIOA and TIM14 clocked and PA7 on
 /// TIM14_CH1.
 fn bench() -> Bench {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -577,7 +577,7 @@ const PWM_AND_UPDATE_INTERRUPT: &[u8] = thumb_asm!(
 /// table 56 for the interrupt.
 #[test]
 fn firmware_drives_pwm_and_takes_the_update_interrupt() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PWM_AND_UPDATE_INTERRUPT, EM_ARM).unwrap()).unwrap();
     let (pa5, pa7) = (mcu.pin("PA5").unwrap(), mcu.pin("PA7").unwrap());
     assert!(mcu.run_until(Time::from_ms(5)).is_ok());

@@ -726,7 +726,7 @@ fn levels(value: u16, unknown: u16) -> [Level; 16] {
 }
 
 /// Runs a bench that reads the temperature registers at `at`.
-fn read_temperature(sim: &mut Sim, bench: Bench, at: Time) -> [Level; 16] {
+fn read_temperature(sim: &mut Sim, bench: &Bench, at: Time) -> [Level; 16] {
     let controller = bench.controller;
     let task = sim.spawn(move |_| async move {
         quiet(controller).await;
@@ -745,7 +745,7 @@ fn the_temperature_reads_in_quarters_of_a_degree_in_twos_complement() {
         let mut sim = Sim::new();
         let bench = bench(&mut sim, TIME);
         bench.temperature.set(&mut sim, Time::from_ns(1), celsius);
-        let read = read_temperature(&mut sim, bench, Time::from_secs(66));
+        let read = read_temperature(&mut sim, &bench, Time::from_secs(66));
         assert_eq!(read, levels(registers, 0), "{celsius} °C");
     }
 }
@@ -759,7 +759,7 @@ fn a_temperature_between_quarters_reads_with_the_bits_that_differ_unknown() {
     let mut sim = Sim::new();
     let bench = bench(&mut sim, TIME);
     bench.temperature.set(&mut sim, Time::from_ns(1), 25.1);
-    let read = read_temperature(&mut sim, bench, Time::from_secs(66));
+    let read = read_temperature(&mut sim, &bench, Time::from_secs(66));
     assert_eq!(read, levels(0x1900, 0x0040));
 }
 
@@ -775,7 +775,7 @@ fn the_registers_hold_a_temperature_from_the_last_64_seconds() {
         let mut sim = Sim::new();
         let bench = bench(&mut sim, TIME);
         bench.temperature.set(&mut sim, Time::from_secs(1), 30.0);
-        let read = read_temperature(&mut sim, bench, Time::from_ms(read_at));
+        let read = read_temperature(&mut sim, &bench, Time::from_ms(read_at));
         assert_eq!(read, levels(registers, unknown), "at {read_at} ms");
     }
 }

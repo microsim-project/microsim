@@ -10,7 +10,7 @@ use microsim_asm::w65c02_asm;
 use microsim_core::chip::Memory as _;
 use microsim_core::chip::Standalone;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, Nets};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::parse_ihex;
@@ -1816,7 +1816,7 @@ fn a_description_with_the_registers_elsewhere_is_refused() {
     let mut description = sbc::sbc().unwrap().peripheral("VIA").unwrap().clone();
     let ifr = description.registers.iter_mut().find(|r| r.name == "IFR").unwrap();
     ifr.address = 0x600E;
-    let mut nets = microsim_core::sim::net::Nets::new();
+    let mut nets = Nets::new();
     let mut net = |name: &str| nets.add(name);
     let pins = crate::w65c22::Pins {
         pa: std::array::from_fn(|_| net("PA")),

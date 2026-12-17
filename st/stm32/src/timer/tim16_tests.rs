@@ -51,7 +51,7 @@ fn bench() -> Bench {
 /// The bench with TIM16, or TIM17 with its CH1 on PA7, its CH1N on PA4 and its
 /// BKIN on PA10.
 fn bench_of(base: u32) -> Bench {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -784,7 +784,7 @@ const PWM_WITH_REPETITIONS: &[u8] = thumb_asm!(
 /// 20.4.13 for MOE, and table 56 for the interrupt.
 #[test]
 fn firmware_drives_pwm_and_takes_every_third_update_interrupt() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PWM_WITH_REPETITIONS, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6"].map(|pin| mcu.pin(pin).unwrap());
     assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
@@ -883,7 +883,7 @@ const PWM_WITH_A_BREAK: &[u8] = thumb_asm!(
 /// the first update event after the break input is no longer active.
 #[test]
 fn firmware_takes_a_break_and_resumes_after_it() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PWM_WITH_A_BREAK, EM_ARM).unwrap()).unwrap();
     let pb5 = mcu.pin("PB5").unwrap();
     let fault = mcu.nets_mut().add_driver(pb5);

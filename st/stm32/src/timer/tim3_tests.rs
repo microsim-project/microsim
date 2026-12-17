@@ -38,7 +38,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with GPIOA, GPIOB and TIM3 clocked and the
 /// four channels on their pins.
 fn bench() -> Bench {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -593,7 +593,7 @@ const CENTRE_ALIGNED_PWM: &[u8] = thumb_asm!(
 /// and table 56 for the interrupt.
 #[test]
 fn firmware_drives_centre_aligned_pwm_and_takes_the_update_interrupt() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(CENTRE_ALIGNED_PWM, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
     assert!(mcu.run_until(Time::from_ms(8)).is_ok());
@@ -856,7 +856,7 @@ const PERIOD_ON_PORT_B: &[u8] = thumb_asm!(
 /// reading CCR1, and table 56 for the interrupt.
 #[test]
 fn firmware_measures_a_period_by_input_capture() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(PERIOD_ON_PORT_B, EM_ARM).unwrap()).unwrap();
     let pa6 = mcu.pin("PA6").unwrap();
     let wave = mcu.nets_mut().add_driver(pa6);

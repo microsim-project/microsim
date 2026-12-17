@@ -1,4 +1,4 @@
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Sim, Time};
 
 use super::{Timing, buffer, inverting_buffer};
@@ -46,13 +46,13 @@ fn an_input_change_during_an_enable_waits_for_it() {
     let [enable, input, output] = ["EN", "IN", "OUT"].map(|name| sim.add_net(name));
     chip(&mut sim, [enable, input], [output]);
     let [en, data] = [enable, input].map(|net| sim.add_driver(net));
-    sim.drive(en, microsim_core::sim::net::Drive::High);
-    sim.drive(data, microsim_core::sim::net::Drive::Low);
+    sim.drive(en, Drive::High);
+    sim.drive(data, Drive::Low);
     sim.spawn(move |cx| async move {
         cx.delay(ns(100)).await;
-        cx.drive(en, microsim_core::sim::net::Drive::Low);
+        cx.drive(en, Drive::Low);
         cx.delay(ns(5)).await;
-        cx.drive(data, microsim_core::sim::net::Drive::High);
+        cx.drive(data, Drive::High);
     });
     assert_eq!(sim.run_until(ns(200)), Ok(microsim_core::sim::Stop::Deadline));
     let after: Vec<_> =

@@ -57,7 +57,7 @@ struct Bench {
 
 /// A C031 built as `config`, sleeping in a WFI loop.
 fn bench_with(config: Config) -> Bench {
-    let mut mcu = crate::Standalone::new(config.start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(config.start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }
@@ -371,7 +371,7 @@ fn registers_take_halfwords_and_words() {
 #[test]
 fn freezing_the_watchdog_in_low_power_modes_is_refused() {
     for option in ["IWDG_STOP", "IWDG_STDBY"] {
-        let error = crate::Standalone::new(Config::new(device()).option(option, 0)).err();
+        let error = Standalone::new(Config::new(device()).option(option, 0)).err();
         let why =
             format!("option {option} is 0b0, not 0b1 as shipped, and what it does is not modelled");
         let refused = BuildError::Config { chip: device().name.clone(), why };
@@ -386,9 +386,9 @@ fn freezing_the_watchdog_in_low_power_modes_is_refused() {
 #[test]
 fn an_lsi_outside_the_datasheet_is_refused() {
     let slow = Lsi { hz: 29_000, ..Lsi::TYPICAL };
-    assert!(crate::Standalone::new(Config::new(device()).lsi(slow)).is_err());
+    assert!(Standalone::new(Config::new(device()).lsi(slow)).is_err());
     let fast = Lsi { hz: 34_000, ..Lsi::TYPICAL };
-    assert!(crate::Standalone::new(Config::new(device()).lsi(fast)).is_ok());
+    assert!(Standalone::new(Config::new(device()).lsi(fast)).is_ok());
 }
 
 /// A slower LSI gives a longer timeout.
@@ -461,7 +461,7 @@ const STARVED: &[u8] = thumb_asm!(
 /// Section 6.4.23: IWDGRSTF and PINRSTF.
 #[test]
 fn firmware_that_starves_the_watchdog_is_reset() {
-    let mut mcu = crate::Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(STARVED, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let shown = (0..7).fold(0, |flags, n| {

@@ -51,7 +51,7 @@ impl Bench {
     /// then, as its `async` function does.
     fn vbus(&mut self, drive: Drive, cycle: u64) {
         self.nets.drive(self.vbus, drive, self.clock.time_of_edge(cycle));
-        self.at(cycle, |usb, cx| usb.catch_up(cx));
+        self.at(cycle, Usb::catch_up);
     }
 
     /// The controller enabled, with its clock running.

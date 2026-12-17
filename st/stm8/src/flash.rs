@@ -447,7 +447,7 @@ async fn behaviour(cx: Cx<Regs>) {
             let written = cx.bus_write(addr, Size::Byte, value.into()).await;
             written.expect("the FLASH writes its own memories");
         }
-        let answer = cx.access(|regs, bus| regs.finish(bus));
+        let answer = cx.access(Regs::finish);
         if let Some(answer) = answer {
             let access = cx.deferred().await;
             cx.answer(access, answer);

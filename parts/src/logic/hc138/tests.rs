@@ -12,7 +12,7 @@ use microsim_logic::testing::{check_function_table, contenders, output_delay, se
 /// and A.
 fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 8]) {
     move |sim, [g1, g2a, g2b, c, b, a], y| {
-        add(sim, Pins { select: [a, b, c], g1, g2a, g2b, y }, timing)
+        add(sim, Pins { select: [a, b, c], g1, g2a, g2b, y }, timing);
     }
 }
 

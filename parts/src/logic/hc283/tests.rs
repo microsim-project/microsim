@@ -18,7 +18,7 @@ fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 9], [NetId; 5]) {
     move |sim, [c_in, a0, a1, a2, a3, b0, b1, b2, b3], [s0, s1, s2, s3, c_out]| {
         let pins =
             Pins { a: [a0, a1, a2, a3], b: [b0, b1, b2, b3], c_in, s: [s0, s1, s2, s3], c_out };
-        add(sim, pins, timing)
+        add(sim, pins, timing);
     }
 }
 

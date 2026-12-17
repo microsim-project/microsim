@@ -270,7 +270,7 @@ impl<'a> Shifter<'a> {
         loop {
             self.until(start).await?;
             let Some(out) = self.cx.access(|regs, bus| {
-                let frame = regs.noting(bus.cycle, |regs| regs.take_frame());
+                let frame = regs.noting(bus.cycle, Regs::take_frame);
                 regs.drive_requests(bus);
                 frame
             }) else {

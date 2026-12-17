@@ -750,7 +750,7 @@ impl Regs {
                 brake.map(|(at, ..)| at).into_iter().chain(edges.as_ref().map(|e| e.0)).min();
             match (event, change) {
                 (Some((at, ticks)), _) if change.is_none_or(|change| at <= change) => {
-                    self.tick(at, ticks)
+                    self.tick(at, ticks);
                 }
                 (_, Some(at)) => {
                     self.advance(at);

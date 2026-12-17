@@ -16,7 +16,7 @@ const fn ns(ns: u64) -> Time {
 /// A 74LS138 with its inputs in the order of the function table: G1, G2A, G2B, C, B and A.
 fn chip(timing: Timing) -> impl Fn(&mut Sim, [NetId; 6], [NetId; 8]) {
     move |sim, [g1, g2a, g2b, c, b, a], y| {
-        add(sim, Pins { select: [a, b, c], g1, g2a, g2b, y }, timing)
+        add(sim, Pins { select: [a, b, c], g1, g2a, g2b, y }, timing);
     }
 }
 

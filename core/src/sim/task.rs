@@ -58,7 +58,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
 use super::loan::Loan;
@@ -101,7 +101,7 @@ impl<I> Default for Woken<I> {
 
 impl<I> Woken<I> {
     pub fn add(&self, id: I) {
-        let mut woken = self.woken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
         woken.push(id);
         self.any.store(true, Ordering::Release);
     }
@@ -116,7 +116,7 @@ impl<I> Woken<I> {
         if !self.any() {
             return;
         }
-        let mut woken = self.woken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
         self.any.store(false, Ordering::Release);
         woken.drain(..).for_each(&mut take);
     }

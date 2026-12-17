@@ -45,7 +45,7 @@ struct Bench {
 /// clocked.
 fn bench() -> Bench {
     let config = Config::new(device()).start_up(StartUp::Skip);
-    let mut mcu = crate::Standalone::new(config).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main

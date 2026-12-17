@@ -39,7 +39,7 @@ struct Bench {
 /// A C031 running `program`, with the CRC clocked.
 fn bench_with(program: &[u8]) -> Bench {
     let config = Config::new(device()).start_up(StartUp::Skip);
-    let mut mcu = crate::Standalone::new(config).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
     // RCC_AHBENR: CRC, and FLASH as after reset. RM0490 rev 6 section 6.4.13.
     mcu.write(0x4002_1038, Size::Word, 1 << 12 | 1 << 8).unwrap();

@@ -16,6 +16,12 @@
 //! Each runs several times, and the fastest run counts: the others were
 //! slowed by something else on the machine.
 
+#![expect(
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    reason = "a benchmark measures wall time and prints what it measured"
+)]
+
 use std::time::{Duration, Instant};
 
 use microsim_arm::bare;

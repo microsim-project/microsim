@@ -3,6 +3,8 @@
 //!     cargo run --example blink_vcd -- blink.vcd
 //!     gtkwave blink.vcd        (or: surfer blink.vcd)
 
+#![expect(clippy::print_stdout, reason = "an example is a frontend, and tells what it wrote")]
+
 use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_core::sim::Time;
 use microsim_loader::{EM_AVR, parse_elf};

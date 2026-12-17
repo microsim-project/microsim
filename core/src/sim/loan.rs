@@ -166,7 +166,7 @@ mod tests {
             loan.lend(&value, || loan.with("not lent", |lent: &Vec<i32>| lent.iter().sum::<i32>()));
         assert_eq!(sum, 6);
         let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            loan.with("not lent", |_| ())
+            loan.with("not lent", |_| ());
         }));
         assert!(after.is_err());
     }
@@ -180,11 +180,11 @@ mod tests {
         }));
         assert!(run.is_err());
         let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            loan.with("not lent", |_| ())
+            loan.with("not lent", |_| ());
         }));
         assert!(after.is_err());
         // And it can be lent again.
-        assert_eq!(loan.lend(&value, || loan.with("not lent", |lent| lent.len())), 4);
+        assert_eq!(loan.lend(&value, || loan.with("not lent", String::len)), 4);
     }
 
     thread_local! {

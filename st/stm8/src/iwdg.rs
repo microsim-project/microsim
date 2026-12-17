@@ -111,7 +111,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let opt3 = cx.bus_read(bit.addr, Size::Byte).await;
         if opt3.expect("the IWDG reads the option bytes") as u8 & bit.mask != 0 {
             cx.running().await;
-            cx.access(|regs, bus| regs.start(bus));
+            cx.access(Regs::start);
         }
     }
     loop {

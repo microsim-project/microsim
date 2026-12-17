@@ -29,7 +29,7 @@ fn other(name: &str) -> &'static Device {
     Box::leak(Box::new(part(name).unwrap()))
 }
 
-fn clock(config: Config) -> Result<u64, String> {
+fn clock(config: &Config) -> Result<u64, String> {
     config.system_clock().map(|clock| clock.hz())
 }
 
@@ -150,7 +150,7 @@ fn a_shipped_atmega32u4_runs_from_its_crystal_divided_by_8() {
 #[test]
 fn a_shipped_rc_part_runs_from_the_internal_rc_oscillator_at_1_mhz() {
     let config = Config::new(other("ATmega32U4RC-AU"));
-    assert_eq!(clock(config), Ok(1_000_000));
+    assert_eq!(clock(&config), Ok(1_000_000));
 }
 
 /// Table 6-1: CKSEL 0001, 0011, 0110 and 0111 are reserved. There is no
@@ -159,7 +159,7 @@ fn a_shipped_rc_part_runs_from_the_internal_rc_oscillator_at_1_mhz() {
 fn the_reserved_clock_options_are_refused() {
     for cksel in [0b0001, 0b0011, 0b0110, 0b0111] {
         let why = format!("CKSEL = {cksel:04b} is reserved");
-        assert_eq!(clock(board().fuse("CKSEL", cksel)), Err(why));
+        assert_eq!(clock(&board().fuse("CKSEL", cksel)), Err(why));
     }
 }
 
@@ -167,9 +167,9 @@ fn the_reserved_clock_options_are_refused() {
 #[test]
 fn an_external_clock_goes_up_to_16_mhz() {
     let config = |hz| board().fuse("CKSEL", 0b0000).external_clock(hz);
-    assert_eq!(clock(config(16_000_000)), Ok(16_000_000));
+    assert_eq!(clock(&config(16_000_000)), Ok(16_000_000));
     let why = "an external clock of 16000001 Hz, past 16 MHz";
-    assert_eq!(clock(config(16_000_001)), Err(why.into()));
+    assert_eq!(clock(&config(16_000_001)), Err(why.into()));
 }
 
 /// Table 6-6: the low-frequency crystal oscillator starts 14 CK after a

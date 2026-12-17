@@ -92,7 +92,7 @@ impl Bench {
             let synced = self.timer.synced;
             match self.timer.next_wake(synced, &self.clock) {
                 Some(wake) if wake <= cycle => {
-                    self.at(wake, |timer, cx| timer.catch_up(wake, cx))?
+                    self.at(wake, |timer, cx| timer.catch_up(wake, cx))?;
                 }
                 _ => break,
             }

@@ -15,7 +15,7 @@ fn shipped() -> Config {
     Config::new(atmega328p::device()).start_up(StartUp::Skip)
 }
 
-fn clock(config: Config) -> Result<u64, String> {
+fn clock(config: &Config) -> Result<u64, String> {
     config.system_clock().map(|clock| clock.hz())
 }
 
@@ -67,8 +67,8 @@ fn ckdiv8_unprogrammed_leaves_the_clock_undivided() {
 /// oscillator.
 #[test]
 fn cksel_0011_selects_the_128_khz_oscillator() {
-    assert_eq!(clock(shipped().fuse("CKSEL", 0b0011).unprogram("CKDIV8")), Ok(128_000));
-    assert_eq!(clock(shipped().fuse("CKSEL", 0b0011)), Ok(16_000));
+    assert_eq!(clock(&shipped().fuse("CKSEL", 0b0011).unprogram("CKDIV8")), Ok(128_000));
+    assert_eq!(clock(&shipped().fuse("CKSEL", 0b0011)), Ok(16_000));
 }
 
 /// DS40002061B table 9-15: CKSEL = 0000 selects a clock on XTAL1, of 0 to
@@ -76,13 +76,13 @@ fn cksel_0011_selects_the_128_khz_oscillator() {
 #[test]
 fn cksel_0000_selects_the_external_clock() {
     let external = || shipped().fuse("CKSEL", 0).unprogram("CKDIV8");
-    assert_eq!(clock(external().external_clock(12_000_000)), Ok(12_000_000));
+    assert_eq!(clock(&external().external_clock(12_000_000)), Ok(12_000_000));
     assert_eq!(
-        clock(external().crystal(12_000_000)),
+        clock(&external().crystal(12_000_000)),
         Err("CKSEL = 0000 selects an external clock, but there is none".into())
     );
     assert_eq!(
-        clock(external().external_clock(24_000_000)),
+        clock(&external().external_clock(24_000_000)),
         Err("an external clock of 24000000 Hz, past 20 MHz".into())
     );
 }
@@ -91,7 +91,7 @@ fn cksel_0000_selects_the_external_clock() {
 #[test]
 fn cksel_0001_is_reserved() {
     let config = shipped().fuse("CKSEL", 0b0001).crystal(16_000_000);
-    assert_eq!(clock(config), Err("CKSEL = 0001 is reserved".into()));
+    assert_eq!(clock(&config), Err("CKSEL = 0001 is reserved".into()));
 }
 
 /// DS40002061B table 9-3: CKSEL3..1 select the low power crystal
@@ -99,7 +99,7 @@ fn cksel_0001_is_reserved() {
 #[test]
 fn the_low_power_crystal_oscillator_takes_a_crystal_in_its_range() {
     let low_power =
-        |cksel, hz| clock(shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
+        |cksel, hz| clock(&shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
     assert_eq!(low_power(0b1000, 455_000), Ok(455_000));
     assert_eq!(low_power(0b1011, 2_000_000), Ok(2_000_000));
     assert_eq!(low_power(0b1100, 4_000_000), Ok(4_000_000));
@@ -112,7 +112,7 @@ fn the_low_power_crystal_oscillator_takes_a_crystal_in_its_range() {
             .into())
     );
     assert_eq!(
-        clock(shipped().fuse("CKSEL", 0b1111)),
+        clock(&shipped().fuse("CKSEL", 0b1111)),
         Err("CKSEL = 1111 selects the low power crystal oscillator, but there is no crystal".into())
     );
 }
@@ -122,7 +122,7 @@ fn the_low_power_crystal_oscillator_takes_a_crystal_in_its_range() {
 #[test]
 fn the_full_swing_crystal_oscillator_takes_04_to_20_mhz() {
     let full_swing =
-        |cksel, hz| clock(shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
+        |cksel, hz| clock(&shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
     assert_eq!(full_swing(0b0110, 400_000), Ok(400_000));
     assert_eq!(full_swing(0b0111, 20_000_000), Ok(20_000_000));
     assert!(full_swing(0b0111, 24_000_000).is_err());
@@ -135,7 +135,7 @@ fn the_full_swing_crystal_oscillator_takes_04_to_20_mhz() {
 #[test]
 fn the_low_frequency_crystal_oscillator_takes_a_watch_crystal() {
     let low_frequency =
-        |cksel, hz| clock(shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
+        |cksel, hz| clock(&shipped().fuse("CKSEL", cksel).unprogram("CKDIV8").crystal(hz));
     assert_eq!(low_frequency(0b0100, 32_768), Ok(32_768));
     assert_eq!(low_frequency(0b0101, 32_768), Ok(32_768));
     assert!(low_frequency(0b0101, 1_000_000).is_err());
@@ -147,8 +147,8 @@ fn the_low_frequency_crystal_oscillator_takes_a_watch_crystal() {
 /// runs on the internal RC oscillator (section 9.2.1).
 #[test]
 fn a_crystal_the_fuses_do_not_select_is_not_used() {
-    assert_eq!(clock(shipped().crystal(16_000_000)), Ok(1_000_000));
-    assert_eq!(clock(crystal(16_000_000)), Ok(16_000_000));
+    assert_eq!(clock(&shipped().crystal(16_000_000)), Ok(1_000_000));
+    assert_eq!(clock(&crystal(16_000_000)), Ok(16_000_000));
 }
 
 /// A programmed fuse whose effect is not modelled is refused.
@@ -162,7 +162,7 @@ fn programmed_fuses_that_are_not_modelled_are_refused() {
         ("WDTON", "the watchdog always on"),
     ] {
         let why = format!("{name} is programmed, and {what} is not modelled");
-        assert_eq!(clock(shipped().program(name)), Err(why));
+        assert_eq!(clock(&shipped().program(name)), Err(why));
     }
 }
 
@@ -175,7 +175,7 @@ fn programmed_fuses_that_are_not_modelled_are_refused() {
 #[test]
 fn fuses_for_a_programmer_or_the_supply_are_taken_as_they_are() {
     let config = shipped().unprogram("SPIEN").program("EESAVE").fuse("BODLEVEL", 0b100);
-    assert_eq!(clock(config), Ok(1_000_000));
+    assert_eq!(clock(&config), Ok(1_000_000));
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn setting_the_wrong_number_of_fuse_bytes_panics() {
 fn a_device_needs_the_fuses_the_models_read() {
     let without = atmega48::ATMEGA328P.replace(r#"CKDIV8 = 7, "#, "");
     let chip = atmega48::chip(&without).unwrap();
-    let error = crate::device::Device::new(&chip, PART).unwrap_err();
+    let error = Device::new(&chip, PART).unwrap_err();
     assert_eq!(error.to_string(), "cannot build the chip: ATmega328P has no fuse CKDIV8 of 1 bit");
 
     let unchecked = atmega48::ATMEGA328P.replacen(
@@ -243,7 +243,7 @@ fn a_device_needs_the_fuses_the_models_read() {
         1,
     );
     let chip = atmega48::chip(&unchecked).unwrap();
-    let error = crate::device::Device::new(&chip, PART).unwrap_err();
+    let error = Device::new(&chip, PART).unwrap_err();
     assert_eq!(error.to_string(), "cannot build the chip: fuse EXTENDED is not checked");
 }
 
@@ -253,7 +253,7 @@ fn a_device_needs_the_fuses_the_models_read() {
 fn a_device_has_no_fuses_the_models_do_not_know() {
     let renamed = atmega48::ATMEGA328P.replace(r#"CKOUT = 6, "#, r#"CKOUT2 = 6, "#);
     let chip = atmega48::chip(&renamed).unwrap();
-    let error = crate::device::Device::new(&chip, PART).unwrap_err();
+    let error = Device::new(&chip, PART).unwrap_err();
     assert_eq!(
         error.to_string(),
         "cannot build the chip: ATmega328P has a fuse CKOUT2 of 1 bit, which no model knows"
@@ -262,7 +262,7 @@ fn a_device_has_no_fuses_the_models_do_not_know() {
 
 /// The start-up time after an external reset that the fuses of `config`
 /// select: cycles of the clock source, and of the watchdog oscillator.
-fn start_up(config: Config) -> Result<(u64, u64), String> {
+fn start_up(config: &Config) -> Result<(u64, u64), String> {
     let source_hz = config.system_clock()?.source_hz;
     config.delay(source_hz).map(|delay| (delay.ck, delay.time_out))
 }
@@ -270,7 +270,7 @@ fn start_up(config: Config) -> Result<(u64, u64), String> {
 /// The start-up times that SUT selects, from 00 to 11, for a clock source
 /// whose fuses `config` sets.
 fn start_ups(config: impl Fn() -> Config) -> Vec<Result<(u64, u64), String>> {
-    (0..4).map(|sut| start_up(config().fuse("SUT", sut))).collect()
+    (0..4).map(|sut| start_up(&config().fuse("SUT", sut))).collect()
 }
 
 /// tTOUT, DS40002061B table 9-2, in cycles of the watchdog oscillator.

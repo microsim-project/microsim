@@ -334,7 +334,7 @@ impl Csrs {
                     value & (MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPRV | MSTATUS_TW) | mpp;
             }
             pmp::PMPCFG0..=pmp::PMPCFG3 | pmp::PMPADDR0..=pmp::PMPADDR15 | pmp::PMPCFGM0 => {
-                self.pmp.write(addr, value)
+                self.pmp.write(addr, value);
             }
             MTVEC => self.mtvec = value & MTVEC_WMASK | self.mtvec & !MTVEC_WMASK,
             MCOUNTEREN => self.mcounteren = value & (COUNT_CY | COUNT_TM | COUNT_IR),
@@ -355,7 +355,7 @@ impl Csrs {
             // RW. No test on hardware settles it yet.
             MIP => {}
             MSLEEP => {
-                self.msleep = value & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN | MSLEEP_SLEEPONBLOCK)
+                self.msleep = value & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN | MSLEEP_SLEEPONBLOCK);
             }
             // A MEICONTEXT write sets mie.MTIE and mie.MSIE from MTIESAVE
             // and MSIESAVE, or clears them with CLEARTS, which wins. RP2350

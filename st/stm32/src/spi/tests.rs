@@ -59,7 +59,7 @@ struct Bench {
 
 /// The board, running `firmware`, with nothing on SPI1's pins.
 fn board(firmware: &[u8]) -> Bench {
-    let mut mcu = crate::Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pin(pin).unwrap());
     Bench { mcu, nss, sck, miso, mosi }

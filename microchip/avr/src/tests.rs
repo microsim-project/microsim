@@ -1801,7 +1801,7 @@ fn loading_firmware_resets_the_core() {
     let mut mcu = mcu_with(&[0x0000, 0x0000]); // NOP; NOP
     mcu.step().unwrap();
     assert_eq!(mcu.cpu.pc, 1);
-    mcu.load(&[microsim_loader::Segment { addr: 0, data: vec![0; 4] }]).unwrap();
+    mcu.load(&[Segment { addr: 0, data: vec![0; 4] }]).unwrap();
     assert_eq!(mcu.cpu.pc, 0);
 }
 
@@ -1995,11 +1995,7 @@ fn an_image_is_for_one_device() {
 
 /// Two chips with PD5 on one net that the board pulls up, running the
 /// programs `first` and `second`, until both have halted. The net's history.
-fn share_a_net(
-    hz: [u64; 2],
-    first: &[u8],
-    second: &[u8],
-) -> Vec<(microsim_core::sim::Time, microsim_core::sim::net::Level)> {
+fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> {
     use microsim_core::sim::net::Drive;
     use microsim_core::sim::{Sim, Time};
 

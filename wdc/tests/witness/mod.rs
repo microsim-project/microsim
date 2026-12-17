@@ -124,6 +124,7 @@ pub fn run_core(registers: Registers, mut ram: Ram) -> Result<(Registers, Ram, u
 /// Run `check` from random states for every opcode, and fail on any
 /// opcode that disagrees with `witness` and is not in `disagreements`,
 /// or that is and agrees.
+#[expect(clippy::print_stderr, reason = "names the known disagreements to whoever runs the test")]
 pub fn compare(
     witness: &str,
     disagreements: &[(u8, &str)],

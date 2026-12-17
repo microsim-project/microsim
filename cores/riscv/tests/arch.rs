@@ -211,7 +211,7 @@ fn run(elf: &[u8]) -> (Result<(), String>, String) {
                 // Only the timer wakes a core that sleeps here.
                 Ok(Progress::Asleep) => match bench.mtimecmp.checked_sub(bench.mtime_offset) {
                     Some(cycle) if bench.mtimecmp != u64::MAX && cycle > cpu.now() => {
-                        cpu.skip_until(cycle)
+                        cpu.skip_until(cycle);
                     }
                     _ => break 'run Err("asleep, with nothing to wake the core".into()),
                 },

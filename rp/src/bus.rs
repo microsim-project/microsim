@@ -133,7 +133,7 @@ impl Requests {
 }
 
 /// Why a block of registers refuses an access.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
     /// The register has no model, or there is none at the offset.
     NoModel,
@@ -282,7 +282,7 @@ impl<B: Block> MemoryMapped for Bus<B> {
 impl<B: Block> Peripheral for Bus<B> {
     fn poll(&mut self, cx: &mut BusCx) {
         if !self.in_reset(cx) {
-            self.block.poll(cx)
+            self.block.poll(cx);
         }
     }
 

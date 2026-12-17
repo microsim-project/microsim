@@ -45,7 +45,7 @@ struct Bench {
 /// four channels, three complementary outputs and two break inputs on their
 /// pins.
 fn bench() -> Bench {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -533,7 +533,7 @@ const CENTRE_ALIGNED_WITH_TWO_INTERRUPTS: &[u8] = thumb_asm!(
 /// counting down, and table 56 for the two interrupt lines.
 #[test]
 fn firmware_drives_centre_aligned_pwm_and_takes_both_interrupts() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(CENTRE_ALIGNED_WITH_TWO_INTERRUPTS, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6", "PA8"].map(|pin| mcu.pin(pin).unwrap());
     assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
@@ -610,7 +610,7 @@ const COMPLEMENTARY_PWM_WITH_DEAD_TIME: &[u8] = thumb_asm!(
 /// DTG = 5 is five tDTS, here five HCLK cycles.
 #[test]
 fn firmware_drives_complementary_pwm_with_a_dead_time() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(COMPLEMENTARY_PWM_WITH_DEAD_TIME, EM_ARM).unwrap()).unwrap();
     let pins = ["PA8", "PA7"].map(|pin| mcu.pin(pin).unwrap());
     assert_eq!(mcu.run_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));

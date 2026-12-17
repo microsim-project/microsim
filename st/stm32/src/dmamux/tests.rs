@@ -21,7 +21,7 @@ fn refused<T>(what: &'static str) -> Result<T, Fault> {
 /// A C031 with the DMAMUX clocked.
 fn bench() -> Standalone {
     let config = Config::new(device()).start_up(StartUp::Skip);
-    let mut mcu = crate::Standalone::new(config).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, DMA1EN | FLASHEN).unwrap();
     mcu
 }

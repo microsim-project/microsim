@@ -427,7 +427,7 @@ pub fn placed(layout: Layout, vectors: Vectors, pad: Option<NetId>) -> Async<Usb
 async fn behaviour(cx: Cx<Usb>) {
     let pad = cx.regs(|usb| usb.pad);
     loop {
-        cx.access(|usb, bus| usb.catch_up(bus));
+        cx.access(Usb::catch_up);
         let changed = pad.map(|net| cx.changed(net));
         first(std::iter::once(cx.written()).chain(changed)).await;
     }

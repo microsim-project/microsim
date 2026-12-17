@@ -11,6 +11,13 @@
 //! something for the largest board run up to that line. Sizes are run in
 //! increasing order for that reason.
 
+#![expect(
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a benchmark measures wall time and prints what it measured"
+)]
+
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 

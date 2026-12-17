@@ -104,6 +104,16 @@ enum Decode {
     Rom,
 }
 
+/// 64 KiB of `value`, made on the heap.
+///
+/// `Box::new([value; 0x10000])` would build the array on the stack first.
+fn filled<T: Clone>(value: T) -> Box<[T; 0x10000]> {
+    let Ok(array) = vec![value; 0x10000].into_boxed_slice().try_into() else {
+        unreachable!("a vector of 0x10000 elements has 0x10000 elements")
+    };
+    array
+}
+
 /// The RAM and ROM of a board, and which bytes of RAM hold a known value.
 ///
 /// SRAM holds no known value at power-on. A byte of RAM is written by the
@@ -120,7 +130,7 @@ impl Memory {
     /// The board's memories, from its description, all 0 and none of the
     /// RAM written.
     fn new(description: &Description) -> Result<Memory, String> {
-        let mut decode = Box::new([Decode::Io; 0x10000]);
+        let mut decode = filled(Decode::Io);
         for memory in &description.memories {
             let kind = if memory.name.starts_with("ram") {
                 Decode::Ram
@@ -141,7 +151,7 @@ impl Memory {
                 *byte = kind;
             }
         }
-        Ok(Memory { bytes: Box::new([0; 0x10000]), decode, written: Box::new([false; 0x10000]) })
+        Ok(Memory { bytes: filled(0), decode, written: filled(false) })
     }
 
     /// Read without side effects, for tests and debuggers. `None` where

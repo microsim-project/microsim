@@ -69,7 +69,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with DMA1 clocked.
 fn bench() -> Bench {
     let config = Config::new(device()).start_up(StartUp::Skip);
-    let mut mcu = crate::Standalone::new(config).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, DMA1EN | FLASHEN).unwrap();
     Bench { mcu }
@@ -808,7 +808,7 @@ fn firmware_copies_a_table_and_takes_the_interrupt() {
         "
     );
     let config = Config::new(device()).start_up(StartUp::Skip);
-    let mut mcu = crate::Standalone::new(config).unwrap();
+    let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());

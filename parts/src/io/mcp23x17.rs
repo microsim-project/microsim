@@ -245,6 +245,7 @@ impl Registers {
 }
 
 /// What drives the GP and INT pins.
+#[derive(Clone, Copy)]
 struct Drives {
     gp: [Drive; 16],
     int: [Drive; 2],

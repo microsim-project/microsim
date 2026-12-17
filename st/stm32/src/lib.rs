@@ -752,6 +752,7 @@ impl Describe for &'static Description {
 }
 
 /// What a config chooses beyond the pins and the start-up time.
+#[derive(Clone, Copy)]
 struct Options {
     nrst_mode: reset::NrstMode,
     irhen: bool,

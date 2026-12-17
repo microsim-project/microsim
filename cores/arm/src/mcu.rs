@@ -408,7 +408,7 @@ impl Core for Cpu {
     fn reset(&mut self, mem: &mut Memory) {
         // Reset only reads the vector table's two words from memory, which
         // the builder made sure exists.
-        Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable")
+        Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable");
     }
 
     fn advance(&mut self, lines: u64, mem: &mut Memory, chip: &Chip) -> Result<Step, Fault> {
@@ -466,7 +466,7 @@ impl Core for Cpu {
     }
 
     fn skip_until(&mut self, cycle: u64) {
-        Cpu::skip_until(self, cycle)
+        Cpu::skip_until(self, cycle);
     }
 }
 

@@ -239,7 +239,7 @@ impl Memory {
 
     /// The addresses of `size` from `addr`, if all of them are RAM, flash,
     /// EEPROM or option bytes.
-    fn span(&self, addr: u32, size: Size) -> Option<std::ops::Range<u32>> {
+    fn span(&self, addr: u32, size: Size) -> Option<Range<u32>> {
         let span = addr..addr.checked_add(size.bytes())?;
         span.clone().all(|addr| self.peek(addr).is_some()).then_some(span)
     }

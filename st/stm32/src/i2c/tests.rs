@@ -17,6 +17,7 @@ use microsim_loader::{EM_ARM, parse_elf};
 use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
 
 use super::*;
+use crate::dma;
 use crate::stm32c031::{Config, StartUp, device};
 
 const I2C1: u32 = 0x4000_5400;
@@ -64,7 +65,7 @@ struct Bench {
 /// The board, running `firmware`, with I2C1's clock and pins set up if
 /// `set_up`.
 fn board(firmware: &[u8], set_up: bool) -> Bench {
-    let mut mcu = crate::Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).start_up(StartUp::Skip)).unwrap();
     mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
     let (scl, sda) = (mcu.pin("PB6").unwrap(), mcu.pin("PB7").unwrap());
     let sim = &mut mcu.sim;
@@ -716,7 +717,7 @@ impl Bench {
     }
 
     fn ndt(&mut self, x: u32) -> u32 {
-        let offset = crate::dma::reg::CNDTR + crate::dma::reg::STRIDE * (x - 1);
+        let offset = dma::reg::CNDTR + dma::reg::STRIDE * (x - 1);
         self.mcu.read(DMA + offset, Size::Word).unwrap()
     }
 }
@@ -734,7 +735,7 @@ fn txis_with_txdmaen_requests_a_write() {
     for (i, byte) in (0..).zip([0x12, 0x34, 0x56]) {
         b.mcu.write(SOURCE + i, Size::Byte, byte).unwrap();
     }
-    b.channel(1, I2C1_TX, reg::TXDR, SOURCE, 3, crate::dma::DIR | crate::dma::MINC);
+    b.channel(1, I2C1_TX, reg::TXDR, SOURCE, 3, dma::DIR | dma::MINC);
     b.set(reg::CR1, PE | TXDMAEN);
     b.set(reg::CR2, PCF8574 | 3 << 16 | AUTOEND | START);
     let txis = b.until(TXIS);
@@ -762,7 +763,7 @@ fn txis_with_txdmaen_requests_a_write() {
 fn rxne_with_rxdmaen_requests_a_read() {
     let mut b = bench();
     b.write_byte(0xC3);
-    b.channel(2, I2C1_RX, reg::RXDR, DESTINATION, 2, crate::dma::MINC);
+    b.channel(2, I2C1_RX, reg::RXDR, DESTINATION, 2, dma::MINC);
     b.set(reg::CR1, PE | RXDMAEN);
     b.set(reg::CR2, PCF8574 | RD_WRN | 2 << 16 | AUTOEND | START);
     let rxne = b.until(RXNE);
@@ -801,7 +802,7 @@ fn writing_cr1_with_pe_set_leaves_a_transfer_running() {
 #[test]
 fn without_txdmaen_txis_makes_no_request() {
     let mut b = bench();
-    b.channel(1, I2C1_TX, reg::TXDR, SOURCE, 1, crate::dma::DIR);
+    b.channel(1, I2C1_TX, reg::TXDR, SOURCE, 1, dma::DIR);
     b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
     let txis = b.until(TXIS);
     assert_eq!(b.at(txis + 100).read(reg::ISR) & TXIS, TXIS);

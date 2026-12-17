@@ -35,7 +35,7 @@ struct Bench {
 /// A C031 sleeping in a WFI loop, with GPIOA and GPIOB clocked and PA0 and
 /// PB0 inputs, driven low from outside.
 fn bench() -> Bench {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -349,7 +349,7 @@ const BUTTON: &[u8] = thumb_asm!(
 /// RM0490 rev 6 sections 14.5.2 and 14.5.5, and table 56.
 #[test]
 fn a_button_wakes_firmware_through_exti() {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     mcu.load(&parse_elf(BUTTON, EM_ARM).unwrap()).unwrap();
     let (pa0, pa5) = (mcu.pin("PA0").unwrap(), mcu.pin("PA5").unwrap());
     let button = mcu.nets_mut().add_driver(pa0);

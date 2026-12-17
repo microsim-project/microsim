@@ -169,6 +169,7 @@ fn failures(opcodes: &[u8]) -> (usize, BTreeMap<u8, (usize, String)>) {
 
 #[test]
 #[ignore = "needs the SingleStepTests submodule"]
+#[expect(clippy::print_stderr, reason = "names the known disagreements to whoever runs the test")]
 fn every_opcode_agrees_with_single_step_tests() {
     let opcodes: Vec<u8> = (0..=255).collect();
     let mut found = BTreeMap::new();

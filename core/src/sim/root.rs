@@ -916,7 +916,7 @@ impl Sim {
     /// Have a CPU perform the access its instruction waits for, at `time`,
     /// in a round of its own. Everything up to `time` has happened.
     fn resume(&mut self, device: DeviceId, time: Time) -> Result<Activity, Fault> {
-        self.round(device, time, |device, cx| device.resume(cx))
+        self.round(device, time, Device::resume)
     }
 
     /// One round at `time` in which only `device` acts: on its own, not
@@ -1740,7 +1740,7 @@ mod tests {
                 cx.delay(Time::from_us(4)).await;
                 ("fast", cx.now())
             };
-            (crate::sim::task::join(slow, fast).await, cx.now())
+            (task::join(slow, fast).await, cx.now())
         });
         sim.run_until(Time::from_ms(1)).unwrap();
         let at = Time::from_us;
@@ -1819,7 +1819,7 @@ mod tests {
         let task = sim.spawn(move |cx| async move {
             let mut seen = Vec::new();
             while seen.len() < 3 {
-                match consumer.with(|queue| queue.pop()) {
+                match consumer.with(Vec::pop) {
                     Some(value) => seen.push((value, cx.now())),
                     None => more.wait().await,
                 }
@@ -1986,7 +1986,7 @@ mod tests {
     }
 
     /// Checked at compile time.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn the_simulation_and_its_handles_are_send() {
         fn send<T: Send>() {}
         send::<Sim>();

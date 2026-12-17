@@ -83,6 +83,10 @@ fn a_poked_input_reaches_the_cpu() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the second model can only be seen waiting in real time"
+)]
 fn models_take_turns() {
     let first = Model::atmega168p().unwrap();
     let handle = std::thread::spawn(|| Model::atmega168p().map(|_| ()));

@@ -421,7 +421,7 @@ pub fn load(family: &str, kinds: &[(&str, &str)], chip: &str) -> Result<Chip, Er
         }
     }
     let chip: file::Chip = parse("the chip file", chip)?;
-    Loader { family: &family, kinds: &checked_kinds }.chip(chip)
+    Loader { family: &family, kinds: &checked_kinds }.chip(&chip)
 }
 
 fn parse<T: serde::de::DeserializeOwned>(file: &str, text: &str) -> Result<T, Error> {
@@ -693,7 +693,7 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
-    fn chip(&self, chip: file::Chip) -> Result<Chip, Error> {
+    fn chip(&self, chip: &file::Chip) -> Result<Chip, Error> {
         let core = match &chip.core {
             file::Core::Arm(core) => Core::Arm(ArmCore {
                 cpuid: core.cpuid,
@@ -719,17 +719,17 @@ impl Loader<'_> {
                 Core::Stm8(Stm8Core { sp_reset: core.sp_reset, checked: core.checked })
             }
         };
-        let memories = self.memories(&chip)?;
+        let memories = self.memories(chip)?;
         let mut peripherals = Vec::new();
         for (name, peripheral) in &chip.peripheral {
             peripherals.push(self.peripheral(name, peripheral, &core)?);
         }
-        let shared = self.shared(&chip)?;
-        let pads = self.pads(&chip)?;
-        let packages = self.packages(&chip)?;
+        let shared = self.shared(chip)?;
+        let pads = self.pads(chip)?;
+        let packages = self.packages(chip)?;
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
-        let parts = self.parts(&chip, &memories, &fuses, &locks)?;
+        let parts = self.parts(chip, &memories, &fuses, &locks)?;
         let chip = Chip {
             name: chip.name.clone(),
             core,

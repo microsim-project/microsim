@@ -1401,7 +1401,7 @@ impl<C: Core> Device for Machine<C> {
         let (cycle, request) = self.waiting.take().expect("the core waits for the chip");
         if let Request::Reset(what) = request {
             let mem = &mut self.mem;
-            if !self.chip.perform(cx, mem, cycle, |io, bus| io.reset_requested(bus)) {
+            if !self.chip.perform(cx, mem, cycle, Io::reset_requested) {
                 return Err(Fault::Unmodelled { what });
             }
             self.follow_chip_reset();

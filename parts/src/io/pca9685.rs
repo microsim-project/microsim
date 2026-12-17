@@ -545,7 +545,7 @@ impl Chip {
             }
             // Bit 0 is read only (tables 9 and 10).
             SUBADR1..=0x04 => {
-                self.registers.with(|r| r.subadr[usize::from(register - SUBADR1)] = value & 0xFE)
+                self.registers.with(|r| r.subadr[usize::from(register - SUBADR1)] = value & 0xFE);
             }
             ALLCALLADR => self.registers.with(|r| r.allcalladr = value & 0xFE),
             PRE_SCALE => self.registers.with(|r| {

@@ -89,7 +89,7 @@ fn one_latch(timing: Timing, latch: usize) -> impl Fn(&mut Sim, [NetId; 3], [Net
         };
         pins.d[latch] = d;
         pins.q[latch] = q;
-        add(sim, pins, timing)
+        add(sim, pins, timing);
     }
 }
 

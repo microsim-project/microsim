@@ -19,7 +19,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -164,7 +164,7 @@ impl Model {
         let functions = functions()?;
         // A test that panics while it holds a model leaves nothing broken
         // behind: the model is dropped with it.
-        let only_one = ONLY_ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let only_one = ONLY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let c_device = CString::new(device).map_err(|_| Error::Device(device.to_owned()))?;
         // The error information model_ctor fills in. Its layout is not
         // known, only that it is written up to 0x448 bytes in.

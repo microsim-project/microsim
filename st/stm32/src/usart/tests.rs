@@ -40,7 +40,7 @@ struct Bench {
 /// PA2/PA3 on USART2 and PA9/PA10 on USART1. The sender holds PA3 and
 /// PA10 high.
 fn bench() -> Bench {
-    let mut mcu = crate::Standalone::new(device()).unwrap();
+    let mut mcu = Standalone::new(device()).unwrap();
     let elf = thumb_asm!(
         "
             .word 0x20001000, main

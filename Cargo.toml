@@ -79,31 +79,44 @@ opt-level = 1
 overflow-checks = false
 
 [workspace.lints.rust]
+# Unsafe code only where a crate opts in, with its reason.
 unsafe_code = "warn"
+unused_qualifications = "warn"
 
 [workspace.lints.clippy]
-too_long_first_doc_paragraph = "warn"
-mod_module_files = "warn"
+# Structure: small functions, one way to lay out modules, docs that render.
 absolute_paths = "warn"
+mod_module_files = "warn"
+too_long_first_doc_paragraph = "warn"
+too_many_arguments = "warn"
 too_many_lines = "warn"
 used_underscore_items = "warn"
-too_many_arguments = "warn"
-large_futures = "warn"
-#large_stack_arrays = "warn"
-#use_self = "warn"
-#wildcard_enum_match_arm = "warn"
-#match_same_arms = "warn"
-#needless_pass_by_value = "warn"
-#semicolon_if_nothing_returned = "warn"
-#redundant_closure_for_method_calls = "warn"
-#unused_qualifications = "warn"
+
+# Consistency: one way to write the same thing.
 manual_assert_eq = "warn"
-perf = "warn"
+match_same_arms = "allow"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+use_self = "allow"
+
+# Performance.
+large_futures = "warn"
+large_stack_arrays = "warn"
+needless_pass_by_value = "warn"
+perf = { level = "warn", priority = -1 }
+
+# Determinism: the libraries do no I/O, never read the clock and never
+# depend on the order of a hash map.
 disallowed_methods = "warn"
-# non-deterministic ordering
 iter_over_hash_type = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+
+# Never silently wrong: no unfinished paths, no enum variants swallowed by
+# a wildcard.
 todo = "warn"
 unimplemented = "warn"
-print_stdout = "warn"
-print_stderr = "warn"
+wildcard_enum_match_arm = "allow"
+
+# Every exception to a lint is an expect with its reason.
 allow_attributes = "warn"

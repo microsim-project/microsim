@@ -113,7 +113,7 @@ fn register_names_lose_the_peripherals_or_the_groups_name() {
 
 #[test]
 fn alternate_views_go_by_their_common_name() {
-    let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(common_name(&names(&["CR1_enabled", "CR1_disabled"])), "CR1");
     assert_eq!(common_name(&names(&["CNT", "CNT_alternate"])), "CNT");
     assert_eq!(common_name(&names(&["CCMR1_input", "CCMR1_output"])), "CCMR1");

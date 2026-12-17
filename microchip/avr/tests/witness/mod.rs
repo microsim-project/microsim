@@ -77,7 +77,7 @@ fn interrupts(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<S
             Some((_, name))
                 if interrupt.name == *name || interrupt.name.ends_with(&format!("_{name}")) => {}
             Some((peripheral, name)) => {
-                differences.push(format!("{}: {peripheral}'s {name}", interrupt.name))
+                differences.push(format!("{}: {peripheral}'s {name}", interrupt.name));
             }
         }
     }
