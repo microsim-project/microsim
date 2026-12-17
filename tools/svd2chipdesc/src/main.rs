@@ -14,6 +14,8 @@
 //! has none at any level, as in Raspberry Pi's files. Without it such a
 //! file is refused, as the specification asks for the mask.
 
+#![expect(clippy::print_stderr)]
+
 use std::path::Path;
 use std::process::ExitCode;
 

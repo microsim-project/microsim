@@ -5,6 +5,8 @@
 //! ever disagrees, the run stops and shows both, so a broken simulator
 //! cannot put on a convincing show.
 
+#![expect(clippy::print_stdout, clippy::print_stderr)]
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;

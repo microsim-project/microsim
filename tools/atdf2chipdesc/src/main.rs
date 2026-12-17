@@ -10,6 +10,8 @@
 //! overwritten, so that a draft cannot replace checked work. What the reader
 //! of the draft should know goes to standard error.
 
+#![expect(clippy::print_stderr)]
+
 use std::path::Path;
 use std::process::ExitCode;
 
