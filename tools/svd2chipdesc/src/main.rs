@@ -14,7 +14,10 @@
 //! has none at any level, as in Raspberry Pi's files. Without it such a
 //! file is refused, as the specification asks for the mask.
 
-#![expect(clippy::print_stderr)]
+#![expect(
+    clippy::print_stderr,
+    reason = "what the reader of the draft should know goes to standard error"
+)]
 
 use std::path::Path;
 use std::process::ExitCode;

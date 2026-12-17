@@ -120,3 +120,4 @@ wildcard_enum_match_arm = "allow"
 
 # Every exception to a lint is an expect with its reason.
 allow_attributes = "warn"
+allow_attributes_without_reason = "warn"

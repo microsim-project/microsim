@@ -265,7 +265,7 @@ fn sampling_an_unknown_level_is_a_finding_of_its_own() {
 /// In and Out are Send.
 ///
 /// Checked at compile time.
-#[expect(dead_code)]
+#[expect(dead_code, reason = "the check is made by compiling it, not by calling it")]
 fn pins_are_send() {
     fn send<T: Send>() {}
     send::<In>();

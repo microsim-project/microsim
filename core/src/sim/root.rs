@@ -1986,7 +1986,7 @@ mod tests {
     }
 
     /// Checked at compile time.
-    #[expect(dead_code)]
+    #[expect(dead_code, reason = "the check is made by compiling it, not by calling it")]
     fn the_simulation_and_its_handles_are_send() {
         fn send<T: Send>() {}
         send::<Sim>();

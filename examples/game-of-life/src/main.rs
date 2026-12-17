@@ -5,7 +5,11 @@
 //! ever disagrees, the run stops and shows both, so a broken simulator
 //! cannot put on a convincing show.
 
-#![expect(clippy::print_stdout, clippy::print_stderr)]
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the example is a frontend, which draws the board in the terminal"
+)]
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -118,7 +122,7 @@ fn frame(grid: &Grid, generation: u64, board: &Board, simulating: Duration) -> S
 }
 
 /// Run the board, drawing as it goes. An error ends the run.
-#[expect(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods, reason = "the board is drawn at a pace in real time")]
 fn run(options: &Options) -> Result<(), String> {
     let Options { size, seed, generations, delay } = *options;
     let started = Instant::now();

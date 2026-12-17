@@ -1,6 +1,10 @@
 //! The `microsim` command.
 
-#![expect(clippy::print_stderr, clippy::print_stdout)]
+#![expect(
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "the command is a frontend, which does the I/O the libraries do not"
+)]
 
 use std::process::ExitCode;
 

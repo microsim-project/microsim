@@ -466,7 +466,7 @@ impl PioProgram {
         };
         quote! {{
             // A program pio_asm! assembled.
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "a program need not use every field")]
             struct PioProgram {
                 instructions: [u16; #n],
                 origin: ::core::option::Option<u8>,
@@ -778,7 +778,7 @@ enum Mode {
 }
 
 fn mode() -> Result<Mode, String> {
-    #[expect(clippy::disallowed_methods)]
+    #[expect(clippy::disallowed_methods, reason = "MICROSIM_ASM chooses how the macro assembles")]
     match env::var("MICROSIM_ASM") {
         Err(env::VarError::NotPresent) => Ok(Mode::Assemble),
         Ok(value) if value.is_empty() => Ok(Mode::Assemble),
@@ -790,7 +790,7 @@ fn mode() -> Result<Mode, String> {
 
 /// The cache of the crate being built.
 fn cache_dir() -> Result<PathBuf, String> {
-    #[expect(clippy::disallowed_methods)]
+    #[expect(clippy::disallowed_methods, reason = "Cargo names the crate being built")]
     let manifest = env::var("CARGO_MANIFEST_DIR")
         .map_err(|_| "CARGO_MANIFEST_DIR is not set, so there is no cache to use")?;
     Ok(Path::new(&manifest).join("tests").join("asm"))
